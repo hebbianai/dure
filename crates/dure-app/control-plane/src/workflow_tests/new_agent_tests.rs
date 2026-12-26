@@ -1616,6 +1616,117 @@ async fn is_here(state: &ServiceState, run: &dure_app::AgentSpawnJournalReceiptV
         .unwrap()
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn phone_failed_starts_follow_the_run_with_and_without_a_screen() {
+    use crate::phone_hub::test_support::attach_as;
+    use dure_hub_protocol::agent_remove::HubAgentRemoveResult;
+    use dure_hub_protocol::hello::HubRequest;
+
+    let (_root, mut state, launcher, _) = fixture(vec![
+        LaunchOutcome::Fail("agent_runtime_workspace_unavailable"),
+        LaunchOutcome::Fail("launch_failed"),
+        LaunchOutcome::Succeed,
+    ])
+    .await;
+    state.credential_aware_workflow_launcher = Arc::new(StartedLauncher::ready(launcher));
+    let (state, phone) = super::phone_hub_chat_tests::hosted(state).await;
+    let _repository = super::child_result_delivery_tests::register_child_project(&state).await;
+    let listed = async || json!(phone.catalog().await)["agent_spawn"]["failed_starts"].clone();
+    let remove = async |run: &dure_app::AgentSpawnJournalReceiptV1| {
+        phone
+            .ask::<HubAgentRemoveResult>(HubRequest::RemoveAgentV1 {
+                agent_id: run.plan.agent_id.to_string(),
+                action_id: format!("start:{}:press", run.updated_at_ms),
+            })
+            .await
+    };
+    let failed = start(&state, project_note("failed")).await.unwrap();
+    assert_eq!(failed["receipt"]["state"], "retry_required");
+    let run = recorded(&state, "failed").await;
+    let expected = json!([{"agentId":run.plan.agent_id,"name":run.plan.request.agent_name,
+        "providerId":"codex","projectName":"Child result fixture","startFailedAtMs":run.updated_at_ms,
+        "stage":"runtime_launch","reason":"agent_runtime_workspace_unavailable"}]);
+    assert_eq!(listed().await, expected);
+    let screen = attach_as(
+        &state.phone_hub,
+        "stable",
+        Arc::new(super::notice_tests::QuietScreen),
+    )
+    .await
+    .unwrap();
+    assert_eq!(listed().await, expected);
+    drop(screen);
+    for _ in 0..2 {
+        assert!(remove(&run).await.removed);
+    }
+    assert_eq!(
+        recorded(&state, "failed").await.terminal_code.as_deref(),
+        Some(agent_spawn_discard::DISCARDED)
+    );
+    assert!(listed().await.is_null());
+    let failed = start(&state, project_note("retry")).await.unwrap();
+    let run = recorded(&state, "retry").await;
+    assert_eq!(listed().await[0]["agentId"], json!(run.plan.agent_id));
+    let (again, _) = again_from_work(&state, &failed).await;
+    assert_eq!(again["receipt"]["state"], "succeeded");
+    assert!(
+        !remove(&run).await.removed,
+        "a stale confirmation must not stop a running agent"
+    );
+    assert!(listed().await.is_null());
+    state.phone_hub.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn phone_failed_starts_include_chat_before_its_runtime_is_recorded() {
+    let (root, mut state, _, _) = fixture(vec![]).await;
+    state.agent_providers =
+        Arc::new(crate::provider_extension::test_codex_structured_agent_provider_registry());
+    install_codex_chat(&root, &mut state, "#!/bin/sh\nexit 1\n");
+    let (state, phone) = super::phone_hub_chat_tests::hosted(state).await;
+    let mut request = note("chat", json!({"kind":"no_project"}));
+    request
+        .as_object_mut()
+        .unwrap()
+        .remove("interactionPreference");
+    let sent = start(&state, request).await.unwrap();
+    assert_eq!(sent["receipt"]["state"], "retry_required");
+    let listed = json!(phone.catalog().await);
+    let row = &listed["agent_spawn"]["failed_starts"][0];
+    assert_eq!(row["stage"], "structured_launch");
+    assert_eq!(row["agentId"], sent["receipt"]["plan"]["agentId"]);
+    assert!(listed["chat_sessions"].is_null());
+    state.phone_hub.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn phone_failed_starts_removed_on_desktop_leave_no_conversation_row() {
+    use dure_hub_protocol::personal::PersonalOutcome;
+
+    let (_root, mut state, launcher, _) = fixture(vec![LaunchOutcome::Fail("launch_failed")]).await;
+    state.credential_aware_workflow_launcher = Arc::new(StartedLauncher::ready(launcher));
+    let (state, phone) = super::phone_hub_chat_tests::hosted(state).await;
+    let failed = start(&state, note("removed", json!({"kind":"no_project"})))
+        .await
+        .unwrap();
+    let recent = async || {
+        let query = json!({"read":"recent","kinds":["dm"],"limit":50});
+        let PersonalOutcome::Result(read) =
+            super::team_personal_phone_tests::personal_request(&phone, query).await
+        else {
+            panic!("expected the person's recent conversations")
+        };
+        read["answer"]["with"]["items"].as_array().unwrap().len()
+    };
+    assert_eq!(recent().await, 1);
+    discard(&state, &failed["receipt"]["operationId"])
+        .await
+        .unwrap();
+    assert_eq!(recent().await, 0);
+    assert!(json!(phone.catalog().await)["agent_spawn"]["failed_starts"].is_null());
+    state.phone_hub.shutdown().await;
+}
+
 /// A failed start could not be removed: nothing but its own retry took it (#3532).
 #[tokio::test]
 async fn a_start_that_never_ran_is_discarded_once_and_keeps_its_note_and_worktree() {

@@ -35,7 +35,7 @@ import { type HeldAccounts, type HostAccount, type Holder, heldRowKey, type List
 import { type Arrangements, arrangementsOf } from "./hostArrangement";
 import { hostListing, type HostListing } from "./hostListing";
 import { agentPlace, writablePlace } from "./personalPlaces";
-import type { HubLayout, HubPlacement, HubProbeSession } from "./ipc";
+import type { HubLayout, HubPlacement, HubProbe, HubProbeSession } from "./ipc";
 import type { HubFolderQuestion } from "./folderQuestionWire";
 import type { HubKeyAsk } from "./keyAskWire";
 import type { AgentKind, RunState } from "./sessionRows";
@@ -290,7 +290,7 @@ function fromSource(
 
 /** 이 함수가 읽는 만큼의 허브 조회 결과. */
 export interface HubSessions extends ListedBoxes {
-  readonly agentSpawn?: { version: 1; capabilities: string[] };
+  readonly agentSpawn?: HubProbe["agent_spawn"];
   readonly hubId: string;
   readonly hubLabel: string;
   readonly reachable: boolean;

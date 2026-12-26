@@ -4,6 +4,7 @@ import { pushSyncNote, type PushSyncState } from "./pushNotifications";
 import { createAlertTaps } from "./alertTaps";
 import { syncAlertActions } from "./pushActivation";
 import { conversationOf, loadLastConversation, type LastConversation, saveLastConversation, sameConversation, shownConversation } from "./lastConversation";
+import { showRemoval } from "./workFailedStart";
 import { projectWork, type WorkSearch, workItems } from "./workList";
 import { createIncomingBanner } from "./incomingBanner";
 import { countListBack } from "./listBack";
@@ -63,7 +64,7 @@ import {
 } from "./accountSwitch";
 import { type AccountSheetStage, renderAccountSheet } from "./accountSwitchView";
 import { type AgentSettingAction, agentSettingActions, agentSettingMenuItem, executeAgentSetting } from "./agentSettings";
-import { type RemovableAgent, type RemoveConfirmState, createAgentRemover, removeAgentMenuItem, renderRemoveAgentConfirm } from "./agentRemove";
+import { type RemoveConfirmState, createAgentRemover, removeAgentMenuItem } from "./agentRemove";
 import { describePairingError, pairedNotice } from "./pairingCopy";
 import { forgetEverything } from "./phoneForget";
 import {
@@ -530,6 +531,7 @@ interface State {
    * that left the listing takes its sheet with it.
    */
   rowInfo?: RowInfo;
+  failedStartKey?: string;
   /**
    * The account sheet over one session row (#287). Held by session id like
    * `rowInfo`, but it keeps its own title: the switch it sends may replace the
@@ -1060,7 +1062,7 @@ export function startApp(root: HTMLElement): () => void {
 
   const listBeside = () => Boolean(view.querySelector(".workspace__list")?.getClientRects().length);
   const homeVisible = () => (state.screen.kind === "home" || state.screen.kind === "sessions" || listBeside()) && !state.computersSheet &&
-    !state.rowMenu && !state.rowInfo && !state.accountSheet && !state.removeConfirm && !state.workSearch && !state.opening &&
+    !state.rowMenu && !state.rowInfo && !state.failedStartKey && !state.accountSheet && !state.removeConfirm && !state.workSearch && !state.opening &&
     document.visibilityState !== "hidden";
   /**
    * Put what home lists into the state and redraw the list where it shows. A
@@ -1505,10 +1507,9 @@ export function startApp(root: HTMLElement): () => void {
         if (sheet) view.append(sheet);
       }
     }
-    if (state.removeConfirm) {
-      const target = state.removeConfirm;
-      const cancel = nativeBack.bind(() => { if (!state.removeConfirm?.busy) setState({ removeConfirm: undefined }); });
-      view.append(renderRemoveAgentConfirm(target, { cancel, confirm: () => removeAgent(target) }));
+    if (state.removeConfirm || state.failedStartKey) {
+      showRemoval(view, state, setState, nativeBack.bind, remover,
+        () => workItems(projectWork(homeListing()).list).find((row) => row.key === state.failedStartKey)?.failedStart);
     }
     if (state.workSearch && (state.screen.kind === "home" || state.screen.kind === "sessions"))
       nativeBack.bind(() => setState({ workSearch: undefined }));
@@ -2286,11 +2287,6 @@ export function startApp(root: HTMLElement): () => void {
       setState({ removeConfirm: undefined, ...(removed && shown ? { screen: { kind: "home" } } : {}) });
     },
   });
-  const removeAgent = (target: RemovableAgent) => {
-    if (state.removeConfirm?.busy) return;
-    setState({ removeConfirm: { ...target, busy: true } });
-    void remover.remove(target);
-  };
 
   /** Remember why this session's attach was refused, for its info sheet. */
   function noteAttachFailure(sessionId: string, detail: string | undefined): void {
@@ -2395,6 +2391,7 @@ export function startApp(root: HTMLElement): () => void {
         typed: (workSearch) => writeState({ workSearch }),
         refresh: () => void census(), finishAt: sessionCensus.finishAt,
         hold: (row, anchor) => setState({ rowMenu: { sessionId: row.sessionId, anchor } }),
+        openFailedStart: (failedStartKey) => setState({ failedStartKey, banner: undefined }),
         info: (row) => setState({ rowInfo: { sessionId: row.sessionId } }),
         answerApproval: (card, choice) => void answerHomeCard(card, choice), answerQuestion: (card, option) => void answerHomeCard(card, { option }), answerChat: (card, id, answer) => void home.answerChat(card, id, answer), answerKey: asks.keys.answer, answerFolder: asks.folders.answer,
         openLink: (url) => void openLink(url),
@@ -2423,7 +2420,7 @@ export function startApp(root: HTMLElement): () => void {
       if (state.screen.kind === "new") newAgent.release();
       setState({
         screen: { kind: "home" }, workSearch: undefined, panel: "none", armed: undefined, banner: undefined,
-        computersSheet: false, rowMenu: undefined, rowInfo: undefined, accountSheet: undefined,
+        computersSheet: false, rowMenu: undefined, rowInfo: undefined, failedStartKey: undefined, accountSheet: undefined,
         removeConfirm: state.removeConfirm?.busy ? state.removeConfirm : undefined,
       });
     }),

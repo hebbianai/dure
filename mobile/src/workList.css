@@ -374,6 +374,14 @@
   -webkit-line-clamp: 2;
 }
 
+.work-row--failed-start .work-row__words {
+  display: block;
+}
+
+.failed-start .pair-button[data-remove] {
+  color: var(--destructive);
+}
+
 /* The desktop Work row's unread mark (#2970): a dot, a number past one, in
    the colour of what waits for the person, at the line's end. */
 .work-row__unread {

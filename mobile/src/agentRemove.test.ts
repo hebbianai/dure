@@ -111,6 +111,17 @@ describe("createAgentRemover", () => {
     expect(confirm).toHaveBeenCalledTimes(2);
   });
 
+  it("binds a lost failed-start removal to that start across retries and owner checks", async () => {
+    const { confirm, remover } = setUp();
+    const { hubId, agentId, title } = target;
+    const failed = { hubId, agentId, title, startFailedAtMs: 123 };
+    sent.mockRejectedValueOnce(new Error("lost")).mockResolvedValue(removed);
+    await remover.remove(failed);
+    await remover.remove(failed);
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(presses()).toEqual(["start:123:press-1", "start:123:press-1"]);
+  });
+
   it("makes a new press after a refusal, and for another agent", async () => {
     const { remover } = setUp("passed", false);
     sent.mockResolvedValueOnce(refused("source_retained")).mockRejectedValueOnce(new Error("lost")).mockResolvedValue(removed);

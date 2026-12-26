@@ -431,6 +431,11 @@ async fn a_launched_run_whose_first_prompt_failed_is_linked_to_its_parent() {
     for next in &launched_events(&unlaunched)[..4] {
         store.append_agent_spawn_event(next).await.unwrap();
     }
+    let failed = || store.list_agent_spawn_receipts(None, AgentSpawnListing::FailedStarts);
+    assert!(
+        failed().await.unwrap().is_empty(),
+        "a slow launch and failed prompts are not failed starts"
+    );
     let failure = AgentSpawnJournalEventBodyV1::StageFailed {
         stage: AgentSpawnStageV1::RuntimeLaunch,
         attempt: 1,
@@ -442,6 +447,9 @@ async fn a_launched_run_whose_first_prompt_failed_is_linked_to_its_parent() {
         .append_agent_spawn_event(&event(&unlaunched, 5, failure))
         .await
         .unwrap();
+    let starts = failed().await.unwrap();
+    assert_eq!(starts.len(), 1);
+    assert_eq!(starts[0].operation_id, unlaunched.operation_id);
     assert_eq!(
         store
             .parent_linked_agent_spawn_operations(None, 16)

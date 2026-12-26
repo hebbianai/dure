@@ -3,6 +3,17 @@ import { keptNote, startSettled } from "@/lib/work/startOutcome";
 
 export const NEW_CAPABILITY = "agent_spawn.start.v1";
 export const NEW_DRAFT_KEY = "dure.phone.new.v1";
+/** A Run the backend could not start, with no session to attach to. */
+export interface HubFailedStart {
+	agentId: string;
+	name: string;
+	projectName?: string;
+	providerId: string;
+	startFailedAtMs: number;
+	stage: "runtime_launch" | "structured_launch" | "worktree";
+	reason?: string;
+}
+
 /** The provider New last started an agent with, by computer. */
 const NEW_PROVIDERS_KEY = "dure.phone.new.providers.v1";
 const NEW_REQUEST_LIMIT = 256 * 1024;

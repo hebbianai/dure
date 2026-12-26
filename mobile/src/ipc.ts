@@ -1,4 +1,4 @@
-import type { NewAnswer, NewInput, NewOffer, NewResult } from "./newAgent";
+import type { HubFailedStart, NewAnswer, NewInput, NewOffer, NewResult } from "./newAgent";
 import type { SessionPresentation } from "@/lib/hub/sessionPresentation";
 import type { HubAgentSetting, HubAgentSettingRefusal } from "@/lib/hub/agentSettingWire";
 import { Channel } from "@tauri-apps/api/core";
@@ -86,7 +86,7 @@ export interface HubOfferPreview extends Pick<HubRow, "box_label" | "endpoint" |
 
 /** 허브 하나에 붙어 본 결과. `hub_probe`와 `hub_open`이 같은 모양을 돌려준다. */
 export interface HubProbe extends ListedBoxes {
-  agent_spawn?: { version: 1; capabilities: string[] };
+  agent_spawn?: { version: 1; capabilities: string[]; failed_starts?: HubFailedStart[] };
   /** `HubRow.id`와 같은 값(인증서 지문). 방금 저장된 줄을 목록에서 찾는 열쇠다. */
   id: string;
   box_label: string;

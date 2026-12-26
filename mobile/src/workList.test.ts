@@ -144,6 +144,33 @@ const grouped = (list: WorkList) =>
 /** The rows under the groups' headings, in the list's order. */
 const inGroups = (list: WorkList) => list.groups.flatMap((group) => group.items);
 
+describe("failed starts in Work", () => {
+	const start = { agentId: "agent-a", name: "Notes", providerId: "codex", projectName: "Atlas",
+		startFailedAtMs: now - 1440 * MINUTE, stage: "runtime_launch" as const };
+	const laptop = { ...hub("a", "Alpha Mac", []), agentSpawn: { version: 1 as const, capabilities: [],
+		failed_starts: [start, start] } };
+	it("joins New's note once and keeps the failure above Finished even without a note", () => {
+		const note = said("a", "Alpha Mac", [talk("a", 1440, "First note", { mine: true })]);
+		for (const sources of [[], [note]]) {
+			const list = listOf(model([laptop], sources));
+			expect(names(list.top)).toEqual(["Notes"]);
+			expect(list.waiting).toBe(1);
+			expect(list.groups).toEqual([]);
+			expect(workItems(list)).toHaveLength(1);
+			expect(workItemOpens(list.top[0])).toBeUndefined();
+			expect(names(searchWork(list, { query: "atlas" }))).toEqual(["Notes"]);
+		}
+	});
+	it("lets a real session win and forgets the failure on the next list", () => {
+		const running = { ...laptop, sessions: [agent("a", "working")] };
+		const resumed = { ...laptop, sessions: [agent("a", "error", { patch: { presentation: { restingSinceMs: now } } })] };
+		expect(names(workItems(listOf(model([running]))))).toEqual(["Agent a"]);
+		expect(workItems(listOf(model([resumed])))[0].view?.restingSinceMs).toBe(now);
+		expect(names(workItems(listOf(model([laptop]))))).toEqual(["Notes"]);
+		expect(workItems(listOf(model([hub("a", "Alpha Mac", [])])))).toEqual([]);
+	});
+});
+
 describe("the Work list's order", () => {
 	it("keeps both pins at a tied position and all unranked pins in their prior order", () => {
 		const list = listOf(model([hub("alpha", "Alpha Mac", [

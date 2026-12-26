@@ -177,6 +177,8 @@ pub(crate) async fn append_event(
 #[derive(Clone, Copy, Debug)]
 pub enum AgentSpawnListing<'a> {
     All,
+    /// Before launch completed, with no runtime selection.
+    FailedStarts,
     /// Runs whose operation ID, Agent ID or name equals this selector, or whose
     /// Agent somebody gave that name.
     Selected(&'a str),

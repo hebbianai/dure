@@ -86,6 +86,14 @@ pub(crate) async fn page_on(
     let after = after.map_or("", OperationIdV1::as_str);
     let query = match listing {
         AgentSpawnListing::All => sqlx::query_scalar(ALL).bind(after),
+        AgentSpawnListing::FailedStarts => sqlx::query_scalar(
+            "SELECT operation_id FROM agent_spawn_receipts
+             WHERE operation_id > ?1 AND state = 'retry_required'
+               AND json_valid(receipt_json) AND json_extract(receipt_json, '$.recovery.stage')
+                   IN ('worktree', 'runtime_launch', 'structured_launch')
+               AND NOT EXISTS (SELECT 1 FROM agent_runtime_selections WHERE agent_id = planned_agent_id)
+             ORDER BY operation_id LIMIT 65",
+        ).bind(after),
         AgentSpawnListing::Selected(selector) => {
             let mut agents = crate::agent_names::agents_called_on(connection, selector).await?;
             agents.push(selector.to_owned());

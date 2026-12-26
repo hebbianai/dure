@@ -123,6 +123,24 @@ pub(super) async fn serve(
                 }
                 if let Answer::Recent(page) = answer {
                     personal_direct::name_parties(state, &opened, page).await?;
+                    // A discarded start keeps its note for history. It must
+                    // not reappear as a writable conversation on the phone.
+                    if personal && given.is_some() {
+                        for index in (0..page.items.len()).rev() {
+                            let party = page.items[index].with.first();
+                            if let Some(agent) = party
+                                .filter(|p| p.here == Some(false))
+                                .and_then(|p| p.agent_id.as_ref())
+                                && let Ok(id) = AgentIdV1::new(agent.as_str())
+                                && let Ok(Some(run)) =
+                                    state.store.agent_spawn_receipt_by_agent_id(&id).await
+                                && run.terminal_code.as_deref()
+                                    == Some(crate::agent_spawn_discard::DISCARDED)
+                            {
+                                page.items.remove(index);
+                            }
+                        }
+                    }
                     if personal {
                         super::personal_delivery::annotate_recent(state, &opened, page).await?;
                     }

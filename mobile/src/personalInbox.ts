@@ -44,6 +44,8 @@ type Heard = "nothing" | "listed" | "lost";
 interface Entry {
 	label: string;
 	heard: Heard;
+	/** In memory only. A discarded Run can leave its first note unchanged. */
+	failedStarts?: string[];
 	/** It couldn't be reached last time, so what is kept of it may be old. */
 	away: boolean;
 	/** Reads that failed in a row. */
@@ -317,6 +319,12 @@ export function createPersonalInbox(options: {
 				serving.add(id);
 				const entry = entries.get(id) ?? enter(id, label);
 				entry.label = label;
+				if (hub?.reachable && id === hubId) {
+					const starts = hub.agentSpawn?.failed_starts?.map((start) => start.agentId);
+					const gone = entry.failedStarts?.some((agent) => !starts?.includes(agent));
+					entry.failedStarts = starts;
+					if (gone) read(id, entry);
+				}
 				if (entry.none !== undefined && now() - entry.none >= ASKED_AGAIN_MS) {
 					entry.none = now();
 					read(id, entry);

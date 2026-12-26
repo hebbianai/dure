@@ -39,6 +39,7 @@ import { messageWaitsOn, needsPersonOnWork } from "@/lib/work/workNeedsPerson";
 import { collectActiveLeadKeys, isFinishedWorkRow, quietAt, type WorkFinishFacts } from "@/lib/work/finishedAgents";
 import { leadsFirst, noChoices, organizeWorkRows, type WorkListChoices, type WorkRowProject } from "@/lib/work/workSections";
 import { opensFromWork, type UnifiedSource } from "./allSessions";
+import type { HubFailedStart } from "./newAgent";
 import type { CensusModel } from "./censusView";
 import { type FolderCard, folderCards } from "./homeFolderQuestion";
 import { type KeyAskCard, keyAskCards } from "./homeKeyAsk";
@@ -80,12 +81,19 @@ export function quietWorkRows<R extends WorkConversationRow>(
 	return { finished, nextFinish };
 }
 
+export interface FailedStart extends HubFailedStart {
+	readonly hubId: string;
+	readonly computer: string;
+	readonly reachable: boolean;
+}
+
 /** One row of the list. */
 export interface WorkItem {
 	/** Names the row while its agent comes or goes. */
 	readonly key: string;
 	/** Its agent as home lists it, when it does. */
 	readonly view?: HomeRow;
+	readonly failedStart?: FailedStart;
 	/** Its conversation with the person, when the agent said something. */
 	readonly talk?: RecentListRow;
 	/** What its agent asks the person, or why it stopped, when its computer
@@ -163,6 +171,7 @@ type WorkRow = WorkConversationRow<WorkAgent, ListDirect>;
 
 function workList(
 	rows: readonly HomeRow[],
+	hubs: CensusModel["hubs"],
 	said: readonly RecentSource[],
 	cards: readonly NeedsYouCard[],
 	{ first, now = Date.now() }: WorkListOptions,
@@ -221,7 +230,21 @@ function workList(
 			...(notSent?.has(talk.key) ? { notSent: true } : {}),
 		};
 	});
-	const list = workConversationList(agents, directs);
+	// Use the desktop's join for New's first note and starts without one.
+	const starts = new Map<string, { child: NonNullable<WorkRow["child"]>; sinceMs: number; failed: FailedStart }>();
+	for (const { hubId, hubLabel, reachable, agentSpawn } of hubs) {
+		const profile = accountId(hubId, held);
+		for (const start of agentSpawn?.failed_starts ?? []) {
+			const key = agentKey(profile, start.agentId);
+			if (ids.has(key) || starts.get(key)?.failed.reachable) continue;
+			starts.set(key, {
+				child: { profile, agentId: start.agentId, name: start.name },
+				sinceMs: start.startFailedAtMs,
+				failed: { ...start, hubId, computer: hubLabel, reachable },
+			});
+		}
+	}
+	const list = workConversationList(agents, directs, undefined, starts);
 	const shown = new Set<string>();
 	const keys = new Set<string>();
 	const itemOf = new Map<WorkRow, WorkItem>();
@@ -230,6 +253,11 @@ function workList(
 	for (const row of list.rows) {
 		const { agent, direct } = row;
 		const view = agent?.view;
+		const failedStart = starts.get(row.key)?.failed;
+		if (failedStart) {
+			itemOf.set(row, { key: row.key, failedStart, waits: true, pinned: false, atMs: failedStart.startFailedAtMs });
+			continue;
+		}
 		const talk = direct && talks.get(direct.key);
 		// A lifecycle alone can look idle. A request for a lead and a
 		// recovering error also wear a waiting mark on the phone.
@@ -319,6 +347,7 @@ function item(
 /** What a row calls its agent: home's title for it, else the name its
  * conversation gives it. Undefined when neither says. */
 export function workItemName(item: WorkItem): string | undefined {
+	if (item.failedStart) return item.failedStart.name;
 	if (item.view) return item.view.row.title;
 	const party = item.talk && recentAgent(item.talk.row);
 	return party?.name ?? party?.agentId;
@@ -376,6 +405,7 @@ export type WorkItemAway = Exclude<RowAgentNow, { kind: "responding" }>;
 
 /** The paired computer whose list or conversations hold the row. */
 export function workItemComputer(item: WorkItem): string | undefined {
+	if (item.failedStart) return item.failedStart.computer;
 	const view = item.view;
 	if (view) {
 		const source = view.row.source;
@@ -456,7 +486,7 @@ export function searchWork(list: WorkList, search: WorkSearch): readonly WorkIte
 	return workItems(list).filter((item) => {
 		if (!inScope(item, search.scope)) return false;
 		if (words.length === 0) return true;
-		const haystack = [workItemName(item), workItemWords(item), item.view?.projectName]
+		const haystack = [workItemName(item), workItemWords(item), item.view?.projectName ?? item.failedStart?.projectName]
 			.filter(Boolean)
 			.join("\n")
 			.toLocaleLowerCase();
@@ -501,7 +531,7 @@ export function projectWork(
 	const { rows } = homeRows(model);
 	return {
 		rows,
-		list: workList(rows, model.said ?? [], openRequests(rows, model.chatPending, model.chatFailures), options, model.notSent, model.held?.hubs),
+		list: workList(rows, model.hubs, model.said ?? [], openRequests(rows, model.chatPending, model.chatFailures), options, model.notSent, model.held?.hubs),
 		keys: keyAskCards(model.hubs),
 		folders: folderCards(model.hubs),
 	};

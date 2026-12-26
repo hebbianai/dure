@@ -57,6 +57,7 @@ import {
 	waitsInline,
 	waitsOnApproval,
 } from "./workWaits";
+import { startPlace, startWords } from "./workFailedStart";
 import "./workList.css";
 
 export interface WorkRowsModel {
@@ -80,6 +81,7 @@ export interface WorkRowsModel {
 export type CurrentConversation = LastConversation;
 
 export interface WorkRowsActions extends WaitActions {
+	readonly openFailedStart?: (key: string) => void;
 	readonly openTalk?: (talk: NonNullable<WorkItem["talk"]>) => void;
 	/** The person folded a group, or opened it again. */
 	readonly fold?: (key: string, folded: boolean) => void;
@@ -99,9 +101,9 @@ function lead(item: WorkItem, opening: boolean, namesState = false): HTMLElement
 		return mark;
 	}
 	mark.append(
-		view ? providerGlyph(view.provider ?? view.row.source.session.provider_id) : glyph(iconMessage, 16),
+		item.failedStart ? providerGlyph(item.failedStart.providerId) : view ? providerGlyph(view.provider ?? view.row.source.session.provider_id) : glyph(iconMessage, 16),
 	);
-	const state = view && !item.waits ? workRowState(view) : undefined;
+	const state = item.failedStart ? "error" : view && !item.waits ? workRowState(view) : undefined;
 	if (state && AGENT_STATUS_MARK[state].onGlyph) {
 		// Where the row's words name the state, the mark is not named again.
 		const badge = agentDot(state, { decorative: namesState });
@@ -191,6 +193,7 @@ function limitSaid(item: WorkItem, card: NeedsYouCard, now: number): boolean {
  * says it (#3407): that its agent isn't running, exited unexpectedly or
  * can't be reached, where that changes what the person should expect. */
 function said(item: WorkItem, away: WorkItemAway | undefined, now: number): Said | undefined {
+	if (item.failedStart) return { text: startWords(item.failedStart), namesState: true };
 	if (away?.inPlace) return { text: awayWords(away), namesState: true };
 	if (item.talk && workItemWorks(item)) return { text: t(AGENT_STATUS_MARK.working.labelKey) };
 	const newest = workItemWords(item);
@@ -226,6 +229,7 @@ function words(what: Said | undefined, state: readonly HTMLElement[]): HTMLEleme
 /** The way a press on the row goes, or none: an exited agent's row shows its
  * session's details. */
 function press(item: WorkItem, actions: WorkRowsActions): (() => void) | undefined {
+	if (item.failedStart) return () => actions.openFailedStart?.(item.key);
 	const opens = workItemOpens(item);
 	if (opens && "talk" in opens) {
 		const openTalk = actions.openTalk;
@@ -284,6 +288,10 @@ function renderRow(item: WorkItem, model: WorkRowsModel, actions: WorkRowsAction
 	const when = time(item, model.now);
 	if (when) head.append(when);
 	body.append(head);
+	if (item.failedStart) {
+		item$.classList.add("work-row--failed-start");
+		body.append(element("span", "work-row__facts", startPlace(item.failedStart)));
+	}
 	const state = view ? rowStateWords(view, model.now, current, away?.messageWaits) : { fields: [], namesState: false };
 	// Two rows of one name on two computers each say which, unless the time
 	// already names the server.
@@ -315,7 +323,7 @@ function renderRow(item: WorkItem, model: WorkRowsModel, actions: WorkRowsAction
 	if (line || waits) {
 		const sub = element("span", "work-row__sub");
 		if (line) sub.append(line);
-		if (waits) sub.append(unreadMark(item));
+		if (waits && !item.failedStart) sub.append(unreadMark(item));
 		body.append(sub);
 	}
 	const namesState =

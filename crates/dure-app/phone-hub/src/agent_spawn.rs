@@ -10,6 +10,9 @@ use std::time::Duration;
 
 pub trait AgentSpawnBackend: Send + Sync {
     fn offered(&self) -> bool;
+    fn failed_starts(&self, _within: Duration) -> Vec<dure_hub_protocol::agent_spawn::FailedStart> {
+        Vec::new()
+    }
     fn request(
         &self,
         ask: Ask,

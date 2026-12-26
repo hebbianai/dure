@@ -14,14 +14,79 @@ pub const MAX_CHOICES: usize = 128;
 pub struct AgentSpawnCapability {
     pub version: u16,
     pub capabilities: Vec<String>,
+    /// Runs with no session to carry a presentation. Older phones ignore
+    /// these rows and never offer to open a nonexistent terminal or chat.
+    #[serde(
+        default,
+        deserialize_with = "frame::readable_entries",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub failed_starts: Vec<FailedStart>,
 }
 impl AgentSpawnCapability {
     pub fn served() -> Self {
         Self {
             version: 1,
             capabilities: vec![CAPABILITY.into()],
+            failed_starts: Vec::new(),
         }
     }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct FailedStart {
+    pub agent_id: String,
+    pub name: String,
+    pub provider_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_name: Option<String>,
+    #[serde(deserialize_with = "failure_time")]
+    pub start_failed_at_ms: u64,
+    pub stage: StartStage,
+    #[serde(
+        default,
+        deserialize_with = "known_reason",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub reason: Option<StartReason>,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum StartStage {
+    Worktree,
+    RuntimeLaunch,
+    StructuredLaunch,
+}
+
+/// Only codes the desktop can word without evidence from the Run.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum StartReason {
+    AgentRuntimeWorkspaceUnavailable,
+    AgentSpawnNativeBindingFailed,
+    AgentSpawnRuntimeSelectionFailed,
+    ManagedProviderCredentialUnavailable,
+    ManagedProviderCredentialStale,
+    CodexAppServerCredentialUnavailable,
+    CodexAppServerCredentialStale,
+    ClaudeConversationCredentialUnavailable,
+    ClaudeConversationCredentialStale,
+    WorkspaceGitTimeout,
+    WorkspaceProjectRootInvalid,
+    WorkspaceRepositoryUnavailable,
+    WorkspaceBranchAlreadyCheckedOut,
+    WorktreeGitFailed,
+}
+
+fn known_reason<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<StartReason>, D::Error> {
+    Ok(serde_json::from_value(Value::deserialize(d)?).ok())
+}
+
+fn failure_time<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u64, D::Error> {
+    crate::catalog::settled_message_time(d)?
+        .ok_or_else(|| serde::de::Error::custom("invalid failure time"))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

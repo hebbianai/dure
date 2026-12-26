@@ -22,6 +22,8 @@
 import "../src/styles.css";
 import "./device.css";
 import { type RecentSource, recentKey } from "@/lib/team/recentConversations";
+import { renderRemoveAgentConfirm } from "../src/agentRemove";
+import { renderFailedStart } from "../src/workFailedStart";
 import { renderAgentChatScreen } from "../src/agentChatView";
 import { endLine } from "../src/secretEnds";
 import { type CensusActions, type CensusModel, renderHomeScreen } from "../src/censusView";
@@ -43,6 +45,7 @@ applyQaLanguage(query);
 watchTextSize();
 const ko = document.documentElement.lang === "ko";
 const scene = query.get("scene") ?? "list";
+const failed = scene === "failed" || scene === "failed-open" || scene === "failed-remove";
 /** The conversation alone, with no list: open, or with a card over it (a question, or a plain message). */
 const alone = scene === "open" || scene === "incoming" || scene === "incoming-plain";
 const now = Date.now();
@@ -93,6 +96,13 @@ const sheet = sheetComputers({
 const open = { talk: recentKey(OPEN_TALK.hub, OPEN_TALK.conversation) };
 let model: CensusModel = {
 	...fixture,
+	...(failed ? { hubs: fixture.hubs.map((hub) => hub.hubId !== "laptop" ? hub : {
+		...hub,
+		agentSpawn: { version: 1 as const, capabilities: ["agent_spawn.start.v1"], failed_starts: [{
+			agentId: "notes", name: "release-draft", providerId: "codex", projectName: "Atlas",
+			stage: "runtime_launch" as const, startFailedAtMs: now - MINUTE, reason: "agent_runtime_workspace_unavailable",
+		}] },
+	}) } : {}),
 	...(scene === "servers" ? { said: [...(fixture.said ?? []), ...servers] } : {}),
 	...(scene === "first" || scene === "asks" ? {} : { current: { talk: recentKey(OPEN_TALK.hub, OPEN_TALK.conversation) } }),
 	...(scene === "search"
@@ -223,7 +233,7 @@ function draw(): void {
 		root.replaceChildren(view);
 		return;
 	}
-	const under = scene !== "first" && scene !== "asks";
+	const under = !failed && scene !== "first" && scene !== "asks";
 	const workspace = element("div", under ? "workspace workspace--drawer" : "workspace");
 	const sidebar = element("aside", "workspace__list");
 	sidebar.append(renderHomeScreen(model, actions));
@@ -243,6 +253,15 @@ function draw(): void {
 		workspace.append(parts.peek);
 	}
 	view.append(workspace);
+	if (scene === "failed-open" || scene === "failed-remove") {
+		const start = projectWork(model).list.top.find((row) => row.failedStart)?.failedStart;
+		if (!start) throw new Error("Missing failed start");
+		const sheet = renderFailedStart(start, () => {}, (target) => {
+			sheet.replaceWith(renderRemoveAgentConfirm(target, { cancel: () => {}, confirm: () => {} }));
+		});
+		view.append(sheet);
+		if (scene === "failed-remove") sheet.querySelector<HTMLButtonElement>("[data-remove]")!.click();
+	}
 	if (scene === "computers") view.append(renderComputersSheet(sheet, { dismiss: () => {}, pair: () => {}, addHost: () => {} }, now));
 	root.replaceChildren(view);
 }

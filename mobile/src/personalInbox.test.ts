@@ -124,6 +124,18 @@ describe("personalInbox", () => {
 		expect(shown()).toBe(time + 300);
 	});
 
+	it("rechecks a kept note when the computer stops listing its failed start", async () => {
+		await listen();
+		const failed = hub({ agentSpawn: { version: 1, capabilities: [], failed_starts: [{
+			agentId: "a", providerId: "codex", name: "Notes", startFailedAtMs: 45, stage: "structured_launch",
+		}] } });
+		inbox.observe([LAPTOP], { [LAPTOP.id]: failed }, {});
+		query.mockResolvedValue(said());
+		inbox.observe([LAPTOP], { [LAPTOP.id]: hub() }, {});
+		await settle();
+		expect(texts(inbox)).toEqual([]);
+	});
+
 	it("reads as the watch is taken and whenever something was said", async () => {
 		await listen();
 		expect(query).toHaveBeenCalledWith(LAPTOP.id, { read: "recent", kinds: ["dm"], limit: 50 });

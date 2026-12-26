@@ -9,6 +9,7 @@ import { currentLanguage, t } from "./i18n";
 import { AGENT_STATUS_MARK } from "@/lib/agents/agentStatusMark";
 import type { ConversationEntry } from "./conversationEntryWire";
 import type { HubProbeSession, SessionResolution } from "./ipc";
+import type { HubFailedStart } from "./newAgent";
 import { answered, newOffer, newResult } from "../qa/newAgentFixture";
 import type { RemoteSession } from "./sessions";
 import { HELP_URL, privacyPolicyUrl } from "./openExternal";
@@ -43,6 +44,7 @@ let catalogLagsAgentSetting = false;
 let lateCatalog: (() => void) | undefined;
 let hubCatalogSessions: HubProbeSession[] | undefined;
 let hubNewOffered = false;
+let failedStarts: HubFailedStart[] = [];
 /** What the server answers `ssh_conversation_transcript` with: a failure, or the default transcript. */
 let sshTranscriptError: unknown;
 /** The person's message the server's transcript starts with. */
@@ -607,6 +609,7 @@ vi.mock("@tauri-apps/api/core", () => ({
           return Promise.resolve({ removed: false, detail: null, code });
         }
         const { agentId } = args.input as { agentId: string; actionId: string };
+        failedStarts = failedStarts.filter((start) => start.agentId !== agentId);
         hubCatalogSessions = hubCatalogSessions?.filter(
           (session) => session.presentation?.agentId !== agentId,
         );
@@ -818,7 +821,7 @@ function hubRow() {
 /** 허브에 붙어 받은 목록. 세션 하나는 살아 있고 하나는 끝나 있다. */
 function hubProbe() {
   return {
-    ...(hubNewOffered ? { agent_spawn: { version: 1, capabilities: ["agent_spawn.start.v1"] }, personal: true } : {}),
+    ...(hubNewOffered ? { agent_spawn: { version: 1, capabilities: ["agent_spawn.start.v1"], ...(failedStarts.length ? { failed_starts: failedStarts } : {}) }, personal: true } : {}),
     id: HUB_ID,
     box_label: "맥북",
     device_label: "내 폰",
@@ -1069,6 +1072,7 @@ async function openAllSessions(): Promise<HTMLElement> {
 beforeEach(() => {
   hubRows = [];
   hubNewOffered = false;
+  failedStarts = [];
   pushActivationChannel = undefined;
   launchTap = undefined;
   rejectNextAccountSwitch = false;
@@ -7703,6 +7707,39 @@ describe("세션 화면의 데스크탑 묶음", () => {
     return { root, row, pressRemove, press, removals };
   };
   const CONFIRM = ".confirm-dialog__button--confirm";
+
+  it("opens a failed start without a composer and keeps its reason until Remove succeeds", async () => {
+    saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, approvalBiometric: false });
+    pairedLaptop();
+    hubNewOffered = true;
+    hubCatalogSessions = [];
+    failedStarts = [{ agentId: "agent-dead-1", name: "broken-worker", projectName: "Atlas", providerId: "codex",
+      stage: "runtime_launch", reason: "agent_runtime_workspace_unavailable", startFailedAtMs: 123 }];
+    const { root, row, press, removals } = await openRemovable();
+    const before = removals().length;
+    for (const text of ["Atlas", "맥북", t("agents.startFailure.general"), t("agents.startFailure.folderGone")])
+      expect(row()?.textContent).toContain(text);
+    expect(row()?.querySelector(".session-row__badge")).toBeTruthy();
+    for (const refusal of ["remove_failed", undefined]) {
+      row()?.click();
+      await settle();
+      const sheet = root.querySelector(".failed-start");
+      expect(sheet?.textContent).toContain(t("agents.startFailure.general"));
+      expect(sheet?.textContent).toContain(t("agents.startFailure.folderGone"));
+      expect(sheet?.querySelector("input,textarea,[contenteditable]")).toBeNull();
+      refuseNextAgentRemove = refusal;
+      pick(root, ".failed-start button[data-remove]").click();
+      await settle();
+      expect(root.querySelector('[role="alertdialog"]')?.textContent).toContain(t("agentRemove.confirm.title", { name: "broken-worker" }));
+      await press(CONFIRM);
+      if (refusal) {
+        expect(row()?.textContent).toContain(t("agents.startFailure.folderGone"));
+        expect(root.textContent).toContain(t("agentRemove.refused.failed"));
+      }
+    }
+    expect(removals().slice(before)).toHaveLength(2);
+    expect(row()).toBeUndefined();
+  });
 
   it("removes an agent from the row menu after the confirmation", async () => {
     saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, approvalBiometric: false });

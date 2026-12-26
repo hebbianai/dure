@@ -1,8 +1,8 @@
 /**
  * Stopping and removing an agent from the phone (`RemoveAgentV1`).
  *
- * Offered only for rows where a reachable computer advertised
- * `presentation.removable === true`, so older computers are never asked.
+ * A reachable computer offers this for a removable session or a failed
+ * start. Only the latter carries the time of the failure.
  * The confirmation comes first, then the owner check every approval passes
  * (`approvalAnswers.ts`). The workspace, files and history stay.
  */
@@ -17,12 +17,14 @@ import { renderConfirmDialog } from "./confirmDialog";
 import { t } from "./i18n";
 import type { RowMenuItem } from "./sessionRowMenu";
 
-export interface RemovableAgent {
+export type RemovableAgent = {
   readonly hubId: string;
   readonly agentId: string;
-  readonly sessionId: string;
   readonly title: string;
-}
+} & (
+  | { readonly sessionId: string; readonly startFailedAtMs?: never }
+  | { readonly sessionId?: never; readonly startFailedAtMs: number }
+);
 
 export type RemoveConfirmState = RemovableAgent & { readonly busy?: boolean };
 
@@ -103,9 +105,11 @@ export function createAgentRemover(port: {
   let open: { readonly agent: string; readonly actionId: string } | undefined;
 
   return {
-    async remove({ hubId, agentId }) {
-      const agent = JSON.stringify([hubId, agentId]);
-      const actionId = open?.agent === agent ? open.actionId : port.newActionId();
+    async remove({ hubId, agentId, startFailedAtMs }) {
+      const agent = JSON.stringify([hubId, agentId, startFailedAtMs]);
+      // A late confirmation for a failed start must never stop a live session.
+      const prefix = startFailedAtMs === undefined ? "" : `start:${startFailedAtMs}:`;
+      const actionId = open?.agent === agent ? open.actionId : prefix + port.newActionId();
       open = { agent, actionId };
       let answer: AgentRemoveOutcome | undefined;
       let refusal: string | undefined;

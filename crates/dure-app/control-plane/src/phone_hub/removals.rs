@@ -1,6 +1,7 @@
 //! Removing this backend's own agents for a paired phone (#3587).
 //!
-//! The same operation the desktop's Remove runs here, `agent_runtime.remove`:
+//! A failed start uses `agent_spawn.discard`. For agents that ran, use
+//! the same operation the desktop's Remove runs here, `agent_runtime.remove`:
 //! the same admission, journal and recovery, which keep the workspace, the
 //! worktree and the history. Only the record differs: it names the phone.
 
@@ -8,6 +9,8 @@ use super::chats::BackendChats;
 use crate::agent_runtime_close_apply::AgentRuntimeStopBodyV1;
 use crate::agent_runtime_remove_apply::{NOT_REMOVABLE, UNKNOWN_AGENT, apply_from};
 use crate::agent_runtime_stop_boundary::SOURCE_RETAINED_CODE;
+use crate::{BackendDispatchError, agent_spawn_discard};
+use dure_app::AgentSpawnJournalStore as _;
 use dure_app::{AGENT_RUNTIME_CLOSE_SCHEMA_VERSION_V1, AgentIdV1, AgentRuntimeRemovalRequesterV1};
 use dure_hub_protocol::agent_remove::{AgentRemoveRefusal, HubAgentRemoveResult};
 use dure_phone_hub::agent_remove::{AgentRemoval, AgentRemovals};
@@ -39,6 +42,49 @@ impl AgentRemovals for BackendChats {
         let Ok(agent_id) = AgentIdV1::new(removal.agent_id) else {
             return answer(Err(UNKNOWN_AGENT));
         };
+        // A failed-start press stays a discard even if a desktop retry has
+        // since succeeded. Never fall through to stopping that new runtime.
+        if let Some(press) = removal.action_id.strip_prefix("start:") {
+            let Some(at) = press
+                .split_once(':')
+                .and_then(|(at, _)| at.parse::<i64>().ok())
+            else {
+                return answer(Err(NOT_REMOVABLE));
+            };
+            let allowed = permission.clone();
+            let removed = self.run_full(
+                agent_spawn_discard::OPERATION,
+                within,
+                Asks::Writes(permission),
+                |state| async move {
+                    let _guard = state.agent_operations.acquire(&agent_id).await;
+                    let run = state
+                        .store
+                        .agent_spawn_receipt_by_agent_id(&agent_id)
+                        .await
+                        .map_err(|_| agent_spawn_discard::unreadable())?
+                        .ok_or_else(|| BackendDispatchError::terminal(UNKNOWN_AGENT))?;
+                    let discarded =
+                        run.terminal_code.as_deref() == Some(agent_spawn_discard::DISCARDED);
+                    if !allowed.holds()
+                        || run.plan.authority.backend_id != state.descriptor.backend_id
+                        || (!discarded
+                            && (run.updated_at_ms != at
+                                || super::new_agents::failed_stage(&run).is_none()))
+                    {
+                        return Err(BackendDispatchError::terminal(NOT_REMOVABLE));
+                    }
+                    agent_spawn_discard::discard_locked(&state, run, agent_spawn_discard::DISCARDED)
+                        .await
+                },
+            );
+            return answer(
+                removed
+                    .as_ref()
+                    .map(drop)
+                    .map_err(|error| error.code.as_str()),
+            );
+        }
         let requested_by = AgentRuntimeRemovalRequesterV1 {
             device_id: removal.device_id.to_owned(),
             device_label: removal.device_label.to_owned(),

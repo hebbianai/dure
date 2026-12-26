@@ -60,7 +60,17 @@ pub(crate) async fn discard_as(
     // A start holds this lock until its Run settles, so what is read below
     // is what the discard ends.
     let _guard = state.agent_operations.acquire(&agent_id).await;
-    let mut receipt = run(state, authority, operation_id).await?;
+    let receipt = run(state, authority, operation_id).await?;
+    discard_locked(state, receipt, reason).await
+}
+
+/// The caller read this backend's receipt under its agent operation lock.
+pub(crate) async fn discard_locked(
+    state: &ServiceState,
+    mut receipt: AgentSpawnJournalReceiptV1,
+    reason: &'static str,
+) -> Result<Value, BackendDispatchError> {
+    let agent_id = receipt.plan.agent_id.clone();
     if !matches!(
         read_locked(state, &agent_id).await?,
         AgentRuntimeObservedV1::Unmanaged
