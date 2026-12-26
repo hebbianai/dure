@@ -450,7 +450,7 @@ describe("what an agent in error stopped on (#4290)", () => {
 
 	it("keeps the card with why a message didn't go, and tries again as the same action", async () => {
 		const act = vi.fn<() => Promise<AgentChatActionAnswer>>().mockRejectedValueOnce(new Error("closed"));
-		act.mockResolvedValueOnce({ state: "uncertain" } as AgentChatActionAnswer);
+		act.mockResolvedValueOnce({ state: "unknown" });
 		let made = 0;
 		const { requests, card } = requestsOver(async () => failedTimeline(), act, () => `act-${(made += 1)}`);
 		requests.observe(cardsFor(failedSessions));
