@@ -17,6 +17,32 @@ interface ConversationPresentation {
 const presentations = new Map<string, ConversationPresentation>();
 const listeners = new Set<() => void>();
 let revision = 0;
+let batchDepth = 0;
+let batchDirty = false;
+
+function notify(): void {
+	if (batchDepth > 0) {
+		batchDirty = true;
+		return;
+	}
+	revision += 1;
+	for (const listener of listeners) listener();
+}
+
+/** Coalesce multiple presentation updates in one synchronous turn into a single
+ * revision increment and listener fan-out. */
+export function batchConversationPresentation(fn: () => void): void {
+	batchDepth += 1;
+	try {
+		fn();
+	} finally {
+		batchDepth -= 1;
+		if (batchDepth === 0 && batchDirty) {
+			batchDirty = false;
+			notify();
+		}
+	}
+}
 
 export function publishConversationTitle(
 	agentId: string,
@@ -28,8 +54,7 @@ export function publishConversationTitle(
 		...presentations.get(agentId),
 		title: normalized,
 	});
-	revision += 1;
-	for (const listener of listeners) listener();
+	notify();
 }
 
 export function conversationTitle(
@@ -45,8 +70,7 @@ export function publishConversationPlace(
 	const previous = presentations.get(agentId);
 	if (previous?.place === place) return;
 	presentations.set(agentId, { ...previous, place });
-	revision += 1;
-	for (const listener of listeners) listener();
+	notify();
 }
 
 export function conversationPlace(
@@ -89,8 +113,7 @@ export function publishConversationMetadata(
 	)
 		return;
 	presentations.set(agentId, next);
-	revision += 1;
-	for (const listener of listeners) listener();
+	notify();
 }
 
 export function conversationPrompt(
