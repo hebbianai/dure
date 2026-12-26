@@ -2348,3 +2348,214 @@ test("a prompt that reaches the host as Claude begins a turn by itself goes on i
 	assert.equal(fixture.state(), "waiting_for_input");
 	client.detach();
 });
+
+function pickingQueryFactory(taken, takes = () => true, answered = () => undefined) {
+	return async ({ terminal }) => ({
+		...passiveInteractionControls(),
+		async startTurn() {
+			return { stopReason: "end_turn" };
+		},
+		async takeTurnSettings(pick) {
+			if (pick.model === "claude-refused-1") throw agentSdkError("query_closed");
+			taken.push(pick);
+			await answered(pick);
+		},
+		takesTurnSettings: takes,
+		async close() {
+			terminal({ code: 0, signal: null });
+		},
+		async invalidate(reason) {
+			terminal({ reason });
+		},
+	});
+}
+
+test("a live Query takes a pick of its model and effort and is bound as its selection says", async () => {
+	const taken = [];
+	let takes = true;
+	const host = createSharedClaudeSdkHost({
+		hostGeneration: "host-turn-settings-1",
+		createQuery: pickingQueryFactory(taken, () => takes),
+	});
+	const client = attach(host, "client-turn-settings-1");
+	const prepared = { ...binding(700), effort: "high", model: "claude-sonnet-4-6" };
+	const picked = { effort: "max", model: "claude-opus-4-6" };
+	await client.bind(prepared);
+	assert.equal(client.snapshot().queries[0].takesTurnSettings, true);
+
+	assert.deepEqual(await client.takeTurnSettings(prepared.identity, picked), picked);
+	assert.deepEqual(taken, [picked]);
+	// A bind of this Query is compared with its selection now.
+	await client.bind({ ...prepared, ...picked });
+	await assert.rejects(client.bind(prepared), /runtime_generation_conflict/u);
+	// The same pick again is handed to the session's controller too, which
+	// knows whether the session has answered for it.
+	await client.takeTurnSettings(prepared.identity, picked);
+	assert.deepEqual(taken, [picked, picked]);
+
+	// Leaving the model or the effort for the provider's default is no pick
+	// that a running session takes.
+	await assert.rejects(
+		client.takeTurnSettings(prepared.identity, { effort: "max" }),
+		/dure_claude_sdk_host_turn_settings_unsupported/u,
+	);
+	await assert.rejects(
+		client.takeTurnSettings(prepared.identity, { model: "claude-opus-4-6" }),
+		/turn_settings_unsupported/u,
+	);
+	await assert.rejects(
+		client.takeTurnSettings(prepared.identity, { effort: "max", model: "not a model" }),
+		/model_invalid/u,
+	);
+	await assert.rejects(client.takeTurnSettings(prepared.identity, null), /turn_settings_invalid/u);
+	await assert.rejects(
+		client.takeTurnSettings(identity(701), picked),
+		/stale_query_identity/u,
+	);
+	assert.equal(taken.length, 2);
+	await client.bind({ ...prepared, ...picked });
+
+	// A pick the session does not take is the Query's selection all the
+	// same: its controller tells the session again, and a bind is compared
+	// with the selection.
+	const refused = { effort: "max", model: "claude-refused-1" };
+	await assert.rejects(client.takeTurnSettings(prepared.identity, refused), /query_closed/u);
+	await client.bind({ ...prepared, ...refused });
+	await assert.rejects(client.bind({ ...prepared, ...picked }), /runtime_generation_conflict/u);
+	await client.takeTurnSettings(prepared.identity, { effort: "low", model: "claude-opus-4-6" });
+	assert.deepEqual(taken.at(-1), { effort: "low", model: "claude-opus-4-6" });
+
+	takes = false;
+	assert.equal(client.snapshot().queries[0].takesTurnSettings, false);
+	client.detach();
+});
+
+test("a Query that started without a model or effort takes one, and one whose controller knows no pick takes none", async () => {
+	const taken = [];
+	const host = createSharedClaudeSdkHost({
+		hostGeneration: "host-turn-settings-2",
+		createQuery: async (options) =>
+			options.binding.cwd === "/workspace/711"
+				? fakeQueryFactory()(options)
+				: pickingQueryFactory(taken)(options),
+	});
+	const client = attach(host, "client-turn-settings-2");
+	const plain = binding(710);
+	await client.bind(plain);
+	assert.deepEqual(await client.takeTurnSettings(plain.identity, {}), { effort: null, model: null });
+	await client.bind(plain);
+	await client.takeTurnSettings(plain.identity, { model: "claude-opus-4-6" });
+	assert.deepEqual(taken.at(-1), { effort: null, model: "claude-opus-4-6" });
+	await client.bind({ ...plain, model: "claude-opus-4-6" });
+
+	const older = binding(711);
+	await client.bind(older);
+	const listed = client
+		.snapshot()
+		.queries.find((query) => query.identity.runtimeGeneration === older.identity.runtimeGeneration);
+	assert.equal(listed.takesTurnSettings, false);
+	await assert.rejects(
+		client.takeTurnSettings(older.identity, { model: "claude-opus-4-6" }),
+		/turn_settings_unsupported/u,
+	);
+	await client.bind(older);
+	client.detach();
+});
+
+test("two picks of one Query are taken one after the other, and the later one is what it runs", async () => {
+	const taken = [];
+	let answerFirst;
+	const firstAnswered = new Promise((resolve) => {
+		answerFirst = resolve;
+	});
+	const host = createSharedClaudeSdkHost({
+		hostGeneration: "host-turn-settings-3",
+		createQuery: pickingQueryFactory(
+			taken,
+			() => true,
+			(pick) => (pick.model === "claude-opus-4-6" ? firstAnswered : undefined),
+		),
+	});
+	const client = attach(host, "client-turn-settings-3");
+	const prepared = binding(720);
+	await client.bind(prepared);
+
+	const first = client.takeTurnSettings(prepared.identity, { model: "claude-opus-4-6" });
+	const second = client.takeTurnSettings(prepared.identity, { model: "claude-sonnet-4-6" });
+	await new Promise((resolve) => setImmediate(resolve));
+	// The session has not answered the first: the second is not sent yet.
+	assert.deepEqual(taken, [{ effort: null, model: "claude-opus-4-6" }]);
+	answerFirst();
+	await Promise.all([first, second]);
+	assert.deepEqual(
+		taken.map(({ model }) => model),
+		["claude-opus-4-6", "claude-sonnet-4-6"],
+	);
+	await client.bind({ ...prepared, model: "claude-sonnet-4-6" });
+	client.detach();
+});
+
+test("a Query that replaced another takes a pick and stays the exact target of the one it replaced", async () => {
+	const emitters = new Map();
+	const createPicking = pickingQueryFactory([]);
+	const host = createSharedClaudeSdkHost({
+		hostGeneration: "host-turn-settings-4",
+		createQuery: async (context) => {
+			emitters.set(context.binding.identity.runtimeGeneration, context.emit);
+			return createPicking(context);
+		},
+	});
+	const client = attach(host, "client-turn-settings-4");
+	const picked = { effort: "max", model: "claude-opus-4-6" };
+
+	// A bind whose answer was lost is sent again with the selection the
+	// Query has now, and the replacement still commits for it.
+	const source = binding(730);
+	await client.bind(source);
+	const target = { ...binding(730, 2), effort: "high", model: "claude-sonnet-4-6" };
+	const authority = await retireAndAck(client, source, target.identity);
+	const bound = await client.bind(target, { authority });
+	await client.takeTurnSettings(target.identity, picked);
+	assert.deepEqual(await client.bind({ ...target, ...picked }, { authority }), bound);
+	releaseAndConfirm(client, client.commitQueryReplacement(authority, target.identity).authority);
+
+	// Once the replacement is over, Claude reporting its session still finds
+	// the Query as its selection says.
+	const laterSource = binding(731);
+	await client.bind(laterSource);
+	const laterTarget = { ...binding(731, 2), model: "claude-sonnet-4-6" };
+	const laterAuthority = await retireAndAck(client, laterSource, laterTarget.identity);
+	await client.bind(laterTarget, { authority: laterAuthority });
+	releaseAndConfirm(
+		client,
+		client.commitQueryReplacement(laterAuthority, laterTarget.identity).authority,
+	);
+	await client.takeTurnSettings(laterTarget.identity, { model: "claude-opus-4-6" });
+	emitters.get(laterTarget.identity.runtimeGeneration)("provider_session_initialized", {
+		providerSessionId: "session-later-731",
+	});
+	await client.bind({
+		...laterTarget,
+		model: "claude-opus-4-6",
+		providerSessionId: "session-later-731",
+	});
+	client.detach();
+});
+
+test("a pick for a Query that ended is refused and kept as its selection", async () => {
+	const host = createSharedClaudeSdkHost({
+		hostGeneration: "host-turn-settings-5",
+		createQuery: pickingQueryFactory([]),
+	});
+	const client = attach(host, "client-turn-settings-5");
+	const prepared = { ...binding(740), model: "claude-sonnet-4-6" };
+	await client.bind(prepared);
+	await client.closeQuery(prepared.identity);
+
+	const picked = { model: "claude-opus-4-6" };
+	await assert.rejects(client.takeTurnSettings(prepared.identity, picked), /query_exited/u);
+	// Its next start names the selection, and is told that the Query ended.
+	await assert.rejects(client.bind({ ...prepared, ...picked }), /query_exited/u);
+	await assert.rejects(client.bind(prepared), /runtime_generation_conflict/u);
+	client.detach();
+});
