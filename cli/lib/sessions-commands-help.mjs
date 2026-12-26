@@ -160,8 +160,8 @@ reset alone starts nothing, so send the agent a message after it.`,
       text: `MODEL and turnModels ([{agentId, selected: {model, effort}, latestTurn: {model,
 effort, atMs}, differs}]) say which model and effort the latest turn of each of a live
 row's Claude and Codex Agents ran on, as its provider recorded them. selected is what
-the Agent is set to; its model is null for the account's default. When a turn since
-then ran on another model, differs is true and MODEL adds (set to MODEL). latestTurn is
+the Agent is set to; its model is null for the account's default. When a turn asked
+since then ran on another model, differs is true and MODEL adds (set to MODEL). latestTurn is
 null until a turn is found. MODEL shows - and turnModels is [] when there is nothing to
 say; MODEL shows unknown and turnModels is null when the backend that owns the row
 cannot say.`,

@@ -233,13 +233,18 @@ fn the_latest_turn_run_names_the_model_that_answered() {
     // The turn is found behind more records than are read first.
     let later = serde_json::json!({"type":"user","message":{"content":"x".repeat(1024)}});
     let later = format!("{later}\n").repeat(300);
-    fs::write(&file, format!("{turn}\n{later}")).unwrap();
+    let prompt = serde_json::json!({"type":"user","timestamp":"2026-12-26T09:59:00.000Z",
+        "message":{"content":"go"}});
+    let subagent = serde_json::json!({"type":"user","isSidechain":true,
+        "timestamp":"2026-12-26T09:59:30.000Z","message":{"content":"look"}});
+    fs::write(&file, format!("{prompt}\n{subagent}\n{turn}\n{later}")).unwrap();
     assert_eq!(
         read(),
         Ok(Some(ProviderTurnRun {
             model: Some("claude-opus-5-6".into()),
             effort: Some("xhigh".into()),
             recorded_at: Some("2026-12-26T10:00:00.000Z".into()),
+            asked_at: Some("2026-12-26T09:59:00.000Z".into()),
         }))
     );
     fs::write(&file, later).unwrap();
@@ -479,6 +484,43 @@ fn codex_session_settings_follow_the_latest_default_mode_turn() {
             model: Some("gpt-6-astra".into()),
             effort: Some("low".into()),
         })
+    );
+}
+
+/// A plan-mode turn ran too, though a relaunch doesn't carry its settings.
+#[test]
+fn the_latest_codex_turn_run_counts_a_plan_turn() {
+    let root = tempfile::tempdir().unwrap();
+    let id = "019f0000-0000-7000-8000-000000004182";
+    let day = root.path().join("sessions/2026/12/26");
+    fs::create_dir_all(&day).unwrap();
+    let context = |effort: &str, mode: &str, at: &str| {
+        serde_json::json!({"type":"turn_context","timestamp":at,"payload":{"model":"gpt-6-astra",
+            "effort":effort,"collaboration_mode":{"mode":mode}}})
+    };
+    let lines = [
+        serde_json::json!({"type":"session_meta","payload":{"id":id}}),
+        context("low", "default", "2026-12-26T09:00:00.000Z"),
+        context("high", "plan", "2026-12-26T10:00:00.000Z"),
+    ];
+    fs::write(
+        day.join(format!("rollout-2026-12-26T00-00-00-{id}.jsonl")),
+        lines.map(|line| format!("{line}\n")).concat(),
+    )
+    .unwrap();
+    let at = Some("2026-12-26T10:00:00.000Z".to_owned());
+    assert_eq!(
+        read_latest_turn_run_roots(
+            &roots(&root.path().join("projects"), &root.path().join("sessions")),
+            "codex",
+            id
+        ),
+        Ok(Some(ProviderTurnRun {
+            model: Some("gpt-6-astra".into()),
+            effort: Some("high".into()),
+            recorded_at: at.clone(),
+            asked_at: at,
+        }))
     );
 }
 

@@ -22,33 +22,34 @@ async fn claude_agent(selected: Option<&str>) -> (TempDir, TempDir, ServiceState
     (root, destination, state)
 }
 
+/// Claude's records of a prompt and the reply of `model` to it.
+fn turn(asked_at: &str, replied_at: &str, model: &str) -> [Value; 2] {
+    [
+        json!({"type": "user", "timestamp": asked_at, "message": {"role": "user", "content": "Go"}}),
+        json!({"type": "assistant", "timestamp": replied_at, "requestedModel": model, "effort": "high",
+            "message": {"role": "assistant", "model": model, "content": "Done"}}),
+    ]
+}
+
+/// Long after the fixture's selection was made.
+const NOW: &str = "2026-12-26T10:00:00.000Z";
+
 #[tokio::test]
 async fn an_agent_says_what_its_latest_turn_ran_on_and_whether_it_is_set_to_that() {
     let (opus, sonnet) = ("claude-opus-5-6", "claude-sonnet-5-6");
     for (selected, turns, ran, differs) in [
-        (
-            None,
-            &[Turn::Reply(sonnet), Turn::Reply(opus)][..],
-            Some(opus),
-            false,
-        ),
-        (
-            Some("claude-opus-5-6[1m]"),
-            &[Turn::Reply(opus)][..],
-            Some(opus),
-            false,
-        ),
-        (Some(sonnet), &[Turn::Reply(opus)][..], Some(opus), true),
-        (
-            Some("sonnet"),
-            &[Turn::Reply(opus), Turn::Limit("Opus")][..],
-            Some(opus),
-            true,
-        ),
-        (Some(opus), &[][..], None, false),
+        (None, vec![sonnet, opus], Some(opus), false),
+        (Some("claude-opus-5-6[1m]"), vec![opus], Some(opus), false),
+        (Some(sonnet), vec![opus], Some(opus), true),
+        (Some("sonnet"), vec![sonnet, opus], Some(opus), true),
+        (Some(opus), vec![], None, false),
     ] {
         let (root, _destination, state) = claude_agent(selected).await;
-        record_turns(root.path(), turns);
+        for model in turns {
+            append_records(root.path(), &turn(NOW, NOW, model));
+        }
+        // Claude's own message about a limit is no turn.
+        record_turns(root.path(), &[Turn::Limit("Opus")]);
         let answer = listed(&state, json!(["coordinator-1", "nobody-1"]))
             .await
             .unwrap();
@@ -63,23 +64,18 @@ async fn an_agent_says_what_its_latest_turn_ran_on_and_whether_it_is_set_to_that
     }
 }
 
+/// A model picked while the Agent works reaches its next call only.
 #[tokio::test]
-async fn a_turn_from_before_the_selection_does_not_differ_from_it() {
+async fn a_reply_to_a_prompt_from_before_the_selection_does_not_differ_from_it() {
     let (root, _destination, state) = claude_agent(Some("claude-sonnet-5-6")).await;
-    let at = "1970-01-01T00:00:00.000Z";
     append_records(
         root.path(),
-        &[
-            json!({"type": "assistant", "timestamp": at, "effort": "high",
-            "message": {"role": "assistant", "model": "claude-opus-5-6", "content": "Done"}}),
-        ],
+        &turn("1970-01-01T00:00:00.000Z", NOW, "claude-opus-5-6"),
     );
     let answer = listed(&state, json!(["coordinator-1"])).await.unwrap();
     let agent = &answer["agents"][0];
-    assert_eq!(
-        agent["latestTurn"],
-        json!({"model": "claude-opus-5-6", "effort": "high", "atMs": 0})
-    );
+    assert_eq!(agent["latestTurn"]["model"], "claude-opus-5-6");
+    assert_eq!(agent["latestTurn"]["effort"], "high");
     assert_eq!(agent["differs"], false);
 }
 

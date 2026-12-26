@@ -1518,9 +1518,12 @@ pub fn read_session_settings_roots(
     provider: &str,
     conversation_id: &str,
 ) -> Result<ProviderSessionSettings, String> {
+    let turn = turn_settings_reader(provider).ok_or(SETTINGS_UNSUPPORTED)?;
     Ok(
-        latest_record(roots, provider, conversation_id, |value, turn| turn(value))?
-            .unwrap_or_default(),
+        read_newest_records(roots, provider, conversation_id, |newest_first| {
+            newest_first.find_map(|value| turn(&value))
+        })?
+        .unwrap_or_default(),
     )
 }
 
@@ -1534,22 +1537,67 @@ pub struct ProviderTurnRun {
     pub effort: Option<String>,
     /// When it was recorded, as the provider wrote it (RFC 3339).
     pub recorded_at: Option<String>,
+    /// When the model was asked, likewise. A change of model made later than
+    /// this did not reach it. `None` where the newest records don't say.
+    pub asked_at: Option<String>,
 }
 
-/// What the conversation's latest main-thread turn ran on, or `None` when its
-/// newest records hold no turn.
+/// Whether `provider` records the model and effort of each turn.
+pub fn records_turn_settings(provider: &str) -> bool {
+    turn_settings_reader(provider).is_some()
+}
+
+/// What the conversation's latest main-thread turn ran on, in any mode, or
+/// `None` when its newest records hold no turn.
 pub fn read_latest_turn_run_roots(
     roots: &TranscriptRoots,
     provider: &str,
     conversation_id: &str,
 ) -> Result<Option<ProviderTurnRun>, String> {
-    latest_record(roots, provider, conversation_id, |value, turn| {
-        turn(value).map(|settings| ProviderTurnRun {
+    let read = match provider {
+        "claude" => claude_latest_run,
+        "codex" => codex_latest_run,
+        _ => return Err(SETTINGS_UNSUPPORTED.to_string()),
+    };
+    read_newest_records(roots, provider, conversation_id, read)
+}
+
+fn claude_latest_run(newest_first: &mut dyn Iterator<Item = Value>) -> Option<ProviderTurnRun> {
+    let mut run = newest_first.find_map(|value| {
+        claude_turn_settings(&value).map(|settings| ProviderTurnRun {
             model: recorded_setting(value.pointer("/message/model")).or(settings.model),
             effort: settings.effort,
-            recorded_at: recorded_setting(value.get("timestamp")),
+            recorded_at: recorded_at(&value),
+            asked_at: None,
+        })
+    })?;
+    // Claude asks its model with each prompt and each tool's result.
+    run.asked_at = newest_first
+        .find(|value| {
+            value.get("type").and_then(Value::as_str) == Some("user")
+                && value.get("isSidechain").and_then(Value::as_bool) != Some(true)
+        })
+        .and_then(|value| recorded_at(&value));
+    Some(run)
+}
+
+fn codex_latest_run(newest_first: &mut dyn Iterator<Item = Value>) -> Option<ProviderTurnRun> {
+    newest_first.find_map(|value| {
+        // Codex records it as the turn starts.
+        codex_turn_context(&value).map(|payload| {
+            let settings = codex_recorded_settings(payload);
+            ProviderTurnRun {
+                model: settings.model,
+                effort: settings.effort,
+                recorded_at: recorded_at(&value),
+                asked_at: recorded_at(&value),
+            }
         })
     })
+}
+
+fn recorded_at(value: &Value) -> Option<String> {
+    recorded_setting(value.get("timestamp"))
 }
 
 /// What a conversation's records say of the model it runs now.
@@ -1578,22 +1626,28 @@ pub fn read_session_model_roots(
     provider: &str,
     conversation_id: &str,
 ) -> Result<SessionModel, String> {
+    let turn = turn_settings_reader(provider).ok_or(SETTINGS_UNSUPPORTED)?;
     let claude = provider == "claude";
-    let latest = latest_record(roots, provider, conversation_id, |value, turn| {
-        if claude && claude_model_command(value) {
+    let says = |value: Value| {
+        if claude && claude_model_command(&value) {
             return Some(SessionModel::ChangedSince);
         }
-        if let Some(model) = claude.then(|| claude_limit_model(value)).flatten() {
+        if let Some(model) = claude.then(|| claude_limit_model(&value)).flatten() {
             return Some(SessionModel::LimitHit(model));
         }
-        turn(value).map(|settings| {
+        turn(&value).map(|settings| {
             settings
                 .model
                 .map_or(SessionModel::Unrecorded, SessionModel::Recorded)
         })
+    };
+    let latest = read_newest_records(roots, provider, conversation_id, |newest_first| {
+        newest_first.find_map(says)
     })?;
     Ok(latest.unwrap_or(SessionModel::Unrecorded))
 }
+
+const SETTINGS_UNSUPPORTED: &str = "provider session settings are unsupported";
 
 /// Reads the settings of a turn from the record that holds them.
 type TurnSettingsReader = fn(&Value) -> Option<ProviderSessionSettings>;
@@ -1606,37 +1660,29 @@ fn turn_settings_reader(provider: &str) -> Option<TurnSettingsReader> {
     }
 }
 
-/// Whether `provider` records the model and effort of each turn.
-pub fn records_turn_settings(provider: &str) -> bool {
-    turn_settings_reader(provider).is_some()
-}
-
-/// What `pick` answers for the latest record it answers for, reading the
-/// conversation's records from their end. `pick` is given the provider's
-/// reader of a turn's settings.
-fn latest_record<T>(
+/// What `read` finds in the conversation's newest records, given from the
+/// latest back.
+fn read_newest_records<T>(
     roots: &TranscriptRoots,
     provider: &str,
     conversation_id: &str,
-    pick: impl Fn(&Value, TurnSettingsReader) -> Option<T>,
+    read: impl Fn(&mut dyn Iterator<Item = Value>) -> Option<T>,
 ) -> Result<Option<T>, String> {
-    let turn = turn_settings_reader(provider)
-        .ok_or_else(|| "provider session settings are unsupported".to_string())?;
     let path = conversation_path(roots, provider, conversation_id)?;
-    // The record is nearly always among the newest few.
+    // What is looked for is nearly always among the newest few.
     for max_bytes in [
         NEAR_SESSION_SETTINGS_BYTES,
         MAX_SESSION_SETTINGS_SOURCE_BYTES,
     ] {
         let content = bounded_suffix(&path, max_bytes)
             .ok_or_else(|| "read provider transcript".to_string())?;
-        let picked = content
+        let mut newest_first = content
             .lines()
             .rev()
-            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-            .find_map(|value| pick(&value, turn));
-        if picked.is_some() {
-            return Ok(picked);
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok());
+        let found = read(&mut newest_first);
+        if found.is_some() {
+            return Ok(found);
         }
     }
     Ok(None)
@@ -1729,11 +1775,15 @@ fn claude_turn_settings(value: &Value) -> Option<ProviderSessionSettings> {
     })
 }
 
+/// What Codex records as a turn starts.
+fn codex_turn_context(value: &Value) -> Option<&Value> {
+    (value.get("type").and_then(Value::as_str) == Some("turn_context"))
+        .then(|| value.get("payload"))
+        .flatten()
+}
+
 fn codex_turn_settings(value: &Value) -> Option<ProviderSessionSettings> {
-    if value.get("type").and_then(Value::as_str) != Some("turn_context") {
-        return None;
-    }
-    let payload = value.get("payload")?;
+    let payload = codex_turn_context(value)?;
     // Plan mode runs at its own configured effort, not the session's.
     if payload
         .pointer("/collaboration_mode/mode")
@@ -1742,14 +1792,18 @@ fn codex_turn_settings(value: &Value) -> Option<ProviderSessionSettings> {
     {
         return None;
     }
-    Some(ProviderSessionSettings {
+    Some(codex_recorded_settings(payload))
+}
+
+fn codex_recorded_settings(payload: &Value) -> ProviderSessionSettings {
+    ProviderSessionSettings {
         model: recorded_setting(payload.get("model")),
         effort: recorded_setting(
             payload
                 .get("effort")
                 .or_else(|| payload.get("reasoning_effort")),
         ),
-    })
+    }
 }
 
 /// Resolve exact history in the selected account's namespace without copying

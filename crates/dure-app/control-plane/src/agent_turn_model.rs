@@ -39,7 +39,8 @@ struct AgentTurnModelV1 {
     selected: SelectedV1,
     /// `None` when no turn of its conversation could be read.
     latest_turn: Option<LatestTurnV1>,
-    /// Whether a turn since the selection was made ran on another model.
+    /// Whether the latest turn ran on another model although the selection
+    /// was already made when the model was asked.
     differs: bool,
 }
 
@@ -59,16 +60,17 @@ struct LatestTurnV1 {
 
 impl From<ProviderTurnRun> for LatestTurnV1 {
     fn from(run: ProviderTurnRun) -> Self {
-        let at_ms = run
-            .recorded_at
-            .and_then(|at| chrono::DateTime::parse_from_rfc3339(&at).ok())
-            .map(|at| at.timestamp_millis());
         Self {
+            at_ms: unix_ms(run.recorded_at.as_deref()),
             model: run.model,
             effort: run.effort,
-            at_ms,
         }
     }
+}
+
+fn unix_ms(recorded: Option<&str>) -> Option<i64> {
+    let at = chrono::DateTime::parse_from_rfc3339(recorded?).ok()?;
+    Some(at.timestamp_millis())
 }
 
 /// `agent_runtime.turn_model.list`: one entry for each named Agent whose
@@ -110,20 +112,18 @@ async fn read(state: &ServiceState, agent_id: AgentIdV1) -> Option<AgentTurnMode
     if !records_turn_settings(selection.provider_id.as_str()) {
         return None;
     }
-    let latest_turn = match conversation(state, &selection, &authority, runs).await {
-        Some(conversation) => latest_turn(state, &selection, conversation).await,
+    let run = match conversation(state, &selection, &authority, runs).await {
+        Some(conversation) => latest_run(state, &selection, conversation).await,
         None => None,
     };
     Some(AgentTurnModelV1 {
         agent_id,
-        differs: latest_turn
-            .as_ref()
-            .is_some_and(|turn| differs(&selection, turn)),
+        differs: run.as_ref().is_some_and(|run| differs(&selection, run)),
         selected: SelectedV1 {
             model: selection.model,
             effort: selection.effort,
         },
-        latest_turn,
+        latest_turn: run.map(LatestTurnV1::from),
     })
 }
 
@@ -151,11 +151,11 @@ async fn conversation(
     authority.provider_conversation_ref().map(str::to_owned)
 }
 
-async fn latest_turn(
+async fn latest_run(
     state: &ServiceState,
     selection: &AgentRuntimeSelectionV1,
     conversation: String,
-) -> Option<LatestTurnV1> {
+) -> Option<ProviderTurnRun> {
     let roots = crate::agent_runtime_native_io::native_transcript_roots(state, selection)
         .await
         .ok()?;
@@ -166,17 +166,20 @@ async fn latest_turn(
     .await
     .ok()?
     .ok()?
-    .map(LatestTurnV1::from)
 }
 
-/// Whether `turn` ran on another model than `selection` names. A turn older
-/// than the selection ran on the one before it and says nothing.
-fn differs(selection: &AgentRuntimeSelectionV1, turn: &LatestTurnV1) -> bool {
-    let (Some(selected), Some(ran), Some(at_ms)) = (&selection.model, &turn.model, turn.at_ms)
-    else {
+/// Whether `run` was on another model than `selection` names. A model asked
+/// before the selection was made, also one that answered after it, says
+/// nothing: a Claude Chat takes a pick while it works, from its next call.
+fn differs(selection: &AgentRuntimeSelectionV1, run: &ProviderTurnRun) -> bool {
+    let (Some(selected), Some(ran), Some(asked_at_ms)) = (
+        &selection.model,
+        &run.model,
+        unix_ms(run.asked_at.as_deref()),
+    ) else {
         return false;
     };
-    at_ms >= selection.updated_at_ms
+    asked_at_ms >= selection.updated_at_ms
         && !names_model(selection.provider_id.as_str(), selected.as_str(), ran)
 }
 
