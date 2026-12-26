@@ -29,8 +29,8 @@ let made: DirectConversations | undefined;
 /** This window's list. Its backends are told by `followSources`. */
 export function directConversations(): DirectConversations {
 	made ??= createDirectConversations({
-		status: async (profile) => {
-			const status = await backendWorkspace(profile);
+		status: async (profile, freshness) => {
+			const status = await backendWorkspace(profile, freshness);
 			if (status.says === "open" && supportsSecretUntil(status.secrets) && isMainWindow()) secretWorkspaceOpened();
 			return status;
 		},
