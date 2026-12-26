@@ -21,6 +21,8 @@ const mocks = vi.hoisted(() => ({
 	pin: vi.fn(),
 	copy: vi.fn(),
 	openWindow: vi.fn(),
+	muteHookCalled: vi.fn(),
+	providersHookCalled: vi.fn(),
 }));
 vi.mock("@/lib/agents/agentRemovalDialog", () => ({ openAgentRemovalDialog: mocks.remove }));
 vi.mock("@/lib/platform/clipboardWrite", () => ({ copyTextToClipboard: mocks.copy }));
@@ -40,13 +42,19 @@ vi.mock("@/lib/agents/nextUpNavigation", () => ({
 }));
 vi.mock("@/lib/workspace/window/windows", () => ({ openAgentSessionWindow: mocks.openWindow }));
 vi.mock("@/lib/agents/agentNotificationMute", () => ({
-	useAgentNotificationsMute: (agentId: string | undefined) => ({
-		muted: agentId === undefined ? undefined : mocks.muted,
-		toggle: mocks.toggleMute,
-	}),
+	useAgentNotificationsMute: (agentId: string | undefined) => {
+		mocks.muteHookCalled(agentId);
+		return {
+			muted: agentId === undefined ? undefined : mocks.muted,
+			toggle: mocks.toggleMute,
+		};
+	},
 }));
 vi.mock("@/lib/agents/agentInstalls", () => ({
-	useAvailableProviders: () => ["codex"],
+	useAvailableProviders: () => {
+		mocks.providersHookCalled();
+		return ["codex"];
+	},
 	useVisibleProviders: () => ["codex"],
 }));
 vi.mock("@/lib/agents/fork", () => ({ forkAgent: vi.fn() }));
@@ -359,5 +367,18 @@ describe("the Work conversation title", () => {
 		const button = screen.getByRole("button", { name: "Dure lead" });
 		expect(button.querySelector('[data-provider="antigravity"]')).not.toBeNull();
 		expect(container.querySelector('[data-provider="antigravity"]')).not.toBeNull();
+	});
+
+	it("defers menu-only hooks until a row menu is actually opened", () => {
+		mocks.rows = [row("mine", true), row("other", true)];
+		render(<WorkConversationList />);
+		expect(mocks.muteHookCalled).not.toHaveBeenCalled();
+		const providersBeforeOpen = mocks.providersHookCalled.mock.calls.length;
+
+		fireEvent.contextMenu(named("mine"));
+		expect(mocks.muteHookCalled).toHaveBeenCalledWith("mine");
+		expect(mocks.providersHookCalled.mock.calls.length).toBeGreaterThan(
+			providersBeforeOpen,
+		);
 	});
 });

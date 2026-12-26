@@ -21,6 +21,8 @@ export const usage: Record<string, string> = {
 	"usage.cleanup.busy": "다른 에이전트 작업이 진행 중입니다.",
 	"usage.cleanup.keptAwake": "계속 깨워 두도록 설정되어 있습니다. 쉬게 하려면 에이전트 메뉴에서 “쉬어도 되게 하기”를 선택하세요.",
 	"usage.cleanup.notStable": "관측 가능한 안정 상태의 런타임이 없습니다.",
+	"usage.cleanup.waitsForChild": "이 에이전트가 시작한 에이전트가 아직 결과를 보낼 수 있습니다.",
+	"usage.cleanup.recordsUnreadable": "예약된 깨우기 기록을 읽을 수 없습니다.",
 	"usage.cleanup.noConversation": "재개에 필요한 대화가 확인되지 않았습니다.",
 	"usage.cleanup.unavailable": "필요한 런타임 근거를 확인할 수 없습니다.",
 	"usage.cleanup.otherReason": "이 버전에서 설명할 수 없는 사유입니다. 진단 코드를 확인하세요.",

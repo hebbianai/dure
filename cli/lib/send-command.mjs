@@ -3,7 +3,7 @@ import {
   INVALID_STRUCTURED_PROJECTION, agentDisplayName, listedChatConversation, qualifiedAgentName,
 } from "./client-registry.mjs";
 import { formatDureSendHeader } from "./contracts/dure-send-header.mjs";
-import { parseSlashCommandDraft } from "./contracts/slash-command.mjs";
+import { inboxCommandRefusal, providerCommandName, terminalCommandRefusal } from "./provider-command.mjs";
 import { MAX_TEXT_INPUT_BYTES, readUtf8Input, readUtf8Stdin } from "./text-input.mjs";
 import { deferredWake } from "./deferred-wake.mjs";
 import { extractDraftGuard, warnUnguardedDelivery } from "./draft-guard-options.mjs";
@@ -22,7 +22,7 @@ import {
   extractToClient, formatToClient, sendToClient as sendToClientOutbox, sendToLinkedComputer,
 } from "./client-outbox-send.mjs";
 import {
-  ambiguousSendTarget, findListedChatAgent, findUnlistedTarget, restingRefusal, sendThroughBackend, sendToRestingAgent,
+  ambiguousSendTarget, commandOn, findListedChatAgent, findUnlistedTarget, restingRefusal, sendThroughBackend, sendToRestingAgent,
 } from "./send-unlisted-target.mjs";
 import { nameOrShortId } from "./short-id.mjs";
 import { sessionCensus, wholeSessionPair } from "./session-pair.mjs";
@@ -157,6 +157,11 @@ is chosen by the sender. A tracked message carries the header as its title and k
 body exact, but for the line that says how to answer a sender on another computer (see
 --backend). A provider command such as "/compact" (input whose first word is /name, as the
 chat composer reads it) is sent exactly as written, without the header, and cannot take --from.
+One that would not run is refused with nothing sent (dure_send_target_unavailable): to a
+durable inbox (--track, --to-client, or --backend to a terminal agent), to a Chat of a
+provider other than Claude Code, or to such a provider's terminal while a turn runs there,
+which may drop it; send it again when the turn ends. With --idempotency-key a running turn
+is not checked. Claude Code runs one sent during a turn by itself.
 The header marks input that an agent or script sent through dure send. It is not a
 security control: a missing header does not prove that a person typed the text. Approvals
 for money, limits or credentials must come from the person in the app, not relayed text.
@@ -424,7 +429,8 @@ async function deliveryRoute({ track, replaces, agent, text, terminalOnly, sendD
       `which has no inbox for --replaces. Send without --replaces; dure transcript ${agent.id} shows the ` +
       "conversation. Nothing was sent.") };
   }
-  if (track && !chat) return { inbox: true };
+  const command = providerCommandName(text);
+  if (track && !chat) return command ? { refusal: inboxCommandRefusal(name, command) } : { inbox: true };
   let delivery;
   try {
     delivery = await sendDelivery(agent);
@@ -443,7 +449,7 @@ async function deliveryRoute({ track, replaces, agent, text, terminalOnly, sendD
   const reason = `${name} takes dure send only through its durable inbox, as chosen when its Run started`;
   if (chat) return { refusal: inboxOnly(`${reason}, and it runs as a Chat agent now, which has no inbox. Nothing was sent.`) };
   if (terminalOnly.length) return { refusal: inboxRefusal(reason, terminalOnly) };
-  if (parseSlashCommandDraft(text)?.name) {
+  if (command) {
     return { refusal: inboxOnly(`${reason}; a provider command such as /compact runs only as terminal input. Nothing was sent.`) };
   }
   process.stderr.write(`${name} takes dure send only through its durable inbox; sending a tracked message.\n`);
@@ -563,7 +569,7 @@ function inputText(source, words) {
 /** One `dure send`; every way it fails is thrown as a SendFailure. */
 async function sendCommand(args, {
   parseOptions, loadRegistry, send, sendExactSession, targetBackend, sendTracked,
-  sendDelivery, findSuccessor, sendToClient = sendToClientOutbox,
+  sendDelivery, findSuccessor, readSession = async () => null, sendToClient = sendToClientOutbox,
   requestBackend = performBackendProfileRequest, environment = process.env,
   resolveAgent = (registry, query) => sendTargetAgent(registry, query, { environment, targetBackend, requestBackend }),
   namedBackend = (id) => backendProfileQueryContext({ backendSpecified: true, backend: id }),
@@ -670,7 +676,7 @@ async function sendCommand(args, {
     throw invalidSendArguments("--replaces applies only to a tracked message, which waits in the inbox; send with --track. Nothing was sent.");
   }
   // A provider command must start the input, as the chat composer reads it.
-  const command = !inbox && Boolean(parseSlashCommandDraft(text)?.name);
+  const command = providerCommandName(text);
   if (command && sender !== undefined) {
     throw invalidSendArguments("--from cannot label a provider command such as /compact; it is sent exactly as written. Nothing was sent.");
   }
@@ -747,11 +753,26 @@ async function sendCommand(args, {
   // counts toward the bound a Host enforces on one paste.
   if (!command) text = `${header} ${text}`;
   requireInputSize(text);
+  // A command its provider would drop now is refused before it is written
+  // (provider-command.mjs). One left at the prompt (--no-enter) runs later,
+  // and with a key the app may hold the receipt of an earlier send, whose
+  // command can be the turn that runs now.
+  const commandMayRun = async (binding) => {
+    if (!command || !opts.enter || !binding || opts.idempotencyKey !== undefined) return;
+    const runsOn = remote ? backend : null;
+    const refusal = terminalCommandRefusal(command, await readSession(binding, runsOn),
+      (sessionId) => commandOn(["wait", sessionId], runsOn));
+    if (refusal) throw refusal;
+  };
+  const sendToSession = async (sessionId, input, options) => {
+    await commandMayRun({ sessionId, workspaceId: options.workspace });
+    return sendExactSession(sessionId, input, options);
+  };
   // A submitted Chat message always uses the conversation's input ID.
   // Switching to the app broker on a retry could deliver the message twice.
   if (found || (agent.chat && opts.enter)) {
     const sent = await sendThroughBackend(agent, text, { ...opts, track: tracked }, {
-      backend, requestBackend, sendExactSession, environment,
+      backend, requestBackend, sendExactSession: sendToSession, environment,
     });
     if (sent.refusal) throw sent.refusal;
     await afterSending();
@@ -759,10 +780,13 @@ async function sendCommand(args, {
     return;
   }
   const input = await followingSuccessor(agent, {
-    first: () => send(registry, agent, text, opts.enter, opts.windowLabel, opts.idempotencyKey, opts.draftGuard),
+    first: async () => {
+      await commandMayRun(agent.runtimeBinding);
+      return send(registry, agent, text, opts.enter, opts.windowLabel, opts.idempotencyKey, opts.draftGuard);
+    },
     // The exact-Session path derives the input fence from the successor
     // itself. Direct input never used the app window label.
-    successor: (current) => sendExactSession(current.sessionId, text, {
+    successor: (current) => sendToSession(current.sessionId, text, {
       ...opts, workspace: current.workspaceId, windowLabel: undefined,
     }),
     resting,

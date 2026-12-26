@@ -90,6 +90,7 @@ pub(crate) enum RuntimeDiagnosticEvent {
     AttachDetached,
     SubscriberBackpressure,
     ProviderExit,
+    ProviderExitDegraded,
     TerminalResizeFailed,
     #[cfg(feature = "terminal-state-stream")]
     TerminalHistoryDegraded,
@@ -363,6 +364,16 @@ impl RuntimeDiagnosticFields {
 }
 
 impl RuntimeDiagnostics {
+    pub(crate) fn provider_exit_degraded(&self, code: &'static str) {
+        self.record(
+            RuntimeDiagnosticEvent::ProviderExitDegraded,
+            RuntimeDiagnosticFields {
+                failure_code: Some(FailureCode::Host(code)),
+                ..RuntimeDiagnosticFields::default()
+            },
+        );
+    }
+
     pub(crate) fn disabled() -> Self {
         Self { inner: None }
     }

@@ -380,19 +380,33 @@ describe("the terminal the agent runs in (#4106)", () => {
 		expect(screen.queryByRole("menuitem", openTerminal)).toBeNull();
 	});
 
-	it("is offered beside a message the resting agent hasn't taken", async () => {
+	it("is offered beside a message the resting agent hasn't taken or one waiting on a step", async () => {
 		const app = agent("solo", { worktreePath: "/app" });
 		const source = directSource(app, "dm", {
 			author: "prn-me",
 			notDelivered: [{ agent: "prn-d", reason: "delivery.waiting" }],
 		});
-		render(
+		const { unmount } = render(
 			<TeamChannelsProvider source={source}>
 				<WorkDirectConversation row={directRow(app)} />
 			</TeamChannelsProvider>,
 		);
 		const line = (await screen.findByText(t("team.notDelivered.waiting", { agent: "Agent solo" }))).closest("li")!;
 		fireEvent.click(within(line).getByRole("button", openTerminal));
+		expect(screen.getByTestId("terminal").textContent).toBe("s-solo");
+		unmount();
+
+		const stepSource = directSource(app, "dm", {
+			author: "prn-me",
+			notDelivered: [{ agent: "prn-d", reason: "agent.step" }],
+		});
+		render(
+			<TeamChannelsProvider source={stepSource}>
+				<WorkDirectConversation row={directRow(app)} />
+			</TeamChannelsProvider>,
+		);
+		const stepLine = (await screen.findByText(t("team.notDelivered.agentStep", { agent: "Agent solo" }))).closest("li")!;
+		fireEvent.click(within(stepLine).getByRole("button", openTerminal));
 		expect(screen.getByTestId("terminal").textContent).toBe("s-solo");
 	});
 

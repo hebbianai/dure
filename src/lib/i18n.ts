@@ -76,8 +76,20 @@ export function resolveLang(setting: LangSetting): Lang {
   return setting;
 }
 
+const langListeners = new Set<() => void>();
+
 export function setLang(l: Lang) {
+  if (current === l) return;
   current = l;
+  for (const listener of langListeners) listener();
+}
+
+/** Subscribes to `setLang` updates so memoized components stay in sync. */
+export function subscribeLang(listener: () => void): () => void {
+  langListeners.add(listener);
+  return () => {
+    langListeners.delete(listener);
+  };
 }
 
 /** The language `t()` renders in, for locale-aware formatting beside it. */

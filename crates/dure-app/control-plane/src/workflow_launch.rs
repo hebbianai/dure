@@ -1654,16 +1654,30 @@ fn deliver_agent_prompt(
             provider_conversation_id,
             limit_resets_at_ms,
             held_messages,
-        } => surface.send_existing_agent_message_confirmed(
-            request.handoff.clone(),
-            &expected_conversation(request, provider_conversation_id)?,
-            dure_provider_adapter::native_provider_accepts_input_while_working(
-                &request.session.provider_id,
-            ),
-            limit_resets_at_ms.and_then(|resets_at_ms| u64::try_from(resets_at_ms).ok()),
-            held_messages.as_ref().map(hmux_held_messages).as_ref(),
-            PROMPT_DELIVERY_TIMEOUT,
-        ),
+        } => {
+            let expected = expected_conversation(request, provider_conversation_id)?;
+            surface
+                .send_existing_agent_message_confirmed(
+                    request.handoff.clone(),
+                    &expected,
+                    dure_provider_adapter::native_provider_accepts_input_while_working(
+                        &request.session.provider_id,
+                    ),
+                    limit_resets_at_ms.and_then(|resets_at_ms| u64::try_from(resets_at_ms).ok()),
+                    held_messages.as_ref().map(hmux_held_messages).as_ref(),
+                    PROMPT_DELIVERY_TIMEOUT,
+                )
+                .or_else(|refused| {
+                    TerminalSurfaceAttachment::send_local_agent_prompt_before_first_report(
+                        &catalog,
+                        &fence,
+                        &expected,
+                        &request.handoff,
+                        refused,
+                        PROMPT_DELIVERY_TIMEOUT,
+                    )
+                })
+        }
     };
     let result = delivery
         .map_err(|error| prompt_failure(error.code(), error.delivery_state() != "not_written"))
