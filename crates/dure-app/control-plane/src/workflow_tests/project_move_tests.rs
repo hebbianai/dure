@@ -241,8 +241,8 @@ fn write_session_inspections(state: &ServiceState, source: &Value, target: &Valu
     write_fixture_executable(
         &state.hmux_identity.executable_path,
         format!(
-            "#!/bin/sh\nif [ \"${{6:-}}\" = coordinator-session ]; then printf '%s' '{}'; else printf '%s' '{}'; fi\n",
-            source, target
+            "#!/bin/sh\nif [ -f \"{root}/session-${{6:-}}.json\" ]; then cat \"{root}/session-${{6:-}}.json\"; elif [ \"${{6:-}}\" = coordinator-session ]; then printf '%s' '{source}'; else printf '%s' '{target}'; fi\n",
+            root = state.hmux_identity.discovery_root.display(),
         ),
     );
 }
