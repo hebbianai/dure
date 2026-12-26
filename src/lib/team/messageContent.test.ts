@@ -29,10 +29,10 @@ describe("parseMessageContent", () => {
 		}
 	});
 
-	it("flattens deep quote prefixes without growing the stack", () => {
+	it("keeps deep quote prefixes at two levels without growing the stack", () => {
 		const deep = "> ".repeat(50_000);
-		expect(parseMessageContent(`${deep}words`)).toEqual(parseMessageContent("> words"));
-		expect(parseMessageContent(`- ${deep}words`)).toEqual(parseMessageContent("- > words"));
+		expect(parseMessageContent(`${deep}words`)).toEqual(parseMessageContent("> > words"));
+		expect(parseMessageContent(`- ${deep}words`)).toEqual(parseMessageContent("- > > words"));
 	});
 
 	it("reads a body full of openers and unclosed markers in one pass", () => {

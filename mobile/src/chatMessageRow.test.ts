@@ -181,9 +181,9 @@ describe("an agent's message on the phone", () => {
 		expect(list?.getAttribute("start")).toBe("3");
 		expect(list?.querySelectorAll(":scope > li")).toHaveLength(2);
 		const quote = list?.querySelector("li:first-child > blockquote.chat__quote");
-		expect(quote?.querySelectorAll("br")).toHaveLength(1);
-		expect(quote?.textContent).toBe("outerinner");
-		expect(drawn.querySelectorAll("blockquote")).toHaveLength(1);
+		expect(quote?.querySelector(":scope > .chat__p")?.textContent).toBe("outer");
+		expect(quote?.querySelector(":scope > blockquote.chat__quote")?.textContent).toBe("inner");
+		expect(drawn.querySelectorAll("blockquote")).toHaveLength(2);
 		expect(drawn.textContent).not.toContain(">");
 	});
 
@@ -205,11 +205,10 @@ describe("an agent's message on the phone", () => {
 		expect(quotes[0].querySelector("strong")?.textContent).toBe("release");
 		expect(quotes[0].textContent).not.toContain(">");
 
-		// Nested quotes stay one blockquote deep.
-		const nested = row("agent", "> outer\n> > inner");
-		expect(nested.querySelectorAll("blockquote.chat__quote")).toHaveLength(1);
-		expect(nested.querySelector("blockquote blockquote")).toBeNull();
-		expect(nested.querySelector("blockquote br")).not.toBeNull();
+		// A quote in a quote has its own bar; a deeper one joins it.
+		const nested = row("agent", "> outer\n> > inner\n> > > deeper");
+		expect(nested.querySelectorAll("blockquote.chat__quote")).toHaveLength(2);
+		expect(nested.querySelector("blockquote > blockquote")?.textContent).toBe("innerdeeper");
 		expect(nested.textContent).not.toContain(">");
 	});
 });

@@ -391,7 +391,8 @@ describe("TeamMessageContent", () => {
 		);
 		const quotes = container.querySelectorAll("ul > li > blockquote");
 		expect([...quotes].map((quote) => quote.textContent)).toEqual(["ask @theo", "reply"]);
-		expect(quotes[0].querySelector("[data-mention]")?.textContent).toBe("@theo");
+		expect(quotes[0].querySelector(":scope > blockquote [data-mention]")?.textContent).toBe("@theo");
+		expect(quotes[1].querySelector("blockquote")).toBeNull();
 		expect(container.textContent).not.toContain(">");
 	});
 

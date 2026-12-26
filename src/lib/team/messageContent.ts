@@ -208,23 +208,34 @@ function quoteLine(line: string, limit = Infinity): { text: string; depth: numbe
 	return { text: line.slice(at), depth };
 }
 
-/** Flatten all depths into one quote. Inside a fence only the opening line's
- * quote prefix belongs to the quote. Further marks are code. */
+/** A quote, and the index of the line after it. A quote inside it is a quote of its own,
+ * so an answer stays apart from the words it answers; any deeper one joins
+ * that second level. Inside a fence only the opening line's marks belong to
+ * the quote, further ones are code. */
 function quoteAt(lines: readonly string[], index: number): { block: ContentBlock; end: number } {
-	const quoted: string[] = [];
+	const parts: { nested: boolean; lines: string[] }[] = [];
 	let fence: { marker: string; depth: number } | undefined;
 	while (index < lines.length && QUOTE.test(lines[index])) {
 		const { text, depth } = quoteLine(lines[index], fence?.depth);
+		// A line with fewer marks has left the quote the fence is in.
+		if (fence && depth < fence.depth) fence = undefined;
 		if (fence) {
 			if (closesFence(text, fence.marker)) fence = undefined;
 		} else {
 			const opening = fenceOf(text);
 			if (opening) fence = { marker: opening.marker, depth };
 		}
-		quoted.push(text);
+		const nested = depth > 1;
+		const part = parts[parts.length - 1];
+		if (part?.nested === nested) part.lines.push(text);
+		else parts.push({ nested, lines: [text] });
 		index += 1;
 	}
-	return { block: { type: "quote", children: parseBlocks(quoted, false) }, end: index };
+	const children = parts.flatMap((part): ContentBlock[] => {
+		const inner = parseBlocks(part.lines, false);
+		return part.nested ? [{ type: "quote", children: inner }] : inner;
+	});
+	return { block: { type: "quote", children }, end: index };
 }
 
 function parseListItem(lines: readonly string[], quotes: boolean): ListItem {

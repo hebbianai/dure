@@ -1194,7 +1194,7 @@
       ]
     },
     {
-      "name": "adjacent quote marks flatten to one quote",
+      "name": "adjacent quote marks give a quote in the quote",
       "body": "> outer\n>> inner",
       "blocks": [
         {
@@ -1206,13 +1206,20 @@
                 {
                   "type": "text",
                   "text": "outer"
-                },
+                }
+              ]
+            },
+            {
+              "type": "quote",
+              "children": [
                 {
-                  "type": "break"
-                },
-                {
-                  "type": "text",
-                  "text": "inner"
+                  "type": "paragraph",
+                  "children": [
+                    {
+                      "type": "text",
+                      "text": "inner"
+                    }
+                  ]
                 }
               ]
             }
@@ -1221,7 +1228,7 @@
       ]
     },
     {
-      "name": "two quote levels keep the line break",
+      "name": "a quote in a quote is its own block",
       "body": "> outer\n> > inner",
       "blocks": [
         {
@@ -1233,13 +1240,20 @@
                 {
                   "type": "text",
                   "text": "outer"
-                },
+                }
+              ]
+            },
+            {
+              "type": "quote",
+              "children": [
                 {
-                  "type": "break"
-                },
-                {
-                  "type": "text",
-                  "text": "inner"
+                  "type": "paragraph",
+                  "children": [
+                    {
+                      "type": "text",
+                      "text": "inner"
+                    }
+                  ]
                 }
               ]
             }
@@ -1248,7 +1262,7 @@
       ]
     },
     {
-      "name": "three quote levels flatten on the way in and out",
+      "name": "a third quote level joins the second",
       "body": "> one\n>> two\n> > > three\n> back",
       "blocks": [
         {
@@ -1260,24 +1274,33 @@
                 {
                   "type": "text",
                   "text": "one"
-                },
+                }
+              ]
+            },
+            {
+              "type": "quote",
+              "children": [
                 {
-                  "type": "break"
-                },
-                {
-                  "type": "text",
-                  "text": "two"
-                },
-                {
-                  "type": "break"
-                },
-                {
-                  "type": "text",
-                  "text": "three"
-                },
-                {
-                  "type": "break"
-                },
+                  "type": "paragraph",
+                  "children": [
+                    {
+                      "type": "text",
+                      "text": "two"
+                    },
+                    {
+                      "type": "break"
+                    },
+                    {
+                      "type": "text",
+                      "text": "three"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "paragraph",
+              "children": [
                 {
                   "type": "text",
                   "text": "back"
@@ -1289,18 +1312,23 @@
       ]
     },
     {
-      "name": "a deep run of quote marks gives one quote",
+      "name": "a deep run of quote marks gives two levels",
       "body": ">>>>>>>> >>>>>>>> >>>>>>>> >>>>>>>> >>>>>>>> >>>>>>>> >>>>>>>> >>>>>>>> >>>>>>>> >>>>>>>> >>>>>>>> >>>>>>>> >>>>>>>> >>>>>>>> >>>>>>>> >>>>>>>> deep",
       "blocks": [
         {
           "type": "quote",
           "children": [
             {
-              "type": "paragraph",
+              "type": "quote",
               "children": [
                 {
-                  "type": "text",
-                  "text": "deep"
+                  "type": "paragraph",
+                  "children": [
+                    {
+                      "type": "text",
+                      "text": "deep"
+                    }
+                  ]
                 }
               ]
             }
@@ -1651,11 +1679,16 @@
               "text": "> code"
             },
             {
-              "type": "paragraph",
+              "type": "quote",
               "children": [
                 {
-                  "type": "text",
-                  "text": "after"
+                  "type": "paragraph",
+                  "children": [
+                    {
+                      "type": "text",
+                      "text": "after"
+                    }
+                  ]
                 }
               ]
             }
@@ -1677,8 +1710,13 @@
                   "type": "quote",
                   "children": [
                     {
-                      "type": "code_block",
-                      "text": "> code"
+                      "type": "quote",
+                      "children": [
+                        {
+                          "type": "code_block",
+                          "text": "> code"
+                        }
+                      ]
                     }
                   ]
                 }
