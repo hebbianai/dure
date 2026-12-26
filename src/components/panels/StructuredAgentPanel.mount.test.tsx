@@ -1438,8 +1438,10 @@ describe("StructuredAgentPanel mount", () => {
 
 		it("takes no other account's sign-in for its own", async () => {
 			await show();
+			// A change of its own: a sign-in is remembered for the one it was for.
+			const other = { ...parked, operationId: "0d1f9b52-6a43-4c5e-8b1b-3d6f0e1c7a90" };
 			act(() =>
-				useStore.setState({ agentRuntimeRepair: { [agent.id]: parked } }),
+				useStore.setState({ agentRuntimeRepair: { [agent.id]: other } }),
 			);
 			const { signIn } = mocks.accountProps as { signIn: BackendSignInActions };
 			act(() => signIn.add());
