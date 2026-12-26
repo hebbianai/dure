@@ -1757,6 +1757,33 @@ fn structured_binding(
         .ok_or_else(|| "agent_spawn_structured_receipt_missing".to_string())
 }
 
+const PROMPT_BEHIND_LOGIN: &str = "agent_spawn_prompt_behind_login";
+
+/// Whether the agent of a terminal start has the start's prompt: the journal
+/// says so, or, where it couldn't tell, `first_prompt` is this prompt. That is
+/// the first one in the agent's own conversation, which proves it whatever
+/// happened to the write and whichever process goes on with the conversation.
+/// A person's own words before it spend the Host's only attempt. Claude
+/// records the turn that failed at sign-in and never tries it again.
+pub(crate) fn terminal_prompt_taken(
+    receipt: &AgentSpawnJournalReceiptV1,
+    first_prompt: Option<&dure_app::AgentSpawnPromptDigestV1>,
+) -> bool {
+    let recorded = receipt.completed.iter().any(|stage| {
+        matches!(
+            stage.evidence,
+            AgentSpawnStageEvidenceV1::PromptDelivery { .. }
+        )
+    });
+    let failed_at_sign_in = receipt.failure_code() == Some(PROMPT_BEHIND_LOGIN)
+        && receipt.plan.request.provider_id.as_str() == "claude";
+    recorded
+        || receipt.state == AgentSpawnJournalStateV1::PromptDeliveryUncertain
+            && !failed_at_sign_in
+            && first_prompt.is_some()
+            && first_prompt == receipt.plan.request.prompt_digest.as_ref()
+}
+
 fn runtime_session(
     receipt: &AgentSpawnJournalReceiptV1,
 ) -> Result<WorkflowSessionGenerationV1, String> {
@@ -1879,7 +1906,7 @@ fn startup_gate_prompt_failure(
         && !matches!(prompt, GatedPrompt::Held)
     {
         return (
-            "agent_spawn_prompt_behind_login".into(),
+            PROMPT_BEHIND_LOGIN.into(),
             "Claude Code ended its first turn at sign-in because the selected account's \
              login is missing or expired; nothing ran and Claude does not retry that turn, \
              so sign in again with /login in the session, then send the prompt again"
@@ -1938,7 +1965,7 @@ fn startup_gate_prompt_failure(
              session and send the prompt there",
         ),
         AgentSpawnStartupGateKindV1::Login => (
-            "agent_spawn_prompt_behind_login",
+            PROMPT_BEHIND_LOGIN,
             "Codex is showing its sign-in screen because the selected account's login is \
              missing or expired"
                 .to_string(),

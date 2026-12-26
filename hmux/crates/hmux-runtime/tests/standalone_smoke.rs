@@ -1,5 +1,8 @@
 #![cfg(unix)]
 
+#[path = "support/exit_evidence.rs"]
+mod exit_evidence;
+
 // The control plane's tests write their fixtures the same way.
 #[path = "../../../../crates/dure-app/control-plane/src/fixture_executable.rs"]
 mod fixture_executable;
@@ -291,7 +294,12 @@ impl IdleRetirementFixture {
     fn terminate_and_verify(&mut self) {
         self.session
             .terminate_standalone(&self.catalog, STATE_WAIT)
-            .unwrap();
+            .unwrap_or_else(|error| {
+                panic!(
+                    "standalone termination: {error:?}\n{}",
+                    exit_evidence::report(&self.catalog, &self.descriptor)
+                )
+            });
         self.wait_for_processes_and_manifest_to_disappear();
         self.cleaned = true;
     }
@@ -830,6 +838,14 @@ mod provider_exit {
             .unwrap();
         if fault == "exit_manifest_permanent" {
             assert_eq!(listed.lifecycle, SessionLifecycle::Ready);
+            let evidence = exit_evidence::report(&fixture.catalog, descriptor);
+            assert!(
+                evidence.contains("manifest=Ready same_generation=true"),
+                "{evidence}"
+            );
+            assert!(evidence.contains("exit_manifest_failed"), "{evidence}");
+            assert!(!evidence.contains(&ready.capability_token));
+            assert!(!evidence.contains("private-output"));
         } else {
             assert_eq!(listed.lifecycle, SessionLifecycle::Exited, "{fault}");
             if fault == "exit_manifest_retry" {
@@ -2975,10 +2991,13 @@ fn viewport_projection_fault_preserves_provider_generation_and_allows_fresh_atta
     let mut surface = TerminalSurfaceAttachment::from_connection(connection).unwrap();
     assert!(surface.current_frame().text().contains("PROJECTION_READY"));
 
-    fs::write(&fault_marker, b"fail-next-projection").unwrap();
     surface
         .send_text_confirmed("fault\n".into(), Duration::from_secs(3))
         .unwrap();
+    // A projection can retire the attachment before the input receipt is
+    // delivered. Arm it only after confirmation, then let the provider reply.
+    fs::write(&fault_marker, b"fail-next-projection").unwrap();
+    fs::write(fault_marker.with_extension("release"), b"reply").unwrap();
     let fault_deadline = Instant::now() + STATE_WAIT;
     while fault_marker.exists() {
         assert!(
@@ -3943,6 +3962,14 @@ fn viewport_projection_fault_fixture_provider() {
         line.clear();
         if std::io::stdin().read_line(&mut line).unwrap() == 0 {
             return;
+        }
+        if line.trim_end() == "fault" {
+            let marker = std::env::var_os("HMUX_RUNTIME_TEST_VIEWPORT_PROJECTION_FAULT_MARKER")
+                .expect("the projection fault provider must receive its marker");
+            wait_for_exact_file(
+                &std::path::PathBuf::from(marker).with_extension("release"),
+                b"reply",
+            );
         }
         print!("\r\nPROJECTION:{}", line.trim_end_matches(['\r', '\n']));
         std::io::stdout().flush().unwrap();
@@ -6347,6 +6374,20 @@ fn runtime_persists_redacted_structured_lifecycle_diagnostics() {
     )
     .unwrap();
     drop(observer);
+    #[cfg(target_os = "linux")]
+    {
+        let evidence = exit_evidence::report(&catalog, session.descriptor());
+        assert!(
+            evidence.contains("manifest=Ready same_generation=true"),
+            "{evidence}"
+        );
+        assert!(evidence.contains("host_ready"), "{evidence}");
+        assert!(
+            evidence.contains("PPid:") && evidence.contains("wchan="),
+            "{evidence}"
+        );
+        assert!(!evidence.contains("/bin/sleep"));
+    }
     session.terminate_standalone(&catalog, STATE_WAIT).unwrap();
 
     let directory = discovery_root.join(".diagnostics/runtime-v1");
@@ -9570,6 +9611,32 @@ fn verified_recipe_recovery_waits_for_new_transport_handshake() {
     );
 }
 
+#[cfg(all(target_os = "linux", feature = "terminal-state-stream"))]
+#[test]
+fn termination_retires_an_attached_session_while_the_slave_pty_is_still_open() {
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let state = tempfile::tempdir().unwrap();
+    let mut fixture = IdleRetirementFixture::create(&state, "held-slave", vec!["/bin/cat".into()]);
+    // Keep the slave open outside the provider's POSIX session, as a
+    // descendant that called setsid could. No cleanup signal can close it.
+    let provider = fixture.descriptor.provider_process.process_id;
+    let _slave = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOCTTY)
+        .open(format!("/proc/{provider}/fd/0"))
+        .unwrap();
+    let connection = fixture
+        .session
+        .connect_with_options(TerminalSurfaceAttachment::connection_options(
+            TerminalSurfaceAccess::ReadOnly,
+            None,
+        ))
+        .unwrap();
+    let _view = TerminalSurfaceAttachment::from_connection(connection).unwrap();
+    fixture.terminate_and_verify();
+}
+
 #[test]
 fn repository_runtime_owns_termination_and_does_not_wait_forever_on_pty_descendants() {
     let state = tempfile::tempdir().unwrap();
@@ -9922,7 +9989,7 @@ fn wait_for_exact_file(path: &std::path::Path, expected: &[u8]) {
         }
         assert!(
             Instant::now() < deadline,
-            "timed out waiting for exact guardian fault marker"
+            "timed out waiting for exact fixture marker at {path:?}"
         );
         std::thread::sleep(Duration::from_millis(20));
     }
