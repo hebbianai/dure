@@ -6,9 +6,10 @@
 # Run it from the repository root on Linux. It needs the repository's pinned
 # Rust (rustup installs it from rust-toolchain.toml) and the libraries the
 # desktop app builds against (`pnpm app:linux:doctor` names the missing ones).
-# The Windows lints need the x86_64-pc-windows-msvc target, which that
-# toolchain file lists, and the macOS lint needs aarch64-apple-darwin, which the
-# job adds; without its target a lint is skipped with a note.
+# The Windows lints need the x86_64-pc-windows-msvc target and the iOS lint
+# aarch64-apple-ios, which that toolchain file lists, and the macOS lint needs
+# aarch64-apple-darwin, which the job adds; without its target a lint is skipped
+# with a note.
 set -eu
 
 run() {
@@ -51,7 +52,7 @@ for framework in $(node -e 'for (const path of require("./src-tauri/tauri.conf.j
 done
 
 # A lint links nothing, so it needs no proof of the Ghostty core. One that is
-# set is for a single target, and the lints below are for two.
+# set is for a single target, and the lints below are for several.
 unset HMUX_GHOSTTY_VT_PROOF_PREFIX
 
 run cargo fmt --manifest-path hmux/Cargo.toml --all --check
@@ -70,6 +71,17 @@ if [ -d "$(rustc --print target-libdir --target "$windows")" ]; then
   run cargo clippy --locked --manifest-path src-tauri/Cargo.toml -p dure-private-files --target x86_64-pc-windows-msvc -- -D warnings
 else
   printf '\nSkipped the Windows lints: the %s target is not installed (rustup target add %s).\n' "$windows" "$windows"
+fi
+
+ios=aarch64-apple-ios
+if [ -d "$(rustc --print target-libdir --target "$ios")" ]; then
+  # `pnpm hmux:mobile`: hmux-client as the phone builds it, without the
+  # features of a computer, with its tests. Nothing else compiles them so, and a
+  # test that uses what only a computer's build has fails here (#3449). No
+  # dependency of this build compiles C, so it needs no SDK of Apple's.
+  run cargo clippy --locked --manifest-path hmux/Cargo.toml -p hmux-client --no-default-features --target aarch64-apple-ios --all-targets -- -D warnings
+else
+  printf '\nSkipped the iOS lint: the %s target is not installed (rustup target add %s).\n' "$ios" "$ios"
 fi
 
 # Code that only macOS uses says so where it stands, with
