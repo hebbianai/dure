@@ -632,35 +632,43 @@ async fn at_its_limit_the_account_goes_at_once_in_the_terminal_and_the_move_wait
 
 /// Where its login's reading names the limit, not its Host, the Host still
 /// shows the prompts scheduled for later. They hold the move there too, and
-/// the account goes at once in the terminal.
+/// the account goes at once in the terminal, also over text that was typed
+/// and not sent: at a limit that holds nothing.
 #[tokio::test]
 async fn at_a_limit_its_login_reads_the_host_holds_the_move_for_scheduled_prompts() {
     use AgentInteractionProfileV1::{NativeCli, StructuredProtocol};
-    let (_root, _destination, state, _launcher) =
-        terminal_that_can_chat("claude", source_busy::only_scheduled()).await;
-    source_busy::read_login(&state, &[("weekly", None, 100.0)]);
+    for unsent in [false, true] {
+        let (_root, _destination, mut state, _launcher) =
+            terminal_that_can_chat("claude", source_busy::only_scheduled()).await;
+        let shown = source_busy::only_scheduled();
+        source_busy::write_restart_inspection(&mut state, "claude", shown, unsent, None);
+        source_busy::read_login(&state, &[("weekly", None, 100.0)]);
 
-    let waits = request(
-        &state,
-        "limit-read",
-        &on_its_own_login(StructuredProtocol),
-        Some(json!({})),
-    )
-    .await
-    .unwrap();
-    assert_eq!(waits["reasonCode"], "agent_background_work", "{waits}");
-    let change_id = waits["atRest"]["changeId"].as_str().unwrap();
-
-    let admitted = source_busy::active_switch(&state)
+        let waits = request(
+            &state,
+            "limit-read",
+            &on_its_own_login(StructuredProtocol),
+            Some(json!({})),
+        )
         .await
-        .expect("the account goes ahead");
-    assert_eq!(admitted.intent.target_interaction_profile, NativeCli);
-    assert!(admitted.intent.moves_account());
-    assert_applies(&admitted, change_id);
-    assert_eq!(
-        held(&state).await.unwrap().choice.interaction_profile,
-        Some(StructuredProtocol)
-    );
+        .unwrap();
+        assert_eq!(
+            waits["reasonCode"], "agent_background_work",
+            "unsent text {unsent}: {waits}"
+        );
+        let change_id = waits["atRest"]["changeId"].as_str().unwrap();
+
+        let admitted = source_busy::active_switch(&state)
+            .await
+            .unwrap_or_else(|| panic!("unsent text {unsent}: the account goes ahead"));
+        assert_eq!(admitted.intent.target_interaction_profile, NativeCli);
+        assert!(admitted.intent.moves_account());
+        assert_applies(&admitted, change_id);
+        assert_eq!(
+            held(&state).await.unwrap().choice.interaction_profile,
+            Some(StructuredProtocol)
+        );
+    }
 }
 
 /// A turn that ended on an error tells its Host nothing of what it left, so
@@ -851,23 +859,27 @@ async fn a_prompt_scheduled_before_the_stop_keeps_the_terminal_for_the_move() {
 
 /// A request that asked to wait and may not, as one that also widens the
 /// permission mode, is the request it would be without the wait: prompts
-/// the records name hold nothing of it.
+/// the records name hold nothing of it, at rest or after a turn that ended
+/// on an error.
 #[tokio::test]
 async fn a_move_that_may_not_wait_goes_over_what_the_records_schedule() {
     use AgentInteractionProfileV1::StructuredProtocol;
-    let (root, _destination, state, _launcher) = terminal_that_can_chat("claude", json!({})).await;
-    source_busy::record_cron_job(root.path(), "job-1");
-    let mut wider = asked(StructuredProtocol, None);
-    wider.target_launch_selection = Some(dure_app::AgentRuntimeLaunchSelectionV1 {
-        model: None,
-        effort: None,
-        permission_mode: Some(ProviderPermissionModeV1::SkipPermissions),
-    });
+    for shown in [json!({}), settled_on("provider_error")] {
+        let (root, _destination, state, _launcher) =
+            terminal_that_can_chat("claude", shown.clone()).await;
+        source_busy::record_cron_job(root.path(), "job-1");
+        let mut wider = asked(StructuredProtocol, None);
+        wider.target_launch_selection = Some(dure_app::AgentRuntimeLaunchSelectionV1 {
+            model: None,
+            effort: None,
+            permission_mode: Some(ProviderPermissionModeV1::SkipPermissions),
+        });
 
-    let answered = request(&state, "wider", &wider, Some(json!({}))).await;
-    let moved = source_busy::active_switch(&state)
-        .await
-        .unwrap_or_else(|| panic!("{answered:?}"));
-    assert_eq!(moved.intent.target_interaction_profile, StructuredProtocol);
-    assert_eq!(held(&state).await, None);
+        let answered = request(&state, "wider", &wider, Some(json!({}))).await;
+        let moved = source_busy::active_switch(&state)
+            .await
+            .unwrap_or_else(|| panic!("shown {shown}: {answered:?}"));
+        assert_eq!(moved.intent.target_interaction_profile, StructuredProtocol);
+        assert_eq!(held(&state).await, None);
+    }
 }

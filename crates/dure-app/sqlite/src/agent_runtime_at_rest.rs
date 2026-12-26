@@ -169,10 +169,10 @@ async fn remove_on(
 /// which the backend's own changes carry. So does the commit of a change
 /// that applied itself without the move into Chat its row holds: prompts its
 /// Agent scheduled for later hold that move, and only the move. What the
-/// Agent runs on since that commit goes from the row, which then holds the
-/// move alone: a change the backend makes later, such as a recovery from
-/// that account's limit, is not undone at the next rest. A successor that
-/// took the Agent elsewhere under the same mark takes nothing from the row.
+/// Agent runs on since that commit goes from the row: once the change has
+/// applied its account, a change the backend makes later, such as a recovery
+/// from that account's limit, is not undone at every rest. A successor under
+/// the same mark takes from the row only what the Agent then runs on.
 pub(crate) async fn settle_committed_on(
     connection: &mut SqliteConnection,
     committed: &AgentRuntimeTransitionRecordV1,

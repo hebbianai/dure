@@ -508,7 +508,8 @@ async fn source_stop_fence(
     // A change asked to wait for rest ends no work (#3902). The records
     // decide here as they did at admission, where the Host can't say: a
     // backend that quit in between may meet a shell a later turn started,
-    // or a prompt it scheduled.
+    // or a prompt it scheduled. A stop at its account's limit takes no
+    // fence and asks nothing again: that session schedules nothing more.
     if transition.never_ends_work() {
         let conversation = intent.provider_conversation_ref.as_option();
         // A turn that settled on an error tells the Host nothing of what it
@@ -528,8 +529,7 @@ async fn source_stop_fence(
                 &intent.effective_permission_mode(),
             )
         {
-            held = super::recorded_scheduled_work(state, &intent.source, inspection, conversation)
-                .await;
+            held = super::scheduled_work(state, &intent.source, inspection, conversation).await;
         }
         if held.is_some() {
             return Err(kept_busy(AgentBusyReason::BackgroundWork));

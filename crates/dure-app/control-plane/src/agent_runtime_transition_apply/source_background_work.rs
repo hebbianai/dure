@@ -19,7 +19,7 @@
 //! the work the Host can't report (`refuse_recorded_work`). So does a change
 //! that waits for its Agent's rest, where the turn settled on an error
 //! (`recorded_running_work`), and a move into Chat that waits for it, which
-//! ends no prompt its Agent scheduled either (`recorded_scheduled_work`).
+//! ends no prompt its Agent scheduled either (`scheduled_work`).
 
 use std::path::Path;
 
@@ -53,8 +53,9 @@ pub(super) struct SourceBackgroundWork {
     pub(super) running: BackgroundWorkList,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(super) scheduled: Vec<ScheduledPrompt>,
-    /// Whether the scheduled prompts are all that keeps the source busy, when
-    /// its Host says so; the records cannot prove that nothing else runs.
+    /// Whether the scheduled prompts are all that keeps the source busy: its
+    /// Host's word, or for `scheduled_work` the records', where they could
+    /// be read for what the session left running. Unsaid when unknown.
     #[serde(rename = "scheduledOnly", skip_serializing_if = "Option::is_none")]
     pub(super) scheduled_only: Option<bool>,
 }
@@ -157,7 +158,7 @@ pub(super) async fn refuse_recorded_work(
 /// started in this session and has not ended. Its Host can't report what a
 /// turn that settled on an error left. Prompts scheduled for later hold no
 /// such change that stays in its terminal; a move into Chat asks
-/// `recorded_scheduled_work` too. Records that can't be read hold nothing.
+/// `scheduled_work` too. Records that can't be read hold nothing.
 pub(super) async fn recorded_running_work(
     state: &ServiceState,
     source: &AgentRuntimeSelectionV1,
@@ -174,29 +175,41 @@ pub(super) async fn recorded_running_work(
 }
 
 /// The busy refusal of a move into Chat that waits for its Agent's rest
-/// (#3902), when the records of the account `source` runs on name prompts
-/// its conversation scheduled for later, or a wakeup it set. A Chat is not
-/// told what became of them, as a terminal session's first prompt is, and
-/// the Host shows them only after a turn that ended normally
-/// (`refuse_recorded_work`). Earlier processes' jobs count, and what the
-/// session left running is named beside them: at a limit nothing else asked
-/// for that. Records that can't be read hold nothing.
-pub(super) async fn recorded_scheduled_work(
+/// (#3902), when its conversation scheduled prompts for later, or set a
+/// wakeup. A Chat is not told what became of them, as a terminal session's
+/// first prompt is. Its Host shows them only after a turn that ended
+/// normally (`refuse_recorded_work`), so otherwise the records of the
+/// account `source` runs on name them. Earlier processes' jobs count, and
+/// what the session left running is named beside them: at a limit nothing
+/// else asked for that. Records that can't be read hold nothing.
+pub(super) async fn scheduled_work(
     state: &ServiceState,
     source: &AgentRuntimeSelectionV1,
     inspection: &HmuxSessionInspection,
     bound_conversation: Option<&str>,
 ) -> Option<crate::BackendDispatchError> {
-    let conversation = claude_conversation(inspection, bound_conversation)?.to_owned();
-    let now_unix_ms = crate::now_ms().ok().and_then(|now| u64::try_from(now).ok());
+    let conversation = claude_conversation(inspection, bound_conversation);
     let since = inspection.created_unix_ms();
+    // Its Host's word names them as what holds the move, whatever else it
+    // shows: this is asked where a change goes over the rest, as over unsent
+    // text at its account's limit.
+    if inspection.only_scheduled_work() == Some(true) {
+        let reason = AgentBusyReason::BackgroundWork;
+        return Some(busy_refusal(state, source, reason, conversation, since, Some(true)).await);
+    }
+    let conversation = conversation?.to_owned();
+    let now_unix_ms = crate::now_ms().ok().and_then(|now| u64::try_from(now).ok());
     let work = read_records(state, source, move |projects| {
         let mut work = recorded_work_in_projects(projects, &conversation, None, now_unix_ms)?;
-        if let Some(beside) =
-            since.and_then(|since| running_work_in_projects(projects, &conversation, since))
-        {
-            work.running = beside.running;
-            work.scheduled_only = Some(false);
+        // Whether they are all that is pending is known only where what the
+        // session left running could be read.
+        work.scheduled_only = None;
+        if let Some(since) = since {
+            let beside = running_work_in_projects(projects, &conversation, since);
+            work.scheduled_only = Some(beside.is_none());
+            if let Some(beside) = beside {
+                work.running = beside.running;
+            }
         }
         Some(work)
     })
@@ -214,7 +227,7 @@ fn running_work_in_projects(
         .filter(|work| !work.running.items.is_empty())
 }
 
-/// The work `refuse_recorded_work` and `recorded_scheduled_work` hold a
+/// The work `refuse_recorded_work` and `scheduled_work` hold a
 /// source for, or `None`: its pending prompts, what it left running since
 /// `running_since`, and the wakeup pending as of `wakeup_as_of`. A wakeup
 /// has no id to name, so alone it leaves both lists empty.

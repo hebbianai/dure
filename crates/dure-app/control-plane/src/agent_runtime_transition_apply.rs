@@ -67,9 +67,9 @@ pub(crate) use successor_prompt::tell_restored_session;
 mod workspace;
 use admission::validate_replay;
 use source_background_work::{
-    only_scheduled_prompts, recorded_running_work, recorded_scheduled_work,
-    refuse_busy_structured_source, refuse_recorded_work, shows_structured_rest,
-    source_busy_refusal, structured_source_busy_reason,
+    only_scheduled_prompts, recorded_running_work, refuse_busy_structured_source,
+    refuse_recorded_work, scheduled_work, shows_structured_rest, source_busy_refusal,
+    structured_source_busy_reason,
 };
 pub(crate) use workspace::{
     RuntimeWorkspaceError, WORKSPACE_UNAVAILABLE, is_workspace_unavailable, runtime_workspace,

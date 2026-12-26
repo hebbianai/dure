@@ -634,10 +634,12 @@ pub(super) async fn load_or_admit_with_activation(
                 // error or stopped at its account's limit, nor in a session
                 // that just resumed its conversation, as the one this very
                 // change started for its terminal. There the records name
-                // them. The move then waits, and what else the change chose
-                // goes ahead in the terminal, at a limit at once, as without
-                // the move. A person's change that asks for no wait goes
-                // into Chat as before, and so does one that may not wait.
+                // them, and where its login's reading named the limit the
+                // Host's word still stands. The move then waits, and what
+                // else the change chose goes ahead in the terminal, at a
+                // limit at once and over unsent text, as without the move.
+                // A person's change that asks for no wait goes into Chat as
+                // before, and so does one that may not wait.
                 if busy.is_none()
                     && !inspection.is_exited_exact()
                     && at_rest::scheduled_prompts_hold_the_move(
@@ -649,12 +651,7 @@ pub(super) async fn load_or_admit_with_activation(
                     )
                 {
                     let conversation = provider_conversation_ref.as_option();
-                    busy = if inspection.only_scheduled_work() == Some(true) {
-                        // Its login's reading named the limit, not its Host.
-                        Some(source_busy_refusal(state, &source, &inspection, conversation).await)
-                    } else {
-                        recorded_scheduled_work(state, &source, &inspection, conversation).await
-                    };
+                    busy = scheduled_work(state, &source, &inspection, conversation).await;
                 }
                 if let Some(refusal) = busy {
                     if replacing.is_some()

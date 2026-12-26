@@ -131,9 +131,8 @@ fn may_wait(
 }
 
 /// Whether prompts its Agent scheduled for later hold this change's move
-/// into Chat: the move of a change that ends no work and may wait. A request
-/// that asked to wait and may not is the request it would be without the
-/// wait, here as everywhere.
+/// into Chat: the move of a change that ends no work and may wait. Of a
+/// request that asked to wait and may not they hold nothing.
 pub(super) fn scheduled_prompts_hold_the_move(
     never_ends_work: bool,
     source: &AgentRuntimeSelectionV1,
@@ -670,8 +669,9 @@ async fn look_locked(
     // and only the move: what else the change chose is asked for in the
     // terminal, under the same identity, since the refused request left
     // nothing under it. Where a shell or a subagent still runs that request
-    // is refused too, and the whole change waits. Its commit takes what it
-    // applied out of the row, so the next try finds only the move left.
+    // is refused too, and the whole change waits; at its account's limit it
+    // goes over them, as without the move. Its commit takes what it applied
+    // out of the row, so the next try finds only the move left.
     let holds_the_move = matches!(&tried, Err(refusal)
         if refusal.code == SOURCE_BUSY_CODE
             && refusal_reason(refusal) == AgentBusyReason::BackgroundWork.code());
