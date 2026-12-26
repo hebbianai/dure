@@ -115,15 +115,17 @@ pub(super) async fn serve(
                 Ok(asked) => asked,
                 Err(error) => return Err(personal_error(error)),
             };
-            if let Decided::Done(Answer::Recent(page)) = &mut asked {
-                personal_direct::name_parties(state, &opened, page).await?;
-            }
-            if personal && let Decided::Done(answer) = &mut asked {
-                opened
-                    .project_orders(state, &home, answer, given.is_some())
-                    .await;
+            if let Decided::Done(answer) = &mut asked {
+                if personal {
+                    opened
+                        .project_orders(state, &home, answer, given.is_some())
+                        .await;
+                }
                 if let Answer::Recent(page) = answer {
-                    super::personal_delivery::annotate_recent(state, &opened, page).await?;
+                    personal_direct::name_parties(state, &opened, page).await?;
+                    if personal {
+                        super::personal_delivery::annotate_recent(state, &opened, page).await?;
+                    }
                 }
             }
             query_answer(state, &opened, given, asked).await

@@ -472,6 +472,7 @@ pub(crate) async fn start(
 /// an ambiguous start never loses the person's first message and reply.
 ///
 /// The plan doesn't store the original place, so use this request's on replay.
+/// For previously stored notes without that request, see [`order_parent`].
 fn started_by_agent(receipt: &AgentSpawnJournalReceiptV1, source: Source, place: &Place) -> bool {
     if receipt.plan.request.parent_client.is_some() {
         return true;
@@ -487,7 +488,8 @@ fn started_by_agent(receipt: &AgentSpawnJournalReceiptV1, source: Source, place:
 /// Before #4086 even orders had a personal note. Only the CLI generates
 /// run- plus twelve lowercase hex digits (cli/dure.mjs). Desktop New uses
 /// a UUID and phone New uses press-*. Both can set parentAgent, even with
-/// a bound session. Leave arbitrary retry keys alone.
+/// a bound session. Leave arbitrary retry keys alone. For new starts and
+/// replays with the original place, see [`started_by_agent`].
 pub(crate) fn order_parent(run: &dure_app_sqlite::RunParentage) -> Option<&AgentIdV1> {
     let request = &run.request;
     if !start_identity(

@@ -8,20 +8,30 @@ use dure_team::conversation::Message;
 use dure_team::host::{Answer, Change, Event, Party};
 use dure_team::id::{AgentRef, HomeId, PrincipalId, PrincipalKind, ResourceId};
 use tokio::sync::OnceCell;
+use tokio::time::{Duration, Instant};
 
 use super::replies::automatic_reply_to;
-use super::{Home, Opened, PersonalError};
+use super::{Home, Opened, PersonalError, WorkStep, record_work_failed};
 use crate::{ServiceState, agent_start};
 
 #[derive(Default)]
 pub(super) struct Orders {
     ready: OnceCell<()>,
-    by_dm: Mutex<HashMap<ResourceId, Order>>,
+    index: Mutex<Index>,
+}
+
+#[derive(Default)]
+struct Index {
+    by_dm: HashMap<ResourceId, Order>,
+    /// A start awaiting delivery can still need login or folder approval.
+    held: HashMap<String, ResourceId>,
+    retry: Option<(Instant, Duration)>,
 }
 
 struct Order {
     child: PrincipalId,
     lead: Party,
+    waiting: bool,
     /// The uninterrupted prefix of the order and its automatic replies.
     through: u64,
     /// Invalidate open timelines on every client when the person joins.
@@ -29,8 +39,8 @@ struct Order {
 }
 
 impl Orders {
-    fn lock(&self) -> MutexGuard<'_, HashMap<ResourceId, Order>> {
-        self.by_dm.lock().unwrap_or_else(|error| error.into_inner())
+    fn lock(&self) -> MutexGuard<'_, Index> {
+        self.index.lock().unwrap_or_else(|error| error.into_inner())
     }
 
     /// The store calls this after commit, on the same thread as the snapshot.
@@ -38,7 +48,7 @@ impl Orders {
         match change {
             Change::AppendMessage(message) => {
                 let mut orders = self.lock();
-                let Some(order) = orders.get_mut(&message.conversation) else {
+                let Some(order) = orders.by_dm.get_mut(&message.conversation) else {
                     return;
                 };
                 if message.author != order.child {
@@ -52,6 +62,14 @@ impl Orders {
                     order.through = message.seq;
                 }
             }
+            Change::SettleDelivery { id, .. } if agent_start::is_note_delivery(id) => {
+                let mut index = self.lock();
+                if let Some(dm) = index.held.remove(id.as_str())
+                    && let Some(order) = index.by_dm.get_mut(&dm)
+                {
+                    order.waiting = false;
+                }
+            }
             Change::EditMessage {
                 conversation,
                 seq: 1,
@@ -63,7 +81,7 @@ impl Orders {
                 ..
             }
             | Change::Purge { conversation, .. } => {
-                self.lock().remove(conversation);
+                self.lock().by_dm.remove(conversation);
             }
             _ => {}
         }
@@ -71,7 +89,7 @@ impl Orders {
 }
 
 impl Home<'_> {
-    fn read_orders(&self, runs: Vec<dure_app_sqlite::RunParentage>) -> HashMap<ResourceId, Order> {
+    fn read_orders(&self, runs: Vec<dure_app_sqlite::RunParentage>) -> Index {
         let mut parents = HashMap::new();
         for run in &runs {
             if let Some(parent) = agent_start::order_parent(run) {
@@ -81,7 +99,7 @@ impl Home<'_> {
                 );
             }
         }
-        let mut found = HashMap::new();
+        let mut found = Index::default();
         if parents.is_empty() {
             return found;
         }
@@ -93,35 +111,41 @@ impl Home<'_> {
             if run.agent_id.as_str() != m.agent.as_str() {
                 continue;
             }
-            let order = found.entry(m.conversation).or_insert_with(|| {
+            let order = found.by_dm.entry(m.conversation).or_insert_with_key(|dm| {
+                if m.held {
+                    found.held.insert(m.start.to_string(), dm.clone());
+                }
                 // A parent on another computer has no principal here.
                 // Never resolve its ID against a local agent. Where we
                 // lack a principal use a display identity just for this
                 // start, outside the namespace of issued principals.
-                let mut lead = Party {
-                    principal: PrincipalId::new(m.start.as_str())
-                        .expect("client IDs are valid principal IDs"),
+                let agent_id = run
+                    .request
+                    .parent_client
+                    .is_none()
+                    .then(|| AgentRef::new(parent.as_str()).ok())
+                    .flatten();
+                let principal = agent_id.as_ref().and_then(|agent| {
+                    local
+                        .entry(agent.clone())
+                        .or_insert_with(|| self.facts.agent_principal(self.home, agent))
+                        .clone()
+                });
+                let lead = Party {
+                    principal: principal.unwrap_or_else(|| {
+                        PrincipalId::new(m.start.as_str())
+                            .expect("client IDs are valid principal IDs")
+                    }),
                     kind: PrincipalKind::new(PrincipalKind::AGENT)
                         .expect("agent is a principal kind"),
-                    name: Some(parent.as_str().to_owned()),
-                    agent_id: None,
+                    name: None,
+                    agent_id,
                     here: None,
                 };
-                if run.request.parent_client.is_none()
-                    && let Some((principal, name)) = local.entry(parent).or_insert_with(|| {
-                        let agent = AgentRef::new(parent.as_str()).ok()?;
-                        let principal = self.facts.agent_principal(self.home, &agent)?;
-                        Some((principal, self.records.name(&agent)))
-                    })
-                {
-                    lead.principal = principal.clone();
-                    if name.is_some() {
-                        lead.name = name.clone();
-                    }
-                }
                 Order {
                     child: m.principal,
                     lead,
+                    waiting: m.held,
                     through: m.last_seq,
                     joined: None,
                 }
@@ -137,27 +161,45 @@ impl Home<'_> {
 impl Opened {
     /// One bulk read of each store per hosting, on demand. Never run a
     /// migration at startup or look up a Run for each conversation listed.
-    async fn orders(&self, state: &ServiceState, home: &HomeId) -> Result<(), PersonalError> {
+    async fn load_orders(&self, state: &ServiceState, home: &HomeId) -> Result<(), PersonalError> {
+        let runs = state
+            .store
+            .parented_runs()
+            .await
+            .map_err(|error| PersonalError::Unavailable(error.to_string()))?;
+        if runs.is_empty() {
+            return Ok(());
+        }
+        let orders = Arc::clone(&self.orders);
+        self.at_home(home, BTreeSet::new(), move |here| {
+            let found = here.read_orders(runs);
+            *orders.lock() = found;
+        })
+        .await
+    }
+
+    /// Serialize both the read and its retry decision. A failed optional
+    /// lookup leaves all callers on the original personal facts.
+    async fn orders_ready(&self, state: &ServiceState, home: &HomeId) -> bool {
         self.orders
             .ready
             .get_or_try_init(|| async {
-                let runs = state
-                    .store
-                    .parented_runs()
-                    .await
-                    .map_err(|error| PersonalError::Unavailable(error.to_string()))?;
-                if runs.is_empty() {
-                    return Ok(());
+                let retry = self.orders.lock().retry;
+                if retry.is_some_and(|(after, _)| Instant::now() < after) {
+                    return Err(());
                 }
-                let orders = Arc::clone(&self.orders);
-                self.at_home(home, BTreeSet::new(), move |here| {
-                    let found = here.read_orders(runs);
-                    *orders.lock() = found;
-                })
-                .await
+                if let Err(error) = self.load_orders(state, home).await {
+                    let delay = retry.map_or(Duration::from_secs(1), |(_, last)| {
+                        (last * 2).min(Duration::from_secs(60))
+                    });
+                    self.orders.lock().retry = Some((Instant::now() + delay, delay));
+                    record_work_failed(WorkStep::ReadOrders, None, &error);
+                    return Err(());
+                }
+                Ok(())
             })
             .await
-            .map(|_| ())
+            .is_ok()
     }
 
     pub(crate) async fn order_report(
@@ -166,13 +208,14 @@ impl Opened {
         home: &HomeId,
         dm: &ResourceId,
         seq: u64,
-    ) -> Result<bool, PersonalError> {
-        self.orders(state, home).await?;
-        Ok(self
-            .orders
-            .lock()
-            .get(dm)
-            .is_some_and(|order| order.joined.is_none() && seq <= order.through))
+    ) -> bool {
+        self.orders_ready(state, home).await
+            && self
+                .orders
+                .lock()
+                .by_dm
+                .get(dm)
+                .is_some_and(|order| order.joined.is_none() && seq <= order.through)
     }
 
     pub(crate) async fn project_orders(
@@ -190,14 +233,21 @@ impl Opened {
             Answer::Watched(watch) if !watch.events.is_empty() => {}
             _ => return,
         }
-        if self.orders(state, home).await.is_err() {
+        if !self.orders_ready(state, home).await {
             return;
         }
-        let orders = self.orders.lock();
+        let index = self.orders.lock();
+        let orders = &index.by_dm;
         if orders.is_empty() {
             return;
         }
-        let active = |dm: &ResourceId| orders.get(dm).filter(|order| order.joined.is_none());
+        // Released desktops use the reader's waiting message to surface
+        // a failed start. Preserve it until the journal settles delivery.
+        let active = |dm: &ResourceId| {
+            orders
+                .get(dm)
+                .filter(|order| order.joined.is_none() && (phone || !order.waiting))
+        };
         let show = |message: &mut Message| {
             if message.seq == 1
                 && let Some(order) = active(&message.conversation)
@@ -214,13 +264,18 @@ impl Opened {
                     let Some(newest) = &mut row.newest else {
                         continue;
                     };
-                    order.count(newest.seq, &mut row.last_read_seq, &mut row.unread);
+                    row.unread = order.unread(newest.seq, row.last_read_seq);
+                    // Desktop DMs have exactly one other party. Their preview
+                    // only distinguishes "You" from that party. The phone
+                    // also needs the lead to recognize the timeline speaker.
                     if newest.seq == 1 {
-                        newest.author = order.lead.principal.clone();
+                        newest.author = if phone {
+                            order.lead.principal.clone()
+                        } else {
+                            order.child.clone()
+                        };
                     }
-                    // The phone recognizes speakers by this list. Desktop
-                    // uses it for the preview. Keep the DM target first.
-                    if phone || newest.seq == 1 {
+                    if phone {
                         row.with.push(order.lead.clone());
                     }
                 }
@@ -228,11 +283,7 @@ impl Opened {
             Answer::Conversations { items, .. } => {
                 for row in items {
                     if let Some(order) = active(&row.conversation.id) {
-                        order.count(
-                            row.conversation.last_seq,
-                            &mut row.last_read_seq,
-                            &mut row.unread,
-                        );
+                        row.unread = order.unread(row.conversation.last_seq, row.last_read_seq);
                     }
                 }
             }
@@ -246,8 +297,10 @@ impl Opened {
                     {
                         show(message);
                         if let Some(order) = orders.get(&message.conversation) {
+                            // Older clients recalculate unread from the mark
+                            // on every post. Refresh their counts as well.
                             watch.gap |=
-                                message.seq <= order.through || order.joined == Some(message.seq);
+                                order.joined.is_none() || order.joined == Some(message.seq);
                         }
                     }
                 }
@@ -258,8 +311,8 @@ impl Opened {
 }
 
 impl Order {
-    fn count(&self, last: u64, read: &mut u64, unread: &mut u64) {
-        *read = (*read).max(self.through.min(last));
-        *unread = last.saturating_sub(*read);
+    /// Only opening the conversation should advance its real read mark.
+    fn unread(&self, last: u64, read: u64) -> u64 {
+        last.saturating_sub(read.max(self.through))
     }
 }

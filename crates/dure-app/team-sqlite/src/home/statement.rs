@@ -8,7 +8,7 @@ statements! {
     /// Start at the author's client index. Even a deleted personal follow-up
     /// disqualifies the whole DM. Never load or compare the text.
     START_MESSAGES =
-        "SELECT first.conversation, first.client_id AS start, d.agent, d.principal, c.last_seq,
+        "SELECT first.conversation, first.client_id AS start, d.agent, d.principal, d.state = 'held' AS held, c.last_seq,
                 m.seq, m.client_id, m.ask IS NOT NULL OR m.answers IS NOT NULL OR m.signed IS NOT NULL AS question
          FROM message AS first
          JOIN delivery d ON d.id = first.client_id AND d.conversation = first.conversation AND d.seq = 1
