@@ -503,19 +503,26 @@ fn live_opencode_tells_only_a_turn_it_gave_up_on_as_a_failure() {
         let ends = turn_ends(&page);
         println!("OpenCode turns ended: {ends:?}");
         assert_eq!(ends.len(), 4, "each turn ends once");
-        let answers = page
+        let answers: Vec<_> = page
             .rows
             .iter()
-            .filter(|row| {
-                matches!(
-                    &row.item.body,
-                    AgentTimelineItemBodyV1::Message { markdown, .. }
-                        if markdown == "Dure OpenCode fixture answer."
-                )
+            .filter_map(|row| match &row.item.body {
+                AgentTimelineItemBodyV1::Message {
+                    role: AgentTimelineMessageRoleV1::Assistant,
+                    markdown,
+                } => Some((None, markdown.clone())),
+                body => AgentConversationSummaryV1::read(body)
+                    .map(|summary| (summary.trigger, summary.markdown)),
             })
-            .count();
+            .collect();
+        let answer = |compaction| (compaction, "Dure OpenCode fixture answer.".to_owned());
         assert_eq!(
-            answers, 3,
+            answers,
+            [
+                answer(None),
+                answer(Some(AgentCompactionTriggerV1::Auto)),
+                answer(None)
+            ],
             "the retry, the compaction's summary and what follows it"
         );
         manager.stop_binding(&binding, false).await.unwrap();
