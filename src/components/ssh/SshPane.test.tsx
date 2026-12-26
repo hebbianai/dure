@@ -53,10 +53,10 @@ vi.mock("@/lib/ipc/remotePorts", async (original) => ({
 }));
 const backendHosts = vi.hoisted(() => new Set<string>());
 const messagesStopFor = vi.hoisted(() => ({ hosts: undefined as string[] | undefined }));
-const catalog = vi.hoisted(() => ({ profiles: [] as unknown[] }));
+const catalog = vi.hoisted(() => ({ profiles: [] as unknown[], read: vi.fn() }));
 vi.mock("@/lib/ipc/dureBackendProfiles", async (original) => ({
   ...(await original<typeof import("@/lib/ipc/dureBackendProfiles")>()),
-  listDureBackendProfilesIfAny: async () => catalog.profiles,
+  listDureBackendProfilesIfAny: catalog.read,
 }));
 vi.mock("@/lib/agents/sshHostRemovalPlan", async (original) => ({
   ...(await original<typeof import("@/lib/agents/sshHostRemovalPlan")>()),
@@ -189,6 +189,7 @@ async function writeDurableSshProjection(update: {
 describe("SshPane — ~/.ssh/config 호스트", () => {
   beforeEach(async () => {
     vi.clearAllMocks();
+    catalog.read.mockImplementation(async () => catalog.profiles);
     mocks.sshConfigHosts.mockResolvedValue(scan);
     mocks.sshCredentialClaimActivate.mockResolvedValue(undefined);
     mocks.sshCredentialClaimRetire.mockResolvedValue(undefined);
@@ -472,6 +473,67 @@ describe("SshPane — ~/.ssh/config 호스트", () => {
     } finally {
       catalog.profiles = [];
     }
+  });
+
+  describe("while the backend profiles can't be read", () => {
+    const host: SshHostConfig = {
+      id: "ssh-build",
+      name: "Build",
+      host: "build.example.com",
+      port: 22,
+      user: "me",
+      auth: "auto",
+    };
+    const chatOn = (backendProfileId: string) =>
+      agentFixture({
+        id: "chat",
+        projectId: "chat",
+        sessionId: "chat",
+        sessionKind: "ssh",
+        interactionProfile: {
+          schemaVersion: 1,
+          kind: "structured_protocol",
+          backendProfileId,
+          interactionSessionId: "interaction-chat",
+        },
+      });
+    const askToRemove = async () => {
+      // As the app's native side rejects: no Error.
+      catalog.read.mockRejectedValue({
+        code: "backend_transport_profile_invalid",
+        message: "the profiles can't be read",
+      });
+      render(<SshPane />);
+      fireEvent.contextMenu(
+        document.querySelector<HTMLElement>('[data-ssh-host="me@build.example.com:22"]')!,
+      );
+      fireEvent.click(await screen.findByRole("menuitem", { name: "호스트 제거" }));
+    };
+
+    it("keeps the Host and says so when a Chat agent's server is not known", async () => {
+      const { message } = await import("@tauri-apps/plugin-dialog");
+      useStore.setState({ sshHosts: [host], agents: [chatOn("build-backend")] });
+      await askToRemove();
+
+      await waitFor(() =>
+        expect(message).toHaveBeenCalledExactlyOnceWith(
+          t("ssh.removeHost.cleanupFailed", { error: "Error: the profiles can't be read" }),
+          { title: t("ssh.removeHost.failedTitle"), kind: "error" },
+        ),
+      );
+      expect(screen.queryByRole("alertdialog")).toBeNull();
+      expect(useStore.getState().sshHosts).toEqual([host]);
+    });
+
+    it("asks at once, without reading them, when every agent's place is known", async () => {
+      const { message } = await import("@tauri-apps/plugin-dialog");
+      useStore.setState({ sshHosts: [host], agents: [chatOn("local")] });
+      await askToRemove();
+
+      expect(await screen.findByRole("alertdialog")).toBeTruthy();
+      expect(catalog.read).not.toHaveBeenCalled();
+      expect(message).not.toHaveBeenCalled();
+    });
   });
 
   it.each([

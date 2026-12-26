@@ -1673,6 +1673,64 @@ describe("durable Project and SSH-host removal", () => {
 			]);
 		});
 
+		it.each([
+			["nobody has", []],
+			["another Host has", [{ ...targetHost, id: "host-successor" }]],
+		])(
+			"takes those of a Host whose address was edited since, from one %s now",
+			async (_who, successors) => {
+				const edited = { ...targetHost, host: "edited.example.test" };
+				// The profile's route still dials the earlier address.
+				const { target } = pinnedFor("build", targetHost);
+				mocks.inspectRuntime.mockResolvedValue({
+					state: "stable",
+					routeAuthority: {
+						...testDureBackendRouteAuthority("dure-build", "generation-1", "build"),
+						target,
+					},
+				});
+				await installBaseline(
+					persistedState({
+						sshHosts: [edited, ...successors, survivorHost],
+						agents: [ownFolder, notAdded, ...survivors],
+					}),
+					{},
+				);
+
+				const plan = await readSshHostRemovalPlan(edited.id);
+				expect(plan.agents.map(({ id }) => id)).toEqual([ownFolder.id, notAdded.id]);
+				await executeSshHostRemoval(plan);
+				await durableAppStorage.flush();
+
+				const final = readDurableState();
+				expect(final.sshHosts).toEqual([...successors, survivorHost]);
+				expect(final.agents.map(({ id }) => id)).toEqual(
+					survivors.map(({ id }) => id),
+				);
+				expect(mocks.stopRuntime.mock.calls.map(([id]) => id)).toEqual([
+					ownFolder.id,
+					notAdded.id,
+				]);
+			},
+		);
+
+		it("keeps a Host whose address was edited, with its agents, while its backend can't be reached there", async () => {
+			const edited = { ...targetHost, host: "edited.example.test" };
+			await installBaseline(
+				persistedState({ sshHosts: [edited, survivorHost], agents: [ownFolder] }),
+				{},
+			);
+			mocks.inspectRuntime.mockRejectedValue(new Error("unreachable"));
+
+			await expect(
+				executeSshHostRemoval(await readSshHostRemovalPlan(edited.id)),
+			).rejects.toThrow("unreachable");
+
+			expect(mocks.stopRuntime).not.toHaveBeenCalled();
+			expect(readDurableState().sshHosts).toEqual([edited, survivorHost]);
+			expect(readDurableState().agents).toHaveLength(1);
+		});
+
 		it("stops and removes nothing once their profile is another Host's", async () => {
 			const plan = await readSshHostRemovalPlan(targetHost.id);
 			catalog.profiles = [pinnedFor("build", survivorHost)];

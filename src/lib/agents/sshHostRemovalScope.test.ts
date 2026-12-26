@@ -149,12 +149,37 @@ describe("SSH host removal scope of Chat agents without a project here", () => {
 		expect(ids(other.id, crossed, from)).toEqual([onOther.id]);
 	});
 
+	it("takes one whose profile was pinned for the server at its earlier address, whoever has that address now", () => {
+		const earlier = { ...host, port: 2200 };
+		const moved = profileOf("build", earlier, host.id);
+		expect(ids(host.id, [moved])).toEqual([agent.id, ownFolder.id, notAdded.id]);
+
+		const successor = { ...earlier, id: "host-successor" };
+		const from = { ...state, sshHosts: [host, other, successor] };
+		expect(ids(host.id, [moved], from)).toEqual([
+			agent.id,
+			ownFolder.id,
+			notAdded.id,
+		]);
+		expect(ids(successor.id, [moved], from)).toEqual([]);
+	});
+
+	it("takes those of every profile that is the server's, pinned for it or reached by its address", () => {
+		const catalog = [
+			profileOf("build", { ...host, port: 2200 }, host.id),
+			profileOf("old", host),
+		];
+		const from = { ...state, agents: [ownFolder, chat("on-old", "old")] };
+		expect(ids(host.id, catalog, from)).toEqual([ownFolder.id, "on-old"]);
+	});
+
 	it("leaves one whose profile resolves to no server", () => {
-		// The catalog couldn't be read.
+		// No profile is listed.
 		expect(ids(host.id, [])).toEqual([agent.id]);
-		// Pinned for the server, which has another address since.
-		const moved = profileOf("build", { ...host, port: 2200 }, host.id);
-		expect(ids(host.id, [moved])).toEqual([agent.id]);
+		// Pinned for a server that is gone.
+		expect(ids(host.id, [profileOf("build", host, "host-gone")])).toEqual([
+			agent.id,
+		]);
 		// Pinned for none, at an address two servers have.
 		const twin = { ...host, id: "host-twin" };
 		expect(
@@ -174,6 +199,20 @@ describe("SSH host removal scope of Chat agents without a project here", () => {
 				agents: [chat("in-project", "build", elsewhereProject.id)],
 			}),
 		).toEqual([]);
+	});
+
+	it("refuses one that came since the profiles were left unread, and none this computer or a project places", () => {
+		const placed = { ...state, agents: [agent, here] };
+		const scope = captureSshHostRemovalScope(host.id, placed);
+		const withLate = (late: typeof agent) =>
+			matchesSshHostRemovalScope(scope, {
+				...placed,
+				agents: [...placed.agents, late],
+			});
+
+		expect(matchesSshHostRemovalScope(scope, placed)).toBe(true);
+		expect(withLate(ownFolder)).toBe(false);
+		expect(withLate(chat("here-too", "local"))).toBe(true);
 	});
 
 	it("matches while the same ones are there, and refuses one that came since", () => {

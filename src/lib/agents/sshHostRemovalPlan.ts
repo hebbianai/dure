@@ -1,4 +1,7 @@
-import { agentLocation } from "@/lib/agents/agentHostReferences";
+import {
+	agentHostProfileId,
+	agentLocation,
+} from "@/lib/agents/agentHostReferences";
 import {
 	captureSshHostRemovalScope,
 	type SshHostRemovalScopeSnapshot,
@@ -10,9 +13,10 @@ import {
 	hostNamedByBackend,
 	listDureBackendProfilesIfAny,
 	type ProfileHostEvidence,
-	sshHostIdsByProfile,
+	profilesOfHost,
 } from "@/lib/ipc/dureBackendProfiles";
 import { readClientLinkConsents } from "@/lib/ipc/dureClientLinkConsents";
+import { asRecord } from "@/lib/payloadGuards";
 import { recheckBackends } from "@/lib/platform/backendCompatibilityStore";
 import { messagesOnFor } from "@/lib/settings/backendRelays";
 import {
@@ -68,35 +72,59 @@ export function captureSshHostRemovalLayouts(): readonly {
 	}));
 }
 
-/** Plans the removal a person is asked to confirm, with the Chat agents whose
- * server only this computer's catalog names. While it can't be read, they are
- * not in the plan. */
+/** The catalog a removal goes by. A failed read is an Error that says why, so
+ * that the message about the Host that was kept can. */
+async function removalProfiles(): Promise<readonly ProfileHostEvidence[]> {
+	try {
+		return await listDureBackendProfilesIfAny();
+	} catch (error) {
+		if (error instanceof Error) throw error;
+		const reason = asRecord(error)?.message;
+		throw new Error(typeof reason === "string" ? reason : String(error));
+	}
+}
+
+/** Plans the removal a person is asked to confirm. This computer's catalog is
+ * read only while it alone can say which server an Agent is on. Rejects while
+ * it can't be read then: the plan would leave such an Agent out unsaid. */
 export async function readSshHostRemovalPlan(
 	hostId: string,
 ): Promise<SshHostRemovalPlan> {
-	const profiles = await listDureBackendProfilesIfAny().catch(() => []);
-	return planSshHostRemoval(hostId, profiles);
+	const { agents, projects } = useStore.getState();
+	const unplaced = agents.some(
+		(agent) => agentHostProfileId(agent, projects) !== undefined,
+	);
+	return planSshHostRemoval(
+		hostId,
+		unplaced ? await removalProfiles() : undefined,
+	);
 }
 
-/** Refuses `plan` unless the Agents in it by their backend profile alone are
- * still on its Host, as the catalog says now: a profile can be pinned for
- * another Host while the person is asked. */
+/** Refuses `plan` unless the catalog still says of the Host what it said when
+ * the person was asked: the Agents in it by their backend profile alone are on
+ * the Host, and no other profile became the Host's, whose Agents nobody was
+ * asked about. A plan made without the catalog has none to go by: its scope
+ * matches only while no Agent needs one. */
 export async function assertSshHostRemovalBackends(
 	plan: SshHostRemovalPlan,
 ): Promise<void> {
-	const byProfile = plan.scope.agents.filter(
-		(agent) => agentLocation(agent, plan.scope.projects) === undefined,
+	const { agents, backendProfileIds, projects } = plan.scope;
+	if (!backendProfileIds) return;
+	const current = new Set(
+		profilesOfHost(
+			plan.hostId,
+			await removalProfiles(),
+			useStore.getState().sshHosts,
+		).map(({ id }) => id),
 	);
-	if (byProfile.length === 0) return;
-	const hostIds = sshHostIdsByProfile(
-		await listDureBackendProfilesIfAny(),
-		useStore.getState().sshHosts,
-	);
-	const unchanged = byProfile.every(
-		({ backendProfileId }) =>
-			backendProfileId !== undefined &&
-			hostIds.get(backendProfileId) === plan.hostId,
-	);
+	const unchanged =
+		[...current].every((id) => backendProfileIds.includes(id)) &&
+		agents.every(
+			(agent) =>
+				agentLocation(agent, projects) !== undefined ||
+				(agent.backendProfileId !== undefined &&
+					current.has(agent.backendProfileId)),
+		);
 	if (!unchanged) {
 		throw new PaneCommandError("pane_changed", "SSH host backend changed");
 	}

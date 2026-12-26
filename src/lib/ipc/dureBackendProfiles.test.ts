@@ -268,6 +268,9 @@ describe("SSH Host backend routes", () => {
 		expect(sshHostOfProfile(moved, [moved, old], hosts)).toBeUndefined();
 		// The Host is then reached as before the link: by its address.
 		expect(sshHostOfProfile(old, [moved, old], hosts)?.id).toBe("host-a");
+		// Nor is it the Host's that has the earlier address now.
+		const successor: SshHostConfig = { ...hosts[0], id: "host-successor", port: 2200 };
+		expect(sshHostIdsByProfile([moved], [...hosts, successor]).size).toBe(0);
 		// A profile pinned for a Host that is gone has none.
 		const gone = sshProfile("profile-gone", B, { appHostId: "host-gone" });
 		expect(sshHostOfProfile(gone, [gone], hosts)).toBeUndefined();

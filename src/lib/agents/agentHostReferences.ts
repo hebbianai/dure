@@ -21,6 +21,19 @@ export function agentSshHostId(
 	return profileId === undefined ? undefined : hostIdByProfile?.get(profileId);
 }
 
+/** The backend profile that alone says which SSH Host an Agent is on: its
+ * server is not known until this computer's catalog is read. Undefined for
+ * one whose terminal or project says it, and for one on this computer's own
+ * backend, whose profile ID no server's can be. */
+export function agentHostProfileId(
+	agent: Parameters<typeof agentSshHostId>[0],
+	projects: Parameters<typeof agentSshHostId>[1],
+): string | undefined {
+	if (agentLocation(agent, projects) !== undefined) return undefined;
+	const profileId = agentManagerBackendProfileId(agent);
+	return profileId === "local" ? undefined : profileId;
+}
+
 /** Where an Agent runs: on this computer (no `hostId`) or on an SSH Host.
  * Undefined for one that names neither a runtime nor a known project: it
  * runs nowhere we know. */
