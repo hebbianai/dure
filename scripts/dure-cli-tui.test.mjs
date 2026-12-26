@@ -1078,6 +1078,37 @@ describe("dure tui Chat runtimes (#1791)", () => {
   });
 });
 
+describe("dure tui resting Agents (#3928)", () => {
+  it("shows an Agent that rests as resting, by the name its backend gives", async () => {
+    const exited = { lifecycle: "exited", manifestLifecycle: "exited", effectiveLifecycle: "exited", health: "exited" };
+    const execute = vi.fn(async (argv) => argv.includes("capabilities")
+      ? { kind: "success", stdout: JSON.stringify({ schemaVersion: 2, capabilities: ["bounded_session_catalog_query_v1"] }) }
+      : { kind: "success", stdout: JSON.stringify({
+        schemaVersion: 1, complete: true, sessions: [hmuxSession(1, exited), hmuxSession(2, exited)],
+        prioritizedItems: 0, truncation: { items: false, omittedCount: 0 },
+      }) });
+    const requestBackend = vi.fn(async () => ({ result: { schemaVersion: 1, agents: [
+      { agentId: "agent-t", name: "worker", restingSinceMs: 5, session: { sessionId: "session-1", workspaceId: "workspace-1" } },
+    ] } }));
+    const collect = collectManagedAgents({
+      backend: null,
+      execute,
+      hmuxCommand: "hmux",
+      loadRegistry: () => ({ state: "absent", clientId: null, updatedAtMs: null, agents: [] }),
+      localBackend: {
+        profile: { id: "local", transport: { kind: "local" }, expected: { capabilities: ["agent_runtime.resting.list.v1"] } },
+        transportOptions: {},
+      },
+      requestBackend,
+    });
+
+    const state = applySessionReport(initialTuiState(), await collect(new AbortController().signal));
+
+    expect(state.rows.find((row) => row.sessionId === "session-1")).toMatchObject({ state: "resting", agent: "worker" });
+    expect(state.rows.find((row) => row.sessionId === "session-2")).toMatchObject({ state: "exited" });
+  });
+});
+
 describe("dure tui backend resolution", () => {
   it("resolves each backend once while the list is open", async () => {
     const resolve = vi.fn(async (id) => ({ profile: { id }, transportOptions: {} }));

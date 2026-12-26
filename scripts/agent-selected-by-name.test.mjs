@@ -73,6 +73,23 @@ const acts = (registry, requestApp, appServer) => ({
     callerBackend: async () => null }),
 });
 
+it("keeps a reused Run name ambiguous for history and commands that can change an Agent", async () => {
+  const requestApp = vi.fn();
+  const sameName = () => clashing({ runs: [handled, { ...named, name: handled.name }], answers: {
+    "agent_runtime.projection.inspect": ({ body: { agentId } }) => agentId === handled.agentId
+      ? { ...runtimeOf(agentId, { state: "closed" }), closedBy: "agent_removal" } : runtimeOf(agentId, here[agentId]),
+  } });
+  const { error } = await select(sameName(), "fix-login");
+  expect(error.code).toBe("run_selector_ambiguous");
+  expect(error.candidates.map(({ agentId }) => agentId)).toEqual([handled.agentId, named.agentId]);
+  for (const [name, command] of Object.entries(acts(none, requestApp))) {
+    const f = sameName();
+    expect(await command(f), name).toMatchObject({ ok: false, error: { code: "run_selector_ambiguous" } });
+    expect(changes(f)).toEqual([]);
+  }
+  expect(requestApp).not.toHaveBeenCalled();
+});
+
 describe("a word that is one Agent's handle and another's name", () => {
   it("selects neither, and lists each with its name, handle and the command that picks it", async () => {
     const { error } = await select(clashing(), "fix-login");

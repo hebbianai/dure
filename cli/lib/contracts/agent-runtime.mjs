@@ -152,6 +152,13 @@ export function agentRuntimeWakeTarget(value) {
     : undefined;
 }
 
+/** Since when a runtime that agentRuntimeWakeTarget can wake has rested;
+ * undefined for any other, or where its backend doesn't say (#3928). */
+export function agentRuntimeRestingSinceMs(value) {
+  return agentRuntimeWakeTarget(value) && Number.isSafeInteger(value.restingSinceMs) && value.restingSinceMs >= 0
+    ? value.restingSinceMs : undefined;
+}
+
 /** The exact operation and journal revision fence a repair or pending switch read. */
 export function agentRuntimeRepairTarget(value, stage = "repair_required") {
   return record(value) && value.schemaVersion === 1 && value.state === "transitioning" &&
