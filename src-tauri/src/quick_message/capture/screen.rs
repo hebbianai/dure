@@ -54,6 +54,10 @@ impl Area {
             height,
         })
     }
+
+    fn size(self) -> i64 {
+        i64::from(self.width) * i64::from(self.height)
+    }
 }
 
 /// A window a person can see, as the system lists them from the front to the
@@ -64,6 +68,8 @@ struct Listed {
     id: isize,
     /// The taskbar, the desktop itself, a floating palette or an overlay.
     helper: bool,
+    /// The desktop's own, with its wallpaper and icons. It is a helper too.
+    desktop: bool,
     /// It stays over windows the person works in, or keeps itself off the
     /// taskbar: a pinned window, or a terminal that drops down.
     aside: bool,
@@ -79,6 +85,20 @@ const SLIVER: i32 = 64;
 /// An app's ordinary window, and more than a sliver.
 fn ordinary(window: &Listed) -> bool {
     !window.helper && window.area.width >= SLIVER && window.area.height >= SLIVER
+}
+
+/// Whether the desktop's own windows cover most of the one at `at`. To show
+/// the desktop, a system may put those over the apps' windows, which are then
+/// neither hidden nor minimized. Each display may have one of its own.
+fn behind_the_desktop(listed: &[Listed], at: usize) -> bool {
+    let window = listed[at].area;
+    let covered: i64 = listed[..at]
+        .iter()
+        .filter(|before| before.desktop)
+        .filter_map(|desktop| desktop.area.clipped(window))
+        .map(Area::size)
+        .sum();
+    2 * covered > window.size()
 }
 
 /// The window that had the front as the box came over it, and those the
@@ -110,7 +130,12 @@ impl Noted {
 /// aside and comes by itself is none they went to. Else it is the first
 /// ordinary one that does not stay aside.
 fn in_front<'a>(listed: &'a [Listed], noted: &Noted) -> Option<&'a Listed> {
-    let ordinary: Vec<&Listed> = listed.iter().filter(|window| ordinary(window)).collect();
+    let ordinary: Vec<&Listed> = listed
+        .iter()
+        .enumerate()
+        .filter(|(at, window)| ordinary(window) && !behind_the_desktop(listed, *at))
+        .map(|(_, window)| window)
+        .collect();
     let still = ordinary
         .iter()
         .take_while(|window| {
@@ -345,8 +370,18 @@ mod tests {
         Listed {
             id,
             helper: false,
+            desktop: false,
             aside: false,
             area: area(140, 110, 900, 640),
+        }
+    }
+
+    fn desktop(id: isize, area: Area) -> Listed {
+        Listed {
+            helper: true,
+            desktop: true,
+            area,
+            ..listed(id)
         }
     }
 
@@ -375,11 +410,7 @@ mod tests {
             ..listed(3)
         };
         let (front, behind) = (listed(4), listed(5));
-        let desktop = Listed {
-            helper: true,
-            area: area(0, 0, 1920, 1080),
-            ..listed(6)
-        };
+        let desktop = desktop(6, area(0, 0, 1920, 1080));
         let all = [
             taskbar.clone(),
             pinned.clone(),
@@ -401,6 +432,36 @@ mod tests {
         let none = [taskbar, pinned, sliver, desktop];
         assert_eq!(in_front(&none, &noted(0, &[])), None);
         assert_eq!(in_front(&[], &noted(4, &[])), None);
+    }
+
+    #[test]
+    fn a_window_behind_the_shown_desktop_is_not_the_one_in_front() {
+        let left = desktop(1, area(-1920, 200, 1920, 1080));
+        let main = desktop(2, area(0, 0, 2560, 1440));
+        // One window on the main display, and one over both.
+        let (app, across) = (
+            listed(3),
+            Listed {
+                area: area(-700, 250, 1500, 700),
+                ..listed(4)
+            },
+        );
+        // The desktop shown: nothing is in front, whether the person was in
+        // the desktop or, as the box came, still in one of the windows.
+        let shown = [left.clone(), main.clone(), app.clone(), across.clone()];
+        for id in [1, 2, 3, 4] {
+            assert_eq!(in_front(&shown, &noted(id, &[])), None, "{id}");
+        }
+        // A window opened since; and one display's desktop alone.
+        let new = [listed(5), left.clone(), main.clone(), app.clone()];
+        assert_eq!(in_front(&new, &noted(5, &[])), Some(&new[0]));
+        let elsewhere = [left.clone(), app.clone(), main.clone()];
+        assert_eq!(in_front(&elsewhere, &noted(1, &[])), Some(&app));
+        // In its usual place, or no more than a clock that a program puts on
+        // the desktop: the window is in front.
+        let clock = desktop(6, area(200, 150, 300, 200));
+        let usual = [clock, across.clone(), app, left, main];
+        assert_eq!(in_front(&usual, &noted(4, &[])), Some(&across));
     }
 
     #[test]

@@ -107,10 +107,10 @@ pub(super) fn listed(session: &Session, own: isize) -> Result<Vec<Listed>, Strin
         .collect::<Result<_, _>>()
         .map_err(failed)?;
     let desktop = numbers(desktop).first().copied();
-    let said: Vec<Said> = asked.into_iter().filter_map(Asked::said).collect();
-    Ok(before_the_wallpaper(&said, atoms)
-        .iter()
-        .filter_map(|said| seen(said, atoms, desktop, session.whole()))
+    Ok(asked
+        .into_iter()
+        .filter_map(Asked::said)
+        .filter_map(|said| seen(&said, atoms, desktop, session.whole()))
         .collect())
 }
 
@@ -118,16 +118,6 @@ pub(super) fn listed(session: &Session, own: isize) -> Result<Vec<Listed>, Strin
 fn from_the_front(stacked: Vec<Window>, own: isize) -> impl Iterator<Item = Window> {
     let others = move |window: &Window| *window as isize != own;
     stacked.into_iter().rev().filter(others)
-}
-
-/// The windows, from the front to the back, that no window of the desktop
-/// itself, its wallpaper and icons, lies over. While KDE shows the desktop,
-/// it puts that one over the apps' windows and says of none that it is hidden.
-fn before_the_wallpaper<'a>(said: &'a [Said], atoms: &Atoms) -> &'a [Said] {
-    let wallpaper = said
-        .iter()
-        .position(|said| said.kinds.contains(&atoms._NET_WM_WINDOW_TYPE_DESKTOP));
-    &said[..wallpaper.unwrap_or(said.len())]
 }
 
 /// A window as far as it shows on the `screen`, or none where it does not.
@@ -149,21 +139,19 @@ fn seen(said: &Said, atoms: &Atoms, desktop: Option<u32>, screen: Area) -> Optio
     Some(Listed {
         id: said.id as isize,
         helper: helper(&said.kinds, atoms),
+        desktop: kind(&said.kinds, atoms) == Some(atoms._NET_WM_WINDOW_TYPE_DESKTOP),
         aside: off_the_taskbar || said.state.contains(&atoms._NET_WM_STATE_ABOVE),
         area: framed(said.inside, &said.drawn, &said.shadow).clipped(screen)?,
     })
 }
 
-/// Whether a window is no app's own: a bar, a menu, a palette. `kinds`: what
-/// it says it is, the best word first. Toolkits put words of their own before
-/// the common ones: the first common one counts, and a window that says none
-/// is an app's.
-fn helper(kinds: &[Atom], atoms: &Atoms) -> bool {
-    let apps = [
+/// What a window is, by the first common one of the words, `kinds`, that it
+/// says of itself, the best first. Toolkits put words of their own before the
+/// common ones.
+fn kind(kinds: &[Atom], atoms: &Atoms) -> Option<Atom> {
+    let common = [
         atoms._NET_WM_WINDOW_TYPE_NORMAL,
         atoms._NET_WM_WINDOW_TYPE_DIALOG,
-    ];
-    let helpers = [
         atoms._NET_WM_WINDOW_TYPE_COMBO,
         atoms._NET_WM_WINDOW_TYPE_DESKTOP,
         atoms._NET_WM_WINDOW_TYPE_DND,
@@ -177,10 +165,17 @@ fn helper(kinds: &[Atom], atoms: &Atoms) -> bool {
         atoms._NET_WM_WINDOW_TYPE_TOOLTIP,
         atoms._NET_WM_WINDOW_TYPE_UTILITY,
     ];
-    kinds
-        .iter()
-        .find(|kind| apps.contains(kind) || helpers.contains(kind))
-        .is_some_and(|kind| helpers.contains(kind))
+    kinds.iter().copied().find(|kind| common.contains(kind))
+}
+
+/// Whether a window is no app's own: a bar, a menu, a palette. One that says
+/// no common word is an app's.
+fn helper(kinds: &[Atom], atoms: &Atoms) -> bool {
+    let apps = [
+        atoms._NET_WM_WINDOW_TYPE_NORMAL,
+        atoms._NET_WM_WINDOW_TYPE_DIALOG,
+    ];
+    kind(kinds, atoms).is_some_and(|kind| !apps.contains(&kind))
 }
 
 /// A window's frame as the person sees it. `inside`: the app's own part.
@@ -285,29 +280,6 @@ mod tests {
     }
 
     #[test]
-    fn a_window_behind_the_desktops_own_is_not_seen() {
-        let atoms = atoms();
-        let wallpaper = |id| Said {
-            kinds: vec![atoms._NET_WM_WINDOW_TYPE_DESKTOP],
-            ..said(id)
-        };
-        let ids = |said: &[Said]| -> Vec<Window> {
-            before_the_wallpaper(said, &atoms)
-                .iter()
-                .map(|said| said.id)
-                .collect()
-        };
-        // Each display has one, behind every window.
-        let usual = [said(3), said(4), wallpaper(1), wallpaper(2)];
-        assert_eq!(ids(&usual), [3, 4]);
-        // KDE shows the desktop: only what comes after that is before it.
-        assert!(ids(&[wallpaper(1), wallpaper(2), said(3), said(4)]).is_empty());
-        assert_eq!(ids(&[said(5), wallpaper(1), wallpaper(2), said(3)]), [5]);
-        // A window manager without one.
-        assert_eq!(ids(&[said(3), said(4)]), [3, 4]);
-    }
-
-    #[test]
     fn only_a_window_that_shows_on_the_persons_workspace_is_listed() {
         let atoms = atoms();
         let on = |said: Said, desktop| seen(&said, &atoms, desktop, SCREEN).is_some();
@@ -383,6 +355,25 @@ mod tests {
         let palette = atoms._NET_WM_WINDOW_TYPE_UTILITY;
         assert!(helper(&[toolkits_own, palette, normal], &atoms));
         assert!(!helper(&[toolkits_own], &atoms));
+    }
+
+    #[test]
+    fn the_desktops_own_window_is_known_by_the_same_word() {
+        let atoms = atoms();
+        let told = |kinds: &[Atom]| {
+            let said = Said {
+                kinds: kinds.to_vec(),
+                ..said(3)
+            };
+            let listed = seen(&said, &atoms, Some(1), SCREEN).unwrap();
+            (listed.desktop, listed.helper)
+        };
+        let desktop = atoms._NET_WM_WINDOW_TYPE_DESKTOP;
+        assert_eq!(told(&[desktop]), (true, true));
+        assert_eq!(told(&[99, desktop]), (true, true));
+        assert_eq!(told(&[]), (false, false));
+        let dock = atoms._NET_WM_WINDOW_TYPE_DOCK;
+        assert_eq!(told(&[dock, desktop]), (false, true));
     }
 
     #[test]
