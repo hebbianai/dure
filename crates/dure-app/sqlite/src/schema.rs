@@ -2279,6 +2279,7 @@ pub(crate) async fn open_database(
     // written for the new one ("table has 7 columns but 6 values were
     // supplied", "index already exists"). Migrating on its own pool, closed
     // before the store's pool opens, leaves no such connection behind.
+    create_private_file(&path)?;
     let migration_pool = connect_pool(&path).await?;
     let migrated = initialize_or_migrate(&migration_pool, &path).await;
     migration_pool.close().await;
@@ -2304,6 +2305,20 @@ pub(crate) async fn open_database(
     // no longer recovery points.
     prune_backups(&path);
     Ok((pool, path, metadata.schema_info))
+}
+
+/// Makes a missing database file its owner's only. SQLite would give it the
+/// umask's mode instead (#4085).
+fn create_private_file(path: &Path) -> Result<(), DomainStoreErrorV1> {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    match options.open(path) {
+        Ok(_) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+        Err(error) => Err(io("create_database", error)),
+    }
 }
 
 async fn connect_pool(path: &Path) -> Result<SqlitePool, DomainStoreErrorV1> {

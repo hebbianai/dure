@@ -386,6 +386,8 @@ export const agents: Record<string, string> = {
 	"agents.runtime.busyRefused": "代理当时正忙，未更改",
 	"agents.runtime.busyRefusedDetail": "代理当时正忙，因此未应用此选择。空闲后请重新选择。",
 	"agents.runtime.viewLabel": "视图",
+	"agents.runtime.showConversation": "显示对话",
+	"agents.runtime.showTerminal": "显示终端",
 	"agents.runtime.switchesWhenIdle": "空闲时切换",
 	"agents.runtime.chatWhenIdleTitle": "当前回合结束后切换到 Chat，不会丢弃任何内容。",
 	"agents.runtime.scheduledSwitchFailed": "无法切换到 Chat（{error}）。重新选择 Chat 以重试，或取消。",

@@ -79,6 +79,8 @@ mod remote_platform;
 #[cfg(windows)]
 mod remote_path;
 #[cfg(windows)]
+mod remote_save;
+#[cfg(windows)]
 mod secrets;
 #[cfg(windows)]
 mod session_checkout;

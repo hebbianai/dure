@@ -84,7 +84,8 @@ pub(super) async fn start(
             .queue_input(intent, notice, None)
             .await
             .map_err(refused),
-        // A turn started, or input was queued, since the look above.
+        // A turn started, or input was queued, since the look above, or the
+        // provider's process has ended and its commands have not left yet.
         Err(AgentConversationApiErrorV1::Conflict) => Err(RECIPIENT_BUSY.into()),
         Err(error) => Err(refused(error)),
         // A start that answered and left nothing: its sender asks again.

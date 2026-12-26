@@ -385,6 +385,8 @@ export const agents: Record<string, string> = {
 	"agents.runtime.busyRefused": "변경 안 됨: 처리 중이었음",
 	"agents.runtime.busyRefusedDetail": "에이전트가 처리 중이었기 때문에 이 선택은 적용되지 않았습니다. 끝나면 다시 선택하세요.",
 	"agents.runtime.viewLabel": "보기",
+	"agents.runtime.showConversation": "대화 보기",
+	"agents.runtime.showTerminal": "터미널 보기",
 	"agents.runtime.switchesWhenIdle": "대기 상태가 되면 전환",
 	"agents.runtime.chatWhenIdleTitle": "현재 턴이 끝나면 Chat으로 전환합니다. 아무것도 버리지 않습니다.",
 	"agents.runtime.scheduledSwitchFailed": "Chat으로 전환하지 못했습니다 ({error}). Chat을 다시 선택해 재시도하거나 취소하세요.",

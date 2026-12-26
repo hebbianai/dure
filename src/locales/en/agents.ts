@@ -387,6 +387,8 @@ export const agentsEnglishTranslations: Record<string, string> = {
 	"agents.runtime.busyRefused": "Unchanged: agent was busy",
 	"agents.runtime.busyRefusedDetail": "The agent was busy, so this choice wasn't made. Choose again once it's free.",
 	"agents.runtime.viewLabel": "View",
+	"agents.runtime.showConversation": "Show conversation",
+	"agents.runtime.showTerminal": "Show terminal",
 	"agents.runtime.switchesWhenIdle": "Switches when idle",
 	"agents.runtime.chatWhenIdleTitle": "Switches to Chat when the current turn ends. Nothing is discarded.",
 	"agents.runtime.scheduledSwitchFailed": "Couldn't switch to Chat ({error}). Choose Chat to retry, or cancel.",
