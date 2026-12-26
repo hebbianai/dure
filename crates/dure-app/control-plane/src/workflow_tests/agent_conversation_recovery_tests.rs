@@ -599,6 +599,24 @@ impl RelaunchingRuntime {
                 .with_detail(Some(format!("thread/resume refused attempt {attempt}")))
                 .after_relaunch(&relaunched));
         }
+        // Up: each structured provider records its session start before its
+        // commands are there to call.
+        self.state_store
+            .apply_agent_provider_event(&dure_app::AgentProviderEventCommitV1 {
+                schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
+                interaction_session_id: relaunched.interaction_session_id.clone(),
+                event: dure_app::AgentProviderEventIdentityV1 {
+                    runtime: relaunched.runtime.clone(),
+                    sequence: 1,
+                },
+                source_fingerprint: "session-started".into(),
+                mutations: vec![
+                    crate::provider_timeline_journal::session_start(&relaunched.runtime).unwrap(),
+                ],
+                recorded_at_ms: crate::now_ms().unwrap(),
+            })
+            .await
+            .map_err(|_| CountingStructuredRuntime::unavailable())?;
         self.registry
             .register(relaunched.clone(), self.commands.clone())
             .map_err(|_| CountingStructuredRuntime::unavailable())?;
@@ -1751,6 +1769,17 @@ async fn host_records(
     item: &str,
     body: dure_app::AgentTimelineItemBodyV1,
 ) {
+    host_records_of(state, binding, item, None, body).await;
+}
+
+/// The same, as a row of `turn`: the turn and the message that began it.
+async fn host_records_of(
+    state: &ServiceState,
+    binding: &AgentInteractionBindingV1,
+    item: &str,
+    turn: Option<(&str, &str)>,
+    body: dure_app::AgentTimelineItemBodyV1,
+) {
     let service = state.agent_conversations.service();
     let cursor = service
         .provider_cursor(&binding.interaction_session_id, &binding.runtime)
@@ -1769,8 +1798,10 @@ async fn host_records(
             mutations: vec![dure_app::AgentTimelineMutationV1::Append {
                 item: dure_app::AgentTimelineItemDraftV1 {
                     item_id: dure_app::AgentTimelineItemIdV1::new(item).unwrap(),
-                    turn_id: None,
-                    client_message_id: None,
+                    turn_id: turn.map(|(turn, _)| dure_app::AgentTurnIdV1::new(turn).unwrap()),
+                    client_message_id: turn.map(|(_, message)| {
+                        dure_app::AgentClientMessageIdV1::new(message).unwrap()
+                    }),
                     provider_message_id: None,
                     body,
                     created_at_ms: at,
@@ -1783,8 +1814,13 @@ async fn host_records(
 }
 
 /// The provider's process is killed in the middle of a turn, as its host
-/// says, and its commands leave the registry.
-async fn provider_is_killed(state: &ServiceState, binding: &AgentInteractionBindingV1, item: &str) {
+/// says. Its commands are still registered: they leave in a later step
+/// ([`provider_ends`]).
+async fn host_records_the_kill(
+    state: &ServiceState,
+    binding: &AgentInteractionBindingV1,
+    item: &str,
+) {
     host_records(
         state,
         binding,
@@ -1795,6 +1831,12 @@ async fn provider_is_killed(state: &ServiceState, binding: &AgentInteractionBind
         },
     )
     .await;
+}
+
+/// The provider's process is killed in the middle of a turn, as its host
+/// says, and its commands leave the registry.
+async fn provider_is_killed(state: &ServiceState, binding: &AgentInteractionBindingV1, item: &str) {
+    host_records_the_kill(state, binding, item).await;
     provider_ends(state, binding, false).await;
 }
 
@@ -1951,6 +1993,127 @@ async fn a_message_steered_into_a_turn_its_provider_never_read_is_given_again_be
     );
 }
 
+/// Between the row that says the provider's process ended and the step that
+/// takes its commands out of the registry, the conversation still has a
+/// provider to call. Input that waited behind the turn was started on it
+/// then: spent on a process that was gone, and with the turns of two
+/// messages open the message of the cut turn was not given again (#3633).
+/// Nothing starts in that moment. Once the conversation is back the message
+/// given again runs first, and the input goes on waiting behind it.
+#[tokio::test]
+async fn input_that_waits_is_not_started_on_a_provider_whose_exit_was_recorded() {
+    let (_root, state, binding, runtime, loops) = headless_chat_fixture(false).await;
+    let heard = || runtime.commands.inputs.lock().unwrap().clone();
+
+    provider_takes_a_message(&state, &binding, true).await;
+    queue_input(&state, &binding, "the build is green").await;
+    host_records_the_kill(&state, &binding, "provider-killed").await;
+    // The row wakes the conversation loop, which finds input that waits and
+    // a provider still registered.
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    let before_the_commands_left = heard();
+    provider_ends(&state, &binding, false).await;
+    // Input waits, so the conversation may come back by itself before the
+    // person's Resume, which is then refused as stale. Either one replaces
+    // the runtime.
+    let _ = dispatch(&state, &recovery_request(&state, &binding)).await;
+
+    let given = eventually(async || !heard().is_empty()).await;
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    let after = heard();
+    let behind = state
+        .agent_conversations
+        .input_state(
+            &binding.interaction_session_id,
+            &dure_app::AgentClientMessageIdV1::new("message-after-exit").unwrap(),
+        )
+        .await;
+    for task in loops {
+        task.abort();
+    }
+
+    assert_eq!(
+        before_the_commands_left,
+        Vec::<String>::new(),
+        "input started on a provider whose process had ended"
+    );
+    given.expect("nothing reached the relaunched provider");
+    assert_eq!(after, ["what is left to do?"]);
+    assert_eq!(
+        behind.unwrap(),
+        crate::agent_conversation_api::InputState::Queued,
+        "the input goes on waiting behind the message given again"
+    );
+}
+
+/// A message the person sends in that moment is not started on the provider
+/// that is gone either. It waits in the queue, and the conversation says so,
+/// never that it was sent. Once the conversation is back it runs in a turn
+/// of its own, after the turn of the message given again (#3633).
+#[tokio::test]
+async fn a_message_sent_once_the_providers_exit_was_recorded_waits_in_the_queue() {
+    let (_root, state, binding, runtime, loops) = headless_chat_fixture(false).await;
+    let session = &binding.interaction_session_id;
+    let heard = || runtime.commands.inputs.lock().unwrap().clone();
+
+    provider_takes_a_message(&state, &binding, true).await;
+    host_records_the_kill(&state, &binding, "provider-killed").await;
+    let sent = person_sends(&state, &binding, "sent-late").await;
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    let before_the_commands_left = heard();
+    provider_ends(&state, &binding, false).await;
+    let _ = dispatch(&state, &recovery_request(&state, &binding)).await;
+
+    let given = eventually(async || !heard().is_empty()).await;
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    let first = heard();
+    // The relaunched provider finishes the turn the message began again.
+    let relaunched = state
+        .store
+        .agent_interaction_for_agent(&binding.agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let again = turn_rows(&state, session, "message-taken-queued").await;
+    if let Some((turn, _)) = again.first() {
+        host_records_of(
+            &state,
+            &relaunched,
+            "turn-finished",
+            Some((turn, "message-taken-queued")),
+            dure_app::AgentTimelineItemBodyV1::Lifecycle {
+                state: dure_app::AgentTimelineLifecycleStateV1::TurnCompleted,
+                detail: None,
+            },
+        )
+        .await;
+    }
+    let ran = eventually(async || heard().len() > 1).await;
+    let both = heard();
+    let own = turn_rows(&state, session, "message-sent-late").await;
+    for task in loops {
+        task.abort();
+    }
+
+    assert_eq!(sent, "queued");
+    assert_eq!(
+        before_the_commands_left,
+        Vec::<String>::new(),
+        "the message started on a provider whose process had ended"
+    );
+    given.expect("nothing reached the relaunched provider");
+    assert_eq!(first, ["what is left to do?"]);
+    ran.expect("the message never ran behind the one given again");
+    assert_eq!(both, ["what is left to do?", "do the docs instead"]);
+    assert_eq!(
+        own,
+        [(
+            "turn-sent-late".to_owned(),
+            dure_app::AgentTimelineLifecycleStateV1::TurnStarted
+        )]
+    );
+}
+
 /// The person presses Stop in the turn [`provider_takes_a_message`] began.
 /// The provider, frozen, never acts on it: the answer is its refusal.
 async fn person_stops_the_turn(
@@ -1982,6 +2145,16 @@ async fn person_sends_after_the_stop(
     state: &ServiceState,
     binding: &AgentInteractionBindingV1,
 ) -> serde_json::Value {
+    person_sends(state, binding, "after-stop").await
+}
+
+/// The person sends "do the docs instead" as the message `name`: how the
+/// conversation says it was delivered.
+async fn person_sends(
+    state: &ServiceState,
+    binding: &AgentInteractionBindingV1,
+    name: &str,
+) -> serde_json::Value {
     let sent = state
         .agent_conversations
         .dispatch_as(
@@ -1989,8 +2162,8 @@ async fn person_sends_after_the_stop(
             &serde_json::to_value(dure_app::AgentDeliverInputV1 {
                 schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
                 interaction_session_id: binding.interaction_session_id.clone(),
-                turn_id: dure_app::AgentTurnIdV1::new("turn-after-stop").unwrap(),
-                client_message_id: dure_app::AgentClientMessageIdV1::new("message-after-stop")
+                turn_id: dure_app::AgentTurnIdV1::new(format!("turn-{name}")).unwrap(),
+                client_message_id: dure_app::AgentClientMessageIdV1::new(format!("message-{name}"))
                     .unwrap(),
                 input: "do the docs instead".into(),
                 requested_at_ms: binding.updated_at_ms + 3,
@@ -2128,20 +2301,14 @@ async fn a_message_sent_after_a_stop_is_given_in_a_turn_of_its_own() {
         "nothing joins a turn the person asked to stop"
     );
     given.expect("nothing reached the agent");
-    assert_eq!(after[0], "do the docs instead");
-    assert!(
-        after
-            .iter()
-            .all(|input| !input.contains("what is left to do?")),
-        "{after:?}"
-    );
+    assert_eq!(after, ["do the docs instead"]);
     assert_eq!(stopped, stopped_turn());
     assert_eq!(
-        own.first(),
-        Some(&(
+        own,
+        [(
             "turn-after-stop".to_owned(),
             dure_app::AgentTimelineLifecycleStateV1::TurnStarted
-        ))
+        )]
     );
 }
 
