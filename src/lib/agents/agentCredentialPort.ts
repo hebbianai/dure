@@ -3,9 +3,9 @@
 // pane's account selector runs, bound to the agent and source fences.
 import { requestAgentCredentialTransition } from "@/lib/agents/agentCredentialTransition";
 import {
-	applyDeferredCredentialSwitchNow,
-	cancelDeferredCredentialSwitch,
-} from "@/lib/sessions/credentials/deferredCredentialSwitchRuntime";
+	applyWaitingChangeNow,
+	removeFromWaitingChange,
+} from "@/lib/agents/agentRuntimeAtRestActions";
 import { resolveLegacyAgentPaneTarget } from "@/lib/sessions/managed/managedAgentTarget";
 import { mountedDockviewEntries } from "@/lib/workspace/dock/dockRegistry";
 import { agentPaneLocations } from "@/lib/workspace/layout/agentPaneLocations";
@@ -15,7 +15,7 @@ import type { Agent } from "@/types";
 /** The pane a switch names as its source: the one pane that presents the
  * agent when there is exactly one, otherwise the agent's canonical pane id,
  * which the transition treats as an unmounted presentation. */
-export function agentSourcePanelId(agent: Agent): string {
+function agentSourcePanelId(agent: Agent): string {
 	const panes = agentPaneLocations(
 		useStore.getState().layouts,
 		mountedDockviewEntries(),
@@ -27,6 +27,10 @@ export function agentSourcePanelId(agent: Agent): string {
 
 /** Switch, apply or cancel an Agent's account from outside its pane. */
 export function agentCredentialPort(agentId: string, backendProfileId?: string) {
+	const target = {
+		agentId,
+		...(backendProfileId !== undefined && { backendProfileId }),
+	};
 	return {
 		switch: async (
 			targetCredentialId: string | null,
@@ -43,7 +47,9 @@ export function agentCredentialPort(agentId: string, backendProfileId?: string) 
 				sourcePanelId: agentSourcePanelId,
 				...options,
 			}),
-		applyPending: () => applyDeferredCredentialSwitchNow(agentId),
-		cancelPending: async () => cancelDeferredCredentialSwitch(agentId),
+		// The switch that waits applies with whatever else waits, and is taken
+		// out alone.
+		applyPending: () => applyWaitingChangeNow(target),
+		cancelPending: () => removeFromWaitingChange(target, "account"),
 	};
 }

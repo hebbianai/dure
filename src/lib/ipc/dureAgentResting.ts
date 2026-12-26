@@ -13,7 +13,15 @@ function predatesRestingList(error: unknown): boolean {
 	);
 }
 
-/** Since when (Unix ms) each Agent of this backend rests: stopped while it was
+/** Who rests on a backend (#3928), by Agent id. */
+export interface RestingAgents {
+	/** Since when, in Unix ms. */
+	readonly since: Readonly<Record<string, number>>;
+	/** Those whose last turn failed: resting doesn't settle that. */
+	readonly afterFailure: Readonly<Record<string, true>>;
+}
+
+/** Since when each Agent of this backend rests: stopped while it was
  * idle, with its conversation kept, until a message or a person wakes it
  * (#3928). Undefined from a backend that predates the list, where nothing
  * rests. An entry this app can't read is left out: its Agent reads as ended.
@@ -22,7 +30,7 @@ function predatesRestingList(error: unknown): boolean {
 export async function readRestingAgents(
 	profileId: string,
 	invokeCommand?: DureBackendInvoke,
-): Promise<Readonly<Record<string, number>> | undefined> {
+): Promise<RestingAgents | undefined> {
 	const request = createDureBackendRequester({
 		profileId,
 		invokeCommand,
@@ -44,10 +52,13 @@ export async function readRestingAgents(
 	if (!answer) return undefined;
 	const { result } = answer;
 	const since: Record<string, number> = {};
+	const afterFailure: Record<string, true> = {};
 	for (const raw of Array.isArray(result.agents) ? result.agents : []) {
 		const entry = asRecord(raw);
-		if (typeof entry?.agentId === "string" && nonNegativeInteger(entry.restingSinceMs) && entry.startedBySchedule !== true)
+		if (typeof entry?.agentId === "string" && nonNegativeInteger(entry.restingSinceMs) && entry.startedBySchedule !== true) {
 			since[entry.agentId] = entry.restingSinceMs;
+			if (asRecord(entry.lastTurnFailed)) afterFailure[entry.agentId] = true;
+		}
 	}
-	return since;
+	return { since, afterFailure };
 }

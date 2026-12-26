@@ -37,7 +37,7 @@ function readOwner(directory) {
   }
 }
 
-function ownerAbsent(pid) {
+export function ownerAbsent(pid) {
   try {
     process.kill(pid, 0);
     return false;

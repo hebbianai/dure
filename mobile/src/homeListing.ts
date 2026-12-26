@@ -11,7 +11,7 @@ import type { ApprovalGate } from "./approvalGate";
 import { mergeSessions } from "./census";
 import { opensChatOnly } from "./chat";
 import { createHomeChatRequests } from "./homeChatRequests";
-import { type HomeRow, homeRowDisplayState, homeRows, markedAgentId, openRequests } from "./homeProjection";
+import { type HomeRow, homeRowDisplayState, homeRows, markedAgentId, type NeedsYouCard, openRequests } from "./homeProjection";
 import { accountId, heldAccounts, oneOfEachAccount } from "./hostAccounts";
 import { arrangementsOf, createHostArrangements } from "./hostArrangement";
 import { hubTitle } from "./hubs";
@@ -21,6 +21,7 @@ import { type LastConversation, sameConversation } from "./lastConversation";
 import type { NewResult } from "./newAgent";
 import { type OpenProblem, type PersonalTalk, personalCommands, readPersonal } from "./personalCommands";
 import { createPersonalInbox } from "./personalInbox";
+import { unconfirmedTalks } from "./personalKept";
 import { agentPlace, personalPlaces } from "./personalPlaces";
 import { createSecretEnds } from "./secretEnds";
 import { attachPullToRefresh } from "./pullToRefresh";
@@ -156,8 +157,9 @@ export function createHomeListing(
 			layout: mergeLayouts(hubLayouts),
 			arranged: arrangements.current(),
 			firstTalk: first?.key,
+			notSent: unconfirmedTalks(localStorage),
 			said,
-			...(chatRequests ? { chatPending: chatRequests.pending() } : {}),
+			...(chatRequests ? { chatPending: chatRequests.pending(), chatFailures: chatRequests.failures() } : {}),
 		};
 	};
 	const listed = (id: string, conversation: string) =>
@@ -165,51 +167,62 @@ export function createHomeListing(
 	/** An alert may arrive before its conversation is listed. Look again then. */
 	const talk = async (id: string, conversation: string) =>
 		listed(id, conversation) ?? inbox.read(id).then(() => listed(id, conversation));
+	/** Ask the same place that listed the agent, even when another lists the same ID. */
+	const openWith = async (
+		id: string,
+		agentId: string,
+		target: { name: string; label: string },
+	): Promise<PersonalTalk | { problem: OpenProblem }> => {
+		const unavailable = { problem: { text: t("agentChat.refused.unavailable"), gone: false } };
+		try {
+			const answer = await personalCommands.hubPersonalCommand(id, { do: "open", agentId });
+			const opened = readPersonal(answer, ({ conversation, principal }) => ({ conversation, principal }));
+			if ("refused" in opened)
+				return opened.refused.reason === "computer.agent_unknown"
+					? { problem: { text: t("agentChat.refused.agentNotFound"), gone: true } }
+					: unavailable;
+			const { conversation, principal } = opened;
+			if (typeof conversation !== "string" || !conversation) return unavailable;
+			if (typeof principal !== "string" || !principal) return (await talk(id, conversation)) ?? unavailable;
+			const known = listed(id, conversation);
+			if (known) return known;
+			// The computer may have had no conversation until now, and was
+			// set aside: ask it again, so that the answer shows (#4199).
+			void inbox.read(id);
+			// A new conversation, or one outside the recent page, has no
+			// known read position. Open supplies its parties for the screen.
+			return {
+				key: recentKey(id, conversation),
+				source: { id, label: target.label },
+				row: { conversation, kind: "dm", with: [{ kind: "agent", agentId, principal, name: target.name }] },
+			};
+		} catch {
+			return unavailable;
+		}
+	};
 	return {
 		current,
 		talk,
-		/** Ask the same place that listed the agent, even when another lists the same ID. */
-		async openWith(id: string, agentId: string, target: { name: string; label: string }): Promise<PersonalTalk | { problem: OpenProblem }> {
-			const unavailable = { problem: { text: t("agentChat.refused.unavailable"), gone: false } };
-			try {
-				const answer = await personalCommands.hubPersonalCommand(id, { do: "open", agentId });
-				const opened = readPersonal(answer, ({ conversation, principal }) => ({ conversation, principal }));
-				if ("refused" in opened)
-					return opened.refused.reason === "computer.agent_unknown"
-						? { problem: { text: t("agentChat.refused.agentNotFound"), gone: true } }
-						: unavailable;
-				const { conversation, principal } = opened;
-				if (typeof conversation !== "string" || !conversation) return unavailable;
-				if (typeof principal !== "string" || !principal) return (await talk(id, conversation)) ?? unavailable;
-				const known = listed(id, conversation);
-				if (known) return known;
-				// The computer may have had no conversation until now, and was
-				// set aside: ask it again, so that the answer shows (#4199).
-				void inbox.read(id);
-				// A new conversation, or one outside the recent page, has no
-				// known read position. Open supplies its parties for the screen.
-				return {
-					key: recentKey(id, conversation),
-					source: { id, label: target.label },
-					row: { conversation, kind: "dm", with: [{ kind: "agent", agentId, principal, name: target.name }] },
-				};
-			} catch {
-				return unavailable;
-			}
-		},
+		openWith,
 		/** A newly started conversation leads Work for as long as `leadingTalk`
 		 * says, or until another New is sent. */
 		started: async (hubId: string, result: NewResult) => {
 			const conversation = result.conversation?.conversation;
 			const receipt = result.receipt;
 			if (!conversation || !receipt) throw new Error("The new conversation is not committed");
-			const found = await talk(hubId, conversation);
-			if (!found) throw new Error("The new conversation could not be read yet");
-			first = startedTalk(recentKey(hubId, conversation), state().lastConversation, inbox.sources());
-			const parties = found.row.with.map((party) =>
-				party.agentId === receipt.plan.agentId ? { ...party, name: receipt.plan.request.agentName } : party,
-			);
-			return { ...found, row: { ...found.row, with: parties } };
+			const { agentId, request } = receipt.plan;
+			const recent = await talk(hubId, conversation);
+			const hub = state().hubs.find(({ id }) => id === hubId);
+			// A kept start can be older than all that the recent page lists:
+			// its agent then names the conversation.
+			const found = recent
+				? { ...recent, row: { ...recent.row, with: recent.row.with.map((party) =>
+						party.agentId === agentId ? { ...party, name: request.agentName } : party,
+					) } }
+				: await openWith(hubId, agentId, { name: request.agentName, label: hub ? hubTitle(hub) : "" });
+			if ("problem" in found) throw new Error("The new conversation could not be read yet");
+			first = startedTalk(found.key, state().lastConversation, inbox.sources());
+			return found;
 		},
 		/** Every row home lists, as it is now. */
 		rows: () => homeRows(current()).rows,
@@ -221,6 +234,8 @@ export function createHomeListing(
 			requestId: string,
 			value: Parameters<NonNullable<typeof chatRequests>["answer"]>[2],
 		) => chatRequests?.answer(card, requestId, value) ?? Promise.resolve(false),
+		/** Sends the message of a chat-owned agent's failed turn once more. */
+		retryTurn: (card: NeedsYouCard) => chatRequests?.retry(card) ?? Promise.resolve(false),
 		/** Whether each place answers (`PersonalInbox.reach`). */
 		reach: () => inbox.reach(),
 		/** The way from a conversation to its agent (`agentWay`). */
@@ -244,7 +259,7 @@ export function createHomeListing(
 			const { hubs, hubSessions, hubErrors } = state();
 			const paired = hubs.map((hub) => ({ id: hub.id, label: hubTitle(hub) }));
 			inbox.observe(personalPlaces(paired, hubSessions, now.held.boxes), hubSessions, hubErrors);
-			chatRequests?.observe(openRequests(homeRows(now).rows, now.chatPending));
+			chatRequests?.observe(openRequests(homeRows(now).rows, now.chatPending, now.chatFailures));
 		},
 		/** A conversation of this computer is open, or none. */
 		showTalk: inbox.show,

@@ -71,8 +71,8 @@ Idle shows retained observations for a bounded page, not a complete session cens
 Journal outcomes cover hibernations among the latest 64 runtime transition admissions.
 Confirmed source stops do not measure reclaimed memory or every auxiliary process.
 An agent rests after one day of confirmed idle, in a terminal or as a Chat, and a
-message, a click or typing in the app wakes it with its conversation. Antigravity and
-Cursor terminals, which no message can wake, stay awake. Agents started by a schedule
+message, a click or typing in the app wakes it with its conversation. Cursor
+terminals, which no message can wake, stay awake. Agents started by a schedule
 rest after 30 minutes; this setting can shorten that, but idle disable does not cover
 them. To keep one agent awake, use dure runs keep-awake.
 Idle set persists a backend policy across restarts

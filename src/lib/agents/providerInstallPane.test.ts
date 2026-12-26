@@ -49,7 +49,7 @@ describe("providerInstallPane", () => {
 
 	it("runs the official installer visibly and closes only after it succeeds", () => {
 		expect(providerInstallPane(entry)).toEqual({
-			title: `Gemini CLI ${t("common.install")}`,
+			title: t("agents.install.running", { provider: "Gemini CLI" }),
 			command: providerInstallExecutionCommand(entry.provider, entry.command),
 			closeOnSuccess: true,
 			onExit: expect.any(Function),
@@ -96,7 +96,7 @@ describe("openProviderInstall", () => {
 				claude.command,
 				"linux",
 			),
-			title: `Claude Code ${t("common.install")}`,
+			title: t("agents.install.running", { provider: "Claude Code" }),
 		});
 		const [, spec] = mocks.openTerminal.mock.calls[0];
 		// Downloaded whole before it runs, never piped half-way into a shell.

@@ -2494,3 +2494,5 @@ CREATE TABLE IF NOT EXISTS agent_sent_inputs (
     client_message_id TEXT NOT NULL,
     PRIMARY KEY (interaction_session_id, client_message_id)
 );
+
+-- step 102 -> 103 (oldest reader 53, oldest writer 53)

@@ -19,11 +19,11 @@ use dure_app::{
     CLIENT_OUTBOX_MAX_QUEUED_PER_RECIPIENT_V1, CLIENT_OUTBOX_MAX_QUEUED_PER_SENDER_V1,
     CLIENT_OUTBOX_MAX_ROWS_PER_CLIENT_V1, CLIENT_OUTBOX_MAX_ROWS_PER_SENDER_V1,
     CLIENT_OUTBOX_SCHEMA_VERSION_V1, ClientOutboxContentV1, ClientOutboxEntryV1,
-    ClientOutboxLinkedClientV1, ClientOutboxPageV1, ClientOutboxReadRefusalV1,
-    ClientOutboxReadRequestV1, ClientOutboxRecipientV1, ClientOutboxSendRefusalV1,
-    ClientOutboxSendRequestV1, ClientOutboxSenderV1, ClientOutboxSettleRequestV1,
-    ClientOutboxSettleResultKindV1, ClientOutboxSettleResultV1, ClientOutboxStateV1,
-    ClientOutboxStatusV1, DomainStoreErrorV1,
+    ClientOutboxFullV1, ClientOutboxLimitV1, ClientOutboxLinkedClientV1, ClientOutboxPageV1,
+    ClientOutboxReadRefusalV1, ClientOutboxReadRequestV1, ClientOutboxRecipientV1,
+    ClientOutboxSendRefusalV1, ClientOutboxSendRequestV1, ClientOutboxSenderV1,
+    ClientOutboxSettleRequestV1, ClientOutboxSettleResultKindV1, ClientOutboxSettleResultV1,
+    ClientOutboxStateV1, ClientOutboxStatusV1, ClientOutboxWaitingV1, DomainStoreErrorV1,
 };
 use sqlx::SqliteConnection;
 
@@ -118,6 +118,12 @@ const WAITING_FOR_CLIENT: &str =
     "SELECT COUNT(*) FROM client_outbox_entries WHERE client_id = ?1 AND state = 'queued'";
 const WAITING_FOR_RECIPIENT: &str = "SELECT COUNT(*) FROM client_outbox_entries \
     WHERE client_id = ?1 AND recipient_key = ?2 AND state = 'queued'";
+const OLDEST_FOR_CLIENT: &str = "SELECT COUNT(*), MIN(created_at_ms) \
+    FROM client_outbox_entries WHERE client_id = ?1 AND state = 'queued'";
+const OLDEST_FROM_SENDER: &str = "SELECT COUNT(*), MIN(created_at_ms) \
+    FROM client_outbox_entries WHERE sender_agent_id = ?1 AND state = 'queued'";
+const OLDEST_FOR_RECIPIENT: &str = "SELECT COUNT(*), MIN(created_at_ms) \
+    FROM client_outbox_entries WHERE client_id = ?1 AND recipient_key = ?2 AND state = 'queued'";
 const WAITING_FROM_SENDER: &str =
     "SELECT COUNT(*) FROM client_outbox_entries WHERE sender_agent_id = ?1 AND state = 'queued'";
 const ROWS_FOR_CLIENT: &str = "SELECT COUNT(*) FROM client_outbox_entries WHERE client_id = ?1";
@@ -314,8 +320,8 @@ const OLDEST_SETTLED_FROM_SENDER: &str = "DELETE FROM client_outbox_entries WHER
     (SELECT entry_id FROM client_outbox_entries WHERE sender_agent_id = ?1 AND state != 'queued' \
     ORDER BY settled_at_ms, sequence LIMIT ?2)";
 
-/// Whether one more entry from `sender` for `recipient` on `client_id` would
-/// pass a waiting bound, after making room among settled rows. A child's
+/// The waiting bound one more entry from `sender` for `recipient` on
+/// `client_id` would pass, if any, after making room among settled rows. A child's
 /// result has at most one waiting per Run, so only the computer's bound
 /// holds it; the bounds per agent and per sender are for messages, which
 /// results neither spend nor wait behind.
@@ -325,7 +331,7 @@ async fn full(
     recipient: &str,
     sender: &str,
     result: bool,
-) -> Result<bool, DomainStoreErrorV1> {
+) -> Result<Option<ClientOutboxFullV1>, DomainStoreErrorV1> {
     make_room(
         connection,
         Column::Client,
@@ -343,17 +349,70 @@ async fn full(
     if count(connection, WAITING_FOR_CLIENT, &[client_id]).await?
         >= CLIENT_OUTBOX_MAX_QUEUED_PER_CLIENT_V1
     {
-        return Ok(true);
+        let at = (OLDEST_FOR_CLIENT, &[client_id][..]);
+        return full_at(connection, ClientOutboxLimitV1::Computer, client_id, at).await;
     }
     if result {
-        return Ok(false);
+        return Ok(None);
     }
-    Ok(
-        count(connection, WAITING_FOR_RECIPIENT, &[client_id, recipient]).await?
-            >= CLIENT_OUTBOX_MAX_QUEUED_PER_RECIPIENT_V1
-            || count(connection, WAITING_FROM_SENDER, &[sender]).await?
-                >= CLIENT_OUTBOX_MAX_QUEUED_PER_SENDER_V1,
+    if count(connection, WAITING_FOR_RECIPIENT, &[client_id, recipient]).await?
+        >= CLIENT_OUTBOX_MAX_QUEUED_PER_RECIPIENT_V1
+    {
+        let at = (OLDEST_FOR_RECIPIENT, &[client_id, recipient][..]);
+        return full_at(connection, ClientOutboxLimitV1::Recipient, client_id, at).await;
+    }
+    if count(connection, WAITING_FROM_SENDER, &[sender]).await?
+        >= CLIENT_OUTBOX_MAX_QUEUED_PER_SENDER_V1
+    {
+        let at = (OLDEST_FROM_SENDER, &[sender][..]);
+        return full_at(connection, ClientOutboxLimitV1::Sender, client_id, at).await;
+    }
+    Ok(None)
+}
+
+/// What waits under `sql`, one of the `OLDEST_` queries, or `None` when
+/// nothing does.
+async fn waiting(
+    connection: &mut SqliteConnection,
+    sql: &'static str,
+    values: &[&str],
+) -> Result<Option<ClientOutboxWaitingV1>, DomainStoreErrorV1> {
+    let mut query = sqlx::query_as::<_, (i64, Option<i64>)>(sql);
+    for value in values {
+        query = query.bind(*value);
+    }
+    let (count, oldest) = query
+        .fetch_one(connection)
+        .await
+        .map_err(|error| map_sqlx("client_outbox_waiting", error))?;
+    Ok(oldest.map(|oldest_created_at_ms| ClientOutboxWaitingV1 {
+        count: u32::try_from(count).unwrap_or(u32::MAX),
+        oldest_created_at_ms,
+    }))
+}
+
+/// What waits at `limit`, which an entry for `client_id` would pass.
+async fn full_at(
+    connection: &mut SqliteConnection,
+    limit: ClientOutboxLimitV1,
+    client_id: &str,
+    (sql, values): (&'static str, &[&str]),
+) -> Result<Option<ClientOutboxFullV1>, DomainStoreErrorV1> {
+    let last_read: Option<i64> = sqlx::query_scalar(
+        "SELECT last_seen_at_ms FROM client_outbox_clients WHERE client_id = ?1",
     )
+    .bind(client_id)
+    .fetch_optional(&mut *connection)
+    .await
+    .map_err(|error| map_sqlx("client_outbox_waiting", error))?;
+    Ok(waiting(connection, sql, values)
+        .await?
+        .map(|waiting| ClientOutboxFullV1 {
+            limit,
+            count: waiting.count,
+            oldest_created_at_ms: waiting.oldest_created_at_ms,
+            computer_last_read_at_ms: last_read,
+        }))
 }
 
 /// Gives `entry` the outbox's next place and keeps it waiting, unless one
@@ -365,7 +424,7 @@ async fn queue(
 ) -> Result<Result<ClientOutboxStatusV1, ClientOutboxSendRefusalV1>, DomainStoreErrorV1> {
     let recipient = recipient_key(&entry);
     let result = matches!(entry.content, ClientOutboxContentV1::ChildResult { .. });
-    if full(
+    if let Some(full) = full(
         connection,
         &entry.client_id,
         &recipient,
@@ -374,7 +433,7 @@ async fn queue(
     )
     .await?
     {
-        return Ok(Err(ClientOutboxSendRefusalV1::Full));
+        return Ok(Err(ClientOutboxSendRefusalV1::Full(full)));
     }
     let (_, sequence) = meta(connection, epoch_candidate).await?;
     entry.sequence = u64::try_from(sequence).unwrap_or_default();
@@ -402,6 +461,12 @@ async fn queue(
         .execute(&mut *connection)
         .await
         .map_err(|error| map_sqlx("queue_client_outbox", error))?;
+    let waiting = waiting(
+        connection,
+        OLDEST_FOR_RECIPIENT,
+        &[&entry.client_id, &recipient],
+    )
+    .await?;
     Ok(Ok(ClientOutboxStatusV1 {
         schema_version: CLIENT_OUTBOX_SCHEMA_VERSION_V1,
         entry_id: entry.entry_id,
@@ -410,6 +475,7 @@ async fn queue(
         created_at_ms: entry.created_at_ms,
         expires_at_ms: entry.expires_at_ms,
         settled_at_ms: None,
+        waiting,
     }))
 }
 
@@ -753,6 +819,26 @@ impl SqliteDomainStore {
         Ok(results)
     }
 
+    /// Up to two messages `sender` left whose IDs begin with `beginning`, hex
+    /// digits: two say that it names no one message.
+    pub async fn client_outbox_messages_beginning(
+        &self,
+        beginning: &str,
+        sender: &dure_app::AgentIdV1,
+    ) -> Result<Vec<String>, DomainStoreErrorV1> {
+        // Every hex digit sorts before 'g'.
+        sqlx::query_scalar(
+            "SELECT entry_id FROM client_outbox_entries WHERE entry_id >= ?1 \
+            AND entry_id < ?1 || 'g' AND sender_agent_id = ?2 \
+            AND recipient_key NOT LIKE 'result:%' ORDER BY entry_id LIMIT 2",
+        )
+        .bind(beginning)
+        .bind(sender.as_str())
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|error| map_sqlx("client_outbox_messages_beginning", error))
+    }
+
     /// Where one entry stands, or `None` once it is forgotten or never was.
     pub async fn client_outbox_status(
         &self,
@@ -764,20 +850,33 @@ impl SqliteDomainStore {
             .begin_immediate_with_retry("client_outbox_status")
             .await?;
         tidy(&mut transaction, now_ms).await?;
-        let row = sqlx::query_as::<_, (String, String, i64, i64, Option<i64>)>(
-            "SELECT client_id, state, created_at_ms, expires_at_ms, settled_at_ms \
+        let row = sqlx::query_as::<_, (String, String, String, i64, i64, Option<i64>)>(
+            "SELECT client_id, recipient_key, state, created_at_ms, expires_at_ms, settled_at_ms \
             FROM client_outbox_entries WHERE entry_id = ?1",
         )
         .bind(entry_id)
         .fetch_optional(&mut *transaction)
         .await
         .map_err(|error| map_sqlx("client_outbox_status", error))?;
+        let waiting = match &row {
+            Some((client_id, recipient, state, ..))
+                if state == ClientOutboxStateV1::Queued.as_str() =>
+            {
+                waiting(
+                    &mut transaction,
+                    OLDEST_FOR_RECIPIENT,
+                    &[client_id, recipient],
+                )
+                .await?
+            }
+            _ => None,
+        };
         transaction
             .commit()
             .await
             .map_err(|error| map_sqlx("client_outbox_status", error))?;
         row.map(
-            |(client_id, state, created_at_ms, expires_at_ms, settled_at_ms)| {
+            |(client_id, _, state, created_at_ms, expires_at_ms, settled_at_ms)| {
                 Ok(ClientOutboxStatusV1 {
                     schema_version: CLIENT_OUTBOX_SCHEMA_VERSION_V1,
                     entry_id: entry_id.to_owned(),
@@ -791,6 +890,7 @@ impl SqliteDomainStore {
                     created_at_ms,
                     expires_at_ms,
                     settled_at_ms,
+                    waiting,
                 })
             },
         )
@@ -929,6 +1029,17 @@ mod tests {
             .await
             .unwrap()
             .map(|status| status.state)
+    }
+
+    /// The refusal at `limit`, where `count` entries left at `at_ms` wait and
+    /// the computer last read then.
+    fn full_with(limit: ClientOutboxLimitV1, count: u32, at_ms: i64) -> ClientOutboxSendRefusalV1 {
+        ClientOutboxSendRefusalV1::Full(ClientOutboxFullV1 {
+            limit,
+            count,
+            oldest_created_at_ms: at_ms,
+            computer_last_read_at_ms: Some(at_ms),
+        })
     }
 
     fn result(operation: &str, outcome: ClientOutboxChildOutcomeV1) -> ClientOutboxContentV1 {
@@ -1099,10 +1210,47 @@ mod tests {
                 )
                 .await
                 .unwrap(),
-            Err(ClientOutboxSendRefusalV1::Full)
+            Err(full_with(
+                ClientOutboxLimitV1::Recipient,
+                CLIENT_OUTBOX_MAX_QUEUED_PER_RECIPIENT_V1,
+                HOUR
+            ))
         );
         let late = result("operation-child-late", ClientOutboxChildOutcomeV1::Exited);
         put_result(&store, 300, &late, HOUR).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_beginning_names_only_messages_its_sender_left() {
+        let (_root, store) = store().await;
+        read(&store, LAPTOP, 0, HOUR).await;
+        send(&store, 0x10, "child-1", "claude-1", HOUR)
+            .await
+            .unwrap();
+        send(&store, 0x11, "child-1", "claude-1", HOUR)
+            .await
+            .unwrap();
+        let turn = result(
+            "operation-child-1",
+            ClientOutboxChildOutcomeV1::TurnCompleted,
+        );
+        put_result(&store, 0x20, &turn, HOUR).await.unwrap();
+        let begun = async |beginning: &str, agent: &str| {
+            store
+                .client_outbox_messages_beginning(beginning, &AgentIdV1::new(agent).unwrap())
+                .await
+                .unwrap()
+        };
+        let whole = id(0x11);
+        assert_eq!(begun(&whole, "child-1").await, vec![whole.clone()]);
+        // One character less fits both messages.
+        assert_eq!(
+            begun(&whole[..31], "child-1").await,
+            vec![id(0x10), id(0x11)]
+        );
+        assert!(begun(&whole[..31], "child-2").await.is_empty());
+        // The result of its Run is this backend's own entry, not its message.
+        assert!(begun(&id(0x20)[..31], "child-1").await.is_empty());
     }
 
     #[tokio::test]
@@ -1428,17 +1576,31 @@ mod tests {
         let (_root, store) = store().await;
         read(&store, LAPTOP, 0, 0).await;
         let mut n = 0;
-        // One agent on the computer: 64.
-        for _ in 0..CLIENT_OUTBOX_MAX_QUEUED_PER_RECIPIENT_V1 {
+        // One agent on the computer: 64, the oldest left at 0, the others at 1.
+        for k in 0..CLIENT_OUTBOX_MAX_QUEUED_PER_RECIPIENT_V1 {
             n += 1;
-            send(&store, n, &format!("work-{}", n % 8), "claude-1", 0)
-                .await
-                .unwrap();
+            send(
+                &store,
+                n,
+                &format!("work-{}", n % 8),
+                "claude-1",
+                i64::from(k.min(1)),
+            )
+            .await
+            .unwrap();
         }
+        read(&store, LAPTOP, 0, 2).await;
         assert_eq!(
-            send(&store, 999, "work-9", "claude-1", 0).await,
-            Err(ClientOutboxSendRefusalV1::Full)
+            send(&store, 999, "work-9", "claude-1", 3).await,
+            Err(ClientOutboxSendRefusalV1::Full(ClientOutboxFullV1 {
+                limit: ClientOutboxLimitV1::Recipient,
+                count: CLIENT_OUTBOX_MAX_QUEUED_PER_RECIPIENT_V1,
+                oldest_created_at_ms: 0,
+                computer_last_read_at_ms: Some(2),
+            }))
         );
+        // The read after sets the time the next refusals say.
+        read(&store, LAPTOP, 0, 0).await;
         // One sender: 128, over every recipient.
         for k in 0..CLIENT_OUTBOX_MAX_QUEUED_PER_SENDER_V1 {
             n += 1;
@@ -1448,7 +1610,11 @@ mod tests {
         }
         assert_eq!(
             send(&store, 998, "work-lone", "agent-new", 0).await,
-            Err(ClientOutboxSendRefusalV1::Full)
+            Err(full_with(
+                ClientOutboxLimitV1::Sender,
+                CLIENT_OUTBOX_MAX_QUEUED_PER_SENDER_V1,
+                0
+            ))
         );
         // One computer: 512.
         let mut agent = 0;
@@ -1467,7 +1633,11 @@ mod tests {
         }
         assert_eq!(
             send(&store, 997, "work-other", "agent-other", 0).await,
-            Err(ClientOutboxSendRefusalV1::Full)
+            Err(full_with(
+                ClientOutboxLimitV1::Computer,
+                CLIENT_OUTBOX_MAX_QUEUED_PER_CLIENT_V1,
+                0
+            ))
         );
     }
 

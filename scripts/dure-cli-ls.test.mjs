@@ -2225,6 +2225,35 @@ describe("dure ls shows what a Chat runtime's Agent is doing (#1791)", () => {
         ["working", undefined]]);
   });
 
+  it("says how many messages wait in a Chat's queue and for how long, in the column terminal rows use (#4189)", () => {
+    const root = temporaryRoot();
+    const hmux = installHmuxStub(root, { error: "must not execute" }, { status: 77 });
+    const sinceMs = Date.now() - 12 * 60_000;
+    const chat = (index, queuedInputs) => hmuxSession(index, {
+      provider_id: "claude", chatRuntime: chatRuntime({ agentId: `agent-chat-${index}`, queuedInputs }),
+    });
+    const remote = installRemoteBackendFixture(root, [
+      chat(1, { count: 2, sinceMs }),
+      // Nothing waits, or the backend predates the field; and a malformed one.
+      chat(2),
+      chat(3, { count: "2", sinceMs }),
+    ]);
+    const env = remoteEnvironment(root, remote);
+
+    const table = runSessionCli(root, hmux, ["ls", "--backend", "remote-build"], env);
+    const json = runSessionCli(root, hmux, ["ls", "--backend", "remote-build", "--json"], env);
+
+    expect(table.status, `${table.stdout}\n${table.stderr}`).toBe(0);
+    const HELD = table.stdout.split("\n")[0].split("\t").indexOf("HELD");
+    const held = [1, 2, 3].map((index) => rowOf(table.stdout, `session-${index}`)[HELD]);
+    expect(held[0]).toMatch(/^2 for 1[12]m \d+s$/);
+    expect(held.slice(1)).toEqual(["-", "-"]);
+    expect(JSON.parse(json.stdout).sessions.map(({ chatRuntime: chat }) => chat.queuedInputs))
+      .toEqual([{ count: 2, sinceMs }, undefined, undefined]);
+    expect(requestedOperations(remote).filter((operation) => operation !== "backend.release"))
+      .toEqual(["sessions.list", "sessions.list"]);
+  });
+
   it("keeps the Host's state when the Chat runtime is malformed or the Session is not live", () => {
     const root = temporaryRoot();
     const hmux = installHmuxStub(root, { error: "must not execute" }, { status: 77 });

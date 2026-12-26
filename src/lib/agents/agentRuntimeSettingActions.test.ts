@@ -87,7 +87,7 @@ describe("shared runtime setting actions", () => {
 	it("exposes the pending value and requires the observed request for apply or cancel", async () => {
 		const { launch } = fixture();
 		const applyPendingNow = vi.fn(async () => {});
-		const cancelPending = vi.fn(() => true);
+		const cancelPending = vi.fn(async () => true);
 		const { actions } = agentRuntimeSettingActions({
 			provider: "codex",
 			models: codexModelCatalog,
@@ -193,7 +193,7 @@ describe("shared runtime setting actions", () => {
 		await actions["settings.permission"]({ value: "skip_permissions" });
 		expect(
 			vi.mocked(launch.switchSelection).mock.calls.map((call) => call[2]),
-		).toEqual([{ inPlace: true }, undefined, undefined]);
+		).toEqual([{ inPlace: true }, undefined, { permission: true }]);
 	});
 
 	it("between turns, marks a model whose pick restarts a runtime that takes the others from its next turn", () => {
