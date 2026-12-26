@@ -123,7 +123,7 @@ const PACKAGE_SCRIPT = /^(?:corepack )?pnpm (?:run )?([\w:-]+)$/;
 // A package script named anywhere in a command: after a wrapper's `--`, inside
 // `sh -c '…'`, or with arguments.
 const PACKAGE_SCRIPT_CALL = /(?:^|[\s'"(;&|])pnpm (?:run )?([\w:-]+)/g;
-export const NIGHT_ONLY_MINUTES = 30;
+export const NIGHT_ONLY_MINUTES = 45;
 // Runs a command in a process group of its own and stops the whole group, by
 // its recorded id, when its time runs out (exit 124).
 const BOUNDED_GROUP = path.join(repository, "scripts/qa/lib/bounded-owned-process-group.mjs");
