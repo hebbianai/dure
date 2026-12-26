@@ -146,14 +146,20 @@ pub fn host_links_or_none(root: &Path) -> (Vec<HostLink>, Option<DureBackendTran
     }
 }
 
-/// Resolve the links for one selection or the entire desktop listing.
+/// Whether `profile`'s link is the one [`HOST_LINKS_FILE`] holds: an SSH
+/// profile without an SSH record of its own, which would name its Host.
+pub fn linked_by_file(profile: &BackendProfile) -> bool {
+    profile.ssh.is_none() && matches!(profile.transport, crate::ProfileTransport::Ssh { .. })
+}
+
+/// Resolve the links for one selection or the entire desktop listing. The
+/// second value says why the file was not read, for the profiles that are
+/// [`linked_by_file`].
 pub fn profile_links(
     root: &Path,
     profiles: &[BackendProfile],
 ) -> (Vec<HostLink>, Option<DureBackendTransportError>) {
-    let (mut links, unread) = if profiles.iter().any(|profile| {
-        profile.ssh.is_none() && matches!(profile.transport, crate::ProfileTransport::Ssh { .. })
-    }) {
+    let (mut links, unread) = if profiles.iter().any(linked_by_file) {
         host_links_or_none(root)
     } else {
         (Vec::new(), None)
