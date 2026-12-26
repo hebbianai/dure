@@ -7,7 +7,9 @@ import type { AgentAccountPort } from "@/components/agents/useAgentAccountSwitch
 import { WorkAccount } from "@/components/work/WorkAccount";
 import { WorkConversation } from "@/components/work/WorkConversation";
 import { WorkConversationArea } from "@/components/work/WorkConversationArea";
+import { useSignedInSince } from "@/components/work/useWorkNeedsSignIn";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
+import { clearLoginIdentityCache } from "@/lib/agents/loginIdentity";
 import type { AgentRuntimeRepair } from "@/lib/agents/agentRuntimeRepair";
 import type { AgentChatSessionView } from "@/lib/agents/chat/agentChatSessionView";
 import { hmuxSessionMetadataKey } from "@/lib/hmux/identity/hmuxSessionMetadata";
@@ -28,6 +30,11 @@ const calls = vi.hoisted(() => ({
 	port: undefined as AgentAccountPort | undefined,
 	reveal: vi.fn(),
 	session: vi.fn<() => AgentChatSessionView>(),
+	identity: vi.fn(),
+}));
+vi.mock("@/lib/ipc", async (original) => ({
+	...(await original<typeof import("@/lib/ipc")>()),
+	accountLoginIdentity: calls.identity,
 }));
 vi.mock("@/lib/workspace/dock/standaloneShellTerminal", () => ({ createHmuxStandaloneShellSession: calls.local }));
 vi.mock("@/lib/ipc/hmux", async (original) => {
@@ -123,12 +130,15 @@ beforeEach(() => {
 	useAgentAttention.setState({ displayStates: { ended: "exited" } });
 	calls.local.mockResolvedValue(shell);
 	calls.end.mockResolvedValue(undefined);
+	calls.identity.mockResolvedValue({ status: "unauthenticated" });
+	clearLoginIdentityCache("claude", "/accounts/claude-team");
 });
 afterEach(() => {
 	cleanup();
 	useStore.setState({ projects: [], agents: [], accounts: [], hmuxSessionMetadata: {}, agentRuntimeRepair: {} });
 	useAgentAttention.setState(useAgentAttention.getInitialState(), true);
 	useWorkSideStore.setState({ byRow: new Map() });
+	useSignedInSince.setState({}, true);
 	vi.resetAllMocks();
 });
 
@@ -284,4 +294,32 @@ it("gives the panel back when the column goes away with its sign-in", async () =
 	unmount();
 	expect(useWorkSideStore.getState().byRow.get("row")).toEqual({ open: true, tab: "about" });
 	expect(calls.end).toHaveBeenCalledExactlyOnceWith("login-1", "ws-login");
+});
+
+it("offers the sign-in until the login is signed in again, here or elsewhere, and then the Resume alone", async () => {
+	const first = show(ended);
+	fireEvent.click(await signInButton());
+	const aside = (await screen.findByText("login-1")).closest("aside")!;
+	expect(aside.getAttribute("aria-label")).toBe(t("agents.chat.recovery.signInTo", { account: "Team" }).replace("…", ""));
+	act(() => calls.exit(0));
+	const resume = () => screen.findByRole("button", { name: t("terminal.recovery.resume") });
+	expect(await resume()).toBeTruthy();
+	expect(screen.queryByRole("button", { name: t("agents.chat.recovery.signIn") })).toBeNull();
+	expect(calls.signedIn).toHaveBeenCalledExactlyOnceWith("claude", useStore.getState().accounts[0]);
+	first.unmount();
+
+	// Another session that ended there says so again, until its login is read as signed in.
+	const later = { ...ended, sessionId: "s-later", runtimeBinding: managedBindingFixture({ sessionId: "s-later", workspaceId: "ws-ended" }) };
+	useStore.setState({
+		agents: [later],
+		hmuxSessionMetadata: {
+			[hmuxSessionMetadataKey("ws-ended", "s-later")]: { failure: { code: "provider_exited_at_sign_in" } },
+		} as never,
+	});
+	show(later);
+	expect(await signInButton()).toBeTruthy();
+	calls.identity.mockResolvedValue({ status: "authenticated" });
+	act(() => clearLoginIdentityCache("claude", "/accounts/claude-team"));
+	await waitFor(() => expect(screen.queryByRole("button", { name: t("agents.chat.recovery.signIn") })).toBeNull());
+	expect(await resume()).toBeTruthy();
 });

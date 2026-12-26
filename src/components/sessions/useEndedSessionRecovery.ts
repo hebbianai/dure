@@ -1,6 +1,6 @@
 import { useAgentAccountName } from "@/components/agents/useAgentRowFacts";
 import { useConversationContinuation } from "@/components/sessions/useConversationContinuation";
-import { useExitedAtSignIn } from "@/components/sessions/useExitedAtSignIn";
+import { exitedAtSignIn, useExitedAtSignIn } from "@/components/sessions/useExitedAtSignIn";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { resumeAgentChat } from "@/lib/agents/chat/agentChatSessionRuntime";
 import {
@@ -12,6 +12,7 @@ import {
 	chatProfileOf,
 } from "@/lib/sessions/managed/endedAgentResumability";
 import { managedAgentWorktreeRecovery } from "@/lib/sessions/managed/managedAgentWorktreeRecovery";
+import { recoverExitedManagedConversationPane } from "@/lib/sessions/managed/managedConversationLaunch";
 import { managedConversationId } from "@/lib/sessions/managed/managedConversationIdentity";
 import { recoverManagedConversationPane } from "@/lib/sessions/managed/managedConversationRecovery";
 import { openConversationInSessions } from "@/lib/sessions/sessionsPaneTarget";
@@ -33,7 +34,8 @@ export interface EndedSessionSurface {
 }
 
 /** The one Resume of an ended Agent, with or without its pane: one whose
- * session was never created starts, a Chat runs its own Resume, which has no
+ * session was never created starts, as does one that stopped at its provider's
+ * sign-in before it had a conversation (#4173), a Chat runs its own Resume, which has no
  * terminal session to bring back (#3631), and any other resumes its exact
  * conversation. Every Resume outside the pane runs it: the end bar, a
  * conversation's About, its Work row and the line above its box (#3407). */
@@ -45,6 +47,8 @@ export function resumeEndedAgent(
 		return startAgentFirstSessionInPane(agent.id, panelId);
 	const chat = chatProfileOf(agent);
 	if (chat) return resumeAgentChat(agent.id, chat);
+	if (!managedConversationId(agent) && exitedAtSignIn(useStore.getState(), agent))
+		return recoverExitedManagedConversationPane({ agentId: agent.id, panelId, target: { kind: "fresh" } });
 	return recoverManagedConversationPane(
 		agent.id,
 		panelId,
@@ -64,8 +68,8 @@ export function useEndedSessionRecovery(
 	const continuation = useConversationContinuation(agent);
 	const projects = useStore((state) => state.projects);
 	const project = projects.find(({ id }) => id === agent.projectId);
-	const resumable = canResumeEndedAgent(agent, projects);
 	const conversationId = managedConversationId(agent) ?? "";
+	const resumable = canResumeEndedAgent(agent, projects) || (signInRequired && !conversationId && project !== undefined);
 	const panelId = paneId ?? `agent:${agent.id}`;
 	const awaitsFirstStart = managedAgentAwaitsFirstStart(agent);
 	const restingSinceMs = useAgentAttention((state) => state.restingSince[agent.id]);

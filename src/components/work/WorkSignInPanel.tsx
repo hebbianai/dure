@@ -12,10 +12,12 @@ export function WorkSignInPanel({ signIn: { panel, exited, close }, behind }: {
 	behind: boolean;
 }) {
 	if (!panel) return null;
+	// The words of the button that opened it, whose "…" says it opens more.
+	const title = panel.label.replace(/…$/, "");
 	return (
-		<aside data-slot="work-sign-in" aria-label={panel.label} className={cn("flex min-h-0 w-[clamp(19rem,45%,28rem)] shrink-0 flex-col border-l border-glass-hairline", behind && "hidden")}>
+		<aside data-slot="work-sign-in" aria-label={title} className={cn("flex min-h-0 w-[clamp(19rem,45%,28rem)] shrink-0 flex-col border-l border-glass-hairline", behind && "hidden")}>
 			<div className="flex items-center gap-2 border-b border-glass-hairline px-3 py-2">
-				<span className="flex-1 truncate text-xs">{panel.label}</span>
+				<span className="flex-1 truncate text-xs">{title}</span>
 				<IconButton title={t("common.close")} onClick={close}><X className="size-3.5" /></IconButton>
 			</div>
 			{panel.shell ? (

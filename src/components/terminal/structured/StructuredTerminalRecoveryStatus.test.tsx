@@ -551,35 +551,6 @@ it("offers Open in Sessions when a running unlisted session holds the conversati
 	expect(close).not.toHaveBeenCalled();
 });
 
-it("offers the sign-in, and still no Resume, for a session that never began a conversation (#4173)", async () => {
-	const resume = vi.fn(async () => {});
-	const signIn = vi.fn();
-	render(
-		<StructuredTerminalRecoveryStatus
-			paneId="agent:unresumable"
-			error="session_exited"
-			signInRequired
-			attachRecovery={{
-				ownerKey: "fixture-runtime",
-				intent: "resume",
-				context: "pane=agent:unresumable",
-				unresumable: true,
-				signIn: { signIn },
-				resume,
-				close: vi.fn(),
-			}}
-		/>,
-	);
-	await act(async () => {});
-	expect(resumeButton()).toBeNull();
-	expect(paneActionSnapshot("agent:unresumable")?.actions).toEqual(["sign_in", "close"]);
-	await act(async () =>
-		screen.getByRole("button", { name: t("agents.chat.recovery.signIn") }).click(),
-	);
-	expect(signIn).toHaveBeenCalledOnce();
-	expect(resume).not.toHaveBeenCalled();
-});
-
 it("offers Close without Resume when an ended session cannot be resumed (#2181)", async () => {
 	const resume = vi.fn(async () => {});
 	const close = vi.fn();

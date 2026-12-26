@@ -1,5 +1,6 @@
 import { useEndedSessionRecovery } from "@/components/sessions/useEndedSessionRecovery";
 import { useWorkAgentSignIn } from "@/components/work/useWorkAgentSignIn";
+import { useWorkNeedsSignIn } from "@/components/work/useWorkNeedsSignIn";
 import { agentManagerBackendProfileId } from "@/lib/agents/agentBackendProfile";
 import { revealAgent } from "@/lib/agents/nextUpNavigation";
 import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
@@ -16,10 +17,12 @@ export function useWorkEndedRecovery(agent: Agent, paneId: string | undefined) {
 	const closeSide = useWorkSideStore((state) => state.close);
 	const profile = agentManagerBackendProfileId(agent) ?? LOCAL_BACKEND_PROFILE;
 	const signIn = useWorkAgentSignIn(agent);
-	return useEndedSessionRecovery(agent, {
+	const signInRequired = useWorkNeedsSignIn(agent);
+	const { recovery } = useEndedSessionRecovery(agent, {
 		...(paneId ? { paneId } : {}),
 		showAgent: (nextId) => select(agentKey(profile, nextId)),
 		signIn: () => void (signIn ? signIn.open() : revealAgent(agent.id)),
 		close: () => closeSide(agentKey(profile, agent.id)),
 	});
+	return { recovery, signInRequired };
 }

@@ -4,6 +4,7 @@
  * 반영은 캐시 만료로 충분하다(표시용 정보).
  */
 import { useEffect, useState } from "react";
+import { create } from "zustand";
 import { accountLoginIdentity, type AccountLoginIdentity } from "@/lib/ipc";
 import type { Provider } from "@/types";
 
@@ -12,27 +13,38 @@ import type { Provider } from "@/types";
 // 치유하되 그 창을 20초로 제한한다.
 const TTL_MS = 20_000;
 const cache = new Map<string, { at: number; value: AccountLoginIdentity }>();
+/** How often each login changed here: what shows it reads it again. */
+const useChanges = create<Readonly<Record<string, number>>>()(() => ({}));
 
 function cacheKey(provider: Provider, dir: string | undefined): string {
   return `${provider}|${dir ?? ""}`;
 }
 
 /** Drops any cached identity for a login that just finished signing in so the
- * next menu or settings view reads the fresh identity immediately. */
+ * next menu or settings view, or one that is open, reads the fresh identity. */
 export function clearLoginIdentityCache(
   provider: Provider,
   dir: string | undefined,
 ): void {
-  cache.delete(cacheKey(provider, dir));
+  const key = cacheKey(provider, dir);
+  cache.delete(key);
+  useChanges.setState((changes) => ({ [key]: (changes[key] ?? 0) + 1 }));
 }
 
-/** null = 아직 조회 전(또는 실패). dir 미지정 = 시스템 기본 로그인. */
+/** Null until it is read, when that fails, and without a provider to read.
+ * No `dir` is the provider's default login. */
 export function useLoginIdentity(
-  provider: Provider,
+  provider: Provider | undefined,
   dir: string | undefined,
 ): AccountLoginIdentity | null {
+  const changes = useChanges((state) => (provider ? state[cacheKey(provider, dir)] : undefined));
   const [identity, setIdentity] = useState<AccountLoginIdentity | null>(null);
   useEffect(() => {
+    void changes;
+    if (!provider) {
+      setIdentity(null);
+      return;
+    }
     const key = cacheKey(provider, dir);
     const hit = cache.get(key);
     if (hit && Date.now() - hit.at < TTL_MS) {
@@ -52,6 +64,6 @@ export function useLoginIdentity(
     return () => {
       stale = true;
     };
-  }, [provider, dir]);
+  }, [provider, dir, changes]);
   return identity;
 }
