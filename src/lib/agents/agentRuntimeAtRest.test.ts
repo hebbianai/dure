@@ -260,8 +260,22 @@ describe("one request for everything that is to wait (#3902)", () => {
 			targetInteractionProfile: "preserve",
 			replaces: "change-1",
 		});
-		// Nothing of it is left to apply at once.
+		// Nothing of it waits any more.
 		expect(waitingChangeAsks(waitingChangeRequest(ended))).toBe(false);
+	});
+
+	it("asks again for a change that ended when its person applies it now", () => {
+		const ended = agentWaitingChange({
+			atRest: kept(
+				{ account: { id: "work" }, interactionProfile: "structured_protocol" },
+				"deadline_passed",
+			),
+		});
+		expect(waitingChangeRequest(ended, {}, true)).toEqual({
+			targetInteractionProfile: "structured_protocol",
+			account: { id: "work" },
+			replaces: "change-1",
+		});
 	});
 
 	it("never names a change this app keeps itself: the backend holds none", () => {

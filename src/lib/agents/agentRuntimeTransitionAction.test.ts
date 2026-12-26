@@ -1235,11 +1235,25 @@ describe("a change that may wait for the agent's rest (#3902)", () => {
 		expect(shownLast()).toBeUndefined();
 	});
 
-	it.each([
-		["nothing waits", undefined],
-		["the change ended", waiting({ effort: { id: "low" } }, "deadline_passed")],
-	])("is not applied at once when %s", async (_, atRest) => {
-		mocks.inspect.mockResolvedValue({ ...resting, atRest });
+	it("asks again at once for a change that ended without applying", async () => {
+		mocks.inspect.mockResolvedValue({
+			...resting,
+			atRest: waiting({ effort: { id: "low" } }, "deadline_passed"),
+		});
+		mocks.transition.mockResolvedValue(result);
+		await expect(
+			transitionAgentRuntimeAtRest({ agentId: "agent-1", edit: {}, now: true }),
+		).resolves.toEqual({ kind: "applied", result });
+		expect(mocks.transition).toHaveBeenCalledExactlyOnceWith(
+			expect.objectContaining({
+				sourceStopPolicy: "preserve",
+				targetLaunchSelection: { ...source, effort: "low" },
+			}),
+		);
+		expect(shownLast()).toBeUndefined();
+	});
+
+	it("is not applied at once when nothing waits", async () => {
 		await expect(
 			transitionAgentRuntimeAtRest({ agentId: "agent-1", edit: {}, now: true }),
 		).rejects.toThrow("client_agent_runtime_transition_conflict");

@@ -69,18 +69,29 @@ export function agentRuntimeTransitionStatePatch(
 	const sameSelection =
 		launchPresentation !== incoming &&
 		launchPresentation.ownerKey === agentRuntimePresentationOwnerKey(current);
+	// On reload the presentation cache is empty. A change this app saved for
+	// the agent's backend before the backend kept such changes itself still
+	// names its source selection: hydration must not drop it before it is
+	// handed over (agentRuntimeAtRestHandOver). Goes with that file in 0.3.72.
+	const pending = current.pendingCredentialSwitch;
+	const samePendingSource =
+		pending?.sourceSelectionRevision === incoming.selectionRevision &&
+		incoming.ownerKey === agentRuntimePresentationOwnerKey(current);
 	// A read of the backend's projection names the change it keeps for the
 	// agent's rest, or says there is none. A receipt alone says nothing of
 	// it: the backend carries that change over its own changes (#3902).
 	const atRest = "state" in transition ? transition.atRest : current.atRest;
+	const read = projected.atRest === atRest ? projected : { ...projected, atRest };
 	const selected = sameSelection
 		? {
-				...projected,
-				atRest,
+				...read,
 				pendingCmd: current.pendingCmd,
+				pendingCredentialSwitch: current.pendingCredentialSwitch,
 				skipPermissions: current.skipPermissions,
 			}
-		: { ...projected, atRest };
+		: samePendingSource
+			? { ...read, pendingCredentialSwitch: pending }
+			: read;
 	const agents = state.agents.map((agent) =>
 		agent === current ? selected : agent,
 	);

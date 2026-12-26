@@ -52,9 +52,9 @@ export async function removeFromWaitingChange(
 	return true;
 }
 
-/** Applies the waiting change at once, with `edit` over it. The person
- * confirmed that the agent's work may end for it; an agent that came to rest
- * meanwhile is not stopped. */
+/** Applies the waiting change at once, with `edit` over it. One that ended
+ * without applying is asked for again. The person confirmed that the agent's
+ * work may end for it; an agent that came to rest meanwhile is not stopped. */
 export function applyWaitingChangeNow(
 	target: WaitingChangeTarget,
 	edit: AgentWaitingChangeEdit = {},

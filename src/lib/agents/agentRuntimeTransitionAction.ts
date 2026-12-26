@@ -286,8 +286,13 @@ async function transitionOnce(
 	}
 	const asked =
 		atRest &&
-		waitingChangeRequest(agentWaitingChange({ atRest: kept }), atRest.edit);
-	// Applying at once needs something that still waits.
+		waitingChangeRequest(
+			agentWaitingChange({ atRest: kept }),
+			atRest.edit,
+			atRest.now === true,
+		);
+	// Applying at once needs a change to apply: one that waits or one that
+	// ended, which is asked for again.
 	if (asked && atRest?.now && !waitingChangeAsks(asked)) {
 		throw new Error("client_agent_runtime_transition_conflict");
 	}

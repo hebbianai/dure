@@ -172,13 +172,15 @@ export interface AgentWaitingChangeRequest {
  * change per agent, so a new pick is sent with the rest, and taking a part
  * out is the same request built without it. A change that ended is not
  * carried on: the new request replaces it. Built with no edit, it is the
- * whole waiting change, as **Apply now** sends it. */
+ * whole waiting change, as **Apply now** sends it, and `again` is that
+ * action on a change that ended: it asks for the same choice once more. */
 export function waitingChangeRequest(
 	change: AgentWaitingChange | undefined,
 	edit: AgentWaitingChangeEdit = {},
+	again = false,
 ): AgentWaitingChangeRequest {
 	const kept = change?.owner === "backend" ? change : undefined;
-	const waits = kept?.cause === undefined ? kept : undefined;
+	const waits = kept?.cause === undefined || again ? kept : undefined;
 	const account =
 		edit.account === "drop" ? undefined : (edit.account ?? waits?.account);
 	const chat = edit.chat === "drop" ? false : (edit.chat ?? waits?.chat === true);

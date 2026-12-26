@@ -251,7 +251,9 @@ export function AgentViewControl({
 										: view
 							}
 							status={wordsBelow ? undefined : statusWords}
-							className="max-w-[180px]"
+							// What the move waits for is read whole: only a bare view
+							// name is cut to the control's width.
+							className={cn(!(status && !wordsBelow) && "max-w-[180px]")}
 						>
 							<span className="truncate">{display}</span>
 						</ToolbarControl>
