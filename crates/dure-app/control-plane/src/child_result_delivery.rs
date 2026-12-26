@@ -351,6 +351,8 @@ struct LinkedChild {
     lead: Option<AgentIdV1>,
     /// That lead couldn't receive: the child isn't observed meanwhile.
     paused: bool,
+    /// Its parent has nothing more to hear for now ([`RunLinks::is_settled`]).
+    settled: bool,
     /// The child ended and its parent heard: nothing more will be sent.
     finished: bool,
     /// The last reading of the child's chat conversation, kept until the
@@ -385,6 +387,7 @@ impl LinkedChild {
             self.heard_turn = Some(observed.marker.clone());
         }
         self.delivered = Some(observed.marker.clone());
+        self.settled = true;
         self.finished = observed.outcome.ends_run();
     }
 
@@ -467,6 +470,16 @@ pub(crate) async fn tick(
     deliveries.forget_changed_conversations();
     deliveries.forget_changed_terminals(state);
     let delivered = deliver_outcomes(state, deliveries).await;
+    state.run_links.record_settled(
+        deliveries
+            .children
+            .iter()
+            .filter(|(_, child)| child.settled || child.finished)
+            .map(|(operation_id, _)| operation_id)
+            .chain(&deliveries.finished)
+            .cloned()
+            .collect(),
+    );
     deliveries.hold_terminals(state);
     delivered
 }
@@ -680,6 +693,7 @@ async fn refresh_children(
             retry_at_ms: 0,
             lead: None,
             paused: false,
+            settled: false,
             finished: false,
             conversation: None,
             terminal: None,
@@ -772,11 +786,15 @@ async fn deliver_outcome(
     let notify = crate::child_result_policy::notify(state, operation_id).await?;
     // A parent that hears nothing needs no observation of the child.
     if notify == ChildResultNotifyV1::None {
+        child.settled = true;
         child.terminal = None;
         return Ok(nothing(child));
     }
     let turns_reported = ChildOutcomeV1::TurnCompleted.reported_under(notify);
     let observation = observe_child(state, operation_id, child, turns_reported).await?;
+    if !matches!(observation, Observation::Unknown) {
+        child.settled = false;
+    }
     let observed = match observation {
         Observation::Outcome(observed) => observed,
         Observation::QuietStop(turn) => {
@@ -798,9 +816,11 @@ async fn deliver_outcome(
     // An outcome held back is not recorded as delivered: a policy that
     // reports it still does while it is the child's current outcome.
     if !observed.outcome.reported_under(notify) {
+        child.settled = true;
         return Ok(nothing(child));
     }
     if child.delivered.as_deref() == Some(observed.marker.as_str()) {
+        child.settled = true;
         child.finished = observed.outcome.ends_run();
         return Ok(None);
     }
@@ -1120,9 +1140,13 @@ async fn observe_child(
                 wait: None,
             }));
         }
-        // Nothing to report: one that never ran here is nobody's to hear
-        // about, and one between runtimes reports once it settles.
-        ChildRuntime::Gone | ChildRuntime::Changing => return Ok(Observation::Unknown),
+        // One that never ran here is nobody's to hear about.
+        ChildRuntime::Gone => {
+            child.settled = true;
+            return Ok(Observation::Unknown);
+        }
+        // One between runtimes reports once it settles.
+        ChildRuntime::Changing => return Ok(Observation::Unknown),
     };
     // The Host pass recorded this exact Host generation gone (`not_found` or
     // `exited`): treat it as exited instead of retrying forever (#2180). A
@@ -3075,6 +3099,7 @@ mod tests {
             retry_at_ms: 0,
             lead: None,
             paused: false,
+            settled: false,
             finished: false,
             conversation: Some(ConversationReading {
                 interaction_session_id: session(id),

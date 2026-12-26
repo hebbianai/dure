@@ -1,5 +1,8 @@
 import { conversationHistoryCredentialProfile } from "@/lib/agents/agentConversationHistory";
-import { publishConversationMetadata } from "@/lib/agents/chat/conversationPresentationState";
+import {
+	batchConversationPresentation,
+	publishConversationMetadata,
+} from "@/lib/agents/chat/conversationPresentationState";
 import { nativeAgentPromptBackendProfileId } from "@/lib/agents/chat/nativeAgentChat";
 import { type LastPrompt, lastPrompt } from "@/lib/agents/promptLine";
 import { inboxWakeLine } from "@/lib/interactions/inboxWakePresentation";
@@ -239,24 +242,26 @@ export function installProviderConversationMetadataRuntime(
 		answers: ReadonlyArray<ProviderConversationMetadata | null>,
 	) => {
 		const current = currentTargetKeys();
-		for (const [index, target] of batch.entries()) {
-			const key = targetKey(target);
-			const answer = answers[index];
-			if (!answer || !current.has(key)) continue;
-			const previous = observations.get(key);
-			const observation = answer.unchanged
-				? previous
-				: {
-						title: answer.title,
-						activityAt: answer.activityAt,
-						last: lastPrompt(answer.recentPrompts ?? []),
-						observed: answer.observed,
-						named: previous?.named,
-					};
-			if (!observation) continue;
-			observations.set(key, observation);
-			publish(target, observation);
-		}
+		batchConversationPresentation(() => {
+			for (const [index, target] of batch.entries()) {
+				const key = targetKey(target);
+				const answer = answers[index];
+				if (!answer || !current.has(key)) continue;
+				const previous = observations.get(key);
+				const observation = answer.unchanged
+					? previous
+					: {
+							title: answer.title,
+							activityAt: answer.activityAt,
+							last: lastPrompt(answer.recentPrompts ?? []),
+							observed: answer.observed,
+							named: previous?.named,
+						};
+				if (!observation) continue;
+				observations.set(key, observation);
+				publish(target, observation);
+			}
+		});
 	};
 
 	const loadGroup = async (group: HostGroup) => {

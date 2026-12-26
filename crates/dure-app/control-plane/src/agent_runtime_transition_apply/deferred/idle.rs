@@ -11,9 +11,10 @@ use dure_app::{
 use serde::Serialize;
 use tokio::sync::{Mutex, OwnedMutexGuard};
 
-use super::{HibernateBodyV1, ObservedIdleV1, hibernate_locked, idle_policy};
+use super::{HibernateBodyV1, ObservedIdleV1, hibernate_locked, idle_policy, session_has_inbox};
 use crate::ServiceState;
 use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_locked};
+use crate::agent_runtime_transition_apply::source_background_work::work_records_readable;
 use crate::agent_runtime_transition_apply::{
     AgentRuntimeProjectionInspectObservationV1, converge_native_provider_conversation,
     inspect_native_source, refusal_reason, runtime_operation_identity,
@@ -537,7 +538,8 @@ async fn refuse_kept_awake(state: &ServiceState, agent_id: &AgentIdV1) -> Result
 
 /// The stop every idle rule ends in, terminal or chat. The rule read the
 /// Agent's source under an earlier guard, so the Agent may be kept awake
-/// since: that is asked again here, under the guard that stops it.
+/// since: that is asked again here, under the guard that stops it, with
+/// [`refuse_what_a_rest_would_lose`].
 pub(crate) async fn rest(
     state: &ServiceState,
     attempt_id: &str,
@@ -545,7 +547,40 @@ pub(crate) async fn rest(
 ) -> Result<AgentRuntimeProjectionInspectObservationV1, crate::BackendDispatchError> {
     let _guard = state.agent_operations.acquire(&body.agent_id).await;
     refuse_kept_awake(state, &body.agent_id).await?;
+    if let AgentRuntimeObservedV1::Stable {
+        selection,
+        authority,
+    } = read_locked(state, &body.agent_id).await?
+    {
+        refuse_what_a_rest_would_lose(state, &selection, &authority).await?;
+    }
     hibernate_locked(state, attempt_id, body, AgentStartCauseV1::Request).await
+}
+
+/// Refuses an Agent that would miss something in its sleep, which nobody asked
+/// for (#3928): one whose records of scheduled wakes can't be read, and a
+/// terminal without an inbox whose child may still report, since a result
+/// wakes only an Agent that has one. A message from another computer waits for
+/// an inbox whether or not the Agent runs, so it holds nothing here.
+async fn refuse_what_a_rest_would_lose(
+    state: &ServiceState,
+    selection: &AgentRuntimeSelectionV1,
+    authority: &AgentRuntimeBindingAuthorityV1,
+) -> Result<(), String> {
+    if let AgentRuntimeBindingAuthorityV1::NativeCli { authority } = authority
+        && !session_has_inbox(state, authority, &selection.provider_id).await
+        && crate::run_links::waits_for_a_child(state, &selection.agent_id)
+            .await
+            .map_err(|_| "runtime_idle_source_unavailable".to_owned())?
+    {
+        return Err("runtime_idle_waits_for_child".into());
+    }
+    if let Some(conversation) = authority.provider_conversation_ref()
+        && !work_records_readable(state, selection, conversation).await
+    {
+        return Err("runtime_idle_records_unreadable".into());
+    }
+    Ok(())
 }
 
 /// [`lock_stable_source`] for an idle rule, which leaves an Agent that
