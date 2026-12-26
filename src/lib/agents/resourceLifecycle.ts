@@ -1,8 +1,5 @@
 import type { AgentRemovalPreview } from "@/lib/agents/agentRemovalPreview";
-import {
-	agentHostReferenceIds,
-	agentReferencesHost,
-} from "@/lib/agents/agentHostReferences";
+import { agentHostReferenceIds } from "@/lib/agents/agentHostReferences";
 import {
 	type AgentRemovalRegistrationIdentity,
 	agentRemovalRegistrationIdentity,
@@ -40,9 +37,11 @@ import {
 	sameAgentWorktreeScopeCandidates,
 } from "@/lib/agents/agentWorktreeRemoval";
 import {
+	agentOnRemovedSshHost,
 	matchesSshHostRemovalScope,
 } from "@/lib/agents/sshHostRemovalScope";
 import {
+	assertSshHostRemovalBackends,
 	captureSshHostRemovalLayouts,
 	type SshHostRemovalPlan,
 } from "@/lib/agents/sshHostRemovalPlan";
@@ -813,7 +812,7 @@ function sshHostBatchApplies(
 	}
 	return state.agents.every((agent) => {
 		const disposition = projectDispositions.get(agent.projectId);
-		const referencesHost = agentReferencesHost(agent, plan.hostId);
+		const referencesHost = agentOnRemovedSshHost(agent, plan.scope, state.projects);
 		if (disposition === "preserved" && !referencesHost) return true;
 		const target = targetsByAgentId.get(agent.id);
 		if (disposition !== "removed") {
@@ -835,6 +834,7 @@ export async function executeSshHostRemoval(
 	assertSshHostRemovalScope(plan);
 	const agents = await prepareAgentRemovalPlans(plan.agents);
 	const dispatches = await prepareAgentRemovalDispatches(agents);
+	await assertSshHostRemovalBackends(plan);
 	assertSshHostPaneScope(plan);
 	assertSshHostRemovalScope(plan);
 	await assertDurableRemovalScope(
