@@ -1431,6 +1431,9 @@ function requestedOperations(remote) {
     .map((line) => JSON.parse(line).operation).sort();
 }
 
+/** The place of the CONTINUES column in a row. */
+const CONTINUES = 16;
+
 function rowOf(stdout, sessionId) {
   return stdout.trim().split("\n").find((line) => line.startsWith(`${sessionId}\t`)).split("\t");
 }
@@ -1476,9 +1479,9 @@ describe("dure ls recovery waits", () => {
       ["session-2", []],
     ]);
     expect(table.status, `${table.stdout}\n${table.stderr}`).toBe(0);
-    const continues = table.stdout.split("\n")[0].split("\t").indexOf("CONTINUES");
-    expect(rowOf(table.stdout, "session-1")[continues]).toBe("in 2h 10m");
-    expect(rowOf(table.stdout, "session-2")[continues]).toBe("-");
+    expect(table.stdout.split("\n")[0].split("\t")[CONTINUES]).toBe("CONTINUES");
+    expect(rowOf(table.stdout, "session-1")[CONTINUES]).toBe("in 2h 10m");
+    expect(rowOf(table.stdout, "session-2")[CONTINUES]).toBe("-");
     expect(requestedOperations(remote)).toEqual([
       "agent_recovery.waits", "agent_recovery.waits", "backend.release", "backend.release",
       "sessions.list", "sessions.list",
@@ -1498,8 +1501,8 @@ describe("dure ls recovery waits", () => {
     expect(json.status, `${json.stdout}\n${json.stderr}`).toBe(0);
     expect(JSON.parse(json.stdout).sessions.map((session) => session.recoveryWaits)).toEqual([null, null]);
     // Only a row that names an Agent has a wait to be unknown.
-    expect(rowOf(table.stdout, "session-1").at(-1)).toBe("unknown");
-    expect(rowOf(table.stdout, "session-2").at(-1)).toBe("-");
+    expect(rowOf(table.stdout, "session-1")[CONTINUES]).toBe("unknown");
+    expect(rowOf(table.stdout, "session-2")[CONTINUES]).toBe("-");
     expect(requestedOperations(remote)).toEqual([
       "backend.release", "backend.release", "sessions.list", "sessions.list",
     ]);
@@ -1547,7 +1550,7 @@ describe("dure ls recovery waits", () => {
 
     expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);
     expect(JSON.parse(result.stdout).sessions[0].recoveryWaits).toBeNull();
-    expect(rowOf(table.stdout, "session-1").at(-1)).toBe("unknown");
+    expect(rowOf(table.stdout, "session-1")[CONTINUES]).toBe("unknown");
     expect(existsSync(join(root, "backend", "control-plane.json"))).toBe(false);
     expect(existsSync(join(root, "server.json"))).toBe(false);
   });
@@ -1877,7 +1880,6 @@ describe("dure ls names the Agent of a live Session the app does not list (#1295
 
 describe("dure ls shows what a Chat runtime's Agent is doing (#1791)", () => {
   const ACTIVITY = 8;
-  const CONTINUES = 16;
   const AGENTS = 11;
   const ACCOUNT = 12;
   // The Host of a Chat runtime's Session is never told a turn started: it
