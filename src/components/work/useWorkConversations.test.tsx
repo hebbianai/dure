@@ -3,6 +3,7 @@
 import { act, cleanup, fireEvent, render, renderHook, screen } from "@testing-library/react";
 import { useHubSidebarLayoutForSpaces } from "@/components/hub/useHubSidebarLayout";
 import type { SidebarLayout } from "@/lib/hub/sidebarLayout";
+import * as layout from "@/lib/hub/sidebarLayout";
 import { WorkFinishedBand } from "@/components/work/WorkFinishedBand";
 import { useWorkListProjection } from "@/components/work/useWorkListProjection";
 import { t } from "@/lib/i18n";
@@ -153,8 +154,171 @@ describe("Work conversations with an agent", () => {
 		};
 	}
 
+	function terminal(id: string) {
+		const identity = {
+			...stopFenceFixture({ terminalEpoch: id }), sessionId: id, workspaceId: "workspace-1",
+			schemaVersion: 1 as const, revision: "1", observedThroughOutputSeq: "1", source: "provider_event" as const,
+			providerId: "codex" as const, conversationId: id,
+		};
+		const agent = managedAgentFixture({ id, sessionId: id, runtimeBinding: managedBindingFixture({ conversationIdentity: identity }) });
+		const host = { ...identity, lifecycle: "running", activity: "waiting", attention: "none", turnCompletedCount: "1" } as const;
+		return { agent, host };
+	}
+
+	it.each(["Chat", "cloud"])("keeps a %s confirmation through rest with Work closed until a new turn", async (kind) => {
+		const id = `rest-${kind}`;
+		const local = chats(id);
+		if (kind === "cloud") listed.tail.mockResolvedValue({ ...answer(id), place: { kind: "cloud" } });
+		const hub = phone();
+		const work = renderHook(useList);
+		await act(async () => {});
+		work.unmount();
+		expect(hub.time(id)).toBe(1_000);
+		const rest = (turnCompletedSequence: string) => act(() => {
+			useAgentAttention.setState({ displayStates: { [id]: "exited" }, restingSince: { [id]: Date.now() } });
+			useStore.setState({ structuredAgentRuntimeTiers: { local: {
+				[id]: { ...local[id], lifecycle: "exited", turnCompletedSequence },
+			} } });
+		});
+		rest("1");
+		expect(hub.time(id)).toBe(1_000);
+		rest("2");
+		expect(hub.time(id)).toBeUndefined();
+		expect(listed.tail).toHaveBeenCalledTimes(1);
+	});
+
+	it("keeps the terminal's confirmation when the Host goes away at rest until the next completed turn", async () => {
+		const id = "rest-native";
+		const { agent, host } = terminal(id);
+		const transcript = vi.spyOn(conversations, "readProviderConversationTranscript").mockResolvedValue({
+			schemaVersion: 1, provider: "codex", conversationId: id, historyComplete: true,
+			entries: [{ role: "agent", text: "Done" }], finalResponse: "Done",
+		});
+		listed.rows = [talk(id, `p-${id}`)];
+		useStore.setState({ agents: [agent], sessionAgentRuntimeState: { [id]: host } });
+		useAgentAttention.setState({ displayStates: { [id]: "waiting" }, turns: { [id]: { terminalEpoch: id, completed: 1 } } });
+		const hub = phone();
+		const work = renderHook(useList);
+		await act(async () => {});
+		work.unmount();
+		expect(hub.time(id)).toBe(1_000);
+		act(() => {
+			useStore.setState({ sessionAgentRuntimeState: {} });
+			useAgentAttention.setState({ displayStates: { [id]: "exited" }, restingSince: { [id]: Date.now() } });
+		});
+		expect(hub.time(id)).toBe(1_000);
+		act(() => useAgentAttention.setState({ turns: { [id]: { terminalEpoch: id, completed: 2 } } }));
+		expect(hub.time(id)).toBeUndefined();
+		expect(transcript).toHaveBeenCalledTimes(1);
+	});
+
+	it("withdraws a prior confirmation on a failed rest even with Work closed", async () => {
+		const id = "failed-rest";
+		chats(id);
+		const hub = phone();
+		const work = renderHook(useList);
+		await act(async () => {});
+		work.unmount();
+		expect(hub.time(id)).toBe(1_000);
+		act(() => useAgentAttention.setState({
+			displayStates: { [id]: "exited" }, restingSince: { [id]: 5 }, restingAfterFailure: { [id]: true },
+		}));
+		expect(Object.values(hub.placements())[0].presentation).toMatchObject({ displayState: "error", restingSinceMs: 5 });
+		expect(hub.time(id)).toBeUndefined();
+	});
+
+	it("needs Work open after the full day, even if it was open earlier", async () => {
+		vi.useFakeTimers();
+		vi.setSystemTime(1_000 + 86_400_000 - 60_000);
+		const id = "after-day";
+		chats(id);
+		const hub = phone();
+		const early = renderHook(useList);
+		early.unmount();
+		await act(() => vi.advanceTimersByTimeAsync(61_000));
+		expect(listed.tail).not.toHaveBeenCalled();
+		expect(hub.time(id)).toBeUndefined();
+		renderHook(useList);
+		await act(async () => {});
+		expect(hub.time(id)).toBe(1_000);
+		expect(listed.tail).toHaveBeenCalledTimes(1);
+	});
+
+	it("uses the corrected time even if Work was still reading that turn", async () => {
+		const id = "in-flight";
+		chats(id);
+		let release!: () => void;
+		const held = new Promise<void>((resolve) => { release = resolve; });
+		listed.tail.mockImplementation(async () => { await held; return answer(id); });
+		const hub = phone();
+		const work = renderHook(useList);
+		const [dm] = listed.rows;
+		listed.rows = [{ ...dm, newest: { ...dm.newest, atMs: 1_300 } }];
+		work.rerender();
+		hub.rerender();
+		await act(async () => release());
+		expect(hub.time(id)).toBe(1_300);
+		expect(listed.tail).toHaveBeenCalledTimes(1);
+	});
+
+	it("does not build another layout on an equivalent feed before Work ever opens", () => {
+		const local = chats("never-open");
+		const build = vi.spyOn(layout, "buildSidebarLayout");
+		const hub = phone();
+		expect(build).toHaveBeenCalledTimes(1);
+		act(() => useStore.setState({ structuredAgentRuntimeTiers: { local: structuredClone(local) } }));
+		expect(build).toHaveBeenCalledTimes(1);
+		expect(hub.send).toHaveBeenCalledTimes(1);
+		expect(listed.tail).not.toHaveBeenCalled();
+	});
+
+	it("publishes the other 299 confirmations after five seconds while one Chat is slow", async () => {
+		vi.useFakeTimers();
+		chats("slow", 300);
+		let release!: () => void;
+		const held = new Promise<void>((resolve) => { release = resolve; });
+		listed.tail.mockImplementation(async ({ interactionSessionId: id }) => {
+			if (listed.tail.mock.calls.length === 300) await held;
+			return answer(id);
+		});
+		const hub = phone();
+		const count = () => Object.values(hub.placements()).filter((seat) => seat.presentation?.settledAtMs === 1_000).length;
+		renderHook(useList);
+		try {
+			await act(async () => {});
+			expect(listed.tail).toHaveBeenCalledTimes(300);
+			await act(() => vi.advanceTimersByTimeAsync(4_999));
+			expect(hub.send).toHaveBeenCalledTimes(1);
+			await act(() => vi.advanceTimersByTimeAsync(1));
+			expect(count()).toBe(299);
+			await act(() => vi.advanceTimersByTimeAsync(10_000));
+			expect(hub.send).toHaveBeenCalledTimes(2);
+		} finally {
+			await act(async () => release());
+		}
+		expect(count()).toBe(300);
+		expect(hub.send).toHaveBeenCalledTimes(3);
+		expect(listed.tail).toHaveBeenCalledTimes(300);
+	});
+
+	it.each([{ seq: 2, atMs: 1_300 }, { seq: 1, atMs: 900 }])("updates a matching turn's message to $atMs without reading again", async (change) => {
+		const id = `replace-${change.seq}`;
+		chats(id);
+		const hub = phone();
+		const work = renderHook(useList);
+		await act(async () => {});
+		expect(hub.time(id)).toBe(1_000);
+		const [dm] = listed.rows;
+		listed.rows = [{ ...dm, newest: { ...dm.newest, ...change } }];
+		work.rerender();
+		hub.rerender();
+		expect(hub.time(id)).toBe(change.atMs);
+		expect(listed.tail).toHaveBeenCalledTimes(1);
+	});
+
 	it("sends one changed layout for 300 confirmations and none for an equivalent feed", async () => {
 		const local = chats("send", 300);
+		const build = vi.spyOn(layout, "buildSidebarLayout");
 		let release!: () => void;
 		const last = new Promise<void>((resolve) => { release = resolve; });
 		listed.tail.mockImplementation(async ({ interactionSessionId: id }) => {
@@ -172,7 +336,9 @@ describe("Work conversations with an agent", () => {
 		expect(Object.values(hub.placements()).filter((seat) => seat.presentation?.settledAtMs === 1_000)).toHaveLength(300);
 		expect(hub.send).toHaveBeenCalledTimes(2);
 		work.unmount();
+		build.mockClear();
 		await act(async () => useStore.setState({ structuredAgentRuntimeTiers: { local: structuredClone(local) } }));
+		expect(build).not.toHaveBeenCalled();
 		expect(hub.send).toHaveBeenCalledTimes(2);
 		expect(listed.tail).toHaveBeenCalledTimes(300);
 	});
@@ -225,10 +391,19 @@ describe("Work conversations with an agent", () => {
 				place: { kind: "cloud" } }
 			: reason === "question" ? { ...answer(id), pendingRequests: [{}] } : answer(id, reason);
 		listed.tail.mockResolvedValue(next);
-		await act(async () => useStore.setState({ structuredAgentRuntimeTiers: { local: {
-			[id]: { ...local[id], turnCompletedSequence: "2" },
-		} } }));
+		if (reason === "turn_canceled" || reason === "turn_failed") {
+			act(() => useAgentAttention.setState({ displayStates: { [id]: reason === "turn_failed" ? "error" : "working" } }));
+			if (reason === "turn_canceled") {
+				await act(async () => useAgentAttention.setState({ displayStates: { [id]: "waiting" } }));
+			}
+		} else {
+			const change = reason === "question" ? { attention: "input_required" as const } : { lifecycle: "exited" as const };
+			await act(async () => useStore.setState({ structuredAgentRuntimeTiers: { local: {
+				[id]: { ...local[id], ...change },
+			} } }));
+		}
 		expect(hub.time(id)).toBeUndefined();
+		expect(useStore.getState().structuredAgentRuntimeTiers.local?.[id].turnCompletedSequence).toBe("1");
 	});
 
 	it("folds an answer read only in Work even when Spaces watched the finish", async () => {
@@ -490,16 +665,7 @@ describe("Work conversations with an agent", () => {
 
 	it("reads terminal transcripts one at a time after Chats", async () => {
 		chats("priority");
-		const terminals = ["native-a", "native-b"].map((id) => {
-			const identity = {
-				...stopFenceFixture({ terminalEpoch: id }), sessionId: id, workspaceId: "workspace-1",
-				schemaVersion: 1 as const, revision: "1", observedThroughOutputSeq: "1", source: "provider_event" as const,
-				providerId: "codex" as const, conversationId: id,
-			};
-			const agent = managedAgentFixture({ id, sessionId: id, runtimeBinding: managedBindingFixture({ conversationIdentity: identity }) });
-			const host = { ...identity, lifecycle: "running", activity: "waiting", attention: "none", turnCompletedCount: "1" } as const;
-			return { agent, host };
-		});
+		const terminals = ["native-a", "native-b"].map(terminal);
 		listed.rows = [...terminals.map(({ agent }) => talk(agent.id, `p-${agent.id}`)), ...listed.rows];
 		useStore.setState(({ agents }) => ({
 			agents: [...terminals.map(({ agent }) => agent), ...agents],

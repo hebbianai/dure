@@ -1316,7 +1316,7 @@ impl LocalSessions {
         layout: &mut SidebarLayout,
         sessions: &[SessionDescriptor],
         chats: &[ChatAgent],
-        resting: &HashMap<SessionKey, u64>,
+        resting: &HashMap<SessionKey, crate::watched_rows::Rest>,
     ) -> Option<SidebarLayout> {
         let sessions = sessions
             .iter()
@@ -1717,7 +1717,7 @@ mod tests {
             backend_profile_id: "local".into(),
             provider_id: "claude".into(),
             name: name.map(str::to_string),
-            resting_since_ms: None,
+            rest: None,
         }
     }
 
@@ -1861,7 +1861,14 @@ mod tests {
                 workspace_id: session.workspace_id,
             };
             crate::watched_rows::Recovery {
-                resting_sessions: [(key, 7)].into(),
+                resting_sessions: [(
+                    key,
+                    crate::watched_rows::Rest {
+                        since_ms: 7,
+                        after_failure: false,
+                    },
+                )]
+                .into(),
                 ..Default::default()
             }
         }

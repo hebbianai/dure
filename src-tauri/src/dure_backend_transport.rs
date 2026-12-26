@@ -749,10 +749,13 @@ pub(crate) fn knows_profile(profile_id: &str) -> bool {
 /// credentials and socket paths stay native.
 #[tauri::command]
 pub fn dure_backend_profiles() -> Result<Value, DureBackendTransportError> {
-    let root = app_root()?;
-    let catalog = read_catalog(&root)?;
-    let (links, unread) = host_links::profile_links(&root, &catalog.profiles);
-    if let Some(error) = unread {
+    listed_profiles(&app_root()?)
+}
+
+fn listed_profiles(root: &Path) -> Result<Value, DureBackendTransportError> {
+    let catalog = read_catalog(root)?;
+    let (links, unread) = host_links::profile_links(root, &catalog.profiles);
+    if let Some(error) = &unread {
         eprintln!(
             "[backend] Listed profiles without Host links ({}): {}",
             error.code, error.message
@@ -763,7 +766,10 @@ pub fn dure_backend_profiles() -> Result<Value, DureBackendTransportError> {
         "profiles": catalog
             .profiles
             .iter()
-            .map(|profile| ProfileSummary::of(profile, &links))
+            .map(|profile| ProfileSummary {
+                host_link_unread: unread.is_some() && host_links::linked_by_file(profile),
+                ..ProfileSummary::of(profile, &links)
+            })
             .collect::<Vec<_>>(),
     }))
 }
@@ -776,6 +782,11 @@ struct ProfileSummary<'a> {
     kind: &'static str,
     /// As a route to the profile names it, with its linked Host.
     target: route_authority::DureBackendPresentationTargetV1,
+    /// `target` may lack a linked Host only because the links could not be
+    /// read (#4302). Left out otherwise, and ignored by a reader that
+    /// doesn't know it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    host_link_unread: bool,
     /// The update another computer made to its backend that `dure backend
     /// repin --if-updated` followed for the generation it pins now (#1995).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -795,6 +806,7 @@ impl<'a> ProfileSummary<'a> {
                 ProfileTransport::Ssh { .. } => "ssh",
             },
             target: route_authority::target_for(profile, link.map(|link| link.host_id.as_str())),
+            host_link_unread: false,
             last_automatic_repin: link
                 .and_then(|link| link.automatic_repin_of(&profile.expected.generation)),
             fit: profile_fit::profile_fit(&profile.expected),
@@ -1076,6 +1088,36 @@ mod tests {
                 .unwrap();
         assert!(stale.get("lastAutomaticRepin").is_none());
         assert_eq!(stale["target"]["appHostId"], "ssh-build");
+    }
+
+    /// The list tells a computer without a catalog from one whose catalog
+    /// can't be read, and says which profiles may have a Host link it could
+    /// not read; only those carry the field (#4302).
+    #[test]
+    fn the_profile_list_says_what_it_could_not_read() {
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path();
+        let refused = || listed_profiles(root).unwrap_err().code;
+        assert_eq!(refused(), "backend_transport_profile_unavailable");
+        let catalog = root.join("backend-profiles.json");
+        std::os::unix::fs::symlink(root.join("elsewhere"), &catalog).unwrap();
+        assert_eq!(refused(), "backend_transport_profile_unreadable");
+        std::fs::remove_file(&catalog).unwrap();
+
+        write_catalog_profiles(
+            root,
+            vec![local_profile(&root.join("backend.sock")), remote_profile("remote-a", false)],
+        );
+        let unread = || {
+            let list = listed_profiles(root).unwrap();
+            assert_eq!(list["schemaVersion"], 1);
+            let profiles = list["profiles"].as_array().unwrap();
+            profiles.iter().map(|one| one.get("hostLinkUnread").cloned()).collect::<Vec<_>>()
+        };
+        assert_eq!(unread(), [None, None]);
+        let links = root.join(host_links::HOST_LINKS_FILE);
+        std::os::unix::fs::symlink(root.join("elsewhere"), links).unwrap();
+        assert_eq!(unread(), [None, Some(json!(true))]);
     }
 
     /// `backend.ping` needs nothing beyond the connection itself, so a profile

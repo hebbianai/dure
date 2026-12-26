@@ -90,7 +90,8 @@ export interface SessionPresentation
 	 * `displayState` still says what its session does. Absent for one that
 	 * ended or runs and from older desktops. */
 	readonly restingSinceMs?: number;
-	/** The newest direct message, in Unix milliseconds, whose turn Work confirmed. */
+	/** The newest direct message, in Unix milliseconds, whose turn Work confirmed.
+	 * Work must be open after 24 hours to confirm it, and a desktop restart clears all confirmations. */
 	readonly settledAtMs?: number;
 	/** The Agent's open approval or question is still its lead's to answer
 	 * (`leadAnswersUntil`, #4149): the person isn't needed yet. Its

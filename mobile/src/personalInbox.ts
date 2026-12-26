@@ -189,8 +189,9 @@ export function createPersonalInbox(options: {
 			entry.failures = rows ? 0 : entry.failures + 1;
 			entry.away = !rows;
 			if (rows) {
-				entry.kept = { readAtMs: now(), answer };
-				entry.rows = rows.map((row) => firstMessageTime(entry.rows, row));
+				const readAtMs = now();
+				entry.kept = { readAtMs, answer };
+				entry.rows = rows.map((row) => firstMessageTime(entry.rows, row, readAtMs));
 				keep();
 			}
 			options.changed(id);

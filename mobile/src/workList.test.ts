@@ -929,6 +929,16 @@ describe("Finished on the phone", () => {
 		expect(finished(team("waiting"))).toEqual(["Agent lead", "Agent worker"]);
 	});
 
+	it("keeps a failed resting agent visible without a settled time even with an old confirmation", () => {
+		const failed = agent("lead", "error", { patch: {
+			lifecycle: "exited", ready: false, presentation: { settledAtMs, restingSinceMs: now },
+		} });
+		const { list, rows } = projectWork(model([hub("alpha", "Mac", [failed])], [said("alpha", "Mac", [old])]), { now });
+		expect(finished(list)).toEqual([]);
+		expect(names(list.top)).toEqual(["Agent lead"]);
+		expect(rows[0].settledAtMs).toBeUndefined();
+	});
+
 	it("keeps unsent replies visible and accepts the desktop's confirmation for resting agents", () => {
 		const session = agent("lead", "exited", { patch: {
 			lifecycle: "exited", ready: false, presentation: { settledAtMs, restingSinceMs: now },
