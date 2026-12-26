@@ -1409,7 +1409,7 @@ fn managed_windows_chain_stop_converges_every_precheckpoint_host_cut() {
         let closed = stopper
             .stop_create_chain_v2(root.clone())
             .expect("Windows chain-stop must retire provider-unreleased Starting");
-        assert_eq!(closed.chain(), &[root.clone()]);
+        assert_eq!(closed.chain(), std::slice::from_ref(&root));
         assert!(closed.stop_receipt().is_none());
         assert_eq!(stopper.stop_create_chain_v2(root).unwrap(), closed);
         assert!(
