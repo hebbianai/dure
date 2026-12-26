@@ -4,21 +4,18 @@
 
 use super::*;
 
-fn activate(root: &Path) -> std::process::Output {
-    activate_with(root, Path::new(env!("CARGO_BIN_EXE_dure-control-plane")))
-}
-
-fn activate_with(root: &Path, control_plane: &Path) -> std::process::Output {
+fn activation(root: &Path, control_plane: &Path) -> Command {
     let hmux = root.join("hmux");
     if !hmux.exists() {
         write_fixture_executable(&hmux, b"#!/bin/sh\nexit 1\n");
     }
-    command_with_control_plane(
-        root,
-        &hmux,
-        control_plane,
-        &["backend", "activate", "--json"],
-    )
+    let mut command = cli_command(root, &hmux, &["backend", "activate", "--json"]);
+    command.env("DURE_CONTROL_PLANE_BIN", control_plane);
+    command
+}
+
+fn real_control_plane() -> &'static Path {
+    Path::new(env!("CARGO_BIN_EXE_dure-control-plane"))
 }
 
 /// A Dure home whose backend folder is there and whose backend never ran.
@@ -43,7 +40,7 @@ fn a_backend_starts_on_a_store_file_others_could_read() {
     fs::write(&store, b"").unwrap();
     fs::set_permissions(&store, fs::Permissions::from_mode(0o644)).unwrap();
 
-    let activated = activate(root);
+    let activated = output_with_recovery(&mut activation(root, real_control_plane()));
     assert!(
         activated.status.success(),
         "stdout={} stderr={}",
@@ -82,7 +79,7 @@ fn a_start_that_lost_to_another_is_not_called_a_failure() {
         )
         .as_bytes(),
     );
-    let first = activate_with(root, &control_plane);
+    let first = output_with_recovery(&mut activation(root, &control_plane));
     assert!(first.status.success(), "{first:?}");
     let descriptor = read_descriptor(root);
     stop_owned_service(root, &descriptor);
@@ -91,7 +88,7 @@ fn a_start_that_lost_to_another_is_not_called_a_failure() {
     fs::write(&taken, serde_json::to_vec(&other).unwrap()).unwrap();
     fs::set_permissions(&taken, fs::Permissions::from_mode(0o600)).unwrap();
 
-    let refused = activate_with(root, &control_plane);
+    let refused = activation(root, &control_plane).output().unwrap();
     let answer = String::from_utf8_lossy(&[refused.stdout, refused.stderr].concat()).into_owned();
     assert!(!taken.exists(), "the backend was not started: {answer}");
     let receipt: Value = serde_json::from_str(answer.trim()).expect(&answer);
@@ -108,7 +105,7 @@ fn an_activation_says_why_the_backend_could_not_start() {
     let elsewhere = root.join("elsewhere.sqlite3");
     std::os::unix::fs::symlink(&elsewhere, root.join("backend/application-state.sqlite3")).unwrap();
 
-    let refused = activate(root);
+    let refused = activation(root, real_control_plane()).output().unwrap();
     let answer = String::from_utf8_lossy(&[refused.stdout, refused.stderr].concat()).into_owned();
     assert!(!refused.status.success(), "{answer}");
     let receipt: Value = serde_json::from_str(answer.trim()).expect(&answer);
