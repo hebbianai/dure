@@ -1,3 +1,4 @@
+import { isUnsafeDisplayCharacter } from "@/lib/ui/visibleText";
 import type {
 	HmuxAgentRuntimeState,
 	HmuxProgramStatus,
@@ -99,7 +100,23 @@ export function workingProgramMessage(
 		runtime.programStatus?.state !== "working"
 	)
 		return undefined;
-	return runtime.programStatus.message?.replace(FORMATTING, "") || undefined;
+	return programReport(runtime.programStatus.message);
+}
+
+/** One line for Work and its phone catalog. Bound it like a notice (280
+ * Unicode code points), before either screen fits it to the space left. */
+export function programReport(value: unknown): string | undefined {
+	if (typeof value !== "string") return undefined;
+	const line: string[] = [];
+	for (const character of value) {
+		if (/\p{White_Space}/u.test(character)) {
+			if (line.length && line[line.length - 1] !== " ") line.push(" ");
+		} else if (!isUnsafeDisplayCharacter(character) && !/[\p{Cs}\p{Default_Ignorable_Code_Point}]/u.test(character)) {
+			line.push(character);
+		}
+		if (line.length === 280) break;
+	}
+	return line.join("").trimEnd() || undefined;
 }
 
 /** Whether a program's message reads as words for its person rather than a

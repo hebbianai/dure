@@ -20,6 +20,7 @@ import type { ChatRequestAnswer } from "./agentChatPending";
 import type { ApprovalAnswer } from "./chat";
 import { agentDot, element, glyph, groupHeading, loader, withMessageLang } from "./dom";
 import type { NeedsYouCard } from "./homeProjection";
+import { stateWords, workingWords } from "./workingTurn";
 import { rowStateWords } from "./homeSessionRow";
 import { t } from "./i18n";
 import { bindPressHold } from "./pressHold";
@@ -164,6 +165,7 @@ const awayWords = (away: WorkItemAway): string =>
 		: t(AWAY_WORDS[away.kind][away.messageWaits ? 1 : 0]);
 
 type Said =
+	| { readonly working: HTMLElement; readonly namesState: true }
 	| {
 			readonly text: string;
 			readonly message?: boolean;
@@ -191,7 +193,11 @@ function limitSaid(item: WorkItem, card: NeedsYouCard, now: number): boolean {
  * can't be reached, where that changes what the person should expect. */
 function said(item: WorkItem, away: WorkItemAway | undefined, now: number): Said | undefined {
 	if (away?.inPlace) return { text: awayWords(away), namesState: true };
-	if (item.talk && workItemWorks(item)) return { text: t(AGENT_STATUS_MARK.working.labelKey) };
+	if (item.view && workItemWorks(item)) {
+		if (item.view.workingSinceMs !== undefined || item.view.progressUnconfirmed)
+			return { working: workingWords(item.view, now), namesState: true };
+		if (item.talk) return { text: t(AGENT_STATUS_MARK.working.labelKey) };
+	}
 	const newest = workItemWords(item);
 	if (newest !== undefined) return { text: newest, message: true };
 	const files = item.talk?.row.newest.files ?? 0;
@@ -214,7 +220,10 @@ function words(what: Said | undefined, state: readonly HTMLElement[]): HTMLEleme
 		node.append(lead);
 	}
 	if (Array.isArray(what)) node.append(...what);
-	else if (what && "text" in what) {
+	else if (what && "working" in what) {
+		node.classList.add("work-row__words--working");
+		node.append(what.working);
+	} else if (what && "text" in what) {
 		node.append(what.text);
 		if (what.message) withMessageLang(node, what.text);
 		if (what.mono) node.classList.add("work-row__words--mono");
@@ -294,8 +303,8 @@ function renderRow(item: WorkItem, model: WorkRowsModel, actions: WorkRowsAction
 	];
 	// Keep the login outside the clamped preview. A long name may need
 	// another line, even on a row that has a message or an unread mark.
-	const status = label && view && !away && !item.card && !fields.length && !view.computerSilent
-		? t(AGENT_STATUS_MARK[workRowState(view)].labelKey)
+	const status = label && view && !(what && "working" in what) && !away && !item.card && !fields.length && !view.computerSilent
+		? stateWords(workRowState(view), view)
 		: undefined;
 	if (status) fields.push(element("span", "session-row__field", status));
 	if (label) {

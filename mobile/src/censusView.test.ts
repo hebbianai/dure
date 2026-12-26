@@ -19,6 +19,7 @@ import type { RemoteSession } from "./sessions";
 import { type CensusActions, type CensusModel, renderHomeScreen } from "./censusView";
 import { readAppStore } from "./appStore";
 import { t } from "./i18n";
+import { followWorkingMinutes } from "./workingTurn";
 import { placeId } from "./personalPlaces";
 import { NEW_CARD_HOLD_MS } from "./requestPress";
 
@@ -620,6 +621,66 @@ describe("the Work list", () => {
     expect(words("busy")).toBe(t(AGENT_STATUS_MARK.working.labelKey));
     expect(words("asks")).toBe("A or B?");
     expect(words("rests")).toBe("Done.");
+  });
+
+  it("never calls unconfirmed progress working beside an account or an unread message", () => {
+    const presentation = { account: { label: "Team" }, progressUnconfirmed: true as const };
+    const screen = renderHomeScreen(model({
+      ...onLaptop([agent("seen", "working", 20, { presentation }), agent("new", "working", 10, { presentation })]),
+      said: inbox([said("seen", "Read", 2), said("new", "Check it", 1, { unread: 1, lastReadSeq: 3 })]),
+    }), noActions, NOW);
+    for (const id of ["seen", "new"]) {
+      const text = rowOf(screen, id)?.textContent;
+      expect(text).toContain("Team");
+      expect(text).toContain("Progress unconfirmed");
+      expect(text).not.toContain("Working");
+    }
+    expect(rowOf(screen, "new")?.textContent).toContain("Check it");
+  });
+
+  it("shares one timer across working rows, pauses in the background and catches up without a catalog", () => {
+    vi.useFakeTimers({ now: NOW });
+    const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    const screen = renderHomeScreen(model({
+      ...onLaptop([
+        agent("busy", "working", 30, { presentation: { workingSinceMs: NOW - 59_500, programReport: "Private" } }),
+        agent("quiet", "working", 30, { presentation: { workingSinceMs: NOW - 10 * MINUTE, progressUnconfirmed: true } }),
+        agent("old", "working", 30),
+        agent("ended", "waiting", 1, { presentation: { workingSinceMs: NOW - 40 * MINUTE } }),
+      ]),
+      said: inbox(["busy", "quiet", "old", "ended"].map(id => said(id, "Done.", 5))),
+    }), noActions, NOW);
+    const words = (id: string) => rowOf(screen, id)?.querySelector(".work-row__words")?.textContent;
+    const before = vi.getTimerCount();
+    let stop: (() => void) | undefined;
+    try {
+      expect(words("quiet")).toBe("Progress unconfirmed · 10 min");
+      expect(words("old")).toBe("Working");
+      expect(words("ended")).toBe("Done.");
+      expect(screen.textContent).not.toContain("Private");
+      stop = followWorkingMinutes(screen);
+      expect(vi.getTimerCount()).toBe(before + 1);
+      vi.advanceTimersByTime(499);
+      expect(words("busy")).toBe("Working");
+      vi.advanceTimersByTime(1);
+      expect(words("busy")).toBe("Working · 1 min");
+      visibility.mockReturnValue("hidden");
+      document.dispatchEvent(new Event("visibilitychange"));
+      expect(vi.getTimerCount()).toBe(before);
+      vi.advanceTimersByTime(5 * MINUTE);
+      expect(words("busy")).toBe("Working · 1 min");
+      visibility.mockReturnValue("visible");
+      document.dispatchEvent(new Event("visibilitychange"));
+      expect(words("busy")).toBe("Working · 6 min");
+      expect(words("quiet")).toBe("Progress unconfirmed · 15 min");
+      expect(vi.getTimerCount()).toBe(before + 1);
+      stop();
+      expect(vi.getTimerCount()).toBe(before);
+    } finally {
+      stop?.();
+      visibility.mockRestore();
+      vi.useRealTimers();
+    }
   });
 
   it("says what a row without words does, or what it waits for, or nothing", () => {

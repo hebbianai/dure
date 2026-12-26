@@ -92,6 +92,14 @@ describe("the way from a conversation to its agent", () => {
 		expect(agentWay([], "agent-login", open)).toEqual({});
 	});
 
+	it("passes the working turn only until the agent finishes, even with a stale display state", () => {
+		const works = { workingSinceMs: 42, progressUnconfirmed: true, programReport: "Building" } as const;
+		const view = { ...listed("login"), ...works };
+		expect(agentWay([view], "agent-login", vi.fn()).works).toEqual(works);
+		expect(agentWay([{ ...view, displayState: "waiting" }], "agent-login", vi.fn()).works).toBeUndefined();
+		expect(agentWay([{ ...view, need: { reason: "unexpected_exit" } }], "agent-login", vi.fn()).works).toBeUndefined();
+	});
+
 	it("tells whether the agent works now, as its row's mark says", () => {
 		expect(agentWay([listed("login")], "agent-login", vi.fn()).works).toBe(true);
 		expect(agentWay([listed("login", true, "waiting")], "agent-login", vi.fn()).works).toBeUndefined();

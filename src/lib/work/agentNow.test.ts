@@ -85,6 +85,14 @@ describe("agentNow", () => {
 		expect(agentNow("working", { runtime: running({ state: "idle", message: "Idle" }), observed: true })).toEqual(works);
 	});
 
+	it("keeps a working report on one line and cuts it at 280 complete code points", () => {
+		const message = `  Run\r\n"a"\u202e\0\u200b\u2028${"🌱".repeat(500)}`;
+		const report = (text: string) => agentNow("working", { runtime: running({ state: "working", message: text }) });
+		expect(report(message)).toMatchObject({ reported: `Run "a" ${"🌱".repeat(272)}` });
+		expect(report("\u3164\u200b  ")).not.toHaveProperty("reported");
+		expect(report("A\ud800B\u{e0100}")).toMatchObject({ reported: "AB" });
+	});
+
 	it("names each wait for the person as its mark does, with the program's words when they say something", () => {
 		const asks = running({ state: "blocked", blocked_kind: "question", message: "Which branch?" });
 		expect(agentNow("input", { runtime: asks, observed: true })).toEqual({

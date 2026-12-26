@@ -6,6 +6,7 @@ import { bytesToBase64 } from "@/lib/platform/base64";
 import type { TeamRecentConversation } from "@/lib/team/teamModel";
 import { createImageCache } from "./chatImages";
 import { t } from "./i18n";
+import { DEFAULT_SETTINGS_PREFERENCES, saveSettingsPreferences } from "./settingsPreferences";
 import type { PersonalCommand, PersonalOutcome, PersonalQuery, ReceivedFile } from "./personalCommands";
 import type { Draft } from "./personalKept";
 import { createTalkView, type TalkController, type TalkViewOptions } from "./talkView";
@@ -402,6 +403,50 @@ describe("talkView", () => {
 		// What it read stays; nothing is said of now.
 		expect(words()).toEqual(["Fix it.", "A or B?"]);
 		expect(status().hidden).toBe(true);
+	});
+
+	it.each([
+		[-60_000, "Working"], [59_999, "Working"], [60_000, "Working · 1 min"],
+		[599_000, "Working · 9 min"], [3_600_000, "Working · 1 hr"], [3_900_000, "Working · 1 hr 5 min"],
+	] as const)("uses Work's whole minutes at %i ms", async (elapsed, expected) => {
+		open();
+		await settle();
+		view?.agentWorks({ workingSinceMs: AT + 60_000 - elapsed });
+		expect(host.querySelector(".chat__status")?.textContent).toBe(expected);
+	});
+
+	it("uses the desktop's Korean words and time, including an unconfirmed report without a start", async () => {
+		saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, language: "ko" });
+		try {
+			open();
+			await settle();
+			const status = () => host.querySelector(".chat__status")?.textContent;
+			view?.agentWorks({ workingSinceMs: AT - 64 * 60_000 });
+			expect(status()).toBe("작업 중 · 1시간 5분");
+			view?.agentWorks({ progressUnconfirmed: true, programReport: "테스트" });
+			expect(status()).toBe("진행 상태 미확인 · “테스트”");
+		} finally {
+			saveSettingsPreferences(DEFAULT_SETTINGS_PREFERENCES);
+		}
+	});
+
+	it("quotes one bounded line, keeps counting without a read and stops at the end", async () => {
+		vi.useFakeTimers({ now: AT });
+		open({ now: Date.now });
+		await settle();
+		const status = () => host.querySelector<HTMLElement>(".chat__status")!;
+		const programReport = `  Run\r\n"a"\u202e\0\u200b\u2028${"🌱".repeat(500)}`;
+		view?.agentWorks({ workingSinceMs: AT - 600_000, programReport });
+		expect(status().textContent).toBe(`Working · 10 min · “Run "a" ${"🌱".repeat(272)}”`);
+		view?.agentWorks({ workingSinceMs: AT - 600_000, progressUnconfirmed: true });
+		expect(status().textContent).toBe("Progress unconfirmed · 10 min");
+		vi.advanceTimersByTime(60_000);
+		expect(status().textContent).toBe("Progress unconfirmed · 11 min");
+		expect(query).toHaveBeenCalledTimes(1);
+		view?.agentWorks(false);
+		vi.advanceTimersByTime(60_000);
+		expect(status().hidden).toBe(true);
+		expect(status().textContent).toBe("");
 	});
 
 	it("reads and marks nothing while it isn't shown", async () => {

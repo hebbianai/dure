@@ -148,6 +148,55 @@ pub struct HubCatalogEntry {
     pub box_label: String,
 }
 
+// An unreadable observation must not cost the phone the rest of the catalog.
+fn working_start<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<u64>, D::Error> {
+    Ok(serde_json::Value::deserialize(input)?
+        .as_u64()
+        .filter(|ms| *ms <= 8_640_000_000_000_000))
+}
+
+fn progress_flag<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<bool>, D::Error> {
+    Ok(serde_json::Value::deserialize(input)?.as_bool())
+}
+
+fn program_report<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<String>, D::Error> {
+    use crate::notice::{MAX_NOTICE_CODE_POINTS, is_unseen_character};
+    let serde_json::Value::String(text) = serde_json::Value::deserialize(input)? else {
+        return Ok(None);
+    };
+    // Match programReport on the desktop, including the cut at a whole code point.
+    let mut line = Vec::new();
+    for ch in text.chars() {
+        if ch.is_whitespace() {
+            if !line.is_empty() && line.last() != Some(&' ') {
+                line.push(' ');
+            }
+        } else if !ch.is_control()
+            && !is_unseen_character(ch)
+            && !matches!(
+                // The remaining format characters, variation selectors and blanks
+                // in the desktop's isUnsafeDisplayCharacter (visibleText.ts).
+                u32::from(ch),
+                0x600..=0x605 | 0x6dd | 0x70f | 0x890..=0x891 | 0x8e2 | 0xfe00..=0xfe0f
+                    | 0x110bd | 0x110cd | 0x13430..=0x1343f | 0xe0100..=0xe01ef
+                    | 0xe00 | 0x181a..=0x181f | 0x1879..=0x187f | 0x18ab..=0x18af
+                    | 0xa48d..=0xa48f | 0xfa2e..=0xfa2f | 0xfb0f | 0xff00 | 0xffbf..=0xffc1
+                    | 0xffc8..=0xffc9 | 0xffd0..=0xffd1 | 0xffd8..=0xffd9 | 0xffdd..=0xffdf
+                    | 0xffe7 | 0xffef | 0xfffc | 0x13441..=0x13442 | 0x16fe4 | 0x1d159
+            )
+        {
+            line.push(ch);
+        }
+        if line.len() == MAX_NOTICE_CODE_POINTS {
+            break;
+        }
+    }
+    if line.last() == Some(&' ') {
+        line.pop();
+    }
+    Ok((!line.is_empty()).then(|| line.into_iter().collect()))
+}
+
 /// Desktop-owned display observations. Kept out of the persisted placement
 /// cache; absence means the desktop has not observed that field.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -283,6 +332,28 @@ pub struct SessionPresentation {
     /// Agent as ended.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resting_since_ms: Option<u64>,
+    /// Start of the working turn in Unix milliseconds, only where Work
+    /// can date it. Older peers omit or ignore these live observations.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "working_start"
+    )]
+    pub working_since_ms: Option<u64>,
+    /// The Host can no longer confirm progress on this turn.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "progress_flag"
+    )]
+    pub progress_unconfirmed: Option<bool>,
+    /// One bounded line from the program, quoted only in the conversation.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "program_report"
+    )]
+    pub program_report: Option<String>,
     /// The Agent's open approval or question is still its lead's to answer
     /// (#4149): the agent that started it has a minute, then the person is
     /// needed. Its state still says the request. Absent otherwise and from
@@ -1156,6 +1227,59 @@ mod tests {
                 .unwrap()
                 .get("limitResetsAtMs")
                 .is_none()
+        );
+    }
+
+    #[test]
+    fn working_turn_round_trips_without_requiring_either_peer_to_upgrade() {
+        #[derive(Deserialize)]
+        struct OldPhone {
+            #[serde(rename = "displayState")]
+            state: String,
+        }
+        let old = serde_json::json!({"displayState":"working"});
+        let row: SessionPresentation = serde_json::from_value(old.clone()).unwrap();
+        assert_eq!(serde_json::to_value(row).unwrap(), old);
+
+        let wire = serde_json::json!({
+            "displayState":"working", "workingSinceMs":1_700_000_000_000_u64,
+            "progressUnconfirmed":true, "programReport":"Running tests"
+        });
+        let mut current = catalog();
+        current.sessions[0].presentation = Some(serde_json::from_value(wire.clone()).unwrap());
+        let decoded = read(&mut encode(&current).unwrap().as_slice()).unwrap();
+        let sent = serde_json::to_value(&decoded.sessions[0].presentation).unwrap();
+        assert_eq!(sent, wire);
+        assert_eq!(
+            serde_json::from_value::<OldPhone>(sent).unwrap().state,
+            "working"
+        );
+    }
+
+    #[test]
+    fn odd_working_turn_values_never_cost_the_catalog_a_row() {
+        for report in [
+            serde_json::json!({"msg":"odd"}),
+            serde_json::json!("\u{0600}\u{fe0f}"),
+            serde_json::json!("\u{fffc}\u{13441}\u{16fe4}"),
+            serde_json::json!(" \u{200b}\n "),
+        ] {
+            let row: SessionPresentation = serde_json::from_value(serde_json::json!({
+                "displayState":"working", "workingSinceMs":-1,
+                "progressUnconfirmed":"yes", "programReport":report
+            }))
+            .unwrap();
+            assert_eq!(
+                serde_json::to_value(row).unwrap(),
+                serde_json::json!({"displayState":"working"})
+            );
+        }
+        let row: SessionPresentation = serde_json::from_value(serde_json::json!({
+            "programReport": format!("  Run\r\n\"a\"\u{202e}\0\u{200b}\u{2028}{}  ", "🌱".repeat(500))
+        })).unwrap();
+        assert_eq!(
+            serde_json::to_value(row).unwrap()["programReport"],
+            format!("Run \"a\" {}", "🌱".repeat(272))
         );
     }
 

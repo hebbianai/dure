@@ -3,6 +3,7 @@
  * of `workFixture.ts`. `&lang=en|ko` as the other pages, and `?scene=`
  * - `list` (default): the list as a drawer over login-fix's conversation,
  *   as the app opens on the last conversation;
+ * - `working`: the three pinned agents at work, the last with unconfirmed progress;
  * - `first`: the list alone, as on a phone with no conversation yet;
  * - `search`: Search open, with `&search=<words>` typed and
  *   `&scope=waiting|working|pinned` taken;
@@ -35,7 +36,7 @@ import { drawerParts, waitingElsewhere } from "../src/workDrawer";
 import { projectWork, workItemName, workItems } from "../src/workList";
 import { needsYouKey } from "../src/workWaits";
 import { applyQaLanguage } from "./language";
-import { ASKING, LIMITED, OPEN_TALK, RESTING, workFixture } from "./workFixture";
+import { ASKING, LIMITED, OPEN_TALK, RESTING, WORKING, workFixture } from "./workFixture";
 
 const query = new URLSearchParams(location.search);
 applyQaLanguage(query);
@@ -60,7 +61,7 @@ function onServer(box: string, label: string, agent: string, minutes: number, wo
 	};
 	return { id: placeId("laptop", box), label, reachable: true, readAtMs: now, rows: [row] };
 }
-const fixture = workFixture(ko, now, scene === "limited" ? LIMITED : scene === "asks" ? ASKING : scene === "resting" ? RESTING : {});
+const fixture = workFixture(ko, now, scene === "limited" ? LIMITED : scene === "asks" ? ASKING : scene === "resting" ? RESTING : scene === "working" ? WORKING : {});
 const servers = [
 	onServer("build", "build-01", "eval-run", 2, ko ? "평가가 끝났어요. 보류 세트에서 92.4%예요." : "The eval finished: 92.4% on the held-out set."),
 	onServer("gpu", "gpu-runner-eu-west-1.corp.example", "index-rebuild", 5, ko ? "검색 인덱스를 다시 만들었어요." : "Rebuilt the search index."),
@@ -214,7 +215,7 @@ function draw(): void {
 		root.replaceChildren(view);
 		return;
 	}
-	const under = scene !== "first" && scene !== "asks";
+	const under = scene !== "first" && scene !== "asks" && scene !== "working";
 	const workspace = element("div", under ? "workspace workspace--drawer" : "workspace");
 	const sidebar = element("aside", "workspace__list");
 	sidebar.append(renderHomeScreen(model, actions));

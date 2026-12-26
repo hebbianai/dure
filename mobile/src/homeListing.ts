@@ -11,7 +11,8 @@ import type { ApprovalGate } from "./approvalGate";
 import { mergeSessions } from "./census";
 import { opensChatOnly } from "./chat";
 import { createHomeChatRequests } from "./homeChatRequests";
-import { type HomeRow, homeRowDisplayState, homeRows, markedAgentId, type NeedsYouCard, openRequests } from "./homeProjection";
+import { followWorkingMinutes, workingTurn } from "./workingTurn";
+import { type HomeRow, homeRows, markedAgentId, type NeedsYouCard, openRequests } from "./homeProjection";
 import { accountId, heldAccounts, oneOfEachAccount } from "./hostAccounts";
 import { arrangementsOf, createHostArrangements } from "./hostArrangement";
 import { hubTitle } from "./hubs";
@@ -35,18 +36,19 @@ export function agentWay(
 	agentId: string,
 	open: (source: UnifiedSource) => void,
 	place?: string,
-): { readonly project?: string; readonly open?: () => void; readonly terminal?: UnifiedSource; readonly works?: true } {
+): { readonly project?: string; readonly open?: () => void; readonly terminal?: UnifiedSource; readonly works?: ReturnType<typeof workingTurn> } {
 	const view = rows.find((view) =>
 		markedAgentId(view) === agentId && (place === undefined || agentPlace(view.row.source) === accountId(place, view.pairings)),
 	);
 	if (!view) return {};
 	const { source } = view.row;
 	const opens = sourceOpenable(source);
+	const state = workRowState(view);
 	return {
-		...(homeRowDisplayState(view) === "working" ? { works: true } : {}),
+		...(state === "working" ? { works: workingTurn(view) } : {}),
 		...(view.projectName ? { project: view.projectName } : {}),
 		...(opens ? { open: () => open(source) } : {}),
-		...(opens && !opensChatOnly(source.session) && workRowState(view) !== "exited" ? { terminal: source } : {}),
+		...(opens && !opensChatOnly(source.session) && state !== "exited" ? { terminal: source } : {}),
 	};
 }
 
@@ -125,6 +127,7 @@ export function createHomeListing(
 	},
 ) {
 	let first: StartedTalk | undefined;
+	let stopMinutes: (() => void) | undefined;
 	const ends = chat && createSecretEnds(chat.visible);
 	const arrangements = createHostArrangements();
 	const chatRequests = chat
@@ -234,6 +237,8 @@ export function createHomeListing(
 		bind(view: HTMLElement, refresh: () => void) {
 			const body = view.querySelector<HTMLElement>(".home__body");
 			const strip = body?.querySelector<HTMLElement>(".home__pull");
+			stopMinutes?.();
+			stopMinutes = body ? followWorkingMinutes(body) : undefined;
 			ends?.mount(strip);
 			if (body && strip) attachPullToRefresh(body, strip, refresh, () => body.scrollTop);
 		},
@@ -251,6 +256,7 @@ export function createHomeListing(
 		/** A conversation of this computer is open, or none. */
 		showTalk: inbox.show,
 		dispose: () => {
+			stopMinutes?.();
 			ends?.dispose();
 			inbox.dispose();
 			chatRequests?.dispose();

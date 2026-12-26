@@ -3990,6 +3990,18 @@ mod tests {
         describe("hub-1", "Laptop", false, ack, catalog)
     }
 
+    #[test]
+    fn working_turn_reaches_the_phone_for_chat_agents() {
+        let mut catalog = catalog_with_a_chat_agent();
+        let wire = serde_json::json!({
+            "displayState": "working", "workingSinceMs": 42,
+            "progressUnconfirmed": true, "programReport": "Running tests"
+        });
+        catalog.chat_sessions[0].presentation = Some(serde_json::from_value(wire.clone()).unwrap());
+        let shown = serde_json::to_value(probe_of(&catalog)).unwrap();
+        assert_eq!(shown["sessions"][0]["presentation"], wire);
+    }
+
     /// Which account a computer reached its boxes as, and where its chat
     /// agents run, reach the screen as it reads them (`hostAccounts.ts`). A
     /// computer that says neither sends neither.

@@ -584,6 +584,10 @@ fn kept_presentation(presentation: &SessionPresentation) -> SessionPresentation 
         continues_at_ms: _,
         limit_resets_at_ms: _,
         resting_since_ms: _,
+        // The turn may finish while the screen is gone. Never keep its clock or report.
+        working_since_ms: _,
+        progress_unconfirmed: _,
+        program_report: _,
         waits_for_lead: _,
         held_reason: _,
         held_account: _,
@@ -714,11 +718,16 @@ mod tests {
                 },
                 "notificationsMuted": true, "agentSettings": ["mute_notifications"],
                 "titleGiven": true, "agentId": "agent-1", "managerAgentId": "agent-lead", "continuesAtMs": 9,
+                "workingSinceMs": 42, "progressUnconfirmed": true, "programReport": "Running tests",
                 "restingSinceMs": 9, "heldReason": "pinned", "heldAccount": "Work", "recoveryPinned": true,
                 "signedOut": true, "switchingAccount": true, "terminalDialog": true,
                 "heldPrompts": 2,
             }))
             .expect("every field reads");
+        let shown = serde_json::to_value(&live).unwrap();
+        assert_eq!(shown["workingSinceMs"], 42);
+        assert_eq!(shown["progressUnconfirmed"], true);
+        assert_eq!(shown["programReport"], "Running tests");
         let mut seat = placement("Dure", "repo", 2);
         seat.branch = Some("main".into());
         seat.presentation = Some(live);

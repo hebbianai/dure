@@ -144,6 +144,8 @@ export const en: Record<string, string> = {
   "common.exited": "Exited",
   "common.space": "Space",
   "common.unknown": "Unknown",
+  "agents.progress.unconfirmed": "Progress unconfirmed",
+  "agents.row.programQuote": "“{message}”",
   "common.working": "Working",
   "sessionInfo.action": "Session info",
   "sessionInfo.sheetLabel": "Session info: {title}",

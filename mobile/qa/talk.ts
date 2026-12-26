@@ -2,6 +2,7 @@
  * A conversation with one agent, for design captures (#2824): `&lang=en|ko`
  * as the other pages, and `?case=`
  * - `question` (default): an agent asks, and the person has not answered;
+ * - `working`: a ten-minute turn, with its program's words when `&report` is set;
  * - `answered`: the person's answers after the question;
  * - `long`: two days of them, with a list, code and files;
  * - `files`: pictures and other files, from both; `files-opening`: one is being
@@ -196,6 +197,11 @@ const ASKED: Record<string, () => object[]> = {
 		}),
 };
 const SCENES: Record<string, () => object[] | Promise<object[]>> = {
+	working: () => [
+		me(14, "What changed in the sign-in flow?"),
+		agent(12, "A second window can now use the same session."),
+		me(10, "Please run the tests for both windows."),
+	],
 	...ASKED,
 	waiting: () => [held(2, "Can you check why the login test fails on main?")],
 	"waiting-two": () => [
@@ -543,7 +549,9 @@ if (failedTurn) {
 	if (scene === "asks-failed-refused") setTimeout(() => void chatRequests.retry(cards()[0]), 200);
 }
 // `&works` has its agent work now, as home's row for it says.
-view.agentWorks(query.has("works"));
+view.agentWorks(scene === "working"
+	? { workingSinceMs: now - 10 * MINUTE, programReport: query.has("report") ? "Running tests" : undefined }
+	: query.has("works"));
 document.getElementById("root")!.append(
 	renderAgentChatScreen(
 		{ title: agentName, machine: `dure · ${computer}` },

@@ -19,7 +19,7 @@ import {
 	needsPersonOf,
 } from "@/lib/agents/needsPerson";
 import { presentedDisplayState } from "@/lib/hub/catalogDisplayState";
-import type { SessionPresentation } from "@/lib/hub/sessionPresentation";
+import type { SessionPresentation, WorkingTurn } from "@/lib/hub/sessionPresentation";
 import type { SpacesFacetSource } from "@/lib/spaces/spacesViewProjection";
 import { spacesRowFacets } from "@/lib/spaces/spacesViewProjection";
 import {
@@ -40,7 +40,7 @@ import { hostListing } from "./hostListing";
 import type { RemoteSession } from "./sessions";
 import { lifecycleDisplayState } from "./sessionRows";
 
-export interface HomeRow extends SpacesFacetSource {
+export interface HomeRow extends SpacesFacetSource, WorkingTurn {
 	readonly row: UnifiedRow;
 	/** The listing's shared lookup for matching a Host row to any of its pairings. */
 	readonly pairings?: HeldAccounts["hubs"];
