@@ -148,7 +148,7 @@ export const sshEnglishTranslations: Record<string, string> = {
 	"ssh.removeHost.messagesStop": "Messages from its agents to yours stop.",
 	"ssh.removeHost.messagesStopAlso": "Messages from its agents to yours stop, for {hosts} too.",
 	"ssh.removeHost.profileLeft": "The host was removed, but this computer still has its backend profile ({error}). Remove it with dure profiles remove.",
-	"ssh.removeHost.unreachedOne": "Dure could not reach '{name}' to stop its agent. If you remove it from this app only, it may still be running there.",
+	"ssh.removeHost.unreachedOne": "Dure could not reach '{name}' to stop its agent. If you remove it from this app only, the agent may still be running there.",
 	"ssh.removeHost.unreachedMany": "Dure could not reach '{name}' to stop its {count} agents. If you remove it from this app only, they may still be running there.",
 	"ssh.removeHost.fromAppOnly": "Remove from this app only",
 	"ssh.removeHost.keep": "Keep host",

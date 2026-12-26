@@ -624,7 +624,7 @@ describe("SshPane — ~/.ssh/config 호스트", () => {
     });
 
     it.each([
-      ["en", 1, `Dure could not reach '${name}' to stop its agent. If you remove it from this app only, it may still be running there.`],
+      ["en", 1, `Dure could not reach '${name}' to stop its agent. If you remove it from this app only, the agent may still be running there.`],
       ["en", 2, `Dure could not reach '${name}' to stop its 2 agents. If you remove it from this app only, they may still be running there.`],
       ["ko", 1, `Dure가 '${name}'에 연결하지 못해 그곳의 에이전트를 중지하지 못했습니다. 이 앱에서만 제거하면 에이전트가 그곳에서 계속 실행 중일 수 있습니다.`],
       ["ko", 2, `Dure가 '${name}'에 연결하지 못해 그곳의 에이전트 2개를 중지하지 못했습니다. 이 앱에서만 제거하면 에이전트들이 그곳에서 계속 실행 중일 수 있습니다.`],
