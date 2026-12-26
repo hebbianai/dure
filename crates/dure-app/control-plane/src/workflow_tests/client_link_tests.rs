@@ -1270,9 +1270,9 @@ struct RemoteLog {
     cut_short: usize,
     /// What the link reported, by entry.
     settled: Vec<(String, dure_app::ClientOutboxOutcomeV1)>,
-    /// When A gave out the first relay page, and its age at each settlement.
-    first_relay_read_ms: Option<i64>,
-    relay_settlement_ages: Vec<Duration>,
+    /// When A handed out each relay and when it received its settlement.
+    relay_read_ms: BTreeMap<String, i64>,
+    relay_settled_ms: BTreeMap<String, i64>,
     /// The next report fails, as a connection that drops does.
     fail_next_settle: bool,
     /// Its profile reaches nothing from then on.
@@ -1390,9 +1390,6 @@ impl crate::client_link::RemoteOutbox for FakeRemote {
                 Remote::Relaying
                     if self.profile_id == "remote-a" && request.after_sequence < 20 =>
                 {
-                    if request.after_sequence == 0 {
-                        self.log.lock().unwrap().first_relay_read_ms = Some(clock().unwrap());
-                    }
                     let relay = |n: u64| {
                         json!({
                             "schemaVersion": 1,
@@ -1409,10 +1406,17 @@ impl crate::client_link::RemoteOutbox for FakeRemote {
                     // A page holds at most 16.
                     let first = request.after_sequence + 1;
                     let last = (first + 15).min(20);
+                    let entries = (first..=last).map(relay).collect();
+                    let read_ms = clock().unwrap();
+                    self.log
+                        .lock()
+                        .unwrap()
+                        .relay_read_ms
+                        .extend((first..=last).map(|n| (carried(n), read_ms)));
                     dure_app::ClientOutboxPageV1 {
                         schema_version: 1,
                         epoch: "e".repeat(32),
-                        entries: (first..=last).map(relay).collect(),
+                        entries,
                         next_sequence: last,
                         more: last < 20,
                     }
@@ -1555,10 +1559,14 @@ impl crate::client_link::RemoteOutbox for FakeRemote {
                 }
                 return Err(crate::client_link::LinkFailure::Unreachable);
             }
-            if let Some(read_ms) = log.first_relay_read_ms {
-                let age = Duration::from_millis((clock().unwrap() - read_ms).try_into().unwrap());
-                log.relay_settlement_ages
-                    .extend(std::iter::repeat_n(age, request.settlements.len()));
+            if matches!(self.remote, Remote::Relaying) {
+                let settled_ms = clock().unwrap();
+                log.relay_settled_ms.extend(
+                    request
+                        .settlements
+                        .iter()
+                        .map(|settlement| (settlement.entry_id.clone(), settled_ms)),
+                );
             }
             log.settled.extend(
                 request
@@ -3487,23 +3495,17 @@ async fn an_older_b_settles_relays_unsupported() {
     keeper.abort();
 }
 
-/// A relay is held only so long: 16 at once for one backend, and each for at
-/// most `relay_held_at_most` from when it was read; then it settles not
-/// delivered.
+/// With expiry beyond the test deadline, only the four relays past the
+/// limit of 16 can settle while B keeps answering Later.
 #[tokio::test]
-async fn held_relays_are_bounded_in_number_and_age() {
+async fn held_relays_are_bounded_in_number() {
     use crate::client_link::Relayed;
     use dure_app::{ClientLinkRelayOutcomeV1, ClientOutboxOutcomeV1};
-    let timing = crate::client_link::LinkTiming {
-        // Leave room for the second page to drain before the first expires.
-        relay_held_at_most: Duration::from_secs(2),
-        ..FAST
-    };
     let (_root, state, log, _) = relaying(
         Remote::Relaying,
         true,
         Relayed::Outcome(ClientLinkRelayOutcomeV1::Later),
-        timing,
+        FAST,
     )
     .await;
     let keeper = tokio::spawn(crate::client_link::keep_links(Arc::clone(&state)));
@@ -3523,18 +3525,46 @@ async fn held_relays_are_bounded_in_number_and_age() {
     assert_eq!(settled, 4);
     assert_eq!(state.client_links.state("remote-a").unwrap().held, 16);
     assert_eq!(settled_as(&log, ClientOutboxOutcomeV1::NotDelivered), 4);
-    wait_for_settlements(&log, ClientOutboxOutcomeV1::NotDelivered, 20).await;
-    // A fifth settlement between polls must also wait for expiry.
-    let (total, fifth) = {
-        let log = log.lock().unwrap();
-        (log.settled.len(), log.relay_settlement_ages[4])
-    };
-    assert_eq!(total, 20);
-    assert!(
-        fifth >= timing.relay_held_at_most,
-        "fifth relay settled after {fifth:?}"
-    );
     keeper.abort();
+}
+
+/// Each held relay ages from the read that handed it out. The first page
+/// may have expired by the time the link decides the second page.
+#[tokio::test]
+async fn held_relays_are_bounded_in_age() {
+    use crate::client_link::Relayed;
+    use dure_app::{ClientLinkRelayOutcomeV1, ClientOutboxOutcomeV1};
+    let timing = crate::client_link::LinkTiming {
+        relay_held_at_most: Duration::from_millis(600),
+        ..FAST
+    };
+    let (_root, state, log, _) = relaying(
+        Remote::Relaying,
+        true,
+        Relayed::Outcome(ClientLinkRelayOutcomeV1::Later),
+        timing,
+    )
+    .await;
+    let keeper = tokio::spawn(crate::client_link::keep_links(Arc::clone(&state)));
+    wait_for_settlements(&log, ClientOutboxOutcomeV1::NotDelivered, 20).await;
+    keeper.abort();
+
+    let log = std::mem::take(&mut *log.lock().unwrap());
+    assert_eq!(log.settled.len(), 20);
+    let hold_ms = i64::try_from(timing.relay_held_at_most.as_millis()).unwrap();
+    let mut pending: Vec<_> = (1..=20).map(carried).collect();
+    for (id, _) in &log.settled {
+        // Only a relay with 16 others still ahead of it can overflow.
+        let ahead = pending
+            .iter()
+            .position(|entry| entry == id)
+            .expect("each relay settles once");
+        pending.remove(ahead);
+        if ahead < 16 {
+            let age_ms = log.relay_settled_ms[id] - log.relay_read_ms[id];
+            assert!(age_ms >= hold_ms, "relay {id} settled after {age_ms} ms");
+        }
+    }
 }
 
 /// A withdrawal keeps its gate closed until the store changed: no delivery
