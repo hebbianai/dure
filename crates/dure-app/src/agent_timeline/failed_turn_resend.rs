@@ -26,7 +26,8 @@ use crate::AgentClientMessageIdV1;
 /// The person's message that opened the turn that failed at `failure`, where
 /// `rows` show the whole turn and it holds nothing else. Sending that message
 /// again would otherwise repeat work the agent had begun, or leave out what
-/// else the turn was given.
+/// else the turn was given. Where the failure names its message's ID, the
+/// message is the one under that ID.
 ///
 /// `live_text` is the page's: a failure that cuts an answer off leaves what
 /// was written of it there, with no row. What the provider said about the
@@ -35,7 +36,7 @@ use crate::AgentClientMessageIdV1;
 /// `shown` is what a reader shows of `rows` once, and a row it leaves out is
 /// not counted. A follow-up whose steer its provider refused stands in the
 /// journal of the turn it joined, and waits, or waited, in the queue instead.
-/// What a cut turn held and Dure gave again shows where it ran.
+/// What a cut turn held and Dure gave again shows where it waits or ran.
 #[must_use]
 pub fn failed_turn_only_message<'a>(
     rows: &'a [AgentTimelineRowV1],
@@ -61,10 +62,18 @@ pub fn failed_turn_only_message<'a>(
                 state: AgentTimelineLifecycleStateV1::TurnStarted,
                 ..
             } if message.is_some() => return message,
+            // The message under the failure's own ID opened the turn. Any
+            // other is more than that: one steered in, also after a start
+            // its runtime repeated.
             AgentTimelineItemBodyV1::Message {
                 role: AgentTimelineMessageRoleV1::User,
                 markdown,
-            } if message.is_none() => message = Some(markdown.as_str()),
+            } if message.is_none()
+                && prompt
+                    .is_none_or(|prompt| row.item.client_message_id.as_ref() == Some(prompt)) =>
+            {
+                message = Some(markdown.as_str());
+            }
             _ if no_work(row, prompt) => {}
             _ => return None,
         }

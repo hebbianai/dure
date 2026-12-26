@@ -944,18 +944,22 @@ fn project(
                 let waits_again = page.queued_inputs.inputs.iter().any(|input| {
                     dure_app::refused_steer_original_id(input.client_message_id.as_str()).is_some()
                 });
-                // The store names the newest message under the failed turn.
-                // Where that is a follow-up the turn never took, it is not
-                // the message that opened the turn, and none crosses.
-                let user_input = failure.user_input.as_deref().filter(|named| {
-                    !waits_again
-                        && failed_turn_only_message(
+                // The store says whether a message of the person's began the
+                // turn, and names the newest under the turn's ID, which can
+                // be a follow-up the turn never took. The page names the one
+                // that opened it.
+                let user_input = failure
+                    .user_input
+                    .as_ref()
+                    .filter(|_| !waits_again)
+                    .and_then(|_| {
+                        failed_turn_only_message(
                             &page.rows,
                             &page.live_text,
                             &failure.item_id,
                             &once,
-                        ) == Some(*named)
-                });
+                        )
+                    });
                 // Messages that one notice of a cut gave again were sent
                 // apart, each with what Dure wrote around it: they are not
                 // sent again as one.

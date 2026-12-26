@@ -1258,9 +1258,9 @@ fn a_failed_turn_crosses_with_its_reason_and_cause() {
 }
 
 /// A follow-up that its provider refused as a steer never was in the failed
-/// turn it had joined: it waits, or waited, under its second ID. Once nothing
-/// waits, the turn holds only its message and the phone may send that again,
-/// as the desktop offers to retry it (#3633).
+/// turn it had joined: it waits, or waited, under its second ID. Once it no
+/// longer waits, the turn holds only its message and the phone may send that
+/// again, as the desktop offers to retry it (#3633).
 #[test]
 fn a_failed_turn_a_refused_follow_up_had_joined_names_its_message() {
     let chat_binding: AgentInteractionBindingV1 = serde_json::from_value(binding()).unwrap();
@@ -1292,7 +1292,7 @@ fn a_failed_turn_a_refused_follow_up_had_joined_names_its_message() {
         .concat()
     };
     // `named` is the message the store names for the failure.
-    let latest = |rows: Vec<Value>, waiting: Value, named: &str| {
+    let latest = |rows: Vec<Value>, waiting: Value, named: Option<&str>| {
         let mut read = page(false);
         read["page"]["rows"] = Value::Array(rows);
         read["page"]["liveText"] = json!([]);
@@ -1316,14 +1316,14 @@ fn a_failed_turn_a_refused_follow_up_had_joined_names_its_message() {
 
     // The follow-up left the queue unsent: the turn holds only its message.
     assert_eq!(
-        latest(turn(left()), json!([]), "Fix the build"),
+        latest(turn(left()), json!([]), Some("Fix the build")),
         failure(Some("Fix the build"))
     );
     // While it waits, no message crosses, as the desktop holds its Retry:
     // with the copy's own row on the page or by the queue alone.
     for rows in [turn(vec![copy(6, "queued")]), turn(vec![])] {
         let waiting = waits("message-b-queued", "Also run lint");
-        assert_eq!(latest(rows, waiting, "Fix the build"), failure(None));
+        assert_eq!(latest(rows, waiting, Some("Fix the build")), failure(None));
     }
     // A message of the person's own that waits holds nothing back on the
     // phone, as before.
@@ -1331,16 +1331,21 @@ fn a_failed_turn_a_refused_follow_up_had_joined_names_its_message() {
         latest(
             turn(left()),
             waits("message-c", "Then the docs"),
-            "Fix the build"
+            Some("Fix the build")
         ),
         failure(Some("Fix the build"))
     );
     // The store names the newest message under the turn's ID: the follow-up,
-    // where the failure's row carries that ID. It did not open the turn.
+    // where the failure's row carries that ID. The phone is given the message
+    // that opened the turn.
+    let mut carries = turn(left());
+    carries.last_mut().unwrap()["item"]["turnId"] = json!("turn-a");
     assert_eq!(
-        latest(turn(left()), json!([]), "Also run lint"),
-        failure(None)
+        latest(carries, json!([]), Some("Also run lint")),
+        failure(Some("Fix the build"))
     );
+    // A turn the store names no message for gets none.
+    assert_eq!(latest(turn(left()), json!([]), None), failure(None));
     // What the agent had begun is not repeated.
     let begun = [
         left(),
@@ -1352,13 +1357,13 @@ fn a_failed_turn_a_refused_follow_up_had_joined_names_its_message() {
     ]
     .concat();
     assert_eq!(
-        latest(turn(begun), json!([]), "Fix the build"),
+        latest(turn(begun), json!([]), Some("Fix the build")),
         failure(None)
     );
     // A follow-up the turn took is the turn's: sent again alone, the message
     // would leave it out.
     assert_eq!(
-        latest(turn(vec![]), json!([]), "Fix the build"),
+        latest(turn(vec![]), json!([]), Some("Fix the build")),
         failure(None)
     );
 }

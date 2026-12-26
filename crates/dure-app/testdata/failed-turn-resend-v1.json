@@ -162,24 +162,23 @@
         {"cursor":{"epoch":"timeline-1","sequence":1},"item":{"itemId":"item-1","turnId":"turn-1","clientMessageId":"prompt-1","providerMessageId":null,"body":{"type":"lifecycle","state":"turn_started","detail":null},"createdAtMs":1}},
         {"cursor":{"epoch":"timeline-1","sequence":2},"item":{"itemId":"item-2","turnId":"turn-1","clientMessageId":"prompt-1","providerMessageId":null,"body":{"type":"message","role":"user","markdown":"Fix the build"},"createdAtMs":2}},
         {"cursor":{"epoch":"timeline-1","sequence":3},"item":{"itemId":"item-3","turnId":"turn-1","clientMessageId":"steer-1","providerMessageId":null,"body":{"type":"message","role":"user","markdown":"Also run lint"},"createdAtMs":3}},
-        {"cursor":{"epoch":"timeline-1","sequence":4},"item":{"itemId":"item-4","turnId":null,"clientMessageId":"steer-1-queued","providerMessageId":null,"body":{"type":"queued_input","state":"queued"},"createdAtMs":4}},
+        {"cursor":{"epoch":"timeline-1","sequence":4},"item":{"itemId":"item-4","turnId":"steer-1-queued","clientMessageId":"steer-1-queued","providerMessageId":null,"body":{"type":"queued_input","state":"queued"},"createdAtMs":4}},
         {"cursor":{"epoch":"timeline-1","sequence":5},"item":{"itemId":"item-5","turnId":"turn-1","clientMessageId":"prompt-1","providerMessageId":null,"body":{"type":"provider_evidence","namespace":"provider.claude","kind":"turn_failure_cause","value":{"error":"server_error","status":529}},"createdAtMs":5}},
         {"cursor":{"epoch":"timeline-1","sequence":6},"item":{"itemId":"item-6","turnId":"turn-1","clientMessageId":"prompt-1","providerMessageId":null,"body":{"type":"lifecycle","state":"turn_failed","detail":"provider_error"},"createdAtMs":6}}
       ],
       "onlyItsMessage": true
     },
     {
-      "case": "a follow-up its provider refused as a steer left the queue unsent",
+      "case": "a runtime repeated the start before a message steered into the turn",
       "rows": [
         {"cursor":{"epoch":"timeline-1","sequence":1},"item":{"itemId":"item-1","turnId":"turn-1","clientMessageId":"prompt-1","providerMessageId":null,"body":{"type":"lifecycle","state":"turn_started","detail":null},"createdAtMs":1}},
         {"cursor":{"epoch":"timeline-1","sequence":2},"item":{"itemId":"item-2","turnId":"turn-1","clientMessageId":"prompt-1","providerMessageId":null,"body":{"type":"message","role":"user","markdown":"Fix the build"},"createdAtMs":2}},
-        {"cursor":{"epoch":"timeline-1","sequence":3},"item":{"itemId":"item-3","turnId":"turn-1","clientMessageId":"steer-1","providerMessageId":null,"body":{"type":"message","role":"user","markdown":"Also run lint"},"createdAtMs":3}},
-        {"cursor":{"epoch":"timeline-1","sequence":4},"item":{"itemId":"item-4","turnId":null,"clientMessageId":"steer-1-queued","providerMessageId":null,"body":{"type":"queued_input","state":"queued"},"createdAtMs":4}},
-        {"cursor":{"epoch":"timeline-1","sequence":5},"item":{"itemId":"item-5","turnId":null,"clientMessageId":"steer-1-queued","providerMessageId":null,"body":{"type":"queued_input","state":"canceled"},"createdAtMs":5}},
-        {"cursor":{"epoch":"timeline-1","sequence":6},"item":{"itemId":"item-6","turnId":"turn-1","clientMessageId":"prompt-1","providerMessageId":null,"body":{"type":"provider_evidence","namespace":"provider.claude","kind":"turn_failure_cause","value":{"error":"server_error","status":529}},"createdAtMs":6}},
-        {"cursor":{"epoch":"timeline-1","sequence":7},"item":{"itemId":"item-7","turnId":"turn-1","clientMessageId":"prompt-1","providerMessageId":null,"body":{"type":"lifecycle","state":"turn_failed","detail":"provider_error"},"createdAtMs":7}}
+        {"cursor":{"epoch":"timeline-1","sequence":3},"item":{"itemId":"item-3","turnId":"turn-1","clientMessageId":"prompt-1","providerMessageId":null,"body":{"type":"lifecycle","state":"turn_started","detail":null},"createdAtMs":3}},
+        {"cursor":{"epoch":"timeline-1","sequence":4},"item":{"itemId":"item-4","turnId":"turn-1","clientMessageId":"steer-1","providerMessageId":null,"body":{"type":"message","role":"user","markdown":"Also run lint"},"createdAtMs":4}},
+        {"cursor":{"epoch":"timeline-1","sequence":5},"item":{"itemId":"item-5","turnId":"turn-1","clientMessageId":"prompt-1","providerMessageId":null,"body":{"type":"provider_evidence","namespace":"provider.claude","kind":"turn_failure_cause","value":{"error":"server_error","status":529}},"createdAtMs":5}},
+        {"cursor":{"epoch":"timeline-1","sequence":6},"item":{"itemId":"item-6","turnId":"turn-1","clientMessageId":"prompt-1","providerMessageId":null,"body":{"type":"lifecycle","state":"turn_failed","detail":"provider_error"},"createdAtMs":6}}
       ],
-      "onlyItsMessage": true
+      "onlyItsMessage": false
     },
     {
       "case": "a follow-up was refused as a steer after the agent had begun",
@@ -188,7 +187,7 @@
         {"cursor":{"epoch":"timeline-1","sequence":2},"item":{"itemId":"item-2","turnId":"turn-1","clientMessageId":"prompt-1","providerMessageId":null,"body":{"type":"message","role":"user","markdown":"Fix the build"},"createdAtMs":2}},
         {"cursor":{"epoch":"timeline-1","sequence":3},"item":{"itemId":"item-3","turnId":"turn-1","clientMessageId":null,"providerMessageId":null,"body":{"type":"message","role":"assistant","markdown":"On it."},"createdAtMs":3}},
         {"cursor":{"epoch":"timeline-1","sequence":4},"item":{"itemId":"item-4","turnId":"turn-1","clientMessageId":"steer-1","providerMessageId":null,"body":{"type":"message","role":"user","markdown":"Also run lint"},"createdAtMs":4}},
-        {"cursor":{"epoch":"timeline-1","sequence":5},"item":{"itemId":"item-5","turnId":null,"clientMessageId":"steer-1-queued","providerMessageId":null,"body":{"type":"queued_input","state":"queued"},"createdAtMs":5}},
+        {"cursor":{"epoch":"timeline-1","sequence":5},"item":{"itemId":"item-5","turnId":"steer-1-queued","clientMessageId":"steer-1-queued","providerMessageId":null,"body":{"type":"queued_input","state":"queued"},"createdAtMs":5}},
         {"cursor":{"epoch":"timeline-1","sequence":6},"item":{"itemId":"item-6","turnId":"turn-1","clientMessageId":"prompt-1","providerMessageId":null,"body":{"type":"provider_evidence","namespace":"provider.claude","kind":"turn_failure_cause","value":{"error":"server_error","status":529}},"createdAtMs":6}},
         {"cursor":{"epoch":"timeline-1","sequence":7},"item":{"itemId":"item-7","turnId":"turn-1","clientMessageId":"prompt-1","providerMessageId":null,"body":{"type":"lifecycle","state":"turn_failed","detail":"provider_error"},"createdAtMs":7}}
       ],
