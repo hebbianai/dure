@@ -68,6 +68,18 @@ fn steer_unsupported() -> AgentProviderCommandErrorV1 {
     )
 }
 
+/// The error of a steer that left Dure and got no answer. Its provider may
+/// have taken it, so the store queues no copy and nothing sends it again by
+/// itself, as with the messages of a cut turn (#4301).
+pub(crate) fn steer_unanswered(provider: &str) -> AgentProviderCommandErrorV1 {
+    AgentProviderCommandErrorV1::new(
+        dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE,
+        format!(
+            "{provider} did not confirm delivery. Check the conversation before sending again."
+        ),
+    )
+}
+
 pub type AgentProviderCommandFuture<'a> =
     Pin<Box<dyn Future<Output = Result<Value, AgentProviderCommandErrorV1>> + Send + 'a>>;
 

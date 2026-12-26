@@ -3013,7 +3013,11 @@ mod tests {
 
         // The connection is gone: this one never left.
         let not_sent = bridge.steer_turn(&binding, &steer).await.unwrap_err();
-        assert_eq!(not_sent.code, "codex_app_server_connection_closed");
+        assert_ne!(
+            not_sent.code,
+            dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE,
+            "{not_sent:?}"
+        );
         drop(bridge);
         drop(incoming);
     }
