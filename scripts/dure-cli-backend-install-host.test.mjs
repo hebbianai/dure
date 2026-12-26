@@ -1,6 +1,5 @@
 import { spawn, spawnSync } from "node:child_process";
 import {
-  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -10,7 +9,6 @@ import {
   realpathSync,
   rmSync,
   statSync,
-  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -21,6 +19,7 @@ import {
   HOST_FACTS_SCRIPT,
   HOST_INSTALL_SCRIPT,
   HOST_LINGERING_SCRIPT,
+  hostDownloadCommand,
   hostInstallCommand,
   hostLingering,
   hostReadinessScript,
@@ -41,10 +40,17 @@ import {
 import { BOOT_SERVICE_SCRIPT } from "../cli/lib/backend-boot-service.mjs";
 import { stopsAtLogout } from "../cli/lib/host-lingering.mjs";
 import { BACKEND_PAYLOAD_ROOT, LINUX_DEB_DURE_CLI_PAYLOAD } from "../cli/lib/release-assets.mjs";
+import {
+  HAS_FLOCK,
+  homeWithOldInstall,
+  hostEnvironment,
+  hostHome,
+  packageData,
+  payloadTree,
+} from "./lib/backend-install-home.mjs";
 import { writeGzipTar } from "./lib/gzip-tar.mjs";
 
 const VERSION = "0.2.88";
-const GENERATION = "local-v1-0123456789abcdef0123456789abcdef";
 
 const roots = [];
 afterEach(() => {
@@ -67,9 +73,6 @@ const linux = (facts = {}) => ({
   ...facts,
 });
 
-/** Whether this machine has `flock`, as every Linux host the install takes
- * does. Where it has none, the host scripts get a stand-in that takes no lock. */
-const HAS_FLOCK = spawnSync("/bin/sh", ["-c", "command -v flock"]).status === 0;
 const LOCK = "dure-backend-install.lock";
 /** This run's token, and another computer's. */
 const RUN = "0123456789abcdef0123456789abcdef";
@@ -92,6 +95,28 @@ describe("what the host says about itself", () => {
     for (const root of ["", "/", "../dure-cli", "a/../b", "/usr/lib", "dure cli", "$(reboot)", "a;b"]) {
       expect(() => hostInstallCommand(RUN, { root }), root).toThrow("backend_install_root_invalid");
     }
+  });
+
+  it("passes the package's address as quoted text, and only an HTTPS address (#3290)", () => {
+    const url = "https://github.com/hebbianai/dure/releases/download/v0.2.88/Dure_backend_0.2.88_linux_x86_64.tar.gz";
+    const given = { root: BACKEND_PAYLOAD_ROOT, url, size: 7 };
+    const command = hostDownloadCommand(RUN, given);
+    const [, script] = /^\/bin\/sh -c '([^'\\\n]*)' (.*)$/.exec(command);
+
+    expect(command).toBe(`/bin/sh -c '${script}' dure-backend-install ${RUN} dure-cli '' '${url}' '7'`);
+    expect(command.length).toBeLessThan(4_096);
+    expect(hostDownloadCommand(RUN, { ...given, allowDowngrade: true })).toMatch(/ dure-cli 'allow-downgrade' 'https:/);
+    for (const wrong of [
+      "http://github.com/a", "https://github.com/a'b", "https://github.com/$(reboot)", "https://github.com/a b",
+      "https://user@github.com/a", "-ohttps://github.com/a", "https://github.com/a\nb", "", undefined,
+    ]) {
+      expect(() => hostDownloadCommand(RUN, { ...given, url: wrong }), wrong).toThrow("only a plain HTTPS address");
+    }
+    for (const size of [0, -1, 1.5, "7", "$(reboot)", undefined]) {
+      expect(() => hostDownloadCommand(RUN, { ...given, size }), size).toThrow("backend_install_size_invalid");
+    }
+    expect(() => hostDownloadCommand("$(reboot)", given)).toThrow("backend_install_run_invalid");
+    expect(() => hostDownloadCommand(RUN, { ...given, root: "a;b" })).toThrow("backend_install_root_invalid");
   });
 
   it("is read without writing anything on the host", () => {
@@ -216,67 +241,6 @@ describe("what the host says about itself", () => {
   });
 });
 
-/**
- * A backend payload's tree: the CLI payload, whose Node stands in for
- * `dure install --global` by replacing the global commands the way promotion
- * does, and a launcher whose `backend activate` fails when the home says so.
- */
-function payloadTree(root, entry = BACKEND_PAYLOAD_ROOT) {
-  const tree = join(root, "tree");
-  const payload = join(tree, entry);
-  mkdirSync(join(payload, "versions", "new", "bin"), { recursive: true });
-  writeFileSync(
-    join(payload, "versions", "new", "bin", "node"),
-    `#!/bin/sh
-root="$HOME/.local/share/hebbian-ide-cli"
-mkdir -p "$root/versions/new/bin" "$root/launcher" "$root/bin" "$HOME/.local/bin"
-: > "$root/versions/new/bin/dure-control-plane"
-ln -sfn versions/new "$root/current"
-cat > "$root/launcher/dure.mjs" <<'EOF'
-#!/bin/sh
-case "$1 $2" in
-  "backend activate")
-    echo "\${DURE_TEST_LOGIN_VARIABLE:-unset}" > "$HOME/activate-login-variable"
-    echo "$*" >> "$HOME/activate-arguments"
-    echo x >> "$HOME/activate-tries"
-    if [ -f "$HOME/activate-fails" ]; then cat "$HOME/activate-fails"; exit 1; fi
-    if [ "$(wc -l < "$HOME/activate-tries")" -le "$(cat "$HOME/activate-recovering" 2>/dev/null || echo 0)" ]; then
-      echo '{"error":{"code":"recovering"}}'; exit 2
-    fi
-    mkdir -p "$HOME/.dure/backend"
-    echo '{"generation":"${GENERATION}","controlPlaneIdentity":{"executablePath":"'"$HOME"'/.local/share/hebbian-ide-cli/versions/new/bin/dure-control-plane"}}' > "$HOME/.dure/backend/control-plane.json"
-    echo '{"status":"ready","authority":{"generation":"${GENERATION}"}}' ;;
-  "backend releases")
-    echo "$*" >> "$HOME/releases-arguments"
-    [ -e "$HOME/.cache/dure-backend-install-rollback" ] && echo "undo backup still there"
-    [ -e "$HOME/prepare-runtime-directory" ] && echo "after the chat runtime"
-    echo '{"kind":"dure.releases.cleanup","integrations":[],"removed":[{"id":"old+1","version":"0.2.1","bytes":7}],"kept":[],"changed":[],"unrecognized":[],"unfinished":[],"unknown":null}' ;;
-  "backend prepare")
-    echo "$*" > "$HOME/prepare-arguments"
-    echo "\${XDG_RUNTIME_DIR:-unset}" > "$HOME/prepare-runtime-directory"
-    echo '{"dependencies":[{"id":"claude-chat-runtime","label":"Claude chat runtime","ok":true}]}' ;;
-  "doctor --json") echo '{"dependencies":[{"id":"dure-skills","label":"Dure skills","ok":false,"fixCommand":"dure skills install --global"}]}'; exit 3 ;;
-esac
-EOF
-chmod +x "$root/launcher/dure.mjs"
-ln -sfn "$root/launcher/dure.mjs" "$root/bin/dure"
-for command in dure hebbian-ade hebbian-ide; do ln -sfn "$root/launcher/dure.mjs" "$HOME/.local/bin/$command"; done
-ln -sfn "$root/current/bin/dure-control-plane" "$HOME/.local/bin/dure-control-plane"
-echo "{\\"schemaVersion\\":1,\\"buildId\\":\\"new\\",\\"installRoot\\":\\"$root\\"}"
-`,
-  );
-  chmodSync(join(payload, "versions", "new", "bin", "node"), 0o755);
-  symlinkSync("versions/new", join(payload, "current"));
-  return tree;
-}
-
-/** The backend payload of `payloadTree`, as a gzip tar. */
-function packageData(root) {
-  const archive = join(root, "payload.tar.gz");
-  expect(spawnSync("tar", ["-czf", archive, "-C", payloadTree(root), BACKEND_PAYLOAD_ROOT]).status).toBe(0);
-  return readFileSync(archive);
-}
-
 /** The data member of a Debian package from before the backend payloads: the
  * same payload inside the desktop app's files, from `./`. */
 function debData(root) {
@@ -287,81 +251,6 @@ function debData(root) {
   return readFileSync(archive);
 }
 
-/** A home with a source-built Dure already installed: version `old`. */
-function homeWithOldInstall(home) {
-  const root = join(home, ".local", "share", "hebbian-ide-cli");
-  mkdirSync(join(root, "versions", "old", "bin"), { recursive: true });
-  mkdirSync(join(root, "launcher"));
-  mkdirSync(join(root, "bin"));
-  mkdirSync(join(home, ".local", "bin"));
-  writeFileSync(join(root, "versions", "old", "bin", "dure-control-plane"), "old control plane");
-  symlinkSync("versions/old", join(root, "current"));
-  writeFileSync(join(root, "launcher", "dure.mjs"), "#!/bin/sh\necho old launcher\n", { mode: 0o755 });
-  symlinkSync(join(root, "launcher", "dure.mjs"), join(root, "bin", "dure"));
-  symlinkSync(join(root, "launcher", "dure.mjs"), join(home, ".local", "bin", "dure"));
-  symlinkSync(join(root, "current", "bin", "dure-control-plane"), join(home, ".local", "bin", "dure-control-plane"));
-  return root;
-}
-
-/**
- * `systemctl` and `loginctl` for the host scripts, in place of this computer's
- * own. The home keeps the state: `lingering`, which `loginctl` creates only
- * when `allowLingering`, and `service-active`, which the service leaves when
- * its condition held and its command worked. `system: "offline"` is a host that
- * did not boot with systemd; `killUserProcesses` is logind's setting.
- */
-function fakeSystemd(home, { system, allowLingering, killUserProcesses }) {
-  const bin = join(home, "bin");
-  mkdirSync(bin);
-  const units = "$HOME/.config/systemd/user";
-  writeFileSync(
-    join(bin, "systemctl"),
-    `#!/bin/sh
-case "$*" in
-  is-system-running) echo ${system}; [ ${system} = running ]; exit ;;
-  "--user "*) [ -n "$XDG_RUNTIME_DIR" ] || { echo "Failed to connect to bus" >&2; exit 1; } ;;
-esac
-case "$*" in
-  "--user daemon-reload" | "--user reset-failed dure-backend.service") ;;
-  "--user restart dure-backend.service")
-    rm -f "$HOME/service-active"
-    [ -f "$HOME/lingering" ] || exit 0
-    if [ -f "$HOME/service-fails" ]; then echo "Job for dure-backend.service failed." >&2; exit 1; fi
-    : > "$HOME/service-active" ;;
-  "--user show dure-backend.service --property=UnitFileState --property=ActiveState")
-    if [ ! -f "${units}/dure-backend.service" ]; then echo UnitFileState=;
-    elif [ -L "${units}/default.target.wants/dure-backend.service" ]; then echo UnitFileState=enabled; else echo UnitFileState=disabled; fi
-    if [ -f "$HOME/service-active" ]; then echo ActiveState=active; else echo ActiveState=inactive; fi ;;
-  *) echo "unexpected systemctl $*" >&2; exit 64 ;;
-esac
-`,
-    { mode: 0o755 },
-  );
-  writeFileSync(
-    join(bin, "loginctl"),
-    `#!/bin/sh
-case "$1" in
-  enable-linger) ${allowLingering ? ': > "$HOME/lingering"' : 'echo "Could not enable linger: Access denied" >&2; exit 1'} ;;
-  show-user) if [ -f "$HOME/lingering" ]; then echo Linger=yes; else echo Linger=no; fi ;;
-  show-session) printf 'KillOnlyUsers=\nKillExcludeUsers=\nKillUserProcesses=%s\n' ${killUserProcesses} ;;
-  *) echo "unexpected loginctl $*" >&2; exit 64 ;;
-esac
-`,
-    { mode: 0o755 },
-  );
-}
-
-/** An empty home on a host with systemd, as `fakeSystemd` takes it. */
-function hostHome(root, { system = "running", allowLingering = true, killUserProcesses = "no" } = {}) {
-  const home = join(root, "home");
-  mkdirSync(home);
-  fakeSystemd(home, { system, allowLingering, killUserProcesses });
-  if (!HAS_FLOCK) writeFileSync(join(home, "bin", "flock"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
-  // The rests between activation tries, recorded instead of spent.
-  writeFileSync(join(home, "bin", "sleep"), '#!/bin/sh\necho "$*" >> "$HOME/rests"\n', { mode: 0o755 });
-  return home;
-}
-
 /** `script` as the install's `/bin/sh -c`, with this run's token and what
  * else its command passes, or the input as a script on stdin. */
 function hostShell(home, script, input, run = RUN, passed = [BACKEND_PAYLOAD_ROOT]) {
@@ -369,10 +258,6 @@ function hostShell(home, script, input, run = RUN, passed = [BACKEND_PAYLOAD_ROO
     input,
     env: hostEnvironment(home),
   });
-}
-
-function hostEnvironment(home) {
-  return { PATH: `${join(home, "bin")}:${process.env.PATH}`, HOME: home, SHELL: "/bin/sh" };
 }
 
 describe("a host that ends a user's processes at logout", () => {
