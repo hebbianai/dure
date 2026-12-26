@@ -14,7 +14,10 @@ import {
 } from "@/lib/workspace/dock/panelFocusHandoff";
 import { currentPaneContentFocus } from "@/lib/workspace/pane/paneContentFocusHandoff";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
-import { onSpaceWindowRequest } from "@/lib/workspace/window/spaceWindow";
+import {
+  onSpaceWindowRequest,
+  type SpaceWindowRequest,
+} from "@/lib/workspace/window/spaceWindow";
 import { useStore } from "@/store";
 
 /** visibility 복원과 setActive 호출을 관측하는 최소 dockview. */
@@ -98,7 +101,7 @@ describe("navigateToPanel", () => {
   });
 
   // A click on its row in the Space list arrives here too.
-  it("takes a person to the window of a pane that is in its own window", () => {
+  it("has the window of a pane that is in its own window bring that pane forward", () => {
     const home = nextDesktopId();
     const held = nextDesktopId();
     const spaces = useStore.getState().spaces;
@@ -110,12 +113,20 @@ describe("navigateToPanel", () => {
       activeSpaceId: home,
     });
     current.label = "main";
-    const asked: string[] = [];
-    const stop = onSpaceWindowRequest((id) => asked.push(id));
+    const asked: SpaceWindowRequest[] = [];
+    const stop = onSpaceWindowRequest((request) => asked.push(request));
+    // A pane lookup can leave this window a copy of the Space that it never shows.
+    const { focus, setActive } = register(held, ["pane-1"]);
     try {
       navigateToPanel(held, "pane-1");
       expect(useStore.getState().activeSpaceId).toBe(home);
-      expect(asked).toEqual([held]);
+      expect(asked).toEqual([
+        { spaceId: held, action: { kind: "focus-pane", panelId: "pane-1" } },
+      ]);
+      // Nothing waits here to bring that copy's pane forward later.
+      expect(applyPendingPanelFocus(held)).toBe(false);
+      expect(setActive).not.toHaveBeenCalled();
+      expect(focus).not.toHaveBeenCalled();
     } finally {
       stop();
       current.label = undefined;

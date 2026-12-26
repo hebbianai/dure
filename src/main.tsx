@@ -14,6 +14,7 @@ import { markMissingBackdropBlur } from "@/lib/theme/backdropBlur";
 import { installWebViewMenuRule } from "@/lib/ui/webViewMenu";
 import { installWindowPerformanceReporter } from "@/lib/workspace/performance/windowPerformanceReporter";
 import { installAppRestartParticipant } from "@/lib/workspace/window/appRestart";
+import { startSpaceWindowActions } from "@/lib/workspace/window/spaceWindowActions";
 import { currentWindowRole } from "@/lib/workspace/window/windowRole";
 import { installQa } from "./qa";
 import { TeamSpaceRoot } from "@/components/team/TeamSpaceRoot";
@@ -36,6 +37,15 @@ const restartParticipant = inFullWindows(installAppRestartParticipant).catch((er
 	console.error("[app-restart] window preparation unavailable", error);
 	return undefined;
 });
+// Only the window of a Space that is in its own window is asked to act there.
+const spaceWindowActions = (
+	windowRole.kind === "popout"
+		? startSpaceWindowActions(windowRole.desktopId)
+		: Promise.resolve(undefined)
+).catch((error) => {
+	console.error("[space-window] actions unavailable", error);
+	return undefined;
+});
 const cliServer = inFullWindows(() =>
 	import.meta.env.DEV &&
 	new URLSearchParams(location.search).has("qaPaneAppRestart")
@@ -54,6 +64,7 @@ windowPerformanceReporter.catch((error) =>
 if (import.meta.hot) {
 	import.meta.hot.dispose(() => {
 		void restartParticipant.then((stop) => stop?.());
+		void spaceWindowActions.then((stop) => stop?.());
 		void cliServer.then((stop) => stop?.());
 		void windowPerformanceReporter.then((stop) => stop?.());
 	});
