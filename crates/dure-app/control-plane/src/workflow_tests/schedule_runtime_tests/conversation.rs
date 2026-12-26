@@ -402,7 +402,7 @@ async fn a_chat_that_nobody_scheduled_rests_by_default() {
         match case {
             "nothing set" => assert_eq!(row.unwrap()["state"], "hibernate_requested"),
             "disabled" => assert_eq!(row, None),
-            _ => assert_eq!(row.unwrap()["reasonCode"], "agent_attention_required"),
+            _ => assert_eq!(row.unwrap()["reasonCode"], "runtime_idle_last_turn_failed"),
         }
         // It rests, or was just looked at: the next pass asks nothing of it.
         pass(&chat.state, &mut scan, IDLE_AFTER).await;

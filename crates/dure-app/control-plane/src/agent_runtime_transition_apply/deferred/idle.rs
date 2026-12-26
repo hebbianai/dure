@@ -21,6 +21,7 @@ use crate::agent_runtime_transition_apply::{
     converge_native_provider_conversation, inspect_native_source, refusal_reason,
     runtime_operation_identity, runtime_workspace,
 };
+use crate::hmux_session_inspection::AgentRuntimeAttention;
 
 const POLICY_ENV: &str = "DURE_SESSION_IDLE_AFTER_MS";
 const SCAN_INTERVAL: Duration = Duration::from_secs(15);
@@ -450,6 +451,10 @@ const SCHEDULED_LIST_AGE: Duration = Duration::from_secs(10 * 60);
 
 /// What keeps an Agent awake that a person started in a folder that is gone.
 pub(crate) const FOLDER_GONE: &str = "runtime_idle_folder_gone";
+
+/// What keeps an Agent awake whose person has something to see or to answer.
+pub(crate) const LAST_TURN_FAILED: &str = "runtime_idle_last_turn_failed";
+pub(crate) const WAITS_FOR_ANSWER: &str = "runtime_idle_waits_for_answer";
 
 /// What one look at an Agent came to.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -991,6 +996,18 @@ async fn capture(state: &ServiceState, agent_id: &AgentIdV1) -> Result<Captured,
         return Err("agent_runtime_provider_conversation_unavailable".into());
     }
     *native = converged;
+    // Its Host refuses these too, without saying which.
+    match inspection
+        .agent_runtime_state
+        .as_ref()
+        .map(|state| state.attention)
+    {
+        Some(AgentRuntimeAttention::Error) => return Err(LAST_TURN_FAILED.into()),
+        Some(AgentRuntimeAttention::InputRequired | AgentRuntimeAttention::ApprovalRequired) => {
+            return Err(WAITS_FOR_ANSWER.into());
+        }
+        Some(AgentRuntimeAttention::None) | None => {}
+    }
     let fence = inspection
         .managed_stop_quiescence_fence()
         .map_err(str::to_owned)?;

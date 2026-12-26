@@ -13,7 +13,8 @@ use super::*;
 use crate::agent_conversation_outcome::{ConversationActivity, ConversationAttention, read_tail};
 use crate::agent_runtime_transition_apply::deferred::HibernateBodyV1;
 use crate::agent_runtime_transition_apply::deferred::idle::{
-    FOLDER_GONE, IdleRule, Look, conversation_position, lock_restable_source, rest,
+    FOLDER_GONE, IdleRule, LAST_TURN_FAILED, Look, WAITS_FOR_ANSWER, conversation_position,
+    lock_restable_source, rest,
 };
 use crate::agent_runtime_transition_apply::source_background_work::{
     pending_scheduled_prompts, refuse_busy_structured_source,
@@ -58,7 +59,12 @@ pub(crate) async fn look(
     if !activity.quiescent {
         // Working again: whatever kept it from sleeping no longer holds.
         state.runtime_idle.clear_scheduled_refusal(agent_id);
-        return Ok(Look::Active);
+        return Ok(match activity.attention {
+            ConversationAttention::ApprovalRequired | ConversationAttention::InputRequired => {
+                Look::Held(None, WAITS_FOR_ANSWER.into())
+            }
+            ConversationAttention::None | ConversationAttention::Error => Look::Active,
+        });
     }
     if binding.provider_conversation_ref.is_none() {
         return Err("agent_runtime_provider_conversation_unavailable".into());
@@ -73,7 +79,7 @@ pub(crate) async fn look(
     if !rule.scheduled {
         // Its person hasn't seen yet why its last turn stopped.
         if activity.attention != ConversationAttention::None {
-            return held("agent_attention_required");
+            return held(LAST_TURN_FAILED);
         }
         // Only a host that counts the work a turn left can say that none runs.
         if matches!(
