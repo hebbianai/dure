@@ -1,7 +1,9 @@
 import { expect, it } from "vitest";
+import { agentSignIn } from "@/lib/agents/chat/agentSignIn";
 import { chatSignIn, chatSignInLabel } from "@/lib/agents/chat/chatSignIn";
 import { providerLoginCmd } from "@/lib/agents/providers";
 import { t } from "@/lib/i18n";
+import { agentFixture } from "@/test/agentFixtures";
 import type { AccountProfile, SshHostConfig } from "@/types";
 
 const account: AccountProfile = {
@@ -119,4 +121,21 @@ it("names the account, its provider for the default login, and another computer"
 			host: "build-box",
 		}),
 	);
+});
+
+it("names the login an agent's dialog signs in, on its server", () => {
+	const agent = agentFixture({ id: "agent-a", provider: "claude", credentialId: "claude-work" });
+	const logins = {
+		current: (id: string | undefined) => (id ? { id, name: "Work" } : undefined),
+		localAccount: () => undefined,
+		backend: { profileId: "backend-1", loginDirectory: () => "claude-work" },
+	};
+	expect(agentSignIn(agent, logins, { host })).toMatchObject({
+		action: { kind: "backend", directory: "claude-work" },
+		login: { profileId: "backend-1", provider: "claude", server: "build-box", account: "Work" },
+	});
+	// Its default login has no folder there: a terminal on the Host signs it in.
+	const usual = agentSignIn({ ...agent, credentialId: undefined }, logins, { host });
+	expect(usual?.action.kind).toBe("host_terminal");
+	expect(usual).not.toHaveProperty("login");
 });

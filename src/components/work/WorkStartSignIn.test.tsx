@@ -54,7 +54,7 @@ const row = { key: "row", direct: { source: { profile: "build" } } } as WorkRow;
 const shell = { session: { sessionId: "login-1" }, binding: {}, depart: calls.depart };
 const show = () => render(
 	<StrictMode>
-		<WorkConversationArea>
+		<WorkConversationArea rowKey={row.key} sideOpen={false}>
 			<section><WorkFailedStart row={row} name="review" line={null} /></section>
 		</WorkConversationArea>
 	</StrictMode>,
@@ -105,9 +105,24 @@ it("opens one separate terminal beside the conversation on the Run's host and ne
 	expect(calls.local).not.toHaveBeenCalled();
 	act(() => calls.exit(0));
 	expect(useFailedStarts.getState().starts.get("row")).toBe(start);
-	fireEvent.click(screen.getByRole("button", { name: t("common.close") }));
+	expect(screen.queryByText("login-1")).toBeNull();
 	expect(calls.depart).toHaveBeenCalledOnce();
 	expect(calls.retry).not.toHaveBeenCalled();
+});
+
+it("keeps a sign-in that failed to be read, until it is closed or tried again", async () => {
+	show();
+	click();
+	await screen.findByText("login-1");
+	act(() => calls.exit(1));
+	expect(screen.getByText("login-1")).toBeTruthy();
+	calls.remote.mockResolvedValue({ ...shell, session: { sessionId: "login-2" } });
+	click();
+	expect(await screen.findByText("login-2")).toBeTruthy();
+	expect(calls.depart).toHaveBeenCalledOnce();
+	fireEvent.click(screen.getByRole("button", { name: t("common.close") }));
+	expect(screen.queryByText("login-2")).toBeNull();
+	expect(calls.depart).toHaveBeenCalledTimes(2);
 });
 
 it("departs a late shell after the conversation closes", async () => {
@@ -165,7 +180,7 @@ describe("a named login on a remote backend (#3940)", () => {
 	const present = async (failed: FailedStart) => {
 		useFailedStarts.getState().keep("row", failed);
 		const view = render(
-			<WorkConversationArea><WorkFailedStart row={row} name="review" line={null} /></WorkConversationArea>,
+			<WorkConversationArea rowKey={row.key} sideOpen={false}><WorkFailedStart row={row} name="review" line={null} /></WorkConversationArea>,
 		);
 		click();
 		await screen.findByRole("dialog");

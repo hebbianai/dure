@@ -725,6 +725,13 @@ start can't be told for sure: a terminal restarted through its host
 (`dure hmux rehost`), a Chat started again with Resume, or a start that was tried
 again or waited for an answer about its folder. A deadline starts nothing.
 
+`Model` in `dure runs show` and the `MODEL` column of `dure ls` say which model
+and effort an agent's latest turn ran on, as Claude or Codex recorded them. An
+agent started without `--model` runs its account's default, so read it here
+rather than guess. Where that is not the model the agent is set to, `show` warns
+and the column adds `(set to MODEL)`; `--json` says it as `differs`, in
+`turnModel` and `turnModels`.
+
 ```sh
 dure runs show worker --json
 dure runs open worker --space desk-id --json
@@ -945,8 +952,12 @@ and `set` changes its `--cron`, `--timezone`, `--name` and `--prompt`. It needs
 `schedule.agent_target_v1` on the selected backend; an older backend is refused
 before anything is saved.
 
-An agent started by a schedule hibernates after 30 minutes of confirmed idle,
-keeping its conversation for `dure runtime wake`. `dure ls` and `dure runs list`
+An agent hibernates after one day of confirmed idle, or after 30 minutes if a
+schedule started it (`dure runtime idle` shows the setting and counts the rests and
+wakes of the last seven days; `dure runtime idle set` changes the day). A person's
+agent stays awake while a command still runs in its terminal, while its last turn
+stopped on an error, or as an Antigravity or Cursor terminal. A hibernated agent
+keeps its conversation for `dure runtime wake`. `dure ls` and `dure runs list`
 show it as `resting`, and for how long; in `--json`, `resting.sinceMs` on a
 `dure ls` row, and `liveness: "resting"` with `restingSinceMs` on a Run, which
 read `exited` before. The `state` of a candidate in an ambiguous-name refusal

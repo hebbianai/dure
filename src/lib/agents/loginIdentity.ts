@@ -4,6 +4,7 @@
  * 반영은 캐시 만료로 충분하다(표시용 정보).
  */
 import { useEffect, useState } from "react";
+import { create } from "zustand";
 import { accountLoginIdentity, type AccountLoginIdentity } from "@/lib/ipc";
 import type { Provider } from "@/types";
 
@@ -12,39 +13,70 @@ import type { Provider } from "@/types";
 // 치유하되 그 창을 20초로 제한한다.
 const TTL_MS = 20_000;
 const cache = new Map<string, { at: number; value: AccountLoginIdentity }>();
+/** Per login of this window: which read of it is due, so what shows it reads it
+ * again, and when a sign-in to it last worked here. */
+const useLogins = create<Readonly<Record<string, { due: number; signedInAtMs?: number }>>>()(() => ({}));
 
 function cacheKey(provider: Provider, dir: string | undefined): string {
   return `${provider}|${dir ?? ""}`;
 }
 
+/** Reads a login anew where it is shown: it may have changed outside Dure. */
+export function rereadLoginIdentity(provider: Provider, dir: string | undefined): void {
+  const key = cacheKey(provider, dir);
+  cache.delete(key);
+  useLogins.setState((logins) => ({ [key]: { ...logins[key], due: (logins[key]?.due ?? 0) + 1 } }));
+}
+
+/** A login of this computer by its folder, or one a server keeps, by its
+ * reference there. */
+type SignedInLogin = { provider: Provider; dir?: string; server?: { id: string; referenceId?: string } };
+
+const loginKey = ({ provider, dir, server }: SignedInLogin) =>
+  server ? `${provider}|${JSON.stringify([server.id, server.referenceId])}` : cacheKey(provider, dir);
+
+export function noteLoginSignedIn(login: SignedInLogin): void {
+  const key = loginKey(login);
+  useLogins.setState((logins) => ({ [key]: { due: logins[key]?.due ?? 0, signedInAtMs: Date.now() } }));
+}
+
+/** When a sign-in to the login last worked in this window. */
+export const useLoginSignedInAt = (login: SignedInLogin | undefined): number | undefined =>
+  useLogins((logins) => login && logins[loginKey(login)]?.signedInAtMs);
+
 /** Drops any cached identity for a login that just finished signing in so the
- * next menu or settings view reads the fresh identity immediately. */
+ * next menu or settings view, or one that is open, reads the fresh identity. */
 export function clearLoginIdentityCache(
   provider: Provider,
   dir: string | undefined,
 ): void {
-  cache.delete(cacheKey(provider, dir));
+  rereadLoginIdentity(provider, dir);
+  noteLoginSignedIn({ provider, dir });
 }
 
-/** null = 아직 조회 전(또는 실패). dir 미지정 = 시스템 기본 로그인. */
+/** Null until it is read, when that fails, and without a provider to read.
+ * No `dir` is the provider's default login. */
 export function useLoginIdentity(
-  provider: Provider,
+  provider: Provider | undefined,
   dir: string | undefined,
 ): AccountLoginIdentity | null {
-  const [identity, setIdentity] = useState<AccountLoginIdentity | null>(null);
+  const shown = provider && cacheKey(provider, dir);
+  const due = useLogins((logins) => (shown ? logins[shown]?.due : undefined));
+  const [read, setRead] = useState<{ key: string; value: AccountLoginIdentity }>();
   useEffect(() => {
+    void due;
+    if (!provider) return;
     const key = cacheKey(provider, dir);
     const hit = cache.get(key);
     if (hit && Date.now() - hit.at < TTL_MS) {
-      setIdentity(hit.value);
+      setRead({ key, value: hit.value });
       return;
     }
     let stale = false;
-    setIdentity(null);
     accountLoginIdentity(provider, dir)
       .then((value) => {
         cache.set(key, { at: Date.now(), value });
-        if (!stale) setIdentity(value);
+        if (!stale) setRead({ key, value });
       })
       .catch(() => {
         /* 표시용 — 실패는 조용히 미표시 */
@@ -52,6 +84,7 @@ export function useLoginIdentity(
     return () => {
       stale = true;
     };
-  }, [provider, dir]);
-  return identity;
+  }, [provider, dir, due]);
+  // One being read again stays as it was until then.
+  return read && read.key === shown ? read.value : null;
 }

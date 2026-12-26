@@ -51,7 +51,11 @@ export function startSignIn(
 		? registeredLoginChoice(provider, referenceId)
 		: { name: `${PROVIDERS[provider].label} · ${t("common.default")}` });
 	const server = host?.name || profile;
-	return { action, provider, account: named.name, server, label: chatSignInLabel(provider, named, remote ? server : undefined) };
+	return {
+		action,
+		label: chatSignInLabel(provider, named, remote ? server : undefined),
+		login: { profileId: profile, provider, server, account: named.name },
+	};
 }
 
 /** Only the failed Run's own login can retire its question. A missing
@@ -91,8 +95,11 @@ export async function openStartSignIn(action: Exclude<ChatSignIn, { kind: "backe
 	}
 	const shell = await createHmuxStandaloneShellSession({ commandLine: action.command });
 	const { sessionId, workspaceId } = shell.created;
+	const end = () => hmux.terminateStandalone(sessionId, workspaceId);
 	return {
 		ownerId, sessionId, binding: shell.binding,
-		close: () => hmux.terminateStandalone(sessionId, workspaceId),
+		// A sign-in can take longer to end than one call waits for it. Asked
+		// again, it has ended, or something is wrong.
+		close: () => end().catch(end),
 	};
 }

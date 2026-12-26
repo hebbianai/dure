@@ -279,6 +279,19 @@ fn admission_request(
     )
     .map_err(|_| "managed_recovery_launch_invalid")?
     .ok_or("managed_recovery_exact_resume_unsupported")?;
+    #[cfg(unix)]
+    let recipe = match &intent {
+        ManagedLaunchIntent::ExactResume { conversation_id } => {
+            managed_rehost_recipe::with_session_settings(
+                recipe,
+                provider_id,
+                &provider_state_environment,
+                conversation_id,
+            )
+            .map_err(|_| "managed_recovery_launch_invalid")?
+        }
+        ManagedLaunchIntent::FreshStart => recipe,
+    };
     let replacement = ManagedRehostReplacement::new(
         provider_id,
         permission_mode,
@@ -633,16 +646,30 @@ mod tests {
             );
             let mut environments = composed_claude_environments(&home);
             environments.sort_by_key(serde_json::Value::to_string);
-            environments
+            let command = rehost.replacement().unwrap().rehost().command_template();
+            (environments, command.last().unwrap().clone())
         };
-        assert_eq!(compose("recovery-own", false, &[]), Vec::<serde_json::Value>::new());
+        let project = home.join(".claude/projects/project");
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::write(
+            project.join("conversation-exact.jsonl"),
+            "{\"type\":\"assistant\",\"requestedModel\":\"opus[1m]\",\"effort\":\"low\",\
+             \"message\":{\"model\":\"claude-opus-5-6\",\"content\":\"ok\"}}\n",
+        )
+        .unwrap();
+        let (environments, command) = compose("recovery-own", false, &[]);
+        assert_eq!(environments, Vec::<serde_json::Value>::new());
+        assert!(
+            command.contains(" --model 'opus[1m]' --effort low --resume "),
+            "the conversation goes on with its own model and effort: {command}"
+        );
         let moved = serde_json::json!({ "CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG": "1" });
         assert_eq!(
-            compose("recovery-moved", true, &[]),
+            compose("recovery-moved", true, &[]).0,
             std::slice::from_ref(&moved)
         );
         assert_eq!(
-            compose("recovery-code-mode", false, &["experimental_code_mode"]),
+            compose("recovery-code-mode", false, &["experimental_code_mode"]).0,
             [
                 moved,
                 serde_json::json!({ "CLAUDE_CODE_EXPERIMENTAL_CODE_MODE": "1" }),

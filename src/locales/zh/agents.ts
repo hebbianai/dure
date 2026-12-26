@@ -54,6 +54,7 @@ export const agents: Record<string, string> = {
 	"agents.row.limitReached": "已达上限 · 将于 {time} 重置",
 	"agents.row.unexpectedExit": "意外退出",
 	"agents.row.signInExit": "请重新登录",
+	"agents.row.stoppedAtSignIn": "停在登录界面",
 	"agents.row.asked": "请求：{prompt}",
 	"agents.row.asks": "提问：{question}",
 	"agents.row.asksMore": "另有 {n} 个",

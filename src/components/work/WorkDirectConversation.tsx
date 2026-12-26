@@ -112,7 +112,7 @@ export function WorkDirectConversation({
 	if (!row) return reading ? <WorkConversationWait /> : <PaneEmptyState title={t("work.list.empty")} />;
 	const agent = row.agent;
 	if (row.child) return (
-		<WorkConversationArea>
+		<WorkConversationArea rowKey={row.key} sideOpen={false}>
 			<section className="flex min-w-0 flex-1 flex-col overflow-y-auto">
 				<div className="m-auto w-full max-w-lg py-4"><WorkFailedStart row={row} name={name} line={null} /></div>
 			</section>
@@ -248,7 +248,7 @@ function ConversationArea({ row, name }: { row: WorkRow; name: string }) {
 		openSideTab(row.key, tab);
 	};
 	const openAttention = useMemo(() => {
-		if (!agent || attentionRoute.kind === "none") return undefined;
+		if (!agent || attentionRoute.kind === "none" || (attentionRoute.kind === "terminal" && terminalShown)) return undefined;
 		return (clickedDisplay: AgentDisplayState) => {
 			const route = attentionRouteFor(clickedDisplay);
 			if (route.kind === "work_card") {
@@ -265,7 +265,7 @@ function ConversationArea({ row, name }: { row: WorkRow; name: string }) {
 		};
 	}, [
 		agent,
-		attentionRoute.kind,
+		attentionRoute.kind, terminalShown,
 		attentionRouteFor,
 		requestInSide,
 		answerInTerminal,
@@ -285,7 +285,7 @@ function ConversationArea({ row, name }: { row: WorkRow; name: string }) {
 		[agent, openFilePreview, row.key],
 	);
 	return (
-		<WorkConversationArea openWork={openAttention} openTerminal={openOwnTerminal}>
+		<WorkConversationArea rowKey={row.key} sideOpen={!!agent && !!side?.open} dialog={dialog} openWork={openAttention} openTerminal={openOwnTerminal}>
 			{agent && <WorkConversationFollow key={agent.id} agent={agent} />}
 			<section
 				data-work-agent={agent?.id}
@@ -436,7 +436,7 @@ function AgentWork({
 		? () => void openAgentSessionWindow(agent.id, name, paneOwnerId)
 		: undefined;
 	return (
-		<WorkConversationArea>
+		<WorkConversationArea rowKey={row.key} sideOpen={!!side?.open}>
 			<WorkConversationFollow key={agent.id} agent={agent} />
 			<section
 				ref={sectionRef}
@@ -456,6 +456,7 @@ function AgentWork({
 				<WorkBackgroundWork agent={agent} />
 				<WorkConversation
 					agent={agent}
+					firstMessage={row.agent && { profile: row.agent.profile, name }}
 					paneId={pane?.panelId}
 					onOpenLargeWindow={openLargeWindow}
 					forceTerminal={terminalOpen}

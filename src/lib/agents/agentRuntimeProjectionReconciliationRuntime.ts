@@ -6,7 +6,7 @@ import {
 	isExitedHmuxSession,
 } from "@/lib/agents/agentRuntimeLiveness";
 import { agentRuntimePresentationOwnerKey } from "@/lib/agents/agentRuntimePresentationOwner";
-import { agentRuntimeTransitionRoute } from "@/lib/agents/agentRuntimeProfileSwitch";
+import { agentRuntimeTransitionRoute, resolveAgentRuntimeProjectionProject } from "@/lib/agents/agentRuntimeProfileSwitch";
 import {
 	type AgentRuntimeProjectionInspectionSourceV1,
 	inspectAgentRuntimeProjection,
@@ -248,12 +248,14 @@ function liveWorkspaceSessionIds(
 function assertCurrentProjectionTarget(
 	snapshot: StoreSnapshot,
 	source: ProjectionSource,
-	projection: Pick<DureAgentRuntimeInspectResultV1, "routeAuthority">,
+	projection: Extract<DureAgentRuntimeInspectResultV1, { state: "stable" | "unmanaged" }>,
 ): void {
 	const agent = targetAgent(snapshot, source);
-	const project = snapshot.projects.find(
-		(candidate) => candidate.id === agent?.projectId,
-	);
+	const project = snapshot.projects.find((candidate) => candidate.id === agent?.projectId) ??
+		(agent && projection.state === "stable" && projection.projectionContext
+			? resolveAgentRuntimeProjectionProject(agent, snapshot.projects, projection.projectionContext,
+				projection.routeAuthority, snapshot.sshHosts)
+			: undefined);
 	if (
 		!agent ||
 		!project ||
