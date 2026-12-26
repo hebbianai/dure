@@ -724,7 +724,7 @@ where
 
     /// The service that commits provider events and announces each change,
     /// including a session the backend ends in a stopped provider's place.
-    pub(crate) fn service(&self) -> &AgentConversationService<S> {
+    pub(crate) fn service(&self) -> &Arc<AgentConversationService<S>> {
         &self.service
     }
 

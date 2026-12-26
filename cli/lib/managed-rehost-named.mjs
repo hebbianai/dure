@@ -1,3 +1,4 @@
+import { CLOUD_NOT_RESUMABLE } from "./run-launch.mjs";
 import { agentDisplayName, loadSessionClientProjection } from "./client-registry.mjs";
 import { withAgentId } from "./run-reference.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
@@ -256,6 +257,10 @@ export async function collectManagedRehostNamed({
       expectedRevision: expectedSourceRevision, expectedOperationId, requestId,
       resolveBackend: async () => backend, requestBackend,
     });
+    if (report.error?.remoteCode === "cloud_not_resumable") {
+      return { ok: false, state: "refused", agentId: prepared.agentId,
+        error: { ...report.error, message: CLOUD_NOT_RESUMABLE } };
+    }
     // The restart's own target did not start: the backend parked it again.
     if (report.error?.remoteCode === "agent_runtime_repair_required") {
       return parkedRestart(prepared, report.error, { backend, requestBackend, command, run, conversationId });

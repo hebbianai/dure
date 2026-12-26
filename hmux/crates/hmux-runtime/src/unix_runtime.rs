@@ -2424,7 +2424,7 @@ fn run_host(mut packet: HostLaunchPacket) -> Result<()> {
         command.env(key, value);
     }
     apply_provider_state_environment(&mut command, &packet.provider_state_environment);
-    let declined_prompts = first_run_prompt::declined(
+    let declined_prompts = provider_start::declined(
         &packet.provider_id,
         packet.conversation_identity.is_some() || packet.presentation_source.is_some(),
         &packet.provider_state_environment,
@@ -2627,17 +2627,21 @@ fn run_host(mut packet: HostLaunchPacket) -> Result<()> {
             ends_turn: dure_provider_hooks::program_status::ends_turn,
         },
     )?;
-    if declined_prompts.is_empty()
-        && first_run_prompt::unanswered(
-            &packet.provider_id,
-            &packet.first_run_prompts,
-            &packet.provider_state_environment,
-        )
-    {
-        session_host.expect_first_run_prompt(
-            &fence,
-            hmux_host::terminal_replay::FirstRunPromptEnd::ProgramStatus,
-        )?;
+    if let Some(start) = provider_start::expected(
+        &provider_start::Launch {
+            provider_id: &packet.provider_id,
+            program: &packet.provider_program,
+            arguments: &packet.provider_args,
+            provider_state: &packet.provider_state_environment,
+            first_run_prompts: if declined_prompts.is_empty() {
+                &packet.first_run_prompts
+            } else {
+                &[]
+            },
+        },
+        true,
+    ) {
+        session_host.expect_start(&fence, start)?;
     }
 
     let provider_wake = Arc::new(ProviderWake::default());

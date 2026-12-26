@@ -119,6 +119,8 @@ export function attentionNoticeText(notice: AttentionNotice): string {
       return t("chat.attention.dialog");
     case "code_mode":
       return t("chat.attention.codeMode");
+    case "start_held":
+      return t("chat.attention.startHeld");
     case "asking":
       return t("chat.attention.asking");
   }
