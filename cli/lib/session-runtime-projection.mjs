@@ -107,7 +107,7 @@ export function settledStopReason(state) {
     : undefined;
 }
 
-const INPUT_REASONS = new Set(["terminal_dialog", "held_prompts", "first_run_prompt"]);
+const INPUT_REASONS = new Set(["terminal_dialog", "held_prompts", "first_run_prompt", "start_held"]);
 const PROGRAM_STATUS_STATES = new Set(["idle", "working", "blocked", "done", "error"]);
 const PROGRAM_STATUS_BLOCKED_KINDS = new Set(["permission", "question", "auth"]);
 const PROGRAM_STATUS_APP = /^[A-Za-z0-9_.+-]{1,32}$/;

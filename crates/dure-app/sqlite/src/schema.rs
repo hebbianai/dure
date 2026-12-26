@@ -2181,6 +2181,10 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     CREATE_CLIENT_VIEW_WRITE_RECEIPTS,
     CREATE_AGENT_SPAWN_EVENTS,
     CREATE_AGENT_SPAWN_RECEIPTS,
+    crate::agent_spawn::ADD_PLANNED_AGENT_ID,
+    crate::agent_spawn::ADD_PLANNED_AGENT_NAME,
+    crate::agent_spawn::CREATE_PLANNED_AGENT_ID_INDEX,
+    crate::agent_spawn::CREATE_PLANNED_AGENT_NAME_INDEX,
     CREATE_AGENT_DISPATCH_STOPS,
     CREATE_AGENT_DISPATCH_STOPS_ACTIVE_AGENT_INDEX,
     CREATE_AGENT_DISPATCH_STOPS_ACTIVE_SPAWN_INDEX,
@@ -4080,6 +4084,35 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                     99,
                     &statements,
                     "migrate_v98_to_v99",
+                )
+                .await?;
+            }
+            99 => {
+                // A Run is looked up by its Agent or name through an index,
+                // where every Run's JSON was read (#4218). A column a store
+                // already has is not added twice.
+                let mut statements = Vec::new();
+                for (column, statement) in [
+                    ("planned_agent_id", crate::agent_spawn::ADD_PLANNED_AGENT_ID),
+                    (
+                        "planned_agent_name",
+                        crate::agent_spawn::ADD_PLANNED_AGENT_NAME,
+                    ),
+                ] {
+                    if !table_column_exists(pool, "agent_spawn_receipts", column).await? {
+                        statements.push(statement);
+                    }
+                }
+                statements.push(crate::agent_spawn::CREATE_PLANNED_AGENT_ID_INDEX);
+                statements.push(crate::agent_spawn::CREATE_PLANNED_AGENT_NAME_INDEX);
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    99,
+                    100,
+                    &statements,
+                    "migrate_v99_to_v100",
                 )
                 .await?;
             }

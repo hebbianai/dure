@@ -314,6 +314,12 @@ async fn check_alert_reply(
 }
 
 impl PhoneHubService {
+    pub(crate) async fn personal_route_wake(
+        &self,
+    ) -> Result<Arc<tokio::sync::Notify>, BackendDispatchError> {
+        Ok(self.personal().await?.0.route_wake())
+    }
+
     /// The personal workspace of this hosting, and whether turning it off
     /// is still to be kept.
     async fn personal(&self) -> Result<(Arc<PersonalWorkspace>, bool), BackendDispatchError> {

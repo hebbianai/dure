@@ -434,6 +434,7 @@ impl Watched {
 async fn a_sign_out_recovery_is_moving_reads_switching_and_raises_no_alert() {
     let mut watched = Watched::new().await;
     watched.hosts.add("r", RECOVERING).await;
+    watched.hosts.converse("r").await;
     watched.hosts.show("r", signed_out("attention-1"));
     let mut live = watched.reader().await;
     watched.pass_of(&mut [&mut live]).await;

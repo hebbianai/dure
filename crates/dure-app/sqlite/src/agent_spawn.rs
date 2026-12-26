@@ -23,6 +23,43 @@ use crate::session_checkout::commit_or_rollback;
 pub(crate) const ADD_LAUNCH_FEATURES: &str =
     "ALTER TABLE agent_spawn_events ADD COLUMN launch_features_json TEXT";
 
+/// The Agent and the name each Run was planned with, as columns an index can
+/// hold: a lookup by either would otherwise read every Run's JSON. Virtual, so
+/// the JSON stays the only copy. A row whose JSON is not valid has none.
+pub(crate) const ADD_PLANNED_AGENT_ID: &str = r#"
+ALTER TABLE agent_spawn_receipts ADD COLUMN planned_agent_id TEXT
+GENERATED ALWAYS AS (
+    CASE WHEN json_valid(receipt_json)
+        THEN json_extract(receipt_json, '$.plan.agentId')
+    END
+) VIRTUAL
+"#;
+pub(crate) const ADD_PLANNED_AGENT_NAME: &str = r#"
+ALTER TABLE agent_spawn_receipts ADD COLUMN planned_agent_name TEXT
+GENERATED ALWAYS AS (
+    CASE WHEN json_valid(receipt_json)
+        THEN json_extract(receipt_json, '$.plan.request.agentName')
+    END
+) VIRTUAL
+"#;
+pub(crate) const CREATE_PLANNED_AGENT_ID_INDEX: &str = "CREATE INDEX IF NOT EXISTS \
+    agent_spawn_receipts_planned_agent_id ON agent_spawn_receipts(planned_agent_id)";
+pub(crate) const CREATE_PLANNED_AGENT_NAME_INDEX: &str = "CREATE INDEX IF NOT EXISTS \
+    agent_spawn_receipts_planned_agent_name ON agent_spawn_receipts(planned_agent_name)";
+
+/// The Runs whose operation ID (`?2`), Agent ID (a JSON array, `?3`) or name
+/// (`?2` or `?4`) a selector equals, each found through its index.
+pub(crate) const SELECTED_RECEIPTS: &str = r#"SELECT operation_id FROM agent_spawn_receipts
+    WHERE (?1 IS NULL OR operation_id > ?1) AND operation_id IN (
+        SELECT ?2
+        UNION SELECT operation_id FROM agent_spawn_receipts
+            INDEXED BY agent_spawn_receipts_planned_agent_id
+            WHERE planned_agent_id IN (SELECT value FROM json_each(?3))
+        UNION SELECT operation_id FROM agent_spawn_receipts
+            INDEXED BY agent_spawn_receipts_planned_agent_name
+            WHERE planned_agent_name IN (?2, ?4))
+    ORDER BY operation_id LIMIT 65"#;
+
 /// Plans a Run. Like every journal append, it waits out a write lock held past
 /// the busy timeout on the store's retry schedule; only the start is retried,
 /// so `admit` still runs at most once.
@@ -169,24 +206,27 @@ pub(crate) async fn list_receipts(
         .map_err(|error| map_sqlx("list_agent_spawn_receipts", error))?;
     begin_read(&mut connection, "list_agent_spawn_receipts").await?;
     let result = async {
-        let called = match selector {
-            Some(selector) => {
-                crate::agent_names::agents_called_on(&mut connection, selector).await?
-            }
-            None => Vec::new(),
-        };
-        let ids: Vec<String> = sqlx::query_scalar(
+        let ids: Vec<String> = if let Some(selector) = selector {
+            let mut agents =
+                crate::agent_names::agents_called_on(&mut connection, selector).await?;
+            agents.push(selector.to_owned());
+            sqlx::query_scalar(SELECTED_RECEIPTS)
+                .bind(after.map(OperationIdV1::as_str))
+                .bind(selector)
+                .bind(serde_json::json!(agents).to_string())
+                .bind(selector.to_lowercase())
+                .fetch_all(&mut *connection)
+                .await
+        } else {
+            sqlx::query_scalar(
             r#"SELECT operation_id FROM agent_spawn_receipts
                WHERE (?1 IS NULL OR operation_id > ?1)
-                 AND (?2 IS NULL OR operation_id = ?2 OR json_extract(receipt_json, '$.plan.agentId') = ?2
-                      OR json_extract(receipt_json, '$.plan.request.agentName') IN (?2, ?6)
-                      OR json_extract(receipt_json, '$.plan.agentId') IN (SELECT value FROM json_each(?7)))
-                 AND (?3 IS NULL OR (json_extract(receipt_json, '$.plan.request.parent.sessionId') = ?3
-                      AND json_extract(receipt_json, '$.plan.request.parent.workspaceId') = ?4))
-                 AND (?5 IS NULL OR json_extract(receipt_json, '$.plan.request.parentAgent.agentId') = ?5
+                 AND (?2 IS NULL OR (json_extract(receipt_json, '$.plan.request.parent.sessionId') = ?2
+                      AND json_extract(receipt_json, '$.plan.request.parent.workspaceId') = ?3))
+                 AND (?4 IS NULL OR json_extract(receipt_json, '$.plan.request.parentAgent.agentId') = ?4
                       OR (json_extract(receipt_json, '$.plan.request.parentAgent.agentId') IS NULL
                           AND json_extract(receipt_json, '$.plan.request.parent.sessionId') IS NOT NULL
-                          AND ?5 = (SELECT CASE COUNT(*) WHEN 1 THEN MIN(history.agent_id) END
+                          AND ?4 = (SELECT CASE COUNT(*) WHEN 1 THEN MIN(history.agent_id) END
                                     FROM agent_runtime_session_history AS history
                                     WHERE history.session_id = json_extract(receipt_json, '$.plan.request.parent.sessionId')
                                       AND history.runtime_workspace_id = json_extract(receipt_json, '$.plan.request.parent.workspaceId')
@@ -194,13 +234,11 @@ pub(crate) async fn list_receipts(
                ORDER BY operation_id LIMIT 65"#,
         )
         .bind(after.map(OperationIdV1::as_str))
-        .bind(selector)
         .bind(parent.map(|parent| parent.session_id.as_str()))
         .bind(parent.map(|parent| parent.workspace_id.as_str()))
         .bind(parent_agent)
-        .bind(selector.map(str::to_lowercase))
-        .bind(serde_json::json!(called).to_string())
         .fetch_all(&mut *connection).await
+        }
         .map_err(|error| map_sqlx("list_agent_spawn_receipts", error))?;
         let mut receipts = Vec::with_capacity(ids.len());
         for id in ids {
