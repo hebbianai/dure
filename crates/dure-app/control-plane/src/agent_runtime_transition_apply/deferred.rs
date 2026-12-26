@@ -238,8 +238,11 @@ pub(crate) async fn hibernate_locked(
     // restarts the Agent, so the restart an update asks for is that one and
     // not a second: the answer is what the Agent runs on now. A sleep finds
     // the revision it named gone and is refused as for any other change.
-    if at_rest::try_locked(state, &body.agent_id, at_rest::Look::AtRest).await
-        == at_rest::Tried::Applied
+    // The start of an ended session never takes one that runs, so there the
+    // change goes on waiting.
+    if body.ended_conversation.is_none()
+        && at_rest::try_locked(state, &body.agent_id, at_rest::Look::AtRest).await
+            == at_rest::Tried::Applied
         && body.wake_after_stop
     {
         return inspect_projection_locked(state, body.agent_id)

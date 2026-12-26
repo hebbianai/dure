@@ -32,7 +32,12 @@ const STABLE = {
 };
 
 function dependencies(
-	responses: { inspect?: unknown; hibernate?: unknown; wake?: unknown } = {},
+	responses: {
+		inspect?: unknown;
+		hibernate?: unknown;
+		wake?: unknown;
+		snapshot?: ReturnType<ManagedClosedLineageWakeDependencies["snapshot"]>;
+	} = {},
 ) {
 	const client = {
 		inspect: vi.fn().mockResolvedValue(responses.inspect ?? STABLE),
@@ -55,6 +60,7 @@ function dependencies(
 		snapshot: () => ({
 			agents: [agentFixture({ runtimeBinding: managedBindingFixture() })],
 			projects: [project],
+			...responses.snapshot,
 		}),
 		client: () => client as never,
 		project: project_,
@@ -169,7 +175,38 @@ describe("closed managed source lineage", () => {
 		},
 	);
 
-	describe("a Session whose conversation the backend has not recorded", () => {
+	it("wakes a Session on this computer whose conversation the backend has not recorded", async () => {
+		const { deps, client } = dependencies({
+			inspect: { ...STABLE, providerConversationRef: null },
+		});
+		await wakeClosedManagedLineage("agent-1", "conversation-1", FAILED, deps);
+		expect(client.hibernate).toHaveBeenCalledExactlyOnceWith({
+			agentId: "agent-1",
+			expectedSourceRevision: 3,
+			routeAuthority,
+		});
+		expect(client.wake).toHaveBeenCalledOnce();
+	});
+
+	describe("an SSH Session whose conversation the backend has not recorded", () => {
+		const snapshot = {
+			agents: [
+				agentFixture({
+					runtimeBinding: {
+						schemaVersion: 1,
+						runtime: "hmux_managed_v1",
+						source: "ssh",
+						hostId: "host-1",
+						sessionId: FAILED,
+						workspaceId: "workspace-1",
+						createIdempotencyKey: "create-1",
+						commandBridgeNonce: "bridge-1",
+						backendProfileId: "profile-1",
+					},
+				}),
+			],
+			projects: [{ ...project, kind: "ssh" as const, sshHostId: "host-1" }],
+		};
 		const unrecorded = { ...STABLE, providerConversationRef: null };
 		const started = { state: "stable", sessionId: "session-2" };
 
@@ -181,7 +218,7 @@ describe("closed managed source lineage", () => {
 				deps,
 				client,
 				project: projectRuntime,
-			} = dependencies({ inspect: unrecorded, hibernate: started });
+			} = dependencies({ inspect: unrecorded, hibernate: started, snapshot });
 			await expect(
 				wakeClosedManagedLineage("agent-1", conversationId, FAILED, deps),
 			).resolves.toBe(started);
@@ -204,7 +241,7 @@ describe("closed managed source lineage", () => {
 				deps,
 				client,
 				project: projectRuntime,
-			} = dependencies({ inspect: unrecorded });
+			} = dependencies({ inspect: unrecorded, snapshot });
 			client.hibernate.mockRejectedValue(
 				new DureBackendRequestError(
 					"backend_transport_capability_missing",

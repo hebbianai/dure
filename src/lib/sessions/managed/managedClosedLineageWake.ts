@@ -92,7 +92,9 @@ export async function wakeClosedManagedLineage(
 			dependencies.project(agentId, source);
 			return source;
 		}
-		if (observed === null) {
+		// An Agent on this computer may still run here: hibernating it takes
+		// the conversation from its Host, as before.
+		if (observed === null && agent.runtimeBinding?.source === "ssh") {
 			const started = await client
 				.hibernate({
 					agentId,

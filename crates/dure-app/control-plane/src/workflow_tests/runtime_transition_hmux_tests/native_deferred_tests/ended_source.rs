@@ -288,6 +288,33 @@ async fn runtime_ended_source_keeps_the_conversation_the_backend_knows() {
         assert_untouched(&state, &agent_id, Some(CONVERSATION)).await;
     }
 
+    // What only its Host's record of the exit names counts the same.
+    let unrecorded = AgentIdV1::new("unrecorded-ended-agent").unwrap();
+    let source = launch_conversation(
+        &state,
+        &hmux,
+        "unrecorded-ended-source",
+        Some("host-conversation"),
+    )
+    .await;
+    bind_source_conversation(&state, &unrecorded, &source, None).await;
+    end_session(&hmux, &source).await;
+    for (attempt, conversation) in [
+        ("host-fresh", Value::Null),
+        ("host-other", json!("another")),
+    ] {
+        let refused = call(
+            &state,
+            "hibernate",
+            attempt,
+            start_ended(&unrecorded, conversation),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(refused.code, "agent_runtime_provider_conversation_stale");
+        assert_untouched(&state, &unrecorded, None).await;
+    }
+
     // Nor does another Agent get it.
     let other = ended_without_conversation(&state, &hmux, "other-ended-agent").await;
     let refused = call(
@@ -300,7 +327,7 @@ async fn runtime_ended_source_keeps_the_conversation_the_backend_knows() {
     .unwrap_err();
     assert_eq!(refused.code, "agent_runtime_transition_conflict");
     assert_untouched(&state, &other, None).await;
-    assert_eq!(hmux.requests().len(), 2, "nothing was started");
+    assert_eq!(hmux.requests().len(), 3, "nothing was started");
 
     let started = call(
         &state,

@@ -1019,13 +1019,14 @@ async fn admit_ended_conversation(
         return Ok((authority, AgentProviderConversationPlanV1::fresh()));
     };
     if known.is_none()
-        && state
-            .store
-            .agents_recorded_on_conversation(&source.provider_id, conversation)
-            .await
-            .map_err(store_error)?
-            .iter()
-            .any(|agent| *agent != source.agent_id)
+        && crate::agent_runtime_conversation_lookup::agents_on(
+            state,
+            &source.provider_id,
+            conversation,
+        )
+        .await?
+        .iter()
+        .any(|holder| holder.agent_id != source.agent_id)
     {
         return Err(crate::BackendDispatchError::terminal(
             "agent_runtime_transition_conflict",
