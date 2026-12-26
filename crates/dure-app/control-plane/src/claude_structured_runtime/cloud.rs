@@ -26,6 +26,7 @@ mod cli;
 mod github;
 mod monitor;
 
+pub(crate) use cli::valid_session;
 use monitor::{Monitor, Watch};
 type Journal = ProviderTimelineJournal<SqliteDomainStore>;
 

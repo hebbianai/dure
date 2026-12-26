@@ -37,6 +37,11 @@ function validPlaceId(id) {
   return typeof id === "string" && /^[a-zA-Z0-9][a-zA-Z0-9_~-]{0,255}$/.test(id);
 }
 
+// The shipped cloud adapters that can attach to a retained conversation.
+export function canResumeCloud(providerId) {
+  return providerId === "codex" || providerId === "claude";
+}
+
 export function validCloudEnvironment(providerId, id) {
   if (providerId === "antigravity") return validPlaceId(id);
   return providerId === "codex" && validPlaceId(id) &&

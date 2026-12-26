@@ -1055,22 +1055,12 @@ where
         source: &AgentInteractionBindingV1,
     ) -> Result<AgentInteractionBindingV1, Error> {
         let published = self.current_owned_binding(source).await?;
-        let source = &published;
-        self.conversation_service
-            .replace_runtime(&AgentRuntimeReplacementV1 {
-                schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
-                interaction_session_id: source.interaction_session_id.clone(),
-                expected_binding_revision: source.binding_revision,
-                source: source.runtime.clone(),
-                source_execution_profile: source.execution_profile.clone(),
-                target: failed_binding_recovery_runtime(source),
-                target_execution_profile: source.execution_profile.clone(),
-                provider_conversation_ref: source.provider_conversation_ref.clone(),
-                replaced_at_ms: now_ms()?.max(source.updated_at_ms),
-                target_provider_id: None,
-            })
-            .await
-            .map_err(|_| unavailable())
+        rotate_binding(
+            &self.conversation_service,
+            &published,
+            failed_binding_recovery_runtime(&published),
+        )
+        .await
     }
 
     /// Attachment may allocate the exact conversation before a later operation
@@ -1824,6 +1814,28 @@ pub(crate) fn safe_token(value: &str) -> bool {
 
 fn digest(value: &str) -> String {
     format!("{:x}", Sha256::digest(value.as_bytes()))
+}
+
+async fn rotate_binding<S: AgentTimelineStore + 'static>(
+    service: &AgentConversationService<S>,
+    source: &AgentInteractionBindingV1,
+    target: AgentProviderRuntimeFenceV1,
+) -> Result<AgentInteractionBindingV1, Error> {
+    service
+        .replace_runtime(&AgentRuntimeReplacementV1 {
+            schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
+            interaction_session_id: source.interaction_session_id.clone(),
+            expected_binding_revision: source.binding_revision,
+            source: source.runtime.clone(),
+            source_execution_profile: source.execution_profile.clone(),
+            target,
+            target_execution_profile: source.execution_profile.clone(),
+            provider_conversation_ref: source.provider_conversation_ref.clone(),
+            replaced_at_ms: now_ms()?.max(source.updated_at_ms),
+            target_provider_id: None,
+        })
+        .await
+        .map_err(|_| unavailable())
 }
 
 fn now_ms() -> Result<i64, Error> {
