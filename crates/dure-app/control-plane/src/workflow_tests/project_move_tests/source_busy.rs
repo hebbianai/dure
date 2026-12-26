@@ -1111,6 +1111,50 @@ async fn an_idle_hibernation_takes_no_agent_whose_records_cannot_be_read() {
     assert!(active_switch(&state).await.is_some());
 }
 
+/// An adopted session's account can lack its generation (#3928). Its records
+/// are those of the folder registered for that account.
+#[tokio::test]
+async fn the_records_of_an_account_without_a_generation_can_be_read() {
+    use agent_runtime_transition_apply::source_background_work::work_records_readable;
+    use std::os::unix::fs::PermissionsExt as _;
+    let (root, _destination, state, _launcher) = setup_provider(Vec::new(), "claude").await;
+    let agent_id = AgentIdV1::new("coordinator-1").unwrap();
+    let mut source = state
+        .store
+        .agent_runtime_selection(&agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let accounts = root.path().join("accounts");
+    let folder = accounts.join("claude-adopted");
+    fs::create_dir_all(&folder).unwrap();
+    for private in [&accounts, &folder] {
+        fs::set_permissions(private, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let registration = provider_credential_profile::RegisterProviderCredentialProfileBodyV1 {
+        schema_version: 1,
+        provider_id: "claude".into(),
+        reference_id: "adopted".into(),
+        profile_directory_name: "claude-adopted".into(),
+    };
+    state
+        .credential_profiles
+        .register(registration)
+        .await
+        .unwrap();
+    source.execution_profile = AgentExecutionProfileV1::CredentialReference {
+        reference_id: "adopted".into(),
+        credential_generation: None,
+    };
+    assert!(!work_records_readable(&state, &source, CONVERSATION).await);
+    fs::rename(
+        root.path().join(".claude/projects"),
+        folder.join("projects"),
+    )
+    .unwrap();
+    assert!(work_records_readable(&state, &source, CONVERSATION).await);
+}
+
 /// A child's result wakes only an agent that has an inbox (#3928), so one
 /// without stays awake while a child of its may still report.
 #[tokio::test]
