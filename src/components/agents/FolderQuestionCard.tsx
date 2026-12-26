@@ -317,7 +317,8 @@ export function FolderQuestionCorner({
 }) {
 	const { places } = useQuestionPlaces();
 	const [answers, setAnswers] = useState<Readonly<Record<string, AnswerProgress>>>({});
-	const placeOf = ({ server, agentId }: FolderQuestion) => places.get(placeKey(server ?? "local", agentId));
+	const placeOf = ({ server, agentId }: FolderQuestion) =>
+		agentId ? places.get(placeKey(server ?? "local", agentId)) : undefined;
 	const first = waiting.find((question) => !placeOf(question));
 	const card = (question: FolderQuestion) => {
 		const key = `${question.server ?? ""} ${question.operationId} ${question.folder}`;
