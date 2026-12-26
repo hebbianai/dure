@@ -90,9 +90,10 @@ export interface ReferenceAwarePersistStorage<S extends Record<string, unknown>>
 
 /**
  * Reads a store again from storage without dropping what this window changed
- * and has not saved yet: that is saved first, merged with what is stored. A
- * change made while one is being saved is saved too; one that cannot be saved
- * is left. `rehydrate` starts in the same step as the last look for one.
+ * and has not saved yet: that is saved first, merged with what is stored, and
+ * so is a change made while that was being saved. The saving ends when nothing
+ * waits any more or a round saved nothing; a save that fails ends it without a
+ * read. `rehydrate` starts in the same step as the last look for a change.
  */
 export async function rehydrateFromDurableStorage(
 	storage: {

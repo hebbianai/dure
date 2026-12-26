@@ -7,6 +7,7 @@ import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import { track } from "@/lib/ipc/telemetry";
 import { followDurableStore } from "@/lib/persistence/followDurableStore";
+import { rehydrateFromDurableStorage } from "@/lib/persistence/persistStorage";
 import { createHiddenPaneStorage } from "@/lib/workspace/pane/hiddenPaneStorage";
 
 /** 원래 자리 복원 힌트.
@@ -144,9 +145,14 @@ export const useHiddenPanes = create<HiddenPanesStore>()(
 	),
 );
 
-followDurableStore(STORAGE_KEY, storage, () =>
-	useHiddenPanes.persist.rehydrate(),
-);
+/** Keeps this window's hidden agent panes in step with what the other windows
+ *  hide and bring back, until the returned function is called. */
+export const followHiddenPanesOfOtherWindows = (): (() => void) =>
+	followDurableStore(STORAGE_KEY, () =>
+		rehydrateFromDurableStorage(storage, STORAGE_KEY, () =>
+			useHiddenPanes.persist.rehydrate(),
+		),
+	).stop;
 
 export function markPaneHidden(
 	agentId: string,

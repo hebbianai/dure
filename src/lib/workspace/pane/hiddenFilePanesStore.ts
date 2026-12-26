@@ -6,6 +6,7 @@ import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import { type FileTarget, fileTargetFromParams } from "@/lib/files/fileTarget";
 import { followDurableStore } from "@/lib/persistence/followDurableStore";
+import { rehydrateFromDurableStorage } from "@/lib/persistence/persistStorage";
 import { createHiddenPaneStorage } from "@/lib/workspace/pane/hiddenPaneStorage";
 import {
 	type HiddenPaneAnchor,
@@ -114,9 +115,14 @@ export const useHiddenFilePanes = create<HiddenFilePanesStore>()(
 	),
 );
 
-followDurableStore(STORAGE_KEY, storage, () =>
-	useHiddenFilePanes.persist.rehydrate(),
-);
+/** Keeps this window's hidden file panes in step with what the other windows
+ *  hide and bring back, until the returned function is called. */
+export const followHiddenFilePanesOfOtherWindows = (): (() => void) =>
+	followDurableStore(STORAGE_KEY, () =>
+		rehydrateFromDurableStorage(storage, STORAGE_KEY, () =>
+			useHiddenFilePanes.persist.rehydrate(),
+		),
+	).stop;
 
 export function markFilePaneHidden(
 	panelId: string,

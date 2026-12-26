@@ -18,6 +18,7 @@ import {
 } from "@/lib/persistence/persistedAppStateConvergence";
 import {
 	createReferenceAwareLocalStorage,
+	rehydrateFromDurableStorage,
 	removeRetiredInteractionInboxProjection,
 	type ReferenceAwarePersistStorage,
 } from "@/lib/persistence/persistStorage";
@@ -2539,5 +2540,49 @@ describe("convergeDurableRecord", () => {
 		const merged = convergeDurableRecord({}, {}, stored) as Record<string, unknown>;
 		expect(Object.entries(merged)).toEqual([["__proto__", record]]);
 		expect(Object.getPrototypeOf(merged)).toBe(Object.prototype);
+	});
+});
+
+describe("rehydrateFromDurableStorage", () => {
+	/** What a read-again does, in order. `pendingIds` answer "is a change of this
+	 *  window still on its way", none left meaning no. */
+	function reading(pendingIds: number[], merge: () => Promise<void> = async () => {}) {
+		const steps: string[] = [];
+		const done = rehydrateFromDurableStorage(
+			{
+				reconcile: async () => {
+					steps.push("merge");
+					await merge();
+				},
+				pendingProjectionId: () => pendingIds.shift() ?? null,
+			},
+			"store",
+			() => steps.push("read"),
+		);
+		return { steps, done };
+	}
+
+	it("saves what this window changed, then reads", async () => {
+		const { steps, done } = reading([]);
+		await done;
+		expect(steps).toEqual(["merge", "read"]);
+	});
+
+	it("saves again what this window changed while that was saved, and only then reads", async () => {
+		const { steps, done } = reading([7]);
+		await done;
+		expect(steps).toEqual(["merge", "merge", "read"]);
+	});
+
+	it("stops saving, and reads, when a round saved nothing", async () => {
+		const { steps, done } = reading([7, 7, 7, 7]);
+		await done;
+		expect(steps).toEqual(["merge", "merge", "read"]);
+	});
+
+	it("reads nothing when the save fails, so this window keeps its change", async () => {
+		const { steps, done } = reading([], () => Promise.reject(new Error("no turn")));
+		await expect(done).rejects.toThrow("no turn");
+		expect(steps).toEqual(["merge"]);
 	});
 });

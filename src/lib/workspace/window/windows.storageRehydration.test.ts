@@ -14,6 +14,8 @@ vi.mock("@tauri-apps/api/webviewWindow", () => ({
 	getCurrentWebviewWindow: () => ({ label: "main" }),
 }));
 
+import { useHiddenFilePanes } from "@/lib/workspace/pane/hiddenFilePanesStore";
+import { useHiddenPanes } from "@/lib/workspace/pane/hiddenPanesStore";
 import { startWindowSync } from "@/lib/workspace/window/windows";
 import { DURABLE_APP_STORE_NAME, durableAppStorage, useStore } from "@/store";
 
@@ -67,5 +69,29 @@ describe("window durable-store synchronization", () => {
 			reconcile.mockRestore();
 			rehydrate.mockRestore();
 		}
+	});
+
+	it.each([
+		["agent-ide-hidden-panes", useHiddenPanes],
+		["agent-ide-hidden-file-panes", useHiddenFilePanes],
+	])("reads %s again when another window saved it, until the sync stops", async (key, store) => {
+		const rehydrate = vi.spyOn(store.persist, "rehydrate");
+		const savedByAnotherWindow = () =>
+			window.dispatchEvent(new StorageEvent("storage", { key }));
+		const stop = startWindowSync();
+		try {
+			// Once when it starts to listen.
+			await vi.waitFor(() => expect(rehydrate).toHaveBeenCalledOnce());
+			rehydrate.mockClear();
+			savedByAnotherWindow();
+			await vi.waitFor(() => expect(rehydrate).toHaveBeenCalledOnce());
+		} finally {
+			stop();
+		}
+		rehydrate.mockClear();
+		savedByAnotherWindow();
+		await new Promise((resolve) => setTimeout(resolve, 20));
+		expect(rehydrate).not.toHaveBeenCalled();
+		rehydrate.mockRestore();
 	});
 });

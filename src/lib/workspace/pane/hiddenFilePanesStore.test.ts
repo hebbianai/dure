@@ -1,7 +1,26 @@
 // @vitest-environment jsdom
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+/** The app's notices between windows: what this one told, and what listens. */
+const app = vi.hoisted(() => ({
+	told: [] as unknown[],
+	listeners: new Set<(event: { payload: unknown }) => void>(),
+}));
+vi.mock("@/lib/platform/tauriBridge", () => ({
+	emitWhenReady: async (_event: string, payload: unknown) => {
+		app.told.push(payload);
+	},
+	listenWhenReady: async (
+		_event: string,
+		listener: (event: { payload: unknown }) => void,
+	) => {
+		app.listeners.add(listener);
+		return () => app.listeners.delete(listener);
+	},
+}));
+
 import {
 	clearFilePaneHidden,
+	followHiddenFilePanesOfOtherWindows,
 	markFilePaneHidden,
 	normalizeHiddenFilePanes,
 	useHiddenFilePanes,
@@ -22,18 +41,41 @@ function otherWindowWrites(hidden: Record<string, unknown>, heard = true) {
 	localStorage.setItem(KEY, JSON.stringify({ state: { hidden }, version: 1 }));
 	if (heard) window.dispatchEvent(new StorageEvent("storage", { key: KEY }));
 }
+/** The app tells this window that another one saved. */
+function toldByApp() {
+	for (const listener of app.listeners) {
+		listener({ payload: { source: "another", store: KEY } });
+	}
+}
 
 describe("hidden file panes in several running windows", () => {
+	let stop: () => void;
 	beforeEach(async () => {
 		localStorage.clear();
 		await useHiddenFilePanes.persist.rehydrate();
+		stop = followHiddenFilePanesOfOtherWindows();
 	});
+	afterEach(() => stop());
 
 	it("shows a pane another window hid, and drops one it brought back, without a reload", async () => {
 		otherWindowWrites({ "pane-b": theirs });
 		await vi.waitFor(() => expect(here()).toEqual({ "pane-b": theirs }));
 		otherWindowWrites({});
 		await vi.waitFor(() => expect(here()).toEqual({}));
+	});
+
+	it("shows a pane another window hid when only the app tells of it", async () => {
+		otherWindowWrites({ "pane-b": theirs }, false);
+		toldByApp();
+		await vi.waitFor(() => expect(here()).toEqual({ "pane-b": theirs }));
+	});
+
+	it("tells the other windows when it hides a pane", async () => {
+		app.told.length = 0;
+		markFilePaneHidden("pane-a", hiddenAt("/a.ts"));
+		await vi.waitFor(() =>
+			expect(app.told).toContainEqual(expect.objectContaining({ store: KEY })),
+		);
 	});
 
 	it("keeps a pane another window hid when this one hides a pane before it heard", async () => {
