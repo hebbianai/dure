@@ -289,6 +289,13 @@
   display: none;
 }
 
+/* Keep the full agent name between the two controls, even on a narrow phone. */
+.agent-chat-screen .session__title {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-wrap: balance;
+}
+
 .agent-chat-screen__machine {
   margin: 0;
   text-wrap: balance;

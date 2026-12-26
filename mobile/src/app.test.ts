@@ -5384,6 +5384,10 @@ describe("페어링한 컴퓨터", () => {
     expect(root.querySelector(".chat")).toBeNull();
     expect(root.querySelector(".tray")).not.toBeNull();
     expect(invocations.filter((entry) => entry.command === "attach_hub_session")).toHaveLength(1);
+    pick(root, ".session__header .session__back").click();
+    await settle();
+    expect(root.querySelector(".workspace--drawer .needs-you__card")).not.toBeNull();
+    expect(root.querySelector(".terminal")).toBeNull();
   });
 
   it("copies a code block from the agent's answer onto the clipboard", async () => {
@@ -5690,6 +5694,146 @@ describe("페어링한 컴퓨터", () => {
       disposeApp?.(); disposeApp = undefined;
       for (const mock of [query, watch]) mock.mockRestore();
     }
+  });
+
+  describe("a message the terminal has not taken (#4125)", () => {
+    afterEach(() => vi.restoreAllMocks());
+
+    async function waitingTalk(boxId = "this-laptop", kind = "waiting", hub = HUB_ID) {
+      const [{ ipc }, { personalCommands }, { watchCommands }, { placeId }] = await Promise.all([
+        import("./ipc"), import("./personalCommands"), import("./watchCommands"), import("./personalPlaces"),
+      ]);
+      hubRows = [hubRow()];
+      if (hub !== HUB_ID) hubRows.push({ ...hubRow(), id: hub, box_label: "Studio" });
+      const place = placeId(hub, boxId);
+      // The same agent ID on the other box must never get the tap.
+      vi.spyOn(ipc, "hubOpen").mockImplementation(async (id) => ({
+        ...hubProbe(), id, personal: true, agent_spawn: undefined,
+        boxes: [{ box_id: "build", user: "dev", host_key_fingerprints: ["build-key"] }],
+        sessions: ["this-laptop", "build"].map((box) => ({
+          ...remoteSession(), session_id: id === HUB_ID ? `terminal-${box}` : `studio-${box}`, provider_id: "claude", box_id: box, box_label: box,
+          conversation: kind !== "header", agent_chat: kind === "Chat",
+          presentation: { kind: "agent", displayState: kind === "blocked" || kind === "input" ? kind : "waiting", agentId: "login" },
+        })),
+      }));
+      const item = {
+        conversation: "cnv", kind: "dm", with: [{ principal: "agent", kind: "agent", agentId: "login", name: "Login" }],
+        newest: { seq: 1, atMs: Date.now(), author: "me", text: "Fix the tests", files: 0 }, unread: 0, lastReadSeq: 1,
+      };
+      const message = { id: "msg", conversation: "cnv", seq: 1, createdAtMs: item.newest.atMs, author: "me",
+        body: item.newest.text, ...(kind === "taken" ? {} : { notDelivered: [{ agent: "agent", limit: "delivery.waiting" }] }) };
+      let away = false;
+      let changed: () => void;
+      vi.spyOn(personalCommands, "hubPersonalQuery").mockImplementation(async (id, query) => {
+        if (away && query.read === "recent") return { failed: "unavailable" };
+        return { result: { answer: query.read === "recent"
+          ? { answer: "recent", with: { organizationId: "org", items: id === place ? [item] : [] } }
+          : { answer: "messages", with: { messages: [message], more: false } } } };
+      });
+      vi.spyOn(watchCommands, "hubPersonalWatch").mockImplementation(async (id, notify) => {
+        if (id === place) changed = () => notify("changed");
+        queueMicrotask(() => notify("changed"));
+        return () => {};
+      });
+      if (kind === "blocked") {
+        const { recentKey } = await import("@/lib/team/recentConversations");
+        localStorage.setItem("dure.work.lastConversation", JSON.stringify({ talk: recentKey(place, item.conversation) }));
+      }
+      const root = await launch();
+      const row = () => kind === "blocked" ? root.querySelector<HTMLButtonElement>(".workspace__peek") ?? undefined
+        : [...root.querySelectorAll<HTMLButtonElement>(".work-row__open")].find((each) => each.textContent?.includes(item.newest.text));
+      await vi.waitFor(() => expect(row()).toBeDefined());
+      row()!.click();
+      await vi.waitFor(() => expect(root.querySelector(".talk .chat__meta")?.textContent).toContain(
+        kind === "taken" ? t("talk.receipt.sent") : t("talk.delivery.other", { agent: "Login" })));
+      return { root, disconnect: () => { away = true; changed(); } };
+    }
+
+    it.each(["blocked", "input", "header"])("returns from the terminal opened by the conversation's %s action", async (kind) => {
+      const { root } = await waitingTalk("this-laptop", kind);
+      const talk = root.querySelector(".talk")!;
+      const action = pick(root, kind === "header" ? `[aria-label="${t("talk.work")}"]` : ".talk__asks .needs-you__action--primary");
+      if (kind !== "header") expect(action.textContent).toBe(t("chat.openTerminal"));
+      action.click();
+      await settle();
+      expect(root.querySelector(".terminal")).not.toBeNull();
+      pick(root, ".session__header .session__back").click();
+      await settle();
+      expect(root.querySelector(".workspace--drawer")).toBeNull();
+      expect(root.querySelector(".talk")).toBe(talk);
+    });
+
+    it("finds the agent's new session on the next tap after its old one could not be opened", async () => {
+      const { ipc } = await import("./ipc");
+      const { root } = await waitingTalk("this-laptop", "taken");
+      const listed = vi.mocked(ipc.hubOpen).getMockImplementation()!;
+      vi.spyOn(ipc, "hubOpen").mockImplementation(async (id) => {
+        const probe = await listed(id);
+        return { ...probe, sessions: probe.sessions.map((session) => ({ ...session, session_id: `new-${session.session_id}` })) };
+      });
+      const attach = ipc.attachHubSession;
+      const tried: string[] = [];
+      vi.spyOn(ipc, "attachHubSession").mockImplementation(async (id, box, session, writable) => {
+        tried.push(session.session_id);
+        if (!session.session_id.startsWith("new-")) throw new Error("this session is gone");
+        return attach(id, box, session, writable);
+      });
+      const arrow = () => pick(root, `[aria-label="${t("talk.work")}"]`);
+      arrow().click();
+      await settle();
+      expect(root.querySelector(".talk")).not.toBeNull();
+      expect(new Set(tried)).toEqual(new Set(["terminal-this-laptop"]));
+      arrow().click();
+      await settle();
+      expect(tried.pop()).toBe("new-terminal-this-laptop");
+      expect(root.querySelector('.session__view[data-view="terminal"]')).not.toBeNull();
+    });
+
+    it("keeps the header's Chat destination returning to Work", async () => {
+      const { root } = await waitingTalk("this-laptop", "Chat");
+      pick(root, `[aria-label="${t("talk.work")}"]`).click();
+      await settle();
+      expect(root.querySelector(".agent-chat")).not.toBeNull();
+      pick(root, ".session__header .list-back").click();
+      await settle();
+      expect(root.querySelector(".workspace--drawer .work-row__open")).not.toBeNull();
+      expect(invocations.map(({ command }) => command)).not.toContain("attach_hub_session");
+    });
+
+    it("selects the second paired computer even with the same agent ID", async () => {
+      const { root } = await waitingTalk("this-laptop", "waiting", "SHA256:studio");
+      pick(root, ".talk .chat__meta button").click();
+      await settle();
+      expect(invocations.filter(({ command }) => command === "attach_hub_session").map(({ args }) => args))
+        .toEqual([expect.objectContaining({ hubId: "SHA256:studio", session: expect.objectContaining({ session_id: "studio-this-laptop" }) })]);
+    });
+
+    it.each(["this-laptop", "build"])("opens the terminal on %s and comes back to the draft and reading position", async (boxId) => {
+      const { root, disconnect } = await waitingTalk(boxId);
+      const field = root.querySelector<HTMLTextAreaElement>(".talk textarea")!;
+      field.value = "Still writing";
+      field.dispatchEvent(new Event("input"));
+      const scroll = root.querySelector<HTMLElement>(".talk .chat__scroll")!;
+      Object.defineProperty(scroll, "scrollHeight", { value: 900 });
+      scroll.scrollTop = 120;
+      scroll.dispatchEvent(new Event("scroll"));
+      const button = pick(root, ".talk .chat__meta .needs-you__action--primary");
+      expect(button.textContent).toBe(t("chat.openTerminal"));
+      button.click();
+      await settle();
+      expect(invocations.filter(({ command }) => command === "attach_hub_session").map(({ args }) => args)).toEqual([
+        expect.objectContaining({ hubId: HUB_ID, boxId, session: expect.objectContaining({ session_id: `terminal-${boxId}` }) }),
+      ]);
+      expect(pick(root, '.session__view[data-view="terminal"]').getAttribute("aria-selected")).toBe("true");
+      pick(root, ".session__header .session__back").click();
+      await settle();
+      expect(root.querySelector<HTMLTextAreaElement>(".talk textarea")?.value).toBe("Still writing");
+      expect(root.querySelector(".talk .chat__scroll")?.scrollTop).toBe(120);
+      // The computer may still list a session after the place stopped answering.
+      expect(root.querySelector(".talk .chat__meta button")).not.toBeNull();
+      disconnect();
+      await vi.waitFor(() => expect(root.querySelector(".talk .chat__meta button")).toBeNull());
+    });
   });
 
   describe("writing to a resting agent (#4179)", () => {

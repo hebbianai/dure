@@ -23,9 +23,10 @@ import {
   allSessionRows,
   flattenRows,
   hubKnowing,
-  hubSessionOrigin,
   mergeLayouts,
   notificationsMutedFor,
+  type SessionSource,
+  sessionOrigin,
   sourceOpenable,
 } from "./allSessions";
 import { renderHomeScreen } from "./censusView";
@@ -396,10 +397,6 @@ type Screen =
   | { kind: "agent-chat"; source: Extract<SessionSource, { kind: "hub" }>; session: RemoteSession; returnTo: Screen }
   /** A conversation with an agent that said something to the person (#2824). */
   | { kind: "talk"; talk: PersonalTalk; returnTo: Screen };
-
-type SessionSource =
-  | { kind: "ssh"; id: string; label: string }
-  | ReturnType<typeof hubSessionOrigin>;
 
 /**
  * Where the person came from, so cancelling gives their input back.
@@ -822,9 +819,10 @@ export function startApp(root: HTMLElement): () => void {
    */
   let chat: ChatController | undefined;
   let chatKey: string | undefined;
-  /** The chat-only screen's chat: a chat-owned agent's, or an ended one's. */
+  const openFromTalk = (source: UnifiedSource, intent?: "terminal") =>
+    actionsOpenSession(source, intent, state.screen.kind === "talk" && !opensChatOnly(source.session) ? state.screen : undefined);
   const chatOnly = createChatOnlyScreens({ copyText, openLink: (url) => void openLink(url), holdBack: nativeBack.hold,
-    paired: (id) => home.reach().some((place) => place.id === id),
+    place: (id) => home.reach().find((place) => place.id === id), syncListing: () => sessionCensus.sync(),
     write: async (id, agentId, target) => {
       const from = state.screen, here = trackScreen(), generation = sessionOpenGeneration;
       const talk = await home.openWith(id, agentId, target);
@@ -832,10 +830,10 @@ export function startApp(root: HTMLElement): () => void {
       if ("problem" in talk) return talk.problem;
       openTalk(talk);
     },
-    agent: (id, place) => home.agentWay(id, place, actionsOpenSession), talking: (hubId) => home.showTalk(hubId), approvalGate: homeGate,
+    agent: (id, place) => home.agentWay(id, place, openFromTalk), talking: (hubId) => home.showTalk(hubId), approvalGate: homeGate,
     removeAgent: (target) => setState({ rowMenu: undefined, removeConfirm: target }),
     asks: { listing: () => home.current(), answers: () => state.homeApprovals, chatAnswers: () => home.chatAnswers(),
-      open: actionsOpenSession, answer: answerHomeCard, answerChat: (card, id, answer) => home.answerChat(card, id, answer) } });
+      open: openFromTalk, answer: answerHomeCard, answerChat: (card, id, answer) => home.answerChat(card, id, answer) } });
   let transcriptScroll = { scrollTop: 0, scrollLeft: 0 };
   let sessionOpenGeneration = 0;
   /**
@@ -1091,7 +1089,7 @@ export function startApp(root: HTMLElement): () => void {
     root,
     current: () => state,
     epoch: () => connectionEpoch,
-    home: () => homeVisible() || (state.screen.kind === "agent-chat" && chatOnly.needsListing()),
+    home: () => homeVisible() || ((state.screen.kind === "agent-chat" || state.screen.kind === "talk") && chatOnly.needsListing()),
     detached: () => dispose(),
     publish: publishHome,
     reconcile: async (publish) => { await Promise.all([refreshHubs(publish), refresh(publish)]); },
@@ -1216,9 +1214,8 @@ export function startApp(root: HTMLElement): () => void {
     const hasWorkspace = (state.hubs.length > 0 || state.servers.length > 0) &&
       ["home", "sessions", "terminal", "agent-chat", "talk", "source-control", "file-diff"].includes(state.screen.kind);
     let detail = view;
-    // The conversation home stands over as a drawer (#3089), drawn but not
-    // shown: its chat neither reads nor marks anything read.
-    let chatBehind: Extract<Screen, { kind: "agent-chat" | "talk" }> | undefined;
+    // A conversation behind its terminal or the Work drawer keeps its place without reading.
+    let chatBehind: Extract<Screen, { kind: "agent-chat" | "talk" }> | undefined = chatScreen?.returnTo.kind === "talk" ? chatScreen.returnTo : undefined;
     if (hasWorkspace) {
       const home = state.screen.kind === "home" || state.screen.kind === "sessions";
       const under = home ? behind() : undefined;
@@ -2438,13 +2435,9 @@ export function startApp(root: HTMLElement): () => void {
     say: (banner) => setState({ banner }),
   });
 
-  /** Attaching from the list, wherever the press came from. */
-  function actionsOpenSession(source: UnifiedSource, intent: "open" | "terminal" | "reconnect" = "open"): void {
-    const origin: SessionSource =
-      source.kind === "ssh"
-        ? { kind: "ssh", id: source.serverId, label: source.serverLabel }
-        : hubSessionOrigin(source);
-    void openSession(origin, source.session, { kind: "sessions" }, intent);
+  /** A terminal opened from a conversation returns there. List actions return to Work. */
+  function actionsOpenSession(source: UnifiedSource, intent: "open" | "terminal" | "reconnect" = "open", returnTo: Screen = { kind: "sessions" }): void {
+    void openSession(sessionOrigin(source), source.session, returnTo, intent);
   }
 
   /**
@@ -2586,7 +2579,7 @@ export function startApp(root: HTMLElement): () => void {
       // 이유는 세션 화면의 읽기 전용 줄이 들고 간다. 위쪽 빨간 배너로 남기면
       // **열린** 세션 위에 실패가 얹히고, 그 화면이 이미 제대로 말하고 있는 것을
       // 프로토콜 문장으로 한 번 더 말하게 된다.
-      await attach(
+      const watching = await attach(
         source,
         session,
         false,
@@ -2595,6 +2588,9 @@ export function startApp(root: HTMLElement): () => void {
         isCurrent,
         watchingBecause(refusal),
       );
+      // Work reads its listing by itself. A conversation may not, and its next
+      // tap must find the agent's new session.
+      if (watching === false && returnTo.kind === "talk") void census();
     } catch (error) {
       if (isCurrent()) {
         const banner = isCommandError(error) && error.code === "hmux_protocol_version_unsupported"

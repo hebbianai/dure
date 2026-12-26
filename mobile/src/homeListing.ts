@@ -9,6 +9,7 @@ import { type RecentSource, recentAgent, recentKey, recentList } from "@/lib/tea
 import { type HubSessions, heldAgentKey, mergeLayouts, sourceOpenable, type UnifiedSource } from "./allSessions";
 import type { ApprovalGate } from "./approvalGate";
 import { mergeSessions } from "./census";
+import { opensChatOnly } from "./chat";
 import { createHomeChatRequests } from "./homeChatRequests";
 import { type HomeRow, homeRowDisplayState, homeRows, markedAgentId, needsYou } from "./homeProjection";
 import { accountId, heldAccounts, oneOfEachAccount } from "./hostAccounts";
@@ -24,6 +25,7 @@ import { agentPlace, personalPlaces } from "./personalPlaces";
 import { createSecretEnds } from "./secretEnds";
 import { attachPullToRefresh } from "./pullToRefresh";
 import { watchCommands } from "./watchCommands";
+import { workRowState } from "./workList";
 
 /** The way from a conversation to its agent: its project, and its session,
  * where home lists the agent and its session opens; and whether it works
@@ -33,16 +35,18 @@ export function agentWay(
 	agentId: string,
 	open: (source: UnifiedSource) => void,
 	place?: string,
-): { readonly project?: string; readonly open?: () => void; readonly works?: true } {
+): { readonly project?: string; readonly open?: () => void; readonly terminal?: UnifiedSource; readonly works?: true } {
 	const view = rows.find((view) =>
 		markedAgentId(view) === agentId && (place === undefined || agentPlace(view.row.source) === accountId(place, view.pairings)),
 	);
 	if (!view) return {};
 	const { source } = view.row;
+	const opens = sourceOpenable(source);
 	return {
 		...(homeRowDisplayState(view) === "working" ? { works: true } : {}),
 		...(view.projectName ? { project: view.projectName } : {}),
-		...(sourceOpenable(source) ? { open: () => open(source) } : {}),
+		...(opens ? { open: () => open(source) } : {}),
+		...(opens && !opensChatOnly(source.session) && workRowState(view) !== "exited" ? { terminal: source } : {}),
 	};
 }
 

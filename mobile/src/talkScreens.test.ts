@@ -81,6 +81,8 @@ function computer(personal = true) {
 		answers: true,
 		/** The agent as the computer lists it now. */
 		session: session as Record<string, unknown>,
+		failAttach: false,
+		failure: undefined as "hub_refused" | "hub_unreachable" | undefined,
 		/** The approvals answered on the phone, as the computer was told them. */
 		approved: [] as unknown[],
 	};
@@ -91,18 +93,20 @@ function computer(personal = true) {
 		};
 		switch (command) {
 			case "hub_list":
-				return [HUB];
+				return state.failure === "hub_refused" ? [] : [HUB];
 			case "hub_layouts":
 				return {};
 			case "list_servers":
 			case "take_session_census":
 				return [];
 			case "hub_open":
+				if (state.failure) throw { code: state.failure, message: state.failure };
 				return { ...probe(personal), sessions: [state.session] };
 			case "hub_agent_approval_answer":
 				state.approved.push(input);
 				return { state: "written_to_pty", record_id: "record-1" };
 			case "attach_hub_session":
+				if (state.failAttach) throw { code: "hub_unreachable", message: "Session ended" };
 				// The agent is being opened; how that ends is not this test's.
 				return new Promise(() => {});
 			case "push_activations":
@@ -211,6 +215,136 @@ describe("a conversation with an agent, from home to the answer", () => {
 		sessionId,
 		talk,
 	});
+
+	describe("the live listing in a conversation (#4125)", () => {
+		const reads = () => native.invoke.mock.calls.filter(([command]) => command === "hub_open").length;
+		const button = () => root.querySelector<HTMLButtonElement>(".talk .chat__meta button");
+		const waiting = [{ agent: AGENT, limit: "delivery.waiting" }];
+		const resting = { ...session, ready: false, presentation: { ...session.presentation, restingSinceMs: Date.now() } };
+
+		async function opened(listed: Record<string, unknown>, held = true) {
+			vi.useFakeTimers();
+			const kept = computer();
+			kept.session = listed;
+			Object.assign(kept.messages[0], { author: "me", notDelivered: held ? waiting : [] });
+			localStorage.setItem("dure.work.lastConversation", JSON.stringify({ talk: recentKey(HUB.id, "cnv-1") }));
+			dispose = startApp(root);
+			await vi.advanceTimersByTimeAsync(0);
+			kept.notify!("changed");
+			await vi.advanceTimersByTimeAsync(0);
+			root.querySelector<HTMLButtonElement>(".workspace__peek")!.click();
+			await vi.advanceTimersByTimeAsync(0);
+			expect(root.querySelector(".talk .chat__bubble")?.textContent).toBe("A or B?");
+			return kept;
+		}
+
+		afterEach(() => vi.useRealTimers());
+
+		it.each(["resting", "ended", "Chat"])("withdraws the button on the next poll when the agent becomes %s", async (change) => {
+			const kept = await opened(session);
+			const before = reads();
+			expect(button()).not.toBeNull();
+			kept.session = change === "resting" ? resting : change === "ended"
+				? { ...session, ready: false, last_conversation: true } : { ...session, agent_chat: true };
+			await vi.advanceTimersByTimeAsync(1_999);
+			expect(reads()).toBe(before);
+			await vi.advanceTimersByTimeAsync(1);
+			expect(button()).toBeNull();
+			expect(reads()).toBe(before + 1);
+		});
+
+		it("has no button at rest, then opens the latest terminal when the agent starts and changes sessions", async () => {
+			const kept = await opened(resting);
+			expect(button()).toBeNull();
+			kept.session = session;
+			await vi.advanceTimersByTimeAsync(2_000);
+			const open = button();
+			expect(open).not.toBeNull();
+			kept.session = { ...session, session_id: "terminal-2" };
+			await vi.advanceTimersByTimeAsync(2_000);
+			expect(button()).toBe(open);
+			open!.click();
+			expect(native.invoke).toHaveBeenCalledWith("attach_hub_session",
+				expect.objectContaining({ session: expect.objectContaining({ session_id: "terminal-2" }) }));
+		});
+
+		it("opens the current session from the header after the terminal changes", async () => {
+			const kept = await opened(session);
+			kept.session = { ...session, session_id: "replacement" };
+			await vi.advanceTimersByTimeAsync(2_000);
+			root.querySelector<HTMLButtonElement>(`[aria-label="${t("talk.work")}"]`)!.click();
+			expect(native.invoke).toHaveBeenCalledWith("attach_hub_session",
+				expect.objectContaining({ session: expect.objectContaining({ session_id: "replacement" }) }));
+		});
+
+		it("polls only while a wait is present and the app is visible", async () => {
+			const kept = await opened(session, false);
+			const before = reads();
+			await vi.advanceTimersByTimeAsync(2_000);
+			expect(reads()).toBe(before);
+			Object.assign(kept.messages[0], { notDelivered: waiting });
+			kept.notify!("changed");
+			await vi.advanceTimersByTimeAsync(2_000);
+			expect(reads()).toBe(before + 1);
+			window.dispatchEvent(new Event("pagehide"));
+			await vi.advanceTimersByTimeAsync(2_000);
+			expect(reads()).toBe(before + 1);
+			window.dispatchEvent(new Event("pageshow"));
+			await vi.advanceTimersByTimeAsync(2_000);
+			expect(reads()).toBe(before + 2);
+			Object.assign(kept.messages[0], { notDelivered: [] });
+			kept.notify!("changed");
+			await vi.advanceTimersByTimeAsync(4_000);
+			expect(button()).toBeNull();
+			expect(reads()).toBe(before + 2);
+		});
+
+		it.each(["blocked", "input"])("refreshes the %s card without a waiting message until the card goes", async (displayState) => {
+			const kept = await opened({ ...session, presentation: { ...session.presentation, displayState } }, false);
+			const card = () => root.querySelector<HTMLButtonElement>(".talk .talk__asks button");
+			expect(card()?.textContent).toBe(t("chat.openTerminal"));
+			kept.failAttach = true;
+			card()!.click();
+			await vi.advanceTimersByTimeAsync(0);
+			expect(native.invoke.mock.calls.filter(([command]) => command === "attach_hub_session")).toHaveLength(2);
+			expect(root.querySelector(".workspace--drawer")).toBeNull();
+			expect(card()).not.toBeNull();
+			const before = reads();
+			kept.session = session;
+			await vi.advanceTimersByTimeAsync(2_000);
+			expect(card()).toBeNull();
+			await vi.advanceTimersByTimeAsync(4_000);
+			expect(reads()).toBe(before + 1);
+		});
+	});
+
+	it.each(["Chat", "ended", "gone", "hub_unreachable", "hub_refused"])(
+		"withdraws the terminal for a waiting message when the listing changes to %s",
+		async (change) => {
+			const kept = computer();
+			Object.assign(kept.messages[0], {
+				author: "prn-me", body: "Please check", notDelivered: [{ agent: AGENT, limit: "delivery.waiting" }],
+			});
+			dispose = startApp(root);
+			await vi.waitFor(() => expect(kept.notify).toBeDefined());
+			kept.notify?.("changed");
+			await vi.waitFor(() => expect(root.querySelector(".work-row__words")?.textContent).toBe("Please check"));
+			root.querySelector<HTMLButtonElement>(".work-row__open")!.click();
+			const button = () => root.querySelector<HTMLButtonElement>(".talk .chat__meta button");
+			await vi.waitFor(() => expect(button()?.textContent).toBe(t("chat.openTerminal")));
+			const before = button()!;
+			if (change === "Chat") kept.session = { ...session, agent_chat: true };
+			if (change === "ended") kept.session = { ...session, ready: false, last_conversation: true };
+			if (change === "gone") kept.session = { ...session, presentation: { agentId: "another" } };
+			if (change === "hub_unreachable" || change === "hub_refused") kept.failure = change;
+			// An alert for a missing session refreshes the listing without leaving the talk.
+			kept.tap?.({ hub: HUB.id, sessionId: "missing" });
+			await vi.waitFor(() => expect(button()).toBeNull());
+			expect(root.querySelector(".talk")?.textContent).toContain(t("talk.delivery.other", { agent: "login-fix" }));
+			before.click();
+			expect(native.invoke.mock.calls.map(([command]) => command)).not.toContain("attach_hub_session");
+		},
+	);
 
 	it("opens the conversation a tapped alert's message is in, though home doesn't list it yet", async () => {
 		const kept = computer();
