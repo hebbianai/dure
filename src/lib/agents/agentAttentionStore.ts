@@ -388,28 +388,31 @@ export const useAgentAttention = create<AgentAttentionStore>()((set) => ({
     }),
 }));
 
-type RestingFacts = Pick<
+type ListedFacts = Pick<
 	ReturnType<typeof useAgentAttention.getState>,
-	"displayStates" | "restingSince" | "recoveryUnknown"
+	"displayStates" | "restingSince" | "recoveryUnknown" | "waitsForLead"
 >;
-let listed: (RestingFacts & { readonly states: RestingFacts["displayStates"] }) | undefined;
+let listed: (ListedFacts & { readonly states: ListedFacts["displayStates"] }) | undefined;
 
 /** Each Agent's state for a list that puts ended ones away: one that its
  * backend put to rest (#3928) counts as idle there, since a message wakes it,
  * and an exit counts as one only once its backend said whether it rests.
+ * One whose request is still its lead's to answer counts as at work.
  * Same facts, same map, so a store selector can return it. */
-export function listedDisplayStates({ displayStates, restingSince, recoveryUnknown }: RestingFacts): RestingFacts["displayStates"] {
+export function listedDisplayStates({ displayStates, restingSince, recoveryUnknown, waitsForLead }: ListedFacts): ListedFacts["displayStates"] {
 	if (
 		listed?.displayStates !== displayStates ||
 		listed.restingSince !== restingSince ||
-		listed.recoveryUnknown !== recoveryUnknown
+		listed.recoveryUnknown !== recoveryUnknown ||
+		listed.waitsForLead !== waitsForLead
 	) {
 		const states = { ...displayStates };
 		for (const agentId of Object.keys(recoveryUnknown))
 			if (states[agentId] === "exited") states[agentId] = "unknown";
 		for (const [agentId, since] of Object.entries(restingSince))
 			states[agentId] = restingMarkState(states[agentId] ?? "unknown", since);
-		listed = { displayStates, restingSince, recoveryUnknown, states };
+		for (const agentId of Object.keys(waitsForLead)) states[agentId] = "working";
+		listed = { displayStates, restingSince, recoveryUnknown, waitsForLead, states };
 	}
 	return listed.states;
 }

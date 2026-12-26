@@ -40,6 +40,7 @@ function input(
 		conversationIndex: new Map(),
 		activity: {},
 		displayStates: {},
+		waitsForLead: {},
 		episodes: {},
 		turns: {},
 		readMarks: {},
@@ -116,6 +117,19 @@ describe("unopenedAgentRows", () => {
 	it("presents a candidate nobody has observed as exited", () => {
 		const { visible } = unopenedAgentRows(input({ candidates: [alpha] }));
 		expect(visible[0]?.state).toBe("exited");
+	});
+
+	it("keeps an agent whose request is still its lead's to answer where it was at work (#4149)", () => {
+		const order = (waitsForLead: Record<string, true>, state: "working" | "blocked") =>
+			unopenedAgentRows(
+				input({
+					displayStates: { "agent-alpha": "working", "agent-beta": state },
+					waitsForLead,
+				}),
+			).visible.map((row) => [row.agent.id, row.state]);
+		const atWork = order({}, "working");
+		expect(order({ "agent-beta": true }, "blocked")).toEqual(atWork);
+		expect(order({}, "blocked")).not.toEqual(atWork);
 	});
 
 	it("filters by the shared search parts and counts hidden rows only among matches", () => {

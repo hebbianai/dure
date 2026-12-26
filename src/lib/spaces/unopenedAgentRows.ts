@@ -54,6 +54,8 @@ export interface UnopenedAgentRowsInput extends AgentReadFacts {
 	readonly conversationIndex: UnopenedAgentConversationIndex;
 	readonly activity: Readonly<Record<string, AgentActivity>>;
 	readonly displayStates: Readonly<Record<string, AgentDisplayState>>;
+	/** Those whose request is still their lead's to answer read as at work. */
+	readonly waitsForLead: Readonly<Record<string, true>>;
 	readonly episodes: Readonly<Record<string, number>>;
 	/** Already normalized by normalizeSpacesQuery. */
 	readonly normalizedQuery: string;
@@ -88,10 +90,12 @@ export function unopenedAgentRows(input: UnopenedAgentRowsInput): {
 					.title,
 				sortName: agentDisplayName(agent),
 				conversation,
-				state: presentedAgentDisplayState(
-					input.displayStates[agent.id],
-					input.activity[agent.id],
-				),
+				state: input.waitsForLead[agent.id]
+					? "working"
+					: presentedAgentDisplayState(
+							input.displayStates[agent.id],
+							input.activity[agent.id],
+						),
 				unread: isAgentUnread(input, agent.id),
 				projectName,
 				repositoryId,

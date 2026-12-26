@@ -210,6 +210,7 @@ export function useSpaces() {
 		recoveryLimits,
 		switchingAccount,
 		restingSince,
+		waitsForLead,
 	} = useAgentAttention(
 			useMemo(() => createSpacesAttentionSelector(agentIds), [agentIds]),
 		);
@@ -352,9 +353,10 @@ export function useSpaces() {
 			const sessionRuntime = sessionAgentRuntimeState[sessionId];
 			const agentState =
 				agent && presentedAgentDisplayState(displayStates[agent.id], activity[agent.id]);
-			// One that rests is marked, grouped and filtered as an idle one.
+			// One that rests is marked, grouped and filtered as an idle one;
+			// one whose request is still its lead's to answer, as at work.
 			const displayState = agent && agentState
-				? restingMarkState(agentState, restingSince[agent.id])
+				? waitsForLead[agent.id] ? "working" : restingMarkState(agentState, restingSince[agent.id])
 				: provider
 					? sessionRuntimeDisplayState(sessionRuntime)
 					: undefined;
@@ -532,6 +534,7 @@ export function useSpaces() {
 		accounts,
 		switchingAccount,
 		restingSince,
+		waitsForLead,
 		hostBuildByMetadataKey,
 		sessionNameByMetadataKey,
 		endedByMetadataKey,

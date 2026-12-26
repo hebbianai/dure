@@ -263,14 +263,15 @@ describe("read marks", () => {
 });
 
 describe("listedDisplayStates", () => {
-	it("counts a resting agent as idle, an exit as ended only once its backend answered, any other as it is, and is one map while the facts stay", () => {
+	it("counts a resting agent as idle, one that asks its lead first as at work, an exit as ended only once its backend answered, any other as it is, and is one map while the facts stay", () => {
 		useAgentAttention.setState({
-			displayStates: { resting: "exited", ended: "exited", woken: "working", unheard: "exited", busy: "working" },
+			displayStates: { resting: "exited", ended: "exited", woken: "working", unheard: "exited", busy: "working", asks: "blocked" },
+			waitsForLead: { asks: true },
 			restingSince: { resting: 5, woken: 5, unseen: 5 },
 			recoveryUnknown: { unheard: true, busy: true },
 		});
 		const states = listedDisplayStates(useAgentAttention.getState());
-		expect(states).toEqual({ resting: "waiting", ended: "exited", woken: "working", unseen: "waiting", unheard: "unknown", busy: "working" });
+		expect(states).toEqual({ resting: "waiting", ended: "exited", woken: "working", unseen: "waiting", unheard: "unknown", busy: "working", asks: "working" });
 		expect(listedDisplayStates(useAgentAttention.getState())).toBe(states);
 	});
 });
