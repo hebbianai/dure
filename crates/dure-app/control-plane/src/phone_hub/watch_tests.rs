@@ -1664,6 +1664,7 @@ async fn without_a_push_service_the_watch_does_not_run() {
 async fn a_sign_in_recovery_takes_is_no_wait_until_it_gives_up() {
     let mut watched = Watched::new().await;
     let agent_id = watched.hosts.add("r", RECOVERING).await;
+    watched.hosts.converse("r").await;
     watched.hosts.show("r", signed_out("attention-1"));
     assert_eq!(watched.pass().await, []);
     watched.later(Duration::from_secs(44));
@@ -1739,6 +1740,20 @@ async fn a_sign_in_on_an_unlisted_account_is_a_wait_at_once() {
         )
         .await
         .unwrap();
+    watched.hosts.add("r", RECOVERING).await;
+    watched.hosts.converse("r").await;
+    watched.hosts.show("r", signed_out("attention-1"));
+    assert_eq!(
+        watched.pass().await,
+        [alert("input", "r", "r-terminal:attention:attention-1")]
+    );
+}
+
+/// An agent still at its first sign-in has no conversation recovery could
+/// move, so the person hears of it without the 45 s (#4102).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sign_in_before_any_conversation_is_a_wait_at_once() {
+    let mut watched = Watched::new().await;
     watched.hosts.add("r", RECOVERING).await;
     watched.hosts.show("r", signed_out("attention-1"));
     assert_eq!(
@@ -2069,6 +2084,7 @@ async fn an_older_screens_alert_about_a_finished_turn_goes_out() {
 async fn the_screens_sign_in_alert_goes_out_while_the_watch_still_waits() {
     let mut watched = Watched::new().await;
     watched.hosts.add("r", RECOVERING).await;
+    watched.hosts.converse("r").await;
     watched.hosts.show("r", signed_out("attention-1"));
     assert_eq!(watched.pass().await, []);
     let event = "hmux:r-session:r-terminal:attention:attention-1";
