@@ -11,7 +11,7 @@ const UNREACHED = { code: "team_unreachable" };
 const sha256 = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 /** Bytes that differ from part to part. */
 const bytesOf = (length: number) => Uint8Array.from({ length }, (_, at) => (at * 31 + (at >> 9)) % 251);
-const outgoing = (bytes: Uint8Array) => ({ name: "plan.md", mediaType: "text/markdown", bytes, clientId: "file-1" });
+const outgoing = (bytes: Uint8Array<ArrayBuffer>) => ({ name: "plan.md", mediaType: "text/markdown", bytes, clientId: "file-1" });
 const attached = (bytes: Uint8Array, more: Partial<TeamAttachment> = {}): TeamAttachment => ({
 	id: "att-1",
 	name: "plan.md",

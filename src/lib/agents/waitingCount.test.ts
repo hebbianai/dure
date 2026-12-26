@@ -35,6 +35,8 @@ import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { followWaitingCount, waitingCount } from "@/lib/agents/waitingCount";
 import { useTeamUnread } from "@/lib/team/teamUnreadStore";
 import { useFailedStarts } from "@/lib/work/failedStartStore";
+import { useWorkListChoices } from "@/lib/work/workListStore";
+import { noChoices } from "@/lib/work/workSections";
 
 beforeEach(() => {
 	useAgentAttention.setState(useAgentAttention.getInitialState(), true);
@@ -69,6 +71,24 @@ describe("waitingCount", () => {
 });
 
 describe("followWaitingCount", () => {
+	it("follows hide and restore until stopped, leaving folds and sections alone", ({ onTestFinished }) => {
+		const changed = vi.fn();
+		const stop = followWaitingCount(changed);
+		onTestFinished(() => {
+			stop();
+			useWorkListChoices.setState(noChoices);
+		});
+		useWorkListChoices.setState({ folded: { other: "1" }, sections: { row: "Later" } });
+		expect(changed).not.toHaveBeenCalled();
+		useWorkListChoices.setState({ hidden: { row: "no-message" } });
+		expect(changed).toHaveBeenCalledTimes(1);
+		useWorkListChoices.setState({ hidden: {} });
+		expect(changed).toHaveBeenCalledTimes(2);
+		stop();
+		useWorkListChoices.setState(noChoices);
+		expect(changed).toHaveBeenCalledTimes(2);
+	});
+
 	it("tells of each fact the number reads until stopped, and not of the badge's switch", () => {
 		const changed = vi.fn();
 		const stop = followWaitingCount(changed);

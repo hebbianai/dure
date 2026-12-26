@@ -123,7 +123,7 @@ function rgbTerminalColor(rgb: number | undefined) {
  */
 export function viewportFrameRecord(
 	options: ViewportFrameRecordOptions = {},
-): Uint8Array {
+): Uint8Array<ArrayBuffer> {
 	const projectionRevision = options.projectionRevision ?? 1n;
 	const texts = options.texts ?? ["x"];
 	const followTail = options.followTail ?? true;

@@ -114,9 +114,9 @@ export async function observeAgentRuntimeAction(
 	);
 	const { profileId: namedProfileId, assertStillNamed } =
 		backendNamedWithoutProject(agent);
-	const assertCurrentConversation = () => {
+	const assertCurrentConversation = (observed?: AgentRuntimeInspection) => {
 		const current = resolveTargetAgent(agentId, backendProfileId);
-		assertStillNamed(current);
+		assertStillNamed(current, observed);
 		assertConversation(
 			hmuxPaneConversationId(current.runtimeBinding) ?? current.conversationId,
 		);
@@ -175,7 +175,7 @@ export async function observeAgentRuntimeAction(
 		// Reuse the settled attempt, including its exact failure. This does not
 		// query Hmux again or replace an authoritative backend runtime decision.
 		if (observation.state === "unmanaged") await rehostConvergence;
-		assertCurrentConversation();
+		assertCurrentConversation(observation);
 		await adoptCurrentManagedAgentCheckpoint(
 			agentId,
 			observation.routeAuthority,

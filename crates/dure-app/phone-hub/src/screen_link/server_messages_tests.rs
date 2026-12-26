@@ -269,8 +269,8 @@ fn a_phone_tells_a_server_out_of_reach_from_one_with_nothing_to_show() {
     }
 }
 
-/// The app checks the server's status even for open. Without a person
-/// there it answers not_served, and the local backend is never asked.
+/// An older app refuses even open when the server names no person yet.
+/// The hub passes that refusal on without asking the local backend.
 #[test]
 fn opening_on_a_server_that_keeps_nothing_still_goes_through_the_app() {
     let hub = Hub::hosting();

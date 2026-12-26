@@ -78,6 +78,7 @@ import {
 } from "@/lib/payloadGuards";
 import type { Provider } from "@/types";
 import {
+	agentRuntimeRestingSinceMs,
 	agentRuntimeTransitionBody,
 	agentRuntimeWakeTarget,
 	parseAgentRuntimeAtRest,
@@ -915,10 +916,15 @@ function parseInspectResult(
 		...common,
 	} as const;
 	if (agentRuntimeWakeTarget(result)) {
+		const restingSinceMs = agentRuntimeRestingSinceMs(result);
 		return {
 			...transitioning,
 			state: "dormant",
 			stage: "source_stopped",
+			...(restingSinceMs === undefined ? {} : { restingSinceMs }),
+			...(isDureProviderConversationRefV1(result.providerConversationRef)
+				? { providerConversationRef: result.providerConversationRef }
+				: {}),
 			projectionContext: parseProjectionContext(result.projectionContext),
 		};
 	}
