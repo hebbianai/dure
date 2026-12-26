@@ -33,6 +33,7 @@ const mocks = vi.hoisted(() => ({
 	terminal: vi.fn(),
 	open: vi.fn(),
 	revealAgent: vi.fn(),
+	flushQueuedInput: vi.fn(),
 }));
 
 vi.mock("@/lib/ipc/conversations", () => ({
@@ -67,6 +68,11 @@ vi.mock("@/lib/workspace/window/windows", async (importOriginal) => ({
 vi.mock("@/lib/agents/nextUpNavigation", async (importOriginal) => ({
 	...(await importOriginal<typeof import("@/lib/agents/nextUpNavigation")>()),
 	revealAgent: mocks.revealAgent,
+}));
+vi.mock("@/lib/ipc/dureAgentNativeInput", async (importOriginal) => ({
+	...(await importOriginal<typeof import("@/lib/ipc/dureAgentNativeInput")>()),
+	flushNativeAgentQueuedInput: (...args: unknown[]) =>
+		mocks.flushQueuedInput(...args),
 }));
 
 import { TeamChannelsProvider } from "@/components/team/TeamChannelsContext";
@@ -377,13 +383,13 @@ describe("the terminal the agent runs in (#4106)", () => {
 		expect(screen.queryByRole("menuitem", openTerminal)).toBeNull();
 	});
 
-	it("is offered beside a message the resting agent hasn't taken", async () => {
+	it("is offered beside a message the resting agent hasn't taken or one waiting on a step", async () => {
 		const app = agent("solo", { worktreePath: "/app" });
 		const source = directSource(app, "dm", {
 			author: "prn-me",
 			notDelivered: [{ agent: "prn-d", reason: "delivery.waiting" }],
 		});
-		render(
+		const { unmount } = render(
 			<TeamChannelsProvider source={source}>
 				<WorkDirectConversation row={directRow(app)} />
 			</TeamChannelsProvider>,
@@ -391,6 +397,69 @@ describe("the terminal the agent runs in (#4106)", () => {
 		const line = (await screen.findByText(t("team.notDelivered.waiting", { agent: "Agent solo" }))).closest("li")!;
 		fireEvent.click(within(line).getByRole("button", openTerminal));
 		expect(screen.getByTestId("terminal").textContent).toBe("s-solo");
+		unmount();
+
+		const stepSource = directSource(app, "dm", {
+			author: "prn-me",
+			notDelivered: [{ agent: "prn-d", reason: "agent.step" }],
+		});
+		render(
+			<TeamChannelsProvider source={stepSource}>
+				<WorkDirectConversation row={directRow(app)} />
+			</TeamChannelsProvider>,
+		);
+		const stepLine = (await screen.findByText(t("team.notDelivered.agentStep", { agent: "Agent solo" }))).closest("li")!;
+		fireEvent.click(within(stepLine).getByRole("button", openTerminal));
+		expect(screen.getByTestId("terminal").textContent).toBe("s-solo");
+	});
+
+	it("offers Send now on the working line for a working Antigravity agent with an unanswered message", async () => {
+		mocks.flushQueuedInput.mockResolvedValue({
+			terminalEpoch: "epoch-agy",
+			recordId: "7",
+		});
+		const agy = agent("agy", {
+			provider: "antigravity",
+			worktreePath: "/app",
+		});
+		useStore.setState({
+			agents: [agy],
+			sessionAgentRuntimeState: {
+				[agy.sessionId]: {
+					terminalEpoch: "epoch-agy",
+					revision: "2",
+					observedThroughOutputSeq: "9",
+					source: "provider_event",
+					lifecycle: "running",
+					activity: "working",
+					attention: "none",
+					programStatus: { state: "working", app: "antigravity" },
+				},
+			},
+		});
+		useAgentAttention.setState({ displayStates: { [agy.id]: "working" } });
+		const source = directSource(agy, "dm", { author: "prn-me" });
+		render(
+			<TeamChannelsProvider source={source}>
+				<WorkDirectConversation row={directRow(agy)} />
+			</TeamChannelsProvider>,
+		);
+		const button = await screen.findByRole("button", {
+			name: t("work.conversation.sendNow"),
+		});
+		fireEvent.click(button);
+		await waitFor(() => {
+			expect(mocks.flushQueuedInput).toHaveBeenCalledWith({
+				agentId: agy.id,
+				backendProfileId: "local",
+				expectedTerminalEpoch: "epoch-agy",
+			});
+		});
+		expect(
+			await screen.findByRole("button", {
+				name: t("work.conversation.sendNowSent"),
+			}),
+		).toBeTruthy();
 	});
 
 	it("takes the keyboard once, and leaves the agent's pane on the view it had", () => {

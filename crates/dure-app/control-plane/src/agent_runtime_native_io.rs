@@ -6,8 +6,10 @@ use dure_hub_protocol::conversation::ConversationRefusal;
 use dure_phone_hub::conversation::{second_look_at_refusal, takes_a_second_look};
 use dure_provider_profile::transcript;
 use hmux_client::{
-    LocalSessionCatalog, ProviderConversationIdentitySeed, SessionFence, SessionSelector,
-    TerminalAgentPromptError, TerminalSurfaceAttachment,
+    AgentRuntimeActivity, AgentRuntimeAttention, AgentRuntimeLifecycle,
+    AgentRuntimeStateDescriptor, ClientError, LocalSessionCatalog, ProgramStatusState,
+    ProviderConversationIdentitySeed, SessionFence, SessionSelector, TerminalAgentPromptError,
+    TerminalSurfaceAttachment,
 };
 
 #[derive(Deserialize)]
@@ -21,6 +23,11 @@ struct Request {
     after: Option<Value>,
     #[serde(default)]
     text: Option<String>,
+    /// Sends the provider's queued-input immediate-delivery key (for example
+    /// Antigravity's `Alt+M`) as one draft-guarded Host transaction while the
+    /// agent is actively working.
+    #[serde(default)]
+    flush_queued_input: bool,
     retry_schedule_notice_revision: Option<i64>,
     /// An answer: the Host attention identity of the approval or question
     /// being answered.
@@ -73,6 +80,18 @@ fn is_valid_request(operation: Operation, body: &Request) -> bool {
     if let Some(revision) = body.retry_schedule_notice_revision {
         return fenced
             && revision > 0
+            && matches!(operation, Operation::Input)
+            && !body.flush_queued_input
+            && body.text.is_none()
+            && body.after.is_none()
+            && body.attention_id.is_none()
+            && body.choice.is_none()
+            && body.always_rule.is_none()
+            && body.question.is_none()
+            && body.option.is_none();
+    }
+    if body.flush_queued_input {
+        return fenced
             && matches!(operation, Operation::Input)
             && body.text.is_none()
             && body.after.is_none()
@@ -180,15 +199,18 @@ pub(super) async fn dispatch(
     }
     match operation {
         Operation::Read => read(state, &selection, &authority, body.after.as_ref()).await,
-        Operation::Input => match body.retry_schedule_notice_revision {
-            Some(revision) => {
+        Operation::Input => {
+            if let Some(revision) = body.retry_schedule_notice_revision {
                 agent_runtime_transition_apply::schedule_notice::retry(
                     state, &selection, &authority, revision,
                 )
                 .await
+            } else if body.flush_queued_input {
+                flush_queued_input(state, &selection, &authority).await
+            } else {
+                send(state, &selection, &authority, &body.text.unwrap()).await
             }
-            None => send(state, &selection, &authority, &body.text.unwrap()).await,
-        },
+        }
         Operation::AnswerApproval => {
             answer_approval(
                 state,
@@ -355,6 +377,76 @@ async fn write_answer(
     })
     .await
     .map_err(|_| "agent_runtime_native_answer_unconfirmed")?
+}
+
+/// Key binding that flushes a provider's queued mid-turn prompt into the
+/// running turn immediately (protocol modifier bits: shift=1, alt=2, ctrl=4).
+fn provider_flush_queued_input_key(provider_id: &str) -> Option<(&'static str, &'static str, u32)> {
+    match provider_id {
+        // Antigravity CLI (`agy`): Alt+M (`prompt.submit_alternate`) sends queued
+        // mid-turn messages immediately instead of waiting for the turn to end.
+        "antigravity" => Some(("m", "KeyM", 2)),
+        _ => None,
+    }
+}
+
+/// Only flush queued input while the Host attach seed proves the provider is
+/// actively working with no attention or blocked program dialog open.
+fn can_flush_queued_input_runtime(runtime: Option<&AgentRuntimeStateDescriptor>) -> bool {
+    let Some(runtime) = runtime else {
+        return false;
+    };
+    runtime.lifecycle == AgentRuntimeLifecycle::Running
+        && runtime.activity == AgentRuntimeActivity::Working
+        && runtime.attention == AgentRuntimeAttention::None
+        && runtime
+            .program_status
+            .as_ref()
+            .is_some_and(|status| status.state == ProgramStatusState::Working)
+}
+
+async fn flush_queued_input(
+    state: &ServiceState,
+    selection: &AgentRuntimeSelectionV1,
+    authority: &AgentCheckpointBindingAuthorityV1,
+) -> Result<Value, BackendDispatchError> {
+    let Some((key, code, modifiers)) =
+        provider_flush_queued_input_key(selection.provider_id.as_str())
+    else {
+        return Err("agent_runtime_native_flush_unsupported".into());
+    };
+    let fence = authority_fence(authority)?;
+    let root = state.hmux_identity.discovery_root.clone();
+    tokio::task::spawn_blocking(move || {
+        let catalog = LocalSessionCatalog::new(root);
+        let receipt = TerminalSurfaceAttachment::send_local_managed_guarded_key(
+            &catalog,
+            &fence,
+            key,
+            code,
+            modifiers,
+            std::time::Duration::from_secs(2),
+            ANSWER_TIMEOUT,
+            |runtime| {
+                if can_flush_queued_input_runtime(runtime) {
+                    Ok(())
+                } else {
+                    Err(ClientError::transport(
+                        "agent_runtime_native_not_working",
+                        "agent is not working at a clean prompt; nothing was written",
+                    ))
+                }
+            },
+        )
+        .map_err(|error| BackendDispatchError::from(error.code()))?;
+        Ok(json!({ "schemaVersion": 1, "receipt": {
+            "terminalEpoch": fence.terminal_epoch,
+            "state": "written_to_pty",
+            "recordId": receipt.in_reply_to_record_id.to_string(),
+        } }))
+    })
+    .await
+    .map_err(|_| "agent_runtime_native_input_unconfirmed")?
 }
 
 async fn send(
@@ -653,6 +745,71 @@ mod tests {
             Operation::Input,
             serde_json::json!({ "text": "hi", "option": "SQLite" })
         ));
+        assert!(valid(
+            Operation::Input,
+            serde_json::json!({ "flushQueuedInput": true })
+        ));
+        for bad_flush in [
+            serde_json::json!({ "flushQueuedInput": true, "text": "hi" }),
+            serde_json::json!({ "flushQueuedInput": true, "retryScheduleNoticeRevision": 1 }),
+            serde_json::json!({ "flushQueuedInput": true, "attentionId": "att-1" }),
+        ] {
+            assert!(!valid(Operation::Input, bad_flush.clone()), "{bad_flush}");
+        }
+        assert!(!valid(
+            Operation::Read,
+            serde_json::json!({ "flushQueuedInput": true })
+        ));
+    }
+
+    #[test]
+    fn flush_queued_input_matches_provider_key_and_requires_working_runtime() {
+        assert_eq!(
+            provider_flush_queued_input_key("antigravity"),
+            Some(("m", "KeyM", 2))
+        );
+        assert_eq!(provider_flush_queued_input_key("claude"), None);
+        assert_eq!(provider_flush_queued_input_key("codex"), None);
+
+        let mut runtime = AgentRuntimeStateDescriptor {
+            terminal_epoch: "epoch-1".into(),
+            revision: 1,
+            observed_through_output_seq: 1,
+            turn_completed_count: 0,
+            lifecycle: AgentRuntimeLifecycle::Running,
+            activity: AgentRuntimeActivity::Working,
+            attention: AgentRuntimeAttention::None,
+            attention_id: None,
+            source: hmux_client::AgentIdentitySource::ProviderEvent,
+            input_reason: None,
+            background_work: false,
+            program_status: Some(hmux_client::ProgramStatusProjection {
+                state: ProgramStatusState::Working,
+                app: Some("antigravity".into()),
+                kind: None,
+                title: None,
+                message: None,
+            }),
+            approval_request: None,
+            question_request: None,
+            progress: None,
+            startup_gate: None,
+        };
+        assert!(can_flush_queued_input_runtime(Some(&runtime)));
+        assert!(!can_flush_queued_input_runtime(None));
+
+        runtime.activity = AgentRuntimeActivity::Waiting;
+        assert!(!can_flush_queued_input_runtime(Some(&runtime)));
+        runtime.activity = AgentRuntimeActivity::Working;
+
+        runtime.attention = AgentRuntimeAttention::ApprovalRequired;
+        assert!(!can_flush_queued_input_runtime(Some(&runtime)));
+        runtime.attention = AgentRuntimeAttention::None;
+
+        runtime.program_status.as_mut().unwrap().state = ProgramStatusState::Blocked;
+        assert!(!can_flush_queued_input_runtime(Some(&runtime)));
+        runtime.program_status = None;
+        assert!(!can_flush_queued_input_runtime(Some(&runtime)));
     }
 
     /// After a refusal the Host names no reason for, Chat names what its

@@ -1,6 +1,7 @@
 {
   "hostCapability": "agent_prompt_while_working_v1",
   "providers": [
+    "antigravity",
     "claude"
   ]
 }

@@ -50,11 +50,16 @@ function record(value: unknown): Record<string, unknown> | undefined {
  * There is no retry: an uncertain PTY write must never be sent twice. */
 export async function sendNativeAgentPrompt(
 	target: NativeAgentPromptTargetV1,
-	input: string | {
-		readonly retryScheduleNoticeRevision: number;
-		readonly selectionRevision: number;
-		readonly routeAuthority: DureBackendRouteAuthorityV1;
-	},
+	input:
+		| string
+		| {
+				readonly retryScheduleNoticeRevision: number;
+				readonly selectionRevision: number;
+				readonly routeAuthority: DureBackendRouteAuthorityV1;
+		  }
+		| {
+				readonly flushQueuedInput: true;
+		  },
 	options?: { invokeCommand?: DureBackendInvoke },
 ): Promise<NativeAgentPromptReceiptV1> {
 	if (
@@ -78,6 +83,7 @@ export async function sendNativeAgentPrompt(
 		projection.interactionProfile !== "native_cli" ||
 		projection.stopFence.terminalEpoch !== target.expectedTerminalEpoch ||
 		(typeof input !== "string" &&
+			"retryScheduleNoticeRevision" in input &&
 			(!projection.scheduleNotice ||
 				projection.scheduleNotice.revision !== input.retryScheduleNoticeRevision ||
 				projection.selectionRevision !== input.selectionRevision ||
@@ -107,7 +113,9 @@ export async function sendNativeAgentPrompt(
 			expectedTerminalEpoch: target.expectedTerminalEpoch,
 			...(typeof input === "string"
 				? { text: input }
-				: { retryScheduleNoticeRevision: input.retryScheduleNoticeRevision }),
+				: "flushQueuedInput" in input
+					? { flushQueuedInput: true }
+					: { retryScheduleNoticeRevision: input.retryScheduleNoticeRevision }),
 		},
 		{ kind: "exact", authority: projection.routeAuthority },
 	);
@@ -131,6 +139,15 @@ export async function sendNativeAgentPrompt(
 			? { admittedRevision: receipt.admittedRevision }
 			: {}),
 	};
+}
+
+/** Sends the provider's queued-input immediate-delivery shortcut (for example
+ * Antigravity's `Alt+M`) as one generation-fenced, draft-guarded Host write. */
+export function flushNativeAgentQueuedInput(
+	target: NativeAgentPromptTargetV1,
+	options?: { invokeCommand?: DureBackendInvoke },
+): Promise<NativeAgentPromptReceiptV1> {
+	return sendNativeAgentPrompt(target, { flushQueuedInput: true }, options);
 }
 
 export interface NativeAgentAnswerReceiptV1 {

@@ -523,7 +523,9 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
         effort_argument: Some(EffortArgument::Flag("--effort", &[])),
         resume: ResumeArgument::Adjacent(&["--conversation"]),
         exact_identity_is_uuid: false,
-        accepts_input_while_working: false,
+        // agy reports OSC 7501 working/blocked states and accepts typed input
+        // during a running turn (queueing or delivering immediately per config).
+        accepts_input_while_working: true,
         launch_features: &[],
     },
     NativeProviderAdapter {
