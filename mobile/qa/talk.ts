@@ -537,7 +537,7 @@ const view = createTalkView({
 	showFile: () => (scene === "files-failed" ? Promise.reject("no_app") : Promise.resolve()),
 });
 if (failedTurn) {
-	const cards = () => needsYou(homeRows(listing()).rows, undefined, chatRequests.failures());
+	const cards = () => openRequests(homeRows(listing()).rows, undefined, chatRequests.failures());
 	chatRequests.observe(cards());
 	// No computer answers this page, so the message does not go.
 	if (scene === "asks-failed-refused") setTimeout(() => void chatRequests.retry(cards()[0]), 200);

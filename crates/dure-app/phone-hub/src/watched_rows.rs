@@ -35,7 +35,7 @@
 //! desktop dates them by.
 
 use crate::agent_read::{Marks, read_of};
-use crate::attention::Reading;
+use crate::attention::{self, Reading};
 use crate::layout::{LayoutState, ScreenRows};
 use crate::row_state;
 use crate::seats::SessionKey;
@@ -50,7 +50,7 @@ use hmux_session_protocol::{
     is_program_status_format_char,
 };
 use serde::Deserialize as _;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -162,6 +162,17 @@ pub struct Recovery {
     /// The terminal Sessions whose Agent rests, and since when, in Unix
     /// milliseconds (#3928). A chat agent's own listing says it.
     pub resting_sessions: HashMap<SessionKey, u64>,
+    /// The Agents whose open request is still their lead's to answer (#4149).
+    pub wait_for_leads: HashSet<String>,
+}
+
+impl Recovery {
+    /// What the row of `agent_id` says of a lead it waits for, beside a
+    /// `reading` that still shows a request a lead can answer.
+    fn waits_for_lead(&self, agent_id: &str, reading: &Reading) -> Option<bool> {
+        (attention::lead_can_resolve(reading) && self.wait_for_leads.contains(agent_id))
+            .then_some(true)
+    }
 }
 
 /// The readings, by the agent's phone key. The pass's readers write it and
@@ -404,6 +415,23 @@ impl WatchedRows {
             .map_or(first_read, |since| since.min(first_read))
     }
 
+    /// The agents whose last reading shows a request a lead can answer: each
+    /// one's phone key, its id and that reading.
+    #[must_use]
+    pub fn asking(&self) -> Vec<(String, String, Reading)> {
+        let held = self.held();
+        let terminals = held
+            .by_key
+            .iter()
+            .map(|(key, row)| (key, &row.agent_id, &row.reading));
+        let chats = held.chats.iter().map(|(id, row)| (id, id, &row.reading));
+        terminals
+            .chain(chats)
+            .filter(|(_, _, reading)| attention::lead_can_resolve(reading))
+            .map(|(key, id, reading)| (key.clone(), id.clone(), reading.clone()))
+            .collect()
+    }
+
     /// Whether the last reading of the agent `agent_id` shows that it takes
     /// no message ([`row_state::takes_no_message`]). One that was not read
     /// proves nothing.
@@ -575,6 +603,7 @@ impl WatchedRows {
             presentation.held_prompts = None;
             presentation.activity_at = chat.activity_at_ms;
             presentation.continues_at_ms = recovery.continues_at_ms.get(&row.agent_id).copied();
+            presentation.waits_for_lead = recovery.waits_for_lead(&row.agent_id, &chat.reading);
             presentation.read = marks.map(|marks| read_of(&chat.reading, &row.agent_id, marks));
         }
     }
@@ -699,6 +728,8 @@ impl WatchedRows {
                     watched.activity_at_ms
                 };
             presentation.continues_at_ms = recovery.continues_at_ms.get(&watched.agent_id).copied();
+            presentation.waits_for_lead =
+                recovery.waits_for_lead(&watched.agent_id, &watched.reading);
             // Only of the agent the row names, which the phone marks by.
             let same_agent = presentation
                 .agent_id

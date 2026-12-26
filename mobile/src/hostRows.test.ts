@@ -16,7 +16,7 @@ import {
 } from "./allSessions";
 import type { CensusRow } from "./census";
 import { type HeldAccounts, heldRowKey, type Holder } from "./hostAccounts";
-import { homeRows, needsYou } from "./homeProjection";
+import { homeRows, openRequests } from "./homeProjection";
 import { arrangementsOf, createHostArrangements } from "./hostArrangement";
 import type { HubLayout, HubProbeSession } from "./ipc";
 import { agentOnScreen } from "./seenResults";
@@ -372,7 +372,7 @@ describe("a computer's rows on a full Host's account", () => {
       const { source, key } = rows[0].row;
       expect(key).toBe(heldRowKey(HOST, "s-1"));
       const from = source.kind === "hub" && source.hubId === HOST.hubId ? "host" : "computer";
-      return [from, rows[0].displayState, needsYou(rows).length];
+      return [from, rows[0].displayState, openRequests(rows).length];
     };
     // The Host first, where it can say.
     expect(shown(said("working"), "waiting")).toEqual(["host", "working", 0]);
@@ -416,7 +416,7 @@ describe("a computer's rows on a full Host's account", () => {
             const { rows } = homeRows({ census: [], hubs, held: { ...held, boxes }, layout });
             expect(rows).toHaveLength(1);
             expect(rows[0].row.source).toMatchObject({ hubId: "SHA256:b" });
-            expect(needsYou(rows)).toHaveLength(1);
+            expect(openRequests(rows)).toHaveLength(1);
           }
   });
 

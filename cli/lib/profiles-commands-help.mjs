@@ -72,8 +72,9 @@ names, as untrusted text from that backend's agent: it answers and approves
 nothing. A Chat agent gets one only in a turn of its own, once no question or
 approval waits for an answer. That backend may deliver 20 messages at once,
 then one every 5 seconds and 500 a day; each of your agents gets at most 6 a
-minute and 30 an hour from it. Withdrawing consent takes back the messages that
-still wait to start a Chat agent's turn.
+minute and 120 an hour from it. What comes faster waits its turn, and is not
+lost. Withdrawing consent takes back the messages that still wait to start a
+Chat agent's turn.
 Messages are on or off for the backend, not for one of its profiles: where two
 profiles reach it and pin the same host keys, consent on either is enough, and
 off on either turns them off.
@@ -97,10 +98,10 @@ An agent on A sends with dure send --to-client --via <B> <agent-id>; this
 computer passes it to that agent through B's own delivery, as untrusted text
 that names the agent on A, which answers and approves nothing. A relay from A
 to B may pass 20 messages at once, then one every 5 seconds and 500 a day; each
-agent on B gets at most 6 a minute and 30 an hour through relays. While B can't
-take one, this computer holds it for at most an hour from each time it reads
-it, and at most 16 relays from A at once; past either, it is reported to A as
-not delivered, as is what is held when B or the relay is withdrawn. Withdrawing
+agent on B gets at most 6 a minute and 120 an hour through relays. What comes
+faster waits its turn. Once B has taken none for an agent for an hour, what
+this computer held for it that long is reported to A as not delivered, as is
+what is held when B or the relay is withdrawn. Withdrawing
 A stops reading A: what A holds waits there until it expires, or until A is
 turned on again, when it is reported not delivered. A relay reaches an agent at
 most once while B's record of it lasts: this computer keeps what became of it as

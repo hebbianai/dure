@@ -51,12 +51,10 @@ describe("needs-person coverage", () => {
 		expect(rail).toContain("needYouOnly(workNeeds.keys(), teamUnread)");
 		expect(rail).toContain(": needsPerson.size;");
 		expect(source("components/agents/useNeedsPerson.ts")).toContain("readWorkNeedsPerson");
-		// The Spaces rows carry the authority's verdict, and the heading rollups
-		// and status groups read only that.
+		// Each Space counts the authority's verdicts, including folded panes.
 		expect(source("components/spaces/useSpaces.ts")).toContain("useNeedsPerson()");
-		for (const file of ["lib/spaces/spacesHierarchy.ts", "lib/spaces/spacesViewProjection.ts"]) {
-			expect(source(file)).toContain("countsTowardNeedsPersonRollup(row)");
-		}
+		expect(source("lib/spaces/spacesHierarchy.ts")).toContain("all.filter(countsTowardNeedsPersonRollup)");
+		expect(source("lib/spaces/spacesStateFilter.ts")).toContain("row.needsPerson !== undefined");
 		// The phone's home: its Needs you reads the same authority over what
 		// the computer reported.
 		const phoneHome = source("../mobile/src/homeProjection.ts");

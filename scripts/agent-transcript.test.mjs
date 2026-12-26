@@ -1025,6 +1025,58 @@ describe("a message Dure gave again after its turn was cut (#3633)", () => {
     expect(readPage).toHaveBeenCalledTimes(2);
   });
 
+  it("prints a follow-up its provider refused as a steer once, where a turn took its copy", async () => {
+    // The journal keeps the steer's row in the turn that never took it.
+    const rows = rowsOf("a turn took the copy of a follow-up whose steer was refused");
+    expect(await printed(async () => page(rows))).toEqual([
+      "user: Run the tests.", "assistant: All passed.", "user: And the linter.", "assistant: Clean.",
+    ]);
+    // While its copy waits, it prints where its person sent it.
+    const waits = rowsOf("a person's follow-up whose steer was refused waits as its copy");
+    expect(await printed(async () => page(waits))).toEqual(["user: Run the tests.", "user: And the linter."]);
+  });
+
+  it("prints a cut turn's message once when its copy was refused as a steer and ran under a third ID", async () => {
+    const refused = rowsOf("a copy of a cut turn's message that was refused as a steer waits again under a third ID");
+    const ITALY = "user: And of Italy?";
+    // It waits under the third ID: it prints once, at the refused steer.
+    expect(await printed(async () => page(refused))).toEqual(["session_exited", QUESTION, ITALY, "assistant: Paris."]);
+    const at = (sequence, turnId, body) => turnRow(sequence, turnId, "m2-queued-queued", body);
+    const taken = [
+      ...refused,
+      at(16, null, { type: "queued_input", state: "dispatched" }),
+      at(17, "m2-queued-queued", { type: "lifecycle", state: "turn_started", detail: null }),
+      at(18, "m2-queued-queued", { type: "message", role: "user", markdown: "And of Italy?" }),
+      turnRow(19, "m2-queued-queued", null, { type: "message", role: "assistant", markdown: "Rome." }),
+    ];
+    expect(await printed(async () => page(taken))).toEqual([
+      "session_exited", QUESTION, "assistant: Paris.", ITALY, "assistant: Rome.",
+    ]);
+  });
+
+  it("prints input an older backend sent again both times, for its provider may have taken the first", async () => {
+    const at = (sequence, turnId, clientMessageId, body) => turnRow(sequence, turnId, clientMessageId, body);
+    const said = (markdown, role = "user") => ({ type: "message", role, markdown });
+    const start = { type: "lifecycle", state: "turn_started", detail: null };
+    // The store's read gives the queue rows of such a second ID as this evidence.
+    const unconfirmed = { type: "provider_evidence", namespace: "dure.delivery", kind: "unconfirmed",
+      value: { queuedClientMessageId: "d1-queued" } };
+    const rows = [
+      at(1, "turn-1", "m0", start),
+      at(2, "turn-1", "m0", said("Run the tests.")),
+      at(3, "turn-1", "d1", said("And the linter.")),
+      at(4, null, "d1-queued", unconfirmed),
+      at(5, "turn-1", null, said("All passed.", "assistant")),
+      at(6, null, "d1-queued", unconfirmed),
+      at(7, "d1-queued", "d1-queued", start),
+      at(8, "d1-queued", "d1-queued", said("And the linter.")),
+      at(9, "d1-queued", null, said("Clean.", "assistant")),
+    ];
+    expect(await printed(async () => page(rows))).toEqual([
+      "user: Run the tests.", "user: And the linter.", "assistant: All passed.", "user: And the linter.", "assistant: Clean.",
+    ]);
+  });
+
   it("prints a message whose ID is not a string as it did", async () => {
     const rows = [turnRow(1, "turn-1", 7, { type: "message", role: "user", markdown: "hello" })];
     expect(await printed(async () => page(rows))).toEqual(["user: hello"]);
@@ -1052,5 +1104,69 @@ describe("a message Dure gave again after its turn was cut (#3633)", () => {
     // Three entries were asked for: the message counts once among them.
     expect(await printed(readPage, 3)).toEqual(["assistant: Ready.", QUESTION, "assistant: Paris."]);
     expect(readPage).toHaveBeenCalledTimes(2);
+  });
+});
+
+/** `body` as `agent_conversation.read.v7` gives it: a notice is the user
+ * message it was before notices were typed (`AgentTimelineItemBodyV1::for_read`
+ * in dure-app). */
+const inOldForm = (body) =>
+  body.type === "notice" ? { type: "message", role: "user", markdown: body.markdown } : body;
+const rowsInOldForm = (rows) =>
+  rows.map((value) => ({ ...value, item: { ...value.item, body: inOldForm(value.item.body) } }));
+
+describe("a notice of Dure's (#4272)", () => {
+  const { cases } = JSON.parse(
+    readFileSync(new URL("../crates/dure-app/testdata/input-shown-once-v1.json", import.meta.url), "utf8"),
+  );
+  // Each kind the wire can carry (`AgentNoticeKindV1` in dure-app), and one
+  // that a newer backend may add.
+  const notices = [
+    { kind: "child_results", revision: "child-result", summary: "builder reported back.",
+      parts: [{ agentId: null, name: "builder", outcome: "turn_completed" }] },
+    { kind: "remote_message", parts: [], revision: "remote-message", summary: "A message from an agent on build-box.",
+      sender: { label: "an agent on build-box" } },
+    { kind: "account_move", parts: [], revision: "account-move", stoppedBy: "usage_limit",
+      summary: "Moved to another account after a usage limit. The agent continues." },
+    { kind: "later_kind", parts: [], revision: "later", summary: "Something happened." },
+  ];
+  const notice = (value, markdown) => ({ type: "notice", notice: value, markdown });
+  const collected = (rows, options) =>
+    collectAgentTranscript({ agentId: "agent-1", providerId: "codex", interactionSessionId: "interaction-1",
+      entryLimit: null, readPage: async () => page(rows, options) });
+
+  it.each(notices)("is the words its agent was given, as a read without typed notices gives it: $kind", async (value) => {
+    const words = `The words given for ${value.kind}.\n\nThey have two lines.`;
+    const rows = [
+      turnRow(1, "turn-1", "n1", notice(value, words)),
+      row(2, { type: "message", role: "assistant", markdown: "Noted." }),
+    ];
+    const typed = await collected(rows);
+    expect(typed).toEqual(await collected(rowsInOldForm(rows)));
+    expect(typed.entries).toHaveLength(2);
+    const text = formatAgentTranscript(typed);
+    expect(text).toContain(`## User\n\n${words}\n\n---\n\n## Assistant\n\nNoted.`);
+    expect(text).not.toContain(value.summary);
+  });
+
+  it.each(cases)("leaves the transcript the same in both forms of one conversation: $case", async ({ rows }) => {
+    expect(await collected(rows)).toEqual(await collected(rowsInOldForm(rows)));
+  });
+
+  it("is marked as queued while its agent has not taken it up", async () => {
+    const rows = [
+      turnRow(1, "turn-1", "n1", notice(notices[1], "The build is green.")),
+      promptState(2, "n1", "waiting"),
+    ];
+    const options = { activeTurn: { turnId: "turn-1", clientMessageId: "n1" } };
+    const typed = await collected(rows, options);
+    expect(typed).toEqual(await collected(rowsInOldForm(rows), options));
+    expect(typed.entries).toMatchObject([{ text: "The build is green.", held: true }]);
+  });
+
+  it("fails the read when it holds no words, as a message without them does", async () => {
+    const rows = [row(1, notice(notices[0], undefined))];
+    await expect(collected(rows)).rejects.toMatchObject({ code: "agent_transcript_response_invalid" });
+    await expect(collected(rowsInOldForm(rows))).rejects.toMatchObject({ code: "agent_transcript_response_invalid" });
   });
 });

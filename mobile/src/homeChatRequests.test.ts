@@ -9,7 +9,7 @@ import type { AgentChatTimeline } from "./agentChatTimelineWire";
 import { allowRefusals } from "./allowRefusals";
 import { createApprovalGate } from "./approvalGate";
 import { createHomeChatRequests, type HomeChatRequestsPort } from "./homeChatRequests";
-import { homeRows, needsYou } from "./homeProjection";
+import { homeRows, openRequests } from "./homeProjection";
 import type { AgentChatActionAnswer, AgentChatTimelineAnswer, HubProbeSession } from "./ipc";
 import { needsYouKey, waitShown } from "./workWaits";
 
@@ -62,7 +62,7 @@ function cardsFor(
 		hubs: [{ hubId: "qa-hub", hubLabel: "QA Mac", reachable: true, sessions }],
 		layout: { desktop_order: [], placements: {} },
 	}).rows;
-	return needsYou(rows, chatPending, chatFailures);
+	return openRequests(rows, chatPending, chatFailures);
 }
 
 const timeline = (pending: AgentChatPending[]): AgentChatTimelineAnswer => ({

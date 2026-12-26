@@ -37,11 +37,11 @@ use std::time::Duration;
 use dure_app::{
     CLIENT_LINK_DELIVERY_KEPT_MS_V1, CLIENT_OUTBOX_CAPABILITY_V1,
     CLIENT_OUTBOX_CHILD_RESULT_KIND_V1, CLIENT_OUTBOX_MAX_PAGE_BYTES_V1,
-    CLIENT_OUTBOX_MAX_PAGE_ENTRIES_V1, CLIENT_OUTBOX_MAX_SETTLEMENTS_V1,
-    CLIENT_OUTBOX_MAX_WAIT_MS_V1, CLIENT_OUTBOX_MESSAGE_KIND_V1, CLIENT_OUTBOX_RELAY_FEATURE_V1,
-    CLIENT_OUTBOX_SCHEMA_VERSION_V1, ClientLinkConsentV1, ClientLinkDestinationV1,
-    ClientLinkScopeV1, ClientOutboxClientV1, ClientOutboxContentV1, ClientOutboxEntryV1,
-    ClientOutboxOutcomeV1, ClientOutboxPageV1, ClientOutboxReadRequestV1,
+    CLIENT_OUTBOX_MAX_PAGE_ENTRIES_V1, CLIENT_OUTBOX_MAX_QUEUED_PER_CLIENT_V1,
+    CLIENT_OUTBOX_MAX_SETTLEMENTS_V1, CLIENT_OUTBOX_MAX_WAIT_MS_V1, CLIENT_OUTBOX_MESSAGE_KIND_V1,
+    CLIENT_OUTBOX_RELAY_FEATURE_V1, CLIENT_OUTBOX_SCHEMA_VERSION_V1, ClientLinkConsentV1,
+    ClientLinkDestinationV1, ClientLinkScopeV1, ClientOutboxClientV1, ClientOutboxContentV1,
+    ClientOutboxEntryV1, ClientOutboxOutcomeV1, ClientOutboxPageV1, ClientOutboxReadRequestV1,
     ClientOutboxSettleRequestV1, ClientOutboxSettleResultV1, ClientOutboxSettlementV1,
 };
 use dure_backend_client::{
@@ -58,7 +58,6 @@ use tokio::time::Instant;
 
 use super::budget::{Budgets, Rates, RelayRecipients};
 use super::deliver::{Decision, Held, Lane, RECHECK, decide, refuse};
-use super::message::Kind;
 use super::reach::{Reached, profile_in};
 use crate::ServiceState;
 use crate::capability_wire::{clock, random_id};
@@ -81,8 +80,9 @@ pub(crate) struct LinkTiming {
     /// How long a connection must hold for its failures and backoff to
     /// start over, unless a read waited out half its wait first.
     pub(crate) held_long_enough: Duration,
-    /// How long a relay is held from when it was read before it settles not
-    /// delivered, rather than waiting out the remote's week.
+    /// How long a relay is held while the backend it is for can't take it,
+    /// before it settles not delivered rather than waiting out the remote's
+    /// week. Waiting for a budget alone doesn't count.
     pub(crate) relay_held_at_most: Duration,
 }
 
@@ -101,8 +101,11 @@ impl LinkTiming {
 /// Failures in a row after which a link that keeps failing parks.
 const PARK_AFTER_FAILURES: u32 = 8;
 
-/// Entries a link holds at which it reads no more until some are decided.
-pub(crate) const MAX_HELD: usize = 64;
+/// Entries a link holds at which it reads no more until some are decided:
+/// all that a remote's outbox keeps waiting for one computer. Whatever waits
+/// there fits, so one agent's queue never keeps the link from reading
+/// another's messages, and nothing is refused to make room.
+pub(crate) const MAX_HELD: usize = CLIENT_OUTBOX_MAX_QUEUED_PER_CLIENT_V1 as usize;
 
 /// The most an answer to one read may weigh: a full page and its envelope.
 const MAX_ANSWER_BYTES: usize = CLIENT_OUTBOX_MAX_PAGE_BYTES_V1 + 64 * 1024;
@@ -189,14 +192,12 @@ struct Slot {
     consent_id: String,
     cursor: Option<Cursor>,
     held: VecDeque<Held>,
+    /// Since when another backend hasn't taken what is held for one of its
+    /// agents, by lane: from the first it couldn't take until it takes one.
+    /// This clock stops while the computer sleeps.
+    untaken_since: HashMap<Lane, Instant>,
     to_settle: Vec<ClientOutboxSettlementV1>,
 }
-
-/// Messages one agent may have held; past it, the next is reported as not
-/// delivered, so one agent that can't take its messages doesn't stop the
-/// others'. A parent's children's results aren't refused this way: only the
-/// latest of each Run is held, and the link holds no more than `MAX_HELD`.
-const MAX_HELD_PER_RECIPIENT: usize = 16;
 
 /// The links: what each is doing, what each keeps, and what wakes their
 /// keeper.
@@ -435,6 +436,7 @@ impl Links {
                 consent_id: consent_id.to_owned(),
                 cursor: None,
                 held: VecDeque::new(),
+                untaken_since: HashMap::new(),
                 to_settle: Vec::new(),
             },
         }
@@ -864,8 +866,13 @@ async fn serve(
             .unwrap_or_else(PoisonError::into_inner)
             .profile_ready_at(now);
         if slot.held.len() >= MAX_HELD || budget > now {
-            let until = next.map_or(budget, |next| next.min(budget));
-            tokio::time::sleep_until(if until > now { until } else { now + RECHECK }).await;
+            // What it waits for: the budget if that is spent, and the first of
+            // what is held that may go.
+            let until = [(budget > now).then_some(budget), next]
+                .into_iter()
+                .flatten()
+                .min();
+            tokio::time::sleep_until(until.unwrap_or(now + RECHECK)).await;
             continue;
         }
         links.update(profile_id, |link| link.phase = LinkPhase::Reading);
@@ -987,18 +994,13 @@ fn reportable(entry_id: &str) -> bool {
 
 /// Decides what is held, in order, adding what to report to the slot, and
 /// says when what stays held may go next. An entry for a lane that already
-/// waits waits behind it, so each recipient's messages keep their order;
-/// past `MAX_HELD_PER_RECIPIENT` messages for one agent, the next is
-/// reported as not delivered. Of a Run's results from one child to one
-/// parent only the latest held is tried: an older one is reported as not
-/// delivered. An entry the remote no longer hands out, or
+/// waits waits behind it, so each recipient's messages keep their order,
+/// however many wait. A relay its backend couldn't take for
+/// `relay_held_at_most`, and can't when asked again, is reported as not
+/// delivered, with those behind it held as long. Of a Run's results from one
+/// child to one parent only the latest held is tried: an older one is
+/// reported as not delivered. An entry the remote no longer hands out, or
 /// held as long as a remote keeps one, is let go.
-/// The most relays one link holds at once, for whichever backends: past
-/// it, one more settles not delivered at once. Relays never take more than
-/// this of what a link holds, so messages for this computer's agents keep
-/// the rest.
-pub(crate) const MAX_HELD_RELAYS: usize = 16;
-
 async fn drain(
     state: &ServiceState,
     consent: &ClientLinkConsentV1,
@@ -1012,8 +1014,14 @@ async fn drain(
     let now_ms = clock().ok();
     let mut next: Option<Instant> = None;
     let mut waiting: HashMap<Lane, Instant> = HashMap::new();
-    let mut held_for: HashMap<Lane, usize> = HashMap::new();
-    let mut relays_held = 0_usize;
+    // The lanes whose backend was asked in this pass and couldn't take one.
+    let mut untaken: HashSet<Lane> = HashSet::new();
+    let held_too_long = |held: &Held, since: Instant| {
+        now.saturating_duration_since(since) >= relay_held_at_most
+            && now_ms.is_some_and(|now_ms| {
+                now_ms.saturating_sub(held.read_at_ms) >= relay_held_at_most_ms
+            })
+    };
     let (mut delivered, mut not_delivered) = (0_u64, 0_u64);
     let mut kept = VecDeque::with_capacity(slot.held.len());
     let mut changed = false;
@@ -1028,12 +1036,14 @@ async fn drain(
         }
         let superseded =
             result_of(&held).is_some_and(|result| latest.get(&result) != Some(&held.entry_id));
-        let relayed_to = held.relayed_to().map(str::to_owned);
-        let held_too_long = relayed_to.is_some()
-            && now_ms.is_some_and(|now_ms| {
-                now_ms.saturating_sub(held.read_at_ms) >= relay_held_at_most_ms
-            });
-        let mut decision = if superseded || held_too_long {
+        let given_up = held.lane().is_some_and(|lane| {
+            untaken.contains(&lane)
+                && slot
+                    .untaken_since
+                    .get(&lane)
+                    .is_some_and(|since| held_too_long(&held, *since))
+        });
+        let mut decision = if superseded || given_up {
             refuse(state, consent, &held).await
         } else {
             decide(
@@ -1041,24 +1051,28 @@ async fn drain(
             )
             .await
         };
-        if let Decision::Wait {
-            recipient: Some(recipient),
-            ..
+        if let Decision::Untaken {
+            recipient: Some(lane),
+            until,
         } = &decision
-            && recipient.kind == Kind::Message
-            && held_for.get(recipient).copied().unwrap_or(0) >= MAX_HELD_PER_RECIPIENT
         {
-            decision = refuse(state, consent, &held).await;
-        }
-        if let (Decision::Wait { .. }, Some(_)) = (&decision, &relayed_to)
-            && relays_held >= MAX_HELD_RELAYS
-        {
-            decision = refuse(state, consent, &held).await;
+            let since = *slot.untaken_since.entry(lane.clone()).or_insert(now);
+            untaken.insert(lane.clone());
+            // Its backend isn't asked again in this pass, whoever is next.
+            waiting.insert(lane.clone(), *until);
+            if held_too_long(&held, since) {
+                decision = refuse(state, consent, &held).await;
+            }
         }
         match decision {
             Decision::Settle(outcome) => {
                 match outcome {
-                    ClientOutboxOutcomeV1::Delivered => delivered += 1,
+                    ClientOutboxOutcomeV1::Delivered => {
+                        delivered += 1;
+                        if let Some(lane) = held.lane() {
+                            slot.untaken_since.remove(&lane);
+                        }
+                    }
                     _ => not_delivered += 1,
                 }
                 slot.to_settle.push(ClientOutboxSettlementV1 {
@@ -1066,13 +1080,9 @@ async fn drain(
                     outcome,
                 });
             }
-            Decision::Wait { recipient, until } => {
+            Decision::Wait { recipient, until } | Decision::Untaken { recipient, until } => {
                 next = Some(next.map_or(until, |next| next.min(until)));
-                if relayed_to.is_some() {
-                    relays_held += 1;
-                }
                 if let Some(recipient) = recipient {
-                    *held_for.entry(recipient.clone()).or_default() += 1;
                     waiting.entry(recipient).or_insert(until);
                 }
                 kept.push_back(held);
@@ -1084,6 +1094,10 @@ async fn drain(
         }
     }
     slot.held = kept;
+    if !slot.untaken_since.is_empty() {
+        let lanes: HashSet<Lane> = slot.held.iter().filter_map(Held::lane).collect();
+        slot.untaken_since.retain(|lane, _| lanes.contains(lane));
+    }
     let held = u32::try_from(slot.held.len()).unwrap_or(u32::MAX);
     state.client_links.update(&consent.profile_id, |link| {
         link.delivered = link.delivered.saturating_add(delivered);

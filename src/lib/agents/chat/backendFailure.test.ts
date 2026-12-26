@@ -11,10 +11,10 @@ describe("backendFailureCause", () => {
 			"backend_reconcile_cli_bootstrap_failed",
 			"backend_reconcile_failed",
 			"backend_transport_startup_unavailable",
-			"backend_transport_queue_timeout",
 		]) {
 			expect(backendFailureCause(code), code).toBe("unreachable");
 		}
+		expect(backendFailureCause("backend_transport_queue_timeout")).toBe("busy");
 		for (const code of [
 			"backend_transport_capability_missing",
 			"backend_transport_profile_capability_missing",

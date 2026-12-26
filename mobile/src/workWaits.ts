@@ -4,7 +4,7 @@
  * place of its row's words, and the server keys and folders that wait above the
  * rows.
  *
- * Which agents wait is decided in `homeProjection.needsYou`. An approval is
+ * Which agents wait is decided in `homeProjection.openRequests`. An approval is
  * answered through the same request the chat card sends, past the same
  * approval sheet, so its row is a second place to press the button, not a
  * second way to answer. Allow and Deny stand only where the computer carried

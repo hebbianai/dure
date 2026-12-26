@@ -20,12 +20,37 @@ const SEPARATOR = " · ";
 export function SpacesRowInfoLine({
 	computer,
 	parts,
+	wrap,
 	className = "text-sidebar-foreground/70",
 }: {
 	computer?: string;
+	wrap?: boolean;
 	parts: readonly RowInfoPart[];
 	className?: string;
 }) {
+	if (wrap) {
+		// Each field owns its leading separator. Clip that gutter at the
+		// start of every flex line, including when a field wraps.
+		return (
+			<span
+				className={cn("min-w-0 flex-1 overflow-hidden text-meta", className)}
+			>
+				<span data-slot="space-row-info" className="-ml-3 flex flex-wrap">
+					{parts.map(({ text, mono }, index) => (
+						<span
+							key={index}
+							className={cn(
+								"relative max-w-full truncate pl-3 before:absolute before:inset-y-0 before:left-0 before:w-3 before:text-center before:font-sans before:content-['·']",
+								mono && "font-mono",
+							)}
+						>
+							{text}
+						</span>
+					))}
+				</span>
+			</span>
+		);
+	}
 	const line = parts.length > 0 && (
 		<OverflowRevealText
 			text={parts.map(({ text }) => text).join(SEPARATOR)}

@@ -90,6 +90,11 @@ export interface SessionPresentation
 	 * `displayState` still says what its session does. Absent for one that
 	 * ended or runs and from older desktops. */
 	readonly restingSinceMs?: number;
+	/** The Agent's open approval or question is still its lead's to answer
+	 * (`leadAnswersUntil`, #4149): the person isn't needed yet. Its
+	 * `displayState` still says the request. Absent otherwise and from older
+	 * desktops. */
+	readonly waitsForLead?: true;
 	/** Why recovery keeps that waiting Agent on its own account instead of
 	 * moving it, beside `continuesAtMs`. A word on the wire: a phone reads
 	 * one a newer desktop adds as a plain wait (`isRecoveryHold`). */
@@ -149,6 +154,7 @@ type PresentationRow = SpacesFacetSource & {
 	readonly continuesAtMs?: number;
 	readonly limitResetsAtMs?: number;
 	readonly restingSinceMs?: number;
+	readonly waitsForLead?: boolean;
 	readonly heldReason?: RecoveryHold;
 	readonly heldAccount?: string;
 	/** Undefined while the Agent's backend has not listed its pins. */
@@ -209,6 +215,7 @@ export function sessionPresentation(
 		...(row.continuesAtMs === undefined ? {} : { continuesAtMs: row.continuesAtMs }),
 		...(row.limitResetsAtMs === undefined ? {} : { limitResetsAtMs: row.limitResetsAtMs }),
 		...(row.restingSinceMs === undefined ? {} : { restingSinceMs: row.restingSinceMs }),
+		...(row.waitsForLead ? { waitsForLead: true as const } : {}),
 		...(row.heldReason ? { heldReason: row.heldReason } : {}),
 		...(row.heldReason && row.heldAccount ? { heldAccount: row.heldAccount } : {}),
 		...(row.recoveryPinned ? { recoveryPinned: true as const } : {}),

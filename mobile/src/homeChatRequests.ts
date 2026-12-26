@@ -92,8 +92,8 @@ export interface HomeChatRequestsPort {
 }
 
 export interface HomeChatRequests {
-	/** Observe the current Needs you cards; fetches timelines only for Chat
-	 * agents that wait or are in error. */
+	/** Observe the open requests, also those a lead may still answer; fetches
+	 * timelines only for Chat agents that wait or are in error. */
 	observe(cards: readonly NeedsYouCard[]): void;
 	pending(): HomeChatPending;
 	failures(): HomeChatFailures;

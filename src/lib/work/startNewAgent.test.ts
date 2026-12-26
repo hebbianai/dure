@@ -532,6 +532,30 @@ describe("New's shared start adapter", () => {
 			}
 		});
 
+		it("goes on waiting while the agent is being given the message (#4292)", async () => {
+			vi.useFakeTimers();
+			const giving = (error_code: string | null) =>
+				response({
+					state: "prompt_delivery_uncertain",
+					recovery: { kind: "do_not_replay_prompt", error_code },
+					updatedAtMs: Date.now(),
+				});
+			try {
+				fixture.request.mockResolvedValueOnce(response(waiting));
+				fixture.status
+					.mockResolvedValueOnce(giving(null))
+					.mockResolvedValueOnce(giving("agent_spawn_prompt_unanswered"));
+				const started = startNewAgent(request());
+				await vi.advanceTimersByTimeAsync(2_900);
+				expect(fixture.open).not.toHaveBeenCalled();
+				await vi.advanceTimersByTimeAsync(200);
+				await expect(started).resolves.toMatchObject({ agentId: "agent-1" });
+				expect(fixture.request).toHaveBeenCalledOnce();
+			} finally {
+				vi.useRealTimers();
+			}
+		});
+
 		it.each([
 			["waits for the answer about a server's folder, which is given here", true],
 			["says where to answer when the server is too old for that", false],
@@ -577,6 +601,122 @@ describe("New's shared start adapter", () => {
 			} finally {
 				vi.useRealTimers();
 			}
+		});
+	});
+	describe("when the agent hasn't confirmed the message (#4292)", () => {
+		const uncertain = (error_code: string | null, result: Record<string, unknown> = {}, receipt: Record<string, unknown> = {}) => {
+			const call = response({
+				...receipt,
+				state: "prompt_delivery_uncertain",
+				recovery: { kind: "do_not_replay_prompt", error_code },
+			});
+			return { ...call, result: { ...call.result, ...result } };
+		};
+		const asksInTerminal = "agent_spawn_prompt_behind_workspace_trust";
+		/** A start whose answer was lost, so that the app kept it. */
+		const keptStart = async (patch: Partial<StartNewAgentRequest> = {}) => {
+			fixture.request.mockRejectedValueOnce(new Error("Response lost"));
+			await expect(startNewAgent(request(patch))).rejects.toThrow("Response lost");
+			return { ...readNewAgentAttempt()!.request, checkOnly: true };
+		};
+
+		it.each([
+			["asks something in its terminal", asksInTerminal],
+			["ended before it took the message", "agent_spawn_prompt_unanswered"],
+			["was being given the message when its backend stopped", null],
+		])("finishes the start of an agent that %s", async (_, code) => {
+			fixture.request.mockResolvedValueOnce(uncertain(code, {}, { updatedAtMs: Date.now() - 10 * 60_000 }));
+			await expect(startNewAgent(request())).resolves.toMatchObject({
+				agentId: "agent-1",
+				conversation: "dm-1",
+				seq: 1,
+			});
+			expect(fixture.open).toHaveBeenCalledExactlyOnceWith("local", "agent-1");
+			expect(readNewAgentAttempt()).toBeNull();
+			expect(fixture.request).toHaveBeenCalledOnce();
+		});
+
+		it("keeps the start while the agent is being given the message, which can still end unsent", async () => {
+			fixture.request.mockResolvedValueOnce(uncertain(null, {}, { updatedAtMs: Date.now() }));
+			const sent = request();
+			await expect(startNewAgent(sent)).rejects.toThrow(t("work.new.promptUncertain"));
+			expect(readNewAgentAttempt()?.request.requestId).toBe(sent.requestId);
+			expect(fixture.open).not.toHaveBeenCalled();
+		});
+
+		it("finishes a kept start that succeeded, its agent and project gone since", async () => {
+			const kept = await keptStart({ folderPath: "/work/cedar" });
+			const succeeded = response();
+			fixture.status.mockResolvedValueOnce({ ...succeeded, result: { ...succeeded.result, place: null } });
+			fixture.open.mockResolvedValueOnce({ refused: { reason: "hosting.agent_unknown" } });
+			await expect(startNewAgent(kept)).resolves.toMatchObject({ conversation: "dm-1", place: "/work/cedar" });
+			expect(readNewAgentAttempt()).toBeNull();
+			expect(fixture.request).toHaveBeenCalledOnce();
+		});
+
+		it.each([true, false])("finishes a kept start without starting again (only checking: %s)", async (checkOnly) => {
+			const kept = await keptStart();
+			fixture.status.mockResolvedValueOnce(uncertain(asksInTerminal));
+			await expect(startNewAgent({ ...kept, checkOnly })).resolves.toMatchObject({ conversation: "dm-1" });
+			expect(readNewAgentAttempt()).toBeNull();
+			expect(fixture.request).toHaveBeenCalledOnce();
+		});
+
+		it.each(["hosting.agent_unknown", "hosting.server_agent_unknown"])(
+			"finishes a kept start whose agent was removed since (%s)",
+			async (reason) => {
+				const kept = await keptStart();
+				fixture.status.mockResolvedValueOnce(uncertain(asksInTerminal));
+				fixture.open.mockResolvedValueOnce({ refused: { reason } });
+				await expect(startNewAgent(kept)).resolves.toMatchObject({ conversation: "dm-1" });
+				expect(readNewAgentAttempt()).toBeNull();
+				expect(fixture.request).toHaveBeenCalledOnce();
+			},
+		);
+
+		it("finishes a kept start whose project was taken out of Dure since", async () => {
+			const kept = await keptStart({ folderPath: "/work/cedar" });
+			fixture.status.mockResolvedValueOnce(uncertain(asksInTerminal, { place: null }));
+			await expect(startNewAgent(kept)).resolves.toMatchObject({ place: "/work/cedar" });
+			expect(readNewAgentAttempt()).toBeNull();
+			expect(fixture.request).toHaveBeenCalledOnce();
+		});
+
+		it.each([
+			["none", null],
+			["one without a message", { conversation: "dm-1", seq: 0 }],
+		])("keeps the start while no conversation holds the message (%s)", async (_, conversation) => {
+			const unheld = uncertain(asksInTerminal, { conversation });
+			fixture.request.mockResolvedValueOnce(unheld);
+			fixture.status.mockResolvedValue(unheld);
+			const sent = request();
+			for (const again of [sent, sent, { ...sent, checkOnly: true }])
+				await expect(startNewAgent(again)).rejects.toThrow(t("work.new.promptUncertain"));
+			expect(readNewAgentAttempt()?.request.body).toBe(sent.body);
+			expect(fixture.open).not.toHaveBeenCalled();
+			expect(fixture.request).toHaveBeenCalledOnce();
+		});
+
+		it("keeps the start while its conversation can't be opened", async () => {
+			fixture.request.mockResolvedValueOnce(uncertain(asksInTerminal));
+			fixture.open.mockResolvedValueOnce({ refused: { reason: "unavailable" } });
+			const sent = request();
+			await expect(startNewAgent(sent)).rejects.toThrow();
+			expect(readNewAgentAttempt()?.request.requestId).toBe(sent.requestId);
+			expect(fixture.request).toHaveBeenCalledOnce();
+		});
+
+		it.each([
+			["its outcome is unknown", "inspect_before_retry", {}],
+			// Nothing was written yet: sending again from New is what delivers it.
+			["its message is still to be sent", "retry_required", { stage: "prompt_delivery", error_code: asksInTerminal }],
+		])("keeps a start in a conversation while %s", async (_, state, recovery) => {
+			const kept = await keptStart();
+			fixture.status.mockResolvedValueOnce(response({ state, recovery: { kind: state, ...recovery } }));
+			await expect(startNewAgent(kept)).rejects.not.toBeInstanceOf(NewAgentNotStarted);
+			expect(readNewAgentAttempt()?.request.requestId).toBe(kept.requestId);
+			expect(fixture.open).not.toHaveBeenCalled();
+			expect(fixture.request).toHaveBeenCalledOnce();
 		});
 	});
 	it("tells a failed cloud start from one on a computer", async () => {

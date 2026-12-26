@@ -6,8 +6,8 @@
  *
  * Its rows are the agents home lists (`homeRows`) and the conversations their
  * computers keep (`personalInbox.ts`, #2824). An agent only a person can move
- * forward carries its Needs you card (`needsYou`), whose approval the row
- * answers in place. `needsYou` makes a card from the needs-person authority
+ * forward carries its card (`openRequests`), whose approval the row
+ * answers in place. `openRequests` makes a card from the needs-person authority
  * (`needsPersonOf`) for an agent on a computer that answers, and the row
  * waits on it as the desktop's does (`needsPersonOnWork`, #3407): an exit
  * its Host recorded for the process only while the person's message is the
@@ -49,7 +49,7 @@ import {
 	homeRows,
 	markedAgentId,
 	type NeedsYouCard,
-	needsYou,
+	openRequests,
 } from "./homeProjection";
 
 /** One row of the list. */
@@ -63,6 +63,9 @@ export interface WorkItem {
 	/** What its agent asks the person, or why it stopped, when its computer
 	 * says. */
 	readonly card?: NeedsYouCard;
+	/** What its agent asks while its lead may still answer: shown where the
+	 * person opens the agent, not on the row. */
+	readonly asksLead?: NeedsYouCard;
 	/** Something waits for the person: words not read, a question with no
 	 * answer, or a wait only they can end. */
 	readonly waits: boolean;
@@ -172,7 +175,7 @@ function workList(
 			managed: (view.agent?.path?.length ?? 0) > 0,
 			...(lead === undefined || lead === agentKey(profile, id) ? {} : { lead }),
 			leads: view.agent?.managed !== undefined,
-			needsPerson: card !== undefined && needsPersonOnWork(card.view.need, messageWaits.has(id)),
+			needsPerson: card?.view.need !== undefined && needsPersonOnWork(card.view.need, messageWaits.has(id)),
 			session: sessionOf(view),
 			...(view.activityAt === undefined ? {} : { activityAt: view.activityAt }),
 			view,
@@ -249,7 +252,7 @@ function item(
 		key,
 		...(view ? { view } : {}),
 		...(talk ? { talk } : {}),
-		...(card ? { card } : {}),
+		...(card ? (card.view.need ? { card } : { asksLead: card }) : {}),
 		waits,
 		...(at === undefined ? {} : { atMs: at }),
 		pinned: view?.pinned === true,
@@ -441,7 +444,7 @@ export function projectWork(
 	const { rows } = homeRows(model);
 	return {
 		rows,
-		list: workList(rows, model.said ?? [], needsYou(rows, model.chatPending, model.chatFailures), options, model.held?.hubs),
+		list: workList(rows, model.said ?? [], openRequests(rows, model.chatPending, model.chatFailures), options, model.held?.hubs),
 		keys: keyAskCards(model.hubs),
 		folders: folderCards(model.hubs),
 	};
