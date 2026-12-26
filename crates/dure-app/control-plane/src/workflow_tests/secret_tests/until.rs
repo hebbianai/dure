@@ -1,7 +1,10 @@
 //! Desktop answers with a deadline, through the same local holder as Once.
 use super::*;
 
-async fn request(state: &ServiceState, body: &Value) -> Result<Value, BackendDispatchError> {
+pub(super) async fn request(
+    state: &ServiceState,
+    body: &Value,
+) -> Result<Value, BackendDispatchError> {
     personal_secret::dispatch(
         state,
         None,
@@ -12,7 +15,7 @@ async fn request(state: &ServiceState, body: &Value) -> Result<Value, BackendDis
     .await
 }
 
-fn answer(card: &Value, deadline: i64) -> Value {
+pub(super) fn answer(card: &Value, deadline: i64) -> Value {
     let mut body = give(card, MARKER);
     body["give"]["deadlineMs"] = json!(deadline);
     body
@@ -88,8 +91,9 @@ pub(super) async fn restart(state: Arc<ServiceState>) -> Arc<ServiceState> {
     state.phone_hub.shutdown().await;
     let mut state = Arc::try_unwrap(state).ok().unwrap();
     state.phone_hub.secrets = Default::default();
-    state.phone_hub.host(std::sync::Weak::new()).await.unwrap();
-    Arc::new(state)
+    let state = Arc::new(state);
+    state.phone_hub.host(Arc::downgrade(&state)).await.unwrap();
+    state
 }
 
 pub(super) async fn notices(state: &ServiceState) -> Value {

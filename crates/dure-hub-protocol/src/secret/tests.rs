@@ -19,6 +19,7 @@ fn marker(n: usize) -> Vec<u8> {
 fn optional_offer_and_closed_hello() {
     let old: HubPersonal = serde_json::from_str(r#"{"version":1,"answers":true}"#).unwrap();
     assert!(!old.secret_v1);
+    assert!(!old.secret_until_v1);
     assert_eq!(
         serde_json::to_value(crate::HubRequest::SecretV1).unwrap(),
         serde_json::json!({"kind":"secret_v1"})
@@ -55,10 +56,19 @@ fn rejects_partial_length_bad_padding_values_outside_give_and_extra_fields() {
         conversation: "direct".into(),
         agent_id: "agent".into(),
         seq: None,
+        until: false,
     };
     let invalid =
         |frame: &SecretValue| matches!(read_request(&mut &*frame.bytes), Err(ReadError::Invalid));
-    for header in [take, inspect] {
+    for header in [
+        take,
+        inspect,
+        Header::Notice {},
+        Header::Told {
+            conversation: "direct".into(),
+            seq: 9,
+        },
+    ] {
         assert!(Outgoing::new(&header, &marker(4)).is_err());
         let mut frame = Outgoing::new(&header, &[]).unwrap().0;
         assert!(read_request(&mut &*frame.bytes).is_ok());
@@ -152,6 +162,26 @@ fn every_reply_is_padded_and_receipts_have_only_identity_or_a_reason() {
         full,
         Reply::Ready {},
         Reply::TakenBack {},
+        Reply::Notice { notice: None },
+        Reply::Notice {
+            notice: Some(Notice {
+                conversation: "direct".into(),
+                seq: 1,
+                agent: None,
+            }),
+        },
+        Reply::Told {},
+        Reply::Preview {
+            agent: "Writer".into(),
+            card: Preview::Held {
+                label: "Example".into(),
+                source: Source::Computer {},
+                deadline_ms: Some(10),
+                repeated: false,
+            },
+            now_ms: 1,
+            until: true,
+        },
         Reply::Preview {
             agent: "\\".repeat(256),
             card: Preview::Asked {
@@ -174,6 +204,8 @@ fn every_reply_is_padded_and_receipts_have_only_identity_or_a_reason() {
             card: Preview::Held {
                 label: "Example".into(),
                 source: Source::Computer {},
+                deadline_ms: None,
+                repeated: false,
             },
             now_ms: 1,
             until: false,
@@ -229,6 +261,8 @@ fn both_ends_check_every_visible_field_before_showing_a_preview() {
                 Preview::Held {
                     label,
                     source: Source::Phone { name: phone },
+                    deadline_ms: None,
+                    repeated: false,
                 }
             } else {
                 Preview::Asked {
@@ -273,4 +307,31 @@ fn variants_without_fields_reject_every_extra_member() {
         )
     });
     assert_eq!((once, replies), (true, [true; 4]));
+}
+
+#[test]
+fn an_inspection_opts_in_without_changing_the_older_shape() {
+    let old = serde_json::json!({"op":"inspect","conversation":"direct","agentId":"local","seq":1});
+    let header: Header = serde_json::from_value(old.clone()).unwrap();
+    assert_eq!(serde_json::to_value(header).unwrap(), old);
+    let held = serde_json::json!({"kind":"held","label":"Example","source":{"kind":"computer"}});
+    let card: Preview = serde_json::from_value(held.clone()).unwrap();
+    assert_eq!(serde_json::to_value(card).unwrap(), held);
+    let mut wire = Vec::new();
+    let reply = Reply::Preview {
+        agent: "Writer".into(),
+        card: Preview::Held {
+            label: "Example".into(),
+            source: Source::Computer {},
+            deadline_ms: Some(10),
+            repeated: false,
+        },
+        now_ms: 1,
+        until: false,
+    };
+    write_reply(&mut wire, &reply).unwrap();
+    assert!(matches!(
+        read_reply(&mut wire.as_slice()).unwrap(),
+        Reply::Refused { .. }
+    ));
 }

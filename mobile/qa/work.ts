@@ -22,6 +22,7 @@ import "../src/styles.css";
 import "./device.css";
 import { type RecentSource, recentKey } from "@/lib/team/recentConversations";
 import { renderAgentChatScreen } from "../src/agentChatView";
+import { endLine } from "../src/secretEnds";
 import { type CensusActions, type CensusModel, renderHomeScreen } from "../src/censusView";
 import { footComputers, renderComputersSheet, sheetComputers } from "../src/computersSheetView";
 import { element } from "../src/dom";
@@ -217,6 +218,11 @@ function draw(): void {
 	const workspace = element("div", under ? "workspace workspace--drawer" : "workspace");
 	const sidebar = element("aside", "workspace__list");
 	sidebar.append(renderHomeScreen(model, actions));
+	if (scene === "stopped" || scene === "unnamed") {
+		const name = scene === "stopped" ? "release-review-and-publishing-assistant" : undefined;
+		const notice = endLine(model.hubs[0].hubLabel, name, () => notice.remove());
+		sidebar.querySelector(".home__pull")?.after(notice);
+	}
 	const detail = element("div", "workspace__detail");
 	const empty = element("section", "workspace__empty");
 	empty.append(element("h1", undefined, t("workspace.selectSession")));
