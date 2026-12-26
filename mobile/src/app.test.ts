@@ -5835,7 +5835,7 @@ describe("페어링한 컴퓨터", () => {
       await settle();
       expect(command.mock.calls).toEqual([[HUB_ID, { do: "open", agentId: "agent-menu" }]]);
       expect(root.textContent).toContain(t("agentChat.refused.unavailable"));
-      expect(root.textContent).toContain(t("chat.restingWake"));
+      expect(root.textContent).not.toContain(t("chat.restingWake"));
       pick(root, '[data-session-id="first"]').click();
       await settle();
       expect(root.querySelector(".talk .chat__input:enabled")).not.toBeNull();
@@ -5859,19 +5859,37 @@ describe("페어링한 컴퓨터", () => {
       expect(command).not.toHaveBeenCalled();
     });
 
-    it("keeps the transcript and offers another try with the computer hint on refusal", async () => {
+    it("keeps the transcript and offers another try on refusal", async () => {
       const { root, row, command } = await listed();
-      command.mockResolvedValueOnce({ failed: "agent_unknown" });
+      command.mockResolvedValueOnce({ failed: "unavailable" });
       row.click();
       write(root).click();
       await settle();
       expect(root.textContent).toContain("Run the tests");
-      expect(root.querySelector(".chat__closed")?.textContent).toContain(t("chat.restingWake"));
-      expect(root.textContent).toContain(t("agentChat.refused.agentNotFound"));
+      expect(root.textContent).not.toContain(t("chat.restingWake"));
+      expect(root.textContent).toContain(t("agentChat.refused.unavailable"));
       write(root).click();
       await settle();
       expect(command).toHaveBeenCalledTimes(2);
       expect(root.querySelector(".talk .chat__input")).not.toBeNull();
+    });
+
+    it("says only that the agent is gone, with nothing left to press, and keeps it so as the list changes", async () => {
+      const { root, row, command } = await listed();
+      vi.useFakeTimers();
+      try {
+        command.mockResolvedValueOnce({ failed: "agent_unknown" });
+        row.click();
+        write(root).click();
+        await vi.advanceTimersByTimeAsync(2_100);
+        expect(root.textContent).toContain("Run the tests");
+        const closed = root.querySelector(".chat__closed");
+        expect(closed?.textContent).toBe(t("agentChat.refused.agentNotFound"));
+        expect(closed?.querySelector("button")).toBeNull();
+        expect(command).toHaveBeenCalledOnce();
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     it("stays on Work when the transcript is left behind the drawer before open answers", async () => {

@@ -18,7 +18,7 @@ import { t } from "./i18n";
 import { type HubLayout, type HubRow, type ServerRow, ipc } from "./ipc";
 import { type LastConversation, sameConversation } from "./lastConversation";
 import type { NewResult } from "./newAgent";
-import { type PersonalTalk, personalCommands, readPersonal } from "./personalCommands";
+import { type OpenProblem, type PersonalTalk, personalCommands, readPersonal } from "./personalCommands";
 import { createPersonalInbox } from "./personalInbox";
 import { agentPlace, personalPlaces } from "./personalPlaces";
 import { createSecretEnds } from "./secretEnds";
@@ -165,13 +165,15 @@ export function createHomeListing(
 		current,
 		talk,
 		/** Ask the same place that listed the agent, even when another lists the same ID. */
-		async openWith(id: string, agentId: string, target: { name: string; label: string }): Promise<PersonalTalk | string> {
-			const unavailable = t("agentChat.refused.unavailable");
+		async openWith(id: string, agentId: string, target: { name: string; label: string }): Promise<PersonalTalk | { problem: OpenProblem }> {
+			const unavailable = { problem: { text: t("agentChat.refused.unavailable"), gone: false } };
 			try {
 				const answer = await personalCommands.hubPersonalCommand(id, { do: "open", agentId });
 				const opened = readPersonal(answer, ({ conversation, principal }) => ({ conversation, principal }));
 				if ("refused" in opened)
-					return opened.refused.reason === "computer.agent_unknown" ? t("agentChat.refused.agentNotFound") : unavailable;
+					return opened.refused.reason === "computer.agent_unknown"
+						? { problem: { text: t("agentChat.refused.agentNotFound"), gone: true } }
+						: unavailable;
 				const { conversation, principal } = opened;
 				if (typeof conversation !== "string" || !conversation) return unavailable;
 				if (typeof principal !== "string" || !principal) return (await talk(id, conversation)) ?? unavailable;

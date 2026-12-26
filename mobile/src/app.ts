@@ -829,7 +829,7 @@ export function startApp(root: HTMLElement): () => void {
       const from = state.screen, here = trackScreen(), generation = sessionOpenGeneration;
       const talk = await home.openWith(id, agentId, target);
       if (!here() || state.screen !== from || generation !== sessionOpenGeneration) return;
-      if (typeof talk === "string") return talk;
+      if ("problem" in talk) return talk.problem;
       openTalk(talk);
     },
     agent: (id, place) => home.agentWay(id, place, actionsOpenSession), talking: (hubId) => home.showTalk(hubId), approvalGate: homeGate,
@@ -935,7 +935,7 @@ export function startApp(root: HTMLElement): () => void {
     moveToLead: async (hubId, agentId, note, target) => {
       const from = state.screen;
       const talk = await home.openWith(hubId, agentId, target);
-      if (typeof talk === "string") throw new Error(talk);
+      if ("problem" in talk) throw new Error(talk.problem.text);
       if (note && !chatOnly.putBack(hubId, talk.row.conversation, { text: note })) throw new Error("The lead draft could not be saved");
       if (from.kind === "new" && state.screen === from) openTalk(talk);
     },
@@ -2553,7 +2553,7 @@ export function startApp(root: HTMLElement): () => void {
     try {
       if (write) {
         const problem = await write.open();
-        if (problem && isCurrent()) setState({ banner: { title: problem, detail: t("chat.restingWake") } });
+        if (problem && isCurrent()) setState({ banner: problem.text });
         return;
       }
       if (intent === "reconnect") {

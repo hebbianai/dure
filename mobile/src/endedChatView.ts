@@ -20,6 +20,7 @@ import { element, loader } from "./dom";
 import { ENDED_LINE, type EndedRead, endedRead } from "./endedChat";
 import { t } from "./i18n";
 import type { ConversationTranscriptAnswer } from "./ipc";
+import type { OpenProblem } from "./personalCommands";
 import { relativeTime } from "./relativeTime";
 
 export interface EndedChatOptions {
@@ -35,8 +36,8 @@ export interface EndedChatOptions {
   readonly activityAt?: number;
   /** Since when the agent rests, for one whose computer put it to rest. */
   readonly restingSinceMs?: number;
-  /** Opens Work, or returns the reason the conversation could not open. */
-  readonly write?: () => { readonly name: string; readonly open: () => Promise<string | undefined> } | undefined;
+  /** Opens Work, or returns why the conversation could not open. */
+  readonly write?: () => { readonly name: string; readonly open: () => Promise<OpenProblem | undefined> } | undefined;
   readonly now?: () => number;
 }
 
@@ -146,8 +147,10 @@ function closedLine(
   line.append(dot, hint);
   if (resting && write) {
     const problem = element("span");
+    problem.className = "chat__closed-problem";
     problem.setAttribute("role", "alert");
     problem.hidden = true;
+    let gone = false;
     const button = element("button", "pair-button pair-button--outline");
     button.type = "button";
     button.addEventListener("click", async () => {
@@ -163,12 +166,16 @@ function closedLine(
       button.removeAttribute("aria-busy");
       button.disabled = false;
       if (failure) {
-        problem.textContent = `${failure} ${t("chat.restingWake")}`;
+        problem.textContent = failure.text;
         problem.hidden = false;
+        gone = failure.gone;
+        // Nobody is left to write to, so no later listing brings the button back.
+        if (gone) line.replaceChildren(problem);
       }
     });
     // Keep the same button and its in-flight state across listing changes.
     const listed = () => {
+      if (gone) return;
       const action = write();
       if (action && !button.parentNode) {
         if (!button.disabled) button.textContent = t("chat.writeTo", { name: action.name });

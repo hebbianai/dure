@@ -847,12 +847,11 @@ html[data-keyboard="on"] .chat__composer {
   text-align: center;
 }
 
-.agent-chat-screen:has(.chat__closed .pair-button) .session__title {
-  white-space: normal;
-  overflow-wrap: anywhere;
-}
-
+/* Always below the state and as wide as the message box it stands in for. */
+.chat__closed-problem,
 .chat__closed .pair-button {
+  flex: 1 0 100%;
+  min-width: 0;
   max-width: 100%;
   overflow-wrap: anywhere;
 }

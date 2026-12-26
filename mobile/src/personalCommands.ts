@@ -25,6 +25,13 @@ export interface PersonalTalk {
 	};
 }
 
+/** Why a conversation did not open. `gone`: the computer no longer has the
+ * agent, so another try can't help. */
+export interface OpenProblem {
+	readonly text: string;
+	readonly gone: boolean;
+}
+
 export function talkAgent(row: PersonalTalk["row"]): TeamParty | undefined {
 	return "newest" in row ? recentAgent(row) : row.with[0];
 }

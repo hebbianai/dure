@@ -21,7 +21,7 @@ import type { CopyText } from "./chatCodeBlock";
 import { createEndedChatView } from "./endedChatView";
 import { t } from "./i18n";
 import { type HubProbeSession, ipc } from "./ipc";
-import { type PersonalTalk, personalCommands, talkAgent } from "./personalCommands";
+import { type OpenProblem, type PersonalTalk, personalCommands, talkAgent } from "./personalCommands";
 import { keepDraft, keepTalk, keptDraft, keptTalk, putBack, type Unsent } from "./personalKept";
 import { isServer, placeOf, writablePlace } from "./personalPlaces";
 import { sessionRestingSince } from "./sessionRows";
@@ -169,7 +169,7 @@ function chatOf(screen: ChatOnlyScreen, deps: ChatOnlyDeps): ChatOnlyController 
 
 interface ChatOnlyDeps {
   readonly paired?: (place: string) => boolean;
-  readonly write?: (id: string, agentId: string, target: { name: string; label: string }) => Promise<string | undefined>;
+  readonly write?: (id: string, agentId: string, target: { name: string; label: string }) => Promise<OpenProblem | undefined>;
   readonly copyText: CopyText;
   /** Opens a page in the system browser, and says so when it can't. */
   readonly openLink: (url: string) => void;
