@@ -1520,7 +1520,7 @@ pub fn read_session_settings_roots(
 ) -> Result<ProviderSessionSettings, String> {
     let turn = turn_settings_reader(provider).ok_or(SETTINGS_UNSUPPORTED)?;
     Ok(
-        read_newest_records(roots, provider, conversation_id, |newest_first| {
+        read_newest_records(roots, provider, conversation_id, |mut newest_first| {
             newest_first.find_map(|value| turn(&value))
         })?
         .unwrap_or_default(),
@@ -1562,7 +1562,7 @@ pub fn read_latest_turn_run_roots(
     read_newest_records(roots, provider, conversation_id, read)
 }
 
-fn claude_latest_run(newest_first: &mut dyn Iterator<Item = Value>) -> Option<ProviderTurnRun> {
+fn claude_latest_run(mut newest_first: NewestRecords<'_>) -> Option<ProviderTurnRun> {
     let mut run = newest_first.find_map(|value| {
         claude_turn_settings(&value).map(|settings| ProviderTurnRun {
             model: recorded_setting(value.pointer("/message/model")).or(settings.model),
@@ -1581,7 +1581,7 @@ fn claude_latest_run(newest_first: &mut dyn Iterator<Item = Value>) -> Option<Pr
     Some(run)
 }
 
-fn codex_latest_run(newest_first: &mut dyn Iterator<Item = Value>) -> Option<ProviderTurnRun> {
+fn codex_latest_run(mut newest_first: NewestRecords<'_>) -> Option<ProviderTurnRun> {
     newest_first.find_map(|value| {
         // Codex records it as the turn starts.
         codex_turn_context(&value).map(|payload| {
@@ -1641,7 +1641,7 @@ pub fn read_session_model_roots(
                 .map_or(SessionModel::Unrecorded, SessionModel::Recorded)
         })
     };
-    let latest = read_newest_records(roots, provider, conversation_id, |newest_first| {
+    let latest = read_newest_records(roots, provider, conversation_id, |mut newest_first| {
         newest_first.find_map(says)
     })?;
     Ok(latest.unwrap_or(SessionModel::Unrecorded))
@@ -1660,13 +1660,15 @@ fn turn_settings_reader(provider: &str) -> Option<TurnSettingsReader> {
     }
 }
 
-/// What `read` finds in the conversation's newest records, given from the
-/// latest back.
+/// A conversation's records, from the latest back.
+type NewestRecords<'a> = Box<dyn Iterator<Item = Value> + 'a>;
+
+/// What `read` finds in the conversation's newest records.
 fn read_newest_records<T>(
     roots: &TranscriptRoots,
     provider: &str,
     conversation_id: &str,
-    read: impl Fn(&mut dyn Iterator<Item = Value>) -> Option<T>,
+    read: impl Fn(NewestRecords<'_>) -> Option<T>,
 ) -> Result<Option<T>, String> {
     let path = conversation_path(roots, provider, conversation_id)?;
     // What is looked for is nearly always among the newest few.
@@ -1676,11 +1678,11 @@ fn read_newest_records<T>(
     ] {
         let content = bounded_suffix(&path, max_bytes)
             .ok_or_else(|| "read provider transcript".to_string())?;
-        let mut newest_first = content
+        let newest_first = content
             .lines()
             .rev()
-            .filter_map(|line| serde_json::from_str::<Value>(line).ok());
-        let found = read(&mut newest_first);
+            .filter_map(|line| serde_json::from_str(line).ok());
+        let found = read(Box::new(newest_first));
         if found.is_some() {
             return Ok(found);
         }
