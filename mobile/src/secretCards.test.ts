@@ -212,6 +212,19 @@ describe("the phone's native entry", () => {
 		expect(host.textContent).not.toContain(t("team.secret.takeBack"));
 	});
 
+	it("reads the end reason when the deadline passes just before take-back", async () => {
+		invokeNative.mockResolvedValueOnce({ result: "held", label: "Example", source: { kind: "computer" }, deadlineMs: 1800000000000 })
+			.mockResolvedValueOnce({ result: "refused", reason: "settled_card" })
+			.mockResolvedValue({ result: "expired" });
+		await open("answered", secretPort(talk, () => [{ ...hub, secretUntilV1: true }]));
+		press();
+		await settle();
+		expect(invokeNative.mock.calls[2]?.[1]).toMatchObject({ input: { op: "inspect", seq: 7, until: true } });
+		expect(host.textContent).toContain(t("team.secret.expired"));
+		expect(host.textContent).not.toContain(t("team.secret.gone"));
+		expect(host.textContent).not.toContain(t("team.secret.takeBack"));
+	});
+
 	it("acknowledges a stopped card only once it is in the viewport", async () => {
 		let target!: HTMLElement;
 		let seen!: (entries: { isIntersecting: boolean }[]) => void;

@@ -162,14 +162,14 @@ export function createSecretCards(port: SecretPort, computer: string, refresh: (
 			(answer.result === "refused" && answer.reason === "settled_card"))) {
 			++revision;
 			const card = cardFor(seq, false);
-			if (!card.sent) card.details = undefined;
-			card.problem = undefined;
-			// Another client may have answered first. Inspect the closed
-			// card on refresh to see whether its value can be taken back.
 			if (take) {
 				window.clearTimeout(card.expiry);
-				card.settled = answer.result === "taken_back" ? "takenBack" : "gone";
+				// Only inspection distinguishes a timed card's end from ordinary settlement.
+				if (answer.result === "taken_back") card.settled = "takenBack";
+				else if (!card.details?.deadlineMs) card.settled = "gone";
 			}
+			if (!card.sent) card.details = undefined;
+			card.problem = undefined;
 			draw();
 		}
 		await refresh(seq);
