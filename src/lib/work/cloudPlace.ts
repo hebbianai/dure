@@ -91,7 +91,9 @@ const adapters: Partial<Record<Provider, CloudProvider>> = {
 			});
 		},
 		failure(code) {
-			const failure = cloudTurnFailure(code);
+			// Beside a failed turn this code's words are only the next step. A
+			// failed start has no such line, so it keeps the start's own.
+			const failure = code === "cloud_turn_failed" ? undefined : cloudTurnFailure(code);
 			if (failure) return resolveText(failure);
 		},
 		environments: {

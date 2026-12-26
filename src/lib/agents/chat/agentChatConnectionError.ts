@@ -7,8 +7,10 @@ export interface CloudInputRefusal {
 	readonly clientMessageId?: string;
 }
 
-/** Only a provider refusal gives the cloud message back. An uncertain
- * delivery keeps the same input ID for Retry. */
+/** A final answer of the provider gives the cloud message back: the backend
+ * keeps that answer, so Retry could only repeat it. After `cloud_turn_failed`
+ * the cloud may have the message, and the failed turn says to check the
+ * thread. A delivery without an answer keeps its input ID for Retry. */
 export function cloudInputRefusal(
 	error: unknown,
 	page?: AgentTimelineSettledPageV1,

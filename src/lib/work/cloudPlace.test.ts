@@ -15,7 +15,7 @@ it.each(cloudTurnFailures)("uses the same Codex Cloud guidance for $code at laun
 	setLang("en");
 	try {
 		expect(cloudProvider("codex")?.failure(code)).toBe(
-			code === "cloud_turn_failed" ? "Check the thread in Codex before asking again." : words,
+			code === "cloud_turn_failed" ? undefined : words,
 		);
 	} finally {
 		setLang(language);
