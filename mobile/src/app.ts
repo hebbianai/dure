@@ -2586,7 +2586,7 @@ export function startApp(root: HTMLElement): () => void {
       // 이유는 세션 화면의 읽기 전용 줄이 들고 간다. 위쪽 빨간 배너로 남기면
       // **열린** 세션 위에 실패가 얹히고, 그 화면이 이미 제대로 말하고 있는 것을
       // 프로토콜 문장으로 한 번 더 말하게 된다.
-      await attach(
+      const watching = await attach(
         source,
         session,
         false,
@@ -2595,6 +2595,9 @@ export function startApp(root: HTMLElement): () => void {
         isCurrent,
         watchingBecause(refusal),
       );
+      // Work reads its listing by itself. A conversation may not, and its next
+      // tap must find the agent's new session.
+      if (watching === false && returnTo.kind === "talk") void census();
     } catch (error) {
       if (isCurrent()) {
         const banner = isCommandError(error) && error.code === "hmux_protocol_version_unsupported"

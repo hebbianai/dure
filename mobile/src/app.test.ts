@@ -5721,7 +5721,7 @@ describe("페어링한 컴퓨터", () => {
         newest: { seq: 1, atMs: Date.now(), author: "me", text: "Fix the tests", files: 0 }, unread: 0, lastReadSeq: 1,
       };
       const message = { id: "msg", conversation: "cnv", seq: 1, createdAtMs: item.newest.atMs, author: "me",
-        body: item.newest.text, notDelivered: [{ agent: "agent", limit: "delivery.waiting" }] };
+        body: item.newest.text, ...(kind === "taken" ? {} : { notDelivered: [{ agent: "agent", limit: "delivery.waiting" }] }) };
       let away = false;
       let changed: () => void;
       vi.spyOn(personalCommands, "hubPersonalQuery").mockImplementation(async (id, query) => {
@@ -5744,7 +5744,8 @@ describe("페어링한 컴퓨터", () => {
         : [...root.querySelectorAll<HTMLButtonElement>(".work-row__open")].find((each) => each.textContent?.includes(item.newest.text));
       await vi.waitFor(() => expect(row()).toBeDefined());
       row()!.click();
-      await vi.waitFor(() => expect(root.querySelector(".talk .chat__meta")?.textContent).toContain(t("talk.delivery.other", { agent: "Login" })));
+      await vi.waitFor(() => expect(root.querySelector(".talk .chat__meta")?.textContent).toContain(
+        kind === "taken" ? t("talk.receipt.sent") : t("talk.delivery.other", { agent: "Login" })));
       return { root, disconnect: () => { away = true; changed(); } };
     }
 
@@ -5760,6 +5761,32 @@ describe("페어링한 컴퓨터", () => {
       await settle();
       expect(root.querySelector(".workspace--drawer")).toBeNull();
       expect(root.querySelector(".talk")).toBe(talk);
+    });
+
+    it("finds the agent's new session on the next tap after its old one could not be opened", async () => {
+      const { ipc } = await import("./ipc");
+      const { root } = await waitingTalk("this-laptop", "taken");
+      const listed = vi.mocked(ipc.hubOpen).getMockImplementation()!;
+      vi.spyOn(ipc, "hubOpen").mockImplementation(async (id) => {
+        const probe = await listed(id);
+        return { ...probe, sessions: probe.sessions.map((session) => ({ ...session, session_id: `new-${session.session_id}` })) };
+      });
+      const attach = ipc.attachHubSession;
+      const tried: string[] = [];
+      vi.spyOn(ipc, "attachHubSession").mockImplementation(async (id, box, session, writable) => {
+        tried.push(session.session_id);
+        if (!session.session_id.startsWith("new-")) throw new Error("this session is gone");
+        return attach(id, box, session, writable);
+      });
+      const arrow = () => pick(root, `[aria-label="${t("talk.work")}"]`);
+      arrow().click();
+      await settle();
+      expect(root.querySelector(".talk")).not.toBeNull();
+      expect(new Set(tried)).toEqual(new Set(["terminal-this-laptop"]));
+      arrow().click();
+      await settle();
+      expect(tried.at(-1)).toBe("new-terminal-this-laptop");
+      expect(root.querySelector(".terminal")).not.toBeNull();
     });
 
     it("keeps the header's Chat destination returning to Work", async () => {
