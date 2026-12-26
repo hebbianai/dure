@@ -926,6 +926,44 @@ fn blocked() -> Reading {
     reading(EPOCH, "waiting", "approval_required", 0)
 }
 
+/// A row says that its agent waits for its lead only beside a request a lead
+/// can answer: the reading may be newer than what was decided of it (#4149).
+#[test]
+fn a_wait_for_a_lead_is_served_beside_the_request_alone() {
+    let rows = Rows::new();
+    let waits = Recovery {
+        wait_for_leads: [agent("a"), "chat-a".to_owned()].into(),
+        ..Recovery::default()
+    };
+    rows.read("a", 1, blocked(), T0);
+    rows.read("b", 1, blocked(), T0);
+    let asked = rows.rows.asking();
+    let mut asked: Vec<_> = asked.iter().map(|(key, id, _)| (key, id)).collect();
+    asked.sort();
+    assert_eq!(
+        asked,
+        [
+            (&"a".to_owned(), &agent("a")),
+            (&"b".to_owned(), &agent("b"))
+        ]
+    );
+    let said = |key| rows.served_with(key, T0, &waits).unwrap().waits_for_lead;
+    assert_eq!((said("a"), said("b")), (Some(true), None));
+    rows.read("a", 2, idle(0), T0 + 1_000);
+    assert_eq!(said("a"), None, "it was answered since");
+
+    rows.rows.chat_joins(Writer::Rows);
+    let chat = |attention: &str| {
+        rows.rows
+            .chat_read("chat-a", &chat_activity("waiting", attention), Some(T0));
+        rows.chat_served("chat-a", true, &waits)
+            .unwrap()
+            .waits_for_lead
+    };
+    assert_eq!(chat("input_required"), Some(true));
+    assert_eq!(chat("error"), None);
+}
+
 /// A build that does not list `live_states.v1` serves a row only the
 /// approval its reading holds: no state, no time, and a row whose reading
 /// holds none is left as it is. A stale one is not served.

@@ -283,6 +283,13 @@ pub struct SessionPresentation {
     /// Agent as ended.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resting_since_ms: Option<u64>,
+    /// The Agent's open approval or question is still its lead's to answer
+    /// (#4149): the agent that started it has a minute, then the person is
+    /// needed. Its state still says the request. Absent otherwise and from
+    /// older desktops; an older phone ignores it and shows the request as the
+    /// person's at once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waits_for_lead: Option<bool>,
     /// Why recovery keeps the waiting Agent on its own account instead of
     /// moving it, beside `continues_at_ms`: `pinned` (a person kept it
     /// there), `unlisted` (its account is not on the recovery list) or
@@ -1097,6 +1104,29 @@ mod tests {
                 .get("continuesAtMs")
                 .is_none()
         );
+    }
+
+    /// A wait for a lead travels under the name the phone's shared
+    /// presentation type reads, and an older desktop's presentation reads as
+    /// the person's wait.
+    #[test]
+    fn a_wait_for_a_lead_is_optional_in_both_directions() {
+        let mut current = catalog();
+        current.sessions[0].presentation = Some(SessionPresentation {
+            display_state: Some("blocked".into()),
+            waits_for_lead: Some(true),
+            ..Default::default()
+        });
+        let encoded = encode(&current).unwrap();
+        assert_eq!(read(&mut encoded.as_slice()).unwrap(), current);
+        let wire = serde_json::to_value(&current.sessions[0].presentation).unwrap();
+        assert_eq!(
+            wire,
+            serde_json::json!({ "displayState": "blocked", "waitsForLead": true })
+        );
+        let older: SessionPresentation =
+            serde_json::from_str(r#"{"displayState":"blocked"}"#).unwrap();
+        assert_eq!(older.waits_for_lead, None);
     }
 
     /// A reached usage limit travels under the name the phone's shared

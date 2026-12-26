@@ -67,6 +67,7 @@ mod inbox_wakes;
 mod kept_boxes;
 mod kept_file;
 mod kept_layout;
+mod lead_wait;
 mod library_troubles;
 mod live_states;
 mod local_box;
@@ -837,6 +838,11 @@ impl PhoneHubService {
     /// What the Host pass reads between two passes for the watch.
     pub(crate) fn nudges(&self) -> Nudges {
         self.nudges.clone()
+    }
+
+    /// What the hub's readers read of each agent, while it hosts.
+    fn rows(&self) -> Option<Arc<WatchedRows>> {
+        self.alerting().map(|alerting| alerting.rows)
     }
 
     /// What the watch raises through now: none without a home, or with a

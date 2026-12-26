@@ -10,7 +10,7 @@ import { type HubSessions, heldAgentKey, mergeLayouts, sourceOpenable, type Unif
 import type { ApprovalGate } from "./approvalGate";
 import { mergeSessions } from "./census";
 import { createHomeChatRequests } from "./homeChatRequests";
-import { type HomeRow, homeRowDisplayState, homeRows, markedAgentId, needsYou } from "./homeProjection";
+import { type HomeRow, homeRowDisplayState, homeRows, markedAgentId, openRequests } from "./homeProjection";
 import { accountId, heldAccounts, oneOfEachAccount } from "./hostAccounts";
 import { arrangementsOf, createHostArrangements } from "./hostArrangement";
 import { hubTitle } from "./hubs";
@@ -240,7 +240,7 @@ export function createHomeListing(
 			const { hubs, hubSessions, hubErrors } = state();
 			const paired = hubs.map((hub) => ({ id: hub.id, label: hubTitle(hub) }));
 			inbox.observe(personalPlaces(paired, hubSessions, now.held.boxes), hubSessions, hubErrors);
-			chatRequests?.observe(needsYou(homeRows(now).rows, now.chatPending));
+			chatRequests?.observe(openRequests(homeRows(now).rows, now.chatPending));
 		},
 		/** A conversation of this computer is open, or none. */
 		showTalk: inbox.show,

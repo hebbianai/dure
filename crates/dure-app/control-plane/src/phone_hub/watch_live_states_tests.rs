@@ -398,11 +398,13 @@ impl Watched {
     /// The row of the Agent `name` as a phone lists it, with what recovery
     /// does for it, read as the hub's catalog reads it at the watch's time.
     async fn listing(&self, name: &str) -> SessionPresentation {
-        let recovery = crate::phone_hub::recovery::recovery(
+        let mut recovery = crate::phone_hub::recovery::recovery(
             &self.hosts.state.store,
             self.clock.load(Ordering::SeqCst),
         )
         .await;
+        recovery.wait_for_leads =
+            crate::phone_hub::lead_wait::wait_for_leads(&self.hosts.state).await;
         let sessions = {
             let hosting = self.hosts.state.phone_hub.hosting.lock().await;
             let hosting = hosting.as_ref().expect("the hub hosts");
@@ -524,4 +526,56 @@ async fn a_row_says_when_recovery_continues_its_agent() {
     let row = watched.listing("a").await;
     assert_eq!(row.display_state.as_deref(), Some("error"));
     assert_eq!(row.continues_at_ms, None);
+}
+
+/// With no screen, a phone's row says that a worker's request is its lead's
+/// to answer for a minute from when it began, and no longer once the lead
+/// can't answer it (#4149).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_row_says_that_a_worker_waits_for_its_lead() {
+    let mut watched = Watched::with_a_worker().await;
+    watched.quiet_phone();
+    let mut live = watched.reader().await;
+    let mut asks = state(
+        "worker-terminal",
+        0,
+        Some(("approval_required", "attention-1")),
+    );
+    asks["attention_since_unix_ms"] = watched.clock.load(Ordering::SeqCst).into();
+    asks["revision"] = "2".into();
+    watched.hosts.show("worker", asks);
+    watched.hosts.show("lead", shows("lead", 2, "working", 0));
+    // A phone asks, so the rows are read.
+    watched.listing("worker").await;
+    let said = |row: SessionPresentation| (row.display_state, row.waits_for_lead);
+    let blocked = || Some("blocked".to_owned());
+
+    watched.later(40 * SECOND);
+    watched.pass_of(&mut [&mut live]).await;
+    assert_eq!(
+        said(watched.listing("worker").await),
+        (blocked(), Some(true))
+    );
+    assert_eq!(watched.listing("lead").await.waits_for_lead, None);
+    watched.later(19 * SECOND);
+    watched.pass_of(&mut [&mut live]).await;
+    assert_eq!(
+        said(watched.listing("worker").await),
+        (blocked(), Some(true))
+    );
+
+    let mut failed = state("lead-terminal", 0, Some(("error", "failed-1")));
+    failed["revision"] = "3".into();
+    watched.hosts.show("lead", failed);
+    watched.pass_of(&mut [&mut live]).await;
+    assert_eq!(said(watched.listing("worker").await), (blocked(), None));
+
+    watched.hosts.show("lead", shows("lead", 4, "working", 0));
+    watched.pass_of(&mut [&mut live]).await;
+    assert_eq!(
+        said(watched.listing("worker").await),
+        (blocked(), Some(true))
+    );
+    watched.later(SECOND);
+    assert_eq!(said(watched.listing("worker").await), (blocked(), None));
 }

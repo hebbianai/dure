@@ -138,6 +138,8 @@ export function useHubSidebarLayoutForSpaces(
 	const recoveryLimits = useAgentAttention((state) => state.recoveryLimits);
 	// Since when each agent rests (#3928), beside what its session does.
 	const restingSince = useAgentAttention((state) => state.restingSince);
+	// The agents whose open request is still their lead's to answer (#4149).
+	const waitsForLead = useAgentAttention((state) => state.waitsForLead);
 	// The agents recovery is moving to another account, read as connecting:
 	// the phone's rows say so, as the desktop's do.
 	const switchingAccount = useAgentAttention((state) => state.switchingAccount);
@@ -212,12 +214,13 @@ export function useHubSidebarLayoutForSpaces(
 			continuesAtMs: recoveryWaits[agent.id],
 			limitResetsAtMs: recoveryLimits[agent.id],
 			restingSinceMs: restingSince[agent.id],
+			waitsForLead: waitsForLead[agent.id],
 			switchingAccount: switchingAccount[agent.id],
 			heldReason: recoveryHeld[agent.id],
 			heldAccount: agentAccountName(agent, accounts, serverLoginsOf(agent)),
 			recoveryPinned: recoveryKept[agent.id],
 		}),
-		[recoveryWaits, recoveryLimits, restingSince, switchingAccount, recoveryHeld, recoveryKept, accounts, serverLoginsOf],
+		[recoveryWaits, recoveryLimits, restingSince, waitsForLead, switchingAccount, recoveryHeld, recoveryKept, accounts, serverLoginsOf],
 	);
 
 	/** The session's account line. */

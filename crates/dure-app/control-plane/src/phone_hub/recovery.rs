@@ -2,7 +2,8 @@
 //! rows say it beside their state (`dure_phone_hub::watched_rows`,
 //! #1246 S4): where it moves an expired sign-in, and when the same account
 //! continues an agent after its usage limit resets. Beside them, since when an
-//! agent rests (#3928), as `agent_runtime.resting.list` says. All are the backend's
+//! agent rests (#3928), as `agent_runtime.resting.list` says, and whose request
+//! is still its lead's to answer (`lead_wait.rs`). All are the backend's
 //! records, not a Host's reading, read from the store as the recovery API
 //! lists them (`provider_recovery_api.rs`). The alert watch reads a
 //! sign-out's move from the same record, by the same rule and from the same
@@ -10,6 +11,7 @@
 //! ask whether this process owns recovery now.
 
 use super::chats::BackendChats;
+use super::lead_wait::wait_for_leads;
 use dure_app::{AgentRecoveryStore as _, AgentSignedOutSwitchV1};
 use dure_app_sqlite::SqliteDomainStore;
 use dure_phone_hub::host::AgentRecovery;
@@ -24,13 +26,16 @@ impl AgentRecovery for BackendChats {
         let Ok(backend) = self.backend() else {
             return Recovery::default();
         };
-        // A list of the resting ones that takes long costs only itself.
+        // A list that takes long costs only itself. Without the last one, a
+        // worker's request shows as the person's.
         let read = async {
             let resting = tokio::time::timeout(within / 2, resting_sessions(&backend.store));
+            let leads = tokio::time::timeout(within / 2, wait_for_leads(&backend));
             let recovery = recovery(&backend.store, super::alerts::now_ms());
-            let (recovery, resting) = tokio::join!(recovery, resting);
+            let (recovery, resting, leads) = tokio::join!(recovery, resting, leads);
             Recovery {
                 resting_sessions: resting.unwrap_or_default(),
+                wait_for_leads: leads.unwrap_or_default(),
                 ..recovery
             }
         };
@@ -64,7 +69,7 @@ pub(super) async fn recovery(store: &SqliteDomainStore, now_ms: u64) -> Recovery
     Recovery {
         sign_out_moves,
         continues_at_ms,
-        resting_sessions: HashMap::new(),
+        ..Recovery::default()
     }
 }
 

@@ -1,0 +1,88 @@
+//! Whose a worker's open request is (#4149): its lead's for a minute, then
+//! the person's. The push watch holds its alert by it, and the hub's rows say
+//! that the agent waits for its lead while it is so.
+
+use std::collections::HashSet;
+
+use dure_app::AgentIdV1;
+use dure_app_sqlite::SqliteDomainStore;
+use dure_phone_hub::attention::{self, Reading};
+use dure_phone_hub::watched_rows::WatchedRows;
+
+use crate::ServiceState;
+use crate::agent_runtime_projection;
+use crate::agent_spawn_parents::{RunParent, run_parents};
+use crate::host_pass::HostAbsences;
+use crate::run_links::{child_ended, observed_child};
+
+/// An agent and what its newest reading shows.
+pub(super) struct Asking<'a> {
+    /// The agent's phone key.
+    pub(super) key: &'a str,
+    pub(super) agent_id: &'a AgentIdV1,
+    pub(super) reading: &'a Reading,
+}
+
+/// Until when the request `asking` shows is its lead's to answer
+/// (`leadAnswersUntil` in `src/lib/agents/needsPerson.ts`), or `None`
+/// where the person is needed as soon as it begins: no agent started this
+/// one, its lead is told nothing or takes no message now, or no lead can
+/// resolve this wait. What can't be read calls the person: too early
+/// costs less than too late.
+pub(super) async fn lead_answers_until(
+    store: &SqliteDomainStore,
+    absences: &HostAbsences,
+    rows: &WatchedRows,
+    asking: Asking<'_>,
+    now_ms: u64,
+) -> Option<u64> {
+    if !attention::lead_can_resolve(asking.reading) {
+        return None;
+    }
+    let run = run_parents(store, [asking.agent_id.clone()]).await.ok()?;
+    if !run.leads_not_told.is_empty() {
+        return None;
+    }
+    let lead = match run.parents.into_iter().next()?.1 {
+        RunParent::Agent(lead) => lead,
+        RunParent::Session { lead, .. } => lead?,
+    };
+    let runtime = agent_runtime_projection::read_from(store, &lead)
+        .await
+        .ok()?;
+    // A message wakes one that rests, whatever it showed last.
+    if runtime.resting_since_ms().is_none()
+        && (rows.takes_no_message(lead.as_str())
+            || runtime.is_parked()
+            || child_ended(&observed_child(runtime, false), None, absences))
+    {
+        return None;
+    }
+    let began = rows.wait_began_ms(asking.key, asking.reading, now_ms);
+    Some(began + attention::LEAD_ANSWERS_WITHIN_MS)
+}
+
+/// The agents, by id, whose open request is still their lead's to answer.
+pub(super) async fn wait_for_leads(state: &ServiceState) -> HashSet<String> {
+    let mut waiting = HashSet::new();
+    let Some(rows) = state.phone_hub.rows() else {
+        return waiting;
+    };
+    let now_ms = rows.now_ms();
+    for (key, agent_id, reading) in rows.asking() {
+        let Ok(id) = AgentIdV1::new(&agent_id) else {
+            continue;
+        };
+        let asking = Asking {
+            key: &key,
+            agent_id: &id,
+            reading: &reading,
+        };
+        let until =
+            lead_answers_until(&state.store, &state.host_absences, &rows, asking, now_ms).await;
+        if until.is_some_and(|until| until > now_ms) {
+            waiting.insert(agent_id);
+        }
+    }
+    waiting
+}

@@ -21,7 +21,7 @@ import type { NeedsYouCard } from "./homeProjection";
 import { accountId } from "./hostAccounts";
 import { t } from "./i18n";
 import { drawParts } from "./textParts";
-import { projectWork, type WorkList, workItems } from "./workList";
+import { projectWork, type WorkItem, type WorkList, workItems } from "./workList";
 import {
 	needsYouKey,
 	renderApprovalRow,
@@ -64,10 +64,17 @@ function asksInTalk(card: NeedsYouCard): boolean {
 	return card.status.kind === "approval" || card.status.kind === "input";
 }
 
+/** What the row's agent asks that its conversation shows, its lead's to
+ * answer first or not. */
+function asked(item: WorkItem): NeedsYouCard | undefined {
+	const card = item.card ?? item.asksLead;
+	return card && asksInTalk(card) ? card : undefined;
+}
+
 /** What the agent of the conversation `talkKey` (`recentKey`) asks there, or
  * nothing. */
 export function talkAsk(list: WorkList, talkKey: string): NeedsYouCard | undefined {
-	const card = workItems(list).find(({ talk, view }) => {
+	const item = workItems(list).find(({ talk, view }) => {
 		if (!talk) return false;
 		if (talk.key === talkKey) return true;
 		// Another pairing can supply the next inbox read while this talk stays open.
@@ -77,8 +84,8 @@ export function talkAsk(list: WorkList, talkKey: string): NeedsYouCard | undefin
 			if (holder.hubId === account && recentKey(id, talk.row.conversation) === talkKey) return true;
 		}
 		return false;
-	})?.card;
-	return card && asksInTalk(card) ? card : undefined;
+	});
+	return item && asked(item);
 }
 
 /** The conversation with the agent of home's row `rowKey` while that agent
@@ -86,7 +93,7 @@ export function talkAsk(list: WorkList, talkKey: string): NeedsYouCard | undefin
  * its screen then. */
 export function askingTalk(list: WorkList, rowKey: string): RecentListRow | undefined {
 	const item = workItems(list).find((each) => each.view?.row.key === rowKey);
-	return item?.talk && item.card && asksInTalk(item.card) ? item.talk : undefined;
+	return item?.talk && asked(item) ? item.talk : undefined;
 }
 
 /**

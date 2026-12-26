@@ -62,16 +62,14 @@ use tokio::sync::mpsc;
 use super::Alerting;
 use super::alerts::{FirstLook, Runtime, WatchPass, now_ms};
 use super::chat_watch::{self, ChatFeed, ChatNews, Conversation, Untold};
+use super::lead_wait::{Asking, lead_answers_until};
 use super::live_states::RowsWriter;
 use crate::ServiceState;
 use crate::agent_conversation_activity::AgentActivityV1;
 use crate::agent_conversation_api::{AgentConversationApi, AgentConversationRuntimeRegistry};
-use crate::agent_runtime_projection;
-use crate::agent_spawn_parents::{RunParent, run_parents};
 use crate::backend_log;
 use crate::backend_log::event::{AlertUnsent, phone_alert_not_sent};
 use crate::host_pass::{Between, HostAbsences, HostReader, HostReading, Nudges};
-use crate::run_links::{child_ended, observed_child};
 
 pub(super) type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;
 
@@ -587,42 +585,6 @@ impl Watch {
         }
     }
 
-    /// Until when the request `shown` waits on is its lead's to answer
-    /// (`leadAnswersUntil` in `src/lib/agents/needsPerson.ts`), or `None`
-    /// where the person is needed as soon as it begins: no agent started this
-    /// one, its lead is told nothing or takes no message now, or no lead can
-    /// resolve this wait. What can't be read calls the person: too early
-    /// costs less than too late.
-    async fn lead_answers_until(&self, alerting: &Alerting, shown: &Shown) -> Option<u64> {
-        if !attention::lead_can_resolve(&shown.reading) {
-            return None;
-        }
-        let run = run_parents(&self.store, [shown.agent_id.clone()])
-            .await
-            .ok()?;
-        if !run.leads_not_told.is_empty() {
-            return None;
-        }
-        let lead = match run.parents.into_iter().next()?.1 {
-            RunParent::Agent(lead) => lead,
-            RunParent::Session { lead, .. } => lead?,
-        };
-        let runtime = agent_runtime_projection::read_from(&self.store, &lead)
-            .await
-            .ok()?;
-        // A message wakes one that rests, whatever it showed last.
-        if runtime.resting_since_ms().is_none()
-            && (alerting.rows.takes_no_message(lead.as_str())
-                || runtime.is_parked()
-                || child_ended(&observed_child(runtime, false), None, &self.host_absences))
-        {
-            return None;
-        }
-        let rows = &alerting.rows;
-        let began = rows.wait_began_ms(&shown.key, &shown.reading, (self.now_ms)());
-        Some(began + attention::LEAD_ANSWERS_WITHIN_MS)
-    }
-
     /// Tell the person what `shown` is due to tell, once. What was heard is
     /// kept only once the owner dealt with it, so what did not reach the
     /// phones is raised again on the next pass. Whether it was dealt with.
@@ -706,7 +668,18 @@ impl Watch {
             return true;
         }
         // Not heard, so it is due again at each look until then.
-        if let Some(until) = self.lead_answers_until(&alerting, shown).await
+        if let Some(until) = lead_answers_until(
+            &self.store,
+            &self.host_absences,
+            &alerting.rows,
+            Asking {
+                key: &shown.key,
+                agent_id: &shown.agent_id,
+                reading: &shown.reading,
+            },
+            (self.now_ms)(),
+        )
+        .await
             && until > (self.now_ms)()
         {
             self.with_leads.insert(shown.key.clone(), until);

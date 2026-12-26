@@ -14,11 +14,15 @@ import {
 	workItems,
 	workItemWords,
 	workItemWorks,
+	workRowState,
 	workScopes,
 } from "./workList";
 import { waitingElsewhere } from "./workDrawer";
 import { heldAccounts, oneOfEachAccount } from "./hostAccounts";
 import { agentWay } from "./homeListing";
+import { type HomeRow, needsYou } from "./homeProjection";
+import { rowStateWords } from "./homeSessionRow";
+import { t } from "./i18n";
 import { talkAskCard } from "./talkAsk";
 
 const now = 1_700_000_000_000;
@@ -729,6 +733,52 @@ describe("an ended agent on the Work list", () => {
 		expect(list.others).toEqual([]);
 		expect(list.waiting).toBe(1);
 		expect(workScopes(list).waiting).toBe(1);
+	});
+
+	it("keeps an agent under its lead while its lead may answer its request, and shows the request where it is opened (#4149)", () => {
+		const listing = (waitsForLead?: true, code?: string) =>
+			model(
+				[
+					hub("alpha", "Alpha Mac", [
+						agent("lead", "working", { minutes: 1 }),
+						agent("worker", "blocked", {
+							manager: "agent-lead",
+							patch: {
+								presentation: { waitsForLead },
+								...(code ? ended("worker") : {}),
+							},
+						}),
+					]),
+				],
+				[said("alpha", "Alpha Mac", [talk("worker", 5, "On it.")])],
+			);
+		const asks = (of: CensusModel) =>
+			talkAskCard(
+				{ listing: () => of, answers: () => ({}), open: vi.fn(), answer: vi.fn() },
+				{ key: recentKey("alpha", "cnv-worker") },
+			);
+
+		const { list, rows } = projectWork(listing(true));
+		expect(list.top).toEqual([]);
+		expect(list.waiting).toBe(0);
+		expect(needsYou(rows)).toEqual([]);
+		const row = workItems(list).find((item) => workItemName(item) === "Agent worker") as WorkItem;
+		expect(list.groups.some((group) => group.under.has(row.key))).toBe(true);
+		expect([row.card, row.waits, workRowState(row.view as HomeRow)]).toEqual([undefined, false, "waiting"]);
+		expect(rowStateWords(row.view as HomeRow, now)).toMatchObject({ namesState: true });
+		expect(rowStateWords(row.view as HomeRow, now).fields.map((field) => field.textContent)).toEqual([
+			t("work.row.waitsForLead"),
+		]);
+		expect(asks(listing(true))).toBeDefined();
+
+		// A computer that says no more of a lead needs the person now.
+		const needed = projectWork(listing()).list;
+		expect(needed.top.map(workItemName)).toEqual(["Agent worker"]);
+		expect(needed.waiting).toBe(1);
+		expect(asks(listing())).toBeDefined();
+
+		// An exit is the person's, whatever the last state said.
+		expect(needsYou(projectWork(listing(true, "exit")).rows).map((card) => card.status.kind)).toEqual(["unexpected_exit"]);
 	});
 
 	it("puts a running agent whose turn failed on top, waiting, as the desktop does", () => {
