@@ -366,7 +366,7 @@ mod tests {
         let ready = json!({ "schemaVersion": 1, "state": "ready" });
 
         let before = turn("2026-12-27T00:59:59.999Z");
-        record(&[before.clone()]);
+        record(std::slice::from_ref(&before));
         assert_eq!(
             source_preflight(&source, history(Some(LAUNCHED_AT_MS))),
             ready,
