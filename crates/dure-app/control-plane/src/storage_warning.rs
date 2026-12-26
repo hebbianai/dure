@@ -25,11 +25,10 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::time::MissedTickBehavior;
 
-use crate::agent_final_response::inspect_terminal;
 use crate::agent_inbox::{AgentInbox, Hearing, InboxMessage, InboxMessageIds};
 use crate::child_result_delivery::ChildParent;
 use crate::project_catalog::ProjectProjection;
-use crate::run_links::{ChildRuntime, LinkedParent, RunLink, child_ended, child_runtime};
+use crate::run_links::{LinkedParent, child_runs};
 use crate::storage_pressure::{
     PressureChange, PressureEpisode, Reading, ReclaimableBuildOutputHint, SAMPLE_INTERVAL,
     VolumePressure, warning_message_with_candidates,
@@ -170,38 +169,6 @@ fn by_volume(
         }
     }
     grouped
-}
-
-/// Whether the Run's child still runs, by the shared definition
-/// ([`child_ended`]). An end is kept for the runtime it was found on, so the
-/// Host is not asked again until a resume or rehost gives the child a new
-/// one; then it counts again. A Host that can't answer leaves it counted.
-async fn child_runs(state: &ServiceState, run: &RunLink) -> bool {
-    let Ok(runtime) = child_runtime(state, &run.agent_id).await else {
-        return true;
-    };
-    let identity = runtime.identity();
-    if run.ended_on.as_deref() == Some(identity.as_str()) {
-        return false;
-    }
-    let terminal = match &runtime {
-        ChildRuntime::Terminal(selection, authority) => {
-            if state.host_absences.archives(authority) {
-                None
-            } else {
-                match inspect_terminal(state, selection, authority).await {
-                    Ok(inspection) => inspection,
-                    Err(_) => return true,
-                }
-            }
-        }
-        _ => None,
-    };
-    let ended = child_ended(&runtime, terminal.as_ref(), &state.host_absences);
-    state
-        .run_links
-        .record_end(&run.operation_id, ended.then_some(identity));
-    !ended
 }
 
 /// The leads of the live Runs in `projects`, each once.

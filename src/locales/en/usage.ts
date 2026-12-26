@@ -21,6 +21,8 @@ export const usageEnglishTranslations: Record<string, string> = {
 	"usage.cleanup.busy": "Another agent operation is in progress.",
 	"usage.cleanup.keptAwake": "It is kept awake. To let it rest, choose “Allow to rest” in its menu.",
 	"usage.cleanup.notStable": "No stable runtime is available for this observation.",
+	"usage.cleanup.waitsForChild": "An agent it started may still report to it.",
+	"usage.cleanup.recordsUnreadable": "Its scheduled wake-ups can't be read.",
 	"usage.cleanup.noConversation": "The conversation needed to resume has not been confirmed.",
 	"usage.cleanup.unavailable": "Required runtime evidence is unavailable.",
 	"usage.cleanup.otherReason": "The backend reported a reason this version cannot describe. See the diagnostic code.",

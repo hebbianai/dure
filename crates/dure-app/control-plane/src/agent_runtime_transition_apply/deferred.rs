@@ -3,6 +3,7 @@ use super::*;
 use crate::agent_inbox::{AgentInbox, Hearing, InboxMessage, InboxMessageIds, Resting};
 use crate::child_result_delivery::ChildParent;
 use dure_app::{AgentQueuedTurnStore, AgentRuntimeTransitionWakeRequestV1, AgentStartCauseV1};
+use tokio::sync::OwnedMutexGuard;
 
 pub(crate) mod idle;
 mod idle_policy;
@@ -404,7 +405,7 @@ pub(crate) async fn wake(
     {
         return Err("agent_runtime_wake_request_invalid".into());
     }
-    let _guard = state.agent_operations.acquire(&body.agent_id).await;
+    let guard = state.agent_operations.acquire(&body.agent_id).await;
     if !state.is_mutation_authority() {
         return Err("recovering: backend authority is switching generations".into());
     }
@@ -430,7 +431,7 @@ pub(crate) async fn wake(
     }
     if let Some(message) = body.message.clone() {
         let given = matches!(message, WakeMessageV1::Given { .. });
-        wake_with_message_locked(state, attempt_id, &body, message).await?;
+        let _guard = wake_with_message(state, attempt_id, &body, message, guard).await?;
         return inspect_projection_locked(state, body.agent_id)
             .await
             .map_err(|error| {
@@ -508,12 +509,17 @@ pub(crate) async fn wake_for_queued_input(
 /// the first woke, starts nothing and is given to it too. The Message goes to
 /// the inbox of the Session the Agent runs in now, under `attempt_id`, so an
 /// attempt asked again gives it once.
-async fn wake_with_message_locked(
+///
+/// It takes the Agent's operation in `guard` and gives it back at the end.
+/// Between two tries to type the Message it lets go of it, so a Stop asked for
+/// meanwhile goes first, and the sender is told that the Message wasn't given.
+async fn wake_with_message(
     state: &ServiceState,
     attempt_id: &str,
     body: &WakeBodyV1,
     message: WakeMessageV1,
-) -> Result<(), crate::BackendDispatchError> {
+    mut guard: OwnedMutexGuard<()>,
+) -> Result<OwnedMutexGuard<()>, crate::BackendDispatchError> {
     use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_locked};
 
     // Before the start: an inbox that refused it later would have woken the
@@ -554,7 +560,7 @@ async fn wake_with_message_locked(
         _ => return Err("agent_runtime_transition_conflict".into()),
     };
     let WakeMessageV1::Given { title, text } = message else {
-        return Ok(());
+        return Ok(guard);
     };
     let (operation_id, _) = runtime_operation_identity(
         b"dure-agent-runtime-wake-message/v1\0",
@@ -592,9 +598,14 @@ async fn wake_with_message_locked(
         };
         tries += 1;
         if given.is_ok() || !typed || tries == TYPED_TRIES {
-            return given;
+            return given.map(|()| guard);
         }
+        drop(guard);
         tokio::time::sleep(TYPED_RETRY).await;
+        guard = state.agent_operations.acquire(&body.agent_id).await;
+        if !state.is_mutation_authority() {
+            return Err("recovering: backend authority is switching generations".into());
+        }
     }
 }
 
@@ -680,10 +691,17 @@ async fn rested_with_an_inbox(
     else {
         return false;
     };
-    let session = dure_app::WorkflowSessionGenerationV1::from_checkpoint_authority(
-        authority,
-        &transition.intent.source.provider_id,
-    );
+    session_has_inbox(state, authority, &transition.intent.source.provider_id).await
+}
+
+/// Whether a Dispatch binds this terminal Session, so that it has an inbox.
+async fn session_has_inbox(
+    state: &ServiceState,
+    authority: &dure_app::AgentCheckpointBindingAuthorityV1,
+    provider_id: &dure_app::ProviderIdV1,
+) -> bool {
+    let session =
+        dure_app::WorkflowSessionGenerationV1::from_checkpoint_authority(authority, provider_id);
     let bound = state.store.inspect_orchestration_dispatch_session(&session);
     bound.await.map_or(true, |bound| bound.target.is_some())
 }

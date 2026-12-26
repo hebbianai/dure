@@ -13,8 +13,9 @@ use dure_app::{
     AgentSpawnJournalStore, AgentSpawnParentClientV1, AgentSpawnPreviewRequestV1, OperationIdV1,
 };
 
-use crate::agent_final_response::AgentInterface;
-use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_unwaited};
+use crate::agent_final_response::{AgentInterface, inspect_terminal};
+use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_from, read_unwaited};
+use crate::agent_spawn_parents::session_lead;
 use crate::child_result_delivery::ChildParent;
 use crate::hmux_session_inspection::{AgentRuntimeLifecycle, HmuxSessionInspection};
 use crate::host_pass::HostAbsences;
@@ -259,6 +260,72 @@ pub(crate) fn child_ended(
         }
         ChildRuntime::Chat(_) | ChildRuntime::Changing => false,
     }
+}
+
+/// Whether the Run's child still runs, by the shared definition
+/// ([`child_ended`]). An end is kept for the runtime it was found on, so the
+/// Host is not asked again until a resume or rehost gives the child a new
+/// one; then it counts again. A Host that can't answer leaves it counted.
+pub(crate) async fn child_runs(state: &ServiceState, run: &RunLink) -> bool {
+    let Ok(runtime) = child_runtime(state, &run.agent_id).await else {
+        return true;
+    };
+    let identity = runtime.identity();
+    if run.ended_on.as_deref() == Some(identity.as_str()) {
+        return false;
+    }
+    let terminal = match &runtime {
+        ChildRuntime::Terminal(selection, authority) => {
+            if state.host_absences.archives(authority) {
+                None
+            } else {
+                match inspect_terminal(state, selection, authority).await {
+                    Ok(inspection) => inspection,
+                    Err(_) => return true,
+                }
+            }
+        }
+        _ => None,
+    };
+    let ended = child_ended(&runtime, terminal.as_ref(), &state.host_absences);
+    state
+        .run_links
+        .record_end(&run.operation_id, ended.then_some(identity));
+    !ended
+}
+
+/// Whether an Agent that `agent_id` started still runs, so that it may yet
+/// report. One that rests or has ended reported before. An error when the
+/// records can't say.
+pub(crate) async fn waits_for_a_child(
+    state: &ServiceState,
+    agent_id: &AgentIdV1,
+) -> Result<bool, BackendDispatchError> {
+    state.run_links.refresh(state).await?;
+    for run in state.run_links.since(0).0 {
+        let started_here = match &run.parent {
+            LinkedParent::Here(ChildParent::Agent { agent_id: lead, .. }) => lead == agent_id,
+            LinkedParent::Here(ChildParent::Session(session)) => {
+                session_lead(&state.store, session, &run.agent_id)
+                    .await?
+                    .as_ref()
+                    == Some(agent_id)
+            }
+            LinkedParent::Client(_) => false,
+        };
+        if !started_here {
+            continue;
+        }
+        let rests = matches!(
+            read_from(&state.store, &run.agent_id).await,
+            Ok(AgentRuntimeObservedV1::Transitioning { transition, source_close: None })
+                if transition.is_dormant()
+        );
+        if !rests && child_runs(state, &run).await {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 #[cfg(test)]

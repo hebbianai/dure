@@ -248,6 +248,40 @@ async fn a_followed_message_starts_no_agent_without_an_inbox() {
     rested.assert_sleeps_on().await;
 }
 
+/// A Message is typed again until the terminal takes it, for up to 20 seconds.
+/// A Stop asked for meanwhile doesn't wait for that: it goes first, and the
+/// sender is told that its Message wasn't given.
+#[tokio::test]
+async fn a_stop_does_not_wait_for_a_message_that_is_typed_again() {
+    let mut rested = rested_with("codex", false).await;
+    let refusing = FakePromptDeliverer::new(vec![DeliveryOutcome::Fail("not_ready", false); 40]);
+    let typed = Arc::clone(&refusing.requests);
+    rested.state.workflow_prompt_deliverer = Arc::new(refusing);
+    let body = rested.body("hello?");
+    let sending = async {
+        let started = std::time::Instant::now();
+        let answer = wake(&rested.state, "sender", body).await;
+        (answer, started.elapsed())
+    };
+    let stopping = async {
+        while typed.lock().unwrap().is_empty() {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        let asked = std::time::Instant::now();
+        let stop = agent_runtime_close_apply::AgentRuntimeStopBodyV1 {
+            schema_version: 1,
+            agent_id: rested.agent.clone(),
+        };
+        let stopped = agent_runtime_close_apply::apply(&rested.state, "stop-it", stop).await;
+        (stopped, asked.elapsed())
+    };
+    let ((answer, sent_in), (stopped, stopped_in)) = tokio::join!(sending, stopping);
+    let limit = std::time::Duration::from_secs(10);
+    assert!(stopped_in < limit, "{stopped_in:?}: {stopped:?}");
+    assert!(sent_in < limit, "{sent_in:?}");
+    assert!(answer.is_err(), "{answer:?}");
+}
+
 /// The backend bounds a Message itself, before it starts anything for it.
 #[tokio::test]
 async fn a_message_out_of_bounds_wakes_nothing() {
