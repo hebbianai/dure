@@ -16,10 +16,10 @@
 //! prompt admission keeps reading what was observed. The published
 //! projection is the observed one with the wait raised over it; everything
 //! outside the fold reads that one.
-use super::TerminalReplay;
 use super::agent_runtime::KeysSinceRaised;
 use super::held_prompts::PromptsHeldBy;
 use super::provider_prompt::Answerable;
+use super::{TerminalReplay, unix_ms_now};
 use crate::local_protocol::{
     AgentApprovalAlways, AgentApprovalRequest, AgentInputReason, AgentRuntimeActivity,
     AgentRuntimeAttention, AgentRuntimeLifecycle, AgentRuntimeStateProjection,
@@ -188,8 +188,20 @@ impl TerminalReplay {
         } else if let Some(request) = published.question_request.as_mut() {
             request.dialog_name = offered.dialog_name;
         }
+        published.attention_since_unix_ms = self.attention_since(&published);
         self.published_agent_runtime_state = Some(published.clone());
         Some(published)
+    }
+
+    /// When the attention about to be `published` began: as published with
+    /// it before, or now for a new one.
+    fn attention_since(&self, published: &AgentRuntimeStateProjection) -> Option<u64> {
+        let attention_id = published.attention_id.as_ref()?;
+        self.published_agent_runtime_state
+            .as_ref()
+            .filter(|previous| previous.attention_id.as_ref() == Some(attention_id))
+            .and_then(|previous| previous.attention_since_unix_ms)
+            .or_else(|| Some(unix_ms_now()))
     }
 
     /// What publishing at `now` offers over the observed approval or
@@ -328,6 +340,7 @@ mod tests {
             lifecycle: AgentRuntimeLifecycle::Running,
             activity,
             attention,
+            attention_since_unix_ms: None,
             attention_id: (attention != AgentRuntimeAttention::None).then(|| "attention-5".into()),
             source: AgentRuntimeStateSource::ProviderEvent,
             turn_completed_count: 1,

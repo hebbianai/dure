@@ -2169,6 +2169,89 @@ async fn a_link_gives_a_parent_only_the_latest_result_of_its_run() {
     keeper.abort();
 }
 
+/// Without consent for a server, no link brings what a child there reports, so
+/// its parent here is told nothing (#4149). Clients hear when that changes.
+#[tokio::test]
+async fn an_agents_links_say_whether_its_reports_reach_its_parent_here() {
+    let (_root, state, _log) = linked(Remote::OneUnsettled).await;
+    let (chat, _provider) = super::child_result_delivery_tests::chat_coordinator(&state).await;
+    let child = "agent-child-1";
+    for profile in ["remote-a", "remote-b"] {
+        link_request(
+            &state,
+            "client_link.record_run",
+            json!({
+                "schemaVersion": 1,
+                "profileId": profile,
+                "agent": { "agentId": chat.binding.agent_id },
+                "run": { "operationId": "operation-child-1", "agentId": child },
+            }),
+        )
+        .await
+        .unwrap();
+    }
+    let not_told = |profile: &'static str| {
+        let state = &state;
+        async move {
+            let body = json!({ "schemaVersion": 1, "profileId": profile, "agentIds": [child] });
+            let links = crate::agent_manager::links(state, &body).await.unwrap();
+            assert!(links["links"][0]["runParent"].is_object(), "{links}");
+            links["leadsNotTold"].clone()
+        }
+    };
+    assert_eq!(not_told("remote-a").await, Value::Null);
+    assert_eq!(not_told("remote-b").await, json!([child]));
+
+    let keeper = tokio::spawn(crate::client_link::keep_links(Arc::clone(&state)));
+    eventually(|| state.client_links.state("remote-a").is_some()).await;
+    let mut changes = state
+        .agent_manager_changes
+        .feed_with_coalesce(Duration::ZERO);
+    let mut second = put("remote-b", Some(HOST));
+    second["scope"] = json!("introduced");
+    give(&state, second).await.unwrap();
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(5), changes.next())
+            .await
+            .unwrap()
+            .unwrap(),
+        crate::agent_change_feed::AgentChangeEvent::Resync
+    );
+    assert_eq!(not_told("remote-b").await, Value::Null);
+    keeper.abort();
+
+    // While the consents can't be read, no lead counts as told; once they
+    // can, clients hear it.
+    let pool = sqlx::SqlitePool::connect_with(
+        sqlx::sqlite::SqliteConnectOptions::new().filename(state.store.database_path()),
+    )
+    .await
+    .unwrap();
+    let rename = async |from: &str, to: &str| {
+        let sql = format!("ALTER TABLE {from} RENAME TO {to}");
+        sqlx::query(sqlx::AssertSqlSafe(sql))
+            .execute(&pool)
+            .await
+            .unwrap();
+    };
+    rename("client_link_consents", "consents_away").await;
+    assert_eq!(not_told("remote-a").await, json!([child]));
+    rename("consents_away", "client_link_consents").await;
+    let mut changes = state
+        .agent_manager_changes
+        .feed_with_coalesce(Duration::ZERO);
+    let keeper = tokio::spawn(crate::client_link::keep_links(Arc::clone(&state)));
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(5), changes.next())
+            .await
+            .unwrap()
+            .unwrap(),
+        crate::agent_change_feed::AgentChangeEvent::Resync
+    );
+    assert_eq!(not_told("remote-a").await, Value::Null);
+    keeper.abort();
+}
+
 /// A parent without steering, busy while 20 of its Runs there end, holds every
 /// result: two wait as its queued input, the other 18 are held, none is
 /// refused. Only messages are refused past an agent's share.
