@@ -65,7 +65,8 @@ export function useWorkAttentionRouting(agent: Agent | undefined) {
 	const dialog = inTerminal && agent && runtime?.attentionId && currentRoute.kind === "terminal"
 		? JSON.stringify([agent.sessionId, runtime.terminalEpoch, runtime.attentionId])
 		: undefined;
-	const ended = !!observed && runtime?.lifecycle === "exited";
+	// Also from what was last seen of a session no Host reports on any more.
+	const ended = (resolved ?? activity) === "exited";
 	return { currentRoute, routeFor, dialog, ended, now: agentNow(display, { runtime, observed }) };
 }
 

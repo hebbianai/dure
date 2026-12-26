@@ -468,6 +468,27 @@ describe("the terminal the agent runs in (#4106)", () => {
 		expect(document.activeElement).toBe(elsewhere);
 	});
 
+	it("waits behind the side tab the person has open, and takes no keyboard after a time away", async () => {
+		const [app] = useStore.getState().agents;
+		const row = directRow(app);
+		const unwritten = <WorkDirectConversation key="" row={{ ...row, direct: undefined }} />;
+		const { rerender } = render(unwritten);
+		expect(await screen.findByText("Fix the flaky test")).toBeTruthy();
+		fireEvent.click(screen.getByRole("button", openTerminal));
+		expect(document.activeElement).toBe(screen.getByRole("textbox", { name: "terminal input" }));
+		act(() => useWorkSideStore.getState().openTab(row.key, "about"));
+		// Work is left with the keyboard still in the terminal, and the agent
+		// writes meanwhile.
+		rerender(<div />);
+		await act(async () => {});
+		rerender(<WorkDirectConversation key="local" row={row} />);
+		const about = screen.getByRole("tab", { name: t("work.side.tab.about") });
+		expect(about.getAttribute("aria-selected")).toBe("true");
+		expect(document.activeElement).toBe(document.body);
+		fireEvent.click(screen.getByRole("tab", { name: t("work.side.tab.work") }));
+		expect(screen.getByTestId("terminal").textContent).toBe("s-d");
+	});
+
 	it("stays while the person uses it, also once there is a conversation to read", async () => {
 		mocks.read.mockResolvedValue({ ...transcript, finalResponse: null, entries: [] });
 		useWorkConversationStore.setState({ selected: "local\nd", all: false });
@@ -490,10 +511,8 @@ describe("the terminal the agent runs in (#4106)", () => {
 
 	it("leaves the shell to an agent in conversation whose session has ended", () => {
 		const app = agent("solo", { worktreePath: "/app" });
-		useStore.setState({
-			sessionAgentRuntimeState: { "s-solo": { ...idleRuntime, lifecycle: "exited" } },
-			sessionAgentRuntimeObservers: { "s-solo": { watch: idleRuntime.terminalEpoch } },
-		});
+		// As after a restart of the app: no Host reports on the session.
+		useAgentAttention.setState({ displayStates: { solo: "exited" } });
 		render(<WorkDirectConversation row={directRow(app)} />);
 		expect(screen.queryByRole("button", openTerminal)).toBeNull();
 		expect(screen.getByRole("button", openShell)).toBeTruthy();

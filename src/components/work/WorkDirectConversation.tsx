@@ -165,32 +165,31 @@ function ConversationArea({ row, name }: { row: WorkRow; name: string }) {
 	const [attentionRequest, setAttentionRequest] = useState<
 		WorkSideAttentionRequest | undefined
 	>(undefined);
-	useEffect(() => {
+	useLayoutEffect(() => {
 		void row.key;
 		setAttentionRequest(undefined);
 	}, [row.key]);
 	const requests = useRef(0);
 	/** Shows what was asked for in the side panel's Work tab, once. */
 	const requestInSide = useCallback(
-		(request: Omit<WorkSideAttentionRequest, "token">) => {
-			openSideTab(row.key, "work");
+		(request: Omit<WorkSideAttentionRequest, "token">, tabStays = false) => {
+			if (!tabStays) openSideTab(row.key, "work");
 			requests.current += 1;
 			setAttentionRequest({ ...request, token: requests.current });
 		},
 		[openSideTab, row.key],
 	);
 	// The agent's first message changed the column to this conversation: the
-	// terminal the person had opened in its place goes on beside it.
-	useEffect(() => {
+	// terminal the person had opened in its place goes on beside it. In the
+	// commit that takes the column away, so the keyboard goes along.
+	useLayoutEffect(() => {
 		const { byRow, columnTerminals, setColumnTerminal } = useWorkSideStore.getState();
 		const keyboard = columnTerminals.get(row.key);
 		if (keyboard === undefined) return;
 		setColumnTerminal(row.key, undefined);
 		// Typing elsewhere goes on there, and another tab stays in front.
 		const beside = byRow.get(row.key);
-		if (keyboard || !beside?.open || beside.tab === "work") {
-			requestInSide({ kind: "terminal", quiet: !keyboard });
-		}
+		requestInSide({ kind: "terminal", quiet: !keyboard }, !keyboard && !!beside?.open);
 	}, [requestInSide, row.key]);
 	const closeSideAndFocusTrigger = useCallback(() => {
 		flushSync(() => {
@@ -366,7 +365,14 @@ function AgentWork({
 		return () => {
 			if (!useWorkSideStore.getState().columnTerminals.has(row.key)) return;
 			const terminal = section?.querySelector('[data-slot="work-terminal"]');
-			setColumnTerminal(row.key, !!terminal?.contains(document.activeElement));
+			if (!terminal?.contains(document.activeElement)) return;
+			setColumnTerminal(row.key, true);
+			// Only what replaces the column at once takes the keyboard over; a
+			// column left and shown again later doesn't.
+			queueMicrotask(() => {
+				const { columnTerminals } = useWorkSideStore.getState();
+				if (columnTerminals.has(row.key)) setColumnTerminal(row.key, false);
+			});
 		};
 	}, [row.key, setColumnTerminal]);
 	const showTerminal =
