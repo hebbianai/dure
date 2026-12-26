@@ -195,8 +195,25 @@ async fn fixture(
     fail_first: bool,
     busy: bool,
 ) -> (TempDir, TempDir, ServiceState, Arc<WorkspaceRuntime>) {
-    let (root, destination, mut state, _) = setup_provider_mode(
-        Vec::new(),
+    let (root, destination, state, runtime, _) =
+        fixture_launching(Vec::new(), provider, fail_first, busy).await;
+    (root, destination, state, runtime)
+}
+
+async fn fixture_launching(
+    outcomes: Vec<LaunchOutcome>,
+    provider: &'static str,
+    fail_first: bool,
+    busy: bool,
+) -> (
+    TempDir,
+    TempDir,
+    ServiceState,
+    Arc<WorkspaceRuntime>,
+    FakeLauncher,
+) {
+    let (root, destination, mut state, launcher) = setup_provider_mode(
+        outcomes,
         provider,
         AgentInteractionProfileV1::StructuredProtocol,
     )
@@ -219,7 +236,52 @@ async fn fixture(
         .register(ProviderIdV1::new(provider).unwrap(), runtime.clone())
         .unwrap();
     state.structured_runtimes = Arc::new(runtimes);
-    (root, destination, state, runtime)
+    (root, destination, state, runtime, launcher)
+}
+
+/// A Chat whose transcript Claude has deleted moves to a Terminal session,
+/// which starts empty and says so (#4047).
+#[tokio::test]
+async fn a_chat_that_goes_to_terminal_without_its_transcript_is_told_so() {
+    let (root, _destination, mut state, _runtime, launcher) =
+        fixture_launching(vec![LaunchOutcome::Succeed], "claude", false, false).await;
+    make_fixture_mutation_authority(&mut state);
+    // The Terminal program it goes to.
+    state.agent_providers = Arc::new(provider_extension::test_bundled_provider_registry(
+        "claude",
+        root.path().join("codex-fixture").to_str().unwrap(),
+        false,
+    ));
+    let deliverer = FakePromptDeliverer::new([DeliveryOutcome::Succeed]);
+    state.workflow_prompt_deliverer = Arc::new(deliverer.clone());
+    fs::remove_file(root.path().join(format!(
+        ".claude/projects/original-project/{CONVERSATION}.jsonl"
+    )))
+    .unwrap();
+    let (operation, _) = dure_app::agent_runtime_transition_identity("chat-gone").unwrap();
+    source_busy::write_restart_inspection(&mut state, "claude", json!({}), false, Some(&operation));
+    let mut switch = chat_account_switch();
+    switch.target_interaction_profile = AgentInteractionProfileV1::NativeCli;
+    switch.target_execution_profile = None;
+    agent_runtime_transition_apply::apply(&state, "chat-gone", switch)
+        .await
+        .unwrap();
+    let launches = launcher.requests();
+    assert_eq!(launches.len(), 1);
+    let arguments = &launches[0].provider_arguments;
+    assert!(
+        arguments
+            .windows(2)
+            .any(|pair| pair == ["--session-id", CONVERSATION]),
+        "{arguments:?}"
+    );
+    let told = deliverer.requests();
+    assert_eq!(told.len(), 1);
+    assert!(
+        told[0].handoff.contains("the earlier conversation is gone"),
+        "{}",
+        told[0].handoff
+    );
 }
 
 #[tokio::test]

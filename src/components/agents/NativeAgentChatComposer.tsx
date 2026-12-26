@@ -8,7 +8,6 @@ import {
 	ChatComposerSendButton,
 	ChatComposerShell,
 } from "@/components/agents/chat/ChatComposerShell";
-import { AgentLaunchInPaneControl } from "@/components/agents/AgentLaunchSelectionControls";
 import { NativeAgentLaunchControls } from "@/components/agents/NativeAgentLaunchControls";
 import { NativeAgentRehostNotice } from "@/components/agents/NativeAgentRehostNotice";
 import {
@@ -58,7 +57,6 @@ export function NativeAgentChatComposer({
 	notices,
 	paneId,
 	launchSelection,
-	onOpenLaunchPane,
 	onContinueInTerminal,
 	placeholder,
 	ariaLabel,
@@ -80,9 +78,6 @@ export function NativeAgentChatComposer({
 	 * here lock only for a pending account switch. A busy owner refuses a pick
 	 * it can't run, as it does from the toolbar. */
 	launchSelection?: AgentLaunchSelectionSurface;
-	/** Where no launch selection reaches this composer, opens the agent's
-	 * pane, which has it: the pills' place says they are there. */
-	onOpenLaunchPane?: () => void;
 	/** Shows the terminal itself, for what the conversation cannot answer;
 	 * absent where no terminal can be shown from here. */
 	onContinueInTerminal?: () => void;
@@ -238,15 +233,11 @@ export function NativeAgentChatComposer({
 			}}
 			controls={
 				<>
-					{launchSelection ? (
+					{launchSelection && (
 						<NativeAgentLaunchControls
 							agent={agent}
 							surface={launchSelection}
 						/>
-					) : (
-						onOpenLaunchPane && (
-							<AgentLaunchInPaneControl onOpen={onOpenLaunchPane} />
-						)
 					)}
 					{onContinueInTerminal && !answersInTerminal && (
 						<ToolbarControl
