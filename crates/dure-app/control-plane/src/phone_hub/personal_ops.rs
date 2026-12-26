@@ -115,9 +115,9 @@ pub(super) async fn serve(
                 Err(error) => return Err(personal_error(error)),
             };
             if let Decided::Done(Answer::Recent(page)) = &mut asked {
-                let _ = personal_direct::name_parties(state, &opened, page).await;
+                personal_direct::name_parties(state, &opened, page).await?;
                 if request.agent.is_none() {
-                    let _ = super::personal_delivery::annotate_recent(state, &opened, page).await;
+                    super::personal_delivery::annotate_recent(state, &opened, page).await?;
                 }
             }
             query_answer(state, &opened, given, asked).await
@@ -218,12 +218,11 @@ async fn query_answer(
     mut asked: Decided<Answer>,
 ) -> Result<Value, BackendDispatchError> {
     if let Decided::Done(answer) = &mut asked {
-        // The authorized answer already exists. Optional receipts and
-        // progress must never cost a reader the page or its watch cursor.
+        // Why a message waits never costs a reader the page or its watch.
         super::personal_delivery::annotate(state, opened, answer, Duration::from_secs(1)).await;
         if let Answer::Messages(page) = answer {
-            let _ = super::personal_receipts::annotate(state, opened, page).await;
-            let _ = super::personal_progress::annotate(state, opened, page).await;
+            super::personal_receipts::annotate(state, opened, page).await?;
+            super::personal_progress::annotate(state, opened, page).await?;
         }
     }
     let answer = decided(

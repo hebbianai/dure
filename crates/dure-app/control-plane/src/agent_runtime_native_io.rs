@@ -574,10 +574,16 @@ pub(super) async fn native_initial_prompt(
             transcript::newest_conversation_file(&roots, &[], provider.as_str(), &conversation)
                 .ok()?;
         let prefix = transcript::bounded_prefix(&path, 512 * 1024)?;
+        let mut asks_nothing = false;
         for line in prefix.lines().filter(|line| !line.trim().is_empty()) {
             // An unreadable earlier record may itself have been the prompt.
             let record = serde_json::from_str(line).ok()?;
+            asks_nothing |= transcript::claude_command_caveat(&record);
             if let Some((transcript::ConversationTurnRole::User, text)) = parse(&record) {
+                // Such as `/model`: it starts no turn, so it isn't the first prompt.
+                if std::mem::take(&mut asks_nothing) && transcript::claude_ran_command(&text) {
+                    continue;
+                }
                 return Some(dure_app::AgentSpawnPromptDigestV1::sha256(text));
             }
         }

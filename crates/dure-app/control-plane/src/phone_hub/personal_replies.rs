@@ -519,8 +519,10 @@ fn received_initial(
     if turn.chat_turn_id.is_none() {
         return turn.initial_prompt_digest.is_some()
             && turn.initial_prompt_digest == receipt.plan.request.prompt_digest
-            && (crate::agent_spawn_apply::terminal_prompt_taken(receipt, None)
-                || crate::agent_spawn_apply::terminal_prompt_held(receipt));
+            && crate::agent_spawn_apply::terminal_prompt_taken(
+                receipt,
+                turn.initial_prompt_digest.as_ref(),
+            );
     }
     receipt.completed.iter().any(|stage| match &stage.evidence {
         AgentSpawnStageEvidenceV1::StructuredPromptDelivery {

@@ -9,7 +9,7 @@ use agent_orchestration::contract::{DeliveryState as InboxState, DeliveryWakeSta
 use dure_app::{
     AgentClientMessageIdV1, AgentIdV1, AgentInputReceiptV1, AgentInteractionBindingV1,
     AgentQueuedTurnStateV1, AgentQueuedTurnStore, AgentTimelinePageV1, AgentTurnEffectReceiptV1,
-    AgentTurnEffectStateV1, WorkflowSessionGenerationV1,
+    AgentTurnEffectStateV1,
 };
 use dure_team::conversation::{Delivery, DeliveryState, NotDelivered, Range};
 use dure_team::host::{Answer, Event, MAX_PAGE_ITEMS, RecentPage};
@@ -338,15 +338,14 @@ async fn waiting<'a>(
             }
         }
     }
-    if let Some((delivery, _)) = &note {
-        waits.push((*delivery, "delivery.waiting"));
-    } else if ordinary.is_empty() {
+    if note.is_none() && ordinary.is_empty() {
         return;
     }
     let (selection, authority) = match child_runtime(state, &agent).await {
         Ok(ChildRuntime::Terminal(selection, authority)) => (selection, authority),
         Ok(ChildRuntime::Chat(binding)) => {
-            if let Ok(Some(page)) = read_tail(&state.store, &binding, 1).await {
+            // On an event the message may still be on its way.
+            if !event && let Ok(Some(page)) = read_tail(&state.store, &binding, 1).await {
                 for delivery in ordinary {
                     if let Ok(Some(reason)) = chat_wait(state, opened, &page, delivery).await {
                         waits.push((delivery, reason));
@@ -355,8 +354,12 @@ async fn waiting<'a>(
             }
             return;
         }
+        // Nothing holds a message for an agent that doesn't run.
         _ => return,
     };
+    if let Some((delivery, _)) = &note {
+        waits.push((*delivery, "delivery.waiting"));
+    }
     for delivery in ordinary {
         if inbox_wait(state, opened, delivery, event).await {
             waits.push((delivery, "delivery.waiting"));
@@ -375,21 +378,15 @@ async fn waiting<'a>(
         }
     }
     if let Some((delivery, receipt)) = note
-        && agent_spawn_apply::terminal_prompt_held(&receipt)
         && let Some(conversation) =
             crate::agent_runtime_transition_apply::native_source_conversation(&authority, &host)
         && let Some(digest) =
             crate::agent_runtime_native_io::native_initial_prompt(state, &selection, conversation)
                 .await
+        && agent_spawn_apply::terminal_prompt_taken(&receipt, Some(&digest))
     {
-        let session = WorkflowSessionGenerationV1::from_checkpoint_authority(
-            &authority,
-            &selection.provider_id,
-        );
-        if agent_spawn_apply::terminal_prompt_taken(&receipt, Some((&session, &digest))) {
-            let _ = agent_start::finish_note(state, &receipt).await;
-            waits.retain(|(item, _)| item.id != delivery.id);
-        }
+        let _ = agent_start::finish_note(state, &receipt).await;
+        waits.retain(|(item, _)| item.id != delivery.id);
     }
 }
 

@@ -164,6 +164,11 @@ impl TerminalStart {
             ));
         }
         for prompt in prompts {
+            if prompt.starts_with("<command-name>") {
+                let caveat = json!({"type":"user","isMeta":true,"message":{"role":"user",
+                    "content":"<local-command-caveat>Run directly.</local-command-caveat>"}});
+                history.push_str(&format!("{caveat}\n"));
+            }
             let record = if codex {
                 json!({"type":"response_item","payload":{"type":"message","role":"user",
                     "content":[{"type":"input_text","text":prompt}]}})
@@ -413,12 +418,6 @@ async fn a_held_terminal_note_stops_waiting_when_the_agent_takes_it() {
         start.page().await[1]["body"],
         "The release notes are ready."
     );
-    let mut other = start.session.clone();
-    other.terminal_epoch = "replacement".into();
-    assert!(!crate::agent_spawn_apply::terminal_prompt_taken(
-        &receipt,
-        Some((&other, receipt.plan.request.prompt_digest.as_ref().unwrap()))
-    ));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -466,15 +465,31 @@ async fn a_held_terminal_note_agrees_on_the_page_in_the_feed_and_on_the_phone() 
 }
 
 #[tokio::test]
-async fn a_terminal_turn_does_not_confirm_an_uncertain_prompt_write() {
+async fn only_the_agents_own_history_confirms_an_uncertain_prompt_write() {
     let start = terminal_start(DeliveryOutcome::Fail("write_uncertain", true)).await;
     let sent = &start.sent;
     assert_eq!(sent["receipt"]["state"], "prompt_delivery_uncertain");
     assert_eq!(sent["receipt"]["recovery"]["error_code"], "write_uncertain");
-    start.history(&["Write release notes"]);
     start.report("waiting", "none", 1);
     let kept = start.page().await;
     assert_eq!(kept[0]["notDelivered"][0]["limit"], "delivery.waiting");
+    start.history(&["Write release notes"]);
+    assert!(start.page().await[0].get("notDelivered").is_none());
+    assert_eq!(start.delivery().await, DeliveryState::Taken);
+}
+
+#[tokio::test]
+async fn a_command_that_starts_no_turn_is_not_the_first_prompt() {
+    let start = TerminalStart::held().await;
+    start.report("waiting", "none", 1);
+    let command = "<command-name>/model</command-name>\n<command-message>model</command-message>\n<command-args></command-args>";
+    start.history(&[command]);
+    assert_eq!(
+        start.page().await[0]["notDelivered"][0]["limit"],
+        "delivery.waiting"
+    );
+    start.history(&[command, "Write release notes"]);
+    assert!(start.page().await[0].get("notDelivered").is_none());
 }
 
 #[tokio::test]

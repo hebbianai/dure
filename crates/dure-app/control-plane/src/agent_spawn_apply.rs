@@ -1184,7 +1184,7 @@ async fn execute_prepared_stage(
                     AgentSpawnJournalEventBodyV1::StageFailed {
                         stage: AgentSpawnStageV1::PromptDelivery,
                         attempt,
-                        error_code: PROMPT_BEHIND_HOOK_REVIEW.into(),
+                        error_code: "agent_spawn_prompt_behind_hook_review".into(),
                         error_detail: Some(format!("{situation}; {next}")),
                         may_have_written: Some(true),
                     },
@@ -1285,7 +1285,10 @@ async fn execute_prepared_stage(
                             .await;
                     }
                     let (error_code, error_detail) = if held {
-                        (PROMPT_HELD.to_string(), Some(held_prompt_detail()))
+                        (
+                            "agent_spawn_prompt_held".to_string(),
+                            Some(held_prompt_detail()),
+                        )
                     } else {
                         (failure.code, None)
                     };
@@ -1741,48 +1744,31 @@ fn structured_binding(
         .ok_or_else(|| "agent_spawn_structured_receipt_missing".to_string())
 }
 
-const PROMPT_HELD: &str = "agent_spawn_prompt_held";
-const PROMPT_BEHIND_HOOK_REVIEW: &str = "agent_spawn_prompt_behind_hook_review";
-const PROMPT_BEHIND_WORKSPACE_TRUST: &str = "agent_spawn_prompt_behind_workspace_trust";
-const PROMPT_BEHIND_CODE_MODE: &str = "agent_spawn_prompt_behind_code_mode";
 const PROMPT_BEHIND_LOGIN: &str = "agent_spawn_prompt_behind_login";
 
-/// These starts can still deliver the original prompt after the journal
-/// stops. Claude records its failed sign-in turn but never retries it.
-pub(crate) fn terminal_prompt_held(receipt: &AgentSpawnJournalReceiptV1) -> bool {
-    receipt.state == AgentSpawnJournalStateV1::PromptDeliveryUncertain
-        && match receipt.failure_code() {
-            Some(
-                PROMPT_HELD
-                | PROMPT_BEHIND_HOOK_REVIEW
-                | PROMPT_BEHIND_WORKSPACE_TRUST
-                | PROMPT_BEHIND_CODE_MODE,
-            ) => true,
-            Some(PROMPT_BEHIND_LOGIN) => receipt.plan.request.provider_id.as_str() == "codex",
-            _ => false,
-        }
-}
-
-/// A person typing their own prompt can spend the Host's only attempt.
-/// Only the original conversation's first prompt can prove this handoff.
+/// Whether the agent of a terminal start has the start's prompt: the journal
+/// says so, or, where it couldn't tell, `first_prompt` is this prompt. That is
+/// the first one in the agent's own conversation, which proves it whatever
+/// happened to the write and whichever process goes on with the conversation.
+/// A person's own words before it spend the Host's only attempt. Claude
+/// records the turn that failed at sign-in and never tries it again.
 pub(crate) fn terminal_prompt_taken(
     receipt: &AgentSpawnJournalReceiptV1,
-    observed: Option<(
-        &WorkflowSessionGenerationV1,
-        &dure_app::AgentSpawnPromptDigestV1,
-    )>,
+    first_prompt: Option<&dure_app::AgentSpawnPromptDigestV1>,
 ) -> bool {
-    receipt.completed.iter().any(|stage| match &stage.evidence {
-        AgentSpawnStageEvidenceV1::PromptDelivery { .. } => true,
-        AgentSpawnStageEvidenceV1::RuntimeLaunch { session, .. } => {
-            observed.is_some_and(|(source, digest)| {
-                session == source
-                    && terminal_prompt_held(receipt)
-                    && receipt.plan.request.prompt_digest.as_ref() == Some(digest)
-            })
-        }
-        _ => false,
-    })
+    let recorded = receipt.completed.iter().any(|stage| {
+        matches!(
+            stage.evidence,
+            AgentSpawnStageEvidenceV1::PromptDelivery { .. }
+        )
+    });
+    let failed_at_sign_in = receipt.failure_code() == Some(PROMPT_BEHIND_LOGIN)
+        && receipt.plan.request.provider_id.as_str() == "claude";
+    recorded
+        || receipt.state == AgentSpawnJournalStateV1::PromptDeliveryUncertain
+            && !failed_at_sign_in
+            && first_prompt.is_some()
+            && first_prompt == receipt.plan.request.prompt_digest.as_ref()
 }
 
 fn runtime_session(
@@ -1923,7 +1909,7 @@ fn startup_gate_prompt_failure(
                 _ => ("Claude Code", "Claude"),
             };
             (
-                PROMPT_BEHIND_WORKSPACE_TRUST,
+                "agent_spawn_prompt_behind_workspace_trust",
                 format!("{label} is asking whether to trust this folder before it reads anything"),
                 program,
                 "the folder is trusted in the session",
@@ -1932,7 +1918,7 @@ fn startup_gate_prompt_failure(
             )
         }
         AgentSpawnStartupGateKindV1::CodeMode => (
-            PROMPT_BEHIND_CODE_MODE,
+            "agent_spawn_prompt_behind_code_mode",
             "Claude Code is asking once for this account whether to turn on Code Mode before it \
              reads anything"
                 .to_string(),
