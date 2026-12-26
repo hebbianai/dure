@@ -65,7 +65,9 @@ export function useWorkAttentionRouting(agent: Agent | undefined) {
 	const dialog = inTerminal && agent && runtime?.attentionId && currentRoute.kind === "terminal"
 		? JSON.stringify([agent.sessionId, runtime.terminalEpoch, runtime.attentionId])
 		: undefined;
-	return { currentRoute, routeFor, dialog, now: agentNow(display, { runtime, observed }) };
+	// Also from what was last seen of a session no Host reports on any more.
+	const ended = (resolved ?? activity) === "exited";
+	return { currentRoute, routeFor, dialog, ended, now: agentNow(display, { runtime, observed }) };
 }
 
 /** Store and runtime wiring for the Work side panel's Work tab (#2651):
@@ -133,7 +135,9 @@ export function useWorkSideWork({
 				sourceStopPolicy,
 				expectedSourceRevision,
 			});
-			onSelectNativeView(workViewAfterSwitchToTerminal());
+			const nextView = workViewAfterSwitchToTerminal();
+			setNativeAgentView(agent.id, nextView);
+			onSelectNativeView(nextView);
 		},
 		[agent.id, surface, onSelectNativeView],
 	);

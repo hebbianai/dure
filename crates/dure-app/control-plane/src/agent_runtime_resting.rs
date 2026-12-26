@@ -74,6 +74,34 @@ async fn resting(store: &SqliteDomainStore) -> Result<Vec<Resting>, DomainStoreE
     Ok(resting)
 }
 
+/// The terminal Sessions whose Agent rests, as (Session ID, Hmux workspace ID,
+/// since when), for rows that name only the Session. Those of a schedule's
+/// Agents are left out.
+pub(crate) async fn listed_sessions(
+    store: &SqliteDomainStore,
+) -> Result<Vec<(String, String, i64)>, DomainStoreErrorV1> {
+    let resting = resting(store).await?;
+    Ok(resting
+        .into_iter()
+        .filter(|agent| !agent.started_by_schedule)
+        .filter_map(|agent| {
+            let AgentRuntimeObservedV1::Transitioning { transition, .. } = agent.observed else {
+                return None;
+            };
+            let AgentRuntimeBindingAuthorityV1::NativeCli { authority } =
+                transition.intent.source_authority
+            else {
+                return None;
+            };
+            Some((
+                authority.binding.session_id,
+                authority.runtime_workspace_id,
+                agent.since_ms,
+            ))
+        })
+        .collect())
+}
+
 pub(crate) async fn list(state: &ServiceState, body: &Value) -> Result<Value, String> {
     if *body != json!({"schemaVersion": 1}) {
         return Err("agent_runtime_inspect_request_invalid".into());

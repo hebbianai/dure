@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { agentKind, lifecycleState } from "./sessionRows";
+import { agentKind, lifecycleState, sessionRestingSince } from "./sessionRows";
 
 describe("lifecycleState", () => {
   it("종료된 세션과 살아 있는 세션을 다른 축으로 접는다", () => {
@@ -21,6 +21,17 @@ describe("lifecycleState", () => {
   it("모르는 lifecycle은 실행 중으로 위장하지 않는다", () => {
     expect(lifecycleState("quantum-superposition")).toBe("unknown");
     expect(lifecycleState("")).toBe("unknown");
+  });
+});
+
+describe("sessionRestingSince", () => {
+  it("says it of an ended session or a resting Chat, never of a crash or one at work", () => {
+    const presentation = { restingSinceMs: 7 };
+    expect(sessionRestingSince({ lifecycle: "exited", presentation })).toBe(7);
+    expect(sessionRestingSince({ lifecycle: "ready", presentation: { ...presentation, displayState: "exited" } })).toBe(7);
+    expect(sessionRestingSince({ lifecycle: "ready", presentation })).toBeUndefined();
+    expect(sessionRestingSince({ lifecycle: "exited", failure: { code: "unexpected_exit" }, presentation })).toBeUndefined();
+    expect(sessionRestingSince({ lifecycle: "exited" })).toBeUndefined();
   });
 });
 
