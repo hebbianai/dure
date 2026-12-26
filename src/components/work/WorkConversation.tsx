@@ -12,6 +12,7 @@ import { ChatComposerPlace, KeptClear } from "@/components/agents/chat/ChatCompo
 import { ChatFileLinks } from "@/components/agents/chat/ChatFileLinks";
 import { useAgentChatSession } from "@/components/agents/chat/useAgentChatSession";
 import { useChatContentTypography } from "@/components/agents/chat/useChatContentTypography";
+import { useApprovedPlanPermissionSelection } from "@/components/agents/chat/useApprovedPlanPermissionSelection";
 import { useAgentRuntimeRepair } from "@/components/agents/chat/useAgentRuntimeRepair";
 import type { AgentLaunchSelectionSurface } from "@/lib/agents/agentLaunchSelectionSurface";
 import type { AgentRuntimeRepairStep } from "@/lib/agents/agentRuntimeRepair";
@@ -30,7 +31,8 @@ import { TerminalView } from "@/components/terminal/TerminalView";
 import { useWorkChatComposerInputs } from "@/components/work/useWorkChatComposerInputs";
 import { useWorkAgentSignIn } from "@/components/work/useWorkAgentSignIn";
 import { useWorkEndedRecovery } from "@/components/work/useWorkEndedRecovery";
-import { useAgentPaneLaunchSelection } from "@/components/workspace/useAgentSessionWindowLaunchSelection";
+import { useTerminalLaunchSelectionOwner } from "@/components/agents/useTerminalLaunchSelectionOwner";
+import { useWorkLaunchSelection } from "@/components/work/useWorkLaunchSelection";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import type { AgentStructuredInteractionProfileV1 } from "@/lib/agents/chat/agentInteractionProfile";
 import { nativeAgentChatOwnerKey } from "@/lib/agents/chat/nativeAgentChat";
@@ -39,7 +41,6 @@ import {
 	type NativeConversationRecordV1,
 	nativeConversationRecord,
 } from "@/lib/agents/nativeConversationView";
-import { revealAgent } from "@/lib/agents/nextUpNavigation";
 import { t } from "@/lib/i18n";
 import { TERMINAL_INPUT_ATTRIBUTE } from "@/lib/terminal/interaction/terminalInputMarker";
 import { workPromptRecord, workPromptShown } from "@/lib/work/workRowBox";
@@ -56,7 +57,6 @@ import type { Agent } from "@/types";
 export function WorkConversation({
 	agent,
 	paneId,
-	launchPaneId = paneId,
 	onOpenLargeWindow,
 	composerPlaceholder,
 	composerLabel,
@@ -69,9 +69,6 @@ export function WorkConversation({
 	agent: Agent;
 	/** The agent's pane in a Space of this window; absent when it has none. */
 	paneId?: string;
-	/** The agent's pane whose launch pills the composer offers: `paneId`, or
-	 * a hidden pane, which stays mounted and keeps publishing them. */
-	launchPaneId?: string;
 	/** Absent when the agent has no large window. */
 	onOpenLargeWindow?: () => void;
 	/** Optional placeholder override when the session composer sits beside a
@@ -109,7 +106,6 @@ export function WorkConversation({
 					<WorkChatConversation
 						agent={agent}
 						profile={target.profile}
-						launchPaneId={launchPaneId}
 						composerPlaceholder={composerPlaceholder}
 						composerLabel={composerLabel}
 						hideRequestCards={hideRequestCards}
@@ -118,7 +114,6 @@ export function WorkConversation({
 					<WorkNativeConversation
 						agent={agent}
 						paneId={paneId}
-						launchPaneId={launchPaneId}
 						onOpenLargeWindow={onOpenLargeWindow}
 						composerPlaceholder={composerPlaceholder}
 						composerLabel={composerLabel}
@@ -137,14 +132,12 @@ export function WorkConversation({
 function WorkChatConversation({
 	agent,
 	profile,
-	launchPaneId,
 	composerPlaceholder,
 	composerLabel,
 	hideRequestCards,
 }: {
 	agent: Agent;
 	profile: AgentStructuredInteractionProfileV1;
-	launchPaneId?: string;
 	composerPlaceholder?: string;
 	composerLabel?: string;
 	hideRequestCards: boolean;
@@ -153,17 +146,20 @@ function WorkChatConversation({
 	// and this column read and send through the same controller.
 	const session = useAgentChatSession(agent.id, profile);
 	// What the column's composer takes: its cloud, where its files go and
-	// the pills of the agent's pane, while that pane is in this window. Like
-	// a shared conversation, the column runs no other pane controls: it has
-	// no recovery or new conversation, and its team is the managed list
-	// above, so there is no team line.
+	// the agent's launch pills. Like a shared conversation, the column runs
+	// no other pane controls: it has no recovery or new conversation, and its
+	// team is the managed list above, so there is no team line.
 	const {
 		cloud,
 		remote,
 		disabled: lostThread,
 		attachmentTarget,
+		launch,
 		launchSelection,
-	} = useWorkChatComposerInputs(agent, session, launchPaneId);
+		composer,
+	} = useWorkChatComposerInputs(agent, session);
+	// An approved plan is followed here too: the agent may have no pane.
+	useApprovedPlanPermissionSelection(session, launch);
 	const hosted = claudeCloudSession(session.page?.place, session.page);
 	const resultLink = hosted?.result;
 	const { fontSize, lineHeight } = useChatContentTypography();
@@ -247,7 +243,7 @@ function WorkChatConversation({
 				attachmentTarget={attachmentTarget}
 				runtimeRepair={runtimeRepair}
 				launchSelection={launchSelection}
-				onOpenLaunchPane={cloud ? undefined : () => revealAgent(agent.id)}
+				{...composer}
 				placeholder={composerPlaceholder}
 				ariaLabel={composerLabel}
 			/>
@@ -258,7 +254,6 @@ function WorkChatConversation({
 function WorkNativeConversation({
 	agent,
 	paneId,
-	launchPaneId,
 	onOpenLargeWindow,
 	composerPlaceholder,
 	composerLabel,
@@ -270,7 +265,6 @@ function WorkNativeConversation({
 }: {
 	agent: Agent;
 	paneId?: string;
-	launchPaneId?: string;
 	onOpenLargeWindow?: () => void;
 	composerPlaceholder?: string;
 	composerLabel?: string;
@@ -295,9 +289,18 @@ function WorkNativeConversation({
 	);
 	const record = nativeConversationRecord(agent, runtime, state);
 	const focusedToken = useRef<number | undefined>(undefined);
-	// The model, effort and permissions of the pane that owns the agent's
-	// runtime, while that pane is in this window: every pick runs there.
-	const launchSelection = useAgentPaneLaunchSelection(launchPaneId);
+	// The agent's own model, effort and permissions, with or without a pane of
+	// it (#4171). An ended conversation offers none, so it reads none.
+	const { launch, project, accounts, busy } = useWorkLaunchSelection(
+		agent,
+		state !== "exited",
+	);
+	const launchSelection = useTerminalLaunchSelectionOwner(agent, {
+		launch,
+		project,
+		accounts,
+		busy,
+	});
 	// A signed-out provider takes no prompt: the composer's place says what
 	// holds it, in the words its phone card uses.
 	const held =
@@ -370,8 +373,7 @@ function WorkNativeTranscript({
 	/** In the composer's place while the provider takes no prompt. */
 	held?: ReactNode;
 	paneId?: string;
-	/** The launch pills of the agent's pane, which runs every pick. Without
-	 * them the composer offers the way to that pane. */
+	/** The agent's launch pills; none for a runtime no backend keeps. */
 	launchSelection?: AgentLaunchSelectionSurface;
 	onOpenLargeWindow?: () => void;
 	composerPlaceholder?: string;
@@ -447,7 +449,6 @@ function WorkNativeTranscript({
 						chat={chat}
 						paneId={paneId}
 						launchSelection={launchSelection}
-						onOpenLaunchPane={() => revealAgent(agent.id)}
 						onContinueInTerminal={onShowTerminal ?? onOpenLargeWindow}
 						placeholder={composerPlaceholder}
 						ariaLabel={composerLabel}

@@ -436,13 +436,13 @@ describe("structured runtime projection recovery", () => {
 				signal: new AbortController().signal,
 			}),
 		).resolves.toBeUndefined();
-		expect(observeRepair).toHaveBeenLastCalledWith("agent-1", parked);
+		expect(observeRepair).toHaveBeenLastCalledWith(source, parked);
 		expect(project).not.toHaveBeenCalled();
 
 		await expect(recover(source, observedGeneration(3))).resolves.toMatchObject(
 			{ selectionRevision: 3 },
 		);
-		expect(observeRepair).toHaveBeenLastCalledWith("agent-1", undefined);
+		expect(observeRepair).toHaveBeenLastCalledWith(source, undefined);
 		expect(project).toHaveBeenCalledOnce();
 	});
 

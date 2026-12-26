@@ -21,7 +21,6 @@ export function AgentChatSurface({
 	launchSelection,
 	replacing = false,
 	onSubmittingChange,
-	onOpenLaunchPane,
 	attachmentTarget,
 	renderPending,
 	onReady,
@@ -39,7 +38,6 @@ export function AgentChatSurface({
 	replacing?: boolean;
 	/** The pane that owns the pills hears of its composer's sends. */
 	onSubmittingChange?: (submitting: boolean) => void;
-	onOpenLaunchPane?: () => void;
 	attachmentTarget?: ChatAttachmentTarget;
 	/** Base font size (px), unitless line-height, and pane background; the
 	 * whole transcript and composer scale via em-relative type and
@@ -86,7 +84,6 @@ export function AgentChatSurface({
 				launchSelection={launchSelection}
 				replacing={replacing}
 				onSubmittingChange={onSubmittingChange}
-				onOpenLaunchPane={onOpenLaunchPane}
 				attachmentTarget={attachmentTarget}
 				shimmer={replacing}
 				onNewConversation={onNewConversation}
