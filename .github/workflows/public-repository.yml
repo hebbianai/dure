@@ -684,6 +684,10 @@ jobs:
         run: pnpm mobile-rust:android
       - name: Link the phone library for iOS
         if: runner.os == 'macOS'
+        env:
+          # Nothing debugs this build: without debug info it links sooner, and
+          # its cache is a third smaller.
+          CARGO_PROFILE_DEV_DEBUG: "0"
         run: pnpm mobile-rust:ios
 
   # The desktop app's Windows program, compiled on Windows for every change to
