@@ -1,18 +1,22 @@
 // @vitest-environment jsdom
-import { afterEach, expect, it } from "vitest";
-import { movePaneToSpace } from "@/lib/workspace/dock";
+import { afterEach, expect, it, vi } from "vitest";
+import { t } from "@/lib/i18n";
+import { movePaneToSpace, movePaneToSpaceFromMenu } from "@/lib/workspace/dock";
 import {
 	registerDockview,
 	unregisterDockview,
 } from "@/lib/workspace/dock/dockRegistry";
 import { useStore } from "@/store";
 import { createDockviewGridRow } from "@/test/dockviewGridRow";
+import { dismissShownToasts, shownToasts } from "@/test/shownToasts";
 
 const previous = useStore.getState();
 const disposers: (() => void)[] = [];
 afterEach(() => {
 	for (const dispose of disposers.splice(0)) dispose();
 	useStore.setState(previous);
+	dismissShownToasts();
+	vi.restoreAllMocks();
 });
 
 function fixture() {
@@ -99,4 +103,26 @@ it("moves to a cold Space without mounting or selecting it", async () => {
 	expect(useStore.getState().layouts.target).toMatchObject({
 		panels: { moving: { params: { binding } } },
 	});
+});
+
+it("says at the pane that a move made from its menu did not happen, until the pane does move", async () => {
+	const { source } = fixture();
+	useStore.setState({ layouts: { source: source.api.toJSON() } });
+	const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+	const said = () =>
+		shownToasts().map((toast) => [toast.text, toast.severity, toast.paneId]);
+
+	// A pane that is gone has nothing to say it at.
+	await movePaneToSpaceFromMenu("closed", "source", "target");
+	expect(said()).toEqual([]);
+	// The Space it was sent to was removed while the menu was open.
+	await movePaneToSpaceFromMenu("moving", "source", "removed");
+	expect(said()).toEqual([[t("workspace.paneMove.failed"), "error", "moving"]]);
+	expect(source.api.getPanel("moving")).toBeDefined();
+	expect(logged).toHaveBeenCalledTimes(2);
+
+	await movePaneToSpaceFromMenu("moving", "source", "target");
+	expect(said()).toEqual([]);
+	expect(source.api.getPanel("moving")).toBeUndefined();
+	expect(logged).toHaveBeenCalledTimes(2);
 });

@@ -15,12 +15,15 @@ const PROMPT_DELIVERY_GATES = {
   agent_spawn_prompt_behind_workspace_trust: "workspace_trust",
 };
 
-/** What the agent shows a person at each gate. Only a person answers it. */
+/** What the agent shows a person at each gate, and at the two waits that name
+ * none. Only a person answers it. */
 const GATE_QUESTIONS = {
   workspace_trust: "Dure didn't ask the person about this folder, so the agent asks in its own terminal, and only they decide that.",
   login: "The agent's account is not signed in, and only a person signs it in.",
   code_mode: "The agent is asking once whether to turn on Code Mode, and only a person decides that.",
   hook_review: "The agent is asking about hooks that are new or changed, and only a person decides that.",
+  approval: "The agent is asking for an approval.",
+  terminal: "Something in the agent's terminal needs a person.",
 };
 
 /** The evidence of the Run's runtime launch. */
@@ -46,6 +49,10 @@ const gateNamedBy = (code) => (Object.hasOwn(PROMPT_DELIVERY_GATES, code ?? "") 
 export function stoppedAtStartupGate(receipt) {
   return receipt?.state === "succeeded" ? null : recordedStartupGate(receipt);
 }
+
+/** The first-run gate a start's Host named after its receipt (`startWait` of
+ * start-wait.mjs), or null for a wait that names none. */
+export const watchedStartupGate = (startWait) => (STARTUP_GATES.includes(startWait?.on) ? startWait.on : null);
 
 /** The first-run gate a Run's receipt names, answered since or not: a Run
  * without a prompt succeeds while its provider still stands at one. */
@@ -98,12 +105,16 @@ export function startupGateGuidance({ receipt, source }, presentation = null) {
   const task = gate && taskPastGate(receipt, gate);
   if (!task) return null;
   const session = launchEvidence(receipt)?.session;
+  return [gateGuidance({ gate, agentId: receipt.plan.agentId, sessionId: session?.sessionId, workspaceId: session?.workspaceId,
+    backendProfileId: source?.profileId }, presentation), task].join("\n");
+}
+
+/** What an agent stopped at `gate` shows a person, and how to show it to them. */
+export function gateGuidance({ gate, ...agent }, presentation = null) {
   // The app is where the person answers about a folder.
   const show = gate === "workspace_trust" ? openInApp : waitingTerminalCommands;
-  const where = presentation?.state === "opened" ? "Its pane is open in the app." : `Show it to them with ${
-    show({ agentId: receipt.plan.agentId, sessionId: session?.sessionId,
-      workspaceId: session?.workspaceId, backendProfileId: source?.profileId })}.`;
-  return [`${GATE_QUESTIONS[gate]} ${where}`, task].join("\n");
+  const where = presentation?.state === "opened" ? "Its pane is open in the app." : `Show it to them with ${show(agent)}.`;
+  return `${GATE_QUESTIONS[gate]} ${where}`;
 }
 
 const waitsForFolderTrust = (receipt) => receipt?.recovery?.error_code === "agent_spawn_waiting_for_folder_trust";

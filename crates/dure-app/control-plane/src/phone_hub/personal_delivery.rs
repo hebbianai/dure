@@ -333,12 +333,9 @@ async fn waiting<'a>(
             ordinary.push(delivery);
         } else if delivery.state == DeliveryState::Held
             && let Some(receipt) = agent_start::terminal_note(state, &agent, &delivery.id).await
+            && !agent_spawn_apply::terminal_prompt_taken(&receipt, None)
         {
-            if agent_spawn_apply::terminal_prompt_taken(&receipt, None) {
-                let _ = agent_start::finish_note(state, &receipt).await;
-            } else {
-                note = Some((delivery, receipt));
-            }
+            note = Some((delivery, receipt));
         }
     }
     if note.is_none() && ordinary.is_empty() {
@@ -383,12 +380,13 @@ async fn waiting<'a>(
     if let Some((delivery, receipt)) = note
         && let Some(conversation) =
             crate::agent_runtime_transition_apply::native_source_conversation(&authority, &host)
-        && let Some(digest) =
-            crate::agent_runtime_native_io::native_initial_prompt(state, &selection, conversation)
+        && let Some((digest, _)) =
+            crate::agent_runtime_native_io::native_initial_prompt(state, &selection, &conversation)
                 .await
         && agent_spawn_apply::terminal_prompt_taken(&receipt, Some(&digest))
     {
-        let _ = agent_start::finish_note(state, &receipt).await;
+        // The prompt can be visible while its first turn is still running.
+        // Only the reply route settles the delivery.
         waits.retain(|(item, _)| item.id != delivery.id);
     }
 }

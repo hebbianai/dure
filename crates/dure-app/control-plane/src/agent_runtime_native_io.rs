@@ -559,15 +559,16 @@ async fn native_transcript_roots(
 }
 
 /// Read the beginning, never a tail that could mistake a later prompt for
-/// the first. Use only this binding's account and the provider's own parser
-/// so context the CLI injects isn't counted as the person's message.
+/// the first. Return its record offset so the turn reader can start at the
+/// same prompt, past any commands that didn't start a turn.
 pub(super) async fn native_initial_prompt(
     state: &ServiceState,
     selection: &AgentRuntimeSelectionV1,
-    conversation: String,
-) -> Option<dure_app::AgentSpawnPromptDigestV1> {
+    conversation: &str,
+) -> Option<(dure_app::AgentSpawnPromptDigestV1, u64)> {
     let roots = native_transcript_roots(state, selection).await.ok()?;
     let provider = selection.provider_id.clone();
+    let conversation = conversation.to_owned();
     tokio::task::spawn_blocking(move || {
         let parse = transcript::turn_parser(provider.as_str())?;
         let path =
@@ -575,7 +576,13 @@ pub(super) async fn native_initial_prompt(
                 .ok()?;
         let prefix = transcript::bounded_prefix(&path, 512 * 1024)?;
         let mut asks_nothing = false;
-        for line in prefix.lines().filter(|line| !line.trim().is_empty()) {
+        let mut offset = 0;
+        for line in prefix.split_inclusive('\n') {
+            let at = offset;
+            offset += line.len() as u64;
+            if line.trim().is_empty() {
+                continue;
+            }
             // An unreadable earlier record may itself have been the prompt.
             let record = serde_json::from_str(line).ok()?;
             asks_nothing |= transcript::claude_command_caveat(&record);
@@ -584,7 +591,7 @@ pub(super) async fn native_initial_prompt(
                 if std::mem::take(&mut asks_nothing) && text.starts_with('/') {
                     continue;
                 }
-                return Some(dure_app::AgentSpawnPromptDigestV1::sha256(text));
+                return Some((dure_app::AgentSpawnPromptDigestV1::sha256(text), at));
             }
         }
         None
@@ -598,12 +605,13 @@ pub(super) async fn native_final_turn(
     state: &ServiceState,
     selection: &AgentRuntimeSelectionV1,
     conversation_id: &str,
+    initial_prompt_at: Option<u64>,
 ) -> Result<Option<transcript::final_turn::FinalTurn>, BackendDispatchError> {
     let roots = native_transcript_roots(state, selection).await?;
     let provider = selection.provider_id.as_str().to_owned();
     let conversation = conversation_id.to_owned();
     tokio::task::spawn_blocking(move || {
-        transcript::final_turn::read(&roots, &provider, &conversation)
+        transcript::final_turn::read_for_reply(&roots, &provider, &conversation, initial_prompt_at)
     })
     .await
     .map_err(|_| "agent_runtime_native_history_unavailable")?

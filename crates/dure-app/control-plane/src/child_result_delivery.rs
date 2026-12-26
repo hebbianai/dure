@@ -105,9 +105,10 @@ const MAX_RETRY_MS: i64 = 5 * 60 * 1_000;
 /// How long a paused child waits before its lead is looked up again without
 /// an announced change, such as a Host that answers again.
 const PAUSE_RECHECK_MS: i64 = 30 * 60 * 1_000;
-/// A Run this old whose lead moved since is not caught up on: a turn it had
-/// finished, or its end, when this control plane first reads it is news no
-/// more. A request that still waits for someone always is.
+/// A Run this old whose lead moved since, or whose first prompt failed, is not
+/// caught up on: a turn it had finished, or its end, when this control plane
+/// first reads it is news no more. A request that still waits for someone
+/// always is.
 const OLD_RUN_MS: i64 = 7 * 24 * 60 * 60 * 1_000;
 /// How much of an answer's first paragraph a Message quotes; the parent reads
 /// the rest with `dure runs response`.
@@ -327,6 +328,8 @@ struct LinkedChild {
     name: String,
     parent: LinkedParent,
     created_at_ms: i64,
+    /// Whether its first prompt failed ([`crate::run_links::RunLink`]).
+    prompt_failed: bool,
     /// Whether what it reports was read yet, by this control plane or, for a
     /// Chat parent, by an earlier one.
     read: bool,
@@ -400,6 +403,26 @@ impl LinkedChild {
         };
         self.settling = Some((marker.to_owned(), since));
         stop.is_settling(since, now)
+    }
+
+    /// Keeps what an old Run already showed when it was first read as no news
+    /// ([`OLD_RUN_MS`]).
+    fn note_old_news(&mut self, observed: &ObservedOutcome, now: i64) {
+        if now.saturating_sub(self.created_at_ms) > OLD_RUN_MS
+            && matches!(
+                observed.outcome,
+                ChildOutcomeV1::TurnCompleted
+                    | ChildOutcomeV1::SessionEnded
+                    | ChildOutcomeV1::Exited
+                    | ChildOutcomeV1::Stopped
+            )
+        {
+            self.old_news = Some(observed.marker.clone());
+        }
+    }
+
+    fn is_old_news(&self, observed: &ObservedOutcome) -> bool {
+        self.old_news.as_deref() == Some(observed.marker.as_str())
     }
 
     fn back_off(&mut self, now: i64) {
@@ -683,6 +706,7 @@ async fn refresh_children(
             name: link.name,
             parent: link.parent,
             created_at_ms: link.created_at_ms,
+            prompt_failed: link.prompt_failed,
             read: part.is_some(),
             old_news: None,
             delivered: None,
@@ -711,11 +735,14 @@ fn input_wait(reason: Option<AgentInputReason>) -> ChildOutcomeV1 {
     match reason {
         Some(AgentInputReason::TerminalDialog) => ChildOutcomeV1::DialogOpen,
         Some(AgentInputReason::HeldPrompts) => ChildOutcomeV1::HeldPrompts,
-        // A first-run question the child's launch asked for waits on a
-        // person like any other input.
-        Some(AgentInputReason::FirstRunPrompt | AgentInputReason::Unknown) | None => {
-            ChildOutcomeV1::InputRequired
-        }
+        // A start that waits on a person, at a first-run question or at
+        // something nobody can name, waits like any other input.
+        Some(
+            AgentInputReason::FirstRunPrompt
+            | AgentInputReason::StartHeld
+            | AgentInputReason::Unknown,
+        )
+        | None => ChildOutcomeV1::InputRequired,
     }
 }
 
@@ -826,9 +853,9 @@ async fn deliver_outcome(
     }
     let now = now_ms().map_err(|_| BackendDispatchError::from("backend_clock_invalid"))?;
     let host = child.terminal.as_ref().map(|reading| &reading.inspection);
-    let at_first_run_prompt = observed.outcome == ChildOutcomeV1::InputRequired
-        && host.and_then(HmuxSessionInspection::host_input_reason)
-            == Some(AgentInputReason::FirstRunPrompt);
+    let start_wait = host
+        .filter(|_| observed.outcome == ChildOutcomeV1::InputRequired)
+        .and_then(StartWait::of);
     let limit = match observed.outcome {
         ChildOutcomeV1::Error if observed.wait.is_some() => None,
         ChildOutcomeV1::Error => {
@@ -850,9 +877,19 @@ async fn deliver_outcome(
             None => None,
         }
     };
+    if first_reading && child.prompt_failed {
+        child.note_old_news(&observed, now);
+    }
     let parent = match &child.parent {
         LinkedParent::Here(parent) => parent.clone(),
         LinkedParent::Client(parent) => {
+            // One that heard of this Run before hears the rest of it too.
+            if child.is_old_news(&observed)
+                && !crate::client_outbox::child_result_was_left(state, operation_id).await?
+            {
+                child.sent(&observed);
+                return Ok(None);
+            }
             // The computer names the outcome in its own words, and quotes
             // what this backend knows of the limit, the login or the question.
             let said = match (&limit, &observed.wait) {
@@ -861,8 +898,10 @@ async fn deliver_outcome(
                     None => stop.summary(),
                 }),
                 (None, Some(wait)) => Some(person_wait_summary(&child.agent_id, wait)),
-                (None, None) if at_first_run_prompt => Some(format!("It {AT_FIRST_RUN_PROMPT}.")),
-                (None, None) => observed.diagnostic.clone().or(answer.await),
+                (None, None) => match start_wait {
+                    Some(wait) => Some(format!("It {}.", wait.state())),
+                    None => observed.diagnostic.clone().or(answer.await),
+                },
             };
             leave_for_client(state, operation_id, child, &observed, parent, said).await?;
             child.sent(&observed);
@@ -870,20 +909,10 @@ async fn deliver_outcome(
         }
     };
     let (recipient, moved) = recipient(state, child, &parent).await?;
-    if moved
-        && first_reading
-        && now.saturating_sub(child.created_at_ms) > OLD_RUN_MS
-        && matches!(
-            observed.outcome,
-            ChildOutcomeV1::TurnCompleted
-                | ChildOutcomeV1::SessionEnded
-                | ChildOutcomeV1::Exited
-                | ChildOutcomeV1::Stopped
-        )
-    {
-        child.old_news = Some(observed.marker.clone());
+    if first_reading && moved {
+        child.note_old_news(&observed, now);
     }
-    let old_news = child.old_news.as_deref() == Some(observed.marker.as_str());
+    let old_news = child.is_old_news(&observed);
     child.lead = match &recipient {
         ChildParent::Agent { agent_id, .. } => Some(agent_id.clone()),
         ChildParent::Session(_) => None,
@@ -947,7 +976,7 @@ async fn deliver_outcome(
             final_response.as_deref(),
             match &limit {
                 Some(stop) => Some(OutcomeDetail::Limit(stop)),
-                None => at_first_run_prompt.then_some(OutcomeDetail::FirstRunPrompt),
+                None => start_wait.map(OutcomeDetail::Start),
             },
         ),
     };
@@ -1684,19 +1713,84 @@ fn outcome_digest(operation_id: &OperationIdV1, parent: &ChildParent, marker: &s
     short_hex(&hash.finalize())
 }
 
-/// What a child at its provider's one-time question does, after its name.
-const AT_FIRST_RUN_PROMPT: &str =
-    "is asking once whether to turn on Code Mode, and only a person decides that";
+/// What a child whose provider has not got past its start waits on, where its
+/// Host says so. Only a person moves it on.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum StartWait {
+    /// Its account's sign-in, missing or expired.
+    SignIn,
+    /// Its provider's one-time question: today only Claude's, whether to turn
+    /// on Code Mode (`AgentInputReason::FirstRunPrompt`).
+    FirstRunPrompt,
+    /// Something in its terminal nobody can name
+    /// (`AgentInputReason::StartHeld`).
+    Unnamed,
+}
+
+impl StartWait {
+    fn of(inspection: &HmuxSessionInspection) -> Option<Self> {
+        if inspection.is_signed_out() {
+            return Some(Self::SignIn);
+        }
+        match inspection.host_input_reason()? {
+            AgentInputReason::FirstRunPrompt => Some(Self::FirstRunPrompt),
+            AgentInputReason::StartHeld => Some(Self::Unnamed),
+            AgentInputReason::TerminalDialog
+            | AgentInputReason::HeldPrompts
+            | AgentInputReason::Unknown => None,
+        }
+    }
+
+    /// The title of its Message, after its name.
+    const fn phrase(self) -> &'static str {
+        match self {
+            Self::SignIn => "needs a sign-in",
+            Self::FirstRunPrompt => "asks whether to turn on Code Mode",
+            Self::Unnamed => "has not started",
+        }
+    }
+
+    /// What it does, after its name.
+    const fn state(self) -> &'static str {
+        match self {
+            Self::SignIn => {
+                "is waiting for its account to be signed in, and only a person signs it in"
+            }
+            Self::FirstRunPrompt => {
+                "is asking once whether to turn on Code Mode, and only a person decides that"
+            }
+            Self::Unnamed => {
+                "has not said that it started: something in its terminal waits for a person"
+            }
+        }
+    }
+
+    /// What its parent does. Each is the person's to answer, so the parent is
+    /// given no command that answers it.
+    fn next(self, name: &str, agent_id: &AgentIdV1) -> String {
+        let agent = agent_id.as_str();
+        let ask = match self {
+            Self::SignIn => "Ask the user to sign in in its terminal".to_owned(),
+            Self::FirstRunPrompt => {
+                "Ask the user to answer it in its terminal, and never answer it for them".to_owned()
+            }
+            Self::Unnamed => format!(
+                "Read what it shows with `dure read {name}`, and ask the user to answer it in its terminal"
+            ),
+        };
+        format!(
+            "{ask}. `dure runs open {agent} --space SPACE` shows them that terminal in the app. It does no work until then."
+        )
+    }
+}
 
 /// What this backend knows of an outcome beyond its name.
 #[derive(Clone, Copy)]
 pub(crate) enum OutcomeDetail<'a> {
     /// The limit a child whose turn failed stopped at.
     Limit(&'a LimitStop),
-    /// The input the child needs is the answer to its provider's one-time
-    /// question: today only Claude's, whether to turn on Code Mode
-    /// (`AgentInputReason::FirstRunPrompt`).
-    FirstRunPrompt,
+    /// The input the child needs is what its start waits on.
+    Start(StartWait),
 }
 
 /// The title and text of the Message about one outcome, with the `detail`
@@ -1717,19 +1811,21 @@ pub(crate) fn result_message(
     };
     let limit = match detail {
         Some(OutcomeDetail::Limit(stop)) => Some(stop),
-        Some(OutcomeDetail::FirstRunPrompt) | None => None,
+        Some(OutcomeDetail::Start(_)) | None => None,
     };
-    let at_first_run_prompt = matches!(detail, Some(OutcomeDetail::FirstRunPrompt));
+    let start = match detail {
+        Some(OutcomeDetail::Start(wait)) if outcome == ChildOutcomeV1::InputRequired => Some(wait),
+        _ => None,
+    };
     let phrase = match detail {
         Some(OutcomeDetail::Limit(_)) => LimitStop::PHRASE,
-        Some(OutcomeDetail::FirstRunPrompt) => "asks whether to turn on Code Mode",
+        Some(OutcomeDetail::Start(wait)) => wait.phrase(),
         None => outcome.phrase(),
     };
     let title = format!("{name} {phrase}");
     let state = match outcome {
         ChildOutcomeV1::TurnCompleted => "finished a turn and is waiting for more work",
-        ChildOutcomeV1::InputRequired if at_first_run_prompt => AT_FIRST_RUN_PROMPT,
-        ChildOutcomeV1::InputRequired => "is waiting for input",
+        ChildOutcomeV1::InputRequired => start.map_or("is waiting for input", StartWait::state),
         ChildOutcomeV1::DialogOpen => "has a dialog open in its terminal, which is answered there",
         ChildOutcomeV1::HeldPrompts => {
             "has unsent text at its prompt that holds the tracked and inbox messages sent to it; only a person can send or clear it in its terminal"
@@ -1780,6 +1876,9 @@ pub(crate) fn result_message(
         ));
     }
     let next = match outcome {
+        ChildOutcomeV1::InputRequired if start.is_some() => {
+            start.map_or_else(String::new, |wait| wait.next(name, agent_id))
+        }
         ChildOutcomeV1::Exited | ChildOutcomeV1::Stopped => {
             format!("Read its {record} with `{command} {target}`.")
         }
@@ -1787,12 +1886,6 @@ pub(crate) fn result_message(
         // resume starts it again first.
         ChildOutcomeV1::SessionEnded => format!(
             "Read why in its {record} with `{command} {target}`. Start it again with `dure runs resume {} --confirm-restart`, then send it work with `dure send {name} <text>`.",
-            agent_id.as_str()
-        ),
-        // The question asks for the person's consent, so the parent is given
-        // no command that answers it.
-        ChildOutcomeV1::InputRequired if at_first_run_prompt => format!(
-            "Ask the user to answer it in its terminal, and never answer it for them. `dure runs open {} --space SPACE` shows them that terminal in the app. It does no work until then.",
             agent_id.as_str()
         ),
         // What it asks is the person's to answer.
@@ -2694,13 +2787,46 @@ mod tests {
             ChildOutcomeV1::InputRequired,
             AgentInterface::Terminal,
             None,
-            Some(OutcomeDetail::FirstRunPrompt),
+            Some(OutcomeDetail::Start(StartWait::FirstRunPrompt)),
         );
         assert_eq!(title, "fix-12 asks whether to turn on Code Mode");
         assert_eq!(
             body,
             "Your child Run **fix-12** is asking once whether to turn on Code Mode, and only a person decides that.\n\
              \nAsk the user to answer it in its terminal, and never answer it for them. `dure runs open agent-1 --space SPACE` shows them that terminal in the app. It does no work until then.\n\
+             Agent `agent-1` · Run `operation-1` · outcome `input_required`.\n"
+        );
+    }
+
+    /// A start that waits on a person says so, with the reason where it is
+    /// known, and that a sign-in is the person's.
+    #[test]
+    fn a_start_that_waits_on_a_person_says_what_for() {
+        let message = |wait| {
+            result_message(
+                "fix-12",
+                &AgentIdV1::new("agent-1").unwrap(),
+                &OperationIdV1::new("operation-1").unwrap(),
+                ChildOutcomeV1::InputRequired,
+                AgentInterface::Terminal,
+                None,
+                Some(OutcomeDetail::Start(wait)),
+            )
+        };
+        let (title, body) = message(StartWait::SignIn);
+        assert_eq!(title, "fix-12 needs a sign-in");
+        assert_eq!(
+            body,
+            "Your child Run **fix-12** is waiting for its account to be signed in, and only a person signs it in.\n\
+             \nAsk the user to sign in in its terminal. `dure runs open agent-1 --space SPACE` shows them that terminal in the app. It does no work until then.\n\
+             Agent `agent-1` · Run `operation-1` · outcome `input_required`.\n"
+        );
+        let (title, body) = message(StartWait::Unnamed);
+        assert_eq!(title, "fix-12 has not started");
+        assert_eq!(
+            body,
+            "Your child Run **fix-12** has not said that it started: something in its terminal waits for a person.\n\
+             \nRead what it shows with `dure read fix-12`, and ask the user to answer it in its terminal. `dure runs open agent-1 --space SPACE` shows them that terminal in the app. It does no work until then.\n\
              Agent `agent-1` · Run `operation-1` · outcome `input_required`.\n"
         );
     }
@@ -3089,6 +3215,7 @@ mod tests {
                 workspace_id: "parent-workspace".into(),
             })),
             created_at_ms: 0,
+            prompt_failed: false,
             read: false,
             old_news: None,
             delivered: None,

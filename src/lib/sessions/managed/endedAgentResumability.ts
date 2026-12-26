@@ -2,6 +2,7 @@ import {
 	appKeepsRemoteSession,
 	managedAgentAwaitsFirstStart,
 } from "@/lib/sessions/launch/managedAgentFirstStart";
+import { cannotResumeCloudChat } from "@/lib/agents/chat/conversationPresentationState";
 import { managedConversationId } from "@/lib/sessions/managed/managedConversationIdentity";
 import type { Agent, Project } from "@/types";
 
@@ -30,7 +31,7 @@ export function canResumeEndedAgent(
 		return false;
 	}
 	if (chatProfileOf(agent)) {
-		return true;
+		return !cannotResumeCloudChat(agent);
 	}
 	if (managedAgentAwaitsFirstStart(agent)) {
 		return true;

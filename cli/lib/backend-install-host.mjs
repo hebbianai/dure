@@ -38,6 +38,15 @@ const PAYLOAD_ENTRY = /^(\.\/)?[A-Za-z0-9_-][A-Za-z0-9._-]*(\/[A-Za-z0-9_-][A-Za
 /** How the install's lock step exits while another computer holds the host
  * lock. flock's own errors exit otherwise, and read as a plain failure. */
 export const HOST_BUSY_EXIT = 75;
+/** How the install's download step exits when this host can't get the package
+ * from its address, or lacks a program for it, after the reason: only then is
+ * it sent from the client. */
+const HOST_CANNOT_DOWNLOAD_EXIT = 76;
+/** How long the host's download may take. */
+export const HOST_DOWNLOAD_SECONDS = 600;
+/** What the host may download: a plain HTTPS address, nothing its shell or
+ * curl would read as more. */
+const PACKAGE_ADDRESS = /^https:\/\/[A-Za-z0-9.-]+\/[A-Za-z0-9._/-]+$/;
 /** What each script that follows the install starts with: its run, then the
  * lock, which it waits for while another computer installs. */
 function lockedFor(token, waitSeconds) {
@@ -264,33 +273,31 @@ export function installSpace(freeKiB, { payloadKiB, packageKiB }) {
 }
 
 /**
- * Steps the host runs in order, under `set -e`, with a gzip tar on stdin that
- * holds the Dure CLI payload at the tar entry `$2`. Each step names itself first, so a failure names the step
- * and what it printed. Steps that `rollsBack` can change the global commands;
+ * Steps the host runs in order, under `set -e`: INSTALL_STEPS with a gzip tar
+ * on stdin that holds the Dure CLI payload at the tar entry `$2`, or
+ * DOWNLOAD_STEPS with one it downloads itself. Each step names itself first, so
+ * a failure names the step and what it printed. Steps that `rollsBack` can change the global commands;
  * a failure there restores what `backup` kept. A step with a `refusal` is
  * refused with its code when it exits with its exit, instead of failing.
  */
-const INSTALL_STEPS = Object.freeze([
-  {
-    name: "lock",
-    rollsBack: false,
-    refusal: { exit: HOST_BUSY_EXIT, code: "backend_install_host_busy" },
-    commands: [`exec 9>"${HOST_LOCK}"`, `flock -n -E ${HOST_BUSY_EXIT} 9`],
-  },
-  {
-    name: "extract",
-    rollsBack: false,
-    commands: ['tar -xzf - -C "$staging" "$2" 2>&1'],
-  },
+const LOCK_STEP = Object.freeze({
+  name: "lock",
+  rollsBack: false,
+  refusal: { exit: HOST_BUSY_EXIT, code: "backend_install_host_busy" },
+  commands: [`exec 9>"${HOST_LOCK}"`, `flock -n -E ${HOST_BUSY_EXIT} 9`],
+});
+
+/** The steps once the payload is unpacked in the staging folder. */
+const UNPACKED_STEPS = Object.freeze([
   {
     name: "backup",
     rollsBack: false,
     commands: [
-      `rm -rf "${ROLLBACK}"`,
-      `mkdir -p "${ROLLBACK}"`,
+      `rm -rf "${ROLLBACK}" 9>&-`,
+      `mkdir -p "${ROLLBACK}" 9>&-`,
       `echo "$1" > "${ROLLBACK}/run"`,
       "i=0",
-      `for path in ${REPLACED_PATHS.map((path) => `"${path}"`).join(" ")}; do i=$((i + 1)); echo "$path" >> "${ROLLBACK}/paths"; if [ -e "$path" ] || [ -L "$path" ]; then cp -P "$path" "${ROLLBACK}/$i"; fi; done`,
+      `for path in ${REPLACED_PATHS.map((path) => `"${path}"`).join(" ")}; do i=$((i + 1)); echo "$path" >> "${ROLLBACK}/paths"; if [ -e "$path" ] || [ -L "$path" ]; then cp -P "$path" "${ROLLBACK}/$i" 9>&-; fi; done`,
     ],
   },
   {
@@ -308,7 +315,7 @@ const INSTALL_STEPS = Object.freeze([
     rollsBack: true,
     commands: [
       "tries=0",
-      `while :; do tries=$((tries + 1)); status=0; answer=$("\${SHELL:-/bin/sh}" -lc "${ACTIVATE_COMMAND} --json\${3:+ --allow-downgrade}" </dev/null 2>&1 9>&-) || status=$?; if [ "$status" -ne 0 ] && [ "$tries" -lt ${ACTIVATE_TRIES} ]; then case "$answer" in *recovering*) sleep ${ACTIVATE_REST_SECONDS}; continue;; esac; fi; break; done`,
+      `while :; do tries=$((tries + 1)); status=0; answer=$("\${SHELL:-/bin/sh}" -lc "${ACTIVATE_COMMAND} --json\${3:+ --allow-downgrade}" </dev/null 2>&1 9>&-) || status=$?; if [ "$status" -ne 0 ] && [ "$tries" -lt ${ACTIVATE_TRIES} ]; then case "$answer" in *recovering*) sleep ${ACTIVATE_REST_SECONDS} 9>&-; continue;; esac; fi; break; done`,
       'printf %s "$answer"',
       "echo",
       '[ "$status" -eq 0 ]',
@@ -317,36 +324,160 @@ const INSTALL_STEPS = Object.freeze([
   {
     name: "running",
     rollsBack: true,
-    commands: ['cat "$HOME/.dure/backend/control-plane.json"'],
+    commands: ['cat "$HOME/.dure/backend/control-plane.json" 9>&-'],
   },
+]);
+
+const INSTALL_STEPS = Object.freeze([
+  LOCK_STEP,
+  { name: "extract", rollsBack: false, commands: ['tar -xzf - -C "$staging" "$2" 2>&1 9>&-'] },
+  ...UNPACKED_STEPS,
+]);
+
+/**
+ * The same install of a package the host downloads itself (#3290), from the
+ * address `$4` into the staging folder, which only its user can read. It
+ * relies on `curl`, and on `sha256sum`, `b2sum` and `od` beside the coreutils
+ * every step uses. The client decides: the `download` step reports the size
+ * and digests of that one file, `approve` waits for the client's answer on
+ * stdin (the run's token), and `extract` unpacks the same file. Without that
+ * answer, as when the client refuses the file or is gone, the script ends and
+ * the staging folder goes.
+ *
+ * It keeps one byte more than the release recorded (`$5`) at most, which is
+ * enough to tell a larger file. curl follows redirects to HTTPS only, reads
+ * no .curlrc, and gives up on an address that doesn't answer, a transfer that
+ * stalls, and one that takes longer than its limit. The package is removed
+ * once unpacked, so the install needs the room `installSpace` counts.
+ *
+ * Only a package this host can't get ends with HOST_CANNOT_DOWNLOAD_EXIT. One it
+ * can't keep or can't digest fails the step: a copy sent from the client would
+ * need the same room and the same host.
+ *
+ * The client says nothing until it is asked, so while curl runs a second
+ * process reads its end of stdin: it wakes only when the client is gone, and
+ * ends curl, and with it the step. It is ended before the step reports, so the
+ * answer is left for `approve`. Both are ended with KILL, which a process that
+ * has only just started can't miss. The step runs in a subshell without the
+ * lock's descriptor, so the lock is the script's own and goes with it.
+ */
+const DOWNLOAD_STEPS = Object.freeze([
+  LOCK_STEP,
+  {
+    name: "download",
+    rollsBack: false,
+    commands: [
+      'package="$staging/package"',
+      "(exec 9>&- 3<&0",
+      `cannot() { echo "$1"; exit ${HOST_CANNOT_DOWNLOAD_EXIT}; }`,
+      'failed() { echo "$1"; exit 1; }',
+      'for program in curl sha256sum b2sum od head; do command -v "$program" >/dev/null || cannot "it has no $program"; done',
+      `{ curl -q --silent --show-error --fail --location --max-redirs 5 --proto "=https" --proto-redir "=https" --connect-timeout 15 --speed-limit 10000 --speed-time 30 --max-time ${HOST_DOWNLOAD_SECONDS} --url "$4" </dev/null 2>"$staging/said" 3<&- & curl=$!`,
+      '{ read -r gone || :; kill -9 "$curl"; } <&3 >/dev/null & watch=$!',
+      "ended=0",
+      'wait "$curl" || ended=$?',
+      'kill -9 "$watch" || :',
+      'wait "$watch" || :',
+      'echo "$ended" >"$staging/ended"; } 2>/dev/null | head -c "$(($5 + 1))" 2>&1 >"$package" || failed "it could not keep the package"',
+      'size=$(($(wc -c <"$package")))',
+      'ended=$(cat "$staging/ended")',
+      '[ -n "$ended" ] || failed "it could not keep the package"',
+      'if [ "$ended" != 0 ] && [ "$size" -le "$5" ]; then said=$(head -n 1 "$staging/said"); cannot "${said:-curl exited with $ended}"; fi',
+      'sha256=$(sha256sum <"$package") || failed "its sha256sum failed"',
+      'blake2b512=$(b2sum <"$package") || failed "its b2sum failed"',
+      'echo "size=$size"',
+      'echo "sha256=${sha256%% *}"',
+      'echo "blake2b512=${blake2b512%% *}"',
+      'echo "head=$(head -c 2 "$package" | od -An -tx1 | tr -dc 0-9a-f)"',
+      'echo "trailer=$(tail -c 4 "$package" | od -An -tx1 | tr -dc 0-9a-f)")',
+    ],
+  },
+  {
+    name: "approve",
+    rollsBack: false,
+    commands: ["read -r answer", '[ "$answer" = "$1" ]'],
+  },
+  {
+    name: "extract",
+    rollsBack: false,
+    commands: ['tar -xzf "$package" -C "$staging" "$2" 2>&1 9>&-', 'rm -f "$package" 9>&-'],
+  },
+  ...UNPACKED_STEPS,
 ]);
 
 /**
  * One line for `/bin/sh -c '…'`, which the host's login shell passes on
  * unchanged: no single quote, backslash or newline. The staging directory
  * lives under the home, not a possibly noexec /tmp. `$1` is the run's token,
- * `$2` the payload's tar entry; `$3`, when present, allows the activation to
- * downgrade.
- * What the install starts keeps no copy of the lock's descriptor.
+ * `$2` the payload's tar entry; `$3`, when not empty, allows the activation to
+ * downgrade; `$4` and `$5` are the address and size of a package the host
+ * downloads.
+ * What the script starts keeps no copy of the lock's descriptor.
  */
-export const HOST_INSTALL_SCRIPT = [
+const installScript = (steps) => [
   "set -eu",
   "umask 022",
   'mkdir -p "$HOME/.cache"',
   `staging=$(mktemp -d "${INSTALL_CACHE}.XXXXXX")`,
-  'cleanup() { rm -rf "$staging"; }',
+  'cleanup() { rm -rf "$staging" 9>&-; }',
   "trap cleanup EXIT",
-  'trap "exit 129" HUP INT TERM',
-  ...INSTALL_STEPS.flatMap((step) => [`echo "${STEP_MARKER}${step.name}"`, ...step.commands]),
+  // PIPE: the client is gone, which a script that prints learns no other way.
+  'trap "exit 129" HUP INT TERM PIPE',
+  ...steps.flatMap((step) => [`echo "${STEP_MARKER}${step.name}"`, ...step.commands]),
 ].join("; ");
+
+export const HOST_INSTALL_SCRIPT = installScript(INSTALL_STEPS);
+const HOST_DOWNLOAD_SCRIPT = installScript(DOWNLOAD_STEPS);
 
 /** The install for one run, by the token the client makes for it, of the
  * payload at tar entry `root` of what it sends. One the client allowed to
  * downgrade activates even over a newer release. */
 export function hostInstallCommand(token, { root, allowDowngrade = false }) {
+  requireInstallArguments(token, root);
+  return `/bin/sh -c '${HOST_INSTALL_SCRIPT}' dure-backend-install ${token} ${root}${allowDowngrade ? " allow-downgrade" : ""}`;
+}
+
+function requireInstallArguments(token, root) {
   if (!RUN_TOKEN.test(token ?? "")) throw new Error("backend_install_run_invalid");
   if (!PAYLOAD_ENTRY.test(root ?? "")) throw new Error("backend_install_root_invalid");
-  return `/bin/sh -c '${HOST_INSTALL_SCRIPT}' dure-backend-install ${token} ${root}${allowDowngrade ? " allow-downgrade" : ""}`;
+}
+
+/** The same install of a package of `size` bytes that the host downloads from
+ * `url` and unpacks once it reads `token` on stdin (`DOWNLOAD_STEPS`). */
+export function hostDownloadCommand(token, { root, allowDowngrade = false, url, size }) {
+  requireInstallArguments(token, root);
+  if (!PACKAGE_ADDRESS.test(url ?? "")) {
+    throw new TypeError("hostDownloadCommand takes only a plain HTTPS address");
+  }
+  if (!Number.isSafeInteger(size) || size < 1) throw new Error("backend_install_size_invalid");
+  return `/bin/sh -c '${HOST_DOWNLOAD_SCRIPT}' dure-backend-install ${token} ${root} '${allowDowngrade ? "allow-downgrade" : ""}' '${url}' '${size}'`;
+}
+
+/** What the host says of the package it downloaded, once it waits for the
+ * answer; null until then. The bytes `head` and `trailer` are its first two
+ * and last four. */
+export function hostDownloadReport(stdout) {
+  if (!stdout.includes(`${STEP_MARKER}approve\n`)) return null;
+  const { size, sha256, blake2b512, head, trailer } = parseHostFacts(
+    (hostSteps(stdout).steps.get("download") ?? []).join("\n"),
+  );
+  return {
+    size: Number(size),
+    sha256,
+    blake2b512,
+    head: Buffer.from(head ?? "", "hex"),
+    trailer: Buffer.from(trailer ?? "", "hex"),
+  };
+}
+
+/** Why the host can't download the package itself, or null when its script
+ * ended for any other reason. */
+export function hostCannotDownload(exchange) {
+  if (exchange?.kind !== "nonzero" || exchange.code !== HOST_CANNOT_DOWNLOAD_EXIT) return null;
+  const { steps, last } = hostSteps(exchange.stdout);
+  return last === "download"
+    ? hostText((steps.get(last) ?? []).join("\n"), { maxChars: MAX_QUOTED_CHARS })
+    : null;
 }
 
 /** Puts back every replaced path as the `backup` of run `token` kept it and
