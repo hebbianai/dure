@@ -1,8 +1,8 @@
 //! A message to an agent started again on its conversation whose provider
 //! reports nothing until its first turn, as agy does (#4104). The Host knows
-//! the conversation from the launch alone and refuses the prompt; the sender
-//! then writes it draft-guarded, once the program itself says that it rests.
-//! While the program says nothing, or that it waits at its sign-in, or the
+//! the conversation from the launch alone and takes the prompt once the
+//! program itself says that it rests. An older Host refuses it, and the sender
+//! then writes it draft-guarded where the same holds. While the program says nothing, or that it waits at its sign-in, or the
 //! person has unsent text, nothing is written.
 
 use super::*;
@@ -172,15 +172,41 @@ fn a_message_goes_in_once_the_program_says_it_rests() {
     assert_eq!(resumed.sends("at the sign-in", CONVERSATION), changed);
     resumed.shows(IDLE);
     assert_eq!(resumed.sends("to another", "conversation-other"), changed);
-    assert_eq!(
+
+    resumed.asks_the_host("the message", CONVERSATION).unwrap();
+    wait_for_screen_text(resumed.fixture.created.session(), &["RECEIVED:the message"]);
+    assert_eq!(resumed.screen().matches("RECEIVED:").count(), 1);
+    resumed.fixture.stop(label);
+}
+
+/// The sender's own step, for a Host that refuses whatever the program says.
+#[test]
+fn a_message_an_older_host_refuses_goes_in_draft_guarded() {
+    let label = "before-first-report-older-host";
+    let resumed = Resumed::start(label);
+    resumed.shows(SIGN_IN);
+    let refusal = || {
         resumed
-            .asks_the_host("the Host alone", CONVERSATION)
+            .asks_the_host("the message", CONVERSATION)
             .unwrap_err()
-            .code(),
+    };
+    let (at_the_sign_in, at_rest) = (refusal(), refusal());
+    let writes = |refused| {
+        TerminalSurfaceAttachment::send_local_agent_prompt_before_first_report(
+            &LocalSessionCatalog::new(&resumed.fixture.discovery_root),
+            &resumed.fixture.expected_fence,
+            &conversation(CONVERSATION),
+            "the message",
+            refused,
+            Duration::from_secs(5),
+        )
+    };
+    assert_eq!(
+        writes(at_the_sign_in).unwrap_err().code(),
         "hmux_agent_prompt_runtime_changed"
     );
-
-    assert_eq!(resumed.sends("the message", CONVERSATION), Ok(()));
+    resumed.shows(IDLE);
+    writes(at_rest).unwrap();
     wait_for_screen_text(resumed.fixture.created.session(), &["RECEIVED:the message"]);
     assert_eq!(resumed.screen().matches("RECEIVED:").count(), 1);
     resumed.fixture.stop(label);

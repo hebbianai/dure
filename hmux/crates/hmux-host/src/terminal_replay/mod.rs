@@ -1594,7 +1594,8 @@ impl TerminalReplay {
                 _ => target.unresolved_authority(),
             };
         };
-        if identity.source != ProviderConversationIdentitySource::ProviderEvent {
+        let reported = identity.source == ProviderConversationIdentitySource::ProviderEvent;
+        if !reported && !self.rests_before_its_first_report(target) {
             return target.unresolved_authority();
         }
         if target
@@ -1619,9 +1620,37 @@ impl TerminalReplay {
         runtime_agent_prompt_admission(
             target,
             runtime,
-            AgentRuntimeStateSource::ProviderEvent,
+            if reported {
+                AgentRuntimeStateSource::ProviderEvent
+            } else {
+                runtime.source
+            },
             self.terminal_prompt_facts(),
         )
+    }
+
+    /// Whether a prompt to the conversation the launch named may go in though
+    /// the provider has reported nothing since it started. Some report only
+    /// with their first turn, which the prompt is to begin, so waiting for
+    /// that report never ends. The program's own status then has to say that
+    /// it rests at its prompt: one that says nothing may show a sign-in or a
+    /// question to trust its folder. An Enter of the person's, which may only
+    /// have answered such a question, counts as work until its lease ends. A
+    /// fresh brief still waits for the provider's report.
+    fn rests_before_its_first_report(&self, target: &AgentPromptTarget) -> bool {
+        !target.is_fresh()
+            && matches!(
+                self.program_state(),
+                Some(ProgramStatusState::Idle | ProgramStatusState::Done)
+            )
+            && self.agent_runtime_state.as_ref().is_some_and(|runtime| {
+                runtime.activity == AgentRuntimeActivity::Waiting
+                    && matches!(
+                        runtime.source,
+                        AgentRuntimeStateSource::ProcessLifecycle
+                            | AgentRuntimeStateSource::ControllerInput
+                    )
+            })
     }
 
     /// Prepares the exact provider target under the caller's serialized PTY
