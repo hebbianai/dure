@@ -469,9 +469,9 @@ pub struct AgentChatLatestFailure {
     /// The person's message that opened the failed turn, whole, which the
     /// phone may send again (`dure_app::AgentTimelineFailureV1::user_input`).
     /// Absent when the turn had none, when the page does not show that the
-    /// turn holds nothing else, such as work the agent had begun
-    /// (`dure_app::failed_turn_holds_only_its_message`), or when it is too
-    /// long to cross whole.
+    /// turn, as the phone shows it, holds nothing else, such as work the
+    /// agent had begun (`dure_app::failed_turn_only_message`), while input
+    /// waits in the queue, or when it is too long to cross whole.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub user_input: Option<String>,
 }
