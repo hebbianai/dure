@@ -18,6 +18,7 @@ import {
   agentRuntimeRepairTarget,
   agentRuntimeRestartableClosedSource,
   agentRuntimeSourceUnavailableReason,
+  agentRuntimeRestingSinceMs,
   agentRuntimeWakeTarget,
 } from "./contracts/agent-runtime.mjs";
 
@@ -381,7 +382,7 @@ export async function collectManagedRehostPreview({
  * `repeatable` one changes nothing when it is asked for again. Native rehost
  * has none of these. */
 export const BACKEND_RECOVERY = {
-  runtime_wake: { subject: "dormant runtime", label: "Wake",
+  runtime_wake: { subject: "stopped runtime", label: "Wake",
     guidance: "The backend owns wake and binding publication.",
     retain: "Retain this exact operation, revision and request key." },
   runtime_restart: { subject: "stopped runtime", label: "Restart", transition: true,
@@ -465,7 +466,8 @@ export async function runManagedRehostPreview(opts, registryPath, resolveBackend
   const label = report.agentName || (report.name && report.name !== report.agentId ? report.name : null) || report.agentId;
   const okLines = report.ok
     ? [
-      `Preview: ${label} (${BACKEND_RECOVERY[report.continuation.kind]?.subject ?? report.continuation.sourceSessionId})`,
+      `Preview: ${label} (${agentRuntimeRestingSinceMs(report.observation) !== undefined ? "resting runtime"
+        : BACKEND_RECOVERY[report.continuation.kind]?.subject ?? report.continuation.sourceSessionId})`,
       "Nothing was started or reserved. This is not proof of liveness or a recoverable conversation.",
       ...formatManagedRecoveryCommands(report.continuation),
     ]

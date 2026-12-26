@@ -1,6 +1,7 @@
 import { backendReleaseCurrency, observeBackendRelease } from "./backend-release.mjs";
 import { runBoundedCommand } from "./bounded-command.mjs";
 import { readRecoveryWaits } from "./recovery-waits.mjs";
+import { readRestingAgents, restingAgentOf } from "./resting-agents.mjs";
 import { asksBackendForAgents, readBackendProjection } from "./session-backend-projection.mjs";
 import { attachChatRuntimes } from "./session-chat-runtime.mjs";
 import { collectAliveSessionQuery, collectLiveFirstSessionQuery } from "./session-census.mjs";
@@ -23,10 +24,13 @@ export function sessionQueryCollector({ alive = false, localBackend = null, clie
   return withBackendRelease(
     withInstalledHostBuild(
       withRecoveryWaits(
-        withFolderQuestions(
-          withBackendProjections(
-            withChatRuntimes(
-              alive ? collectAliveSessionQuery : collectLiveFirstSessionQuery,
+        withRestingAgents(
+          withFolderQuestions(
+            withBackendProjections(
+              withChatRuntimes(
+                alive ? collectAliveSessionQuery : collectLiveFirstSessionQuery,
+                { localBackend },
+              ),
               { localBackend },
             ),
             { localBackend },
@@ -77,6 +81,29 @@ export function withRecoveryWaits(collect, {
         namingProjection(session).agents.some((agent) => agent.id === wait.agentId)),
     });
     return mapReportSessions(report, (sessions) => sessions.map(attach));
+  };
+}
+
+/** Each exited row also says which Agent rests from it, and since when
+ * (`resting`), as the backend that owns the listing reports them, asked once
+ * and only when a row has exited. It is null for every other row, and when
+ * that backend cannot say. */
+export function withRestingAgents(collect, {
+  localBackend = null,
+  readResting = readRestingAgents,
+} = {}) {
+  return async (query) => {
+    const report = await collect(query);
+    const rows = report.sessions ?? (report.session ? [report.session] : []);
+    const resting = rows.some((session) => session.liveness?.state === "exited")
+      ? await readResting(query.backend ?? localBackend, {
+        requestBackend: query.requestBackend,
+        deadlineMs: query.deadlineMs ?? DEFAULT_SESSION_QUERY_DEADLINE_MS,
+        signal: query.signal,
+      }) : null;
+    return mapReportSessions(report, (sessions) => sessions.map((session) => ({
+      ...session, resting: resting ? restingAgentOf(session, resting) : null,
+    })));
   };
 }
 

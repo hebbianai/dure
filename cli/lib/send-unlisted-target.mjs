@@ -172,7 +172,7 @@ export function restingTerminal(agent, observation) {
  * only a running terminal takes, or one whose backend or provider doesn't wake
  * for a message. */
 export const restingRefusal = (agent, backend) => sendTargetUnavailable(
-  `${qualifiedAgentName(agent)} has no running chat or terminal on this backend (dormant). Nothing was sent. ` +
+  `${qualifiedAgentName(agent)} has no running chat or terminal on this backend (resting). Nothing was sent. ` +
   wakeStep(agent.id, agent.dormant, backend));
 
 const wakeStep = (agentId, dormant, backend) =>
@@ -316,7 +316,7 @@ async function wakeForInput({ id, name, dormant }, { backend, requestBackend }) 
       `${commandOn(["runtime", "get", id], backend)}, then send again.`, { cause: failure }) };
   }
   const why = incomplete ? runtimeStateLabel(failure.observation) : refusalLabel(failure);
-  return { refusal: sendTargetUnavailable(`${name} was dormant, and its backend did not wake it (${why}). ` +
+  return { refusal: sendTargetUnavailable(`${name} was not running, and its backend did not wake it (${why}). ` +
     `Nothing was sent. ${nextStep(id, observation, backend)}`, { cause: failure }) };
 }
 

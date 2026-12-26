@@ -162,6 +162,11 @@ fn bar_of(bar: &Listed, window: &Listed) -> bool {
 /// The window a person would call the one in front: the first ordinary one,
 /// or the window behind it whose bar that is. Another of the app's windows,
 /// such as a sheet, may lie between the two.
+///
+/// Wherever it lies: while the person has the desktop shown, macOS keeps the
+/// windows past an edge of the display, and a press in the box brings them
+/// back (seen on macOS 26), so the window is in front again as its picture is
+/// taken. A picture of the display can catch the change, with the box in it.
 #[cfg(any(target_os = "macos", test))]
 fn in_front(listed: &[Listed]) -> Option<&Listed> {
     let at = listed.iter().position(ordinary)?;
@@ -386,6 +391,16 @@ mod tests {
         // Nothing but the desktop: the picture is of the display.
         assert_eq!(in_front(&[panel, sliver, unseen]), None);
         assert_eq!(in_front(&[]), None);
+    }
+
+    #[test]
+    fn a_window_that_the_shown_desktop_keeps_past_an_edge_is_still_the_one_in_front() {
+        let away = Listed {
+            x: 60.0,
+            y: -915.0,
+            ..listed(1, 0, 1800.0, 957.0)
+        };
+        assert_eq!(in_front(std::slice::from_ref(&away)), Some(&away));
     }
 
     #[test]

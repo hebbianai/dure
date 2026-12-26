@@ -11,6 +11,7 @@ import {
 } from "@/lib/scheduling/maintenanceLaneInterval";
 import {
   clearUpdateNotice,
+  openUpdateCard,
   performUpdateNoticeAction,
   updateNoticeSnapshot,
 } from "@/lib/updates/updateNotice";
@@ -77,10 +78,11 @@ export function checkForAppUpdates(): Promise<AppUpdateCheckStatus> {
 }
 
 /** A person asked for a Dure update outside Settings: check now and open
- * Settings > Storage & updates, where App updates reports every outcome. */
+ * Settings > Storage & updates, where App updates reports every outcome. A
+ * window with neither Settings nor the side rail's mark opens the card. */
 export function checkForAppUpdatesInSettings(): void {
-  void checkForAppUpdates();
-  openSettingsPage("updates");
+  const checked = checkForAppUpdates();
+  if (!openSettingsPage("updates")) void checked.then(openUpdateCard);
 }
 
 /** Make a check result the offer unless the current session keeps its
