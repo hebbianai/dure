@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 const native = vi.hoisted(() => ({
 	invoke: vi.fn(async (_command: string, _args?: unknown): Promise<unknown> => undefined),
@@ -542,10 +542,13 @@ describe("an alert about what an agent asks", () => {
 
 	it("keeps the answers of an approval off while one is on its way, however long that takes (#4341)", async () => {
 		vi.useFakeTimers();
+		// A phone's width: the list is not beside the conversation, so what arrives
+		// while the conversation is open does not draw the list.
+		const rects = vi.spyOn(Element.prototype, "getClientRects").mockReturnValue([] as unknown as DOMRectList);
+		onTestFinished(() => rects.mockRestore());
 		const kept = await started(agent("input"));
 		tap(kept);
 		await vi.waitFor(() => expect(asked()?.textContent).toContain(t("home.needsYou.input")));
-		// The approval arrives with the conversation open: the list behind it is not drawn.
 		kept.session = agent("blocked", { approval });
 		await vi.advanceTimersByTimeAsync(4 * NEW_CARD_HOLD_MS);
 		await vi.waitFor(() => expect(button(t("home.needsYou.approve"))?.disabled).toBe(false));
