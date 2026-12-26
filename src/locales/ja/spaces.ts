@@ -41,7 +41,7 @@ export const spaces: Record<string, string> = {
 	"spaces.managed.unavailable": "選択したセッションは現在、管理セッションに変換できません。",
 	"spaces.locations.sessionCount": "セッション{n}件",
 	"spaces.kill.session": "セッション終了",
-	"spaces.pane.searchPlaceholder": "セッション・エージェントを検索",
+	"spaces.pane.searchPlaceholder": "セッション/エージェント検索",
 	"spaces.session.shell": "シェル",
 	"spaces.pane.viewOptions": "表示オプション",
 	"spaces.pane.grouping": "グループ化",
