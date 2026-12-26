@@ -17,5 +17,5 @@ it("counts every line of a file that is empty now", () => {
 it("counts all lines between the first and the last difference of very long texts", () => {
 	const lines = (name: string) => ["same", ...Array.from({ length: 3_000 }, (_, at) => `${name} ${at}`), "same"].join("\n");
 	const { one, other } = lineDifferences(lines("one"), lines("other"));
-	expect([one.length, one[0], one.at(-1), other.length]).toEqual([3_000, 2, 3_001, 3_000]);
+	expect([one.length, one[0], one[one.length - 1], other.length]).toEqual([3_000, 2, 3_001, 3_000]);
 });
