@@ -16,7 +16,6 @@ import {
 import { Titled } from "@/components/ui/tooltip";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
-	AgentLaunchInPaneControl,
 	AgentLaunchSelectionSurfaceControls,
 } from "@/components/agents/AgentLaunchSelectionControls";
 import { ChatComposerPalette } from "@/components/agents/chat/ChatComposerPalette";
@@ -64,10 +63,9 @@ function useHeldFor(held: boolean, ms: number): boolean {
 /** The floating glass composer: session-level error banners, a single-line
  * auto-growing textarea, and a control row below it — launch-selection
  * pickers on the left, send/interrupt on the right. Edits the shared IDE draft.
- * `launchSelection` is the pills of the Agent's pane, which runs every pick:
- * its own there, followed in the large window and the Work view (#2718).
- * Without them the composer offers no pickers and no `/model`, or, given
- * `onOpenLaunchPane`, the way to the pane that has them. Attached files are
+ * `launchSelection` is the Agent's launch pills: its own in its pane and in
+ * Work, the pane's in the large window, which follows them (#2718, #4171).
+ * Without them the composer offers no pickers and no `/model`. Attached files are
  * saved at `attachmentTarget`, where the Agent runs, before the message that
  * references them is sent. `runtimeRepair` comes from the surface that owns
  * the Agent's runtime actions, as the pills do. The send itself, with its
@@ -80,7 +78,6 @@ export function ChatComposer({
 	launchSelection,
 	replacing = false,
 	onSubmittingChange,
-	onOpenLaunchPane,
 	shimmer = false,
 	attachmentTarget,
 	onNewConversation,
@@ -92,15 +89,13 @@ export function ChatComposer({
 	paneApi?: IDockviewPanelProps["api"];
 	disabled: boolean;
 	launchSelection?: AgentLaunchSelectionSurface;
-	/** A switch replaces the runtime: only the pane tells one from a pick
-	 * its runtime takes in place, so elsewhere a switch just locks the pills. */
+	/** A switch replaces the runtime. The large window can't tell one from a
+	 * pick its runtime takes in place, so there a switch just locks the pills. */
 	replacing?: boolean;
-	/** Given by the pane that owns `launchSelection`, which holds the picks a
-	 * turn holds while a send of this composer is on its way. A composer that
-	 * follows the pane holds every pick until its own send is sent. */
+	/** Given by the surface that owns `launchSelection`, which holds the picks
+	 * a turn holds while a send of this composer is on its way. A composer that
+	 * follows a pane holds every pick until its own send is sent. */
 	onSubmittingChange?: (submitting: boolean) => void;
-	/** Shows the pane that has the pills, offered where none are followed. */
-	onOpenLaunchPane?: () => void;
 	shimmer?: boolean;
 	/** Where the Agent runs; this computer where none is given. */
 	attachmentTarget?: ChatAttachmentTarget;
@@ -500,28 +495,24 @@ export function ChatComposer({
 			}}
 			controls={
 				<>
-					{launchSelection
-						? !replacementInFlight && (
-								<AgentLaunchSelectionSurfaceControls
-									surface={launchSelection}
-									presentation={launchControlsPresentation}
-									modelPickerRequest={modelPicker.request}
-									busy={
-										disabled ||
-										draftMoving ||
-										switchInFlight ||
-										launchSelection.presentation.busy === true ||
-										// A send on its way holds the picks a turn holds; the
-										// pane, told of its own composer's send, holds them too.
-										(submissionInFlight &&
-											(!launchSelection.presentation.nextTurn ||
-												!onSubmittingChange))
-									}
-								/>
-							)
-						: onOpenLaunchPane && (
-								<AgentLaunchInPaneControl onOpen={onOpenLaunchPane} />
-							)}
+					{launchSelection && !replacementInFlight && (
+						<AgentLaunchSelectionSurfaceControls
+							surface={launchSelection}
+							presentation={launchControlsPresentation}
+							modelPickerRequest={modelPicker.request}
+							busy={
+								disabled ||
+								draftMoving ||
+								switchInFlight ||
+								launchSelection.presentation.busy === true ||
+								// A send on its way holds the picks a turn holds; the
+								// owner, told of its own composer's send, holds them too.
+								(submissionInFlight &&
+									(!launchSelection.presentation.nextTurn ||
+										!onSubmittingChange))
+							}
+						/>
+					)}
 					{replacementInFlight && (
 						<TextShimmer
 							active={shimmer}
