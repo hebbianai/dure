@@ -7,7 +7,7 @@ import { t } from "./i18n";
 vi.mock("./invokeCommand", () => ({ invoke: vi.fn() }));
 const hub: HubSessions = { hubId: "study", hubLabel: "Study computer", reachable: true, sessions: [], secretV1: true, secretUntilV1: true };
 const ipc = vi.mocked(invoke);
-const end = { conversation: "direct", seq: 7, agent: "Writer" };
+const end = { conversation: "direct", seq: 7, agent: "release-review-and-publishing-assistant" };
 let visible = true;
 let target: HTMLElement;
 let observe: (entries: { isIntersecting: boolean }[]) => void;
@@ -56,6 +56,7 @@ it("does not spend a notice behind a conversation and reads the next only on clo
 	expect(strip.nextSibling?.textContent).toContain(t("team.secret.stopNotice", { agent: end.agent }));
 	expect(strip.nextSibling?.textContent).toContain(hub.hubLabel);
 	expect(target.textContent).toBe(t("team.secret.stopNotice", { agent: end.agent }));
+	expect(target.querySelectorAll("wbr")).toHaveLength(4);
 	observe([{ isIntersecting: false }]);
 	expect(ipc).toHaveBeenCalledOnce();
 	observe([{ isIntersecting: true }]);

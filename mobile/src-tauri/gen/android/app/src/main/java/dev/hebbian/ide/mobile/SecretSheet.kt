@@ -7,6 +7,7 @@ import android.app.TimePickerDialog
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
+import android.graphics.text.LineBreakConfig
 import android.os.Build
 import android.text.Editable
 import android.text.InputType
@@ -64,6 +65,10 @@ class SecretSheet(
   }
 
   private fun line(text: String) = add(TextView(dialog.context).apply {
+    if (Build.VERSION.SDK_INT >= 33 && word("language") == "ko") {
+      textLocale = java.util.Locale.KOREAN
+      lineBreakWordStyle = LineBreakConfig.LINE_BREAK_WORD_STYLE_PHRASE
+    }
     this.text = text
     textSize = 15f
     setTextColor(Color.LTGRAY)

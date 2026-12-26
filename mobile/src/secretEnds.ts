@@ -44,7 +44,13 @@ export function endLine(computer: string, agent: string | undefined, close: () =
 	const words = element("span", "phone-update__words");
 	words.style.overflowWrap = "anywhere";
 	const sentence = agent ? t("team.secret.stopNotice", { agent }) : t("team.secret.stopNoticeUnnamed");
-	words.append(element("span", "secret-end", sentence), element("br"), computer);
+	const reason = element("span", "secret-end");
+	// Korean keeps words together. Offer breaks at hyphens before splitting a long name.
+	sentence.split("-").forEach((part, index) => {
+		if (index) reason.append("-", element("wbr"));
+		reason.append(part);
+	});
+	words.append(reason, element("br"), computer);
 	return computerNotice(iconKey, words, close);
 }
 
