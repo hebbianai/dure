@@ -1,8 +1,7 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
-import * as ts from "typescript/ast";
 import { moduleSpecifiers } from "./module-import-closure.mjs";
-import { forEachChild, isStringLiteralLike, parseSource } from "./typescript-source.mjs";
+import { forEachChild, isStringLiteralLike, parseSource, ts } from "./typescript-source.mjs";
 
 // Each shipped JavaScript package starts every program through its one owner:
 // the CLI's runs every program by its full path, the Claude driver's only by

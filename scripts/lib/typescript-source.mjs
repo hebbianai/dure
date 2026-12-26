@@ -1,9 +1,17 @@
 // The one place scripts and tests ask the TypeScript compiler to parse or
 // transpile a file. TypeScript 7 is a native program: `typescript/sync` starts
-// it once per process and asks it, and `typescript/ast` has the node types and
-// their guards.
-import { NodeFlags, ScriptTarget, SyntaxKind } from "typescript/ast";
-import { API, flattenDiagnosticMessage, ModuleKind } from "typescript/sync";
+// it once per process and asks it, and `typescript/ast`, here as `ts`, has the
+// node types and their guards. Scripts take both from here, so that one with
+// older packages says what to do.
+export const ts = await import("typescript/ast").catch(needsInstall);
+const { NodeFlags, ScriptTarget, SyntaxKind } = ts;
+const { API, flattenDiagnosticMessage, ModuleKind } = await import("typescript/sync").catch(needsInstall);
+
+/** An older TypeScript has neither module, and Node's own error names no remedy. */
+function needsInstall(cause) {
+  if (!["ERR_MODULE_NOT_FOUND", "ERR_PACKAGE_PATH_NOT_EXPORTED"].includes(cause.code)) throw cause;
+  throw new Error("This checkout has an older TypeScript or none: run `pnpm install --frozen-lockfile`.");
+}
 
 let started;
 // The compiler ends with this process and does not keep it running.

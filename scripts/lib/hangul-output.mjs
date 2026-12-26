@@ -15,8 +15,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
-import * as ts from "typescript/ast";
-import { forEachChild, isStringLiteralLike, parseSource } from "./typescript-source.mjs";
+import { forEachChild, isStringLiteralLike, parseSource, ts } from "./typescript-source.mjs";
 
 /** Hangul syllables, jamo and compatibility jamo. */
 const HANGUL = /[\u1100-\u11FF\u3130-\u318F\uA960-\uA97F\uAC00-\uD7FF]/u;

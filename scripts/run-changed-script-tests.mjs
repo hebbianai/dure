@@ -3,7 +3,6 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import * as ts from "typescript/ast";
 import {
   gitDiffNameOnlyArgs,
   parseNullDelimitedGitPaths,
@@ -23,7 +22,7 @@ import {
   scriptTestOpaqueResourceSuffix,
 } from "./lib/script-test-graph-paths.mjs";
 import { rustToolchainTestEnvironment } from "./lib/rust-toolchain-test-environment.mjs";
-import { forEachChild, isStringLiteralLike, parseSource, syntaxErrorOf } from "./lib/typescript-source.mjs";
+import { forEachChild, isStringLiteralLike, parseSource, syntaxErrorOf, ts } from "./lib/typescript-source.mjs";
 
 const SCRIPT_TEST_SUFFIX = ".test.mjs";
 const COMMIT_SHA = /^[0-9a-f]{40}$/;

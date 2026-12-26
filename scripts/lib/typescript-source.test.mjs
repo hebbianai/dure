@@ -1,4 +1,7 @@
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import * as ts from "typescript/ast";
 import { describe, expect, it } from "vitest";
 import {
@@ -27,6 +30,25 @@ describe("the TypeScript compiler", () => {
   it("is one exact version for the desktop and mobile clients, which check the same files", () => {
     expect(compilerOf("")).toMatch(/^\d+\.\d+\.\d+$/);
     expect(compilerOf("mobile/")).toBe(compilerOf(""));
+  });
+});
+
+describe("a checkout with the packages from before TypeScript 7", () => {
+  it("is told to install", () => {
+    const checkout = fs.mkdtempSync(path.join(os.tmpdir(), "dure-older-typescript-"));
+    try {
+      const older = path.join(checkout, "node_modules", "typescript");
+      fs.mkdirSync(older, { recursive: true });
+      fs.writeFileSync(path.join(older, "package.json"), '{"name":"typescript","version":"5.8.3","main":"index.js"}');
+      fs.writeFileSync(path.join(older, "index.js"), "");
+      const script = path.join(checkout, "typescript-source.mjs");
+      fs.copyFileSync(new URL("./typescript-source.mjs", import.meta.url), script);
+      const run = spawnSync(process.execPath, [script], { encoding: "utf8" });
+      expect(run.status).toBe(1);
+      expect(run.stderr).toContain("older TypeScript or none: run `pnpm install --frozen-lockfile`.");
+    } finally {
+      fs.rmSync(checkout, { recursive: true, force: true });
+    }
   });
 });
 

@@ -1,7 +1,6 @@
 import { readFileSync, statSync } from "node:fs";
 import path from "node:path";
-import * as ts from "typescript/ast";
-import { forEachChild, isStringLiteralLike, parseSource, syntaxErrorOf } from "./typescript-source.mjs";
+import { forEachChild, isStringLiteralLike, parseSource, syntaxErrorOf, ts } from "./typescript-source.mjs";
 
 const MODULE_SUFFIXES = Object.freeze([".mjs", ".js", ".cjs"]);
 
