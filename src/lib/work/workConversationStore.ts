@@ -25,8 +25,10 @@ export interface WorkOpening extends WorkConversationPlace {
 }
 
 /** How long an opening is fresh: longer than a backend takes to read the
- * list again once Work shows. */
+ * list again once Work shows, or an agent's state after the app starts. */
 const OPENING_FRESH_MS = 10_000;
+
+let answerWait: ReturnType<typeof setTimeout> | undefined;
 
 /** The open ones of the window's state, for what changes them. */
 const pickOpen = ({ columns, selected }: OpenConversations): OpenConversations => ({ columns, selected });
@@ -43,11 +45,12 @@ interface WorkConversationSelection extends OpenConversations {
 	query: string | null;
 	/** Only an explicit reply action asks the newly mounted composer for focus. */
 	compose: WorkConversationPlace | null;
-	/** The row whose agent waits on what only its own terminal answers, asked
-	 * for from outside Work (#4173): its column shows that terminal once. */
-	terminalAsked: string | null;
+	/** The row opened from outside Work to answer its agent (#4173): its column
+	 * shows the agent's own terminal, once, where only that takes the answer.
+	 * Kept a moment for an agent whose state is not read yet. */
+	answerAsked: string | null;
 	/** The column of `key` took what was asked. */
-	terminalTaken(key: string): void;
+	answerTaken(key: string): void;
 	requestComposer(place: WorkConversationPlace): void;
 	composerFocused(place: WorkConversationPlace): void;
 	/** The row dragged out of this window's list; null while none is. */
@@ -55,7 +58,9 @@ interface WorkConversationSelection extends OpenConversations {
 	/** How many conversations the main area has room for side by side
 	 * (`roomFor`); no limit until it is laid out. */
 	room: number;
-	select(key: string, options?: { terminal?: boolean }): void;
+	select(key: string): void;
+	/** Selects `key` to answer its agent. */
+	selectToAnswer(key: string): void;
 	open(place: WorkConversationPlace): void;
 	/** Opens `key` beside the open ones: before the one at `at`, at the
 	 * right end without it. Nothing opens where there is no room for one
@@ -77,9 +82,9 @@ export const useWorkConversationStore = create<WorkConversationSelection>()((set
 	all: false,
 	query: null,
 	compose: null,
-	terminalAsked: null,
-	terminalTaken: (key) => {
-		if (get().terminalAsked === key) set({ terminalAsked: null });
+	answerAsked: null,
+	answerTaken: (key) => {
+		if (get().answerAsked === key) set({ answerAsked: null });
 	},
 	requestComposer: (compose) => set({ compose }),
 	composerFocused: (place) => {
@@ -89,15 +94,23 @@ export const useWorkConversationStore = create<WorkConversationSelection>()((set
 	dragged: null,
 	room: Number.POSITIVE_INFINITY,
 	// What the person picks comes before what an alert asked for.
-	select: (key, { terminal = false } = {}) =>
+	select: (key) =>
 		set((state) => ({
 			...withShown(pickOpen(state), key),
 			opening: null,
-			terminalAsked: terminal || state.terminalAsked === key ? key : null,
+			answerAsked: state.answerAsked === key ? key : null,
 		})),
+	selectToAnswer: (key) => {
+		get().select(key);
+		set({ answerAsked: key });
+		clearTimeout(answerWait);
+		// Later, a terminal that comes up would take the keyboard from whatever
+		// the person does by then.
+		answerWait = setTimeout(() => get().answerTaken(key), OPENING_FRESH_MS);
+	},
 	open: ({ organization, conversation }) => {
 		const opening = { organization, conversation, fresh: true };
-		set({ opening, terminalAsked: null });
+		set({ opening, answerAsked: null });
 		setTimeout(() => {
 			if (get().opening === opening) set({ opening: { ...opening, fresh: false } });
 		}, OPENING_FRESH_MS);

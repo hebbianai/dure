@@ -7,7 +7,6 @@ import {
 	nextUpTarget,
 } from "@/lib/agents/nextUp";
 import { showSchedules } from "@/lib/automations/showSchedules";
-import { workOpeningOf } from "@/lib/work/agentInWork";
 import { startingAgent, useFailedStarts } from "@/lib/work/failedStartStore";
 import { openWorkRow } from "@/lib/work/openWorkRow";
 import { openAgentInWork } from "@/lib/work/openWorkConversation";
@@ -23,6 +22,7 @@ import {
 	type HiddenPaneRecord,
 	useHiddenPanes,
 } from "@/lib/workspace/pane/hiddenPanesStore";
+import { agentSessionWindowTarget } from "@/lib/workspace/window/agentSessionWindowTarget";
 import { useStore } from "@/store";
 
 type AgentRevealTarget =
@@ -120,9 +120,8 @@ export function revealAgent(agentId: string): boolean {
 export function openWaitingAgent(agentId: string): boolean {
 	const state = useStore.getState();
 	const agent = state.agents.find((candidate) => candidate.id === agentId);
-	const opening = agent && workOpeningOf(agent, state.sessionAgentRuntimeState[agent.sessionId]);
-	if (opening) {
-		void openAgentInWork(agent, opening);
+	if (agent && agentSessionWindowTarget(agent)) {
+		void openAgentInWork(agent);
 		return true;
 	}
 	if (!agent) {

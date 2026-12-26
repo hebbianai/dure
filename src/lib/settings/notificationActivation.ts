@@ -29,9 +29,9 @@ async function openAsking(agentId: string | undefined, window: CurrentWindow): P
 	return true;
 }
 
-/** The pane's window brings forward the agent's Work conversation that the
- * alert's message is kept in, while its Work shows conversations (#3105);
- * otherwise the pane, once its current owner is checked again. */
+/** The pane's window brings forward the agent that asks (#4173), or its Work
+ * conversation that the alert's message is kept in (#3105); otherwise the
+ * pane, once its current owner is checked again. */
 async function openPane(
 	target: NotificationPaneTarget,
 	window: CurrentWindow,
@@ -65,7 +65,8 @@ async function openConversation(
 	return true;
 }
 
-/** A group opens Work without picking one of its agents. */
+/** An agent without a pane: where it is answered, or its conversation. A group
+ * opens Work without picking one of its agents. */
 async function openWork(target: NotificationWorkTarget, window: CurrentWindow): Promise<boolean> {
 	if (target.conversation === undefined) {
 		if (await openAsking(target.agent, window)) return true;

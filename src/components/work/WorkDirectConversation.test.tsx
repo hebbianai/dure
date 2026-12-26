@@ -167,7 +167,7 @@ beforeEach(() => {
 		displayStates: { d: "waiting", solo: "waiting" },
 	});
 	useWindowSidebarStore.getState().setTab("work");
-	useWorkConversationStore.setState({ columns: [], selected: null, opening: null, terminalAsked: null, all: false });
+	useWorkConversationStore.setState({ columns: [], selected: null, opening: null, answerAsked: null, all: false });
 	useWorkSideStore.setState({ byRow: new Map(), columnTerminals: new Map() });
 	mocks.read.mockReset().mockResolvedValue(transcript);
 	mocks.follow.mockReset().mockResolvedValue(() => {});
@@ -179,7 +179,7 @@ beforeEach(() => {
 afterEach(() => {
 	cleanup();
 	vi.restoreAllMocks();
-	useWorkConversationStore.setState({ columns: [], selected: null, opening: null, terminalAsked: null, all: false });
+	useWorkConversationStore.setState({ columns: [], selected: null, opening: null, answerAsked: null, all: false });
 	useWorkSideStore.setState({ byRow: new Map() });
 });
 
@@ -470,9 +470,11 @@ describe("the terminal the agent runs in (#4106)", () => {
 			attentionId: "att-1",
 			approvalRequest: { toolName: "Bash", summary: "pnpm test", choices: [] },
 		};
-		const ask = (runtime: HmuxAgentRuntimeState) =>
+		const reads = (runtime?: HmuxAgentRuntimeState) =>
+			useStore.setState({ sessionAgentRuntimeState: runtime ? { "s-d": runtime } : {} });
+		const ask = (runtime?: HmuxAgentRuntimeState) =>
 			act(async () => {
-				useStore.setState({ sessionAgentRuntimeState: { "s-d": runtime } });
+				reads(runtime);
 				expect(openWaitingAgent("d")).toBe(true);
 			});
 		const input = () => screen.getByRole("textbox", { name: "terminal input" });
@@ -486,7 +488,7 @@ describe("the terminal the agent runs in (#4106)", () => {
 			expect(screen.getByTestId("terminal").textContent).toBe("s-d");
 			expect(useWindowSidebarStore.getState().tab).toBe("work");
 			expect(mocks.revealAgent).not.toHaveBeenCalled();
-			expect(useWorkConversationStore.getState().terminalAsked).toBeNull();
+			expect(useWorkConversationStore.getState().answerAsked).toBeNull();
 		});
 
 		it("comes up beside its conversation, each time it is asked for", async () => {
@@ -520,13 +522,35 @@ describe("the terminal the agent runs in (#4106)", () => {
 			expect(screen.queryByTestId("terminal")).toBeNull();
 		});
 
-		it("is forgotten once the person picks another conversation first", () => {
-			const { select } = useWorkConversationStore.getState();
-			select("local\nd", { terminal: true });
-			select("local\nd");
-			expect(useWorkConversationStore.getState().terminalAsked).toBe("local\nd");
-			select("local\nsolo");
-			expect(useWorkConversationStore.getState().terminalAsked).toBeNull();
+		it("comes up once the agent's state is read, as after an alert that started the app", async () => {
+			const [app] = useStore.getState().agents;
+			render(
+				<TeamChannelsProvider source={directSource(app, "dm")}>
+					<WorkDirectConversation row={directRow(app)} />
+				</TeamChannelsProvider>,
+			);
+			await ask();
+			expect(screen.queryByTestId("terminal")).toBeNull();
+			act(() => reads(terminalOnly));
+			await waitFor(() => expect(document.activeElement).toBe(input()));
+		});
+
+		it("is asked for only until the person picks another conversation, and only a moment", () => {
+			vi.useFakeTimers();
+			try {
+				const { select, selectToAnswer } = useWorkConversationStore.getState();
+				const asked = () => useWorkConversationStore.getState().answerAsked;
+				selectToAnswer("local\nd");
+				select("local\nd");
+				expect(asked()).toBe("local\nd");
+				select("local\nsolo");
+				expect(asked()).toBeNull();
+				selectToAnswer("local\nd");
+				vi.advanceTimersByTime(10_000);
+				expect(asked()).toBeNull();
+			} finally {
+				vi.useRealTimers();
+			}
 		});
 	});
 

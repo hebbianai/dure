@@ -85,20 +85,14 @@ describe("openWaitingAgent (#3113)", () => {
 		approvalRequest: { toolName: "Bash", summary: "cargo test", choices },
 	});
 
-	it("opens the agent in Work when Work answers what it asks", () => {
+	it("opens the agent in Work, and no Space, with the card or the terminal that takes the answer (#4173)", () => {
 		mocks.storeState.agents = [terminal as { id: string; name: string }];
-		mocks.storeState.sessionAgentRuntimeState = { [terminal.sessionId]: asking(["approve", "deny"]) };
-		expect(openWaitingAgent("a")).toBe(true);
-		expect(mocks.openAgentInWork).toHaveBeenCalledWith(terminal, "conversation");
-		expect(mocks.navigateToPanel).not.toHaveBeenCalled();
-		expect(mocks.openAgentPanelOnDesktop).not.toHaveBeenCalled();
-	});
-
-	it("opens its own terminal in Work, and no Space, for what only that answers (#4173)", () => {
-		mocks.storeState.agents = [terminal as { id: string; name: string }];
-		mocks.storeState.sessionAgentRuntimeState = { [terminal.sessionId]: asking([]) };
-		expect(openWaitingAgent("a")).toBe(true);
-		expect(mocks.openAgentInWork).toHaveBeenCalledExactlyOnceWith(terminal, "terminal");
+		for (const choices of [["approve", "deny"], []]) {
+			mocks.storeState.sessionAgentRuntimeState = { [terminal.sessionId]: asking(choices) };
+			expect(openWaitingAgent("a")).toBe(true);
+			expect(mocks.openAgentInWork).toHaveBeenLastCalledWith(terminal);
+		}
+		expect(mocks.openAgentInWork).toHaveBeenCalledTimes(2);
 		expect(mocks.navigateToPanel).not.toHaveBeenCalled();
 		expect(mocks.openAgentPanelOnDesktop).not.toHaveBeenCalled();
 	});

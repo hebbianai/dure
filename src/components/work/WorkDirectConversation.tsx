@@ -57,6 +57,7 @@ import { WorkFailedStart } from "@/components/work/WorkFailedStart";
 import { WorkConversationTitle } from "@/components/work/WorkRowMenu";
 import { useWorkReview } from "@/components/work/WorkReview";
 import { WorkSide, type WorkSideAttentionRequest } from "@/components/work/WorkSide";
+import { answersOnlyInTerminal } from "@/lib/work/agentInWork";
 import type { WorkSideTab } from "@/lib/work/workSideState";
 import type { WorkSideTerminalShown } from "@/components/work/WorkSideWork";
 import { WorkWriteFirst } from "@/components/work/WorkWriteFirst";
@@ -93,6 +94,7 @@ import { workRowBox } from "@/lib/work/workRowBox";
 import { useWorkSideStore, type WorkSidePreviewTarget } from "@/lib/work/workSideStore";
 import { agentSessionWindowTarget } from "@/lib/workspace/window/agentSessionWindowTarget";
 import { openAgentSessionWindow } from "@/lib/workspace/window/windows";
+import { useStore } from "@/store";
 import type { Agent } from "@/types";
 
 /** The new Work screen's main area (#2651): the person's conversation with
@@ -232,9 +234,9 @@ function ConversationArea({ row, name }: { row: WorkRow; name: string }) {
 		() => requestInSide({ kind: "terminal", turnsPane: true }),
 		[requestInSide],
 	);
-	const ownTerminal = agent !== undefined && runsInTerminal(agent) && !ended;
-	const openOwnTerminal = ownTerminal ? () => requestInSide({ kind: "terminal" }) : undefined;
-	useTerminalAsked(row.key, ownTerminal ? answerInTerminal : undefined);
+	useAnswerAsked(row.key, agent, answerInTerminal);
+	const openOwnTerminal =
+		agent && runsInTerminal(agent) && !ended ? () => requestInSide({ kind: "terminal" }) : undefined;
 	const hideOwnTerminal = () => {
 		const { open, tab } = beforeTerminal.current ?? { open: true, tab: "work" };
 		beforeTerminal.current = undefined;
@@ -372,15 +374,18 @@ function ConversationArea({ row, name }: { row: WorkRow; name: string }) {
 /** Whether the agent has a terminal of its own; a Chat agent has none. */
 const runsInTerminal = (agent: Agent) => agentSessionWindowTarget(agent)?.kind === "terminal";
 
-/** Shows the agent's own terminal once, when what waits on it was opened from
- * outside Work (#4173). Nothing without one, as after its session ended. */
-function useTerminalAsked(key: string, show: (() => void) | undefined) {
-	const asked = useWorkConversationStore((state) => state.terminalAsked === key);
+/** Shows the agent's own terminal once, when the person came to answer the
+ * agent and only that takes the answer (#4173). */
+function useAnswerAsked(key: string, agent: Agent | undefined, showTerminal: () => void) {
+	const asked = useWorkConversationStore((state) => state.answerAsked === key);
+	const inTerminal = useStore((state) =>
+		agent ? answersOnlyInTerminal(agent, state.sessionAgentRuntimeState[agent.sessionId]) : false,
+	);
 	useLayoutEffect(() => {
-		if (!asked) return;
-		useWorkConversationStore.getState().terminalTaken(key);
-		show?.();
-	}, [asked, key, show]);
+		if (!asked || inTerminal === undefined) return;
+		useWorkConversationStore.getState().answerTaken(key);
+		if (inTerminal) showTerminal();
+	}, [asked, inTerminal, key, showTerminal]);
 }
 
 /** An agent whose native conversation shows directly in Work before it has
@@ -427,14 +432,12 @@ function AgentWork({
 			});
 		};
 	}, [row.key, setColumnTerminal]);
-	const showTerminal =
-		runsInTerminal(agent) && !ended
-			? () => {
-					setColumnTerminal(row.key, false);
-					setFocusToken((token) => token + 1);
-				}
-			: undefined;
-	useTerminalAsked(row.key, showTerminal);
+	const showOwnTerminal = useCallback(() => {
+		setColumnTerminal(row.key, false);
+		setFocusToken((token) => token + 1);
+	}, [row.key, setColumnTerminal]);
+	useAnswerAsked(row.key, agent, showOwnTerminal);
+	const showTerminal = runsInTerminal(agent) && !ended ? showOwnTerminal : undefined;
 	// With nothing to read yet, the terminal is what the column shows anyway.
 	const showConversation =
 		showTerminal && terminalOpen && readable

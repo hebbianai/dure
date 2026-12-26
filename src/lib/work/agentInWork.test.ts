@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { AgentApprovalChoice } from "@/lib/agents/approvalRequest";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
-import { workOpeningOf, workRowKeyOf } from "@/lib/work/agentInWork";
+import { answersOnlyInTerminal, workRowKeyOf } from "@/lib/work/agentInWork";
 import { agentFixture, managedAgentFixture } from "@/test/agentFixtures";
 
 const runtime = (overrides: Partial<HmuxAgentRuntimeState> = {}): HmuxAgentRuntimeState => ({
@@ -44,39 +44,35 @@ const chat = agentFixture({
 	sessionKind: "pty",
 });
 
-describe("what of an agent Work opens (#3113, #4173)", () => {
-	it("opens the conversation whose card answers the request", () => {
-		expect(workOpeningOf(terminal, approval(["approve", "deny"]))).toBe("conversation");
-		expect(workOpeningOf(terminal, question("question dialog"))).toBe("conversation");
+describe("whether only an agent's own terminal takes the answer (#4173)", () => {
+	it("is not so where Work's card takes it", () => {
+		expect(answersOnlyInTerminal(terminal, approval(["approve", "deny"]))).toBe(false);
+		expect(answersOnlyInTerminal(terminal, question("question dialog"))).toBe(false);
 	});
 
-	it("opens the terminal for a request only that answers", () => {
-		expect(workOpeningOf(terminal, approval([]))).toBe("terminal");
-		// A question whose dialog the Host doesn't name: its card leads there.
-		expect(workOpeningOf(terminal, question())).toBe("terminal");
+	it("is so for a request whose card leads to the terminal", () => {
+		expect(answersOnlyInTerminal(terminal, approval([]))).toBe(true);
+		// A question whose dialog the Host doesn't name.
+		expect(answersOnlyInTerminal(terminal, question())).toBe(true);
 	});
 
-	it("opens the terminal for a wait no card shows", () => {
+	it("is so for a wait no card shows", () => {
 		// A trust prompt or a sign-in: the Host names the wait, not a request.
-		expect(workOpeningOf(terminal, runtime({ attention: "input_required", attentionId: "trust-1" }))).toBe("terminal");
-		expect(workOpeningOf(terminal, runtime({ attention: "error", attentionId: "sign-in-1" }))).toBe("terminal");
+		expect(answersOnlyInTerminal(terminal, runtime({ attention: "input_required", attentionId: "trust-1" }))).toBe(true);
+		expect(answersOnlyInTerminal(terminal, runtime({ attention: "error", attentionId: "sign-in-1" }))).toBe(true);
 	});
 
-	it("opens the conversation of one whose session ended, which has no terminal to answer in", () => {
-		expect(workOpeningOf(terminal, { ...approval([]), lifecycle: "exited" })).toBe("conversation");
+	it("is not so for one that asks nothing, or whose session ended", () => {
+		expect(answersOnlyInTerminal(terminal, runtime())).toBe(false);
+		expect(answersOnlyInTerminal(terminal, { ...approval([]), lifecycle: "exited" })).toBe(false);
 	});
 
-	it("opens the conversation of a terminal agent that asks nothing, and of one whose state is not read yet", () => {
-		expect(workOpeningOf(terminal, runtime())).toBe("conversation");
-		expect(workOpeningOf(terminal, undefined)).toBe("conversation");
+	it("is not known before its state is read", () => {
+		expect(answersOnlyInTerminal(terminal, undefined)).toBeUndefined();
 	});
 
-	it("opens the conversation of a Chat agent, whose cards answer there as in its Chat", () => {
-		expect(workOpeningOf(chat, undefined)).toBe("conversation");
-	});
-
-	it("opens nothing of an agent that names no runtime of its own", () => {
-		expect(workOpeningOf(agentFixture({ id: "legacy" }), question("question dialog"))).toBe(undefined);
+	it("is never so for a Chat agent, whose cards answer in Work as in its Chat", () => {
+		expect(answersOnlyInTerminal(chat, undefined)).toBe(false);
 	});
 });
 
