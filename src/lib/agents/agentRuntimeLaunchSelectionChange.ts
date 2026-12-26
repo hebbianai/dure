@@ -22,14 +22,16 @@ import { resolveTargetAgent } from "./agentRuntimeTransitionTarget";
 
 /** The model and effort that wait for the agent's rest, laid over `current`,
  * what it runs with. An account or a move into Chat that waits alone is not
- * one: their own controls show those. Every surface that shows the change
- * reads it here. */
+ * one: their own controls show those. Until what the agent runs with is
+ * read there is nothing to lay the change over, and none is shown: the
+ * parts it leaves alone would show values nobody chose. Every surface that
+ * shows the change reads it here. */
 export function pendingLaunchSelectionChange(
 	agent: Pick<Agent, "atRest" | "pendingCredentialSwitch"> | undefined,
-	current: DureAgentRuntimeLaunchSelectionV1,
+	current: DureAgentRuntimeLaunchSelectionV1 | undefined,
 ): AgentRuntimeLaunchSelectionView["pending"] {
 	const change = agentWaitingChange(agent);
-	if (!change?.model && !change?.effort) return undefined;
+	if (!current || (!change?.model && !change?.effort)) return undefined;
 	return {
 		requestId: change.id,
 		selection: launchSelectionWith(change, current),

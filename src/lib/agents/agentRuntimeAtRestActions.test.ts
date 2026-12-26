@@ -99,6 +99,16 @@ describe("taking a part out of the change that waits for an agent's rest", () =>
 		);
 		expect(mocks.atRest).not.toHaveBeenCalled();
 	});
+
+	it.each(["settings", "chat"] as const)(
+		"takes no %s out of the app's own switch, which is an account alone",
+		async (part) => {
+			agentWith({ pendingCredentialSwitch: own });
+			await expect(removeFromWaitingChange(target, part)).resolves.toBe(false);
+			expect(mocks.cancelOwn).not.toHaveBeenCalled();
+			expect(mocks.atRest).not.toHaveBeenCalled();
+		},
+	);
 });
 
 describe("applying the change that waits at once", () => {
@@ -147,6 +157,15 @@ describe("applying the change that waits at once", () => {
 			"agent-1",
 			"request-1",
 		);
+		expect(mocks.atRest).not.toHaveBeenCalled();
+	});
+
+	it("refuses to lay more over the app's own switch instead of dropping it", async () => {
+		agentWith({ pendingCredentialSwitch: own });
+		await expect(applyWaitingChangeNow(target, { chat: true })).rejects.toThrow(
+			"client_agent_runtime_transition_conflict",
+		);
+		expect(mocks.applyOwn).not.toHaveBeenCalled();
 		expect(mocks.atRest).not.toHaveBeenCalled();
 	});
 });

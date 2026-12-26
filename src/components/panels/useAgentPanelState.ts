@@ -282,11 +282,16 @@ export function useAgentPanelState(agentId: string, panelId: string) {
 			}),
 		[],
 	);
-	const pendingLaunch = pendingLaunchSelectionChange(agent, {
-		model: launchState.model,
-		effort: launchState.effort,
-		permissionMode: launchState.permissionMode,
-	});
+	const pendingLaunch = pendingLaunchSelectionChange(
+		agent,
+		launchState.loaded
+			? {
+					model: launchState.model,
+					effort: launchState.effort,
+					permissionMode: launchState.permissionMode,
+				}
+			: undefined,
+	);
 	const launchSelection: AgentRuntimeLaunchSelectionView = {
 		...(pendingLaunch
 			? {

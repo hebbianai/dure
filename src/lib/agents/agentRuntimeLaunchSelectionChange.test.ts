@@ -181,6 +181,18 @@ describe("the model and effort that wait for an agent's rest", () => {
 		});
 	});
 
+	// After a restart the record names the change before the agent's
+	// selection is read: the parts it leaves alone would read as Auto and
+	// Default.
+	it("are not shown until what the agent runs with is read", () => {
+		expect(
+			pendingLaunchSelectionChange(
+				{ atRest: kept({ model: { id: "gpt-6-nova" } }) },
+				undefined,
+			),
+		).toBeUndefined();
+	});
+
 	it("are not an account or a move into Chat that waits alone", () => {
 		expect(
 			pendingLaunchSelectionChange(

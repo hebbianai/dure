@@ -274,10 +274,7 @@ export function useWorkSideAboutLaunch(
 		[agents, resolvedAgent.id, resolvedAgent.sessionId],
 	);
 	const kept = useMemo(
-		() =>
-			selection
-				? pendingLaunchSelectionChange(storedAgent, selection)
-				: undefined,
+		() => pendingLaunchSelectionChange(storedAgent, selection),
 		[storedAgent, selection],
 	);
 	const facts = useMemo(
