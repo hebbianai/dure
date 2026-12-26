@@ -124,7 +124,7 @@ describe("waiting for a service the CLI started (#1976)", () => {
   }
 
   it("reads why a service could not start (#4085)", async () => {
-    expect(await failureOf("a warning\ndure-control-plane: the store is\u0007 a link\n")).toBe("the store is a link");
+    expect(await failureOf("a warning\ndure-control-plane: the store is\u0007a link\n")).toBe("the store is a link");
     expect(await failureOf(`dure-control-plane: ${"x".repeat(900)}\n`)).toHaveLength(300);
     expect(await failureOf("something else\n")).toBe(null);
     expect(await failureOf("")).toBe(null);
