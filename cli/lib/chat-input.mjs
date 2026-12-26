@@ -122,8 +122,12 @@ function delivered(answer, body) {
   if (answer.delivery === "refused") return { failed: true, providerReceipt: receipt.providerReceipt };
   if (answer.delivery === "withdrawn") return { withdrawn: true };
   const delivery = DELIVERED[answer.delivery];
-  // Unconfirmed: asked again under this ID, the backend answers the same.
-  if (!delivery) return { uncertain: true, ...(answer.delivery === "unconfirmed" ? { unconfirmed: true } : {}) };
+  // A turn that ended without its provider's confirmation: asked again under
+  // this ID, the backend answers the same. One its provider is still taking
+  // can still be confirmed under it.
+  const ended = answer.delivery === "unconfirmed" && answer.input.kind === "turn" &&
+    (receipt.state === "failed" || receipt.state === "uncertain");
+  if (!delivery) return { uncertain: true, ...(ended ? { endedUnconfirmed: true } : {}) };
   // Queued for a provider that isn't running: its sender reports it queued,
   // and reads what the queue waits on (chat-queue-wait.mjs).
   const providerGone = answer.delivery === "relaunching";
@@ -264,13 +268,13 @@ export async function sendChatInput({
    * puts beside a read of a cloud agent's conversation. Unknown reads as no. */
   const runsLocally = () => call(READ, { schemaVersion: 1, interactionSessionId, direction: "tail", limit: 1 }, READ_CAPABILITY)
     .then((answer) => answer?.read?.type === "page" && answer.place?.kind !== "cloud", () => false);
-  const uncertain = (error, checked = "was not retried", retrySame = false, unconfirmed = false) => {
+  const uncertain = (error, checked = "was not retried", retrySame = false, sendAgain = false) => {
     const code = error ? backendRefusalCode(error) ?? error.code ?? "request_failed" : "its provider has not confirmed it";
-    // The conversation keeps a message its provider never confirmed as that:
-    // asked again under its key, the backend gives the same answer.
-    const read = unconfirmed
-      ? `Read it with dure transcript ${agentId}. If the message is not there, send it again without ` +
-        "--idempotency-key: the same key gets this answer again."
+    // The conversation shows a message from when it is handed to the
+    // provider, so what tells is the agent's answer.
+    const read = sendAgain
+      ? `Read dure transcript ${agentId} to see whether the agent answered it; the message shows there either way. ` +
+        "If it did not, send it again without --idempotency-key: the same key gets this answer again."
       : `Read it with dure transcript ${agentId} before sending again with --idempotency-key ${idempotencyKey}.`;
     const message = retrySame
       ? `The backend is busy or starting (${code}). Dure could not confirm the message to ${agentId}; ` +
@@ -332,8 +336,9 @@ export async function sendChatInput({
   if (outcome.refused === "agent_conversation_conflict") throw keyConflict();
   if (outcome.uncertain) {
     // A cloud may hold a message this conversation does not show, so a cloud
-    // agent keeps the advice it had (#4205, #4324).
-    const sendAgain = outcome.unconfirmed === true && await runsLocally();
+    // agent keeps the advice it had (#4205, #4324). A tracked send says
+    // where to read what became of it.
+    const sendAgain = outcome.endedUnconfirmed === true && !uncertainNext && await runsLocally();
     throw uncertain(outcome.error, "stayed so when Dure checked", outcome.retrySame === true, sendAgain);
   }
   return input(outcome);
