@@ -1,3 +1,4 @@
+use std::io::Write as _;
 use std::os::fd::AsFd;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
@@ -6,6 +7,7 @@ use std::time::{Duration, Instant};
 
 use hmux_local_platform::local_peer_identity::socket_peer_audit_token;
 
+use super::wire::Key;
 use super::{copy::placed, recording::follow};
 use crate::{AudioSource, DictationError, Recording};
 
@@ -30,7 +32,7 @@ impl HelperMicrophone {
         Self { carried, folder }
     }
 
-    fn connect(&self) -> std::io::Result<UnixStream> {
+    fn connect(&self) -> std::io::Result<(UnixStream, Key)> {
         let requirement = HELPER.parse().map_err(std::io::Error::other)?;
         let identify = |path: &Path| dure_code_signature::sealed_code_hash(path, &requirement);
         let (place, hash) = placed(&self.carried, &self.folder, &identify)?;
@@ -42,15 +44,20 @@ impl HelperMicrophone {
         let listener = UnixListener::bind(&socket)?;
         listener.set_nonblocking(true)?;
         open(&place, &socket)?;
-        accept(&listener, &hash)
+        let mut stream = accept(&listener, &hash)?;
+        let mut key = Key::default();
+        getrandom::fill(&mut key).map_err(std::io::Error::other)?;
+        stream.write_all(&key)?;
+        Ok((stream, key))
     }
 }
 
 impl AudioSource for HelperMicrophone {
     fn start(&mut self) -> Result<Box<dyn Recording>, DictationError> {
-        follow(self.connect().map_err(|error| {
+        let (stream, key) = self.connect().map_err(|error| {
             DictationError::MicrophoneUnavailable(format!("the microphone's helper: {error}"))
-        })?)
+        })?;
+        follow(stream, &key)
     }
 }
 

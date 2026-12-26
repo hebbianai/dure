@@ -1693,8 +1693,10 @@ dependencies = [
 name = "dure-dictation"
 version = "0.1.0"
 dependencies = [
+ "aes-gcm",
  "cpal",
  "dure-code-signature",
+ "getrandom 0.4.3",
  "hmux-local-platform",
  "sha2 0.10.9",
  "tempfile",

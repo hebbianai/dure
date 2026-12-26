@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use super::wire::Said;
+use super::wire::{Hearer, Key, Said};
 use crate::heard::Heard;
 use crate::{Captured, DictationError, Listener, Recording};
 
@@ -28,12 +28,12 @@ fn stopped(error: io::Error) -> DictationError {
 }
 
 /// Waits until the helper has opened the microphone, then follows its sound.
-pub fn follow(stream: UnixStream) -> Result<Box<dyn Recording>, DictationError> {
+pub fn follow(stream: UnixStream, key: &Key) -> Result<Box<dyn Recording>, DictationError> {
     stream
         .set_read_timeout(Some(ANSWER_TIMEOUT))
         .map_err(stopped)?;
-    let mut from = stream.try_clone().map_err(stopped)?;
-    let format = match Said::read(&mut from).map_err(stopped)? {
+    let mut from = Hearer::new(stream.try_clone().map_err(stopped)?, key);
+    let format = match from.hear().map_err(stopped)? {
         Some(Said::Opened(format)) => format,
         Some(Said::NotAllowed) => return Err(DictationError::MicrophoneNotAllowed),
         Some(Said::Failed(detail)) => return Err(DictationError::MicrophoneUnavailable(detail)),
@@ -51,7 +51,7 @@ pub fn follow(stream: UnixStream) -> Result<Box<dyn Recording>, DictationError> 
             let heard = Arc::clone(&heard);
             move || {
                 loop {
-                    match Said::read(&mut from) {
+                    match from.hear() {
                         Ok(Some(Said::Sound(samples))) => heard.hear(&samples),
                         Ok(Some(Said::Failed(detail))) => heard.fail(detail),
                         Ok(_) => return heard.fail("the helper ended".into()),
@@ -102,7 +102,9 @@ mod tests {
 
     use super::*;
     use crate::Format;
+    use crate::helper::wire::Teller;
 
+    const KEY: Key = [7; 32];
     const FORMAT: Format = Format {
         channels: 1,
         sample_rate: 16_000,
@@ -112,13 +114,14 @@ mod tests {
     fn everything_the_helper_sends_before_it_ends_is_heard() {
         let (dure, mut helper) = UnixStream::pair().unwrap();
         let helper = std::thread::spawn(move || {
-            Said::Opened(FORMAT).write(&mut helper).unwrap();
-            Said::Sound(vec![0.5; 4]).write(&mut helper).unwrap();
+            let mut teller = Teller::new(helper.try_clone().unwrap(), &KEY);
+            teller.tell(&Said::Opened(FORMAT)).unwrap();
+            teller.tell(&Said::Sound(vec![0.5; 4])).unwrap();
             // Dure closes its side; what was on its way still arrives.
             assert_eq!(helper.read(&mut [0u8; 1]).unwrap(), 0);
-            Said::Sound(vec![0.25; 2]).write(&mut helper).unwrap();
+            teller.tell(&Said::Sound(vec![0.25; 2])).unwrap();
         });
-        let captured = follow(dure).unwrap().finish().unwrap();
+        let captured = follow(dure, &KEY).unwrap().finish().unwrap();
         helper.join().unwrap();
         assert_eq!(captured.samples, [0.5, 0.5, 0.5, 0.5, 0.25, 0.25]);
         assert_eq!((captured.channels, captured.sample_rate), (1, 16_000));
@@ -127,23 +130,25 @@ mod tests {
     #[test]
     fn a_dropped_recording_ends_the_helper() {
         let (dure, mut helper) = UnixStream::pair().unwrap();
-        Said::Opened(FORMAT).write(&mut helper).unwrap();
-        drop(follow(dure).unwrap());
+        Teller::new(&helper, &KEY)
+            .tell(&Said::Opened(FORMAT))
+            .unwrap();
+        drop(follow(dure, &KEY).unwrap());
         assert_eq!(helper.read(&mut [0u8; 1]).unwrap(), 0);
     }
 
     #[test]
     fn a_no_from_the_person_and_an_ended_helper_are_told_apart() {
-        let (dure, mut helper) = UnixStream::pair().unwrap();
-        Said::NotAllowed.write(&mut helper).unwrap();
+        let (dure, helper) = UnixStream::pair().unwrap();
+        Teller::new(&helper, &KEY).tell(&Said::NotAllowed).unwrap();
         assert_eq!(
-            follow(dure).err(),
+            follow(dure, &KEY).err(),
             Some(DictationError::MicrophoneNotAllowed)
         );
         let (dure, helper) = UnixStream::pair().unwrap();
         drop(helper);
         assert!(matches!(
-            follow(dure).err(),
+            follow(dure, &KEY).err(),
             Some(DictationError::MicrophoneUnavailable(_))
         ));
     }

@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, test } from "vitest";
-import { verifyDictationHelper } from "./macos-dictation-helper.mjs";
+import { buildsDictationHelper, verifyDictationHelper } from "./macos-dictation-helper.mjs";
 
 const HELPER = "Contents/Resources/resources/dictation/Dure Dictation.app/Contents/MacOS/dure-dictation-microphone";
 const microphone = { "com.apple.security.device.audio-input": true };
@@ -25,8 +25,9 @@ beforeEach(() => {
 });
 afterEach(() => fs.rmSync(path.dirname(app), { recursive: true, force: true }));
 
-const verify = (claims = { [HELPER]: microphone }, info = {}) =>
+const verify = (claims = { [HELPER]: microphone }, info = {}, expected = true) =>
 	verifyDictationHelper(app, {
+		expected,
 		readEntitlements: (file) => claims[path.relative(app, file)] ?? {},
 		info: () => ({ CFBundleIdentifier: "io.hebbian.ade.dictation", NSMicrophoneUsageDescription: "Why", ...info }),
 	});
@@ -58,4 +59,17 @@ test("a checkout's helper is refused by its identifier and by the mark in its by
 test("an app without the helper is refused", () => {
 	fs.rmSync(path.join(app, HELPER));
 	expect(() => verify()).toThrow("macos_dictation_helper_missing");
+});
+
+test("a source from before the helper needs none, and still may not claim the microphone", () => {
+	fs.rmSync(path.join(app, "Contents/Resources/resources/dictation"), { recursive: true });
+	expect(() => verify({}, {}, false)).not.toThrow();
+	expect(() => verify({ "Contents/MacOS/dure": microphone }, {}, false)).toThrow("macos_dictation_microphone_leak");
+});
+
+test("this source builds the helper", () => {
+	expect(buildsDictationHelper(path.resolve(import.meta.dirname, "../.."))).toBe(true);
+	const older = path.dirname(app);
+	fs.writeFileSync(path.join(older, "package.json"), '{"scripts":{"build:implementation":"node scripts/stage-dure-cli.mjs"}}');
+	expect(buildsDictationHelper(older)).toBe(false);
 });

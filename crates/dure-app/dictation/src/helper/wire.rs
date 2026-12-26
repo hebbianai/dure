@@ -1,9 +1,53 @@
 //! What the microphone's helper tells Dure over their socket: first how
 //! opening went, then the sound until Dure closes its side.
+//!
+//! Dure says one thing, the key of this one recording, and everything the
+//! helper says is sealed under it. macOS can't give Dure a socket that a
+//! program Dure starts in that same instant is sure not to inherit. Such a
+//! program could read what the helper sends. It never sees the key, which only
+//! the helper's end receives.
 
 use std::io::{self, Read, Write};
 
+use aes_gcm::aead::{Aead, KeyInit};
+use aes_gcm::{Aes256Gcm, Nonce};
+
 use crate::Format;
+
+pub type Key = [u8; 32];
+
+/// Counts what was said, so that no two frames share a nonce and none can be
+/// left out, repeated or moved.
+struct Seal {
+    cipher: Aes256Gcm,
+    said: u64,
+}
+
+impl Seal {
+    fn new(key: &Key) -> Self {
+        Self {
+            cipher: Aes256Gcm::new(key.into()),
+            said: 0,
+        }
+    }
+
+    fn close(&mut self, plain: &[u8]) -> io::Result<Vec<u8>> {
+        let nonce = Nonce::from(self.next());
+        self.cipher.encrypt(&nonce, plain).map_err(|_| malformed())
+    }
+
+    fn open(&mut self, sealed: &[u8]) -> io::Result<Vec<u8>> {
+        let nonce = Nonce::from(self.next());
+        self.cipher.decrypt(&nonce, sealed).map_err(|_| malformed())
+    }
+
+    fn next(&mut self) -> [u8; 12] {
+        let mut nonce = [0u8; 12];
+        nonce[..8].copy_from_slice(&self.said.to_le_bytes());
+        self.said += 1;
+        nonce
+    }
+}
 
 /// More than a device hands over at once; a longer frame is no frame.
 const LONGEST_FRAME: usize = 4 * 1024 * 1024;
@@ -19,68 +63,97 @@ pub enum Said {
     Sound(Vec<f32>),
 }
 
-impl Said {
-    pub fn write(&self, to: &mut impl Write) -> io::Result<()> {
-        let (tag, body) = match self {
-            Self::Opened(format) => {
-                let mut body = format.sample_rate.to_le_bytes().to_vec();
-                body.extend(format.channels.to_le_bytes());
-                (0u8, body)
-            }
-            Self::NotAllowed => (1, Vec::new()),
-            Self::Failed(detail) => (2, detail.as_bytes().to_vec()),
-            Self::Sound(samples) => (
-                3,
-                samples
-                    .iter()
-                    .flat_map(|sample| sample.to_le_bytes())
-                    .collect(),
-            ),
-        };
-        let mut frame = Vec::with_capacity(body.len() + 5);
-        frame.push(tag);
-        frame.extend((body.len() as u32).to_le_bytes());
-        frame.extend(body);
-        to.write_all(&frame)
+/// The helper's side.
+pub struct Teller<W> {
+    to: W,
+    seal: Seal,
+}
+
+impl<W: Write> Teller<W> {
+    pub fn new(to: W, key: &Key) -> Self {
+        Self {
+            to,
+            seal: Seal::new(key),
+        }
+    }
+
+    pub fn tell(&mut self, said: &Said) -> io::Result<()> {
+        let sealed = self.seal.close(&said.encoded())?;
+        let mut frame = (sealed.len() as u32).to_le_bytes().to_vec();
+        frame.extend(sealed);
+        self.to.write_all(&frame)
+    }
+}
+
+/// Dure's side.
+pub struct Hearer<R> {
+    from: R,
+    seal: Seal,
+}
+
+impl<R: Read> Hearer<R> {
+    pub fn new(from: R, key: &Key) -> Self {
+        Self {
+            from,
+            seal: Seal::new(key),
+        }
     }
 
     /// The next thing that was said, or `None` once the helper has ended
     /// between two of them.
-    pub fn read(from: &mut impl Read) -> io::Result<Option<Self>> {
-        let mut tag = [0u8; 1];
-        if from.read(&mut tag)? == 0 {
+    pub fn hear(&mut self) -> io::Result<Option<Said>> {
+        let mut length = [0u8; 4];
+        if self.from.read(&mut length[..1])? == 0 {
             return Ok(None);
         }
-        let mut length = [0u8; 4];
-        from.read_exact(&mut length)?;
+        self.from.read_exact(&mut length[1..])?;
         let length = u32::from_le_bytes(length) as usize;
         if length > LONGEST_FRAME {
             return Err(malformed());
         }
-        let mut body = vec![0u8; length];
-        from.read_exact(&mut body)?;
-        match (tag[0], body.as_slice()) {
-            (0, [a, b, c, d, e, f]) => {
+        let mut sealed = vec![0u8; length];
+        self.from.read_exact(&mut sealed)?;
+        Said::decoded(&self.seal.open(&sealed)?)
+            .ok_or_else(malformed)
+            .map(Some)
+    }
+}
+
+impl Said {
+    fn encoded(&self) -> Vec<u8> {
+        match self {
+            Self::Opened(format) => {
+                let mut bytes = vec![0u8];
+                bytes.extend(format.sample_rate.to_le_bytes());
+                bytes.extend(format.channels.to_le_bytes());
+                bytes
+            }
+            Self::NotAllowed => vec![1],
+            Self::Failed(detail) => [&[2u8], detail.as_bytes()].concat(),
+            Self::Sound(samples) => std::iter::once(3u8)
+                .chain(samples.iter().flat_map(|sample| sample.to_le_bytes()))
+                .collect(),
+        }
+    }
+
+    fn decoded(bytes: &[u8]) -> Option<Self> {
+        match bytes {
+            [0, a, b, c, d, e, f] => {
                 let format = Format {
                     sample_rate: u32::from_le_bytes([*a, *b, *c, *d]),
                     channels: u16::from_le_bytes([*e, *f]),
                 };
-                if format.sample_rate == 0 || format.channels == 0 {
-                    return Err(malformed());
-                }
-                Ok(Some(Self::Opened(format)))
+                (format.sample_rate != 0 && format.channels != 0).then_some(Self::Opened(format))
             }
-            (1, []) => Ok(Some(Self::NotAllowed)),
-            (2, detail) => Ok(Some(Self::Failed(
-                String::from_utf8_lossy(detail).into_owned(),
-            ))),
-            (3, sound) if sound.len() % 4 == 0 => Ok(Some(Self::Sound(
+            [1] => Some(Self::NotAllowed),
+            [2, detail @ ..] => Some(Self::Failed(String::from_utf8_lossy(detail).into_owned())),
+            [3, sound @ ..] if sound.len() % 4 == 0 => Some(Self::Sound(
                 sound
                     .chunks_exact(4)
                     .map(|bytes| f32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
                     .collect(),
-            ))),
-            _ => Err(malformed()),
+            )),
+            _ => None,
         }
     }
 }
@@ -93,6 +166,15 @@ fn malformed() -> io::Error {
 mod tests {
     use super::*;
 
+    const KEY: Key = [7; 32];
+
+    fn wire(said: &[Said]) -> Vec<u8> {
+        let mut wire = Vec::new();
+        let mut teller = Teller::new(&mut wire, &KEY);
+        said.iter().for_each(|said| teller.tell(said).unwrap());
+        wire
+    }
+
     #[test]
     fn what_is_said_arrives_as_it_was_said() {
         let said = [
@@ -104,25 +186,44 @@ mod tests {
             Said::NotAllowed,
             Said::Failed("gone".into()),
         ];
-        let mut wire = Vec::new();
-        said.iter().for_each(|said| said.write(&mut wire).unwrap());
-        let mut from = wire.as_slice();
+        let wire = wire(&said);
+        let mut hearer = Hearer::new(wire.as_slice(), &KEY);
         for expected in said {
-            assert_eq!(Said::read(&mut from).unwrap(), Some(expected));
+            assert_eq!(hearer.hear().unwrap(), Some(expected));
         }
-        assert_eq!(Said::read(&mut from).unwrap(), None);
+        assert_eq!(hearer.hear().unwrap(), None);
+    }
+
+    #[test]
+    fn without_the_key_nothing_can_be_heard_or_said() {
+        let wire = wire(&[Said::Sound(vec![0.5; 64])]);
+        assert!(
+            !wire
+                .windows(4)
+                .any(|bytes| bytes == 0.5f32.to_le_bytes().as_slice())
+        );
+        assert!(Hearer::new(wire.as_slice(), &[8; 32]).hear().is_err());
+    }
+
+    #[test]
+    fn a_frame_left_out_or_repeated_is_an_error() {
+        let one = wire(&[Said::NotAllowed]);
+        let both = wire(&[Said::NotAllowed, Said::NotAllowed]);
+        assert!(Hearer::new(&both[one.len()..], &KEY).hear().is_err());
+        let twice = [one.as_slice(), one.as_slice()].concat();
+        let mut hearer = Hearer::new(twice.as_slice(), &KEY);
+        assert_eq!(hearer.hear().unwrap(), Some(Said::NotAllowed));
+        assert!(hearer.hear().is_err());
     }
 
     #[test]
     fn a_cut_a_long_and_an_unknown_frame_are_errors() {
-        for wire in [
-            &[3u8, 8, 0, 0, 0, 1, 2][..],
-            &[3, 0xff, 0xff, 0xff, 0xff],
-            &[3, 3, 0, 0, 0, 1, 2, 3],
-            &[9, 0, 0, 0, 0],
-            &[0, 6, 0, 0, 0, 0, 0, 0, 0, 1, 0],
-        ] {
-            assert!(Said::read(&mut &wire[..]).is_err(), "{wire:?}");
+        let whole = wire(&[Said::NotAllowed]);
+        for wire in [&whole[..whole.len() - 1], &whole[..2], &[0xff; 8]] {
+            assert!(Hearer::new(wire, &KEY).hear().is_err(), "{wire:?}");
+        }
+        for said in [&[3u8, 1, 2, 3][..], &[9], &[], &[0, 0, 0, 0, 0, 1, 0]] {
+            assert_eq!(Said::decoded(said), None, "{said:?}");
         }
     }
 }

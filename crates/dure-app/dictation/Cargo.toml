@@ -21,7 +21,13 @@ whisper = ["dep:whisper-rs"]
 microphone = ["dep:cpal"]
 # The microphone behind a small macOS app of its own (`src/helper`), so that
 # the person's permission is that app's and not Dure's: Dure's side of it.
-helper = ["dep:dure-code-signature", "dep:hmux-local-platform", "dep:tempfile"]
+helper = [
+    "dep:aes-gcm",
+    "dep:dure-code-signature",
+    "dep:getrandom",
+    "dep:hmux-local-platform",
+    "dep:tempfile",
+]
 # That app's program, and the one a build from a checkout uses, which serves
 # the app of that checkout only.
 helper-program = ["helper", "microphone", "dep:block2", "dep:objc2"]
@@ -34,6 +40,8 @@ required-features = ["helper-program"]
 
 [dependencies]
 sha2 = "0.10"
+aes-gcm = { version = "0.11", default-features = false, features = ["aes", "alloc"], optional = true }
+getrandom = { version = "0.4", optional = true }
 cpal = { version = "0.18", optional = true }
 whisper-rs = { version = "0.16", optional = true }
 tempfile = { version = "3", optional = true }

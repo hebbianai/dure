@@ -23,13 +23,27 @@ function readInfo(app) {
 	return JSON.parse(execFileSync("plutil", ["-convert", "json", "-o", "-", file], { encoding: "utf8" }));
 }
 
+/** Whether the source in `root` builds the helper. A release's checks come from
+ * main, and its source can be older than the helper. */
+export const buildsDictationHelper = (root) =>
+	fs.readFileSync(path.join(root, "package.json"), "utf8").includes("scripts/stage-dictation-helper.mjs");
+
 /** The helper alone claims the microphone, claims nothing else, and serves
  * the released app only. Any other program that claims it, the main app
  * included, would hand the person's yes to everything in Dure's terminals. */
-export function verifyDictationHelper(app, { readEntitlements = signedEntitlements, info = readInfo } = {}) {
+export function verifyDictationHelper(app, { expected = true, readEntitlements = signedEntitlements, info = readInfo } = {}) {
 	const contents = path.join(app, "Contents");
 	const helper = path.join(contents, "Resources", "resources", "dictation", HELPER_NAME);
 	const program = path.join(helper, "Contents", "MacOS", HELPER_PROGRAM);
+	if (expected) verifyHelper(helper, program, readEntitlements, info);
+	for (const file of machOExecutablesUnder(contents)) {
+		if ((!expected || file !== program) && MICROPHONE in readEntitlements(file)) {
+			throw new Error(`macos_dictation_microphone_leak: ${path.relative(app, file)} claims the microphone; only the dictation helper may`);
+		}
+	}
+}
+
+function verifyHelper(helper, program, readEntitlements, info) {
 	if (!fs.existsSync(program)) throw new Error("macos_dictation_helper_missing: the app carries no Dure Dictation.app");
 	const { CFBundleIdentifier, NSMicrophoneUsageDescription } = info(helper);
 	if (CFBundleIdentifier !== HELPER_IDENTIFIER || !NSMicrophoneUsageDescription) {
@@ -41,10 +55,5 @@ export function verifyDictationHelper(app, { readEntitlements = signedEntitlemen
 	const claimed = readEntitlements(program);
 	if (!isDeepStrictEqual(claimed, { [MICROPHONE]: true })) {
 		throw new Error(`macos_dictation_helper_unexpected: it claims ${JSON.stringify(claimed)}, not the microphone alone`);
-	}
-	for (const file of machOExecutablesUnder(contents)) {
-		if (file !== program && MICROPHONE in readEntitlements(file)) {
-			throw new Error(`macos_dictation_microphone_leak: ${path.relative(app, file)} claims the microphone; only the dictation helper may`);
-		}
 	}
 }

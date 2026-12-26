@@ -1,5 +1,5 @@
 //! The helper itself. Dure opens it for one recording and names a socket. It
-//! checks who listens there, asks the person for the microphone where the
+//! checks who gives it the recording's key there, asks the person for the microphone where the
 //! system wants that, and hands the sound over until Dure closes its side. It
 //! writes no file and keeps nothing.
 
@@ -10,19 +10,24 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
+use std::time::Duration;
 
 use block2::RcBlock;
 use hmux_local_platform::local_peer_identity::socket_peer_audit_token;
 use objc2::runtime::{AnyObject, Bool};
 use objc2::{class, msg_send};
 
-use super::{caller::is_dure, wire::Said};
+use super::caller::is_dure;
+use super::wire::{self, Key, Said};
 use crate::{DictationError, Format, Listener, microphone};
 
 #[link(name = "AVFoundation", kind = "framework")]
 unsafe extern "C" {
     static AVMediaTypeAudio: *const AnyObject;
 }
+
+/// Dure writes the key at once, and reads the sound as it comes.
+const DURE_TIMEOUT: Duration = Duration::from_secs(10);
 
 enum Event {
     Say(Said),
@@ -43,20 +48,29 @@ impl Listener for Teller {
 }
 
 /// Serves the one recording that the app listening at `socket` opened this
-/// program for. False when it is not Dure's app: then no question is asked
-/// and no device is touched.
+/// program for. False when the key is not from Dure's app: then no question is
+/// asked and no device is touched.
 pub fn serve(socket: &Path) -> std::io::Result<bool> {
     let mut stream = UnixStream::connect(socket)?;
+    stream.set_read_timeout(Some(DURE_TIMEOUT))?;
+    stream.set_write_timeout(Some(DURE_TIMEOUT))?;
+    let mut key = Key::default();
+    stream.read_exact(&mut key)?;
+    // The system names the process that used the other end last, which is the
+    // one that wrote the key. Only it can read what follows.
     if !socket_peer_audit_token(stream.as_fd()).is_ok_and(|token| is_dure(&token)) {
         return Ok(false);
     }
+    stream.set_read_timeout(None)?;
+    let mut dure = wire::Teller::new(stream.try_clone()?, &key);
     let (events, happened) = mpsc::channel();
     let open = Arc::new(AtomicBool::new(false));
     std::thread::spawn({
         let mut from = stream.try_clone()?;
         let (events, open) = (events.clone(), Arc::clone(&open));
         move || {
-            // Dure says nothing: this returns when it closes its side.
+            // Dure says nothing more: this returns when it closes its side. A
+            // second word would be somebody else's, and ends it as well.
             let _ = from.read(&mut [0u8; 1]);
             let _ = events.send(Event::Closed);
             // Nobody waits for the person's answer any more.
@@ -66,7 +80,7 @@ pub fn serve(socket: &Path) -> std::io::Result<bool> {
         }
     });
     if !allowed() {
-        Said::NotAllowed.write(&mut stream)?;
+        dure.tell(&Said::NotAllowed)?;
         return Ok(true);
     }
     let teller = |format: Format| {
@@ -76,23 +90,23 @@ pub fn serve(socket: &Path) -> std::io::Result<bool> {
     let device = match microphone::open(teller) {
         Ok((device, _)) => device,
         Err(DictationError::MicrophoneUnavailable(detail)) => {
-            Said::Failed(detail).write(&mut stream)?;
+            dure.tell(&Said::Failed(detail))?;
             return Ok(true);
         }
         Err(error) => {
-            Said::Failed(error.to_string()).write(&mut stream)?;
+            dure.tell(&Said::Failed(error.to_string()))?;
             return Ok(true);
         }
     };
     open.store(true, Ordering::SeqCst);
     while let Ok(Event::Say(said)) = happened.recv() {
-        said.write(&mut stream)?;
+        dure.tell(&said)?;
     }
     drop(device);
     // What the device gave before it closed.
     for event in happened.try_iter() {
         if let Event::Say(said) = event {
-            said.write(&mut stream)?;
+            dure.tell(&said)?;
         }
     }
     Ok(true)
