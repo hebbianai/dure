@@ -8,7 +8,7 @@ mod live_states;
 
 use super::*;
 use crate::host_pass::HostPass;
-use crate::host_pass::tests::{FakeHosts, OTHER, RECOVERING};
+use crate::host_pass::tests::{FakeHosts, OTHER, RECOVERING, probed};
 use crate::phone_hub::local_box::NudgedConversations;
 use crate::phone_hub::test_support::{attach_as, operation, relay, turn_on};
 use crate::phone_hub::{ALERT, ALERT_TOLD, DISABLE, PhoneHubService};
@@ -1208,22 +1208,23 @@ async fn a_restart_does_not_begin_a_leads_minute_again() {
 /// person is told as soon as the watch reads it.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_lead_that_can_not_answer_leaves_the_request_to_the_person() {
-    let mut ended = working("e1", 0);
-    ended["lifecycle"] = "exited".into();
-    ended["activity"] = "waiting".into();
     let mut at_sign_in = state("e1", 0, Some(("input_required", "lead-attention")));
     at_sign_in["startup_gate"] = "login".into();
     let failed = state("e1", 0, Some(("error", "lead-attention")));
-    for lead in [ended, at_sign_in, failed] {
+    for lead in [Some(at_sign_in), Some(failed), None] {
         let mut watched = Watched::with_a_worker().await;
         watched.asks("approval_required", "attention-1");
         assert_eq!(watched.pass().await, []);
-        watched.hosts.show("lead", lead.clone());
+        match &lead {
+            Some(shows) => watched.hosts.show("lead", shows.clone()),
+            // Its exact Host exited, which gives no reading of the agent.
+            None => watched.hosts.answer("lead", probed("lead", "exited")),
+        }
         let told = watched.pass().await;
         let worker = alert("approval", "worker", "e1:attention:attention-1");
         // Which of the two was looked at first is not told.
         let told = [told, watched.pass().await].concat();
-        assert!(told.contains(&worker), "{lead}: {told:?}");
+        assert!(told.contains(&worker), "{lead:?}: {told:?}");
     }
 }
 

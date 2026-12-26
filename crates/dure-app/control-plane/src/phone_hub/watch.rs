@@ -70,7 +70,8 @@ use crate::agent_runtime_projection;
 use crate::agent_spawn_parents::{RunParent, run_parents};
 use crate::backend_log;
 use crate::backend_log::event::{AlertUnsent, phone_alert_not_sent};
-use crate::host_pass::{Between, HostReader, HostReading, Nudges};
+use crate::host_pass::{Between, HostAbsences, HostReader, HostReading, Nudges};
+use crate::run_links::{child_ended, observed_child};
 
 pub(super) type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;
 
@@ -362,6 +363,8 @@ struct Watch {
     opening_chats: bool,
     /// The chat agents whose alert did not get out yet.
     untold: Untold,
+    /// The agents whose Host is gone.
+    host_absences: Arc<HostAbsences>,
     /// Until when the request of each agent, by its phone key, is its lead's
     /// to answer, in Unix milliseconds.
     with_leads: BTreeMap<String, u64>,
@@ -387,6 +390,7 @@ impl Watch {
             chats: None,
             opening_chats: false,
             untold: Untold::new(),
+            host_absences: Arc::clone(&state.host_absences),
             with_leads: BTreeMap::new(),
             now_ms,
             alerting: None,
@@ -608,7 +612,9 @@ impl Watch {
             .ok()?;
         // A message wakes one that rests, whatever it showed last.
         if runtime.resting_since_ms().is_none()
-            && (runtime.is_stopped() || alerting.rows.takes_no_message(lead.as_str()))
+            && (alerting.rows.takes_no_message(lead.as_str())
+                || runtime.is_parked()
+                || child_ended(&observed_child(runtime, false), None, &self.host_absences))
         {
             return None;
         }
