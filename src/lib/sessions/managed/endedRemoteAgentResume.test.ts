@@ -28,7 +28,10 @@ vi.mock("@/lib/sessions/launch/managedAgentFirstStart", async (original) => ({
 }));
 
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
-import { resumeEndedRemoteAgent } from "@/lib/sessions/managed/endedRemoteAgentResume";
+import {
+	resumeEndedRemoteAgent,
+	startEndedRemoteAgentFresh,
+} from "@/lib/sessions/managed/endedRemoteAgentResume";
 import { useStore } from "@/store";
 import {
 	agentFixture,
@@ -60,6 +63,63 @@ const resume = (agent: Agent, conversationId = "conversation-1") => {
 	useStore.setState({ agents: [agent] });
 	return resumeEndedRemoteAgent(agent.id, "agent:agent-1", conversationId);
 };
+
+describe("startEndedRemoteAgentFresh", () => {
+	beforeEach(() => vi.resetAllMocks());
+	const fresh = (agent: Agent) => {
+		useStore.setState({ agents: [agent] });
+		return startEndedRemoteAgentFresh(agent.id);
+	};
+	const placed = (): Agent => ({
+		...sshAgent("profile-1"),
+		conversationId: undefined,
+	});
+
+	it("has the backend that placed the Agent start it, once the Host says the session ended", async () => {
+		mocks.stopped.mockResolvedValue(false);
+		mocks.wake.mockResolvedValue({ state: "stable" });
+		await expect(fresh(placed())).resolves.toBe(true);
+		expect(mocks.wake).toHaveBeenCalledExactlyOnceWith(
+			"agent-1",
+			null,
+			"session-1",
+		);
+		expect(mocks.ended).toHaveBeenCalledBefore(mocks.stopped);
+
+		mocks.wake.mockClear();
+		mocks.ended.mockRejectedValue(new Error("still ready"));
+		await expect(fresh(placed())).rejects.toThrow("still ready");
+		expect(mocks.wake).not.toHaveBeenCalled();
+	});
+
+	it("shows the session another window started meanwhile", async () => {
+		const running = {
+			state: "stable",
+			interactionProfile: "native_cli",
+			sessionId: "session-2",
+			providerConversationRef: null,
+		};
+		mocks.stopped.mockResolvedValue(false);
+		mocks.wake.mockRejectedValue(new Error("conflict"));
+		mocks.inspect.mockResolvedValue(running);
+		await expect(fresh(placed())).resolves.toBe(true);
+		expect(mocks.follow).toHaveBeenCalledExactlyOnceWith(
+			"agent-1",
+			running,
+			"profile-1",
+		);
+	});
+
+	it.each([
+		["with a conversation", sshAgent("profile-1")],
+		["only this app keeps", { ...sshAgent(), conversationId: undefined }],
+		["on this computer", managedAgentFixture({ id: "agent-1" })],
+	])("leaves an Agent %s alone", async (_name, agent) => {
+		await expect(fresh(agent)).resolves.toBe(false);
+		expect(mocks.ended).not.toHaveBeenCalled();
+		expect(mocks.wake).not.toHaveBeenCalled();
+	});
+});
 
 describe("resumeEndedRemoteAgent", () => {
 	beforeEach(() => vi.resetAllMocks());

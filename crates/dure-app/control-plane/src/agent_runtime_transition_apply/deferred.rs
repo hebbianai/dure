@@ -35,11 +35,30 @@ pub(crate) struct HibernateBodyV1 {
     /// when false, so that existing attempt identities stay unchanged.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) stop_background_work: bool,
+    /// Start an Agent whose session already ended by itself again, on this
+    /// conversation or, where its person chose so, on a new one
+    /// (`agent_runtime.hibernate.wake_after_stop.ended_conversation.v1`).
+    /// Only with `wake_after_stop`, and with none of the other options: they
+    /// are about a session that runs, and this never stops one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) ended_conversation: Option<EndedConversationV1>,
+}
+
+/// The conversation of an ended session, as the client that asks knows it.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct EndedConversationV1 {
+    /// `null` starts a new conversation. Never left out: no answer is not
+    /// the choice to start over.
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub(crate) id: Option<String>,
 }
 
 impl HibernateBodyV1 {
     fn activation(&self) -> admission::TargetActivation {
-        if self.wake_after_stop {
+        if self.ended_conversation.is_some() {
+            admission::TargetActivation::WakeEnded
+        } else if self.wake_after_stop {
             admission::TargetActivation::WakeAfterStop {
                 scheduled_work_holds: self.scheduled_work_holds,
                 stop_background_work: self.stop_background_work,
@@ -53,7 +72,7 @@ impl HibernateBodyV1 {
 /// Each way a hibernation can be asked for, with the domain of its attempt's
 /// identity. The way is part of the request's identity: the same attempt sent
 /// another way is a conflict, never a replay of what it did not ask for.
-const HIBERNATION_WAYS: [(admission::TargetActivation, &[u8]); 4] = [
+const HIBERNATION_WAYS: [(admission::TargetActivation, &[u8]); 5] = [
     (
         admission::TargetActivation::Deferred,
         b"dure-agent-runtime-hibernate-attempt/v1\0",
@@ -78,6 +97,10 @@ const HIBERNATION_WAYS: [(admission::TargetActivation, &[u8]); 4] = [
             stop_background_work: true,
         },
         b"dure-agent-runtime-hibernate-wake-after-stop-background-attempt/v1\0",
+    ),
+    (
+        admission::TargetActivation::WakeEnded,
+        b"dure-agent-runtime-hibernate-wake-ended-attempt/v1\0",
     ),
 ];
 
@@ -134,6 +157,12 @@ pub(crate) async fn hibernate_locked(
         || (body.wake_after_stop && body.expected_idle.is_some())
         || (body.scheduled_work_holds && !body.wake_after_stop)
         || (body.stop_background_work && (!body.wake_after_stop || body.scheduled_work_holds))
+        || body.ended_conversation.as_ref().is_some_and(|ended| {
+            !body.wake_after_stop
+                || body.scheduled_work_holds
+                || body.stop_background_work
+                || AgentProviderConversationPlanV1::from_option(ended.id.clone()).is_err()
+        })
         || body.expected_idle.as_ref().is_some_and(|idle| {
             idle.runtime_revision == 0
                 || idle.source_authority.provider_conversation_ref().is_none()
@@ -189,6 +218,9 @@ pub(crate) async fn hibernate_locked(
                 .expected_idle
                 .as_ref()
                 .is_some_and(|idle| existing.intent.source_authority != idle.source_authority)
+            || body.ended_conversation.as_ref().is_some_and(|ended| {
+                existing.intent.provider_conversation_ref.as_option() != ended.id.as_deref()
+            })
         {
             return Err("agent_runtime_transition_idempotency_conflict".into());
         }
@@ -222,7 +254,7 @@ pub(crate) async fn hibernate_locked(
             } => (selection, authority),
             _ => return Err("agent_runtime_hibernate_source_unavailable".into()),
         };
-    if body.stop_background_work
+    if (body.stop_background_work || body.ended_conversation.is_some())
         && !matches!(
             &*authority,
             AgentRuntimeBindingAuthorityV1::NativeCli { .. }
@@ -281,6 +313,7 @@ pub(crate) async fn hibernate_locked(
         idempotency_key,
         &request_replay::fingerprint(&transition_body)?,
         activation,
+        body.ended_conversation.as_ref(),
         &at_rest::AtRest::none(),
     )
     .await?;

@@ -161,6 +161,7 @@ pub(super) async fn apply_marked(
             idempotency_key.clone(),
             &fingerprint,
             activation,
+            None,
             at_rest,
         )
         .await?

@@ -10,6 +10,7 @@
 
 use std::path::PathBuf;
 
+use dure_agent_transcripts::TranscriptLocations;
 use dure_app::{
     AgentRuntimeLaunchSelectionV1, AgentRuntimeTransitionIntentV1, AgentSpawnEffortSelectionV1,
     AgentSpawnModelSelectionV1, ProviderIdV1,
@@ -50,6 +51,50 @@ pub(super) async fn successor_launch_selection(
     .and_then(Result::ok)
     .unwrap_or_default();
     carry_session_settings(&intent.source.provider_id, inherited, observed)
+}
+
+/// Starts a Claude conversation that was never written under its own ID.
+/// Claude names a conversation at its start and writes it with the first
+/// message. Ended before that, `--resume` finds nothing and exits, every time
+/// (#4047). Claude refuses `--session-id` for a conversation it does find, so
+/// a file missed here can't be replaced. A move to another account keeps
+/// `--resume`: there, a missing file means the conversation didn't come along.
+pub(super) async fn start_unwritten_conversation(
+    intent: &AgentRuntimeTransitionIntentV1,
+    provider_home: Option<PathBuf>,
+    arguments: &mut [String],
+) {
+    let (Some(conversation), Some(provider_home)) =
+        (intent.provider_conversation_ref.as_option(), provider_home)
+    else {
+        return;
+    };
+    if intent.source.provider_id.as_str() != "claude" || intent.moves_account() {
+        return;
+    }
+    let Some(flag) = arguments
+        .windows(2)
+        .position(|pair| pair[0] == "--resume" && pair[1] == conversation)
+    else {
+        return;
+    };
+    let conversation = conversation.to_owned();
+    let written = tokio::task::spawn_blocking(move || {
+        // Any account's copy counts, not only this one's.
+        let locations = TranscriptLocations {
+            roots: TranscriptRoots::in_state_directory(&provider_home),
+            home: std::env::var_os("HOME").map(PathBuf::from),
+        };
+        locations.file("claude", &conversation).is_ok()
+            || TranscriptLocations::from_environment()
+                .file("claude", &conversation)
+                .is_ok()
+    })
+    .await
+    .unwrap_or(true);
+    if !written {
+        arguments[flag] = "--session-id".to_owned();
+    }
 }
 
 fn carry_session_settings(
@@ -202,6 +247,27 @@ mod tests {
                 selection(Some("claude-sonnet-5-5"), Some("low"))
             );
         }
+    }
+
+    #[tokio::test]
+    async fn only_a_claude_conversation_never_written_starts_under_its_own_id() {
+        let home = tempfile::tempdir().unwrap();
+        let mut same_account = account_switch("claude", selection(None, None));
+        same_account.target_execution_profile = AgentExecutionProfileV1::ProviderDefault;
+        let mut codex = account_switch("codex", selection(None, None));
+        codex.target_execution_profile = AgentExecutionProfileV1::ProviderDefault;
+        let moved = account_switch("claude", selection(None, None));
+        let flag = async |intent: &AgentRuntimeTransitionIntentV1| {
+            let mut arguments = ["--settings", "{}", "--resume", CONVERSATION].map(str::to_owned);
+            start_unwritten_conversation(intent, Some(home.path().into()), &mut arguments).await;
+            assert_eq!(arguments[3], CONVERSATION);
+            arguments[2].clone()
+        };
+        assert_eq!(flag(&same_account).await, "--session-id");
+        assert_eq!(flag(&moved).await, "--resume");
+        assert_eq!(flag(&codex).await, "--resume");
+        write_claude_turn(home.path(), "claude-sonnet-5-5", "low");
+        assert_eq!(flag(&same_account).await, "--resume");
     }
 
     #[tokio::test]

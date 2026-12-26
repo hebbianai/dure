@@ -1,12 +1,21 @@
 import { agentRuntimeTransitionRoute } from "@/lib/agents/agentRuntimeProfileSwitch";
 import { projectAgentRuntimeTransition } from "@/lib/agents/agentRuntimeStoreProjector";
+import { t } from "@/lib/i18n";
 import {
 	createDureAgentRuntimeClient,
 	type DureAgentRuntimeProjectionInspectResultV1,
 } from "@/lib/ipc/dureAgentRuntime";
 import type { DureAgentRuntimeObservationClient } from "@/lib/ipc/dureAgentRuntimeObservationClient";
+import { dureBackendCapabilityMissing } from "@/lib/ipc/dureBackend";
 import { useStore } from "@/store";
-import { wakeManagedRuntime } from "../../../../cli/lib/managed-runtime-recovery.mjs";
+import {
+	ManagedRuntimeRecoveryIncompleteError,
+	wakeManagedRuntime,
+} from "../../../../cli/lib/managed-runtime-recovery.mjs";
+
+/** What a backend must declare to be told how an ended Session goes on. */
+const ENDED_CONVERSATION =
+	"agent_runtime.hibernate.wake_after_stop.ended_conversation.v1";
 
 type StableRuntime = Extract<
 	DureAgentRuntimeProjectionInspectResultV1,
@@ -46,10 +55,15 @@ export function isClosedManagedSourceLineage(error: unknown): boolean {
  * The backend may run another one for this Agent by now: a second window
  * resumed it, or an earlier try went through after its answer was lost. That
  * one is shown instead, and one in another conversation is left alone.
+ *
+ * `conversationId` is null for an Agent whose person starts it fresh: this
+ * app knows no conversation of it. One the backend knows is started all the
+ * same, never dropped. Where the backend knows none either, it is told which
+ * one the ended Session had, or that there is none (#4047).
  * Returns undefined when this Agent has no backend runtime route. */
 export async function wakeClosedManagedLineage(
 	agentId: string,
-	conversationId: string,
+	conversationId: string | null,
 	failedSessionId: string | undefined,
 	dependencies: ManagedClosedLineageWakeDependencies = defaultDependencies,
 ): Promise<StableRuntime | undefined> {
@@ -64,7 +78,11 @@ export async function wakeClosedManagedLineage(
 	const source = await client.inspect(agentId);
 	if (source.state === "stable") {
 		const observed = source.providerConversationRef;
-		if (observed !== null && observed !== conversationId) {
+		if (
+			observed !== null &&
+			conversationId !== null &&
+			observed !== conversationId
+		) {
 			throw new Error("client_agent_runtime_transition_conflict");
 		}
 		if (
@@ -73,6 +91,27 @@ export async function wakeClosedManagedLineage(
 		) {
 			dependencies.project(agentId, source);
 			return source;
+		}
+		if (observed === null) {
+			const started = await client
+				.hibernate({
+					agentId,
+					expectedSourceRevision: source.selectionRevision,
+					routeAuthority: source.routeAuthority,
+					wakeAfterStop: true,
+					endedConversation: { id: conversationId },
+				})
+				.catch((cause: unknown) => {
+					if (!dureBackendCapabilityMissing(cause, ENDED_CONVERSATION)) {
+						throw cause;
+					}
+					throw new Error(t("terminal.recovery.backendOlder"));
+				});
+			if (started.state !== "stable") {
+				throw new ManagedRuntimeRecoveryIncompleteError("wake", started);
+			}
+			dependencies.project(agentId, started);
+			return started;
 		}
 	}
 	const woken =
@@ -85,7 +124,7 @@ export async function wakeClosedManagedLineage(
 						expectedSourceRevision: selected.selectionRevision,
 						routeAuthority: selected.routeAuthority,
 					}),
-				wake: (dormant) => client.wake(dormant, conversationId),
+				wake: (dormant) => client.wake(dormant, conversationId ?? undefined),
 			},
 		);
 	dependencies.project(agentId, woken);

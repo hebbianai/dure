@@ -138,6 +138,14 @@ const BODY_CAPABILITIES: &[BodyCapability] = &[
         applies: |body| body.get("observeLogins").is_some(),
         capability: "account_recovery.login_observation.v1",
     },
+    // A restart of an agent whose session already ended, on the conversation
+    // the app recorded or on a new one (#4047); an older backend refuses the
+    // field. Before `wakeAfterStop`: the first match wins.
+    BodyCapability {
+        operations: &["agent_runtime.hibernate"],
+        applies: |body| body.get("endedConversation").is_some(),
+        capability: "agent_runtime.hibernate.wake_after_stop.ended_conversation.v1",
+    },
     // A restart that waits for an agent's scheduled tasks, as the automatic
     // "Update agents" run asks; an older backend refuses the field. Before
     // `wakeAfterStop`, which the same body carries: the first match wins.
@@ -1114,6 +1122,18 @@ mod tests {
             ),
             Some("agent_runtime.hibernate.wake_after_stop.stop_background.v1")
         );
+        // Also with `null`, the choice to start a new conversation.
+        for id in [serde_json::json!("conversation-1"), serde_json::Value::Null] {
+            assert_eq!(
+                operation_body_capability(
+                    "agent_runtime.hibernate",
+                    &serde_json::json!({
+                        "agentId": "a", "wakeAfterStop": true, "endedConversation": {"id": id}
+                    })
+                ),
+                Some("agent_runtime.hibernate.wake_after_stop.ended_conversation.v1")
+            );
+        }
     }
 
     #[test]
