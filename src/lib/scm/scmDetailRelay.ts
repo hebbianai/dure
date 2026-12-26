@@ -17,7 +17,8 @@ export interface ScmDetailRequest {
 }
 
 const KEY = "agent-ide-scm-detail";
-/** 창 기동(웹뷰 로드 포함)을 기다려주는 초기 소비 허용 시간. */
+/** How long before a window's page began to load a click still counts as the
+ *  one that opened that window. */
 const FRESH_MS = 10_000;
 
 function publishScmDetail(request: Omit<ScmDetailRequest, "at">) {
@@ -48,10 +49,15 @@ function parse(raw: string | null): ScmDetailRequest | null {
   return null;
 }
 
-/** 창 기동 직후 1회 — 방금(FRESH_MS 안에) 발행된 요청만 소비한다. */
-export function consumeFreshScmDetail(): ScmDetailRequest | null {
+/** Once, when the window is ready: the request of the click that opened this
+ *  window, or of one made while it was loading. A click is measured against the
+ *  moment this window's page began to load, so the time the page then took
+ *  does not count and a slow window still opens with what was clicked. */
+export function consumeFreshScmDetail(
+  pageStartedAt: number = performance.timeOrigin,
+): ScmDetailRequest | null {
   const request = parse(localStorage.getItem(KEY));
-  if (!request || Date.now() - request.at > FRESH_MS) return null;
+  if (!request || pageStartedAt - request.at > FRESH_MS) return null;
   return request;
 }
 
