@@ -8,6 +8,7 @@ import {
 	type AgentRuntimeLaunchExpectation,
 	type AgentRuntimeLaunchFailure,
 	type AgentRuntimeLaunchSelectionUpdateV1,
+	type AgentRuntimeLaunchSwitchOptions,
 	agentRuntimeLaunchFailure,
 	agentRuntimeLaunchRejected,
 } from "@/lib/agents/agentRuntimeLaunchSelection";
@@ -77,14 +78,13 @@ export async function switchAgentLaunchSelection(
 		readonly agentId: string;
 		/** The Agent's backend, where the surface knows it. */
 		readonly backendProfileId?: string;
-		readonly panelId: string;
 		getAgent(): Agent | undefined;
 	},
 	update: AgentRuntimeLaunchSelectionUpdateV1,
 	expected?: AgentRuntimeLaunchExpectation,
-	options?: { readonly inPlace?: boolean },
+	options?: AgentRuntimeLaunchSwitchOptions,
 ): Promise<PaneActionExecution> {
-	const { agentId, backendProfileId, panelId, getAgent } = target;
+	const { agentId, backendProfileId, getAgent } = target;
 	const committed = () =>
 		useStore.getState().agentRuntimeLaunchPresentation[agentId];
 	const ownerKey = () => {
@@ -120,7 +120,6 @@ export async function switchAgentLaunchSelection(
 			{
 				agentId,
 				...(backendProfileId === undefined ? {} : { backendProfileId }),
-				panelId,
 				update,
 				expected,
 				isCurrent,
@@ -150,7 +149,7 @@ export async function switchAgentLaunchSelection(
 					? {
 							...action,
 							switching: false,
-							error: agentRuntimeLaunchFailure(error),
+							error: agentRuntimeLaunchFailure(error, options?.permission),
 						}
 					: undefined,
 			);

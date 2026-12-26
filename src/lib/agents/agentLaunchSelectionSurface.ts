@@ -7,9 +7,10 @@ import { t } from "@/lib/i18n";
 import { isRecord, nonEmptyString } from "@/lib/payloadGuards";
 import { checkForAppUpdatesInSettings } from "@/lib/platform/updater";
 import type { PaneActionExecution } from "@/lib/workspace/pane/paneAction";
-import type {
-	AgentRuntimeLaunchFailure,
-	AgentRuntimeLaunchSelectionView,
+import {
+	type AgentRuntimeLaunchFailure,
+	type AgentRuntimeLaunchSelectionView,
+	permissionsBusyRefusal,
 } from "./agentRuntimeLaunchSelection";
 import {
 	type agentRuntimeSettingActions,
@@ -233,17 +234,25 @@ export function agentLaunchSelectionPresentation({
 }
 
 /** What a pick the owner refused for being busy says: nothing changed, and
- * why. A switch that fails says so through the launch selection itself. */
+ * why. A permission pick says so in its own words, the ones its backend's
+ * refusal has. A switch that fails says so through the launch selection
+ * itself. */
 function busyRefusal(
 	execution: PaneActionExecution,
+	permission = false,
 ): AgentRuntimeLaunchFailure | undefined {
-	return execution.outcome === "refused" &&
-		execution.error.code === PANE_ACTION_BUSY
-		? {
+	if (
+		execution.outcome !== "refused" ||
+		execution.error.code !== PANE_ACTION_BUSY
+	) {
+		return undefined;
+	}
+	return permission
+		? permissionsBusyRefusal()
+		: {
 				detail: t("agents.runtime.busyRefusedDetail"),
 				message: t("agents.runtime.busyRefused"),
-			}
-		: undefined;
+			};
 }
 
 /** Runs a launch-pill command where the launch selection is owned: through
@@ -268,7 +277,10 @@ export function agentLaunchSelectionCommandRunner(
 						: command.field === "effort"
 							? actions["settings.effort"]
 							: actions["settings.permission"];
-				return busyRefusal(await action({ value: command.value }));
+				return busyRefusal(
+					await action({ value: command.value }),
+					command.field === "permissionMode",
+				);
 			}
 			case "apply_pending":
 				return busyRefusal(await actions["settings.applyPending"]());

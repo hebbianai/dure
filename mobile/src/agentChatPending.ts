@@ -193,6 +193,12 @@ export interface ChatRequestAnswer {
 	readonly problem?: AgentChatNotice;
 }
 
+/** Whether a failed turn's message can go again (#4290): not while it is on
+ * its way, nor once it went or its computer can't say whether it did. */
+export function canRetry(sent: ChatRequestAnswer | undefined): boolean {
+	return !sent || (sent.state === "failed" && sent.problem?.key !== "agentChat.uncertain");
+}
+
 /** What became of an answer sent to a chat-owned agent. */
 export type AgentChatAnswerOutcome =
 	| { readonly state: "done" }

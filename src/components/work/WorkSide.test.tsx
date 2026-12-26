@@ -21,6 +21,7 @@ import {
 	type DureAgentRuntimeTransitionResultV1,
 } from "@/lib/ipc/dureAgentRuntime";
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
+import type { AgentRuntimeAtRestV1 } from "@/lib/agents/agentRuntimeAtRestTypes";
 import type { WorkClaimListResultV1 } from "@/lib/ipc/dureWorkClaims";
 import type { GitHubIssueSummary } from "@/lib/ipc/github";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
@@ -35,7 +36,6 @@ import { openSelect } from "@/test/select";
 import type {
 	Agent,
 	AgentRuntimeBindingV1,
-	DeferredCredentialSwitchIntentV1,
 	Project,
 } from "@/types";
 import { chooseFromSideMore, sideMore } from "@/test/workSideMore";
@@ -67,6 +67,7 @@ const mocks = vi.hoisted(() => ({
 	transitionAgentRuntime: vi.fn<
 		(request: unknown) => Promise<DureAgentRuntimeTransitionResultV1>
 	>(),
+	transitionAgentRuntimeAtRest: vi.fn<(request: unknown) => Promise<unknown>>(),
 	openAgentUpdate: vi.fn(),
 	olderAgents: [] as { agentId: string }[],
 	accountSwitcher: vi.fn(),
@@ -129,6 +130,8 @@ vi.mock("@/lib/agents/agentRuntimeTransitionAction", async (importOriginal) => {
 		...actual,
 		transitionAgentRuntime: (request: unknown) =>
 			mocks.transitionAgentRuntime(request),
+		transitionAgentRuntimeAtRest: (request: unknown) =>
+			mocks.transitionAgentRuntimeAtRest(request),
 	};
 });
 
@@ -332,6 +335,7 @@ describe("WorkSide right panel", () => {
 		mocks.revealAgent.mockReset();
 		mocks.openAgentSessionWindow.mockReset();
 		mocks.transitionAgentRuntime.mockReset();
+	mocks.transitionAgentRuntimeAtRest.mockReset();
 		mocks.openAgentUpdate.mockReset();
 		mocks.olderAgents = [];
 		mocks.accountSwitcher.mockReset();
@@ -738,12 +742,19 @@ describe("WorkSide right panel", () => {
 
 	it.each([
 		["a scheduled switch", {}, "agents.runtime.switchesWhenIdle"],
-		["one that failed", { lastError: "x" }, "agents.runtime.scheduledSwitchFailedStatus"],
-	])("says %s on a line under the row, never in it", async (_, pending, key) => {
+		["one that failed", { cause: "x" }, "agents.runtime.scheduledSwitchFailedStatus"],
+	])("says %s on a line under the row, never in it", async (_, ended, key) => {
 		const managed: Agent = {
 			...agentA,
 			runtimeBinding: managedBindingFixture({ sessionId: agentA.sessionId }),
-			pendingChatHandover: pending as unknown as Agent["pendingChatHandover"],
+			atRest: {
+				changeId: "change-1",
+				askedRevision: 7,
+				choice: { interactionProfile: "structured_protocol" },
+				askedAtMs: 1,
+				deadlineMs: 2,
+				...ended,
+			},
 		};
 		useStore.setState({ agents: [managed, agentB] });
 		useWorkSideStore.getState().openTab(directRow(managed).key, "work");
@@ -983,8 +994,8 @@ describe("WorkSide right panel", () => {
 		).toBeTruthy();
 		expect(sessionWithCard.getAttribute("data-hide-request-cards")).toBe("true");
 
-		// 3) Signed-out on a structured Chat agent reveals its pane (where Sign in lives)
-		// rather than opening a read-only side view.
+		// 3) Signed-out on a structured Chat agent opens its sign-in beside the
+		// conversation (#4173), rather than its pane or a read-only side view.
 		cleanup();
 		const chatAgent: Agent = {
 			...agentA,
@@ -1011,7 +1022,8 @@ describe("WorkSide right panel", () => {
 			.closest("button") as HTMLButtonElement;
 		expect(signInButton).toBeTruthy();
 		fireEvent.click(signInButton);
-		expect(mocks.revealAgent).toHaveBeenCalledWith(chatAgent.id);
+		expect(document.querySelector("[data-slot=work-sign-in]")).not.toBeNull();
+		expect(mocks.revealAgent).not.toHaveBeenCalled();
 		expect(
 			screen.queryByRole("complementary", { name: t("work.side.label") }),
 		).toBeNull();
@@ -1264,35 +1276,25 @@ describe("WorkSide right panel", () => {
 				sessionId: agentA.sessionId,
 			}),
 		};
-		const kept: DeferredCredentialSwitchIntentV1 = {
-			schemaVersion: 1,
-			requestId: "kept-1",
-			sourceSessionId: agentA.sessionId,
-			sourceWorkspaceId: "workspace-1",
-			sourceConversationId: "conversation-a",
-			sourceCredentialId: null,
-			sourceCreateIdempotencyKey: "create-1",
-			sourceCredentialGeneration: null,
-			sourceTerminalEpoch: "terminal-1",
-			sourceSelectionRevision: 1,
-			baselineRuntimeRevision: "2",
-			baselineTurnCompletedCount: "0",
-			panelId: `agent:${agentA.id}`,
-			requestedAtMs: 1,
-			targetCredentialId: null,
-			targetCredentialDirectory: null,
-			targetLaunchSelection: {
-				model: null,
-				effort: "high",
-				permissionMode: "default",
-			},
+		// What the agent's backend keeps for its rest, as its record shows it.
+		const kept: AgentRuntimeAtRestV1 = {
+			changeId: "kept-1",
+			askedRevision: 1,
+			choice: { model: { id: null } },
+			askedAtMs: 1,
+			deadlineMs: 2,
 		};
-		const keep = (pendingCredentialSwitch?: DeferredCredentialSwitchIntentV1) =>
+		const keep = (atRest?: AgentRuntimeAtRestV1) =>
 			useStore.setState((state) => ({
 				agents: state.agents.map((agent) =>
-					agent.id === agentA.id ? { ...agent, pendingCredentialSwitch } : agent,
+					agent.id === agentA.id ? { ...agent, atRest } : agent,
 				),
 			}));
+		// Taking the settings out is one request to that backend.
+		mocks.transitionAgentRuntimeAtRest.mockImplementation(async () => {
+			keep();
+			return { kind: "applied", result: {} };
+		});
 		useStore.setState({
 			agents: [working, agentB],
 			agentRuntimeLaunchPresentation: {
@@ -1308,8 +1310,8 @@ describe("WorkSide right panel", () => {
 				},
 			},
 		});
-		// The shared change answers a working agent by keeping the choice on the
-		// store's agent; nothing is refused.
+		// The shared change answers a working agent with the choice its backend
+		// keeps, on the store's agent; nothing is refused.
 		mocks.updateLaunch.mockImplementation(async () => {
 			keep(kept);
 			return {};
@@ -1348,6 +1350,7 @@ describe("WorkSide right panel", () => {
 		expect(model().getAttribute("title")).toBe(
 			t("agents.runtime.settingsPending"),
 		);
+		expect(model().className).toContain("text-status-warn");
 		const effortLabel = t("agents.chat.effortLabel");
 		expect(
 			within(aside)
@@ -1362,18 +1365,136 @@ describe("WorkSide right panel", () => {
 		// The row stays open to a newer choice.
 		expect((model() as HTMLButtonElement).disabled).toBe(false);
 
-		// One that could not be applied says so, and can still be cancelled.
-		keep({ ...kept, lastError: "source_terminal_epoch_changed" });
+		// One that could not be applied says why under the rows, and offers
+		// the pane's two acts for it in the pane's words.
+		const endedChange = { ...kept, cause: "deadline_passed" };
+		const keptLine = () =>
+			aside.querySelector('[data-slot="work-side-about-kept"]') as HTMLElement;
+		keep(endedChange);
 		expect(
 			(await within(aside).findByRole("alert")).textContent,
-		).toBe(t("agents.runtime.pendingSettingsFailed"));
-		// An account switch that waits alone is the account row's to show.
-		keep({
-			...kept,
-			targetLaunchSelection: undefined,
-			targetCredentialId: "account-b",
-			targetCredentialDirectory: "/account-b",
+		).toBe(
+			t("agents.runtime.pendingSettingsFailed", {
+				error: t("agents.runtime.waitRanOut"),
+			}),
+		);
+		// The row still names the choice, and no longer says that it waits.
+		expect(model().textContent).toContain(keptModel);
+		expect(model().getAttribute("title")).toBe(`${modelLabel}: ${keptModel}`);
+		expect(model().className).not.toContain("text-status-warn");
+		expect(
+			within(keptLine()).queryByRole("button", {
+				name: t("agents.runtime.cancelPendingSettings"),
+			}),
+		).toBeNull();
+		// Applying it now is the request that interrupts: it asks for no wait.
+		// The act says what interrupting costs, as the pane's menu does.
+		const applyNow = () =>
+			within(keptLine()).getByRole("button", {
+				name: t("agents.runtime.applySettingsNow"),
+			});
+		const keepCurrent = () =>
+			within(keptLine()).getByRole("button", {
+				name: t("agents.runtime.keepCurrentSettings"),
+			});
+		fireEvent.pointerEnter(applyNow());
+		fireEvent.pointerMove(applyNow(), { pointerType: "mouse" });
+		expect((await screen.findByRole("tooltip")).textContent).toBe(
+			t("agents.runtime.discardSourceDescription"),
+		);
+		fireEvent.pointerLeave(applyNow());
+		let finish = () => {};
+		mocks.transitionAgentRuntimeAtRest.mockImplementationOnce(
+			() =>
+				new Promise((resolve) => {
+					finish = () => resolve({ kind: "applied", result: {} });
+				}),
+		);
+		fireEvent.click(applyNow());
+		await waitFor(() => {
+			expect(
+				mocks.transitionAgentRuntimeAtRest,
+			).toHaveBeenCalledExactlyOnceWith({
+				agentId: agentA.id,
+				backendProfileId: "local",
+				edit: {},
+				now: true,
+			});
 		});
+		// While it runs neither act takes another click: nothing is asked twice.
+		// The one with a tooltip stays reachable for it and refuses the click.
+		expect(applyNow().getAttribute("aria-disabled")).toBe("true");
+		expect(keepCurrent().hasAttribute("disabled")).toBe(true);
+		fireEvent.click(applyNow());
+		fireEvent.click(keepCurrent());
+		expect(mocks.transitionAgentRuntimeAtRest).toHaveBeenCalledTimes(1);
+		await act(async () => {
+			finish();
+		});
+		await waitFor(() =>
+			expect(keepCurrent().hasAttribute("disabled")).toBe(false),
+		);
+		mocks.transitionAgentRuntimeAtRest.mockClear();
+		// Keeping the current settings removes what is left of the change.
+		// Only the panel's own lock holds the acts then. A refusal is said
+		// under the rows, in place of an older failure of another act.
+		keep(endedChange);
+		mocks.stopAndKeepAgent.mockRejectedValueOnce(new Error("stop refused"));
+		fireEvent.click(
+			within(aside).getByRole("button", { name: t("work.side.about.stop") }),
+		);
+		fireEvent.click(
+			within(within(aside).getByRole("alertdialog")).getByRole("button", {
+				name: t("work.side.about.stop"),
+			}),
+		);
+		expect(await within(aside).findByText("stop refused")).toBeTruthy();
+		let refuse = () => {};
+		mocks.transitionAgentRuntimeAtRest.mockImplementationOnce(
+			() =>
+				new Promise((_, reject) => {
+					refuse = () => reject(new Error("backend unreachable"));
+				}),
+		);
+		fireEvent.click(keepCurrent());
+		await waitFor(() => {
+			expect(
+				mocks.transitionAgentRuntimeAtRest,
+			).toHaveBeenCalledExactlyOnceWith({
+				agentId: agentA.id,
+				backendProfileId: "local",
+				edit: { settings: "drop" },
+			});
+		});
+		expect(within(aside).queryByText("stop refused")).toBeNull();
+		expect(keepCurrent().hasAttribute("disabled")).toBe(true);
+		expect(applyNow().getAttribute("aria-disabled")).toBe("true");
+		fireEvent.click(keepCurrent());
+		expect(mocks.transitionAgentRuntimeAtRest).toHaveBeenCalledTimes(1);
+		await act(async () => {
+			refuse();
+		});
+		expect(
+			await within(aside).findByText(t("agents.runtime.pickFailed")),
+		).toBeTruthy();
+		await waitFor(() =>
+			expect(keepCurrent().hasAttribute("disabled")).toBe(false),
+		);
+		mocks.transitionAgentRuntimeAtRest.mockClear();
+		// Asked again, it goes through.
+		fireEvent.click(keepCurrent());
+		await waitFor(() => {
+			expect(
+				mocks.transitionAgentRuntimeAtRest,
+			).toHaveBeenCalledExactlyOnceWith({
+				agentId: agentA.id,
+				backendProfileId: "local",
+				edit: { settings: "drop" },
+			});
+		});
+		mocks.transitionAgentRuntimeAtRest.mockClear();
+		// An account switch that waits alone is the account row's to show.
+		keep({ ...kept, choice: { account: { id: "account-b" } } });
 		await waitFor(() => {
 			expect(
 				aside.querySelector('[data-slot="work-side-about-kept"]'),
@@ -1400,9 +1521,14 @@ describe("WorkSide right panel", () => {
 				within(aside).queryByText(t("agents.runtime.settingsPending")),
 			).toBeNull();
 		});
+		expect(mocks.transitionAgentRuntimeAtRest).toHaveBeenCalledExactlyOnceWith({
+			agentId: agentA.id,
+			backendProfileId: "local",
+			edit: { settings: "drop" },
+		});
 		expect(
 			useStore.getState().agents.find((agent) => agent.id === agentA.id)
-				?.pendingCredentialSwitch,
+				?.atRest,
 		).toBeUndefined();
 		expect(model().textContent).toContain("Opus 4.6");
 		expect(model().getAttribute("title")).toBe(`${modelLabel}: Opus 4.6`);

@@ -47,6 +47,8 @@ vi.mock("@/lib/agents/agentRuntimeStoreProjector", () => ({
 }));
 vi.mock("@/lib/agents/agentRuntimeTransitionAction", () => ({
 	transitionAgentRuntime: f.transition,
+}));
+vi.mock("@/lib/agents/agentRuntimeActionObservation", () => ({
 	observeAgentRuntimeAction: async (
 		_id: string,
 		observe: (value: string) => void,

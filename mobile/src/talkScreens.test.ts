@@ -277,13 +277,9 @@ describe("a conversation with an agent, from home to the answer", () => {
 				expect.objectContaining({ session: expect.objectContaining({ session_id: "replacement" }) }));
 		});
 
-		it("polls only while a wait is present and the app is visible", async () => {
-			const kept = await opened(session, false);
+		it("reads the listing at Work's pace while it is open and the app is visible", async () => {
+			await opened(session, false);
 			const before = reads();
-			await vi.advanceTimersByTimeAsync(2_000);
-			expect(reads()).toBe(before);
-			Object.assign(kept.messages[0], { notDelivered: waiting });
-			kept.notify!("changed");
 			await vi.advanceTimersByTimeAsync(2_000);
 			expect(reads()).toBe(before + 1);
 			window.dispatchEvent(new Event("pagehide"));
@@ -292,11 +288,18 @@ describe("a conversation with an agent, from home to the answer", () => {
 			window.dispatchEvent(new Event("pageshow"));
 			await vi.advanceTimersByTimeAsync(2_000);
 			expect(reads()).toBe(before + 2);
-			Object.assign(kept.messages[0], { notDelivered: [] });
-			kept.notify!("changed");
-			await vi.advanceTimersByTimeAsync(4_000);
-			expect(button()).toBeNull();
-			expect(reads()).toBe(before + 2);
+			root.querySelector<HTMLButtonElement>(".talk .list-back, .session__header .list-back")!.click();
+			await vi.advanceTimersByTimeAsync(0);
+			expect(root.querySelector(".workspace--drawer")).not.toBeNull();
+		});
+
+		it("shows what its agent asks next, though it was opened at rest with the person's message newest (#4290)", async () => {
+			const kept = await opened(session, false);
+			expect(root.querySelector(".talk .talk__asks button")).toBeNull();
+			await vi.advanceTimersByTimeAsync(10_000);
+			kept.session = { ...session, presentation: { ...session.presentation, displayState: "blocked" } };
+			await vi.advanceTimersByTimeAsync(2_000);
+			expect(root.querySelector(".talk .talk__asks button")).not.toBeNull();
 		});
 
 		it.each(["blocked", "input"])("refreshes the %s card without a waiting message until the card goes", async (displayState) => {
@@ -313,7 +316,6 @@ describe("a conversation with an agent, from home to the answer", () => {
 			kept.session = session;
 			await vi.advanceTimersByTimeAsync(2_000);
 			expect(card()).toBeNull();
-			await vi.advanceTimersByTimeAsync(4_000);
 			expect(reads()).toBe(before + 1);
 		});
 	});

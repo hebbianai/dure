@@ -107,8 +107,8 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   "native-conversation-launch": {
     page: "scripts/qa/native-conversation-launch.fixture.html",
     viewport: { width: 900, height: 640 },
-    scenes: ["terminal", "empty", "few", "many", "narrow", "pending", "pending-narrow", "work", "work-pending", "work-elsewhere", "work-busy", "refused", "refused-narrow", "terminal-refused-busy", "work-refused-busy", "menu", "background", "scheduled", "work-background"],
-    about: "A terminal agent's pane seen as Chat, and the agent in the Work view: toolbar, Conversation and composer with the launch pills, or the way to its pane, locked while the pane is busy, a pick it refused, the model menu saying a pick restarts the agent, and a turn that ended with a shell or a scheduled prompt left",
+    scenes: ["terminal", "empty", "few", "many", "narrow", "pending", "pending-narrow", "work", "work-pending", "work-elsewhere", "work-busy", "refused", "refused-narrow", "terminal-refused-busy", "work-refused-busy", "menu", "background", "scheduled", "work-background", "pending-ended", "pending-ended-menu", "chat-waits", "chat-scheduled", "chat-scheduled-menu", "chat-ended", "chat-ended-menu"],
+    about: "A terminal agent's pane seen as Chat, and the agent in the Work view: toolbar, Conversation and composer with the launch pills, or the way to its pane, locked while the pane is busy, a pick it refused, the model menu saying a pick restarts the agent, a turn that ended with a shell or a scheduled prompt left, a pick that ended without applying, and a move into Chat that waits for the turn or for scheduled prompts, or ended without applying",
   },
   "pane-toolbar-responsive": {
     page: "scripts/qa/pane-toolbar-responsive.fixture.html",
