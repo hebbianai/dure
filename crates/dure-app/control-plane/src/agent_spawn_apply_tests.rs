@@ -157,6 +157,7 @@ struct FixtureStructuredLauncher {
     provider_id: ProviderIdV1,
     launch_calls: Arc<AtomicUsize>,
     prompt_calls: Arc<AtomicUsize>,
+    prompt_state: AgentTurnEffectStateV1,
     launch_requests: Arc<Mutex<Vec<StructuredAgentLaunchRequest>>>,
 }
 
@@ -166,6 +167,7 @@ impl FixtureStructuredLauncher {
             provider_id: ProviderIdV1::new(provider_id).unwrap(),
             launch_calls: Arc::new(AtomicUsize::new(0)),
             prompt_calls: Arc::new(AtomicUsize::new(0)),
+            prompt_state: AgentTurnEffectStateV1::Accepted,
             launch_requests: Arc::new(Mutex::new(Vec::new())),
         }
     }
@@ -209,6 +211,7 @@ impl StructuredAgentSessionLauncher for FixtureStructuredLauncher {
 
     fn start_turn(&self, request: StructuredAgentPromptRequest) -> StructuredPromptFuture<'_> {
         let calls = Arc::clone(&self.prompt_calls);
+        let state = self.prompt_state.clone();
         Box::pin(async move {
             calls.fetch_add(1, Ordering::SeqCst);
             let timeline_epoch = request.binding.timeline_epoch.clone();
@@ -222,7 +225,7 @@ impl StructuredAgentSessionLauncher for FixtureStructuredLauncher {
                     input: request.input,
                     requested_at_ms: request.requested_at_ms,
                 },
-                state: AgentTurnEffectStateV1::Accepted,
+                state,
                 provider_receipt: None,
                 timeline_cursor: AgentTimelineCursorV1 {
                     epoch: timeline_epoch,
@@ -760,10 +763,31 @@ async fn recent_cloud_runs_are_unique_latest_first_and_scoped_to_the_exact_login
     );
 }
 
+#[tokio::test]
+async fn codex_an_unconfirmed_first_prompt_keeps_its_prepared_spawn_stage() {
+    let root = tempfile::tempdir().unwrap();
+    let store = SqliteDomainStore::open(root.path().join("application-state.sqlite3"))
+        .await
+        .unwrap();
+    let run = apply_codex_prompt(&store, request(), 1, AgentTurnEffectStateV1::Uncertain).await;
+    assert_eq!(run.state, AgentSpawnJournalStateV1::InspectBeforeRetry);
+}
+
 async fn apply_codex(
     store: &SqliteDomainStore,
     intent: AgentSpawnPreviewIntentV1,
     at: i64,
+) -> AgentSpawnJournalReceiptV1 {
+    let succeeded = apply_codex_prompt(store, intent, at, AgentTurnEffectStateV1::Accepted).await;
+    assert_eq!(succeeded.state, AgentSpawnJournalStateV1::Succeeded);
+    succeeded
+}
+
+async fn apply_codex_prompt(
+    store: &SqliteDomainStore,
+    intent: AgentSpawnPreviewIntentV1,
+    at: i64,
+    state: AgentTurnEffectStateV1,
 ) -> AgentSpawnJournalReceiptV1 {
     let providers = crate::provider_extension::test_codex_structured_agent_provider_registry();
     let planned = agent_spawn_api::preview(
@@ -782,7 +806,8 @@ async fn apply_codex(
         AgentSpawnLaunchPlanV1::StructuredProtocol
     ));
     let body = apply_body(&planned, "private prompt");
-    let launcher = FixtureStructuredLauncher::for_provider("codex");
+    let mut launcher = FixtureStructuredLauncher::for_provider("codex");
+    launcher.prompt_state = state;
     let execution = AgentSpawnExecution {
         start_cause: Some(dure_app::AgentStartCauseV1::Request),
         project_root: PathBuf::from("/fixture/project"),
@@ -805,7 +830,6 @@ async fn apply_codex(
     .await
     .unwrap();
 
-    assert_eq!(succeeded.state, AgentSpawnJournalStateV1::Succeeded);
     assert_eq!(launcher.launch_calls.load(Ordering::SeqCst), 1);
     assert_eq!(launcher.prompt_calls.load(Ordering::SeqCst), 1);
     let binding = structured_binding(&succeeded).unwrap();

@@ -52,7 +52,9 @@ where
                     Ok(response)
                 }
                 Err(error) => {
-                    self.active_turn.lock().await.take();
+                    if error.code != "request_timeout" {
+                        self.active_turn.lock().await.take();
+                    }
                     Err(provider_client_error(error))
                 }
             }
@@ -154,6 +156,10 @@ where
                 .respond_with_delivery(id.clone(), Ok(result.clone()), Some(delivered))
                 .await
             {
+                if error.code == "response_timeout" {
+                    confirmation_guard.disarm();
+                    return Err(provider_client_error(error));
+                }
                 let mut routes = self.pending_routes.lock().await;
                 if routes.get(&provider_key).is_some_and(|route| {
                     route
@@ -176,34 +182,13 @@ where
                     "Codex request confirmation was interrupted",
                 )),
                 Err(_) => {
-                    let claimed = {
-                        let mut routes = self.pending_routes.lock().await;
-                        if routes.get(&provider_key).is_some_and(|route| {
-                            route.answer.as_ref().is_some_and(|answer| {
-                                answer.idempotency_key == intent.idempotency_key
-                            })
-                        }) {
-                            routes.remove(&provider_key);
-                            true
-                        } else {
-                            false
-                        }
-                    };
-                    if claimed {
-                        self.client.disconnect();
-                        Err(AgentProviderCommandErrorV1::new(
-                            "answer_unconfirmed",
-                            "Codex did not confirm that the request is no longer pending",
-                        ))
-                    } else {
-                        confirmation_guard.disarm();
-                        confirmation.await.map(|()| result).map_err(|_| {
-                            AgentProviderCommandErrorV1::new(
-                                "answer_unconfirmed",
-                                "Codex request confirmation was interrupted",
-                            )
-                        })
-                    }
+                    // The route still owns the answer. A later serverRequest/resolved
+                    // can confirm it and must not race a second submission.
+                    confirmation_guard.disarm();
+                    Err(AgentProviderCommandErrorV1::new(
+                        "request_timeout",
+                        "Codex did not confirm that the request is no longer pending",
+                    ))
                 }
             }
         })

@@ -12,7 +12,7 @@ use crate::timeline_bridge_test_support::{
     session_starts, told_activity, told_failure, turn_boundaries, turn_ends,
 };
 
-const SESSION: &str = "f4be7e67-9d77-492b-9f6e-a0bc4bf968a1";
+pub(crate) const SESSION: &str = "f4be7e67-9d77-492b-9f6e-a0bc4bf968a1";
 
 /// What the managed Pi driver answers for one session, whose conversation is
 /// one branch.
@@ -30,6 +30,7 @@ struct FakeSession {
     /// Whether Pi takes a request for its models and never answers it. Half a
     /// minute then passes at once.
     hides_models: bool,
+    slow_prompt: bool,
 }
 
 impl FakeSession {
@@ -109,7 +110,7 @@ impl FakeSession {
     }
 }
 
-struct FakePi {
+pub(crate) struct FakePi {
     session: Arc<StdMutex<FakeSession>>,
     server: tokio::task::JoinHandle<()>,
 }
@@ -122,6 +123,7 @@ impl FakePi {
             async move {
                 let (stream, _) = listener.accept().await.unwrap();
                 let mut socket = accept_async(stream).await.unwrap();
+                let mut held_prompt = None;
                 while let Some(Ok(Message::Text(source))) = socket.next().await {
                     let request: Value = serde_json::from_str(&source).unwrap();
                     if request["method"] == "get_available_models"
@@ -139,10 +141,34 @@ impl FakePi {
                             reply["error"] = json!({"code": -32000, "message": message});
                         }
                     }
-                    socket
-                        .send(Message::Text(reply.to_string().into()))
-                        .await
-                        .unwrap();
+                    let changed = || {
+                        Message::Text(
+                            json!({"method": "pi/changed", "params": {}})
+                                .to_string()
+                                .into(),
+                        )
+                    };
+                    let reply = Message::Text(reply.to_string().into());
+                    if request["method"] == "prompt" && session.lock().unwrap().slow_prompt {
+                        assert!(held_prompt.replace(reply).is_none());
+                        socket.send(changed()).await.unwrap();
+                        continue;
+                    }
+                    if let Some(prompt) = held_prompt.take() {
+                        assert_eq!(request["method"], "get_state");
+                        // Both waits are live, and no store operation is waiting on the clock.
+                        crate::timeline_bridge_test_support::advance_seconds(31).await;
+                        socket.send(prompt).await.unwrap();
+                        socket.send(reply).await.unwrap();
+                        {
+                            let mut state = session.lock().unwrap();
+                            state.answer("stop");
+                            state.running = false;
+                        }
+                        socket.send(changed()).await.unwrap();
+                    } else {
+                        socket.send(reply).await.unwrap();
+                    }
                 }
             }
         });
@@ -152,6 +178,16 @@ impl FakePi {
     fn session(&self) -> std::sync::MutexGuard<'_, FakeSession> {
         self.session.lock().unwrap()
     }
+}
+
+/// Pi takes the prompt, then answers both it and the first event read late.
+pub(crate) fn slow_pi(endpoint: &Path, cwd: &Path) -> FakePi {
+    let transcript = cwd.join("session.jsonl");
+    let header = json!({"type": "session", "id": SESSION, "cwd": cwd});
+    std::fs::write(&transcript, format!("{header}\n")).unwrap();
+    let pi = FakePi::start(UnixListener::bind(endpoint).unwrap(), transcript);
+    pi.session().slow_prompt = true;
+    pi
 }
 
 impl Drop for FakePi {

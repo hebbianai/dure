@@ -11,11 +11,11 @@ use crate::timeline_bridge_test_support::{
     told_activity, told_failure, turn_boundaries, turn_ends,
 };
 
-const SESSION: &str = "ses_history";
+pub(crate) const SESSION: &str = "ses_history";
 
 /// An OpenCode server that pages its session's messages newest first, at
 /// most `page_size` messages per page, and records each request it answered.
-struct FakeOpenCode {
+pub(crate) struct FakeOpenCode {
     messages: Arc<StdMutex<Vec<SerializedMessage>>>,
     requests: Arc<StdMutex<Vec<String>>>,
     /// The session's `type` in `/session/status`; `idle` until a test sets it.
@@ -26,6 +26,14 @@ struct FakeOpenCode {
 
 impl FakeOpenCode {
     async fn start(messages: Vec<Value>, page_size: usize) -> Self {
+        Self::serve(messages, page_size, None).await
+    }
+
+    async fn serve(
+        messages: Vec<Value>,
+        page_size: usize,
+        cwd: Option<std::path::PathBuf>,
+    ) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let messages = Arc::new(StdMutex::new(serialized(messages)));
@@ -36,6 +44,8 @@ impl FakeOpenCode {
             let requests = Arc::clone(&requests);
             let status = Arc::clone(&status);
             async move {
+                let mut events = None;
+                let mut held_prompt = None;
                 loop {
                     let (mut socket, _) = listener.accept().await.unwrap();
                     let mut head = Vec::new();
@@ -47,7 +57,54 @@ impl FakeOpenCode {
                     }
                     let head = String::from_utf8(head).unwrap();
                     let target = head.split(' ').nth(1).unwrap().to_owned();
-                    let (code, headers, body) = if target == "/session/status" {
+                    let (code, headers, body) = if target == "/global/health" {
+                        (
+                            200,
+                            String::new(),
+                            json!({"healthy":true,"version":"fixture"}).to_string(),
+                        )
+                    } else if target == format!("/session/{SESSION}") {
+                        (
+                            200,
+                            String::new(),
+                            json!({"id":SESSION,"directory":cwd}).to_string(),
+                        )
+                    } else if target == "/event" {
+                        socket
+                            .write_all(
+                                b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n",
+                            )
+                            .await
+                            .unwrap();
+                        assert!(events.replace(socket).is_none());
+                        continue;
+                    } else if target.ends_with("/prompt_async") {
+                        messages
+                            .lock()
+                            .unwrap()
+                            .extend(serialized(sent_by_dure(turn(1, false))));
+                        assert!(held_prompt.replace(socket).is_none());
+                        let (user, _) = dure_turn();
+                        for id in ["msg_slow", &user, "msg_answer0001"] {
+                            let frame = format!("data: {}\n\n", changed(id));
+                            events
+                                .as_mut()
+                                .unwrap()
+                                .write_all(frame.as_bytes())
+                                .await
+                                .unwrap();
+                        }
+                        continue;
+                    } else if target.ends_with("/message/msg_slow") {
+                        // Let the prompt and the event read expire together.
+                        crate::timeline_bridge_test_support::advance_seconds(31).await;
+                        let _ = held_prompt
+                            .take()
+                            .unwrap()
+                            .write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+                            .await;
+                        (404, String::new(), "null".into())
+                    } else if target == "/session/status" {
                         let status = *status.lock().unwrap();
                         (
                             200,
@@ -89,6 +146,23 @@ impl FakeOpenCode {
             })
             .collect()
     }
+}
+
+/// OpenCode accepts the prompt, but its HTTP answer and the first event read are late.
+pub(crate) async fn slow_opencode(endpoint: &Path, cwd: &Path) -> FakeOpenCode {
+    let server = FakeOpenCode::serve(Vec::new(), 100, Some(cwd.to_owned())).await;
+    let driver = tokio::net::UnixListener::bind(endpoint).unwrap();
+    let receipt = serde_json::to_vec(&crate::opencode_connection_driver::OpenCodeEndpoint {
+        version: 1,
+        port: server.port,
+        password: "fixture-only".into(),
+    })
+    .unwrap();
+    tokio::spawn(async move {
+        let (mut stream, _) = driver.accept().await.unwrap();
+        stream.write_all(&receipt).await.unwrap();
+    });
+    server
 }
 
 impl Drop for FakeOpenCode {

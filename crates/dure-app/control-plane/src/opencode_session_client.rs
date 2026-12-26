@@ -66,9 +66,18 @@ impl SessionId {
 pub(crate) enum Error {
     Identity,
     Protocol,
+    Timeout,
     Unavailable,
     Rejected(u16),
     Limit,
+}
+
+fn request_error(error: reqwest::Error) -> Error {
+    if error.is_timeout() && !error.is_connect() {
+        Error::Timeout
+    } else {
+        Error::Unavailable
+    }
 }
 
 /// The address and password come only from the exact managed process receipt.
@@ -159,7 +168,7 @@ impl OpenCodeSessionClient {
         if let Some(body) = body {
             request = request.json(&body);
         }
-        let response = request.send().await.map_err(|_| Error::Unavailable)?;
+        let response = request.send().await.map_err(request_error)?;
         read_json_sized(response, bound)
             .await
             .map(|(value, _)| value)
@@ -363,7 +372,7 @@ impl OpenCodeSessionClient {
             .timeout(self.patience.request_timeout())
             .send()
             .await
-            .map_err(|_| Error::Unavailable)?;
+            .map_err(request_error)?;
         let next = response
             .headers()
             .get("x-next-cursor")
@@ -880,7 +889,7 @@ async fn read_json_sized(mut response: Response, bound: usize) -> Result<(Value,
     }
     let mut kept = KeptJson::default();
     let mut bytes = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(|_| Error::Unavailable)? {
+    while let Some(chunk) = response.chunk().await.map_err(request_error)? {
         kept.keep(&chunk, &mut bytes);
         if bytes.len() > bound {
             return Err(Error::Limit);

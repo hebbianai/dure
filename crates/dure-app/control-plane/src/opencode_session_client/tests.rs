@@ -263,7 +263,7 @@ async fn the_list_of_models_never_gets_longer() {
         while matches!(socket.read(&mut request).await, Ok(size) if size > 0) {}
     });
 
-    assert_eq!(client.catalog().await, Err(Error::Unavailable));
+    assert_eq!(client.catalog().await, Err(Error::Timeout));
 
     let waited = asked.elapsed().as_secs();
     assert!((30..40).contains(&waited), "{waited}");

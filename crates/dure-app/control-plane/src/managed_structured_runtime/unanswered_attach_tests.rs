@@ -4,8 +4,13 @@
 //! provider is gone: it may be in the middle of a turn, and that connection
 //! has already taken the words of it that the driver kept.
 
-use super::left_login_tests::{FailedLogin, Fixture, HANDSHAKE, fixture};
+use super::left_login_tests::{FailedLogin, Fixture, HANDSHAKE, fixture, provider_fixture};
 use super::*;
+use crate::managed_structured_runtime::conformance_support::{
+    bridge, page, turn_intent, wait_completed,
+};
+use crate::timeline_bridge_test_support::advance_seconds;
+use dure_app::AgentTurnEffectStateV1;
 
 /// Longer than a request usually waits for its answer.
 const PAST_A_REQUEST: Duration = Duration::from_secs(31);
@@ -155,4 +160,182 @@ async fn a_running_provider_that_never_takes_the_connection_is_replaced() {
 #[tokio::test]
 async fn a_running_provider_that_never_lists_its_turns_is_replaced() {
     assert_no_answer_replaces("thread/turns/list").await;
+}
+
+async fn attached(fixture: &Fixture) -> AgentInteractionBindingV1 {
+    let binding = fixture
+        .manager
+        .attach_existing_runtime(&fixture.selection, &fixture.binding)
+        .await
+        .unwrap();
+    assert!(connected(fixture).await);
+    advance_seconds(120).await;
+    binding
+}
+
+async fn late_prompt(fixture: &Fixture) {
+    let binding = attached(fixture).await;
+    let manager = &fixture.manager;
+    let service = &manager.conversation_service;
+    let original = bridge(manager, &binding).await;
+    let commands = manager.runtime_registry.resolve(&binding).unwrap();
+    let intent = turn_intent(&binding, "dure", "Prompt");
+    let start = service.start_turn(commands.as_ref(), &intent, None);
+    tokio::pin!(start);
+    if binding.provider_id.as_str() == CODEX_PROVIDER_ID {
+        fixture.held.send_replace(Some("turn/start"));
+        tokio::select! {
+            result = &mut start => panic!("start ended early: {result:?}"),
+            () = fixture.wait_asked("turn/start") => advance_seconds(31).await,
+        }
+    }
+    let receipt = start.await;
+    fixture.held.send_replace(None);
+    assert!(original.is_connected(), "lost connection: {receipt:?}");
+    assert_eq!(receipt.unwrap().state, AgentTurnEffectStateV1::Uncertain);
+    assert_eq!(
+        service
+            .start_turn(commands.as_ref(), &intent, None)
+            .await
+            .unwrap()
+            .state,
+        AgentTurnEffectStateV1::Uncertain
+    );
+    wait_completed(service, &binding, &intent.turn_id).await;
+    let page = page(service, &binding).await;
+    assert!(page.active_turn.is_none());
+    assert!(!page.rows.iter().any(|row| matches!(
+        row.item.body,
+        AgentTimelineItemBodyV1::Lifecycle {
+            state: AgentTimelineLifecycleStateV1::TurnFailed,
+            ..
+        }
+    )));
+    assert!(Arc::ptr_eq(&original, &bridge(manager, &binding).await));
+    assert!(original.is_connected());
+    assert!(!fixture.stopped(), "{}", fixture.hmux_calls());
+}
+
+#[tokio::test]
+async fn codex_late_prompt_keeps_the_attached_turn() {
+    let fixture = fixture(None, "completed").await;
+    late_prompt(&fixture).await;
+    assert_eq!(fixture.asked("turn/start"), 1);
+    assert_eq!(fixture.asked("initialize"), 1);
+}
+
+#[tokio::test]
+async fn pi_late_prompt_and_event_read_keep_the_attached_turn() {
+    use crate::pi_timeline_bridge::tests::{SESSION, slow_pi};
+    let fixture = provider_fixture(ManagedProviderKind::Pi, SESSION, None, "idle").await;
+    let files = runtime_files(&fixture.manager.configuration, &fixture.binding).unwrap();
+    let _pi = slow_pi(&files.endpoint, &fixture.base().join("workspace-0"));
+    late_prompt(&fixture).await;
+}
+
+#[tokio::test]
+async fn opencode_late_prompt_and_event_read_keep_the_attached_turn() {
+    use crate::opencode_timeline_bridge::tests::{SESSION, slow_opencode};
+    let fixture = provider_fixture(ManagedProviderKind::OpenCode, SESSION, None, "idle").await;
+    let files = runtime_files(&fixture.manager.configuration, &fixture.binding).unwrap();
+    let _server = slow_opencode(&files.endpoint, &fixture.base().join("workspace-0")).await;
+    late_prompt(&fixture).await;
+}
+
+#[tokio::test]
+async fn stop_restart_and_shutdown_do_not_wait_for_a_prompt_reply() {
+    for action in ["stop", "restart", "shutdown"] {
+        let fixture = fixture(None, "completed").await;
+        let binding = attached(&fixture).await;
+        let manager = &fixture.manager;
+        let commands = manager.runtime_registry.resolve(&binding).unwrap();
+        let intent = turn_intent(&binding, "waiting", "Prompt");
+        fixture.held.send_replace(Some("turn/start"));
+        let start = commands.start_turn(&binding, &intent);
+        tokio::pin!(start);
+        tokio::select! {
+            result = &mut start => panic!("start ended early: {result:?}"),
+            () = fixture.wait_asked("turn/start") => {}
+        }
+        timeout(Duration::from_secs(5), async {
+            match action {
+                "stop" => {
+                    manager.stop_current(&binding).await.unwrap();
+                }
+                "restart" => {
+                    manager
+                        .stop_binding_preserving_files(&binding, false, None)
+                        .await
+                        .unwrap();
+                    let next = manager.rotate_failed_binding(&binding).await.unwrap();
+                    assert_ne!(next.runtime, binding.runtime);
+                    assert!(!connected(&fixture).await);
+                    let _host = fixture.serve_successor(&next);
+                    let attached = manager
+                        .attach_existing_runtime(&fixture.selection, &next)
+                        .await
+                        .unwrap();
+                    assert!(manager.runtime_registry.resolve(&attached).is_ok());
+                    assert_eq!(fixture.asked("initialize"), 2);
+                }
+                _ => {
+                    manager.begin_ending();
+                    manager
+                        .detach_for_shutdown(tokio::time::Instant::now() + Duration::from_secs(1))
+                        .await;
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(fixture.stopped(), action != "shutdown");
+        assert_eq!(connected(&fixture).await, action == "restart");
+    }
+}
+
+#[tokio::test]
+async fn a_late_steer_does_not_prevent_stop_or_replay_the_input() {
+    let fixture = busy_chat().await;
+    let binding = attached(&fixture).await;
+    let service = &fixture.manager.conversation_service;
+    let commands = fixture.manager.runtime_registry.resolve(&binding).unwrap();
+    let active = page(service, &binding).await.active_turn.unwrap();
+    let mut steer = turn_intent(&binding, "steer", "Steer");
+    steer.turn_id = active.turn_id.clone();
+    let stop = dure_app::AgentInterruptTurnRequestV1 {
+        schema_version: 1,
+        interaction_session_id: binding.interaction_session_id.clone(),
+        runtime: binding.runtime.clone(),
+        turn_id: active.turn_id,
+        client_message_id: active.client_message_id,
+        interrupt_request_id: "stop".into(),
+        requested_at_ms: now_ms().unwrap(),
+    };
+    fixture.held.send_replace(Some("turn/interrupt"));
+    let (steered, stopped, ()) = tokio::join!(
+        service.steer_turn(commands.as_ref(), &steer, None),
+        async {
+            fixture.wait_asked("turn/steer").await;
+            service.interrupt_turn(commands.as_ref(), &stop).await
+        },
+        async {
+            fixture.wait_asked("turn/interrupt").await;
+            advance_seconds(31).await;
+        }
+    );
+    assert_eq!(steered.unwrap().state, AgentTurnEffectStateV1::Uncertain);
+    let receipt = stopped.unwrap();
+    assert!(dure_app::agent_input_is_unconfirmed(Some(
+        &receipt.provider_receipt
+    )));
+    assert_eq!(
+        service
+            .steer_turn(commands.as_ref(), &steer, None)
+            .await
+            .unwrap()
+            .state,
+        AgentTurnEffectStateV1::Uncertain
+    );
+    assert_eq!(fixture.asked("turn/steer"), 1);
+    assert!(connected(&fixture).await);
 }

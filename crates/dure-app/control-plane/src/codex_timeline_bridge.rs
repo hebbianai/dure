@@ -3146,6 +3146,8 @@ mod tests {
                         "threadId": "thread-history", "requestId": said["id"],
                     }});
                     if said["id"] == 1 {
+                        // The answer got through. Its confirmation misses the deadline.
+                        crate::timeline_bridge_test_support::advance_seconds(5).await;
                         vec![resolved, ask(2)]
                     } else {
                         vec![resolved]
@@ -3224,15 +3226,31 @@ mod tests {
                 answer: json!({ "decision": decision }),
                 requested_at_ms: 2,
             };
-            service
+            let receipt = service
                 .answer_pending(bridge.as_ref(), &answer)
                 .await
                 .unwrap();
+            if decision == "allow" {
+                assert_eq!(
+                    receipt.state,
+                    dure_app::AgentPendingAnswerStateV1::Uncertain
+                );
+            }
             let said = answers.recv().await.unwrap();
             assert_eq!(said["result"], json!({ "action": action }));
         }
         let page = newest_page(&service, &binding).await;
         assert!(page.pending_requests.is_empty());
+        assert_eq!(
+            page.rows
+                .iter()
+                .filter(|row| matches!(
+                    row.item.body,
+                    AgentTimelineItemBodyV1::PendingAnswer { .. }
+                ))
+                .count(),
+            2
+        );
         handler.abort();
         server.abort();
     }

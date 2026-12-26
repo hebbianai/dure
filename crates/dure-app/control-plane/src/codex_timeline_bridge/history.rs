@@ -282,8 +282,8 @@ where
                 // items.
                 Ok(Some(newest_items_before)) => snapshot_before = newest_items_before,
                 Ok(None) => {}
-                // A timed-out or closed socket cannot fall back to another
-                // request; propagate the transport failure directly (#2977).
+                // A timeout or a closed socket fails the attach. Neither
+                // means the server lacks item paging (#2977).
                 Err(error)
                     if matches!(
                         error.code.as_str(),

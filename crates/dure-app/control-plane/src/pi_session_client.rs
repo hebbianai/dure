@@ -9,9 +9,27 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::agent_conversation::AgentProviderCommandErrorV1 as Error;
-use crate::json_rpc_socket_client::{JsonRpcSocketClient, JsonRpcSocketIncoming};
+use crate::json_rpc_socket_client::{
+    JsonRpcSocketClient, JsonRpcSocketClientError, JsonRpcSocketIncoming,
+};
 use crate::managed_provider_connection::{REQUEST_TIMEOUT, RequestPatience};
 use crate::provider_timeline_journal::{digest, protocol_error, store_error};
+
+pub(crate) fn read_error(error: JsonRpcSocketClientError) -> Error {
+    if error.code == "request_timeout" {
+        Error::new("read_timeout", error.to_string())
+    } else {
+        store_error(error)
+    }
+}
+
+pub(crate) fn command_error(error: JsonRpcSocketClientError) -> Error {
+    if error.code == "request_timeout" {
+        Error::new(error.code, error.detail)
+    } else {
+        store_error(error)
+    }
+}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct SessionId(String);
@@ -150,7 +168,7 @@ impl PiSessionClient {
             self.rpc
                 .request("get_state", json!({}))
                 .await
-                .map_err(store_error)?,
+                .map_err(read_error)?,
         )
         .map_err(store_error)?;
         if state.session_id != self.session.as_str() || !state.session_file.is_absolute() {
@@ -193,7 +211,7 @@ impl PiSessionClient {
             self.rpc
                 .request("get_entries", params)
                 .await
-                .map_err(store_error)?,
+                .map_err(read_error)?,
         )
         .map_err(store_error)?;
         if answer.entries.len() > HistoryWindowBounds::ATTACH.entries {

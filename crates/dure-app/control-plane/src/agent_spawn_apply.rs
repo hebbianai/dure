@@ -1430,12 +1430,18 @@ async fn execute_prepared_stage(
             };
             match launcher.start_turn(request).await {
                 Ok(effect)
-                    if effect.state == AgentTurnEffectStateV1::Accepted
-                        && effect.intent.interaction_session_id == *interaction_session_id
+                    if matches!(
+                        effect.state,
+                        AgentTurnEffectStateV1::Accepted | AgentTurnEffectStateV1::Uncertain
+                    ) && effect.intent.interaction_session_id == *interaction_session_id
                         && effect.intent.runtime == *runtime
                         && effect.intent.turn_id == *turn_id
                         && effect.intent.client_message_id == *client_message_id =>
                 {
+                    if effect.state == AgentTurnEffectStateV1::Uncertain {
+                        // Keep the prepared stage and its message ID for inspection.
+                        return Ok(receipt);
+                    }
                     append(
                         store,
                         &receipt,

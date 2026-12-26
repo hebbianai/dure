@@ -37,6 +37,17 @@ impl AgentProviderCommandErrorV1 {
         }
     }
 
+    /// A mutation may have reached its provider. Reads made before sending
+    /// it are distinguishable from a timeout waiting for its own reply.
+    fn delivery_timed_out(&self) -> bool {
+        matches!(
+            self.code.as_str(),
+            "request_timeout"
+                | "codex_app_server_request_timeout"
+                | "codex_app_server_response_timeout"
+        )
+    }
+
     fn receipt(&self) -> Value {
         json!({ "errorCode": self.code, "errorDetail": self.detail })
     }
@@ -767,6 +778,11 @@ where
                     updated_at_ms: now_ms()?,
                 })
                 .await?),
+            Err(error) if error.delivery_timed_out() => Ok(AgentTurnEffectReceiptV1 {
+                state: AgentTurnEffectStateV1::Uncertain,
+                newly_prepared: false,
+                ..prepared
+            }),
             Err(error) => {
                 let failed = self
                     .store
@@ -888,6 +904,11 @@ where
                     updated_at_ms: now_ms()?,
                 })
                 .await?),
+            Err(error) if error.delivery_timed_out() => Ok(AgentTurnEffectReceiptV1 {
+                state: AgentTurnEffectStateV1::Uncertain,
+                newly_prepared: false,
+                ..prepared
+            }),
             Err(error) => {
                 self.store
                     .complete_agent_turn_effect(&AgentCompleteTurnEffectV1 {
@@ -934,6 +955,13 @@ where
                 )
                 .await
             }
+            // As for a lost turn reply, leave the prepared effect available
+            // to provider evidence. Completing it as failed would be final.
+            Err(error) if error.delivery_timed_out() => Ok(AgentPendingAnswerReceiptV1 {
+                state: AgentPendingAnswerStateV1::Uncertain,
+                newly_prepared: false,
+                ..prepared
+            }),
             Err(error) => {
                 self.store
                     .complete_agent_pending_answer(&AgentCompletePendingAnswerV1 {
@@ -1010,7 +1038,16 @@ where
             }
         };
         let (provider_receipt, ()) = tokio::join!(provider.interrupt_turn(&binding, request), kept);
-        let provider_receipt = provider_receipt?;
+        // Stop has no effect state. Keep the recorded request and let the
+        // provider's turn boundary say whether it stopped.
+        let provider_receipt = match provider_receipt {
+            Err(error) if error.delivery_timed_out() => AgentProviderCommandErrorV1::new(
+                dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE,
+                error.detail,
+            )
+            .receipt(),
+            result => result?,
+        };
         Ok(AgentInterruptTurnReceiptV1 {
             request: request.clone(),
             provider_receipt,

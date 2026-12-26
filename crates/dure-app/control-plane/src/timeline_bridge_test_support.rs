@@ -90,6 +90,13 @@ pub(crate) async fn conversation_with_reference(
     (temporary, service, binding)
 }
 
+/// Move just the provider's wait forward, leaving store and socket setup on real time.
+pub(crate) async fn advance_seconds(seconds: u64) {
+    tokio::time::pause();
+    tokio::time::advance(std::time::Duration::from_secs(seconds)).await;
+    tokio::time::resume();
+}
+
 /// The newest page of the conversation's timeline.
 pub(crate) async fn newest_page(
     service: &ConversationService,

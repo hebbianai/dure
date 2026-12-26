@@ -10,7 +10,9 @@ use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 
-use crate::opencode_session_client::{OpenCodeSessionClient, PendingKind, SessionId};
+use crate::opencode_session_client::{
+    Error as SessionError, OpenCodeSessionClient, PendingKind, SessionId,
+};
 use crate::private_driver_socket::{bind_endpoint, cleanup_socket, validate_socket_target};
 use dure_app::ProviderPermissionModeV1;
 
@@ -163,22 +165,38 @@ async fn maintain_permission_policy(
         .events()
         .await
         .map_err(|_| OpenCodeConnectionDriverError("policy_unavailable"))?;
+    let mut unconfirmed = std::collections::BTreeSet::<String>::new();
     loop {
-        for (kind, request) in client
-            .pending(&session)
-            .await
-            .map_err(|_| OpenCodeConnectionDriverError("policy_unavailable"))?
-        {
+        let pending = match client.pending(&session).await {
+            Ok(pending) => {
+                // Never send an automatic answer twice while the same ask
+                // is pending. Only a successful snapshot can forget it.
+                unconfirmed.retain(|id| pending.iter().any(|(_, request)| request["id"] == *id));
+                pending
+            }
+            Err(SessionError::Timeout) => Vec::new(),
+            Err(_) => return Err(OpenCodeConnectionDriverError("policy_unavailable")),
+        };
+        for (kind, request) in pending {
             let automatic = automatically_answers(&permission, kind, &request);
             if automatic {
                 let id = request
                     .get("id")
                     .and_then(serde_json::Value::as_str)
                     .ok_or(OpenCodeConnectionDriverError("policy_request_invalid"))?;
-                client
+                if unconfirmed.contains(id) {
+                    continue;
+                }
+                match client
                     .reply(kind, id, serde_json::json!({"reply":"once"}))
                     .await
-                    .map_err(|_| OpenCodeConnectionDriverError("policy_answer_failed"))?;
+                {
+                    Ok(()) => {}
+                    Err(SessionError::Timeout) => {
+                        unconfirmed.insert(id.to_owned());
+                    }
+                    Err(_) => return Err(OpenCodeConnectionDriverError("policy_answer_failed")),
+                }
             }
         }
         loop {
@@ -229,6 +247,61 @@ pub(crate) fn ready_port(line: &str) -> Option<u16> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn late_permission_reads_and_replies_do_not_stop_or_repeat_automatic_answers() {
+        use crate::timeline_bridge_test_support::advance_seconds;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let client = OpenCodeSessionClient::new(
+            listener.local_addr().unwrap().port(),
+            "fixture".into(),
+            std::path::Path::new("/fixture"),
+        )
+        .unwrap();
+        let policy = maintain_permission_policy(
+            client,
+            SessionId::parse("ses_chat").unwrap(),
+            ProviderPermissionModeV1::SkipPermissions,
+        );
+        let serve = async {
+            let mut events = None;
+            let requests = r#"[{"sessionID":"ses_chat","id":"per_first"}]"#;
+            let both = r#"[{"sessionID":"ses_chat","id":"per_first"},{"sessionID":"ses_chat","id":"per_next"}]"#;
+            for (path, body) in [
+                ("/event", ""),
+                ("/permission", "late"),
+                ("/permission", requests),
+                ("/question", "[]"),
+                ("/permission/per_first/reply", "late"),
+                ("/permission", both),
+                ("/question", "[]"),
+                ("/permission/per_next/reply", "{}"),
+            ] {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut head = String::new();
+                BufReader::new(&mut socket)
+                    .read_line(&mut head)
+                    .await
+                    .unwrap();
+                assert_eq!(head.split_whitespace().nth(1), Some(path));
+                match body {
+                    "" => {
+                        socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n").await.unwrap();
+                        events = Some(socket);
+                    }
+                    "late" => {
+                        advance_seconds(31).await;
+                        events.as_mut().unwrap().write_all(b"data: {\"type\":\"permission.asked\",\"properties\":{\"sessionID\":\"ses_chat\"}}\n\n").await.unwrap();
+                    }
+                    _ => socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap(),
+                }
+            }
+        };
+        tokio::select! {
+            result = policy => panic!("policy ended: {result:?}"),
+            result = tokio::time::timeout(Duration::from_secs(75), serve) => result.unwrap(),
+        }
+    }
 
     #[test]
     fn automatic_policy_preserves_human_questions_and_non_edit_permissions() {

@@ -62,6 +62,37 @@ pub(super) struct Fixture {
 }
 
 impl Fixture {
+    fn serve_codex(&self, endpoint: &Path, failed: Option<FailedLogin>, status: &'static str) {
+        app_server(
+            endpoint,
+            &exact_directory(&self.base().join("workspace-0")).unwrap(),
+            &self.base().join("home/accounts/codex-a"),
+            failed,
+            status,
+            Arc::clone(&self.asked),
+            Arc::clone(&self.asked_notify),
+            (self.held.subscribe(), self.refused.subscribe()),
+        );
+    }
+
+    pub(super) fn serve_successor(&self, binding: &AgentInteractionBindingV1) -> LifetimeLock {
+        let files = runtime_files(&self.manager.configuration, binding).unwrap();
+        ensure_runtime_directory(&files.directory).unwrap();
+        let (host, receipt) = publish_completed_successor(
+            &self.manager.configuration.discovery_root,
+            &self.descriptor.workspace_id,
+            &files.session_id,
+            &files.idempotency_key,
+            CODEX_PROVIDER_ID,
+        );
+        frame(
+            &self.hmux_runtime.with_extension("create-reconcile"),
+            &ManagedCreateReconcileBrokerResponse::Completed(Box::new(receipt)),
+        );
+        self.serve_codex(&files.endpoint, None, "completed");
+        host
+    }
+
     pub(super) fn asked(&self, method: &str) -> usize {
         self.asked
             .lock()
@@ -212,7 +243,21 @@ pub(super) async fn fixture(
     failed: impl Into<Option<FailedLogin>>,
     status: &'static str,
 ) -> Fixture {
-    let failed = failed.into();
+    provider_fixture(
+        ManagedProviderKind::Codex,
+        "thread-left",
+        failed.into(),
+        status,
+    )
+    .await
+}
+
+pub(super) async fn provider_fixture(
+    kind: ManagedProviderKind,
+    session: &str,
+    failed: Option<FailedLogin>,
+    status: &'static str,
+) -> Fixture {
     let root = tempfile::Builder::new()
         .prefix("dll")
         .tempdir_in("/tmp")
@@ -231,7 +276,7 @@ pub(super) async fn fixture(
     ] {
         owner_directory(directory);
     }
-    let provider = base.join("codex");
+    let provider = base.join(kind.id());
     write_fixture_executable(&provider, "#!/bin/sh\nexit 97\n");
     let hmux_runtime = base.join("hmux-runtime");
     write_fixture_executable(
@@ -251,9 +296,9 @@ pub(super) async fn fixture(
             .await
             .unwrap(),
     );
-    seed(&store, &base, 1).await;
+    seed_provider(&store, &base, 1, kind.id()).await;
     let agent = store
-        .agent(&AgentIdV1::new("agent-codex-scale-0").unwrap())
+        .agent(&AgentIdV1::new(format!("agent-{}-scale-0", kind.id())).unwrap())
         .await
         .unwrap()
         .unwrap();
@@ -267,7 +312,8 @@ pub(super) async fn fixture(
         reference_id: "codex-a".into(),
     };
     let own = registered(generation('1'));
-    let own = (failed != Some(FailedLogin::DefaultSignedOut)).then_some(&own);
+    let own = (kind == ManagedProviderKind::Codex && failed != Some(FailedLogin::DefaultSignedOut))
+        .then_some(&own);
     let login = execution_profile(&store, &credential_home, own).await;
     match failed {
         Some(FailedLogin::Replaced) => {
@@ -284,7 +330,7 @@ pub(super) async fn fixture(
     let request = StructuredProviderOpenRequestV1 {
         agent_id: agent.agent_id.clone(),
         execution_profile: login.clone(),
-        provider_conversation_ref: Some("thread-left".into()),
+        provider_conversation_ref: Some(session.into()),
         permission_mode: ProviderPermissionModeV1::Default,
         model: None,
         effort: None,
@@ -297,7 +343,7 @@ pub(super) async fn fixture(
     let selection = AgentRuntimeSelectionV1 {
         schema_version: 1,
         agent_id: agent.agent_id.clone(),
-        provider_id: ProviderIdV1::new(CODEX_PROVIDER_ID).unwrap(),
+        provider_id: ProviderIdV1::new(kind.id()).unwrap(),
         interaction_profile: AgentInteractionProfileV1::StructuredProtocol,
         execution_profile: login,
         permission_mode: ProviderPermissionModeV1::Default,
@@ -314,7 +360,7 @@ pub(super) async fn fixture(
     let manager = ManagedStructuredRuntimeManager::new(
         ManagedStructuredRuntimeConfiguration::new(
             "generation-1",
-            ManagedProviderExecutable::new(ManagedProviderKind::Codex, provider.clone()),
+            ManagedProviderExecutable::new(kind, provider.clone()),
             provider,
             hmux_runtime.clone(),
             discovery_root.clone(),
@@ -340,7 +386,7 @@ pub(super) async fn fixture(
         workspace_id,
         &files.session_id,
         &files.idempotency_key,
-        CODEX_PROVIDER_ID,
+        kind.id(),
     );
     frame(
         &hmux_runtime.with_extension("create-reconcile"),
@@ -355,7 +401,7 @@ pub(super) async fn fixture(
     let stop = ManagedStopRequest::new(
         format!(
             "{}-stop-{}",
-            ManagedProviderKind::Codex.process_namespace(),
+            kind.process_namespace(),
             &digest(&descriptor.session_id)[..24]
         ),
         &descriptor.session_id,
@@ -390,17 +436,7 @@ pub(super) async fn fixture(
     let asked_notify = Arc::new(tokio::sync::Notify::new());
     let held = tokio::sync::watch::Sender::new(None);
     let refused = tokio::sync::watch::Sender::new(None);
-    app_server(
-        &files.endpoint,
-        &exact_directory(&base.join("workspace-0")).unwrap(),
-        &account,
-        failed,
-        status,
-        Arc::clone(&asked),
-        Arc::clone(&asked_notify),
-        (held.subscribe(), refused.subscribe()),
-    );
-    Fixture {
+    let fixture = Fixture {
         _root: root,
         _host: host,
         hmux_runtime,
@@ -412,7 +448,11 @@ pub(super) async fn fixture(
         asked_notify,
         held,
         refused,
+    };
+    if kind == ManagedProviderKind::Codex {
+        fixture.serve_codex(&files.endpoint, failed, status);
     }
+    fixture
 }
 
 /// A Codex app-server on `socket` running thread `thread-left` in `cwd` on
@@ -459,6 +499,9 @@ fn app_server(
                     let method = request["method"].as_str().unwrap_or_default().to_owned();
                     asked.lock().unwrap().push(method.clone());
                     asked_notify.notify_waiters();
+                    if method == "turn/steer" && *held.borrow() == Some("turn/interrupt") {
+                        continue;
+                    }
                     let paged = *held.borrow() == Some("thread/turns/list");
                     let _ = held.wait_for(|held| *held != Some(method.as_str())).await;
                     let reply = match method.as_str() {
@@ -502,6 +545,24 @@ fn app_server(
                                 "data": [turn(status)], "nextCursor": null,
                             }})
                         }
+                        "turn/start" => {
+                            for (method, status) in [
+                                ("turn/started", "inProgress"),
+                                ("turn/completed", "completed"),
+                            ] {
+                                let event = json!({"method": method, "params": {"threadId": "thread-left",
+                                    "turn": {"id": "provider-turn-2", "status": status, "items": []}}});
+                                if socket
+                                    .send(Message::Text(event.to_string().into()))
+                                    .await
+                                    .is_err()
+                                {
+                                    return;
+                                }
+                            }
+                            json!({"id": id, "result": {"turn": {"id": "provider-turn-2"}}})
+                        }
+                        "turn/steer" | "turn/interrupt" => json!({"id": id, "result": {}}),
                         "model/list" => json!({ "id": id, "result": { "data": [] } }),
                         _ => {
                             json!({ "id": id, "error": { "code": -32601, "message": "unavailable" } })

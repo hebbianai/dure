@@ -16,7 +16,7 @@ use crate::managed_provider_connection::{
     ActivityFuture, AttachLogin, AttachedProviderConnection, ManagedProviderConnection,
 };
 use crate::opencode_session_client::{
-    OpenCodeEvents, OpenCodeSessionClient, PendingKind, SessionId,
+    Error as SessionError, OpenCodeEvents, OpenCodeSessionClient, PendingKind, SessionId,
 };
 use crate::provider_turn_settings::ProviderTurnSettings;
 use crate::structured_provider_runtime::{
@@ -251,7 +251,9 @@ impl<S: AgentTimelineStore + 'static> OpenCodeTimelineBridge<S> {
         let bridge = self.clone();
         tokio::spawn(async move {
             while let Ok(event) = events.next().await {
-                if bridge.handle_event(&event).await.is_err() {
+                if let Err(error) = bridge.handle_event(&event).await
+                    && error.code != "read_timeout"
+                {
                     break;
                 }
             }
@@ -400,8 +402,14 @@ impl<S: AgentTimelineStore + 'static> AgentProviderCommands for OpenCodeTimeline
             {
                 return Ok(json!({"messageID": id}));
             }
-            let started_at_ms = Some(now_ms()?);
-            self.client
+            // Events and Stop can arrive before the HTTP response.
+            projection.turns.running = Some(RunningTurn {
+                context: context.clone(),
+                started_at_ms: Some(now_ms()?),
+            });
+            drop(projection);
+            if let Err(error) = self
+                .client
                 .prompt(
                     &self.session,
                     &id,
@@ -410,11 +418,17 @@ impl<S: AgentTimelineStore + 'static> AgentProviderCommands for OpenCodeTimeline
                     self.settings.effort.as_ref(),
                 )
                 .await
-                .map_err(provider_error)?;
-            projection.turns.running = Some(RunningTurn {
-                context,
-                started_at_ms,
-            });
+            {
+                if error != SessionError::Timeout {
+                    self.projection
+                        .lock()
+                        .await
+                        .turns
+                        .running
+                        .take_if(|running| running.context == context);
+                }
+                return Err(command_error(error));
+            }
             Ok(json!({"messageID": id}))
         })
     }
@@ -440,7 +454,7 @@ impl<S: AgentTimelineStore + 'static> AgentProviderCommands for OpenCodeTimeline
             self.client
                 .reply(kind, field(&provider, "id")?, answer.clone())
                 .await
-                .map_err(provider_error)?;
+                .map_err(command_error)?;
             self.service
                 .complete_pending_answer_success(
                     &intent.idempotency_key,
@@ -492,7 +506,7 @@ impl<S: AgentTimelineStore + 'static> AgentProviderCommands for OpenCodeTimeline
             self.client
                 .abort(&self.session)
                 .await
-                .map_err(provider_error)?;
+                .map_err(command_error)?;
             Ok(json!({"interrupted": true}))
         })
     }
@@ -523,7 +537,7 @@ impl<S: AgentTimelineStore + 'static> AgentProviderCommands for OpenCodeTimeline
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 fn user_message_id(client: &AgentClientMessageIdV1) -> String {
     format!("msg_dure_{}", digest(client.as_str()))
@@ -531,8 +545,17 @@ fn user_message_id(client: &AgentClientMessageIdV1) -> String {
 fn protocol_error(detail: &str) -> CommandError {
     CommandError::new("opencode_protocol_invalid", detail)
 }
-fn provider_error(error: crate::opencode_session_client::Error) -> CommandError {
+fn provider_error(error: SessionError) -> CommandError {
+    if error == SessionError::Timeout {
+        return CommandError::new("read_timeout", "request timed out");
+    }
     CommandError::new("opencode_session_unavailable", format!("{error:?}"))
+}
+fn command_error(error: SessionError) -> CommandError {
+    if error == SessionError::Timeout {
+        return CommandError::new("request_timeout", "request timed out");
+    }
+    provider_error(error)
 }
 fn store_error(error: impl std::fmt::Display) -> CommandError {
     CommandError::new("opencode_timeline_store", error.to_string())
