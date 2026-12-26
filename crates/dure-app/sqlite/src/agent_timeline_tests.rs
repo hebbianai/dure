@@ -3455,3 +3455,140 @@ async fn reading_a_legacy_oversized_tool_name_normalizes_it_into_contract_bounds
     assert_eq!(*input, Some(serde_json::json!({"CommandLine": "echo hi"})));
     assert_eq!(*output, Some(serde_json::json!("hi")));
 }
+
+/// The reads a page makes beside its rows find their row past a long turn's
+/// tool calls by index, and never parse those (#4217).
+#[tokio::test]
+async fn a_turns_boundary_message_and_end_are_read_by_index() {
+    use sqlx::Row;
+
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("boundary.sqlite")).await;
+    let binding = interaction_binding();
+    let row = async |sequence: i64, turn: Option<&str>, body: &str| {
+        sqlx::query(
+            "INSERT INTO agent_timeline_rows (interaction_session_id, timeline_epoch, sequence, \
+             item_id, turn_id, client_message_id, body_json, created_at_ms) \
+             VALUES (?1, ?2, ?3, 'row-' || ?3, ?4, 'client-long', ?5, ?3)",
+        )
+        .bind(binding.interaction_session_id.as_str())
+        .bind(binding.timeline_epoch.as_str())
+        .bind(sequence)
+        .bind(turn)
+        .bind(body)
+        .execute(&store.pool)
+        .await
+        .unwrap();
+    };
+    row(
+        10_000,
+        None,
+        r#"{"type":"message","role":"user","markdown":"Do it"}"#,
+    )
+    .await;
+    row(
+        10_001,
+        Some("turn-long"),
+        r#"{"type":"lifecycle","state":"turn_started","detail":null}"#,
+    )
+    .await;
+    sqlx::query(
+        "WITH RECURSIVE numbers(n) AS (SELECT 10002 UNION ALL SELECT n + 1 FROM numbers WHERE n < 13000) \
+         INSERT INTO agent_timeline_rows (interaction_session_id, timeline_epoch, sequence, item_id, turn_id, body_json, created_at_ms) \
+         SELECT ?1, ?2, n, 'long-' || n, 'turn-long', \
+         json_object('type', 'message', 'role', 'assistant', 'markdown', printf('%2048s', 'step')), n FROM numbers",
+    )
+    .bind(binding.interaction_session_id.as_str())
+    .bind(binding.timeline_epoch.as_str())
+    .execute(&store.pool)
+    .await
+    .unwrap();
+    // A row none of these reads wants is not parsed, even a broken one.
+    sqlx::query("UPDATE agent_timeline_rows SET body_json = '{' WHERE sequence = 12000")
+        .execute(&store.pool)
+        .await
+        .unwrap();
+
+    let mut connection = store.pool.acquire().await.unwrap();
+    let boundary = async |connection: &mut sqlx::SqliteConnection| {
+        super::agent_timeline::latest_turn_boundary_on(connection, &binding)
+            .await
+            .unwrap()
+            .unwrap()
+            .cursor
+            .sequence
+    };
+    assert_eq!(boundary(&mut connection).await, 10_001);
+    // A message sent after the turn began is the newer boundary.
+    row(
+        13_001,
+        None,
+        r#"{"type":"message","role":"user","markdown":"And this"}"#,
+    )
+    .await;
+    assert_eq!(boundary(&mut connection).await, 13_001);
+    row(
+        13_002,
+        Some("turn-long"),
+        r#"{"type":"lifecycle","state":"turn_failed","detail":"provider_error"}"#,
+    )
+    .await;
+    let failed: Option<String> = sqlx::query_scalar(super::agent_timeline::FAILED_INPUT_SQL)
+        .bind(binding.interaction_session_id.as_str())
+        .bind(binding.timeline_epoch.as_str())
+        .bind(13_000_i64)
+        .bind("turn-long")
+        .bind("client-long")
+        .fetch_optional(&mut *connection)
+        .await
+        .unwrap();
+    assert_eq!(failed.as_deref(), Some("Do it"));
+
+    for (query, indexes) in [
+        (
+            super::agent_timeline::LATEST_TURN_BOUNDARY_SQL,
+            &[
+                "agent_timeline_rows_lifecycle_sequence (interaction_session_id=? AND timeline_epoch=?",
+                "agent_timeline_rows_user_messages (interaction_session_id=? AND timeline_epoch=?",
+            ][..],
+        ),
+        (
+            super::agent_timeline::FAILED_INPUT_SQL,
+            &[
+                "agent_timeline_rows_user_messages (interaction_session_id=? AND timeline_epoch=? AND sequence<?",
+            ][..],
+        ),
+        (
+            super::agent_timeline::OPEN_TURNS_SQL,
+            &[
+                "agent_timeline_rows_lifecycle (interaction_session_id=? AND timeline_epoch=? AND lifecycle_state=?",
+            ][..],
+        ),
+    ] {
+        let plan: Vec<String> =
+            sqlx::query(sqlx::AssertSqlSafe(format!("EXPLAIN QUERY PLAN {query}")))
+                .bind(binding.interaction_session_id.as_str())
+                .bind(binding.timeline_epoch.as_str())
+                .fetch_all(&mut *connection)
+                .await
+                .unwrap()
+                .iter()
+                .map(|step| step.get("detail"))
+                .collect();
+        for index in indexes {
+            assert!(
+                plan.iter().any(|step| step.contains(index)),
+                "{index} in {plan:#?}"
+            );
+        }
+        assert!(
+            !plan
+                .iter()
+                .any(|step| step.contains("SCAN agent_timeline_rows")
+                    || step.contains("SCAN started")
+                    || step.contains("SCAN terminal")
+                    || step.contains("TEMP B-TREE")),
+            "{plan:#?}"
+        );
+    }
+}

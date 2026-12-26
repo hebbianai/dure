@@ -19,6 +19,72 @@ pub(super) struct Failure {
     pub error: CommandError,
 }
 
+const ACTIVE_TURN: &str = "remote thread already has an active turn";
+
+fn busy_line(line: &str) -> bool {
+    let line = line.trim();
+    line.eq_ignore_ascii_case(ACTIVE_TURN)
+        || line.eq_ignore_ascii_case("Error: remote thread already has an active turn")
+}
+
+/// Bound the retained diagnostics as before, but check complete lines
+/// across read boundaries, including after the diagnostic buffer fills.
+#[derive(Default)]
+pub(super) struct Diagnostics {
+    prefix: Vec<u8>,
+    line: Vec<u8>,
+    busy: bool,
+}
+
+impl Diagnostics {
+    pub fn push(&mut self, bytes: &[u8]) {
+        self.prefix
+            .extend_from_slice(&bytes[..bytes.len().min(8192 - self.prefix.len())]);
+        for chunk in bytes.split_inclusive(|c| *c == b'\n') {
+            let n = chunk.len().min(256 - self.line.len());
+            self.line.extend_from_slice(&chunk[..n]);
+            if chunk.ends_with(b"\n") {
+                self.busy |= self.is_busy_line();
+                self.line.clear();
+            }
+        }
+    }
+
+    fn is_busy_line(&self) -> bool {
+        self.line.len() < 256 && std::str::from_utf8(&self.line).is_ok_and(busy_line)
+    }
+
+    pub fn failure(&self, before_start: bool) -> Failure {
+        if before_start && (self.busy || self.is_busy_line()) {
+            Failure::from_message(ACTIVE_TURN, true)
+        } else {
+            Failure::from_message(&String::from_utf8_lossy(&self.prefix), false)
+        }
+    }
+
+    pub fn is_ambiguous(&self) -> bool {
+        // An unclassified transport error can follow submission. Retry
+        // only when the client could not establish a connection.
+        let text = String::from_utf8_lossy(&self.prefix).to_ascii_lowercase();
+        ![
+            "failed to connect",
+            "could not connect",
+            "connection refused",
+            "network is unreachable",
+            "network is down",
+            "network unavailable",
+            "offline",
+            "dns error",
+            "failed to lookup address",
+            "client error (connect)",
+            "error trying to connect",
+            "no route to host",
+        ]
+        .iter()
+        .any(|reason| text.contains(reason))
+    }
+}
+
 impl Failure {
     // The fallback says the turn failed. Only a terminal event can say that.
     pub fn classified(self) -> Option<Self> {
@@ -28,17 +94,8 @@ impl Failure {
     pub fn from_message(message: &str, before_start: bool) -> Self {
         let lower = message.to_ascii_lowercase();
         let contains = |terms: &[&str]| terms.iter().any(|term| lower.contains(term));
-        let (reason, code, detail) = if before_start
-            && matches!(
-                lower.trim(),
-                "error: remote thread already has an active turn"
-                    | "remote thread already has an active turn"
-            ) {
-            (
-                Reason::ProviderError,
-                "cloud_thread_busy",
-                "remote thread already has an active turn",
-            )
+        let (reason, code, detail) = if before_start && message.lines().any(busy_line) {
+            (Reason::ProviderError, "cloud_thread_busy", ACTIVE_TURN)
         } else if contains(&[
             "usage limit",
             "usage_limit",

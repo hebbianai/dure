@@ -535,26 +535,6 @@ async fn record_on(
     Ok(receipt)
 }
 
-/// During admission, keep the queue position and notice. Further refusals
-/// restore this same receipt without appending a pair of rows on every try.
-pub(crate) async fn set_reserved_on(
-    connection: &mut SqliteConnection,
-    intent: &AgentStartTurnIntentV1,
-    reserved: bool,
-) -> Result<(), DomainStoreErrorV1> {
-    sqlx::query(
-        "UPDATE agent_queued_turns SET record_json = json_set(record_json, '$.state', ?3) \
-        WHERE interaction_session_id = ?1 AND client_message_id = ?2",
-    )
-    .bind(intent.interaction_session_id.as_str())
-    .bind(intent.client_message_id.as_str())
-    .bind(if reserved { "dispatched" } else { "queued" })
-    .execute(connection)
-    .await
-    .map_err(|error| map_sqlx("reserve_queued_turn", error))?;
-    Ok(())
-}
-
 pub(crate) async fn confirm_dispatch_on(
     connection: &mut SqliteConnection,
     binding: &AgentInteractionBindingV1,
@@ -646,23 +626,24 @@ impl AgentQueuedTurnStore for SqliteDomainStore {
                 } else if receipt.state == AgentQueuedTurnStateV1::Dispatched
                     && let Some(effect) = effect
                 {
-                    // A reserved input still points at its queue row. The
-                    // provider may have taken it before the backend stopped.
-                    if matches!(
-                        effect.state,
-                        dure_app::AgentTurnEffectStateV1::Prepared
-                            | dure_app::AgentTurnEffectStateV1::Uncertain
-                    ) && sqlx::query_scalar::<_, bool>(
-                        "SELECT EXISTS(SELECT 1 FROM agent_timeline_rows \
-                         WHERE interaction_session_id = ?1 AND timeline_epoch = ?2 \
-                           AND sequence = ?3 AND json_extract(body_json, '$.state') = 'queued')",
-                    )
-                    .bind(session.as_str())
-                    .bind(receipt.timeline_cursor.epoch.as_str())
-                    .bind(receipt.timeline_cursor.sequence)
-                    .fetch_one(&mut *tx)
-                    .await
-                    .map_err(|error| map_sqlx("inspect_agent_input", error))?
+                    // A backend that stopped before confirming a queued
+                    // start left its effect prepared at or before dispatch.
+                    if dure_app::agent_input_is_unconfirmed(effect.provider_receipt.as_ref())
+                        || (effect.state == dure_app::AgentTurnEffectStateV1::Prepared
+                            && (effect.timeline_cursor.sequence <= receipt.timeline_cursor.sequence
+                            // The earlier implementation changed the receipt
+                            // state without publishing a dispatch row.
+                            || sqlx::query_scalar::<_, bool>(
+                                "SELECT EXISTS(SELECT 1 FROM agent_timeline_rows \
+                                 WHERE interaction_session_id = ?1 AND timeline_epoch = ?2 \
+                                   AND sequence = ?3 AND json_extract(body_json, '$.state') = 'queued')",
+                            )
+                            .bind(session.as_str())
+                            .bind(receipt.timeline_cursor.epoch.as_str())
+                            .bind(receipt.timeline_cursor.sequence)
+                            .fetch_one(&mut *tx)
+                            .await
+                            .map_err(|error| map_sqlx("inspect_agent_input", error))?))
                     {
                         tx.commit()
                             .await
@@ -789,6 +770,19 @@ impl AgentQueuedTurnStore for SqliteDomainStore {
                     ));
                 }
                 AgentQueuedTurnStateV1::Queued => {}
+            }
+            if turn_effect_on(
+                &mut tx,
+                &request.interaction_session_id,
+                &request.client_message_id,
+            )
+            .await?
+            .is_some()
+            {
+                return Err(conflict(
+                    &request.client_message_id,
+                    "the provider may already have taken this input",
+                ));
             }
             // Withdrawn as it reads now, before what waits in it is heard.
             receipt.intent =
@@ -919,6 +913,14 @@ impl AgentQueuedTurnStore for SqliteDomainStore {
                 return Ok(None);
             };
             let mut queued = decode(&source)?.intent;
+            if turn_effect_on(&mut tx, session, &queued.client_message_id)
+                .await?
+                .is_some()
+            {
+                // This is a reservation, including one from a previous
+                // backend. Only its answer or reattachment can settle it.
+                return Ok(None);
+            }
             // Dure's notice says what waits in it now, which is heard in this
             // same transaction, and is recorded taken as it said it.
             let taken = crate::child_result_notices::take_notice_on(
@@ -945,9 +947,22 @@ impl AgentQueuedTurnStore for SqliteDomainStore {
                 .filter(|notice| notice.kind != AgentNoticeKindV1::Unknown),
             };
             let body = if defer {
-                // A crash leaves a dispatched receipt and a prepared effect.
-                // Publish dispatch only when the provider answers.
-                set_reserved_on(&mut tx, &queued, true).await?;
+                // Reserve a distinct local turn for this attempt, keeping
+                // the original queue receipt and client message ID. A
+                // pre-admission backend prepares the queue's *original*
+                // turn. Its idempotency check then rolls back dispatch
+                // instead of silently spending this unanswered input.
+                let attempt = crate::agent_timeline::stable_item_id(
+                    "cloud-attempt",
+                    &(
+                        session,
+                        &queued.turn_id,
+                        &queued.client_message_id,
+                        dispatched_at_ms,
+                    ),
+                )?;
+                queued.turn_id = dure_app::AgentTurnIdV1::new(attempt.as_str())
+                    .map_err(|error| corrupt_identifier("queued cloud turn", error))?;
                 if let Some(notice) = taken {
                     crate::remote_message_notices::put_on(
                         &mut tx,

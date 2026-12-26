@@ -94,6 +94,8 @@ struct Running {
     turn: AgentTimelineActiveTurnV1,
     child: Child,
     interrupted: bool,
+    awaiting_start: bool,
+    drained: Option<oneshot::Receiver<()>>,
     journal: Arc<Journal>,
 }
 
@@ -256,10 +258,13 @@ impl CodexCloud {
             .stderr
             .take()
             .ok_or_else(|| protocol_error("No Codex diagnostics pipe."))?;
+        let (finished, drained) = oneshot::channel();
         let client = Some(Running {
             turn: turn.clone(),
             child,
             interrupted: false,
+            awaiting_start: committed.is_some(),
+            drained: Some(drained),
             journal: journal.clone(),
         });
         if probing {
@@ -281,10 +286,11 @@ impl CodexCloud {
             committed,
         };
         tokio::spawn(async move {
+            let _finished = finished;
             let activity = stream.admission.clone();
             let id = stream.turn.clone();
             let diagnostics = tokio::spawn(async move {
-                let mut errors = Vec::new();
+                let mut errors = events::Diagnostics::default();
                 let mut stderr = stderr;
                 let mut buf = [0; 4096];
                 while let Ok(n) = stderr.read(&mut buf).await {
@@ -292,7 +298,7 @@ impl CodexCloud {
                         break;
                     }
                     activity.output(&id);
-                    errors.extend_from_slice(&buf[..n.min(8192 - errors.len())]);
+                    errors.push(&buf[..n]);
                 }
                 errors
             });
@@ -303,6 +309,9 @@ impl CodexCloud {
                 return; // A confirmed resume already closed this client.
             };
             stream.admission.ended(&stream.turn);
+            if matches!(&result, Err(e) if e.code == AGENT_INPUT_UNCONFIRMED_ERROR_CODE) {
+                let _ = running.child.start_kill();
+            }
             let status = match timeout(Duration::from_secs(3), running.child.wait()).await {
                 Ok(Ok(status)) => format!("Codex CLI ended with {status}."),
                 Ok(Err(_)) => "The exit status of Codex CLI is unavailable.".into(),
@@ -312,7 +321,11 @@ impl CodexCloud {
                 }
             };
             write.abort();
-            let errors = diagnostics.await.unwrap_or_default();
+            let errors = timeout(Duration::from_secs(1), diagnostics)
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .unwrap_or_default();
             let end = match result {
                 Ok(end) => end,
                 // Internal store errors can contain paths. Only the adapter's
@@ -335,9 +348,7 @@ impl CodexCloud {
                 .finish(end, running.interrupted, &errors, &status)
                 .await;
         });
-        receipt
-            .await
-            .map_err(|_| protocol_error("Codex Cloud did not confirm the turn."))?
+        receipt.await.map_err(|_| unconfirmed())?
     }
 
     pub(super) async fn interrupt(
@@ -345,24 +356,25 @@ impl CodexCloud {
         request: Option<&AgentInterruptTurnRequestV1>,
     ) -> Result<(), CommandError> {
         let mut slot = self.active.lock().await;
-        if request.is_none()
-            && let Some(probe) = slot.probe.as_mut()
+        if let Some(request) = request
+            && slot.running.as_ref().is_none_or(|running| {
+                request.turn_id != running.turn.turn_id
+                    || request.client_message_id != running.turn.client_message_id
+            })
         {
+            return Err(protocol_error("The active cloud turn changed."));
+        }
+        if let Some(probe) = slot.probe.as_mut() {
             probe.interrupted = true;
             let _ = probe.child.start_kill();
         }
         let Some(running) = slot.running.as_mut() else {
-            return if request.is_none() {
-                Ok(())
-            } else {
-                Err(protocol_error("No active cloud turn."))
-            };
+            return Ok(());
         };
-        if request.is_some_and(|r| {
-            r.turn_id != running.turn.turn_id
-                || r.client_message_id != running.turn.client_message_id
-        }) {
-            return Err(protocol_error("The active cloud turn changed."));
+        if running.awaiting_start {
+            running.interrupted = true;
+            let _ = running.child.start_kill();
+            return Ok(());
         }
         if !running.interrupted {
             let pid = running
@@ -379,6 +391,13 @@ impl CodexCloud {
         }
         Ok(())
     }
+}
+
+fn unconfirmed() -> CommandError {
+    CommandError::new(
+        AGENT_INPUT_UNCONFIRMED_ERROR_CODE,
+        "Codex Cloud did not confirm the turn.",
+    )
 }
 
 enum End {
@@ -502,11 +521,26 @@ impl Turn {
         &mut self,
         end: End,
         interrupted: bool,
-        stderr: &[u8],
+        stderr: &events::Diagnostics,
         status: &str,
     ) -> Result<(), CommandError> {
-        let before_start = self.ack.is_some() && self.thread.is_some();
-        let diagnostic = || Failure::from_message(&String::from_utf8_lossy(stderr), before_start);
+        let before_start = self.committed.is_some() && self.thread.is_some();
+        let diagnostic = || stderr.failure(before_start);
+        // A dropped stream, a Stop, or malformed output cannot prove
+        // rejection. Never turn an ambiguous submission into a retry.
+        let unknown = match &end {
+            End::Disconnected(None) => {
+                stderr.is_ambiguous() && diagnostic().error.code == "cloud_turn_failed"
+            }
+            End::Disconnected(Some(failure)) => failure.error.code == "provider_protocol_invalid",
+            _ => false,
+        };
+        if (interrupted || unknown) && self.committed.is_some() {
+            if let Some(ack) = self.ack.take() {
+                let _ = ack.send(Err(unconfirmed()));
+            }
+            return Ok(());
+        }
         let failure = match end {
             End::Completed => return self.append([TurnBoundary::Completed.body()]).await,
             _ if interrupted => return self.append([TurnBoundary::Canceled.body()]).await,
@@ -524,7 +558,7 @@ impl Turn {
                 return self.lost_client(&reason).await;
             }
         };
-        let result = if self.committed.is_some() || failure.error.code == "cloud_thread_busy" {
+        let result = if self.committed.is_some() {
             Ok(())
         } else {
             failure.record(&self.journal, &self.turn).await
@@ -543,19 +577,67 @@ impl Turn {
         .await
     }
 
+    /// A successful probe proves the cloud is free. Give the previous
+    /// reader time to finish, then close just its local client and drain
+    /// the pipe before publishing the next start. Never wait with its lock.
+    async fn take_over(&self) -> Result<(), CommandError> {
+        let drained = {
+            let mut clients = self.active.lock().await;
+            if clients.probe.as_ref().is_none_or(|p| p.turn != self.turn) {
+                if let Some(client) = clients.running.as_mut() {
+                    client.awaiting_start = false;
+                    if client.interrupted && self.committed.is_some() {
+                        return Err(unconfirmed());
+                    }
+                }
+                return Ok(());
+            }
+            clients.running.as_mut().and_then(|old| old.drained.take())
+        };
+        if let Some(mut drained) = drained
+            && timeout(Duration::from_millis(250), &mut drained)
+                .await
+                .is_err()
+        {
+            if let Some(old) = self.active.lock().await.running.as_mut() {
+                let _ = old.child.start_kill();
+            }
+            if timeout(Duration::from_secs(4), drained).await.is_err() {
+                return Err(unconfirmed());
+            }
+        }
+        let mut clients = self.active.lock().await;
+        let mut client = clients.probe.take().ok_or_else(unconfirmed)?;
+        if client.interrupted {
+            clients.probe = Some(client);
+            return Err(unconfirmed());
+        }
+        client.awaiting_start = false;
+        clients.running = Some(client);
+        Ok(())
+    }
+
     async fn read(&mut self, stdout: tokio::process::ChildStdout) -> Result<End, CommandError> {
         let mut reported = None;
         let mut links = Vec::new();
         let mut lines = BufReader::new(stdout).lines();
-        while let Some(line) = lines
-            .next_line()
-            .await
-            .map_err(|_| protocol_error("Codex output was interrupted."))?
-        {
+        // A turn can run indefinitely after acknowledgment. Before it,
+        // bound the entire wait, even if the client keeps sending log lines.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+        loop {
+            let line = if self.committed.is_some() {
+                tokio::time::timeout_at(deadline, lines.next_line())
+                    .await
+                    .map_err(|_| unconfirmed())?
+            } else {
+                lines.next_line().await
+            }
+            .map_err(|_| protocol_error("Codex output was interrupted."))?;
+            let Some(line) = line else { break };
             let value: Value = serde_json::from_str(&line)
                 .map_err(|_| protocol_error("Invalid Codex JSON event."))?;
             self.admission.output(&self.turn);
-            let event = events::event(&value, self.ack.is_some() && self.thread.is_some());
+            let event = events::event(&value, self.committed.is_some() && self.thread.is_some());
             if !matches!(event, Some(Event::Failed(_) | Event::Error(_))) {
                 for link in events::links(&value) {
                     if self.committed.is_some() {
@@ -589,19 +671,8 @@ impl Turn {
                         return Err(Failure::lost_thread().error);
                     }
                     if self.ack.is_some() {
-                        let mut clients = self.active.lock().await;
-                        if let Some(probe) = clients.probe.take_if(|p| p.turn == self.turn)
-                            && let Some(mut old) = clients.running.replace(probe)
-                        {
-                            let _ = old.child.start_kill();
-                            let status = old.child.wait().await.map_or_else(
-                                |_| "The exit status of Codex CLI is unavailable.".into(),
-                                |status| format!("Codex CLI ended with {status}."),
-                            );
-                            lost_client(&self.journal, &old.turn, None, &status, true).await?;
-                        }
+                        self.take_over().await?;
                         self.admission.started(self.turn.clone());
-                        drop(clients);
                         if let Some(ack) = self.ack.take() {
                             let _ = ack.send(Ok(json!({"started":true})));
                         }
@@ -662,6 +733,12 @@ impl AgentProviderCommands for CodexCloud {
     }
 
     fn refusal_rows(&self, error: &CommandError) -> Vec<AgentTimelineItemBodyV1> {
+        if error.code == AGENT_INPUT_UNCONFIRMED_ERROR_CODE {
+            return vec![AgentTimelineItemBodyV1::Error {
+                code: error.code.clone(),
+                message: error.detail.clone(),
+            }];
+        }
         let reason = match error.code.as_str() {
             "usage_limit" => AgentTurnFailureReasonV1::UsageLimit,
             "rate_limit" => AgentTurnFailureReasonV1::RateLimit,

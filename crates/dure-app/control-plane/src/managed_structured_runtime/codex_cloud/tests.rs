@@ -564,8 +564,9 @@ async fn only_a_refusal_before_start_can_mean_the_cloud_thread_is_busy() {
     let (_temp, provider, mut binding) =
         cloud("echo 'Error: remote thread already has an active turn' >&2; exit 1").await;
     binding.provider_conversation_ref = Some(THREAD.into());
+    let (_tx, rx) = oneshot::channel();
     let error = provider
-        .start(&binding, &intent(&binding, "again"))
+        .start_reserved(&binding, &intent(&binding, "again"), rx)
         .await
         .unwrap_err();
     assert_eq!(error.code, "cloud_thread_busy");
@@ -594,4 +595,40 @@ echo '{{"type":"turn.failed","error":{{"message":"remote thread already has an a
     );
     assert_cloud_detail(&page, "cloud_turn_failed", "Check the thread");
     assert!(page.queued_inputs.inputs.is_empty());
+}
+
+#[tokio::test]
+async fn an_automatic_turn_keeps_the_normal_cloud_failure_row() {
+    let (_dir, mut provider, binding) = cloud(&format!(
+        r#"
+if [ "$4" = resume ]; then echo 'Error: remote thread already has an active turn' >&2; exit 1; fi
+echo '{{"type":"thread.started","thread_id":"{THREAD}"}}'
+echo '{{"type":"turn.started"}}'
+echo '{{"type":"turn.completed"}}'
+"#
+    ))
+    .await;
+    provider
+        .service
+        .start_turn(&provider, &intent(&binding, "first"), None)
+        .await
+        .unwrap();
+    let page = finished(&provider, &binding).await;
+    // As for goal, recovery and Continue, the service has already journaled the start.
+    let goal = intent(&page.binding, "goal");
+    provider.first_message = goal.client_message_id.clone();
+    let error = provider
+        .service
+        .start_turn(&provider, &goal, None)
+        .await
+        .unwrap_err();
+    let crate::agent_conversation::AgentConversationErrorV1::Provider(error) = error else {
+        panic!("expected provider failure")
+    };
+    assert_eq!(error.code, "cloud_turn_failed");
+    assert_cloud_detail(
+        &newest_page(&provider.service, &binding).await,
+        "cloud_turn_failed",
+        "Check the thread",
+    );
 }

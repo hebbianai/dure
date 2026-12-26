@@ -1,4 +1,5 @@
 import { X } from "lucide-react";
+import { BackendSignInDialog } from "@/components/agents/BackendSignInDialog";
 import { TerminalView } from "@/components/terminal/TerminalView";
 import { IconButton } from "@/components/ui/icon-button";
 import type { WorkSignIn } from "@/components/work/useWorkSignIn";
@@ -6,11 +7,13 @@ import { cn } from "@/lib/utils";
 import { t } from "@/lib/i18n";
 
 /** The terminal of a sign-in under way, beside the conversation. Behind the
- * agent's side panel it goes on. */
-export function WorkSignInPanel({ signIn: { panel, exited, close }, behind }: {
+ * agent's side panel it goes on. A named login of a remote backend has a
+ * dialog instead. */
+export function WorkSignInPanel({ signIn: { panel, dialog, signedIn, exited, close }, behind }: {
 	signIn: WorkSignIn;
 	behind: boolean;
 }) {
+	if (dialog) return <BackendSignInDialog target={dialog} onSignedIn={signedIn} onClose={close} />;
 	if (!panel) return null;
 	// The words of the button that opened it, whose "…" says it opens more.
 	const title = panel.label.replace(/…$/, "");

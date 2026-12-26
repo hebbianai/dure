@@ -581,14 +581,17 @@ where
         P: AgentProviderCommands + ?Sized,
     {
         let admission = provider.admission(Some(&intent.client_message_id));
-        let _guard = match admission {
-            Some(admission) => Some(admission.serial.lock().await),
-            None => None,
-        };
-        let prepared = self
-            .store
-            .record_agent_turn_intent_with_admission(intent, origin, admission.is_some())
-            .await?;
+        // An acknowledgment wait must never hold another sender. As for
+        // an active turn in the store, deliver_input can queue immediately.
+        let _guard = admission
+            .map(|a| a.serial.try_lock())
+            .transpose()
+            .map_err(|_| DomainStoreErrorV1::IdentityConflict {
+                entity: "agent_turn",
+                id: intent.turn_id.to_string(),
+                reason: "another turn is already being admitted".into(),
+            })?;
+        let prepared = self.store.record_agent_turn_intent(intent, origin).await?;
         self.execute_prepared_start(provider, intent, prepared, admission)
             .await
     }
@@ -601,6 +604,13 @@ where
     where
         P: AgentProviderCommands + ?Sized,
     {
+        let Ok(_guard) = provider
+            .admission(None)
+            .map(|a| a.serial.try_lock())
+            .transpose()
+        else {
+            return Ok(None);
+        };
         let Some(prepared) = self.store.prepare_agent_continuation_turn(request).await? else {
             return Ok(None);
         };
@@ -727,9 +737,9 @@ where
                 .map(Some);
         }
         let admission = provider.admission(None);
-        let _guard = match admission {
-            Some(admission) => Some(admission.serial.lock().await),
-            None => None,
+        let Ok(_guard) = admission.map(|a| a.serial.try_lock()).transpose() else {
+            // Completion publishes a timeline notification.
+            return Ok(None);
         };
         if admission.is_some_and(|a| a.delay().is_some()) {
             return Ok(None);
@@ -753,7 +763,8 @@ where
             .await
         {
             Err(AgentConversationErrorV1::Provider(error))
-                if admission.is_some() && error.code == "cloud_thread_busy" =>
+                if quiet.is_some()
+                    || (admission.is_some() && error.code == "cloud_thread_busy") =>
             {
                 Ok(None)
             }
@@ -770,6 +781,13 @@ where
         P: AgentProviderCommands + ?Sized,
         S: dure_app::AgentGoalStore,
     {
+        let Ok(_guard) = provider
+            .admission(None)
+            .map(|a| a.serial.try_lock())
+            .transpose()
+        else {
+            return Ok(None);
+        };
         let Some(prepared) = self.store.prepare_agent_goal_turn(request).await? else {
             self.publish_goal_change(&request.agent_id).await?;
             return Ok(None);
@@ -788,6 +806,13 @@ where
         P: AgentProviderCommands + ?Sized,
         S: dure_app::AgentRecoveryStore,
     {
+        let Ok(_guard) = provider
+            .admission(None)
+            .map(|a| a.serial.try_lock())
+            .transpose()
+        else {
+            return Ok(None);
+        };
         let Some(prepared) = self
             .store
             .prepare_agent_recovery_turn(attempt_id, now_ms()?)
@@ -813,7 +838,8 @@ where
         if !prepared.newly_prepared {
             return Ok(prepared);
         }
-        if admission.is_none() {
+        let probing = admission.is_some_and(|a| a.quiet().is_some());
+        if !probing {
             self.publish_after_commit(
                 intent.interaction_session_id.clone(),
                 prepared.timeline_cursor.clone(),
@@ -837,14 +863,18 @@ where
             Err(error) => (AgentTurnEffectStateV1::Failed, error.receipt()),
         };
         let deferred = admission.map(|a| {
-            let busy = outcome
-                .as_ref()
-                .is_err_and(|e| e.code == "cloud_thread_busy");
-            a.answered(busy);
-            match &outcome {
-                Err(error) if !busy => provider.refusal_rows(error),
+            let failure = outcome.as_ref().err();
+            let busy = failure.is_some_and(|e| e.code == "cloud_thread_busy");
+            a.answered(busy || (probing && failure.is_some()));
+            let retry = busy
+                || (probing
+                    && failure
+                        .is_some_and(|e| e.code != dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE));
+            let rows = match failure {
+                Some(error) if !busy => provider.refusal_rows(error),
                 _ => Vec::new(),
-            }
+            };
+            dure_app::AgentTurnAdmission { retry, rows }
         });
         let completed = self
             .store

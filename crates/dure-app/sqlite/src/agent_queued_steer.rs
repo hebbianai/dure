@@ -141,9 +141,27 @@ fn requeued(intent: &AgentStartTurnIntentV1) -> Result<AgentStartTurnIntentV1, D
     })
 }
 
+pub(crate) async fn release_reservation_on(
+    connection: &mut SqliteConnection,
+    intent: &AgentStartTurnIntentV1,
+) -> Result<(), DomainStoreErrorV1> {
+    let session = &intent.interaction_session_id;
+    let id = &intent.client_message_id;
+    sqlx::query(
+        "DELETE FROM agent_turn_effects WHERE interaction_session_id = ?1 \
+             AND client_message_id = ?2 AND state = 'prepared'",
+    )
+    .bind(session.as_str())
+    .bind(id.as_str())
+    .execute(&mut *connection)
+    .await
+    .map_err(|error| map_sqlx("release_busy_input", error))?;
+    Ok(())
+}
+
 /// A definite refusal moves the input to its second ID once, in the
 /// transaction completing the attempt. Further refusals release only the
-/// provisional claim. No turn or user row has been published for it.
+/// provisional claim, without appending rows on every retry.
 pub(crate) async fn requeue_busy_on(
     connection: &mut SqliteConnection,
     binding: &AgentInteractionBindingV1,
@@ -155,16 +173,7 @@ pub(crate) async fn requeue_busy_on(
     let id = &intent.client_message_id;
     let existing = receipt_on(connection, session, id).await?;
     if existing.is_some() && dure_app::refused_steer_original_id(id.as_str()).is_some() {
-        sqlx::query(
-            "DELETE FROM agent_turn_effects WHERE interaction_session_id = ?1 \
-             AND client_message_id = ?2 AND state = 'prepared'",
-        )
-        .bind(session.as_str())
-        .bind(id.as_str())
-        .execute(&mut *connection)
-        .await
-        .map_err(|error| map_sqlx("release_busy_input", error))?;
-        crate::agent_queue::set_reserved_on(connection, intent, false).await?;
+        release_reservation_on(connection, intent).await?;
         return Ok(true);
     }
     let queued = requeued(intent)?;

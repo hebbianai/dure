@@ -43,9 +43,9 @@ impl Admission {
         }
     }
 
-    pub(super) fn answered(&self, busy: bool) {
+    pub(super) fn answered(&self, back_off: bool) {
         let mut timing = self.timing.lock().unwrap();
-        timing.retry = busy.then(|| {
+        timing.retry = back_off.then(|| {
             let delay = timing.retry.map_or(Duration::from_secs(30), |(_, last)| {
                 (last * 2).min(Duration::from_secs(300))
             });

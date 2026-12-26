@@ -98,6 +98,8 @@ fn runtime_lifecycle_is_fully_advertised() {
         // The activity feed's records say what a prompt waiting on a person
         // waits on, for a subscriber that asks (#3475).
         "agent_conversation.activity.wait.v1",
+        // And when an open request began (#4149).
+        "agent_conversation.activity.since.v1",
         // `dure runs resume` relaunches a Chat Agent whose provider ended.
         "agent_conversation.recover",
         "agent_conversation.recover.provider_exit.v1",

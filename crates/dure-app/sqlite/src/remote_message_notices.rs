@@ -41,9 +41,31 @@ pub(crate) const REFUSED_WITH_FALLBACK: &str = "SELECT \
 /// own state row, and old clients already ignore unrecognized evidence.
 pub(crate) async fn project_replaced_steers(
     connection: &mut SqliteConnection,
-    session: &AgentInteractionSessionIdV1,
+    binding: &dure_app::AgentInteractionBindingV1,
     mut rows: Vec<AgentTimelineRowV1>,
 ) -> Result<Vec<AgentTimelineRowV1>, DomainStoreErrorV1> {
+    let session = &binding.interaction_session_id;
+    // A provisional cloud start is visible until refusal. Preserve its
+    // cursors but show just the replacement, as for a refused steer.
+    let mut busy = std::collections::BTreeSet::new();
+    if binding.provider_id.as_str() == "codex"
+        && let (Some(first), Some(last)) = (rows.first(), rows.last())
+    {
+        let ids = sqlx::query_scalar::<_, String>(
+            "SELECT r.client_message_id FROM agent_timeline_rows r \
+             JOIN agent_turn_effects e USING (interaction_session_id, client_message_id) \
+             WHERE r.interaction_session_id = ?1 AND r.timeline_epoch = ?2 AND r.sequence BETWEEN ?3 AND ?4 \
+               AND e.state = 'failed' AND json_extract(e.provider_receipt_json, '$.errorCode') = 'cloud_thread_busy'",
+        )
+        .bind(session.as_str())
+        .bind(binding.timeline_epoch.as_str())
+        .bind(first.cursor.sequence)
+        .bind(last.cursor.sequence)
+        .fetch_all(&mut *connection)
+        .await
+        .map_err(|error| map_sqlx("read_cloud_refusals", error))?;
+        busy.extend(ids);
+    }
     for row in &mut rows {
         // Released clients also deduplicate notices against queue state rows.
         // Preserve the cursor, but do not let an old erroneous copy hide the
@@ -66,17 +88,32 @@ pub(crate) async fn project_replaced_steers(
             };
             continue;
         }
-        if matches!(&row.item.body, AgentTimelineItemBodyV1::Notice { notice, .. }
-            if notice.kind.given_again())
-            && let Some(id) = &row.item.client_message_id
-            && sqlx::query_scalar::<_, bool>(REFUSED_WITH_FALLBACK)
-                .bind(session.as_str())
-                .bind(id.as_str())
-                .bind(dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
-                .fetch_one(&mut *connection)
-                .await
-                .map_err(|error| map_sqlx("read_remote_message_fallback", error))?
-        {
+        let Some(id) = &row.item.client_message_id else {
+            continue;
+        };
+        let replaced = match &row.item.body {
+            AgentTimelineItemBodyV1::Lifecycle {
+                state:
+                    dure_app::AgentTimelineLifecycleStateV1::TurnStarted
+                    | dure_app::AgentTimelineLifecycleStateV1::TurnCanceled,
+                ..
+            }
+            | AgentTimelineItemBodyV1::Message {
+                role: dure_app::AgentTimelineMessageRoleV1::User,
+                ..
+            } => busy.contains(id.as_str()),
+            AgentTimelineItemBodyV1::Notice { notice, .. } if notice.kind.given_again() => {
+                sqlx::query_scalar::<_, bool>(REFUSED_WITH_FALLBACK)
+                    .bind(session.as_str())
+                    .bind(id.as_str())
+                    .bind(dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
+                    .fetch_one(&mut *connection)
+                    .await
+                    .map_err(|error| map_sqlx("read_remote_message_fallback", error))?
+            }
+            _ => false,
+        };
+        if replaced {
             row.item.body = AgentTimelineItemBodyV1::ProviderEvidence {
                 namespace: "dure.delivery".into(),
                 kind: "refused_steer".into(),

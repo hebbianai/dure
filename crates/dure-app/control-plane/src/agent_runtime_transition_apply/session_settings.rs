@@ -24,17 +24,18 @@ use dure_provider_profile::transcript::{
 
 use super::ServiceState;
 
-/// The selection a native successor launches with. An explicit target
-/// selection is installed as requested; an inherited one adopts the settings
-/// of the conversation's latest recorded turn, read from the history that the
+/// The selection a native successor launches with. A target selection with a
+/// model or effort of its own is installed as requested; one that inherits
+/// them, also where only the permission mode changes, adopts the settings of
+/// the conversation's latest recorded turn, read from the history that the
 /// successor resumes in `provider_home`.
 pub(super) async fn successor_launch_selection(
     intent: &AgentRuntimeTransitionIntentV1,
     provider_home: Option<PathBuf>,
 ) -> AgentRuntimeLaunchSelectionV1 {
     let inherited = intent.effective_launch_selection();
-    let (None, Some(conversation), Some(home)) = (
-        &intent.target_launch_selection,
+    let (true, Some(conversation), Some(home)) = (
+        intent.inherits_model_and_effort(),
         intent.provider_conversation_ref.as_option(),
         provider_home,
     ) else {
@@ -354,6 +355,37 @@ mod tests {
                 selection(Some("claude-sonnet-5-5"), Some("low"))
             );
         }
+    }
+
+    #[tokio::test]
+    async fn another_permission_mode_keeps_an_in_session_model_and_effort_change() {
+        let home = tempfile::tempdir().unwrap();
+        write_claude_turn(home.path(), "claude-sonnet-5-5", "low");
+        let launched = selection(Some("opus"), Some("high"));
+        let mut intent = account_switch("claude", launched.clone());
+        intent.target_execution_profile = AgentExecutionProfileV1::ProviderDefault;
+        let mut asked = |model, permission_mode| {
+            intent.target_launch_selection = Some(AgentRuntimeLaunchSelectionV1 {
+                permission_mode: Some(permission_mode),
+                ..selection(model, Some("high"))
+            });
+            intent.clone()
+        };
+        let mode = ProviderPermissionModeV1::AutoEdit;
+        let changed = asked(Some("opus"), mode.clone());
+        assert_eq!(
+            successor_launch_selection(&changed, Some(home.path().into())).await,
+            AgentRuntimeLaunchSelectionV1 {
+                permission_mode: Some(mode.clone()),
+                ..selection(Some("claude-sonnet-5-5"), Some("low"))
+            }
+        );
+        // A model picked with it is the one that starts.
+        let picked = asked(Some("haiku"), mode);
+        assert_eq!(
+            successor_launch_selection(&picked, Some(home.path().into())).await,
+            picked.effective_launch_selection()
+        );
     }
 
     #[tokio::test]

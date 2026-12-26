@@ -30,6 +30,7 @@ import {
 } from "@/lib/workspace/pane/paneActionRegistry";
 import type { StructuredAgentPaneSurface } from "@/lib/agents/chat/structuredAgentPaneSurface";
 import { AccountSwitchFailure } from "@/lib/agents/accountSwitchFailure";
+import type { BackendSignInState } from "@/lib/agents/backendSignIn";
 import { DureAgentRuntimeSourceActiveError } from "@/lib/ipc/dureAgentRuntime";
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 import { executeAgentSessionLaunchSelectionStep } from "@/lib/workspace/window/agentSessionWindowLaunchSelection";
@@ -69,6 +70,7 @@ const mocks = vi.hoisted(() => ({
 	openCommand: vi.fn(),
 	openProviderSignIn: vi.fn(() => true),
 	openTerminal: vi.fn(async () => {}),
+	runSignIn: vi.fn(),
 	sshHosts: [] as SshHostConfig[],
 	/** The surface the pane publishes for its large window. */
 	published: undefined as
@@ -203,6 +205,10 @@ vi.mock("@/components/agents/AgentStatusCard", () => ({
 			{children}
 		</div>
 	),
+}));
+vi.mock(import("@/lib/agents/backendSignIn"), async (importOriginal) => ({
+	...(await importOriginal()),
+	runBackendSignIn: mocks.runSignIn,
 }));
 vi.mock("@/lib/agents/providerSignIn", () => ({
 	openProviderSignIn: mocks.openProviderSignIn,
@@ -1309,65 +1315,163 @@ describe("StructuredAgentPanel mount", () => {
 		expect(switchCredential).toHaveBeenCalledExactlyOnceWith("agent-1", null);
 	});
 
-	it("signs a remote login in again by name, on its own computer (#1230)", async () => {
-		// The agent runs on the app's ID; a second ID of the login names its folder.
-		registry.get.mockResolvedValue({
-			profiles: ["app-id", "codex-work"].map((referenceId) => ({
-				schemaVersion: 1,
-				providerId: "codex",
-				referenceId,
-				credentialGeneration: "generation-work",
-			})),
-			policy: null,
-			logins: null,
-			names: new Map([["generation-work", "Work"]]),
-		});
-		mocks.project = {
-			id: "project-1",
-			name: "Remote Project",
-			path: "/srv/repo",
-			kind: "ssh",
-			sshHostId: "host-1",
-			isRepo: true,
-		};
-		const remoteProfile = { ...profile, backendProfileId: "sign-in-box" };
-		render(
-			<StructuredAgentPanel
-				agent={{
-					...agent,
-					interactionProfile: remoteProfile,
-					executionProfile: {
-						kind: "credential_reference",
-						reference_id: "app-id",
-						credential_generation: "generation-work",
-					},
-				}}
-				profile={remoteProfile}
-				panelProps={panelProps}
-				launchSelection={launchSelection}
-				onRuntimeInvalidated={vi.fn()}
-				switchCredential={vi.fn()}
-				switchToNativeTerminal={vi.fn()}
-			/>,
-		);
+	describe("a remote backend's named login", () => {
 		const label = t("agents.chat.recovery.signInToOn", {
 			account: "Work",
 			host: "sign-in-box",
 		});
-		await vi.waitFor(() =>
-			expect(mocks.chatProps?.recovery).toMatchObject({ signIn: { label } }),
-		);
-		await act(async () => {
-			await mocks.published!.surface.run({ kind: "sign_in" });
+		const parked = {
+			operationId: "repair-1",
+			failureKind: "credential_unavailable" as const,
+			providerCode: "codex_app_server_credential_unavailable",
+			routeAuthority: testDureBackendRouteAuthority("sign-in-box", "backend-1"),
+			change: "restart" as const,
+		};
+		let say: (state: BackendSignInState) => void;
+		const cancel = vi.fn();
+		const recovery = () =>
+			mocks.chatProps?.recovery as {
+				signIn: { label: string; run(): void };
+			};
+
+		beforeEach(() => {
+			cancel.mockClear();
+			mocks.openCommand.mockClear();
+			mocks.openTerminal.mockClear();
+			mocks.runSignIn
+				.mockReset()
+				.mockImplementation((_target: unknown, onState: typeof say) => {
+					say = onState;
+					return { answer: vi.fn(), cancel };
+				});
 		});
-		expect(mocks.openCommand).toHaveBeenCalledExactlyOnceWith(
-			panelProps.containerApi,
-			{
-				title: label,
-				command: "dure accounts add codex --backend sign-in-box --name work",
-				closeOnSuccess: true,
-			},
-		);
+		afterEach(() => act(() => useStore.setState({ agentRuntimeRepair: {} })));
+
+		async function show() {
+			// The agent runs on the app's ID; a second ID of the login names its
+			// folder.
+			registry.get.mockResolvedValue({
+				profiles: ["app-id", "codex-work"].map((referenceId) => ({
+					schemaVersion: 1,
+					providerId: "codex",
+					referenceId,
+					credentialGeneration: "generation-work",
+				})),
+				policy: null,
+				logins: null,
+				names: new Map([["generation-work", "Work"]]),
+			});
+			mocks.project = {
+				id: "project-1",
+				name: "Remote Project",
+				path: "/srv/repo",
+				kind: "ssh",
+				sshHostId: "host-1",
+				isRepo: true,
+			};
+			const remoteProfile = { ...profile, backendProfileId: "sign-in-box" };
+			const view = render(
+				<StructuredAgentPanel
+					agent={{
+						...agent,
+						interactionProfile: remoteProfile,
+						executionProfile: {
+							kind: "credential_reference",
+							reference_id: "app-id",
+							credential_generation: "generation-work",
+						},
+					}}
+					profile={remoteProfile}
+					panelProps={panelProps}
+					launchSelection={launchSelection}
+					onRuntimeInvalidated={vi.fn()}
+					switchCredential={vi.fn()}
+					switchToNativeTerminal={vi.fn()}
+				/>,
+			);
+			await vi.waitFor(() => expect(recovery()).toMatchObject({ signIn: { label } }));
+			return view;
+		}
+		const steps = () =>
+			mocks.published!.surface.presentation.runtimeRepair?.steps;
+
+		it("signs in again in the dialog, on its own backend (#1230, #3940)", async () => {
+			await show();
+			act(() => recovery().signIn.run());
+			expect(screen.getByRole("dialog").textContent).toContain(
+				t("agents.signIn.againTitle", {
+					account: "Work",
+					provider: "Codex",
+					server: "sign-in-box",
+				}),
+			);
+			expect(mocks.runSignIn.mock.calls.map(([target]) => target)).toEqual([
+				{
+					profileId: "sign-in-box",
+					provider: "codex",
+					directory: "codex-work",
+					again: true,
+				},
+			]);
+			expect(mocks.openCommand).not.toHaveBeenCalled();
+			expect(mocks.openTerminal).not.toHaveBeenCalled();
+		});
+
+		it("offers Resume once signed in, and not when the dialog is closed before", async () => {
+			await show();
+			act(() =>
+				useStore.setState({ agentRuntimeRepair: { [agent.id]: parked } }),
+			);
+			const repair = () =>
+				mocks.chatProps?.runtimeRepair as { run(step: string): void };
+			expect(steps()).toEqual(["sign_in", "choose_account"]);
+			act(() => repair().run("sign_in"));
+			fireEvent.click(screen.getByRole("button", { name: t("common.cancel") }));
+			expect(cancel).toHaveBeenCalledOnce();
+			expect(screen.queryByRole("dialog")).toBeNull();
+			expect(steps()).toEqual(["sign_in", "choose_account"]);
+
+			act(() => repair().run("sign_in"));
+			await act(async () => say({ kind: "done", name: "work" }));
+			expect(steps()).toEqual(["resume", "choose_account"]);
+		});
+
+		it("takes no other account's sign-in for its own", async () => {
+			await show();
+			// A change of its own: a sign-in is remembered for the one it was for.
+			const other = { ...parked, operationId: "0d1f9b52-6a43-4c5e-8b1b-3d6f0e1c7a90" };
+			act(() =>
+				useStore.setState({ agentRuntimeRepair: { [agent.id]: other } }),
+			);
+			const { signIn } = mocks.accountProps as { signIn: BackendSignInActions };
+			act(() => signIn.add());
+			fireEvent.click(screen.getByRole("button", { name: t("common.login") }));
+			await act(async () => say({ kind: "done", name: "side" }));
+			expect(steps()).toEqual(["sign_in", "choose_account"]);
+		});
+
+		it("cancels when the pane closes", async () => {
+			const { unmount } = await show();
+			act(() => recovery().signIn.run());
+			expect(cancel).not.toHaveBeenCalled();
+			unmount();
+			expect(cancel).toHaveBeenCalledOnce();
+		});
+
+		it("says a backend too old for it needs an update", async () => {
+			await show();
+			act(() => recovery().signIn.run());
+			act(() =>
+				say({ kind: "failed", reason: "outdated", detail: "provider_sign_in_unsupported" }),
+			);
+			expect(screen.getByRole("alert").textContent).toContain(
+				t("agents.signIn.failed.outdated", {
+					provider: "Codex",
+					server: "sign-in-box",
+				}),
+			);
+			expect(mocks.openCommand).not.toHaveBeenCalled();
+		});
 	});
 
 	it("never signs in locally for a folderless SSH Chat without a known host", async () => {

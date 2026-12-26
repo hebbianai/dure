@@ -1755,6 +1755,13 @@ impl AgentTimelineReadV1 {
     }
 }
 
+/// Local instructions for the existing effect-completion transaction.
+/// A retry has no turn boundary. Diagnostics may still explain the wait.
+pub struct AgentTurnAdmission {
+    pub retry: bool,
+    pub rows: Vec<AgentTimelineItemBodyV1>,
+}
+
 pub trait AgentTimelineStore: Send + Sync {
     fn create_agent_interaction<'a>(
         &'a self,
@@ -1850,15 +1857,6 @@ pub trait AgentTimelineStore: Send + Sync {
         &'a self,
         intent: &'a AgentStartTurnIntentV1,
         origin: Option<AgentInputOriginV1>,
-    ) -> DomainStoreFuture<'a, AgentTurnEffectReceiptV1> {
-        self.record_agent_turn_intent_with_admission(intent, origin, false)
-    }
-
-    fn record_agent_turn_intent_with_admission<'a>(
-        &'a self,
-        intent: &'a AgentStartTurnIntentV1,
-        origin: Option<AgentInputOriginV1>,
-        defer: bool,
     ) -> DomainStoreFuture<'a, AgentTurnEffectReceiptV1>;
 
     fn prepare_agent_continuation_turn<'a>(
@@ -1907,7 +1905,7 @@ pub trait AgentTimelineStore: Send + Sync {
     fn complete_agent_turn_effect_with_admission<'a>(
         &'a self,
         completion: &'a AgentCompleteTurnEffectV1,
-        deferred: Option<Vec<crate::AgentTimelineItemBodyV1>>,
+        deferred: Option<AgentTurnAdmission>,
     ) -> DomainStoreFuture<'a, AgentTurnEffectReceiptV1>;
 
     /// Keeps the person's Stop of the turn `request` names, while that turn

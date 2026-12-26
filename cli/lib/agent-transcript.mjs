@@ -1,4 +1,5 @@
 import { pendingPresentation, pendingRequestText, permissionFilesText, presentPendingAnswer } from "./contracts/agent-pending-presentation.mjs";
+import { inputTakenAgain } from "./contracts/agent-input-shown-once.mjs";
 import { waitingPrompts } from "./contracts/agent-prompt-take-up.mjs";
 import { commandWithInstructions, readConversationSummary, summarizedPrompt } from "./contracts/conversation-summary.mjs";
 import {
@@ -110,12 +111,15 @@ function markHeldPrompts(entries, rows, turn, epoch) {
   return entries.map((entry) => (held.has(entry.id) ? { ...entry, held: true } : entry));
 }
 
-/** `entries` without the prompts compactions stand for, each shown as its
- * summary instead (`summarizedPrompt`). `rows` are every row read. */
-function withoutSummarizedPrompts(entries, rows, epoch) {
+/** `entries` without the prompts another entry stands for: those a
+ * compaction's summary does (`summarizedPrompt`), and the messages of a cut
+ * turn once a turn took their copy (`inputTakenAgain`), each of which prints
+ * once, where it ran. `rows` are every row read. */
+function withoutReplacedPrompts(entries, rows, epoch) {
   const summarized = summarizedPrompt(rows);
+  const again = inputTakenAgain(rows);
   const prompts = new Set(
-    rows.flatMap(({ cursor, item }) => (summarized(item) ? [entryId(epoch, cursor.sequence)] : [])),
+    rows.flatMap((row) => (summarized(row.item) || again.has(row) ? [entryId(epoch, row.cursor.sequence)] : [])),
   );
   return prompts.size === 0 ? entries : entries.filter((entry) => !prompts.has(entry.id));
 }
@@ -697,7 +701,7 @@ export async function collectAgentTranscript({
       turn = page.activeTurn;
     }
     rows = [...page.rows, ...rows];
-    entries = withoutSummarizedPrompts(
+    entries = withoutReplacedPrompts(
       [...page.entries, ...entries],
       rows,
       page.binding.timelineEpoch,

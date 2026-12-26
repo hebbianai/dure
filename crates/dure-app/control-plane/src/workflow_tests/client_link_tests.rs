@@ -1620,13 +1620,9 @@ async fn linked_with(
     (root, state, log)
 }
 
-/// Moves the clock to the keeper's next sweep under [`FAST`]. The clock runs
-/// again at once: the store works on threads of its own, which a paused clock
-/// doesn't wait for.
+/// Moves the clock to the keeper's next sweep under [`FAST`].
 async fn sweep() {
-    tokio::time::pause();
-    tokio::time::advance(FAST.sweep).await;
-    tokio::time::resume();
+    clock_advances(FAST.sweep).await;
 }
 
 /// Waits until `remote-a`'s link has parked with more than `opens` opens made,
@@ -1660,9 +1656,7 @@ async fn parked_after(state: &ServiceState, log: &Mutex<RemoteLog>, opens: usize
 /// machine can miss one, and never fails without one.
 async fn stays_parked(state: &ServiceState, log: &Mutex<RemoteLog>) {
     let opens = log.lock().unwrap().opens.len();
-    tokio::time::pause();
-    tokio::time::advance(FAST.sweep - Duration::from_secs(60)).await;
-    tokio::time::resume();
+    clock_advances(FAST.sweep - Duration::from_secs(60)).await;
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(
         log.lock().unwrap().opens.len(),
@@ -3071,6 +3065,33 @@ async fn relaying(
     (root, state, log, inboxes)
 }
 
+/// How long the relay budgets of [`reading`] take to give one back. No test
+/// waits for it; the standard rates are the budget's own tests'.
+const RELAY_REFILL: Duration = Duration::from_secs(60 * 60);
+
+/// Has each relay budget spent from give one back: moves the clock on by
+/// [`RELAY_REFILL`].
+async fn relay_budgets_refill() {
+    clock_advances(RELAY_REFILL).await;
+}
+
+/// Waits until the link has decided once more on all it holds of A's 20
+/// relays, and has reported it. It does both between two reads past them, and
+/// the first of the two here may follow a look that had begun before.
+async fn held_relays_decided_again(log: &Mutex<RemoteLog>) {
+    let reads = || {
+        let log = log.lock().unwrap();
+        log.reads
+            .iter()
+            .filter(|(profile, after)| profile == "remote-a" && *after == 20)
+            .count()
+    };
+    let before = reads();
+    eventually(async || reads() >= before + 2)
+        .await
+        .expect("the link did not read on past the relays it holds");
+}
+
 /// `state` as a computer that reads `remote`, where B answers relays with
 /// `answer`.
 fn reading(
@@ -3080,14 +3101,25 @@ fn reading(
     timing: crate::client_link::LinkTiming,
 ) -> (Arc<ServiceState>, Arc<Mutex<RemoteLog>>, Arc<FakeInboxes>) {
     let log = Arc::new(Mutex::new(RemoteLog::default()));
-    // What A may read isn't what these tests count: its own budget never
-    // holds the link back here.
+    let standard = crate::client_link::Rates::STANDARD;
     let rates = crate::client_link::Rates {
+        // What A may read isn't what these tests count: its own budget never
+        // holds the link back here.
         profile: crate::client_link::Rate {
             burst: 64,
             every: Duration::from_secs(5),
         },
-        ..crate::client_link::Rates::STANDARD
+        // The relay's own keep their bursts, and give nothing back until the
+        // test has them do it with [`relay_budgets_refill`].
+        recipient: crate::client_link::Rate {
+            every: RELAY_REFILL,
+            ..standard.recipient
+        },
+        relay: crate::client_link::Rate {
+            every: RELAY_REFILL,
+            ..standard.relay
+        },
+        ..standard
     };
     state.client_links = Arc::new(crate::client_link::Links::new(timing, rates));
     state.remote_outboxes = Arc::new(FakeRemotes {
@@ -3388,8 +3420,8 @@ async fn a_slow_relay_settlement_ends_the_wait_as_soon_as_it_arrives() {
 
 /// A relay goes to the agent it names on B, over B's profile, with this
 /// computer's name for A, its agent, the entry's digest and this computer as
-/// B knows it; the relay's own budgets hold the rest back: 6 a minute for
-/// one agent on B.
+/// B knows it; the relay's own budgets hold the rest back: 6 for one agent on
+/// B, then one more for each the budget gives back.
 #[tokio::test]
 async fn a_relay_goes_to_the_agent_on_b_within_its_budgets() {
     use crate::client_link::Relayed;
@@ -3404,7 +3436,7 @@ async fn a_relay_goes_to_the_agent_on_b_within_its_budgets() {
     assert!(log.lock().unwrap().accepts.is_empty());
     let keeper = tokio::spawn(crate::client_link::keep_links(Arc::clone(&state)));
     wait_for_settlements(&log, ClientOutboxOutcomeV1::Delivered, 6).await;
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    held_relays_decided_again(&log).await;
     assert_eq!(settled_as(&log, ClientOutboxOutcomeV1::Delivered), 6);
     assert!(log.lock().unwrap().accepts[0].contains(&"relay".to_owned()));
     let given = inboxes.given();
@@ -3417,6 +3449,13 @@ async fn a_relay_goes_to_the_agent_on_b_within_its_budgets() {
     assert_eq!(first.text, "relay 1");
     assert_eq!(first.digest.len(), 32);
     assert_ne!(first.digest, given[1].digest);
+    relay_budgets_refill().await;
+    wait_for_settlements(&log, ClientOutboxOutcomeV1::Delivered, 7).await;
+    held_relays_decided_again(&log).await;
+    assert_eq!(settled_as(&log, ClientOutboxOutcomeV1::Delivered), 7);
+    let given = inboxes.given();
+    assert_eq!(given.len(), 7);
+    assert_eq!(given[6].text, "relay 7");
     keeper.abort();
 }
 

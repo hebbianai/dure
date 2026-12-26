@@ -190,6 +190,18 @@ async fn decided_again(
     held: &mut Held,
     budgets: &std::sync::Mutex<Budgets>,
 ) -> Decision {
+    decided_at(state, consent, held, budgets, Instant::now()).await
+}
+
+/// [`decided_again`], where the test says what time it is: how long the
+/// decisions take refills no budget.
+async fn decided_at(
+    state: &ServiceState,
+    consent: &ClientLinkConsentV1,
+    held: &mut Held,
+    budgets: &std::sync::Mutex<Budgets>,
+    now: Instant,
+) -> Decision {
     let gate = state.client_links.gate(&consent.profile_id);
     let generation = *gate.read().await;
     decide(
@@ -199,7 +211,7 @@ async fn decided_again(
         held,
         budgets,
         &std::collections::HashMap::new(),
-        Instant::now(),
+        now,
     )
     .await
 }
@@ -1271,34 +1283,36 @@ async fn what_profiles_that_are_gone_left_goes_at_the_start() {
 }
 
 /// Each message given spends its recipient's budget: past 6 its next
-/// waits. (Every entry read spends its profile's budget when it is read:
-/// the link tests and the budget's own test show that.)
+/// waits, until the budget gives one back. (Every entry read spends its
+/// profile's budget when it is read: the link tests and the budget's own test
+/// show that.)
 #[tokio::test]
 async fn one_agents_share_holds_its_next_message() {
     let (_root, state, _deliverer, _context, consent) = consented("any").await;
     let budgets = self::budgets();
+    let at = async |n: u64, now: Instant| {
+        let mut held = entry(100 + n, to(&coordinator()), "hi");
+        decided_at(&state, &consent, &mut held, &budgets, now).await
+    };
+    let start = Instant::now();
     for n in 1..=6 {
-        assert_eq!(
-            decided(
-                &state,
-                &consent,
-                &entry(100 + n, to(&coordinator()), "hi"),
-                &budgets
-            )
-            .await,
-            DELIVERED
-        );
+        assert_eq!(at(n, start).await, DELIVERED);
     }
-    let waits = decided(
-        &state,
-        &consent,
-        &entry(107, to(&coordinator()), "hi"),
-        &budgets,
-    )
-    .await;
-    assert!(
-        matches!(&waits, Decision::Wait { recipient: Some(lane), .. } if lane.agent == coordinator()),
-        "{waits:?}"
+    let refilled = start + Rates::STANDARD.recipient.every;
+    let holds_until = |waits: Decision, ready: Instant| {
+        assert!(
+            matches!(&waits, Decision::Wait { recipient: Some(lane), until }
+                if lane.agent == coordinator() && *until == ready),
+            "{waits:?}"
+        );
+    };
+    holds_until(at(7, start).await, refilled);
+    holds_until(at(7, refilled - Duration::from_nanos(1)).await, refilled);
+    // One comes back, and only one.
+    assert_eq!(at(7, refilled).await, DELIVERED);
+    holds_until(
+        at(8, refilled).await,
+        refilled + Rates::STANDARD.recipient.every,
     );
 }
 
@@ -1677,26 +1691,23 @@ async fn the_keeper_takes_back_what_a_stopped_consent_left_queued() {
     let state = Arc::new(state);
     let keeper = tokio::spawn(crate::client_link::keep_links(Arc::clone(&state)));
     let input = input_id(&consent, &held, &agent);
-    for _ in 0..200 {
-        if queued_state(&state, &chat, &input).await == Some(AgentQueuedTurnStateV1::Canceled) {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    assert_eq!(
-        queued_state(&state, &chat, &input).await,
-        Some(AgentQueuedTurnStateV1::Canceled)
-    );
     let key = EntryKey::of(&consent.profile_id, EPOCH, &held.entry_id);
-    assert_eq!(
+    // The keeper takes the input back first, and keeps the outcome after.
+    eventually(async || {
         state
             .store
             .client_link_delivery(key.digest())
             .await
             .unwrap()
             .unwrap()
-            .outcome,
-        dure_app::ClientLinkDeliveryOutcomeV1::NotDelivered
+            .outcome
+            == dure_app::ClientLinkDeliveryOutcomeV1::NotDelivered
+    })
+    .await
+    .expect("the keeper did not keep the message as not delivered");
+    assert_eq!(
+        queued_state(&state, &chat, &input).await,
+        Some(AgentQueuedTurnStateV1::Canceled)
     );
     keeper.abort();
 }

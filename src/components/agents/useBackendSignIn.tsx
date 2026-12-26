@@ -31,18 +31,25 @@ export function useBackendSignIn({
 	backend:
 		| {
 				readonly profileId: string;
-				loginDirectory(id: string): string | undefined;
+				/** The folder of one of `accounts`; none where they are only added. */
+				loginDirectory?(id: string): string | undefined;
 		  }
 		| undefined;
 	server: string | undefined;
 	accounts: readonly AccountChoice[];
-	onSignedIn?: () => void;
-}): { readonly actions?: BackendSignInActions; readonly dialog: ReactNode } {
+	/** `account` is the one signed in again; none for a new one. */
+	onSignedIn?: (account: BackendSignInDialogTarget["account"]) => void;
+}): {
+	readonly actions?: BackendSignInActions;
+	/** Signs in at once: `account` again, or a new one. */
+	readonly open?: (account?: BackendSignInDialogTarget["account"]) => void;
+	readonly dialog: ReactNode;
+} {
 	const [target, setTarget] = useState<BackendSignInDialogTarget>();
 	const dialog = target && (
 		<BackendSignInDialog
 			target={target}
-			onSignedIn={onSignedIn}
+			onSignedIn={() => onSignedIn?.(target.account)}
 			onClose={() => setTarget(undefined)}
 		/>
 	);
@@ -57,11 +64,12 @@ export function useBackendSignIn({
 		});
 	return {
 		dialog,
+		open,
 		actions: {
 			add: () => open(),
 			again: (account) => {
 				if (account.reading?.signedIn !== false) return undefined;
-				const directory = backend.loginDirectory(account.id);
+				const directory = backend.loginDirectory?.(account.id);
 				return canSignInDirectory(provider, directory)
 					? () => open({ name: accountChoiceLabel(account), directory })
 					: undefined;
