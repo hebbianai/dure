@@ -369,6 +369,11 @@ h2.chat__heading {
   margin-top: 8px;
 }
 
+/* The next item keeps the same distance from the quote above it. */
+.chat__list-block > li:not(:last-child) > .chat__quote:last-child {
+  margin-bottom: 8px;
+}
+
 .chat__bubble > * + .chat__heading {
   margin-top: 14px;
 }
