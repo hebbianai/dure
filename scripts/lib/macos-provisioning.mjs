@@ -15,6 +15,11 @@ export const RELEASE_ENTITLEMENTS = "src-tauri/macos-release.entitlements";
  * profile the system refuses can't start, and so can't update itself. */
 export const PROFILE_MINIMUM_DAYS = 365;
 
+/** What the hardened runtime gives to any app that claims it, so no
+ * provisioning profile lists it: the microphone, which dictation opens. An
+ * entitlement that is not named here must be in the profile. */
+const UNRESTRICTED_ENTITLEMENTS = new Set(["com.apple.security.device.audio-input"]);
+
 const DAY_MS = 24 * 60 * 60 * 1000;
 const SWITCH = new Map([
 	["", true],
@@ -117,6 +122,7 @@ export function provisioningProblems({
 		problems.push(`its App ID is ${profileApp ?? "(none)"}, not ${appIdentifier}`);
 	}
 	for (const [key, value] of Object.entries(entitlements)) {
+		if (UNRESTRICTED_ENTITLEMENTS.has(key)) continue;
 		if (!allows(profile.entitlements[key], value)) {
 			problems.push(`it does not authorize ${key} = ${JSON.stringify(value)}`);
 		}

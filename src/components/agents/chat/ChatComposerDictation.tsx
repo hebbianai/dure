@@ -1,0 +1,76 @@
+import { Mic, Square } from "lucide-react";
+import type { Dictation } from "@/components/agents/chat/useDictation";
+import { IconButton } from "@/components/ui/icon-button";
+import { InlineConfirmRow } from "@/components/ui/inline-confirm";
+import { TextShimmer } from "@/components/ui/text-shimmer";
+import { downloadPercent, modelSize } from "@/lib/dictation/dictationText";
+import { t } from "@/lib/i18n";
+import { cn } from "@/lib/utils";
+
+/** The composer's microphone: press to dictate, press again to put what was
+ * said into the draft. While it listens it wears a ring as wide as the voice
+ * is loud, so a microphone that hears nothing shows before the words are
+ * lost. */
+export function ChatComposerDictationButton({
+	dictation,
+	disabled,
+}: {
+	dictation: Dictation;
+	disabled?: boolean;
+}) {
+	if (!dictation.available) return null;
+	const listening = dictation.phase === "listening";
+	const level = listening ? (dictation.status?.level ?? 0) : 0;
+	return (
+		<IconButton
+			data-slot="chat-composer-dictation"
+			title={t(listening ? "agents.chat.dictation.stop" : "agents.chat.dictation.start")}
+			pressed={listening}
+			disabled={disabled || (dictation.phase !== "idle" && !listening)}
+			onClick={dictation.toggle}
+			className={cn("size-7 rounded-full", listening && "text-destructive hover:text-destructive")}
+			style={
+				listening
+					? { boxShadow: `0 0 0 ${1 + Math.round(level * 5)}px color-mix(in oklab, var(--destructive) 28%, transparent)` }
+					: undefined
+			}
+		>
+			{listening ? <Square aria-hidden="true" /> : <Mic aria-hidden="true" />}
+		</IconButton>
+	);
+}
+
+/** What dictation is doing, in the composer's box above the draft: the
+ * question before a model is fetched, then one quiet line for each step. */
+export function ChatComposerDictationLine({ dictation }: { dictation: Dictation }) {
+	const { phase, status } = dictation;
+	if (phase === "idle") return null;
+	if (phase === "asking") {
+		return (
+			<InlineConfirmRow
+				wholeQuestion
+				question={t("agents.chat.dictation.downloadQuestion", { size: modelSize(status?.modelBytes ?? 0) })}
+				confirmLabel={t("agents.chat.dictation.download")}
+				confirmVariant="default"
+				onConfirm={dictation.download}
+				onCancel={dictation.cancel}
+			/>
+		);
+	}
+	const line =
+		phase === "downloading"
+			? t("agents.chat.dictation.downloading", { percent: status ? downloadPercent(status) : 0 })
+			: phase === "listening"
+				? t("agents.chat.dictation.listening")
+				: t("agents.chat.dictation.reading");
+	return (
+		<TextShimmer
+			role="status"
+			data-slot="chat-composer-dictation-line"
+			active={phase !== "listening"}
+			className="min-w-0 break-words px-1 text-[0.85em] text-muted-foreground"
+		>
+			{line}
+		</TextShimmer>
+	);
+}

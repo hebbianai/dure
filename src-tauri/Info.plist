@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Tauri merges this into the app's Info.plist. macOS shows the sentence when
+  dictation first opens the microphone, and ends an app that opens it with no
+  sentence to show. The development bundle writes the same one
+  (src/macos_dev_bundle.rs).
+-->
+<plist version="1.0">
+<dict>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Dure listens while you dictate a message. Your speech is turned into text on this Mac and is not sent anywhere.</string>
+</dict>
+</plist>

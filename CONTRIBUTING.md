@@ -359,6 +359,13 @@ Install Xcode Command Line Tools and finish its installer before continuing:
 xcode-select --install
 ```
 
+The desktop app's dictation builds [whisper.cpp](https://github.com/ggml-org/whisper.cpp)
+from source, which needs CMake; the Command Line Tools do not bring it:
+
+```sh
+brew install cmake
+```
+
 Use the [official Node macOS binary](https://nodejs.org/download/release/)
 matching `.node-version` for app packaging; the bundled executable must depend
 only on macOS system libraries (on Linux, the official Node Linux binary, which
@@ -510,7 +517,10 @@ also expects Git for Windows with Git Bash on PATH and the x86_64 MSVC Rust host
 [windows-desktop-doctor.mjs](scripts/qa/windows-desktop-doctor.mjs) checks the
 commands and the Rust host, not MSVC or WebView2, and says how to install what
 is missing. Linux requires the GTK, WebKitGTK and other packages checked by
-[linux-desktop-doctor.sh](scripts/qa/linux-desktop-doctor.sh).
+[linux-desktop-doctor.sh](scripts/qa/linux-desktop-doctor.sh). The app's
+dictation builds whisper.cpp from source on every host: Windows needs CMake and
+LLVM (for libclang) on PATH, and the Linux doctor checks for CMake and ALSA's
+headers.
 
 Complete the [shared setup](#development-installation), then run the doctor
 for your native host:

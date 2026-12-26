@@ -163,6 +163,15 @@ describe("a profile the release accepts", () => {
 		);
 	});
 
+	test("the microphone needs no profile, and any other entitlement the profile lacks is refused", () => {
+		const microphone = { ...appEntitlements, "com.apple.security.device.audio-input": true };
+		expect(problems({}, { entitlements: microphone })).toEqual([]);
+		const camera = { ...microphone, "com.apple.security.device.camera": true };
+		expect(problems({}, { entitlements: camera })).toEqual([
+			"it does not authorize com.apple.security.device.camera = true",
+		]);
+	});
+
 	test("an entitlements file for another team is refused before the profile", () => {
 		expect(problems({}, { team: "OTHER12345" }).join("\n")).toContain(
 			"the entitlements file names the App ID TEAM123456.io.hebbian.ade, but this release signs as OTHER12345.io.hebbian.ade",
@@ -179,7 +188,7 @@ describe("a profile the release accepts", () => {
 });
 
 describe.runIf(process.platform === "darwin")("reading on macOS", () => {
-	test("the release's entitlements file asks for the App ID's own group only", () => {
+	test("the release's entitlements file asks for the App ID's own group and the microphone only", () => {
 		const entitlements = readEntitlements(
 			path.join(repo, "src-tauri/macos-release.entitlements"),
 		);
@@ -187,6 +196,7 @@ describe.runIf(process.platform === "darwin")("reading on macOS", () => {
 			"com.apple.application-identifier": "8L5WFHS4F9.io.hebbian.ade",
 			"com.apple.developer.team-identifier": "8L5WFHS4F9",
 			"keychain-access-groups": ["8L5WFHS4F9.io.hebbian.ade"],
+			"com.apple.security.device.audio-input": true,
 		});
 	});
 

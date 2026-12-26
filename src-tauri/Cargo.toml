@@ -62,6 +62,9 @@ dure-git-checkout = { path = "../crates/dure-app/git-checkout" }
 # The system's presence prompt before a management command is signed
 # (`src/team/presence.rs`), on every platform the team module builds on.
 dure-presence = { path = "../crates/dure-app/presence" }
+# Dictation in the composer (`src/dictation.rs`), with the two parts that link
+# native code: whisper.cpp, built with CMake, and the system microphone.
+dure-dictation = { path = "../crates/dure-app/dictation", features = ["whisper", "microphone"] }
 dure-provider-adapter = { path = "../crates/dure-app/provider-adapter" }
 dure-provider-hooks = { path = "../crates/dure-app/provider-hooks" }
 dure-provider-profile = { path = "../crates/dure-app/provider-profile" }

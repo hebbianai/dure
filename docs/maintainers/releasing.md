@@ -97,6 +97,9 @@ and nothing else in the bundle, with the entitlements in
 the App ID `8L5WFHS4F9.io.hebbian.ade` and that App ID as its keychain access
 group (#1441). Every one of them is restricted. The system starts the app only
 when the Developer ID provisioning profile embedded beside them authorizes them.
+The file's one other entry, `com.apple.security.device.audio-input`, is not
+restricted and no profile lists it: the hardened runtime refuses the microphone,
+which dictation opens, to an app signed without it.
 An app it refuses is stopped at launch and can't update itself. Without the
 secret, a release is signed as before and its build summary says so.
 

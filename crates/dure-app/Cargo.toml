@@ -13,6 +13,7 @@ members = [
     "backend-client",
     "browser-engine",
     "control-plane",
+    "dictation",
     "git-checkout",
     "hub-conversation",
     "phone-hub",
