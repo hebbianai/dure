@@ -42,6 +42,7 @@ vi.mock("@/components/settings/useAppLanguage", async () => {
 });
 
 import { QuickMessageRoot } from "@/components/quickMessage/QuickMessageRoot";
+import { buttonDisabled } from "@/qa/buttonDisabled";
 
 const lead: QuickRecipient = { id: "local\nlead", name: "lead", waits: false, kind: "message", files: true };
 const fixer: QuickRecipient = { id: "local\nfixer", name: "fixer", waits: false, kind: "message", files: true };
@@ -199,8 +200,8 @@ describe("the quick message box's window (#3098)", () => {
 		// What it showed when it was hidden, the person's to type on at once.
 		expect(field()).toHaveProperty("value", "old words");
 		expect(field()).toHaveProperty("readOnly", false);
-		expect(screen.getByRole("button", { name: t("agents.chat.send") }).getAttribute("aria-disabled")).toBeNull();
-		expect(screen.getByRole("button", { name: t("team.composer.attach") }).getAttribute("aria-disabled")).toBeNull();
+		expect(buttonDisabled(screen.getByRole("button", { name: t("agents.chat.send") }))).toBe(false);
+		expect(buttonDisabled(screen.getByRole("button", { name: t("team.composer.attach") }))).toBe(false);
 		fireEvent.change(field(), { target: { value: "old words, and" } });
 		fireEvent.change(field(), { target: { value: "old words, and more" } });
 		expect(field()).toHaveProperty("value", "old words, and more");

@@ -1,4 +1,4 @@
 /** A missing button is neither enabled nor disabled while a probe waits for it. */
-export function buttonDisabled(button: HTMLButtonElement | null | undefined) {
+export function buttonDisabled(button: Element | null | undefined) {
 	return button?.matches(':disabled, [aria-disabled="true"]') ?? null;
 }

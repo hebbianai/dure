@@ -19,6 +19,7 @@ import { createScheduleClient } from "@/lib/ipc/dureSchedule";
 import { useStore } from "@/store";
 import { agentFixture } from "@/test/agentFixtures";
 import { chooseSelectValue } from "@/test/select";
+import { buttonDisabled } from "@/qa/buttonDisabled";
 
 const authority: DureBackendRouteAuthorityV1 = {
 	schemaVersion: 1,
@@ -464,7 +465,7 @@ describe("AutomationEditor", () => {
 		it("keeps Run and Resume schedule offered for an agent this app doesn't list, which may still run", async () => {
 			useStore.setState({ agents: [] });
 			open(notSent("schedule_agent_not_found"));
-			expect(screen.getByRole("button", { name: t("automations.testRun") }).getAttribute("aria-disabled")).toBeNull();
+			expect(buttonDisabled(screen.getByRole("button", { name: t("automations.testRun") }))).toBe(false);
 			expect(screen.getByRole("button", { name: t("automations.resume") })).toHaveProperty("disabled", false);
 			fireEvent.click(
 				screen.getByRole("radio", { name: t("automations.runs") }),
@@ -553,7 +554,7 @@ describe("AutomationEditor", () => {
 		);
 		const runButton = () =>
 			screen.getByRole("button", { name: "Run" }) as HTMLButtonElement;
-		expect(runButton().getAttribute("aria-disabled")).toBeNull();
+		expect(buttonDisabled(runButton())).toBe(false);
 		fireEvent.change(screen.getByLabelText("Name"), {
 			target: { value: "Morning review" },
 		});
@@ -588,7 +589,7 @@ describe("AutomationEditor", () => {
 				effort: "xhigh",
 			},
 		});
-		expect(runButton().getAttribute("aria-disabled")).toBeNull();
+		expect(buttonDisabled(runButton())).toBe(false);
 		fireEvent.click(runButton());
 		await screen.findByText("Reviewed the latest changes.");
 		expect(

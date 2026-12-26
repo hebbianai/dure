@@ -50,6 +50,7 @@ import {
 import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
 import { openSelect } from "@/test/select";
 import { pastedFile, pastedPicture, pastedPictureLater, webkitClipboard } from "@/test/webkitPaste";
+import { buttonDisabled } from "@/qa/buttonDisabled";
 
 const mocks = vi.hoisted(() => ({
 	launch: {
@@ -1973,7 +1974,7 @@ describe("ChatComposer launch-selection controls", () => {
 		expect(input.disabled).toBe(false);
 		fireEvent.change(input, { target: { value: "next" } });
 		const send = () =>
-			screen.getByRole("button", { name: t("agents.chat.send") }).getAttribute("aria-disabled") === "true";
+			buttonDisabled(screen.getByRole("button", { name: t("agents.chat.send") }));
 		expect(send()).toBe(true);
 		rerender(idle(mocks.launch));
 		expect(send()).toBe(false);

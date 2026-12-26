@@ -46,6 +46,7 @@ import {
 } from "@/test/agentFixtures";
 import { seedAgentHostBuild } from "@/test/agentHostBuildFixtures";
 import type { Agent } from "@/types";
+import { buttonDisabled } from "@/qa/buttonDisabled";
 import type { ProviderConversationTranscriptV1 } from "../../../cli/lib/agent-transcript.mjs";
 import { NativeAgentResponseView } from "./NativeAgentResponseView";
 
@@ -437,7 +438,7 @@ describe("Pro conversation view", () => {
 		screen.getByRole("button", {
 			name: t("agents.chat.send"),
 		}) as HTMLButtonElement;
-	const sendDisabled = () => send().getAttribute("aria-disabled") === "true";
+	const sendDisabled = () => buttonDisabled(send());
 	// The pane toolbar's View menu writes the remembered view.
 	const showConversation = () =>
 		act(() => setNativeAgentView(agent.id, "conversation"));

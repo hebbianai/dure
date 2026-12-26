@@ -23,6 +23,7 @@ vi.mock("@/lib/workspace/window/windows", async (importOriginal) => ({
 vi.mock("@/lib/quickMessage/quickMessageSettings", () => ({ readSavedSettings: async () => {} }));
 
 import { QuickMessageRoot } from "@/components/quickMessage/QuickMessageRoot";
+import { buttonDisabled } from "@/qa/buttonDisabled";
 
 const lead: QuickRecipient = { id: "local\nlead", name: "lead", waits: true, kind: "message", files: true };
 const near: QuickRecipient = { id: "local\nfixer", name: "fixer", detail: "This computer", waits: false, kind: "message", files: true };
@@ -58,7 +59,7 @@ async function show(first: QuickMessageState = state()) {
 
 const field = (name = "lead") =>
 	screen.getByPlaceholderText(t("team.composer.placeholder", { name })) as HTMLTextAreaElement;
-const sendDisabled = () => screen.getByRole("button", { name: t("agents.chat.send") }).getAttribute("aria-disabled") === "true";
+const sendDisabled = () => buttonDisabled(screen.getByRole("button", { name: t("agents.chat.send") }));
 const search = () => screen.getByRole("combobox", { name: t("app.quickMessage.findAgent") });
 const options = () => screen.getAllByRole("option").map((each) => each.textContent);
 const toButton = () => document.querySelector('button[aria-haspopup="listbox"]') as HTMLButtonElement;
@@ -1132,6 +1133,21 @@ describe("the quick message box (#3098)", () => {
 		adrift();
 		fireEvent.keyDown(document.body, { key: "f" });
 		expect(document.activeElement).toBe(search());
+	});
+
+	it("takes a letter typed after a press on the disabled Send into the field, and leaves Tab and Space to the button", async () => {
+		await show();
+		const send = screen.getByRole("button", { name: t("agents.chat.send") });
+		fireEvent.pointerDown(send, { button: 0 });
+		expect(document.activeElement).toBe(send);
+		for (const key of ["Tab", " "]) {
+			fireEvent.keyDown(send, { key });
+			expect(document.activeElement).toBe(send);
+		}
+		fireEvent.keyDown(send, { key: "h", metaKey: true });
+		expect(document.activeElement).toBe(send);
+		expect(fireEvent.keyDown(send, { key: "h" })).toBe(true);
+		expect(document.activeElement).toBe(field());
 	});
 
 	it("says what the agent's composer says of a send that failed, with its token", async () => {
