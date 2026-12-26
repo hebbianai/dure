@@ -319,9 +319,31 @@ const SCENARIOS = {
     const agent = await start("signed-out", { project: projects.trusted, account: "default" });
     return { ...agent.receipt, briefTurns: briefTurns(agent.marker).length, ...await behindSignIn(agent) };
   },
+  signed_out_resume: async () => {
+    const source = await start("source", { project: projects.trusted, account: "ada" });
+    await until(() => briefTurns(source.marker).length > 0, "the source took no turn", { timeoutMs: 60_000, intervalMs: 200 });
+    const conversation = await until(() => {
+      try { return conversationWith(accountFolder("ada"), source.marker); } catch { return undefined; }
+    }, "the source left no conversation", { timeoutMs: 10_000, intervalMs: 200 });
+    await dure("remove", source.summary.agentId, "--yes");
+    const { ok, conversationResume: resumed, startWait } = await dure("runs", "resume", "--conversation", conversation,
+      "--provider", "claude", "--new-agent", "--account", "default", "--path", projects.trusted, "--confirm-restart");
+    agents.push(resumed.agentId);
+    return { ok, startWait, ...await behindSignIn({ summary: { agentId: resumed.agentId }, sessionId: resumed.sessionId,
+      workspaceId: startWait?.workspaceId }) };
+  },
+  // Claude takes the brief, then ends that turn at sign-in. It asks the API
+  // again with the refused login, so its transcript counts what was typed.
+  login_gate: async () => {
+    const agent = await start("login", { project: projects.trusted, account: "refused" });
+    await new Promise((resolve) => setTimeout(resolve, 3_000));
+    return { ...agent.receipt, briefTurns: briefTurns(agent.marker).length,
+      typed: transcriptPrompts(accountFolder("refused"), agent.marker), host: await observe(agent) };
+  },
   // Account switching is on and `ada` could take the agent. Nothing ran yet
   // that could move there, so the person sees the sign-in alone, and signing
-  // in still sends the brief.
+  // in still sends the brief. It comes last, as it leaves the provider's own
+  // folder signed in.
   signed_out_switching: async () => {
     const { profiles } = await dure("recovery", "get", "claude");
     const profileOf = (id) => profiles.find((profile) => JSON.stringify(profile).includes(id));
@@ -352,27 +374,6 @@ const SCENARIOS = {
     await new Promise((resolve) => setTimeout(resolve, 3_000));
     return { ...agent.receipt, ...waiting, switches, later, briefTurnsAfterSignIn: briefTurns(agent.marker).length,
       signedInAs: briefTurns(agent.marker)[0].login };
-  },
-  signed_out_resume: async () => {
-    const source = await start("source", { project: projects.trusted, account: "ada" });
-    await until(() => briefTurns(source.marker).length > 0, "the source took no turn", { timeoutMs: 60_000, intervalMs: 200 });
-    const conversation = await until(() => {
-      try { return conversationWith(accountFolder("ada"), source.marker); } catch { return undefined; }
-    }, "the source left no conversation", { timeoutMs: 10_000, intervalMs: 200 });
-    await dure("remove", source.summary.agentId, "--yes");
-    const { ok, conversationResume: resumed, startWait } = await dure("runs", "resume", "--conversation", conversation,
-      "--provider", "claude", "--new-agent", "--account", "default", "--path", projects.trusted, "--confirm-restart");
-    agents.push(resumed.agentId);
-    return { ok, startWait, ...await behindSignIn({ summary: { agentId: resumed.agentId }, sessionId: resumed.sessionId,
-      workspaceId: startWait?.workspaceId }) };
-  },
-  // Claude takes the brief, then ends that turn at sign-in. It asks the API
-  // again with the refused login, so its transcript counts what was typed.
-  login_gate: async () => {
-    const agent = await start("login", { project: projects.trusted, account: "refused" });
-    await new Promise((resolve) => setTimeout(resolve, 3_000));
-    return { ...agent.receipt, briefTurns: briefTurns(agent.marker).length,
-      typed: transcriptPrompts(accountFolder("refused"), agent.marker), host: await observe(agent) };
   },
 };
 
