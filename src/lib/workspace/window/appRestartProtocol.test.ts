@@ -231,18 +231,13 @@ describe("prepared app restart", () => {
 		expect(trace).toContain("release:main");
 	});
 
-	it("refuses an unattended restart where an open file has unsaved edits, which a pressed one may lose (#4105)", async () => {
-		const { trace, runtimes, transport } = fixture();
+	it("restarts by itself over a file's unsaved edits, which the checkpoint has kept on disk (#4123)", async () => {
+		const { runtimes, transport } = fixture();
 		runtimes[1].checkpoint.mockImplementation(async () =>
 			Object.assign(vi.fn(), { drafts: [["file", "edits"]] }),
 		);
 		const install = vi.fn(async () => {});
-		await expect(
-			runPreparedRestart(transport, install, undefined, true),
-		).rejects.toThrow(RESTART_WOULD_INTERRUPT);
-		expect(install).not.toHaveBeenCalled();
-		expect(trace).toContain("release:win-editor");
-		await runPreparedRestart(transport, install);
+		await runPreparedRestart(transport, install, undefined, true);
 		expect(install).toHaveBeenCalledOnce();
 	});
 

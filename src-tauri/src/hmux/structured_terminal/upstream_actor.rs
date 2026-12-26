@@ -1,7 +1,7 @@
 use std::fmt;
 use std::sync::{
     atomic::{AtomicBool, AtomicUsize, Ordering},
-    Arc,
+    Arc, Mutex,
 };
 
 use hmux_client::TerminalUpstreamHandles;
@@ -10,10 +10,21 @@ use tokio::sync::mpsc;
 const MAX_QUEUED_RECORDS: usize = 512;
 const MAX_QUEUED_BYTES: usize = 2 * 1024 * 1024;
 
+enum UpstreamLifecycle {
+    Idle {
+        writer: Arc<dyn UpstreamWriter>,
+        on_failure: Arc<dyn Fn() + Send + Sync>,
+    },
+    Running {
+        sender: mpsc::Sender<QueuedRecord>,
+        worker: tauri::async_runtime::JoinHandle<()>,
+    },
+    Closed,
+}
+
 pub(super) struct StructuredTerminalUpstream {
-    sender: mpsc::Sender<QueuedRecord>,
+    lifecycle: Mutex<UpstreamLifecycle>,
     shared: Arc<UpstreamShared>,
-    worker: tauri::async_runtime::JoinHandle<()>,
 }
 
 struct UpstreamShared {
@@ -89,7 +100,6 @@ impl StructuredTerminalUpstream {
         byte_limit: usize,
     ) -> Self {
         assert!(record_limit > 0);
-        let (sender, receiver) = mpsc::channel(record_limit);
         let shared = Arc::new(UpstreamShared {
             closed: AtomicBool::new(false),
             retained_records: AtomicUsize::new(0),
@@ -97,17 +107,44 @@ impl StructuredTerminalUpstream {
             record_limit,
             byte_limit,
         });
-        let worker_shared = Arc::clone(&shared);
-        let worker = tauri::async_runtime::spawn(run_upstream(
-            receiver,
-            writer,
-            worker_shared,
-            on_failure,
-        ));
+        // Semantic, Hidden, and ReadOnly terminal observers never send upstream
+        // input. Defer spawning the bounded channel and worker task until the
+        // first enqueue so idle observers retain neither a 512-slot queue nor
+        // a sleeping tokio task.
         Self {
-            sender,
+            lifecycle: Mutex::new(UpstreamLifecycle::Idle { writer, on_failure }),
             shared,
-            worker,
+        }
+    }
+
+    fn ensure_sender(&self) -> Result<mpsc::Sender<QueuedRecord>, AdmissionError> {
+        let mut guard = self
+            .lifecycle
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if self.shared.closed.load(Ordering::Acquire) {
+            return Err(AdmissionError::Closed);
+        }
+        match &*guard {
+            UpstreamLifecycle::Running { sender, .. } => Ok(sender.clone()),
+            UpstreamLifecycle::Closed => Err(AdmissionError::Closed),
+            UpstreamLifecycle::Idle { .. } => {
+                let previous = std::mem::replace(&mut *guard, UpstreamLifecycle::Closed);
+                let UpstreamLifecycle::Idle { writer, on_failure } = previous else {
+                    return Err(AdmissionError::Closed);
+                };
+                let (sender, receiver) = mpsc::channel(self.shared.record_limit);
+                let worker_shared = Arc::clone(&self.shared);
+                let worker = tauri::async_runtime::spawn(run_upstream(
+                    receiver,
+                    writer,
+                    worker_shared,
+                    on_failure,
+                ));
+                let cloned = sender.clone();
+                *guard = UpstreamLifecycle::Running { sender, worker };
+                Ok(cloned)
+            }
         }
     }
 
@@ -121,7 +158,14 @@ impl StructuredTerminalUpstream {
                 return Err(error.to_string());
             }
         };
-        match self.sender.try_send(queued) {
+        let sender = match self.ensure_sender() {
+            Ok(sender) => sender,
+            Err(error) => {
+                drop(queued);
+                return Err(error.to_string());
+            }
+        };
+        match sender.try_send(queued) {
             Ok(()) => Ok(()),
             Err(mpsc::error::TrySendError::Full(_)) => {
                 self.close();
@@ -144,24 +188,21 @@ impl StructuredTerminalUpstream {
                 (current < self.shared.record_limit).then_some(current + 1)
             })
             .map_err(|_| AdmissionError::Backpressure)?;
-        let reserved_bytes = self
-            .shared
-            .retained_bytes
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |current| {
+        let reserved_bytes = self.shared.retained_bytes.fetch_update(
+            Ordering::AcqRel,
+            Ordering::Acquire,
+            |current| {
                 current
                     .checked_add(encoded.len())
                     .filter(|next| *next <= self.shared.byte_limit)
-            });
+            },
+        );
         if reserved_bytes.is_err() {
-            self.shared
-                .retained_records
-                .fetch_sub(1, Ordering::AcqRel);
+            self.shared.retained_records.fetch_sub(1, Ordering::AcqRel);
             return Err(AdmissionError::Backpressure);
         }
         if self.shared.closed.load(Ordering::Acquire) {
-            self.shared
-                .retained_records
-                .fetch_sub(1, Ordering::AcqRel);
+            self.shared.retained_records.fetch_sub(1, Ordering::AcqRel);
             self.shared
                 .retained_bytes
                 .fetch_sub(encoded.len(), Ordering::AcqRel);
@@ -175,7 +216,26 @@ impl StructuredTerminalUpstream {
 
     pub(super) fn close(&self) {
         close_shared(&self.shared);
-        self.worker.abort();
+        let mut guard = self
+            .lifecycle
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let UpstreamLifecycle::Running { worker, .. } =
+            std::mem::replace(&mut *guard, UpstreamLifecycle::Closed)
+        {
+            worker.abort();
+        }
+    }
+
+    #[cfg(test)]
+    fn is_running(&self) -> bool {
+        matches!(
+            *self
+                .lifecycle
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()),
+            UpstreamLifecycle::Running { .. }
+        )
     }
 }
 
@@ -288,5 +348,36 @@ mod tests {
         actor.close();
         assert!(started.elapsed() < Duration::from_millis(50));
         release_tx.send(()).unwrap();
+    }
+
+    #[test]
+    fn worker_is_deferred_until_first_enqueue_and_close_never_spawns_it() {
+        let (sent_tx, sent_rx) = std_mpsc::channel();
+        let idle_actor = StructuredTerminalUpstream::with_writer(
+            Arc::new(RecordingWriter {
+                sent: sent_tx.clone(),
+            }),
+            Arc::new(|| {}),
+            4,
+            4,
+        );
+        assert!(!idle_actor.is_running());
+        idle_actor.close();
+        assert!(!idle_actor.is_running());
+        assert_eq!(
+            idle_actor.enqueue(vec![9]),
+            Err(AdmissionError::Closed.to_string())
+        );
+
+        let active_actor = StructuredTerminalUpstream::with_writer(
+            Arc::new(RecordingWriter { sent: sent_tx }),
+            Arc::new(|| {}),
+            4,
+            4,
+        );
+        assert!(!active_actor.is_running());
+        active_actor.enqueue(vec![7]).unwrap();
+        assert!(active_actor.is_running());
+        assert_eq!(sent_rx.recv_timeout(Duration::from_secs(1)).unwrap(), 7);
     }
 }

@@ -7,6 +7,10 @@ import { asksBackendForAgents, readBackendProjection } from "./session-backend-p
 import { attachChatRuntimes } from "./session-chat-runtime.mjs";
 import { collectAliveSessionQuery, collectLiveFirstSessionQuery } from "./session-census.mjs";
 import { namingProjection } from "./session-naming.mjs";
+import {
+  capabilitiesManifestOf,
+  preserveCapabilitiesManifest,
+} from "./hmux-capabilities-cache.mjs";
 import { DEFAULT_SESSION_QUERY_DEADLINE_MS } from "./session-query.mjs";
 import { attachFolderQuestions } from "./session-folder-question.mjs";
 import { installedHostBuild, sessionHostBuild } from "./session-host-build.mjs";
@@ -54,10 +58,10 @@ const ROW_REPORTS = new Set(["dure.sessions.list", "dure.sessions.show"]);
  * the one row of a show. Any other report is returned as it is. */
 async function mapReportSessions(report, map) {
   if (report.kind === "dure.sessions.list") {
-    return { ...report, sessions: await map(report.sessions) };
+    return preserveCapabilitiesManifest(report, { ...report, sessions: await map(report.sessions) });
   }
   return report.kind === "dure.sessions.show"
-    ? { ...report, session: (await map([report.session]))[0] }
+    ? preserveCapabilitiesManifest(report, { ...report, session: (await map([report.session]))[0] })
     : report;
 }
 
@@ -145,6 +149,22 @@ export function withTurnModels(collect, {
  * like `clientProjection`; it is null for the rows the app names Agents for,
  * the rows that are not alive, the rows of a backend reached over SSH, and
  * when that backend cannot say. */
+const MAX_BACKEND_PROJECTION_CONCURRENCY = 6;
+
+async function mapWithConcurrency(items, concurrency, fn) {
+  const results = new Array(items.length);
+  let next = 0;
+  const workerCount = Math.min(concurrency, items.length);
+  await Promise.all(Array.from({ length: workerCount }, async () => {
+    while (next < items.length) {
+      const index = next;
+      next += 1;
+      results[index] = await fn(items[index]);
+    }
+  }));
+  return results;
+}
+
 export function withBackendProjections(collect, {
   localBackend = null,
   readProjection = readBackendProjection,
@@ -163,7 +183,8 @@ export function withBackendProjections(collect, {
         ? await readProjection(backend, session, options)
         : null,
     });
-    return mapReportSessions(report, (sessions) => Promise.all(sessions.map(attach)));
+    return mapReportSessions(report, (sessions) =>
+      mapWithConcurrency(sessions, MAX_BACKEND_PROJECTION_CONCURRENCY, attach));
   };
 }
 
@@ -233,11 +254,16 @@ export function withInstalledHostBuild(collect, { read = readInstalledHostBuild 
   return async (query) => {
     const report = await collect(query);
     if (!ROW_REPORTS.has(report.kind) || report.source?.kind !== "local_hmux") return report;
-    const installedId = await read({
-      hmuxCommand: query.hmuxCommand ?? "hmux",
-      deadlineMs: query.deadlineMs ?? DEFAULT_SESSION_QUERY_DEADLINE_MS,
-      signal: query.signal,
-    });
+    const cachedManifest = read === readInstalledHostBuild
+      ? capabilitiesManifestOf(report)
+      : undefined;
+    const installedId = cachedManifest !== undefined
+      ? installedHostBuild(cachedManifest)
+      : await read({
+          hmuxCommand: query.hmuxCommand ?? "hmux",
+          deadlineMs: query.deadlineMs ?? DEFAULT_SESSION_QUERY_DEADLINE_MS,
+          signal: query.signal,
+        });
     return mapReportSessions(report, (sessions) => sessions.map((session) => ({
       ...session,
       hostBuild: sessionHostBuild(session.hostBuild?.id, installedId),

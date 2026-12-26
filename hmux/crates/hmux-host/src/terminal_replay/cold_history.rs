@@ -338,6 +338,8 @@ struct ColdHistoryState {
     applied_records: usize,
     end_boundary: Option<HistoryBoundary>,
     archive: NativeHistoryArchive,
+    // Durable, but still owned by the hot terminal until it accepts the ACK.
+    pending_retirement: Option<Arc<NativePageRecord>>,
     logical_line_count: usize,
     resident_encoded_bytes: usize,
     poisoned: bool,
@@ -346,6 +348,9 @@ struct ColdHistoryState {
 #[derive(Clone)]
 /// Canonical cold history owned by the native Ghostty PAGE archive.
 pub struct ColdHistoryStore {
+    // Only writers take this lock. Projections and ACK retirement use state
+    // alone, which is never locked across journal I/O.
+    writer: Arc<Mutex<()>>,
     state: Arc<Mutex<ColdHistoryState>>,
     journal: ColdHistoryJournal,
 }
@@ -442,6 +447,7 @@ impl ColdHistoryStore {
             end_boundary: None,
             archive: NativeHistoryArchive::new()
                 .map_err(|error| native_archive_error("create cold archive", error.0))?,
+            pending_retirement: None,
             logical_line_count: 0,
             resident_encoded_bytes: 0,
             poisoned: false,
@@ -461,6 +467,7 @@ impl ColdHistoryStore {
             }
         }
         Ok(Self {
+            writer: Arc::new(Mutex::new(())),
             state: Arc::new(Mutex::new(state)),
             journal,
         })
@@ -544,6 +551,10 @@ impl ColdHistoryStore {
     }
 
     pub(super) fn activate_selected_root(&self) -> Result<(), TerminalReplayError> {
+        let _writer = self
+            .writer
+            .lock()
+            .map_err(|_| TerminalReplayError::ColdHistoryJournalUnavailable)?;
         let state = self
             .state
             .lock()
@@ -552,7 +563,9 @@ impl ColdHistoryStore {
             return Err(TerminalReplayError::ColdHistoryRecoveryRequired);
         }
         if let ColdHistoryJournal::Durable(durable) = &self.journal {
-            durable.activate(&journal_root_from_state(&state))?;
+            let root = journal_root_from_state(&state);
+            drop(state);
+            durable.activate(&root)?;
         }
         Ok(())
     }
@@ -561,6 +574,10 @@ impl ColdHistoryStore {
         &self,
         offer: &HistoryTransferOffer,
     ) -> Result<HistoryTransferAck, TerminalReplayError> {
+        let _writer = self
+            .writer
+            .lock()
+            .map_err(|_| TerminalReplayError::ColdHistoryJournalUnavailable)?;
         let state = self
             .state
             .lock()
@@ -571,63 +588,74 @@ impl ColdHistoryStore {
         if offer.transfer_id < state.transfer_watermark {
             return Err(TerminalReplayError::ColdHistoryInvariant);
         }
-        if offer.transfer_id == state.transfer_watermark {
-            return self.acknowledgement_for_committed(&state, offer);
+        let base = journal_root_from_state(&state);
+        let limits = state.limits.clone();
+        if offer.transfer_id == base.transfer_watermark {
+            drop(state);
+            return self.acknowledgement_for_committed(&base, &limits, offer);
         }
         validate_writer_authority(&state, offer)?;
+        // A retry before retirement can only name this exact durable page.
+        // Do not start another write against a prefix that can now retire.
+        if let Some(pending) = &state.pending_retirement {
+            let root = base.advance(pending)?;
+            return acknowledgement_for_published_root(&state, &root, pending, offer);
+        }
+        let lines = state.logical_line_count;
+        let bytes = state.resident_encoded_bytes;
+        drop(state);
+
         let record = Arc::new(NativePageRecord::from_live_offer(offer.clone())?);
-        validate_residency_capacity(
-            &state.limits,
-            state.logical_line_count,
-            state.resident_encoded_bytes,
-            &record,
+        validate_residency_capacity(&limits, lines, bytes, &record)?;
+        let (root, record) = publish_record(
+            &self.journal,
+            &base,
+            record,
+            limits.maximum_offer_bytes,
+            limits.maximum_bytes.saturating_sub(bytes),
         )?;
 
-        let publication = publish_record(&self.journal, &state, record)?;
-        let (root, record) = match &publication {
-            JournalPublication::Buffered { root, records } => (
-                root,
-                records
-                    .get(state.applied_records)
-                    .ok_or(TerminalReplayError::ColdHistoryInvariant)?,
-            ),
-            JournalPublication::Durable { root, record } => (root, record),
-        };
-        acknowledgement_for_published_root(&state, root, record, offer)
+        let mut state = self
+            .state
+            .lock()
+            .map_err(|_| TerminalReplayError::ColdHistoryJournalUnavailable)?;
+        let ack = acknowledgement_for_published_root(&state, &root, &record, offer)?;
+        state.pending_retirement = Some(record);
+        Ok(ack)
     }
 
     fn acknowledgement_for_committed(
         &self,
-        state: &ColdHistoryState,
+        root: &JournalRoot,
+        limits: &ColdHistoryLimits,
         offer: &HistoryTransferOffer,
     ) -> Result<HistoryTransferAck, TerminalReplayError> {
         let record = match &self.journal {
             ColdHistoryJournal::InMemory(journal) => {
-                let (_, records) = open_in_memory_journal(&state.identity, journal, None)?;
-                state
-                    .applied_records
+                let (_, records) = open_in_memory_journal(&root.identity, journal, None)?;
+                root.committed_records
                     .checked_sub(1)
                     .and_then(|index| records.get(index).cloned())
                     .ok_or(TerminalReplayError::ColdHistoryInvariant)?
             }
             ColdHistoryJournal::Durable(journal) => journal.read_record(
-                state.transfer_watermark,
-                state.limits.maximum_offer_bytes,
-                state.limits.maximum_bytes,
+                root.transfer_watermark,
+                limits.maximum_offer_bytes,
+                limits.maximum_bytes,
             )?,
         };
-        if record.offer().transfer_id != state.transfer_watermark || record.offer() != offer {
+        if record.offer().transfer_id != root.transfer_watermark || record.offer() != offer {
             return Err(TerminalReplayError::ColdHistoryInvariant);
         }
         Ok(HistoryTransferAck {
             terminal_epoch: offer.terminal_epoch.clone(),
-            store_id: state.identity.store_id.clone(),
+            store_id: root.identity.store_id.clone(),
             first_transfer_id: offer.transfer_id,
             through_transfer_id: offer.transfer_id,
-            cold_root_generation: state.root_generation,
-            root_digest: state.root_digest,
-            committed_transfer_watermark: state.transfer_watermark,
-            prune_generation: state.prune_generation,
+            cold_root_generation: root.generation,
+            root_digest: root.digest,
+            committed_transfer_watermark: root.transfer_watermark,
+            prune_generation: root.prune_generation,
         })
     }
 
@@ -655,19 +683,15 @@ impl ColdHistoryStore {
         {
             return Err(TerminalReplayError::ColdHistoryInvariant);
         }
-        let result = match &self.journal {
-            ColdHistoryJournal::InMemory(journal) => {
-                let (root, records) = open_in_memory_journal(&state.identity, journal, None)?;
-                validate_acknowledged_root(&state, &root, acknowledgement)?;
-                apply_committed_root(&mut state, &root, &records)
-            }
-            ColdHistoryJournal::Durable(journal) => {
-                let root =
-                    journal.open_root(&state.identity, None, state.limits.maximum_logical_lines)?;
-                validate_acknowledged_root(&state, &root, acknowledgement)?;
-                apply_durable_root(&mut state, journal, &root)
-            }
-        };
+        // The worker already verified the journal record. Reopening the
+        // chunk here would put a disk read under the Host lock.
+        let record = state
+            .pending_retirement
+            .clone()
+            .ok_or(TerminalReplayError::ColdHistoryInvariant)?;
+        validate_acknowledged_root(&state, &current.advance(&record)?, acknowledgement)?;
+        state.pending_retirement = None;
+        let result = apply_next_record(&mut state, &record);
         if result.is_err()
             || validate_acknowledged_root(&state, &journal_root_from_state(&state), acknowledgement)
                 .is_err()
@@ -1059,23 +1083,14 @@ fn checkpoint_from_root(
     Ok(checkpoint)
 }
 
-enum JournalPublication {
-    Buffered {
-        root: JournalRoot,
-        records: SharedJournalRecords,
-    },
-    Durable {
-        root: JournalRoot,
-        record: Arc<NativePageRecord>,
-    },
-}
-
 fn publish_record(
     journal: &ColdHistoryJournal,
-    state: &ColdHistoryState,
+    base: &JournalRoot,
     record: Arc<NativePageRecord>,
-) -> Result<JournalPublication, TerminalReplayError> {
-    let root = journal_root_from_state(state).advance(&record)?;
+    maximum_offer_bytes: usize,
+    remaining_bytes: usize,
+) -> Result<(JournalRoot, Arc<NativePageRecord>), TerminalReplayError> {
+    let root = base.advance(&record)?;
     match journal {
         ColdHistoryJournal::InMemory(journal) => {
             let mut journal_state = journal
@@ -1086,7 +1101,7 @@ fn publish_record(
                 .records
                 .iter()
                 .enumerate()
-                .skip(state.applied_records)
+                .skip(base.committed_records)
                 .find(|(_, existing)| existing.offer().transfer_id == record.offer().transfer_id)
             {
                 if existing.as_ref() != record.as_ref() {
@@ -1094,25 +1109,23 @@ fn publish_record(
                 }
                 index
             } else {
-                Arc::make_mut(&mut journal_state.records).push(record);
+                Arc::make_mut(&mut journal_state.records).push(Arc::clone(&record));
                 journal_state.records.len() - 1
             };
-            if record_index != state.applied_records {
+            if record_index != base.committed_records {
                 return Err(TerminalReplayError::ColdHistoryInvariant);
             }
             journal_state.root = Some(root.clone());
-            Ok(JournalPublication::Buffered {
-                root,
-                records: journal_state.records.clone(),
-            })
+            Ok((root, record))
         }
         ColdHistoryJournal::Durable(journal) => {
-            let published =
-                journal.publish(Arc::clone(&record), root, state.limits.maximum_offer_bytes)?;
-            Ok(JournalPublication::Durable {
-                root: published,
-                record,
-            })
+            let published = journal.publish(record, root, maximum_offer_bytes)?;
+            let record = journal.read_record(
+                published.transfer_watermark,
+                maximum_offer_bytes,
+                remaining_bytes,
+            )?;
+            Ok((published, record))
         }
     }
 }

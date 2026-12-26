@@ -482,9 +482,8 @@ async fn a_schedules_prompt_wakes_an_agent_that_hibernated_in_its_terminal() {
     );
 }
 
-/// A provider that takes no typed prompt before its first turn would be
-/// started for nothing: its agent sleeps on, and the prompt waits for the
-/// person who wakes it.
+/// An agent that may stop at a startup question could be started for nothing:
+/// it sleeps on, and the prompt waits for the person who wakes it.
 #[tokio::test]
 async fn a_schedules_prompt_leaves_asleep_an_agent_it_could_not_prompt_at_once() {
     let (_root, mut state, _launcher, asleep, _worktree) =

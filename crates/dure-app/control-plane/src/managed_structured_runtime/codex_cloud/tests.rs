@@ -153,6 +153,7 @@ echo '{{"type":"turn.completed","pr_url":"https://github.com/sample/repo/pull/1"
 #[tokio::test]
 async fn rejects_unconfirmed_turns_and_never_restarts_a_thread_without_its_id() {
     for (script, code) in [
+        ("exit 17", "cloud_turn_failed"),
         ("echo 'Not signed in' >&2; exit 1", "cloud_sign_in"),
         (
             r#"echo '{"type":"error","message":"Environment not published"}'"#,
@@ -187,10 +188,133 @@ async fn rejects_unconfirmed_turns_and_never_restarts_a_thread_without_its_id() 
 }
 
 #[tokio::test]
+async fn losing_a_started_turn_reports_only_the_client_exit() {
+    for (end, reason) in [
+        ("exit 17", "exit status: 17"),
+        ("exit 0", "exit status: 0"),
+        (
+            "echo 'Unauthorized private@example.org' >&2",
+            "cloud_sign_in",
+        ),
+        (
+            r#"echo '{"type":"error","message":"Rate limit for private@example.org sk-secret","thread_url":"https://chatgpt.com/c/private"}'"#,
+            "rate_limit",
+        ),
+    ] {
+        let (temp, provider, binding) = cloud(&format!(
+            r#"
+echo '{{"type":"thread.started","thread_id":"{THREAD}"}}'
+echo '{{"type":"turn.started"}}'
+{end}
+"#
+        ))
+        .await;
+        let first = intent(&binding, "first");
+        let receipt = provider
+            .service
+            .start_turn(&provider, &first, None)
+            .await
+            .unwrap();
+        assert_eq!(receipt.state, AgentTurnEffectStateV1::Accepted);
+        let page = finished(&provider, &binding).await;
+        assert!(page.latest_failure.is_none(), "{end}");
+        assert!(page.queued_inputs.inputs.is_empty());
+        let outcome = crate::agent_conversation_outcome::ConversationOutcome::from_page(&page);
+        assert!(outcome.turn_completed.is_none() && outcome.exit_to_report().is_none());
+        let text = serde_json::to_string(&page.rows).unwrap();
+        assert!(
+            text.contains(reason) && text.contains("may still be working"),
+            "{text}"
+        );
+        assert!(text.contains("Check the thread in Codex before asking again."));
+        assert!(!text.contains("private") && !text.contains("sk-secret"));
+        assert_eq!(
+            std::fs::read_to_string(temp.path().join("prompts")).unwrap(),
+            first.input
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_turn_lost_before_its_thread_id_does_not_say_to_ask_again() {
+    let (_temp, provider, binding) = cloud("while [ -f args ]; do sleep 0.05; done").await;
+    let first = intent(&binding, "first");
+    let turn = tokio::select! {
+        _ = provider.service.start_turn(&provider, &first, None) => {
+            panic!("the turn was confirmed without a thread")
+        }
+        turn = async {
+            loop {
+                if let Some(turn) = newest_page(&provider.service, &binding).await.active_turn {
+                    return turn;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        } => turn,
+    };
+    let journal = Journal::new(provider.service.clone(), &binding)
+        .await
+        .unwrap();
+    lost_client(
+        &journal,
+        &turn,
+        "Dure restarted while the turn was running.",
+        false,
+    )
+    .await
+    .unwrap();
+    let page = newest_page(&provider.service, &binding).await;
+    assert!(page.active_turn.is_none());
+    let text = serde_json::to_string(&page.rows).unwrap();
+    assert!(text.contains("Start a new agent to go on."), "{text}");
+    assert!(!text.contains("before asking again"), "{text}");
+}
+
+#[tokio::test]
+async fn an_error_does_not_hide_the_terminal_event() {
+    for (end, expected) in [
+        (r#"{"type":"turn.completed"}"#, "TurnCompleted"),
+        (
+            r#"{"type":"turn.failed","error":{"message":"Usage limit reached"}}"#,
+            "TurnFailed usage_limit",
+        ),
+    ] {
+        let (_temp, provider, binding) = cloud(&format!(
+            r#"
+echo '{{"type":"thread.started","thread_id":"{THREAD}"}}'
+echo '{{"type":"turn.started"}}'
+echo '{{"type":"error","message":"Reconnecting"}}'
+echo '{{"type":"item.completed","item":{{"type":"agent_message","text":"After reconnect"}}}}'
+echo '{end}'
+"#
+        ))
+        .await;
+        provider
+            .service
+            .start_turn(&provider, &intent(&binding, "first"), None)
+            .await
+            .unwrap();
+        let page = finished(&provider, &binding).await;
+        assert_eq!(turn_boundaries(&page), ["TurnStarted", expected]);
+        assert_eq!(page.rows.iter().filter(|row| matches!(&row.item.body,
+            AgentTimelineItemBodyV1::Message { markdown, .. } if markdown == "After reconnect"
+        )).count(), 1);
+    }
+}
+
+#[tokio::test]
 async fn failed_cloud_turns_propagate_limit_reasons() {
-    for (message, reason) in [
-        ("Usage limit reached", "usage_limit"),
-        ("Rate limit exceeded", "rate_limit"),
+    for (message, reason, words) in [
+        (
+            "Usage limit reached",
+            "usage_limit",
+            "reached its Codex usage limit",
+        ),
+        (
+            "Rate limit exceeded",
+            "rate_limit",
+            "is rate limiting this account",
+        ),
     ] {
         let (_temp, provider, binding) = cloud(&format!(
             r#"
@@ -210,6 +334,10 @@ echo '{{"type":"turn.failed","error":{{"message":"{message}"}}}}'
             turn_boundaries(&page),
             ["TurnStarted", &format!("TurnFailed {reason}")]
         );
+        assert!(page.rows.iter().any(|row| matches!(&row.item.body,
+            AgentTimelineItemBodyV1::Error { code, message }
+                if code == AGENT_PROVIDER_ERROR_CODE_V1 && message.contains(words)
+        )));
     }
 }
 
@@ -251,6 +379,11 @@ while true; do sleep 0.05; done
         ["TurnStarted", "TurnCanceled"]
     );
     assert!(temp.path().join("stopped").exists());
+    assert!(
+        !serde_json::to_string(&newest_page(&provider.service, &binding).await.rows)
+            .unwrap()
+            .contains("may still be working")
+    );
 }
 
 #[test]

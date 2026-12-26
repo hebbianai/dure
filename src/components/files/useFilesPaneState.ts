@@ -1,5 +1,4 @@
 import { DEFAULT_UI_PREFS } from "@/lib/settings/uiPrefs";
-import { deletedRemoteDraftKeys } from "@/lib/files/remoteFileDelete";
 import { useStore } from "@/store";
 
 function currentSpaceId() {
@@ -26,11 +25,4 @@ export function useFileTreeState(rootKey: string) {
 
 export function findFileHost(hostId: string | undefined) {
   return useStore.getState().sshHosts.find((host) => host.id === hostId);
-}
-
-export function discardDeletedFileDrafts(input: { hostId: string; path: string; isDirectory: boolean }) {
-  const state = useStore.getState();
-  for (const key of deletedRemoteDraftKeys({ ...input, keys: Object.keys(state.fileDrafts) })) {
-    state.setFileDraft(key, null);
-  }
 }

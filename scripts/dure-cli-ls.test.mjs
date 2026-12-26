@@ -30,7 +30,14 @@ import {
 } from "../cli/lib/session-query.mjs";
 import { collectAllBackendsSessionQuery } from "../cli/lib/session-query-all-backends.mjs";
 import { attachChatRuntimes } from "../cli/lib/session-chat-runtime.mjs";
-import { withBackendProjections, withChatRuntimes, withRecoveryWaits, withRestingAgents, withTurnModels } from "../cli/lib/session-query-collector.mjs";
+import {
+  withBackendProjections,
+  withChatRuntimes,
+  withInstalledHostBuild,
+  withRecoveryWaits,
+  withRestingAgents,
+  withTurnModels,
+} from "../cli/lib/session-query-collector.mjs";
 import { NATIVE_SESSION_RESOLVE_CAPABILITY } from "../cli/lib/run-agent-selection.mjs";
 import { sessionTableRow } from "../cli/lib/session-table.mjs";
 import { shortId } from "../cli/lib/short-id.mjs";
@@ -2379,5 +2386,126 @@ describe("dure ls and dure inspect say which Dure each session's Host runs (#269
     expect(notices).toContainEqual(
       expect.stringMatching(/^1 live session runs a Host other than the installed Dure 0\.2\.149 \(HOST\)\./),
     );
+  });
+
+  it("skips chat-runtime and backend-projection lookups for local-shell rows and bounds projection concurrency", async () => {
+    const shell = {
+      sessionId: "managed_shell_1",
+      workspaceId: "dure-local-shells-v1",
+      provider: { id: "local-shell" },
+      liveness: { state: "alive", exactGeneration: true },
+      clientProjection: { state: "absent", agents: [] },
+      chatRuntime: null,
+      runtime: { generation: { runnerPrincipal: "local", runnerInstance: "r1", channelEpoch: "1", hostInstanceId: "h1", terminalEpoch: "t1" } },
+    };
+    const agentSession = (i) => ({
+      sessionId: `session-${i}`,
+      workspaceId: `workspace-${i}`,
+      provider: { id: "claude" },
+      liveness: { state: "alive", exactGeneration: true },
+      clientProjection: { state: "absent", agents: [] },
+      chatRuntime: null,
+      runtime: { generation: { runnerPrincipal: "local", runnerInstance: "r1", channelEpoch: "1", hostInstanceId: `h-${i}`, terminalEpoch: `t-${i}` } },
+    });
+
+    const collectChat = vi.fn();
+    const attached = await attachChatRuntimes([shell], { profile: { id: "local", transport: { kind: "local" } } }, { collect: collectChat });
+    expect(attached).toEqual([shell]);
+    expect(collectChat).not.toHaveBeenCalled();
+
+    let inFlight = 0;
+    let peak = 0;
+    const readProjection = vi.fn(async (_backend, session) => {
+      inFlight += 1;
+      peak = Math.max(peak, inFlight);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      inFlight -= 1;
+      return { state: "current", agents: [{ id: `agent-${session.sessionId}` }] };
+    });
+    const baseReport = {
+      kind: "dure.sessions.list",
+      source: { kind: "local_hmux" },
+      sessions: [shell, ...Array.from({ length: 12 }, (_, i) => agentSession(i + 1))],
+    };
+    const wrapped = withBackendProjections(async () => baseReport, {
+      localBackend: { profile: { id: "local", transport: { kind: "local" } } },
+      readProjection,
+    });
+    const result = await wrapped({ action: "list" });
+    expect(readProjection).toHaveBeenCalledTimes(12);
+    expect(result.sessions[0].backendProjection).toBeNull();
+    expect(peak).toBeLessThanOrEqual(6);
+  });
+
+  it("reuses the capabilities manifest across census pages and hostBuild without redundant spawns, and skips re-probing already-probed sessions", async () => {
+    const calls = [];
+    const page1 = [hmuxSession(1), hmuxSession(2)];
+    const page2 = [hmuxSession(1), hmuxSession(2), hmuxSession(3)];
+    const execute = vi.fn(async (argv) => {
+      calls.push(argv);
+      if (argv[1] === "capabilities") {
+        return {
+          kind: "success",
+          stdout: JSON.stringify({
+            schemaVersion: 2,
+            buildInfo: { buildId: "0.2.136+current" },
+            capabilities: [
+              "bounded_session_catalog_query_v1",
+              "bounded_session_catalog_pagination_v1",
+            ],
+          }),
+        };
+      }
+      if (argv[2] === "session" && argv[3] === "list") {
+        const query = JSON.parse(argv[argv.indexOf("--catalog-query-json") + 1]);
+        const truncated = !query.page;
+        return {
+          kind: "success",
+          stdout: JSON.stringify({
+            schemaVersion: 1,
+            complete: true,
+            prioritizedItems: 0,
+            sessions: truncated ? page1 : page2,
+            truncation: { items: truncated, omittedCount: truncated ? 1 : 0 },
+          }),
+        };
+      }
+      if (argv[2] === "session" && argv[3] === "probe-batch") {
+        const targets = JSON.parse(argv[argv.indexOf("--targets-json") + 1]);
+        return {
+          kind: "success",
+          stdout: JSON.stringify({
+            schemaVersion: 1,
+            complete: true,
+            results: targets.map((t) => ({
+              sessionId: t.sessionId,
+              workspaceId: t.workspaceId,
+              liveness: "alive",
+              status: "healthy",
+              runnerPrincipal: "runner",
+              runnerInstance: "runner-1",
+              channelEpoch: "7",
+              hostInstanceId: "host-1",
+              terminalEpoch: "terminal-1",
+            })),
+          }),
+        };
+      }
+      throw new Error(`unexpected argv: ${argv.join(" ")}`);
+    });
+
+    const collect = withInstalledHostBuild((query) =>
+      collectLiveFirstSessionQuery(query, collectSessionQuery),
+    );
+    const report = await collect({ action: "list", hmuxCommand: "hmux-fake", execute });
+    expect(report.kind).toBe("dure.sessions.list");
+    expect(report.sessions.map((s) => s.sessionId)).toEqual(["session-1", "session-2", "session-3"]);
+    expect(report.sessions[0].hostBuild?.installedId).toBe("0.2.136+current");
+    const capabilityCalls = calls.filter((a) => a[1] === "capabilities");
+    expect(capabilityCalls).toHaveLength(1);
+    const probeBatches = calls
+      .filter((a) => a[2] === "session" && a[3] === "probe-batch")
+      .map((a) => JSON.parse(a[a.indexOf("--targets-json") + 1]).map((t) => t.sessionId));
+    expect(probeBatches).toEqual([["session-1", "session-2"], ["session-3"]]);
   });
 });
