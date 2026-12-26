@@ -17,7 +17,7 @@ export function useWorkEndedRecovery(agent: Agent, paneId: string | undefined) {
 	const closeSide = useWorkSideStore((state) => state.close);
 	const profile = agentManagerBackendProfileId(agent) ?? LOCAL_BACKEND_PROFILE;
 	const signIn = useWorkAgentSignIn(agent);
-	const signInRequired = useWorkNeedsSignIn(agent);
+	const { signIn: signInRequired } = useWorkNeedsSignIn(agent);
 	const { recovery } = useEndedSessionRecovery(agent, {
 		...(paneId ? { paneId } : {}),
 		showAgent: (nextId) => select(agentKey(profile, nextId)),

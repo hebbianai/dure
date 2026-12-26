@@ -23,7 +23,7 @@ import { agentFixture } from "@/test/agentFixtures";
 
 const resume = vi.hoisted(() => vi.fn(() => Promise.resolve()));
 vi.mock("@/components/sessions/useEndedSessionRecovery", () => ({ resumeEndedAgent: resume }));
-const signIn = vi.hoisted(() => ({ needed: false, open: vi.fn(() => Promise.resolve(true)) }));
+const signIn = vi.hoisted(() => ({ needed: { signIn: false, resume: true }, open: vi.fn(() => Promise.resolve(true)) }));
 vi.mock("@/components/work/useWorkNeedsSignIn", () => ({ useWorkNeedsSignIn: () => signIn.needed }));
 vi.mock("@/components/work/useWorkAgentSignIn", () => ({ useWorkAgentSignIn: () => ({ label: "", open: signIn.open }) }));
 const needs = vi.hoisted(() => new Map<string, NeedsPerson>());
@@ -303,14 +303,18 @@ describe("TeamAgentNow", () => {
 
 	it("offers the sign-in to an agent that ended at it, and Resume once it is signed in (#4173)", () => {
 		runsHere("exited");
-		signIn.needed = true;
+		signIn.needed = { signIn: true, resume: false };
 		resume.mockClear();
 		const view = shows();
 		expect(line()).toBe(`${t("agents.status.signedOut")}${t("agents.row.signInExit")}`);
 		fireEvent.click(screen.getByRole("button", { name: t("agents.row.signInExit") }));
 		expect(signIn.open).toHaveBeenCalledOnce();
 		expect(resume).not.toHaveBeenCalled();
-		signIn.needed = false;
+		// Its login may work all the same: both ways on, the sign-in first.
+		signIn.needed = { signIn: true, resume: true };
+		view.rerender(<TeamAgentNow listed={listed} />);
+		expect(line()).toBe(`${t("agents.status.signedOut")}${t("agents.row.signInExit")}${t("common.resumeContinue")}`);
+		signIn.needed = { signIn: false, resume: true };
 		view.rerender(<TeamAgentNow listed={listed} />);
 		expect(screen.getByRole("button", { name: t("common.resumeContinue") })).toBeTruthy();
 		expect(screen.queryByRole("button", { name: t("agents.row.signInExit") })).toBeNull();

@@ -95,12 +95,18 @@ export function AgentWaitBar({ display, reported }: { display: AgentDisplayState
 	);
 }
 
-/** An ended agent's line while its login is signed out: a Resume would stop
- * at the sign-in again, so signing in comes first. */
-function SignInFirst({ agent, children }: { agent: Agent; children: ReactNode }) {
+/** An ended agent's line while its login needs a sign-in: that comes first,
+ * and the Resume stays beside it unless it would stop at the sign-in again. */
+function EndedLine({ agent, state, resume }: { agent: Agent; state: ReactNode; resume: ReactNode }) {
 	const needed = useWorkNeedsSignIn(agent);
 	const signIn = useWorkAgentSignIn(agent);
-	if (!needed) return children;
+	if (!needed.signIn)
+		return (
+			<>
+				{state}
+				{resume}
+			</>
+		);
 	return (
 		<>
 			<span className="shrink-0">{t("agents.status.signedOut")}</span>
@@ -113,6 +119,7 @@ function SignInFirst({ agent, children }: { agent: Agent; children: ReactNode })
 			>
 				{t("agents.row.signInExit")}
 			</Button>
+			{needed.resume && resume}
 		</>
 	);
 }
@@ -157,29 +164,26 @@ export function TeamAgentNow({
 	// An ended session reads as its Work row says it (#3407).
 	const crashed = partner?.kind === "agent" && exitedOnItsOwn(needs.get(partner.agentId ?? ""));
 	const away = crashed ? "agents.row.unexpectedExit" : "work.conversations.notRunning";
-	const said =
-		now.kind === "responding" ? null : (
-			<>
-				<span className="shrink-0">
-					{resting && !crashed
-						? resting
-						: t(now.display === "exited" ? away : AGENT_STATUS_MARK[now.display].labelKey)}
-				</span>
-				{resume && (
-					<Button
-						type="button"
-						size="xs"
-						variant={resting && !crashed ? "outline" : "attention"}
-						className="shrink-0"
-						disabled={resuming}
-						aria-busy={resuming || undefined}
-						onClick={resume}
-					>
-						{t("common.resumeContinue")}
-					</Button>
-				)}
-			</>
-		);
+	const state = now.kind !== "responding" && (
+		<span className="shrink-0">
+			{resting && !crashed
+				? resting
+				: t(now.display === "exited" ? away : AGENT_STATUS_MARK[now.display].labelKey)}
+		</span>
+	);
+	const resumeButton = resume && (
+		<Button
+			type="button"
+			size="xs"
+			variant={resting && !crashed ? "outline" : "attention"}
+			className="shrink-0"
+			disabled={resuming}
+			aria-busy={resuming || undefined}
+			onClick={resume}
+		>
+			{t("common.resumeContinue")}
+		</Button>
+	);
 	return (
 		// No live region: its time changes as the turn goes.
 		<div data-slot="team-agent-now" className="shrink-0 px-2.5 pb-1 @2xl/chat:px-4">
@@ -240,7 +244,7 @@ export function TeamAgentNow({
 							)}
 						</div>
 					) : (
-						<div className={LINE}>{app ? <SignInFirst agent={app}>{said}</SignInFirst> : said}</div>
+						<div className={LINE}>{app ? <EndedLine agent={app} state={state} resume={resumeButton} /> : state}</div>
 					)}
 				</div>
 			</div>

@@ -13,12 +13,36 @@ import type { Provider } from "@/types";
 // 치유하되 그 창을 20초로 제한한다.
 const TTL_MS = 20_000;
 const cache = new Map<string, { at: number; value: AccountLoginIdentity }>();
-/** How often each login changed here: what shows it reads it again. */
-const useChanges = create<Readonly<Record<string, number>>>()(() => ({}));
+/** Per login of this window: which read of it is due, so what shows it reads it
+ * again, and when a sign-in to it last worked here. */
+const useLogins = create<Readonly<Record<string, { due: number; signedInAtMs?: number }>>>()(() => ({}));
 
 function cacheKey(provider: Provider, dir: string | undefined): string {
   return `${provider}|${dir ?? ""}`;
 }
+
+/** Reads a login anew where it is shown: it may have changed outside Dure. */
+export function rereadLoginIdentity(provider: Provider, dir: string | undefined): void {
+  const key = cacheKey(provider, dir);
+  cache.delete(key);
+  useLogins.setState((logins) => ({ [key]: { ...logins[key], due: (logins[key]?.due ?? 0) + 1 } }));
+}
+
+/** A login of this computer by its folder, or one a server keeps, by its
+ * reference there. */
+type SignedInLogin = { provider: Provider; dir?: string; server?: { id: string; referenceId?: string } };
+
+const loginKey = ({ provider, dir, server }: SignedInLogin) =>
+  server ? `${provider}|${JSON.stringify([server.id, server.referenceId])}` : cacheKey(provider, dir);
+
+export function noteLoginSignedIn(login: SignedInLogin): void {
+  const key = loginKey(login);
+  useLogins.setState((logins) => ({ [key]: { due: logins[key]?.due ?? 0, signedInAtMs: Date.now() } }));
+}
+
+/** When a sign-in to the login last worked in this window. */
+export const useLoginSignedInAt = (login: SignedInLogin): number | undefined =>
+  useLogins((logins) => logins[loginKey(login)]?.signedInAtMs);
 
 /** Drops any cached identity for a login that just finished signing in so the
  * next menu or settings view, or one that is open, reads the fresh identity. */
@@ -26,9 +50,8 @@ export function clearLoginIdentityCache(
   provider: Provider,
   dir: string | undefined,
 ): void {
-  const key = cacheKey(provider, dir);
-  cache.delete(key);
-  useChanges.setState((changes) => ({ [key]: (changes[key] ?? 0) + 1 }));
+  rereadLoginIdentity(provider, dir);
+  noteLoginSignedIn({ provider, dir });
 }
 
 /** Null until it is read, when that fails, and without a provider to read.
@@ -37,26 +60,23 @@ export function useLoginIdentity(
   provider: Provider | undefined,
   dir: string | undefined,
 ): AccountLoginIdentity | null {
-  const changes = useChanges((state) => (provider ? state[cacheKey(provider, dir)] : undefined));
-  const [identity, setIdentity] = useState<AccountLoginIdentity | null>(null);
+  const shown = provider && cacheKey(provider, dir);
+  const due = useLogins((logins) => (shown ? logins[shown]?.due : undefined));
+  const [read, setRead] = useState<{ key: string; value: AccountLoginIdentity }>();
   useEffect(() => {
-    void changes;
-    if (!provider) {
-      setIdentity(null);
-      return;
-    }
+    void due;
+    if (!provider) return;
     const key = cacheKey(provider, dir);
     const hit = cache.get(key);
     if (hit && Date.now() - hit.at < TTL_MS) {
-      setIdentity(hit.value);
+      setRead({ key, value: hit.value });
       return;
     }
     let stale = false;
-    setIdentity(null);
     accountLoginIdentity(provider, dir)
       .then((value) => {
         cache.set(key, { at: Date.now(), value });
-        if (!stale) setIdentity(value);
+        if (!stale) setRead({ key, value });
       })
       .catch(() => {
         /* 표시용 — 실패는 조용히 미표시 */
@@ -64,6 +84,7 @@ export function useLoginIdentity(
     return () => {
       stale = true;
     };
-  }, [provider, dir, changes]);
-  return identity;
+  }, [provider, dir, due]);
+  // One being read again stays as it was until then.
+  return read && read.key === shown ? read.value : null;
 }

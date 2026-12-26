@@ -1,9 +1,10 @@
 import { useContext } from "react";
 import { useAgentAccountChoices } from "@/components/agents/useAgentAccountChoices";
 import { WorkSignInPlace } from "@/components/work/useWorkSignIn";
-import { useSignedInSince } from "@/components/work/useWorkNeedsSignIn";
+import { useWorkAgentLogin } from "@/components/work/useWorkNeedsSignIn";
 import { agentCredentialReferenceId } from "@/lib/agents/agentLaunchCredential";
 import { agentSignIn } from "@/lib/agents/chat/agentSignIn";
+import { noteLoginSignedIn } from "@/lib/agents/loginIdentity";
 import { noteProviderSignedIn } from "@/lib/agents/providerSignIn";
 import { useStore } from "@/store";
 import type { Agent } from "@/types";
@@ -23,11 +24,12 @@ export function useWorkAgentSignIn(agent: Agent) {
 			: undefined,
 	);
 	const logins = useAgentAccountChoices(agent, { accounts, project }, false);
+	const login = useWorkAgentLogin(agent);
 	const target = agentSignIn(agent, logins, project?.kind === "ssh" ? { host } : undefined);
 	if (!place || !target) return undefined;
 	const onSignedIn = () => {
-		useSignedInSince.setState({ [agent.sessionId]: true });
-		if (project?.kind !== "ssh") noteProviderSignedIn(agent.provider, logins.localAccount(agentCredentialReferenceId(agent)));
+		if (login.server) noteLoginSignedIn(login);
+		else noteProviderSignedIn(agent.provider, logins.localAccount(agentCredentialReferenceId(agent)));
 	};
 	return { label: target.label, open: () => place({ ...target, onSignedIn }) };
 }

@@ -7,9 +7,8 @@ import type { AgentAccountPort } from "@/components/agents/useAgentAccountSwitch
 import { WorkAccount } from "@/components/work/WorkAccount";
 import { WorkConversation } from "@/components/work/WorkConversation";
 import { WorkConversationArea } from "@/components/work/WorkConversationArea";
-import { useSignedInSince } from "@/components/work/useWorkNeedsSignIn";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
-import { clearLoginIdentityCache } from "@/lib/agents/loginIdentity";
+import { clearLoginIdentityCache, rereadLoginIdentity } from "@/lib/agents/loginIdentity";
 import type { AgentRuntimeRepair } from "@/lib/agents/agentRuntimeRepair";
 import type { AgentChatSessionView } from "@/lib/agents/chat/agentChatSessionView";
 import { hmuxSessionMetadataKey } from "@/lib/hmux/identity/hmuxSessionMetadata";
@@ -123,7 +122,7 @@ beforeEach(() => {
 		agents: [ended, chatty],
 		accounts: [{ id: "acc-team", provider: "claude", name: "Team", dir: "/accounts/claude-team" }],
 		hmuxSessionMetadata: {
-			[hmuxSessionMetadataKey("ws-ended", "s-ended")]: { failure: { code: "provider_exited_at_sign_in" } },
+			[hmuxSessionMetadataKey("ws-ended", "s-ended")]: { failure: { code: "provider_exited_at_sign_in", occurredUnixMs: String(Date.now()) } },
 		} as never,
 		agentRuntimeRepair: {},
 	});
@@ -131,14 +130,14 @@ beforeEach(() => {
 	calls.local.mockResolvedValue(shell);
 	calls.end.mockResolvedValue(undefined);
 	calls.identity.mockResolvedValue({ status: "unauthenticated" });
-	clearLoginIdentityCache("claude", "/accounts/claude-team");
+	rereadLoginIdentity("claude", "/accounts/claude-team");
+	calls.signedIn.mockImplementation((provider, account) => clearLoginIdentityCache(provider, account?.dir));
 });
 afterEach(() => {
 	cleanup();
 	useStore.setState({ projects: [], agents: [], accounts: [], hmuxSessionMetadata: {}, agentRuntimeRepair: {} });
 	useAgentAttention.setState(useAgentAttention.getInitialState(), true);
 	useWorkSideStore.setState({ byRow: new Map() });
-	useSignedInSince.setState({}, true);
 	vi.resetAllMocks();
 });
 
@@ -296,8 +295,8 @@ it("gives the panel back when the column goes away with its sign-in", async () =
 	expect(calls.end).toHaveBeenCalledExactlyOnceWith("login-1", "ws-login");
 });
 
-it("offers the sign-in until the login is signed in again, here or elsewhere, and then the Resume alone", async () => {
-	const first = show(ended);
+it("offers the sign-in until one to the login worked, and then the Resume alone", async () => {
+	show(ended);
 	fireEvent.click(await signInButton());
 	const aside = (await screen.findByText("login-1")).closest("aside")!;
 	expect(aside.getAttribute("aria-label")).toBe(t("agents.chat.recovery.signInTo", { account: "Team" }).replace("…", ""));
@@ -306,20 +305,4 @@ it("offers the sign-in until the login is signed in again, here or elsewhere, an
 	expect(await resume()).toBeTruthy();
 	expect(screen.queryByRole("button", { name: t("agents.chat.recovery.signIn") })).toBeNull();
 	expect(calls.signedIn).toHaveBeenCalledExactlyOnceWith("claude", useStore.getState().accounts[0]);
-	first.unmount();
-
-	// Another session that ended there says so again, until its login is read as signed in.
-	const later = { ...ended, sessionId: "s-later", runtimeBinding: managedBindingFixture({ sessionId: "s-later", workspaceId: "ws-ended" }) };
-	useStore.setState({
-		agents: [later],
-		hmuxSessionMetadata: {
-			[hmuxSessionMetadataKey("ws-ended", "s-later")]: { failure: { code: "provider_exited_at_sign_in" } },
-		} as never,
-	});
-	show(later);
-	expect(await signInButton()).toBeTruthy();
-	calls.identity.mockResolvedValue({ status: "authenticated" });
-	act(() => clearLoginIdentityCache("claude", "/accounts/claude-team"));
-	await waitFor(() => expect(screen.queryByRole("button", { name: t("agents.chat.recovery.signIn") })).toBeNull());
-	expect(await resume()).toBeTruthy();
 });
