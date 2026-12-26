@@ -489,8 +489,7 @@ impl SubscriberDelivery {
     }
 
     fn accepts_working_directory(&self) -> bool {
-        self.terminal_delivery == TerminalDelivery::Viewport
-            && self.projection.working_directory
+        self.terminal_delivery == TerminalDelivery::Viewport && self.projection.working_directory
     }
 
     pub(crate) fn deliver(&self, frame: &mut PreparedFrame) -> bool {
@@ -970,9 +969,7 @@ mod tests {
                 true,
             )
         };
-        assert!(
-            !viewport(SnapshotProjection::new(false, false)).accepts(&working_directory)
-        );
+        assert!(!viewport(SnapshotProjection::new(false, false)).accepts(&working_directory));
         assert!(
             viewport(SnapshotProjection::new(false, false).with_working_directory(true))
                 .accepts(&working_directory)

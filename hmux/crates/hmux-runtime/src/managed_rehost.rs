@@ -986,7 +986,6 @@ fn exact_conversation(
         ));
     }
     Ok(identity.conversation_id)
-
 }
 
 fn explicit_replacement_conversation(
