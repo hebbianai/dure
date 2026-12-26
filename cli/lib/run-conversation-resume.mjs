@@ -39,7 +39,7 @@ const SWITCH_HOLDER = /held for the runtime switch of (agent-[A-Za-z0-9_-]{1,128
  * has the command that ends each and keeps it. Each Agent in `heldBy` and
  * `mayHaveIt` comes with the command that continues it, as `retry`. */
 export async function collectRunConversationResume({
-  conversationId, providerId, projectId, projectPath, worktreePath, agentName, account, idempotencyKey,
+  conversationId, providerId, projectId, projectPath, worktreePath, agentName, account, idempotencyKey, previewWait,
   agentLookup = "none", notice, running = [], heldBy = [], mayHaveIt, runsItNow, earlierAgents, backendProfileId, confirmRestart, backend, resolveAppBackend, descriptor, requestBackend = performBackendProfileRequest,
   resolveAccount = resolveAgentRunAccount, register = registerAgentRunInBackground,
 }) {
@@ -60,7 +60,7 @@ export async function collectRunConversationResume({
   }
   const spawn = (action, extra) => collectAgentSpawnQuery({ action, backend, requestBackend, ...extra });
   const preview = await spawn("preview", {
-    projectId, projectPath, providerId, agentName: name,
+    previewWait, projectId, projectPath, providerId, agentName: name,
     agentNameSupplied: agentName !== undefined,
     worktree: worktreePath === undefined ? { kind: "project_root" } : { kind: "existing_checkout_path", path: worktreePath },
     executionProfile, interactionPreference: "native_cli", providerConversationRef: conversationId,

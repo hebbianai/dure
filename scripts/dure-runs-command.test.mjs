@@ -4624,6 +4624,36 @@ describe("Resume from a provider conversation ID", () => {
     return { planned, requestBackend, backend, resolveBackend: async () => backend, opts, currentDirectory: () => "/work/dure" };
   }
 
+  it.each([false, true])("announces a slow conversation preview just once across its retry (json %s)", async (json) => {
+    vi.useFakeTimers();
+    try {
+      const f = conversationFixture();
+      const errors = [];
+      f.requestBackend.mockImplementationOnce(async () => {
+        vi.advanceTimersByTime(15_000);
+        throw new BackendTransportError("backend_transport_timeout");
+      });
+      const report = await collectRunsCommand({ ...f, opts: { ...f.opts, json }, errorOutput: (line) => errors.push(line) });
+      expect(report.ok).toBe(true);
+      expect(f.requestBackend).toHaveBeenCalledTimes(2);
+      expect(errors.filter((line) => line.includes("Waiting"))).toEqual(json ? [] : ["Waiting for the backend to preview the Run..."]);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("stops resume before planning if the project lookup times out", async () => {
+    const f = conversationFixture();
+    f.backend.profile.expected.capabilities.push("projects.list");
+    f.requestBackend.mockRejectedValue(new BackendTransportError("backend_transport_timeout"));
+    const report = await collectRunsCommand(f);
+    expect(f.requestBackend).toHaveBeenCalledOnce();
+    const [profile, request, options] = f.requestBackend.mock.calls[0];
+    expect([request.operation, profile.deadlineMs, options.deadlineMs]).toEqual(["projects.list", 15_000, 15_000]);
+    expect(report.error.code).toBe("backend_transport_timeout");
+    expect(formatRunsCommand(report)).toContain("This command started nothing. Retry with the same --idempotency-key.");
+    expect(runsCommandExitCode(report)).not.toBe(0);
+  });
+
   it("previews a new terminal Agent on the exact conversation without launching it", async () => {
     const f = conversationFixture();
     const report = await collectRunsCommand(f);
