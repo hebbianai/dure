@@ -38,11 +38,17 @@ pub fn provider_reports_start(provider_id: &str) -> bool {
     provider_id == "claude"
 }
 
-/// Whether `program` is the provider itself, which then runs in the environment
-/// it is given, and not a shell whose profile may change that first.
+/// Whether the account `provider_id` starts on is known before it runs: the
+/// launch names its folder (`launch_sets` a variable), or `program` is the provider
+/// itself, and not a shell whose profile may name another.
 #[must_use]
-pub fn runs_directly(provider_id: &str, program: &Path) -> bool {
-    provider_id == "claude" && is_claude(&program.to_string_lossy())
+pub fn account_is_known(
+    provider_id: &str,
+    program: &Path,
+    launch_sets: impl Fn(&str) -> bool,
+) -> bool {
+    provider_id == "claude"
+        && (launch_sets(claude_config::CONFIG_FOLDER) || is_claude(&program.to_string_lossy()))
 }
 
 fn is_claude(word: &str) -> bool {
@@ -136,13 +142,19 @@ mod tests {
     }
 
     #[test]
-    fn a_shell_between_is_no_direct_start() {
-        for (program, direct) in [
-            ("/opt/bin/claude", true),
-            (r"C:\bin\claude.exe", true),
-            ("/bin/zsh", false),
+    fn only_a_shell_on_the_default_folder_leaves_the_account_open() {
+        for (program, folder_set, known) in [
+            ("/opt/bin/claude", false, true),
+            (r"C:\bin\claude.exe", false, true),
+            ("/bin/zsh", true, true),
+            ("/bin/zsh", false, false),
         ] {
-            assert_eq!(runs_directly("claude", Path::new(program)), direct);
+            let sets = |name: &str| folder_set && name == "CLAUDE_CONFIG_DIR";
+            assert_eq!(
+                account_is_known("claude", Path::new(program), sets),
+                known,
+                "{program} {folder_set}"
+            );
         }
     }
 

@@ -14,6 +14,9 @@ use serde_json::Value;
 /// The environment a provider starts with, by variable name.
 pub type Environment<'a> = &'a dyn Fn(&str) -> Option<OsString>;
 
+/// The variable that names Claude Code's config folder.
+pub(crate) const CONFIG_FOLDER: &str = "CLAUDE_CONFIG_DIR";
+
 /// The largest global config read; Claude Code's own stays far below it.
 pub(crate) const MAX_CONFIG_BYTES: u64 = 16 * 1024 * 1024;
 
@@ -34,7 +37,7 @@ pub(crate) fn global_config(environment: Environment<'_>) -> Option<PathBuf> {
     #[cfg(not(windows))]
     const HOME_VARIABLES: [&str; 1] = ["HOME"];
     let directory = |name: &str| environment(name).filter(|value| !value.is_empty());
-    let (folder, beside) = match directory("CLAUDE_CONFIG_DIR").map(PathBuf::from) {
+    let (folder, beside) = match directory(CONFIG_FOLDER).map(PathBuf::from) {
         Some(folder) => (folder.clone(), folder),
         None => {
             let home = HOME_VARIABLES.iter().find_map(|name| directory(name))?;

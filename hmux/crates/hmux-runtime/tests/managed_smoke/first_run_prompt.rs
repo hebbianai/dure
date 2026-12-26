@@ -17,7 +17,7 @@ use super::*;
 const IDLE: &str = "\\033]7501;state=idle:app=fixture\\007";
 /// The Host's grace (`NAMED_OBSTACLE_GRACE`).
 const GRACE: Duration = Duration::from_secs(8);
-const YES: &str = r#"{"codeModeCaveatsAcceptedV1":true,"codeModeAutoModeCaveatAcceptedV1":true}"#;
+const YES: &str = r#"{"hasCompletedOnboarding":true,"codeModeCaveatsAcceptedV1":true,"codeModeAutoModeCaveatAcceptedV1":true}"#;
 
 /// Draws its question and says nothing else until `$1.answer` appears, then
 /// reports its program status at rest, as Claude does once it is past the
@@ -38,6 +38,18 @@ fn shows_code_mode() -> String {
         "printf 'CODE_MODE=[%s]\\r\\n' \"$CLAUDE_CODE_EXPERIMENTAL_CODE_MODE\"; {}",
         questioning_provider()
     )
+}
+
+/// The folder of an account that is signed in and answered nothing else: Claude
+/// asks for the sign-in before any other question.
+fn signed_in_account() -> tempfile::TempDir {
+    let account = tempfile::tempdir().unwrap();
+    fs::write(
+        account.path().join(".claude.json"),
+        r#"{"hasCompletedOnboarding":true}"#,
+    )
+    .unwrap();
+    account
 }
 
 /// The provider state of a launch on the account folder `account`.
@@ -146,7 +158,7 @@ fn wait_until_raised(fixture: &UnixAgentPromptFixture, raised: bool, within: Dur
 /// the person answered, ends it.
 #[test]
 fn a_silent_provider_on_an_unanswered_account_waits_on_the_person_until_it_speaks() {
-    let account = tempfile::tempdir().unwrap();
+    let account = signed_in_account();
     let fixture = code_mode_launch("first-run-unanswered", account.path());
     wait_for_screen_text(fixture.created.session(), &["TURN_ON_FEATURE?"]);
     thread::sleep(GRACE - Duration::from_secs(3));
@@ -167,12 +179,7 @@ fn a_silent_provider_on_an_unanswered_account_waits_on_the_person_until_it_speak
 #[test]
 fn a_silent_start_on_an_account_never_signed_in_waits_for_the_sign_in() {
     let signed_out = tempfile::tempdir().unwrap();
-    let signed_in = tempfile::tempdir().unwrap();
-    fs::write(
-        signed_in.path().join(".claude.json"),
-        r#"{"hasCompletedOnboarding":true}"#,
-    )
-    .unwrap();
+    let signed_in = signed_in_account();
     let waiting = hooked_launch("start-signed-out", signed_out.path());
     let slow = hooked_launch("start-signed-in", signed_in.path());
     wait_for_screen_text(waiting.created.session(), &["TURN_ON_FEATURE?"]);
@@ -211,7 +218,7 @@ fn an_answered_account_or_a_program_at_its_prompt_is_never_raised() {
     fs::write(answered.path().join(".claude.json"), YES).unwrap();
     let quiet = code_mode_launch("first-run-answered", answered.path());
 
-    let unanswered = tempfile::tempdir().unwrap();
+    let unanswered = signed_in_account();
     let prompt = code_mode_launch("first-run-prompt", unanswered.path());
     answer(&prompt, "answer", "ANSWERED");
 
@@ -229,7 +236,7 @@ fn an_answered_account_or_a_program_at_its_prompt_is_never_raised() {
 /// only once the program reports its status, the brief first.
 #[test]
 fn an_early_start_report_does_not_end_the_questions_hold() {
-    let account = tempfile::tempdir().unwrap();
+    let account = signed_in_account();
     let fixture = code_mode_launch("first-run-early-report", account.path());
     wait_for_screen_text(fixture.created.session(), &["TURN_ON_FEATURE?"]);
     fixture.report_waiting_with_identity(None);
@@ -271,7 +278,7 @@ fn an_ignore_draft_send_during_the_question_waits_and_follows_the_held_brief() {
 }
 
 fn send_during_the_question(label: &str, over_draft: bool) {
-    let account = tempfile::tempdir().unwrap();
+    let account = signed_in_account();
     let fixture = code_mode_launch(label, account.path());
     wait_for_screen_text(fixture.created.session(), &["TURN_ON_FEATURE?"]);
 
@@ -301,7 +308,7 @@ fn send_during_the_question(label: &str, over_draft: bool) {
 /// held by then, which goes first as well.
 #[test]
 fn a_send_during_the_question_follows_a_brief_its_sender_still_waits_with() {
-    let account = tempfile::tempdir().unwrap();
+    let account = signed_in_account();
     let fixture = code_mode_launch("first-run-send-waiting", account.path());
     wait_for_screen_text(fixture.created.session(), &["TURN_ON_FEATURE?"]);
 
