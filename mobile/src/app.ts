@@ -880,7 +880,11 @@ export function startApp(root: HTMLElement): () => void {
   /** What home lists, and what this phone remembers of it (`homeListing.ts`). */
   const home = createHomeListing(() => state, (hubId) => {
     publishHome({}, true, homeVisible()); chatOnly.told(hubId); incoming.heard();
-  }, { visible: () => homeVisible(), changed: () => !disposed && setState({}), approvalGate: homeGate, readAgain: () => void (!disposed && readHubs({ fresh: true })) });
+  }, { visible: () => homeVisible(), changed: () => {
+    if (disposed) return;
+    if (state.screen.kind !== "talk") return setState({});
+    publishHome({}, true, homeVisible()); chatOnly.listed();
+  }, approvalGate: homeGate, readAgain: () => void (!disposed && readHubs({ fresh: true })) });
   const homeListing = home.current;
   /** A message from another conversation, over the one open (`incomingBanner.ts`). */
   const incoming = createIncomingBanner({ root: view, items: () => workItems(projectWork(homeListing()).list),
@@ -1076,7 +1080,8 @@ export function startApp(root: HTMLElement): () => void {
     }
     writeState(patch);
     for (const back of view.querySelectorAll<HTMLElement>(".list-back")) countListBack(back, listWaiting(state.screen.kind === "key-strip" ? state.screen.returnTo : state.screen));
-    if (!visible) return;
+    // An open conversation took the listing already (`writeState`): drawn whole, its field would lose the keyboard.
+    if (!visible || (state.screen.kind === "talk" && !listBeside())) return;
     // A wide-window census updates only the list. Rebuilding the detail
     // would blur its keyboard field (including an in-progress composition).
     // Home whose conversation behind came or went with this listing (they arrive
@@ -1092,7 +1097,7 @@ export function startApp(root: HTMLElement): () => void {
     root,
     current: () => state,
     epoch: () => connectionEpoch,
-    home: () => homeVisible() || (state.screen.kind === "agent-chat" && chatOnly.needsListing()),
+    home: () => homeVisible() || (["agent-chat", "talk"].includes(state.screen.kind) && chatOnly.needsListing()),
     detached: () => dispose(),
     publish: publishHome,
     reconcile: async (publish) => { await Promise.all([refreshHubs(publish), refresh(publish)]); },

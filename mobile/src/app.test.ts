@@ -5692,6 +5692,52 @@ describe("페어링한 컴퓨터", () => {
     }
   });
 
+  it("says in the open conversation that its agent's turn failed, and keeps the keyboard in the box (#4290)", async () => {
+    const [{ ipc }, { personalCommands }, { watchCommands }] = await Promise.all([
+      import("./ipc"), import("./personalCommands"), import("./watchCommands"),
+    ]);
+    hubRows = [hubRow()];
+    let displayState = "working";
+    const probe = vi.spyOn(ipc, "hubOpen").mockImplementation(async (id) => ({
+      ...hubProbe(), id, personal: true, boxes: [], sessions: [{
+        ...remoteSession(), session_id: "wiring", session_name: "wiring", box_id: "this-laptop", box_label: "Laptop", provider_id: "codex",
+        session_class: "chat_owned", lifecycle: "ready", ready: true, agent_chat: true,
+        presentation: { displayState, kind: "agent", agentId: "wiring", activityAt: displayState === "working" ? 1 : 2 },
+      }],
+    }) as never);
+    const read = vi.spyOn(ipc, "hubAgentChatTimeline").mockResolvedValue({ outcome: "timeline", timeline: { provider_id: "codex",
+      items: [{ kind: "status", state: "turn_failed", reason: "authentication_failed", sequence: 7 }], older: null, history_complete: true,
+      latest: 7, turn: null, live_text: null, pending: [], queued: [], latest_failure: { sequence: 7 } } } as never);
+    const query = vi.spyOn(personalCommands, "hubPersonalQuery").mockImplementation(async (_hub, query) => ({ result: { answer: query.read === "recent"
+      ? { answer: "recent", with: { organizationId: "org-1", items: [{ conversation: "cnv-wiring", kind: "dm",
+        with: [{ principal: "prn-wiring", kind: "agent", agentId: "wiring", name: "wiring" }],
+        newest: { seq: 1, atMs: Date.now(), author: "prn-wiring", text: "Done.", files: 0 }, unread: 0, lastReadSeq: 1 }] } }
+      : { answer: "messages", with: { messages: [], more: false } } } }));
+    const watch = vi.spyOn(watchCommands, "hubPersonalWatch").mockImplementation(async (_hub, onNotice) => { onNotice("changed"); return () => {}; });
+    try {
+      const root = await launch();
+      await vi.waitFor(() => expect(root.querySelector(".work-row__open")?.textContent).toContain("wiring"));
+      pick(root, ".work-row__open").click();
+      await settle();
+      const input = root.querySelector<HTMLTextAreaElement>(".talk .chat__input")!;
+      input.focus();
+      expect(root.querySelector(".talk__asks .talk-ask")).toBeNull();
+      expect(read).not.toHaveBeenCalled();
+
+      displayState = "error";
+      await vi.waitFor(() => expect(root.querySelector(".talk__asks")?.textContent).toContain(t("talk.openChat")), { timeout: 6_000 });
+      expect(document.activeElement).toBe(input);
+
+      // A new turn runs: the card goes, with the conversation still open.
+      displayState = "working";
+      await vi.waitFor(() => expect(root.querySelector(".talk__asks")?.textContent).toBe(""), { timeout: 6_000 });
+      expect(document.activeElement).toBe(input);
+    } finally {
+      disposeApp?.(); disposeApp = undefined;
+      for (const mock of [probe, read, query, watch]) mock.mockRestore();
+    }
+  }, 20_000);
+
   describe("writing to a resting agent (#4179)", () => {
     const other = "SHA256:studio";
     const opened = { result: { conversation: "cnv-menu", principal: "prn-menu" } };

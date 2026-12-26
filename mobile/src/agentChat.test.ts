@@ -371,6 +371,10 @@ describe("a failed turn in the chat", () => {
     expect(lastTurnFailure(timeline(lost.slice(0, 1)))).toBeUndefined();
     // An older computer names none: the last status says it.
     expect(lastTurnFailure(failedTimeline(lost, { latest_failure: undefined }))).toMatchObject({ sequence: 4, recoveries: [] });
+    // There a later message means that turn went well, or nothing failed since.
+    expect(lastTurnFailure(failedTimeline([...lost, message(5, "Done.")], { latest_failure: undefined }))).toBeUndefined();
+    // A message waits: what holds it stopped the agent, not that turn.
+    expect(lastTurnFailure(failedTimeline(lost, { queued: [{ preview: "And now?" }] }))).toBeUndefined();
     // Its row is on a page the phone did not read.
     expect(lastTurnFailure(failedTimeline([], { latest_failure: { sequence: 9, user_input: "Fix the build" } }))).toEqual({
       sequence: 9, copy: "agents.chat.turnFailure.providerError", detail: null, recoveries: [],

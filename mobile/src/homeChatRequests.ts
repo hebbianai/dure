@@ -129,7 +129,7 @@ export function createHomeChatRequests(port: HomeChatRequestsPort): HomeChatRequ
 	};
 
 	/** Keeps what a read said the agent in error stopped on. */
-	const keepFailure = (entry: Entry, failure: AgentChatLastFailure | null): void => {
+	const keepFailure = (entry: Entry, failure: AgentChatLastFailure | null | undefined): void => {
 		if (JSON.stringify(entry.failure) === JSON.stringify(failure)) return;
 		entry.failure = failure;
 		port.changed();
@@ -155,12 +155,11 @@ export function createHomeChatRequests(port: HomeChatRequestsPort): HomeChatRequ
 				entry.reading = false;
 				const said = result.outcome === "timeline" ? result.timeline : undefined;
 				if (failed && entry.observed === asked) {
-					// Before it said anything, a computer that is slow to answer leaves
-					// the row's own words; one read already stays.
-					const failure = said ? (lastTurnFailure(said) ?? null) : (entry.failure ?? null);
-					// A turn that still runs there is about to end.
-					if (said && !said.turn) entry.settled = asked;
-					keepFailure(entry, failure);
+					if (said) entry.settled = asked;
+					// A turn runs there again, which the next listing says. One read
+					// already stays while its computer is slow to answer.
+					if (said?.turn) keepFailure(entry, undefined);
+					else keepFailure(entry, (said ? lastTurnFailure(said) : entry.failure) ?? null);
 				}
 				if (failed) {
 					if (result.outcome === "refused" && !RETRYABLE_REFUSALS.has(result.code ?? "")) entry.settled = asked;
@@ -248,6 +247,12 @@ export function createHomeChatRequests(port: HomeChatRequestsPort): HomeChatRequ
 				answers = { ...answers, [key]: { requestId: key, ...next } };
 				if (!disposed) port.changed();
 			};
+			// Still in error at the next listing, it stopped on something else.
+			const movedOn = () => {
+				const entry = entries.get(card.view.row.key);
+				if (entry) entry.settled = undefined;
+				if (!disposed) port.readAgain();
+			};
 			settle({ state: "sending" });
 			const agent = {
 				hubId: source.hubId,
@@ -255,6 +260,14 @@ export function createHomeChatRequests(port: HomeChatRequestsPort): HomeChatRequ
 				terminalEpoch: source.session.terminal_epoch,
 			};
 			try {
+				// The person may have written since, here or at the computer: that
+				// message is not said again over the turn it started.
+				const { timeline: now } = await port.read(agent.hubId, agent.target, undefined, AGENT_CHAT_PAGE);
+				if (now && lastTurnFailure(now)?.sequence !== card.failure?.sequence) {
+					settle({ state: "sent" });
+					movedOn();
+					return false;
+				}
 				// Without an answer it may have landed: the next try is the same action.
 				const id = unanswered.get(key) ?? actionId();
 				unanswered.set(key, id);
@@ -263,7 +276,7 @@ export function createHomeChatRequests(port: HomeChatRequestsPort): HomeChatRequ
 				const done = result?.state === "done";
 				const problem = result && !done ? actionNotice("send", result) : undefined;
 				settle(done ? { state: "sent" } : { state: "failed", problem: problem ?? actionError("send") });
-				if (done && !disposed) port.readAgain();
+				if (done) movedOn();
 				return done;
 			} catch {
 				settle({ state: "failed", problem: actionError("send") });

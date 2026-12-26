@@ -46,17 +46,14 @@ interface TalkChat {
 type ChatOnlyScreen = SessionChat | TalkChat;
 
 interface ChatOnlyController {
-  /** A resting transcript follows the availability of its computer. */
+  /** Follows what home lists, on each listing and render: a resting transcript
+   * whether its computer is there, a conversation what its agent asks and whether it works. */
   listed?(): void;
   giveFirst?(): void;
   mount(container: HTMLElement): void;
   setVisible(visible: boolean): void;
   /** Its computer told of a change in what agents said to the person. */
   told?(): void;
-  /** What its agent asks the person may have changed. */
-  asked?(): void;
-  /** Whether the agent of its conversation works now. */
-  agentWorks?(works: boolean): void;
   /** Settles once what it sends went, or didn't. None: nothing is on its way. */
   sent?(): Promise<void> | undefined;
   dispose(): void;
@@ -71,7 +68,7 @@ function talkOf(talk: PersonalTalk, deps: ChatOnlyDeps): ChatOnlyController {
   const { hubId } = placeOf(source.id);
   const drafts = questionDrafts.get(talk.key) ?? new Map<number, QuestionDraft>();
   questionDrafts.set(talk.key, drafts);
-  return createTalkView({
+  const view = createTalkView({
     row,
     computer: source.label,
     files: !isServer(source.id),
@@ -100,6 +97,14 @@ function talkOf(talk: PersonalTalk, deps: ChatOnlyDeps): ChatOnlyController {
     holdBack: deps.holdBack,
     ...(asks ? { asks: () => talkAskCard(asks, talk) } : {}),
   });
+  const agentId = talkAgent(row)?.agentId;
+  return {
+    ...view,
+    listed() {
+      view.agentWorks(agentId !== undefined && deps.agent(agentId, source.id).works === true);
+      view.asked();
+    },
+  };
 }
 
 /** The header's line for an agent on `place`, led by the usage limit that
@@ -258,7 +263,6 @@ export function createChatOnlyScreens(deps: ChatOnlyDeps) {
       const { source, row } = screen.talk;
       const party = talkAgent(row);
       const agent = party?.agentId ? deps.agent(party.agentId, source.id) : undefined;
-      chat.agentWorks?.(agent?.works === true);
       return renderAgentChatScreen(
         {
           title: party?.name ?? t("talk.agent"),
@@ -290,10 +294,9 @@ export function createChatOnlyScreens(deps: ChatOnlyDeps) {
     sync(screen: ChatOnlyScreen | undefined, visible = true): void {
       if (!screen || kept?.key !== keyOf(screen)) letGo();
       kept?.chat.setVisible(visible);
+      // A render follows each answer given: what the agent asks is drawn from
+      // those too.
       kept?.chat.listed?.();
-      // A render follows each listing its computers send and each answer
-      // given: what the agent asks is drawn from them.
-      kept?.chat.asked?.();
     },
     dispose(): void {
       letGo();

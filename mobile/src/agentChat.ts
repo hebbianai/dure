@@ -300,15 +300,18 @@ export interface AgentChatLastFailure extends AgentChatTurnFailure {
 
 /**
  * The failure the conversation ended on, as the chat draws it, or nothing
- * when no turn failed or one runs since. An older computer doesn't name it:
- * there it is the last status, if that is a failure. One whose row the page
- * lacks reads as a failure nobody knows the reason of.
+ * when no turn failed, one runs since, or a message waits: the agent then
+ * stopped on what holds that message. An older computer doesn't name the
+ * failure: there it is the last row, if that is one, as a computer sends no
+ * row for a turn that went well. One whose row the page lacks reads as a
+ * failure nobody knows the reason of.
  */
 export function lastTurnFailure(timeline: AgentChatTimeline): AgentChatLastFailure | undefined {
-  if (timeline.turn) return undefined;
-  const status = [...timeline.items].reverse().find((item) => item.kind === "status");
+  if (timeline.turn || timeline.queued.length > 0) return undefined;
+  const last = [...timeline.items].reverse().find((item) => item.kind === "status" || item.kind === "message");
   const sequence =
-    timeline.latest_failure?.sequence ?? (status?.state === "turn_failed" ? status.sequence : undefined);
+    timeline.latest_failure?.sequence ??
+    (last?.kind === "status" && last.state === "turn_failed" ? last.sequence : undefined);
   if (sequence === undefined) return undefined;
   const failure = turnFailures(timeline).get(sequence);
   return { sequence, ...(failure ?? { ...presentTurnFailure("provider_error"), recoveries: [] }) };

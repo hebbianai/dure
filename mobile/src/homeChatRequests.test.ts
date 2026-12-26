@@ -130,11 +130,12 @@ describe("createHomeChatRequests", () => {
 		requests.observe(cardsFor(sessions));
 		await flush();
 
-		expect(read.mock.calls).toEqual([
+		expect(read).toHaveBeenCalledTimes(3);
+		expect(read.mock.calls).toEqual(expect.arrayContaining([
 			["qa-hub", { boxId: "this-laptop", agentId: "chat-approval" }, undefined, 1],
 			["qa-hub", { boxId: "this-laptop", agentId: "chat-question" }, undefined, 1],
 			["qa-hub", { boxId: "this-laptop", agentId: "chat-error" }, undefined, AGENT_CHAT_PAGE],
-		]);
+		]));
 		expect(changed).toHaveBeenCalledTimes(3);
 		expect(Object.keys(requests.pending())).toHaveLength(2);
 		// This one's timeline holds no failed turn.
@@ -449,6 +450,44 @@ describe("what an agent in error stopped on (#4290)", () => {
 		});
 		expect(readAgain).toHaveBeenCalledTimes(1);
 		expect(waitShown(failed, {}, requests.answers())).toBe(false);
+	});
+
+	it("sends nothing over a turn that runs since, and shows its next failure", async () => {
+		const answer = failedTimeline();
+		const read = vi.fn<HomeChatRequestsPort["read"]>().mockResolvedValueOnce(answer);
+		const working = { ...answer, timeline: { ...(answer.timeline as AgentChatTimeline), turn: { turn_id: "turn-2" } } };
+		read.mockResolvedValue(working);
+		const { requests, act, card, readAgain } = requestsOver(read);
+		requests.observe(cardsFor(failedSessions));
+		await flush();
+		const failed = card();
+		expect(await requests.retry(failed)).toBe(false);
+		expect(act).not.toHaveBeenCalled();
+		expect(readAgain).toHaveBeenCalledTimes(1);
+		expect(waitShown(failed, {}, requests.answers())).toBe(false);
+		// The listing still says error: nothing is claimed of a turn that runs.
+		requests.observe(cardsFor(failedSessions));
+		await flush();
+		expect(card().failure).toBeUndefined();
+		read.mockResolvedValue(failedTimeline(9));
+		requests.observe(cardsFor([session("chat-1", "error", { presentation: { activityAt: now + 1000 } })]));
+		await flush();
+		expect(card().failure).toMatchObject({ sequence: 9 });
+		expect(waitShown(card(), {}, requests.answers())).toBe(true);
+	});
+
+	it("names no old failure where the message sent again waits", async () => {
+		const answer = failedTimeline();
+		const read = vi.fn<HomeChatRequestsPort["read"]>(async () => answer);
+		const { requests, card } = requestsOver(read);
+		requests.observe(cardsFor(failedSessions));
+		await flush();
+		expect(await requests.retry(card())).toBe(true);
+		read.mockResolvedValue({ ...answer, timeline: { ...(answer.timeline as AgentChatTimeline), queued: [{ preview: "Fix the build" }] } });
+		requests.observe(cardsFor(failedSessions));
+		await flush();
+		expect(card().failure).toBeNull();
+		expect(waitShown(card(), {}, requests.answers())).toBe(true);
 	});
 
 	it("keeps the card with why a message didn't go, and tries again as the same action", async () => {

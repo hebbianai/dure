@@ -134,7 +134,7 @@ describe("the conversation on screen", () => {
 		expect(made.views[1]!.view.dispose).toHaveBeenCalledOnce();
 	});
 
-	it("draws again what its agent asks after each render, from the conversation it is (#3113)", () => {
+	it("draws again what its agent asks after each render and listing, from the conversation it is (#3113)", () => {
 		const card = document.createElement("li");
 		made.askCard.mockReturnValue(card);
 		const asks = { listing: vi.fn(), answers: () => ({}), open: vi.fn(), answer: vi.fn() };
@@ -152,6 +152,9 @@ describe("the conversation on screen", () => {
 		expect(made1!.view.asked).toHaveBeenCalledOnce();
 		screens.sync(talk("cnv-1"));
 		expect(made1!.view.asked).toHaveBeenCalledTimes(2);
+		screens.listed();
+		expect(made1!.view.asked).toHaveBeenCalledTimes(3);
+		expect(screens.needsListing()).toBe(true);
 		expect(made1!.asks?.()).toBe(card);
 		expect(made.askCard).toHaveBeenCalledWith(asks, talk("cnv-1").talk);
 	});
