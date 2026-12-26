@@ -99,18 +99,19 @@ export function useWorkListProjection(list: WorkListProjectionInput): {
 		return (row: WorkRow) => byRow.get(row.key);
 	}, [list.projectOf, list.groups]);
 
+	const { rows, every, choices } = list;
 	const projected = useMemo(
 		() =>
 			projectWorkListView({
-				list,
-				choices: list.choices,
+				list: { rows, every },
+				choices,
 				view,
 				projectOf,
 				connectionOf,
 				nameOf,
 				displayStates,
 			}),
-		[list, view, projectOf, connectionOf, nameOf, displayStates],
+		[rows, every, choices, view, projectOf, connectionOf, nameOf, displayStates],
 	);
 
 	return { view, projected, projectOf, nameOf };

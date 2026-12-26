@@ -21,6 +21,8 @@ export const usage: Record<string, string> = {
 	"usage.cleanup.busy": "別のエージェント操作が進行中です。",
 	"usage.cleanup.keptAwake": "休止させない設定です。休止させるには、メニューで「休止を許可」を選択してください。",
 	"usage.cleanup.notStable": "観測可能な安定したランタイムがありません。",
+	"usage.cleanup.waitsForChild": "このエージェントが開始したエージェントから、まだ結果が届く可能性があります。",
+	"usage.cleanup.recordsUnreadable": "予約された起動の記録を読み取れません。",
 	"usage.cleanup.noConversation": "再開に必要な会話が確認されていません。",
 	"usage.cleanup.unavailable": "必要なランタイムの情報を取得できません。",
 	"usage.cleanup.otherReason": "このバージョンでは説明できない理由が返されました。診断コードを確認してください。",

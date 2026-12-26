@@ -345,6 +345,61 @@ impl provider_credential_profile::ProviderCredentialProfileLaunchPreparer
     }
 }
 
+/// Puts the Agent, which runs in its terminal, to rest in the records alone:
+/// it hibernated and nothing has woken it.
+async fn put_to_rest(
+    state: &ServiceState,
+    agent: &AgentIdV1,
+    operation: &str,
+) -> AgentRuntimeTransitionRecordV1 {
+    let source = state.store.agent_runtime_selection(agent).await;
+    let source = source.unwrap().unwrap();
+    let authority = state.store.agent_checkpoint_binding_authority(agent).await;
+    let requested_at_ms = source.updated_at_ms.max(20);
+    let source_authority = AgentRuntimeBindingAuthorityV1::NativeCli {
+        authority: authority.unwrap().unwrap(),
+    };
+    let conversation = source_authority
+        .provider_conversation_ref()
+        .map(str::to_owned);
+    let operation_id = OperationIdV1::new(operation).unwrap();
+    let intent = AgentRuntimeTransitionIntentV1 {
+        schema_version: 1,
+        operation_id: operation_id.clone(),
+        idempotency_key: format!("{operation}-key"),
+        target_execution_profile: source.execution_profile.clone(),
+        source,
+        source_authority,
+        source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
+        provider_conversation_ref: dure_app::AgentProviderConversationPlanV1::from_option(
+            conversation,
+        )
+        .unwrap(),
+        target_interaction_profile: AgentInteractionProfileV1::NativeCli,
+        target_launch_selection: None,
+        workspace_move: None,
+        requested_at_ms,
+        pending_scheduled_prompts: None,
+        continues_turn_stopped_by: None,
+        target_provider_id: None,
+    };
+    let admitted = state.store.admit_deferred_agent_runtime_transition(&intent);
+    admitted.await.unwrap();
+    let asleep = state
+        .store
+        .advance_agent_runtime_transition(&dure_app::AgentRuntimeTransitionAdvanceRequestV1 {
+            schema_version: 1,
+            operation_id,
+            expected_journal_revision: 1,
+            advance: AgentRuntimeTransitionAdvanceV1::SourceStopped,
+            advanced_at_ms: requested_at_ms + 1,
+        })
+        .await
+        .unwrap();
+    assert!(asleep.is_dormant(), "{asleep:?}");
+    asleep
+}
+
 #[derive(Clone)]
 enum DeliveryOutcome {
     Succeed,

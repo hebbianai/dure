@@ -302,6 +302,31 @@ async fn a_worktree_in_use_names_the_agents_that_hold_it() {
     .unwrap();
 }
 
+/// An Agent that rests goes on in its worktree once it wakes, so it holds it
+/// as one that runs does (#3928): `dure storage reclaim` never offers it.
+#[tokio::test]
+async fn a_resting_agent_keeps_its_worktree() {
+    let (_root, mut state, _launcher, _prompt_deliverer) =
+        fixture(vec![LaunchOutcome::Succeed]).await;
+    make_fixture_mutation_authority(&mut state);
+    let _repository = register_child_project(&state).await;
+    let run = spawn_registered_child(
+        &state,
+        json!({ "worktree": { "kind": "dedicated", "branch": "rests" } }),
+    )
+    .await;
+    let agent = &run.plan.agent_id;
+    put_to_rest(&state, agent, "rest-in-worktree").await;
+    let state = Arc::new(state);
+    let inspected = storage_request(&state, "storage.inspect", json!({ "schemaVersion": 1 })).await;
+    let checkouts = &inspected["result"]["repositories"][0]["storage"]["checkouts"];
+    let checkouts = checkouts.as_array().unwrap();
+    let worktree = checkouts.iter().find(|one| one["branch"] == "rests");
+    let reclaim = &worktree.unwrap()["reclaim"];
+    assert_eq!(reclaim["hold"], "in_use", "{inspected}");
+    assert_eq!(reclaim["heldBy"]["agents"][0]["agentId"], agent.as_str());
+}
+
 #[tokio::test]
 async fn reclaiming_a_worktree_takes_back_only_the_trust_dure_added() {
     let (root, mut state, _, _) = fixture(Vec::new()).await;
