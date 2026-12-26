@@ -488,8 +488,8 @@ function scopesForKnownPath(path) {
       scopes.push("hmux-core");
     }
     // The process crates' tests compile it in, and the phone links hmux-client,
-    // which names the file.
-    if (path === FIXTURE_EXECUTABLE_PATH) scopes.push("hmux-core", "mobile-rust", "process", "sampler");
+    // which names the file and compiles it in the phone's own lint.
+    if (path === FIXTURE_EXECUTABLE_PATH) scopes.push("hmux-core", "hmux-mobile-compat", "mobile-rust", "process", "sampler");
     return scopes;
   }
   // The sampler lists processes itself since #2235 and links it no more.

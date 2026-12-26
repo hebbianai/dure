@@ -137,7 +137,7 @@ describe("push-gate-scope", () => {
     // the phone links hmux-client.
     expect(
       classifyChangedPaths(["crates/dure-app/control-plane/src/fixture_executable.rs"]),
-    ).toEqual(["app-core", "desktop", "frontend", "hmux-core", "mobile-rust", "process", "sampler"]);
+    ).toEqual(["app-core", "desktop", "frontend", "hmux-core", "hmux-mobile-compat", "mobile-rust", "process", "sampler"]);
     // `hmux mobile-gateway` and the runtime's state-report broker read with
     // these, so Hmux is a consumer too.
     for (const path of [

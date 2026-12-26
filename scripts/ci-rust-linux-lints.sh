@@ -76,9 +76,10 @@ fi
 ios=aarch64-apple-ios
 if [ -d "$(rustc --print target-libdir --target "$ios")" ]; then
   # `pnpm hmux:mobile`: hmux-client as the phone builds it, without the
-  # features of a computer, with its tests. Nothing else compiles them so, and a
-  # test that uses what only a computer's build has fails here (#3449). No
-  # dependency of this build compiles C, so it needs no SDK of Apple's.
+  # features of a computer, with its tests. No other job of the merge checks
+  # compiles them so, and a test that uses what only a computer's build has
+  # fails here (#3449). No dependency of this build compiles C, so it needs no
+  # SDK of Apple's.
   run cargo clippy --locked --manifest-path hmux/Cargo.toml -p hmux-client --no-default-features --target aarch64-apple-ios --all-targets -- -D warnings
 else
   printf '\nSkipped the iOS lint: the %s target is not installed (rustup target add %s).\n' "$ios" "$ios"
