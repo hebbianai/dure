@@ -1574,11 +1574,11 @@ describe("dure ls recovery waits", () => {
 
 describe("dure ls says which exited Sessions an Agent rests from", () => {
   const now = Date.UTC(2026, 11, 26);
-  const row = (id, state, agents = [], projection = "current") => ({ sessionId: id, workspaceId: `w-${id}`,
-    liveness: { state, observedAtMs: now }, clientProjection: { state: projection, agents: agents.map((agentId) => ({ id: agentId })) } });
+  const row = (id, state, agents = []) => ({ sessionId: id, workspaceId: `w-${id}`,
+    liveness: { state, observedAtMs: now }, clientProjection: { state: "current", agents: agents.map((agentId) => ({ id: agentId })) } });
   const terminal = { agentId: "agent-t", name: "worker", restingSinceMs: now - 51 * 3_600_000,
     session: { sessionId: "one", workspaceId: "w-one" } };
-  const chat = { agentId: "agent-c", restingSinceMs: now - 60_000 };
+  const chat = { agentId: "agent-c", restingSinceMs: now - 60_000, session: { sessionId: "two" } };
   const profile = { id: "local", expected: { capabilities: ["agent_runtime.resting.list.v1"] } };
   const listed = (sessions, { agents = [terminal, chat], backend = { profile } } = {}) => {
     const requestBackend = vi.fn(async () => ({ result: { schemaVersion: 1, agents } }));
@@ -1586,12 +1586,14 @@ describe("dure ls says which exited Sessions an Agent rests from", () => {
     return collect({ requestBackend }).then((report) => ({ requestBackend, resting: report.sessions.map((entry) => entry.resting) }));
   };
 
-  it("by the Session its backend names, or for a Chat by the row the app binds it to", async () => {
-    const { requestBackend, resting } = await listed([row("one", "exited"), row("two", "exited", ["agent-c"]),
-      row("three", "exited", ["agent-c"], "stale"), row("four", "exited", ["agent-t"]), row("five", "alive", ["agent-c"])]);
+  it("by the Session its backend names, a Chat's by its ID alone", async () => {
+    const { requestBackend, resting } = await listed([row("one", "exited"), row("two", "exited"),
+      { ...row("one", "exited"), workspaceId: "other" }, row("four", "exited", ["agent-t"]), row("two", "alive")]);
     expect(resting).toEqual([{ agentId: "agent-t", name: "worker", sinceMs: terminal.restingSinceMs },
       { agentId: "agent-c", name: null, sinceMs: chat.restingSinceMs }, null, null, null]);
     expect(requestBackend).toHaveBeenCalledTimes(1);
+    // More rest on a machine than the default bound of an answer holds.
+    expect(requestBackend.mock.calls[0][2].maxResponseBytes).toBe(2 * 1024 * 1024);
   });
 
   it("asks nothing when no Session exited, and says nothing where the backend cannot", async () => {

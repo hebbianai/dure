@@ -732,6 +732,14 @@ impl StructuredProviderRuntimeRegistry {
         hosted
     }
 
+    /// The Session the launch record of `binding`'s exact runtime gives its
+    /// relay, also once that runtime has stopped.
+    pub(crate) fn recorded_relay(&self, binding: &AgentInteractionBindingV1) -> Option<String> {
+        self.runtimes
+            .get(&binding.provider_id)?
+            .recorded_relay_session(binding)
+    }
+
     /// The current bindings whose launch record names one of these Sessions
     /// as its runtime's relay, each with the indices that asked for it.
     async fn recorded_relays(

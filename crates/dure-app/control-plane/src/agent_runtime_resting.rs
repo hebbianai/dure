@@ -19,7 +19,7 @@ struct RestingAgentV1 {
     #[serde(skip_serializing_if = "Option::is_none")]
     name: Option<String>,
     resting_since_ms: i64,
-    /// The Session it rested from, for one that ran in a terminal.
+    /// The Session it rested from.
     #[serde(skip_serializing_if = "Option::is_none")]
     session: Option<RestedSessionV1>,
 }
@@ -28,7 +28,9 @@ struct RestingAgentV1 {
 #[serde(rename_all = "camelCase")]
 struct RestedSessionV1 {
     session_id: String,
-    workspace_id: String,
+    /// Left out for a Chat: the ID of its relay's Session names one runtime.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    workspace_id: Option<String>,
 }
 
 pub(crate) async fn list(state: &ServiceState, body: &Value) -> Result<Value, String> {
@@ -56,22 +58,31 @@ pub(crate) async fn list(state: &ServiceState, body: &Value) -> Result<Value, St
         agents.push(RestingAgentV1 {
             name: name.map(|agent| agent.display_name),
             resting_since_ms,
-            session: rested_session(&observed),
+            session: rested_session(state, &observed),
             agent_id,
         });
     }
     Ok(json!({ "schemaVersion": 1, "agents": agents }))
 }
 
-fn rested_session(observed: &AgentRuntimeObservedV1) -> Option<RestedSessionV1> {
+fn rested_session(
+    state: &ServiceState,
+    observed: &AgentRuntimeObservedV1,
+) -> Option<RestedSessionV1> {
     let AgentRuntimeObservedV1::Transitioning { transition, .. } = observed else {
         return None;
     };
     match &transition.intent.source_authority {
         AgentRuntimeBindingAuthorityV1::NativeCli { authority } => Some(RestedSessionV1 {
             session_id: authority.binding.session_id.clone(),
-            workspace_id: authority.runtime_workspace_id.clone(),
+            workspace_id: Some(authority.runtime_workspace_id.clone()),
         }),
-        AgentRuntimeBindingAuthorityV1::StructuredProtocol { .. } => None,
+        AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding } => {
+            let session_id = state.structured_runtimes.recorded_relay(binding)?;
+            Some(RestedSessionV1 {
+                session_id,
+                workspace_id: None,
+            })
+        }
     }
 }

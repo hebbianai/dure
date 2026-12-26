@@ -8,6 +8,8 @@ import { formatDuration } from "./hub-run-records.mjs";
 
 const OPERATION = "agent_runtime.resting.list";
 const CAPABILITY = "agent_runtime.resting.list.v1";
+/** As much as a backend sends: a machine can hold thousands of these. */
+const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
 
 const named = (value) => typeof value === "string" && value.length > 0;
 
@@ -17,8 +19,8 @@ function parseRestingAgents(value) {
   const resting = value.map((entry) => entry !== null && typeof entry === "object" &&
       isDureDomainIdV1(entry.agentId) && Number.isSafeInteger(entry.restingSinceMs) && entry.restingSinceMs >= 0
     ? { agentId: entry.agentId, name: named(entry.name) ? entry.name : null, sinceMs: entry.restingSinceMs,
-      session: named(entry.session?.sessionId) && named(entry.session?.workspaceId)
-        ? { sessionId: entry.session.sessionId, workspaceId: entry.session.workspaceId } : null }
+      session: named(entry.session?.sessionId)
+        ? { sessionId: entry.session.sessionId, workspaceId: entry.session.workspaceId ?? null } : null }
     : null);
   return resting.includes(null) ? null : resting;
 }
@@ -37,6 +39,7 @@ export async function readRestingAgents(backend, {
       operation: OPERATION, body: { schemaVersion: 1 }, requiredCapabilities: [CAPABILITY],
     }, {
       ...backend.transportOptions,
+      maxResponseBytes: MAX_RESPONSE_BYTES,
       ...(deadlineMs === undefined ? {} : { deadlineMs }),
       ...(signal ? { signal } : {}),
     });
@@ -47,14 +50,11 @@ export async function readRestingAgents(backend, {
 }
 
 /** The Agent of `resting` that rests from this row's Session, by the Session
- * its backend names. A Chat Agent rests from no terminal, so the row that
- * the app binds to it now says it. */
+ * its backend names. A Chat's is named by its ID alone. */
 export function restingAgentOf(session, resting) {
   if (session.liveness.state !== "exited") return null;
-  const { state, agents } = session.clientProjection;
-  const found = resting?.find((agent) => agent.session
-    ? agent.session.sessionId === session.sessionId && agent.session.workspaceId === session.workspaceId
-    : state === "current" && agents[0]?.id === agent.agentId);
+  const found = resting?.find((agent) => agent.session?.sessionId === session.sessionId &&
+    [null, session.workspaceId].includes(agent.session.workspaceId));
   return found ? { agentId: found.agentId, name: found.name, sinceMs: found.sinceMs } : null;
 }
 
