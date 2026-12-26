@@ -656,6 +656,8 @@ describe("dure send to an Agent its backend found", () => {
   /** runSendCommand with no app list, so every target is looked up on `f`. */
   async function command(args, { f = headless(), delivery = null, environment = {} } = {}) {
     const stdout = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    // A second command in one test reports only its own output.
+    stdout.mockClear();
     vi.spyOn(process.stderr, "write").mockImplementation(() => true);
     const failures = [];
     const c = {
