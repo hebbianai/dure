@@ -917,9 +917,12 @@ fn a_profile_without_an_alias_is_unchanged() {
     assert!(lab.lookups().is_empty(), "no alias was looked up");
 }
 
-/// The real Hmux, when the hmux workspace was built into this target folder
-/// (`cargo build -p hmux-cli --bin hmux`).
+/// The real Hmux: the one `DURE_QA_HMUX_BIN` names, or the one the hmux
+/// workspace built into this target folder (`cargo build -p hmux-cli --bin hmux`).
 fn built_hmux() -> PathBuf {
+    if let Some(hmux) = std::env::var_os("DURE_QA_HMUX_BIN") {
+        return PathBuf::from(hmux);
+    }
     let tests = std::env::current_exe().unwrap();
     let profile = tests.parent().and_then(Path::parent).unwrap();
     let hmux = profile.join("hmux");
@@ -933,7 +936,7 @@ fn built_hmux() -> PathBuf {
 /// profile alone. Both log the client in, the jump host first. Where the jump
 /// host stops the route, the error names it.
 #[test]
-#[ignore = "needs the hmux binary built into the same target folder"]
+#[ignore = "needs a built hmux: DURE_QA_HMUX_BIN, or one in the same target folder"]
 fn a_profile_behind_a_jump_host_reaches_its_backend_through_hmux() {
     let lab = Lab::start();
     let home = lab.path("home");
