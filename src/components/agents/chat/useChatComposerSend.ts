@@ -20,6 +20,7 @@ import {
 	sameChatAttachmentTarget,
 } from "@/lib/agents/chat/chatAttachmentTarget";
 import { chatComposerGate } from "@/lib/agents/chat/chatComposerGate";
+import { cloudChatIsFinal } from "@/lib/agents/chat/conversationPresentationState";
 import { observedProviderCommands } from "@/lib/agents/chat/observedRuntimeFacts";
 import {
 	chatSlashCommands,
@@ -202,7 +203,10 @@ export function useChatComposerSend({
 		providerExit !== undefined &&
 		session.retryTurnAvailable &&
 		(exitedSendPending || session.sending);
-	blockedRef.current = disabled || replacementInFlight || draftMoving;
+	// No start can take a message for a cloud Chat that can't go on. A send it
+	// already refused still returns to the draft.
+	const closed = disabled || (providerExit !== undefined && cloudChatIsFinal(session.page));
+	blockedRef.current = closed || replacementInFlight || draftMoving;
 	const { deferSubmit, attachments, clear: clearAttachments, remove: removeAttachment, inputProps: attachmentInput } = usePromptAttachments({
 		attachments: composed.attachments,
 		setAttachments,
@@ -541,7 +545,7 @@ export function useChatComposerSend({
 				: undefined,
 		/** Whether the field takes text and whether Send is open. */
 		gate: chatComposerGate({
-			disabled,
+			disabled: closed,
 			draftMoving,
 			replacing: replacementInFlight,
 			switching: switchInFlight,

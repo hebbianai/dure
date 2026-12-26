@@ -1035,13 +1035,24 @@ describe("ChatComposer after its provider exited", () => {
 		useStore.setState({ chatDrafts: {} });
 	});
 
-	it("keeps the conversation readable without offering an unavailable cloud restart", () => {
+	it("keeps a cloud Chat that can't start again readable, and its draft, without a Send", async () => {
 		const value = exitedSession(null);
 		value.page!.place = { kind: "cloud" };
 		value.page!.binding.providerId = "antigravity";
+		useStore.getState().updateChatDraft(value.draftIdentity!, () => ({
+			text: "still here",
+			attachments: [],
+		}));
 		render(<ChatComposer session={value} disabled={false} />);
 		expect(screen.getByText(t("agents.restart.cloudEnded"))).toBeTruthy();
 		expect(screen.queryByRole("button", { name: t("agents.chat.resumeSession") })).toBeNull();
+		const composer = screen.getByRole("textbox") as HTMLTextAreaElement;
+		expect(composer.value).toBe("still here");
+		expect(composer.disabled).toBe(true);
+		await act(async () => {
+			fireEvent.keyDown(composer, { key: "Enter" });
+		});
+		expect(value.send).not.toHaveBeenCalled();
 	});
 
 	it("says the session ended and sends what is typed, for the backend to start it", async () => {
