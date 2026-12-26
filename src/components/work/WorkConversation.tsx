@@ -12,6 +12,7 @@ import { ChatComposerPlace, KeptClear } from "@/components/agents/chat/ChatCompo
 import { ChatFileLinks } from "@/components/agents/chat/ChatFileLinks";
 import { useAgentChatSession } from "@/components/agents/chat/useAgentChatSession";
 import { useChatContentTypography } from "@/components/agents/chat/useChatContentTypography";
+import { useApprovedPlanPermissionSelection } from "@/components/agents/chat/useApprovedPlanPermissionSelection";
 import { useAgentRuntimeRepair } from "@/components/agents/chat/useAgentRuntimeRepair";
 import type { AgentLaunchSelectionSurface } from "@/lib/agents/agentLaunchSelectionSurface";
 import type { AgentRuntimeRepairStep } from "@/lib/agents/agentRuntimeRepair";
@@ -152,9 +153,12 @@ function WorkChatConversation({
 		remote,
 		disabled: lostThread,
 		attachmentTarget,
+		launch,
 		launchSelection,
 		composer,
 	} = useWorkChatComposerInputs(agent, session);
+	// An approved plan is followed here too: the agent may have no pane.
+	useApprovedPlanPermissionSelection(session, launch);
 	const hosted = claudeCloudSession(session.page?.place, session.page);
 	const resultLink = hosted?.result;
 	const { fontSize, lineHeight } = useChatContentTypography();
@@ -361,8 +365,7 @@ function WorkNativeTranscript({
 	/** In the composer's place while the provider takes no prompt. */
 	held?: ReactNode;
 	paneId?: string;
-	/** The launch pills of the agent's pane, which runs every pick. Without
-	 * them the composer offers the way to that pane. */
+	/** The agent's launch pills; none for a runtime no backend keeps. */
 	launchSelection?: AgentLaunchSelectionSurface;
 	onOpenLargeWindow?: () => void;
 	composerPlaceholder?: string;

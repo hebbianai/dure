@@ -34,7 +34,7 @@ export function recordAgentLaunchPresentation(
 /** Reads the launch settings a terminal Agent runs with from its backend and
  * records them for every surface of this window. A runtime that moved on
  * meanwhile records nothing: its successor is read in its own turn. Rejects
- * where the backend can't say. */
+ * where the backend can't be read. */
 export async function readTerminalLaunchPresentation(
 	source: { readonly agentId: string; readonly backendProfileId: string },
 	getAgent: () => Agent | undefined,
@@ -47,9 +47,11 @@ export async function readTerminalLaunchPresentation(
 		{ maxInspections: READ_LIMIT, shouldContinue: isCurrent },
 	);
 	if (!isCurrent()) return;
-	if (observed?.state !== "stable") {
+	if (!observed) {
 		throw new Error("The backend did not say what the agent runs with.");
 	}
+	// Nothing runs that has settings to show: a pick reads its own source.
+	if (observed.state !== "stable") return;
 	const agent = getAgent();
 	const binding = agent?.runtimeBinding;
 	if (

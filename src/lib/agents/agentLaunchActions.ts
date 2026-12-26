@@ -2,6 +2,7 @@
 // Agent: its pane, Work's box and the quick message box show the same change
 // under way and the same failure, whichever of them asked for it (#4171).
 import { create } from "zustand";
+import { agentBackendProfileId } from "@/lib/agents/agentBackendProfile";
 import type { AgentRuntimeLaunchPresentation } from "@/lib/agents/agentRuntimeLaunchPresentation";
 import {
 	type AgentRuntimeLaunchExpectation,
@@ -27,43 +28,47 @@ export interface AgentLaunchAction {
 	readonly error: AgentRuntimeLaunchFailure | null;
 }
 
+/** The action under way or failed, by `agentLaunchKey`. One that did what it
+ * was asked has nothing left to say, and is gone. */
 export const useAgentLaunchActions = create<
 	Readonly<Record<string, AgentLaunchAction>>
 >(() => ({}));
 
+/** Two computers can each have an Agent with the same ID. */
+export const agentLaunchKey = (agent: Agent): string =>
+	JSON.stringify([agentBackendProfileId(agent), agent.id]);
+
 let lastRequest = 0;
-/** How many surfaces show an Agent's action. */
-const holders = new Map<string, number>();
 
-const actionOf = (agentId: string): AgentLaunchAction | undefined =>
-	useAgentLaunchActions.getState()[agentId];
+const actionOf = (key: string): AgentLaunchAction | undefined =>
+	useAgentLaunchActions.getState()[key];
 
-function setAction(agentId: string, action: AgentLaunchAction | undefined) {
-	const { [agentId]: _, ...others } = useAgentLaunchActions.getState();
+function setAction(key: string, action: AgentLaunchAction | undefined) {
+	const { [key]: _, ...others } = useAgentLaunchActions.getState();
 	useAgentLaunchActions.setState(
-		action ? { ...others, [agentId]: action } : others,
+		action ? { ...others, [key]: action } : others,
 		true,
 	);
 }
 
-/** What a settled action still has to say it says to the surfaces that show
- * it; with none left, a surface that opens later starts clean. */
-function settle(agentId: string, action: AgentLaunchAction) {
-	setAction(agentId, holders.has(agentId) ? action : undefined);
-}
+/** The Agents whose pane replaces their runtime in a way only that pane knows
+ * of, such as a move to another project: no surface takes a pick meanwhile. */
+export const useAgentLaunchHolds = create<Readonly<Record<string, number>>>(
+	() => ({}),
+);
 
-/** Shows the Agent's action on one more surface, until the returned stop. */
-export function holdAgentLaunchAction(agentId: string): () => void {
-	holders.set(agentId, (holders.get(agentId) ?? 0) + 1);
-	return () => {
-		const left = (holders.get(agentId) ?? 1) - 1;
-		if (left > 0) {
-			holders.set(agentId, left);
-			return;
-		}
-		holders.delete(agentId);
-		if (actionOf(agentId)?.switching === false) setAction(agentId, undefined);
+/** Holds every pick for the Agent, until the returned stop. */
+export function holdAgentLaunchPicks(key: string): () => void {
+	const add = (count: number) => {
+		const { [key]: held = 0, ...others } = useAgentLaunchHolds.getState();
+		const next = held + count;
+		useAgentLaunchHolds.setState(
+			next > 0 ? { ...others, [key]: next } : others,
+			true,
+		);
 	};
+	add(1);
+	return () => add(-1);
 }
 
 /** Whether `action` still speaks of the settings the Agent runs. */
@@ -85,9 +90,8 @@ export function agentLaunchActionIsCurrent(
 	);
 }
 
-export function dismissAgentLaunchError(agentId: string): void {
-	const action = actionOf(agentId);
-	if (action?.error) setAction(agentId, { ...action, error: null });
+export function dismissAgentLaunchError(key: string): void {
+	if (actionOf(key)?.error) setAction(key, undefined);
 }
 
 /** Changes an Agent's launch settings for the surface that asks. A newer
@@ -111,10 +115,12 @@ export async function switchAgentLaunchSelection(
 		const agent = getAgent();
 		return agent ? agentRuntimePresentationOwnerKey(agent) : null;
 	};
+	const asked = getAgent();
+	const key = asked ? agentLaunchKey(asked) : agentId;
 	const request = ++lastRequest;
 	const startedBy = ownerKey();
 	const boundary = committed();
-	setAction(agentId, {
+	setAction(key, {
 		request,
 		ownerKey: startedBy,
 		...(boundary?.ownerKey === startedBy ? { boundary } : {}),
@@ -124,7 +130,7 @@ export async function switchAgentLaunchSelection(
 	});
 	/** This change's action, while no newer one took its place. */
 	const own = () => {
-		const action = actionOf(agentId);
+		const action = actionOf(key);
 		return action?.request === request ? action : undefined;
 	};
 	const isCurrent = () => {
@@ -147,7 +153,7 @@ export async function switchAgentLaunchSelection(
 				onSourceProjection: (source) => {
 					const action = own();
 					if (!action) return;
-					setAction(agentId, {
+					setAction(key, {
 						...action,
 						ownerKey: source.ownerKey,
 						boundary: source,
@@ -155,17 +161,23 @@ export async function switchAgentLaunchSelection(
 				},
 			},
 		);
-		const action = own();
-		if (action) settle(agentId, { ...action, switching: false });
+		if (own()) setAction(key, undefined);
 		return result;
 	} catch (error) {
 		const action = own();
 		if (action) {
-			settle(agentId, {
-				...action,
-				switching: false,
-				error: isCurrent() ? agentRuntimeLaunchFailure(error) : null,
-			});
+			// Kept until dismissed or the settings move on, also where no
+			// surface shows the Agent now.
+			setAction(
+				key,
+				isCurrent()
+					? {
+							...action,
+							switching: false,
+							error: agentRuntimeLaunchFailure(error),
+						}
+					: undefined,
+			);
 		}
 		return agentRuntimeLaunchRejected(error);
 	}

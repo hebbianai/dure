@@ -4,8 +4,8 @@ import type {
 	RecoveredStructuredAgentRuntimeProjection,
 	StructuredAgentRuntimeProjectionRecoveryRequestV1,
 } from "@/lib/agents/agentRuntimeStructuredProjectionRecovery";
-import type { DureProviderPermissionModeV1 } from "@/lib/ipc/dureAgentRuntime";
 import { readTerminalLaunchPresentation } from "@/lib/agents/terminalLaunchPresentation";
+import type { DureProviderPermissionModeV1 } from "@/lib/ipc/dureAgentRuntime";
 import { useStore } from "@/store";
 import type { Agent } from "@/types";
 
@@ -182,9 +182,12 @@ export function useAgentRuntimeLaunchSelectionHydration({
 		recoverRuntimeProjection,
 	]);
 
-	const terminalSource = projectedLaunchState
-		? undefined
-		: terminalBackendProfileId;
+	// Read once for each runtime: the settings another computer's Agent with
+	// the same ID takes the place of here stay known.
+	const known =
+		projectedLaunchState !== undefined ||
+		(storedLaunchState.loaded && storedLaunchState.ownerKey === ownerKey);
+	const terminalSource = known ? undefined : terminalBackendProfileId;
 	useEffect(() => {
 		if (terminalSource === undefined) return;
 		let current = true;

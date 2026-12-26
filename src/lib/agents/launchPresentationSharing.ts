@@ -2,6 +2,7 @@
 // to the others: each window keeps its own copy, so a pick in Work's box
 // shows in the Agent's pane in another window, and the other way round
 // (#4171).
+import { resolveBackendAgentTarget } from "@/lib/agents/agentBackendProfile";
 import type { AgentRuntimeLaunchPresentation } from "@/lib/agents/agentRuntimeLaunchPresentation";
 import { recordAgentLaunchPresentation } from "@/lib/agents/terminalLaunchPresentation";
 import { isProviderPermissionMode } from "@/lib/ipc/dureAgentRuntime";
@@ -83,10 +84,14 @@ export function shareLaunchPresentations(): () => void {
 		LAUNCH_PRESENTATION_EVENT,
 		readLaunchPresentation,
 		(window, { agentId, presentation }) => {
-			const known = useStore
-				.getState()
-				.agents.some((agent) => agent.id === agentId);
-			if (window === own || !known) return;
+			const { agents, projects } = useStore.getState();
+			const known = resolveBackendAgentTarget(
+				agents,
+				projects,
+				agentId,
+				presentation.routeAuthority.profileId,
+			);
+			if (window === own || known.kind !== "match") return;
 			hearing = true;
 			try {
 				recordAgentLaunchPresentation(agentId, presentation);

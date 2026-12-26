@@ -97,7 +97,9 @@ interface StructuredAgentRuntimeProjectionRecoveryDependencies {
 		agentId: string,
 		observation: DureAgentRuntimeInspectResultV1 | undefined,
 	): void;
-	currentOwnerKey(agentId: string): string | undefined;
+	currentOwnerKey(
+		source: StructuredAgentRuntimeProjectionSourceV1,
+	): string | undefined;
 }
 
 function sourceKey(source: StructuredAgentRuntimeProjectionSourceV1): string {
@@ -280,7 +282,7 @@ export function createStructuredAgentRuntimeProjectionRecovery(
 		) {
 			return undefined;
 		}
-		const ownerKey = dependencies.currentOwnerKey(state.source.agentId);
+		const ownerKey = dependencies.currentOwnerKey(state.source);
 		return ownerKey ? { ...accepted.recovered, ownerKey } : undefined;
 	};
 	const acceptObservation = (
@@ -316,7 +318,7 @@ export function createStructuredAgentRuntimeProjectionRecovery(
 		if (comparison === "advance") {
 			dependencies.project(source.agentId, observation);
 		}
-		const ownerKey = dependencies.currentOwnerKey(source.agentId);
+		const ownerKey = dependencies.currentOwnerKey(source);
 		if (!ownerKey) return undefined;
 		const recovered = {
 			launchSelection: observation.launchSelection,

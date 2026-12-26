@@ -8,6 +8,7 @@ import {
 import { AgentStatusCard } from "@/components/agents/AgentStatusCard";
 import { ChatStatusCardMessage } from "@/components/agents/chat/ChatStatusCardMessage";
 import { useAgentChatSession } from "@/components/agents/chat/useAgentChatSession";
+import { useHoldLaunchPicks } from "@/components/panels/useHoldLaunchPicks";
 import { useApprovedPlanPermissionSelection } from "@/components/agents/chat/useApprovedPlanPermissionSelection";
 import { useChatLaunchSelectionOwner } from "@/components/agents/chat/useChatLaunchSelectionOwner";
 import { useChatPaneActions } from "@/components/agents/chat/useChatPaneActions";
@@ -211,9 +212,11 @@ export function StructuredAgentPanel({
 	const projectMoveBusy = ownedProjectMoveBusy ?? false;
 	const chatInputLocked = accountBusy || profileBusy || projectMoveBusy;
 	const paneId = panelProps.api.id;
-	// The pane owns the Agent's launch pills and keeps them while its large
-	// window or the Work view shows the conversation, or its status card does:
-	// those follow the pills it publishes, and every pick runs here (#2718).
+	// The pane keeps its launch pills while its large window shows the
+	// conversation, or its status card does: the window follows the pills the
+	// pane publishes, and its picks run here (#2718). Work's box makes its own
+	// from the same launch selection, and waits while this pane is busy (#4171).
+	useHoldLaunchPicks(agent, chatInputLocked);
 	const launchControls = useChatLaunchSelectionOwner(session, {
 		agentId: agent.id,
 		launch: launchSelection,

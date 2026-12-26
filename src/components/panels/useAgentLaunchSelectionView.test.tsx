@@ -3,7 +3,10 @@
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAgentLaunchSelectionView } from "@/components/panels/useAgentLaunchSelectionView";
+import { useHoldLaunchPicks } from "@/components/panels/useHoldLaunchPicks";
+import { useWorkLaunchSelection } from "@/components/work/useWorkLaunchSelection";
 import { useAgentLaunchActions } from "@/lib/agents/agentLaunchActions";
+import { recordAgentLaunchPresentation } from "@/lib/agents/terminalLaunchPresentation";
 import { useStore } from "@/store";
 import {
 	agentFixture,
@@ -183,6 +186,123 @@ describe("useAgentLaunchSelectionView", () => {
 		expect(pane.result.current.error).toBe("no such model");
 		act(() => box.result.current.dismissError());
 		expect(pane.result.current.error).toBeNull();
+	});
+
+	it("still says why a pick failed when the person comes back to the agent", async () => {
+		mocks.inspect.mockResolvedValue(running);
+		mocks.transition.mockRejectedValue(new Error("no such model"));
+		mocks.inspectExact.mockRejectedValue(new Error("backend unavailable"));
+		const box = renderBox();
+		await waitFor(() => expect(box.result.current.loaded).toBe(true));
+		let pick!: Promise<unknown>;
+		act(() => {
+			pick = box.result.current.switchSelection((source) => ({
+				...source,
+				model: "gone",
+			}));
+		});
+		box.unmount();
+		await act(async () => {
+			await pick;
+		});
+		const back = renderBox();
+		expect(back.result.current.error).toBe("no such model");
+		act(() => back.result.current.dismissError());
+		expect(back.result.current.error).toBeNull();
+	});
+
+	it("holds the box's picks while the pane replaces the runtime", async () => {
+		mocks.inspect.mockResolvedValue(running);
+		const pane = renderHook(
+			({ replacing }) => useHoldLaunchPicks(agent, replacing),
+			{ initialProps: { replacing: true } },
+		);
+		const box = renderHook(() => useWorkLaunchSelection(agent));
+		await waitFor(() => expect(box.result.current.launch?.loaded).toBe(true));
+		expect(box.result.current.busy).toBe(true);
+		pane.rerender({ replacing: false });
+		expect(box.result.current.busy).toBe(false);
+	});
+
+	it("reads once when another computer's agent with the same ID takes its place", async () => {
+		mocks.inspect.mockResolvedValue(running);
+		const box = renderBox();
+		await waitFor(() => expect(box.result.current.loaded).toBe(true));
+		await act(async () =>
+			recordAgentLaunchPresentation(agent.id, {
+				ownerKey: "another computer's",
+				routeAuthority: testDureBackendRouteAuthority("dure-far", "far-1", "far"),
+				selectionRevision: 9,
+				launchSelection: { model: "other", effort: null, permissionMode: "default" },
+			}),
+		);
+		expect(box.result.current).toMatchObject({
+			loaded: true,
+			...running.launchSelection,
+		});
+		expect(mocks.inspect).toHaveBeenCalledOnce();
+	});
+
+	it("reads a Chat agent listed after another computer's with the same ID", async () => {
+		const executionProfile = { kind: "provider_default" as const };
+		const far = agentFixture({
+			...agent,
+			runtimeBinding: undefined,
+			interactionProfile: {
+				schemaVersion: 1,
+				kind: "structured_protocol",
+				interactionSessionId: "interaction-1",
+				backendProfileId: "far",
+			},
+		});
+		useStore.setState({ agents: [agent, far] });
+		mocks.inspect.mockResolvedValue({
+			...running,
+			backendProfileId: "far",
+			routeAuthority: testDureBackendRouteAuthority("dure-far", "far-1", "far"),
+			interactionProfile: "structured_protocol",
+			interactionSessionId: "interaction-1",
+			binding: {
+				schemaVersion: 1,
+				interactionSessionId: "interaction-1",
+				agentId: agent.id,
+				providerId: "codex",
+				executionProfile,
+				providerConversationRef: "conversation-1",
+				runtime: { runtimeGeneration: "runtime-1", providerEpoch: "provider-1" },
+				timelineEpoch: "timeline-1",
+				bindingRevision: 1,
+				historyComplete: true,
+				createdAtMs: 1,
+				updatedAtMs: 1,
+			},
+		});
+		const box = renderHook(
+			() =>
+				useAgentLaunchSelectionView(
+					useStore((state) => state.agents[1]),
+					agent.id,
+					{ backendProfileId: "far" },
+				).launchSelection,
+		);
+		await waitFor(() =>
+			expect(box.result.current).toMatchObject({
+				loaded: true,
+				...running.launchSelection,
+			}),
+		);
+		expect(useStore.getState().agents[0]).toEqual(agent);
+	});
+
+	it("reports no failure for a runtime that is not running", async () => {
+		mocks.inspect.mockResolvedValue({ ...running, state: "unmanaged" });
+		const box = renderBox();
+		await waitFor(() => expect(mocks.inspect).toHaveBeenCalled());
+		await act(async () => {});
+		expect(box.result.current).toMatchObject({
+			loaded: false,
+			hydrationError: false,
+		});
 	});
 
 	it("says where the settings can't be read, and reads them again when asked", async () => {

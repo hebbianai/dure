@@ -1,11 +1,11 @@
-import { useCallback, useEffect } from "react";
+import { useCallback } from "react";
 import { useAgentRuntimeLaunchSelectionHydration } from "@/components/panels/useAgentRuntimeLaunchSelectionHydration";
 import { resolveBackendAgentTarget } from "@/lib/agents/agentBackendProfile";
 import { agentSourcePanelId } from "@/lib/agents/agentCredentialPort";
 import {
 	agentLaunchActionIsCurrent,
+	agentLaunchKey,
 	dismissAgentLaunchError,
-	holdAgentLaunchAction,
 	switchAgentLaunchSelection,
 	useAgentLaunchActions,
 } from "@/lib/agents/agentLaunchActions";
@@ -98,8 +98,8 @@ export function useAgentLaunchSelectionView(
 			isCurrentSource,
 			recoverRuntimeProjection: recoverStructuredAgentRuntimeProjection,
 		});
-	useEffect(() => holdAgentLaunchAction(agentId), [agentId]);
-	const action = useAgentLaunchActions((actions) => actions[agentId]);
+	const actionKey = agent ? agentLaunchKey(agent) : agentId;
+	const action = useAgentLaunchActions((actions) => actions[actionKey]);
 	const committed = useStore(
 		(state) => state.agentRuntimeLaunchPresentation[agentId],
 	);
@@ -130,8 +130,8 @@ export function useAgentLaunchSelectionView(
 		[agentId, backendProfileId, getAgent, paneId],
 	);
 	const dismissError = useCallback(
-		() => dismissAgentLaunchError(agentId),
-		[agentId],
+		() => dismissAgentLaunchError(actionKey),
+		[actionKey],
 	);
 	const pending = pendingLaunchSelectionChange(agent);
 	const launchSelection: AgentRuntimeLaunchSelectionView = {

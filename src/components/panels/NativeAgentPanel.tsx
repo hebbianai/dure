@@ -83,6 +83,7 @@ import { useRemoteAgentCredentialActions } from "@/components/panels/useRemoteAg
 import { useNamedPaneAction } from "@/components/workspace/useNamedPaneAction";
 import { presentForkInAgentPanelDesktop } from "@/components/panels/AgentPanelToolbarFrame";
 import { NativeAgentToolbar } from "@/components/panels/NativeAgentToolbar";
+import { useHoldLaunchPicks } from "@/components/panels/useHoldLaunchPicks";
 import { useTerminalLaunchSelectionOwner } from "@/components/agents/useTerminalLaunchSelectionOwner";
 import { useAgentSessionLaunchSelectionPublication } from "@/components/workspace/useAgentSessionWindowLaunchSelection";
 import { AgentPluginClaimStatus } from "@/components/plugins/AgentPluginClaimStatus";
@@ -181,6 +182,7 @@ export function NativeAgentPanel({
   const [ownedResuming, setResuming] =
     useRuntimeOwnedValue<boolean>(runtimeOwnerKey);
   const resuming = ownedResuming ?? false;
+  useHoldLaunchPicks(agent, resuming);
   const chatHandoverInFlight = useChatHandoverInFlight(agentId);
   const runtimeTransitioning =
     resuming || launchSelection.switching || chatHandoverInFlight;

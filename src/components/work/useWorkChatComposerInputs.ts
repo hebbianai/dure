@@ -1,5 +1,4 @@
 import { useChatAttachmentTarget } from "@/components/agents/chat/useChatAttachmentTarget";
-import { useApprovedPlanPermissionSelection } from "@/components/agents/chat/useApprovedPlanPermissionSelection";
 import { useChatLaunchSelectionOwner } from "@/components/agents/chat/useChatLaunchSelectionOwner";
 import { useWorkLaunchSelection } from "@/components/work/useWorkLaunchSelection";
 import type { AgentChatSessionView } from "@/lib/agents/chat/agentChatSessionView";
@@ -35,7 +34,6 @@ export function useWorkChatComposerInputs(
 		agent,
 		session.page !== undefined && !cloud,
 	);
-	useApprovedPlanPermissionSelection(session, launch);
 	const { launchSelection, composer } = useChatLaunchSelectionOwner(session, {
 		agentId: agent.id,
 		launch,
@@ -52,6 +50,7 @@ export function useWorkChatComposerInputs(
 		disabled: lostThread,
 		/** A cloud conversation takes no files. */
 		attachmentTarget: cloud ? CHAT_ATTACHMENTS_UNAVAILABLE : localTarget,
+		launch,
 		launchSelection,
 		/** What a change of those settings asks of the composer: to wait for a
 		 * new runtime, and to say when a send of its own is on its way. */

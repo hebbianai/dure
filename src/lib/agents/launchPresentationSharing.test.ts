@@ -86,10 +86,17 @@ describe("shareLaunchPresentations", () => {
 		expect(broadcast.told).toEqual([]);
 	});
 
-	it("keeps nothing for an agent this window does not know, nor its own word", () => {
+	it("keeps nothing for an agent this window does not know on that computer, nor its own word", () => {
 		broadcast.hear?.("win-2", {
 			agentId: "agent-9",
 			presentation: settings(3, "sonnet"),
+		});
+		broadcast.hear?.("win-2", {
+			agentId: "agent-1",
+			presentation: {
+				...settings(3, "sonnet"),
+				routeAuthority: testDureBackendRouteAuthority("dure-far", "far-1", "far"),
+			},
 		});
 		broadcast.hear?.("main", {
 			agentId: "agent-1",
