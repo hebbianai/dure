@@ -3,9 +3,9 @@ import {
 	type AlertingWindowRole,
 	alertingWindowLabel,
 	isAlertingWindow,
-	type OpenWindows,
 	whileAlertingWindow,
 } from "@/lib/workspace/window/alertingWindow";
+import type { OpenWindows } from "@/lib/workspace/window/openWindows";
 
 describe("alertingWindowLabel", () => {
 	it("is the main window while it is open", () => {

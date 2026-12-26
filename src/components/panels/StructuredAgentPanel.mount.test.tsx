@@ -32,7 +32,7 @@ import type { StructuredAgentPaneSurface } from "@/lib/agents/chat/structuredAge
 import { AccountSwitchFailure } from "@/lib/agents/accountSwitchFailure";
 import { DureAgentRuntimeSourceActiveError } from "@/lib/ipc/dureAgentRuntime";
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
-import { agentPaneLaunchSelection } from "@/lib/workspace/window/agentSessionWindowLaunchSelection";
+import { executeAgentSessionLaunchSelectionStep } from "@/lib/workspace/window/agentSessionWindowLaunchSelection";
 import { setAgentSessionSourceOpen } from "@/lib/workspace/window/agentSessionWindowSource";
 import { qaChatSessionView } from "@/qa/chatSessionViewFixture";
 import { workspacePerformance } from "@/lib/workspace/performance/workspacePerformance";
@@ -312,6 +312,23 @@ function busyCallback(props: Record<string, unknown> | undefined, name: string) 
   return callback as (busy: boolean) => void;
 }
 
+const largeWindow = {
+	action: "launch_selection",
+	panelId: "agent:agent-1",
+	replyWindowLabel: "win-large",
+} as const;
+
+/** The launch pills the pane publishes now, as its large window reads them. */
+async function publishedPills(): Promise<AgentLaunchSelectionPresentationV1 | null> {
+	const read = await executeAgentSessionLaunchSelectionStep({
+		...largeWindow,
+		step: "watch",
+	});
+	await executeAgentSessionLaunchSelectionStep({ ...largeWindow, step: "unwatch" });
+	if (read.kind !== "launch_selection_watched") throw new Error(read.kind);
+	return read.presentation;
+}
+
 describe("StructuredAgentPanel mount", () => {
 	beforeEach(() => {
 		mocks.chatProps = undefined;
@@ -587,32 +604,36 @@ describe("StructuredAgentPanel mount", () => {
 		expect(pills?.presentation.model).toBe("gpt-5.6-sol");
 		expect(mocks.chatProps?.replacing).toBe(false);
 
-		const mirror = agentPaneLaunchSelection(panelProps.api.id);
-		let followed: AgentLaunchSelectionPresentationV1 | null = null;
-		const stop = mirror.watch((presentation) => {
-			followed = presentation;
-		});
 		try {
-			expect(followed).toMatchObject({ model: "gpt-5.6-sol", effort: "high" });
+			expect(await publishedPills()).toMatchObject({
+				model: "gpt-5.6-sol",
+				effort: "high",
+			});
 			act(() => setAgentSessionSourceOpen(agent.id, source, true));
 			expect(screen.queryByTestId("structured-chat")).toBeNull();
 			// The composer is gone, and the pills are still the pane's to give.
-			expect(followed).toMatchObject({ model: "gpt-5.6-sol", effort: "high" });
+			expect(await publishedPills()).toMatchObject({
+				model: "gpt-5.6-sol",
+				effort: "high",
+			});
 			await act(() =>
-				mirror.run({
-					kind: "select",
-					field: "permissionMode",
-					value: "skip_permissions",
+				executeAgentSessionLaunchSelectionStep({
+					...largeWindow,
+					step: "run",
+					command: {
+						kind: "select",
+						field: "permissionMode",
+						value: "skip_permissions",
+					},
 				}),
 			);
 			expect(switchSelection).toHaveBeenCalledOnce();
 		} finally {
-			stop();
 			act(() => setAgentSessionSourceOpen(agent.id, source, false));
 		}
 	});
 
-	it("holds the picks it publishes while its composer sends, its draft moves or it switches (#2718)", () => {
+	it("holds the picks it publishes while its composer sends, its draft moves or it switches (#2718)", async () => {
 		mocks.chatHook.mockReturnValue(
 			qaChatSessionView({
 				identity: {
@@ -635,25 +656,19 @@ describe("StructuredAgentPanel mount", () => {
 			/>
 		);
 		const view = render(pane(launchSelection));
-		const mirror = agentPaneLaunchSelection(panelProps.api.id);
-		let followed: AgentLaunchSelectionPresentationV1 | null = null;
-		const stop = mirror.watch((presentation) => {
-			followed = presentation;
-		});
 		const moves = useStore.getState().chatDraftMoves;
-		const busy = () =>
-			(followed as AgentLaunchSelectionPresentationV1 | null)?.busy;
+		const busy = async () => (await publishedPills())?.busy;
 		try {
-			expect(busy()).toBeUndefined();
+			expect(await busy()).toBeUndefined();
 			// A Claude Chat takes no pick from its next turn: its composer's
 			// send on its way, such as files uploading, holds them all.
 			const report = mocks.chatProps?.onSubmittingChange as (
 				submitting: boolean,
 			) => void;
 			act(() => report(true));
-			expect(busy()).toBe(true);
+			expect(await busy()).toBe(true);
 			act(() => report(false));
-			expect(busy()).toBeUndefined();
+			expect(await busy()).toBeUndefined();
 			// A move of the draft to another window holds them too.
 			act(() =>
 				useStore.setState({
@@ -663,14 +678,13 @@ describe("StructuredAgentPanel mount", () => {
 					},
 				}),
 			);
-			expect(busy()).toBe(true);
+			expect(await busy()).toBe(true);
 			act(() => useStore.setState({ chatDraftMoves: moves }));
-			expect(busy()).toBeUndefined();
+			expect(await busy()).toBeUndefined();
 			// So does a switch of its own.
 			view.rerender(pane({ ...launchSelection, switching: true }));
-			expect(busy()).toBe(true);
+			expect(await busy()).toBe(true);
 		} finally {
-			stop();
 			act(() => useStore.setState({ chatDraftMoves: moves }));
 		}
 	});

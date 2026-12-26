@@ -53,7 +53,7 @@ fn runtime(fixture: &DelegateCheckout) -> CheckoutSessionRuntime {
 async fn registered_chat_first_removal_releases_the_never_launched_native_root() {
     let mut fixture = DelegateCheckout::new().await;
     let registered = register(&fixture).await;
-    let manager = super::structured_removal::install_structured_runtime(&mut fixture);
+    let manager = install_chat_runtime(&mut fixture.state, &fixture.hmux);
     let agent_id = AgentIdV1::new("registered-chat-agent").unwrap();
     let binding = manager
         .open(StructuredProviderOpenRequestV1 {
