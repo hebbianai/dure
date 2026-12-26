@@ -10,6 +10,7 @@ mod direct_launch;
 mod first_run_prompt;
 mod input_receipt;
 mod input_transaction;
+mod provider_exit;
 #[cfg(feature = "terminal-state-stream")]
 mod structured_upstream;
 #[cfg(feature = "terminal-state-stream")]

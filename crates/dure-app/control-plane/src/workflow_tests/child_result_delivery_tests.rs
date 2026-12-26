@@ -274,12 +274,14 @@ async fn a_child_outcome_reaches_its_parent_once_as_a_durable_message() {
         .await
         .unwrap();
     assert!(prompt_deliverer.requests().is_empty());
+    assert!(!state.run_links.is_settled(&child.operation_id));
 
     // A finished turn opens one Message on the parent and wakes it once.
     report_child(&state, &authority, "ready", "waiting", ("none", None), "1");
     child_result_delivery::tick(&state, &mut deliveries)
         .await
         .unwrap();
+    assert!(state.run_links.is_settled(&child.operation_id));
     let turn = child_result_delivery::interaction_id(
         &child.operation_id,
         &parent,
@@ -375,13 +377,16 @@ async fn a_child_outcome_reaches_its_parent_once_as_a_durable_message() {
         "fix-12 exited"
     );
     assert_eq!(prompt_deliverer.requests().len(), 4);
+    assert!(state.run_links.is_settled(&child.operation_id));
 
-    // An exited Run is finished; nothing more is observed or sent.
+    // An exited Run is finished; nothing more is observed or sent, and its
+    // parent goes on waiting for nothing.
     report_child(&state, &authority, "ready", "waiting", ("none", None), "3");
     child_result_delivery::tick(&state, &mut deliveries)
         .await
         .unwrap();
     assert_eq!(prompt_deliverer.requests().len(), 4);
+    assert!(state.run_links.is_settled(&child.operation_id));
 }
 
 #[tokio::test]

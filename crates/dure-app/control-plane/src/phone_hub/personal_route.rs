@@ -8,7 +8,8 @@
 //! hands on what the rules give each agent. A mention goes to the agent's
 //! inbox before anything of the decision is kept, under IDs its delivery
 //! names, so a backend that stops in between hands on the same again and
-//! the inbox takes it once. Anyone else's mention for an agent whose turn
+//! the inbox takes it once. Without an inbox, [`Typing`] records the
+//! attempt before the Host call. Anyone else's mention for an agent whose turn
 //! runs waits at the home, on disk before the host hears so, until a reading
 //! of the agent's runtime says the turn ended. An agent whose turn ended
 //! with background work still running reads as working here, so such a
@@ -28,6 +29,7 @@ use std::time::Duration;
 
 use agent_orchestration::domain::{ChannelOrigin, InteractionSender, SenderOrigin};
 use dure_app::{AgentIdV1, DomainStore as _};
+use dure_team::home::HomeChange;
 use dure_team::id::{AgentRef, DeliveryId, HomeId, OrgId, ResourceId, TurnId};
 use futures_util::future::BoxFuture;
 use sha2::{Digest, Sha256};
@@ -383,7 +385,7 @@ pub(super) async fn follow(
             state
                 .agent_runtime_changes
                 .feed_with_coalesce(Duration::ZERO),
-            state.agent_conversations.notifications(),
+            state.agent_conversations.state_notifications(),
         )
     }) else {
         return;
@@ -706,6 +708,14 @@ pub(crate) async fn pass(
                 route.keep(agent, count);
                 busy_after_it
             }
+            // The turn that ended is on record: only the next one ends the
+            // claim of what was kept.
+            Handed::Part => {
+                passed.moved = true;
+                passed.waiting = true;
+                route.keep(agent, count);
+                true
+            }
             // Its record is as it was: read it again at the next pass.
             Handed::Not => {
                 passed.waiting = true;
@@ -738,7 +748,7 @@ pub(crate) async fn pass(
                 }
             }
             Handed::Nothing => {}
-            Handed::Not => passed.waiting = true,
+            Handed::Part | Handed::Not => passed.waiting = true,
         }
     }
     route.busy_after = busy_after;
@@ -781,8 +791,9 @@ enum Handed {
     Kept,
     /// There was nothing to hand on or keep.
     Nothing,
-    /// It could not be handed on, or the rules refused it: nothing of it is
-    /// kept, and the next pass decides again.
+    /// Some of it was handed on and kept. The next pass retries the rest.
+    Part,
+    /// A handoff or the decision failed. The next pass decides it again.
     Not,
 }
 
@@ -796,11 +807,7 @@ async fn handed(
 ) -> Result<Handed, PersonalError> {
     match planned {
         Ok(planned) if planned.is_empty() => Ok(Handed::Nothing),
-        Ok(planned) => Ok(if hand_on(state, opened, home, planned).await? {
-            Handed::Kept
-        } else {
-            Handed::Not
-        }),
+        Ok(planned) => hand_on(state, opened, home, planned).await,
         Err(error @ PersonalError::Unavailable(_)) => {
             record_work_failed(WorkStep::Decide, None, &error);
             Ok(Handed::Not)
@@ -810,30 +817,33 @@ async fn handed(
 }
 
 /// Hands on what goes to inboxes, then keeps the rest of the decision.
-/// Nothing is kept while a mention could not be handed on: the next pass
-/// decides the same again. Whether anything was kept.
+/// If one fails, settle earlier releases before retrying the rest.
 async fn hand_on(
     state: &ServiceState,
     opened: &Opened,
     home: &HomeId,
-    planned: Planned,
-) -> Result<bool, PersonalError> {
+    mut planned: Planned,
+) -> Result<Handed, PersonalError> {
     if planned.is_empty() {
-        return Ok(false);
+        return Ok(Handed::Nothing);
     }
-    // A turn can release several messages. Only the whole decision is recorded.
     let _decision = opened.begin_work()?;
     for mention in &planned.inbox {
-        if let Err(error) = give(state, opened, mention).await {
+        if let Err(error) = give(state, opened, mention, &mut planned.at_home).await {
             if Away::of(&error).is_none() {
                 let agent = AgentIdV1::new(mention.item.agent.as_str()).ok();
                 record_work_failed(WorkStep::HandOn, agent.as_ref(), &error);
             }
-            return Ok(false);
+            let confirmed = planned.confirmed_releases();
+            if !confirmed.keeps() {
+                return Ok(Handed::Not);
+            }
+            opened.keep(home, confirmed).await?;
+            return Ok(Handed::Part);
         }
     }
     opened.keep(home, planned).await?;
-    Ok(true)
+    Ok(Handed::Kept)
 }
 
 /// Hands on what one decision gives and keeps none of it: a backend that
@@ -841,7 +851,9 @@ async fn hand_on(
 #[cfg(test)]
 pub(crate) async fn hand_only(state: &ServiceState, opened: &Opened, planned: &Planned) {
     for mention in &planned.inbox {
-        give(state, opened, mention).await.expect("handed on");
+        give(state, opened, mention, &mut Vec::new())
+            .await
+            .expect("handed on");
     }
 }
 
@@ -863,11 +875,36 @@ pub(super) fn supports_automatic_reply(inbox: &AgentInbox) -> bool {
     }
 }
 
+/// Work's receipt for a terminal without an inbox. Only the final Host
+/// call can put the words on their way. A crash from then on leaves the
+/// notice in place, as does a lost receipt or a failed settlement.
+pub(crate) struct Typing<'a> {
+    opened: &'a Opened,
+    mention: &'a Mention,
+    at_home: &'a mut Vec<HomeChange>,
+}
+
+impl Typing<'_> {
+    pub(crate) async fn record(&self, unconfirmed: bool) -> Result<(), BackendDispatchError> {
+        self.opened
+            .keep_at_home(vec![self.mention.typing(unconfirmed)])
+            .await
+            .map_err(super::personal_ops::personal_error)
+    }
+
+    /// Clear the notice in the same transaction as Taken. Clearing it
+    /// earlier would let a restart replay a confirmed write.
+    pub(crate) fn confirmed(self) {
+        self.at_home.push(self.mention.typing(false));
+    }
+}
+
 /// Gives one mention to its agent's inbox.
 async fn give(
     state: &ServiceState,
     opened: &Opened,
     mention: &Mention,
+    at_home: &mut Vec<HomeChange>,
 ) -> Result<(), BackendDispatchError> {
     let agent_id = AgentIdV1::new(mention.item.agent.as_str())
         .map_err(|_| BackendDispatchError::from("team_route_agent_invalid"))?;
@@ -894,7 +931,14 @@ async fn give(
         BackendDispatchError::from(format!("team_route_files_not_received: {error}"))
     })?;
     let message = message(opened, mention, &author, sender_read, auto_reply, &files);
-    inbox.deliver(state, message).await
+    let typing = Typing {
+        opened,
+        mention,
+        at_home,
+    };
+    inbox
+        .deliver_with(state, message, false, Some(typing))
+        .await
 }
 
 /// A file a mention's message carries, as its agent is given it.

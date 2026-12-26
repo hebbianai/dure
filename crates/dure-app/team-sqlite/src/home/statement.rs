@@ -14,6 +14,8 @@ statements! {
     LET_GO = "DELETE FROM home_held WHERE kind = ?1 AND item = ?2 AND agent = ?3";
     SEEN = "SELECT dropped FROM home_seen WHERE kind = ?1 AND item = ?2";
     SEE = "INSERT INTO home_seen (kind, item) VALUES (?1, ?2) ON CONFLICT DO NOTHING";
+    DELIVERY_NOTICES =
+        "UPDATE message SET not_delivered = ?2 WHERE id = ?1 AND deleted_at_ms IS NULL";
     DEADLINE =
         "UPDATE message SET secret_wait = json_object('deadlineMs', ?2)
          WHERE id = ?1 AND deleted_at_ms IS NULL AND secret_wait IS NULL AND secret_used_at_ms IS NULL

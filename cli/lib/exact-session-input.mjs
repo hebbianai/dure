@@ -48,6 +48,12 @@ function inconclusiveLookupError(report, { sessionId, workspaceId, channel, atte
   ), { code: "target_unavailable" });
 }
 
+/** The Session a binding names, on this computer or on `backend`, or
+ * undefined when it can't be read. */
+export async function readSession({ sessionId, workspaceId }, { hmuxCommand, backend }) {
+  return (await collectSessionQuery({ action: "show", hmuxCommand, sessionId, workspaceId, backend })).session;
+}
+
 // Text and semantic-key input use the same authoritative live Session lookup.
 // The client registry is optional presentation, never proof of a headless Run.
 export async function resolveLocalManagedInputBinding({ sessionId, workspaceId, hmuxCommand, deadlineMs, channel, notAgent }) {

@@ -259,6 +259,19 @@ fn try_probe_local_session_exact_until(
         .map(|observation| observation.status)
 }
 
+#[cfg(all(any(unix, windows), feature = "local-runtime"))]
+fn recorded_host_process_is_absent(descriptor: &SessionDescriptor) -> bool {
+    matches!(
+        crate::probe_local_process_generation(&descriptor.host_process),
+        Ok(crate::LocalProcessGenerationStatus::Absent)
+    )
+}
+
+#[cfg(not(all(any(unix, windows), feature = "local-runtime")))]
+fn recorded_host_process_is_absent(_descriptor: &SessionDescriptor) -> bool {
+    false
+}
+
 fn try_probe_local_session_observation_until(
     catalog: &LocalSessionCatalog,
     descriptor: &SessionDescriptor,
@@ -271,6 +284,30 @@ fn try_probe_local_session_observation_until(
         descriptor.session_id.clone(),
         Some(descriptor.workspace_id.clone()),
     );
+    // Fast O(1) OS check: when the exact recorded Host process generation is
+    // provably absent, verify the current manifest once instead of dialing a
+    // dead socket. Unprovable/synthetic descriptors return Err and fall through
+    // fail-closed.
+    if recorded_host_process_is_absent(descriptor) {
+        match catalog.find(&selector) {
+            Ok(current) if !descriptor.same_generation(&current) => {
+                return Ok(SessionProbeStatus::GenerationChanged.into());
+            }
+            Ok(current) if current.lifecycle == SessionLifecycle::Exited => {
+                return Ok(SessionProbeObservation {
+                    observed_descriptor: Some(current),
+                    ..SessionProbeStatus::Exited.into()
+                });
+            }
+            Ok(_) => {
+                return Ok(SessionProbeStatus::StaleTransport.into());
+            }
+            Err(error @ ClientError::SessionNotFound { .. }) => {
+                return Err(error);
+            }
+            Err(_) => {}
+        }
+    }
     let options = ObserverAttachOptions::default()
         .with_handshake_completion_timeout(SESSION_PROBE_QUANTUM)
         .with_handshake_deadline(deadline)
@@ -1696,6 +1733,111 @@ mod tests {
             started.elapsed()
         );
         server.join().unwrap();
+    }
+
+    #[cfg(all(unix, feature = "local-runtime"))]
+    #[test]
+    fn dead_host_process_generation_short_circuits_probe_before_dialing_socket() {
+        let mut child = std::process::Command::new("/bin/sh")
+            .args(["-c", "sleep 5"])
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        let live_proof = crate::exact_local_process_generation(pid).unwrap();
+        let _ = child.kill();
+        let _ = child.wait();
+        assert_eq!(
+            crate::probe_local_process_generation(&live_proof).unwrap(),
+            crate::LocalProcessGenerationStatus::Absent
+        );
+        let manifest_proof = ProcessProof {
+            process_id: live_proof.process_id,
+            start_marker: live_proof.start_marker,
+        };
+
+        let temp = tempfile::tempdir().unwrap();
+        let discovery_path = temp.path().join("discovery");
+        let socket_path = temp.path().join("stalled.sock");
+        // Bind a listening socket that never accepts or responds: if the probe
+        // tried to dial it instead of short-circuiting on the dead Host PID, it
+        // would burn the entire 250ms budget before timing out.
+        let _listener = std::os::unix::net::UnixListener::bind(&socket_path).unwrap();
+        let root = DiscoveryRoot::create(&discovery_path).unwrap();
+        let session = root
+            .session(DiscoveryKey::new("workspace-1", "dead-host-session", "runner-1", 1).unwrap())
+            .unwrap();
+        let common = ManifestCommon {
+            launch_program: None,
+            schema_version: 1,
+            host_build_version: "older-build".into(),
+            supported_protocol: VersionRange {
+                minimum: PROTOCOL_V1,
+                maximum: PROTOCOL_V1,
+            },
+            capabilities: vec!["screen_snapshot".into()],
+            lifetime: HostLifetimeIdentity {
+                workspace_id: "workspace-1".into(),
+                session_id: "dead-host-session".into(),
+                runner_principal: "runner".into(),
+                runner_instance: "runner-1".into(),
+                channel_epoch: 1,
+            },
+            host_instance_id: "host-dead".into(),
+            provider_id: "local-shell".into(),
+            runtime_context: RuntimeContext::default(),
+            claim_linkage: ClaimLinkage {
+                claim_id: None,
+                kickoff_action_id: None,
+            },
+            host_process: manifest_proof.clone(),
+            created_unix_ms: 1,
+            session_class: SessionClass::Managed,
+            session_name: None,
+            retirement_policy: None,
+        };
+        let lock = session.acquire_lifetime_lock().unwrap();
+        session
+            .publish_starting(
+                &lock,
+                StartingManifest {
+                    common: common.clone(),
+                    starting_unix_ms: 2,
+                },
+            )
+            .unwrap();
+        session
+            .publish_ready(
+                &lock,
+                ReadyManifest {
+                    common,
+                    provider_process: manifest_proof,
+                    terminal_epoch: "terminal-dead".into(),
+                    ready_output_seq: 1,
+                    endpoint: LocalEndpoint {
+                        kind: LocalEndpointKind::UnixSocket,
+                        address: socket_path.to_string_lossy().into_owned(),
+                    },
+                    capability_token: "fixture-token".into(),
+                    ready_unix_ms: 3,
+                },
+            )
+            .unwrap();
+
+        let catalog = LocalSessionCatalog::new(&discovery_path);
+        let selector = SessionSelector::new("dead-host-session", Some("workspace-1".into()));
+        let descriptor = catalog.find(&selector).unwrap();
+        let started = std::time::Instant::now();
+        let status = probe_local_session_exact_until(
+            &catalog,
+            &descriptor,
+            started + Duration::from_millis(250),
+        );
+        assert_eq!(status, SessionProbeStatus::StaleTransport);
+        assert!(
+            started.elapsed() < Duration::from_millis(150),
+            "dead host probe should short-circuit without waiting on socket budget: {:?}",
+            started.elapsed()
+        );
     }
 
     #[cfg(all(unix, feature = "local-runtime"))]

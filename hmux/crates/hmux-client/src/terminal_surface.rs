@@ -789,7 +789,8 @@ impl TerminalSurfaceAttachment {
     /// rests (`rests_before_its_first_report`, read on a new attach): then the
     /// prompt goes in as one draft-guarded write, which the Host keeps out
     /// while the person has unsent text or a question, an approval or a dialog
-    /// is open. Everything else keeps `refused`, with nothing written.
+    /// is open. Everything else keeps `refused`, with nothing written. Only
+    /// for Hosts of 0.3.68 and older: a newer one takes such a prompt itself.
     #[cfg(feature = "local-runtime")]
     pub fn send_local_agent_prompt_before_first_report(
         catalog: &LocalSessionCatalog,

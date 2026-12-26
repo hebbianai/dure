@@ -1,9 +1,10 @@
 //! A message to an agent started again on its conversation whose provider
 //! reports nothing until its first turn, as agy does (#4104). The Host knows
-//! the conversation from the launch alone and refuses the prompt; the sender
-//! then writes it draft-guarded, once the program itself says that it rests.
-//! While the program says nothing, or that it waits at its sign-in, or the
-//! person has unsent text, nothing is written.
+//! the conversation from the launch alone and takes the prompt once the
+//! program itself says that it rests. An older Host refuses it, and the sender
+//! then writes it draft-guarded where the same holds. While the program says
+//! nothing, or that it waits at its sign-in, or the person has unsent text,
+//! nothing is written.
 
 use super::*;
 use hmux_client::{TerminalAgentPromptError, TerminalAgentPromptReceipt};
@@ -172,25 +173,84 @@ fn a_message_goes_in_once_the_program_says_it_rests() {
     assert_eq!(resumed.sends("at the sign-in", CONVERSATION), changed);
     resumed.shows(IDLE);
     assert_eq!(resumed.sends("to another", "conversation-other"), changed);
-    assert_eq!(
-        resumed
-            .asks_the_host("the Host alone", CONVERSATION)
-            .unwrap_err()
-            .code(),
-        "hmux_agent_prompt_runtime_changed"
-    );
 
-    assert_eq!(resumed.sends("the message", CONVERSATION), Ok(()));
+    resumed.asks_the_host("the message", CONVERSATION).unwrap();
     wait_for_screen_text(resumed.fixture.created.session(), &["RECEIVED:the message"]);
     assert_eq!(resumed.screen().matches("RECEIVED:").count(), 1);
     resumed.fixture.stop(label);
 }
 
-/// An Enter of the person's may have opened another conversation, whose report
-/// the Host drops as it names one the launch did not. So the launch's word no
-/// longer counts, also once the Host takes the agent for waiting again.
+/// The wake to the agent's inbox, as a backend writes it.
 #[test]
-fn a_message_never_follows_an_enter_the_provider_has_not_reported_on() {
+fn an_inbox_wake_goes_in_once_the_program_says_it_rests() {
+    let label = "before-first-report-wake";
+    let resumed = Resumed::start(label);
+    let wakes = |wake: &str| {
+        let mut surface = resumed.fixture.surface();
+        let sent = surface.send_existing_agent_message_confirmed(
+            wake.into(),
+            &conversation(CONVERSATION),
+            false,
+            None,
+            None,
+            Duration::from_secs(5),
+        );
+        surface.detach().unwrap();
+        sent.map(drop)
+            .map_err(|error| (error.code().to_string(), error.delivery_state()))
+    };
+    let changed = refused("hmux_agent_prompt_runtime_changed");
+    resumed.shows("SOMETHING_THE_PROGRAM_DOES_NOT_NAME");
+    assert_eq!(wakes("while silent"), changed);
+    resumed.shows(SIGN_IN);
+    assert_eq!(wakes("at the sign-in"), changed);
+    resumed.shows(IDLE);
+    assert_eq!(wakes("the wake"), Ok(()));
+    wait_for_screen_text(resumed.fixture.created.session(), &["RECEIVED:the wake"]);
+    assert_eq!(resumed.screen().matches("RECEIVED:").count(), 1);
+    resumed.fixture.stop(label);
+}
+
+/// The sender's own step, for a Host that refuses whatever the program says.
+#[test]
+fn a_message_an_older_host_refuses_goes_in_draft_guarded() {
+    let label = "before-first-report-older-host";
+    let resumed = Resumed::start(label);
+    resumed.shows(SIGN_IN);
+    let refusal = || {
+        resumed
+            .asks_the_host("the message", CONVERSATION)
+            .unwrap_err()
+    };
+    let (at_the_sign_in, at_rest) = (refusal(), refusal());
+    let writes = |refused| {
+        TerminalSurfaceAttachment::send_local_agent_prompt_before_first_report(
+            &LocalSessionCatalog::new(&resumed.fixture.discovery_root),
+            &resumed.fixture.expected_fence,
+            &conversation(CONVERSATION),
+            "the message",
+            refused,
+            Duration::from_secs(5),
+        )
+    };
+    assert_eq!(
+        writes(at_the_sign_in).unwrap_err().code(),
+        "hmux_agent_prompt_runtime_changed"
+    );
+    resumed.shows(IDLE);
+    writes(at_rest).unwrap();
+    wait_for_screen_text(resumed.fixture.created.session(), &["RECEIVED:the message"]);
+    assert_eq!(resumed.screen().matches("RECEIVED:").count(), 1);
+    resumed.fixture.stop(label);
+}
+
+/// The person answers the sign-in with Enter. The Host takes that Enter for a
+/// turn's start until its lease ends, as this provider reports no turns, and
+/// takes the message after that, still with no report. An Enter at the prompt
+/// ends the launch's word instead, and so does any Enter for the sender's own
+/// step, which can't tell the two apart.
+#[test]
+fn a_message_goes_in_after_the_person_answered_a_startup_question() {
     let label = "before-first-report-enter";
     let resumed = Resumed::start(label);
     resumed.shows(SIGN_IN);
@@ -215,13 +275,9 @@ fn a_message_never_follows_an_enter_the_provider_has_not_reported_on() {
         assert!(Instant::now() < deadline, "{:?}", resumed.runtime());
         thread::sleep(Duration::from_millis(200));
     }
-    assert_eq!(
-        resumed.sends("still unknown", CONVERSATION),
-        refused("hmux_agent_prompt_runtime_changed")
-    );
-    for unsent in ["too early", "still unknown"] {
-        assert!(!resumed.screen().contains(unsent));
-    }
+    assert_eq!(resumed.sends("the message", CONVERSATION), Ok(()));
+    wait_for_screen_text(resumed.fixture.created.session(), &["RECEIVED:the message"]);
+    assert!(!resumed.screen().contains("too early"));
     resumed.fixture.stop(label);
 }
 

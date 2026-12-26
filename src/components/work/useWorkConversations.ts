@@ -39,6 +39,36 @@ export interface WorkListAgent extends ListAgent {
 
 export type WorkRow = WorkConversationRow<WorkListAgent, DirectConversation>;
 
+type WorkBaseList = ReturnType<
+	typeof workConversationList<WorkListAgent, DirectConversation>
+>;
+
+let baseCache:
+	| {
+			agents: readonly Agent[];
+			pins: unknown;
+			relations: unknown;
+			needsPerson: unknown;
+			displayStates: unknown;
+			activityTimes: unknown;
+			directRows: readonly DirectConversation[];
+			startedKey: string | undefined;
+			starts: unknown;
+			waits: unknown;
+			result: WorkBaseList;
+	  }
+	| undefined;
+
+let organizedCache:
+	| {
+			base: WorkBaseList;
+			choices: unknown;
+			projects: unknown;
+			sshHosts: unknown;
+			result: WorkBaseList & ReturnType<typeof organizeWorkRows<WorkRow>>;
+	  }
+	| undefined;
+
 /** The new Work screen's one list (#2651), over the person's conversations
  * with their agents on every backend and the agents this app runs, and the
  * row it shows (`shownWorkRow`). */
@@ -57,16 +87,43 @@ export function useWorkConversations() {
 	const opening = useWorkConversationStore((state) => state.opening);
 	const starts = useFailedStarts((state) => state.starts);
 	const waits = useFailedStarts((state) => state.waits);
-	const base = useMemo(
-		() =>
-			workConversationList(
-				workListAgents(agents, relations, needsPerson, displayStates, activityTimes, pins),
-				direct.rows,
-				startedKey,
-				waitingStarts({ starts, waits }, direct.rows, agents),
-			),
-		[agents, pins, relations, needsPerson, displayStates, activityTimes, direct.rows, startedKey, starts, waits],
-	);
+	const base = useMemo(() => {
+		if (
+			baseCache &&
+			baseCache.agents === agents &&
+			baseCache.pins === pins &&
+			baseCache.relations === relations &&
+			baseCache.needsPerson === needsPerson &&
+			baseCache.displayStates === displayStates &&
+			baseCache.activityTimes === activityTimes &&
+			baseCache.directRows === direct.rows &&
+			baseCache.startedKey === startedKey &&
+			baseCache.starts === starts &&
+			baseCache.waits === waits
+		) {
+			return baseCache.result;
+		}
+		const result = workConversationList(
+			workListAgents(agents, relations, needsPerson, displayStates, activityTimes, pins),
+			direct.rows,
+			startedKey,
+			waitingStarts({ starts, waits }, direct.rows, agents),
+		);
+		baseCache = {
+			agents,
+			pins,
+			relations,
+			needsPerson,
+			displayStates,
+			activityTimes,
+			directRows: direct.rows,
+			startedKey,
+			starts,
+			waits,
+			result,
+		};
+		return result;
+	}, [agents, pins, relations, needsPerson, displayStates, activityTimes, direct.rows, startedKey, starts, waits]);
 	const choices = useWorkListChoices();
 	const projects = useStore((state) => state.projects);
 	const sshHosts = useStore((state) => state.sshHosts);
@@ -74,7 +131,20 @@ export function useWorkConversations() {
 		(row: WorkRow) => repositoryProject(projects, row.agent?.app.projectId, sshHosts),
 		[projects, sshHosts],
 	);
-	const list = useMemo(() => ({ ...base, ...organizeWorkRows(base, choices, projectOf) }), [base, choices, projectOf]);
+	const list = useMemo(() => {
+		if (
+			organizedCache &&
+			organizedCache.base === base &&
+			organizedCache.choices === choices &&
+			organizedCache.projects === projects &&
+			organizedCache.sshHosts === sshHosts
+		) {
+			return organizedCache.result;
+		}
+		const result = { ...base, ...organizeWorkRows(base, choices, projectOf) };
+		organizedCache = { base, choices, projects, sshHosts, result };
+		return result;
+	}, [base, choices, projects, sshHosts, projectOf]);
 	// One that search found stays the one that shows, though the list
 	// leaves it out.
 	const { row: selected, waiting } = shownWorkRow(list, {

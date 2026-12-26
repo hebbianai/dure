@@ -3,7 +3,7 @@ import { runtimeWakeArgs, wakeAgentRuntime } from "./agent-runtime-command.mjs";
 import { readPastBackendSwitch } from "./backend-admission.mjs";
 import { CAPABILITY_MISSING, backendRequestFailure, isBackendRequestError } from "./backend-request-failure.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
-import { sendChatInput } from "./chat-input.mjs";
+import { conversationRequest, inspectConversation, sendChatInput } from "./chat-input.mjs";
 import { sendTrackedChatInput } from "./chat-input-tracking.mjs";
 import { queueWaitNotice, readQueueWait } from "./chat-queue-wait.mjs";
 import { toClientRoutes } from "./client-outbox-send.mjs";
@@ -15,6 +15,7 @@ import { personAtTerminal } from "./contracts/caller-agent-environment.mjs";
 import { isDureBackendProfileIdV1, isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
 import { ManagedRuntimeRecoveryIncompleteError } from "./managed-runtime-recovery.mjs";
+import { chatCommandRefusal, providerCommandName } from "./provider-command.mjs";
 import {
   agentProjectName, ambiguousSelectionText, inspectAgentRuntime, runtimeStateLabel,
 } from "./run-agent-selection.mjs";
@@ -117,7 +118,7 @@ async function chatRuntimeAgent(target, workspaceId, scope) {
 }
 
 /** A printed command for `backend`, the one this send asked. */
-const commandOn = (args, backend) => dureCommandLine([...args,
+export const commandOn = (args, backend) => dureCommandLine([...args,
   ...(isDureBackendProfileIdV1(backend?.profile?.id) ? ["--backend", backend.profile.id] : [])]);
 
 /** What to do about an Agent whose runtime takes no input now: wake it where
@@ -381,6 +382,15 @@ export async function sendToRestingAgent(agent, { title, text, track }, {
       nextStep(agent.id, observation, backend), { cause: failure });
 }
 
+/** Why a dormant Chat agent would not run the provider command `text` once
+ * woken, or undefined when it would, or when its conversation can't be read:
+ * the send then reads it after the wake (sendChatInput). */
+async function dormantCommandRefusal(agentId, text, scope) {
+  if (!providerCommandName(text)) return undefined;
+  const conversation = await inspectConversation(conversationRequest(scope), agentId).catch(() => undefined);
+  return conversation && chatCommandRefusal(text, conversation);
+}
+
 /** How long a receipt waits to learn what its queued message waits on. */
 const QUEUE_WAIT_READ_MS = 5_000;
 
@@ -418,6 +428,8 @@ async function sendToChatAgent(agent, text, opts, { environment, listSessions, .
   try {
     if (opts.idempotencyKey !== undefined) requireChatInputKey(opts.idempotencyKey);
     requireSendBackend(scope.backend);
+    const refusal = agent.dormant ? await dormantCommandRefusal(agent.id, text, scope) : undefined;
+    if (refusal) return { refusal };
     const wake = agent.dormant ? await wakeForInput(agent, scope) : {};
     if (wake.refusal) return { refusal: wake.refusal };
     const input = opts.track

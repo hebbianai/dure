@@ -6,7 +6,6 @@ import { CredentialAccountMenu } from "@/components/agents/CredentialAccountMenu
 import { AgentLaunchSelectionPicker } from "@/components/agents/AgentLaunchSelectionControls";
 import { Cpu, Gauge } from "lucide-react";
 import { ProjectRepositoryNotice } from "@/components/agents/ProjectRepositoryNotice";
-import { WorktreeIsolationToggle } from "@/components/agents/WorktreeIsolationToggle";
 import { launchPermissionDescription } from "@/lib/agents/providerPermissions";
 import { ChevronDown } from "lucide-react";
 import {
@@ -32,7 +31,10 @@ import {
 } from "@/lib/agents/agentAccountChoices";
 import { t } from "@/lib/i18n";
 import { PROVIDERS, type Provider } from "@/types";
+import { agentsWorkingIn, withCheckout } from "@/lib/work/newAgentCheckout";
+import { readWorkRowName } from "@/lib/work/workRows";
 import type { useWorkNew } from "./useWorkNew";
+import { checkoutLine, WorkNewPlaceMenu } from "./WorkNewPlaceMenu";
 
 type NewState = ReturnType<typeof useWorkNew>;
 
@@ -76,8 +78,10 @@ export function WorkNewRunLine({
 		efforts.find((option) => option.value === choices.effort)?.label ??
 		choices.effort ??
 		t("agents.quickDispatch.autoEffort");
+	const place = choices.cloud || !state.isRepo ? undefined : checkoutLine(state.checkout);
 	const parts = [
 		choices.cloud && cloud ? t("work.cloud.on", { name: cloud.name }) : host,
+		...(place ? [place] : []),
 		...(environment ? [environment.name] : []),
 		`${accountName} · ${PROVIDERS[choices.provider].label}${weekly != null ? ` · ${t("work.new.weekUse", { percent: weekly })}` : ` · ${t("usage.account.notCheckedYet")}`}`,
 		...(choices.cloud
@@ -97,7 +101,7 @@ export function WorkNewRunLine({
 					<button
 						type="button"
 						disabled={disabled}
-						className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-x-1 rounded-md px-1 py-1 text-meta text-muted-foreground hover:bg-glass-tint-hover"
+						className="ml-auto flex min-w-0 items-end gap-x-1 rounded-md px-1 py-1 text-meta text-muted-foreground hover:bg-glass-tint-hover"
 						aria-label={t("work.new.runSettings")}
 					>
 						{checking ? (
@@ -112,14 +116,19 @@ export function WorkNewRunLine({
 								)}
 							</span>
 						) : (
-							parts.map((part, index) => (
-								<span key={`${index}:${part}`} className="max-w-full truncate">
-									{index > 0 && <span aria-hidden="true">· </span>}
-									{part}
-								</span>
-							))
+							<span className="flex min-w-0 flex-wrap justify-end gap-x-1">
+								{parts.map((part, index) => (
+									<span
+										key={`${index}:${part}`}
+										className="max-w-full text-right [overflow-wrap:anywhere]"
+									>
+										{part}
+										{index < parts.length - 1 && <span aria-hidden="true"> ·</span>}
+									</span>
+								))}
+							</span>
 						)}
-						<ChevronDown aria-hidden="true" className="size-3" />
+						<ChevronDown aria-hidden="true" className="mb-0.5 size-3 shrink-0" />
 					</button>
 				</DropdownMenuTrigger>
 				<DropdownMenuContent
@@ -154,7 +163,6 @@ export function WorkNewRunLine({
 										model: null,
 										effort: null,
 										permission: "inherit",
-										useWorktree: undefined,
 									})
 								: change({
 										cloud: undefined,
@@ -298,24 +306,27 @@ export function WorkNewRunLine({
 								}
 							/>
 							<DropdownMenuSeparator />
-							{state.project && (
-								<div className="px-2 py-1.5">
-									<ProjectRepositoryNotice {...state.repository} />
-									<WorktreeIsolationToggle
-										checked={
-											choices.useWorktree !== false && state.project.isRepo
-										}
-										disabled={
-											!state.project.isRepo ||
-											state.repository.state?.status === "checking"
-										}
-										onCheckedChange={(useWorktree) => change({ useWorktree })}
-									/>
-								</div>
-							)}
 							<DropdownMenuItem onSelect={onFolder}>
 								{t("work.new.folder")}
 							</DropdownMenuItem>
+							{state.folder && (
+								<div className="px-2 empty:hidden">
+									<ProjectRepositoryNotice {...state.repository} />
+								</div>
+							)}
+							{state.folder && state.isRepo && (
+								<WorkNewPlaceMenu
+									folder={state.folder}
+									hosts={hosts}
+									checkout={state.checkout}
+									agentsIn={(path) =>
+										agentsWorkingIn(path, state.conversations.rows, state.profile).map(
+											readWorkRowName,
+										)
+									}
+									onChange={(checkout) => change(withCheckout(choices, checkout))}
+								/>
+							)}
 						</>
 					)}
 					<DropdownMenuSeparator />

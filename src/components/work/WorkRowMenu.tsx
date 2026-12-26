@@ -1,7 +1,10 @@
 import { Bell, BellOff, ChevronDown, Columns2, Copy, Eye, EyeOff, Info, LayoutGrid, type LucideIcon, Mail, MailOpen, Pin, PinOff, Play, RotateCw, SquareArrowOutUpRight, SquareChevronRight, SquareTerminal, Trash2 } from "lucide-react";
 import { Fragment, type ReactNode, useState } from "react";
 import { ProviderGlyph } from "@/components/agents/ProviderLogo";
-import { AgentContextMenu } from "@/components/agents/AgentContextMenu";
+import {
+	AgentContextMenu,
+	type AgentContextMenuStandardSlots,
+} from "@/components/agents/AgentContextMenu";
 import { AgentKeepAwakeItem } from "@/components/agents/AgentKeepAwakeItem";
 import { AgentManagerMenuItems } from "@/components/agents/AgentManagerMenu";
 import {
@@ -14,6 +17,8 @@ import {
 import { DropdownMenuItem, DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
 import { setWorkRowPinned, type WorkRow, useRowName, workRowKeyOf } from "@/components/work/useWorkConversations";
 import { WorkSectionDialog, WorkSectionMenu } from "@/components/work/WorkSectionMenu";
+import { useWorkConversationHistory } from "@/components/work/useWorkConversationHistory";
+import { WorkTitleAgentItems } from "@/components/work/WorkTitleAgentItems";
 import { useAgentNotificationsMute } from "@/lib/agents/agentNotificationMute";
 import { openAgentRemovalDialog } from "@/lib/agents/agentRemovalDialog";
 import { agentSourcePaneOwnerId } from "@/lib/agents/nextUpNavigation";
@@ -31,6 +36,7 @@ import { type WorkRowMenuAction, type WorkRowMenuEntry, workRowMenuEntries } fro
 import { noChoices, rowChoices, type WorkListChange, type WorkListChoices } from "@/lib/work/workSections";
 import { agentSessionWindowTarget } from "@/lib/workspace/window/agentSessionWindowTarget";
 import { openAgentSessionWindow } from "@/lib/workspace/window/windows";
+import type { Agent } from "@/types";
 
 const ICONS: Readonly<Record<WorkRowMenuAction, LucideIcon>> = {
 	resume: Play,
@@ -51,66 +57,84 @@ const ICONS: Readonly<Record<WorkRowMenuAction, LucideIcon>> = {
 	delete: Trash2,
 };
 
-/** The title is a button only when the app owns the agent's actions. */
-export function WorkConversationTitle({
-	row,
-	name,
-	onOpenAbout,
-	onOpenPane,
-	onOpenTerminal,
-	onOpenShell,
-}: {
-	row: WorkRow;
-	name: string;
+interface WorkTitleActions {
 	onOpenAbout?: () => void;
 	onOpenPane?: () => void;
 	onOpenTerminal?: () => void;
 	onOpenShell?: () => void;
-}) {
+}
+
+/** The title is a button only when the app owns the agent's actions. */
+export function WorkConversationTitle({ row, name, ...actions }: { row: WorkRow; name: string } & WorkTitleActions) {
 	return (
 		<h1 className="m-0 min-w-0 truncate text-xs font-medium text-foreground">
 			{row.agent ? (
-				<WorkRowMenu
-					row={row}
-					title={name}
-					onOpenAbout={onOpenAbout}
-					onOpenPane={onOpenPane}
-					onOpenTerminal={onOpenTerminal}
-					onOpenShell={onOpenShell}
-				>
-					<button
-						type="button"
-						className="flex h-7 max-w-full items-center gap-1.5 rounded-full px-2 hover:bg-glass-tint-hover focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring data-[state=open]:bg-glass-tint-selected"
-					>
-						<ProviderGlyph provider={row.agent.app.provider} className="size-3.5" />
-						<span className="truncate">{name}</span>
-						<ChevronDown aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
-					</button>
-				</WorkRowMenu>
+				<AgentTitle key={row.agent.app.id} row={row} agent={row.agent.app} name={name} {...actions} />
 			) : <span className="pl-2">{name}</span>}
 		</h1>
 	);
 }
 
-type WorkRowMenuProps = { row: WorkRow; children: ReactNode } & (
-	| {
+function AgentTitle({ row, agent, name, ...actions }: { row: WorkRow; agent: Agent; name: string } & WorkTitleActions) {
+	// Here, not in the menu: a chosen conversation opens after the menu closed.
+	const history = useWorkConversationHistory(agent, row.key);
+	return (
+		<WorkRowMenu
+			row={row}
+			title={name}
+			agentItems={<WorkTitleAgentItems agent={agent} history={history} />}
+			{...actions}
+		>
+			<button
+				type="button"
+				className="flex h-7 max-w-full items-center gap-1.5 rounded-full px-2 hover:bg-glass-tint-hover focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring data-[state=open]:bg-glass-tint-selected"
+			>
+				<ProviderGlyph provider={agent.provider} className="size-3.5" />
+				<span className="truncate">{name}</span>
+				<ChevronDown aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+			</button>
+		</WorkRowMenu>
+	);
+}
+
+type WorkRowMenuPlace =
+	| ({
 			title: string;
-			onOpenAbout?: () => void;
-			onOpenPane?: () => void;
-			onOpenTerminal?: () => void;
-			onOpenShell?: () => void;
-	  }
+			/** What the agent's pane has in its toolbar. */
+			agentItems: ReactNode;
+	  } & WorkTitleActions)
 	| {
 			choices: WorkListChoices;
 			names: readonly string[];
 			shortId(id: string): string;
 			/** The row's Resume, while its agent isn't running. */
 			onResume?: () => void;
-	  }
-);
+	  };
 
-/** The title opens a dropdown. List rows use right-click, Menu or Shift+F10. */
-export function WorkRowMenu({ row, children, ...place }: WorkRowMenuProps) {
+type WorkRowMenuProps = { row: WorkRow; children: ReactNode } & WorkRowMenuPlace;
+
+function moveWorkRow(row: WorkRow, sectionName: string): void {
+	const action: WorkListChange = sectionName
+		? { operation: "move", section: sectionName }
+		: { operation: "ungroup" };
+	void changeWorkRow(row, action).catch(() =>
+		showErrorToast(t("work.row.saveFailed")),
+	);
+}
+
+/** Mounted only while the menu is open so closed sidebar rows pay no store
+ * subscriptions or submenu renders. */
+function WorkRowMenuBody({
+	row,
+	place,
+	slots,
+	onCreateSection,
+}: {
+	row: WorkRow;
+	place: WorkRowMenuPlace;
+	slots?: AgentContextMenuStandardSlots;
+	onCreateSection: () => void;
+}) {
 	const dropdown = "title" in place;
 	const Item = dropdown ? DropdownMenuItem : ContextMenuItem;
 	const agent = row.agent?.app;
@@ -118,12 +142,11 @@ export function WorkRowMenu({ row, children, ...place }: WorkRowMenuProps) {
 	const name = useRowName(row);
 	const title = dropdown ? place.title : name;
 	const choices = dropdown ? noChoices : place.choices;
-	const [creating, setCreating] = useState(false);
 	const { section, hidden, canHide, markedUnread } = rowChoices(row, choices);
 	const change = (action: WorkListChange) => {
 		void changeWorkRow(row, action).catch(() => showErrorToast(t("work.row.saveFailed")));
 	};
-	const move = (name: string) => change(name ? { operation: "move", section: name } : { operation: "ungroup" });
+	const move = (sectionName: string) => moveWorkRow(row, sectionName);
 	const notifications = useAgentNotificationsMute(agent?.id);
 	const select = useWorkConversationStore((state) => state.select);
 	const roomBeside = useWorkConversationStore((state) => hasRoomBeside(state, row.key, state.room));
@@ -228,16 +251,45 @@ export function WorkRowMenu({ row, children, ...place }: WorkRowMenuProps) {
 							<SquareChevronRight /> {t("work.side.terminal.open")}
 						</DropdownMenuItem>
 					)}
+					{place.agentItems}
 				</>
 			) : (
 				<>
-					<WorkSectionMenu names={place.names} current={section} move={move} create={() => setCreating(true)} />
+					<WorkSectionMenu names={place.names} current={section} move={move} create={onCreateSection} />
 					{agent && <AgentManagerMenuItems agentIds={[agent.id]} />}
 				</>
 			)}
 			{entries}
 		</>
 	);
+	const footer = dropdown ? (
+		<>
+			<DropdownMenuSeparator />
+			<DropdownMenuItem variant="destructive" onSelect={run.delete}>
+				<Trash2 /> {t("common.deleteAgent")}
+			</DropdownMenuItem>
+		</>
+	) : null;
+
+	return (
+		<>
+			{slots?.label}
+			{lead}
+			{slots?.renameAndRestart}
+			{more}
+			{slots?.forkItems}
+			{footer}
+		</>
+	);
+}
+
+/** The title opens a dropdown. List rows use right-click, Menu or Shift+F10. */
+export function WorkRowMenu({ row, children, ...place }: WorkRowMenuProps) {
+	const dropdown = "title" in place;
+	const agent = row.agent?.app;
+	const [open, setOpen] = useState(false);
+	const [creating, setCreating] = useState(false);
+	const move = (sectionName: string) => moveWorkRow(row, sectionName);
 	// The row keeps its hover tint while its menu is open.
 	const trigger = dropdown ? children : (
 		<div className="rounded-md data-[state=open]:bg-glass-tint-hover" onKeyDown={openContextMenuFromKey}>
@@ -250,24 +302,30 @@ export function WorkRowMenu({ row, children, ...place }: WorkRowMenuProps) {
 				<AgentContextMenu
 					agent={agent}
 					dropdown={dropdown}
-					presentFork={(forked) => select(workRowKeyOf(forked))}
-					{...(lead.length > 0 ? { lead } : {})}
-					more={more}
-					footer={dropdown && (
-						<>
-							<DropdownMenuSeparator />
-							<DropdownMenuItem variant="destructive" onSelect={run.delete}>
-								<Trash2 /> {t("common.deleteAgent")}
-							</DropdownMenuItem>
-						</>
+					presentFork={(forked) => useWorkConversationStore.getState().select(workRowKeyOf(forked))}
+					renderBody={(slots) => (
+						<WorkRowMenuBody
+							row={row}
+							place={place}
+							slots={slots}
+							onCreateSection={() => setCreating(true)}
+						/>
 					)}
 				>
 					{trigger}
 				</AgentContextMenu>
 			) : (
-				<ContextMenu>
+				<ContextMenu onOpenChange={setOpen}>
 					<ContextMenuTrigger asChild>{trigger}</ContextMenuTrigger>
-					<ContextMenuContent className="min-w-60">{lead}{more}</ContextMenuContent>
+					<ContextMenuContent className="min-w-60">
+						{open && (
+							<WorkRowMenuBody
+								row={row}
+								place={place}
+								onCreateSection={() => setCreating(true)}
+							/>
+						)}
+					</ContextMenuContent>
 				</ContextMenu>
 			)}
 			{creating && <WorkSectionDialog move={move} close={() => setCreating(false)} />}

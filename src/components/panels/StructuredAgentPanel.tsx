@@ -28,10 +28,8 @@ import { structuredAgentPaneMoves } from "@/lib/agents/chat/structuredAgentPaneS
 import { useAgentPaneAttentionAck } from "@/components/agents/useAgentPaneAttentionAck";
 import { useAgentAccountChoices } from "@/components/agents/useAgentAccountChoices";
 import { useAgentAccountName } from "@/components/agents/useAgentRowFacts";
-import {
-	useRuntimeOwnedRequest,
-	useRuntimeOwnedValue,
-} from "@/components/agents/useRuntimeOwnedValue";
+import { useAgentConversations } from "@/components/agents/useAgentConversations";
+import { useRuntimeOwnedValue } from "@/components/agents/useRuntimeOwnedValue";
 import { presentForkInAgentPanelDesktop } from "@/components/panels/AgentPanelToolbarFrame";
 import type { AgentPanelDockProps } from "@/components/panels/agentPanelContract";
 import {
@@ -57,10 +55,7 @@ import { publishAgentSessionChatPane } from "@/lib/workspace/window/agentSession
 import { useNamedPaneAction } from "@/components/workspace/useNamedPaneAction";
 import { AgentPluginClaimStatus } from "@/components/plugins/AgentPluginClaimStatus";
 import { useWorkspaceRuntimeDesktopId } from "@/components/workspace/WorkspaceRuntimeContext";
-import {
-	conversationHistoryCredentialProfile,
-	managedLiveConversationHistoryAvailable,
-} from "@/lib/agents/agentConversationHistory";
+import { managedLiveConversationHistoryAvailable } from "@/lib/agents/agentConversationHistory";
 import type { AgentCredentialTransitionResult } from "@/lib/agents/agentCredentialTransition";
 import { agentCredentialReferenceId } from "@/lib/agents/agentLaunchCredential";
 import { agentProviderCatalogSource } from "@/lib/agents/providerModelCatalogSource";
@@ -83,12 +78,6 @@ import {
 	supportsStructuredChat,
 } from "@/lib/agents/providers";
 import { t } from "@/lib/i18n";
-import {
-	type Conversation,
-	hostToOpts,
-	listConversations,
-	sshListConversations,
-} from "@/lib/ipc";
 import type { DureAgentRuntimeSourceStopPolicyV1 } from "@/lib/ipc/dureAgentRuntime";
 import {
 	launchManagedConversationTargetInSibling,
@@ -201,11 +190,20 @@ export function StructuredAgentPanel({
 		useRuntimeOwnedValue<boolean>(runtimeOwnerKey);
 	const [conversationFailure, setConversationFailure] =
 		useRuntimeOwnedValue<string>(runtimeOwnerKey);
-	const [ownedConversations, setConversations] = useRuntimeOwnedValue<
-		Conversation[] | null
-	>(runtimeOwnerKey);
-	const beginConversationLoad = useRuntimeOwnedRequest(runtimeOwnerKey);
-	const conversations = ownedConversations ?? null;
+	const { conversations, load: loadConversations } = useAgentConversations({
+		agent,
+		accounts,
+		project,
+		sshHosts,
+		onFailure: (error) =>
+			setConversationFailure(
+				error === undefined
+					? undefined
+					: error instanceof Error
+						? error.message
+						: String(error),
+			),
+	});
 	const accountBusy = ownedAccountBusy ?? false;
 	const profileBusy = ownedProfileBusy ?? false;
 	const projectMoveBusy = ownedProjectMoveBusy ?? false;
@@ -322,41 +320,6 @@ export function StructuredAgentPanel({
 		project?.kind === "ssh"
 			? sshHosts.find((host) => host.id === project.sshHostId)
 			: undefined;
-	const loadConversations = async () => {
-		const isCurrent = beginConversationLoad();
-		setConversationFailure(undefined);
-		setConversations(null);
-		try {
-			const credentialProfile = conversationHistoryCredentialProfile({
-				agent,
-				accounts,
-				remote: project?.kind === "ssh",
-			});
-			const conversations =
-				project?.kind === "ssh"
-					? remoteHost
-						? await sshListConversations({
-								connectOpts: hostToOpts(remoteHost),
-								cwd: agent.worktreePath,
-								provider: agent.provider,
-								credentialProfile,
-							})
-						: []
-					: await listConversations(
-							agent.worktreePath,
-							agent.provider,
-							credentialProfile,
-						);
-			if (!isCurrent()) return;
-			setConversations(conversations);
-		} catch (error) {
-			if (!isCurrent()) return;
-			setConversations([]);
-			setConversationFailure(
-				error instanceof Error ? error.message : String(error),
-			);
-		}
-	};
 	const chatMutationBusy =
 		answeringRequestId !== undefined || session.sending || session.interrupting;
 	const structuredActionBusy =

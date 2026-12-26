@@ -644,11 +644,6 @@ impl AgentRuntimeState {
         self.attention_id.as_deref()
     }
 
-    /// Whether the provider itself has reported its state from this process.
-    pub(crate) fn provider_reported(&self) -> bool {
-        self.source.as_deref() == Some("provider_event")
-    }
-
     /// Whether the provider's own foreground turn is running, rather than only
     /// background work left beside a ready prompt (`hostTurnRuns`,
     /// `row_state::turn_runs`).

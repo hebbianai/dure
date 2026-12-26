@@ -448,3 +448,22 @@ async fn what_this_version_stored_reads_back() {
     );
     assert_eq!(busy, [agent("claimed"), agent("running")]);
 }
+
+#[tokio::test]
+async fn clearing_a_notice_after_its_message_was_purged_is_harmless() {
+    let (both, _) = Both::personal().await;
+    let clear = HomeChange::DeliveryNotices {
+        starting: false,
+        message: ResourceId::new("msg-purged").unwrap(),
+        notices: Vec::new(),
+    };
+    let kept = both.store.serve_home(move |_, _, _| {
+        let done = Served {
+            answer: Ok(()),
+            changes: Vec::new(),
+            effects: Vec::new(),
+        };
+        (done, vec![clear])
+    });
+    kept.await.expect("served").expect("cleared");
+}

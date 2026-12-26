@@ -55,6 +55,9 @@ pub(super) async fn annotate(
                 .iter()
                 .filter(|delivery| delivery.seq == seq && delivery.agent == reply.agent)
             {
+                if crate::agent_start::is_note_delivery(&delivery.id) {
+                    continue;
+                }
                 let ids = mention_ids(&opened.organization, &delivery.id);
                 let progress = state
                     .store

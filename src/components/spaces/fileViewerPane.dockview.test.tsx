@@ -20,7 +20,6 @@ import {
 	useHiddenFilePanes,
 } from "@/lib/workspace/pane/hiddenFilePanesStore";
 import { useRecentFileOpens } from "@/lib/files/recentFileOpensStore";
-import { useStore } from "@/store";
 import { fileDraftKey, type FileTarget } from "@/lib/files/fileTarget";
 import {
 	openFileViewer,
@@ -77,7 +76,6 @@ function rememberHidden(
 beforeEach(() => {
 	useHiddenFilePanes.setState({ hidden: {} });
 	useRecentFileOpens.setState({ entries: [] });
-	useStore.setState({ fileDrafts: {} });
 	vi.mocked(withDesktopDockview).mockImplementation((desktopId, action) => {
 		const api = dockviewRegistry.get(desktopId);
 		if (api) action(api);
@@ -155,20 +153,16 @@ describe("file and mockup view identity", () => {
 		},
 	);
 
-	it("preserves an existing editor and its draft when a path now defaults to mockup preview", () => {
+	it("preserves an existing editor, which holds its draft, when a path now defaults to mockup preview", () => {
 		const { api } = fixture();
 		const pane = api.addPanel({
 			id: "old-editor",
 			component: "fileviewer",
 			params: mockup,
 		});
-		useStore.getState().setFileDraft(fileDraftKey(mockup), "unsaved edits");
 		openFileViewerOn(api, mockup);
 		expect(api.panels).toEqual([pane]);
 		expect(pane.api.component).toBe("fileviewer");
-		expect(useStore.getState().fileDrafts[fileDraftKey(mockup)]).toBe(
-			"unsaved edits",
-		);
 	});
 
 	it("finds neutral mockup content without using its historical path-shaped ID", () => {
