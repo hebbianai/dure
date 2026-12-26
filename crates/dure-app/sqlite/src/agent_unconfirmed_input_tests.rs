@@ -62,6 +62,53 @@ async fn an_old_unconfirmed_fallback_does_not_wake_the_drain() {
     );
 }
 
+/// A listing reads what waits in all its conversations at once, by index, and
+/// counts only what a turn will take (#4189).
+#[tokio::test]
+async fn a_listing_counts_what_waits_without_an_old_unconfirmed_fallback() {
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("queued-waits.sqlite")).await;
+    let session = seed_old_fallback(&store, None).await.interaction_session_id;
+    let asked = [session.clone(), session.clone()];
+    assert!(store.queued_input_waits(&[]).await.unwrap().is_empty());
+    assert!(store.queued_input_waits(&asked).await.unwrap().is_empty());
+    for (sequence, requested_at_ms) in [(2, 500), (3, 300)] {
+        let input = AgentStartTurnIntentV1 {
+            requested_at_ms,
+            ..queued_input(sequence)
+        };
+        store.enqueue_agent_turn(&input, None).await.unwrap();
+    }
+    let waits = store.queued_input_waits(&asked).await.unwrap();
+    assert_eq!(
+        waits.into_iter().collect::<Vec<_>>(),
+        [(
+            session,
+            dure_app::AgentQueuedInputWaitV1 {
+                count: 2,
+                since_ms: 300
+            }
+        )]
+    );
+
+    let plan = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "EXPLAIN QUERY PLAN {}",
+        crate::agent_queue::input_waits_sql()
+    )))
+    .bind("[]")
+    .bind(dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
+    .fetch_all(&store.pool)
+    .await
+    .unwrap();
+    let details: Vec<String> = plan.iter().map(|row| row.get("detail")).collect();
+    assert!(
+        details
+            .iter()
+            .any(|line| line.contains("SEARCH queued USING INDEX agent_queued_turns_pending")),
+        "{details:?}"
+    );
+}
+
 #[tokio::test]
 async fn an_old_unconfirmed_fallback_does_not_hold_the_link_budget() {
     let root = TempDir::new().unwrap();

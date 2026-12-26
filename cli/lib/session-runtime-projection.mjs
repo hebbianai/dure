@@ -208,6 +208,13 @@ function chatBackgroundWork(value) {
   return value.backgroundWork === true && value.activity === "working" ? { backgroundWork: true } : {};
 }
 
+// The messages that wait in a Chat's queue, and since when the oldest does
+// (Unix ms). Absent when none waits and from backends that predate it.
+function chatQueuedInputs({ queuedInputs: queued }) {
+  return record(queued) && [queued.count, queued.sinceMs].every((value) => Number.isSafeInteger(value) && value > 0)
+    ? { queuedInputs: { count: queued.count, sinceMs: queued.sinceMs } } : {};
+}
+
 // The Chat runtime that runs in a live Session, as the backend that runs it
 // reads the runtime's committed conversation: its Agent and the name the
 // backend records for it, the account it was started on and what it is doing.
@@ -254,6 +261,7 @@ function chatRuntime(value) {
     turnCompletedSequence: value.turnCompletedSequence,
     accountReference: account,
     ...chatBackgroundWork(value),
+    ...chatQueuedInputs(value),
   };
 }
 
