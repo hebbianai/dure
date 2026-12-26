@@ -10,7 +10,7 @@ import {
 	parseAgentChatInput,
 	type createAgentChatActionRequests,
 } from "./agentChatActionRequests";
-import { agentChatErrorMessage } from "./agentChatConnectionError";
+import { agentChatErrorMessage, cloudInputRefusal } from "./agentChatConnectionError";
 import type {
 	AgentChatSessionSnapshot,
 	RestoreRetainedInput,
@@ -229,6 +229,7 @@ export class AgentChatSubmissionController {
 		} catch (error) {
 			const { turn } = retention;
 			const refused = dureBackendRefused(error, RUNTIME_UNAVAILABLE);
+			const cloud = cloudInputRefusal(error, this.snapshot.page);
 			if (turn && refused)
 				this.update({
 					inputRefusedFor: turn.request.runtime,
@@ -239,12 +240,12 @@ export class AgentChatSubmissionController {
 			// was sent: the composer takes its text back too, and only then does
 			// the record of it go.
 			if (!turn) restore?.(input, error);
-			else if (refused && restore && restore(input, error) !== false) {
+			else if ((refused || cloud) && restore && restore(input, error) !== false) {
 				this.returnedRefused = agentChatSubmissionKey(turn);
 				await this.release(turn);
 			} else if (this.pendingInputs.has(agentChatSubmissionKey(turn))) {
 				confirm = this.confirmationOwed;
-				this.update({ actionError: agentChatErrorMessage(error) });
+				this.update({ actionError: cloud ?? agentChatErrorMessage(error) });
 			}
 			throw error;
 		} finally {
@@ -568,7 +569,7 @@ export class AgentChatSubmissionController {
 			if (!(await this.confirmSubmission(turn, routeAuthority)))
 				await this.deliver(turn, {}, true);
 		} catch (error) {
-			this.update({ actionError: agentChatErrorMessage(error) });
+			this.update({ actionError: cloudInputRefusal(error, this.snapshot.page) ?? agentChatErrorMessage(error) });
 			this.reconnectAfterActionFailure(error);
 			throw error;
 		} finally {

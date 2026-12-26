@@ -1,13 +1,16 @@
-import { useMemo, useState } from "react";
+import { useContext, useMemo, useState } from "react";
 import { AgentCredentialSwitcher } from "@/components/agents/AgentCredentialSwitcher";
 import { useAgentAccountSwitch } from "@/components/agents/useAgentAccountSwitch";
 import { useAgentAccountName } from "@/components/agents/useAgentRowFacts";
+import { WorkSignInPlace } from "@/components/work/useWorkSignIn";
 import { agentManagerBackendProfileId } from "@/lib/agents/agentBackendProfile";
 import { agentCredentialPort } from "@/lib/agents/agentCredentialPort";
+import { providerLoginCmd } from "@/lib/agents/providers";
+import { noteProviderSignedIn } from "@/lib/agents/providerSignIn";
 import { t } from "@/lib/i18n";
 import { isHmuxPaneBinding } from "@/lib/terminal/terminalBinding";
 import type { LaunchAccountNotice } from "@/lib/work/launchAccountNotice";
-import type { Agent } from "@/types";
+import type { AccountProfile, Agent } from "@/types";
 
 interface WorkAccountProps {
 	agent: Agent;
@@ -34,7 +37,20 @@ function AccountName({ agent }: { agent: Agent }) {
 function AccountSwitch({ agent, suggestion }: WorkAccountProps) {
 	const profile = agentManagerBackendProfileId(agent);
 	const [transitioning, setTransitioning] = useState(false);
-	const port = useMemo(() => agentCredentialPort(agent.id, profile), [agent.id, profile]);
+	const moves = useMemo(() => agentCredentialPort(agent.id, profile), [agent.id, profile]);
+	// The account a failed switch was moving to signs in beside the
+	// conversation, not in a Space (#4173).
+	const openSignIn = useContext(WorkSignInPlace);
+	const port = {
+		...moves,
+		...(openSignIn && {
+			signIn: (account: AccountProfile) => void openSignIn({
+				action: { kind: "command", command: providerLoginCmd(agent.provider, account) },
+				label: t("common.loginWithName", { name: account.name }),
+				onSignedIn: () => noteProviderSignedIn(agent.provider, account),
+			}),
+		}),
+	};
 	const account = useAgentAccountSwitch({
 		agent,
 		binding: isHmuxPaneBinding(agent.runtimeBinding)
