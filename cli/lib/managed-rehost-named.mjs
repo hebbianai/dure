@@ -249,7 +249,7 @@ export async function collectManagedRehostNamed({
       return backend;
     },
   });
-  if (!prepared.ok) return { ...prepared, publication: "not_requested" };
+  if (!prepared.ok || prepared.state === "unchanged") return { ...prepared, publication: "not_requested" };
   if (BACKEND_RECOVERY[prepared.continuation.kind]?.transition) {
     if (!opts.confirmRestart) return { ...prepared, publication: "not_requested" };
     const { targetInteractionProfile, expectedSourceRevision, expectedOperationId, requestId, launchSelection } = prepared.continuation;

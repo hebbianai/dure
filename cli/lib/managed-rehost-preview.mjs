@@ -151,13 +151,15 @@ export const nativeSourceUnavailable = (observation) => ({ code: "rehost_native_
   message: `This observation does not provide a native source. ${agentRuntimeSourceUnavailableReason(observation)}` });
 
 /** What restarts an Agent in the permission mode `permissionOverride` names,
- * from the `launchSelection` it had. Its command is its own retry: once the
- * Agent has the mode, it is a plain resume. */
+ * from the `launchSelection` it had; undefined where that is its mode. The
+ * command is its own retry: once the Agent runs in the mode, it does nothing. */
 function permissionTarget({ agentId, permissionOverride, launchSelection, backendId }) {
+  const permissionMode = PERMISSION_OVERRIDE_MODES[permissionOverride];
+  if (launchSelection?.permissionMode === permissionMode) return undefined;
   const start = ["runs", "resume", agentId, "--permission-override", permissionOverride,
     "--confirm-restart", "--backend", backendId, "--json"];
   return { permissionOverride, start, retry: [...start],
-    launchSelection: { ...launchSelection, permissionMode: PERMISSION_OVERRIDE_MODES[permissionOverride] } };
+    launchSelection: { ...launchSelection, permissionMode } };
 }
 
 /** The restart of the Agent `observation` shows in another permission mode,
@@ -175,7 +177,7 @@ function permissionRestart({ agentId, observation, permissionOverride, backendId
           : agentRuntimeSourceUnavailableReason(observation)) } };
   }
   const target = permissionTarget({ agentId, permissionOverride, launchSelection: source.launchSelection, backendId });
-  if (target.launchSelection.permissionMode === source.launchSelection.permissionMode) return undefined;
+  if (!target) return undefined;
   return { ok: true, state: "preview", backendExecution: "not_requested",
     continuation: {
       kind: "runtime_permission", ...target, targetInteractionProfile: source.interactionProfile,
@@ -350,6 +352,12 @@ export async function collectManagedRehostPreview({
   if (onlyIfEnded && ["running", "unobserved"].includes(sourceHost?.state)) {
     return failure(notEnded(sourceHost.state, agentId), { agentId, observation });
   }
+  // It runs in the permission mode asked for, so repeating that restart does
+  // nothing.
+  if (permissionOverride !== undefined && sourceHost?.state === "running") {
+    return { ...base, ok: true, state: "unchanged", backendExecution: "not_requested",
+      agentId, backend: report.backend, observation };
+  }
   const revision = observation.receipt?.selectionRevision;
   if (sourceHost?.state === "running" && Number.isSafeInteger(revision) && revision > 0 &&
       restartsAfterStop(backend.profile, report.backend)) {
@@ -445,9 +453,11 @@ export const BACKEND_RECOVERY = {
     guidance: "This is a Chat Agent. If its provider process ended, the backend relaunches it on the same conversation, through the same recover the app uses. A provider that is still running is left as it is, so repeating this never restarts it." },
 };
 
-/** What a completed Chat recover did: the backend relaunches only a provider it
- * no longer finds running. */
+/** What a recovery that can leave a running provider alone did: a permission
+ * mode it already runs in, or a Chat recover, which relaunches only a provider
+ * the backend no longer finds running. */
 export function formatRecoveryOutcome(report) {
+  if (report.state === "unchanged") return ["It already runs in this permission mode, so nothing was restarted."];
   if (report.continuation?.kind !== "runtime_recover" || report.state !== "completed") return [];
   return [report.relaunched
     ? "Its provider had ended. The backend relaunched it on the same conversation."

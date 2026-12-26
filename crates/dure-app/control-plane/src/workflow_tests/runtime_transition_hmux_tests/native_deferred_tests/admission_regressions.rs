@@ -309,22 +309,31 @@ async fn legacy_terminal(credential: &CredentialState) -> LegacyTerminal {
 async fn runtime_legacy_credential_restarts_in_another_permission_mode_real_hmux() {
     let LegacyTerminal {
         state,
+        hmux,
         agent_id,
         generation,
         ..
     } = legacy_terminal(&CredentialState::Current).await;
-    call(
-        &state,
-        "transition",
-        "legacy-account-permission",
-        json!({
-            "schemaVersion": 1, "agentId": agent_id, "expectedSourceRevision": 1,
-            "targetInteractionProfile": "native_cli",
-            "targetLaunchSelection": { "permissionMode": "auto_edit" },
-        }),
-    )
-    .await
-    .unwrap();
+    let body = json!({
+        "schemaVersion": 1, "agentId": agent_id, "expectedSourceRevision": 1,
+        "targetInteractionProfile": "native_cli",
+        "targetLaunchSelection": { "permissionMode": "auto_edit" },
+    });
+    let restart = || {
+        call(
+            &state,
+            "transition",
+            "legacy-account-permission",
+            body.clone(),
+        )
+    };
+    let restarted = restart().await.unwrap();
+    // The same request again, as after a lost answer, starts nothing.
+    assert_eq!(
+        restart().await.unwrap()["receipt"]["selectionRevision"],
+        restarted["receipt"]["selectionRevision"]
+    );
+    assert_eq!(hmux.requests().len(), 2);
     let receipt = inspect(&state, &agent_id).await["receipt"].clone();
     assert_eq!(receipt["permissionMode"], "auto_edit");
     assert_eq!(receipt["providerConversationRef"], CONVERSATION);

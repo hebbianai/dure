@@ -4030,8 +4030,8 @@ describe("Closed Agents", () => {
   });
 
   describe("with --permission-override (#4102)", () => {
-    const resume = (f, permissionOverride, rest = {}) => collectRunsCommand({ ...f,
-      opts: { rest: ["resume", f.entry.name], permissionOverride, ...rest } });
+    const resume = (f, permissionOverride, { command, run, ...rest } = {}) => collectRunsCommand({ ...f,
+      ...(run && { command, run }), opts: { rest: ["resume", f.entry.name], permissionOverride, ...rest } });
     const transitions = (f) => f.requestBackend.mock.calls.map((call) => call[1])
       .filter((request) => request.operation === "agent_runtime.transition");
     /** closedFixture whose Agent runs, in `receipt`; a transition answers with the mode asked for. */
@@ -4083,7 +4083,7 @@ describe("Closed Agents", () => {
         targetLaunchSelection: { permissionMode: "auto_edit" } } }]);
     });
 
-    it("resumes an Agent that already has the mode as without the option", async () => {
+    it("recovers a Chat Agent that already has the mode as without the option", async () => {
       const f = runningFixture({ authority: { interactionProfile: "structured_protocol", binding: { agentId: "agent" } } });
       const plain = await collectRunsCommand({ ...f, opts: { rest: ["resume", f.entry.name] } });
       const same = await resume(f, "require_approvals");
@@ -4091,6 +4091,18 @@ describe("Closed Agents", () => {
         ({ ...report, recovery, rest });
       expect(without(same)).toEqual(without(plain));
       expect(JSON.stringify(same)).not.toContain("runtime_permission");
+    });
+
+    it("leaves a terminal Agent alone that runs in that mode, so the command can be repeated", async () => {
+      const f = fixture();
+      f.runtime.receipt.permissionMode = "auto_edit";
+      const hmux = fakeHmuxJournal();
+      const same = await resume(f, "auto_edit", { confirmRestart: true, command: "hmux", run: hmux.run });
+      expect(same).toMatchObject({ ok: true, recovery: { state: "unchanged" } });
+      expect(runsCommandExitCode(same)).toBe(0);
+      expect(formatRunsCommand(same)).toContain("It already runs in this permission mode, so nothing was restarted.");
+      expect(operations(f)).toEqual(["agent_spawn.list", "agent_runtime.projection.inspect", "agent_spawn.status"]);
+      expect(hmux.calls.every((argv) => readOnlyNative(["hmux", ...argv]))).toBe(true);
     });
 
     it("says that a working Agent was refused, with nothing stopped", async () => {
@@ -4344,6 +4356,10 @@ describe("Unfinished runtime changes", () => {
       targetLaunchSelection: { permissionMode: "auto_edit" } } }]);
     expect(formatRunsCommand(report)).toContain(
       `Resume again: dure runs resume ${f.entry.name} --permission-override auto_edit --confirm-restart`);
+    // The mode the source had is asked for by naming none, which keeps the session's own model.
+    await collectRunsCommand({ ...f, opts: { ...f.opts, permissionOverride: "bypass_approvals", confirmRestart: true } });
+    expect(f.requestBackend.mock.calls.map((call) => call[1])
+      .filter((request) => request.operation === "agent_runtime.transition").at(-1).body).not.toHaveProperty("targetLaunchSelection");
   });
 
   it.each([

@@ -124,8 +124,8 @@ whose runtime change, such as an account switch, did not start its provider
 With --permission-override, resume restarts an Agent that runs or was stopped in
 that permission mode, as the app's permission choice does, and keeps its
 conversation, account, model and effort. While it works the backend refuses and
-stops nothing. An Agent already in that mode resumes as without the option; one
-in the cloud keeps its mode. The person chooses the mode.
+stops nothing. An Agent that runs in that mode already is left alone; one in
+the cloud keeps its mode. The person chooses the mode.
 All preserve the conversation without an open app, and a Claude or Codex terminal
 Agent goes on with the model and effort of its latest recorded turn. On an SSH
 backend, wake, restart, repair and Chat recover run from here; a native rehost
