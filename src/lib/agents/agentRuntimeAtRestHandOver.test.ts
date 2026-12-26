@@ -41,7 +41,9 @@ const move = (patch: Partial<PendingChatHandoverV1> = {}) =>
 		...patch,
 	}) as PendingChatHandoverV1;
 
-const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
+const flush = () => vi.advanceTimersByTimeAsync(0);
+/** As long as the hand-over leaves a backend that gave no answer. */
+const later = () => vi.advanceTimersByTimeAsync(30_000);
 const current = (): Agent => useStore.getState().agents[0];
 
 describe("what this app saved for an agent's backend before the update", () => {
@@ -120,6 +122,8 @@ describe("what this app saved for an agent's backend before the update", () => {
 describe("handing the saved changes to each agent's backend", () => {
 	let stop: (() => void) | undefined;
 	const ask = vi.fn();
+	/** Whether this window can tell that the agent's backend keeps changes. */
+	const keeps = vi.fn();
 	/** The agent's Host reports, as it does again after each change of it. */
 	const hostReports = (revision = "4") =>
 		useStore.setState({
@@ -128,7 +132,7 @@ describe("handing the saved changes to each agent's backend", () => {
 			},
 		});
 	const install = () => {
-		stop = installSavedChangeHandOver(ask, () => NOW);
+		stop = installSavedChangeHandOver(ask, keeps);
 	};
 	const refusal = (disposition: "terminal" | "retry_same") =>
 		new DureBackendRequestError("refused", "refused", {
@@ -137,7 +141,9 @@ describe("handing the saved changes to each agent's backend", () => {
 		});
 
 	beforeEach(() => {
+		vi.useFakeTimers({ now: NOW });
 		ask.mockReset().mockResolvedValue({ kind: "waits" });
+		keeps.mockReset().mockResolvedValue(true);
 		useStore.setState({
 			agents: [
 				managedAgentFixture({
@@ -151,6 +157,7 @@ describe("handing the saved changes to each agent's backend", () => {
 	afterEach(() => {
 		stop?.();
 		stop = undefined;
+		vi.useRealTimers();
 	});
 
 	it("waits until the agent's Host reports, then asks its backend once and keeps nothing here", async () => {
@@ -160,6 +167,7 @@ describe("handing the saved changes to each agent's backend", () => {
 
 		hostReports();
 		await flush();
+		expect(keeps).toHaveBeenCalledExactlyOnceWith("local");
 		expect(ask).toHaveBeenCalledExactlyOnceWith({
 			agentId: current().id,
 			backendProfileId: "local",
@@ -170,7 +178,7 @@ describe("handing the saved changes to each agent's backend", () => {
 
 		// Later changes of the store ask nothing again.
 		hostReports("5");
-		await flush();
+		await later();
 		expect(ask).toHaveBeenCalledOnce();
 	});
 
@@ -191,7 +199,7 @@ describe("handing the saved changes to each agent's backend", () => {
 	});
 
 	// As after the update that restarts it too.
-	it("keeps the change for a backend that gave no answer, and asks again when the agent's Host next reports", async () => {
+	it("keeps the change for a backend that gave no answer, and asks again after a while", async () => {
 		ask.mockRejectedValue(new Error("backend_transport_closed"));
 		hostReports();
 		install();
@@ -200,20 +208,19 @@ describe("handing the saved changes to each agent's backend", () => {
 		expect(current().pendingCredentialSwitch).toEqual(saved());
 		expect(current().pendingChatHandover).toEqual(move());
 
-		// The same report asks nothing again: only a new one does.
-		useStore.setState((state) => ({ agents: [...state.agents] }));
+		// A backend that restarts is not asked at each report of the Host.
+		hostReports("5");
+		hostReports("6");
 		await flush();
 		expect(ask).toHaveBeenCalledOnce();
 
 		ask.mockRejectedValue(refusal("retry_same"));
-		hostReports("5");
-		await flush();
+		await later();
 		expect(ask).toHaveBeenCalledTimes(2);
 		expect(current().pendingCredentialSwitch).toEqual(saved());
 
 		ask.mockResolvedValue({ kind: "waits" });
-		hostReports("6");
-		await flush();
+		await later();
 		expect(ask).toHaveBeenCalledTimes(3);
 		expect(current().pendingCredentialSwitch).toBeUndefined();
 		expect(current().pendingChatHandover).toBeUndefined();
@@ -224,10 +231,52 @@ describe("handing the saved changes to each agent's backend", () => {
 		install();
 		for (const revision of ["4", "5", "6", "7", "8"]) {
 			hostReports(revision);
-			await flush();
+			await later();
 		}
 		expect(ask).toHaveBeenCalledTimes(3);
 		expect(current().pendingCredentialSwitch).toEqual(saved());
+	});
+
+	// Its busy answer would then read as a backend that keeps no change.
+	it("does not ask a backend of which it can't tell that it keeps changes, until it can", async () => {
+		keeps.mockResolvedValue(false);
+		ask.mockRejectedValue(
+			new DureAgentRuntimeSourceActiveError(refusal("retry_same"), 7),
+		);
+		hostReports();
+		install();
+		await flush();
+		expect(ask).not.toHaveBeenCalled();
+		expect(current().pendingCredentialSwitch).toEqual(saved());
+		expect(current().pendingChatHandover).toEqual(move());
+
+		keeps.mockResolvedValue(true);
+		ask.mockResolvedValue({ kind: "waits" });
+		await later();
+		expect(ask).toHaveBeenCalledOnce();
+		expect(current().pendingCredentialSwitch).toBeUndefined();
+	});
+
+	// The saved one showed nowhere since the update: the later one was asked
+	// for by someone who saw only that.
+	it("lets a change the agent's backend already keeps stand, and deletes the saved one without asking", async () => {
+		const kept = {
+			changeId: "change-2",
+			askedRevision: 8,
+			choice: { model: { id: "sonnet" } },
+			askedAtMs: NOW - 1,
+			deadlineMs: NOW + 24 * HOUR,
+		};
+		useStore.setState((state) => ({
+			agents: state.agents.map((agent) => ({ ...agent, atRest: kept })),
+		}));
+		hostReports();
+		install();
+		await flush();
+		expect(ask).not.toHaveBeenCalled();
+		expect(current().pendingCredentialSwitch).toBeUndefined();
+		expect(current().pendingChatHandover).toBeUndefined();
+		expect(current().atRest).toEqual(kept);
 	});
 
 	it("deletes a change that asks for nothing without asking, whether or not the agent's Host reports", async () => {
