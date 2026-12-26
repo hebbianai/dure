@@ -11,7 +11,7 @@ use dure_app::{
     AgentStartCauseV1, AgentTimelineStore, OperationIdV1,
 };
 use futures_util::FutureExt;
-use tokio::sync::watch;
+use tokio::sync::{Semaphore, watch};
 use tokio::task::JoinSet;
 use tokio::time::Instant;
 
@@ -30,6 +30,10 @@ mod ended_chat;
 
 const AUTHORITY_RETRY: Duration = Duration::from_millis(100);
 const RECOVERY_RETRY_MIN: Duration = Duration::from_millis(50);
+/// Caps simultaneous startup/recovery attempts so restarting a control plane
+/// with many agents does not hydrate dozens of provider histories at once.
+/// Workers hold a permit only for the active attempt, never during backoff.
+const MAX_CONCURRENT_RECOVERY_ATTEMPTS: usize = 8;
 /// A candidate that keeps failing on the same durable step is re-decided at
 /// most this often. Each attempt may prepare credentials, read provider state
 /// and start a Host, so an unbounded one-second retry of a step that cannot
@@ -72,10 +76,12 @@ pub(crate) async fn run(state: Arc<ServiceState>) {
     let mut active = HashSet::new();
     let mut workers = JoinSet::new();
     let wakes = RecoveryWakes::default();
+    let concurrency = Arc::new(Semaphore::new(MAX_CONCURRENT_RECOVERY_ATTEMPTS));
     let candidates = wait_for_candidates(&state, &wakes, RecoveryScan::Startup).await;
     spawn_candidates(
         &state,
         &wakes,
+        &concurrency,
         RecoveryScan::Startup,
         candidates,
         &mut active,
@@ -92,6 +98,7 @@ pub(crate) async fn run(state: Arc<ServiceState>) {
             spawn_candidates(
                 &state,
                 &wakes,
+                &concurrency,
                 RecoveryScan::Incomplete,
                 candidates,
                 &mut active,
@@ -106,6 +113,7 @@ pub(crate) async fn run(state: Arc<ServiceState>) {
                 spawn_candidates(
                     &state,
                     &wakes,
+                    &concurrency,
                     RecoveryScan::Incomplete,
                     candidates,
                     &mut active,
@@ -118,6 +126,7 @@ pub(crate) async fn run(state: Arc<ServiceState>) {
                 spawn_candidates(
                     &state,
                     &wakes,
+                    &concurrency,
                     RecoveryScan::Incomplete,
                     candidates,
                     &mut active,
@@ -134,6 +143,7 @@ pub(crate) async fn run(state: Arc<ServiceState>) {
                         spawn_candidates(
                             &state,
                             &wakes,
+                            &concurrency,
                             RecoveryScan::Incomplete,
                             candidates,
                             &mut active,
@@ -149,6 +159,7 @@ pub(crate) async fn run(state: Arc<ServiceState>) {
                         spawn_candidates(
                             &state,
                             &wakes,
+                            &concurrency,
                             RecoveryScan::Startup,
                             candidates,
                             &mut active,
@@ -603,6 +614,7 @@ async fn wait_for_candidates(
 fn spawn_candidates(
     state: &Arc<ServiceState>,
     wakes: &RecoveryWakes,
+    concurrency: &Arc<Semaphore>,
     scan: RecoveryScan,
     candidates: Vec<AgentIdV1>,
     active: &mut HashSet<String>,
@@ -615,10 +627,12 @@ fn spawn_candidates(
         }
         let worker_state = Arc::clone(state);
         let worker_wakes = wakes.subscribe();
+        let worker_concurrency = Arc::clone(concurrency);
         workers.spawn(async move {
             let started = Instant::now();
             recover_agent(
                 Arc::clone(&worker_state),
+                worker_concurrency,
                 scan,
                 agent_id.clone(),
                 worker_wakes,
@@ -632,6 +646,7 @@ fn spawn_candidates(
 
 async fn recover_agent(
     state: Arc<ServiceState>,
+    concurrency: Arc<Semaphore>,
     mut scan: RecoveryScan,
     agent_id: AgentIdV1,
     mut wakes: watch::Receiver<()>,
@@ -644,6 +659,9 @@ async fn recover_agent(
         }
 
         let outcome = AssertUnwindSafe(async {
+            let Ok(_permit) = concurrency.acquire().await else {
+                return Err(None);
+            };
             let agent_guard = state.agent_operations.acquire(&agent_id).await;
             if !state.is_mutation_authority() {
                 Err(None)

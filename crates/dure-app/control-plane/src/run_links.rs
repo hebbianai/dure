@@ -66,6 +66,8 @@ struct Known {
     index: BTreeMap<OperationIdV1, usize>,
     /// Listed Runs whose receipt names no parent.
     unlinked: BTreeSet<OperationIdV1>,
+    /// Last scanned `(count, max_updated_at_ms)` of succeeded spawn receipts.
+    watermark: Option<(i64, i64)>,
 }
 
 impl RunLinks {
@@ -78,6 +80,14 @@ impl RunLinks {
     /// Learns every parent-linked Run not yet known.
     pub(crate) async fn refresh(&self, state: &ServiceState) -> Result<(), BackendDispatchError> {
         let unavailable = |_| BackendDispatchError::from("run_links_unavailable");
+        let watermark = state
+            .store
+            .succeeded_agent_spawn_watermark()
+            .await
+            .map_err(unavailable)?;
+        if self.known().watermark == Some(watermark) {
+            return Ok(());
+        }
         let mut after = None;
         for _ in 0..MAX_LISTING_PAGES {
             let page = state
@@ -128,6 +138,7 @@ impl RunLinks {
             }
             after = page.last().cloned();
         }
+        self.known().watermark = Some(watermark);
         Ok(())
     }
 

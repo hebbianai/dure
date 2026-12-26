@@ -188,7 +188,7 @@ impl ActivityFeed {
     pub(crate) async fn open(
         state: &ServiceState,
     ) -> Result<(Self, Vec<AgentActivityV1>), BackendDispatchError> {
-        let notifications = state.agent_conversations.notifications();
+        let notifications = state.agent_conversations.state_notifications();
         let runtimes = Arc::clone(&state.agent_conversation_runtimes);
         Self::open_with(&state.store, runtimes, notifications, COALESCE).await
     }

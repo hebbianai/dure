@@ -195,7 +195,7 @@ impl LiveStates {
                 ChatFeed::open(
                     Arc::clone(&state.store),
                     Arc::clone(&state.agent_conversation_runtimes),
-                    state.agent_conversations.notifications(),
+                    state.agent_conversations.state_notifications(),
                     Some((Arc::clone(rows), Writer::Rows)),
                 ),
             ));

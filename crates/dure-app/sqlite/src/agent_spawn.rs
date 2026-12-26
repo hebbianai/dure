@@ -215,6 +215,21 @@ pub(crate) async fn list_receipts(
     finish_transaction(&mut connection, "list_agent_spawn_receipts", result).await
 }
 
+/// Lightweight change watermark for succeeded Run receipts, allowing periodic
+/// readers to skip scanning `receipt_json` when no succeeded Run was added or
+/// updated since the previous refresh.
+pub(crate) async fn succeeded_watermark(
+    pool: &SqlitePool,
+) -> Result<(i64, i64), DomainStoreErrorV1> {
+    sqlx::query_as::<_, (i64, i64)>(
+        "SELECT COUNT(*), COALESCE(MAX(updated_at_ms), 0) \
+         FROM agent_spawn_receipts WHERE state = 'succeeded'",
+    )
+    .fetch_one(pool)
+    .await
+    .map_err(|error| map_sqlx("read_agent_spawn_watermark", error))
+}
+
 /// Succeeded Runs that recorded who started them, in operation order: the
 /// agent Session or Agent here, or an agent of a computer that uses this
 /// backend. The parent link is part of the Run's immutable request.

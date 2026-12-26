@@ -273,6 +273,12 @@ impl SqliteDomainStore {
         agent_spawn::list_receipts(&self.pool, after, listing).await
     }
 
+    /// Change watermark `(count, max_updated_at_ms)` for succeeded Runs so
+    /// periodic link refreshers can skip scanning `receipt_json` when idle.
+    pub async fn succeeded_agent_spawn_watermark(&self) -> Result<(i64, i64), DomainStoreErrorV1> {
+        agent_spawn::succeeded_watermark(&self.pool).await
+    }
+
     /// Succeeded Runs with a recorded parent Session or parent Agent, paged
     /// by operation ID.
     pub async fn parent_linked_agent_spawn_operations(
@@ -285,6 +291,15 @@ impl SqliteDomainStore {
 
     pub fn database_path(&self) -> &Path {
         &self.path
+    }
+
+    /// Runs SQLite's incremental query planner statistics refresh.
+    pub async fn optimize(&self) -> Result<(), DomainStoreErrorV1> {
+        sqlx::query("PRAGMA optimize")
+            .execute(&self.pool)
+            .await
+            .map_err(|error| error::map_sqlx("optimize_store", error))?;
+        Ok(())
     }
 
     /// Takes `trim` one short batch further.

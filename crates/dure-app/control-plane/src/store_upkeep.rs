@@ -49,6 +49,7 @@ impl StoreUpkeep {
             {
                 Ok(WriteReceiptTrimStep::More) => tokio::time::sleep(BATCH_REST).await,
                 Ok(WriteReceiptTrimStep::Done) => {
+                    let _ = state.store.optimize().await;
                     self.trim = WriteReceiptTrim::default();
                     self.trimmed_at = Some(Instant::now());
                     return;

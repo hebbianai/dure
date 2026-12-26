@@ -3905,10 +3905,9 @@ pub(crate) async fn latest_turn_boundary_on(
         "SELECT timeline_epoch, sequence, item_id, turn_id, client_message_id, \
          provider_message_id, body_json, created_at_ms FROM agent_timeline_rows \
          WHERE interaction_session_id = ?1 AND timeline_epoch = ?2 \
-         AND ((json_extract(body_json, '$.type') = 'message' \
-               AND json_extract(body_json, '$.role') = 'user') \
-           OR (json_extract(body_json, '$.type') = 'lifecycle' \
-               AND json_extract(body_json, '$.state') IN \
+         AND ((body_type = 'message' AND json_extract(body_json, '$.role') = 'user') \
+           OR (body_type = 'lifecycle' \
+               AND lifecycle_state IN \
                  ('turn_started', 'turn_completed', 'turn_failed', 'turn_canceled'))) \
          ORDER BY sequence DESC LIMIT 1",
     )
@@ -3929,16 +3928,15 @@ pub(crate) async fn only_unwritten_turns_after_on(
     item_id: &AgentTimelineItemIdV1,
 ) -> Result<bool, DomainStoreErrorV1> {
     sqlx::query_scalar::<_, Option<bool>>(
-        "SELECT MIN(COALESCE(json_extract(body_json, '$.state') \
+        "SELECT MIN(COALESCE(lifecycle_state \
              IN ('turn_started', 'turn_completed'), 0)) \
          FROM agent_timeline_rows \
          WHERE interaction_session_id = ?1 AND timeline_epoch = ?2 \
          AND sequence > (SELECT sequence FROM agent_timeline_rows \
              WHERE interaction_session_id = ?1 AND timeline_epoch = ?2 AND item_id = ?3) \
-         AND ((json_extract(body_json, '$.type') = 'message' \
-               AND json_extract(body_json, '$.role') = 'user') \
-           OR (json_extract(body_json, '$.type') = 'lifecycle' \
-               AND json_extract(body_json, '$.state') IN \
+         AND ((body_type = 'message' AND json_extract(body_json, '$.role') = 'user') \
+           OR (body_type = 'lifecycle' \
+               AND lifecycle_state IN \
                  ('turn_started', 'turn_completed', 'turn_failed', 'turn_canceled')))",
     )
     .bind(binding.interaction_session_id.as_str())

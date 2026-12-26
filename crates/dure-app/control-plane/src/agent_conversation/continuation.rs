@@ -333,7 +333,7 @@ async fn fail_goal(state: &ServiceState, agent_id: &AgentIdV1, revision: u64, co
 
 async fn run_inner(state: Arc<ServiceState>) -> Result<(), &'static str> {
     state.wait_for_mutation_authority().await;
-    let mut notifications = state.agent_conversations.notifications();
+    let mut notifications = state.agent_conversations.state_notifications();
     // Native terminal failures live in their Hosts, not in conversation
     // notifications; recovery's reader of the Host pass wakes the same owner
     // for them. The phone hub's watch reads the same pass for its alerts,
