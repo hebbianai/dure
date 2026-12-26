@@ -5785,8 +5785,8 @@ describe("페어링한 컴퓨터", () => {
       expect(new Set(tried)).toEqual(new Set(["terminal-this-laptop"]));
       arrow().click();
       await settle();
-      expect(tried.at(-1)).toBe("new-terminal-this-laptop");
-      expect(root.querySelector(".terminal")).not.toBeNull();
+      expect(tried.pop()).toBe("new-terminal-this-laptop");
+      expect(root.querySelector('.session__view[data-view="terminal"]')).not.toBeNull();
     });
 
     it("keeps the header's Chat destination returning to Work", async () => {
