@@ -17,7 +17,7 @@ use tokio::sync::{Mutex, oneshot};
 use tokio::time::timeout;
 
 use crate::agent_conversation::{
-    AgentConversationService, AgentProviderCommandErrorV1 as CommandError,
+    Admission, AgentConversationService, AgentProviderCommandErrorV1 as CommandError,
     AgentProviderCommandFuture, AgentProviderCommands,
 };
 use crate::provider_timeline_journal::{ProviderTimelineJournal, digest, now_ms, protocol_error};
@@ -94,6 +94,22 @@ struct Running {
     turn: AgentTimelineActiveTurnV1,
     child: Child,
     interrupted: bool,
+    journal: Arc<Journal>,
+}
+
+#[derive(Default)]
+struct Clients {
+    running: Option<Running>,
+    probe: Option<Running>,
+    checked: Option<(std::time::SystemTime, u64)>,
+}
+
+impl Clients {
+    fn take(&mut self, turn: &AgentTimelineActiveTurnV1) -> Option<Running> {
+        self.probe
+            .take_if(|probe| probe.turn == *turn)
+            .or_else(|| self.running.take_if(|running| running.turn == *turn))
+    }
 }
 
 pub(super) struct CodexCloud {
@@ -103,7 +119,8 @@ pub(super) struct CodexCloud {
     environment_id: Option<String>,
     first_message: AgentClientMessageIdV1,
     service: Arc<AgentConversationService<SqliteDomainStore>>,
-    active: Arc<Mutex<Option<Running>>>,
+    active: Arc<Mutex<Clients>>,
+    admission: Arc<Admission>,
 }
 
 impl CodexCloud {
@@ -123,6 +140,7 @@ impl CodexCloud {
             first_message,
             service,
             active: Arc::default(),
+            admission: Arc::default(),
         }
     }
 
@@ -130,6 +148,7 @@ impl CodexCloud {
         &self,
         binding: &AgentInteractionBindingV1,
         intent: &AgentStartTurnIntentV1,
+        clients: &mut Clients,
     ) -> Result<Command, CommandError> {
         // Recheck the exact generation at every exec, without running local
         // profile setup or installing the desktop's hooks in this login. A
@@ -170,7 +189,15 @@ impl CodexCloud {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        check(&self.program).await?;
+        // One exec per retry. Recheck the version if the CLI changes or
+        // disappears between attempts, preserving its specific diagnostic.
+        let version = std::fs::metadata(&self.program)
+            .ok()
+            .and_then(|file| Some((file.modified().ok()?, file.len())));
+        if version.is_none() || version != clients.checked {
+            check(&self.program).await?;
+            clients.checked = version;
+        }
         Ok(command)
     }
 
@@ -179,17 +206,30 @@ impl CodexCloud {
         binding: &AgentInteractionBindingV1,
         intent: &AgentStartTurnIntentV1,
     ) -> Result<Value, CommandError> {
+        self.launch(binding, intent, None).await
+    }
+
+    async fn launch(
+        &self,
+        binding: &AgentInteractionBindingV1,
+        intent: &AgentStartTurnIntentV1,
+        committed: Option<oneshot::Receiver<()>>,
+    ) -> Result<Value, CommandError> {
         let mut slot = self.active.lock().await;
-        if slot.is_some() {
+        let probing = slot.running.is_some();
+        if slot.probe.is_some() || (probing && committed.is_none()) {
             return Err(protocol_error("A cloud turn is already running."));
         }
-        let journal = Journal::new(self.service.clone(), binding).await?;
+        let journal = match &slot.running {
+            Some(old) => old.journal.clone(),
+            None => Arc::new(Journal::new(self.service.clone(), binding).await?),
+        };
         let turn = AgentTimelineActiveTurnV1 {
             turn_id: intent.turn_id.clone(),
             client_message_id: intent.client_message_id.clone(),
         };
-        let mut command = match self.command(binding, intent).await {
-            Err(error) if error.code.starts_with("cloud_") => {
+        let mut command = match self.command(binding, intent, &mut slot).await {
+            Err(error) if committed.is_none() && error.code.starts_with("cloud_") => {
                 // No exec stream will report a missing thread or unusable CLI.
                 let failure = Failure {
                     reason: AgentTurnFailureReasonV1::ProviderError,
@@ -216,11 +256,17 @@ impl CodexCloud {
             .stderr
             .take()
             .ok_or_else(|| protocol_error("No Codex diagnostics pipe."))?;
-        *slot = Some(Running {
+        let client = Some(Running {
             turn: turn.clone(),
             child,
             interrupted: false,
+            journal: journal.clone(),
         });
+        if probing {
+            slot.probe = client;
+        } else {
+            slot.running = client;
+        }
         drop(slot);
         let active = self.active.clone();
         let input = intent.input.clone();
@@ -230,20 +276,33 @@ impl CodexCloud {
             journal,
             thread: binding.provider_conversation_ref.clone(),
             ack: Some(ack),
+            active: active.clone(),
+            admission: self.admission.clone(),
+            committed,
         };
         tokio::spawn(async move {
+            let activity = stream.admission.clone();
+            let id = stream.turn.clone();
             let diagnostics = tokio::spawn(async move {
                 let mut errors = Vec::new();
-                let mut reader = BufReader::new(stderr);
-                let _ = (&mut reader).take(8192).read_to_end(&mut errors).await;
-                let _ = tokio::io::copy(&mut reader, &mut tokio::io::sink()).await;
+                let mut stderr = stderr;
+                let mut buf = [0; 4096];
+                while let Ok(n) = stderr.read(&mut buf).await {
+                    if n == 0 {
+                        break;
+                    }
+                    activity.output(&id);
+                    errors.extend_from_slice(&buf[..n.min(8192 - errors.len())]);
+                }
                 errors
             });
             let write = tokio::spawn(async move { stdin.write_all(input.as_bytes()).await });
             let result = stream.read(stdout).await;
-            let Some(mut running) = active.lock().await.take() else {
-                return;
+            let mut clients = active.lock().await;
+            let Some(mut running) = clients.take(&stream.turn) else {
+                return; // A confirmed resume already closed this client.
             };
+            stream.admission.ended(&stream.turn);
             let status = match timeout(Duration::from_secs(3), running.child.wait()).await {
                 Ok(Ok(status)) => format!("Codex CLI ended with {status}."),
                 Ok(Err(_)) => "The exit status of Codex CLI is unavailable.".into(),
@@ -286,7 +345,13 @@ impl CodexCloud {
         request: Option<&AgentInterruptTurnRequestV1>,
     ) -> Result<(), CommandError> {
         let mut slot = self.active.lock().await;
-        let Some(running) = slot.as_mut() else {
+        if request.is_none()
+            && let Some(probe) = slot.probe.as_mut()
+        {
+            probe.interrupted = true;
+            let _ = probe.child.start_kill();
+        }
+        let Some(running) = slot.running.as_mut() else {
             return if request.is_none() {
                 Ok(())
             } else {
@@ -325,19 +390,22 @@ enum End {
 }
 
 struct Turn {
-    journal: Journal,
+    journal: Arc<Journal>,
+    active: Arc<Mutex<Clients>>,
+    admission: Arc<Admission>,
+    committed: Option<oneshot::Receiver<()>>,
     turn: AgentTimelineActiveTurnV1,
     thread: Option<String>,
     ack: Option<Acknowledgment>,
 }
 
-async fn append<const N: usize>(
+async fn append(
     journal: &Journal,
     turn: &AgentTimelineActiveTurnV1,
-    bodies: [AgentTimelineItemBodyV1; N],
+    bodies: impl IntoIterator<Item = AgentTimelineItemBodyV1>,
 ) -> Result<(), CommandError> {
     let sequence = journal.sequence().await;
-    let mut items = Vec::with_capacity(N);
+    let mut items = Vec::new();
     for (index, body) in bodies.into_iter().enumerate() {
         let key = format!("cloud-{}-{sequence}-{index}", turn.turn_id);
         items.push(AgentTimelineItemDraftV1 {
@@ -358,6 +426,7 @@ async fn append<const N: usize>(
 pub(super) async fn lost_client(
     journal: &Journal,
     turn: &AgentTimelineActiveTurnV1,
+    input: Option<AgentTimelineItemBodyV1>,
     cause: &str,
     resumable: bool,
 ) -> Result<(), CommandError> {
@@ -367,7 +436,7 @@ pub(super) async fn lost_client(
     append(
         journal,
         turn,
-        [
+        input.into_iter().chain([
             AgentTimelineItemBodyV1::Lifecycle {
                 state: AgentTimelineLifecycleStateV1::SessionExited,
                 detail: Some(detail),
@@ -376,7 +445,7 @@ pub(super) async fn lost_client(
                 state: AgentTimelineLifecycleStateV1::SessionReady,
                 detail: None,
             },
-        ],
+        ]),
     )
     .await
 }
@@ -387,6 +456,10 @@ impl Failure {
         journal: &Journal,
         turn: &AgentTimelineActiveTurnV1,
     ) -> Result<(), CommandError> {
+        append(journal, turn, self.rows()).await
+    }
+
+    fn rows(&self) -> Vec<AgentTimelineItemBodyV1> {
         let boundary = TurnBoundary::Failed(self.reason).body();
         let code = match self.error.code.as_str() {
             // Local providers use the bare limit codes for their own words.
@@ -394,20 +467,15 @@ impl Failure {
             "rate_limit" => "cloud_rate_limit",
             code if code.starts_with("cloud_") => code,
             // Internal errors before acknowledgment can carry private paths.
-            _ => return append(journal, turn, [boundary]).await,
+            _ => return vec![boundary],
         };
-        append(
-            journal,
-            turn,
-            [
-                AgentTimelineItemBodyV1::Error {
-                    code: code.into(),
-                    message: self.error.detail.clone(),
-                },
-                boundary,
-            ],
-        )
-        .await
+        vec![
+            AgentTimelineItemBodyV1::Error {
+                code: code.into(),
+                message: self.error.detail.clone(),
+            },
+            boundary,
+        ]
     }
 }
 
@@ -420,7 +488,14 @@ impl Turn {
     }
 
     async fn lost_client(&self, reason: &str) -> Result<(), CommandError> {
-        lost_client(&self.journal, &self.turn, reason, self.thread.is_some()).await
+        lost_client(
+            &self.journal,
+            &self.turn,
+            None,
+            reason,
+            self.thread.is_some(),
+        )
+        .await
     }
 
     async fn finish(
@@ -430,7 +505,8 @@ impl Turn {
         stderr: &[u8],
         status: &str,
     ) -> Result<(), CommandError> {
-        let diagnostic = || Failure::from_message(&String::from_utf8_lossy(stderr));
+        let before_start = self.ack.is_some() && self.thread.is_some();
+        let diagnostic = || Failure::from_message(&String::from_utf8_lossy(stderr), before_start);
         let failure = match end {
             End::Completed => return self.append([TurnBoundary::Completed.body()]).await,
             _ if interrupted => return self.append([TurnBoundary::Canceled.body()]).await,
@@ -448,7 +524,11 @@ impl Turn {
                 return self.lost_client(&reason).await;
             }
         };
-        let result = failure.record(&self.journal, &self.turn).await;
+        let result = if self.committed.is_some() || failure.error.code == "cloud_thread_busy" {
+            Ok(())
+        } else {
+            failure.record(&self.journal, &self.turn).await
+        };
         if let Some(ack) = self.ack.take() {
             let _ = ack.send(Err(failure.error));
         }
@@ -465,6 +545,7 @@ impl Turn {
 
     async fn read(&mut self, stdout: tokio::process::ChildStdout) -> Result<End, CommandError> {
         let mut reported = None;
+        let mut links = Vec::new();
         let mut lines = BufReader::new(stdout).lines();
         while let Some(line) = lines
             .next_line()
@@ -473,10 +554,15 @@ impl Turn {
         {
             let value: Value = serde_json::from_str(&line)
                 .map_err(|_| protocol_error("Invalid Codex JSON event."))?;
-            let event = events::event(&value);
+            self.admission.output(&self.turn);
+            let event = events::event(&value, self.ack.is_some() && self.thread.is_some());
             if !matches!(event, Some(Event::Failed(_) | Event::Error(_))) {
                 for link in events::links(&value) {
-                    self.message(link).await?;
+                    if self.committed.is_some() {
+                        links.push(link);
+                    } else {
+                        self.message(link).await?;
+                    }
                 }
             }
             match event {
@@ -502,10 +588,31 @@ impl Turn {
                     if self.thread.is_none() {
                         return Err(Failure::lost_thread().error);
                     }
-                    // The store already appended TurnStarted with the user input.
-                    // Only the provider acknowledgment remains outstanding.
-                    if let Some(ack) = self.ack.take() {
-                        let _ = ack.send(Ok(json!({"started":true})));
+                    if self.ack.is_some() {
+                        let mut clients = self.active.lock().await;
+                        if let Some(probe) = clients.probe.take_if(|p| p.turn == self.turn)
+                            && let Some(mut old) = clients.running.replace(probe)
+                        {
+                            let _ = old.child.start_kill();
+                            let status = old.child.wait().await.map_or_else(
+                                |_| "The exit status of Codex CLI is unavailable.".into(),
+                                |status| format!("Codex CLI ended with {status}."),
+                            );
+                            lost_client(&self.journal, &old.turn, None, &status, true).await?;
+                        }
+                        self.admission.started(self.turn.clone());
+                        drop(clients);
+                        if let Some(ack) = self.ack.take() {
+                            let _ = ack.send(Ok(json!({"started":true})));
+                        }
+                        if let Some(committed) = self.committed.take() {
+                            committed.await.map_err(|_| {
+                                CommandError::new("store_failed", "Turn not recorded.")
+                            })?;
+                        }
+                        for link in links.drain(..) {
+                            self.message(link).await?;
+                        }
                     }
                 }
                 Some(Event::Commentary(text)) => {
@@ -539,6 +646,33 @@ impl AgentProviderCommands for CodexCloud {
         intent: &'a AgentStartTurnIntentV1,
     ) -> AgentProviderCommandFuture<'a> {
         Box::pin(self.start(binding, intent))
+    }
+
+    fn admission(&self, id: Option<&AgentClientMessageIdV1>) -> Option<&Admission> {
+        (id != Some(&self.first_message)).then_some(&self.admission)
+    }
+
+    fn start_reserved<'a>(
+        &'a self,
+        binding: &'a AgentInteractionBindingV1,
+        intent: &'a AgentStartTurnIntentV1,
+        committed: oneshot::Receiver<()>,
+    ) -> AgentProviderCommandFuture<'a> {
+        Box::pin(self.launch(binding, intent, Some(committed)))
+    }
+
+    fn refusal_rows(&self, error: &CommandError) -> Vec<AgentTimelineItemBodyV1> {
+        let reason = match error.code.as_str() {
+            "usage_limit" => AgentTurnFailureReasonV1::UsageLimit,
+            "rate_limit" => AgentTurnFailureReasonV1::RateLimit,
+            "cloud_sign_in" => AgentTurnFailureReasonV1::AuthenticationFailed,
+            _ => AgentTurnFailureReasonV1::ProviderError,
+        };
+        Failure {
+            reason,
+            error: error.clone(),
+        }
+        .rows()
     }
 
     fn stop_client(&self) -> AgentProviderCommandFuture<'_> {

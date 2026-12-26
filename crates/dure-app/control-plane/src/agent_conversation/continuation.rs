@@ -246,7 +246,23 @@ pub(crate) async fn advance(
         .map_err(|_| Stalled::owed("agent_queue_store_failed"))?
     {
         return match state.agent_conversations.start_queued_turn(&binding).await {
-            Ok(_) => Ok(wake_at_ms),
+            Ok(None) => {
+                let delay = state
+                    .agent_conversation_runtimes
+                    .resolve(&binding)
+                    .ok()
+                    .and_then(|p| p.admission(None).and_then(super::Admission::delay));
+                match delay {
+                    Some(delay) => {
+                        let at = clock()
+                            .map_err(Stalled::owed)?
+                            .saturating_add(delay.as_millis() as i64 + 1);
+                        Ok(Some(wake_at_ms.map_or(at, |wake| wake.min(at))))
+                    }
+                    None => Ok(wake_at_ms),
+                }
+            }
+            Ok(_) | Err(AgentConversationApiErrorV1::NotFound) => Ok(wake_at_ms),
             // No provider takes the input and no effect was claimed. Runtime
             // recovery relaunches the conversation, or wakes it from
             // hibernation. Its completion, or the

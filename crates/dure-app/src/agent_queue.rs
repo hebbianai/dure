@@ -254,6 +254,23 @@ pub trait AgentQueuedTurnStore: Send + Sync {
         session: &'a AgentInteractionSessionIdV1,
         runtime: &'a AgentProviderRuntimeFenceV1,
         dispatched_at_ms: i64,
+    ) -> DomainStoreFuture<'a, Option<AgentTurnEffectReceiptV1>> {
+        self.prepare_queued_agent_turn_with_admission(
+            session,
+            runtime,
+            dispatched_at_ms,
+            false,
+            None,
+        )
+    }
+
+    fn prepare_queued_agent_turn_with_admission<'a>(
+        &'a self,
+        session: &'a AgentInteractionSessionIdV1,
+        runtime: &'a AgentProviderRuntimeFenceV1,
+        dispatched_at_ms: i64,
+        defer: bool,
+        quiet: Option<&'a crate::AgentTimelineActiveTurnV1>,
     ) -> DomainStoreFuture<'a, Option<AgentTurnEffectReceiptV1>>;
 
     /// Claims the oldest queued person input that can join the running turn.

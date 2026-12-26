@@ -141,6 +141,77 @@ fn requeued(intent: &AgentStartTurnIntentV1) -> Result<AgentStartTurnIntentV1, D
     })
 }
 
+/// A definite refusal moves the input to its second ID once, in the
+/// transaction completing the attempt. Further refusals release only the
+/// provisional claim. No turn or user row has been published for it.
+pub(crate) async fn requeue_busy_on(
+    connection: &mut SqliteConnection,
+    binding: &AgentInteractionBindingV1,
+    effect: &AgentTurnEffectReceiptV1,
+    at_ms: i64,
+) -> Result<bool, DomainStoreErrorV1> {
+    let intent = &effect.intent;
+    let session = &intent.interaction_session_id;
+    let id = &intent.client_message_id;
+    let existing = receipt_on(connection, session, id).await?;
+    if existing.is_some() && dure_app::refused_steer_original_id(id.as_str()).is_some() {
+        sqlx::query(
+            "DELETE FROM agent_turn_effects WHERE interaction_session_id = ?1 \
+             AND client_message_id = ?2 AND state = 'prepared'",
+        )
+        .bind(session.as_str())
+        .bind(id.as_str())
+        .execute(&mut *connection)
+        .await
+        .map_err(|error| map_sqlx("release_busy_input", error))?;
+        crate::agent_queue::set_reserved_on(connection, intent, false).await?;
+        return Ok(true);
+    }
+    let queued = requeued(intent)?;
+    let place = queue_place_on(connection, session, id)
+        .await?
+        .unwrap_or(effect.timeline_cursor.sequence.max(1));
+    let body = crate::agent_queue::confirm_dispatch_on(connection, binding, intent, at_ms).await?;
+    queue_at_on(connection, binding, &queued, place, at_ms).await?;
+    copy_origin_on(connection, intent, &queued).await?;
+    if let AgentTimelineItemBodyV1::Notice { notice, .. } = body {
+        keep_notice_on(connection, id, &queued, &notice, at_ms).await?;
+        if notice.kind == AgentNoticeKindV1::ChildResults {
+            crate::remote_message_notices::put_on(
+                connection,
+                session,
+                &queued.client_message_id,
+                &notice,
+            )
+            .await?;
+        }
+    }
+    Ok(false)
+}
+
+async fn copy_origin_on(
+    connection: &mut SqliteConnection,
+    intent: &AgentStartTurnIntentV1,
+    queued: &AgentStartTurnIntentV1,
+) -> Result<(), DomainStoreErrorV1> {
+    let person: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM agent_person_inputs \
+         WHERE interaction_session_id = ?1 AND client_message_id = ?2)",
+    )
+    .bind(intent.interaction_session_id.as_str())
+    .bind(intent.client_message_id.as_str())
+    .fetch_one(&mut *connection)
+    .await
+    .map_err(|error| map_sqlx("read_queued_input_origin", error))?;
+    crate::agent_person_inputs::record_on(
+        connection,
+        queued,
+        person.then_some(AgentInputOriginV1::Person),
+    )
+    .await?;
+    Ok(())
+}
+
 /// Finishes a refused drain in the effect-completion transaction. A crash
 /// cannot leave input dispatched but with nowhere to retry it.
 pub(crate) async fn requeue_refused_on(
@@ -200,21 +271,7 @@ pub(crate) async fn requeue_refused_on(
         at_ms,
     )
     .await?;
-    let person: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM agent_person_inputs \
-         WHERE interaction_session_id = ?1 AND client_message_id = ?2)",
-    )
-    .bind(intent.interaction_session_id.as_str())
-    .bind(intent.client_message_id.as_str())
-    .fetch_one(&mut *connection)
-    .await
-    .map_err(|error| map_sqlx("read_queued_input_origin", error))?;
-    crate::agent_person_inputs::record_on(
-        connection,
-        &queued,
-        person.then_some(AgentInputOriginV1::Person),
-    )
-    .await?;
+    copy_origin_on(connection, intent, &queued).await?;
     let body: String = sqlx::query_scalar(
         "SELECT body_json FROM agent_timeline_rows \
          WHERE interaction_session_id = ?1 AND timeline_epoch = ?2 AND sequence = ?3",
@@ -425,7 +482,19 @@ async fn again_on(
     {
         return Ok(None);
     }
-    let place: Option<i64> = sqlx::query_scalar(
+    let place = queue_place_on(connection, session, message).await?;
+    Ok(Some((
+        queued,
+        place.unwrap_or(effect.timeline_cursor.sequence),
+    )))
+}
+
+async fn queue_place_on(
+    connection: &mut SqliteConnection,
+    session: &AgentInteractionSessionIdV1,
+    message: &AgentClientMessageIdV1,
+) -> Result<Option<i64>, DomainStoreErrorV1> {
+    sqlx::query_scalar(
         "SELECT queued_sequence FROM agent_queued_turns \
          WHERE interaction_session_id = ?1 AND client_message_id = ?2",
     )
@@ -433,9 +502,5 @@ async fn again_on(
     .bind(message.as_str())
     .fetch_optional(&mut *connection)
     .await
-    .map_err(|error| map_sqlx("read_unread_message", error))?;
-    Ok(Some((
-        queued,
-        place.unwrap_or(effect.timeline_cursor.sequence),
-    )))
+    .map_err(|error| map_sqlx("read_unread_message", error))
 }

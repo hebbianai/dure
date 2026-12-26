@@ -14,8 +14,8 @@ use crate::SqliteDomainStore;
 use crate::agent_runtime_transition::{active_transition_on, selection_on};
 use crate::agent_timeline::{
     active_turn_for_session, append_item_on, binding_for_agent_on, binding_on, pending_for_runtime,
-    provider_process_ended_on, record_turn_intent_on, record_turn_intent_with_body_on,
-    required_binding, timeline_cursor_on, turn_effect_on, validate_current_runtime,
+    provider_process_ended_on, required_binding, timeline_cursor_on, turn_effect_on,
+    validate_current_runtime,
 };
 use crate::error::{corrupt_identifier, map_sqlx, serialization};
 
@@ -110,6 +110,69 @@ impl SqliteDomainStore {
         .fetch_one(&self.pool)
         .await
         .map_err(|error| map_sqlx("read_agent_input_withdrawal", error))
+    }
+
+    /// The same snapshot as a tail read when reattaching a per-turn client.
+    /// A crash can leave just a prepared effect, with no confirmed start to
+    /// find in the timeline. Report its words with the loss of contact once.
+    pub async fn interrupted_turn(
+        &self,
+        binding: &AgentInteractionBindingV1,
+    ) -> Result<
+        Option<(
+            dure_app::AgentTimelineActiveTurnV1,
+            Option<AgentTimelineItemBodyV1>,
+        )>,
+        DomainStoreErrorV1,
+    > {
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(|e| map_sqlx("read_interrupted_turn", e))?;
+        let session = &binding.interaction_session_id;
+        let binding = validate_current_runtime(&mut tx, session, &binding.runtime).await?;
+        let pending: Option<String> = sqlx::query_scalar(
+            "SELECT intent_json FROM agent_turn_effects AS effect \
+             WHERE interaction_session_id = ?1 AND runtime_generation = ?2 AND provider_epoch = ?3 \
+               AND state = 'prepared' AND NOT EXISTS (SELECT 1 FROM agent_timeline_rows AS row \
+                 WHERE row.interaction_session_id = ?1 AND row.timeline_epoch = ?4 \
+                   AND row.sequence >= effect.timeline_sequence AND row.client_message_id = effect.client_message_id \
+                   AND row.body_type IN ('message', 'notice', 'goal_continuation')) LIMIT 1",
+        )
+        .bind(session.as_str())
+        .bind(&binding.runtime.runtime_generation)
+        .bind(&binding.runtime.provider_epoch)
+        .bind(binding.timeline_epoch.as_str())
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|e| map_sqlx("read_interrupted_turn",e))?;
+        let result = if let Some(json) = pending {
+            let intent: AgentStartTurnIntentV1 =
+                serde_json::from_str(&json).map_err(|e| serialization("interrupted turn", e))?;
+            let notice = crate::remote_message_notices::notice_on(
+                &mut tx,
+                session,
+                &intent.client_message_id,
+            )
+            .await?;
+            let body = input_body(notice, intent.input);
+            Some((
+                dure_app::AgentTimelineActiveTurnV1 {
+                    turn_id: intent.turn_id,
+                    client_message_id: intent.client_message_id,
+                },
+                Some(body),
+            ))
+        } else {
+            active_turn_for_session(&mut tx, &binding)
+                .await?
+                .map(|turn| (turn, None))
+        };
+        tx.commit()
+            .await
+            .map_err(|e| map_sqlx("read_interrupted_turn", e))?;
+        Ok(result)
     }
 
     /// The effect behind an input, including one taken from the queue.
@@ -472,6 +535,64 @@ async fn record_on(
     Ok(receipt)
 }
 
+/// During admission, keep the queue position and notice. Further refusals
+/// restore this same receipt without appending a pair of rows on every try.
+pub(crate) async fn set_reserved_on(
+    connection: &mut SqliteConnection,
+    intent: &AgentStartTurnIntentV1,
+    reserved: bool,
+) -> Result<(), DomainStoreErrorV1> {
+    sqlx::query(
+        "UPDATE agent_queued_turns SET record_json = json_set(record_json, '$.state', ?3) \
+        WHERE interaction_session_id = ?1 AND client_message_id = ?2",
+    )
+    .bind(intent.interaction_session_id.as_str())
+    .bind(intent.client_message_id.as_str())
+    .bind(if reserved { "dispatched" } else { "queued" })
+    .execute(connection)
+    .await
+    .map_err(|error| map_sqlx("reserve_queued_turn", error))?;
+    Ok(())
+}
+
+pub(crate) async fn confirm_dispatch_on(
+    connection: &mut SqliteConnection,
+    binding: &AgentInteractionBindingV1,
+    intent: &AgentStartTurnIntentV1,
+    at_ms: i64,
+) -> Result<AgentTimelineItemBodyV1, DomainStoreErrorV1> {
+    let session = &intent.interaction_session_id;
+    let id = &intent.client_message_id;
+    let notice = if let Some(queued) = receipt_on(connection, session, id).await? {
+        let notice = crate::remote_message_notices::notice_on(connection, session, id).await?;
+        record_state_on(
+            connection,
+            binding,
+            &queued.intent,
+            AgentQueuedTurnStateV1::Dispatched,
+            at_ms,
+        )
+        .await?;
+        notice
+    } else {
+        None
+    };
+    Ok(input_body(notice, intent.input.clone()))
+}
+
+fn input_body(
+    notice: Option<dure_app::AgentNoticeV1>,
+    markdown: String,
+) -> AgentTimelineItemBodyV1 {
+    match notice.filter(|n| n.kind != AgentNoticeKindV1::Unknown) {
+        Some(notice) => AgentTimelineItemBodyV1::Notice { notice, markdown },
+        None => AgentTimelineItemBodyV1::Message {
+            role: dure_app::AgentTimelineMessageRoleV1::User,
+            markdown,
+        },
+    }
+}
+
 impl AgentQueuedTurnStore for SqliteDomainStore {
     fn prepare_queued_agent_steer<'a>(
         &'a self,
@@ -499,6 +620,23 @@ impl AgentQueuedTurnStore for SqliteDomainStore {
                 .await
                 .map_err(|error| map_sqlx("inspect_agent_input", error))?;
             required_binding(&mut tx, session).await?;
+            let mut effect = turn_effect_on(&mut tx, session, message).await?;
+            // A refused start keeps its first ID as a receipt. All senders
+            // follow the one waiting copy, including on replay or withdrawal.
+            let fallback;
+            let message = if effect.as_ref().is_some_and(|r| {
+                r.provider_receipt
+                    .as_ref()
+                    .is_some_and(|v| v["errorCode"] == "cloud_thread_busy")
+            }) {
+                fallback =
+                    AgentClientMessageIdV1::new(dure_app::refused_steer_queue_id(message.as_str()))
+                        .map_err(|error| corrupt_identifier("busy input", error))?;
+                effect = turn_effect_on(&mut tx, session, &fallback).await?;
+                &fallback
+            } else {
+                message
+            };
             let receipt = if let Some(mut receipt) = receipt_on(&mut tx, session, message).await? {
                 // Dure's notice that waits says what waits in it now.
                 if receipt.state == AgentQueuedTurnStateV1::Queued {
@@ -506,19 +644,41 @@ impl AgentQueuedTurnStore for SqliteDomainStore {
                         crate::child_result_notices::as_it_reads_on(&mut tx, receipt.intent)
                             .await?;
                 } else if receipt.state == AgentQueuedTurnStateV1::Dispatched
-                    && let Some(effect) = turn_effect_on(&mut tx, session, message).await?
-                    && effect.state == dure_app::AgentTurnEffectStateV1::Accepted
+                    && let Some(effect) = effect
                 {
-                    // A queued steer joins an existing turn. Only inspection
-                    // follows its confirmed turn. Keep the stored admission
-                    // intact for retries under the original idempotency key.
-                    receipt.intent.turn_id = effect.intent.turn_id;
+                    // A reserved input still points at its queue row. The
+                    // provider may have taken it before the backend stopped.
+                    if matches!(
+                        effect.state,
+                        dure_app::AgentTurnEffectStateV1::Prepared
+                            | dure_app::AgentTurnEffectStateV1::Uncertain
+                    ) && sqlx::query_scalar::<_, bool>(
+                        "SELECT EXISTS(SELECT 1 FROM agent_timeline_rows \
+                         WHERE interaction_session_id = ?1 AND timeline_epoch = ?2 \
+                           AND sequence = ?3 AND json_extract(body_json, '$.state') = 'queued')",
+                    )
+                    .bind(session.as_str())
+                    .bind(receipt.timeline_cursor.epoch.as_str())
+                    .bind(receipt.timeline_cursor.sequence)
+                    .fetch_one(&mut *tx)
+                    .await
+                    .map_err(|error| map_sqlx("inspect_agent_input", error))?
+                    {
+                        tx.commit()
+                            .await
+                            .map_err(|error| map_sqlx("inspect_agent_input", error))?;
+                        return Ok(Some(AgentInputReceiptV1::Turn { receipt: effect }));
+                    }
+                    if effect.state == dure_app::AgentTurnEffectStateV1::Accepted {
+                        // A queued steer joins an existing turn. Only inspection
+                        // follows its confirmed turn. Keep the stored admission
+                        // intact for retries under the original idempotency key.
+                        receipt.intent.turn_id = effect.intent.turn_id;
+                    }
                 }
                 Some(AgentInputReceiptV1::Queued { receipt })
             } else {
-                turn_effect_on(&mut tx, session, message)
-                    .await?
-                    .map(|receipt| AgentInputReceiptV1::Turn { receipt })
+                effect.map(|receipt| AgentInputReceiptV1::Turn { receipt })
             };
             tx.commit()
                 .await
@@ -726,11 +886,13 @@ impl AgentQueuedTurnStore for SqliteDomainStore {
         })
     }
 
-    fn prepare_queued_agent_turn<'a>(
+    fn prepare_queued_agent_turn_with_admission<'a>(
         &'a self,
         session: &'a AgentInteractionSessionIdV1,
         runtime: &'a AgentProviderRuntimeFenceV1,
         dispatched_at_ms: i64,
+        defer: bool,
+        quiet: Option<&'a dure_app::AgentTimelineActiveTurnV1>,
     ) -> DomainStoreFuture<'a, Option<AgentTurnEffectReceiptV1>> {
         Box::pin(async move {
             let mut tx = self
@@ -739,7 +901,7 @@ impl AgentQueuedTurnStore for SqliteDomainStore {
                 .await
                 .map_err(|error| map_sqlx("prepare_queued_turn", error))?;
             let binding = validate_current_runtime(&mut tx, session, runtime).await?;
-            if active_turn_for_session(&mut tx, &binding).await?.is_some()
+            if active_turn_for_session(&mut tx, &binding).await?.as_ref() != quiet
                 || !pending_for_runtime(&mut tx, session, runtime)
                     .await?
                     .is_empty()
@@ -782,29 +944,38 @@ impl AgentQueuedTurnStore for SqliteDomainStore {
                 .await?
                 .filter(|notice| notice.kind != AgentNoticeKindV1::Unknown),
             };
-            record_state_on(
-                &mut tx,
-                &binding,
-                &queued,
-                AgentQueuedTurnStateV1::Dispatched,
-                dispatched_at_ms,
-            )
-            .await?;
+            let body = if defer {
+                // A crash leaves a dispatched receipt and a prepared effect.
+                // Publish dispatch only when the provider answers.
+                set_reserved_on(&mut tx, &queued, true).await?;
+                if let Some(notice) = taken {
+                    crate::remote_message_notices::put_on(
+                        &mut tx,
+                        session,
+                        &queued.client_message_id,
+                        &notice,
+                    )
+                    .await?;
+                }
+                None
+            } else {
+                record_state_on(
+                    &mut tx,
+                    &binding,
+                    &queued,
+                    AgentQueuedTurnStateV1::Dispatched,
+                    dispatched_at_ms,
+                )
+                .await?;
+                Some(input_body(taken, queued.input.clone()))
+            };
             let intent = AgentStartTurnIntentV1 {
                 runtime: binding.runtime,
                 requested_at_ms: dispatched_at_ms,
                 ..queued
             };
-            let prepared = match taken {
-                Some(notice) => {
-                    let body = AgentTimelineItemBodyV1::Notice {
-                        notice,
-                        markdown: intent.input.clone(),
-                    };
-                    record_turn_intent_with_body_on(&mut tx, &intent, body).await?
-                }
-                None => record_turn_intent_on(&mut tx, &intent).await?,
-            };
+            let prepared =
+                crate::agent_timeline::prepare_start_on(&mut tx, &intent, body, quiet).await?;
             tx.commit()
                 .await
                 .map_err(|error| map_sqlx("prepare_queued_turn", error))?;

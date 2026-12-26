@@ -258,6 +258,7 @@ async fn a_turn_lost_before_its_thread_id_does_not_say_to_ask_again() {
     lost_client(
         &journal,
         &turn,
+        None,
         "Dure restarted while the turn was running.",
         false,
     )
@@ -518,7 +519,11 @@ async fn a_changed_login_never_falls_back_to_the_default() {
     binding.provider_conversation_ref = Some(THREAD.into());
     assert_eq!(
         provider
-            .command(&binding, &intent(&binding, "again"))
+            .command(
+                &binding,
+                &intent(&binding, "again"),
+                &mut Clients::default()
+            )
             .await
             .unwrap_err()
             .code,
@@ -538,7 +543,11 @@ async fn a_forgotten_account_keeps_serving_its_cloud_agents_turns() {
         .await;
     binding.execution_profile = login;
     let command = provider
-        .command(&binding, &intent(&binding, "first"))
+        .command(
+            &binding,
+            &intent(&binding, "first"),
+            &mut Clients::default(),
+        )
         .await
         .unwrap();
     assert!(
@@ -548,4 +557,41 @@ async fn a_forgotten_account_keeps_serving_its_cloud_agents_turns() {
             .any(|(_, value)| value == Some(folder.as_os_str())),
         "{command:?}"
     );
+}
+
+#[tokio::test]
+async fn only_a_refusal_before_start_can_mean_the_cloud_thread_is_busy() {
+    let (_temp, provider, mut binding) =
+        cloud("echo 'Error: remote thread already has an active turn' >&2; exit 1").await;
+    binding.provider_conversation_ref = Some(THREAD.into());
+    let error = provider
+        .start(&binding, &intent(&binding, "again"))
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, "cloud_thread_busy");
+}
+
+#[tokio::test]
+async fn an_active_turn_error_after_start_does_not_requeue_the_message() {
+    let (_temp, provider, binding) = cloud(&format!(
+        r#"
+echo '{{"type":"thread.started","thread_id":"{THREAD}"}}'
+echo '{{"type":"turn.started"}}'
+echo '{{"type":"error","message":"remote thread already has an active turn"}}'
+echo '{{"type":"turn.failed","error":{{"message":"remote thread already has an active turn"}}}}'
+"#
+    ))
+    .await;
+    provider
+        .service
+        .start_turn(&provider, &intent(&binding, "first"), None)
+        .await
+        .unwrap();
+    let page = finished(&provider, &binding).await;
+    assert_eq!(
+        turn_boundaries(&page),
+        ["TurnStarted", "TurnFailed provider_error"]
+    );
+    assert_cloud_detail(&page, "cloud_turn_failed", "Check the thread");
+    assert!(page.queued_inputs.inputs.is_empty());
 }

@@ -25,10 +25,21 @@ impl Failure {
         (self.error.code != "cloud_turn_failed").then_some(self)
     }
 
-    pub fn from_message(message: &str) -> Self {
+    pub fn from_message(message: &str, before_start: bool) -> Self {
         let lower = message.to_ascii_lowercase();
         let contains = |terms: &[&str]| terms.iter().any(|term| lower.contains(term));
-        let (reason, code, detail) = if contains(&[
+        let (reason, code, detail) = if before_start
+            && matches!(
+                lower.trim(),
+                "error: remote thread already has an active turn"
+                    | "remote thread already has an active turn"
+            ) {
+            (
+                Reason::ProviderError,
+                "cloud_thread_busy",
+                "remote thread already has an active turn",
+            )
+        } else if contains(&[
             "usage limit",
             "usage_limit",
             "usagelimit",
@@ -97,13 +108,14 @@ impl Failure {
     }
 }
 
-pub(super) fn event(value: &Value) -> Option<Event<'_>> {
+pub(super) fn event(value: &Value, before_start: bool) -> Option<Event<'_>> {
     let failure = || {
         Failure::from_message(
             value["error"]["message"]
                 .as_str()
                 .or_else(|| value["message"].as_str())
                 .unwrap_or_default(),
+            before_start,
         )
     };
     Some(match value["type"].as_str()? {

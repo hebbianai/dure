@@ -813,13 +813,14 @@ impl AgentTimelineStore for SqliteDomainStore {
         ))
     }
 
-    fn record_agent_turn_intent<'a>(
+    fn record_agent_turn_intent_with_admission<'a>(
         &'a self,
         intent: &'a dure_app::AgentStartTurnIntentV1,
         origin: Option<dure_app::AgentInputOriginV1>,
+        defer: bool,
     ) -> DomainStoreFuture<'a, dure_app::AgentTurnEffectReceiptV1> {
         Box::pin(agent_timeline::record_turn_intent(
-            &self.pool, intent, origin,
+            &self.pool, intent, origin, defer,
         ))
     }
 
@@ -853,11 +854,14 @@ impl AgentTimelineStore for SqliteDomainStore {
         ))
     }
 
-    fn complete_agent_turn_effect<'a>(
+    fn complete_agent_turn_effect_with_admission<'a>(
         &'a self,
         completion: &'a dure_app::AgentCompleteTurnEffectV1,
+        deferred: Option<Vec<dure_app::AgentTimelineItemBodyV1>>,
     ) -> DomainStoreFuture<'a, dure_app::AgentTurnEffectReceiptV1> {
-        Box::pin(agent_timeline::complete_turn_effect(&self.pool, completion))
+        Box::pin(agent_timeline::complete_turn_effect(
+            &self.pool, completion, deferred,
+        ))
     }
 
     fn record_agent_turn_stop_asked<'a>(

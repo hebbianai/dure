@@ -19,6 +19,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::broadcast;
 
+mod admission;
+pub use admission::Admission;
 pub(crate) mod continuation;
 
 const SUBSCRIPTION_CAPACITY: usize = 1024;
@@ -80,6 +82,29 @@ pub trait AgentProviderCommands: Send + Sync {
         binding: &'a AgentInteractionBindingV1,
         intent: &'a AgentStartTurnIntentV1,
     ) -> AgentProviderCommandFuture<'a>;
+
+    /// A provider that reserves input until it confirms a new turn.
+    /// None as the message ID asks about the head of the queue.
+    fn admission(&self, _id: Option<&dure_app::AgentClientMessageIdV1>) -> Option<&Admission> {
+        None
+    }
+
+    /// The reader must wait for the start to commit before appending output.
+    fn start_reserved<'a>(
+        &'a self,
+        binding: &'a AgentInteractionBindingV1,
+        intent: &'a AgentStartTurnIntentV1,
+        _committed: tokio::sync::oneshot::Receiver<()>,
+    ) -> AgentProviderCommandFuture<'a> {
+        self.start_turn(binding, intent)
+    }
+
+    fn refusal_rows(
+        &self,
+        _error: &AgentProviderCommandErrorV1,
+    ) -> Vec<dure_app::AgentTimelineItemBodyV1> {
+        Vec::new()
+    }
 
     /// For a per-turn client without a persistent session host.
     fn stop_client(&self) -> AgentProviderCommandFuture<'_> {
@@ -555,8 +580,16 @@ where
     where
         P: AgentProviderCommands + ?Sized,
     {
-        let prepared = self.store.record_agent_turn_intent(intent, origin).await?;
-        self.execute_prepared_start(provider, intent, prepared)
+        let admission = provider.admission(Some(&intent.client_message_id));
+        let _guard = match admission {
+            Some(admission) => Some(admission.serial.lock().await),
+            None => None,
+        };
+        let prepared = self
+            .store
+            .record_agent_turn_intent_with_admission(intent, origin, admission.is_some())
+            .await?;
+        self.execute_prepared_start(provider, intent, prepared, admission)
             .await
     }
 
@@ -571,7 +604,7 @@ where
         let Some(prepared) = self.store.prepare_agent_continuation_turn(request).await? else {
             return Ok(None);
         };
-        self.execute_prepared_start(provider, &request.intent, prepared)
+        self.execute_prepared_start(provider, &request.intent, prepared, None)
             .await
             .map(Some)
     }
@@ -693,16 +726,39 @@ where
                 .await
                 .map(Some);
         }
+        let admission = provider.admission(None);
+        let _guard = match admission {
+            Some(admission) => Some(admission.serial.lock().await),
+            None => None,
+        };
+        if admission.is_some_and(|a| a.delay().is_some()) {
+            return Ok(None);
+        }
+        let quiet = admission.and_then(Admission::quiet);
         let Some(prepared) = self
             .store
-            .prepare_queued_agent_turn(&binding.interaction_session_id, &binding.runtime, now_ms()?)
+            .prepare_queued_agent_turn_with_admission(
+                &binding.interaction_session_id,
+                &binding.runtime,
+                now_ms()?,
+                admission.is_some(),
+                quiet.as_ref(),
+            )
             .await?
         else {
             return Ok(None);
         };
-        self.execute_prepared_start(provider, &prepared.intent.clone(), prepared)
+        match self
+            .execute_prepared_start(provider, &prepared.intent.clone(), prepared, admission)
             .await
-            .map(Some)
+        {
+            Err(AgentConversationErrorV1::Provider(error))
+                if admission.is_some() && error.code == "cloud_thread_busy" =>
+            {
+                Ok(None)
+            }
+            result => result.map(Some),
+        }
     }
 
     pub(crate) async fn start_goal_turn<P>(
@@ -718,7 +774,7 @@ where
             self.publish_goal_change(&request.agent_id).await?;
             return Ok(None);
         };
-        self.execute_prepared_start(provider, &request.intent, prepared)
+        self.execute_prepared_start(provider, &request.intent, prepared, None)
             .await
             .map(Some)
     }
@@ -739,7 +795,7 @@ where
         else {
             return Ok(None);
         };
-        self.execute_prepared_start(provider, &prepared.intent.clone(), prepared)
+        self.execute_prepared_start(provider, &prepared.intent.clone(), prepared, None)
             .await
             .map(Some)
     }
@@ -749,56 +805,75 @@ where
         provider: &P,
         intent: &AgentStartTurnIntentV1,
         prepared: AgentTurnEffectReceiptV1,
+        admission: Option<&Admission>,
     ) -> Result<AgentTurnEffectReceiptV1, AgentConversationErrorV1>
     where
         P: AgentProviderCommands + ?Sized,
     {
-        if prepared.newly_prepared {
+        if !prepared.newly_prepared {
+            return Ok(prepared);
+        }
+        if admission.is_none() {
             self.publish_after_commit(
                 intent.interaction_session_id.clone(),
                 prepared.timeline_cursor.clone(),
                 vec![AgentConversationNotificationKindV1::Timeline],
             );
-        } else {
-            return Ok(prepared);
         }
         let binding = self
             .exact_binding(&intent.interaction_session_id, &intent.runtime)
             .await?;
-        match provider.start_turn(&binding, intent).await {
-            Ok(provider_receipt) => Ok(self
-                .store
-                .complete_agent_turn_effect(&AgentCompleteTurnEffectV1 {
+        let (outcome, committed) = if admission.is_some() {
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            (
+                provider.start_reserved(&binding, intent, rx).await,
+                Some(tx),
+            )
+        } else {
+            (provider.start_turn(&binding, intent).await, None)
+        };
+        let (state, receipt) = match &outcome {
+            Ok(value) => (AgentTurnEffectStateV1::Accepted, value.clone()),
+            Err(error) => (AgentTurnEffectStateV1::Failed, error.receipt()),
+        };
+        let deferred = admission.map(|a| {
+            let busy = outcome
+                .as_ref()
+                .is_err_and(|e| e.code == "cloud_thread_busy");
+            a.answered(busy);
+            match &outcome {
+                Err(error) if !busy => provider.refusal_rows(error),
+                _ => Vec::new(),
+            }
+        });
+        let completed = self
+            .store
+            .complete_agent_turn_effect_with_admission(
+                &AgentCompleteTurnEffectV1 {
                     schema_version: intent.schema_version,
                     interaction_session_id: intent.interaction_session_id.clone(),
                     runtime: intent.runtime.clone(),
                     client_message_id: intent.client_message_id.clone(),
-                    state: AgentTurnEffectStateV1::Accepted,
-                    provider_receipt: Some(provider_receipt),
+                    state,
+                    provider_receipt: Some(receipt),
                     updated_at_ms: now_ms()?,
-                })
-                .await?),
-            Err(error) => {
-                let failed = self
-                    .store
-                    .complete_agent_turn_effect(&AgentCompleteTurnEffectV1 {
-                        schema_version: intent.schema_version,
-                        interaction_session_id: intent.interaction_session_id.clone(),
-                        runtime: intent.runtime.clone(),
-                        client_message_id: intent.client_message_id.clone(),
-                        state: AgentTurnEffectStateV1::Failed,
-                        provider_receipt: Some(error.receipt()),
-                        updated_at_ms: now_ms()?,
-                    })
-                    .await?;
-                self.publish_after_commit(
-                    intent.interaction_session_id.clone(),
-                    failed.timeline_cursor,
-                    vec![AgentConversationNotificationKindV1::Timeline],
-                );
-                Err(AgentConversationErrorV1::Provider(error))
-            }
+                },
+                deferred,
+            )
+            .await?;
+        if outcome.is_err() || admission.is_some() {
+            self.publish_after_commit(
+                intent.interaction_session_id.clone(),
+                completed.timeline_cursor.clone(),
+                vec![AgentConversationNotificationKindV1::Timeline],
+            );
         }
+        if let Some(tx) = committed {
+            let _ = tx.send(());
+        }
+        outcome
+            .map(|_| completed)
+            .map_err(AgentConversationErrorV1::Provider)
     }
 
     /// Mid-turn steering: journal the user row into the running turn, then
