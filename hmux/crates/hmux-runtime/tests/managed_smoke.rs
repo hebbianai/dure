@@ -4547,6 +4547,16 @@ fn managed_stop_reconciles_an_exact_abandoned_ready_generation() {
         DiscoveryManifest::Exited(_)
     );
 
+    // What a reader learns of its end: that its Host never told it.
+    let catalog = LocalSessionCatalog::new(&discovery_root);
+    let ended = catalog
+        .find(&SessionSelector::new(
+            &target_descriptor.session_id,
+            Some(target_descriptor.workspace_id.clone()),
+        ))
+        .unwrap();
+    let ended = serde_json::to_value(inspect_local_session(&catalog, ended)).unwrap();
+    assert_eq!(ended["exitReason"], "abandoned_ready_generation", "{ended}");
     let sibling_lifecycle = LocalSessionCatalog::new(&discovery_root)
         .find(&SessionSelector::new(
             &sibling_descriptor.session_id,
