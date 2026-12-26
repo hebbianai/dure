@@ -1,12 +1,7 @@
 import { useAgentLaunchSelectionView } from "@/components/panels/useAgentLaunchSelectionView";
+import { useAgentRuntimeReplacing } from "@/components/work/useAgentRuntimeReplacing";
 import { agentTargetBackendProfileId } from "@/lib/agents/agentBackendProfile";
-import {
-	agentLaunchKey,
-	useAgentLaunchHolds,
-} from "@/lib/agents/agentLaunchHolds";
-import { useChatHandoverInFlight } from "@/lib/agents/chatHandoverRuntime";
 import { agentProviderCatalogSource } from "@/lib/agents/providerModelCatalogSource";
-import { useManagedCredentialSwitchTransition } from "@/lib/sessions/managed/managedCredentialSwitchTransition";
 import { useStore } from "@/store";
 import type { Agent } from "@/types";
 
@@ -25,10 +20,7 @@ export function useWorkLaunchSelection(agent: Agent, enabled = true) {
 			enabled,
 		},
 	);
-	const replacing = useManagedCredentialSwitchTransition(agent.id);
-	const handingOver = useChatHandoverInFlight(agent.id);
-	const key = agentLaunchKey(agent);
-	const held = useAgentLaunchHolds((holds) => key in holds);
+	const replacing = useAgentRuntimeReplacing(agent);
 	return {
 		launch: enabled ? launch : undefined,
 		project,
@@ -36,6 +28,6 @@ export function useWorkLaunchSelection(agent: Agent, enabled = true) {
 		catalogSource: enabled
 			? agentProviderCatalogSource(agent, project, accounts)
 			: undefined,
-		busy: launch.switching || replacing || handingOver || held,
+		busy: launch.switching || replacing,
 	};
 }

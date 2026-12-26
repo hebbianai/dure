@@ -5,11 +5,14 @@ import { agentBackendProfileId } from "@/lib/agents/agentBackendProfile";
 import type { Agent } from "@/types";
 
 /** Two computers can each have an Agent with the same ID. */
-export const agentLaunchKey = (agent: Agent): string =>
-	JSON.stringify([agentBackendProfileId(agent), agent.id]);
+const launchKey = (backendProfileId: string, agentId: string): string =>
+	JSON.stringify([backendProfileId, agentId]);
 
-/** The Agents whose pane replaces their runtime in a way only that pane knows
- * of, such as a move to another project: no surface takes a pick meanwhile. */
+export const agentLaunchKey = (agent: Agent): string =>
+	launchKey(agentBackendProfileId(agent), agent.id);
+
+/** The Agents whose runtime an operation of this window replaces, such as a
+ * move to another project: no surface takes a pick meanwhile. */
 export const useAgentLaunchHolds = create<Readonly<Record<string, number>>>(
 	() => ({}),
 );
@@ -26,4 +29,18 @@ export function holdAgentLaunchPicks(key: string): () => void {
 	};
 	add(1);
 	return () => add(-1);
+}
+
+/** Runs what replaces the Agent's runtime, with its picks held. */
+export async function withLaunchPicksHeld<T>(
+	backendProfileId: string,
+	agentId: string,
+	run: () => Promise<T>,
+): Promise<T> {
+	const release = holdAgentLaunchPicks(launchKey(backendProfileId, agentId));
+	try {
+		return await run();
+	} finally {
+		release();
+	}
 }

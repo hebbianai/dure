@@ -101,6 +101,7 @@ describe("useAgentLaunchSelectionView", () => {
 			sshHosts: [],
 			agentActivity: { [agent.id]: "waiting" },
 			agentRuntimeLaunchPresentation: {},
+			agentRuntimeRepair: {},
 		});
 	});
 	afterEach(() => {
@@ -255,7 +256,12 @@ describe("useAgentLaunchSelectionView", () => {
 				backendProfileId: "far",
 			},
 		});
-		useStore.setState({ agents: [agent, far] });
+		// The first one's change waits for a repair, which stays its own.
+		const parked = { operationId: "operation-1" } as never;
+		useStore.setState({
+			agents: [agent, far],
+			agentRuntimeRepair: { [agent.id]: parked },
+		});
 		mocks.inspect.mockResolvedValue({
 			...running,
 			backendProfileId: "far",
@@ -292,6 +298,7 @@ describe("useAgentLaunchSelectionView", () => {
 			}),
 		);
 		expect(useStore.getState().agents[0]).toEqual(agent);
+		expect(useStore.getState().agentRuntimeRepair[agent.id]).toBe(parked);
 	});
 
 	it("reports no failure for a runtime that is not running", async () => {

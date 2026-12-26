@@ -644,7 +644,11 @@ export const recoverStructuredAgentRuntimeProjection =
 		project: (agentId, observation) => {
 			projectAgentRuntimeTransition(agentId, observation);
 		},
-		observeRepair: observeAgentRuntimeRepair,
+		// Repairs are kept by ID, for the Agent that ID finds here.
+		observeRepair: (source, observation) => {
+			if (findTargetAgent(source) === getAgentById(source.agentId))
+				observeAgentRuntimeRepair(source.agentId, observation);
+		},
 		currentOwnerKey: (source) => {
 			const agent = findTargetAgent(source);
 			return agent ? agentRuntimePresentationOwnerKey(agent) : undefined;

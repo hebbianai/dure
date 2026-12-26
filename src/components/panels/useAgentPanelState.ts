@@ -7,7 +7,9 @@ import { useAgentLaunchSelectionView } from "@/components/panels/useAgentLaunchS
 import { useStructuredAgentRuntimeInvalidation } from "@/components/panels/useStructuredAgentRuntimeInvalidation";
 import { useConversationContinuation } from "@/components/sessions/useConversationContinuation";
 import { useExitedAtSignIn } from "@/components/sessions/useExitedAtSignIn";
+import { agentBackendProfileId } from "@/lib/agents/agentBackendProfile";
 import { requestAgentCredentialTransition } from "@/lib/agents/agentCredentialTransition";
+import { withLaunchPicksHeld } from "@/lib/agents/agentLaunchHolds";
 import {
 	type AgentRuntimeTransitionObserver,
 	type AgentRuntimeTransitionRequest,
@@ -42,7 +44,12 @@ export function useAgentPanelState(agentId: string, panelId: string) {
 			if (requestedAgentId !== agentId) {
 				throw new Error("client_agent_runtime_transition_conflict");
 			}
-			return await transitionAgentRuntime({ ...request, agentId }, observer);
+			const current = getAgentById(agentId);
+			const run = () =>
+				transitionAgentRuntime({ ...request, agentId }, observer);
+			return await (current
+				? withLaunchPicksHeld(agentBackendProfileId(current), agentId, run)
+				: run());
 		},
 		[agentId],
 	);
