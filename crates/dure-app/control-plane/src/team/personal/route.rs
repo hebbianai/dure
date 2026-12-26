@@ -20,7 +20,9 @@ use dure_team::id::{AgentRef, DeliveryId, HomeId, LimitKind, PrincipalId, Resour
 
 use super::{Home, Opened, PersonalError, local_caller, refused_as_unavailable};
 
-const UNCONFIRMED: &str = "delivery.unconfirmed";
+/// What a message carries for an agent while it is typed into a terminal
+/// without an inbox, and for good when nobody learns how that ended.
+pub(crate) const UNCONFIRMED: &str = "delivery.unconfirmed";
 
 /// A mention that goes to an agent's inbox: what the home gives it, and
 /// what the host's records say of it besides.
@@ -122,8 +124,8 @@ impl Planned {
     }
 
     /// If a later handoff failed, keep only the confirmed terminal writes.
-    /// Each notice clear must travel with its own Release and Taken. Re-read
-    /// the turn before deciding the rest, including who claims the next turn.
+    /// Each notice clear must travel with its own Release and Taken, and the
+    /// turn they claim with them. The rest is decided again.
     pub(crate) fn confirmed_releases(mut self) -> Self {
         let mut confirmed = BTreeSet::new();
         for change in &self.at_home {
@@ -140,7 +142,11 @@ impl Planned {
                 confirmed.insert(&sent.item.delivery);
             }
         }
+        let any = !confirmed.is_empty();
         self.at_home.retain(|change| match change {
+            // The next turn is the confirmed one's: without its claim a
+            // request from elsewhere would go into it.
+            HomeChange::SetTurn { .. } => any,
             HomeChange::Release {
                 held: InboxRef::Delivery(id),
                 ..
@@ -154,6 +160,11 @@ impl Planned {
         self
     }
 
+    /// Whether anything but the inbox's share is to be kept.
+    pub(crate) fn keeps(&self) -> bool {
+        !(self.at_home.is_empty() && self.settled.is_empty())
+    }
+
     /// Whether nothing is left to keep.
     pub(crate) fn is_empty(&self) -> bool {
         self.inbox.is_empty() && self.at_home.is_empty() && self.settled.is_empty()
@@ -162,21 +173,23 @@ impl Planned {
 
 impl Opened {
     /// The page or watch can have read a typing attempt just before the
-    /// Host confirmed or refused it. Check only the notices it actually saw.
+    /// Host confirmed or refused it. Of the notices it actually saw: those
+    /// that still stand, and those cleared since on a message still there.
     pub(crate) async fn still_unconfirmed(
         &self,
         mut attempts: Vec<Delivery>,
-    ) -> Result<Vec<Delivery>, PersonalError> {
+    ) -> Result<(Vec<Delivery>, Vec<Delivery>), PersonalError> {
         self.look(move |facts| {
-            attempts.retain(|delivery| {
+            let notices = |delivery: &Delivery| {
                 facts
                     .message(&delivery.conversation, delivery.seq)
-                    .is_some_and(|message| {
-                        message.deleted_at_ms.is_none()
-                            && unconfirmed(&message.not_delivered, delivery)
-                    })
-            });
-            attempts
+                    .filter(|message| message.deleted_at_ms.is_none())
+                    .map(|message| message.not_delivered)
+            };
+            attempts.retain(|delivery| notices(delivery).is_some());
+            attempts.into_iter().partition(|delivery| {
+                notices(delivery).is_some_and(|notices| unconfirmed(&notices, delivery))
+            })
         })
         .await
     }
@@ -275,15 +288,27 @@ impl Opened {
                 moved: Vec::new(),
             };
             let (settlement, at_home) = match receive(&at, &deliver) {
-                Receipt::Taken { inbox, changes } => {
+                Receipt::Taken { inbox, mut changes } => {
+                    let inbox: Vec<_> = mention(host.facts, &person, *inbox, found)
+                        .into_iter()
+                        .collect();
+                    if inbox.is_empty() {
+                        // An interrupted one is not typed again, so it
+                        // starts no turn. One it may have started stays its.
+                        for change in &mut changes {
+                            if let HomeChange::SetTurn { turn, .. } = change {
+                                *turn = Turn::Idle {
+                                    last: turn.origin().clone(),
+                                };
+                            }
+                        }
+                    }
                     let planned = Planned {
-                        inbox: mention(host.facts, &person, *inbox, found)
-                            .into_iter()
-                            .collect(),
+                        // It joins the turn that runs, or claims the next.
+                        busy: !inbox.is_empty(),
+                        inbox,
                         at_home: changes,
                         settled: vec![(delivery, Settlement::Taken)],
-                        // It joins the turn that runs, or claims the next.
-                        busy: true,
                     };
                     return (
                         Served {
@@ -362,15 +387,21 @@ impl Opened {
                 }
                 Reading::Waiting { .. } => vec![Observed::Waiting],
             };
+            let running_turn = |turn| match turn {
+                Turn::Running { turn, .. } => Some(turn),
+                _ => None,
+            };
+            let mut ended = running_turn(at.turn(&agent));
             let (mut inbox, mut settled) = (Vec::new(), Vec::new());
             for observed in &observed {
                 let moved = observe(&at, &agent, observed);
                 at.moved.extend(moved.changes);
                 inbox.extend(moved.inbox);
                 settled.extend(moved.settled);
+                ended = running_turn(at.turn(&agent)).or(ended);
             }
-            let busy = !matches!(at.turn(&agent), Turn::Idle { .. });
-            let inbox = inbox
+            let released = !inbox.is_empty();
+            let inbox: Vec<_> = inbox
                 .into_iter()
                 .filter_map(|released| match released {
                     Released::Team(item) => {
@@ -382,6 +413,19 @@ impl Opened {
                     Released::Produced(_) => None,
                 })
                 .collect();
+            // Interrupted ones are not typed again and start no turn. The
+            // ended turn stays on record, so that the next reading ends it
+            // again and releases what waits behind them.
+            if released
+                && inbox.is_empty()
+                && let (Turn::Claimed { origin, .. }, Some(turn)) = (at.turn(&agent), ended)
+            {
+                at.moved.push(HomeChange::SetTurn {
+                    agent: agent.clone(),
+                    turn: Turn::Running { origin, turn },
+                });
+            }
+            let busy = !matches!(at.turn(&agent), Turn::Idle { .. });
             let settled = settled
                 .into_iter()
                 .filter(|settled| settled.organization == organization)
@@ -403,6 +447,21 @@ impl Opened {
             )
         });
         refused_as_unavailable(planned.await.map_err(PersonalError::Store)?)
+    }
+
+    /// Where the home's record has `agent` between turns.
+    #[cfg(test)]
+    pub(crate) async fn recorded_turn(&self, agent: &AgentRef) -> Turn {
+        let agent = agent.clone();
+        let read = self.store.serve_home(move |_, records, _| {
+            let turn = Served {
+                answer: Ok(records.turn(&agent)),
+                changes: Vec::new(),
+                effects: Vec::new(),
+            };
+            (turn, Vec::new())
+        });
+        read.await.expect("stored").expect("read")
     }
 
     /// One delivery, as the host has it now.

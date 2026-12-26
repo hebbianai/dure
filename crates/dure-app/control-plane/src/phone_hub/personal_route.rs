@@ -708,6 +708,14 @@ pub(crate) async fn pass(
                 route.keep(agent, count);
                 busy_after_it
             }
+            // The turn that ended is on record: only the next one ends the
+            // claim of what was kept.
+            Handed::Part => {
+                passed.moved = true;
+                passed.waiting = true;
+                route.keep(agent, count);
+                true
+            }
             // Its record is as it was: read it again at the next pass.
             Handed::Not => {
                 passed.waiting = true;
@@ -740,7 +748,7 @@ pub(crate) async fn pass(
                 }
             }
             Handed::Nothing => {}
-            Handed::Not => passed.waiting = true,
+            Handed::Part | Handed::Not => passed.waiting = true,
         }
     }
     route.busy_after = busy_after;
@@ -783,7 +791,9 @@ enum Handed {
     Kept,
     /// There was nothing to hand on or keep.
     Nothing,
-    /// A handoff or the decision failed. The next pass retries what remains.
+    /// Some of it was handed on and kept. The next pass retries the rest.
+    Part,
+    /// A handoff or the decision failed. The next pass decides it again.
     Not,
 }
 
@@ -797,11 +807,7 @@ async fn handed(
 ) -> Result<Handed, PersonalError> {
     match planned {
         Ok(planned) if planned.is_empty() => Ok(Handed::Nothing),
-        Ok(planned) => Ok(if hand_on(state, opened, home, planned).await? {
-            Handed::Kept
-        } else {
-            Handed::Not
-        }),
+        Ok(planned) => hand_on(state, opened, home, planned).await,
         Err(error @ PersonalError::Unavailable(_)) => {
             record_work_failed(WorkStep::Decide, None, &error);
             Ok(Handed::Not)
@@ -817,9 +823,9 @@ async fn hand_on(
     opened: &Opened,
     home: &HomeId,
     mut planned: Planned,
-) -> Result<bool, PersonalError> {
+) -> Result<Handed, PersonalError> {
     if planned.is_empty() {
-        return Ok(false);
+        return Ok(Handed::Nothing);
     }
     let _decision = opened.begin_work()?;
     for mention in &planned.inbox {
@@ -828,12 +834,16 @@ async fn hand_on(
                 let agent = AgentIdV1::new(mention.item.agent.as_str()).ok();
                 record_work_failed(WorkStep::HandOn, agent.as_ref(), &error);
             }
-            opened.keep(home, planned.confirmed_releases()).await?;
-            return Ok(false);
+            let confirmed = planned.confirmed_releases();
+            if !confirmed.keeps() {
+                return Ok(Handed::Not);
+            }
+            opened.keep(home, confirmed).await?;
+            return Ok(Handed::Part);
         }
     }
     opened.keep(home, planned).await?;
-    Ok(true)
+    Ok(Handed::Kept)
 }
 
 /// Hands on what one decision gives and keeps none of it: a backend that

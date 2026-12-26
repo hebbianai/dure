@@ -235,6 +235,7 @@ async fn check_views(
     dm: &dure_team::id::ResourceId,
     cursor: &Value,
     expected: Value,
+    on_events: Value,
 ) {
     use dure_hub_protocol::personal::{PersonalOutcome, PersonalQuery, PersonalRange};
     use dure_phone_hub::personal::answer_query;
@@ -250,7 +251,7 @@ async fn check_views(
             .iter()
             .find(|event| event["event"] == kind && event["id"] == message["id"])
             .unwrap();
-        assert_eq!(event["notDelivered"], message["notDelivered"], "{feed}");
+        assert_eq!(event["notDelivered"][0]["limit"], on_events, "{feed}");
     }
     let phones = crate::phone_hub::test_support::personal_phones(state).await;
     let query = PersonalQuery::Timeline {
@@ -268,7 +269,7 @@ async fn check_views(
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn typing_and_retrying_a_refusal_show_no_notice_on_pages_events_or_phones() {
+async fn typing_and_retrying_a_refusal_never_read_as_uncertain() {
     let outcomes = vec![
         DeliveryOutcome::Fail("hmux_input_draft_pending", false),
         DeliveryOutcome::Succeed,
@@ -276,9 +277,8 @@ async fn typing_and_retrying_a_refusal_show_no_notice_on_pages_events_or_phones(
     let (_root, _repository, state, agent, prompts, release) = terminal(outcomes, 2).await;
     let dm = direct_with(&state, agent.as_str()).await;
     let cursor = watch(&state, None).await["cursor"].clone();
-    command(&state, None, &post(&dm, "first", "first"))
-        .await
-        .unwrap();
+    let send = post(&dm, "first", "first");
+    command(&state, None, &send).await.unwrap();
     for attempt in 1..=2 {
         let mut passing = std::pin::pin!(pass_once(&state));
         tokio::select! {
@@ -288,7 +288,24 @@ async fn typing_and_retrying_a_refusal_show_no_notice_on_pages_events_or_phones(
         if attempt == 1 {
             edit(&state, &dm).await;
         }
-        check_views(&state, &dm, &cursor, Value::Null).await;
+        // A page says that it waits, as before the attempt.
+        check_views(&state, &dm, &cursor, json!("delivery.waiting"), Value::Null).await;
+        let repeated = command(&state, None, &send).await.unwrap();
+        assert_eq!(repeated["reply"]["reply"], "posted", "{repeated}");
+        assert!(
+            repeated["reply"].get("notDelivered").is_none(),
+            "{repeated}"
+        );
+        let search = dure_team::host::Query::Search {
+            text: "edited".into(),
+            conversation: Some(dm.clone()),
+            before: None,
+            limit: 10,
+        };
+        let found = query(&state, None, &search).await.unwrap();
+        let hit = &found["answer"]["with"]["hits"][0];
+        assert_eq!(hit["body"], "edited", "{found}");
+        assert!(hit.get("notDelivered").is_none(), "{found}");
         // A query can read the attempt just before its receipt arrives.
         let (opened, home) = crate::phone_hub::personal_ops::opened(&state, None)
             .await
@@ -315,7 +332,7 @@ async fn typing_and_retrying_a_refusal_show_no_notice_on_pages_events_or_phones(
         }
     }
     assert_eq!(prompts.requests().len(), 2);
-    check_views(&state, &dm, &cursor, Value::Null).await;
+    check_views(&state, &dm, &cursor, Value::Null, Value::Null).await;
 }
 
 async fn edit(state: &ServiceState, dm: &dure_team::id::ResourceId) {
@@ -341,12 +358,13 @@ async fn an_answer_clears_uncertainty_on_pages_events_and_phones() {
     edit(&state, &dm).await;
     release.notify_one();
     pass_once(&state).await;
-    check_views(&state, &dm, &cursor, json!("delivery.unconfirmed")).await;
+    let unconfirmed = json!("delivery.unconfirmed");
+    check_views(&state, &dm, &cursor, unconfirmed.clone(), unconfirmed).await;
     let reply = command(&state, Some(agent.as_str()), &post(&dm, "got it", "reply"))
         .await
         .unwrap();
     assert_eq!(reply["reply"]["reply"], "posted", "{reply}");
-    check_views(&state, &dm, &cursor, Value::Null).await;
+    check_views(&state, &dm, &cursor, Value::Null, Value::Null).await;
 }
 
 /// A later message in a turn can hold up settlement. The Host's answer
@@ -455,6 +473,62 @@ async fn a_sending_agent_can_read_the_uncertain_recipient_of_its_post() {
     let repeated = command(&state, Some("sender"), &send).await.unwrap();
     assert_eq!(repeated["reply"]["notDelivered"][0], *notice);
     assert_eq!(prompts.requests().len(), 1);
+}
+
+/// A message a crash interrupted is not typed again, so it starts no turn
+/// the next request would wait for.
+#[tokio::test]
+async fn an_interrupted_message_holds_up_nobody_elses() {
+    use super::team_personal_tests::{add, notes};
+    use std::sync::Weak;
+
+    let outcomes = vec![DeliveryOutcome::Succeed; 2];
+    let (_root, _repository, state, agent, prompts, _release) = terminal(outcomes, 1).await;
+    let channel = notes(&state).await;
+    let recipient = add(&state, agent.as_str(), &channel).await;
+    for sender in ["one", "other"] {
+        known_agent(&state, sender, "project-one").await;
+        add(&state, sender, &channel).await;
+    }
+    let mention = |id: &str| {
+        let mut send = post(&channel, id, id);
+        let Command::Post { mentions, .. } = &mut send else {
+            unreachable!()
+        };
+        mentions.push(recipient.clone());
+        send
+    };
+    command(&state, Some("one"), &mention("first"))
+        .await
+        .unwrap();
+    {
+        let opened = opened_at_home(&state).await;
+        let mut route = Route::default();
+        tokio::select! {
+            result = pass(&state, &opened, &mut route, &Runtimes) =>
+                panic!("delivery ended without the receipt: {result:?}"),
+            result = eventually(async || !prompts.requests().is_empty()) => result.unwrap(),
+        }
+    }
+    state.phone_hub.shutdown().await;
+    state.store.close().await;
+    let (mut next, _) = reopen_fixture_service_state(&state, state.store.database_path()).await;
+    next.workflow_prompt_deliverer = Arc::new(prompts.clone());
+    let state = Arc::new(next);
+    state.phone_hub.host(Weak::new()).await.unwrap();
+    let opened = opened_at_home(&state).await;
+    // One route throughout: a new one could take the count for a turn that ran.
+    let mut route = Route::default();
+    pass(&state, &opened, &mut route, &Runtimes).await.unwrap();
+    assert_eq!(prompts.requests().len(), 1, "the interrupted one stays");
+    command(&state, Some("other"), &mention("second"))
+        .await
+        .unwrap();
+    pass(&state, &opened, &mut route, &Runtimes).await.unwrap();
+    let requests = prompts.requests();
+    assert_eq!(requests.len(), 2);
+    assert!(requests[1].handoff.contains("> second"));
+    state.phone_hub.shutdown().await;
 }
 
 enum Handover {
@@ -613,6 +687,15 @@ async fn handover_while_typing(when: Handover) {
     // Run the next host's first pass explicitly, including any replay.
     hub.host(Weak::new()).await.unwrap();
     let opened = opened_at_home(&state).await;
+    if later_refused {
+        // The next turn is the first message's, though the second waits.
+        let turn = opened.recorded_turn(recipient).await;
+        assert!(
+            matches!(&turn, dure_team::home::Turn::Claimed { origin: dure_team::home::Origin::Team(origin), .. }
+                if origin.delivery == *first),
+            "{turn:?}"
+        );
+    }
     if refused {
         assert_eq!(
             opened.delivery(first).await.unwrap().state,

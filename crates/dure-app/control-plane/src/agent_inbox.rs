@@ -636,6 +636,15 @@ enum TypingOutcome {
     Uncertain,
 }
 
+/// What this process knows of one attempt to type a Message.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Attempt {
+    Typing,
+    Accepted,
+    /// It ended without a receipt, or another process made it.
+    Unknown,
+}
+
 /// What [`TypedMessages::claim`] found for one key.
 enum Claim<'a> {
     /// It was typed, or may have been.
@@ -649,13 +658,19 @@ enum Claim<'a> {
 impl TypedMessages {
     /// An unsettled Work delivery can still be waiting for the Host or for
     /// the rest of the same release to finish before its receipt is kept.
-    pub(crate) fn typing_or_accepted(&self, key: &str) -> bool {
+    pub(crate) fn attempt(&self, key: &str) -> Attempt {
         let keys = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        keys.typing.contains(key)
-            || keys
-                .typed
-                .iter()
-                .any(|(typed, result)| typed == key && matches!(result, TypingOutcome::Accepted))
+        let accepted = keys
+            .typed
+            .iter()
+            .any(|(typed, result)| typed == key && matches!(result, TypingOutcome::Accepted));
+        if accepted {
+            Attempt::Accepted
+        } else if keys.typing.contains(key) {
+            Attempt::Typing
+        } else {
+            Attempt::Unknown
+        }
     }
 
     fn claim(&self, key: &str) -> Claim<'_> {

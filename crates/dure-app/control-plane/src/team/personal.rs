@@ -46,7 +46,7 @@ mod stretch;
 
 pub(crate) use direct::{Due, Said};
 pub(crate) use files::{Beginning, Carried, UploadError};
-pub(crate) use route::{AnsweredBy, Mention, Planned, Reading};
+pub(crate) use route::{AnsweredBy, Mention, Planned, Reading, UNCONFIRMED};
 pub(crate) use secret::{Offered, SecretState};
 
 use super::cursor::{CursorKey, SealedCursors};
