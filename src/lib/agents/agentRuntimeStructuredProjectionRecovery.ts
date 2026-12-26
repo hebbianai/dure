@@ -94,10 +94,12 @@ interface StructuredAgentRuntimeProjectionRecoveryDependencies {
 	 * repair: `observation` is an unsettled inspection, `undefined` a settled
 	 * runtime. */
 	observeRepair(
-		agentId: string,
+		source: StructuredAgentRuntimeProjectionSourceV1,
 		observation: DureAgentRuntimeInspectResultV1 | undefined,
 	): void;
-	currentOwnerKey(agentId: string): string | undefined;
+	currentOwnerKey(
+		source: StructuredAgentRuntimeProjectionSourceV1,
+	): string | undefined;
 }
 
 function sourceKey(source: StructuredAgentRuntimeProjectionSourceV1): string {
@@ -280,7 +282,7 @@ export function createStructuredAgentRuntimeProjectionRecovery(
 		) {
 			return undefined;
 		}
-		const ownerKey = dependencies.currentOwnerKey(state.source.agentId);
+		const ownerKey = dependencies.currentOwnerKey(state.source);
 		return ownerKey ? { ...accepted.recovered, ownerKey } : undefined;
 	};
 	const acceptObservation = (
@@ -300,7 +302,7 @@ export function createStructuredAgentRuntimeProjectionRecovery(
 		if (observation.state !== "stable") {
 			// Not stable: a change in progress, or one parked for repair,
 			// which runs nothing until a person resumes it.
-			dependencies.observeRepair(source.agentId, observation);
+			dependencies.observeRepair(source, observation);
 			return undefined;
 		}
 		const candidate = projectionAuthority(observation);
@@ -312,11 +314,11 @@ export function createStructuredAgentRuntimeProjectionRecovery(
 			candidate,
 		);
 		if (comparison === "stale") return undefined;
-		dependencies.observeRepair(source.agentId, undefined);
+		dependencies.observeRepair(source, undefined);
 		if (comparison === "advance") {
 			dependencies.project(source.agentId, observation);
 		}
-		const ownerKey = dependencies.currentOwnerKey(source.agentId);
+		const ownerKey = dependencies.currentOwnerKey(source);
 		if (!ownerKey) return undefined;
 		const recovered = {
 			launchSelection: observation.launchSelection,

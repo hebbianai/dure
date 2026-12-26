@@ -114,7 +114,7 @@ use hmux_client::{
     ManagedStopRequest, ObserverAttachOptions, PermissionMode, PresentationCheckpointPredecessor,
     ProcessDescriptor, ProviderConversationIdentity, ProviderConversationIdentitySeed,
     ProviderConversationIdentitySource, SessionClass, SessionFence, SessionLifecycle,
-    SessionSelector, TerminalEnvironment, exact_local_process_generation,
+    SessionSelector, TerminalEnvironment, exact_local_process_generation, inspect_local_session,
     inspect_local_sessions_exact_isolated, prepare_managed_attach_receipt,
     probe_local_process_generation,
 };
@@ -4553,6 +4553,16 @@ fn managed_stop_reconciles_an_exact_abandoned_ready_generation() {
         DiscoveryManifest::Exited(_)
     );
 
+    // What a reader learns of its end: that its Host never told it.
+    let catalog = LocalSessionCatalog::new(&discovery_root);
+    let ended = catalog
+        .find(&SessionSelector::new(
+            &target_descriptor.session_id,
+            Some(target_descriptor.workspace_id.clone()),
+        ))
+        .unwrap();
+    let ended = serde_json::to_value(inspect_local_session(&catalog, ended)).unwrap();
+    assert_eq!(ended["exitReason"], "abandoned_ready_generation", "{ended}");
     let sibling_lifecycle = LocalSessionCatalog::new(&discovery_root)
         .find(&SessionSelector::new(
             &sibling_descriptor.session_id,
