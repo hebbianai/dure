@@ -13,7 +13,7 @@ import { folderName } from "./folderBrowser";
 import { t } from "./i18n";
 import type { FolderBrowserOutcome } from "./ipc";
 import { awaitsStart, createStartFollower, startedSince } from "./newAgentFollow";
-import { newAgentTrouble, type NewTrouble, startNotice, troubleDetails } from "./newAgentTrouble";
+import { type NewTrouble, startNotice, troubleDetails } from "./newAgentTrouble";
 import {
 	askStatus,
 	changedRunSettings,
@@ -373,6 +373,18 @@ export function createNewAgentView(ports: NewAgentPorts) {
 		frame.fitInput();
 		if (awaitsStart(said)) follow();
 	}
+	/** Goes on with a kept start as the computer's answer says. */
+	async function goOn({ hubId }: NewAttempt, result: NewResult): Promise<void> {
+		if (finished(result)) {
+			await ports.opened(hubId, result);
+			ports.storage.removeItem(NEW_DRAFT_KEY);
+			kept = emptyNew(hubId);
+			failure = undefined;
+			notice = undefined;
+		} else {
+			notice = startNotice(result.receipt, computer()?.label ?? "");
+		}
+	}
 	async function editAfterRefusal(): Promise<void> {
 		const attempt = kept.attempt;
 		if (!attempt || !canEditRefusal() || busy) return;
@@ -389,15 +401,12 @@ export function createNewAgentView(ports: NewAgentPorts) {
 				notice = undefined;
 				save();
 				sheet = "run";
+			} else if ("result" in answer) {
+				kept = { ...kept, attempt: { ...attempt, result: answer.result } };
+				save();
+				await goOn(attempt, answer.result);
 			} else {
-				if ("result" in answer) {
-					kept = { ...kept, attempt: { ...attempt, result: answer.result } };
-					save();
-				}
-				notice =
-					"result" in answer && answer.result.receipt
-						? newAgentTrouble(answer.result.receipt, computer()?.label ?? "")
-						: t("new.runBlocked");
+				notice = t("new.runBlocked");
 			}
 		} catch {
 			notice = t("new.unknown");
@@ -567,13 +576,7 @@ export function createNewAgentView(ports: NewAgentPorts) {
 					},
 				};
 				if (!save()) return;
-				if (finished(answer.result)) {
-					await ports.opened(attempt.hubId, answer.result);
-					ports.storage.removeItem(NEW_DRAFT_KEY);
-					kept = emptyNew(attempt.hubId);
-				} else {
-					notice = startNotice(answer.result.receipt, computer()?.label ?? "");
-				}
+				await goOn(attempt, answer.result);
 			}
 		} catch (error) {
 			notice =
