@@ -3771,6 +3771,10 @@ async function main() {
     const waitsForSwitch = opts.whenIdle ||
       (opts.conversation !== undefined && opts.account !== undefined && opts.confirmRestart);
     const interruption = waitsForSwitch ? captureInterruption({ takesBack: true }) : undefined;
+    // Said to a person at their terminal: taking the switch back lasts as long as its backend takes to answer.
+    interruption?.signal.addEventListener("abort", () => {
+      if (interruption.by() === "SIGINT" && !opts.json) process.stderr.write("Stopping: a switch that waits is taken back first.\n");
+    }, { once: true });
     const report = await collectRunsCommand({ opts,
       resolveBackend: (options) => backendProfileQueryContext(opts, options), resolveAppBackend: appBackendContext, descriptor: loadServer, command: hmuxCommand(),
       resolveTarget: (spaceSelector) => resolveRunPresentationTarget({ spaceSelector, registry: loadClientProjection() }),

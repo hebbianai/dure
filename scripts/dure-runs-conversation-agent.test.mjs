@@ -493,6 +493,17 @@ describe("resume --conversation keeps the Agent that has the conversation", () =
       expect(formatRunsCommand(report)).toContain("It runs again on its own account. It did not move to account Second.");
     });
 
+    it("sends no switch once the command was interrupted during the restart, also where the switch would not wait (#3902)", async () => {
+      const stop = new AbortController();
+      // Hmux already held this restart, so the move is asked only for an ended session, without a wait.
+      const f = fixture({ health: "stale_transport", held: true, signal: stop.signal });
+      stop.abort();
+      const report = await f.resume("--account", "acc-2", "--confirm-restart");
+      expect(result(report)).toMatchObject({ ok: false, state: "restored" });
+      expect(runsCommandExitCode(report)).toBe(130);
+      expect(f.sent.filter(({ operation }) => operation === "agent_runtime.transition")).toHaveLength(0);
+    });
+
     it.each([["that Hmux already held", { held: true }], ["that someone else started", { replayed: true }]])(
       "never stops a session from a restart %s", async (_case, options) => {
         const f = fixture({ health: "stale_transport", ...options, switchErrors: ["agent_runtime_source_not_ended"] });

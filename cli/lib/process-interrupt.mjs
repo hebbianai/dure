@@ -13,18 +13,18 @@ export function processInterrupt(handler, { repeat = false } = {}) {
 /** One interruption of a command that reads or waits: `signal` aborts at
  * Ctrl-C. A command that takes something back at its backend as it ends
  * (`takesBack`) hears each way it is ended, a closed terminal included, and
- * a repeated one does not cut the taking back short. `dispose` stops
- * listening. */
+ * a repeated one does not cut the taking back short. `by` is the first
+ * signal that came, and `dispose` stops listening. */
 export function captureInterruption({ takesBack = false } = {}) {
   const controller = new AbortController();
-  let interrupted = false;
-  const onInterrupt = () => {
-    interrupted = true;
+  let by;
+  const onInterrupt = (name) => {
+    by ??= name;
     controller.abort();
   };
   if (!takesBack) process.once("SIGINT", onInterrupt);
   const dispose = takesBack ? processInterrupt(onInterrupt, { repeat: true }) : () => { process.off("SIGINT", onInterrupt); };
-  return { dispose, interrupted: () => interrupted, signal: controller.signal };
+  return { dispose, interrupted: () => by !== undefined, by: () => by, signal: controller.signal };
 }
 
 /** Calls `cleanUp` when a signal ends this process, which it still does. A

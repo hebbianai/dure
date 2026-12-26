@@ -242,10 +242,11 @@ picked in the app, leaves the command waiting; one that takes the switch out end
 it. Ctrl-C or a closed terminal stops waiting (exit 130) and running out of time
 exits 124; both take the switch back, so neither stops or switches anything, then
 or later. Where it can't be taken back the command says that it still waits. Only
-a command that is killed outright leaves the switch waiting unsaid, until its
---timeout. It is refused inside the Agent it would switch, which cannot become idle
-while the command waits, and by a backend too old to keep a switch. An Agent that
-another switch already holds is asked once, without waiting.
+a command that is killed outright leaves the switch waiting unsaid: until its
+--timeout, or for as long as a change that replaced its own waits. It is refused
+inside the Agent it would switch, which cannot become idle while the command waits,
+and by a backend too old to keep a switch. An Agent that another switch already
+holds, or that runs on the account already, is asked once, without waiting.
 A preview says what already waits for the Agent. Naming the account the Agent runs
 on while a switch waits takes that switch back.
 After response loss, retry only with the exact runtime switch command it returns.
