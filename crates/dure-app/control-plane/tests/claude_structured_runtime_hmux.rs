@@ -101,7 +101,8 @@ async fn wait_for_child_end(process_id: u32) {
         assert_eq!(
             unsafe { libc::waitid(libc::P_PID, process_id, &mut ended, options) },
             0,
-            "the shared SDK Host is not a child of this test"
+            "the shared SDK Host can't be waited for: {}",
+            std::io::Error::last_os_error()
         );
         if ended.si_signo == libc::SIGCHLD {
             return;
@@ -280,7 +281,7 @@ async fn once_the_host_can_be_asked<T, F>(
 where
     F: Future<Output = Result<T, ClaudeStructuredRuntimeErrorV1>>,
 {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         match ask().await {
             Err(ClaudeStructuredRuntimeErrorV1::HostAttachUncertain)
