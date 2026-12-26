@@ -4,9 +4,9 @@ import { Button } from "@/components/ui/button";
 import { t } from "@/lib/i18n";
 
 function firstDifferentLine(one: string, other: string) {
-	let line = 1;
-	for (let at = 0; at < one.length && one[at] === other[at]; at++) if (one[at] === "\n") line++;
-	return line;
+	// The editor gives back every line ending as \n.
+	const [lines, others] = [one, other].map((text) => text.split(/\r?\n/));
+	return lines.findIndex((line, at) => line !== others[at]) + 1 || lines.length + 1;
 }
 
 /** The file changed on disk while an unsaved edit of it was kept: both

@@ -70,7 +70,11 @@ impl FileDrafts {
             let mut file = dure_private_files::create_private_file(&partial)?;
             file.write_all(&serde_json::to_vec(&Kept { key, draft })?)?;
             file.sync_all()?;
-            std::fs::rename(&partial, &path)
+            std::fs::rename(&partial, &path)?;
+            // The new name is on the disk too when the computer goes down.
+            #[cfg(unix)]
+            std::fs::File::open(&self.0)?.sync_all()?;
+            Ok(())
         })();
         if written.is_err() {
             let _ = remove(&partial);
@@ -81,6 +85,7 @@ impl FileDrafts {
     /// Removes the copy unless another window has written it since.
     fn remove(&self, key: &str, token: &str) -> std::io::Result<()> {
         let path = self.path(key);
+        remove(&path.with_extension("partial"))?;
         match Self::kept(&path)? {
             Some(kept) if kept.draft.token == token => remove(&path),
             _ => Ok(()),
@@ -97,6 +102,14 @@ impl FileDrafts {
         };
         for entry in entries {
             let path = entry?.path();
+            // What a crash left of a write: it can't say whose words it holds.
+            if path
+                .extension()
+                .is_some_and(|extension| extension == "partial")
+            {
+                remove(&path)?;
+                continue;
+            }
             // A copy that can't be read is not known to be in the scope.
             let Ok(Some(kept)) = Self::kept(&path) else {
                 continue;
@@ -290,8 +303,12 @@ mod tests {
             )
             .unwrap();
         assert_eq!(left(&drafts), &keys[1..]);
+        // What a crash left of a write goes too: it may hold a removed secret.
+        let partial = drafts.path(keys[1]).with_extension("partial");
+        std::fs::write(&partial, "half").unwrap();
         drafts.remove_under("ssh:box:", &[]).unwrap();
         assert_eq!(left(&drafts), &keys[1..3]);
+        assert!(!partial.exists());
     }
 
     #[test]

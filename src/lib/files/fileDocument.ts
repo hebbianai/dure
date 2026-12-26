@@ -74,30 +74,38 @@ export function createFileDocument(target: FileTarget, io: FileDocumentIO) {
   let scheduler: AutoSaveScheduler | null = null;
   let stopCheckpoint: (() => void) | undefined;
   let checkpointHolds = 0;
-  /** The kept copy this document last read or wrote. */
+  /** The kept copy this document last read or wrote. Another window can have
+   * replaced or removed it since. */
   let copy: (FileDraft & { key: string }) | null = null;
+  /** While `diskChanged`: the base of the file the edit was started from. */
+  let startedFrom = "";
   let copyTimer: ReturnType<typeof setTimeout> | undefined;
   let copyFailed = false;
 
   async function dropCopy(key: string) {
     if (copy?.key !== key) return;
-    const { token } = copy;
-    copy = null;
-    await io.removeDraft(key, token);
+    try {
+      await io.removeDraft(key, copy.token);
+      copy = null;
+    } catch (error) {
+      // Still known, so the next change tries again.
+      console.warn("[files] an unsaved copy stayed", error);
+    }
   }
-  /** Makes the kept copy match the document as it is now: the unsaved edit, or none. */
-  function keepCopy(): Promise<void> {
+  /** Makes the kept copy match the document as it is now: the unsaved edit, or
+   * none. `last`: nothing keeps it later, so a copy this document already
+   * wrote is written again if another window has removed it. */
+  function keepCopy(last = false): Promise<void> {
     clearTimeout(copyTimer);
     copyTimer = undefined;
     const current = state.get();
     const { file, draft } = current;
-    // While the person chooses, the copy is what they choose from.
-    if (!canEditFile(file) || current.diskChanged) return Promise.resolve();
+    if (!canEditFile(file)) return Promise.resolve();
     const key = fileDraftKey(at(current.path));
     return inTurn(key, async () => {
       if (draft === null || !documentIsDirty(current)) return dropCopy(key);
-      const base = await digest(file.content);
-      if (copy?.key === key && copy.content === draft && copy.base === base) return;
+      const base = current.diskChanged ? startedFrom : await digest(file.content);
+      if (copy?.key === key && copy.content === draft && copy.base === base && (!last || (await io.readDraft(key)))) return;
       const next = { content: draft, base, token: crypto.randomUUID() };
       await io.writeDraft(key, next);
       copy = { key, ...next };
@@ -105,8 +113,8 @@ export function createFileDocument(target: FileTarget, io: FileDocumentIO) {
     });
   }
   /** Says once that an edit is not kept, until one is again. */
-  function retainDraft(): Promise<void> {
-    return keepCopy().catch((error: unknown) => {
+  function retainDraft(last = false): Promise<void> {
+    return keepCopy(last).catch((error: unknown) => {
       if (!copyFailed) io.notify("notKept", error);
       copyFailed = true;
     });
@@ -128,6 +136,16 @@ export function createFileDocument(target: FileTarget, io: FileDocumentIO) {
     update({ saving: true });
     pendingSave = Promise.resolve().then(async () => {
       try {
+        // A file that can't be read, such as a deleted one, is written again.
+        const disk = await io.read(at(path)).catch(() => null);
+        if (state.get().file !== file || state.get().path !== path) return;
+        if (canEditFile(disk) && disk.content !== file.content && disk.content !== content) {
+          startedFrom = await digest(file.content);
+          if (state.get().file !== file || state.get().path !== path) return;
+          update({ file: disk, diskChanged: true });
+          void retainDraft();
+          return;
+        }
         await io.write(at(path), content);
         if (state.get().file !== file || state.get().path !== path) return;
         failedContent = null;
@@ -162,31 +180,30 @@ export function createFileDocument(target: FileTarget, io: FileDocumentIO) {
     await pendingSave;
     while (ticket === readRevision) {
       const reading = at(path);
+      const key = fileDraftKey(reading);
       try {
-        const file = await io.read(reading);
-        if (ticket !== readRevision) return;
-        const key = fileDraftKey(reading);
-        const kept = await inTurn(key, async () => {
-          if (discardDraft) {
-            clearTimeout(copyTimer);
-            copyTimer = undefined;
-            await dropCopy(key);
-            return null;
-          }
-          const found = await io.readDraft(key);
-          if (ticket !== readRevision || !found || !canEditFile(file)) return null;
-          copy = { key, ...found };
-          if (found.content !== file.content) return found;
-          await dropCopy(key);
-          return null;
-        }).catch((error: unknown) => {
+        // The copy first: a window that saves in between leaves the file with
+        // the copy's words, never an older file that looks unedited.
+        const found = discardDraft ? null : await inTurn(key, () => io.readDraft(key)).catch((error: unknown) => {
           // The file itself still opens.
           io.notify("notRestored", error);
           return null;
         });
-        const diskChanged = kept !== null && kept.base !== (await digest(file.content));
         if (ticket !== readRevision) return;
-        const draft = kept?.content ?? null;
+        const file = await io.read(reading);
+        const base = found ? await digest(file.content) : "";
+        if (ticket !== readRevision) return;
+        if (discardDraft) {
+          clearTimeout(copyTimer);
+          copyTimer = undefined;
+          void inTurn(key, () => dropCopy(key));
+        }
+        const kept = found && canEditFile(file) ? found : null;
+        if (kept) copy = { key, ...kept };
+        const draft = kept && kept.content !== file.content ? kept.content : null;
+        if (kept && draft === null) void inTurn(key, () => dropCopy(key));
+        const diskChanged = kept !== null && draft !== null && kept.base !== base;
+        if (kept) startedFrom = kept.base;
         update({ path, file, draft, diskChanged, loading: false, restoredDraft: draft !== null });
         if (draft !== null && !diskChanged) io.notify("restored");
         scheduleSave();
@@ -261,7 +278,7 @@ export function createFileDocument(target: FileTarget, io: FileDocumentIO) {
       clearTimeout(copyTimer);
       copyTimer = undefined;
       const key = fileDraftKey(at(state.get().path));
-      void inTurn(key, () => dropCopy(key)).catch((failure: unknown) => console.warn("[files] an unsaved copy of a deleted file stayed", failure));
+      void inTurn(key, () => dropCopy(key));
       update({ file: null, draft: null, diskChanged: false, candidates: [], loading: false, error });
     },
     attach() {
@@ -285,7 +302,7 @@ export function createFileDocument(target: FileTarget, io: FileDocumentIO) {
             drafts.push(await Promise.all([digest(fileDraftKey(at(current.path))), digest(current.draft!)]));
             if (state.get().draft !== current.draft || state.get().path !== current.path) throw new Error("app_restart_documents_changed");
           }
-          await keepCopy();
+          await keepCopy(true);
           return Object.assign(resume, { drafts });
         } catch (error) {
           resume();
@@ -299,7 +316,9 @@ export function createFileDocument(target: FileTarget, io: FileDocumentIO) {
       stopCheckpoint?.();
       stopCheckpoint = undefined;
       readRevision++;
-      const retained = retainDraft();
+      // Closing loses what is not kept, so a failure is said again here.
+      copyFailed = false;
+      const retained = retainDraft(true);
       scheduler?.dispose();
       scheduler = null;
       if (autoSaveEnabled && (pendingSave || state.get().draft !== failedContent)) {

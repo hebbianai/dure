@@ -143,6 +143,14 @@ describe("an unsaved edit of a file that changed on disk meanwhile (#4123)", () 
     expect(screen.getByRole("button", { name: t("common.save") })).toBeTruthy();
   });
 
+  it("opens both at the first line that differs, whatever the line endings", async () => {
+    vi.mocked(readFile).mockResolvedValue(textFile("/repo/a.ts", "same\r\nsame\r\ntheirs\r\n"));
+    await keepDraft("local::/repo/a.ts", "same\nsame\nmine\n", "older");
+    render(<FileViewerPanel {...panelProps({ path: "/repo/a.ts", source: "local" })} />);
+    await screen.findByText(t("panels.fileViewer.diskChanged"));
+    expect(mocks.revealedLine.mock.calls).toEqual([[3], [3]]);
+  });
+
   it("keeps the edit when the file is read again before the choice", async () => {
     await open();
     vi.mocked(readFile).mockResolvedValue(textFile("/repo/a.ts", "theirs, later"));

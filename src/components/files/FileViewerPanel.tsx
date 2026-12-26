@@ -47,8 +47,8 @@ export function FileViewerPanel(
   const { source } = props.params;
   const readOnly = props.readOnly === true;
   const { autoSaveDelayMs, autoSaveEnabled, minimap } = useFileViewerPanelState();
-  const { path: activePath, file, error, candidates, loading, saving, draft, restoredDraft, diskChanged, document } = useFileDocument(props.params, autoSaveEnabled && !readOnly, autoSaveDelayMs);
-  const dirty = !readOnly && documentIsDirty({ file, draft });
+  const { path: activePath, file, error, candidates, loading, saving, draft, restoredDraft, diskChanged, document } = useFileDocument(props.params, autoSaveEnabled && !readOnly, autoSaveDelayMs, readOnly);
+  const dirty = documentIsDirty({ file, draft });
   // Markdown and HTML open rendered; this toggles them to their source.
   const [sourceMode, setSourceMode] = useState(false);
   const [cursor, setCursor] = useState<{ line: number; col: number }>({ line: 1, col: 1 });
@@ -78,7 +78,7 @@ export function FileViewerPanel(
   }, [file, dirty, props.api]);
 
   const showEditor = textual && (!renderedView || (editable && sourceMode));
-  const body = (readOnly ? null : draft) ?? file?.content ?? "";
+  const body = draft ?? file?.content ?? "";
   const kindLabel = file && (showEditor || isHtmlFileName(file.name)) ? languageLabel(file.name) : file?.kind;
 
   return (
@@ -181,7 +181,7 @@ export function FileViewerPanel(
           </PanelStatus>
         ) : loading || !file ? (
           <div className="p-4 text-sm text-muted-foreground">{t("common.loading")}</div>
-        ) : diskChanged && !readOnly ? (
+        ) : diskChanged ? (
           <FileVersionChoice
             fileName={file.name}
             disk={file.content}

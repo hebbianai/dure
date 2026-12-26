@@ -10,15 +10,16 @@ const KEY = "local::/repo/file.txt";
 const kept = async (content: string, startedFrom: string): Promise<FileDraft> =>
   ({ content, base: await sha256Hex(new TextEncoder().encode(startedFrom)), token: "earlier" });
 /** `drafts` is the disk: a second setup with it is the app after a restart. */
-function setup(drafts = new Map<string, FileDraft>()) {
+function setup(drafts = new Map<string, FileDraft>(), disk = { content: file.content }) {
   const io: FileDocumentIO = {
-    read: vi.fn(async () => file), findCandidates: vi.fn(async () => []), write: vi.fn(async () => 4),
+    read: vi.fn(async () => ({ ...file, content: disk.content })), findCandidates: vi.fn(async () => []),
+    write: vi.fn(async (_target, content) => { disk.content = content; return 4; }),
     readDraft: vi.fn(async (key) => drafts.get(key) ?? null),
     writeDraft: vi.fn(async (key, draft) => { drafts.set(key, draft); }),
     removeDraft: vi.fn(async (key, token) => { if (drafts.get(key)?.token === token) drafts.delete(key); }),
     notify: vi.fn(),
   };
-  return { io, drafts, document: createFileDocument(target, io) };
+  return { io, drafts, disk, document: createFileDocument(target, io) };
 }
 afterEach(() => vi.useRealTimers());
 
@@ -52,13 +53,15 @@ it("refresh waits for the submitted write before reading and discarding the draf
   document.change("saved");
   const save = document.save();
   document.change("discard me");
+  await vi.waitFor(() => expect(io.write).toHaveBeenCalled());
   const reload = document.load(target.path, true);
-  expect(io.read).toHaveBeenCalledTimes(1);
+  // The first load and the look before the write.
+  expect(io.read).toHaveBeenCalledTimes(2);
   vi.mocked(io.read).mockResolvedValue({ ...file, content: "saved" });
   finish(5);
   await Promise.all([save, reload]);
   expect(document.getSnapshot()).toMatchObject({ draft: null, file: { content: "saved" }, saving: false });
-  expect(drafts.size).toBe(0);
+  await vi.waitFor(() => expect(drafts.size).toBe(0));
 });
 
 it("debounces edits, changes delay without flushing, and suppresses unchanged failed autosaves", async () => {
@@ -174,7 +177,7 @@ it("lets go of a copy that the file already says, such as after a crash during a
   const { document, drafts, io } = setup(new Map([[KEY, await kept("disk", "older")]]));
   await document.load();
   expect(document.getSnapshot()).toMatchObject({ draft: null, diskChanged: false });
-  expect(drafts.size).toBe(0);
+  await vi.waitFor(() => expect(drafts.size).toBe(0));
   expect(io.notify).not.toHaveBeenCalled();
 });
 
@@ -194,7 +197,8 @@ describe("when the file changed on disk meanwhile (#4123)", () => {
     await vi.advanceTimersByTimeAsync(5_000);
     await document.detach();
     expect(io.write).not.toHaveBeenCalled();
-    expect(drafts.get(KEY)).toMatchObject({ content: "my edit", token: "earlier" });
+    const { base } = await kept("my edit", "older");
+    expect(drafts.get(KEY)).toMatchObject({ content: "my edit", base });
   });
 
   it("goes on with the edit on top of the file as it is now", async () => {
@@ -267,4 +271,78 @@ it("still opens the file when its copy can't be read, and says so", async () => 
   await document.load();
   expect(document.getSnapshot()).toMatchObject({ file: { content: "disk" }, error: null, loading: false });
   expect(io.notify).toHaveBeenCalledWith("notRestored", failure);
+});
+
+describe("when the same file is open twice (#4123)", () => {
+  /** The second one opened while the first was being typed in. */
+  async function both() {
+    const first = setup();
+    await first.document.load();
+    first.document.change("v1");
+    await vi.waitFor(() => expect(first.drafts.size).toBe(1));
+    const second = setup(first.drafts, first.disk);
+    await second.document.load();
+    expect(second.document.getSnapshot().draft).toBe("v1");
+    return { first, second };
+  }
+
+  it("does not save an older edit over what the other one saved", async () => {
+    const { first, second } = await both();
+    first.document.change("v2");
+    await first.document.save();
+    await second.document.save();
+    expect(first.disk.content).toBe("v2");
+    expect(second.io.write).not.toHaveBeenCalled();
+    expect(second.document.getSnapshot()).toMatchObject({ draft: "v1", diskChanged: true, file: { content: "v2" } });
+    // A restart before the choice still shows both.
+    await second.document.detach();
+    const { base } = await kept("v1", "disk");
+    expect(first.drafts.get(KEY)).toMatchObject({ content: "v1", base });
+  });
+
+  it("keeps the edit one still shows after the other discarded it", async () => {
+    const { first, second } = await both();
+    second.document.revert();
+    await vi.waitFor(() => expect(first.drafts.size).toBe(0));
+    await first.document.detach();
+    expect(first.drafts.get(KEY)?.content).toBe("v1");
+  });
+});
+
+it("does not put an older edit over the newer one another pane kept", async () => {
+  const first = setup();
+  await first.document.load();
+  first.document.change("v1");
+  await vi.waitFor(() => expect(first.drafts.size).toBe(1));
+  const second = setup(first.drafts, first.disk);
+  await second.document.load();
+  first.document.change("v2");
+  await first.document.detach();
+  await second.document.detach();
+  expect(first.drafts.get(KEY)?.content).toBe("v2");
+});
+
+it("removes the copy of a discarded edit at the next chance when that failed", async () => {
+  const warned = vi.spyOn(console, "warn").mockImplementation(() => {});
+  const { document, drafts, io } = setup(new Map([[KEY, await kept("my edit", "disk")]]));
+  await document.load();
+  vi.mocked(io.removeDraft).mockRejectedValueOnce(new Error("locked"));
+  document.revert();
+  await vi.waitFor(() => expect(warned).toHaveBeenCalled());
+  expect(io.notify).not.toHaveBeenCalledWith("notKept", expect.anything());
+  await document.detach();
+  expect(drafts.size).toBe(0);
+  warned.mockRestore();
+});
+
+it("says again at closing that the edit can't be kept, because closing loses it", async () => {
+  vi.useFakeTimers();
+  const { document, io } = setup();
+  await document.load();
+  vi.mocked(io.writeDraft).mockRejectedValue(new Error("No space left on device"));
+  document.change("lost at closing");
+  await vi.advanceTimersByTimeAsync(500);
+  await vi.waitFor(() => expect(io.notify).toHaveBeenCalledTimes(1));
+  await document.detach();
+  expect(io.notify).toHaveBeenCalledTimes(2);
 });
