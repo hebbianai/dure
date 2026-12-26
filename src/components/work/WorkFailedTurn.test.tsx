@@ -38,7 +38,7 @@ const resend = vi.fn(async () => {});
 
 /** The conversation of a live Chat agent whose last turn failed, for
  * `reason` where its session holds one. */
-function failed(reason?: TurnFailureReason, session: Partial<AgentChatSessionView> = {}, shown = agent) {
+function failed(reason?: TurnFailureReason, session: Partial<AgentChatSessionView> = {}, shown = agent, workBeside = false) {
 	const fixture = chatComposerSessionFixture("claude");
 	const latestFailure = reason
 		? { itemId: "failed-1", createdAtMs: 5, reason, userInput: "Review the login" }
@@ -51,8 +51,8 @@ function failed(reason?: TurnFailureReason, session: Partial<AgentChatSessionVie
 	});
 	useAgentAttention.setState({ displayStates: { chatty: "error" } });
 	return render(
-		<WorkConversationArea rowKey="row" sideOpen={false} openWork={openWork}>
-			<WorkAgentAsks agent={shown} line={<p>the line</p>} />
+		<WorkConversationArea rowKey="row" sideOpen={workBeside} openWork={workBeside ? undefined : openWork}>
+			<WorkAgentAsks agent={shown} workBeside={workBeside} line={<p>the line</p>} />
 		</WorkConversationArea>,
 	);
 }
@@ -134,6 +134,23 @@ it("sends the message again after a lost connection, as the pane does", async ()
 	expect(screen.getByRole("status").textContent).toContain(t("agents.chat.turnFailure.connectionLost"));
 	await press(t("common.retry"));
 	expect(resend).toHaveBeenCalledOnce();
+});
+
+it("keeps the reason alone while the agent's work shows the ways on beside it", () => {
+	failed("authentication_failed", {}, agent, true);
+	expect(screen.getByRole("status").textContent).toBe(t("agents.chat.turnFailure.authenticationFailed"));
+	expect(screen.queryAllByRole("button")).toEqual([]);
+	cleanup();
+	failed("authentication_failed");
+	expect(screen.getAllByRole("button")).toHaveLength(3);
+});
+
+it("says that its account is being changed instead of offering another change", () => {
+	useAgentAttention.setState({ switchingAccount: { chatty: true } });
+	failed("usage_limit");
+	expect(screen.getByText(t("agents.row.switchingAccount"))).toBeTruthy();
+	expect(screen.queryByRole("button", { name: t("agents.chat.recovery.chooseAccount") })).toBeNull();
+	expect(screen.getByRole("button", { name: t("work.conversation.showWork") })).toBeTruthy();
 });
 
 it("says why a message was not sent again, and offers no second try while its composer is closed", async () => {

@@ -16,10 +16,13 @@ export function useWorkTurnRecovery(agent: Agent): ChatTurnFailureRecovery {
 	const openAccount = useContext(OpenWorkAccount);
 	const signIn = useWorkAgentSignIn(agent);
 	const continuesAtMs = useAgentAttention((state) => state.recoveryWaits[agent.id]);
+	const switching = useAgentAttention((state) => state.switchingAccount[agent.id]);
 	const chooseAccount = supportsAccounts(agent.provider) ? openAccount : undefined;
 	return {
 		...(signIn && { signIn: { label: signIn.label, run: () => void signIn.open() } }),
 		...(chooseAccount && { chooseAccount }),
 		...(continuesAtMs !== undefined && { continuesAtMs }),
+		// Its backend already moves it to another account.
+		...(switching && { answered: true }),
 	};
 }
