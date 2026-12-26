@@ -20,6 +20,10 @@ use hmux_host::local_discovery::DiscoveryRoot;
 pub mod app_instance_marker;
 pub mod application_home;
 mod error;
+// The control plane's tests write their fixtures the same way.
+#[cfg(all(test, unix))]
+#[path = "../../control-plane/src/fixture_executable.rs"]
+mod fixture_executable;
 pub use error::SessionCheckoutError;
 mod agent_registration;
 mod agent_removal;

@@ -1255,6 +1255,39 @@ describe("structured terminal record carrier", () => {
 		expect(mocks.attachLocal).not.toHaveBeenCalled();
 	});
 
+	it("doesn't attach to a managed session whose Host process is gone", async () => {
+		const fence = {
+			runnerPrincipal: "principal-r",
+			runnerInstance: "runner-r",
+			channelEpoch: "7",
+			hostInstanceId: "host-instance-r",
+			terminalEpoch: "terminal-r",
+		};
+		mocks.resolveRemote.mockResolvedValue({
+			target: { hostId: "host-r" },
+			session: { ...fence, sessionClass: "managed", hostLiveness: "absent" },
+		});
+		await expect(
+			attachStructuredTerminalRecords({
+				observerId: "observer-r",
+				surfaceId: "surface-r",
+				binding: remoteHmuxManagedBinding(
+					"session-r",
+					"workspace-r",
+					"host-r",
+					"bridge-r",
+					"create-r",
+					fence,
+				),
+				sshHosts: [],
+			}),
+		).rejects.toMatchObject({
+			code: "remote_hmux_host_absent",
+			retryDirective: "never",
+		});
+		expect(mocks.attachRemote).not.toHaveBeenCalled();
+	});
+
 	it("attaches only the exact managed Host generation", async () => {
 		const fence = {
 			runnerPrincipal: "principal-r",

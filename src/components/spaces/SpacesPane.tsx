@@ -19,10 +19,9 @@ import { RotateCcw, Trash2 } from "lucide-react";
 import { HiddenFilePaneRows } from "@/components/spaces/HiddenFilePaneRows";
 import {
   movePanelsToDesktop,
-  openAgentPanel,
-  withDesktopDockview,
+  openAgentPanelOnDesktop,
 } from "@/lib/workspace/dock";
-import { openTerminal } from "@/lib/workspace/dock/terminalOpen";
+import { openTerminalOnDesktop } from "@/lib/workspace/dock/terminalOpen";
 import { resumeAgentPanel } from "@/lib/sessions/launch/managedAgentFirstStart";
 import { useRepositoryQuickAdd } from "@/components/spaces/useRepositoryQuickAdd";
 import { useLocationAdd } from "@/components/spaces/useLocationAdd";
@@ -364,9 +363,7 @@ export function SpacesPane() {
         const agentId = space.agentId;
         const agent = readAgents().find((candidate) => candidate.id === agentId);
         if (agent) {
-          withDesktopDockview(desktopId, () => {
-            openAgentPanel(desktopId, agent);
-          });
+          openAgentPanelOnDesktop(desktopId, agent);
           return;
         }
       }
@@ -408,9 +405,7 @@ export function SpacesPane() {
     setWorktreeAgentTarget({ desktopId });
   }, []);
   const onAddTerminal = useCallback((desktopId: string) => {
-    withDesktopDockview(desktopId, (api) => {
-      void openTerminal(api, { kind: "inherited" });
-    });
+    openTerminalOnDesktop(desktopId, { kind: "inherited" });
   }, []);
 
   // Repository head-row quick add — the cluster hook owns the wiring; the

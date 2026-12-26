@@ -4,6 +4,7 @@
 //! still run, and recording the claim never fails the Host's report.
 
 use super::*;
+use crate::fixture_executable::write_fixture_executable;
 use hmux_client::{
     AgentStateReport, AgentStateReportOutcome, ManagedAgentStateReporter, ManagedAttachRequest,
     ProviderConversationIdentity, SessionDescriptor,
@@ -269,16 +270,14 @@ fn a_writer_claim_hmux_cannot_record_never_fails_the_hosts_report() {
         assert!(!path.contains('\''), "{path}");
         format!("'{path}'")
     };
-    fs::write(
+    write_fixture_executable(
         &runtime,
         format!(
             "#!/bin/sh\nexport HMUX_RUNTIME_LOG={}\nexec {} \"$@\"\n",
             quoted(&log),
             quoted(std::path::Path::new(env!("CARGO_BIN_EXE_hmux-runtime"))),
         ),
-    )
-    .unwrap();
-    fs::set_permissions(&runtime, fs::Permissions::from_mode(0o700)).unwrap();
+    );
     let source = ManagedSessionCreator::new(&runtime)
         .with_discovery_root(&fixture.discovery_root)
         .create(fixture.request.clone())

@@ -1,4 +1,5 @@
 use super::*;
+use crate::agent_runtime_stop_boundary::log_kept;
 use dure_app::{AgentLastStartV1, AgentStartCauseV1};
 
 /// Drives what a journal holds. `cause` is what starts the Agent (#3249): None
@@ -92,9 +93,12 @@ pub(super) async fn drive_prepared(
                 prepared_profile = Some(prepared);
                 let retain = match stopped {
                     Ok(stopped) => Ok(stopped),
-                    Err(SourceStopFailure::SourceRetained(reason)) => Err(
-                        AgentRuntimeTransitionAdvanceV1::source_retained(reason.as_deref()),
-                    ),
+                    Err(SourceStopFailure::SourceRetained(reason)) => {
+                        log_kept(&agent_id, &transition.intent.operation_id, &reason);
+                        Err(AgentRuntimeTransitionAdvanceV1::source_retained(Some(
+                            &reason,
+                        )))
+                    }
                     Err(SourceStopFailure::SourceRetainedFor { reason, login }) => Err(
                         AgentRuntimeTransitionAdvanceV1::source_retained_for(&reason, login),
                     ),

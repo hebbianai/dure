@@ -7,6 +7,10 @@
 pub mod claude_permission_mode;
 pub mod cli_channel;
 mod codex_account;
+// The control plane's tests write their fixtures the same way.
+#[cfg(all(test, unix))]
+#[path = "../../control-plane/src/fixture_executable.rs"]
+mod fixture_executable;
 mod launch_features;
 pub mod managed_environment;
 mod managed_input;

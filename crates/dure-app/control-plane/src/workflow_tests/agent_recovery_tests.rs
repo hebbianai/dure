@@ -610,6 +610,7 @@ async fn an_ended_chat_rebinds_after_a_limit_without_starting_or_resending() {
             operation_id: transition.intent.operation_id,
             expected_journal_revision: transition.journal_revision,
             expected_provider_conversation_ref: None,
+            message: None,
         },
     )
     .await
@@ -757,6 +758,7 @@ async fn closing_an_ended_chat_discards_its_deferred_recovery_account() {
                 operation_id: transition.intent.operation_id,
                 expected_journal_revision: transition.journal_revision,
                 expected_provider_conversation_ref: None,
+                message: None,
             }
         )
         .await
@@ -2302,6 +2304,14 @@ async fn a_kept_source_read_again_records_why_it_was_kept() {
     for (deferred, reason, login, code) in [
         (false, Some("agent_working"), None, "agent_working"),
         (false, None, None, "agent_runtime_source_retained"),
+        // A cause for reports only is no failure code, as on the first pass
+        // (#4040).
+        (
+            false,
+            Some("host_reports_change"),
+            None,
+            "agent_runtime_source_retained",
+        ),
         (true, Some("agent_working"), None, "agent_working"),
         (
             false,

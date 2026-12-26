@@ -614,9 +614,10 @@ mod tests {
             "export PATH=/usr/bin:/bin:$PATH\n",
         )
         .unwrap();
-        fs::write(bridge.join("ssh"), "#!/bin/sh\nexit 0\n").unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(bridge.join("ssh"), fs::Permissions::from_mode(0o700)).unwrap();
+        crate::fixture_executable::write_fixture_executable(
+            bridge.join("ssh"),
+            "#!/bin/sh\nexit 0\n",
+        );
 
         let launch =
             interactive_shell_with_command_bridge(Path::new("/bin/zsh"), home.path(), &bridge, &[])

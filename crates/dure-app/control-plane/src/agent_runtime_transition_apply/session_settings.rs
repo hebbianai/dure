@@ -11,12 +11,15 @@
 use std::path::PathBuf;
 
 use dure_app::{
-    AgentRuntimeLaunchSelectionV1, AgentRuntimeTransitionIntentV1, AgentSpawnEffortSelectionV1,
-    AgentSpawnModelSelectionV1, ProviderIdV1,
+    AgentRuntimeLaunchSelectionV1, AgentRuntimeSelectionV1, AgentRuntimeTransitionIntentV1,
+    AgentSpawnEffortSelectionV1, AgentSpawnModelSelectionV1, ProviderIdV1,
 };
 use dure_provider_profile::transcript::{
-    ProviderSessionSettings, TranscriptRoots, read_session_settings_roots,
+    ProviderSessionSettings, SessionModel, TranscriptRoots, read_session_model_roots,
+    read_session_settings_roots,
 };
+
+use super::ServiceState;
 
 /// The selection a native successor launches with. An explicit target
 /// selection is installed as requested; an inherited one adopts the settings
@@ -81,6 +84,56 @@ fn carry_session_settings(
         model,
         effort,
         permission_mode: inherited.permission_mode,
+    }
+}
+
+/// The model `conversation` runs on `source`'s account: its latest recorded
+/// turn's, which an inheriting successor launches with too, or else the
+/// selection's (#2662). `None` where neither names one, and after a `/model`
+/// since that turn, until the next turn records the change: the successor
+/// still launches with the earlier turn's model then, but a limit can't be
+/// judged by a model the person has just moved off.
+pub(super) async fn running_model(
+    state: &ServiceState,
+    source: &AgentRuntimeSelectionV1,
+    conversation: Option<&str>,
+) -> Option<String> {
+    let selected = source.model.as_ref().map(|model| model.as_str().to_owned());
+    let Some(conversation) = conversation else {
+        return selected;
+    };
+    let resolved = state
+        .credential_profiles
+        .resolve(&source.provider_id, &source.execution_profile)
+        .await;
+    let Some(home) = resolved.ok().and_then(|resolved| {
+        crate::provider_credential_profile::provider_state_directory(
+            &source.provider_id,
+            resolved.as_ref(),
+        )
+    }) else {
+        return selected;
+    };
+    let provider = source.provider_id.as_str().to_owned();
+    let conversation = conversation.to_owned();
+    let recorded = tokio::task::spawn_blocking(move || {
+        read_session_model_roots(
+            &TranscriptRoots::in_state_directory(&home),
+            &provider,
+            &conversation,
+        )
+    })
+    .await
+    .ok()
+    .and_then(Result::ok);
+    match recorded {
+        Some(SessionModel::Recorded(model))
+            if AgentSpawnModelSelectionV1::parse(&model).is_ok() =>
+        {
+            Some(model)
+        }
+        Some(SessionModel::ChangedSince) => None,
+        _ => selected,
     }
 }
 

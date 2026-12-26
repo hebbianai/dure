@@ -1746,6 +1746,8 @@ fn the_unix_wait_names_a_held_agent_message() {
 #[test]
 fn draft_guarded_text_without_submit_becomes_the_draft_that_guards_the_next_send() {
     let mut host = ready_host(true);
+    // At its prompt: behind a message typed before that, other senders wait.
+    host.ingest_output(&fence(), PROGRAM_IDLE).unwrap();
     let mut scanner = SubmitScanner::default();
     let mut writes = Vec::new();
     let draft = draft_guarded(b"review me", false);

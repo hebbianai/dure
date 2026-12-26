@@ -3,6 +3,7 @@ import type { Agent, AgentRuntimeBindingV1 } from "@/types";
 
 const mocks = vi.hoisted(() => ({
 	begin: vi.fn(),
+	recordEnd: vi.fn(),
 	stop: vi.fn(),
 	openAgentPanel: vi.fn(),
 	getDockview: vi.fn(),
@@ -26,6 +27,7 @@ vi.mock("@/lib/sessions/managed/managedAgentStop", async (importOriginal) => ({
 	...(await importOriginal<
 		typeof import("@/lib/sessions/managed/managedAgentStop")
 	>()),
+	recordRemoteSessionEnd: mocks.recordEnd,
 	stopManagedAgentProvider: mocks.stop,
 }));
 vi.mock("@/lib/sessions/managed/managedAgentRuntime", () => ({
@@ -294,6 +296,69 @@ describe("an SSH Agent whose session ended before a conversation", () => {
 		expect(mocks.begin).toHaveBeenCalledTimes(2);
 	});
 
+	describe("whose Host process is gone", () => {
+		const target = { hostId: "host-1" };
+		const listed = (over: object = {}) => ({
+			target,
+			session: { ...stopFenceFixture(), hostLiveness: "absent", ...over },
+		});
+		beforeEach(() => {
+			mocks.recordEnd.mockReset().mockResolvedValue(undefined);
+			mocks.begin.mockReturnValue({ source: "ssh", receipt: Promise.resolve() });
+		});
+
+		it.each([
+			["a conversation", "conversation-1"],
+			["no conversation", undefined],
+		])("starts again once the Host recorded the end of one with %s", async (_name, conversationId) => {
+			const agent = { ...ended, conversationId };
+			useStore.setState({ agents: [agent] });
+			mocks.resolveRemoteSession.mockResolvedValue(listed());
+			await startEndedRemoteAgent(agent.id, "agent:agent-1", conversationId);
+			expect(mocks.recordEnd).toHaveBeenCalledExactlyOnceWith(
+				agent.runtimeBinding,
+				target,
+				stopFenceFixture(),
+				{ providerId: agent.provider, conversationId: conversationId ?? null },
+			);
+			expect(mocks.begin).toHaveBeenCalledOnce();
+		});
+
+		it.each([
+			["its Host process lives", { hostLiveness: "live" }],
+			["the Host can't tell", { hostLiveness: "unknown" }],
+			["an older Host doesn't say", { hostLiveness: undefined }],
+			["another generation runs under its ID", { hostInstanceId: "another" }],
+		])("asks for no stop and starts nothing when %s", async (_name, over) => {
+			mocks.resolveRemoteSession.mockResolvedValue(listed(over));
+			await expect(startEndedRemoteAgent(ended.id, "agent:agent-1")).rejects.toThrow(
+				"managed_exited_conversation_recovery_required",
+			);
+			expect(mocks.recordEnd).not.toHaveBeenCalled();
+			expect(mocks.begin).not.toHaveBeenCalled();
+			expect(useStore.getState().agents).toEqual([ended]);
+		});
+
+		it.each([
+			[
+				"that it can't confirm the end",
+				"hmux_remote_managed_stop_outcome_unknown: provider still live",
+				/^managed_exited_conversation_recovery_required$/,
+			],
+			["any other refusal", "hmux_remote_managed_stop_refused: unsupported schema", /unsupported schema/],
+		])("starts nothing and says %s", async (_name, refusal, reason) => {
+			mocks.resolveRemoteSession.mockResolvedValue(listed());
+			mocks.recordEnd.mockImplementation(async () => {
+				throw new Error(refusal);
+			});
+			await expect(startEndedRemoteAgent(ended.id, "agent:agent-1")).rejects.toThrow(
+				reason,
+			);
+			expect(mocks.begin).not.toHaveBeenCalled();
+			expect(useStore.getState().agents).toEqual([ended]);
+		});
+	});
+
 	it("resumes the conversation it is given in the new session, and keeps it for the next try", async () => {
 		mocks.resolveRemoteSession.mockRejectedValue(exited);
 		mocks.begin.mockImplementation(createFails(new Error("ssh: timed out")));
@@ -431,7 +496,7 @@ describe("an SSH Agent whose session ended before a conversation", () => {
 	it.each([
 		[
 			"the Host says it still runs",
-			() => Promise.resolve({}),
+			() => Promise.resolve({ session: { hostLiveness: "live" } }),
 			"managed_exited_conversation_recovery_required",
 		],
 		[

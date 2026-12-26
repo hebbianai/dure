@@ -35,7 +35,7 @@ use super::link::Gate;
 use super::message::{EntryKey, Kind, frame, frame_child_result, remote_sender, waiting_patterns};
 use super::reach::{account_of, profile_ids};
 use crate::ServiceState;
-use crate::agent_inbox::{AgentInbox, Hearing, InboxMessage, remote_notice};
+use crate::agent_inbox::{AgentInbox, Hearing, InboxMessage, Resting, remote_notice};
 use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_unwaited};
 use crate::capability_wire::clock;
 use crate::child_result_delivery::ChildParent;
@@ -275,10 +275,15 @@ pub(crate) async fn decide(
         agent_id: recipient.clone(),
         session: None,
     };
-    let inbox = match AgentInbox::of(state, &parent).await {
+    let inbox = match AgentInbox::waking(state, &parent).await {
         // A terminal without an inbox waits for one: the bounds below count
         // what waits in an inbox, and typed text leaves nothing to count.
-        Ok(Some(AgentInbox::Terminal(_))) => return retry(Some(lane), RECHECK),
+        Ok(Some(
+            AgentInbox::Terminal(_)
+            | AgentInbox::Resting(Resting {
+                has_inbox: false, ..
+            }),
+        )) => return retry(Some(lane), RECHECK),
         Ok(Some(inbox)) => inbox,
         // It can never receive again.
         Ok(None) => {

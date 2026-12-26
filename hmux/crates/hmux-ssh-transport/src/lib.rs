@@ -45,6 +45,10 @@ mod channel;
 mod dialer;
 mod error;
 mod exec;
+// The control plane's tests write their fixtures the same way.
+#[cfg(all(test, unix))]
+#[path = "../../../../crates/dure-app/control-plane/src/fixture_executable.rs"]
+mod fixture_executable;
 mod forward;
 mod halt;
 #[cfg(test)]

@@ -864,6 +864,9 @@ export function backendTransportErrorReport(error, profile) {
       ...(validToken(typed.details?.reasonLogin)
         ? { reasonLogin: typed.details.reasonLogin }
         : {}),
+      ...(validToken(typed.details?.keptCause)
+        ? { keptCause: typed.details.keptCause }
+        : {}),
       ...(validToken(typed.details?.pendingCheck)
         ? { pendingCheck: typed.details.pendingCheck }
         : {}),
@@ -879,6 +882,9 @@ export function backendTransportErrorReport(error, profile) {
         : {}),
       ...(typed.details?.backgroundWork
         ? { backgroundWork: typed.details.backgroundWork }
+        : {}),
+      ...(typed.details?.limitResetsAtMs !== undefined
+        ? { limitResetsAtMs: typed.details.limitResetsAtMs }
         : {}),
     },
   };

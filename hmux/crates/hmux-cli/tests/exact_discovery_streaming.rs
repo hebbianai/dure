@@ -1,5 +1,10 @@
 #![cfg(unix)]
 
+// The control plane's tests write their fixtures the same way.
+#[path = "../../../../crates/dure-app/control-plane/src/fixture_executable.rs"]
+mod fixture_executable;
+
+use fixture_executable::write_fixture_executable;
 use hmux_client::{
     ExactDiscoveryWorker, ExactSessionProbeResult, LocalSessionCatalog, ManagedCreateRequest,
     ManagedSessionCreator, ManagedSessionStopper, ManagedStopRequest, PermissionMode,
@@ -13,7 +18,6 @@ use hmux_host::local_discovery::{
 use hmux_host::local_protocol::{ProcessProof, ProtocolVersion, RuntimeContext, VersionRange};
 use std::fs;
 use std::io::Read;
-use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -40,16 +44,14 @@ fn counting_hmux_worker(fixture: &TempDir) -> (ExactDiscoveryWorker, PathBuf) {
     let pid_directory = fixture.path().join("counting-worker-pids");
     fs::create_dir(&pid_directory).unwrap();
     let wrapper = fixture.path().join("counting-hmux");
-    fs::write(
+    write_fixture_executable(
         &wrapper,
         format!(
             "#!/bin/sh\nset -eu\n: >{}/\"$$\"\nexec {} \"$@\"\n",
             shell_quote(&pid_directory),
             shell_quote(&hmux_executable()),
         ),
-    )
-    .unwrap();
-    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o700)).unwrap();
+    );
     (ExactDiscoveryWorker::new(wrapper), pid_directory)
 }
 

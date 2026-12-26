@@ -2,7 +2,7 @@
 //! Host attention and the retained Dispatch report remain separate facts.
 use super::*;
 use crate::agent_runtime_projection::AgentRuntimeObservedV1;
-use crate::agent_runtime_transition_apply::deferred::{ScheduledWake, scheduled_wake};
+use crate::agent_runtime_transition_apply::deferred::{MessageWake, message_wake};
 use dure_app::{
     AgentRuntimeBindingAuthorityV1, AgentRuntimeTransitionStateV1, AgentSpawnJournalStore,
     ScheduleLaunchStateV1,
@@ -119,7 +119,7 @@ async fn prompted_agent_runtime(
     let _guard = state.agent_operations.acquire(agent).await;
     let observed = read(state, agent).await?;
     if let AgentRuntimeObservedV1::Transitioning { transition, .. } = &observed
-        && let ScheduledWake::WaitsUntil(resets_at_ms) = scheduled_wake(state, transition).await
+        && let MessageWake::WaitsUntil(resets_at_ms) = message_wake(state, transition).await
     {
         return Ok(json!({
             "state": "unavailable",
@@ -207,16 +207,10 @@ async fn stands(
             }));
         }
     };
-    let session = dure_app::WorkflowSessionGenerationV1 {
-        session_id: authority.binding.session_id.clone(),
-        workspace_id: authority.runtime_workspace_id.clone(),
-        provider_id: selection.provider_id.clone(),
-        runner_principal: authority.runner_principal.clone(),
-        runner_instance: authority.runner_instance.clone(),
-        channel_epoch: authority.channel_epoch.clone(),
-        host_instance_id: authority.host_instance_id.clone(),
-        terminal_epoch: authority.terminal_epoch.clone(),
-    };
+    let session = dure_app::WorkflowSessionGenerationV1::from_checkpoint_authority(
+        &authority,
+        &selection.provider_id,
+    );
     let result = crate::query_hmux_for_runtime_transition(
         &state.hmux_identity,
         &session.session_id,

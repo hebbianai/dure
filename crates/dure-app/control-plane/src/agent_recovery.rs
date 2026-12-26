@@ -42,6 +42,7 @@ use dure_app::{
 
 use crate::agent_conversation_api::AgentConversationApiErrorV1;
 use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_locked};
+use crate::agent_runtime_stop_boundary::KeptCause;
 use crate::agent_runtime_transition_apply::source_background_work::{
     dropped_wakeup, last_turn_finished_at, only_scheduled_turns_since, wakeup_notice,
 };
@@ -937,6 +938,7 @@ async fn advance_locked(
                 let code = transition
                     .as_ref()
                     .and_then(|transition| transition.retained_reason.clone())
+                    .filter(|reason| KeptCause::of(reason).is_none())
                     .unwrap_or_else(|| {
                         crate::agent_runtime_stop_boundary::SOURCE_RETAINED_CODE.to_owned()
                     });
@@ -1601,16 +1603,8 @@ async fn continue_native(
     } else {
         None
     };
-    let session = WorkflowSessionGenerationV1 {
-        session_id: authority.binding.session_id,
-        workspace_id: authority.runtime_workspace_id,
-        provider_id: selection.provider_id,
-        runner_principal: authority.runner_principal,
-        runner_instance: authority.runner_instance,
-        channel_epoch: authority.channel_epoch,
-        host_instance_id: authority.host_instance_id,
-        terminal_epoch: authority.terminal_epoch,
-    };
+    let session =
+        WorkflowSessionGenerationV1::from_checkpoint_authority(&authority, &selection.provider_id);
     let delivery_idempotency_key = format!("recovery:{}", record.attempt_id);
     let claimed = state
         .store

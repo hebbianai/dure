@@ -158,7 +158,7 @@ export function environmentRecipeRefusalDetails(details) {
 /** What the CLI keeps of the refusal `error` that the backend behind `profile`
  * answered with. The transport has checked its shape and its disposition. */
 export function remoteRefusalDetails(profile, error) {
-  const { disposition, reasonCode, reasonCheck, reasonLogin, pendingCheck, throughProfileId } = error.details ?? {};
+  const { disposition, reasonCode, reasonCheck, reasonLogin, keptCause, pendingCheck, throughProfileId } = error.details ?? {};
   const provider = providerFailure(error);
   // Remote text stays private but for sentences a reviewed contract reads.
   const remoteMessage = sharingRefusalSentence(error) ?? accountFolderSentence(error) ??
@@ -176,6 +176,9 @@ export function remoteRefusalDetails(profile, error) {
     // The login a kept source's reason is about, when it isn't the
     // session's own: the codes are the same for both (#2662).
     ...(validTransportToken(reasonLogin) ? { reasonLogin } : {}),
+    // What kept a session no reason explains, for a report: nothing to act
+    // on, so a reader words the refusal as it does without one (#4040).
+    ...(validTransportToken(keptCause) ? { keptCause } : {}),
     // The check a change the backend already admitted waits on (#2662).
     ...(validTransportToken(pendingCheck) ? { pendingCheck } : {}),
     // What a refused project move names for `claude stop` (#3893).
@@ -185,6 +188,8 @@ export function remoteRefusalDetails(profile, error) {
     ...environmentRecipeRefusalDetails(error.details),
     ...(remoteMessage ? { remoteMessage } : {}),
     ...(backgroundWork ? { backgroundWork } : {}),
+    // When the usage limit a resting agent waits for resets (#3928).
+    ...(Number.isSafeInteger(error.details?.limitResetsAtMs) ? { limitResetsAtMs: error.details.limitResetsAtMs } : {}),
     // The profile a consent refused for another of its backend's is on through.
     ...(validTransportToken(throughProfileId) ? { throughProfileId } : {}),
   };
