@@ -1,11 +1,15 @@
 import { describe, expect, it, vi } from "vitest";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
+import { installAgentAttentionWatch } from "@/lib/agents/agentAttentionWatch";
 import { mergeRecoveryWaits } from "@/lib/agents/agentRecoveryWaitRuntime";
+import { installAgentRuntimeChangeWatch } from "@/lib/agents/agentRuntimeChangeWatch";
+import { installAgentRuntimeProjectionReconciliationRuntime } from "@/lib/agents/agentRuntimeProjectionReconciliationRuntime";
+import { projectAgentRuntimeTransition } from "@/lib/agents/agentRuntimeStoreProjector";
+import type { DureAgentRuntimeChangeEventV1 } from "@/lib/ipc/dureAgentRuntimeChanges";
 import { createDureAgentRuntimeClient, type DureAgentRuntimeProjectionInspectResultV1 } from "@/lib/ipc/dureAgentRuntime";
 import { agentKey } from "@/lib/work/conversationList";
 import { workRowBox } from "@/lib/work/workRowBox";
 import { readWorkConversationList } from "@/lib/work/workRows";
-import { writeFirst } from "@/lib/work/writeFirst";
 import { useStore } from "@/store";
 import { managedAgentFixture } from "@/test/agentFixtures";
 import { agentRuntimeBackendEnvelope } from "@/test/dureAgentRuntimeFixtures";
@@ -111,12 +115,106 @@ const chatDeps = (patch: Record<string, unknown> = {}) =>
 	});
 
 describe("listUnlistedAgent", () => {
+	it("follows a wake to a new session and account in the same Work row without a registered project", async () => {
+		const before = useStore.getState();
+		const attention = useAgentAttention.getState();
+		const agentId = receipt.agentId;
+		const key = agentKey("local", agentId);
+		const rows = () => readWorkConversationList([]).rows.filter((row) => row.key === key);
+		const child = { profile: "local", current: () => true, absent: vi.fn() };
+		const asleep = {
+			state: "dormant", restingSinceMs: 5, targetInteractionProfile: "native_cli",
+			targetExecutionProfile: executionProfile, routeAuthority, projectionContext: context,
+		};
+		const inspect = vi.fn().mockResolvedValue(asleep);
+		const warn = vi.fn();
+		const reconciler = installAgentRuntimeProjectionReconciliationRuntime({
+			subscribeCensus: () => () => {},
+			snapshot: useStore.getState,
+			inspect,
+			project: projectAgentRuntimeTransition,
+			convergeUnmanaged: vi.fn(),
+			warn,
+		});
+		let announce: ((event: DureAgentRuntimeChangeEventV1) => void) | undefined;
+		useStore.setState({ agents: [managedAgentFixture({ id: "agent-lead" })], projects: [] });
+		const stopAttention = installAgentAttentionWatch();
+		const stop = installAgentRuntimeChangeWatch(reconciler.request, async (profile, emit) => {
+			if (profile === "local") announce = emit;
+			return { close: async () => {} };
+		}, vi.fn());
+		try {
+			expect(await listUnlistedAgent(agentId, { child }, {
+				inspect,
+				readAgentRun: vi.fn().mockResolvedValue(run),
+				readRunLaunch: vi.fn().mockResolvedValue({ ...terminalLaunch, permissionMode: "default" }),
+			})).toBe(true);
+			const listed = () => useStore.getState().agents.filter((agent) => agent.id === agentId);
+			expect(listed()).toMatchObject([{ projectId: agentId, sessionId: "session-area", accountId: "account-b" }]);
+			expect(useStore.getState().agentActivity[agentId]).toBe("exited");
+			useAgentAttention.setState({ restingSince: { [agentId]: 5 } });
+			expect(rows()).toMatchObject([{ agent: { lead: agentKey("local", "agent-lead") } }]);
+			inspect.mockResolvedValue({
+				...terminal, backendProfileId: "local", selectionRevision: 3,
+				stopFence: { ...generation, terminalEpoch: "woken" },
+				executionProfile: { ...executionProfile, reference_id: "account-c" },
+				launchSelection: { model: null, effort: null, permissionMode: "skip_permissions" },
+			});
+			announce!({ kind: "changed", agentIds: [agentId] });
+			await vi.waitFor(() => expect(listed()).toMatchObject([{
+				projectId: agentId, sessionId: "session-switched", accountId: "account-c",
+				runtimeBinding: { sessionId: "session-switched", credentialId: "account-c" },
+				skipPermissions: true, runParent: { agentId: "agent-lead" },
+			}]));
+			expect(warn).not.toHaveBeenCalled();
+			expect(useStore.getState().agentActivity[agentId]).toBe("connecting");
+			expect(useStore.getState().projects).toEqual([]);
+			useAgentAttention.setState({ restingSince: {} });
+			useStore.setState({
+				sessionAgentRuntimeState: {
+					"session-switched": {
+						lifecycle: "running", activity: "working", attention: "none", terminalEpoch: "woken",
+						revision: "1", observedThroughOutputSeq: "1", source: "provider_event", turnCompletedCount: "0",
+					},
+				},
+				sessionAgentRuntimeObservers: { "session-switched": { watch: "woken" } },
+			});
+			expect(useAgentAttention.getState().displayStates[agentId]).toBe("working");
+			expect(rows()).toMatchObject([{ agent: {
+				session: "live", lead: agentKey("local", "agent-lead"),
+				app: { sessionId: "session-switched", accountId: "account-c" },
+			} }]);
+		} finally {
+			stop();
+			stopAttention();
+			reconciler.stop();
+			useStore.setState(before, true);
+			useAgentAttention.setState(attention, true);
+		}
+	});
+
+	it.each(["native_cli", "structured_protocol"])("does not restore old launch permissions on a resting %s child", async (targetInteractionProfile) => {
+		const launch = targetInteractionProfile === "native_cli" ? terminalLaunch :
+			{ ...chatLaunch, interactionSessionId: "interaction-area" };
+		const child = { profile: "local", current: () => true, absent: vi.fn() };
+		const using = deps({
+			inspect: vi.fn().mockResolvedValue({
+				state: "dormant", restingSinceMs: 5, targetInteractionProfile,
+				targetExecutionProfile: executionProfile, routeAuthority, projectionContext: context,
+			}),
+			readRunLaunch: vi.fn().mockResolvedValue({ ...launch, permissionMode: "skip_permissions" }),
+		});
+		expect(await listUnlistedAgent(receipt.agentId, { child }, using)).toBe(true);
+		const present = targetInteractionProfile === "native_cli" ? using.presentEndedTerminal : using.presentEndedChat;
+		expect(present.mock.calls[0][0].permissionMode).toBe("default");
+	});
+
 	it.each([
 		{ targetInteractionProfile: "native_cli", projects: [project] },
 		{ targetInteractionProfile: "native_cli", projects: [] },
 		{ targetInteractionProfile: "structured_protocol", projects: [] },
 	])(
-		"opens a resting $targetInteractionProfile child under its lead for a first message (projects: $projects.length)",
+		"opens a resting $targetInteractionProfile child under its lead on its own work (projects: $projects.length)",
 		async ({ targetInteractionProfile, projects }) => {
 			const agentId = receipt.agentId;
 			const invokeCommand = vi.fn().mockResolvedValue({
@@ -154,14 +252,7 @@ describe("listUnlistedAgent", () => {
 					lead: agentKey("local", "agent-lead"),
 					app: { provider: "claude", executionProfile, conversationId: "conversation-now" },
 				});
-				expect(workRowBox({ written: false, app: row?.agent?.app }, undefined)).toBe("writeFirst");
-				const openWith = vi.fn().mockResolvedValue({ conversation: "dm-child", principal: "worker" });
-				const command = vi.fn().mockResolvedValue({ answer: "posted", with: { seq: 1 } });
-				const workspaceOf = vi.fn().mockReturnValue({ organization: "mine", client: { command } });
-				const to = { profile: row!.agent!.profile, agentId: row!.agent!.app.id };
-				expect(await writeFirst({ openWith, workspaceOf }, to, "Continue")).toEqual({ taken: true });
-				expect(openWith).toHaveBeenCalledWith("local", agentId);
-				expect(command).toHaveBeenCalledWith("mine", expect.objectContaining({ do: "post", conversation: "dm-child", body: "Continue" }));
+				expect(workRowBox({ written: false, app: row?.agent?.app }, undefined)).toBe("agentWork");
 			} finally {
 				useStore.setState(before, true);
 				useAgentAttention.setState(attention, true);

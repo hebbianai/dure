@@ -29,6 +29,8 @@ import { StructuredTerminalRecoveryStatus } from "@/components/terminal/structur
 import { TerminalView } from "@/components/terminal/TerminalView";
 import { useWorkChatComposerInputs } from "@/components/work/useWorkChatComposerInputs";
 import { useWorkEndedRecovery } from "@/components/work/useWorkEndedRecovery";
+import { useWorkAgentFileContext } from "@/components/work/useWorkFileMentions";
+import { WorkWriteFirst } from "@/components/work/WorkWriteFirst";
 import { useAgentPaneLaunchSelection } from "@/components/workspace/useAgentSessionWindowLaunchSelection";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import type { AgentStructuredInteractionProfileV1 } from "@/lib/agents/chat/agentInteractionProfile";
@@ -42,6 +44,7 @@ import { revealAgent } from "@/lib/agents/nextUpNavigation";
 import { t } from "@/lib/i18n";
 import { TERMINAL_INPUT_ATTRIBUTE } from "@/lib/terminal/interaction/terminalInputMarker";
 import { workPromptRecord, workPromptShown } from "@/lib/work/workRowBox";
+import { sessionRecoveryCopy } from "@/lib/terminal/sessionRecoveryCopy";
 import { agentSessionWindowTarget } from "@/lib/workspace/window/agentSessionWindowTarget";
 import type { Agent } from "@/types";
 
@@ -54,6 +57,7 @@ import type { Agent } from "@/types";
  * readable history shows its existing session in place. */
 export function WorkConversation({
 	agent,
+	firstMessage,
 	paneId,
 	launchPaneId = paneId,
 	onOpenLargeWindow,
@@ -66,6 +70,8 @@ export function WorkConversation({
 	onTranscriptReadable,
 }: {
 	agent: Agent;
+	/** Only the main column can open the person's first conversation. */
+	firstMessage?: { profile: string; name: string };
 	/** The agent's pane in a Space of this window; absent when it has none. */
 	paneId?: string;
 	/** The agent's pane whose launch pills the composer offers: `paneId`, or
@@ -116,6 +122,7 @@ export function WorkConversation({
 				) : (
 					<WorkNativeConversation
 						agent={agent}
+						endedSession={<WorkEndedSession agent={agent} paneId={paneId} firstMessage={firstMessage} />}
 						paneId={paneId}
 						launchPaneId={launchPaneId}
 						onOpenLargeWindow={onOpenLargeWindow}
@@ -249,6 +256,7 @@ function WorkChatConversation({
 
 function WorkNativeConversation({
 	agent,
+	endedSession,
 	paneId,
 	launchPaneId,
 	onOpenLargeWindow,
@@ -261,6 +269,7 @@ function WorkNativeConversation({
 	onTranscriptReadable,
 }: {
 	agent: Agent;
+	endedSession: ReactNode;
 	paneId?: string;
 	launchPaneId?: string;
 	onOpenLargeWindow?: () => void;
@@ -303,6 +312,7 @@ function WorkNativeConversation({
 		<WorkNativeTranscript
 			key={`${record.source.conversationId}:${record.terminalEpoch}`}
 			agent={agent}
+			endedSession={endedSession}
 			record={record}
 			state={state}
 			chat={chat}
@@ -322,7 +332,7 @@ function WorkNativeConversation({
 	) : (
 		<>
 			{state === "exited" ? (
-				<WorkEndedSession agent={agent} paneId={paneId} />
+				endedSession
 			) : (
 				<WorkTerminal
 					agent={agent}
@@ -339,6 +349,7 @@ function WorkNativeConversation({
 
 function WorkNativeTranscript({
 	agent,
+	endedSession,
 	record,
 	state,
 	chat,
@@ -356,6 +367,7 @@ function WorkNativeTranscript({
 	onTranscriptReadable,
 }: {
 	agent: Agent;
+	endedSession: ReactNode;
 	record: NativeConversationRecordV1;
 	state: AgentDisplayState;
 	chat: NativeAgentChatState;
@@ -422,7 +434,7 @@ function WorkNativeTranscript({
 				{readFailure && readFailure !== "missing" && (
 					<PanelStatus role="alert">{t("agents.nativeChat.transcriptUnavailable")}</PanelStatus>
 				)}
-				<WorkEndedSession agent={agent} paneId={paneId} />
+				{endedSession}
 			</>
 		);
 	}
@@ -449,7 +461,7 @@ function WorkNativeTranscript({
 		</>
 	) : (
 		<KeptClear>
-			<WorkEndedSession agent={agent} paneId={paneId} />
+			{endedSession}
 		</KeptClear>
 	);
 	return (
@@ -517,8 +529,23 @@ function WorkContinuedNote({ agent }: { agent: Agent }) {
 
 /** In the composer's place once the session has ended: the end bar its pane
  * shows, so the two never disagree. */
-function WorkEndedSession({ agent, paneId }: { agent: Agent; paneId?: string }) {
+function WorkEndedSession({ agent, paneId, firstMessage }: {
+	agent: Agent;
+	paneId?: string;
+	firstMessage?: { profile: string; name: string };
+}) {
 	const { recovery, signInRequired } = useWorkEndedRecovery(agent, paneId);
+	const fileContext = useWorkAgentFileContext(agent);
+	if (firstMessage && recovery.restingSinceMs !== undefined) {
+		return (
+			<div className="mt-auto">
+				<WorkQuietLine slot="work-resting">
+					{sessionRecoveryCopy(recovery, { worktreeMissing: false, signInRequired: false }).pane}
+				</WorkQuietLine>
+				<WorkWriteFirst {...firstMessage} agentId={agent.id} fileContext={fileContext} belowTranscript />
+			</div>
+		);
+	}
 	return (
 		<StructuredTerminalRecoveryStatus
 			error="session_exited"

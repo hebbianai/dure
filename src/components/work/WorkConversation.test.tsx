@@ -73,6 +73,7 @@ vi.mock("@/components/terminal/TerminalView", () => ({
 }));
 
 import { WorkConversation } from "@/components/work/WorkConversation";
+import { WorkDirectConversation } from "@/components/work/WorkDirectConversation";
 
 const chatty = agentFixture({
 	id: "chatty",
@@ -236,6 +237,19 @@ describe("WorkConversation", () => {
 			expect(screen.queryByText(t("work.cloud.remote.canceled"))).toBeNull();
 		},
 	);
+
+	it("keeps a resting Chat child's own timeline and composer in the main column", () => {
+		const app = { ...chatty, runParent: { agentId: "lead" } };
+		useAgentAttention.setState({ displayStates: { chatty: "exited" }, restingSince: { chatty: 5 } });
+		mocks.chatSession.mockReturnValue(chattySession());
+		render(<TooltipProvider><WorkDirectConversation row={{
+			key: "local\nchatty", waits: false,
+			agent: { id: app.id, app, profile: "local", managed: true, leads: false, needsPerson: false, session: "live" },
+		}} /></TooltipProvider>);
+		expect(screen.getByRole("region", { name: t("work.conversation.label") })).toBeTruthy();
+		expect(screen.getByRole("textbox", { name: t("agents.chat.composerLabel") })).toBeTruthy();
+		expect(screen.queryByText(t("work.conversation.nothingYet"))).toBeNull();
+	});
 
 	it("renders the structured Chat composer with the Work side placeholder and accessible name, shares its per-agent draft, and sends while responding", async () => {
 		const running = chattySession();

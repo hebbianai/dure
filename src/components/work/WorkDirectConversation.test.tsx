@@ -16,6 +16,8 @@ import { nativeTranscriptReads } from "@/lib/agents/chat/nativeTranscriptReads";
 import { t } from "@/lib/i18n";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
+import { directConversations } from "@/lib/team/direct/appDirectConversations";
+import { momentLabel } from "@/lib/ui/moment";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
 import { useWorkPersonalTerminalStore } from "@/lib/work/workPersonalTerminalStore";
 import { useWorkSideStore } from "@/lib/work/workSideStore";
@@ -741,6 +743,36 @@ it("moves Open agent pane into the conversation title menu when the app knows th
 describe("the Work screen, for an agent that never wrote to the person", () => {
 	beforeEach(() => {
 		useWorkConversationStore.setState({ selected: "local\nd", all: false });
+	});
+
+	it.each(["lead", "person"])("keeps the transcript and sends a first message to a resting terminal started by a %s", async (by) => {
+		const app = { ...recordedAgent("codex"), ...(by === "lead" ? { runParent: { agentId: "solo" } } : {}) };
+		const row = directRow(app);
+		const since = Date.now() - 180_000;
+		useStore.setState({ agents: [app], sessionAgentRuntimeState: {} });
+		useAgentAttention.setState({ displayStates: { d: "exited" }, restingSince: { d: since } });
+		const list = directConversations();
+		const open = vi.spyOn(list, "openWith").mockResolvedValue({ conversation: "dm", principal: "prn-d" });
+		const command = vi.fn().mockResolvedValue({ answer: "posted", with: { seq: 1 } });
+		vi.spyOn(list, "workspaceOf").mockReturnValue({
+			organization: "org-test", client: { command },
+		} as unknown as ReturnType<typeof list.workspaceOf>);
+		const { rerender } = render(<WorkDirectConversation row={{ ...row, direct: undefined }} />);
+		expect(await screen.findByText("Fix the flaky test")).toBeTruthy();
+		const line = screen.getByText(t("sessions.recovery.resting", { time: momentLabel(since, Date.now()) }));
+		const box = screen.getByPlaceholderText(t("team.composer.placeholder", { name: "Agent d" }));
+		expect(line.compareDocumentPosition(box) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+		expect(screen.queryByText(t("work.conversation.nothingYet"))).toBeNull();
+		fireEvent.change(box, { target: { value: "Continue" } });
+		await act(async () => { fireEvent.submit(box.closest("form")!); });
+		expect(box).toHaveProperty("value", "");
+		expect(open).toHaveBeenCalledExactlyOnceWith("local", app.id);
+		expect(command).toHaveBeenCalledWith("org-test", expect.objectContaining({
+			do: "post", conversation: "dm", body: "Continue",
+		}));
+		rerender(<WorkDirectConversation row={row} />);
+		expect(screen.getByRole("button", { name: t("work.conversation.showWork") })).toBeTruthy();
+		expect(screen.queryByText("Fix the flaky test")).toBeNull();
 	});
 
 	it.each(["codex", "antigravity"] as const)("shows the %s timeline and composer", async (provider) => {

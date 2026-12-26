@@ -2,7 +2,6 @@
 // place: Work's screen draws it, and the quick message box (#3098) offers the
 // same agents the same way.
 import type { HmuxAgentRuntimeState } from "@/lib/ipc";
-import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import {
 	type LiveNativeConversationRecordV1,
@@ -22,10 +21,6 @@ export function workRowBox(
 	runtime: HmuxAgentRuntimeState | undefined,
 ): WorkRowBox {
 	if (row.written || !row.app) return "conversation";
-	// A resting child's terminal transcript is read-only. A first message
-	// reaches the child by ID and lets its backend wake it.
-	if (row.app.runParent && runtime?.lifecycle !== "running" &&
-		useAgentAttention.getState().restingSince[row.app.id] !== undefined) return "writeFirst";
 	return nativeConversationViewAvailability(row.app, runtime).offered ? "agentWork" : "writeFirst";
 }
 

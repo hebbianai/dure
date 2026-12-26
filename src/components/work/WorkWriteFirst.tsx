@@ -18,18 +18,23 @@ export function WorkWriteFirst({
 	name,
 	now,
 	fileContext,
+	belowTranscript = false,
 }: {
 	profile: string;
 	agentId: string;
 	name: string;
 	now?: AgentNow;
 	fileContext?: NativeSearchFileContext;
+	belowTranscript?: boolean;
 }) {
 	const here = writeFirstPlace(profile, agentId);
 	const { fontSize, lineHeight } = useChatContentTypography();
 	return (
-		<FileDropArea className="@container/chat flex min-h-0 min-w-0 flex-1 flex-col" style={{ fontSize, lineHeight }}>
-			<PaneEmptyState title={t("work.conversation.nothingYet")} />
+		<FileDropArea
+			className={belowTranscript ? "@container/chat min-w-0" : "@container/chat flex min-h-0 min-w-0 flex-1 flex-col"}
+			style={{ fontSize, lineHeight }}
+		>
+			{!belowTranscript && <PaneEmptyState title={t("work.conversation.nothingYet")} />}
 			{now?.kind === "waits" && <AgentWaitBar display={now.display} reported={now.reported} />}
 			<MessageComposer
 				here={here}

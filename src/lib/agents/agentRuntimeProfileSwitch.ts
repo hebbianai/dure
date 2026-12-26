@@ -1,4 +1,4 @@
-import { managedBackendProfileId } from "@/lib/agents/agentBackendProfile";
+import { agentManagerBackendProfileId, managedBackendProfileId } from "@/lib/agents/agentBackendProfile";
 import { supportsBackendRuntime } from "@/lib/agents/providers";
 import {
 	exactGenerationConversationIdentity,
@@ -125,6 +125,19 @@ export function resolveAgentRuntimeProjectionProject(
 	const assigned = projects.find(
 		(candidate) => candidate.id === agent.projectId,
 	);
+	// Work kept the Run's location without adding an IDE project. Preserve
+	// that identity across a wake, even when the backend project has another ID.
+	if (!assigned && agentRuntimeTransitionRoute(agent, undefined) && !matchesCommittedWorkspaceMove(agent, context)) {
+		if (agent.worktreePath !== context.workspace.rootPath) return undefined;
+		const path = context.project.rootPath;
+		if ((agent.runtimeBinding?.source ?? routeAuthority.target.source) === "local")
+			return { id: agent.id, path, kind: "local" };
+		const sshHostId = agent.runtimeBinding?.hostId ??
+			resolveDureBackendSshHost(routeAuthority, sshHosts, () => {
+				throw new Error("client_agent_runtime_transition_conflict");
+			}).id;
+		return { id: agent.id, path, kind: "ssh", sshHostId };
+	}
 	if (
 		assigned &&
 		assigned.id !== context.project.projectId &&
@@ -236,13 +249,23 @@ export function agentRuntimeTransitionRoute(
 	agent: Agent,
 	project: AgentRuntimeProjectionProjectV1 | undefined,
 ): AgentRuntimeTransitionRouteV1 | undefined {
-	if (
-		!supportsBackendRuntime(agent.provider) ||
-		!project ||
-		project.id !== agent.projectId
-	) {
-		return undefined;
+	if (!supportsBackendRuntime(agent.provider)) return undefined;
+	if (!project) {
+		// Work uses the Agent ID for a folder outside the project list.
+		// Only the Run and its runtime together can identify that route.
+		const backendProfileId = agentManagerBackendProfileId(agent);
+		if (
+			agent.projectId !== agent.id ||
+			!backendProfileId ||
+			agent.canonicalSpawn?.backendProfileId !== backendProfileId ||
+			(agent.interactionProfile && agent.runtimeBinding)
+		) return undefined;
+		return {
+			backendProfileId,
+			key: [agent.id, agent.provider, agent.worktreePath, agent.runtimeBinding?.hostId, backendProfileId].join("\u0000"),
+		};
 	}
+	if (project.id !== agent.projectId) return undefined;
 	const hostId = project.kind === "local" ? "local" : project.sshHostId;
 	if (!hostId) return undefined;
 	const profile = agent.interactionProfile;

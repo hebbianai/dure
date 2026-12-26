@@ -21,7 +21,7 @@ import { agentRuntimeTransitionBackendProfileId } from "@/lib/agents/agentRuntim
 import { recoveryMovesAccounts } from "@/lib/agents/providers";
 import { createAccountRecoveryClient, type RecoverySnapshot } from "@/lib/ipc/dureAccountRecovery";
 import { readRestingAgents } from "@/lib/ipc/dureAgentResting";
-import { agentManagerBackendProfileId, noticeProfiles } from "@/lib/agents/agentBackendProfile";
+import { noticeProfiles } from "@/lib/agents/agentBackendProfile";
 import { directConversations } from "@/lib/team/direct/appDirectConversations";
 import { type AppState, useStore } from "@/store";
 import type { Agent } from "@/types";
@@ -133,12 +133,6 @@ function agentProfiles(state: RecoveryWaitState): Map<string, string> {
 	for (const agent of state.agents) {
 		const profileId = agentRecoveryBackendProfileId(agent, state.projects);
 		if (profileId) profiles.set(agent.id, profileId);
-		// Work can list a child in its own folder without adding a project.
-		// Read its facts only where the Run and its runtime agree.
-		else if (agent.runParent && agent.projectId === agent.id && agent.canonicalSpawn) {
-			const owner = agentManagerBackendProfileId(agent);
-			if (owner === agent.canonicalSpawn.backendProfileId) profiles.set(agent.id, owner);
-		}
 	}
 	return profiles;
 }

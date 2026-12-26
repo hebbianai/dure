@@ -411,6 +411,28 @@ describe("agent runtime profile switch", () => {
 		).toThrow("client_agent_runtime_transition_conflict");
 	});
 
+	it("routes a Run without a project only on its recorded backend and in the same folder", () => {
+		const source = nativeClaude();
+		const agent = {
+			...source,
+			projectId: source.id,
+			runParent: { agentId: "lead" },
+			canonicalSpawn: { schemaVersion: 1 as const, operationId: "spawn-1", backendProfileId: "local" },
+		};
+		expect(agentRuntimeTransitionBackendProfileId(agent, undefined)).toBe("local");
+		expect(agentRuntimeTransitionBackendProfileId({ ...agent, canonicalSpawn: undefined }, undefined)).toBeUndefined();
+		expect(agentRuntimeTransitionBackendProfileId({ ...agent, projectId: "deleted" }, undefined)).toBeUndefined();
+		expect(agentRuntimeTransitionBackendProfileId({
+			...agent, canonicalSpawn: { ...agent.canonicalSpawn, backendProfileId: "elsewhere" },
+		}, undefined)).toBeUndefined();
+		const { projectionContext, routeAuthority } = localRecoveryOptions();
+		expect(resolveAgentRuntimeProjectionProject(agent, [], projectionContext, routeAuthority))
+			.toMatchObject({ id: agent.id, path: "/workspace", kind: "local" });
+		expect(resolveAgentRuntimeProjectionProject(agent, [], {
+			...projectionContext, workspace: { ...projectionContext.workspace, rootPath: "/elsewhere" },
+		}, routeAuthority)).toBeUndefined();
+	});
+
 	it("discovers the managed route without trusting stale credential projections", () => {
 		const agent = nativeClaude();
 		expect(agentRuntimeTransitionBackendProfileId(agent, project)).toBe(

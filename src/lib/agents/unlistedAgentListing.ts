@@ -305,11 +305,10 @@ export async function listUnlistedAgent(
 	) {
 		return false;
 	}
-	// A dormant projection names the account it will wake on. Its Run
-	// supplies the permission mode for presentation until then.
+	// A dormant projection names the account it will wake on but says
+	// nothing about current permissions. Never restore an earlier grant.
 	const executionProfile = selection?.executionProfile ?? resting?.targetExecutionProfile ?? launch.executionProfile;
-	const permissionMode = selection?.launchSelection.permissionMode ?? launch.permissionMode;
-	if (!permissionMode) return false;
+	const permissionMode = selection?.launchSelection.permissionMode ?? "default";
 	const interactionSessionId = stable
 		? stable.interactionProfile === "structured_protocol"
 			? stable.interactionSessionId

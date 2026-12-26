@@ -1,5 +1,4 @@
 import { describe, expect, it } from "vitest";
-import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import { nativeConversationRecord } from "@/lib/agents/nativeConversationView";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc";
@@ -42,20 +41,6 @@ const running: HmuxAgentRuntimeState = {
 };
 
 describe("workRowBox", () => {
-	it("offers a first message to a resting terminal instead of its read-only history", () => {
-		const before = useAgentAttention.getState();
-		const child = { ...codex, runParent: { agentId: "lead" } };
-		try {
-			useAgentAttention.setState({ restingSince: { [codex.id]: 5 } });
-			expect(workRowBox({ written: false, app: child }, undefined)).toBe("writeFirst");
-			expect(workRowBox({ written: true, app: child }, undefined)).toBe("conversation");
-			expect(workRowBox({ written: false, app: child }, running)).toBe("agentWork");
-			expect(workRowBox({ written: false, app: codex }, undefined)).toBe("agentWork");
-		} finally {
-			useAgentAttention.setState(before, true);
-		}
-	});
-
 	it("is the person's conversation once the agent wrote, else the agent's own work where its provider shows it here", () => {
 		expect(workRowBox({ written: true, app: codex }, running)).toBe("conversation");
 		expect(workRowBox({ written: false }, undefined)).toBe("conversation");
