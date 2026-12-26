@@ -17,6 +17,10 @@
 //! desktop) stays with the caller too.
 
 mod commits;
+// The control plane's tests write their fixtures the same way.
+#[cfg(all(test, unix))]
+#[path = "../../control-plane/src/fixture_executable.rs"]
+mod fixture_executable;
 pub mod forge;
 mod numstat;
 mod reader;

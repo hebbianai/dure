@@ -278,18 +278,54 @@ pub struct AgentRuntimeAtRestPutV1 {
     pub change: AgentRuntimeAtRestChangeV1,
     /// The change the request was built on. The Agent's row must be that
     /// one, or absent when the request names none, so two clients can't
-    /// overwrite each other unseen.
+    /// overwrite each other unseen. A row no client can read counts as
+    /// absent: the request replaces it.
     pub replaces: Option<String>,
     pub fingerprint: String,
     /// What keeps the Agent busy now, for the answer alone.
     pub reason_code: String,
 }
 
+/// One Agent's row as this build reads it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum AgentRuntimeAtRestRowV1 {
+    Change(AgentRuntimeAtRestChangeV1),
+    /// A row this build can't read, such as one a newer build wrote. It is
+    /// no change here: nothing shows it and nothing tries it. Its ID is read
+    /// by itself, so what a person asks next still replaces or removes it,
+    /// and is empty when even that can't be read.
+    Unread {
+        change_id: String,
+        error: DomainStoreErrorV1,
+    },
+}
+
+impl AgentRuntimeAtRestRowV1 {
+    #[must_use]
+    pub fn change_id(&self) -> &str {
+        match self {
+            Self::Change(change) => &change.change_id,
+            Self::Unread { change_id, .. } => change_id,
+        }
+    }
+
+    /// The change, if this build reads it.
+    #[must_use]
+    pub fn into_change(self) -> Option<AgentRuntimeAtRestChangeV1> {
+        match self {
+            Self::Change(change) => Some(change),
+            Self::Unread { .. } => None,
+        }
+    }
+}
+
 pub trait AgentRuntimeAtRestStore: Send + Sync {
-    fn agent_runtime_at_rest_change<'a>(
+    /// The Agent's row, read by itself. One that can't be read is no failure
+    /// of the store: it is [`AgentRuntimeAtRestRowV1::Unread`].
+    fn agent_runtime_at_rest_row<'a>(
         &'a self,
         agent_id: &'a AgentIdV1,
-    ) -> DomainStoreFuture<'a, Option<AgentRuntimeAtRestChangeV1>>;
+    ) -> DomainStoreFuture<'a, Option<AgentRuntimeAtRestRowV1>>;
 
     /// Every Agent's change, by Agent. Each row is read by itself: one that
     /// can't be read is its own error, names its Agent and hides no other.

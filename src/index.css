@@ -844,7 +844,7 @@
     }
   /* Tailwind v4 preflight는 버튼 커서를 브라우저 기본(화살표)으로 둔다 —
      클릭 가능한 것은 아이콘 버튼 포함 전부 포인터로 */
-  button:not(:disabled),
+  button:not(:disabled):not([aria-disabled="true"]),
   [role="button"]:not([aria-disabled="true"]) {
     cursor: pointer;
     }

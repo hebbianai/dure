@@ -104,29 +104,30 @@ async fn exercise_restart(mode: Reattachment) {
     drop(manager);
     drop(host);
     drop(registry);
-    tokio::time::sleep(Duration::from_millis(100)).await;
     let (registry, host, manager) = stack.controller("backend-restart-2");
     let api = AgentConversationApi::new(Arc::clone(&service), Arc::clone(&registry));
 
     let reattached = match mode {
-        Reattachment::StartupRecovery => manager
-            .attach_existing(&selection, &before_restart)
-            .await
-            .unwrap_or_else(|error| {
-                panic!(
-                    "startup recovery failed: {error:?}; {:?}",
-                    stack.journal_failures()
-                )
-            }),
-        Reattachment::Launch => {
-            let receipt = manager
-                .launch(ClaudeStructuredLaunchRequestV1 {
-                    interaction_session_id: interaction.clone(),
-                })
+        Reattachment::StartupRecovery => {
+            once_the_host_can_be_asked(|| manager.attach_existing(&selection, &before_restart))
                 .await
                 .unwrap_or_else(|error| {
-                    panic!("launch failed: {error:?}; {:?}", stack.journal_failures())
-                });
+                    panic!(
+                        "startup recovery failed: {error:?}; {:?}",
+                        stack.journal_failures()
+                    )
+                })
+        }
+        Reattachment::Launch => {
+            let receipt = once_the_host_can_be_asked(|| {
+                manager.launch(ClaudeStructuredLaunchRequestV1 {
+                    interaction_session_id: interaction.clone(),
+                })
+            })
+            .await
+            .unwrap_or_else(|error| {
+                panic!("launch failed: {error:?}; {:?}", stack.journal_failures())
+            });
             assert_eq!(receipt.runtime_generation, opened.launch.runtime_generation);
             assert_eq!(receipt.query_epoch, opened.launch.query_epoch);
             service.binding(&interaction).await.unwrap().unwrap()

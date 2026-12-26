@@ -7,8 +7,8 @@ use super::*;
 use dure_app::{
     AGENT_RUNTIME_AT_REST_MAX_WAIT_MS, AgentRuntimeAtRestChangeV1, AgentRuntimeAtRestChoiceV1,
     AgentRuntimeAtRestEndKindV1 as Kind, AgentRuntimeAtRestEndV1, AgentRuntimeAtRestPutV1,
-    AgentRuntimeAtRestStore, AgentRuntimeRequestOutcomeV1, ProviderPermissionModeV1,
-    agent_runtime_at_rest_change_id,
+    AgentRuntimeAtRestRowV1 as Row, AgentRuntimeAtRestStore, AgentRuntimeRequestOutcomeV1,
+    ProviderPermissionModeV1, agent_runtime_at_rest_change_id,
 };
 
 use super::admission::TargetActivation;
@@ -44,19 +44,23 @@ impl AtRest {
     }
 
     /// A person's change that asks for no wait ends the change their Agent
-    /// keeps, in the transaction that commits it.
+    /// keeps, in the transaction that commits it. Only the row's ID is
+    /// needed for that, so a row this build can't read is removed as any
+    /// other and refuses nothing. A row whose ID is none can't be named: it
+    /// stays, and nothing reads it.
     pub(super) async fn ended_by_a_person(
         state: &ServiceState,
         agent_id: &AgentIdV1,
     ) -> Result<Self, String> {
-        let held = state
+        let row = state
             .store
-            .agent_runtime_at_rest_change(agent_id)
+            .agent_runtime_at_rest_row(agent_id)
             .await
             .map_err(store_error)?;
-        Ok(held.map_or_else(Self::none, |held| {
-            Self::of(Kind::Immediate, Some(held.change_id))
-        }))
+        Ok(row
+            .map(|row| Self::of(Kind::Immediate, Some(row.change_id().to_owned())))
+            .filter(|ends| ends.end.as_ref().is_some_and(|end| end.validate().is_ok()))
+            .unwrap_or_default())
     }
 
     pub(super) fn mark(&self) -> Option<&AgentRuntimeAtRestEndV1> {
@@ -109,17 +113,18 @@ pub(super) fn refuses_target(refusal: &crate::BackendDispatchError) -> bool {
     !["agent_runtime_transition_store_failed", CONFLICT].contains(&refusal.code.as_str())
 }
 
-/// Only an account, a model and an effort may wait, and only for a Terminal
-/// Agent, whose rest the Host pass reads. A change of permission mode never
-/// waits: an Agent must not leave itself a wider one for its next rest.
+/// Only an account, a model and an effort may wait, and only for an Agent
+/// that stays what it is: a Terminal Agent, whose rest the Host pass reads,
+/// or a Chat, whose rest its continuation step reads. A change of permission
+/// mode never waits: an Agent must not leave itself a wider one for its next
+/// rest.
 fn may_wait(
     source: &AgentRuntimeSelectionV1,
     target_interaction_profile: AgentInteractionProfileV1,
     moves_provider: bool,
     permission_mode: &ProviderPermissionModeV1,
 ) -> bool {
-    source.interaction_profile == AgentInteractionProfileV1::NativeCli
-        && target_interaction_profile == AgentInteractionProfileV1::NativeCli
+    source.interaction_profile == target_interaction_profile
         && !moves_provider
         && *permission_mode == source.permission_mode
 }
@@ -180,16 +185,30 @@ impl AgentRuntimeAtRestProjectionV1 {
     }
 }
 
+/// The change `agent_id` keeps, as its clients and its reader see it. A row
+/// this build can't read is no change to any of them: it is said once and
+/// passed over, and what a person asks next replaces or removes it.
+async fn held(
+    state: &ServiceState,
+    agent_id: &AgentIdV1,
+) -> Result<Option<AgentRuntimeAtRestChangeV1>, String> {
+    let row = state
+        .store
+        .agent_runtime_at_rest_row(agent_id)
+        .await
+        .map_err(store_error)?;
+    if let Some(Row::Unread { error, .. }) = &row {
+        state.at_rest.says_unread_row(error.to_string());
+    }
+    Ok(row.and_then(Row::into_change))
+}
+
 /// What `agent_id` keeps for its rest, for its projection.
 pub(super) async fn projected(
     state: &ServiceState,
     agent_id: &AgentIdV1,
 ) -> Result<Option<Box<AgentRuntimeAtRestProjectionV1>>, String> {
-    let held = state
-        .store
-        .agent_runtime_at_rest_change(agent_id)
-        .await
-        .map_err(store_error)?;
+    let held = held(state, agent_id).await?;
     let now = clock_at_least(0)?;
     Ok(held.map(|held| Box::new(AgentRuntimeAtRestProjectionV1::at(&held, now))))
 }
@@ -302,14 +321,20 @@ pub(crate) async fn ask(
             journal.is_some()
         }
     };
-    let held = store
-        .agent_runtime_at_rest_change(&body.agent_id)
-        .await
-        .map_err(store_error)?;
     // Two clients can't overwrite each other unseen: a request names the
     // waiting change it was built on, or none. One that already ran is
-    // answered as it was.
-    if !replays && held.map(|held| held.change_id) != asked.replaces {
+    // answered as it was. A row no client can read is none a request has to
+    // name: this request replaces it.
+    let (held, unread) = match store
+        .agent_runtime_at_rest_row(&body.agent_id)
+        .await
+        .map_err(store_error)?
+    {
+        Some(Row::Change(held)) => (Some(held.change_id), None),
+        Some(Row::Unread { change_id, .. }) => (None, Some(change_id)),
+        None => (None, None),
+    };
+    if !replays && held != asked.replaces {
         return Err(CONFLICT.into());
     }
     let agent_id = body.agent_id.clone();
@@ -325,13 +350,16 @@ pub(crate) async fn ask(
     {
         Ok(Applied::Receipt(receipt)) => {
             // It applied, which removed the change it replaced with its
-            // commit, or its Agent already runs on it: nothing waits.
-            if let Some(replaced) = &asked.replaces
-                && store
+            // commit, or its Agent already runs on it: nothing waits, a row
+            // that could not be read included.
+            let mut removed = false;
+            for replaced in asked.replaces.iter().chain(&unread) {
+                removed |= store
                     .remove_agent_runtime_at_rest_change(&agent_id, replaced)
                     .await
-                    .map_err(store_error)?
-            {
+                    .map_err(store_error)?;
+            }
+            if removed {
                 crate::agent_runtime_changes::announce(state, &agent_id).await;
             }
             return Ok(serde_json::json!({
@@ -370,7 +398,8 @@ pub(crate) async fn ask(
             DomainStoreErrorV1::IdempotencyConflict { .. } => IDEMPOTENCY_CONFLICT.to_owned(),
             error => store_error(error),
         })?;
-    state.at_rest.watch(&agent_id);
+    let chat = kept.source.interaction_profile == AgentInteractionProfileV1::StructuredProtocol;
+    state.at_rest.watch(&agent_id, chat);
     crate::agent_runtime_changes::announce(state, &agent_id).await;
     Ok(waiting(&change, &reason_code))
 }
@@ -440,7 +469,8 @@ pub(crate) enum Look {
     /// Its Host showed it at rest, or something is about to use its rest:
     /// the change is tried.
     AtRest,
-    /// Only what became of its last try is settled. Nothing is tried.
+    /// What became of its last try is settled. Only a Chat's change is tried
+    /// then: no Host reading says when a Chat rests.
     Settle,
 }
 
@@ -451,14 +481,28 @@ pub(crate) async fn try_locked(state: &ServiceState, agent_id: &AgentIdV1, look:
     let tried = match look_locked(state, agent_id, look).await {
         Ok(tried) => tried,
         Err(error) => {
-            tracing::warn!(agent_id = %agent_id, error = %error, "an Agent's waiting change was not read");
+            // Said once between two ticks: a Chat's step comes at every
+            // notification of its conversation.
+            state
+                .at_rest
+                .says_unread_row(format!("{agent_id}: {error}"));
             Tried::Waits
         }
     };
-    if matches!(tried, Tried::Applied | Tried::InPlace | Tried::Ended) {
+    // A change whose deadline passed ends with nothing written: the look
+    // that first finds it over tells its clients, where only a tick did.
+    let watched = tried != Tried::Waits && state.at_rest.forget(agent_id);
+    if watched || matches!(tried, Tried::Applied | Tried::InPlace | Tried::Ended) {
         crate::agent_runtime_changes::announce(state, agent_id).await;
     }
     tried
+}
+
+fn is_chat(authority: &AgentRuntimeBindingAuthorityV1) -> bool {
+    matches!(
+        authority,
+        AgentRuntimeBindingAuthorityV1::StructuredProtocol { .. }
+    )
 }
 
 async fn look_locked(
@@ -467,11 +511,7 @@ async fn look_locked(
     look: Look,
 ) -> Result<Tried, String> {
     let store = &state.store;
-    let Some(mut change) = store
-        .agent_runtime_at_rest_change(agent_id)
-        .await
-        .map_err(store_error)?
-    else {
+    let Some(mut change) = held(state, agent_id).await? else {
         return Ok(Tried::Nothing);
     };
     // An ended change stays to be read. Its deadline ends it with nothing
@@ -500,10 +540,15 @@ async fn look_locked(
                 return go_back(state, &change, &journal).await;
             }
             // The stop kept the source, or someone chose another target for
-            // it: the next try is a new request.
+            // it: the next try is a new request. A tick makes it for a Chat,
+            // not a step: nothing bounds how often a Chat's step comes, and
+            // this journal's own announcement brings the next one.
             AgentRuntimeTransitionStateV1::SourceRetained
             | AgentRuntimeTransitionStateV1::Superseded => {
                 if waits {
+                    if look == Look::AtRest && is_chat(&journal.intent.source_authority) {
+                        return Ok(Tried::Waits);
+                    }
                     store
                         .count_agent_runtime_at_rest_try(agent_id, &change.change_id)
                         .await
@@ -521,18 +566,41 @@ async fn look_locked(
     if !waits {
         return Ok(Tried::Nothing);
     }
-    if look == Look::Settle {
-        return Ok(Tried::Waits);
-    }
     // Only a runtime that runs is asked. Admission checks it again, with its
-    // provider, under this same lock.
+    // provider, under this same lock. A tick that can't read it says nothing
+    // and reads it again.
+    let observed = match crate::agent_runtime_projection::read_locked(state, agent_id).await {
+        Err(_) if look == Look::Settle => return Ok(Tried::Waits),
+        observed => observed?,
+    };
     let crate::agent_runtime_projection::AgentRuntimeObservedV1::Stable {
         selection: source,
         authority,
-    } = crate::agent_runtime_projection::read_locked(state, agent_id).await?
+    } = observed
     else {
         return Ok(Tried::Waits);
     };
+    state.at_rest.watch(agent_id, is_chat(&authority));
+    match &*authority {
+        // A terminal Agent is tried when a Host reading showed it at rest.
+        AgentRuntimeBindingAuthorityV1::NativeCli { .. } if look == Look::Settle => {
+            return Ok(Tried::Waits);
+        }
+        AgentRuntimeBindingAuthorityV1::NativeCli { .. } => {}
+        // A Chat's continuation step tries its change as its turn ends, and
+        // every tick tries it again, should that step have come a moment
+        // early. A turn its conversation shows is asked of nobody: that is
+        // most of a Chat's steps, and also the turn that is being handed to
+        // its provider, which the provider does not report yet.
+        AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding } => {
+            if crate::agent_conversation::continuation::shows_a_running_turn(state, binding)
+                .await
+                .map_err(store_error)?
+            {
+                return Ok(Tried::Waits);
+            }
+        }
+    }
     let body = match body_over(state, &source, &change).await {
         Ok(body) => body,
         Err(cause) => return end(state, &change, &cause).await,

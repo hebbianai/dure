@@ -14,6 +14,11 @@
 
 mod connection;
 mod error;
+// The control plane's tests write their fixtures the same way.
+#[cfg(any(test, feature = "test-support"))]
+#[cfg_attr(not(test), allow(dead_code))]
+#[path = "../../control-plane/src/fixture_executable.rs"]
+mod fixture_executable;
 pub mod host_links;
 pub mod peer;
 pub mod pinned_keys;

@@ -1,14 +1,19 @@
-// The on-demand tests of the backend's libraries: those `cargo test` leaves out,
-// marked `#[ignore]`. The ones in a `tests/` folder aren't among them. The
-// nightly run of main runs all of them (#4006), so a new one is covered the day
-// it is written. Only what that run can't give a test is named here, by the
-// test's full name, with the reason.
+// The on-demand tests of the backend's libraries, and of Claude's driver in the
+// control plane's `tests/` folder: those `cargo test` leaves out, marked
+// `#[ignore]`. The rest of that folder isn't among them: Dure's browser and the
+// Team host's long tests. The nightly run of main runs all of them (#4006), so a
+// new one is covered the day it is written. Only what needs something that run
+// hasn't, or measures instead of testing, is named here, by the test's full name,
+// with the reason.
 export const LIBRARIES = Object.freeze(["dure-control-plane", "dure-session-runtime"]);
+export const TEST_FILES = "claude_*";
 
 const BROWSER = "Dure's browser runs only on a Mac with Apple silicon";
 const OPENCODE = "needs a pinned OpenCode and a stand-in model: pnpm test:hmux-opencode";
 const PI = "needs a pinned Pi and a stand-in model: pnpm test:hmux-pi";
 const ACCOUNT = "needs a signed-in provider account";
+const FOOTPRINT = "measures memory: scripts/qa/claude-sdk-driver-footprint-smoke.sh";
+const HELPER = "a program that another test starts";
 
 export const NOT_IN_THE_NIGHTLY = Object.freeze({
   "browser_service::construction_tests::deletion::canceled_profile_delete_retains_pending_native_owner_and_resumes_after_exit": BROWSER,
@@ -34,8 +39,13 @@ export const NOT_IN_THE_NIGHTLY = Object.freeze({
   "workflow_tests::claude_goal_smoke::real_claude_continues_and_completes_an_explicit_goal": ACCOUNT,
   "managed_structured_runtime::tests::initialized_codex_runtime_matrix_1_5_20_reattaches_backend_and_cleans_exactly":
     "measures capacity: scripts/qa/structured-chat-runtime-scale-smoke.sh",
-  "workflow_tests::dispatch_stop_tests::shell_checkout_tests::process_fixture::create_child":
-    "a program that another on-demand test starts",
+  "workflow_tests::dispatch_stop_tests::shell_checkout_tests::process_fixture::create_child": HELPER,
+  "initialized_claude_runtime_matrix_1_5_20_replaces_backend_and_cleans_exactly":
+    "measures capacity: scripts/qa/structured-chat-runtime-scale-smoke.sh",
+  "claude_sdk_driver_footprint_matrix_1_5_20_preserves_exact_hmux_ownership": FOOTPRINT,
+  "shared_claude_sdk_host_with_hmux_native_relays_measures_1_5_20": FOOTPRINT,
+  "claude_sdk_native_relay_fixture": HELPER,
+  "shared_host_owner_process_fixture": HELPER,
   "workflow_tests::spawn_host_check_tests::live_codex_sandbox": "needs an installed Codex and the answer expected of its sandbox",
 });
 
@@ -53,9 +63,9 @@ export function listedTests(output) {
  * for a run.
  */
 export function selectOnDemandTests(listed, left = NOT_IN_THE_NIGHTLY) {
-  // An exception names no library, so it must not hide a second one's test.
+  // An exception names no test program, so it must not hide a second one's test.
   const twice = listed.filter((name, at) => listed.indexOf(name) !== at);
-  if (twice.length > 0) throw new Error(`two libraries have an on-demand test of the same name:\n${twice.join("\n")}`);
+  if (twice.length > 0) throw new Error(`two test programs have an on-demand test of the same name:\n${twice.join("\n")}`);
   const gone = Object.keys(left).filter((name) => !listed.includes(name));
   if (gone.length > 0) {
     throw new Error(`scripts/qa/lib/on-demand-backend-tests.mjs names on-demand tests that don't exist:\n${gone.join("\n")}`);

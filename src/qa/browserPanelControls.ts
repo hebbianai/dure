@@ -1,4 +1,5 @@
 import { t } from "@/lib/i18n";
+import { buttonDisabled } from "@/qa/buttonDisabled";
 
 /** DOM interactions shared by the native browser-panel probe actions. */
 export function createBrowserPanelControls(element: HTMLElement) {
@@ -49,7 +50,7 @@ export function createBrowserPanelControls(element: HTMLElement) {
 				? node.textContent === t(key)
 				: node.getAttribute("aria-label") === t(key),
 		);
-		if (!button || button.disabled)
+		if (!button || buttonDisabled(button))
 			throw new Error(`Unavailable control: ${key}`);
 		button.click();
 	};

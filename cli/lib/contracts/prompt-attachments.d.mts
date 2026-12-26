@@ -8,16 +8,19 @@ export interface PromptAttachmentReference {
 /** Whether a file attached to a message shows as a thumbnail, by its name. */
 export function isShownImageFile(fileName: string): boolean;
 export function buildPromptWithAttachments(text: string, attachmentPaths: readonly string[]): string;
-export function splitPromptAttachments(text: string): { readonly body: string; readonly attachments: readonly PromptAttachmentReference[] };
+export function splitPromptAttachments(text: string): {
+  readonly body: string;
+  readonly attachments: readonly PromptAttachmentReference[];
+  readonly replyTo?: WorkMessageReplyQuote;
+};
 /** What `text` says to a person: the message alone, where `text` is Dure's
  * notice of a cut turn that gives the message again. */
 export function withoutCutNotice(text: string): string;
 
-/** The quoted message a Work reply answers. */
-export interface WorkMessageReplyQuote {
-  readonly whose: "agent" | "user" | "other";
-  readonly words: string;
-}
+/** The excerpt recorded for a Work reply, or a reply without an excerpt. */
+export type WorkMessageReplyQuote =
+  | { readonly whose: "agent" | "user" | "other"; readonly words: string }
+  | { readonly whose: "unknown"; readonly words: null };
 
 /** A message the person wrote in Work, in its parts. */
 export interface WorkMessageParts {

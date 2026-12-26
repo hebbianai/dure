@@ -20,6 +20,7 @@ import { formatWorkedDuration, opaqueJsonText } from "@/lib/agents/chat/chatForm
 import { t } from "@/lib/i18n";
 import { TerminalPresentationRoleStore } from "@/lib/terminal/presentation/terminalPresentationRoleStore";
 import queuedAgainVectors from "../../../../crates/dure-app/testdata/input-shown-once-v1.json";
+import workMessages from "../../../../crates/dure-app/testdata/work-message-v1.json";
 
 const mocks = vi.hoisted(() => ({
 	renderMarkdown: vi.fn(),
@@ -1682,6 +1683,24 @@ describe("TranscriptContents", () => {
 			view?.unmount();
 			vi.useRealTimers();
 		}
+	});
+
+	it.each([
+		["a reply that quotes the agent's person", "Wait"],
+		["a reply to a message that cannot be quoted", null],
+	])("shows the quote above the recorded words of %s", (name, excerpt) => {
+		const reply = workMessages.messages.find((message) => message.case === name);
+		if (!reply) throw new Error("Missing Work reply");
+		const source = page();
+		source.rows[0].item.body = { type: "message", role: "user", markdown: reply.prompt };
+		const view = render(
+			<TranscriptContents page={source} loadingOlder={false} onLoadOlder={async () => {}} />,
+		);
+		const body = view.getByText(reply.body);
+		const quote = body.closest("article")?.querySelector("[data-work-reply-quote]");
+		expect(quote?.textContent).toBe(excerpt ?? t("team.message.quoteEarlier"));
+		expect(quote?.nextElementSibling).toBe(body);
+		expect(view.container.textContent).not.toContain("personal workspace");
 	});
 
 	it("shows the quoted target inside the user bubble for a Work reply", () => {

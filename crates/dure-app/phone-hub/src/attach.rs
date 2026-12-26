@@ -334,18 +334,10 @@ mod tests {
             Some(listed) => format!("printf '%s\\n' '{listed}'"),
             None => "exit 2".to_string(),
         };
-        // Another process writes the stand-in: a write handle open here could
-        // leak into a sibling test's child and make running it fail with
-        // ETXTBSY on Linux.
-        let written = std::process::Command::new("/bin/sh")
-            .args(["-c", r#"printf '%s' "$1" > "$2" && chmod 700 "$2""#, "sh"])
-            .arg(format!(
-                "#!/bin/sh\n[ \"$1\" = capabilities ] && {{ {answer}; }}\nexit 0\n"
-            ))
-            .arg(&binary)
-            .status()
-            .unwrap();
-        assert!(written.success());
+        crate::fixture_executable::write_fixture_executable(
+            &binary,
+            format!("#!/bin/sh\n[ \"$1\" = capabilities ] && {{ {answer}; }}\nexit 0\n"),
+        );
         GatewayProcess::new("box".into(), binary, folder.join("discovery"))
     }
 

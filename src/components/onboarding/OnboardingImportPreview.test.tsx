@@ -449,8 +449,8 @@ describe("OnboardingImportPreview", () => {
 
 		const action = within(actionBarTarget).getByRole("button", {
 			name: "onboarding.import.apply.startWithSessions n=0",
-		}) as HTMLButtonElement;
-		expect(action.disabled).toBe(true);
+		});
+		expect(action.getAttribute("aria-disabled")).toBe("true");
 		expect(
 			// This suite mocks t() as key-passthrough, so a migrated semantic
 			// ID key asserts as its ID, not its rendered copy.
@@ -469,12 +469,10 @@ describe("OnboardingImportPreview", () => {
 			within(actionBarTarget).getByText("onboarding.import.apply.desktopNameRequired n=1"),
 		).toBeTruthy();
 		expect(
-			(
-				within(actionBarTarget).getByRole("button", {
-					name: "onboarding.import.apply.startWithSessions n=2",
-				}) as HTMLButtonElement
-			).disabled,
-		).toBe(true);
+			within(actionBarTarget).getByRole("button", {
+				name: "onboarding.import.apply.startWithSessions n=2",
+			}).getAttribute("aria-disabled"),
+		).toBe("true");
 	});
 
 	it("keeps applying and retry states in the portaled action slot", async () => {
@@ -494,7 +492,7 @@ describe("OnboardingImportPreview", () => {
 		const applying = await within(actionBarTarget).findByRole("button", {
 			name: "onboarding.import.apply.inProgress",
 		});
-		expect((applying as HTMLButtonElement).disabled).toBe(true);
+		expect(applying.getAttribute("aria-disabled")).toBe("true");
 		expect(
 			within(actionBarTarget).getByText(
 				"onboarding.import.apply.inProgressHint",
