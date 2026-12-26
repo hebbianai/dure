@@ -19,6 +19,8 @@ import { type LastConversation, sameConversation } from "./lastConversation";
 import { personalCommands } from "./personalCommands";
 import { createPersonalInbox } from "./personalInbox";
 import { personalPlaces } from "./personalPlaces";
+import { createSecretEnds } from "./secretEnds";
+import { attachPullToRefresh } from "./pullToRefresh";
 import { watchCommands } from "./watchCommands";
 
 /** The way from a conversation to its agent: its project, and its session,
@@ -107,12 +109,14 @@ export function createHomeListing(
 	state: () => ListingState,
 	said: (hubId: string) => void,
 	chat?: {
+		readonly visible: () => boolean;
 		readonly changed: () => void;
 		readonly approvalGate: () => ApprovalGate;
 		readonly readAgain: () => void;
 	},
 ) {
 	let first: StartedTalk | undefined;
+	const ends = chat && createSecretEnds(chat.visible);
 	const arrangements = createHostArrangements();
 	const chatRequests = chat
 		? createHomeChatRequests({
@@ -172,10 +176,17 @@ export function createHomeListing(
 		/** The key of an agent on a full Host's account, by the hub and session
 		 * its screen came from (`heldAgentKey`). */
 		heldAgent: (hubId: string, sessionId: string) => heldAgentKey(current(), hubId, sessionId),
+		bind(view: HTMLElement, refresh: () => void) {
+			const body = view.querySelector<HTMLElement>(".home__body");
+			const strip = body?.querySelector<HTMLElement>(".home__pull");
+			ends?.mount(strip);
+			if (body && strip) attachPullToRefresh(body, strip, refresh, () => body.scrollTop);
+		},
 		/** What home lists changed, whichever screen shows: remember it, so home
 		 * only reads it. */
 		landed(): void {
 			const now = current();
+			ends?.listed(now.hubs);
 			arrangements.keep(arrangementsOf(now), state().hubs);
 			const { hubs, hubSessions, hubErrors } = state();
 			const paired = hubs.map((hub) => ({ id: hub.id, label: hubTitle(hub) }));
@@ -194,6 +205,7 @@ export function createHomeListing(
 		/** A conversation of this computer is open, or none. */
 		showTalk: inbox.show,
 		dispose: () => {
+			ends?.dispose();
 			inbox.dispose();
 			chatRequests?.dispose();
 		},

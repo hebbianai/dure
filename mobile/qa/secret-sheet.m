@@ -74,28 +74,37 @@ static void checkStorage(void) {
     NSString *dir = [NSHomeDirectory() stringByAppendingPathComponent:@"Documents"];
     NSDictionary *asked = @{@"label":@"Example only", @"name":@"EXAMPLE", @"command":@"example check --folder ./project/preview --report summary", @"folder":@"/project/examples/preview"};
     UIViewController *parent = self.window.rootViewController;
-    report(-2);
-    BOOL offer = [state isEqual:@"once"] || [state isEqual:@"until"];
+    static NSInteger rendered;
+    report(-(++rendered * 10));
+    BOOL shortOffer = [state isEqual:@"once"] || [state isEqual:@"until"];
+    BOOL offer = shortOffer || [state isEqual:@"invalid"] || [state isEqual:@"until-long"];
+    BOOL invalid = [state hasPrefix:@"invalid"];
+    BOOL timed = invalid || [state hasPrefix:@"until"];
+    BOOL picker = offer || timed || [state isEqual:@"review"];
+    NSString *agent = picker && !shortOffer ? @"release-review-and-publishing-assistant" : @"login-fix";
     BOOL refused = [state isEqual:@"reason"];
     NSDictionary *preview = refused ? @{@"reason":@"permission_required"} :
-        @{@"agent":@"login-fix", @"card":offer ? @{@"kind":@"offer"} : asked, @"until":@(offer), @"nowMs":@1800000000000};
+        @{@"agent":agent, @"card":offer ? @{@"kind":@"offer"} : asked, @"until":@(picker), @"nowMs":@1800000000000};
     DureSecretSheet *controller = [DureSecretSheet new];
     controller.sheet = @{@"preview":preview, @"words":words, @"computer":@"Work computer"};
     [parent addChildViewController:controller];
     controller.view.frame = CGRectMake(0, 0, width.doubleValue, width.intValue == 390 ? 844 : 568);
     [parent.view addSubview:controller.view];
     [controller didMoveToParentViewController:parent];
+    report(-(rendered * 10 + 1));
     [controller captureChanged:nil];
     UILabel *recipient = (UILabel *)controller.stack.arrangedSubviews[1];
-    require([recipient.text isEqual:refused ? @"Work computer" : @"login-fix · Work computer"]);
+    require([recipient.text isEqual:refused ? @"Work computer" : [agent stringByAppendingString:@" · Work computer"]]);
     controller.date.locale = [NSLocale localeWithLocaleIdentifier:lang];
-    if ([state isEqual:@"until"]) controller.life.selectedSegmentIndex = 1;
+    if (timed) controller.life.selectedSegmentIndex = 1;
+    if (invalid) controller.date.date = controller.date.minimumDate;
     if (offer) {
         controller.label.text = @"Example only";
         require(controller.date.minimumDate.timeIntervalSince1970 == 1800000000);
         require(controller.date.maximumDate.timeIntervalSince1970 == 1800000000 + 7 * 86400);
     }
-    [controller lifetime];
+    if (!refused) [controller lifetime];
+    report(-(rendered * 10 + 2));
     if (refused) require(!controller.value && !controller.give);
     else require(controller.value.secureTextEntry && !controller.value.hidden &&
         !controller.give.enabled && controller.problem.hidden);
@@ -116,16 +125,53 @@ static void checkStorage(void) {
             require(controller.value.hasText && controller.give.enabled && controller.problem.hidden);
         }
         [controller.view layoutIfNeeded];
-        if (!refused) require([controller.give.currentTitle isEqual:words[[state isEqual:@"until"] ? @"give" : @"giveOnce"]]);
+        if (timed && offer) {
+            NSDateFormatter *clock = [NSDateFormatter new];
+            clock.locale = [NSLocale localeWithLocaleIdentifier:lang];
+            [clock setLocalizedDateFormatFromTemplate:@"MMMdjm"];
+            NSString *title = [words[@"giveUntil"] stringByReplacingOccurrencesOfString:@"{time}"
+                withString:[clock stringFromDate:controller.date.date]];
+            CGFloat measured = [title sizeWithAttributes:@{NSFontAttributeName:controller.give.titleLabel.font}].width;
+            require([controller.give.currentTitle isEqual:measured <= width.doubleValue - 56 ? title : words[@"giveUntilThen"]]);
+            require(CGRectGetHeight(controller.give.titleLabel.bounds) <= ceil(controller.give.titleLabel.font.lineHeight));
+        } else if (!refused) require([controller.give.currentTitle isEqual:words[@"giveOnce"]]);
+        if (picker) {
+            require([controller.stack.arrangedSubviews containsObject:controller.life]);
+            if (invalid) require([controller.scope.text isEqual:words[@"invalidTime"]]);
+            else if (timed || offer) require([controller.scope.text containsString:agent]);
+            controller.value.text = @"••••••••";
+            [controller edited];
+            require(controller.give.enabled == !invalid);
+            [controller.view layoutIfNeeded];
+        }
+        report(-(rendered * 10 + 3));
         UIView *last = controller.stack.arrangedSubviews.lastObject;
         CGRect button = [last convertRect:last.bounds toView:controller.view];
-        require(CGRectGetMaxY(button) <= CGRectGetHeight(controller.view.bounds));
+        UIScrollView *scroll = (UIScrollView *)controller.stack.superview;
+        if (picker && !shortOffer) {
+            [scroll scrollRectToVisible:[last convertRect:last.bounds toView:scroll] animated:NO];
+            button = [last convertRect:last.bounds toView:controller.view];
+        }
+        if (CGRectGetMaxY(button) > CGRectGetHeight(controller.view.bounds)) {
+            // Report the case number and the overflow in points.
+            report(1000000 + rendered * 1000 + ceil(CGRectGetMaxY(button) - CGRectGetHeight(controller.view.bounds)));
+            abort();
+        }
+        scroll.contentOffset = CGPointZero;
         UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithBounds:controller.view.bounds];
         NSData *png = [renderer PNGDataWithActions:^(UIGraphicsImageRendererContext *context) {
             [controller.view drawViewHierarchyInRect:controller.view.bounds afterScreenUpdates:YES];
         }];
         NSString *name = [NSString stringWithFormat:@"%@-%@-%@.png", state, width, lang];
         require([png writeToFile:[dir stringByAppendingPathComponent:name] atomically:YES]);
+        if (picker && scroll.contentSize.height > scroll.bounds.size.height) {
+            [scroll scrollRectToVisible:[last convertRect:last.bounds toView:scroll] animated:NO];
+            NSData *bottom = [renderer PNGDataWithActions:^(UIGraphicsImageRendererContext *context) {
+                [controller.view drawViewHierarchyInRect:controller.view.bounds afterScreenUpdates:YES];
+            }];
+            require([bottom writeToFile:[dir stringByAppendingPathComponent:[@"lower-" stringByAppendingString:name]] atomically:YES]);
+        }
+        report(-(rendered * 10 + 4));
         [controller clear];
         if (offer) {
             [controller setCaptured:YES];
@@ -199,7 +245,7 @@ static void checkStorage(void) {
     NSData *data = [NSData dataWithContentsOfURL:[NSBundle.mainBundle URLForResource:@"words" withExtension:@"json"]];
     NSDictionary *words = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
     for (NSString *lang in @[@"en", @"ko"]) for (NSNumber *width in @[@320, @390]) {
-        for (NSString *state in @[@"empty", @"dots", @"reason", @"once", @"until", @"check"]) {
+        for (NSString *state in @[@"empty", @"dots", @"reason", @"once", @"until", @"check", @"review", @"until-long", @"until-answer", @"invalid", @"invalid-answer"]) {
             if ([state isEqual:@"check"] && width.intValue != 320) continue;
             dispatch_async(dispatch_get_main_queue(), ^{
                 [self capture:state width:width language:lang words:words[lang]];

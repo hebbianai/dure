@@ -135,7 +135,6 @@ import { hubChatAnswers } from "./chatAnswers";
 import { answerHomeApproval, type HomeAnswer, type HomeApprovalAnswers } from "./homeApprovalAnswer";
 import { type NeedsYouCard, sessionLimitResetMs } from "./homeProjection";
 import { createSharedSeenResults } from "./sharedReadMarks";
-import { attachPullToRefresh } from "./pullToRefresh";
 import { footComputers, hostDown, renderComputersSheet, sheetComputers } from "./computersSheetView";
 import { renderAgentChatScreen } from "./agentChatView";
 import { behindKey, type ConversationBehind, conversationBehind, drawerParts, waitingElsewhere } from "./workDrawer";
@@ -872,7 +871,7 @@ export function startApp(root: HTMLElement): () => void {
   /** What home lists, and what this phone remembers of it (`homeListing.ts`). */
   const home = createHomeListing(() => state, (hubId) => {
     publishHome({}, true, homeVisible()); chatOnly.told(hubId); incoming.heard();
-  }, { changed: () => !disposed && setState({}), approvalGate: homeGate, readAgain: () => void (!disposed && readHubs({ fresh: true })) });
+  }, { visible: () => homeVisible(), changed: () => !disposed && setState({}), approvalGate: homeGate, readAgain: () => void (!disposed && readHubs({ fresh: true })) });
   const homeListing = home.current;
   /** A message from another conversation, over the one open (`incomingBanner.ts`). */
   const incoming = createIncomingBanner({ root: view, items: () => workItems(projectWork(homeListing()).list),
@@ -1564,11 +1563,9 @@ export function startApp(root: HTMLElement): () => void {
   }
 
   function bindHomeRefresh(): void {
-    const pullable = view.querySelector<HTMLElement>(".home__body");
-    const strip = pullable?.querySelector<HTMLElement>(".home__pull");
-    if (pullable && strip) attachPullToRefresh(pullable, strip, () => {
+    home.bind(view, () => {
       if (!state.censusBusy) void census();
-    }, () => pullable.scrollTop);
+    });
   }
 
   // ---------------------------------------------------------------- 세션 전체

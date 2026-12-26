@@ -22,7 +22,7 @@ if (sheets) {
  const { en } = await import("../../mobile/src/locales/en.ts");
  const { ko } = await import("../../mobile/src/locales/ko.ts");
  const { sheetWords } = await import("../../mobile/src/secretWords.ts");
- const words = { en: sheetWords(key => en[key]), ko: sheetWords(key => ko[key]) };
+ const words = { en: sheetWords(key => en[key], "en"), ko: sheetWords(key => ko[key], "ko") };
  writeFileSync(join(app, "words.json"), JSON.stringify(words));
 } else writeFileSync(source, `#import <UIKit/UIKit.h>
 #import <os/log.h>
@@ -81,10 +81,12 @@ try {
   while (status() < 0 && Date.now() < until) await wait(300);
   assert.equal(status(), 0, "Native sheet or marker check failed");
   for (const lang of ["en", "ko"]) for (const width of [390, 320]) {
-   for (const state of ["empty", "dots", "reason", "once", "until", "check"]) {
+   for (const state of ["empty", "dots", "reason", "once", "until", "check", "review", "until-long", "until-answer", "invalid", "invalid-answer"]) {
     if (state === "check" && width !== 320) continue;
     const file = `${state}-${width}-${lang}.png`;
     copyFileSync(join(from, file), join(out, file));
+    const lower = `lower-${file}`;
+    if (existsSync(join(from, lower))) copyFileSync(join(from, lower), join(out, lower));
    }
   }
   console.log("Secure entry and storage checks passed in the simulator fixture.");
