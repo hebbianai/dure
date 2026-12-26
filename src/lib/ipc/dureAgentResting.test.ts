@@ -1,0 +1,37 @@
+import { expect, it, vi } from "vitest";
+import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
+import { readRestingAgents } from "./dureAgentResting";
+
+const answer = (result: Record<string, unknown>) => ({
+	schemaVersion: 1,
+	backendId: "team",
+	backendGeneration: "process-1",
+	routeAuthority: testDureBackendRouteAuthority("team", "process-1", "team"),
+	result: { schemaVersion: 1, ...result },
+});
+
+it("reads since when each agent rests, and leaves out an entry it can't read", async () => {
+	const invoke = vi.fn().mockResolvedValue(
+		answer({
+			agents: [
+				{ agentId: "a", restingSinceMs: 7, name: "worker" },
+				{ agentId: "b", restingSinceMs: "7" },
+				null,
+			],
+		}),
+	);
+	expect(await readRestingAgents("team", invoke)).toEqual({ a: 7 });
+	expect(invoke.mock.calls[0]?.[1]).toMatchObject({
+		operation: "agent_runtime.resting.list",
+		body: { schemaVersion: 1 },
+	});
+});
+
+it("knows no resting agent of a backend that predates the list, and fails on any other error", async () => {
+	const refused = (code: string, details = {}) => vi.fn().mockRejectedValue({ code, message: "refused", retryable: false, details });
+	const missing = refused("backend_transport_capability_missing", { capability: "agent_runtime.resting.list.v1" });
+	expect(await readRestingAgents("team", missing)).toBeUndefined();
+	await expect(readRestingAgents("team", refused("agent_runtime_store_failed"))).rejects.toMatchObject({
+		code: "agent_runtime_store_failed",
+	});
+});

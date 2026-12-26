@@ -45,6 +45,8 @@ export const agents: Record<string, string> = {
 	"agents.nextUp.results": "有结果",
 	"agents.row.result": "有结果",
 	"agents.row.continuesAt": "将于 {time} 继续",
+	"agents.row.resting": "休息中",
+	"agents.row.restingFor": "休息中 · {time}",
 	"agents.row.heldOtherOrganization": "{time} 前在 {account} 上等待（同一组织中没有其他账户）",
 	"agents.row.heldPinned": "{time} 前在 {account} 上等待（固定在此账户）",
 	"agents.row.heldUnlisted": "{time} 前在 {account} 上等待（此账户不在你的恢复列表中）",

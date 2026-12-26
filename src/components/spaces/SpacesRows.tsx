@@ -57,6 +57,7 @@ import { agentRecoveryNote } from "@/lib/agents/agentRowModel";
 import {
   type AgentDisplayState,
   recoveryAdjustedDisplayState,
+  restingMarkState,
 } from "@/lib/agents/agentStateModel";
 import type { ProviderConversationRecord } from "@/lib/agents/providerConversationDiscovery";
 import { t } from "@/lib/i18n";
@@ -117,6 +118,7 @@ const SPACE_ROW_VIEW_KEYS: readonly (keyof SpaceRowView)[] = [
   "heldAccount",
   "switchingAccount",
   "limitResetsAtMs",
+  "restingSinceMs",
   "hidden",
   "unread",
   "agentId",
@@ -573,7 +575,7 @@ export const UnopenedAgentRow = memo(function UnopenedAgentRow({
     : undefined;
   // The same rule and words as the open rows: an unopened Agent is often a
   // headless Run, the likeliest to wait out a limit overnight.
-  const { continuesAtMs, heldReason, limitResetsAtMs, switchingAccount } =
+  const { continuesAtMs, heldReason, limitResetsAtMs, switchingAccount, restingSinceMs } =
     useAgentRecovery(agent.id);
   const heldAccount = useAgentAccountName(agent);
   const listed = useNeedsPerson().has(agent.id);
@@ -586,6 +588,7 @@ export const UnopenedAgentRow = memo(function UnopenedAgentRow({
           heldAccount,
           switchingAccount,
           limitResetsAtMs,
+          restingSinceMs,
         },
         displayState,
         listed,
@@ -656,7 +659,10 @@ export const UnopenedAgentRow = memo(function UnopenedAgentRow({
                 provider={agent.provider}
                 activity={
                   displayState
-                    ? recoveryAdjustedDisplayState(displayState, continuesAtMs)
+                    ? restingMarkState(
+                        recoveryAdjustedDisplayState(displayState, continuesAtMs),
+                        restingSinceMs,
+                      )
                     : displayState
                 }
                 unread={unread}

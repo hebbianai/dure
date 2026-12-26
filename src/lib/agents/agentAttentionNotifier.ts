@@ -11,7 +11,8 @@ import {
   useAgentAttention,
 } from "@/lib/agents/agentAttentionStore";
 import { isDispatchedAgent } from "@/lib/agents/agentDispatchOrigin";
-import { agentRecoveryBackendProfileId } from "@/lib/agents/agentRecoveryWaitRuntime";
+import { agentRecoveryBackendProfileId, refreshAgentRecovery } from "@/lib/agents/agentRecoveryWaitRuntime";
+import { createDureAgentRuntimeClient } from "@/lib/ipc/dureAgentRuntime";
 import { waitingRestart } from "@/lib/agents/chat/agentChatRuntimeRecovery";
 import { structuredAgentWait } from "@/lib/agents/structuredAgentRuntime";
 import { createAccountRecoveryClient } from "@/lib/ipc/dureAccountRecovery";
@@ -370,10 +371,26 @@ function agentPaneTarget(st: ReturnType<typeof useStore.getState>, agentId: stri
   );
 }
 
+/** Whether the Agent's backend stopped it to rest it or for a change, so its
+ * exit is no news. A backend that can't say leaves the exit news. */
+async function stoppedByItsBackend(agentId: string): Promise<boolean> {
+  const { agents, projects } = useStore.getState();
+  const agent = agents.find((item) => item.id === agentId);
+  const profileId = agent && agentRecoveryBackendProfileId(agent, projects);
+  if (!profileId) return false;
+  const runtime = await createDureAgentRuntimeClient({ profileId }).inspect(agentId).catch(() => undefined);
+  return runtime?.state === "dormant" || runtime?.state === "transitioning";
+}
+
 /** An agent's process the Host reports gone, told once: every window sees
- * the exit, and the window that shows the app's alerts tells it. */
+ * the exit, and the window that shows the app's alerts tells it. One that its
+ * backend put to rest is not told (#3928): its rows say that it rests. */
 export async function notifyAgentExited(agentId: string): Promise<void> {
+  // Each window lists its agents itself: it asks who rests now.
+  refreshAgentRecovery();
   if (!(await isAlertingWindow().catch(() => false))) return;
+  // The backend may have recorded the rest only after the read above.
+  if (await stoppedByItsBackend(agentId)) return refreshAgentRecovery();
   await notifyAgentEvent(agentId, "exited", t("app.notifications.agentProcessExited"));
 }
 

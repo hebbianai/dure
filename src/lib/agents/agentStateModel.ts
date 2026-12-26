@@ -144,6 +144,16 @@ export function recoveryAdjustedDisplayState(
   return state === "error" && continuesAtMs !== undefined ? "waiting" : state;
 }
 
+/** The mark of an agent that its backend put to rest (#3928): that of any idle
+ * agent, since a message wakes it. An ended or unknown session's own mark
+ * would say that something is wrong; its row's words say that it rests. */
+export function restingMarkState(
+  state: AgentDisplayState,
+  restingSinceMs: number | undefined,
+): AgentDisplayState {
+  return restingSinceMs !== undefined && (state === "exited" || state === "unknown") ? "waiting" : state;
+}
+
 /** How long a sign-out recovery lists, but has not taken, still reads as
  * moving: the native scanner's interval twice, for it to see the sign-out
  * and the recovery owner to take it, and the recovery read's refresh once,
