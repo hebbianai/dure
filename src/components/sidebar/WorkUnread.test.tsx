@@ -19,6 +19,9 @@ import {
 	followWorkListedRows,
 	readWorkListedRows,
 } from "@/lib/work/workListedRows";
+import { useWorkListChoices } from "@/lib/work/workListStore";
+import { readWorkConversationList } from "@/lib/work/workRows";
+import { changeRow } from "@/lib/work/workSections";
 import { useStore } from "@/store";
 import { agentFixture, managedBindingFixture } from "@/test/agentFixtures";
 
@@ -48,6 +51,7 @@ afterEach(() => {
 	for (const stop of stops.splice(0)) stop();
 	directConversations().setSources([]);
 	useDirectMemory.setState({ servers: {}, kept: {} });
+	useWorkListChoices.setState(useWorkListChoices.getInitialState(), true);
 	useStore.setState({ agents: initial.agents, sshHosts: initial.sshHosts });
 	useAgentAttention.setState(useAgentAttention.getInitialState(), true);
 	useTeamUnread.setState(useTeamUnread.getInitialState(), true);
@@ -67,10 +71,10 @@ const server = agentFixture({
 	},
 });
 
-async function spaces(unread: number, menu = true) {
+async function spaces(unread: number, menu = true, muted = true) {
 	vi.useFakeTimers();
 	useWindowSidebarStore.setState({ tab: "spaces", open: true });
-	useStore.setState({ agents: [server] });
+	useStore.setState({ agents: [{ ...server, notificationsMuted: muted }] });
 	rememberServer("build");
 	rememberServer("alias");
 	const local = {
@@ -210,9 +214,37 @@ describe("Work unread messages outside Work", () => {
 		counts(3);
 		act(() => useAgentAttention.setState({ displayStates: {} }));
 		await report("unreachable");
+		// The rows keep their marks too, so the number can still be found.
+		const marks = () => directConversations().getState().rows.reduce((sum, row) => sum + row.unread, 0);
+		expect(marks()).toBeGreaterThan(0);
 		counts(3);
 		await remove();
+		expect(marks()).toBe(0);
 		counts(1);
+	});
+
+	it.each([false, true])("counts an agent whose alerts are muted (%s) the same, here and on a server", async (muted) => {
+		const { counts } = await spaces(2, true, muted);
+		counts(2);
+		act(() => {
+			useStore.setState({
+				agents: [...useStore.getState().agents, agentFixture({ id: "local-agent", notificationsMuted: muted })],
+			});
+			useTeamUnread.setState({ agents: 1, unreadFrom: ["local-agent"] });
+		});
+		counts(3);
+	});
+
+	it("counts a hidden conversation's unread words the same, here and on a server", async () => {
+		useTeamUnread.setState({ agents: 1, unreadFrom: ["local-agent"] });
+		const { counts } = await spaces(2);
+		counts(3);
+		act(() => {
+			for (const row of readWorkConversationList().rows)
+				useWorkListChoices.setState((choices) => changeRow(choices, row, { operation: "hide" }));
+		});
+		expect(Object.keys(useWorkListChoices.getState().hidden)).toHaveLength(2);
+		counts(3);
 	});
 
 	it("works without a menu bar item and applies only the other window's matching read mark", async () => {
