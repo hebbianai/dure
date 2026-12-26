@@ -187,6 +187,7 @@ export const work: Record<string, string> = {
 	"work.new.recoverySaveFailed": "복구를 위해 시작 요청을 저장하지 못했습니다. 이 창을 열어 둔 채 다시 시도하세요.",
 	"work.new.notStarted": "아무것도 시작되지 않았습니다. 초안을 수정하고 다시 보낼 수 있습니다.",
 	"work.new.folderWaits": "에이전트가 폴더를 신뢰할지에 대한 답을 기다리고 있습니다.",
+	"work.new.installerFinished": "설치 프로그램이 끝났습니다. 다시 보내면 {provider} 에이전트가 시작됩니다.",
 	"work.new.promptUncertain": "에이전트가 시작되었지만 아직 메모를 확인하지 않았습니다. 다시 보내기 전에 대화를 확인하세요.",
 	"work.side.label": "에이전트 작업 및 정보",
 	"work.side.tabsLabel": "에이전트 보기",

@@ -64,6 +64,7 @@ import { WorkNewRunLine } from "./WorkNewRunLine";
 import { directConversations } from "@/lib/team/direct/appDirectConversations";
 import { inspectLocalProject } from "@/lib/spaces/projectAdd";
 import { useRowName } from "./useWorkConversations";
+import { PROVIDERS } from "@/types";
 
 /** `hostName` is the server the start was for, null for this computer. */
 function launchErrorText(cause: unknown, hostName: string | null): string {
@@ -116,6 +117,8 @@ function NewComposer({
 		useComposerDrafts.getState().change(NEW_AGENT_DRAFT, () => patch);
 	const [cause, setCause] = useState<unknown>();
 	const [error, setError] = useState<string>();
+	// Whose installer finished after a start that missed it, until the next send.
+	const [installed, setInstalled] = useState<Pick<typeof state.choices, "provider" | "hostId">>();
 	// A failed start stands above the box, where its details have room, and so
 	// does a missing CLI with its installer.
 	const failureDetails = startFailureDetails(cause);
@@ -210,6 +213,7 @@ function NewComposer({
 		setChecking(checkOnly);
 		setError(undefined);
 		setCause(undefined);
+		setInstalled(undefined);
 		try {
 			const result = await launch(
 				checkOnly ? { ...attempt, checkOnly: true } : attempt,
@@ -341,6 +345,7 @@ function NewComposer({
 							onInstalled={() => {
 								setCause(undefined);
 								setError(undefined);
+								setInstalled(state.choices);
 								input.current?.focus();
 							}}
 						/>
@@ -520,6 +525,13 @@ function NewComposer({
 							onFolder={() => setFolderOpen(true)}
 						/>
 					</>
+				}
+				below={
+					installed?.provider === state.choices.provider && installed.hostId === state.choices.hostId && (
+						<p role="status" className="m-0 mt-2 px-1 text-meta text-muted-foreground">
+							<WholeWords text={t("work.new.installerFinished", { provider: PROVIDERS[installed.provider].label })} />
+						</p>
+					)
 				}
 				action={
 					<ChatComposerSendButton

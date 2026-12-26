@@ -20,6 +20,7 @@ import {
 import { NEW_AGENT_DRAFT } from "@/lib/work/newAgentDraft";
 import { conversationKey } from "@/lib/team/teamModel";
 import { t } from "@/lib/i18n";
+import { PROVIDERS } from "@/types";
 
 const fixture = vi.hoisted(() => ({
 	lead: undefined as unknown,
@@ -62,8 +63,12 @@ vi.mock("./WorkNewRunLine", () => ({
 	}) => <span>{checking ? t("common.checking") : error}</span>,
 }));
 vi.mock("./WorkNewRecovery", () => ({
-	WorkNewRecovery: ({ failure }: { failure?: { text: string; details: string } }) =>
-		failure ? <p data-testid="failure">{`${failure.text}|${failure.details}`}</p> : null,
+	WorkNewRecovery: ({ failure, onInstalled }: { failure?: { text: string; details: string }; onInstalled(): void }) => (
+		<>
+			{failure && <p data-testid="failure">{`${failure.text}|${failure.details}`}</p>}
+			<button type="button" data-testid="installed" onClick={onInstalled} />
+		</>
+	),
 }));
 vi.mock("./useWorkConversations", () => ({ useRowName: () => "Cedar lead" }));
 vi.mock("@/lib/work/startNewAgent", () => ({
@@ -135,6 +140,27 @@ describe("New's shared conversation box", () => {
 		expect(screen.getByTestId("failure").textContent).toBe(
 			`${t("agents.startFailure.chatHere", { provider: "Claude Code" })}|structured_launch\nclaude_conversation_host_attach_failed`,
 		);
+	});
+	it("says what is next once a missing CLI's installer finished, and sends the same words as a new start (#4173)", async () => {
+		const refused = new NewAgentNotStarted(new Error("missing"));
+		const launch = vi.fn<StartNewAgent>().mockRejectedValueOnce(refused).mockReturnValueOnce(new Promise(() => {}));
+		render(<WorkNewComposer launch={launch} />);
+		const { provider } = useWorkNewStore.getState().choices!;
+		const next = () => screen.queryByText(t("work.new.installerFinished", { provider: PROVIDERS[provider].label }));
+		const send = () => act(async () => {
+			fireEvent.submit(box().closest("form")!);
+		});
+		write("Look at the cache");
+		await send();
+		expect(next()).toBeNull();
+		expect(useWorkNewStore.getState()).toMatchObject({ attempt: null, started: null });
+		fireEvent.click(screen.getByTestId("installed"));
+		expect(next()).not.toBeNull();
+		await send();
+		expect(next()).toBeNull();
+		const [first, second] = launch.mock.calls.map(([request]) => request);
+		expect(second).toEqual({ ...first, requestId: expect.any(String) });
+		expect(second.requestId).not.toBe(first.requestId);
 	});
 	it("doesn't put the last start's code beside a file it can't take", async () => {
 		const refused = Object.assign(new Error("a_code"), { code: "a_code" });

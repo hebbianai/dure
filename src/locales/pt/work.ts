@@ -187,6 +187,7 @@ export const work: Record<string, string> = {
 	"work.new.recoverySaveFailed": "Não foi possível guardar este início para recuperação. Mantenha esta janela aberta e tente novamente.",
 	"work.new.notStarted": "Nada foi iniciado. Pode editar este rascunho e enviá-lo novamente.",
 	"work.new.folderWaits": "O agente aguarda você responder se confia na pasta dele.",
+	"work.new.installerFinished": "O instalador terminou. Envie de novo para iniciar {provider}.",
 	"work.new.promptUncertain": "O agente iniciou, mas ainda não confirmou a nota. Verifique a conversa antes de a enviar novamente.",
 	"work.side.label": "Trabalho e detalhes do agente",
 	"work.side.tabsLabel": "Abas do agente",

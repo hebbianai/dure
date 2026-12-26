@@ -2,6 +2,7 @@ import { existsSync, realpathSync, statSync } from "node:fs";
 import { isAbsolute, join, relative } from "node:path";
 import { spawnSync } from "./program-launch.mjs";
 import { CALLER_AGENT_ID_ENVIRONMENT } from "./contracts/caller-agent-environment.mjs";
+import { POSIX_PROVIDER_INSTALLERS } from "./contracts/provider-installers.mjs";
 
 function isInsideDirectory(candidate, directory) {
   const offset = relative(directory, candidate);
@@ -66,7 +67,7 @@ export function localBackendServiceWorkingDirectory(
  * installer adds its folder to a shell profile, which a running backend read
  * before that, or never reads: a login shell skips `.zshrc` and `.bashrc`.
  * Without these folders "install it, then try again" fails until a restart. */
-const INSTALLER_FOLDERS = [".local/bin", ".kimi-code/bin"];
+const INSTALLER_FOLDERS = Object.values(POSIX_PROVIDER_INSTALLERS).map(({ folder }) => folder);
 
 /** Environment for a new local backend generation. Runtime identities travel
  * in validated arguments, never inherited Hmux selector variables, and the

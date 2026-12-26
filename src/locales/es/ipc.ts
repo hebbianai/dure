@@ -1,6 +1,6 @@
 export const ipc: Record<string, string> = {
 	"ipc.dureRun.providerNotFound":
-		"La CLI de este agente no está instalada donde se ejecutaría o no está en PATH. Instálala allí y vuelve a intentarlo.",
+		"La CLI de este agente no está instalada donde se ejecutaría o no está en PATH. Instálala allí y vuelve a enviar.",
 	"ipc.dureRun.providerNotExecutable":
 		"El ejecutable del proveedor no se puede ejecutar. Comprueba su ruta y permisos de ejecución en el host y vuelve a intentar esta solicitud.",
 	"ipc.dureRun.providerLookupFailed":

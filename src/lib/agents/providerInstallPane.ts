@@ -15,7 +15,7 @@ import { openTerminal } from "@/lib/workspace/dock/terminalOpen";
 import { PROVIDERS, type SshHostConfig } from "@/types";
 
 const installTitle = (entry: ProviderInstallCommand) =>
-	`${PROVIDERS[entry.provider].label} ${t("common.install")}`;
+	t("agents.install.running", { provider: PROVIDERS[entry.provider].label });
 
 /** The one install action, as a command pane: the provider's official
  *  installer runs visibly and the pane closes once it succeeds; a failure stays

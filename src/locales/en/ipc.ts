@@ -1,6 +1,6 @@
 export const ipcEnglishTranslations: Record<string, string> = {
 	"ipc.dureRun.providerNotFound":
-		"This agent's CLI isn't installed where it would run, or isn't on PATH. Install it there, then try again.",
+		"This agent's CLI isn't installed where it would run, or isn't on PATH. Install it there, then send again.",
 	"ipc.dureRun.providerNotExecutable":
 		"The provider executable cannot run. Check its path and execute permissions on the execution host, then retry this request.",
 	"ipc.dureRun.providerLookupFailed":

@@ -186,6 +186,7 @@ export const workEnglishTranslations: Record<string, string> = {
 	"work.new.recoverySaveFailed": "Could not keep this start for recovery. Keep this window open and try again.",
 	"work.new.notStarted": "Nothing started. You can edit this draft and send it again.",
 	"work.new.folderWaits": "The agent waits for you to answer whether to trust its folder.",
+	"work.new.installerFinished": "The installer finished. Send again to start {provider}.",
 	"work.new.promptUncertain": "The agent started, but has not confirmed the note. Check its conversation before sending again.",
 	"work.side.label": "Agent work and details",
 	"work.side.tabsLabel": "Agent views",

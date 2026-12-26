@@ -30,7 +30,7 @@ export function WorkNewRecovery({
 	/** The failed step of the last start, in words, with its code for a report.
 	 *  It needs none of the help a `cause` can get. */
 	failure?: { text: string; details: string };
-	/** The missing CLI is there now, so the start can be tried again. */
+	/** The missing CLI's installer finished, so the start can be sent again. */
 	onInstalled(): void;
 }) {
 	const place = useContext(WorkSignInPlace);

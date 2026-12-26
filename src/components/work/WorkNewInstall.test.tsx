@@ -61,7 +61,7 @@ function New({ hostId = null, inWork = true, cause = missing }: { hostId?: strin
 		</WorkSignInPlace.Provider>
 	);
 }
-const install = () => fireEvent.click(screen.getByRole("button", { name: new RegExp(`${t("common.install")}$`) }));
+const install = () => fireEvent.click(screen.getByRole("button", { name: t("agents.install.action", { provider: "Kimi Code" }) }));
 
 beforeEach(() => {
 	calls.local.mockResolvedValue({ created: { sessionId: "install-1", workspaceId: "ws-1" }, binding: {} });
@@ -75,9 +75,11 @@ afterEach(() => {
 
 it("installs a missing CLI beside New, and the start can be tried again once it worked (#4173)", async () => {
 	render(<New />);
-	expect(screen.getByText(t("ipc.dureRun.providerNotFound"))).toBeTruthy();
+	expect(screen.getByText(t("agents.install.missingHere", { provider: "Kimi Code" }))).toBeTruthy();
 	install();
-	expect((await screen.findByText("install-1")).closest("aside")).not.toBeNull();
+	expect((await screen.findByText("install-1")).closest("aside")?.getAttribute("aria-label")).toBe(
+		t("agents.install.running", { provider: "Kimi Code" }),
+	);
 	expect(JSON.stringify(calls.local.mock.calls)).toContain("https://code.kimi.com/kimi-code/install.sh");
 	act(() => calls.exit(1));
 	expect(screen.getByText("install-1")).toBeTruthy();
@@ -96,6 +98,7 @@ it("lets an installer on this computer finish when Work goes away, and ends a se
 	here.unmount();
 	expect(calls.end).not.toHaveBeenCalled();
 	const there = render(<New hostId="host-1" />);
+	expect(there.container.textContent).toContain(t("agents.install.missingOn", { provider: "Kimi Code", server: "Build box" }));
 	install();
 	await screen.findByText("install-there");
 	expect(calls.remote).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ hostId: "host-1" }));

@@ -1,6 +1,6 @@
 export const ipc: Record<string, string> = {
 	"ipc.dureRun.providerNotFound":
-		"运行此智能体的位置未安装其 CLI，或 CLI 不在 PATH 中。请在那里安装，然后重试。",
+		"运行此智能体的位置未安装其 CLI，或 CLI 不在 PATH 中。请在那里安装，然后重新发送。",
 	"ipc.dureRun.providerNotExecutable":
 		"提供商的可执行文件无法运行。请检查执行主机上的文件路径和执行权限，然后重试此请求。",
 	"ipc.dureRun.providerLookupFailed":
