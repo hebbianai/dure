@@ -3,9 +3,9 @@
 //!
 //! A phone asks as a window of this app does: the same list says what may go to
 //! a server, and what comes back is read and made fit to show in the same way
-//! ([`server_workspace`](super::server_workspace)). Before either, the server
-//! says whether it keeps any messages. One that keeps none is asked nothing
-//! more: a question would make it a place to keep them in.
+//! ([`server_workspace`](super::server_workspace)). The server's status says
+//! whether it supports messages and who the person is there. Only opening a
+//! conversation may create the workspace before it names a person.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -118,28 +118,31 @@ impl<R: PhoneHubRequests> Server<R> {
         if let Some(body) = body.as_object_mut() {
             body.remove("schemaVersion");
         }
-        let backend = self.backend().await?;
+        let backend = self.backend(operation).await?;
         backend
             .ask(&self.requests, operation, &body, now)
             .await
             .map_err(why)
     }
 
-    /// Its backend, with who the person is there, once it says that it keeps
-    /// what its agents say.
-    async fn backend(&self) -> Result<Backend, BackendFailure> {
+    /// A window can open the first conversation without knowing the person
+    /// yet. All other operations must wait for the workspace to exist.
+    async fn backend(&self, operation: PersonalOperation) -> Result<Backend, BackendFailure> {
         let unasked = Backend::server(&self.profile, None);
         let status = unasked
             .ask(&self.requests, PersonalOperation::Status, &json!({}), now)
             .await
             .map_err(why)?;
         let person = keeps(&status["personal"])?;
-        Ok(Backend::server(&self.profile, Some(person)))
+        if person.is_none() && operation != PersonalOperation::Open {
+            return Err(not_served());
+        }
+        Ok(Backend::server(&self.profile, person))
     }
 
     /// From where on a watch that begins now follows what happens there.
     async fn beginning(&self) -> Result<Cursor, BackendFailure> {
-        let backend = self.backend().await?;
+        let backend = self.backend(PersonalOperation::Watch).await?;
         self.look(&backend, None).await.map(|(cursor, _)| cursor)
     }
 
@@ -185,8 +188,8 @@ fn now() -> Result<i64, TeamError> {
     now_ms().map_err(|_| TeamError::unreachable())
 }
 
-/// Who the person is on a server that keeps what its agents say, by its status.
-fn keeps(personal: &Value) -> Result<PrincipalId, BackendFailure> {
+/// A server that supports messages names the person once its workspace exists.
+fn keeps(personal: &Value) -> Result<Option<PrincipalId>, BackendFailure> {
     if personal.get("unavailable").is_some() {
         return Err(unreachable());
     }
