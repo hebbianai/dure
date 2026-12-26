@@ -10,7 +10,7 @@ import { NONE_OPEN } from "@/lib/work/openConversations";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
 import { useWorkSideStore } from "@/lib/work/workSideStore";
 import { useStore } from "@/store";
-import { agentFixture, managedAgentFixture } from "@/test/agentFixtures";
+import { agentFixture, managedAgentFixture, managedBindingFixture } from "@/test/agentFixtures";
 import type { Agent, Project } from "@/types";
 
 const mocks = vi.hoisted(() => ({
@@ -20,6 +20,7 @@ const mocks = vi.hoisted(() => ({
 	launch: vi.fn(),
 	recover: vi.fn(),
 	toast: vi.fn(),
+	directs: [] as unknown[],
 }));
 vi.mock("@/lib/agents/agentProjectMoveRefusalRead", () => ({ readAgentProjectMoveRefusal: mocks.refusal }));
 vi.mock("@/lib/agents/agentProjectMove", () => ({ prepareAgentProjectMove: mocks.prepare }));
@@ -32,6 +33,9 @@ vi.mock("@/lib/sessions/managed/managedConversationLaunch", async (original) => 
 vi.mock("@/lib/toast", async (original) => ({
 	...(await original<typeof import("@/lib/toast")>()),
 	showErrorToast: mocks.toast,
+}));
+vi.mock("@/lib/team/direct/appDirectConversations", () => ({
+	directConversations: () => ({ getState: () => ({ rows: mocks.directs }) }),
 }));
 vi.mock("@/lib/agents/agentInstalls", () => ({ useAvailableProviders: () => [], useVisibleProviders: () => [] }));
 
@@ -49,36 +53,35 @@ const rowOf = (app: Agent) =>
 		agent: { id: app.id, profile: "local", managed: false, leads: false, needsPerson: false, session: "live", app },
 	}) as WorkRow;
 
-/** What the person and that agent wrote to each other. */
-const direct: WorkRow["direct"] = {
-	key: "dm",
-	conversation: "dm",
+/** What the person and an agent wrote to each other, as the list has it. */
+const written = (agentId: string) => ({
+	key: agentId,
+	conversation: agentId,
 	kind: "dm",
-	with: [{ principal: "agent", kind: "agent", agentId: "mine", name: "Docs" }],
-	newest: { seq: 1, atMs: 1_000, author: "agent", text: "Done", files: 0 },
-	unread: 0,
-	lastReadSeq: 1,
+	with: [{ principal: "agent", kind: "agent", agentId, name: "Docs" }],
 	source: { profile: "local" },
-	notSent: false,
-};
+});
 
 const HISTORY = "panels.agent.toolbar.control.conversationHistory";
 const MOVE = "agents.projectMove.title";
 
-const titleIn = (column: string, app: Agent, row?: Partial<WorkRow>) => (
+const titleIn = (column: string, app: Agent) => (
 	<>
-		<WorkConversationTitle key={column} row={{ ...rowOf(app), ...row }} name="Docs" />
+		<WorkConversationTitle key={column} row={rowOf(app)} name="Docs" />
 		<AgentProjectMoveDialogHost />
 	</>
 );
-function openMenu(app: Agent = agent, row?: Partial<WorkRow>) {
+function openMenu(app: Agent = agent) {
 	useStore.setState({ agents: [app], projects: [project] });
-	const { rerender } = render(titleIn("before", app, row));
+	const { rerender } = render(titleIn("before", app));
 	fireEvent.keyDown(screen.getByRole("button", { name: "Docs" }), { key: "Enter" });
-	return { remountColumn: () => rerender(titleIn("after", app)) };
+	return {
+		remountColumn: () => rerender(titleIn("after", app)),
+		show: (next: Agent) => rerender(titleIn("before", next)),
+	};
 }
-async function openHistory(app?: Agent, row?: Partial<WorkRow>) {
-	openMenu(app, row);
+async function openHistory(app?: Agent) {
+	openMenu(app);
 	fireEvent.click(screen.getByRole("menuitem", { name: t(HISTORY) }));
 	return screen.findByRole("menuitem", { name: /Earlier/ });
 }
@@ -96,6 +99,7 @@ beforeEach(() => {
 afterEach(() => {
 	cleanup();
 	vi.clearAllMocks();
+	mocks.directs = [];
 	useWorkConversationStore.setState(NONE_OPEN);
 	useWorkSideStore.setState({ byRow: new Map() });
 	useAgentAttention.setState({ displayStates: {} });
@@ -173,13 +177,35 @@ describe("a Work title's Conversation history (#4172)", () => {
 		expect(useWorkSideStore.getState().byRow.get("local\nmine")).toBeUndefined();
 	});
 
-	it("shows it beside what the two wrote to each other", async () => {
+	it("shows it beside what the person and its agent wrote to each other", async () => {
+		mocks.directs = [written("mine"), written("holder")];
+		mocks.launch.mockResolvedValue(managedAgentFixture({ id: "holder", provider: "claude" }));
+		fireEvent.click(await openHistory());
+		const beside = (key: string) => useWorkSideStore.getState().byRow.get(key);
+		await waitFor(() => expect(beside("local\nholder")).toMatchObject({ open: true, tab: "work" }));
+		expect(beside("local\nmine")).toBeUndefined();
+		cleanup();
 		useAgentAttention.setState({ displayStates: { mine: "exited" } });
 		mocks.recover.mockResolvedValue("before");
-		fireEvent.click(await openHistory(agent, { direct }));
+		fireEvent.click(await openHistory());
+		await waitFor(() => expect(beside("local\nmine")).toMatchObject({ open: true, tab: "work" }));
+	});
+
+	it("shows it beside the box for a first message, where the column can't show it", async () => {
+		mocks.launch.mockResolvedValue(managedAgentFixture({ id: "resumed", provider: "gemini" }));
+		fireEvent.click(await openHistory());
 		await waitFor(() =>
-			expect(useWorkSideStore.getState().byRow.get("local\nmine")).toMatchObject({ open: true, tab: "work" }),
+			expect(useWorkSideStore.getState().byRow.get("local\nresumed")).toMatchObject({ open: true, tab: "work" }),
 		);
+	});
+
+	it("reads the conversations again for the agent's next session", async () => {
+		const { show } = openMenu();
+		fireEvent.click(screen.getByRole("menuitem", { name: t(HISTORY) }));
+		await screen.findByRole("menuitem", { name: /Earlier/ });
+		expect(mocks.list).toHaveBeenCalledOnce();
+		show({ ...agent, runtimeBinding: managedBindingFixture({ sessionId: "next" }) });
+		await waitFor(() => expect(mocks.list).toHaveBeenCalledTimes(2));
 	});
 
 	it("says why an ended agent couldn't be taken to it", async () => {

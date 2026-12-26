@@ -43,7 +43,6 @@ import {
 	resolveManagedConversationOwnership,
 	revalidateManagedConversationLaunchPermit,
 } from "@/lib/sessions/managed/managedConversationOwnership";
-import { managedConversationId } from "@/lib/sessions/managed/managedConversationIdentity";
 import { admitManagedCreateRegistration } from "@/lib/sessions/managed/managedCreateRegistrationAdmission";
 import {
 	resumeEndedRemoteAgent,
@@ -350,19 +349,6 @@ export async function launchManagedConversationPane(input: {
 				]),
 			)
 		: null;
-	// No Hmux session writes a Chat agent's conversation, so there is none to
-	// prove: the agent that keeps it is its owner.
-	const chat =
-		conversationId && input.existingOwner === "return"
-			? initialState.agents.find(
-					(agent) =>
-						agent.interactionProfile?.kind === "structured_protocol" &&
-						agent.provider === initialSource.provider &&
-						agent.projectId === initialProject.id &&
-						managedConversationId(agent) === conversationId,
-				)
-			: undefined;
-	if (chat) return chat;
 	const ownership = conversationId
 		? await resolveManagedConversationOwnership({
 				providerId: initialSource.provider,

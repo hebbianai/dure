@@ -5,17 +5,20 @@ import {
 } from "@/components/agents/AgentConversationHistoryControl";
 import { useAgentConversations } from "@/components/agents/useAgentConversations";
 import { useAgentDisplayState } from "@/components/agents/useAgentDisplayState";
-import type { WorkRow } from "@/components/work/useWorkConversations";
 import { resumeFailureText } from "@/components/work/useWorkResume";
+import { agentBackendProfileId } from "@/lib/agents/agentBackendProfile";
 import { evaluateAgentProviderMutation } from "@/lib/agents/agentProviderMutationPolicy";
 import { t } from "@/lib/i18n";
 import {
 	launchManagedConversationTargetInSibling,
 	recoverExitedManagedConversationPane,
 } from "@/lib/sessions/managed/managedConversationLaunch";
+import { directConversations } from "@/lib/team/direct/appDirectConversations";
 import { showErrorToast } from "@/lib/toast";
 import { workRowKeyOf } from "@/lib/work/agentInWork";
+import { directOfAgent } from "@/lib/work/conversationList";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
+import { workRowBox } from "@/lib/work/workRowBox";
 import { useWorkSideStore } from "@/lib/work/workSideStore";
 import { useStore } from "@/store";
 import type { Agent } from "@/types";
@@ -27,7 +30,7 @@ import type { Agent } from "@/types";
  * itself, in the column it has. */
 export function useWorkConversationHistory(
 	agent: Agent,
-	row: WorkRow,
+	rowKey: string,
 ): { list: AgentConversationList; load(): void } | null {
 	const actionLease = useAgentConversationHistoryActionLease();
 	const accounts = useStore((state) => state.accounts);
@@ -62,7 +65,8 @@ export function useWorkConversationHistory(
 				existingOwner: "return",
 				target,
 			});
-			useWorkConversationStore.getState().replace(row.key, workRowKeyOf(launched));
+			useWorkConversationStore.getState().replace(rowKey, workRowKeyOf(launched));
+			showConversation(launched);
 		},
 		mutationAllowed: evaluateAgentProviderMutation(binding, "conversation").allowed,
 		mutationDisabledTitle: t("common.standaloneProviderSwapBlocked"),
@@ -74,14 +78,20 @@ export function useWorkConversationHistory(
 			await recoverExitedManagedConversationPane(
 				target.kind === "fresh" ? { ...ended, target } : { ...ended, target },
 			);
-			// The column goes on with what the two wrote to each other, so the
-			// conversation shows beside it.
-			if (row.direct) useWorkSideStore.getState().openTab(row.key, "work");
+			showConversation(agent);
 		},
 		projectKind: project?.kind,
 		resuming: false,
 	});
 	return history && { list: history.list, load: () => void load() };
+}
+
+/** Shows the conversation beside the column where that shows something else:
+ * what the person and the agent wrote to each other, or their first message. */
+function showConversation(agent: Agent) {
+	const direct = directOfAgent(directConversations().getState().rows, agentBackendProfileId(agent), agent.id);
+	if (workRowBox({ written: !!direct, app: agent }, undefined) !== "agentWork")
+		useWorkSideStore.getState().openTab(workRowKeyOf(agent), "work");
 }
 
 const errorText = (error: unknown) =>
