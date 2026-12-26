@@ -171,7 +171,20 @@ struct SendBodyV1 {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct StatusBodyV1 {
     schema_version: u16,
+    /// The whole ID, or with `sender` its beginning, as text shows one.
     entry_id: String,
+    /// The agent that asks: a beginning is looked for among its own messages.
+    #[serde(default)]
+    sender: Option<CallerAgentClaimV1>,
+}
+
+/// Whether `text` is the beginning of an entry ID, 6 to 31 of its 32 hex
+/// digits.
+fn entry_beginning(text: &str) -> bool {
+    (6..32).contains(&text.len())
+        && text
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 #[derive(Deserialize)]
@@ -190,12 +203,33 @@ pub(crate) async fn invoke(
         STATUS => {
             let request: StatusBodyV1 = WIRE.parse(body)?;
             WIRE.schema(request.schema_version)?;
+            let not_found = || BackendDispatchError::terminal("client_outbox_entry_not_found");
+            let entry_id = match request.sender {
+                Some(claim) if entry_beginning(&request.entry_id) => {
+                    let sender = sender(state, claim).await?;
+                    let begun = state
+                        .store
+                        .client_outbox_messages_beginning(&request.entry_id, &sender.agent_id)
+                        .await
+                        .map_err(|error| WIRE.store_error(error))?;
+                    match begun.as_slice() {
+                        [entry_id] => entry_id.clone(),
+                        [] => return Err(not_found()),
+                        _ => {
+                            return Err(BackendDispatchError::terminal(
+                                "client_outbox_entry_ambiguous",
+                            ));
+                        }
+                    }
+                }
+                _ => request.entry_id,
+            };
             let status = state
                 .store
-                .client_outbox_status(&request.entry_id, clock()?)
+                .client_outbox_status(&entry_id, clock()?)
                 .await
                 .map_err(|error| WIRE.store_error(error))?
-                .ok_or_else(|| BackendDispatchError::terminal("client_outbox_entry_not_found"))?;
+                .ok_or_else(not_found)?;
             WIRE.encode(&status)
         }
         CLIENTS => {

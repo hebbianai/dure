@@ -265,7 +265,7 @@ describe("dure send --to-client", () => {
     expect(output.mock.calls[0][0]).toBe(
       `Left for claude-7 on gpu-box, through computer ${receipt.clientId}: entry 00000000, queued. ` +
       "That computer passes it on only if it relays messages from this backend to that one; for one that doesn't, " +
-      `this backend settles it unsupported. See what became of it with dure send --to-client --status ${receipt.entryId}.\n`);
+      `this backend settles it unsupported.\n`);
   });
 
   it("leaves it for the agent that started this one with --parent", async () => {
@@ -277,7 +277,7 @@ describe("dure send --to-client", () => {
       backend: hostBackend });
     expect(output.mock.calls[0][0]).toBe(
       `Left for the agent that started this one on computer ${receipt.clientId}: entry 00000000, queued. ` +
-      `That computer delivers it to its agent's inbox when it next reads this backend. See what became of it with dure send --to-client --status ${receipt.entryId}.\n`);
+      `That computer delivers it to its agent's inbox when it next reads this backend.\n`);
   });
 
   it("says how many messages wait here for that agent and how old the oldest is (#4288)", async () => {
@@ -286,7 +286,7 @@ describe("dure send --to-client", () => {
     const c = collaborators();
     c.sendToClient = vi.fn(async () => ({ ...receipt, waiting: { count: 17, oldestCreatedAtMs: 10_000_000 - 12 * 60_000 } }));
     await runSendCommand(["--to-client", "claude-1", "hi"], c);
-    expect(output.mock.calls[0][0]).toContain("17 messages wait here for claude-1, the oldest for 12m. See what became of it");
+    expect(output.mock.calls[0][0]).toContain("17 messages wait here for claude-1, the oldest for 12m. See what became of it with dure send --to-client --status 00000000.");
     c.sendToClient = vi.fn(async () => ({ ...receipt, waiting: { count: 1, oldestCreatedAtMs: 10_000_000 } }));
     await runSendCommand(["--to-client", "claude-1", "hi"], c);
     expect(output.mock.calls[1][0]).not.toContain("wait here");
@@ -309,7 +309,7 @@ describe("dure send --to-client", () => {
     ];
     for (const [answer, said] of cases) {
       const request = vi.fn(async () => ({ result: { ...status, ...answer } }));
-      c.readStatus = (asked) => messageStatus({ ...asked, request });
+      c.readStatus = (asked) => messageStatus({ ...asked, environment: insideChatAgent, request });
       await runSendCommand(["--to-client", "--status", entryId], c);
       expect(output.mock.calls.at(-1)[0]).toBe(`Message aaaaaaaa for computer ${receipt.clientId} ${said}`);
       expect(request.mock.calls[0][1]).toMatchObject({ operation: "client_outbox.status", body: { schemaVersion: 1, entryId } });
@@ -327,11 +327,29 @@ describe("dure send --to-client", () => {
     const failed = JSON.parse(output.mock.calls.at(-1)[0]);
     expect(failed).toMatchObject({ kind: "dure.send.to_client.status", error: { code: "client_outbox_entry_not_found" } });
     expect(JSON.stringify(failed)).not.toMatch(/not_sent|Nothing was sent/);
-    await runSendCommand(["--to-client", "--status", "aaaaaaaa"], c);
-    expect(c.failures.at(-1)).toMatch(/whole entry ID/);
+    await runSendCommand(["--to-client", "--status", "aaaa"], c);
+    expect(c.failures.at(-1)).toMatch(/6 or more characters/);
     for (const args of [[], [entryId, "hello"]]) {
       await runSendCommand(["--to-client", "--status", ...args], c);
       expect(c.failures.at(-1)).toMatch(/takes one entry ID/);
+    }
+  });
+
+  it("finds a message by the beginning of its ID among those this agent sent (#4288)", async () => {
+    const entryId = `e1e1e1e1${"0".repeat(24)}`;
+    const request = vi.fn(async () => ({ result: { schemaVersion: 1, entryId, clientId: receipt.clientId, state: "delivered",
+      createdAtMs: 1, expiresAtMs: 2, settledAtMs: 2 } }));
+    const look = (options) => messageStatus({ entryId: "e1e1e1e1", backend: backend(), environment: insideChatAgent, request, ...options });
+    await expect(look()).resolves.toMatchObject({ entryId, state: "delivered" });
+    expect(request.mock.calls[0][1].body).toEqual({ schemaVersion: 1, entryId: "e1e1e1e1", sender: { agentId: "agent-work" } });
+    // A whole ID names no sender, so an older backend takes it too.
+    await look({ entryId });
+    expect(request.mock.calls[1][1].body).toEqual({ schemaVersion: 1, entryId });
+    await expect(look({ environment: {} })).rejects.toThrow(/Outside the agent that sent the message/);
+    for (const [code, said] of [["client_outbox_request_invalid", /only by its whole entry ID/],
+      ["client_outbox_entry_ambiguous", /Several of this agent's messages/], ["client_outbox_entry_not_found", /from this agent/],
+      ["client_outbox_sender_unknown", /doesn't know the agent/]]) {
+      await expect(look({ request: vi.fn(async () => { throw remote(code); }) }), code).rejects.toThrow(said);
     }
   });
 

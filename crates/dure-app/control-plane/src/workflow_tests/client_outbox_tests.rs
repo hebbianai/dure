@@ -112,6 +112,21 @@ async fn a_message_is_left_read_and_settled() {
         (&status["state"], &status["waiting"]),
         (&json!("queued"), &both)
     );
+    // Its beginning, as text shows it, names it for the agent that sent it.
+    known_agent(&state, "agent-other", "project-one").await;
+    let by_beginning = async |agent: &str| {
+        let body = json!({
+            "schemaVersion": 1,
+            "entryId": &entry_id[..31],
+            "sender": { "agentId": agent }
+        });
+        outbox_request(&state, "client_outbox.status", body).await
+    };
+    assert_eq!(by_beginning("agent-work").await.unwrap(), status);
+    assert_eq!(
+        refused(by_beginning("agent-other").await),
+        "client_outbox_entry_not_found"
+    );
 
     let page = outbox_request(&state, "client_outbox.read", read_body(0))
         .await

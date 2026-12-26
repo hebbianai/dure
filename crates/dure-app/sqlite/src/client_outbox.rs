@@ -775,6 +775,26 @@ impl SqliteDomainStore {
         Ok(results)
     }
 
+    /// Up to two messages `sender` left whose IDs begin with `beginning`, hex
+    /// digits: two say that it names no one message.
+    pub async fn client_outbox_messages_beginning(
+        &self,
+        beginning: &str,
+        sender: &dure_app::AgentIdV1,
+    ) -> Result<Vec<String>, DomainStoreErrorV1> {
+        // Every hex digit sorts before 'g'.
+        sqlx::query_scalar(
+            "SELECT entry_id FROM client_outbox_entries WHERE entry_id >= ?1 \
+            AND entry_id < ?1 || 'g' AND sender_agent_id = ?2 \
+            AND recipient_key NOT LIKE 'result:%' ORDER BY entry_id LIMIT 2",
+        )
+        .bind(beginning)
+        .bind(sender.as_str())
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|error| map_sqlx("client_outbox_messages_beginning", error))
+    }
+
     /// Where one entry stands, or `None` once it is forgotten or never was.
     pub async fn client_outbox_status(
         &self,
