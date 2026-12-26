@@ -452,6 +452,10 @@ async fn a_resting_agent_reads_as_resting_since_it_stopped_until_it_wakes() {
     // With no screen, the hub finds whose Session it is.
     let owner = crate::agent_runtime_session_lookup::session_agent(state, session_id, workspace_id);
     assert_eq!(owner.await.as_ref(), Some(&rested.agent));
+    // Nothing runs there, so a listing names no Agent for it (#4264).
+    let asked = json!({"schemaVersion": 1, "sessionIds": [session_id]});
+    let listed = crate::agent_runtime_session_lookup::list(state, &asked).await;
+    assert_eq!(listed.unwrap()["sessions"][0]["agents"], json!([]));
 
     wake(state, "sender-1", rested.body("hello")).await.unwrap();
     assert_eq!(list().await["agents"], json!([]));
