@@ -3099,3 +3099,57 @@ async fn an_event_pushed_again_after_its_receipt_is_gone_is_acknowledged_and_the
         .unwrap();
     assert_eq!(cursor.committed_through_sequence, last + 1);
 }
+
+/// A steer the host read and never answered may have reached Claude, and
+/// the bridge says so. One that never left is a refusal (#4301).
+#[tokio::test]
+async fn a_steer_the_host_never_answered_says_so() {
+    use tokio::io::AsyncReadExt;
+
+    let temp_dir = TempDir::new().unwrap();
+    let store = fixture(&temp_dir.path().join("domain.sqlite")).await;
+    let interaction = AgentInteractionSessionIdV1::new("interaction-claude").unwrap();
+    let (near, mut far) = tokio::net::UnixStream::pair().unwrap();
+    let (host, _events, _terminal) = ClaudeDch1Client::from_stream(near, "host-generation-1");
+    let bridge = ClaudeTimelineBridge::new(
+        Arc::new(AgentConversationService::new(Arc::clone(&store))),
+        host,
+        interaction.clone(),
+        identity(),
+    )
+    .unwrap();
+    let binding = AgentInteractionBindingV1 {
+        runtime: runtime(),
+        ..store
+            .agent_interaction(&interaction)
+            .await
+            .unwrap()
+            .unwrap()
+    };
+    let steer = AgentStartTurnIntentV1 {
+        schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
+        interaction_session_id: interaction.clone(),
+        runtime: runtime(),
+        turn_id: dure_app::AgentTurnIdV1::new("turn-1").unwrap(),
+        client_message_id: AgentClientMessageIdV1::new("follow-up-1").unwrap(),
+        input: "and the summary".into(),
+        requested_at_ms: 20,
+    };
+    // The host reads the request and ends without a response.
+    let host_ends = tokio::spawn(async move {
+        let mut request = vec![0_u8; 64 * 1024];
+        assert!(far.read(&mut request).await.unwrap() > 0);
+    });
+
+    let unanswered = bridge.steer_turn(&binding, &steer).await.unwrap_err();
+    host_ends.await.unwrap();
+    assert_eq!(
+        unanswered.code,
+        crate::agent_conversation::STEER_UNANSWERED,
+        "{unanswered:?}"
+    );
+
+    // The connection is gone: this one never left.
+    let not_sent = bridge.steer_turn(&binding, &steer).await.unwrap_err();
+    assert_eq!(not_sent.code, "claude_dch1", "{not_sent:?}");
+}
