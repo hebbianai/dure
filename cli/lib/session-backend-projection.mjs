@@ -89,8 +89,8 @@ function parseListedAgents(entry) {
 }
 
 /** The backend's projection of each of `sessions`, in their order, each as
- * readBackendProjection gives it, from one request for all of them. Undefined
- * for a backend that predates the list. */
+ * readBackendProjection gives it, from one request for up to
+ * MAX_LISTED_SESSIONS of them. Undefined for a backend that predates the list. */
 export async function listBackendProjections(backend, sessions, {
   requestBackend = performBackendProfileRequest,
   deadlineMs,
@@ -99,8 +99,8 @@ export async function listBackendProjections(backend, sessions, {
   if (!backend.profile.expected?.capabilities?.includes(NATIVE_SESSION_LIST_CAPABILITY)) return undefined;
   const sessionIds = [...new Set(sessions.map((session) => session.sessionId))];
   const listed = new Map();
-  try {
-    for (let start = 0; start < sessionIds.length; start += MAX_LISTED_SESSIONS) {
+  for (let start = 0; start < sessionIds.length; start += MAX_LISTED_SESSIONS) {
+    try {
       const response = await requestBackend(backend.profile, {
         operation: LIST_OPERATION, requiredCapabilities: [NATIVE_SESSION_LIST_CAPABILITY],
         body: { schemaVersion: 1, sessionIds: sessionIds.slice(start, start + MAX_LISTED_SESSIONS) },
@@ -113,10 +113,9 @@ export async function listBackendProjections(backend, sessions, {
       for (const entry of response.result.sessions) {
         if (record(entry)) listed.set(entry.sessionId, parseListedAgents(entry));
       }
+    } catch {
+      // The rows it was asked for stay unnamed; the others are still asked for.
     }
-  } catch (error) {
-    // A backend started before this read is asked row by row.
-    if (error?.code === "backend_transport_capability_missing") return undefined;
   }
   return sessions.map((session) => {
     const agents = listed.get(session.sessionId);

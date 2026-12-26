@@ -1864,13 +1864,20 @@ describe("dure ls names the Agent of a live Session the app does not list (#1295
         { state: "absent", agents: [] }, null]);
     });
 
-    it("asks row by row only when the backend that answers predates the list", async () => {
-      const refuse = (code) => () => { throw Object.assign(new Error(code), { code }); };
-      const older = await listedWith([row(1), row(2)], refuse("backend_transport_capability_missing"));
-      expect(older.readProjection).toHaveBeenCalledTimes(2);
-      const busy = await listedWith([row(1), row(2)], refuse("backend_busy"));
-      expect(busy.readProjection).not.toHaveBeenCalled();
-      expect(busy.projections).toEqual([null, null]);
+    it("loses only the rows of a request that failed, and doesn't ask for them one by one", async () => {
+      const rows = Array.from({ length: 257 }, (_, index) => row(index));
+      const { readProjection, projections } = await listedWith(rows, ({ body }) => {
+        if (body.sessionIds.length > 1) throw Object.assign(new Error("busy"), { code: "backend_busy" });
+        return { schemaVersion: 1, sessions: body.sessionIds.map((sessionId) => ({ sessionId, agents: [] })) };
+      });
+      expect(projections).toEqual([...rows.slice(1).map(() => null), { state: "absent", agents: [] }]);
+      expect(readProjection).not.toHaveBeenCalled();
+    });
+
+    it("says ambiguous when two Agents are bound to one runtime", async () => {
+      const { projections } = await listedWith([row(2)], () => ({ schemaVersion: 1,
+        sessions: [{ sessionId: "session-2", agents: [listedAgent(), listedAgent({ agentId: "agent-run-3" })] }] }));
+      expect(projections).toMatchObject([{ state: "ambiguous", agents: [{ id: "agent-run-2" }, { id: "agent-run-3" }] }]);
     });
   });
 

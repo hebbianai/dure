@@ -128,6 +128,14 @@ async fn schedule_starts_on_the_chat_runtime_wherever_the_provider_has_one() {
             "{provider}: {:?}",
             spawn.plan.launch
         );
+        if let AgentSpawnLaunchPlanV1::NativeCli { session_id, .. } = &spawn.plan.launch {
+            // A listing names the Agent of its Session as its Run does (#4264).
+            let asked = json!({"schemaVersion": 1, "sessionIds": [session_id]});
+            let listed = agent_runtime_session_lookup::list(&state, &asked).await;
+            let agent = &listed.unwrap()["sessions"][0]["agents"][0];
+            assert_eq!(agent["agentId"], json!(spawn.plan.agent_id));
+            assert_eq!(agent["name"], json!(spawn.plan.request.agent_name));
+        }
         assert_eq!(
             spawn.plan.request.interaction_preference, None,
             "{provider}"
