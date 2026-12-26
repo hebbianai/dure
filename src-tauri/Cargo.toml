@@ -1,7 +1,7 @@
 [package]
 name = "dure"
 license = "Apache-2.0"
-version = "0.3.65"
+version = "0.3.67"
 description = "Multi-agent AI workspace IDE"
 authors = ["kattpish"]
 edition = "2021"
@@ -98,7 +98,7 @@ regex = { version = "1", default-features = false, features = ["std", "unicode-g
 unicode-security = { version = "0.1.3", default-features = false }
 unicode-normalization = { version = "0.1.26", default-features = false }
 libc = "0.2"
-tokio = { version = "1", features = ["io-util", "net", "process", "sync", "time"] }
+tokio = { version = "1", features = ["io-util", "net", "process", "rt", "sync", "time"] }
 tempfile = "3"
 sqlx = { version = "=0.9.1", default-features = false, features = ["runtime-tokio", "sqlite-bundled", "sqlite-unlock-notify"] }
 # 2.11부터 기본 feature에 `system-proxy`(reqwest/system-proxy)가 들어왔다.

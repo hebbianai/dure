@@ -52,6 +52,8 @@ mod slow_service_start;
 #[cfg(target_os = "linux")]
 #[path = "../../backend-client/tests/support/sshd.rs"]
 mod sshd;
+#[path = "default_checkpoint/start_failure.rs"]
+mod start_failure;
 #[cfg(target_os = "linux")]
 #[path = "default_checkpoint/two_hosts_ssh.rs"]
 mod two_hosts_ssh;

@@ -46,6 +46,7 @@ import { settle } from "@/lib/team/teamNotices";
 import { whenShown } from "@/lib/team/direct/secretEnds";
 import { clockTime, momentLabel } from "@/lib/ui/moment";
 import { cn } from "@/lib/utils";
+import { useUnsentText } from "@/lib/ui/unsentText";
 
 type Select = Extract<TeamAskResponse, { kind: "select" }>;
 
@@ -148,6 +149,7 @@ function Fields({
 }) {
 	const id = useId();
 	const [typed, setTyped] = useState<Readonly<Record<string, string>>>({});
+	useUnsentText(allowed && !settled && Object.values(typed).some((answer) => answer.trim() !== ""));
 	const given = settled?.kind === "fields" ? new Map(settled.values.map((entry) => [entry.id, entry.value])) : undefined;
 	const answer = fieldsAnswer(fields, typed);
 	return (

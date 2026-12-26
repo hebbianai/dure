@@ -1,6 +1,8 @@
 import { spawn } from "node:child_process";
 import { describe, expect, it } from "vitest";
+import { LocalBackendError } from "../cli/lib/local-backend-error.mjs";
 import {
+  openStartReport,
   startedProcess,
   untilServiceReady,
 } from "../cli/lib/local-backend-service-wait.mjs";
@@ -105,6 +107,38 @@ describe("waiting for a service the CLI started (#1976)", () => {
     }
     expect(await joinsAfterRealExit(14_900)).toBe(true);
     expect(await joinsAfterRealExit(15_100)).toBe(false);
+  });
+
+  // The status and stderr of a service that exits at once, as the CLI reads them.
+  async function failureOf(said, status = 1) {
+    const report = openStartReport();
+    const child = spawn(
+      process.execPath,
+      ["-e", "process.stderr.write(process.argv[1]); process.exitCode = Number(process.argv[2])", said, String(status)],
+      { detached: true, stdio: ["ignore", "ignore", report] },
+    );
+    const started = startedProcess(child, report);
+    expect(started.startFailure()).toBe(null);
+    await new Promise((resolve) => child.once("exit", resolve));
+    return started.startFailure();
+  }
+
+  it("reads why a service could not start (#4085)", async () => {
+    expect(await failureOf("a warning\ndure-control-plane: the store is\u0007a link\n")).toBe("the store is a link");
+    expect(await failureOf(`dure-control-plane: ${"x".repeat(900)}\n`)).toHaveLength(300);
+    expect(await failureOf("something else\n")).toBe(null);
+    expect(await failureOf("")).toBe(null);
+    expect(await failureOf("dure-control-plane: it already runs\n", GENERATION_RUNNING_STATUS)).toBe(null);
+  });
+
+  it("goes on without a report where none can be made", () => {
+    expect(openStartReport("/nowhere/at/all")).toBe(null);
+  });
+
+  it("says why instead of asking for a retry", () => {
+    expect(new LocalBackendError("recovering", { startFailure: "the store is a link" }).message)
+      .toBe("the local backend could not start: the store is a link");
+    expect(new LocalBackendError("recovering", { startFailure: null }).message).toContain("retry this operation");
   });
 
   it("sees a process that could not start as stopped", async () => {

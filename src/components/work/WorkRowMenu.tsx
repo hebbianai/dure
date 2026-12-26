@@ -5,6 +5,7 @@ import {
 	AgentContextMenu,
 	type AgentContextMenuStandardSlots,
 } from "@/components/agents/AgentContextMenu";
+import { AgentKeepAwakeItem } from "@/components/agents/AgentKeepAwakeItem";
 import { AgentManagerMenuItems } from "@/components/agents/AgentManagerMenu";
 import {
 	ContextMenu,
@@ -199,11 +200,13 @@ function WorkRowMenuBody({
 		canHide,
 		roomBeside,
 	});
-	const draw = ({ action, label, disabled }: WorkRowMenuEntry) => {
+	const parted = ({ action }: WorkRowMenuEntry) => action === "copy" || action === "delete" || action === "removeStart";
+	const draw = (entry: WorkRowMenuEntry) => {
+		const { action, label, disabled } = entry;
 		const Icon = ICONS[action];
 		return (
 			<Fragment key={action}>
-				{(action === "copy" || action === "delete" || action === "removeStart") && <ContextMenuSeparator />}
+				{parted(entry) && <ContextMenuSeparator />}
 				<Item onSelect={run[action]} disabled={disabled} variant={action === "delete" || action === "removeStart" ? "destructive" : "default"}>
 					<Icon /> {label}
 				</Item>
@@ -214,7 +217,16 @@ function WorkRowMenuBody({
 	// the agent's own entries (#3407).
 	const leads = ({ action }: WorkRowMenuEntry) => action === "resume" || action === "retryStart";
 	const lead = drawn.filter(leads).map(draw);
-	const entries = drawn.filter((entry) => !leads(entry)).map(draw);
+	const rest = drawn.filter((entry) => !leads(entry));
+	const firstParted = rest.findIndex(parted);
+	const toggles = firstParted < 0 ? rest.length : firstParted;
+	const entries = (
+		<>
+			{rest.slice(0, toggles).map(draw)}
+			{agent && <AgentKeepAwakeItem agent={agent} Item={Item} />}
+			{rest.slice(toggles).map(draw)}
+		</>
+	);
 	const more = (
 		<>
 			{dropdown ? (

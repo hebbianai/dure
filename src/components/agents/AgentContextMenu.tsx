@@ -23,6 +23,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { AgentRenameDialog } from "@/components/agents/AgentRenameDialog";
+import { AgentKeepAwakeItem } from "@/components/agents/AgentKeepAwakeItem";
 import { AgentRestartItem } from "@/components/agents/AgentRestartItem";
 import {
   agentDisplayName,
@@ -133,7 +134,7 @@ function AgentContextMenuBody({
       {label}
       {lead}
       {renameAndRestart}
-      {more}
+      {more ?? <AgentKeepAwakeItem agent={agent} Item={Item} />}
       {forkItems}
       {footer}
     </>
@@ -159,7 +160,8 @@ export function AgentContextMenu({
   dropdown?: boolean;
   /** The one action the surface leads with, before Rename. */
   lead?: ReactNode;
-  /** Matching menu items after Rename, before the fork entries. */
+  /** Matching menu items after Rename, before the fork entries. They place
+   * "Keep awake" among their own toggles. */
   more?: ReactNode;
   /** Actions kept separate from the fork providers at the bottom. */
   footer?: ReactNode;

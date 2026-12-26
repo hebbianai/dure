@@ -24,6 +24,7 @@ import {
 	buildAgentRelations,
 } from "@/lib/agents/relations/agentRelations";
 import {
+	NO_SHELL_RELATION_NODES,
 	pastSessionHolderKey,
 	type ShellRelationNodeIndex,
 	shellRelationNodeIndexOf,
@@ -92,6 +93,16 @@ export function agentRelationEdges(
 		}
 	}
 	return edges;
+}
+
+/** The manager feed can name a Run this client hasn't listed yet. Include
+ * its facts without adding nodes or replacing the visible forest's cache. */
+export function unlistedChildrenOf(agents: readonly RelationAgent[], missing: readonly RelationAgent[]) {
+	return buildAgentRelations(
+		agents.map(({ id }) => id),
+		agentRelationEdges({ agents: [...agents, ...missing], shells: NO_SHELL_RELATION_NODES }),
+		missing.filter(({ managerChoice }) => managerChoice && "topLevel" in managerChoice).map(({ id }) => id),
+	).unlistedChildren;
 }
 
 type RelationProjection = readonly (string | undefined)[];

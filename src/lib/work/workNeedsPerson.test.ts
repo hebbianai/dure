@@ -8,6 +8,13 @@ const mocks = vi.hoisted(() => ({
 	rows: [] as DirectConversation[],
 	/** The backends the list was told of, by what it read of each. */
 	sources: [{ profile: "local", state: "ready" }] as { profile: string; state: string }[],
+	/** The workspace each backend says it has, by profile. */
+	workspaces: {} as Record<string, string>,
+}));
+
+vi.mock("@/lib/ipc", async (original) => ({
+	...await original<typeof import("@/lib/ipc")>(),
+	accountLoginIdentity: vi.fn(),
 }));
 
 // The needs-person authority and the person's conversations, as the stores
@@ -19,16 +26,19 @@ vi.mock("@/lib/team/direct/appDirectConversations", () => {
 		directConversations: () => ({
 			getState: state,
 			subscribe: () => () => undefined,
-			workspaceOf: () => undefined,
+			workspaceOf: (profile: string) =>
+				mocks.workspaces[profile] ? { organization: mocks.workspaces[profile] } : undefined,
 		}),
 		watchDirectConversations: () => () => undefined,
 		useDirectConversations: state,
 	};
 });
 
+import { installUnlistedManagerListing } from "@/lib/agents/unlistedManagerListing";
+import { accountLoginIdentity } from "@/lib/ipc";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { readNextUp } from "@/lib/agents/nextUpNavigation";
-import { waitingCount } from "@/lib/agents/waitingCount";
+import { readWorkUnread, waitingCount } from "@/lib/agents/waitingCount";
 import { needYouOnly } from "@/lib/team/teamUnread";
 import { useTeamUnread } from "@/lib/team/teamUnreadStore";
 import { messageWaitsOn, needsPersonOnWork, workNeedsPerson } from "@/lib/work/workNeedsPerson";
@@ -37,7 +47,7 @@ import { useFailedStarts } from "@/lib/work/failedStartStore";
 import { readWorkConversationList, readWorkNeedsPerson } from "@/lib/work/workRows";
 import { changeRow, noChoices, rowChoices } from "@/lib/work/workSections";
 import { useStore } from "@/store";
-import { agentFixture } from "@/test/agentFixtures";
+import { agentFixture, managedBindingFixture } from "@/test/agentFixtures";
 
 const EXIT: NeedsPerson = { reason: "unexpected_exit", sinceMs: 1_000 };
 const APPROVAL: NeedsPerson = { reason: "approval" };
@@ -124,6 +134,7 @@ describe("Work's rows and the counts that lead to them (#3407)", () => {
 		mocks.needs = new Map();
 		mocks.rows = [];
 		mocks.sources = [{ profile: "local", state: "ready" }];
+		mocks.workspaces = {};
 		useFailedStarts.setState(useFailedStarts.getInitialState(), true);
 	});
 
@@ -255,6 +266,67 @@ describe("Work's rows and the counts that lead to them (#3407)", () => {
 		expect([counted(), nextUp().length, waitingCount()]).toEqual([2, 2, 2]);
 	});
 
+	it("retires only the child's recovered login across Work, Next up and the app count", async () => {
+		seed();
+		vi.useFakeTimers();
+		const accounts = useStore.getState().accounts;
+		useStore.setState({ accounts: [{ id: "account", name: "Team", provider: "codex", dir: "/accounts/codex-team" }] });
+		const identity = vi.mocked(accountLoginIdentity);
+		identity.mockResolvedValue({ status: "unauthenticated", email: null, plan: null });
+		const failed = { agentId: "login", name: "Login", login: { provider: "codex", referenceId: "codex-team" },
+			authority: { profileId: "local", target: { source: "local" } } } as FailedStart;
+		let answered = false;
+		const install = () => installUnlistedManagerListing({
+			readManagers: () => [], subscribe: () => () => {}, now: Date.now, setTimeout, clearTimeout,
+			list: async (_, scope) => { scope?.child?.absent("unmanaged"); return false; },
+			start: async (_, id) => id === "login" ? { is: "failed", start: failed, updatedAtMs: Date.now() - 1_000 }
+				: answered ? { is: "other" } : { is: "waits", name: "Folder", updatedAtMs: 50 },
+		}, (tell) => tell(new Map([["login", { profile: "local", lead: "local\napproval" }], ["held", { profile: "local", lead: "local\napproval" }]])));
+		let stop = install();
+		try {
+			await vi.advanceTimersByTimeAsync(0);
+			expect(nextUp()).toEqual(["approval", "asked", "held", "login"]);
+			expect(waitingCount()).toBe(4);
+			expect(readWorkNeedsPerson().get("held")?.sinceMs).toBe(50);
+			expect(readWorkConversationList().rows.find(({ child }) => child?.agentId === "held")?.child?.lead).toBe("local\napproval");
+			identity.mockResolvedValue({ status: "authenticated", email: null, plan: null });
+			await vi.advanceTimersByTimeAsync(60_000);
+			expect(identity).toHaveBeenCalledWith("codex", "/accounts/codex-team");
+			expect(nextUp()).toEqual(["approval", "asked", "held"]);
+			expect(waitingCount()).toBe(3);
+			expect(readWorkConversationList().rows.some((row) => row.child?.agentId === "login")).toBe(false);
+			stop();
+			stop = install();
+			await vi.advanceTimersByTimeAsync(0);
+			expect(useFailedStarts.getState().starts.size).toBe(0);
+			expect(waitingCount()).toBe(3);
+			answered = true;
+			useFailedStarts.getState().questionsChanged();
+			await vi.advanceTimersByTimeAsync(0);
+			expect(waitingCount()).toBe(2);
+		} finally {
+			stop();
+			useStore.setState({ accounts });
+			vi.useRealTimers();
+		}
+	});
+
+	it("counts a child's folder and sign-in without a conversation, once each", () => {
+		seed();
+		const unlisted = { profile: "local", sinceMs: 1000 };
+		const held = { name: "Folder", agentId: "held", unlisted };
+		const login = { name: "Login", agentId: "login", login: { provider: "codex" }, onlyRemove: true, unlisted } as FailedStart;
+		useFailedStarts.getState().keep("local\nheld", undefined, held);
+		useFailedStarts.getState().keep("local\nlogin", login);
+		expect(readWorkNeedsPerson().get("held")?.reason).toBe("folder_trust");
+		expect(readWorkNeedsPerson().get("login")?.reason).toBe("start_failed");
+		expect(waitingCount()).toBe(4);
+		mocks.rows = [...mocks.rows, talk("held", "agent")];
+		const rows = readWorkConversationList().rows.filter((row) => row.startWaits);
+		expect(rows.map((row) => row.key).sort()).toEqual(["local\nheld", "local\nlogin"]);
+		expect(rows.find((row) => row.key === "local\nlogin")?.direct).toBeUndefined();
+	});
+
 	it("count a start that waits for the person's answer about its folder, whether or not a message waits (#3460)", () => {
 		seed();
 		mocks.rows = [...mocks.rows, talk("held", "agent")];
@@ -270,6 +342,50 @@ describe("Work's rows and the counts that lead to them (#3407)", () => {
 		waits();
 		expect(readWorkNeedsPerson().has("held")).toBe(false);
 		expect(waitingCount()).toBe(2);
+	});
+
+	const told = (agentId: string, profile: string): DirectConversation => ({
+		...talk(agentId, "agent"), source: { profile }, key: `${profile} dm-${agentId}`, unread: 1, lastReadSeq: 3,
+	});
+
+	it("counts an agent once that runs through another entry to its server", () => {
+		const runtimeBinding = {
+			...managedBindingFixture(), source: "ssh" as const, hostId: "alias", backendProfileId: "alias",
+			createIdempotencyKey: "create", commandBridgeNonce: "nonce",
+		};
+		useStore.setState({ agents: [agentFixture({ id: "worker", runtimeBinding })] });
+		useAgentAttention.setState({ displayStates: { worker: "blocked" } });
+		mocks.needs = new Map([["worker", APPROVAL]]);
+		mocks.sources = [{ profile: "local", state: "ready" }, { profile: "build", state: "ready" }];
+		mocks.rows = [told("worker", "build")];
+		expect(waitingCount()).toBe(1);
+	});
+
+	it("counts a backend's words once when two addresses reach it, this computer's too", () => {
+		mocks.workspaces = { local: "here", build: "there", other: "there", back: "here" };
+		mocks.rows = [told("lead", "build"), told("lead", "other"), told("mine", "back")];
+		expect(waitingCount()).toBe(1);
+		mocks.workspaces = {};
+		mocks.rows = [...mocks.rows];
+		expect(waitingCount()).toBe(3);
+	});
+
+	it("keeps the count's object while the list changes and the count doesn't", () => {
+		mocks.rows = [told("lead", "build")];
+		const before = readWorkUnread();
+		mocks.rows = [told("lead", "build")];
+		expect(readWorkUnread()).toBe(before);
+		mocks.rows = [];
+		expect(readWorkUnread()).not.toBe(before);
+	});
+
+	it("counts a server conversation waiting for a folder decision only once, as unread", () => {
+		mocks.rows = [{ ...talk("held", "agent"), source: { profile: "build" }, key: "build dm-held", unread: 2, lastReadSeq: 2 }];
+		useFailedStarts.getState().keep("build\nheld", undefined, { agentId: "held", name: "held" });
+		expect(nextUp()).toEqual(["held"]);
+		expect(waitingCount()).toBe(2);
+		mocks.rows = [{ ...mocks.rows[0], unread: 0, lastReadSeq: 4 }];
+		expect(waitingCount()).toBe(1);
 	});
 
 	it("count every exit until the list has read a backend, which can't yet say whose words came last", () => {

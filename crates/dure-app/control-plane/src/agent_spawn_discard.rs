@@ -72,6 +72,7 @@ pub(crate) async fn discard_as(
         receipt = end(&state.store, receipt, reason).await?;
     }
     finish(state, &receipt).await?;
+    state.agent_manager_changes.announce(&agent_id);
     Ok(json!({ "schemaVersion": 1, "receipt": receipt }))
 }
 

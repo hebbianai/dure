@@ -215,6 +215,21 @@ pub(crate) async fn list_receipts(
     finish_transaction(&mut connection, "list_agent_spawn_receipts", result).await
 }
 
+/// Lightweight change watermark for succeeded Run receipts, allowing periodic
+/// readers to skip scanning `receipt_json` when no succeeded Run was added or
+/// updated since the previous refresh.
+pub(crate) async fn succeeded_watermark(
+    pool: &SqlitePool,
+) -> Result<(i64, i64), DomainStoreErrorV1> {
+    sqlx::query_as::<_, (i64, i64)>(
+        "SELECT COUNT(*), COALESCE(MAX(updated_at_ms), 0) \
+         FROM agent_spawn_receipts WHERE state = 'succeeded'",
+    )
+    .fetch_one(pool)
+    .await
+    .map_err(|error| map_sqlx("read_agent_spawn_watermark", error))
+}
+
 /// Succeeded Runs that recorded who started them, in operation order: the
 /// agent Session or Agent here, or an agent of a computer that uses this
 /// backend. The parent link is part of the Run's immutable request.
@@ -938,6 +953,39 @@ fn fold(
 }
 
 impl SqliteDomainStore {
+    /// When the manager feed opens, scan each Run receipt once for child
+    /// IDs. No index covers this filter. An open runtime can outlive any Run
+    /// outcome. Before launch, offer a failure for one day, or a held folder
+    /// until it is answered.
+    /// Clients verify the link and runtime or failure.
+    pub async fn current_run_children(&self) -> Result<Vec<AgentIdV1>, DomainStoreErrorV1> {
+        use crate::agent_runtime_close::EFFECTIVE_CLOSE;
+        let ids: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            r#"SELECT json_extract(receipt_json, '$.plan.agentId') FROM agent_spawn_receipts
+               WHERE (json_extract(receipt_json, '$.plan.request.parentAgent') IS NOT NULL
+                   OR json_extract(receipt_json, '$.plan.request.parentClient') IS NOT NULL
+                   OR json_extract(receipt_json, '$.plan.request.parent') IS NOT NULL)
+                 AND (EXISTS (
+                    SELECT 1 FROM agent_runtime_selections AS selections
+                    WHERE selections.agent_id = json_extract(receipt_json, '$.plan.agentId')
+                      AND NOT EXISTS (SELECT 1 FROM agent_runtime_closes AS closes WHERE {EFFECTIVE_CLOSE}))
+                   OR (state = 'retry_required' AND json_extract(receipt_json, '$.recovery.stage')
+                       IN ('worktree', 'runtime_launch', 'structured_launch')
+                       AND (updated_at_ms > unixepoch('now', '-1 day', 'subsec') * 1000
+                         OR EXISTS (SELECT 1 FROM held_agent_starts AS held
+                                    WHERE held.operation_id = agent_spawn_receipts.operation_id))))"#
+        )))
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|error| map_sqlx("read_current_run_children", error))?;
+        ids.into_iter()
+            .map(|id| {
+                AgentIdV1::new(id)
+                    .map_err(|error| corrupt_identifier("agent_spawn_receipts.agent_id", error))
+            })
+            .collect()
+    }
+
     /// Only a cloud candidate needs journal replay on a timeline page read.
     pub async fn agent_runs_in_cloud(&self, agent: &AgentIdV1) -> Result<bool, DomainStoreErrorV1> {
         let candidate: bool = sqlx::query_scalar(

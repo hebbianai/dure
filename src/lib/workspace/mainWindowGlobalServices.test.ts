@@ -72,6 +72,23 @@ function lifecycleFixture(failedStart?: ServiceName) {
 	};
 }
 
+test("shares runtime announcements with the manager feed for unlisted children", () => {
+	const { services } = lifecycleFixture();
+	const changed = vi.fn();
+	let emit!: (profile: string, ids: readonly string[]) => void;
+	const stop = startMainWindowGlobalServices({
+		...services,
+		installRuntimeChangeWatch: (_, send) => { emit = send; return () => {}; },
+		installManagerLinkSync: (_, follow) => { follow(changed); return () => {}; },
+	});
+	try {
+		emit("server", ["worker"]);
+		expect(changed).toHaveBeenCalledExactlyOnceWith("server", ["worker"]);
+	} finally {
+		stop();
+	}
+});
+
 test.each(serviceNames)(
 	"retires earlier subscriptions if %s fails to start",
 	(name) => {
@@ -227,6 +244,7 @@ test("starts and retires main-window services as one lifecycle unit", () => {
 	);
 	expect(installRuntimeChangeWatch).toHaveBeenCalledWith(
 		requestRuntimeProjection,
+		expect.any(Function),
 	);
 
 	const started = calls.length;

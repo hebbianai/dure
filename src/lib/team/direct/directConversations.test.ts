@@ -338,6 +338,23 @@ describe("the conversations with the person's agents", () => {
 		stop();
 	});
 
+	it("clears a retained conversation read on another screen after it left the first page", async () => {
+		const oldest = { conversation: "old", atMs: 1, unread: 1 };
+		const others = Array.from({ length: 49 }, (_, i) => ({ conversation: `c${i}`, atMs: i + 2 }));
+		const build = backend("build", [oldest, ...others]);
+		const { made } = list({ build });
+		made.setSources(sources("build"));
+		const stop = made.watch();
+		await settle();
+		build.rows.unshift({ conversation: "new", atMs: 100 });
+		await build.tell();
+		expect(made.getState().unread).toBe(1);
+		oldest.unread = 0;
+		await build.tell(true);
+		expect(made.getState().unread).toBe(0);
+		stop();
+	});
+
 	it("refresh a withdrawal and a resend after a newer conversation pushes the row past page one", async () => {
 		const mine = { conversation: "mine", atMs: 1, mine: true, messagesWithdrawn: false };
 		const others = Array.from({ length: 49 }, (_, i) => ({ conversation: `c${i}`, atMs: i + 2 }));

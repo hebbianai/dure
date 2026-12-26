@@ -22,6 +22,7 @@ mod agent_conversation_outcome;
 mod agent_conversation_recover;
 mod agent_dispatch_stop_apply;
 mod agent_final_response;
+mod agent_keep_awake;
 mod agent_last_start;
 mod agent_manager;
 mod agent_mute;
@@ -190,7 +191,7 @@ use std::fmt::Write as _;
 use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
@@ -1374,6 +1375,45 @@ fn checked_owner_file(options: &mut OpenOptions, path: &Path) -> Result<File, Co
     Ok(file)
 }
 
+/// Opens or creates the store file at `path`, in the backend's private folder,
+/// and leaves it owner-only. The app's helper made it with the umask's mode
+/// where it started an agent before this backend was installed (#4085). A link,
+/// another kind of file and one of another account are refused as they are.
+fn owner_store_file(path: &Path) -> Result<File, ControlPlaneError> {
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+        .map_err(|error| match error.raw_os_error() {
+            Some(libc::ELOOP) => ControlPlaneError::Invalid(
+                "backend/application-state.sqlite3 is a link, not the backend's own file",
+            ),
+            _ => ControlPlaneError::Message(format!(
+                "backend/application-state.sqlite3 can't be opened: {error}"
+            )),
+        })?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() {
+        return Err(ControlPlaneError::Invalid(
+            "backend/application-state.sqlite3 is not a regular file",
+        ));
+    }
+    // SAFETY: `geteuid` reads this process's effective user id and cannot fail.
+    if metadata.uid() != unsafe { libc::geteuid() } {
+        return Err(ControlPlaneError::Invalid(
+            "backend/application-state.sqlite3 belongs to another account",
+        ));
+    }
+    if !owner_only(&metadata) {
+        file.set_permissions(fs::Permissions::from_mode(0o600))?;
+    }
+    Ok(file)
+}
+
 fn random_generation() -> Result<String, ControlPlaneError> {
     let mut bytes = [0_u8; 16];
     getrandom::fill(&mut bytes).map_err(|error| {
@@ -2543,7 +2583,10 @@ async fn apply_agent_spawn_once(
     }
     let _agent_guards = state.agent_operations.acquire_all(locked_agent_ids).await;
     let receipt = agent_spawn_apply::authorize(&state.store, &authority.backend_id, &body).await?;
-    if agent_start::is_start(&receipt) && !agent_start::note_exists(state, &receipt).await? {
+    let start = agent_start::is_start(&receipt);
+    let has_note = start && agent_start::note_exists(state, &receipt).await?;
+    // The plan alone can't distinguish a child's order from "Reports to".
+    if start && !has_note && untrusted_folder != UntrustedFolder::AskFromStart {
         return Err(
             BackendDispatchError::terminal("agent_spawn_request_invalid")
                 .with_message("Complete this New request through agent_spawn.start."),
@@ -2659,7 +2702,9 @@ async fn apply_agent_spawn_once(
             project_display_name: project.projection().display_name.clone(),
             workspace_acquirer: state.workspace_acquirer.as_ref(),
             hold_untrusted_folder: match untrusted_folder {
-                UntrustedFolder::Ask => state.folder_questions.hold(state, &receipt).await?,
+                UntrustedFolder::Ask | UntrustedFolder::AskFromStart => {
+                    state.folder_questions.hold(state, &receipt).await?
+                }
                 UntrustedFolder::Decided(hold) => hold,
                 UntrustedFolder::Launch => folder_questions::FolderHold::Nowhere,
             },
@@ -2691,8 +2736,8 @@ async fn apply_agent_spawn_once(
     let applied = applied?;
     folder_questions::settle_held(state, &applied).await?;
     if applied.state == dure_app::AgentSpawnJournalStateV1::Succeeded {
-        // Only New's deterministic identities have a first-note claim.
-        if agent_start::is_start(&applied) {
+        // A child started before the update can still have a held note.
+        if has_note {
             agent_start::finish_note(state, &applied).await?;
         }
         state.pull_requests.run_changed();
@@ -4555,7 +4600,15 @@ async fn dispatch_authorized(
             if request.operation == agent_start::SUGGEST_NAME {
                 boxed_operation(|| agent_start::suggest_name(state, &request.body)).await
             } else {
-                boxed_operation(|| agent_start::start(state, &authority, &request.body)).await
+                boxed_operation(|| {
+                    agent_start::start(
+                        state,
+                        &authority,
+                        agent_start::Source::DesktopOrCli,
+                        &request.body,
+                    )
+                })
+                .await
             }
         }
         "agent_spawn.preview" => {
@@ -4696,6 +4749,8 @@ async fn dispatch_authorized(
         | "agent_runtime.hibernate"
         | "agent_runtime.idle.inspect"
         | agent_runtime_resting::OPERATION
+        | agent_keep_awake::GET_OPERATION
+        | agent_keep_awake::SET_OPERATION
         | "agent_runtime.idle.configure"
         | "agent_runtime.wake" => {
             boxed_operation(|| agent_runtime_api::dispatch(state, request)).await

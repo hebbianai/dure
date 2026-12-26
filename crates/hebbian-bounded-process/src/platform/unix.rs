@@ -84,18 +84,20 @@ fn spawn_from_own_path(specification: &CommandSpec) -> Option<Child> {
 pub(crate) fn spawn(
     specification: &CommandSpec,
 ) -> Result<impl SupervisedProcess + Send, CommandFailure> {
-    match spawn_unix_bound_command(specification, &[], None, None) {
-        Ok(output) => Ok(output),
-        Err(UnixBoundCommandFailure::Command(failure)) => Err(failure),
-        Err(
-            UnixBoundCommandFailure::DirectoryAnchorUnavailable
-            | UnixBoundCommandFailure::DirectoryAnchorChanged,
-        ) => Err(CommandFailure::Spawn),
-        Err(
-            UnixBoundCommandFailure::PreExecBarrierUnavailable
-            | UnixBoundCommandFailure::PreExecBarrierCancelled,
-        ) => Err(CommandFailure::Spawn),
-    }
+    spawn_detailed(specification).map_err(|(failure, _)| failure)
+}
+
+pub(crate) fn spawn_detailed(
+    specification: &CommandSpec,
+) -> Result<impl SupervisedProcess + Send, (CommandFailure, Option<i32>)> {
+    let mut errno = None;
+    spawn_unix_bound_command(specification, &[], None, None, &mut errno).map_err(|error| {
+        let failure = match error {
+            UnixBoundCommandFailure::Command(failure) => failure,
+            _ => CommandFailure::Spawn,
+        };
+        (failure, errno)
+    })
 }
 
 pub(crate) fn spawn_bound(
@@ -108,6 +110,7 @@ pub(crate) fn spawn_bound(
         directory_anchors,
         current_directory_anchor,
         None,
+        &mut None,
     )
 }
 
@@ -160,6 +163,7 @@ fn run_unix_bound_command_inner(
         directory_anchors,
         current_directory_anchor,
         barrier,
+        &mut None,
     )?;
     supervise(
         process,
@@ -176,6 +180,7 @@ fn spawn_unix_bound_command(
     directory_anchors: &[UnixDirectoryAnchor<'_>],
     current_directory_anchor: Option<usize>,
     barrier: OptionalUnixPreExecBarrier,
+    spawn_errno: &mut Option<i32>,
 ) -> Result<OwnedUnixProcess, UnixBoundCommandFailure> {
     if current_directory_anchor.is_some() && specification.current_directory().is_some() {
         return Err(UnixBoundCommandFailure::DirectoryAnchorUnavailable);
@@ -240,6 +245,7 @@ fn spawn_unix_bound_command(
         }
     }
     let child = command.spawn().map_err(|error| {
+        *spawn_errno = error.raw_os_error();
         if error.raw_os_error() == Some(libc::ESTALE) {
             UnixBoundCommandFailure::DirectoryAnchorChanged
         } else if has_pre_exec_barrier

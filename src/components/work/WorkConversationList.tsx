@@ -218,7 +218,7 @@ export function WorkConversationList({ className }: { className?: string }) {
 						<>
 							{projected.urgent.length > 0 && (
 								<ul className="flex flex-col gap-px px-1.5">
-									{projected.urgent.map((row) => renderRow(row))}
+									{projected.urgent.map((row) => renderRow(row, projected.under.has(row.key)))}
 								</ul>
 							)}
 							{projected.urgent.length > 0 && hasContentBelowUrgent && (
