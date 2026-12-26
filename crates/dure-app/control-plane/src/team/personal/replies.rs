@@ -22,18 +22,20 @@ fn covers(message: &Message, next_start: Option<i64>) -> bool {
 /// An automatic reply answers only through the last input its turn took
 /// in. An ordinary agent post answers the messages preceding the post.
 pub(crate) fn answered_through(message: &Message) -> u64 {
-    let automatic = message
-        .client_id
+    automatic_reply_to(&message.client_id)
+        .unwrap_or_else(|| message.seq.saturating_sub(1))
+        .min(message.seq.saturating_sub(1))
+}
+
+pub(super) fn automatic_reply_to(client: &ClientId) -> Option<u64> {
+    client
         .as_str()
         .strip_prefix("reply-")
         .and_then(|id| id.split_once('-'))
         .filter(|(digest, _)| {
             digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit())
         })
-        .and_then(|(_, seq)| seq.parse::<u64>().ok());
-    automatic
-        .unwrap_or_else(|| message.seq.saturating_sub(1))
-        .min(message.seq.saturating_sub(1))
+        .and_then(|(_, seq)| seq.parse::<u64>().ok())
 }
 
 pub(crate) struct ReplyStatus {

@@ -43,9 +43,14 @@ pub(super) enum Policy {
 }
 
 impl Policy {
+    /// What holds where nobody chose: an Agent rests after one day (#3928).
+    const DEFAULT: Self = Self::Enabled {
+        after_ms: IdleAfterMs(24 * 60 * 60 * 1_000),
+    };
+
     pub(super) fn from_environment_value(value: Option<&str>) -> Result<Self, &'static str> {
         let Some(value) = value else {
-            return Ok(Self::Disabled {});
+            return Ok(Self::DEFAULT);
         };
         let parsed = value
             .parse::<u64>()
@@ -78,7 +83,7 @@ impl Default for Record {
         Self {
             schema_version: 1,
             revision: 0,
-            policy: Policy::Disabled {},
+            policy: Policy::DEFAULT,
         }
     }
 }
@@ -118,7 +123,7 @@ pub(super) fn load(
         return Ok(record);
     }
     let policy = seed.map_err(ControlPlaneError::Invalid)?;
-    if matches!(policy, Policy::Disabled {}) || !state.is_mutation_authority() {
+    if policy == Policy::DEFAULT || !state.is_mutation_authority() {
         return Ok(Record::default());
     }
     // Seeding is a migration write. Staged and retired generations cannot seed.

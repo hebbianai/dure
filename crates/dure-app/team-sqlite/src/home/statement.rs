@@ -4,6 +4,22 @@
 use crate::statement::statements;
 
 statements! {
+    /// Only the journal's first delivery shares the message client ID.
+    /// Start at the author's client index. Even a deleted personal follow-up
+    /// disqualifies the whole DM. Never load or compare the text.
+    START_MESSAGES =
+        "SELECT first.conversation, first.client_id AS start, d.agent, d.principal, d.state = 'held' AS held, c.last_seq,
+                m.seq, m.client_id, m.ask IS NOT NULL OR m.answers IS NOT NULL OR m.signed IS NOT NULL AS question
+         FROM message AS first
+         JOIN delivery d ON d.id = first.client_id AND d.conversation = first.conversation AND d.seq = 1
+         JOIN conversation c ON c.id = first.conversation AND c.kind = 'dm'
+         JOIN message m ON m.conversation = c.id
+         WHERE first.author = ?1 AND first.client_id GLOB 'start-*' AND first.seq = 1
+           AND first.edited_at_ms IS NULL AND first.deleted_at_ms IS NULL AND first.signed IS NULL
+           AND d.home = ?2 AND ((c.party = ?1 AND c.other_party = d.principal)
+                            OR (c.other_party = ?1 AND c.party = d.principal))
+           AND NOT EXISTS (SELECT 1 FROM message later WHERE later.conversation = c.id
+                           AND later.seq > 1 AND later.author <> d.principal)";
     TURN = "SELECT turn FROM home_turn WHERE agent = ?1";
     SET_TURN =
         "INSERT INTO home_turn (agent, turn, busy) VALUES (?1, ?2, ?3)

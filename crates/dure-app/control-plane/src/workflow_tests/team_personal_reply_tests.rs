@@ -137,6 +137,42 @@ async fn read_marks(mentioned: &Mentioned, conversation: &ResourceId) -> (u64, u
 }
 
 #[tokio::test]
+async fn old_order_scan_failure_does_not_lose_the_persons_first_alert() {
+    let mut mentioned = Mentioned::start().await;
+    mentioned.state.phone_hub.notices =
+        crate::phone_hub::notices::Notices::new(mentioned._root.path(), true);
+    let (_subscriber, mut alerts) = mentioned.state.phone_hub.notices.join().unwrap();
+    let conversation = direct(&mentioned).await;
+    let first = post(&mentioned, &conversation, None, "first", "One thought").await;
+    let turn = completed(&mentioned, &conversation, vec![first], "provider-turn-1").await;
+    // Break just the optional receipt lookup in this fixture, leaving the
+    // agent, its binding and the separate personal store available.
+    let pool = sqlx::SqlitePool::connect_with(
+        sqlx::sqlite::SqliteConnectOptions::new()
+            .filename(mentioned._root.path().join("domain.sqlite")),
+    )
+    .await
+    .unwrap();
+    sqlx::query("ALTER TABLE agent_spawn_receipts RENAME COLUMN plan_token TO missing_token")
+        .execute(&pool)
+        .await
+        .unwrap();
+    pool.close().await;
+    assert!(reply(&mentioned, &turn).await);
+    assert!(alerts.try_recv().is_ok());
+    assert!(!reply(&mentioned, &turn).await);
+    assert!(alerts.try_recv().is_err());
+    assert_eq!(
+        messages(&mentioned, &conversation)
+            .await
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+}
+
+#[tokio::test]
 async fn a_restarted_turn_answers_its_received_stretch_once_and_leaves_a_late_message() {
     let mentioned = Mentioned::start().await;
     let conversation = direct(&mentioned).await;
