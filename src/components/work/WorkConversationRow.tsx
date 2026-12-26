@@ -23,7 +23,7 @@ import { newestIsReaders, readerMessageWaits, waitsForPerson } from "@/lib/team/
 import { dayLabel } from "@/lib/team/teamTime";
 import { clockTime, daysBefore } from "@/lib/ui/moment";
 import { cn } from "@/lib/utils";
-import { rowMarkState } from "@/lib/work/conversationList";
+import { rowMarkState, workRowProvider } from "@/lib/work/conversationList";
 import type { RowAccount as RowAccountNamed } from "@/lib/work/rowAccount";
 import { rowAgentNow } from "@/lib/work/rowAgentNow";
 import { useFailedStart, useFailedStarts, useStartWaits } from "@/lib/work/failedStartStore";
@@ -237,12 +237,12 @@ export const MemoWorkConversationRow = memo(function WorkConversationRowContent(
 						)}
 						{...opens}
 					>
-						{/* An agent this app doesn't list has no provider to show, and
-						    the same dot while it waits. */}
+						{/* An agent this app doesn't list shows the provider its backend
+						    names, if it names one, and the same dot while it waits. */}
 						<AgentActivityGlyph
 							agent
 							size={14}
-							provider={row.agent?.app.provider}
+							provider={workRowProvider(row)}
 							activity={rowMarkState(waits, failedStart ? "exited" : said.resting ? "waiting" : waitsForLead ? "waiting" : session)}
 							className="h-4 items-center"
 						/>

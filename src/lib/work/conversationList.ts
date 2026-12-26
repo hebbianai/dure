@@ -8,6 +8,7 @@ import { matchesSpacesQuery, normalizeSpacesQuery } from "@/lib/spaces/spacesSea
 import { recentAgent, waitsForPerson } from "@/lib/team/recentConversations";
 import type { TeamParty, TeamRecentConversation } from "@/lib/team/teamModel";
 import type { WorkOpening } from "@/lib/work/workConversationStore";
+import type { Provider } from "@/types";
 
 /** What the list needs of one of the app's agents. */
 export interface ListAgent {
@@ -83,6 +84,15 @@ export function workAgentName(party: Pick<TeamParty, "name" | "agentId"> | undef
 
 export function workRowName(row: WorkConversationRow | undefined, title: string | undefined): string {
 	return workAgentName(row?.direct ? recentAgent(row.direct) : row?.child, title);
+}
+
+/** What a row's agent runs on: the app's own record says it, else its
+ * backend, where the app lists no such agent (#3622). */
+export function workRowProvider(row: {
+	readonly agent?: { readonly app: { readonly provider: Provider } };
+	readonly direct?: ListDirect;
+}): Provider | undefined {
+	return row.agent?.app.provider ?? (row.direct && recentAgent(row.direct)?.provider);
 }
 
 /** An agent among all backends': two may have the same id. */

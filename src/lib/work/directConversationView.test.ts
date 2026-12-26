@@ -38,7 +38,7 @@ describe("a conversation between the person and one agent", () => {
 		const named = withParties(snapshot, [
 			{ principal: "p-a", kind: "agent", agentId: "a", name: "Its name on the backend" },
 			{ principal: "p-new", kind: "agent", agentId: "new", name: "Marketing Lead", here: true },
-			{ principal: "p-unnamed", kind: "agent", agentId: "unnamed-id" },
+			{ principal: "p-unnamed", kind: "agent", agentId: "unnamed-id", provider: "claude" },
 			{ principal: "p-me", kind: "person" },
 			{ principal: "p-what", kind: "unknown", name: "What" },
 			{ principal: "p-bare", kind: "agent" },
@@ -52,7 +52,7 @@ describe("a conversation between the person and one agent", () => {
 			agentId: "new",
 		});
 		// Its id on the backend, where the backend names it by nothing else.
-		expect(named.directory.get("p-unnamed")).toMatchObject({ name: "unnamed-id", agentId: "unnamed-id" });
+		expect(named.directory.get("p-unnamed")).toMatchObject({ name: "unnamed-id", agentId: "unnamed-id", provider: "claude" });
 		// The list has a newer name for the same agent. Keep its identity and handle.
 		expect(named.directory.get("p-a")).toEqual({ ...held, name: "Its name on the backend" });
 		expect(snapshot.directory.get("p-a")).toBe(held);

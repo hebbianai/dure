@@ -43,10 +43,11 @@ export function withParties(snapshot: TeamChannelsSnapshot, parties: readonly Te
 		if (held?.agentId && agentId && held.agentId !== agentId) continue;
 		const id = held?.agentId || agentId;
 		const name = workAgentName(party) || held?.name;
-		if (!name || (held?.name === name && held.agentId === id)) continue;
+		const provider = held?.provider ?? party.provider;
+		if (!name || (held?.name === name && held.agentId === id && held.provider === provider)) continue;
 		directory ??= new Map(snapshot.directory);
 		if (held) {
-			directory.set(principal, { ...held, name, ...(id && { agentId: id }) });
+			directory.set(principal, { ...held, name, ...(id && { agentId: id }), ...(provider && { provider }) });
 			continue;
 		}
 		directory.set(principal, {
@@ -56,6 +57,7 @@ export function withParties(snapshot: TeamChannelsSnapshot, parties: readonly Te
 			handle: handles([name])[0],
 			owner: snapshot.viewer,
 			...(id && { agentId: id }),
+			...(provider && { provider }),
 		});
 	}
 	return directory ? { ...snapshot, directory } : snapshot;

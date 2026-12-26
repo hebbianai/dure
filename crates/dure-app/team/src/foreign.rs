@@ -99,10 +99,14 @@ impl Foreign<'_> {
                     agent_id: _,
                     name,
                     here: _,
+                    provider,
+                    project,
                 } = party;
-                *name = name
-                    .take()
-                    .and_then(|name| called(&redact(&plain(&name)).text));
+                for said in [name, provider, project] {
+                    *said = said
+                        .take()
+                        .and_then(|said| called(&redact(&plain(&said)).text));
+                }
             }
             if let Some(newest) = newest {
                 let Newest {
@@ -389,7 +393,7 @@ mod tests {
         let mut row = json!({
             "conversation": "cnv-1", "kind": "dm",
             "with": [{ "principal": "prn-agent", "kind": "agent", "agentId": "agent-1",
-                "name": name, "here": true }],
+                "name": name, "here": true, "provider": name, "project": name }],
             "newest": { "seq": 4, "atMs": NOW - 1_000, "author": "prn-agent", "text": "Done.",
                 "files": 0 },
             "unread": 1, "lastReadSeq": 3,
@@ -438,6 +442,10 @@ mod tests {
         assert!(long.chars().all(|character| character == '가'));
         assert_eq!(called("\u{200b}\u{200d} \n"), None);
         assert_eq!(called(SECRET).as_deref(), Some("[redacted]"));
+        // Its provider and project are another host's words as well.
+        let party = row(json!({}), SECRET).with.remove(0);
+        assert_eq!(party.provider.as_deref(), Some("[redacted]"));
+        assert_eq!(party.project.as_deref(), Some("[redacted]"));
         let split = SECRET.replace("ghp_", "ghp_\u{200b}");
         assert_eq!(called(&split).as_deref(), Some("[redacted]"));
     }
