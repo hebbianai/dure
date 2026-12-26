@@ -44,14 +44,13 @@ import {
   ipc,
 } from "./ipc";
 import { createHomeListing } from "./homeListing";
-import type { RecentListRow } from "@/lib/team/recentConversations";
+import type { PersonalTalk } from "./personalPlaces";
 import {
   computerListItems, forgetQuestion, hubListing, hubTitle, reachOf, shownEndpoint, sortHubs, unreadHubs,
 } from "./hubs";
 import { newActionId } from "./actionId";
 import { createNewAgentView, opensOnNew } from "./newAgentView";
 import { NEW_CAPABILITY } from "./newAgent";
-import { personalCommands } from "./personalCommands";
 import {
   accountHub,
   accountName,
@@ -394,8 +393,8 @@ type Screen =
     }
   /** A chat-owned agent (#562): its chat only. It has no terminal to attach. */
   | { kind: "agent-chat"; source: Extract<SessionSource, { kind: "hub" }>; session: RemoteSession; returnTo: Screen }
-  /** A conversation with an agent that said something to the person (#2824). */
-  | { kind: "talk"; talk: RecentListRow; returnTo: Screen };
+  /** The person's conversation with an agent, even before the first message. */
+  | { kind: "talk"; talk: PersonalTalk; returnTo: Screen };
 
 type SessionSource =
   | { kind: "ssh"; id: string; label: string }
@@ -910,7 +909,7 @@ export function startApp(root: HTMLElement): () => void {
   }
 
   // A Work tap leaves New while the conversation can still be committing.
-  function openTalkFromNew(from: Screen, talk: RecentListRow): void {
+  function openTalkFromNew(from: Screen, talk: PersonalTalk): void {
     if (from.kind === "new" && state.screen === from) openTalk(talk);
   }
 
@@ -935,15 +934,10 @@ export function startApp(root: HTMLElement): () => void {
         party.agentId === receipt.plan.agentId ? { ...party, name: receipt.plan.request.agentName } : party) } };
       openTalkFromNew(from, named);
     },
-    moveToLead: async (hubId, agentId, note) => {
+    moveToLead: async (hubId, lead, note) => {
       const from = state.screen;
-      const answer = await personalCommands.hubPersonalCommand(hubId, { do: "open", agentId });
-      if (!("result" in answer)) throw new Error("The lead conversation could not be opened");
-      const conversation = (answer.result as { conversation?: string }).conversation;
-      if (!conversation) throw new Error("The lead conversation is missing");
-      const talk = await home.talk(hubId, conversation);
-      if (!talk) throw new Error("The lead conversation could not be read");
-      if (note && !chatOnly.putBack(hubId, conversation, { text: note })) throw new Error("The lead draft could not be saved");
+      const talk = await home.openWith(hubId, lead.agentId, lead.name);
+      if (note && !chatOnly.putBack(hubId, talk.row.conversation, { text: note })) throw new Error("The lead draft could not be saved");
       openTalkFromNew(from, talk);
     },
     showQuestion: (hubId, operationId) => { newAgent.release(); setState({ screen: { kind: "home" } });
@@ -2101,6 +2095,12 @@ export function startApp(root: HTMLElement): () => void {
         run: () => void openAccountSheet(row.sessionId, accounts.hubId, row.title),
       });
     }
+    items.push(...home.messageMenu(row, (hubId, agentId) => {
+      close();
+      const here = trackScreen();
+      void home.openWith(hubId, agentId, row.title).then(
+        (talk) => { if (here()) openTalk(talk); }, () => { if (here()) report(t("chat.wait.unknown")); });
+    }));
     items.push(...secretMenu(row, home.current(), (talk) => { close(); openTalk(talk, true); }));
     for (const action of agentSettingActions(Object.values(state.hubSessions), row.sessionId)) {
       items.push(agentSettingMenuItem(action, () => { close(); void changeAgentSetting(action); }));
@@ -2414,7 +2414,7 @@ export function startApp(root: HTMLElement): () => void {
   }
 
   /** A conversation from home's list, or from its alert. */
-  const openTalk = (talk: RecentListRow, giveFirst = false) => leaveForHomeAction(() => {
+  const openTalk = (talk: PersonalTalk, giveFirst = false) => leaveForHomeAction(() => {
     setState({ screen: { kind: "talk", talk, returnTo: { kind: "home" } } });
     if (giveFirst) chatOnly.giveFirst(talk.key);
   });

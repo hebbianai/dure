@@ -6456,6 +6456,77 @@ describe("the foot's + and computers entry", () => {
     expect(root.querySelector(".scan")).not.toBeNull();
   });
 
+  it.each(["older hub", "linked server"])("omits the local first message action for a different route (%s)", async (place) => {
+    hubRows = [hubRow()];
+    hubNewOffered = place === "linked server";
+    hubCatalogSessions = [{ ...remoteSession(), box_label: "Laptop",
+      box_id: hubNewOffered ? "server" : "this-laptop", presentation: { kind: "agent", agentId: "agent-worker" } }];
+    const root = await launch();
+    await holdRow(pick(root, ".work-row__open"));
+    expect(root.querySelector(".row-menu")).not.toBeNull();
+    expect(root.querySelector(".row-menu")?.textContent).not.toContain(t("chat.composer.placeholder"));
+  });
+
+  it.each(["New", "Work"])("writes first from %s before the conversation is listed", async (from) => {
+    const [{ ipc }, { personalCommands }, { watchCommands }, { keepNew }] = await Promise.all([
+      import("./ipc"), import("./personalCommands"), import("./watchCommands"), import("./newAgent"),
+    ]);
+    hubRows = [hubRow()];
+    hubNewOffered = true;
+    const agentId = from === "New" ? "agent-lead" : "agent-worker";
+    const name = from === "New" ? "website-lead" : "worker";
+    hubCatalogSessions = [{ ...remoteSession(), session_name: name, box_id: "this-laptop", box_label: "Laptop",
+      presentation: { kind: "agent", agentId } }];
+    const note = "Please check the footer";
+    if (from === "New") keepNew(localStorage, { version: 1, draft: {
+      hubId: HUB_ID, note, place: { kind: "project", projectId: "demo-project" },
+    } });
+    const offer = vi.spyOn(ipc, "hubAgentSpawnOffer").mockResolvedValue(answered(newOffer));
+    let opened = false;
+    const watch = vi.spyOn(watchCommands, "hubPersonalWatch").mockImplementation(async (_, notify) => {
+      if (!opened) notify("ended");
+      return () => {};
+    });
+    const query = vi.spyOn(personalCommands, "hubPersonalQuery").mockImplementation(async (_, query) => {
+      if (!opened) return { failed: "remote_unsupported" };
+      return { result: { answer: query.read === "recent"
+        ? { answer: "recent", with: { organizationId: "org-1", items: [] } }
+        : { answer: "messages", with: { messages: [], more: false } } } };
+    });
+    const command = vi.spyOn(personalCommands, "hubPersonalCommand").mockImplementation(async (_, command) => {
+      if (command.do !== "open") return { result: { reply: { reply: "posted", seq: 1 } } };
+      opened = true;
+      return { result: { schemaVersion: 1, conversation: "cnv-first", principal: "prn-agent" } };
+    });
+    try {
+      const root = await launch();
+      await vi.waitFor(() => expect(query).toHaveBeenCalled());
+      if (from === "New") {
+        pick(root, ".work-foot__add").click();
+        await vi.waitFor(() => expect(pick(root, ".new-agent__lead").hidden).toBe(false));
+        pick(root, ".new-agent__lead").click();
+      } else {
+        await holdRow(pick(root, ".work-row__open"));
+        const write = [...root.querySelectorAll<HTMLButtonElement>(".row-menu__item")]
+          .find((item) => item.textContent === t("chat.composer.placeholder"));
+        expect(write).toBeDefined();
+        write?.click();
+      }
+      await vi.waitFor(() => expect(root.querySelector(".session__title")?.textContent).toBe(name));
+      expect(command).toHaveBeenCalledExactlyOnceWith(HUB_ID, { do: "open", agentId });
+      const input = root.querySelector<HTMLTextAreaElement>(".talk textarea")!;
+      expect(input.value).toBe(from === "New" ? note : "");
+      input.value = note;
+      input.dispatchEvent(new Event("input"));
+      pick(root, ".talk .chat__send").click();
+      await vi.waitFor(() => expect(command).toHaveBeenCalledWith(HUB_ID,
+        expect.objectContaining({ do: "post", body: note, conversation: "cnv-first" })));
+    } finally {
+      disposeApp?.(); disposeApp = undefined;
+      for (const mock of [offer, watch, query, command]) mock.mockRestore();
+    }
+  });
+
   it.each([false, true])("starts New once and opens its named conversation unless a group tap intervenes (%s)", async (tap) => {
     // Earlier app cases reload modules; spy on the instance this app will use.
     const [{ ipc }, { personalCommands }, { watchCommands }] = await Promise.all([

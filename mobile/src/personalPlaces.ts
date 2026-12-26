@@ -5,9 +5,27 @@
  * computer asks a server for this phone; only the commands take the ID apart.
  */
 
-import type { HubSessions } from "./allSessions";
+import type { RecentListRow } from "@/lib/team/recentConversations";
+import type { HubSessions, UnifiedRow } from "./allSessions";
 import type { HeldAccounts } from "./hostAccounts";
 import { OWN_BOX } from "./hostListing";
+
+/** The composer needs only the identities returned by open. A conversation
+ * has no newest message, and hence no list row, until someone writes. */
+export interface PersonalTalk {
+	readonly key: string;
+	readonly source: Pick<RecentListRow["source"], "id" | "label">;
+	readonly row: RecentListRow["row"] | Pick<RecentListRow["row"], "conversation" | "kind" | "with" | "lastReadSeq">;
+}
+
+export const talkAgent = (row: PersonalTalk["row"]) => row.with.find((party) => party.kind === "agent");
+
+/** A reachable computer's own agent, identified on that computer only. */
+export function ownAgent({ source }: UnifiedRow) {
+	if (source.kind !== "hub" || !source.reachable || source.session.box_id !== OWN_BOX) return undefined;
+	const agentId = source.session.presentation?.agentId ?? (source.session.agent_chat ? source.session.session_id : undefined);
+	return agentId ? { hubId: source.hubId, agentId } : undefined;
+}
 
 export interface Place {
 	readonly id: string;

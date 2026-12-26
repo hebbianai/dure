@@ -8,7 +8,7 @@
  * on one of the first two is `chat.opensChatOnly`.
  */
 
-import { type RecentListRow, recentAgent, recentKey } from "@/lib/team/recentConversations";
+import { recentKey } from "@/lib/team/recentConversations";
 import { AGENT_CHAT_PAGE } from "./agentChat";
 import { createAgentChatView, renderAgentChatScreen } from "./agentChatView";
 import { recoveryText } from "./agentRowText";
@@ -22,7 +22,7 @@ import { t } from "./i18n";
 import { type HubProbeSession, ipc } from "./ipc";
 import { personalCommands } from "./personalCommands";
 import { keepDraft, keepTalk, keptDraft, keptTalk, putBack, type Unsent } from "./personalKept";
-import { isServer, placeOf } from "./personalPlaces";
+import { isServer, type PersonalTalk, placeOf, talkAgent } from "./personalPlaces";
 import { sessionRestingSince } from "./sessionRows";
 import { type RemoteSession, sessionTitle } from "./sessions";
 import { type TalkAskApp, talkAskCard } from "./talkAsk";
@@ -39,7 +39,7 @@ interface SessionChat {
 
 /** The conversation one opened on (`homeTalks.ts`). */
 interface TalkChat {
-  readonly talk: RecentListRow;
+  readonly talk: PersonalTalk;
 }
 
 type ChatOnlyScreen = SessionChat | TalkChat;
@@ -62,7 +62,7 @@ interface ChatOnlyController {
 /** What the person did on questions' cards, by conversation, while the app runs. */
 const questionDrafts = new Map<string, Map<number, QuestionDraft>>();
 
-function talkOf(talk: RecentListRow, deps: ChatOnlyDeps): ChatOnlyController {
+function talkOf(talk: PersonalTalk, deps: ChatOnlyDeps): ChatOnlyController {
   const { source, row } = talk;
   const asks = deps.asks;
   const { hubId } = placeOf(source.id);
@@ -233,7 +233,7 @@ export function createChatOnlyScreens(deps: ChatOnlyDeps) {
         );
       }
       const { source, row } = screen.talk;
-      const party = recentAgent(row);
+      const party = talkAgent(row);
       const agent = party?.agentId ? deps.agent(party.agentId) : undefined;
       chat.agentWorks?.(agent?.works === true);
       return renderAgentChatScreen(

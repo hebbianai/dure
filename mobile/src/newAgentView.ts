@@ -66,7 +66,7 @@ export interface NewAgentPorts {
 	opened(hubId: string, result: NewResult): Promise<void>;
 	/** Shows the card that asks whether to trust the start's folder. */
 	showQuestion(hubId: string, operationId: string): void;
-	moveToLead(hubId: string, agentId: string, note: string): Promise<void>;
+	moveToLead(hubId: string, lead: NewOffer["agents"][number], note: string): Promise<void>;
 	close(): void;
 	changed(): void;
 	back?(action: () => void): () => void;
@@ -639,7 +639,7 @@ export function createNewAgentView(ports: NewAgentPorts) {
 		busy = true;
 		paint();
 		void ports
-			.moveToLead(kept.draft.hubId, target.agentId, kept.draft.note)
+			.moveToLead(kept.draft.hubId, target, kept.draft.note)
 			.then(() => {
 				ports.storage.removeItem(NEW_DRAFT_KEY);
 				kept = { ...kept, draft: { ...kept.draft, note: "" } };

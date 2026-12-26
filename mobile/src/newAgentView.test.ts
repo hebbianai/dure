@@ -646,7 +646,7 @@ describe("phone New", () => {
 		await settle();
 		expect(ports.moveToLead).toHaveBeenCalledWith(
 			"computer",
-			"agent-lead",
+			expect.objectContaining({ agentId: "agent-lead", name: "website-lead" }),
 			"Please check the footer",
 		);
 		expect(ports.start).not.toHaveBeenCalled();

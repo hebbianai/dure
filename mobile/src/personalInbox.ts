@@ -213,10 +213,14 @@ export function createPersonalInbox(options: {
 		entry.none = now();
 		entry.failures = 0;
 		entry.away = false;
+		// An explicit read after open can arrive while the last empty poll
+		// is in flight. Keep that read, but drop changes from the old watch.
+		const refresh = entry.again && entry.landed;
 		entry.again = false;
 		hold(id, entry);
 		options.changed(id);
-		entry.landed?.();
+		if (refresh) read(id, entry);
+		else entry.landed?.();
 	}
 
 	function enter(id: string, label: string): Entry {

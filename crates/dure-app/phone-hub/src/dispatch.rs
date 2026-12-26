@@ -111,7 +111,8 @@ pub(super) fn serve(
             agent_remove::present(&mut catalog, hub.agent_removals, |box_id| {
                 hub.box_route(box_id) == conversation::BoxRoute::Local
             });
-            catalog.personal = hub.has_messages().then_some(HubPersonal {
+            // Offer the person a way to write first, even with no messages yet.
+            catalog.personal = hub.personal.map(|_| HubPersonal {
                 secret_v1: hub.secrets.is_some(),
                 secret_until_v1: hub.secrets.is_some(),
                 ..HubPersonal::SERVED
@@ -641,7 +642,7 @@ pub(super) fn serve(
         HubRequest::PersonalQueryV1 { box_id } => {
             if let Some(own) = hub.personal {
                 let query = personal_wire::read_query(&mut tls);
-                let keeper = hub.messages_of(own, &box_id);
+                let keeper = hub.messages_of(own, &box_id, None);
                 let answer = personal::answer_query(keeper.as_deref().map_err(|why| *why), query);
                 write_frame(&mut tls, personal_wire::encode_answer(&answer), "message");
             }
@@ -652,7 +653,7 @@ pub(super) fn serve(
                 let answer = if !may_answer && command.as_ref().is_ok_and(may_answer::answers) {
                     HubPersonalAnswer::failed(PersonalFailure::PhoneNotAllowed)
                 } else {
-                    let keeper = hub.messages_of(own, &box_id);
+                    let keeper = hub.messages_of(own, &box_id, command.as_ref().ok());
                     personal::answer_command(
                         keeper.as_deref().map_err(|why| *why),
                         command,
@@ -664,7 +665,7 @@ pub(super) fn serve(
         }
         HubRequest::PersonalWatchV1 { box_id } => {
             if let Some(own) = hub.personal {
-                let keeper = hub.messages_of(own, &box_id);
+                let keeper = hub.messages_of(own, &box_id, None);
                 personal::serve_watch(
                     &mut tls,
                     hub.connection,
