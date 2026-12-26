@@ -8293,20 +8293,23 @@ fn terminal_output_never_mutates_host_working_directory() {
 }
 
 /// An installer or a sign-in ends this way: it runs an agent's CLI, which
-/// leaves, and then the command itself ends.
+/// leaves, and then the command itself ends. Nobody types in between: input
+/// would change the agent's state once more.
 #[test]
 fn a_command_that_ran_an_agent_ends_with_its_exit() {
     let state = tempfile::tempdir().unwrap();
     let fake_agent = state.path().join("codex-command-canary");
     std::os::unix::fs::symlink(std::env::current_exe().unwrap(), &fake_agent).unwrap();
+    let command_may_end = state.path().join("command-may-end");
     let fixture = IdleRetirementFixture::create(
         &state,
         COMMAND_AGENT_SESSION_NAME,
         vec![
             "/bin/sh".into(),
             "-c".into(),
-            "\"$0\" --ignored --exact command_agent_fixture_provider --nocapture; read -r _".into(),
+            "\"$0\" --ignored --exact command_agent_fixture_provider --nocapture; until test -e \"$1\"; do sleep 0.1; done".into(),
             fake_agent.to_string_lossy().into_owned(),
+            command_may_end.to_string_lossy().into_owned(),
         ],
     );
     let mut observer = LocalSessionObserver::connect(
@@ -8324,11 +8327,7 @@ fn a_command_that_ran_an_agent_ends_with_its_exit() {
         .agent_runtime_state
         .as_ref()
         .map(|runtime| runtime.lifecycle);
-    // One line ends the agent, and the next one the command.
-    for reached in [
-        hmux_client::AgentRuntimeLifecycle::Running,
-        hmux_client::AgentRuntimeLifecycle::Exited,
-    ] {
+    let mut read_until = |reached| {
         while lifecycle != Some(reached) {
             match observer.read_event().unwrap() {
                 Some(ObserverEvent::AgentRuntimeState(runtime)) => {
@@ -8339,9 +8338,12 @@ fn a_command_that_ran_an_agent_ends_with_its_exit() {
                 None => panic!("disconnected before the agent was {reached:?}"),
             }
         }
-        let receipt = fixture.session.send_input(b"\r".to_vec()).unwrap();
-        assert_eq!(receipt.state, InputReceiptState::WrittenToPty);
-    }
+    };
+    read_until(hmux_client::AgentRuntimeLifecycle::Running);
+    let receipt = fixture.session.send_input(b"\r".to_vec()).unwrap();
+    assert_eq!(receipt.state, InputReceiptState::WrittenToPty);
+    read_until(hmux_client::AgentRuntimeLifecycle::Exited);
+    std::fs::write(&command_may_end, b"").unwrap();
     loop {
         match observer.read_event().unwrap() {
             Some(ObserverEvent::Exit(_)) => break,
