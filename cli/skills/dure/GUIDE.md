@@ -489,7 +489,10 @@ asking. Ask them; don't widen it yourself:
 A provider that doesn't have the mode refuses the Run. Without the option the Run
 uses the backend's default for that provider (`dure provider-defaults get`). A
 person can change the mode later in the app, which restarts the agent on the same
-conversation; without the app, stop it and start the work in a new Run.
+conversation. When they ask you to,
+`dure runs resume AGENT --permission-override MODE --confirm-restart` does the same:
+between turns, with its conversation, account, model and effort. While the agent works
+the backend refuses and stops nothing. One that is already in that mode is left alone.
 
 A Codex agent that asks even before `ls` or `git rev-parse` runs on a host where
 Codex can't start its sandbox, so every command in it fails. Ubuntu 24.04 is one

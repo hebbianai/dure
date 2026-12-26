@@ -35,6 +35,7 @@ import { formatAgentRename, requestAgentRename } from "./agent-name.mjs";
 import { namedMessage, runCommandLine, runReference, withAgentId } from "./run-reference.mjs";
 import { restingFor } from "./resting-agents.mjs";
 import { shortIds } from "./short-id.mjs";
+import { isPermissionOverride } from "./permission-override.mjs";
 import { startWaitLines, watchStart } from "./start-wait.mjs";
 
 export const RUNS_HELP = `Usage:
@@ -42,7 +43,8 @@ export const RUNS_HELP = `Usage:
   dure runs show <agent> [--backend ID] [--json]
   dure runs rename <agent> NAME [--backend ID] [--json]
   dure runs open <agent> --space ID|NAME [--backend ID] [--json]
-  dure runs resume <agent> [--confirm-restart] [--backend ID] [--json]
+  dure runs resume <agent> [--permission-override require_approvals|auto_edit|bypass_approvals]
+                   [--confirm-restart] [--backend ID] [--json]
   dure runs resume --conversation ID --provider ID [--agent AGENT_ID] [--account ACCOUNT_ID|default]
                    [--confirm-restart [--share-conversations]] [--backend ID] [--json]
   dure runs resume --conversation ID --provider ID --new-agent [--project PROJECT | --path PATH]
@@ -115,6 +117,11 @@ A Chat Agent uses the same backend recover as the app: it relaunches a provider
 that ended and leaves a running one as it is, so repeating it is safe. An Agent
 whose runtime change, such as an account switch, did not start its provider
 (repair_required) restarts as it was before that change through the app's repair.
+With --permission-override, resume restarts an Agent that runs or was stopped in
+that permission mode, as the app's permission choice does, and keeps its
+conversation, account, model and effort. While it works the backend refuses and
+stops nothing; an Agent already in that mode is left as it is. The person chooses
+the mode.
 All preserve the conversation without an open app. On an SSH backend, wake,
 restart, repair and Chat recover run from here; a native rehost runs on the backend's host. An
 Agent removed with dure remove cannot restart in place; resume
@@ -279,7 +286,7 @@ export function parseRunsOptions(args) {
     options: { backend: { type: "string" }, cursor: { type: "string" }, space: { type: "string" }, account: { type: "string" },
       project: { type: "string", short: "p" }, path: { type: "string" }, cwd: { type: "string" },
       conversation: { type: "string" }, provider: { type: "string" }, name: { type: "string" }, worktree: { type: "string" },
-      agent: { type: "string" }, "new-agent": { type: "boolean" },
+      agent: { type: "string" }, "new-agent": { type: "boolean" }, "permission-override": { type: "string" },
       "idempotency-key": { type: "string" }, parent: { type: "string" }, "no-parent": { type: "boolean" },
       "run-parent": { type: "boolean" },
       "move-plan": { type: "string" }, "confirm-restart": { type: "boolean" }, "when-idle": { type: "boolean" },
@@ -311,7 +318,7 @@ export function parseRunsOptions(args) {
   }
   return { ...values, stay, newAgent: values["new-agent"], movePlan: values["move-plan"], idempotencyKey: values["idempotency-key"], rest: positionals,
     noParent: values["no-parent"], runParent: values["run-parent"], whenIdle: values["when-idle"], shareConversations: values["share-conversations"],
-    confirmRestart: values["confirm-restart"], backendSpecified: values.backend !== undefined };
+    confirmRestart: values["confirm-restart"], permissionOverride: values["permission-override"], backendSpecified: values.backend !== undefined };
 }
 
 const PARENT_OPTIONS = new Set(["parent", "no-parent", "run-parent", "backend", "json"]);
@@ -330,6 +337,7 @@ function exactRunRetry({ action, agentId, opts, backendId }) {
     ...(["notify", "recovery", "keep-awake", "lifecycle", "rename"].includes(action) ? opts.rest.slice(2) : []),
     ...(action === "switch-account" ? ["--account", opts.account] : []),
     ...(action === "open" ? ["--space", opts.space] : []),
+    ...(opts.permissionOverride === undefined ? [] : ["--permission-override", opts.permissionOverride]),
     ...(action === "move" ? ["--project", opts.project] : []),
     "--backend", backendId];
 }
@@ -408,6 +416,7 @@ export async function collectRunsCommand({
       (opts.cursor !== undefined && (action !== "list" || !isDureDomainIdV1(opts.cursor))) ||
       (action === "open" ? !opts.space : opts.space !== undefined) ||
       (opts.confirmRestart && !["resume", "switch-account", "move"].includes(action)) ||
+      (opts.permissionOverride !== undefined && (action !== "resume" || !isPermissionOverride(opts.permissionOverride))) ||
       (opts.whenIdle && (action !== "switch-account" || !opts.confirmRestart)) ||
       (opts.shareConversations && (!["resume", "switch-account"].includes(action) || !opts.confirmRestart || !opts.account)) ||
       (opts.timeout !== undefined && (!opts.whenIdle || !validWaitSeconds(opts.timeout))) ||
@@ -493,12 +502,14 @@ export async function collectRunsCommand({
       return { ...base, ok: projectMove.ok, ...owner(), projectMove, ...(!projectMove.ok ? { error: projectMove.error } : {}) };
     }
     if (action === "resume") {
-      const refused = await cloudResumeRefusal({ run: resolved.run, backend, requestBackend }, resolved.runtime?.result);
+      const { permissionOverride } = opts;
+      const refused = await cloudResumeRefusal({ run: resolved.run, backend, requestBackend }, resolved.runtime?.result,
+        { stopping: permissionOverride !== undefined });
       if (refused) return failure(refused, owner());
       const recover = opts.confirmRestart ? collectManagedRehostNamed : collectManagedRehostPreview;
       const recovery = withTypedRunsError(await recover({ opts: { rest: ["rehost", selector], confirmRestart: opts.confirmRestart },
         agentId: selected.agentId, runtime: resolved.runtime, resolveBackend: async () => backend, requestBackend,
-        command, run, settle }));
+        command, run, settle, permissionOverride }));
       const report = { ...base, ok: recovery.ok, ...owner(), recovery, ...(!recovery.ok ? { error: recovery.error } : {}) };
       return opts.confirmRestart ? withStartWait(report, selected, backend) : report;
     }
@@ -566,7 +577,7 @@ async function collectConversationResume({ opts, base, withStartWait, chosenBack
       (opts.path !== undefined && !opts.path) || (opts.account !== undefined && !isDureDomainIdV1(opts.account)) ||
       (opts.worktree !== undefined && (!opts.worktree || opts.path !== undefined)) ||
       opts.cwd !== undefined || opts.space !== undefined || opts.cursor !== undefined || opts.movePlan !== undefined ||
-      opts.whenIdle || opts.timeout !== undefined ||
+      opts.whenIdle || opts.timeout !== undefined || opts.permissionOverride !== undefined ||
       // Only the Agent that has the conversation moves between accounts.
       (opts.shareConversations && (opts.newAgent || !opts.confirmRestart || opts.account === undefined)) ||
       (opts.agent !== undefined && (opts.newAgent || !isDureDomainIdV1(opts.agent) ||
