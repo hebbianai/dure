@@ -107,11 +107,19 @@ export function WorkDirectConversation({
 	reading?: boolean;
 }) {
 	const name = useRowName(row);
+	const openedTerminal = useRef<string | undefined>(undefined);
 	if (!row) return reading ? <WorkConversationWait /> : <PaneEmptyState title={t("work.list.empty")} />;
 	const agent = row.agent;
-	if (!row.direct && agent) return <NotWrittenYet row={row} agent={agent.app} name={name} />;
-	return <ConversationArea row={row} name={name} />;
+	if (!row.direct && agent) {
+		return <NotWrittenYet row={row} agent={agent.app} name={name} openedTerminal={openedTerminal} />;
+	}
+	return <ConversationArea row={row} name={name} openedTerminal={openedTerminal} />;
 }
+
+/** The row whose agent's terminal the person opened in the column's place.
+ * The agent's first message changes the column to their conversation, and the
+ * terminal then goes on beside it. */
+type OpenedTerminal = RefObject<string | undefined>;
 
 /** An agent that has not written to the person: its own box where its
  * provider shows one here, else the box that writes to it first. */
@@ -119,16 +127,18 @@ function NotWrittenYet({
 	row,
 	agent,
 	name,
+	openedTerminal,
 }: {
 	row: WorkRow;
 	agent: Agent;
 	name: string;
+	openedTerminal: OpenedTerminal;
 }) {
 	const { runtime } = useNativeAgentResponseState(agent);
 	// Judged from what is known at mount, so a moment without the runtime's
 	// state doesn't swap one box for the other.
 	if (workRowBox({ written: false, app: agent }, runtime) === "agentWork") {
-		return <AgentWork row={row} agent={agent} name={name} />;
+		return <AgentWork row={row} agent={agent} name={name} openedTerminal={openedTerminal} />;
 	}
 	return <ConversationArea row={row} name={name} />;
 }
@@ -141,7 +151,15 @@ function WorkConversationFollow({ agent }: { agent: Agent }) {
 }
 
 /** The agent's conversation or first draft, and its work beside it. */
-function ConversationArea({ row, name }: { row: WorkRow; name: string }) {
+function ConversationArea({
+	row,
+	name,
+	openedTerminal,
+}: {
+	row: WorkRow;
+	name: string;
+	openedTerminal?: OpenedTerminal;
+}) {
 	const agent = row.agent?.app;
 	const { currentRoute: attentionRoute, routeFor: attentionRouteFor, dialog, now } =
 		useWorkAttentionRouting(agent);
@@ -179,6 +197,11 @@ function ConversationArea({ row, name }: { row: WorkRow; name: string }) {
 		},
 		[openSideTab, row.key],
 	);
+	useEffect(() => {
+		if (openedTerminal?.current !== row.key) return;
+		openedTerminal.current = undefined;
+		requestInSide({ kind: "terminal" });
+	}, [openedTerminal, requestInSide, row.key]);
 	const closeSideAndFocusTrigger = useCallback(() => {
 		flushSync(() => {
 			setAttentionRequest(undefined);
@@ -328,10 +351,12 @@ function AgentWork({
 	row,
 	agent,
 	name,
+	openedTerminal,
 }: {
 	row: WorkRow;
 	agent: Agent;
 	name: string;
+	openedTerminal: OpenedTerminal;
 }) {
 	const side = useWorkSideStore((state) => state.byRow.get(row.key));
 	const openSideTab = useWorkSideStore((state) => state.openTab);
@@ -360,6 +385,10 @@ function AgentWork({
 					setTerminal(({ shown }) => ({ shown: shown || transcriptShown, focusToken }));
 				}
 			: undefined;
+	const opened = terminal.shown || terminal.focusToken !== undefined;
+	useEffect(() => {
+		openedTerminal.current = opened ? row.key : undefined;
+	}, [openedTerminal, opened, row.key]);
 	const showConversation =
 		showTerminal && terminal.shown ? () => setTerminal({ shown: false }) : undefined;
 	const headRef = useRef<HTMLElement>(null);

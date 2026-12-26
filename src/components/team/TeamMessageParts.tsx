@@ -384,7 +384,7 @@ export function NotDeliveredLines({ message }: { message: TeamMessage }) {
 						</span>
 					)}
 					{each.reason === DELIVERY_WAITING && openTerminal && (
-						<Button type="button" variant="link" size="xs" className="h-auto shrink-0 px-0" onClick={openTerminal}>
+						<Button type="button" variant="link" size="xs" className="h-auto shrink-0 px-0 text-meta leading-[inherit]" onClick={openTerminal}>
 							{t("work.conversation.openTerminal")}
 						</Button>
 					)}
