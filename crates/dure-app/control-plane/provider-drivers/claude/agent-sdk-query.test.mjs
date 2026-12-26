@@ -3800,6 +3800,8 @@ test("every Claude signal of the account's limit or login classifies so, and the
 		tool_deferred: "provider_error",
 		max_turns: "provider_error",
 		background_requested: "provider_error",
+		// Claude ended the conversation itself, which no account changes.
+		conversation_ended: "provider_error",
 		completed: "provider_error",
 		structured_output_retry_exhausted: "provider_error",
 		tool_deferred_unavailable: "provider_error",

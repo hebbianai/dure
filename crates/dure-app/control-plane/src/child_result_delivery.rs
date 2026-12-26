@@ -44,7 +44,8 @@
 //!
 //! A lead that can't receive now pauses its children's results: they are not
 //! observed or sent until its runtime changes, which the commit announces
-//! ([`crate::agent_runtime_changes`]). They are never given up for it. A
+//! ([`crate::agent_runtime_changes`]). One that rests in its terminal can:
+//! a result starts it (#3928), after the reset when its account is at a limit. They are never given up for it. A
 //! person or another agent may bring the lead back at any time. A child with
 //! a notice that still waits in the lead's queue is read on, so one that is
 //! out of date is withdrawn before the lead takes it.
@@ -79,8 +80,9 @@ use crate::agent_conversation_outcome::{
 use crate::agent_final_response::{
     AgentInterface, AnswerSource, chat_answer, cut, inspect_terminal, terminal_source,
 };
-use crate::agent_inbox::{AgentInbox, Away, Hearing, InboxMessage, InboxMessageIds};
+use crate::agent_inbox::{AgentInbox, Away, Hearing, InboxMessage, InboxMessageIds, Resting};
 use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_from};
+use crate::agent_runtime_transition_apply::deferred::{MessageWake, message_wake};
 use crate::agent_spawn_parent_claim::{CurrentBinding, current_binding};
 use crate::agent_spawn_parents::session_lead;
 use crate::child_result_notices::{NoticeOutcome, NoticeUpdate};
@@ -482,8 +484,10 @@ async fn deliver_outcomes(
             if child.paused
                 && let Some(lead) = &child.lead
             {
-                if !away.contains_key(lead) && changing(state, lead).await {
-                    away.insert(lead.clone(), now.saturating_add(PAUSE_RECHECK_MS));
+                if !away.contains_key(lead)
+                    && let Some(until) = away_until(state, lead, now).await
+                {
+                    away.insert(lead.clone(), until);
                 }
                 if let Some(until) = away.get(lead) {
                     child.retry_at_ms = *until;
@@ -826,7 +830,15 @@ async fn deliver_outcome(
         ChildParent::Agent { agent_id, .. } => Some(agent_id.clone()),
         ChildParent::Session(_) => None,
     };
-    let inbox = match AgentInbox::of(state, &recipient).await {
+    let inbox = match AgentInbox::waking(state, &recipient).await {
+        // What is typed leaves no record, so after a restart of this backend an
+        // old result would start its lead again: it waits until the lead runs.
+        Ok(Some(AgentInbox::Resting(Resting {
+            has_inbox: false, ..
+        }))) => {
+            child.pause(now.saturating_add(PAUSE_RECHECK_MS));
+            return Ok(None);
+        }
         Ok(Some(inbox)) => inbox,
         // Removed, or a plain shell that exited.
         Ok(None) => {
@@ -835,7 +847,13 @@ async fn deliver_outcome(
         }
         Err(error) => {
             match Away::of(&error).filter(|_| child.waiting_in.is_none()) {
-                Some(Away::Unavailable) => child.pause(now.saturating_add(PAUSE_RECHECK_MS)),
+                Some(Away::Unavailable) => {
+                    let until = match &child.lead {
+                        Some(lead) => away_until(state, lead, now).await,
+                        None => None,
+                    };
+                    child.pause(until.unwrap_or(now.saturating_add(PAUSE_RECHECK_MS)));
+                }
                 Some(Away::Silent) => child.pause_for_silent_lead(now),
                 None => return Err(error),
             }
@@ -907,14 +925,25 @@ async fn deliver_outcome(
     }))
 }
 
-/// Whether the Agent's runtime is changing or closed, by its records alone.
-async fn changing(state: &ServiceState, agent_id: &AgentIdV1) -> bool {
+/// Until when the Agent isn't worth a look, by its records alone, while its
+/// runtime is changing or closed. One that a result wakes isn't away, and one
+/// that rests at its usage limit is until that resets.
+async fn away_until(state: &ServiceState, agent_id: &AgentIdV1, now: i64) -> Option<i64> {
+    let recheck = now.saturating_add(PAUSE_RECHECK_MS);
     match read_from(&state.store, agent_id).await {
-        Ok(AgentRuntimeObservedV1::Transitioning { transition, .. }) => {
-            transition.dormant_conversation().is_none()
-        }
-        Ok(AgentRuntimeObservedV1::Closed { .. }) => true,
-        _ => false,
+        Ok(AgentRuntimeObservedV1::Transitioning {
+            transition,
+            source_close: None,
+        }) => match message_wake(state, &transition).await {
+            _ if transition.dormant_conversation().is_some() => None,
+            MessageWake::Wakes => None,
+            MessageWake::WaitsUntil(resets_at_ms) => Some(resets_at_ms.min(recheck)),
+            MessageWake::Never => Some(recheck),
+        },
+        Ok(
+            AgentRuntimeObservedV1::Transitioning { .. } | AgentRuntimeObservedV1::Closed { .. },
+        ) => Some(recheck),
+        _ => None,
     }
 }
 

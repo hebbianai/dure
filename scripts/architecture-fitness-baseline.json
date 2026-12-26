@@ -129,7 +129,7 @@
     "src/components/ui/badge.test.tsx": 2,
     "src/components/ui/button.test.tsx": 2,
     "src/components/ui/disclosure-chevron.test.tsx": 5,
-    "src/components/ui/icon-button.test.tsx": 3,
+    "src/components/ui/icon-button.test.tsx": 2,
     "src/components/ui/kbd.test.tsx": 3,
     "src/components/ui/search-field.test.tsx": 7,
     "src/components/ui/segmented.test.tsx": 7,

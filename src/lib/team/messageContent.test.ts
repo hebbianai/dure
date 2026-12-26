@@ -29,6 +29,12 @@ describe("parseMessageContent", () => {
 		}
 	});
 
+	it("keeps deep quote prefixes at two levels without growing the stack", () => {
+		const deep = "> ".repeat(50_000);
+		expect(parseMessageContent(`${deep}words`)).toEqual(parseMessageContent("> > words"));
+		expect(parseMessageContent(`- ${deep}words`)).toEqual(parseMessageContent("- > > words"));
+	});
+
 	it("reads a body full of openers and unclosed markers in one pass", () => {
 		// Relative, not a fixed budget, so a slow machine does not fail it: a
 		// body four times longer takes about four times as long when it is
@@ -78,6 +84,8 @@ describe("parseMessageContent", () => {
 			"~~~\n",
 			"````\n```\n",
 			"- a\n  b\n",
+			"> ",
+			"- a\n  > > b\n",
 			"__a ",
 		]) {
 			const short = median(of(unit, 8 * 1024));
@@ -89,6 +97,11 @@ describe("parseMessageContent", () => {
 });
 
 describe("mentionedHandles", () => {
+	it("reads mentions before, inside and after a listed quote", () => {
+		const body = "- @mina\n  > **@theo**\n  > `@code`\n  @quill\n- @ray";
+		expect([...mentionedHandles(parseMessageContent(body))]).toEqual(["mina", "theo", "quill", "ray"]);
+	});
+
 	it("reads mentions in headings, table cells and strikethrough", () => {
 		const body = "## For @mina\n\n| who | what |\n|---|---|\n| @theo | ~~@quill~~ |";
 		expect([...mentionedHandles(parseMessageContent(body))].sort()).toEqual(["mina", "quill", "theo"]);
@@ -113,6 +126,11 @@ describe("isAllowedLink", () => {
 });
 
 describe("messagePreview", () => {
+	it("reads the first words of a listed quote without its markers", () => {
+		expect(messagePreview("- > > **Ask** @theo\n- next")).toBe("Ask @theo");
+		expect(messagePreview("- first\n  > second")).toBe("first");
+	});
+
 	it("is the first line with words, its markup taken away", () => {
 		expect(messagePreview("\n\n**Ship** it, @mina — see [the plan](https://x.test)\nsecond line")).toBe(
 			"Ship it, @mina — see the plan",

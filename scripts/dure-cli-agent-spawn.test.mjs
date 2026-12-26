@@ -2289,7 +2289,83 @@ describe("dure run and spawn CLI", () => {
     expect(operations).not.toContain("agent_spawn.child_result_policy.put");
   });
 
-  it.each(["run", "spawn"])("checks argv prompt options before %s starts anything", (command) => {
+  it.each(["run", "spawn"])("refuses unknown flags before %s contacts the app or backend", async (command) => {
+    const root = temporaryRoot();
+    const remote = installRunRemoteFixture(root);
+    const client = await installClientControlFixture(root, { interactionPreference: "native_cli" });
+    const backend = ["--backend", "remote-a"];
+    try {
+      for (const [args, flag, suggestion] of [
+        [["--dry-run", "--project", "dure", ...backend, "--deadline-ms", "10000", "fix it"], "--dry-run"],
+        [["-p", "dure", "--worktre", "worker", ...backend, "--json", "fix it"], "--worktre", "--worktree"],
+        [[...backend, "--json", "fix it", "--word=value"], "--word=value"],
+        [[...backend, "--name=Fix phone", "fix it"], "--name=Fix phone", "--name"],
+        [[...backend, "fix", "-x", "it"], "-x"],
+        [[...backend, "fix it", "--assigne"], "--assigne"],
+        [[...backend, "--agnt", "codex", "fix it"], "--agnt", command === "spawn" ? "--agent" : undefined],
+        [[...backend, "--worktre=worker", "--", "fix it"], "--worktre=worker", "--worktree"],
+      ]) {
+        const result = await runCliAsync(root, [command, ...args], {
+          HOME: root, HMUX_DISCOVERY_ROOT: join(root, "hmux"), DURE_AGENT_SPAWN_LOG: remote.log,
+          HMUX_SESSION_ID: "source-session", HMUX_WORKSPACE_ID: "source-workspace", PATH: `${remote.bin}:${process.env.PATH}`,
+        });
+        expect(client.requests).toEqual([]);
+        expect(existsSync(remote.log)).toBe(false);
+        expect(result).toMatchObject({ status: 2, stdout: "" });
+        expect(result.stderr).toContain(`Unknown flag ${flag}`);
+        if (suggestion) expect(result.stderr).toContain(`Did you mean ${suggestion}?`);
+        else expect(result.stderr).not.toContain("Did you mean");
+        expect(result.stderr).toContain("after -- or quote it inside the prompt");
+      }
+    } finally { await client.close(); }
+  });
+
+  it.each(["run", "spawn"])("refuses other commands' flags before %s looks up the app or backend", async (command) => {
+    const root = temporaryRoot();
+    const remote = installRunRemoteFixture(root);
+    const client = await installClientControlFixture(root, { interactionPreference: "native_cli" });
+    try {
+      for (const args of [["--permission-mode", "plan"], ["--cwd", root], ["--wait"], ["--check"], ["--fresh"],
+        ["--yes"], ["--title", "--dry-run"], ["-n", "5"]]) {
+        const result = await runCliAsync(root, [command, "-p", "dure", "fix it", ...args, "--backend", "remote-a", "--json"], {
+          HOME: root, HMUX_DISCOVERY_ROOT: join(root, "hmux"), DURE_AGENT_SPAWN_LOG: remote.log,
+          HMUX_SESSION_ID: "source-session", HMUX_WORKSPACE_ID: "source-workspace", PATH: `${remote.bin}:${process.env.PATH}`,
+        });
+        expect(result, args[0]).toMatchObject({ status: 2, stdout: "" });
+        expect(result.stderr).toContain(`Unknown flag ${args[0]}.`);
+        expect(client.requests).toEqual([]);
+        expect(existsSync(remote.log)).toBe(false);
+      }
+    } finally { await client.close(); }
+  });
+
+  it.each([
+    ["preview", "--worktre", "--worktree"],
+    ["apply", "--plan-toke", "--plan-token"],
+    ["apply", "--expected-sequenc", "--expected-sequence"],
+    ["status", "--operation-i", "--operation-id"],
+  ])("suggests only spawn %s options for %s without prompt advice", (action, typo, suggestion) => {
+    const root = temporaryRoot();
+    const remote = installRunRemoteFixture(root);
+    const result = runCli(root, ["spawn", action, typo, "value", "--backend", "remote-a", "--json"],
+      { DURE_AGENT_SPAWN_LOG: remote.log, PATH: `${remote.bin}:${process.env.PATH}` });
+    expect(result).toMatchObject({ status: 2, stdout: "", stderr: `Unknown flag ${typo}. Did you mean ${suggestion}?\n` });
+    expect(existsSync(remote.log)).toBe(false);
+  });
+
+  it("refuses unknown flags before spawn can reuse an agent", async () => {
+    const root = temporaryRoot();
+    const client = await installClientControlFixture(root);
+    try {
+      const result = await runCliAsync(root, ["spawn", "--reuse-session", "-p", "dure", "--name", "worker",
+        "-a", "codex", "--window-label", "main", "--dry-run", "fix it"]);
+      expect(result.status).toBe(2);
+      expect(result.stderr).toContain("Unknown flag --dry-run");
+      expect(client.requests).toEqual([]);
+    } finally { await client.close(); }
+  });
+
+  it.each(["run", "spawn"])("keeps %s prompt text separate from options and their values", (command) => {
     const root = temporaryRoot();
     const remote = installRunRemoteFixture(root);
     const environment = { DURE_AGENT_SPAWN_LOG: remote.log, PATH: `${remote.bin}:${process.env.PATH}` };
@@ -2299,13 +2375,32 @@ describe("dure run and spawn CLI", () => {
       expect(result.stderr).toBe("--json came after the message; put options before the message or before --\n");
       expect(existsSync(remote.log)).toBe(false);
     }
+    for (const flag of ["--worktree", "--help", "-p"]) {
+      const result = runCli(root, [command, "--", "fix it", flag, "x"], environment);
+      expect(result.status).toBe(2);
+      expect(result.stderr).toContain(`${flag} came after the message`);
+      expect(existsSync(remote.log)).toBe(false);
+    }
     for (const [args, text] of [
       [["use --json here"], "use --json here"],
       [["hello", "--name", "after-text", "--json"], "hello"],
       [["--", "-dash", "--unknown"], "-dash --unknown"],
+      [["--", "--worktree", "x"], "--worktree x"],
+      [["--", "hello", "--name=Fix phone"], "hello --name=Fix phone"],
+      [["--", "--dry-run", "--worktre", "--word=value", "-x"], "--dry-run --worktre --word=value -x"],
+      [["--", "preview", "--unknown"], "preview --unknown"],
+      [["--dry-run is a flag"], "--dry-run is a flag"],
+      [["--dry-run=false should be the default"], "--dry-run=false should be the default"],
+      [["-DFOO=1 is needed\nfix it"], "-DFOO=1 is needed\nfix it"],
+      [["explain --worktre here"], "explain --worktre here"],
+      [["-5"], "-5"],
+      [["-"], "--dry-run"],
+      command === "spawn"
+        ? [["-a", "codex", "--no-worktree", "--prompt", "--dry-run"], "--dry-run"]
+        : [["--worktree", "worker", "--setup-command", "--dry-run", "fix it"], "fix it"],
     ]) {
       const result = runCli(root, [command, "--project", "dure", "--provider", "codex", "--backend", "remote-a",
-        "--json", ...args], environment);
+        "--json", ...args], environment, root, "--dry-run");
       expect(result.status, result.stderr).toBe(0);
       const requests = JSON.parse(readFileSync(remote.log, "utf8"));
       const submissions = requests.filter(({ request }) => command === "run"
@@ -2745,8 +2840,8 @@ describe("dure run and spawn CLI", () => {
         ...extra,
         ...(action === "apply" ? ["--plan-token", `sha256:${"b".repeat(64)}`, "--expected-sequence", "1"] : []),
       ]);
-      expect(result.status).not.toBe(0);
-      expect(result.stderr).toContain("Usage: dure spawn preview");
+      expect(result.status).toBe(2);
+      expect(result.stderr).toBe(`Unknown flag ${extra[0]}.\n`);
     }
   });
 
@@ -2761,8 +2856,8 @@ describe("dure run and spawn CLI", () => {
       "work",
       ...(action === "apply" ? ["--plan-token", `sha256:${"b".repeat(64)}`, "--expected-sequence", "1"] : []),
     ]);
-    expect(result.status).not.toBe(0);
-    expect(result.stderr).toContain("Usage: dure spawn preview");
+    expect(result.status).toBe(2);
+    expect(result.stderr).toBe("Unknown flag --account.\n");
   });
 
   it("runs one note through start and apply without app-owned state", () => {
@@ -3268,8 +3363,9 @@ describe("dure run and spawn CLI", () => {
       ["spawn", "--reuse", "--project", "dure", "--name", "codex-1", "--model", "gpt-6-sol"],
     ]) {
       const result = runCli(root, args, env);
-      expect(result.status, args.join(" ")).not.toBe(0);
-      expect(result.stderr).toMatch(/Usage: dure spawn preview|dure run — backend-owned Run/);
+      const planned = args[1] === "status" || args[1] === "apply";
+      expect(result.status, args.join(" ")).toBe(planned ? 2 : 1);
+      expect(result.stderr).toContain(planned ? `Unknown flag ${args.at(-2)}.` : "dure run — backend-owned Run");
     }
     expect(existsSync(remote.log)).toBe(false);
   });
@@ -3283,8 +3379,9 @@ describe("dure run and spawn CLI", () => {
       ["spawn", "--reuse", "--project", "dure", "--name", "codex-1", "--send-delivery", "inbox"],
     ]) {
       const result = runCli(root, args);
-      expect(result.status, args.join(" ")).not.toBe(0);
-      expect(result.stderr).toMatch(/Usage: dure spawn preview|dure run — backend-owned Run/);
+      const reuse = args[1] === "--reuse";
+      expect(result.status, args.join(" ")).toBe(reuse ? 1 : 2);
+      expect(result.stderr).toContain(reuse ? "dure run — backend-owned Run" : "Unknown flag --send-delivery.");
     }
   });
 
@@ -3500,6 +3597,10 @@ describe("dure run and spawn CLI", () => {
 
     const result = runCli(root, ["run", "--help"]);
 
+    for (const flag of ["--help", "-h"]) {
+      const help = runCli(root, ["run", "--dry-run", flag]);
+      expect(help).toMatchObject({ status: 0, stdout: result.stdout, stderr: "" });
+    }
     expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);
     expect(result.stdout).toContain("dure run");
     expect(result.stdout).toContain("--space");
@@ -3507,6 +3608,7 @@ describe("dure run and spawn CLI", () => {
     expect(result.stdout).toContain("--deadline-ms");
     expect(result.stdout).toContain("15 seconds");
     expect(result.stdout).toContain("profile's deadlineMs (10 seconds by default) still caps the launch");
+    expect(result.stdout).toContain("Unknown flags");
     expect(existsSync(join(root, "backend-profiles.json"))).toBe(false);
     expect(existsSync(join(root, "backend"))).toBe(false);
   });
@@ -4066,8 +4168,8 @@ describe("dure run and spawn CLI", () => {
     const root = temporaryRoot();
     const result = runCli(root, ["run", "--reuse", prompt]);
 
-    expect(result.status).toBe(1);
-    expect(result.stderr).toContain("dure run");
+    expect(result.status).toBe(2);
+    expect(result.stderr).toContain("Unknown flag --reuse.");
     expect(existsSync(join(root, "backend"))).toBe(false);
   });
 

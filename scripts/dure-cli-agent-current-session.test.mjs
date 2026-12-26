@@ -51,7 +51,7 @@ describe("an Agent's current Session after a restart or account switch", () => {
     const f = movedAgent();
     await expect(currentAgentSessionSuccessor({ ...f, agent: { ...f.agent,
       runtimeBinding: { ...f.agent.runtimeBinding, sessionId: "runtime-native-successor" } } }))
-      .resolves.toEqual({ observation: f.runtime, backendProfileId: "local" });
+      .resolves.toEqual({ observation: f.runtime, backendProfileId: "local", backend: await f.resolveBackend() });
   });
 
   it("reports a backend it could not read apart from one that names no successor", async () => {

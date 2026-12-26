@@ -30,7 +30,11 @@ import {
   movingPanels,
 } from "@/lib/workspace/dock/dockRegistry";
 import { requestDesktopPrewarm } from "@/lib/workspace/desktop/desktopPrewarm";
-import { thisWindowShows } from "@/lib/workspace/window/spaceWindow";
+import {
+  requestSpaceWindow,
+  type SpaceWindowAction,
+  thisWindowShows,
+} from "@/lib/workspace/window/spaceWindow";
 import { tellPaneMoveFailed } from "@/lib/workspace/pane/paneMoveFailureNotice";
 import { enqueuePaneMove } from "@/lib/workspace/pane/paneMoveQueue";
 import {
@@ -595,19 +599,24 @@ export function openRunAgentPanel(
  *  show the result, so the switch is part of it (as in navigateToPanel). It
  *  gives up quietly when nothing is mounted within about five seconds, as
  *  when the Space was removed. A Space that only another window shows
- *  (`thisWindowShows`) is not acted on here: the switch asks for its window
- *  instead, which a window that lists Spaces answers. */
+ *  (`thisWindowShows`) is not acted on here, not even on a copy of it that a
+ *  pane lookup left mounted in this window: its own window comes forward and
+ *  does `elsewhere`, which says the same action as data. A caller that gives
+ *  none only brings that window forward. */
 export function withDesktopDockview(
   desktopId: string,
   action: (api: DockviewApi) => void,
+  elsewhere?: SpaceWindowAction,
 ): void {
   // A removed Space never becomes the active one (it can be removed while a
   // dialog is open).
   const space = useStore.getState().spaces.find((desktop) => desktop.id === desktopId);
   if (!space) return;
+  if (!thisWindowShows(space)) {
+    requestSpaceWindow(desktopId, elsewhere);
+    return;
+  }
   useStore.getState().setActiveSpace(desktopId, "reveal");
-  // Not even on a copy of it that a pane lookup left mounted in this window.
-  if (!thisWindowShows(space)) return;
   const run = (attempt: number) => {
     const api = registry.get(desktopId);
     if (api) {
@@ -620,7 +629,10 @@ export function withDesktopDockview(
   run(0);
 }
 
-/** 데스크탑을 활성화하고 마운트를 기다렸다가 에이전트 pane을 연다. */
+/** Opens an agent's pane on a Space, wherever that Space is shown. */
 export function openAgentPanelOnDesktop(desktopId: string, agent: Agent): void {
-  withDesktopDockview(desktopId, () => openAgentPanel(desktopId, agent));
+  withDesktopDockview(desktopId, () => openAgentPanel(desktopId, agent), {
+    kind: "open-agent",
+    agentId: agent.id,
+  });
 }

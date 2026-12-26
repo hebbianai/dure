@@ -106,11 +106,9 @@ export function QuickCommandDialog({
 															: "workspace.quickCommands.moveDown",
 														{ label: command.label },
 													)}
-													aria-disabled={atBoundary}
-													className="aria-disabled:opacity-40 aria-disabled:hover:bg-transparent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
-													onClick={() => {
-														if (!atBoundary) onMove(command.id, direction);
-													}}
+													disabled={atBoundary}
+													className="focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+													onClick={() => onMove(command.id, direction)}
 												>
 													<Icon />
 												</IconButton>

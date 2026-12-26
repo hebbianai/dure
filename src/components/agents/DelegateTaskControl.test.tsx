@@ -10,6 +10,7 @@ import {
 	waitFor,
 } from "@testing-library/react";
 import { Profiler } from "react";
+import { focusByKeyboard } from "@/test/keyboardFocus";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DelegateTaskControl } from "@/components/agents/DelegateTaskControl";
 import { requestDelegateTaskDialog } from "@/lib/workspace/pane/paneMenuSignals";
@@ -210,8 +211,9 @@ describe("DelegateTaskControl", () => {
 		mocks.resolveWorkflowAction.mockReturnValue(undefined);
 		render(<DelegateTaskControl agent={agent} desktopId="desktop-1" />);
 		const button = screen.getByRole("button", { name: "작업 위임" });
-		expect(button.hasAttribute("disabled")).toBe(true);
-		expect(button.getAttribute("title")).toBe(
+		expect(button.getAttribute("aria-disabled")).toBe("true");
+		focusByKeyboard(button);
+		expect(screen.getByRole("tooltip").textContent).toBe(
 			"작업 위임 확장을 찾지 못했습니다.",
 		);
 	});
@@ -232,8 +234,8 @@ describe("DelegateTaskControl", () => {
 		expect(
 			screen
 				.getByRole("button", { name: "작업 위임" })
-				.hasAttribute("disabled"),
-		).toBe(true);
+				.getAttribute("aria-disabled"),
+		).toBe("true");
 	});
 
 	it("keeps nested delegation disabled on a delegated worker", () => {
@@ -254,7 +256,7 @@ describe("DelegateTaskControl", () => {
 		expect(
 			screen
 				.getByRole("button", { name: "작업 위임" })
-				.hasAttribute("disabled"),
-		).toBe(true);
+				.getAttribute("aria-disabled"),
+		).toBe("true");
 	});
 });

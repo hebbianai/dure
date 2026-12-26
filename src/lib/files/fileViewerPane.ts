@@ -5,6 +5,7 @@ import {
 	type FileTarget,
 } from "@/lib/files/fileTarget";
 import type { DockviewApi } from "dockview-react";
+import { withDesktopDockview } from "@/lib/workspace/dock";
 import {
 	dockviewRegistry as registry,
 	registeredDesktopIdFor,
@@ -103,6 +104,21 @@ export function restoreHiddenFilePaneOn(
 	restorePanePreservingLayout(api, pane.id);
 	recordFileOpen(record.file);
 	return pane;
+}
+
+/** Restores a hidden file pane on its Space, wherever that Space is shown. */
+export function restoreHiddenFilePaneOnDesktop(
+	desktopId: string,
+	panelId: string,
+	record: HiddenFilePaneRecord,
+): void {
+	withDesktopDockview(
+		desktopId,
+		(api) => {
+			restoreHiddenFilePaneOn(api, panelId, record);
+		},
+		{ kind: "restore-file-pane", panelId },
+	);
 }
 
 export function openFileViewerOn(

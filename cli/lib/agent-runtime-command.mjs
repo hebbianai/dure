@@ -138,6 +138,8 @@ const PROVIDER_MOVE_CAPABILITY = "agent_runtime.transition.provider_move.v1";
 export const KEEP_CURRENT_LOGIN_CAPABILITY = "agent_runtime.transition.keep_current_login.v1";
 /** The backend starts a hibernated runtime again once its stop is recorded. */
 const WAKE_AFTER_STOP_CAPABILITY = "agent_runtime.hibernate.wake_after_stop.v1";
+/** Backends that wake a resting terminal agent for a message (#3928). */
+export const WAKE_MESSAGE_CAPABILITY = "agent_runtime.wake.message.v1";
 
 /** Whether a hibernate may ask the backend to start the runtime again after
  * its stop: the profile declares it, so the request may require it, and the
@@ -221,6 +223,8 @@ export async function collectAgentRuntimeCommand({
   credentialGeneration,
   onlyIfEnded = false,
   wakeAfterStop = false,
+  // What a sender wakes a resting terminal agent for (wakeAgentRuntime).
+  message,
   requestBackend = performBackendProfileRequest,
   observeNativeTarget,
 }) {
@@ -244,7 +248,7 @@ export async function collectAgentRuntimeCommand({
     ? agentRuntimeHibernateBody({ agentId, expectedSourceRevision: expectedRevision, wakeAfterStop })
     : action === "wake"
       ? agentRuntimeWakeBody({ agentId, operationId, expectedJournalRevision: expectedRevision,
-          expectedProviderConversationRef: conversationId })
+          expectedProviderConversationRef: conversationId, message })
       : undefined;
   if (
     (!idle && !agentId) ||
@@ -307,7 +311,8 @@ export async function collectAgentRuntimeCommand({
         requiredCapabilities: [operation, ...(onlyIfEnded ? [ONLY_IF_ENDED_CAPABILITY] : []),
           ...(provider === undefined ? [] : [PROVIDER_MOVE_CAPABILITY]),
           ...(stay ? [KEEP_CURRENT_LOGIN_CAPABILITY] : []),
-          ...(wakeAfterStop ? [WAKE_AFTER_STOP_CAPABILITY] : [])],
+          ...(wakeAfterStop ? [WAKE_AFTER_STOP_CAPABILITY] : []),
+          ...(message === undefined ? [] : [WAKE_MESSAGE_CAPABILITY])],
         body: action === "switch"
           ? agentRuntimeTransitionBody({
               agentId,
@@ -444,14 +449,17 @@ export const runtimeWakeArgs = (agentId, { operationId, expectedJournalRevision 
  * (wakeManagedRuntime). Resolves to the stable runtime the backend resumed;
  * rejects with the backend's refusal, or with
  * ManagedRuntimeRecoveryIncompleteError when the runtime it answered with is
- * not stable. */
+ * not stable. With `message`, the backend wakes a terminal agent for it:
+ * `{ kind: "given", title, text }`, which it gives the agent, or
+ * `{ kind: "follows" }`, which the sender opens in the Session it answers
+ * with. An agent another message woke from the same stop is no refusal then. */
 export function wakeAgentRuntime({
-  agentId, operationId, expectedJournalRevision, requestId, backend, requestBackend,
+  agentId, operationId, expectedJournalRevision, message, requestId, backend, requestBackend,
 }) {
   return wakeManagedRuntime({ state: "dormant" }, {
     wake: async () => {
       const report = await collectAgentRuntimeCommand({
-        args: ["wake", agentId], operationId, expectedRevision: expectedJournalRevision, requestId,
+        args: ["wake", agentId], operationId, expectedRevision: expectedJournalRevision, message, requestId,
         resolveBackend: async () => backend, requestBackend,
       });
       if (!report.ok) throw report.error;

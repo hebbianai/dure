@@ -120,22 +120,17 @@ export function AgentProjectMove({
 	const toRun = attempted ? undefined : error?.commands;
 	return (
 		<>
-			{/* A refused entry stays focusable, so the keyboard reaches its
-			    reason too and asks again. */}
 			<Button
 				variant="ghost"
 				size="icon-xs"
-				className="aria-disabled:opacity-50 aria-disabled:hover:bg-transparent dark:aria-disabled:hover:bg-transparent"
 				title={
 					(disabled ? disabledTitle : reason) ?? t("agents.projectMove.title")
 				}
 				aria-label={t("agents.projectMove.title")}
-				aria-disabled={reason ? true : undefined}
-				disabled={disabled || busy}
+				disabled={disabled || busy || !!reason}
 				onPointerEnter={() => void askRefusal()}
 				onFocus={() => void askRefusal()}
 				onClick={() => {
-					if (reason) return;
 					setOpen(true);
 					if (!attempted) {
 						setPlan(undefined);

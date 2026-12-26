@@ -1,9 +1,8 @@
 // Hidden rows restore an exact view; dragging a file remains document-open intent.
 import { EyeOff } from "lucide-react";
 import { FileGlyph } from "@/components/sidebar/FileGlyph";
-import { withDesktopDockview } from "@/lib/workspace/dock";
 import { pathParentName } from "@/lib/files/paths";
-import { restoreHiddenFilePaneOn } from "@/lib/files/fileViewerPane";
+import { restoreHiddenFilePaneOnDesktop } from "@/lib/files/fileViewerPane";
 import { useHiddenFilePanes } from "@/lib/workspace/pane/hiddenFilePanesStore";
 import { encodeDureDragPayload } from "@/lib/platform/productDragPayload";
 
@@ -38,9 +37,7 @@ export function HiddenFilePaneRows({ desktopId }: { desktopId: string }) {
 							// 선다. 8px이면 바로 위 행보다 4px 안쪽으로 밀려 보인다.
 							className="flex min-w-0 flex-1 items-center gap-1.5 rounded-md px-3 py-1.5 text-left opacity-60 focus-visible:outline-none focus-visible:inset-ring-1 focus-visible:inset-ring-ring"
 							onClick={() =>
-								withDesktopDockview(desktopId, (api) => {
-									restoreHiddenFilePaneOn(api, panelId, record);
-								})
+								restoreHiddenFilePaneOnDesktop(desktopId, panelId, record)
 							}
 						>
 							<EyeOff className="size-3 shrink-0 text-muted-foreground" />

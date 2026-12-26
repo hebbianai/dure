@@ -245,12 +245,16 @@ export function QuickMessageBox({
 	// Nor do they stay with nothing, as where what had the focus went away:
 	// once the window is given the focus, or a key is pressed, with no
 	// element holding it, the field or the search takes it. The key's letter
-	// goes there; an Enter or a Tab does nothing, pressed on nothing.
+	// goes there; an Enter or a Tab does nothing, pressed on nothing. A
+	// disabled button that says why keeps a press's focus but takes no letters,
+	// so those go to the field too; Tab still leaves it.
 	useEffect(() => {
 		const onFocus = () => {
 			if (document.activeElement === null || document.activeElement === document.body) takeKeys();
 		};
 		const onKeyDown = (event: KeyboardEvent) => {
+			const letter = event.key.length === 1 && event.key !== " " && !event.metaKey && !event.ctrlKey && !event.altKey;
+			if (letter && event.target instanceof Element && event.target.matches('button[aria-disabled="true"]')) return takeKeys();
 			if (event.target !== document.body && event.target !== document.documentElement) return;
 			takeKeys();
 			if (event.key === "Enter" || event.key === "Tab") event.preventDefault();

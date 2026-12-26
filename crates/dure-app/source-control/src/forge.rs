@@ -415,22 +415,13 @@ mod tests {
     mod stand_in {
         use super::*;
 
-        /// A stand-in `gh` written by a short-lived writer process, so no
-        /// thread of this test binary ever holds the file open for writing
-        /// when another thread's child execs it (`ETXTBSY` on Linux).
+        /// A stand-in `gh`.
         fn stand_in(directory: &Path, script: &str) -> Forge {
             let path = directory.join("gh");
-            let status = std::process::Command::new("/bin/sh")
-                .args([
-                    "-c",
-                    r#"printf '%s' "$1" > "$2" && chmod 700 "$2""#,
-                    "writer",
-                ])
-                .arg(format!("#!/bin/sh\n{script}\n"))
-                .arg(&path)
-                .status()
-                .unwrap();
-            assert!(status.success());
+            crate::fixture_executable::write_fixture_executable(
+                &path,
+                format!("#!/bin/sh\n{script}\n"),
+            );
             Forge::at(path)
         }
 

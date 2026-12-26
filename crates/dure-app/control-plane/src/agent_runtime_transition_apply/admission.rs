@@ -569,6 +569,7 @@ pub(super) async fn load_or_admit_with_activation(
                         &body.source_stop_policy,
                         goes_over_now,
                         &source,
+                        provider_conversation_ref.as_option(),
                     )
                     .await
                     {
