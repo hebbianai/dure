@@ -6,6 +6,7 @@ import {
 	observedProviderCatalog,
 	observedProviderExit,
 	observedSessionInit,
+	observedTurnCompleted,
 	observedTurnSettings,
 } from "@/lib/agents/chat/observedRuntimeFacts";
 
@@ -13,7 +14,7 @@ describe("observedProviderExit", () => {
 	const lifecycle = (
 		itemId: string,
 		sequence: number,
-		state: "session_ready" | "session_exited" | "turn_failed",
+		state: import("./agentConversationTypes").AgentTimelineLifecycleStateV1,
 		detail: string | null = null,
 	): AgentTimelinePageV1["rows"][number] => ({
 		cursor: { epoch: "timeline-1", sequence },
@@ -25,6 +26,43 @@ describe("observedProviderExit", () => {
 			createdAtMs: sequence,
 			body: { type: "lifecycle", state, detail },
 		},
+	});
+
+	it("distinguishes a completed turn from an earlier success before an interruption or lost contact", () => {
+		const completed = lifecycle("done", 1, "turn_completed");
+		const snapshot = page([completed]);
+		expect(observedTurnCompleted(snapshot)).toBe(true);
+		snapshot.place = { kind: "cloud" };
+		snapshot.binding.providerId = "codex";
+		expect(observedTurnCompleted(snapshot)).toBe(true);
+		for (const state of ["turn_failed", "turn_canceled", "turn_started"] as const) {
+			expect(observedTurnCompleted(page([completed, lifecycle("next", 2, state)]))).toBe(false);
+		}
+		const ready = lifecycle("ready", 3, "session_ready");
+		const exit = lifecycle("exit", 2, "session_exited");
+		expect(observedTurnCompleted(page([completed, exit, ready]))).toBe(true);
+		expect(observedTurnCompleted(page([completed, lifecycle("cut", 2, "turn_started"), ready]))).toBe(false);
+		const lost = lifecycle("lost", 2, "session_exited", JSON.stringify({
+			kind: "codex_cloud_contact_lost", reason: "offline", cause: "timeout",
+		}));
+		expect(observedTurnCompleted({ ...snapshot, rows: [completed, lost, ready] })).toBe(false);
+		expect(observedTurnCompleted({ ...snapshot, activeTurn: { turnId: "next", clientMessageId: "msg" } })).toBe(false);
+		expect(observedTurnCompleted({ ...snapshot, queuedInputs: {
+			interactionSessionId: "interaction-1", inputs: [{ clientMessageId: "msg", sequence: 1, preview: "Go" }], nextAfter: null,
+		} })).toBe(false);
+		expect(observedTurnCompleted(page([]))).toBe(false);
+	});
+
+	it("keeps a background command until its own tool call ends, even after a turn completes", () => {
+		const command = (toolCallId: string, state: "running" | "completed", seq: number) => {
+			const row = lifecycle(`tool-${seq}`, seq, "turn_started");
+			row.item.body = { type: "tool", toolCallId, state, name: "commandExecution", input: null, output: null };
+			return row;
+		};
+		const rows = [command("build", "running", 1), lifecycle("done", 2, "turn_completed"),
+			command("other", "completed", 3)];
+		expect(observedTurnCompleted(page(rows))).toBeUndefined();
+		expect(observedTurnCompleted(page([...rows, command("build", "completed", 4)]))).toBe(true);
 	});
 
 	it("reports the exit when it is the newest session row, with how it ended", () => {

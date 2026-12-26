@@ -12,6 +12,12 @@
 import { createRoot } from "react-dom/client";
 import { QuickDispatchNotices } from "@/components/agents/quickDispatch/QuickDispatchNotices";
 import { WorkConversationList } from "@/components/work/WorkConversationList";
+import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
+import { serveAgentChatFixtureForQa } from "@/lib/agents/chat/agentChatSessionRuntime";
+import { publishConversationPlace } from "@/lib/agents/chat/conversationPresentationState";
+import type { DureAgentConversationClient } from "@/lib/ipc/dureAgentConversation";
+import { directConversations } from "@/lib/team/direct/appDirectConversations";
+import { agentFixture } from "@/test/agentFixtures";
 import { quickDispatchFailureMessage } from "@/lib/agents/quickDispatch/quickDispatchFailure";
 import {
 	beginQuickDispatchIntent,
@@ -130,6 +136,51 @@ useStore.setState({
 		: {}),
 });
 await SCENES[scene]?.();
+
+if (scene === "list") {
+	const id = "cloud-release";
+	const atMs = minutesAgo(1500);
+	const agent = agentFixture({
+		id, name: id, displayName: "Codex Cloud", projectId: "app", worktreePath: "",
+		interactionProfile: { schemaVersion: 1, kind: "structured_protocol", backendProfileId: "local", interactionSessionId: id },
+	});
+	useStore.setState({
+		agents: [...useStore.getState().agents, agent],
+		structuredAgentRuntimeTiers: { local: { [id]: {
+			agentId: id, interactionSessionId: id, lifecycle: "running", activity: "waiting",
+			attention: "none", timelineEpoch: id, turnCompletedSequence: "2",
+		} } },
+	});
+	useAgentAttention.setState({ displayStates: { [id]: "waiting" } });
+	publishConversationPlace(id, "cloud");
+	const state = {
+		rows: [{
+			key: "local dm", source: { profile: "local" }, conversation: "dm", kind: "dm",
+			with: [{ principal: id, kind: "agent", agentId: id, name: agent.name }],
+			newest: { seq: 1, atMs, author: id, text: "The release notes are ready.", files: 0 },
+			unread: 0, lastReadSeq: 1, notSent: false,
+		}],
+		sources: [{ profile: "local", state: "ready", notSent: [] }], unread: 0, asking: 0, more: false,
+	};
+	Object.assign(directConversations(), { getState: () => state, watch: () => () => {} });
+	const url = new URL(location.href);
+	url.searchParams.set("qaChatLargeWindow", "work-list");
+	history.replaceState(null, "", url);
+	serveAgentChatFixtureForQa({
+		read: async () => ({ read: { type: "page", page: {
+			binding: { agentId: id, interactionSessionId: id, timelineEpoch: id, providerId: "codex" },
+			place: { kind: "cloud" }, activeTurn: null, pendingRequests: [], latestFailure: null,
+			rows: [{ item: { body: { type: "lifecycle", state: "turn_completed" } } }],
+		} } }),
+	} as DureAgentConversationClient);
+	const expand = new MutationObserver(() => {
+		const toggle = document.querySelector<HTMLButtonElement>('[data-slot="work-finished-band"] button[aria-expanded="false"]');
+		if (!toggle) return;
+		expand.disconnect();
+		toggle.click();
+	});
+	expand.observe(document.body, { childList: true, subtree: true });
+}
 
 const container = document.getElementById("root");
 if (container) {
