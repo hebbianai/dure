@@ -153,10 +153,12 @@ impl TerminalStart {
     }
 
     async fn pass(&self) -> crate::phone_hub::personal_route::Passed {
+        self.pass_with(&mut Route::default()).await
+    }
+
+    async fn pass_with(&self, route: &mut Route) -> crate::phone_hub::personal_route::Passed {
         let opened = personal_ops::opened_at_home(&self.state).await;
-        pass(&self.state, &opened, &mut Route::default(), &Runtimes)
-            .await
-            .unwrap()
+        pass(&self.state, &opened, route, &Runtimes).await.unwrap()
     }
 
     async fn restart(&mut self) {
@@ -277,6 +279,44 @@ async fn a_held_launch_wakes_the_route_that_already_checked_the_note() {
     let sent = start(&state, request).await.unwrap();
     assert_eq!(sent["receipt"]["state"], "prompt_delivery_uncertain");
     assert!(wake.notified().now_or_never().is_some());
+}
+
+#[tokio::test]
+async fn a_held_launch_returns_its_receipt_when_hosting_stops_during_delivery() {
+    struct StopHosting(Weak<ServiceState>);
+
+    impl WorkflowPromptDeliverer for StopHosting {
+        fn deliver(&self, _: WorkflowPromptDeliveryRequestV1) -> WorkflowPromptDeliveryFutureV1 {
+            let state = self.0.upgrade().unwrap();
+            Box::pin(async move {
+                state.phone_hub.shutdown().await;
+                Err(WorkflowPromptDeliveryFailureV1::new(
+                    workflow_launch::WORKFLOW_PROMPT_HELD_FOR_START,
+                    true,
+                )
+                .unwrap())
+            })
+        }
+    }
+
+    let (_root, mut state, _, _) = backend().await;
+    state.agent_providers = Arc::new(provider_extension::test_bundled_provider_registry(
+        "claude", "/bin/sh", false,
+    ));
+    let state = Arc::new_cyclic(|weak| {
+        state.workflow_prompt_deliverer = Arc::new(StopHosting(weak.clone()));
+        state
+    });
+    let mut request = note("host-stopped", json!({"kind":"no_project"}));
+    request["providerId"] = json!("claude");
+    let result = start(&state, request).await;
+    let run = recorded(&state, "host-stopped").await;
+    assert_eq!(
+        run.state,
+        dure_app::AgentSpawnJournalStateV1::PromptDeliveryUncertain
+    );
+    assert!(state.phone_hub.personal_route_wake().await.is_err());
+    assert_eq!(result.unwrap()["receipt"], json!(run));
 }
 
 #[tokio::test]
@@ -416,7 +456,49 @@ async fn a_page_and_feed_hide_a_taken_prompt_without_settling_it() {
     assert!(start.posted().await.get("notDelivered").is_none());
     assert_eq!(start.delivery().await, DeliveryState::Held);
     start.pass().await;
-    assert_eq!(start.delivery().await, DeliveryState::Held);
+    assert_eq!(start.delivery().await, DeliveryState::Taken);
+    // /clear removes the proof before the next pass.
+    start.history(&[]);
+    start.pass().await;
+    let page = start.page().await;
+    assert_eq!(page.len(), 1);
+    assert!(page[0].get("notDelivered").is_none());
+    assert!(start.posted().await.get("notDelivered").is_none());
+    assert_eq!(start.delivery().await, DeliveryState::Taken);
+}
+
+#[tokio::test]
+async fn a_held_turn_finished_just_before_stop_answers_from_the_closed_runtime() {
+    let start = TerminalStart::held().await;
+    let run = recorded(&start.state, "terminal-start").await;
+    let agent = &run.plan.agent_id;
+    let authority = start
+        .state
+        .store
+        .agent_checkpoint_binding_authority(agent)
+        .await
+        .unwrap()
+        .unwrap();
+    start
+        .state
+        .store
+        .converge_agent_checkpoint_provider_conversation(&authority, "first-conversation")
+        .await
+        .unwrap();
+    start.turns(&[("Write release notes", Some("Done"))]);
+    start.report("waiting", "none", 1);
+    crate::workflow_tests::agent_stake_tests::stop_and_keep(&start.state, agent).await;
+    let completed = crate::agent_final_response::turn::read(&start.state, agent)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(completed.response.as_deref(), Some("Done"));
+    start.pass().await;
+    start.pass().await;
+    assert_eq!(start.delivery().await, DeliveryState::Taken);
+    let page = start.page().await;
+    assert_eq!(page.len(), 2);
+    assert_eq!(page[1]["body"], "Done");
 }
 
 #[tokio::test]
@@ -442,32 +524,74 @@ async fn a_stopped_or_chat_agent_has_no_terminal_wait_or_late_handoff() {
 
 #[tokio::test]
 async fn a_new_process_on_the_same_conversation_can_finish_the_held_note() {
-    let mut start = TerminalStart::held().await;
-    let run = recorded(&start.state, "terminal-start").await;
-    let mut next = start
-        .state
-        .store
-        .agent_checkpoint_binding_authority(&run.plan.agent_id)
-        .await
-        .unwrap()
+    use crate::agent_change_feed::AgentChangeEvent;
+    use crate::phone_hub::personal_route::{AgentTurns, TurnReader};
+
+    for proof_before_exit in [false, true] {
+        let mut start = TerminalStart::held().await;
+        let run = recorded(&start.state, "terminal-start").await;
+        let mut route = Route::default();
+        start.report("working", "none", 0);
+        start.pass_with(&mut route).await;
+        start.history(&["Write release notes"]);
+        if proof_before_exit {
+            start.pass_with(&mut route).await;
+        }
+        // The exited terminal can no longer say which conversation it ran.
+        let mut exited = ready_hmux_session_json(&start.session, "first-conversation", None, None);
+        exited["lifecycle"] = json!("exited");
+        exited["health"] = json!("exited");
+        exited["providerConversationIdentity"] = Value::Null;
+        fs::write(
+            start
+                .state
+                .hmux_identity
+                .discovery_root
+                .join("current-session.json"),
+            exited.to_string(),
+        )
         .unwrap();
-    next.binding.binding_generation += 1;
-    next.terminal_epoch = "replacement".into();
-    start
-        .session
-        .terminal_epoch
-        .clone_from(&next.terminal_epoch);
-    start
-        .state
-        .store
-        .upsert_agent_checkpoint_binding_authority(&next)
-        .await
-        .unwrap();
-    start.report("waiting", "none", 1);
-    start.turns(&[("Write release notes", Some("Done"))]);
-    start.pass().await;
-    assert_eq!(start.delivery().await, DeliveryState::Taken);
-    assert_eq!(start.page().await[1]["body"], "Done");
+        assert!(matches!(
+            Runtimes.read(&start.state, &run.plan.agent_id).await,
+            AgentTurns::Ended
+        ));
+        assert!(!start.pass_with(&mut route).await.waiting);
+        let expected = if proof_before_exit {
+            DeliveryState::Taken
+        } else {
+            DeliveryState::Held
+        };
+        assert_eq!(start.delivery().await, expected);
+        let mut next = start
+            .state
+            .store
+            .agent_checkpoint_binding_authority(&run.plan.agent_id)
+            .await
+            .unwrap()
+            .unwrap();
+        next.binding.binding_generation += 1;
+        next.terminal_epoch = "replacement".into();
+        start
+            .session
+            .terminal_epoch
+            .clone_from(&next.terminal_epoch);
+        start
+            .state
+            .store
+            .upsert_agent_checkpoint_binding_authority(&next)
+            .await
+            .unwrap();
+        start.report("waiting", "none", 1);
+        start.turns(&[("Write release notes", Some("Done"))]);
+        let changed = AgentChangeEvent::Changed(vec![run.plan.agent_id]);
+        let resumed = route.runtime_changed(&changed);
+        start.pass_with(&mut route).await;
+        start.pass_with(&mut route).await;
+        assert_eq!(start.delivery().await, DeliveryState::Taken);
+        assert!(resumed);
+        assert_eq!(start.page().await.len(), 2);
+        assert_eq!(start.page().await[1]["body"], "Done");
+    }
 }
 
 #[tokio::test]
@@ -759,17 +883,47 @@ async fn only_the_agents_own_history_confirms_an_uncertain_prompt_write() {
     assert_eq!(start.delivery().await, DeliveryState::Taken);
 }
 
+const MODEL: &str = "<command-name>/model</command-name>\n<command-message>model</command-message>\n<command-args></command-args>";
+
+async fn first_answer_after(inputs: &[&str]) {
+    for start in [
+        terminal_start(DeliveryOutcome::Succeed).await,
+        TerminalStart::held().await,
+    ] {
+        let mut turn = vec![("Write release notes", None)];
+        turn.extend(inputs.iter().map(|input| (*input, None)));
+        turn.last_mut().unwrap().1 = Some("Done");
+        start.turns(&turn);
+        start.report("waiting", "none", 1);
+        start.pass().await;
+        start.pass().await;
+        let page = start.page().await;
+        assert_eq!(page.len(), 2, "launch: {}", start.sent["receipt"]["state"]);
+        assert_eq!(page[1]["body"], "Done");
+        assert_eq!(start.delivery().await, DeliveryState::Taken);
+    }
+}
+
+#[tokio::test]
+async fn a_local_command_during_the_first_turn_keeps_its_answer() {
+    first_answer_after(&[MODEL]).await;
+}
+
+#[tokio::test]
+async fn continuing_an_interrupted_first_turn_keeps_its_answer() {
+    first_answer_after(&["[Request interrupted by user]", "continue"]).await;
+}
+
 #[tokio::test]
 async fn a_command_that_starts_no_turn_is_not_the_first_prompt() {
     let start = TerminalStart::held().await;
     start.report("waiting", "none", 1);
-    let command = "<command-name>/model</command-name>\n<command-message>model</command-message>\n<command-args></command-args>";
-    start.history(&[command]);
+    start.history(&[MODEL]);
     assert_eq!(
         start.page().await[0]["notDelivered"][0]["limit"],
         "delivery.waiting"
     );
-    start.turns(&[(command, None), ("Write release notes", Some("Done"))]);
+    start.turns(&[(MODEL, None), ("Write release notes", Some("Done"))]);
     assert!(start.page().await[0].get("notDelivered").is_none());
     start.pass().await;
     assert_eq!(start.delivery().await, DeliveryState::Taken);
@@ -942,7 +1096,7 @@ async fn a_child_reports_to_its_parent_without_a_work_message_or_alert() {
 
     let (opened, home) = personal_ops::opened(&state, None).await.unwrap();
     let turn = first_turn(&run);
-    let finished = personal_replies::finish(&state, &opened, &home, agent)
+    let finished = personal_replies::finish(&state, &opened, &home, agent, true)
         .await
         .unwrap();
     assert!(!finished.posted && !finished.waiting);

@@ -142,14 +142,8 @@ impl Collector {
             }
             _ => None,
         };
-        // Claude steers with a queued_command attachment. A new user
-        // prompt without an intervening end cannot prove the first reply.
-        let next_prompt = self.initial_prompt_at.is_some()
-            && self.initial_prompt.is_some()
-            && provider == "claude"
-            && value.get("type").and_then(Value::as_str) == Some("user")
-            && matches!(parsed, Some((ConversationTurnRole::User, _)));
-        if started || next_prompt || (input.is_some() && self.after_completion) {
+        // A Claude command or retry can add user records within one turn.
+        if started || (input.is_some() && self.after_completion) {
             if self.turn_key.is_some() || self.after_completion || self.saw_input {
                 self.first_turn = false;
                 self.initial_prompt = None;
@@ -334,23 +328,44 @@ mod tests {
         json!({"type":"assistant", "uuid":id, "timestamp":"2026-12-21T01:00:05Z", "message":{"content":text,"stop_reason":"end_turn"}})
     }
 
-    #[test]
-    fn a_missing_or_empty_first_answer_leaves_the_next_turn_its_own_inputs() {
+    fn claude_reply(between: &str, next: &str, answer: &str) -> FinalTurn {
         let root = tempfile::tempdir().unwrap();
         let roots = TranscriptRoots::in_state_directory(root.path());
         let project = roots.claude_projects.join("project");
         std::fs::create_dir_all(&project).unwrap();
-        for end in [String::new(), done("one", "").to_string()] {
-            let history = format!(
-                "{}\n{end}\n{}\n{}\n",
-                input("First"),
-                input("Second"),
-                done("two", "Second answer")
-            );
-            std::fs::write(project.join("test.jsonl"), history).unwrap();
-            let turn = read_for_reply(&roots, "claude", "test", Some(0))
-                .unwrap()
-                .unwrap();
+        let history = format!(
+            "{}\n{between}\n{}\n{}\n",
+            input("First"),
+            input(next),
+            done("two", answer)
+        );
+        std::fs::write(project.join("test.jsonl"), history).unwrap();
+        let held = read_for_reply(&roots, "claude", "test", Some(0))
+            .unwrap()
+            .unwrap();
+        assert_eq!(held, read(&roots, "claude", "test").unwrap().unwrap());
+        held
+    }
+
+    #[test]
+    fn a_retry_before_claudes_first_end_has_the_same_inputs_for_both_reads() {
+        let error = json!({"type":"assistant", "isApiErrorMessage":true,
+                "message":{"content":"API error", "stop_reason":null}})
+        .to_string();
+        // Neither a blank line nor an API error marks a turn boundary.
+        for (between, next) in [("", "Second"), (error.as_str(), "continue")] {
+            let turn = claude_reply(between, next, "First answer");
+            assert_eq!(turn.key, "prompt-First");
+            assert_eq!(turn.initial_prompt.as_deref(), Some("First"));
+            assert_eq!(turn.response.as_deref(), Some("First answer"));
+        }
+    }
+
+    #[test]
+    fn a_missing_or_empty_first_answer_leaves_the_next_turn_its_own_inputs() {
+        // An unreadable record breaks the chain of inputs.
+        for end in ["{".to_string(), done("one", "").to_string()] {
+            let turn = claude_reply(&end, "Second", "Second answer");
             assert_eq!(turn.key, "prompt-Second");
             assert_eq!(turn.initial_prompt, None);
             assert_eq!(turn.response.as_deref(), Some("Second answer"));

@@ -100,8 +100,6 @@ pub(crate) struct Finished {
     pub waiting: bool,
     /// This completed turn took Work input but supplied no final text.
     pub unanswered: bool,
-    /// None of the person's words that wait for a reply was taken yet.
-    pub untaken: bool,
 }
 
 pub(crate) async fn finish(
@@ -109,6 +107,7 @@ pub(crate) async fn finish(
     opened: &Opened,
     home: &HomeId,
     agent: &AgentIdV1,
+    may_have_finished: bool,
 ) -> Result<Finished, PersonalError> {
     let candidates = opened
         .reply_candidates(
@@ -125,18 +124,19 @@ pub(crate) async fn finish(
             candidates.iter().map(|message| message.seq).collect(),
         )
         .await?;
-    let read = if let Some(turn) = held_start(state, agent, &deliveries).await? {
-        Ok(Some(turn))
+    // A running first turn can already prove receipt. Only a held note
+    // needs its transcript prefix read while the count is still zero.
+    let initial = held_start(state, agent, &deliveries, may_have_finished).await?;
+    let read = if !may_have_finished {
+        Ok(None)
+    } else if let Some((source, at)) = initial {
+        source.read(state, Some(at)).await
     } else if deliveries.iter().any(|delivery| {
         delivery.agent.as_str() == agent.as_str() && delivery.state == DeliveryState::Taken
     }) {
         turn::read(state, agent).await
     } else {
-        return Ok(Finished {
-            waiting: true,
-            untaken: true,
-            ..Finished::default()
-        });
+        Ok(None)
     };
     let completed = match read {
         Ok(Some(completed)) => completed,
@@ -159,7 +159,6 @@ pub(crate) async fn finish(
         posted: answer == TurnAnswer::Posted,
         waiting: true,
         unanswered: answer == TurnAnswer::NoText,
-        untaken: false,
     })
 }
 
@@ -170,11 +169,13 @@ async fn held_start(
     state: &ServiceState,
     agent: &AgentIdV1,
     deliveries: &[Delivery],
-) -> Result<Option<turn::Completed>, PersonalError> {
+    may_have_finished: bool,
+) -> Result<Option<(turn::Source, u64)>, PersonalError> {
     let Some(note) = deliveries.iter().find(|delivery| {
         delivery.agent.as_str() == agent.as_str()
             && agent_start::is_note_delivery(&delivery.id)
-            && matches!(delivery.state, DeliveryState::Held | DeliveryState::Taken)
+            && (delivery.state == DeliveryState::Held
+                || may_have_finished && delivery.state == DeliveryState::Taken)
     }) else {
         return Ok(None);
     };
@@ -186,15 +187,33 @@ async fn held_start(
     {
         return Ok(None);
     }
-    let completed = turn::read_turn(state, agent, Some(&receipt))
-        .await
-        .map_err(|error| unavailable(error.code))?;
-    if completed.is_some() && note.state == DeliveryState::Held {
+    let source = match turn::source(state, agent).await {
+        Ok(Some(source)) => source,
+        Ok(None) => return Ok(None),
+        Err(error) if error.code == "agent_runtime_native_history_unsupported" => return Ok(None),
+        Err(error) => return Err(unavailable(error.code)),
+    };
+    let turn::Source::Native {
+        selection,
+        conversation,
+    } = &source
+    else {
+        return Ok(None);
+    };
+    let Some((digest, at)) =
+        crate::agent_runtime_native_io::native_initial_prompt(state, selection, conversation).await
+    else {
+        return Ok(None);
+    };
+    if !crate::agent_spawn_apply::terminal_prompt_taken(&receipt, Some(&digest)) {
+        return Ok(None);
+    }
+    if note.state == DeliveryState::Held {
         agent_start::finish_note(state, &receipt)
             .await
             .map_err(|error| unavailable(error.code))?;
     }
-    Ok(completed)
+    Ok(Some((source, at)))
 }
 
 /// Native CLI providers without a transcript reader cannot return a turn's
@@ -241,7 +260,6 @@ async fn finish_unsupported_native(
             posted: false,
             waiting: has_inbox_record,
             unanswered: false,
-            untaken: false,
         });
     };
     let Decided::Done(_) = opened
@@ -262,7 +280,6 @@ async fn finish_unsupported_native(
         posted: false,
         waiting: !nudged,
         unanswered: !nudged,
-        untaken: false,
     })
 }
 

@@ -9,7 +9,7 @@ use dure_app::{
 use dure_provider_profile::transcript::final_turn::InputOrigin;
 
 use crate::agent_conversation_outcome::latest_turn_completed;
-use crate::agent_runtime_native_io::{native_final_turn, native_initial_prompt};
+use crate::agent_runtime_native_io::native_final_turn;
 use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_from};
 use crate::{BackendDispatchError, ServiceState};
 
@@ -44,17 +44,26 @@ pub(crate) async fn read(
     state: &ServiceState,
     agent: &AgentIdV1,
 ) -> Result<Option<Completed>, BackendDispatchError> {
-    read_turn(state, agent, None).await
+    match source(state, agent).await? {
+        Some(source) => source.read(state, None).await,
+        None => Ok(None),
+    }
 }
 
-/// When recovering a held start, require the same live terminal and proof
-/// the delivery line uses. A stopped agent's old binding or a Chat timeline
-/// cannot establish that the terminal took a held prompt.
-pub(crate) async fn read_turn(
+/// Keep the first prompt and the completed turn on the same conversation,
+/// even if the agent changes runtimes between the two reads.
+pub(crate) enum Source {
+    Native {
+        selection: Box<dure_app::AgentRuntimeSelectionV1>,
+        conversation: String,
+    },
+    Chat(Box<AgentInteractionBindingV1>),
+}
+
+pub(crate) async fn source(
     state: &ServiceState,
     agent: &AgentIdV1,
-    start: Option<&dure_app::AgentSpawnJournalReceiptV1>,
-) -> Result<Option<Completed>, BackendDispatchError> {
+) -> Result<Option<Source>, BackendDispatchError> {
     let (selection, authority, running) = match read_from(&state.store, agent)
         .await
         .map_err(|_| BackendDispatchError::from("agent_final_response_unavailable"))?
@@ -63,24 +72,20 @@ pub(crate) async fn read_turn(
             selection,
             authority,
         } => (*selection, *authority, true),
-        _ if start.is_some() => return Ok(None),
         AgentRuntimeObservedV1::Closed { close, .. } => {
             (close.intent.source, close.intent.source_authority, false)
         }
         AgentRuntimeObservedV1::Transitioning { transition, .. } => {
-            return match transition.dormant_conversation() {
-                Some(binding) => chat(state, binding).await,
-                None => Ok(None),
-            };
+            return Ok(transition
+                .dormant_conversation()
+                .cloned()
+                .map(|binding| Source::Chat(Box::new(binding))));
         }
         AgentRuntimeObservedV1::Unmanaged => return Ok(None),
     };
     match authority {
         dure_app::AgentRuntimeBindingAuthorityV1::NativeCli { authority } => {
             if !native_provider_supports_auto_reply(selection.provider_id.as_str()) {
-                if start.is_some() {
-                    return Ok(None);
-                }
                 return Err(BackendDispatchError::terminal(
                     "agent_runtime_native_history_unsupported",
                 ));
@@ -95,59 +100,68 @@ pub(crate) async fn read_turn(
             } else {
                 None
             };
-            let Some(super::AnswerSource::Native { conversation, .. }) =
-                super::terminal_source(&selection, &authority, inspection.as_ref())
+            let Some(super::AnswerSource::Native {
+                selection,
+                conversation,
+            }) = super::terminal_source(&selection, &authority, inspection.as_ref())
             else {
                 return Ok(None);
             };
-            let initial = if let Some(receipt) = start {
-                let proof = native_initial_prompt(state, &selection, &conversation).await;
-                if !crate::agent_spawn_apply::terminal_prompt_taken(
-                    receipt,
-                    proof.as_ref().map(|(digest, _)| digest),
-                ) {
-                    return Ok(None);
-                }
-                proof.map(|(_, offset)| offset)
-            } else {
-                None
-            };
-            let Some(turn) = native_final_turn(state, &selection, &conversation, initial).await?
-            else {
-                return Ok(None);
-            };
-            Ok(Some(Completed {
-                key: format!(
-                    "native:{}:{}:{}",
-                    selection.provider_id.as_str(),
-                    conversation,
-                    turn.key
-                ),
-                started_at_ms: millis(turn.started_at.as_deref()),
-                finished_at_ms: millis(turn.finished_at.as_deref()),
-                inputs_complete: turn.inputs_complete && turn.started_at.is_some(),
-                initial_prompt_digest: turn
-                    .initial_prompt
-                    .as_ref()
-                    .map(dure_app::AgentSpawnPromptDigestV1::sha256),
-                inputs: turn
-                    .inputs
-                    .into_iter()
-                    .map(|origin| Input {
-                        client_message_id: None,
-                        origin,
-                        taken: true,
-                    })
-                    .collect(),
-                response: turn.response,
-                chat_turn_id: None,
+            Ok(Some(Source::Native {
+                selection,
+                conversation,
             }))
         }
-        dure_app::AgentRuntimeBindingAuthorityV1::StructuredProtocol { .. } if start.is_some() => {
-            Ok(None)
-        }
         dure_app::AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding } => {
-            chat(state, &binding).await
+            Ok(Some(Source::Chat(Box::new(binding))))
+        }
+    }
+}
+
+impl Source {
+    pub(crate) async fn read(
+        self,
+        state: &ServiceState,
+        initial: Option<u64>,
+    ) -> Result<Option<Completed>, BackendDispatchError> {
+        match self {
+            Self::Chat(binding) => chat(state, &binding).await,
+            Self::Native {
+                selection,
+                conversation,
+            } => {
+                let Some(turn) =
+                    native_final_turn(state, &selection, &conversation, initial).await?
+                else {
+                    return Ok(None);
+                };
+                Ok(Some(Completed {
+                    key: format!(
+                        "native:{}:{}:{}",
+                        selection.provider_id.as_str(),
+                        conversation,
+                        turn.key
+                    ),
+                    started_at_ms: millis(turn.started_at.as_deref()),
+                    finished_at_ms: millis(turn.finished_at.as_deref()),
+                    inputs_complete: turn.inputs_complete && turn.started_at.is_some(),
+                    initial_prompt_digest: turn
+                        .initial_prompt
+                        .as_ref()
+                        .map(dure_app::AgentSpawnPromptDigestV1::sha256),
+                    inputs: turn
+                        .inputs
+                        .into_iter()
+                        .map(|origin| Input {
+                            client_message_id: None,
+                            origin,
+                            taken: true,
+                        })
+                        .collect(),
+                    response: turn.response,
+                    chat_turn_id: None,
+                }))
+            }
         }
     }
 }

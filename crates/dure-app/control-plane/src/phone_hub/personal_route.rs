@@ -623,7 +623,7 @@ pub(crate) async fn pass(
     let waited_for: BTreeSet<AgentRef> = pending.iter().map(|(_, agent)| agent.clone()).collect();
     let mut agents: BTreeSet<AgentRef> = busy.into_iter().collect();
     agents.extend(route.live.iter().cloned());
-    agents.extend(route.replying.iter().cloned());
+    agents.extend(route.replying.difference(&route.stopped).cloned());
     agents.extend(pending.iter().map(|(_, agent)| agent.clone()));
     let mut passed = Passed::default();
     // Each agent read in this pass, and whether it is still here.
@@ -654,11 +654,21 @@ pub(crate) async fn pass(
             // one takes it.
             passed.waiting = true;
         }
-        if matches!(&count, Count::Set(_, finished) if *finished > 0)
+        let may_have_finished = matches!(&count, Count::Set(_, finished) if *finished > 0)
             || has_background_work
-            || matches!(&reading, Reading::Exited | Reading::Waiting { .. })
+            || matches!(&reading, Reading::Exited | Reading::Waiting { .. });
+        if may_have_finished
+            || matches!(reading, Reading::Working(_)) && route.replying.contains(agent)
         {
-            match super::personal_replies::finish(state, opened, &home, &agent_id).await {
+            match super::personal_replies::finish(
+                state,
+                opened,
+                &home,
+                &agent_id,
+                may_have_finished,
+            )
+            .await
+            {
                 Ok(finished) => {
                     passed.moved |= finished.posted;
                     if finished.unanswered
@@ -670,13 +680,13 @@ pub(crate) async fn pass(
                             Err(_) => passed.waiting = true,
                         }
                     }
-                    // One that stopped before it took the person's words
-                    // waits for them to go: their going wakes the route,
-                    // which finds it again.
-                    if finished.waiting
-                        && !(finished.untaken && matches!(&reading, Reading::Exited))
-                    {
+                    if finished.waiting {
                         route.replying.insert(agent.clone());
+                        // Held notes have no pending delivery to rediscover
+                        // on Resume. Keep the reply, asleep until then.
+                        if !finished.posted && matches!(reading, Reading::Exited) {
+                            route.stopped.insert(agent.clone());
+                        }
                     } else {
                         route.replying.remove(agent);
                     }
@@ -757,7 +767,7 @@ pub(crate) async fn pass(
     // is waited for only as the pages come to it.
     passed.waiting |= past_a_page
         || !route.live.is_empty()
-        || !route.replying.is_empty()
+        || !route.replying.is_subset(&route.stopped)
         || route.busy_after.is_some()
         || route.pending_after.is_some();
     // The questions whose time came pass; the route wakes for the next.
