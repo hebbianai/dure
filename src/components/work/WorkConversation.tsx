@@ -93,8 +93,8 @@ export function WorkConversation({
 	focusTerminalToken?: number;
 	/** Says whether a live terminal agent has a transcript to read here, also
 	 * while its terminal shows instead: the terminal then stays in place as the
-	 * transcript arrives. Keep it stable. */
-	onTranscriptReadable?: (readable: boolean) => void;
+	 * transcript arrives. Undefined while that is still read. Keep it stable. */
+	onTranscriptReadable?: (readable: boolean | undefined) => void;
 }) {
 	const target = agentSessionWindowTarget(agent);
 	return (
@@ -270,7 +270,7 @@ function WorkNativeConversation({
 	onShowTerminal?: () => void;
 	hideRequestCards: boolean;
 	focusTerminalToken?: number;
-	onTranscriptReadable?: (readable: boolean) => void;
+	onTranscriptReadable?: (readable: boolean | undefined) => void;
 }) {
 	// The Host's runtime and display state, as the pane's own Conversation
 	// view reads them.
@@ -373,7 +373,7 @@ function WorkNativeTranscript({
 	focusTerminalToken?: number;
 	forceTerminal: boolean;
 	focusedToken: RefObject<number | undefined>;
-	onTranscriptReadable?: (readable: boolean) => void;
+	onTranscriptReadable?: (readable: boolean | undefined) => void;
 }) {
 	const { ownerKey, snapshot, readFailure, livePending } = chat;
 	const live = record.kind === "live" ? record : undefined;
@@ -394,11 +394,11 @@ function WorkNativeTranscript({
 	// first page replaces it without reopening the side view. The quick
 	// message box offers the agent's composer by the same two rules.
 	const shown = workPromptShown(page, !!readFailure);
-	const readsLive = !!live && !!page && shown === true;
+	const readable = live && shown !== "reading" ? !!page && shown === true : undefined;
 	useEffect(() => {
-		onTranscriptReadable?.(readsLive);
-		return () => onTranscriptReadable?.(false);
-	}, [onTranscriptReadable, readsLive]);
+		onTranscriptReadable?.(readable);
+		return () => onTranscriptReadable?.(undefined);
+	}, [onTranscriptReadable, readable]);
 	if (!page || shown !== true || (live && forceTerminal)) {
 		const pending = shown === "reading";
 		if (live) {

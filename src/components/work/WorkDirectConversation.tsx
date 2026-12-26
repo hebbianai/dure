@@ -184,6 +184,7 @@ function ConversationArea({ row, name }: { row: WorkRow; name: string }) {
 				const { open = false, tab = "work" } = useWorkSideStore.getState().byRow.get(row.key) ?? {};
 				beforeTerminal.current = tabStays ? undefined : { open, tab };
 			}
+			if (request.kind !== "terminal") beforeTerminal.current = undefined;
 			if (!tabStays) openSideTab(row.key, "work");
 			requests.current += 1;
 			setAttentionRequest({ ...request, token: requests.current });
@@ -385,7 +386,7 @@ function AgentWork({
 	const terminalOpen = useWorkSideStore((state) => state.columnTerminals.has(row.key));
 	const setColumnTerminal = useWorkSideStore((state) => state.setColumnTerminal);
 	const [focusToken, setFocusToken] = useState(0);
-	const [readable, setReadable] = useState(false);
+	const [readable, setReadable] = useState<boolean>();
 	// A session resumed here starts on its conversation again.
 	useEffect(() => {
 		if (ended) setColumnTerminal(row.key, undefined);

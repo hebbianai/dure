@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import {
+	act,
 	cleanup,
 	fireEvent,
 	render,
@@ -548,6 +549,18 @@ describe("WorkSide right panel", () => {
 		expect(
 			within(aside).getByTestId("work-session").getAttribute("data-force-terminal"),
 		).toBe("true");
+
+		// With nothing to read the terminal shows by itself: no switch offers it
+		// again, and the button that says so closes the side.
+		const reads = (readable: boolean) =>
+			act(() => mocks.conversationProps.mock.lastCall?.[0].onTranscriptReadable(readable));
+		fireEvent.click(own);
+		expect([shown(), own.getAttribute("aria-pressed")]).toEqual(["false", "false"]);
+		reads(false);
+		expect(own.getAttribute("aria-pressed")).toBe("true");
+		expect(within(aside).queryByRole("button", { name: t("common.terminal") })).toBeNull();
+		fireEvent.click(own);
+		expect(screen.queryByRole("complementary", { name: t("work.side.label") })).toBeNull();
 	});
 
 	it("reuses AgentRuntimeProfileSwitch for structured Chat agents, handling busy confirmation and staying in Terminal in place", async () => {

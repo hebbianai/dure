@@ -2,6 +2,7 @@ import { X } from "lucide-react";
 import {
 	type KeyboardEvent,
 	type ReactNode,
+	useCallback,
 	useEffect,
 	useId,
 	useRef,
@@ -131,6 +132,14 @@ export function WorkSide({
 	);
 	const workNativeView = showDialog ? "terminal" : chosenView;
 	const [workTransitioning, setWorkTransitioning] = useState(false);
+	const [terminalAlone, setTerminalAlone] = useState(false);
+	const reportTerminal = useCallback(
+		(shown: WorkSideTerminalShown | undefined) => {
+			setTerminalAlone(shown === "alone");
+			onTerminalShown?.(shown);
+		},
+		[onTerminalShown],
+	);
 
 	// Reset transient Work-tab view override when switching to another agent,
 	// while keeping it across a Chat → Terminal transition for the same agent.
@@ -238,6 +247,7 @@ export function WorkSide({
 							transitioning={workTransitioning}
 							onSelectNativeView={selectView}
 							onTransitioningChange={setWorkTransitioning}
+							terminalAlone={terminalAlone}
 							reveal={0}
 						/>
 					)}
@@ -268,7 +278,7 @@ export function WorkSide({
 						nativeView={workNativeView}
 						transitioning={workTransitioning}
 						onSelectNativeView={selectView}
-						onTerminalShown={onTerminalShown}
+						onTerminalShown={reportTerminal}
 						focusCardToken={
 							attentionRequest?.kind === "work_card" ? focusToken : undefined
 						}

@@ -1,5 +1,5 @@
 import { Expand } from "lucide-react";
-import { type RefObject, useEffect, useRef } from "react";
+import { type RefObject, useEffect, useRef, useState } from "react";
 import { AgentRuntimeProfileSwitch } from "@/components/agents/AgentRuntimeProfileSwitch";
 import { AgentViewControl } from "@/components/agents/AgentViewControl";
 import { AgentChatPendingAnswer } from "@/components/agents/chat/AgentChatPendingAnswer";
@@ -63,6 +63,7 @@ export function WorkSideWorkActions({
 	transitioning,
 	onSelectNativeView,
 	onTransitioningChange,
+	terminalAlone = false,
 	reveal = 0,
 }: {
 	agent: Agent;
@@ -70,6 +71,8 @@ export function WorkSideWorkActions({
 	transitioning: boolean;
 	onSelectNativeView: (view: NativeAgentViewV1) => void;
 	onTransitioningChange: (busy: boolean) => void;
+	/** The terminal shows for want of a conversation to read. */
+	terminalAlone?: boolean;
 	reveal?: ToolbarControlReveal;
 }) {
 	const {
@@ -107,10 +110,10 @@ export function WorkSideWorkActions({
 				<AgentViewControl
 					key={`work-side-view:${runtimeOwnerKey}`}
 					agentId={agent.id}
-					view={surface.presentedView}
+					view={terminalAlone ? "terminal" : surface.presentedView}
 					pending={agent.pendingChatHandover}
 					conversationOffered={surface.conversationOffered}
-					conversationAvailable={surface.conversationAvailable}
+					conversationAvailable={surface.conversationAvailable && !terminalAlone}
 					chatAvailable={surface.chatAvailable}
 					direct
 					reveal={1}
@@ -246,12 +249,15 @@ export function WorkSideWork({
 		transitioning,
 		onSelectNativeView,
 	});
+	const [readable, setReadable] = useState<boolean>();
 	const terminalShown =
-		surface.kind === "terminal" && surface.showsTerminal
-			? surface.conversationAvailable
-				? "over_conversation"
-				: "alone"
-			: undefined;
+		surface.kind !== "terminal"
+			? undefined
+			: readable === false || (surface.showsTerminal && !surface.conversationAvailable)
+				? "alone"
+				: surface.showsTerminal
+					? "over_conversation"
+					: undefined;
 	useEffect(() => {
 		onTerminalShown?.(terminalShown);
 		return () => onTerminalShown?.(undefined);
@@ -294,6 +300,7 @@ export function WorkSideWork({
 				}
 				hideRequestCards={showNativeTopCard || showChatTopCard}
 				focusTerminalToken={focusTerminalToken}
+				onTranscriptReadable={setReadable}
 			/>
 		</div>
 	);
