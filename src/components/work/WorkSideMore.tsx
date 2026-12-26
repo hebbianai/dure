@@ -62,7 +62,7 @@ export function WorkSideMore({
 					}
 				/>
 			</DropdownMenuTrigger>
-			<DropdownMenuContent align="end" className="w-max min-w-44">
+			<DropdownMenuContent aria-labelledby={id} align="end" className="w-max min-w-44">
 				<DropdownMenuRadioGroup
 					value={current ?? ""}
 					onValueChange={(tab) => onSelect(tab as WorkSideHeaderTab)}
