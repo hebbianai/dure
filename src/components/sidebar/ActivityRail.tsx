@@ -12,10 +12,11 @@ import {
 	Settings,
 	Workflow,
 } from "lucide-react";
-import type { ComponentProps, ComponentType, ReactElement, ReactNode } from "react";
+import { type ComponentProps, type ComponentType, type ReactElement, type ReactNode, useSyncExternalStore } from "react";
 import { PluginMark } from "@/components/plugins/PluginMark";
 import { SshRailIcon } from "@/components/sidebar/RailIcons";
 import { useRailViews } from "@/components/sidebar/useRailViews";
+import { followWaitingCount, readWorkUnread } from "@/lib/agents/waitingCount";
 import { needYouOnly } from "@/lib/team/teamUnread";
 import { useTeamUnread } from "@/lib/team/teamUnreadStore";
 import {
@@ -195,8 +196,11 @@ export function ActivityRail({
 	// counts on Work, where the new screen reads it (#2970); without it, on
 	// Channels. On Work an agent counts once: as unread when its words wait
 	// unread, else as needing the person.
-	const teamUnread = useTeamUnread();
 	const agentsOnWork = attentionTab === "work";
+	const teamUnread = useSyncExternalStore(
+		agentsOnWork ? followWaitingCount : useTeamUnread.subscribe,
+		agentsOnWork ? readWorkUnread : useTeamUnread.getState,
+	);
 	const attentionCount = agentsOnWork
 		? needYouOnly(workNeeds.keys(), teamUnread)
 		: needsPerson.size;

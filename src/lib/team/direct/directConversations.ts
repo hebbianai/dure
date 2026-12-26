@@ -105,6 +105,8 @@ export interface DirectConversationsOptions {
 	/** Tells each time one of those changed, until the returned function is
 	 * called. */
 	onKept(listener: () => void): () => void;
+	/** Follows changes to this window's backends while the list has readers. */
+	followSources?(): () => void;
 	/** What the person is called. */
 	personName: string;
 	/** A server has conversations with the person, which are in the list now. */
@@ -269,12 +271,12 @@ function createBackendList(profile: string, options: DirectConversationsOptions,
 		if (seq === undefined || seq <= row.lastReadSeq) return row;
 		return { ...row, lastReadSeq: seq, unread: seq >= row.newest.seq ? 0 : row.unread };
 	};
-	/** A withdrawal or resend changes neither the order nor the sequence.
-	 * On a watch gap, refresh retained pages through the last such row. */
+	/** Reads on another screen, withdrawals and resends change neither the
+	 * order nor the sequence. A watch gap can carry any of them. */
 	const refreshOlder = async (older: TeamRecentConversation[], cursor?: TeamRecentPlace) => {
 		const pending = new Map<string, number>();
 		older.forEach((row, index) => {
-			if (newestIsReaders(row)) pending.set(row.conversation, index);
+			if (row.unread > 0 || newestIsReaders(row)) pending.set(row.conversation, index);
 		});
 		for (let at = PAGE; cursor && pending.size && at < MOST; at += PAGE) {
 			const page = await ask(cursor);
@@ -472,6 +474,7 @@ export function createDirectConversations(options: DirectConversationsOptions) {
 			showing += 1;
 			if (showing === 1) {
 				const stops = [visibility.onChange(follow), options.onKept(changed)];
+				if (options.followSources) stops.push(options.followSources());
 				stopHearing = () => {
 					for (const stop of stops) stop();
 				};

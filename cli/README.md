@@ -224,7 +224,8 @@ its usage limit, `dure send` sends nothing and says until when. A message no pro
 waits on, such as a mention or a child's result, is kept and wakes the agent after
 the reset. No message wakes an ended agent, or a hibernated Antigravity or Cursor
 terminal. `dure runtime idle disable`
-covers agents a person started, not scheduled ones. Once a scheduled agent has
+covers agents a person started, not scheduled ones; `dure runs keep-awake NAME on`
+keeps one agent of either kind awake. Once a scheduled agent has
 stopped, its `automation-*` worktree is removed only when it has no uncommitted or
 untracked changes and every commit on it is already on the repository's default
 branch; ignored files such as build output go with it. Otherwise the worktree is

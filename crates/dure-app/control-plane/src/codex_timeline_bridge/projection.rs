@@ -147,8 +147,56 @@ pub(super) enum ProjectedText {
     Live(BTreeMap<String, AgentTimelineLiveTextV1>),
     Completed {
         kind: AgentTimelineTextKindV1,
-        text: String,
+        /// Byte length and SHA-256 of completed assistant text, kept in place
+        /// of the full body so long conversations do not hold finished answers
+        /// in RAM. Reasoning snapshots never compare completed text.
+        len: usize,
+        digest: [u8; 32],
     },
+}
+
+impl ProjectedText {
+    pub(super) fn completed(kind: AgentTimelineTextKindV1, text: &str) -> Self {
+        let (len, digest) = if kind == AgentTimelineTextKindV1::Assistant {
+            (text.len(), text_digest(text))
+        } else {
+            (0, [0; 32])
+        };
+        Self::Completed { kind, len, digest }
+    }
+}
+
+/// Compact representation of a projected tool item. Running tools retain their
+/// full body for approval inspection and running-input conflict checks;
+/// terminal tools keep only a SHA-256 digest of their serialized body so large
+/// completed tool inputs/outputs are not held in memory indefinitely.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum ProjectedTool {
+    Running(AgentTimelineItemBodyV1),
+    Terminal { digest: [u8; 32] },
+}
+
+impl ProjectedTool {
+    pub(super) fn from_body(body: &AgentTimelineItemBodyV1) -> Self {
+        match body {
+            AgentTimelineItemBodyV1::Tool {
+                state: AgentTimelineToolStateV1::Running,
+                ..
+            } => Self::Running(body.clone()),
+            _ => Self::Terminal {
+                digest: tool_body_digest(body),
+            },
+        }
+    }
+}
+
+pub(super) fn text_digest(text: &str) -> [u8; 32] {
+    Sha256::digest(text.as_bytes()).into()
+}
+
+fn tool_body_digest(body: &AgentTimelineItemBodyV1) -> [u8; 32] {
+    let encoded = serde_json::to_vec(body).unwrap_or_default();
+    Sha256::digest(encoded).into()
 }
 
 #[derive(Default)]
@@ -161,7 +209,7 @@ pub(super) struct CodexTimelineProjection {
     /// without storing it (#3664). [`Self::take_ended_answer`] ends it.
     pub(super) page_end: Option<(AgentProviderMessageIdV1, String)>,
     text_provider_ids_by_turn: BTreeMap<String, Vec<AgentProviderMessageIdV1>>,
-    pub(super) tools: BTreeMap<String, AgentTimelineItemBodyV1>,
+    pub(super) tools: BTreeMap<String, ProjectedTool>,
     /// The files of the edits under way, by thread and item: also those of
     /// child agents, which never reach the timeline, and those of an edit too
     /// large for it.
@@ -275,12 +323,12 @@ impl CodexTimelineProjection {
         let item_id = params.get("itemId")?.as_str()?;
         let provider_id = provider_message_id(item_id).ok()?;
         match self.tools.get(provider_id.as_str())? {
-            AgentTimelineItemBodyV1::Tool {
+            ProjectedTool::Running(AgentTimelineItemBodyV1::Tool {
                 name,
                 state: AgentTimelineToolStateV1::Running,
                 input,
                 ..
-            } if name == "fileChange" => input.as_ref(),
+            }) if name == "fileChange" => input.as_ref(),
             _ => None,
         }
     }
@@ -437,34 +485,18 @@ impl CodexTimelineProjection {
             } => {
                 self.text.insert(
                     provider_key,
-                    ProjectedText::Completed {
-                        kind: AgentTimelineTextKindV1::Assistant,
-                        text: markdown.clone(),
-                    },
+                    ProjectedText::completed(AgentTimelineTextKindV1::Assistant, markdown),
                 );
             }
-            AgentTimelineItemBodyV1::Reasoning { text } => {
-                if let Some(ProjectedText::Completed {
-                    kind: AgentTimelineTextKindV1::Reasoning,
-                    text: existing,
-                }) = self.text.get_mut(&provider_key)
-                {
-                    if !existing.is_empty() && !text.is_empty() {
-                        existing.push_str("\n\n");
-                    }
-                    existing.push_str(text);
-                } else {
-                    self.text.insert(
-                        provider_key,
-                        ProjectedText::Completed {
-                            kind: AgentTimelineTextKindV1::Reasoning,
-                            text: text.clone(),
-                        },
-                    );
-                }
+            AgentTimelineItemBodyV1::Reasoning { .. } => {
+                self.text.insert(
+                    provider_key,
+                    ProjectedText::completed(AgentTimelineTextKindV1::Reasoning, ""),
+                );
             }
             body @ AgentTimelineItemBodyV1::Tool { .. } => {
-                self.tools.insert(provider_key, body.clone());
+                self.tools
+                    .insert(provider_key, ProjectedTool::from_body(body));
             }
             _ => {}
         }
@@ -715,7 +747,7 @@ pub(super) fn text_delta_method(kind: &AgentTimelineTextKindV1) -> &'static str 
 }
 
 pub(super) fn should_append_tool_snapshot(
-    existing: Option<&AgentTimelineItemBodyV1>,
+    existing: Option<&ProjectedTool>,
     candidate: &AgentTimelineItemBodyV1,
 ) -> Result<bool, AgentProviderCommandErrorV1> {
     let AgentTimelineItemBodyV1::Tool {
@@ -728,32 +760,48 @@ pub(super) fn should_append_tool_snapshot(
     let Some(existing) = existing else {
         return Ok(true);
     };
-    let AgentTimelineItemBodyV1::Tool {
-        state: existing_state,
-        ..
-    } = existing
-    else {
-        return Err(history_conflict(
-            "provider item identity changed from a non-tool to a tool",
-        ));
-    };
-    if *existing_state != AgentTimelineToolStateV1::Running {
-        if *candidate_state == AgentTimelineToolStateV1::Running || existing == candidate {
-            return Ok(false);
+    match existing {
+        ProjectedTool::Terminal { digest } => {
+            if *candidate_state == AgentTimelineToolStateV1::Running
+                || *digest == tool_body_digest(candidate)
+            {
+                return Ok(false);
+            }
+            Err(history_conflict(
+                "terminal Codex tool snapshot changed after it was committed",
+            ))
         }
-        return Err(history_conflict(
-            "terminal Codex tool snapshot changed after it was committed",
-        ));
-    }
-    if *candidate_state == AgentTimelineToolStateV1::Running {
-        if existing == candidate {
-            return Ok(false);
+        ProjectedTool::Running(existing_body) => {
+            let AgentTimelineItemBodyV1::Tool {
+                state: existing_state,
+                ..
+            } = existing_body
+            else {
+                return Err(history_conflict(
+                    "provider item identity changed from a non-tool to a tool",
+                ));
+            };
+            if *existing_state != AgentTimelineToolStateV1::Running {
+                if *candidate_state == AgentTimelineToolStateV1::Running
+                    || existing_body == candidate
+                {
+                    return Ok(false);
+                }
+                return Err(history_conflict(
+                    "terminal Codex tool snapshot changed after it was committed",
+                ));
+            }
+            if *candidate_state == AgentTimelineToolStateV1::Running {
+                if existing_body == candidate {
+                    return Ok(false);
+                }
+                return Err(history_conflict(
+                    "running Codex tool input changed for the same item",
+                ));
+            }
+            Ok(true)
         }
-        return Err(history_conflict(
-            "running Codex tool input changed for the same item",
-        ));
     }
-    Ok(true)
 }
 
 pub(super) fn assistant_text_plan(
@@ -1127,10 +1175,7 @@ mod turn_failure_reason_tests {
         projection.remember_text_provider(Some(&turn_id), &completed_provider);
         projection.text.insert(
             completed_provider.as_str().into(),
-            ProjectedText::Completed {
-                kind: AgentTimelineTextKindV1::Assistant,
-                text: "final answer".into(),
-            },
+            ProjectedText::completed(AgentTimelineTextKindV1::Assistant, "final answer"),
         );
 
         projection.observe_turn_lifecycle(
@@ -1143,5 +1188,39 @@ mod turn_failure_reason_tests {
             projection.text.get(completed_provider.as_str()),
             Some(ProjectedText::Completed { .. })
         ));
+    }
+
+    #[test]
+    fn terminal_tool_projection_uses_digest_and_detects_conflicts() {
+        let running = AgentTimelineItemBodyV1::Tool {
+            tool_call_id: "call-1".into(),
+            name: "commandExecution".into(),
+            state: AgentTimelineToolStateV1::Running,
+            input: Some(json!({ "command": "echo hi" })),
+            output: None,
+        };
+        let completed = AgentTimelineItemBodyV1::Tool {
+            tool_call_id: "call-1".into(),
+            name: "commandExecution".into(),
+            state: AgentTimelineToolStateV1::Completed,
+            input: Some(json!({ "command": "echo hi" })),
+            output: Some(json!({ "aggregatedOutput": "hi\n" })),
+        };
+        let mutated = AgentTimelineItemBodyV1::Tool {
+            tool_call_id: "call-1".into(),
+            name: "commandExecution".into(),
+            state: AgentTimelineToolStateV1::Completed,
+            input: Some(json!({ "command": "echo hi" })),
+            output: Some(json!({ "aggregatedOutput": "different\n" })),
+        };
+        let running_entry = ProjectedTool::from_body(&running);
+        assert!(matches!(running_entry, ProjectedTool::Running(_)));
+        assert!(should_append_tool_snapshot(Some(&running_entry), &completed).unwrap());
+
+        let terminal_entry = ProjectedTool::from_body(&completed);
+        assert!(matches!(terminal_entry, ProjectedTool::Terminal { .. }));
+        assert!(!should_append_tool_snapshot(Some(&terminal_entry), &running).unwrap());
+        assert!(!should_append_tool_snapshot(Some(&terminal_entry), &completed).unwrap());
+        assert!(should_append_tool_snapshot(Some(&terminal_entry), &mutated).is_err());
     }
 }

@@ -21,7 +21,7 @@ use tokio::sync::broadcast;
 
 pub(crate) mod continuation;
 
-const SUBSCRIPTION_CAPACITY: usize = 256;
+const SUBSCRIPTION_CAPACITY: usize = 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AgentProviderCommandErrorV1 {
@@ -200,6 +200,10 @@ pub struct AgentConversationNotificationV1 {
 pub struct AgentConversationService<S> {
     store: Arc<S>,
     notifications: broadcast::Sender<AgentConversationNotificationV1>,
+    /// Carries only non-`LiveText` announcements so state followers (activity
+    /// feeds, delivery loops, continuation) cannot be lagged by streaming text
+    /// token bursts.
+    state_notifications: broadcast::Sender<AgentConversationNotificationV1>,
     backend_home: Option<std::path::PathBuf>,
 }
 
@@ -209,9 +213,11 @@ where
 {
     pub fn new(store: Arc<S>) -> Self {
         let (notifications, _) = broadcast::channel(SUBSCRIPTION_CAPACITY);
+        let (state_notifications, _) = broadcast::channel(SUBSCRIPTION_CAPACITY);
         Self {
             store,
             notifications,
+            state_notifications,
             backend_home: None,
         }
     }
@@ -229,10 +235,15 @@ where
         self.notifications.subscribe()
     }
 
+    /// Subscribes only to announcements that include a non-`LiveText` change.
+    pub fn subscribe_state(&self) -> broadcast::Receiver<AgentConversationNotificationV1> {
+        self.state_notifications.subscribe()
+    }
+
     /// How many follow the changes.
     #[cfg(test)]
     pub(crate) fn readers(&self) -> usize {
-        self.notifications.receiver_count()
+        self.notifications.receiver_count() + self.state_notifications.receiver_count()
     }
 
     pub async fn create(
@@ -1096,11 +1107,18 @@ where
         if kinds.is_empty() {
             return;
         }
-        let _ = self.notifications.send(AgentConversationNotificationV1 {
+        let is_state_change = kinds
+            .iter()
+            .any(|kind| *kind != AgentConversationNotificationKindV1::LiveText);
+        let notification = AgentConversationNotificationV1 {
             interaction_session_id,
             timeline_cursor,
             kinds,
-        });
+        };
+        if is_state_change {
+            let _ = self.state_notifications.send(notification.clone());
+        }
+        let _ = self.notifications.send(notification);
     }
 }
 

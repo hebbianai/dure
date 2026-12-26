@@ -1554,6 +1554,23 @@ async fn a_refused_move_moves_on_a_later_try() {
     assert_eq!(runtime.relaunch_attempts.load(Ordering::SeqCst), 1);
 }
 
+/// "Keep awake" (#3928) is about resting: a restart onto this build goes ahead.
+#[tokio::test]
+async fn a_chat_kept_awake_still_moves_to_this_build() {
+    let (_root, state, binding, runtime, loops) = headless_chat_fixture(false).await;
+    for task in loops {
+        task.abort();
+    }
+    state
+        .store
+        .keep_agent_awake(&binding.agent_id, true)
+        .await
+        .unwrap();
+    let moved = crate::chat_host_move::move_if_quiet(&state, runtime.as_ref(), &binding).await;
+    assert_eq!(moved, Ok(true));
+    assert_eq!(runtime.relaunch_attempts.load(Ordering::SeqCst), 1);
+}
+
 /// A Chat with a turn running stays on the older build's host, however long
 /// ago it began (#2553).
 #[tokio::test]

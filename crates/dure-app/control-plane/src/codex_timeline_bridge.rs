@@ -3484,10 +3484,10 @@ mod tests {
             projection.remember_text_provider(Some(&turn_id), provider_message_id);
             projection.text.insert(
                 provider_message_id.as_str().into(),
-                ProjectedText::Completed {
-                    kind: AgentTimelineTextKindV1::Assistant,
-                    text: "identical text is still a distinct item".into(),
-                },
+                ProjectedText::completed(
+                    AgentTimelineTextKindV1::Assistant,
+                    "identical text is still a distinct item",
+                ),
             );
         }
 
@@ -3536,10 +3536,12 @@ mod tests {
             input: Some(json!({ "command": "pwd" })),
             output: Some(json!({ "exitCode": 0 })),
         };
-        assert!(!should_append_tool_snapshot(Some(&running), &running).unwrap());
-        assert!(should_append_tool_snapshot(Some(&running), &completed).unwrap());
-        assert!(!should_append_tool_snapshot(Some(&completed), &running).unwrap());
-        assert!(!should_append_tool_snapshot(Some(&completed), &completed).unwrap());
+        let projected_running = ProjectedTool::from_body(&running);
+        let projected_completed = ProjectedTool::from_body(&completed);
+        assert!(!should_append_tool_snapshot(Some(&projected_running), &running).unwrap());
+        assert!(should_append_tool_snapshot(Some(&projected_running), &completed).unwrap());
+        assert!(!should_append_tool_snapshot(Some(&projected_completed), &running).unwrap());
+        assert!(!should_append_tool_snapshot(Some(&projected_completed), &completed).unwrap());
     }
 
     #[test]
@@ -3607,13 +3609,13 @@ mod tests {
         // One that started before this backend attached is in the timeline.
         projection.tools.insert(
             provider_message_id("edit-3").unwrap().as_str().to_owned(),
-            AgentTimelineItemBodyV1::Tool {
+            ProjectedTool::from_body(&AgentTimelineItemBodyV1::Tool {
                 tool_call_id: "edit-3".into(),
                 name: "fileChange".into(),
                 state: AgentTimelineToolStateV1::Running,
                 input: Some(json!({ "changes": [{ "path": "/qa/c", "kind": { "type": "add" } }] })),
                 output: None,
-            },
+            }),
         );
         assert_eq!(files(&projection, "root", "edit-3"), added("/qa/c"));
         projection.observe_edit(
@@ -3643,13 +3645,13 @@ mod tests {
         );
         projection.tools.insert(
             key.clone(),
-            AgentTimelineItemBodyV1::Tool {
+            ProjectedTool::from_body(&AgentTimelineItemBodyV1::Tool {
                 tool_call_id: "edit-1".into(),
                 name: "fileChange".into(),
                 state: AgentTimelineToolStateV1::Running,
                 input: Some(input.clone()),
                 output: None,
-            },
+            }),
         );
         assert_eq!(
             projection.file_approval_input("root", method, &params),
@@ -3685,13 +3687,13 @@ mod tests {
         ] {
             projection.tools.insert(
                 key.clone(),
-                AgentTimelineItemBodyV1::Tool {
+                ProjectedTool::from_body(&AgentTimelineItemBodyV1::Tool {
                     tool_call_id: "edit-1".into(),
                     name: name.into(),
                     state,
                     input: tool_input,
                     output: None,
-                },
+                }),
             );
             assert!(
                 projection

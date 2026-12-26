@@ -462,7 +462,7 @@ impl Watch {
         // One that failed starts over, with a list of every agent. It writes
         // the hub's chat rows too, so they need no feed of their own.
         if (desktop || alerting.is_some()) && self.chats.as_ref().is_none_or(ChatFeed::ended) {
-            let changes = self.conversations.notifications();
+            let changes = self.conversations.state_notifications();
             self.opening_chats = true;
             self.chats = Some(ChatFeed::open(
                 Arc::clone(&self.store),
