@@ -2783,61 +2783,71 @@ class RelayShapedChild extends EventEmitter {
 
 // #3633: a message is given again only when its turn holds the exit status
 // of Claude's process and nothing of Claude's. So what Claude wrote in its
-// last moment is in the turn before that exit ends the stream: here its
-// whole answer, which ends the turn instead of leaving it cut.
-test("through the pinned SDK, what Claude wrote last is in its turn when its exit follows at once", async () => {
-	const runtime = await loadPinnedClaudeSdkRuntime();
-	const executable = path.resolve(
-		path.dirname(fileURLToPath(import.meta.url)),
-		"../../tests/fixtures/fake-claude-agent-sdk-cli",
-	);
-	const prepared = Object.freeze({
-		...binding(8, null),
-		cwd: process.cwd(),
-		env: Object.freeze({
-			CLAUDE_CONFIG_DIR: "/private/tmp/dure-fake-agent-sdk-config",
-			HOME: process.env.HOME ?? "/private/tmp",
-			PATH: process.env.PATH ?? "/usr/bin:/bin",
-		}),
-		process: Object.freeze({ ...binding(8, null).process, command: executable }),
-	});
-	const observed = observations(prepared);
-	let child;
-	const factory = createClaudeAgentSdkQueryFactory({
-		claudeCodeVersion: runtime.metadata.claudeCodeVersion,
-		createRelaySpawner: () => (options) => {
-			child = new RelayShapedChild(options);
-			return child;
-		},
-		runtimeArtifact,
-		sdkVersion: runtime.metadata.sdkVersion,
-		startup: runtime.startup,
-	});
-	const controller = await factory({
-		binding: prepared,
-		emit: (kind, payload) => observed.events.push({ kind, payload }),
-		ownTurn: ownTurnRecorder(observed),
-		signal: new AbortController().signal,
-		terminal: (value) => observed.terminals.push({ eventsBefore: observed.events.length, value }),
-	});
-	child.hold();
-	// The turn ends with Claude's answer; a turn its exit had cut is refused
-	// as `query_exited_during_turn`.
-	const result = await controller.startTurn({
-		clientMessageId: "pinned-sdk-last-output-1",
-		input: "exit-after-turn",
-	});
-	assert.equal(result.providerSessionId, "99999999-8888-4777-8666-555555555555");
-	await waitForCondition(() => observed.terminals.length === 1);
-	assert.deepEqual(observed.terminals, [
-		{ eventsBefore: observed.events.length, value: { code: 0, signal: null } },
-	]);
-	assert.equal(
-		observed.events.find(({ kind }) => kind === "assistant_delta").payload.text,
-		"sdk-echo:exit-after-turn",
-	);
-	await controller.close();
-});
+// last moment is in the journal before that exit: here its whole answer and
+// the end of its turn, which a turn the exit had cut would lack.
+test(
+	"through the pinned SDK, what Claude wrote last is in its turn when its exit follows at once",
+	{ timeout: 10_000 },
+	async () => {
+		const runtime = await loadPinnedClaudeSdkRuntime();
+		const executable = path.resolve(
+			path.dirname(fileURLToPath(import.meta.url)),
+			"../../tests/fixtures/fake-claude-agent-sdk-cli",
+		);
+		const prepared = Object.freeze({
+			...binding(8, null),
+			cwd: process.cwd(),
+			env: Object.freeze({
+				CLAUDE_CONFIG_DIR: path.join(runtimeFixtureRoot, "claude-config"),
+				HOME: process.env.HOME ?? os.tmpdir(),
+				PATH: process.env.PATH ?? "/usr/bin:/bin",
+			}),
+			process: Object.freeze({ ...binding(8, null).process, command: executable }),
+			// A first launch: the host is given no session of Claude's to resume.
+			providerSessionId: undefined,
+		});
+		let child;
+		const host = createSharedClaudeSdkHost({
+			hostGeneration: "host-last-output",
+			createQuery: createClaudeAgentSdkQueryFactory({
+				claudeCodeVersion: runtime.metadata.claudeCodeVersion,
+				createRelaySpawner: () => (options) => {
+					child = new RelayShapedChild(options);
+					return child;
+				},
+				runtimeArtifact,
+				sdkVersion: runtime.metadata.sdkVersion,
+				startup: runtime.startup,
+			}),
+			readHistory: async () => ({ items: [], status: "complete" }),
+		});
+		const client = host.attach({
+			hostGeneration: host.hostGeneration,
+			clientGeneration: "first",
+		});
+		await client.bind(prepared);
+		child.hold();
+		client.startTurn(prepared.identity, {
+			clientMessageId: "pinned-sdk-last-output-1",
+			input: "exit-after-turn",
+		});
+		const journal = () => client.replay(prepared.identity, 0).events;
+		await waitForCondition(() => journal().at(-1)?.kind === "query_exited");
+		const events = journal();
+		assert.equal(
+			events.find(({ kind }) => kind === "assistant_delta").payload.text,
+			"sdk-echo:exit-after-turn",
+		);
+		assert.deepEqual(
+			events.slice(-2).map(({ kind, payload }) => [kind, payload.clientMessageId ?? payload]),
+			[
+				["turn_completed", "pinned-sdk-last-output-1"],
+				["query_exited", { code: 0, signal: null }],
+			],
+		);
+		client.detach();
+	},
+);
 
 // What the pinned CLI reports for each uuid-stamped prompt it queues: queued
 // on arrival, started once folded into the running turn or begun as a turn
