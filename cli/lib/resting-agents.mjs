@@ -58,7 +58,5 @@ export function restingAgentOf(session, resting) {
   return found ? { agentId: found.agentId, name: found.name, sinceMs: found.sinceMs } : null;
 }
 
-/** What a listing's LIVE column says of an Agent that rests: for how long,
- * where that is known. */
-export const restingFor = (sinceMs, nowMs) =>
-  sinceMs === undefined ? "resting" : `resting ${formatDuration(nowMs - sinceMs)}`;
+/** What a listing's LIVE column says of an Agent that rests: for how long. */
+export const restingFor = (sinceMs, nowMs) => `resting ${formatDuration(nowMs - sinceMs)}`;

@@ -244,7 +244,7 @@ const dormantProjection = () => ({
   schemaVersion: 1, state: "transitioning", agentId: "agent-1",
   operationId: "sleep-operation", stage: "source_stopped", journalRevision: 3,
   targetInteractionProfile: "native_cli", targetExecutionProfile: { kind: "provider_default" },
-  deferredTarget: { state: "waiting" }, projectionContext: agentRuntimeProjectionContext(),
+  deferredTarget: { state: "waiting" }, restingSinceMs: 1, projectionContext: agentRuntimeProjectionContext(),
 });
 
 it.each([false, true])("prints named dormant recovery without a native executable (confirmed: %s)", async (confirmed) => {

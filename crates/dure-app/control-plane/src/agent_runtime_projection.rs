@@ -35,7 +35,7 @@ impl AgentRuntimeObservedV1 {
             Self::Transitioning {
                 transition,
                 source_close: None,
-            } if transition.is_dormant() => Some(transition.updated_at_ms),
+            } if transition.is_resting() => Some(transition.updated_at_ms),
             _ => None,
         }
     }

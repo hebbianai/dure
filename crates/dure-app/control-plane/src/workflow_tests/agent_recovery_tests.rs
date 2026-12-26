@@ -555,6 +555,10 @@ async fn an_ended_chat_rebinds_after_a_limit_without_starting_or_resending() {
         .unwrap()
         .unwrap();
     assert!(transition.is_dormant());
+    // It ended at its limit and never went to rest (#3928).
+    assert!(!transition.is_resting());
+    let resting = crate::agent_runtime_resting::list(&state, &json!({"schemaVersion": 1}));
+    assert_eq!(resting.await.unwrap()["agents"], json!([]));
     let record = state
         .store
         .prepare_agent_recovery(&agent_id, now_ms().unwrap(), None)

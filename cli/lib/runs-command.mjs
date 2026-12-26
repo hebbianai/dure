@@ -700,7 +700,7 @@ export function formatRunsCommand(report, nowMs = Date.now()) {
   return formatRun(report, reference, nowMs).join("\n");
 }
 
-/** The LIVE column: a Run that rests says for how long, where known. */
+/** The LIVE column: a Run that rests says for how long. */
 const livenessCell = ({ liveness, restingSinceMs }, nowMs) =>
   liveness === "resting" ? restingFor(restingSinceMs, nowMs) : liveness ?? "unknown";
 

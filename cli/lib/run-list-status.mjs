@@ -11,15 +11,15 @@ import { sameGeneration } from "./session-runtime-projection.mjs";
 
 const unknown = { recovery: "unknown", liveness: "unknown" };
 
-/** What a Run's Agent is now, with `restingSinceMs` for one that rests, where
- * its backend says. */
+/** What a Run's Agent is now, with `restingSinceMs` for one that its backend
+ * says rests. Any other that waits to be woken, such as a Chat that ended at
+ * its limit, has exited. */
 async function livenessNow(scope, agentId, census) {
   const { observation } = await inspectAgentRuntime(scope, agentId);
   if (!observation) return { liveness: "unknown" };
-  if (agentRuntimeWakeTarget(observation)) {
-    const restingSinceMs = agentRuntimeRestingSinceMs(observation);
-    return { liveness: "resting", ...(restingSinceMs === undefined ? {} : { restingSinceMs }) };
-  }
+  const restingSinceMs = agentRuntimeRestingSinceMs(observation);
+  if (restingSinceMs !== undefined) return { liveness: "resting", restingSinceMs };
+  if (agentRuntimeWakeTarget(observation)) return { liveness: "exited" };
   return { liveness: await liveness(scope, agentId, observation, census) };
 }
 

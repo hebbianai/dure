@@ -545,7 +545,7 @@ export function formatAgentRuntimeCommand(report, { registry } = {}) {
   const failure = agentRuntimeTargetFailure(report.result);
   const label = labelFor(report.agentId, report.agentName ?? report.result.projectionContext?.agent?.name);
   const lines = [
-    `${label}: ${wakeTarget ? "resting" : report.result.state ?? "stable"}${profile ? ` (${profile})` : ""}`,
+    `${label}: ${restingSinceMs !== undefined ? "resting" : wakeTarget ? "dormant" : report.result.state ?? "stable"}${profile ? ` (${profile})` : ""}`,
     ...(restingSinceMs === undefined ? [] : [`Resting since: ${new Date(restingSinceMs).toISOString()}`]),
     ...(report.result.stage ? [`Stage: ${report.result.stage}`] : []),
     ...(report.result.closedBy ? [`Closed by: ${report.result.closedBy}`] : []),

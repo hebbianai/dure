@@ -445,3 +445,27 @@ async fn a_resting_agent_reads_as_resting_since_it_stopped_until_it_wakes() {
     assert_eq!(list().await["agents"], json!([]));
     assert_eq!(inspected().await.get("restingSinceMs"), None);
 }
+
+#[tokio::test]
+async fn an_agent_that_cannot_be_read_is_left_out_of_the_resting_ones() {
+    let rested = rested("codex").await;
+    let pool = sqlx::SqlitePool::connect_with(
+        sqlx::sqlite::SqliteConnectOptions::new().filename(rested.state.store.database_path()),
+    )
+    .await
+    .unwrap();
+    sqlx::query("UPDATE agent_runtime_transitions SET record_json = '{}' WHERE agent_id = ?1")
+        .bind(rested.agent.as_str())
+        .execute(&pool)
+        .await
+        .unwrap();
+    pool.close().await;
+    assert!(
+        crate::agent_runtime_projection::read_from(&rested.state.store, &rested.agent)
+            .await
+            .is_err()
+    );
+    let body = json!({"schemaVersion": 1});
+    let listed = crate::agent_runtime_resting::list(&rested.state, &body).await;
+    assert_eq!(listed.unwrap()["agents"], json!([]));
+}

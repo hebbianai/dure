@@ -42,7 +42,13 @@ pub(crate) async fn list(state: &ServiceState, body: &Value) -> Result<Value, St
         .map_err(|_| "agent_runtime_observation_store_failed")?;
     let mut agents = Vec::new();
     for agent_id in candidates {
-        let observed = read_from(&state.store, &agent_id).await?;
+        // One that can't be read costs only its own entry, not everyone's.
+        let Ok(observed) = read_from(&state.store, &agent_id).await else {
+            crate::backend_log::record(crate::backend_log::event::resting_agent_skipped(
+                crate::backend_log::event::AgentId::of(&agent_id),
+            ));
+            continue;
+        };
         let Some(resting_since_ms) = observed.resting_since_ms() else {
             continue;
         };

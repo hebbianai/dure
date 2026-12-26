@@ -269,6 +269,10 @@ describe("headless runtime command", () => {
         expect(formatAgentRuntimeCommand(report)).toContain("Resting since: 2026-12-24T00:00:00.000Z");
         expect(formatAgentRuntimeCommand(report)).toContain("--operation-id hibernate-1 --expected-revision 2");
         expect(formatAgentRuntimeCommand(report)).toContain("--backend selected");
+        // One that its backend doesn't say rests, such as a Chat that ended at its limit.
+        const { restingSinceMs: _since, ...waiting } = result;
+        expect(formatAgentRuntimeCommand({ ...report, result: waiting })).toContain("agent-1: dormant\n");
+        expect(formatAgentRuntimeCommand({ ...report, result: waiting })).not.toContain("Resting since:");
       }
     }
   });
