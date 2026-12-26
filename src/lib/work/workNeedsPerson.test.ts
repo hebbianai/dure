@@ -272,6 +272,15 @@ describe("Work's rows and the counts that lead to them (#3407)", () => {
 		expect(waitingCount()).toBe(2);
 	});
 
+	it("counts a server conversation waiting for a folder decision only once, as unread", () => {
+		mocks.rows = [{ ...talk("held", "agent"), source: { profile: "build" }, key: "build dm-held", unread: 2, lastReadSeq: 2 }];
+		useFailedStarts.getState().keep("build\nheld", undefined, { agentId: "held", name: "held" });
+		expect(nextUp()).toEqual(["held"]);
+		expect(waitingCount()).toBe(2);
+		mocks.rows = [{ ...mocks.rows[0], unread: 0, lastReadSeq: 4 }];
+		expect(waitingCount()).toBe(1);
+	});
+
 	it("count every exit until the list has read a backend, which can't yet say whose words came last", () => {
 		seed();
 		for (const sources of [[], [{ profile: "local", state: "reading" }]]) {
