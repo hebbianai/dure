@@ -235,6 +235,8 @@ pub(crate) fn record_person_environment() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    use crate::fixture_executable::write_fixture_executable;
 
     const IMAGE: &str = "/tmp/appimage_extracted_f0e51818";
     /// The image an update replaced.
@@ -595,22 +597,19 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn appimage_launcher_probe() {
-        use std::os::unix::fs::PermissionsExt;
         let Some(output) = std::env::var_os(PROBE_OUTPUT) else {
             return;
         };
         record_person_environment();
         let output = PathBuf::from(output);
         let runtime = output.with_file_name("hmux-runtime");
-        std::fs::write(
+        write_fixture_executable(
             &runtime,
             format!(
                 "#!/bin/sh\n{{ python3 -c 1 && echo python-ok; printf 'PROBE_CWD=%s\\n' \"$(pwd -P)\"; env; }} > '{}' 2>&1\ncat >/dev/null\nexit 17\n",
                 output.display()
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&runtime, std::fs::Permissions::from_mode(0o700)).unwrap();
+        );
         let request = hmux_client::ManagedCreateRequest::new(
             "create-1",
             "session-1",

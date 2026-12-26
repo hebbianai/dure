@@ -155,25 +155,22 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn packaged_path_uses_login_environment() {
-        use std::os::unix::fs::PermissionsExt;
+        use crate::fixture_executable::write_fixture_executable;
         let fixture = tempfile::tempdir().unwrap();
         let tools = fixture.path().join("tools");
         let workspace = fixture.path().join("workspace");
         std::fs::create_dir(&tools).unwrap();
         std::fs::create_dir(&workspace).unwrap();
         let shell = fixture.path().join("shell");
-        std::fs::write(
+        write_fixture_executable(
             &shell,
             format!(
                 "#!/bin/sh\nprintf 'PATH={}:/usr/bin:/bin\\0GHX_LOGIN_MARKER=login\\0'\n",
                 tools.display()
             ),
-        ).unwrap();
+        );
         let gh = tools.join("gh");
-        std::fs::write(&gh, "#!/bin/sh\n[ \"$GHX_LOGIN_MARKER\" = login ] || exit 21\n[ \"$GH_PROMPT_DISABLED\" = 1 ] || exit 22\nprintf '%s\\n' \"$PWD\" \"$@\"\n").unwrap();
-        for executable in [&shell, &gh] {
-            std::fs::set_permissions(executable, std::fs::Permissions::from_mode(0o700)).unwrap();
-        }
+        write_fixture_executable(&gh, "#!/bin/sh\n[ \"$GHX_LOGIN_MARKER\" = login ] || exit 21\n[ \"$GH_PROMPT_DISABLED\" = 1 ] || exit 22\nprintf '%s\\n' \"$PWD\" \"$@\"\n");
         let mut probe = Command::new(std::env::current_exe().unwrap());
         probe
             .args(["--exact", "ghx::tests::login_path_child_probe", "--nocapture"])
@@ -186,7 +183,7 @@ mod tests {
         for missing in [false, true] {
             if missing {
                 // The empty captured PATH proves absence independently of host installs.
-                std::fs::write(&shell, "#!/bin/sh\nprintf 'PATH=\\0'\n").unwrap();
+                write_fixture_executable(&shell, "#!/bin/sh\nprintf 'PATH=\\0'\n");
             }
             let output = probe.env("GHX_FIXTURE_MISSING", missing.to_string()).output().unwrap();
             assert!(

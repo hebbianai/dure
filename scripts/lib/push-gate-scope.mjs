@@ -109,8 +109,8 @@ const HMUX_TESTED_CLI_PATHS = new Set([
 const PUSH_SERVICE_PREFIX = "mobile/push-service/";
 const BACKEND_CLIENT_VECTORS_PREFIX = "crates/dure-app/backend-client/testdata/";
 
-// Hmux's and the process crates' tests compile this in too, to write the
-// programs they run.
+// Hmux's, the process crates' and the desktop app's tests compile this in too,
+// to write the programs they run.
 const FIXTURE_EXECUTABLE_PATH = "crates/dure-app/control-plane/src/fixture_executable.rs";
 const SCRIPT_TEST_PREFIX = "scripts/";
 const SCRIPT_NATIVE_PREFIX = "scripts/native/";
@@ -658,6 +658,7 @@ const SUITE_OWNS = Object.freeze({
     APP_CORE_TEST_SOURCES_IN_DESKTOP.has(path),
   // Nothing else builds the crate for Touch ID or tests the process sampler on macOS.
   desktop: (path) =>
+    path === FIXTURE_EXECUTABLE_PATH ||
     ["src-tauri/", "plugins/", "crates/dure-app/presence/", "crates/hebbian-process-sampler/"].some((prefix) =>
       path.startsWith(prefix),
     ),

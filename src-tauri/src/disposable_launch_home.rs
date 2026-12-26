@@ -27,14 +27,16 @@ pub(crate) fn run(name: &str) {
     let launcher = install.join("launcher/dure.mjs");
     std::fs::create_dir_all(launcher.parent().unwrap()).unwrap();
     std::fs::create_dir_all(install.join("bin")).unwrap();
-    std::fs::write(&launcher, "#!/bin/sh\nexit 0\n").unwrap();
     let runtime = home.join("not-a-runtime");
-    std::fs::write(&runtime, "#!/bin/sh\nexit 0\n").unwrap();
+    for program in [&launcher, &runtime] {
+        #[cfg(unix)]
+        crate::fixture_executable::write_fixture_executable(program, "#!/bin/sh\nexit 0\n");
+        #[cfg(not(unix))]
+        std::fs::write(program, "#!/bin/sh\nexit 0\n").unwrap();
+    }
     std::fs::create_dir(home.join(".dure")).unwrap();
     #[cfg(unix)]
-    for owned in [launcher, runtime.clone(), home.join(".dure")] {
-        std::fs::set_permissions(owned, std::fs::Permissions::from_mode(0o700)).unwrap();
-    }
+    std::fs::set_permissions(home.join(".dure"), std::fs::Permissions::from_mode(0o700)).unwrap();
     symlink("../launcher/dure.mjs", install.join("bin/dure")).unwrap();
     std::fs::write(home.join(OWNER.0), OWNER.1).unwrap();
     let output = std::process::Command::new(std::env::current_exe().unwrap())
