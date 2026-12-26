@@ -48,7 +48,7 @@ export async function readTerminalLaunchPresentation(
 	);
 	if (!isCurrent()) return;
 	if (observed?.state !== "stable") {
-		throw new Error("client_agent_launch_settings_unavailable");
+		throw new Error("The backend did not say what the agent runs with.");
 	}
 	const agent = getAgent();
 	const binding = agent?.runtimeBinding;
