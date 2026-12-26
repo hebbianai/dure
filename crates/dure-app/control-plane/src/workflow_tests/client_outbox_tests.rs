@@ -87,6 +87,31 @@ async fn a_message_is_left_read_and_settled() {
     assert_eq!(sent["state"], "queued");
     assert_eq!(sent["clientId"], COMPUTER);
     let entry_id = sent["entryId"].as_str().unwrap().to_owned();
+    // What waits for that agent is counted here, this one included.
+    assert_eq!(
+        sent["waiting"],
+        json!({ "count": 1, "oldestCreatedAtMs": sent["createdAtMs"] })
+    );
+    let next = outbox_request(
+        &state,
+        "client_outbox.send",
+        send_body(json!({ "agentId": "agent-work" }), "and merged"),
+    )
+    .await
+    .unwrap();
+    let both = json!({ "count": 2, "oldestCreatedAtMs": sent["createdAtMs"] });
+    assert_eq!(next["waiting"], both);
+    let status = outbox_request(
+        &state,
+        "client_outbox.status",
+        json!({ "schemaVersion": 1, "entryId": entry_id }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        (&status["state"], &status["waiting"]),
+        (&json!("queued"), &both)
+    );
 
     let page = outbox_request(&state, "client_outbox.read", read_body(0))
         .await
@@ -124,6 +149,7 @@ async fn a_message_is_left_read_and_settled() {
     .await
     .unwrap();
     assert_eq!(status["state"], "delivered");
+    assert_eq!(status.get("waiting"), None);
     let clients = outbox_request(
         &state,
         "client_outbox.clients",

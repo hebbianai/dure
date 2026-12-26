@@ -415,6 +415,20 @@ pub struct ClientOutboxStatusV1 {
     pub expires_at_ms: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settled_at_ms: Option<i64>,
+    /// While the entry waits: what waits for the same recipient.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting: Option<ClientOutboxWaitingV1>,
+}
+
+/// What waits in this backend's own outbox for one recipient of one
+/// computer, as its senders named it: the computer says nothing about it.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ClientOutboxWaitingV1 {
+    /// How many entries wait, the one asked about included.
+    pub count: u32,
+    /// When the oldest of them was left.
+    pub oldest_created_at_ms: i64,
 }
 
 /// `client_outbox.read`: a computer asks for its waiting entries after

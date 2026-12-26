@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { BackendTransportError } from "../cli/lib/backend-transport.mjs";
-import { CLIENT_OUTBOX_CAPABILITY, extractToClient, sendToClient } from "../cli/lib/client-outbox-send.mjs";
+import { CLIENT_OUTBOX_CAPABILITY, extractToClient, messageStatus, sendToClient } from "../cli/lib/client-outbox-send.mjs";
 import { parseOpts } from "../cli/lib/cli-options.mjs";
 import { runSendCommand } from "../cli/lib/send-command.mjs";
 
@@ -265,7 +265,7 @@ describe("dure send --to-client", () => {
     expect(output.mock.calls[0][0]).toBe(
       `Left for claude-7 on gpu-box, through computer ${receipt.clientId}: entry 00000000, queued. ` +
       "That computer passes it on only if it relays messages from this backend to that one; for one that doesn't, " +
-      "this backend settles it unsupported.\n");
+      `this backend settles it unsupported. See what became of it with dure send --to-client --status ${receipt.entryId}.\n`);
   });
 
   it("leaves it for the agent that started this one with --parent", async () => {
@@ -277,7 +277,62 @@ describe("dure send --to-client", () => {
       backend: hostBackend });
     expect(output.mock.calls[0][0]).toBe(
       `Left for the agent that started this one on computer ${receipt.clientId}: entry 00000000, queued. ` +
-      "That computer delivers it to its agent's inbox when it next reads this backend.\n");
+      `That computer delivers it to its agent's inbox when it next reads this backend. See what became of it with dure send --to-client --status ${receipt.entryId}.\n`);
+  });
+
+  it("says how many messages wait here for that agent and how old the oldest is (#4288)", async () => {
+    const output = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    vi.spyOn(Date, "now").mockReturnValue(10_000_000);
+    const c = collaborators();
+    c.sendToClient = vi.fn(async () => ({ ...receipt, waiting: { count: 17, oldestCreatedAtMs: 10_000_000 - 12 * 60_000 } }));
+    await runSendCommand(["--to-client", "claude-1", "hi"], c);
+    expect(output.mock.calls[0][0]).toContain("17 messages wait here for claude-1, the oldest for 12m. See what became of it");
+    c.sendToClient = vi.fn(async () => ({ ...receipt, waiting: { count: 1, oldestCreatedAtMs: 10_000_000 } }));
+    await runSendCommand(["--to-client", "claude-1", "hi"], c);
+    expect(output.mock.calls[1][0]).not.toContain("wait here");
+  });
+
+  it("looks up what became of a message, without a reason, and sends nothing (#4288)", async () => {
+    const output = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    vi.spyOn(Date, "now").mockReturnValue(10_000_000);
+    const entryId = "a".repeat(32);
+    const c = collaborators();
+    c.targetBackend = vi.fn(async () => backend());
+    const status = { schemaVersion: 1, entryId, clientId: receipt.clientId, createdAtMs: 10_000_000 - 3 * 3_600_000,
+      expiresAtMs: 1e12 };
+    const cases = [
+      [{ state: "queued", waiting: { count: 2, oldestCreatedAtMs: 0 } },
+        "is waiting, sent 3h ago. 2 messages wait here for the agent it names, the oldest for 2h.\n"],
+      [{ state: "delivered", settledAtMs: 10_000_000 - 30_000 }, "was delivered 30s ago, sent 3h ago.\n"],
+      ...["not_delivered", "expired", "unsupported"].map((state) =>
+        [{ state, settledAtMs: 10_000_000 - 30_000 }, "was not delivered 30s ago, sent 3h ago.\n"]),
+    ];
+    for (const [answer, said] of cases) {
+      const request = vi.fn(async () => ({ result: { ...status, ...answer } }));
+      c.readStatus = (asked) => messageStatus({ ...asked, request });
+      await runSendCommand(["--to-client", "--status", entryId], c);
+      expect(output.mock.calls.at(-1)[0]).toBe(`Message aaaaaaaa for computer ${receipt.clientId} ${said}`);
+      expect(request.mock.calls[0][1]).toMatchObject({ operation: "client_outbox.status", body: { schemaVersion: 1, entryId } });
+      await runSendCommand(["--to-client", "--status", entryId, "--json"], c);
+      const { message } = JSON.parse(output.mock.calls.at(-1)[0]);
+      expect(["waiting", "delivered", "not_delivered"]).toContain(message.state);
+    }
+    expect(c.failures).toEqual([]);
+    expect(c.sendToClient).not.toHaveBeenCalled();
+    c.readStatus = (asked) => messageStatus({ ...asked, request: vi.fn(async () => { throw remote("client_outbox_entry_not_found"); }) });
+    await runSendCommand(["--to-client", "--status", entryId], c);
+    expect(c.failures.at(-1)).toMatch(/keeps no message with that ID/);
+    // Its failure never reads as a send that can be repeated.
+    await runSendCommand(["--to-client", "--status", entryId, "--json"], c);
+    const failed = JSON.parse(output.mock.calls.at(-1)[0]);
+    expect(failed).toMatchObject({ kind: "dure.send.to_client.status", error: { code: "client_outbox_entry_not_found" } });
+    expect(JSON.stringify(failed)).not.toMatch(/not_sent|Nothing was sent/);
+    await runSendCommand(["--to-client", "--status", "aaaaaaaa"], c);
+    expect(c.failures.at(-1)).toMatch(/whole entry ID/);
+    for (const args of [[], [entryId, "hello"]]) {
+      await runSendCommand(["--to-client", "--status", ...args], c);
+      expect(c.failures.at(-1)).toMatch(/takes one entry ID/);
+    }
   });
 
   it("refuses options that only an ordinary send has", async () => {

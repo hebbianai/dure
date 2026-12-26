@@ -23,7 +23,7 @@ use dure_app::{
     ClientOutboxReadRequestV1, ClientOutboxRecipientV1, ClientOutboxSendRefusalV1,
     ClientOutboxSendRequestV1, ClientOutboxSenderV1, ClientOutboxSettleRequestV1,
     ClientOutboxSettleResultKindV1, ClientOutboxSettleResultV1, ClientOutboxStateV1,
-    ClientOutboxStatusV1, DomainStoreErrorV1,
+    ClientOutboxStatusV1, ClientOutboxWaitingV1, DomainStoreErrorV1,
 };
 use sqlx::SqliteConnection;
 
@@ -118,6 +118,8 @@ const WAITING_FOR_CLIENT: &str =
     "SELECT COUNT(*) FROM client_outbox_entries WHERE client_id = ?1 AND state = 'queued'";
 const WAITING_FOR_RECIPIENT: &str = "SELECT COUNT(*) FROM client_outbox_entries \
     WHERE client_id = ?1 AND recipient_key = ?2 AND state = 'queued'";
+const OLDEST_FOR_RECIPIENT: &str = "SELECT COUNT(*), MIN(created_at_ms) \
+    FROM client_outbox_entries WHERE client_id = ?1 AND recipient_key = ?2 AND state = 'queued'";
 const WAITING_FROM_SENDER: &str =
     "SELECT COUNT(*) FROM client_outbox_entries WHERE sender_agent_id = ?1 AND state = 'queued'";
 const ROWS_FOR_CLIENT: &str = "SELECT COUNT(*) FROM client_outbox_entries WHERE client_id = ?1";
@@ -356,6 +358,24 @@ async fn full(
     )
 }
 
+/// What waits for one recipient of one computer, or `None` when nothing does.
+async fn waiting_for(
+    connection: &mut SqliteConnection,
+    client_id: &str,
+    recipient: &str,
+) -> Result<Option<ClientOutboxWaitingV1>, DomainStoreErrorV1> {
+    let (count, oldest) = sqlx::query_as::<_, (i64, Option<i64>)>(OLDEST_FOR_RECIPIENT)
+        .bind(client_id)
+        .bind(recipient)
+        .fetch_one(connection)
+        .await
+        .map_err(|error| map_sqlx("client_outbox_waiting", error))?;
+    Ok(oldest.map(|oldest_created_at_ms| ClientOutboxWaitingV1 {
+        count: u32::try_from(count).unwrap_or(u32::MAX),
+        oldest_created_at_ms,
+    }))
+}
+
 /// Gives `entry` the outbox's next place and keeps it waiting, unless one
 /// more would pass a waiting bound. The caller commits.
 async fn queue(
@@ -402,6 +422,7 @@ async fn queue(
         .execute(&mut *connection)
         .await
         .map_err(|error| map_sqlx("queue_client_outbox", error))?;
+    let waiting = waiting_for(connection, &entry.client_id, &recipient).await?;
     Ok(Ok(ClientOutboxStatusV1 {
         schema_version: CLIENT_OUTBOX_SCHEMA_VERSION_V1,
         entry_id: entry.entry_id,
@@ -410,6 +431,7 @@ async fn queue(
         created_at_ms: entry.created_at_ms,
         expires_at_ms: entry.expires_at_ms,
         settled_at_ms: None,
+        waiting,
     }))
 }
 
@@ -764,20 +786,28 @@ impl SqliteDomainStore {
             .begin_immediate_with_retry("client_outbox_status")
             .await?;
         tidy(&mut transaction, now_ms).await?;
-        let row = sqlx::query_as::<_, (String, String, i64, i64, Option<i64>)>(
-            "SELECT client_id, state, created_at_ms, expires_at_ms, settled_at_ms \
+        let row = sqlx::query_as::<_, (String, String, String, i64, i64, Option<i64>)>(
+            "SELECT client_id, recipient_key, state, created_at_ms, expires_at_ms, settled_at_ms \
             FROM client_outbox_entries WHERE entry_id = ?1",
         )
         .bind(entry_id)
         .fetch_optional(&mut *transaction)
         .await
         .map_err(|error| map_sqlx("client_outbox_status", error))?;
+        let waiting = match &row {
+            Some((client_id, recipient, state, ..))
+                if state == ClientOutboxStateV1::Queued.as_str() =>
+            {
+                waiting_for(&mut transaction, client_id, recipient).await?
+            }
+            _ => None,
+        };
         transaction
             .commit()
             .await
             .map_err(|error| map_sqlx("client_outbox_status", error))?;
         row.map(
-            |(client_id, state, created_at_ms, expires_at_ms, settled_at_ms)| {
+            |(client_id, _, state, created_at_ms, expires_at_ms, settled_at_ms)| {
                 Ok(ClientOutboxStatusV1 {
                     schema_version: CLIENT_OUTBOX_SCHEMA_VERSION_V1,
                     entry_id: entry_id.to_owned(),
@@ -791,6 +821,7 @@ impl SqliteDomainStore {
                     created_at_ms,
                     expires_at_ms,
                     settled_at_ms,
+                    waiting,
                 })
             },
         )

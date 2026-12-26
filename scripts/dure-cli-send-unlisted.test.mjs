@@ -1115,7 +1115,8 @@ describe("dure send to an Agent its backend found", () => {
           expect(outbox(c).map((request) => request.body)).toEqual([{ schemaVersion: 1, recipient: { name: target },
             content: { kind: "message", text: "hello" }, sender: { agentId: "agent-chat" } }]);
           expect(c.printed).toBe(`Left for ${shown} on computer ${MAC.clientId}: entry 00000000, queued. ` +
-            "That computer delivers it to its agent's inbox when it next reads this backend.\n");
+            "That computer delivers it to its agent's inbox when it next reads this backend. " +
+            `See what became of it with dure send --to-client --status ${ENTRY}.\n`);
           expect(c.sendExactSession).not.toHaveBeenCalled();
         });
 

@@ -13,7 +13,12 @@
  * its own agent's inbox and settles it. Nothing here reaches the computer,
  * and the computer writes nothing to a terminal. The backend names the
  * sending agent itself, from the Agent or Session this process runs as.
+ *
+ * `dure send --to-client --status ENTRY` reads what became of one message, and
+ * the receipt of a send says how many wait for that agent (#4288). Both come
+ * from this backend's own outbox: the computer says nothing about its agents.
  */
+import { ageText } from "./age-text.mjs";
 import { BackendTransportError, backendTransportErrorReport, performBackendProfileRequest } from "./backend-transport.mjs";
 import { callerClaim } from "./contracts/caller-agent-environment.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
@@ -113,8 +118,8 @@ const RELAY_ROUTE = "If it runs on another backend that computer uses, use dure 
  * refused without asking the backend: outside an agent, on a backend that
  * keeps no such messages, or for what is no agent's name. Whether a computer
  * reads this backend now, the commands themselves say. Whether it delivers or
- * relays a message is settled later in this backend's outbox, which no
- * command here reads. */
+ * relays a message is settled later in this backend's outbox, where
+ * dure send --to-client --status reads it. */
 export function toClientRoutes(name, { backend, environment = process.env }) {
   if (!(callerClaim(environment) && AGENT.test(name) && keepsMessagesForComputers(backend))) return null;
   return `If it runs on a computer that uses this backend, use ${dureCommandLine(["send", "--to-client", name])} ` +
@@ -315,12 +320,69 @@ export function formatToClient(to, receipt, { json = false } = {}) {
     return `${JSON.stringify({ schemaVersion: 1, kind: "dure.send.to_client", ...recipient, receipt })}\n`;
   }
   const [computer, entry] = [shortId(receipt.clientId), shortId(receipt.entryId)];
+  const whom = to.parent ? "the agent that started this one" : shortId(to.relay?.agentId ?? to.agent);
+  const after = `${describeWaiting(receipt.waiting, whom)}See what became of it with ${statusCommand(receipt.entryId)}.\n`;
   if (to.relay) {
-    return `Left for ${shortId(to.relay.agentId)} on ${to.relay.profileId}, through computer ${computer}: entry ` +
+    return `Left for ${whom} on ${to.relay.profileId}, through computer ${computer}: entry ` +
       `${entry}, ${receipt.state}. That computer passes it on only if it relays messages from this ` +
-      "backend to that one; for one that doesn't, this backend settles it unsupported.\n";
+      `backend to that one; for one that doesn't, this backend settles it unsupported. ${after}`;
   }
-  const whom = to.parent ? "the agent that started this one" : shortId(to.agent);
   return `Left for ${whom} on computer ${computer}: entry ${entry}, ${receipt.state}. ` +
-    "That computer delivers it to its agent's inbox when it next reads this backend.\n";
+    `That computer delivers it to its agent's inbox when it next reads this backend. ${after}`;
+}
+
+const statusCommand = (entryId) => dureCommandLine(["send", "--to-client", "--status", entryId]);
+
+/** How many messages wait here for the agent one was left for (`whom`), as
+ * their senders named it, that one included; nothing when it is the only one, or from a backend that doesn't
+ * say. */
+function describeWaiting(waiting, whom, nowMs = Date.now()) {
+  return waiting?.count > 1
+    ? `${waiting.count} messages wait here for ${whom}, the oldest for ${ageText(waiting.oldestCreatedAtMs, nowMs)}. `
+    : "";
+}
+
+const ENTRY_ID = /^[0-9a-f]{32}$/;
+
+/** A lookup that failed: it sent nothing and says nothing of what was sent. */
+const unread = (message, code) => Object.assign(new Error(message), { code });
+
+/** What became of the message `entryId` names, from this host's own backend:
+ * `waiting`, `delivered` or `not_delivered`, never why, which would tell of
+ * the computer it was for. */
+export async function messageStatus({ entryId, backend, request = performBackendProfileRequest }) {
+  if (!ENTRY_ID.test(entryId ?? "")) {
+    throw unread("--status takes the whole entry ID that dure send --to-client printed: 32 characters, 0 to 9 and a to f.", "dure_send_to_client_invalid");
+  }
+  if (!backend?.profile || !keepsMessagesForComputers(backend)) {
+    throw unread("This host's backend can't leave messages for a computer. Update Dure on this host.", "dure_send_to_client_unsupported");
+  }
+  let status;
+  try {
+    ({ result: status } = await request(backend.profile, {
+      operation: "client_outbox.status",
+      body: { schemaVersion: 1, entryId },
+      requiredCapabilities: [CLIENT_OUTBOX_CAPABILITY],
+    }, backend.transportOptions));
+  } catch (error) {
+    if (remoteCode(error) !== "client_outbox_entry_not_found") throw error;
+    throw unread("This backend keeps no message with that ID. It forgets one at most 7 days after it was delivered or not, so this doesn't say what became of it.", "client_outbox_entry_not_found");
+  }
+  const state = { queued: "waiting", delivered: "delivered" }[status.state] ?? "not_delivered";
+  return {
+    entryId, clientId: status.clientId, state, createdAtMs: status.createdAtMs,
+    ...(status.settledAtMs === undefined ? {} : { settledAtMs: status.settledAtMs }),
+    ...(state === "waiting" && status.waiting ? { waiting: status.waiting } : {}),
+  };
+}
+
+/** The stdout report of `messageStatus`. */
+export function formatMessageStatus(message, { json = false, nowMs = Date.now() } = {}) {
+  if (json) return `${JSON.stringify({ schemaVersion: 1, kind: "dure.send.to_client.status", message })}\n`;
+  const ago = (at) => `${ageText(at, nowMs)} ago`;
+  const entry = `Message ${shortId(message.entryId)} for computer ${shortId(message.clientId)}`;
+  const sent = `sent ${ago(message.createdAtMs)}`;
+  if (message.state === "waiting") return `${entry} is waiting, ${sent}. ${describeWaiting(message.waiting, "the agent it names", nowMs)}`.trimEnd() + "\n";
+  const settled = message.settledAtMs === undefined ? "" : ` ${ago(message.settledAtMs)}`;
+  return `${entry} was ${message.state === "delivered" ? "delivered" : "not delivered"}${settled}, ${sent}.\n`;
 }
