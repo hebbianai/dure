@@ -133,11 +133,12 @@ function closedLine(
   const line = element("p", "chat__closed");
   const resting = recoveryText({ restingSinceMs }, now);
   line.append(element("span", undefined, resting ?? t("chat.ended")));
-  if (resting) return line;
-  if (activityAt !== undefined) {
+  // Nothing here wakes it, so the line says where that is done.
+  const then = resting ? t("chat.restingWake") : activityAt !== undefined && relativeTime(activityAt, now);
+  if (then) {
     const dot = element("span", undefined, "·");
     dot.setAttribute("aria-hidden", "true");
-    line.append(dot, element("span", undefined, relativeTime(activityAt, now)));
+    line.append(dot, element("span", undefined, then));
   }
   return line;
 }

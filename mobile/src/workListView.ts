@@ -158,7 +158,10 @@ const AWAY_WORDS = {
 	unreached: ["work.row.unreachable", "work.row.unreachableMessageWaits"],
 } as const;
 
-const awayWords = (away: WorkItemAway): string => t(AWAY_WORDS[away.kind][away.messageWaits ? 1 : 0]);
+const awayWords = (away: WorkItemAway): string =>
+	away.messageWaits && away.restingSinceMs !== undefined
+		? t("work.row.restingMessageWaits")
+		: t(AWAY_WORDS[away.kind][away.messageWaits ? 1 : 0]);
 
 type Said =
 	| {

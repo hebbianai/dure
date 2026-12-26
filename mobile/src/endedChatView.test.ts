@@ -87,10 +87,10 @@ describe("an ended agent's last conversation", () => {
   });
 
   /** #3928: its computer put it to rest, so it didn't just end. */
-  it("says that the agent rests, and for how long", () => {
+  it("says that the agent rests, for how long, and where to wake it", () => {
     const { container } = open({ restingSinceMs: NOW - 50 * HOUR });
     expect(container.querySelector(".chat__closed")?.textContent).toBe(
-      recoveryText({ restingSinceMs: NOW - 50 * HOUR }, NOW),
+      `${recoveryText({ restingSinceMs: NOW - 50 * HOUR }, NOW)}·${t("chat.restingWake")}`,
     );
   });
 

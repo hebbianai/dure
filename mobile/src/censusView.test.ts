@@ -955,7 +955,8 @@ describe("a row whose agent isn't running (#3407)", () => {
     );
     expect(words(screen, "stopped")).toBe(t("work.row.notRunningMessageWaits"));
     // One that rests has yet to wake for it (#3928).
-    expect(words(screen, "resting")).toBe(t("work.row.notRunningMessageWaits"));
+    expect(words(screen, "resting")).toBe(t("work.row.restingMessageWaits"));
+    expect(rowOf(screen, "resting")?.querySelector(".session-row__badge")).toBeNull();
     expect(words(screen, "resting")).not.toContain("Publish it.");
     expect(words(screen, "crashed")).toBe(t("work.row.unexpectedExitMessageWaits"));
     // Stopped at its sign-in screen: signing in again is what it needs.

@@ -61,8 +61,8 @@ function recoveryField(text: string, pinned: boolean): HTMLElement {
  * words an unknown state is named by; and what the agent's recovery does on
  * its own. `namesState` says the words name the state, so its mark is not
  * named again. The open row (`current`) is not called unattachable. While the
- * person's message waits (`messageWaits`), the row says that its agent isn't
- * running, so that it rests isn't said as well, as on the desktop.
+ * person's message waits (`messageWaits`), the row's other words say that its
+ * agent rests, so these don't.
  */
 export function rowStateWords(
 	view: HomeRow,

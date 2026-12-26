@@ -49,6 +49,7 @@ export const work: Record<string, string> = {
 	"work.conversations.notSent": "有未发送的回复",
 	"work.conversations.notRunning": "未在运行",
 	"work.conversations.notRunningMessageWaits": "未在运行 · 你的消息在等待",
+	"work.conversations.restingMessageWaits": "休息中 · 你的消息在等待",
 	"work.conversations.unexpectedExitMessageWaits": "意外退出 · 你的消息在等待",
 	"work.conversations.notStarted": "无法启动",
 	"work.conversations.notStartedMessageWaits": "无法启动 · 你的消息在等待",
