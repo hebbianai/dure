@@ -38,6 +38,7 @@ import { publishConversationTitle } from "@/lib/agents/chat/conversationPresenta
 import { workspacePerformance } from "@/lib/workspace/performance/workspacePerformance";
 
 const mocks = vi.hoisted(() => ({
+	moveToChat: vi.fn(async () => ({ kind: "waits" as const })),
 	inspectExact: vi.fn(),
 	splitHandler: undefined as ((direction: "right" | "below") => void) | undefined,
 	startTerminal: vi.fn(),
@@ -208,6 +209,14 @@ vi.mock("@/lib/sessions/managed/managedConversationLaunch", () => ({
 }));
 vi.mock("@/lib/sessions/managed/managedExactConversationResume", () => ({
 	resumeExactManagedAgentPane: mocks.resumeExactConversation,
+}));
+// The View control's move into Chat is the request the agent's backend may
+// keep for its rest (#3902).
+vi.mock("@/lib/agents/agentRuntimeTransitionAction", async (importOriginal) => ({
+	...(await importOriginal<
+		typeof import("@/lib/agents/agentRuntimeTransitionAction")
+	>()),
+	transitionAgentRuntimeAtRest: mocks.moveToChat,
 }));
 vi.mock("@/lib/ipc", async (importOriginal) => ({
 	...(await importOriginal<typeof import("@/lib/ipc")>()),
@@ -1163,7 +1172,7 @@ describe("NativeAgentPanel mount", () => {
 		);
 	});
 
-	it("projects the committed runtime credential after the global account changes", () => {
+	it("projects the committed runtime credential after the global account changes", async () => {
 		const accountA = {
 			id: "account-a",
 			provider: "codex" as const,
@@ -1187,8 +1196,6 @@ describe("NativeAgentPanel mount", () => {
 				credential_generation: "generation-a",
 			},
 		};
-		const switchToStructuredChat = vi.fn().mockResolvedValue(undefined);
-
 		render(
 			<NativeAgentPanel
 				agent={agent}
@@ -1196,18 +1203,20 @@ describe("NativeAgentPanel mount", () => {
 				panelProps={panelProps(agent.id)}
 				launchSelection={launchSelection()}
 				switchCredential={vi.fn()}
-				switchToStructuredChat={switchToStructuredChat}
+				switchToStructuredChat={vi.fn()}
 			/>,
 		);
 
 		expect(mocks.credentialSwitcherProps?.currentAccount).toBe(accountA);
 		expect(mocks.credentialSwitcherProps?.followsGlobal).toBe(false);
+		// The move names no account: the agent's backend keeps the login the
+		// agent runs on.
 		fireEvent.click(screen.getByRole("button", { name: "profile switch" }));
-		expect(switchToStructuredChat).toHaveBeenCalledWith(
-			agent.id,
-			accountA.id,
-			"preserve",
-			undefined,
+		await waitFor(() =>
+			expect(mocks.moveToChat).toHaveBeenCalledWith({
+				agentId: agent.id,
+				edit: { chat: true },
+			}),
 		);
 	});
 
@@ -1587,9 +1596,8 @@ describe("NativeAgentPanel mount", () => {
 		);
 	});
 
-	it("exposes and completes the Chat action while cached project routing is absent", () => {
+	it("exposes and completes the Chat action while cached project routing is absent", async () => {
 		const agent = mountedAgent(0);
-		const switchToStructuredChat = vi.fn().mockResolvedValue(undefined);
 		mocks.projectOverride = undefined;
 
 		render(
@@ -1599,17 +1607,17 @@ describe("NativeAgentPanel mount", () => {
 				panelProps={panelProps(agent.id)}
 				launchSelection={launchSelection()}
 				switchCredential={vi.fn()}
-				switchToStructuredChat={switchToStructuredChat}
+				switchToStructuredChat={vi.fn()}
 			/>,
 		);
 
 		fireEvent.click(screen.getByRole("button", { name: "profile switch" }));
 
-		expect(switchToStructuredChat).toHaveBeenCalledWith(
-			agent.id,
-			null,
-			"preserve",
-			undefined,
+		await waitFor(() =>
+			expect(mocks.moveToChat).toHaveBeenCalledWith({
+				agentId: agent.id,
+				edit: { chat: true },
+			}),
 		);
 	});
 
