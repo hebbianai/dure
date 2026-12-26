@@ -324,6 +324,27 @@ async fn a_kept_message_wakes_a_resting_agent_and_is_given_to_it() {
     assert_eq!(rested.holds("the child's result").await, 1);
 }
 
+/// An Antigravity agent is woken like any other; whether its new process takes
+/// the Message yet is the Host's to say. Nothing wakes a Cursor agent.
+#[tokio::test]
+async fn a_kept_message_wakes_an_antigravity_agent_and_no_cursor_agent() {
+    let rested_agy = rested("antigravity").await;
+    rested_agy
+        .keep("kept-1", "the child's result")
+        .await
+        .unwrap();
+    assert_eq!(rested_agy.launcher.requests().len(), 1);
+    assert_eq!(rested_agy.holds("the child's result").await, 1);
+
+    let rested_cursor = rested("cursor").await;
+    let refused = wake(&rested_cursor.state, "sender", rested_cursor.body("hello?")).await;
+    assert_eq!(
+        refused.unwrap_err().code,
+        "agent_runtime_wake_not_by_message"
+    );
+    rested_cursor.assert_sleeps_on().await;
+}
+
 /// A child's result waits while its lead rests at a usage limit, and wakes the
 /// lead once the limit resets, without a restart of the backend.
 #[tokio::test]

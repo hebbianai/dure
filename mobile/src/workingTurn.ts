@@ -2,14 +2,19 @@ import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import { AGENT_STATUS_MARK } from "@/lib/agents/agentStatusMark";
 import type { WorkingTurn } from "@/lib/hub/sessionPresentation";
 import { workedForIn } from "@/lib/ui/compactDuration";
+import type { TurnClock } from "./computerClock";
 import { element } from "./dom";
 import { currentLanguage, t } from "./i18n";
 
+export interface LiveTurn extends WorkingTurn {
+	readonly turnClock?: TurnClock;
+}
+
 /** Older computers only say that the agent works. */
-export function workingTurn({ workingSinceMs, progressUnconfirmed, programReport }: WorkingTurn): true | WorkingTurn {
+export function workingTurn({ workingSinceMs, progressUnconfirmed, programReport, turnClock }: LiveTurn): true | LiveTurn {
 	return workingSinceMs === undefined && !progressUnconfirmed && !programReport
 		? true
-		: { workingSinceMs, progressUnconfirmed, programReport };
+		: { workingSinceMs, progressUnconfirmed, programReport, turnClock };
 }
 
 export function stateWords(state: AgentDisplayState, turn: WorkingTurn): string {
@@ -18,48 +23,51 @@ export function stateWords(state: AgentDisplayState, turn: WorkingTurn): string 
 		: AGENT_STATUS_MARK[state].labelKey);
 }
 
-export function workingWords(turn: WorkingTurn, now: number): HTMLElement {
+type Time = HTMLElement & { clock: TurnClock };
+
+export function workingWords(turn: LiveTurn): HTMLElement {
 	const words = element("span", "working-turn", stateWords("working", turn));
-	if (turn.workingSinceMs !== undefined) {
-		const time = element("span");
-		time.dataset.workingSince = String(turn.workingSinceMs);
-		showTime(time, turn.workingSinceMs, now);
-		words.append(time);
-	}
+	setWorkingTime(words, turn);
 	return words;
 }
 
-function showTime(node: HTMLElement, since: number, now: number) {
-	const time = workedForIn(currentLanguage(), since, now);
-	const suffix = time ? ` · ${time}` : "";
-	if (node.textContent !== suffix) node.textContent = suffix;
+/** A clock can be replaced without replacing or announcing the line. */
+export function setWorkingTime(words: HTMLElement, turn: LiveTurn) {
+	const previous = words.querySelector<Time>("[data-working-since]");
+	if (turn.workingSinceMs === undefined || !turn.turnClock) return previous?.remove();
+	const time = Object.assign(previous ?? element("span"), { clock: turn.turnClock });
+	time.dataset.workingSince = String(turn.workingSinceMs);
+	showTime(time);
+	if (!previous) words.append(time);
 }
 
-/** One deadline for the whole list, at the next turn's minute boundary.
- * Update only the time so scrolling, focus and the open composer stay put. */
-export function followWorkingMinutes(root: HTMLElement, now = Date.now): () => void {
+function showTime(node: Time): number {
+	const now = node.clock.now();
+	const since = Number(node.dataset.workingSince);
+	const time = now === undefined ? "" : workedForIn(currentLanguage(), since, now);
+	const suffix = time ? ` · ${time}` : "";
+	if (node.textContent !== suffix) node.textContent = suffix;
+	return now === undefined || !node.clock.running()
+		? Infinity
+		: 60_000 - (Math.max(0, now - since) % 60_000);
+}
+
+/** One deadline across all computers in this list. The census owns pauses
+ * and resumes. A newly drawn search result just reads the frozen clock. */
+export function followWorkingMinutes(root: HTMLElement): () => void {
+	const times = [...root.querySelectorAll<Time>("[data-working-since]")];
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	function tick() {
 		clearTimeout(timer);
-		if (document.visibilityState === "hidden") return;
-		const at = now();
 		let delay = Infinity;
-		for (const node of root.querySelectorAll<HTMLElement>("[data-working-since]")) {
-			const since = Number(node.dataset.workingSince);
-			showTime(node, since, at);
-			delay = Math.min(delay, 60_000 - (Math.max(0, at - since) % 60_000));
-		}
+		for (const time of times) delay = Math.min(delay, showTime(time));
 		if (Number.isFinite(delay)) timer = setTimeout(tick, delay);
 	}
-	// Search replaces its results without rebinding the list.
-	const results = root.querySelector(".work-results");
-	const observer = results && new MutationObserver(tick);
-	if (results) observer?.observe(results, { childList: true });
-	document.addEventListener("visibilitychange", tick);
+	const clocks = new Set(times.map(time => time.clock));
+	const stops = [...clocks].map(clock => clock.follow(tick));
 	tick();
 	return () => {
 		clearTimeout(timer);
-		observer?.disconnect();
-		document.removeEventListener("visibilitychange", tick);
+		for (const stop of stops) stop();
 	};
 }

@@ -186,6 +186,34 @@ describe("useHubSidebarLayout — mobile presentation", () => {
 		}
 	});
 
+	it("never holds a report over five seconds across a clock step and sends a question immediately", () => {
+		vi.useFakeTimers({ now: 1_800_000 });
+		try {
+			const say = (runtime: HmuxAgentRuntimeState) =>
+				act(() => useStore.setState({ sessionAgentRuntimeState: { [agent.sessionId]: runtime } }));
+			useAgentAttention.setState({ displayStates: { [agent.id]: "working" } });
+			say(working("Build"));
+			const send = vi.fn();
+			const { unmount } = renderHook(() => useHubSidebarLayout(send));
+			const shown = () => lastSent(send).placements["hmux-1"].presentation;
+			say(working("Test"));
+			expect(send).toHaveBeenCalledTimes(1);
+			const questionRequest = { questions: [{ question: "Continue?", options: [{ label: "Yes" }, { label: "No" }] }] };
+			say({ ...working("Test"), attention: "input_required", attentionId: "q", questionRequest });
+			expect(shown()?.question).toEqual({ attentionId: "q", request: questionRequest });
+			act(() => vi.advanceTimersByTime(5_000));
+			expect(send).toHaveBeenCalledTimes(2);
+			say(working("Retry"));
+			vi.setSystemTime(600_000);
+			say(working("Retried"));
+			act(() => vi.advanceTimersByTime(5_000));
+			expect(shown()?.programReport).toBe("Retried");
+			unmount();
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
 	it("updates the phone title when an unopened Run learns its schedule name", () => {
 		mocks.history = { entries: [], loadState: "ready" };
 		const run = {

@@ -141,3 +141,10 @@ it("carries a reached usage limit only while one is known", () => {
 		"limitResetsAtMs",
 	);
 });
+
+it("carries the exact settled message time independently of activity and omits unknown results", () => {
+	const time = 1_700_000_000_123;
+	expect(sessionPresentation({ kind: "agent", activityAt: time + 456, settledAtMs: time }))
+		.toMatchObject({ settledAtMs: time, activityAt: time + 456 });
+	expect(sessionPresentation({ kind: "agent", activityAt: time })).not.toHaveProperty("settledAtMs");
+});

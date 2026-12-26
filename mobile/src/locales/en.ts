@@ -718,6 +718,7 @@ export const en: Record<string, string> = {
   "home.phoneUpdate.empty": "Sessions appear here once Dure on this phone is updated.",
   "settings.update.available": "Update available",
   "settings.privacyPolicy": "Privacy policy",
+  "work.list.finished.label": "Finished",
   "work.row.other": "Other",
   "work.row.notRunning": "Not running",
   "work.row.notRunningMessageWaits": "Not running · your message waits",

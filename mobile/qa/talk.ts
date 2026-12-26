@@ -3,6 +3,7 @@
  * as the other pages, and `?case=`
  * - `question` (default): an agent asks, and the person has not answered;
  * - `working`: a ten-minute turn, with its program's words when `&report` is set;
+ *   `&ahead` starts it now on a computer ten minutes behind the phone;
  * - `answered`: the person's answers after the question;
  * - `long`: two days of them, with a list, code and files;
  * - `files`: pictures and other files, from both; `files-opening`: one is being
@@ -61,6 +62,7 @@ import { createHomeChatRequests } from "../src/homeChatRequests";
 import { homeRows, openRequests } from "../src/homeProjection";
 import { t } from "../src/i18n";
 import type { PersonalCommand, PersonalOutcome, PersonalQuery } from "../src/personalCommands";
+import { turnClock } from "../src/computerClock";
 import { createTalkView } from "../src/talkView";
 import { talkAskCard } from "../src/talkAsk";
 import type { HubProbeSession } from "../src/ipc";
@@ -93,7 +95,8 @@ const paired = ["secret-open", "secret-refused", "secret-unknown", "secret-held"
 const computer = paired ? "Work computer" : places[scene] ?? "MacBook Pro";
 const waiting = scene === "waiting" || scene === "waiting-two";
 const agentName = scene === "waiting-two" ? "login-session-renewal-integration-tests" : scene === "receipts" ? "phone-layout" : "login-fix";
-const now = Date.now();
+const ahead = scene === "working" && query.has("ahead");
+const now = Date.now() - (ahead ? 10 * MINUTE : 0);
 let seq = 0;
 const said = (author: string, minutesAgo: number, body: string, more: object = {}) => {
 	seq += 1;
@@ -200,7 +203,7 @@ const SCENES: Record<string, () => object[] | Promise<object[]>> = {
 	working: () => [
 		me(14, "What changed in the sign-in flow?"),
 		agent(12, "A second window can now use the same session."),
-		me(10, "Please run the tests for both windows."),
+		me(ahead ? 0 : 10, "Please run the tests for both windows."),
 	],
 	...ASKED,
 	waiting: () => [held(2, "Can you check why the login test fails on main?")],
@@ -550,7 +553,7 @@ if (failedTurn) {
 }
 // `&works` has its agent work now, as home's row for it says.
 view.agentWorks(scene === "working"
-	? { workingSinceMs: now - 10 * MINUTE, programReport: query.has("report") ? "Running tests" : undefined }
+	? { turnClock: turnClock(now), workingSinceMs: ahead ? now : now - 10 * MINUTE, programReport: query.has("report") ? "Running tests" : undefined }
 	: query.has("works"));
 document.getElementById("root")!.append(
 	renderAgentChatScreen(

@@ -111,10 +111,16 @@ export function programReport(value: unknown): string | undefined {
 	for (const character of value) {
 		if (/\p{White_Space}/u.test(character)) {
 			if (line.length && line[line.length - 1] !== " ") line.push(" ");
-		} else if (!isUnsafeDisplayCharacter(character) && !/[\p{Cs}\p{Default_Ignorable_Code_Point}]/u.test(character)) {
-			line.push(character);
+			continue;
 		}
-		if (line.length === 280) break;
+		if (character === "\ufe0e" || character === "\ufe0f") {
+			if (!line.length || line[line.length - 1] === " ") continue;
+		} else if (isUnsafeDisplayCharacter(character) || /[\p{Cs}\p{Default_Ignorable_Code_Point}]/u.test(character)) {
+			continue;
+		}
+		// Only another visible character makes this a cut, not trailing space.
+		if (line.length >= 280) return `${line.slice(0, 279).join("").trimEnd()}…`;
+		line.push(character);
 	}
 	return line.join("").trimEnd() || undefined;
 }

@@ -14,11 +14,15 @@ import type { RecentSource } from "@/lib/team/recentConversations";
 import { recentKey } from "@/lib/team/recentConversations";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CensusRow } from "./census";
-import type { HubLayout, HubProbeSession } from "./ipc";
+import { ipc, type HubLayout, type HubProbe, type HubProbeSession } from "./ipc";
+import { createSessionCensus } from "./sessionCensus";
+import { createHomeListing } from "./homeListing";
+import { hubListing } from "./hubs";
 import type { RemoteSession } from "./sessions";
 import { type CensusActions, type CensusModel, renderHomeScreen } from "./censusView";
 import { readAppStore } from "./appStore";
 import { t } from "./i18n";
+import { turnClock } from "./computerClock";
 import { followWorkingMinutes } from "./workingTurn";
 import { placeId } from "./personalPlaces";
 import { NEW_CARD_HOLD_MS } from "./requestPress";
@@ -439,6 +443,54 @@ describe("the Work list", () => {
 
   afterEach(() => localStorage.clear());
 
+  it("keeps the selected conversation in Finished, folded by default even as the only group", () => {
+    const key = recentKey("h1", "cnv-done");
+    const openTalk = vi.fn();
+    const draw = (search?: { query: string }) => renderHomeScreen(model({
+      ...onLaptop([agent("done", "waiting", 1, { presentation: { settledAtMs: NOW - 1440 * MINUTE } })]),
+      current: { talk: key }, said: inbox([said("done", "Published", 1440)]), search,
+    }), { ...noActions, openTalk }, NOW);
+    const screen = draw();
+    const heading = screen.querySelector<HTMLButtonElement>('[data-group="finished"]');
+    expect(heading?.getAttribute("aria-expanded")).toBe("false");
+    expect(heading?.textContent).toContain(t("work.list.finished.label"));
+    expect(heading?.textContent).toContain("1");
+    expect(screen.querySelector<HTMLElement>('[data-list="finished"]')?.hidden).toBe(true);
+    expect(opens(draw({ query: "Published" }))[0]?.getAttribute("aria-current")).toBe("true");
+    heading?.click();
+    expect(heading?.getAttribute("aria-expanded")).toBe("true");
+    expect(headings(draw())).toEqual([[t("work.list.finished.label"), "true"]]);
+    expect(openTalk).not.toHaveBeenCalled();
+    expect(opens(screen)[0].getAttribute("aria-current")).toBe("true");
+    opens(screen)[0].click();
+    expect(openTalk).toHaveBeenCalledWith(expect.objectContaining({ key }));
+  });
+
+  it("schedules just the next change for 300 rows, with no deadline for rows that cannot fold", () => {
+    const ids = Array.from({ length: 300 }, (_, i) => String(i));
+    const settled = vi.fn((): number | undefined => NOW - 1439 * MINUTE);
+    const finishAt = vi.fn();
+    const draw = (now: number) => renderHomeScreen(model({
+      ...onLaptop(ids.map((id) => {
+        const session = agent(id, "waiting", 0);
+        Object.defineProperty(session.presentation, "settledAtMs", { enumerable: true, get: settled });
+        return session;
+      })),
+      said: inbox(ids.map((id) => said(id, "Published", 1439))),
+    }), { ...noActions, finishAt }, now);
+    const screen = draw(NOW);
+    expect(opens(screen)).toHaveLength(300);
+    expect(finishAt.mock.calls).toEqual([[NOW + MINUTE]]);
+    expect(settled).toHaveBeenCalledTimes(300);
+    const folded = draw(NOW + MINUTE);
+    expect(headings(folded)[0][0]).toContain("300");
+    expect(opens(folded)).toHaveLength(0);
+    expect(finishAt).toHaveBeenLastCalledWith(undefined);
+    settled.mockReturnValue(undefined);
+    draw(NOW);
+    expect(finishAt).toHaveBeenLastCalledWith(undefined);
+  });
+
   it("puts what waits on top, then the pins, each project by name and the rows of none, under their headings", () => {
     const screen = renderHomeScreen(
       model(onLaptop([
@@ -638,16 +690,118 @@ describe("the Work list", () => {
     expect(rowOf(screen, "new")?.textContent).toContain("Check it");
   });
 
-  it("shares one timer across working rows, pauses in the background and catches up without a catalog", () => {
+  const computer = { id: "h1", box_label: "Laptop", endpoint: "qa", relay_offered: false };
+  const answer = (now_unix_ms: unknown, sessions = [agent("busy", "working", 20, {
+    presentation: { workingSinceMs: NOW - 2 * MINUTE },
+  })]) => ({
+    ...computer, now_unix_ms, sessions, layout: null, unreachable: [], device_label: "Phone",
+    layout_note: null, direct_pairing: null, direct_pairing_error: null,
+  }) as HubProbe;
+
+  it.each([-10, 10])("reads the computer clock with a phone offset of %i minutes and no time without it", (offset) => {
+    const phone = NOW + offset * MINUTE;
+    vi.mocked(Date.now).mockReturnValue(phone);
+    const words = (time: unknown) => {
+      const hubs = [hubListing(computer, answer(time))];
+      const screen = renderHomeScreen(model({ hubs }), noActions, phone);
+      return rowOf(screen, "busy")?.querySelector(".work-row__words")?.textContent;
+    };
+    expect(words(NOW)).toBe("Working · 2 min");
+    expect(words(NOW - 2 * MINUTE)).toBe("Working");
+    for (const odd of [undefined, null, "42", -1, 0, 1.5, Number.NaN, Infinity, 8_640_000_000_000_001])
+      expect(words(odd)).toBe("Working");
+  });
+
+  it.each(["search", "menu", "info", "sheet", "background"])("freezes bound rows during %s until their own new answer", async (pause) => {
     vi.useFakeTimers({ now: NOW });
     const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    const root = document.createElement("div");
+    document.body.append(root);
+    const other = { ...computer, id: "h2" };
+    type State = ReturnType<Parameters<typeof createSessionCensus>[0]["current"]>;
+    let state: State = { hubs: [computer, other], hubSessions: {}, hubLayouts: {}, hubErrors: {},
+      serverListings: {}, hostChecks: {}, censusBusy: false };
+    let reading = true;
+    const home = createHomeListing(() => ({ ...state, servers: [] }), vi.fn());
+    const draw = () => {
+      const search = !reading && pause === "search" ? { query: "" } : undefined;
+      root.replaceChildren(renderHomeScreen(model({ ...home.current(), search }), noActions));
+      home.bind(root, vi.fn());
+    };
+    const publish = vi.fn((patch: Partial<State>) => { state = { ...state, ...patch }; draw(); });
+    const census = createSessionCensus({
+      root, current: () => state, home: () => reading, epoch: () => 0,
+      publish, detached: vi.fn(), reconcile: vi.fn(),
+    });
+    const open = vi.spyOn(ipc, "hubOpen").mockImplementation(async id => answer(NOW, id === "h2" ? [] : undefined));
+    const words = () => rowOf(root, "busy")?.querySelector(".work-row__words")?.textContent;
+    try {
+      await census.hubs();
+      expect(words()).toBe("Working · 2 min");
+      draw();
+      const before = vi.getTimerCount();
+      draw();
+      expect(vi.getTimerCount()).toBe(before);
+      home.bind(document.createElement("div"), vi.fn());
+      expect(vi.getTimerCount()).toBe(before - 1);
+      draw();
+      expect(vi.getTimerCount()).toBe(before);
+      if (pause === "background") {
+        visibility.mockReturnValue("hidden");
+        document.dispatchEvent(new Event("visibilitychange"));
+      } else {
+        reading = false;
+        draw();
+        census.sync();
+      }
+      await vi.advanceTimersByTimeAsync(5 * MINUTE);
+      expect(words()).toBe("Working · 2 min");
+      if (pause === "search") {
+        const input = root.querySelector<HTMLInputElement>(".work-search__input")!;
+        input.value = "busy";
+        input.dispatchEvent(new Event("input"));
+        expect(words()).toBe("Working · 2 min");
+      }
+      let reply!: (probe: HubProbe) => void;
+      open.mockImplementation(id => id === "h1" ? new Promise(resolve => { reply = resolve; }) : Promise.resolve(answer(NOW + 5 * MINUTE, [])));
+      reading = true;
+      visibility.mockReturnValue("visible");
+      if (pause === "background") document.dispatchEvent(new Event("visibilitychange"));
+      else { draw(); census.sync(); }
+      await vi.advanceTimersByTimeAsync(1);
+      expect(words()).toBe("Working · 2 min");
+      publish.mockClear();
+      reply(answer(NOW + 5 * MINUTE));
+      await vi.advanceTimersByTimeAsync(1);
+      expect(words()).toBe("Working · 7 min");
+      expect(publish).not.toHaveBeenCalled();
+      open.mockResolvedValue(answer(NOW + 6 * MINUTE, [agent("busy", "waiting", 1)]));
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(state.hubSessions.h1.sessions[0].presentation?.displayState).toBe("waiting");
+      expect(root.querySelector(".working-turn")).toBeNull();
+      home.dispose();
+      census.dispose();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      census.dispose();
+      home.dispose();
+      root.remove();
+      open.mockRestore();
+      visibility.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it("shares one timer across working rows and resumes only on a fresh answer", () => {
+    vi.useFakeTimers({ now: NOW });
+    const clock = turnClock(NOW);
     const screen = renderHomeScreen(model({
-      ...onLaptop([
+      hubs: [{ hubId: "h1", hubLabel: "Laptop", reachable: true, turnClock: clock, sessions: [
         agent("busy", "working", 30, { presentation: { workingSinceMs: NOW - 59_500, programReport: "Private" } }),
         agent("quiet", "working", 30, { presentation: { workingSinceMs: NOW - 10 * MINUTE, progressUnconfirmed: true } }),
         agent("old", "working", 30),
         agent("ended", "waiting", 1, { presentation: { workingSinceMs: NOW - 40 * MINUTE } }),
-      ]),
+      ] }],
       said: inbox(["busy", "quiet", "old", "ended"].map(id => said(id, "Done.", 5))),
     }), noActions, NOW);
     const words = (id: string) => rowOf(screen, id)?.querySelector(".work-row__words")?.textContent;
@@ -664,13 +818,11 @@ describe("the Work list", () => {
       expect(words("busy")).toBe("Working");
       vi.advanceTimersByTime(1);
       expect(words("busy")).toBe("Working · 1 min");
-      visibility.mockReturnValue("hidden");
-      document.dispatchEvent(new Event("visibilitychange"));
+      clock.pause();
       expect(vi.getTimerCount()).toBe(before);
       vi.advanceTimersByTime(5 * MINUTE);
       expect(words("busy")).toBe("Working · 1 min");
-      visibility.mockReturnValue("visible");
-      document.dispatchEvent(new Event("visibilitychange"));
+      clock.answer(Date.now());
       expect(words("busy")).toBe("Working · 6 min");
       expect(words("quiet")).toBe("Progress unconfirmed · 15 min");
       expect(vi.getTimerCount()).toBe(before + 1);
@@ -678,7 +830,6 @@ describe("the Work list", () => {
       expect(vi.getTimerCount()).toBe(before);
     } finally {
       stop?.();
-      visibility.mockRestore();
       vi.useRealTimers();
     }
   });

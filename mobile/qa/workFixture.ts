@@ -6,6 +6,7 @@
  */
 import type { TeamRecentConversation } from "@/lib/team/teamModel";
 import type { RecentSource } from "@/lib/team/recentConversations";
+import { turnClock } from "../src/computerClock";
 import type { CensusModel } from "../src/censusView";
 import type { HubProbeSession } from "../src/ipc";
 
@@ -20,6 +21,7 @@ interface Agent {
 	readonly state: string;
 	readonly workingMinutes?: number;
 	readonly unconfirmed?: boolean;
+	readonly settled?: "terminal" | "chat" | "cloud";
 	readonly project: string;
 	readonly pinned?: boolean;
 	readonly manager?: string;
@@ -251,6 +253,7 @@ function session(agent: Agent, now: number, ko: boolean): HubProbeSession {
 		terminal_epoch: "t",
 		capabilities: [],
 		ready: !agent.ended,
+		...(agent.settled && agent.settled !== "terminal" ? { agent_chat: true } : {}),
 		box_id: "this-laptop",
 		box_label: COMPUTERS[agent.hub],
 		...(agent.approval?.answer ? { approval_answer: true } : {}),
@@ -272,6 +275,7 @@ function session(agent: Agent, now: number, ko: boolean): HubProbeSession {
 			projectId: agent.project,
 			projectName: agent.project,
 			activityAt: now - agent.minutes * MINUTE,
+			...(agent.settled ? { settledAtMs: now - agent.minutes * MINUTE } : {}),
 			displayState: agent.state,
 			...(agent.workingMinutes ? { workingSinceMs: now - agent.workingMinutes * MINUTE } : {}),
 			...(agent.unconfirmed ? { progressUnconfirmed: true } : {}),
@@ -393,6 +397,7 @@ export function workFixture(ko: boolean, now = Date.now(), patch: Readonly<Recor
 	const hubs = (["laptop", "studio"] as const).map((hub) => ({
 		hubId: hub,
 		hubLabel: COMPUTERS[hub],
+		turnClock: turnClock(now),
 		reachable: true,
 		personal: true as const,
 		sessions: agents.filter((agent) => agent.hub === hub).map((agent) => session(agent, now, ko)),

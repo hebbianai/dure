@@ -78,3 +78,16 @@ export function newestIsReaders(row: TeamRecentConversation): boolean {
 export function readerMessageWaits(row: TeamRecentConversation): boolean {
 	return newestIsReaders(row) && !row.messagesWithdrawn;
 }
+
+/** A fast server's message time is capped at each read. Keep the first cap
+ * while it moves, then converge on the actual time once it is a minute past. */
+export function firstMessageTime(
+	previous: readonly TeamRecentConversation[],
+	row: TeamRecentConversation,
+	nowMs = Date.now(),
+): TeamRecentConversation {
+	if (nowMs - row.newest.atMs > 60_000) return row;
+	const before = previous.find((each) => each.conversation === row.conversation)?.newest;
+	if (before?.seq !== row.newest.seq || before.atMs >= row.newest.atMs) return row;
+	return { ...row, newest: { ...row.newest, atMs: before.atMs } };
+}

@@ -90,6 +90,40 @@ describe("personalInbox", () => {
 		await settle();
 	}
 
+	it("keeps the first timestamp for the same message from a fast server, as Work does", async () => {
+		await listen();
+		const next = said("Tests pass.");
+		const newest = next.result.answer.with.items[0].newest;
+		newest.atMs = 200;
+		query.mockResolvedValue(next);
+		await inbox.read(LAPTOP.id);
+		expect(inbox.sources()[0].rows[0].newest.atMs).toBe(100);
+		newest.seq++;
+		await inbox.read(LAPTOP.id);
+		expect(inbox.sources()[0].rows[0].newest.atMs).toBe(200);
+	});
+
+	it("adopts the server's real time once a message is more than a minute old", async () => {
+		const time = 1_797_760_000_000;
+		let now = time;
+		inbox.dispose();
+		inbox = createPersonalInbox({ query, watch, storage: localStorage, changed, now: () => now });
+		query.mockImplementation(async () => {
+			const answer = said("Tests pass.");
+			answer.result.answer.with.items[0].newest.atMs = Math.min(now, time + 300);
+			return answer;
+		});
+		await listen();
+		const shown = () => inbox.sources()[0].rows[0].newest.atMs;
+		expect(shown()).toBe(time);
+		now += 60_300;
+		await inbox.read(LAPTOP.id);
+		expect(shown()).toBe(time);
+		now++;
+		await inbox.read(LAPTOP.id);
+		expect(shown()).toBe(time + 300);
+	});
+
 	it("reads as the watch is taken and whenever something was said", async () => {
 		await listen();
 		expect(query).toHaveBeenCalledWith(LAPTOP.id, { read: "recent", kinds: ["dm"], limit: 50 });

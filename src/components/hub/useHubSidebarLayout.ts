@@ -38,7 +38,6 @@
 
 import { agentBackendProfileId } from "@/lib/agents/agentBackendProfile";
 import { hasSessionAgentRuntimeObservation } from "@/lib/sessions/runtime/sessionRuntimeStoreSlice";
-import { directConversations } from "@/lib/team/direct/appDirectConversations";
 import { readerMessageWaits } from "@/lib/team/recentConversations";
 import { agentNow } from "@/lib/work/agentNow";
 import { directOfAgent } from "@/lib/work/conversationList";
@@ -93,6 +92,8 @@ import {
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
 import { isMainWindow } from "@/lib/workspace/window/windows";
 import { isPanePinned, panePinKey } from "@/lib/workspace/pane/panePin";
+import { directConversations } from "@/lib/team/direct/appDirectConversations";
+import { createSettledWorkTimes, settledWorkVerdicts, subscribeSettledWork } from "@/lib/work/workTurnReads";
 import { useStore } from "@/store";
 import type { Agent } from "@/types";
 
@@ -163,6 +164,15 @@ export function useHubSidebarLayoutForSpaces(
 	// The Host's runtime state, for the approval a row waits on, which the
 	// phone's home answers beside the row's `displayState`, or its question.
 	const runtimeStates = useStore((state) => state.sessionAgentRuntimeState);
+	const tiers = useStore((state) => state.structuredAgentRuntimeTiers);
+	const verdicts = useSyncExternalStore(subscribeSettledWork, settledWorkVerdicts);
+	// Subscribe only to messages already read by the app. No new watch.
+	const list = directConversations();
+	const directs = useSyncExternalStore(list.subscribe, () => list.getState().rows);
+	const settledWorkTimes = useMemo(createSettledWorkTimes, []);
+	const settled = useMemo(() => settledWorkTimes(verdicts, agents, directs, {
+		sessionAgentRuntimeState: runtimeStates, structuredAgentRuntimeTiers: tiers,
+	}, { restingSince, turns }), [settledWorkTimes, verdicts, agents, directs, runtimeStates, tiers, restingSince, turns]);
 	// The same history the Spaces pane reads for its unopened rows, and the
 	// same live-title revision counter `useSpaces` subscribes to.
 	const history = useRecentSessionHistory(sshHosts);
@@ -215,9 +225,6 @@ export function useHubSidebarLayoutForSpaces(
 	);
 
 	const observers = useStore((state) => state.sessionAgentRuntimeObservers);
-	// Subscribe to Work's existing list without starting another backend watch.
-	const direct = directConversations();
-	const { rows } = useSyncExternalStore(direct.subscribe, direct.getState);
 	/** What its session does, including a failure before rest, plus the
 	 * same observations Work uses for a running turn. */
 	const stateOf = useMemo(
@@ -228,7 +235,7 @@ export function useHubSidebarLayoutForSpaces(
 			);
 			if (displayState !== "working") return { displayState };
 			const runtime = runtimeStates[agent.sessionId];
-			const row = directOfAgent(rows, agentBackendProfileId(agent), agent.id);
+			const row = directOfAgent(directs, agentBackendProfileId(agent), agent.id);
 			const now = agentNow(displayState, {
 				runtime,
 				observed: hasSessionAgentRuntimeObservation(runtime, observers[agent.sessionId]),
@@ -237,7 +244,7 @@ export function useHubSidebarLayoutForSpaces(
 			});
 			return { displayState, now };
 		},
-		[displayStates, activity, restingAfterFailure, runtimeStates, observers, rows, sessionActivity],
+		[displayStates, activity, restingAfterFailure, runtimeStates, observers, directs, sessionActivity],
 	);
 
 	/** What the agent's backend recovery does and keeps for it, as the
@@ -268,11 +275,12 @@ export function useHubSidebarLayoutForSpaces(
 	const readOf = useMemo(
 		() => (agent: Agent) => {
 			const counted = turns[agent.id];
-			return readMarksKnown[agent.id] && counted
-				? { read: agentResultRead(counted, readMarks[agent.id]) }
-				: {};
+			return {
+				settledAtMs: settled.get(agent),
+				read: readMarksKnown[agent.id] && counted ? agentResultRead(counted, readMarks[agent.id]) : undefined,
+			};
 		},
-		[turns, readMarks, readMarksKnown],
+		[turns, readMarks, readMarksKnown, settled],
 	);
 
 	/** The repository a project's rows are listed under, named as this
@@ -392,15 +400,15 @@ export function useHubSidebarLayoutForSpaces(
 		const last = lastSent.current;
 		if (encoded === last?.encoded) return;
 		// Only a report may wait. Keep the deadline relative to the last send
-		// so a busy program cannot postpone it, and send the latest snapshot.
+		// on a monotonic clock, so new reports or a wall clock step cannot postpone it.
 		const state = JSON.stringify(layout, (key, value) =>
 			key === "programReport" && typeof value === "string" ? undefined : value,
 		);
 		const publish = () => {
-			lastSent.current = { encoded, state, at: Date.now() };
+			lastSent.current = { encoded, state, at: performance.now() };
 			send(layout);
 		};
-		const delay = state === last?.state ? last.at + 5_000 - Date.now() : 0;
+		const delay = state === last?.state ? last.at + 5_000 - performance.now() : 0;
 		if (delay <= 0) return publish();
 		const timer = setTimeout(publish, delay);
 		return () => clearTimeout(timer);

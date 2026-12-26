@@ -540,11 +540,12 @@ const SIGNED_OUT_WAKE_REASON: &str = "provider_wake_signed_out";
 /// after the next.
 const OLD_FIRST_TURN_WAKE_REASON: &str = "provider_wake_awaits_first_turn";
 
-/// Whether a message may start a `provider_id` agent that sleeps. Whether agy
-/// or Cursor is past its startup questions shows only once it runs, so one
-/// could be started for nothing: its message waits for the person.
+/// Whether a message may start a `provider_id` agent that sleeps. The Host has
+/// to see that the new process rests at its prompt before it types there, and
+/// Cursor reports only which conversation it is on until its first turn: one
+/// would be started for nothing, so its message waits for the person.
 pub(crate) fn reaches_a_fresh_process(provider_id: &str) -> bool {
-    !matches!(provider_id, "antigravity" | "cursor")
+    provider_id != "cursor"
 }
 
 /// The Host held the wake: the provider is stopped at a usage or rate limit
@@ -864,11 +865,11 @@ mod tests {
     }
 
     #[test]
-    fn a_message_starts_no_agent_whose_startup_questions_show_only_once_it_runs() {
-        for provider in ["antigravity", "cursor"] {
-            assert!(!reaches_a_fresh_process(provider));
+    fn a_message_starts_no_agent_whose_rest_shows_only_after_a_turn() {
+        assert!(!reaches_a_fresh_process("cursor"));
+        for provider in ["antigravity", "claude", "codex"] {
+            assert!(reaches_a_fresh_process(provider));
         }
-        assert!(reaches_a_fresh_process("claude") && reaches_a_fresh_process("codex"));
     }
 
     #[test]
