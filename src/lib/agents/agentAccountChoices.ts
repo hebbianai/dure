@@ -16,6 +16,7 @@ import {
 	registeredLoginChoice,
 } from "@/lib/agents/registeredLoginAccounts";
 import { t } from "@/lib/i18n";
+import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
 import type { BackendLoginRegistry } from "@/lib/agents/backendLoginRegistry";
 import type { RegisteredLoginReading } from "@/lib/usage/registeredLoginUsage";
 import type { AccountProfile, Agent, Provider } from "@/types";
@@ -37,9 +38,10 @@ export function agentLoginBackendProfileId(
 	agent: Agent,
 	project: AgentRuntimeProjectionProjectV1 | undefined,
 ): string | undefined {
-	return (project?.kind ?? agent.runtimeBinding?.source) === "ssh"
-		? agentRuntimeTransitionBackendProfileId(agent, project)
-		: undefined;
+	if (project && project.kind !== "ssh") return undefined;
+	// A folderless Chat names its backend even without a project in this window.
+	const profileId = agentRuntimeTransitionBackendProfileId(agent, project);
+	return profileId === LOCAL_BACKEND_PROFILE ? undefined : profileId;
 }
 
 /** Whether an agent's logins are a remote backend's own

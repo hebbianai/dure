@@ -185,26 +185,6 @@ impl SqliteDomainStore {
         Ok(store)
     }
 
-    /// Whether a delegate-once Dispatch launched its worker in this runtime
-    /// Session: that worker's lead follows its turns and questions, so the
-    /// person is not alerted to them.
-    pub async fn delegate_once_worker_session(
-        &self,
-        session_id: &str,
-        workspace_id: &str,
-    ) -> Result<bool, DomainStoreErrorV1> {
-        workflow::launched_worker_in(&self.pool, session_id, workspace_id).await
-    }
-
-    /// [`Self::delegate_once_worker_session`] for an Agent that may have left
-    /// the Session its Dispatch launched, as one switched to chat did.
-    pub async fn delegate_once_worker_agent(
-        &self,
-        agent_id: &AgentIdV1,
-    ) -> Result<bool, DomainStoreErrorV1> {
-        workflow::launched_worker(&self.pool, agent_id).await
-    }
-
     /// When a row of a conversation's timeline was written, in Unix
     /// milliseconds: the one at `sequence`, or the one that holds `item_id`.
     /// `None` once that timeline holds no such row.

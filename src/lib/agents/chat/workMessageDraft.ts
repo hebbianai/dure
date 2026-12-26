@@ -53,7 +53,8 @@ export function chatDraftHasContent(draft: AgentChatDraft): boolean {
  * message goes back to its own conversation, so it shares a draft with nothing
  * else: undefined when that would mix them. A message Dure had queued again
  * inside its notice of a cut turn comes back alone: the notice's words were
- * the Agent's. */
+ * the Agent's. The messages of one notice come back as their words, a blank
+ * line between two. */
 export function draftWithInput(
 	draft: AgentChatDraft,
 	queued: string,
