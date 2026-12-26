@@ -195,7 +195,7 @@ pub(crate) async fn give_at(
         agent_id: agent.clone(),
         session: None,
     };
-    let Some(inbox) = AgentInbox::of(state, &recipient)
+    let Some(inbox) = AgentInbox::waking(state, &recipient)
         .await
         .map_err(|error| unavailable(error.code))?
     else {

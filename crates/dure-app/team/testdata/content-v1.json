@@ -1194,7 +1194,7 @@
       ]
     },
     {
-      "name": "a quote inside a quote is text",
+      "name": "adjacent quote marks give a quote in the quote",
       "body": "> outer\n>> inner",
       "blocks": [
         {
@@ -1206,13 +1206,521 @@
                 {
                   "type": "text",
                   "text": "outer"
-                },
+                }
+              ]
+            },
+            {
+              "type": "quote",
+              "children": [
                 {
-                  "type": "break"
-                },
+                  "type": "paragraph",
+                  "children": [
+                    {
+                      "type": "text",
+                      "text": "inner"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a quote in a quote is its own block",
+      "body": "> outer\n> > inner",
+      "blocks": [
+        {
+          "type": "quote",
+          "children": [
+            {
+              "type": "paragraph",
+              "children": [
                 {
                   "type": "text",
-                  "text": "> inner"
+                  "text": "outer"
+                }
+              ]
+            },
+            {
+              "type": "quote",
+              "children": [
+                {
+                  "type": "paragraph",
+                  "children": [
+                    {
+                      "type": "text",
+                      "text": "inner"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a third quote level joins the second",
+      "body": "> one\n>> two\n> > > three\n> back",
+      "blocks": [
+        {
+          "type": "quote",
+          "children": [
+            {
+              "type": "paragraph",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "one"
+                }
+              ]
+            },
+            {
+              "type": "quote",
+              "children": [
+                {
+                  "type": "paragraph",
+                  "children": [
+                    {
+                      "type": "text",
+                      "text": "two"
+                    }
+                  ]
+                },
+                {
+                  "type": "paragraph",
+                  "children": [
+                    {
+                      "type": "text",
+                      "text": "three"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "paragraph",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "back"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a deep run of quote marks gives two levels",
+      "body": ">>>>>>>> >>>>>>>> >>>>>>>> >>>>>>>> >>>>>>>> >>>>>>>> >>>>>>>> >>>>>>>> >>>>>>>> >>>>>>>> >>>>>>>> >>>>>>>> >>>>>>>> >>>>>>>> >>>>>>>> >>>>>>>> deep",
+      "blocks": [
+        {
+          "type": "quote",
+          "children": [
+            {
+              "type": "quote",
+              "children": [
+                {
+                  "type": "paragraph",
+                  "children": [
+                    {
+                      "type": "text",
+                      "text": "deep"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "an indented quote belongs to the bullet before it",
+      "body": "- item\n  > quoted\n  > more\n  after",
+      "blocks": [
+        {
+          "type": "list",
+          "ordered": false,
+          "items": [
+            {
+              "blocks": [
+                {
+                  "type": "paragraph",
+                  "children": [
+                    {
+                      "type": "text",
+                      "text": "item"
+                    }
+                  ]
+                },
+                {
+                  "type": "quote",
+                  "children": [
+                    {
+                      "type": "paragraph",
+                      "children": [
+                        {
+                          "type": "text",
+                          "text": "quoted"
+                        },
+                        {
+                          "type": "break"
+                        },
+                        {
+                          "type": "text",
+                          "text": "more"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "paragraph",
+                  "children": [
+                    {
+                      "type": "text",
+                      "text": "after"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a quote keeps the ordered list and its start",
+      "body": "3. three\n   > quoted\n4. four\n5. five",
+      "blocks": [
+        {
+          "type": "list",
+          "ordered": true,
+          "start": 3,
+          "items": [
+            {
+              "blocks": [
+                {
+                  "type": "paragraph",
+                  "children": [
+                    {
+                      "type": "text",
+                      "text": "three"
+                    }
+                  ]
+                },
+                {
+                  "type": "quote",
+                  "children": [
+                    {
+                      "type": "paragraph",
+                      "children": [
+                        {
+                          "type": "text",
+                          "text": "quoted"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            [
+              {
+                "type": "text",
+                "text": "four"
+              }
+            ],
+            [
+              {
+                "type": "text",
+                "text": "five"
+              }
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a quote after a blank line still belongs to its item",
+      "body": "1. one\n\n   > quoted\n2. two",
+      "blocks": [
+        {
+          "type": "list",
+          "ordered": true,
+          "items": [
+            {
+              "blocks": [
+                {
+                  "type": "paragraph",
+                  "children": [
+                    {
+                      "type": "text",
+                      "text": "one"
+                    }
+                  ]
+                },
+                {
+                  "type": "quote",
+                  "children": [
+                    {
+                      "type": "paragraph",
+                      "children": [
+                        {
+                          "type": "text",
+                          "text": "quoted"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            [
+              {
+                "type": "text",
+                "text": "two"
+              }
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a quote at the edge after a blank line is its own",
+      "body": "- one\n\n> quoted",
+      "blocks": [
+        {
+          "type": "list",
+          "ordered": false,
+          "items": [
+            [
+              {
+                "type": "text",
+                "text": "one"
+              }
+            ]
+          ]
+        },
+        {
+          "type": "quote",
+          "children": [
+            {
+              "type": "paragraph",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "quoted"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a quote right after the bullet",
+      "body": "- > quoted",
+      "blocks": [
+        {
+          "type": "list",
+          "ordered": false,
+          "items": [
+            {
+              "blocks": [
+                {
+                  "type": "quote",
+                  "children": [
+                    {
+                      "type": "paragraph",
+                      "children": [
+                        {
+                          "type": "text",
+                          "text": "quoted"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a quote four spaces under a bullet",
+      "body": "- item\n    > quoted",
+      "blocks": [
+        {
+          "type": "list",
+          "ordered": false,
+          "items": [
+            {
+              "blocks": [
+                {
+                  "type": "paragraph",
+                  "children": [
+                    {
+                      "type": "text",
+                      "text": "item"
+                    }
+                  ]
+                },
+                {
+                  "type": "quote",
+                  "children": [
+                    {
+                      "type": "paragraph",
+                      "children": [
+                        {
+                          "type": "text",
+                          "text": "quoted"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "an unindented quote stays outside the list",
+      "body": "- item\n> quoted",
+      "blocks": [
+        {
+          "type": "list",
+          "ordered": false,
+          "items": [
+            [
+              {
+                "type": "text",
+                "text": "item"
+              }
+            ]
+          ]
+        },
+        {
+          "type": "quote",
+          "children": [
+            {
+              "type": "paragraph",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "quoted"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "comparisons, arrows, escaped marks and code spans stay literal",
+      "body": "a > b\n-> =>\n\\> escaped\n`> code`",
+      "blocks": [
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "text",
+              "text": "a > b"
+            },
+            {
+              "type": "break"
+            },
+            {
+              "type": "text",
+              "text": "-> =>"
+            },
+            {
+              "type": "break"
+            },
+            {
+              "type": "text",
+              "text": "> escaped"
+            },
+            {
+              "type": "break"
+            },
+            {
+              "type": "code",
+              "text": "> code"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a fence keeps leading greater-than signs",
+      "body": "```\n> code\n>> more\n```",
+      "blocks": [
+        {
+          "type": "code_block",
+          "text": "> code\n>> more"
+        }
+      ]
+    },
+    {
+      "name": "a quoted fence keeps marks beyond its quote depth",
+      "body": "> ```\n> > code\n> ```\n> > after",
+      "blocks": [
+        {
+          "type": "quote",
+          "children": [
+            {
+              "type": "code_block",
+              "text": "> code"
+            },
+            {
+              "type": "quote",
+              "children": [
+                {
+                  "type": "paragraph",
+                  "children": [
+                    {
+                      "type": "text",
+                      "text": "after"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a listed nested fence keeps the code's own greater-than sign",
+      "body": "- > > ~~~\n  > > > code\n  > > ~~~",
+      "blocks": [
+        {
+          "type": "list",
+          "ordered": false,
+          "items": [
+            {
+              "blocks": [
+                {
+                  "type": "quote",
+                  "children": [
+                    {
+                      "type": "quote",
+                      "children": [
+                        {
+                          "type": "code_block",
+                          "text": "> code"
+                        }
+                      ]
+                    }
+                  ]
                 }
               ]
             }
@@ -2084,6 +2592,253 @@
                       "text": "1"
                     }
                   ]
+                ]
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a deeply indented fence in an item keeps its greater-than signs",
+      "body": "10. Run this:\n    ```\n    > npm test\n    ```\n11. next",
+      "blocks": [
+        {
+          "type": "list",
+          "ordered": true,
+          "start": 10,
+          "items": [
+            [
+              {
+                "type": "text",
+                "text": "Run this:"
+              },
+              {
+                "type": "break"
+              },
+              {
+                "type": "text",
+                "text": "```"
+              },
+              {
+                "type": "break"
+              },
+              {
+                "type": "text",
+                "text": "> npm test"
+              },
+              {
+                "type": "break"
+              },
+              {
+                "type": "text",
+                "text": "```"
+              }
+            ],
+            [
+              {
+                "type": "text",
+                "text": "next"
+              }
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a blank line keeps two listed quotes apart",
+      "body": "- a\n  > ```\n  > x\n\n  > after",
+      "blocks": [
+        {
+          "type": "list",
+          "ordered": false,
+          "items": [
+            {
+              "blocks": [
+                {
+                  "type": "paragraph",
+                  "children": [
+                    {
+                      "type": "text",
+                      "text": "a"
+                    }
+                  ]
+                },
+                {
+                  "type": "quote",
+                  "children": [
+                    {
+                      "type": "code_block",
+                      "text": "x"
+                    }
+                  ]
+                },
+                {
+                  "type": "quote",
+                  "children": [
+                    {
+                      "type": "paragraph",
+                      "children": [
+                        {
+                          "type": "text",
+                          "text": "after"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "an item that starts with a comparison is text",
+      "body": "- >50% slower\n- >= 3\n- > said",
+      "blocks": [
+        {
+          "type": "list",
+          "ordered": false,
+          "items": [
+            [
+              {
+                "type": "text",
+                "text": ">50% slower"
+              }
+            ],
+            [
+              {
+                "type": "text",
+                "text": ">= 3"
+              }
+            ],
+            {
+              "blocks": [
+                {
+                  "type": "quote",
+                  "children": [
+                    {
+                      "type": "paragraph",
+                      "children": [
+                        {
+                          "type": "text",
+                          "text": "said"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a comparison in a quoted item is text",
+      "body": "> - >50% slower",
+      "blocks": [
+        {
+          "type": "quote",
+          "children": [
+            {
+              "type": "list",
+              "ordered": false,
+              "items": [
+                [
+                  {
+                    "type": "text",
+                    "text": ">50% slower"
+                  }
+                ]
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a fence of a third quote level ends with it",
+      "body": ">>> ```\n>>> code\n>> after\n> back",
+      "blocks": [
+        {
+          "type": "quote",
+          "children": [
+            {
+              "type": "quote",
+              "children": [
+                {
+                  "type": "code_block",
+                  "text": "code"
+                },
+                {
+                  "type": "paragraph",
+                  "children": [
+                    {
+                      "type": "text",
+                      "text": "after"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "paragraph",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "back"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a quote stays in its item inside a quoted list",
+      "body": "> 1. a\n>    > q\n> 2. b",
+      "blocks": [
+        {
+          "type": "quote",
+          "children": [
+            {
+              "type": "list",
+              "ordered": true,
+              "items": [
+                {
+                  "blocks": [
+                    {
+                      "type": "paragraph",
+                      "children": [
+                        {
+                          "type": "text",
+                          "text": "a"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "quote",
+                      "children": [
+                        {
+                          "type": "paragraph",
+                          "children": [
+                            {
+                              "type": "text",
+                              "text": "q"
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                },
+                [
+                  {
+                    "type": "text",
+                    "text": "b"
+                  }
                 ]
               ]
             }

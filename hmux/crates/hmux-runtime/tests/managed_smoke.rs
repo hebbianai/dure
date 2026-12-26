@@ -6208,10 +6208,13 @@ fn quiescent_managed_stop_ignores_structured_focus_control_input() {
                 "codex",
                 PermissionMode::Default,
                 &cwd,
+                // No echo, as a real agent program has it: an echoed focus
+                // report is output, and output after the state was read makes
+                // the Host rightly refuse the fenced stop.
                 vec![
                     "/bin/sh".into(),
                     "-c".into(),
-                    "printf '\\033[?1004hFOCUS_REPORTING_READY'; sleep 30".into(),
+                    "stty -echo; printf '\\033[?1004hFOCUS_REPORTING_READY'; sleep 30".into(),
                 ],
                 24,
                 80,
@@ -6361,7 +6364,7 @@ fn quiescent_managed_stop_ignores_structured_focus_control_input() {
                     created.session().descriptor(),
                 ))
                 .unwrap();
-            panic!("focus control input retained false user-draft authority: {error}")
+            panic!("the stop after a focus report was refused: {error}")
         }
     };
     assert_eq!(stopped.outcome(), ManagedStopOutcome::Stopped);

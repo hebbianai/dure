@@ -188,6 +188,8 @@ export function remoteRefusalDetails(profile, error) {
     ...environmentRecipeRefusalDetails(error.details),
     ...(remoteMessage ? { remoteMessage } : {}),
     ...(backgroundWork ? { backgroundWork } : {}),
+    // When the usage limit a resting agent waits for resets (#3928).
+    ...(Number.isSafeInteger(error.details?.limitResetsAtMs) ? { limitResetsAtMs: error.details.limitResetsAtMs } : {}),
     // The profile a consent refused for another of its backend's is on through.
     ...(validTransportToken(throughProfileId) ? { throughProfileId } : {}),
   };

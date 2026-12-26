@@ -254,9 +254,13 @@ async fn a_schedules_prompt_wakes_an_agent_that_hibernated_in_its_terminal() {
 
     schedule_runtime::tick(&state, 120_003).await.unwrap();
     assert_eq!(journal().await, woken, "one wake for the sleep");
-    crate::agent_runtime_transition_apply::deferred::wake_for_scheduled_prompt(&state, agent)
-        .await
-        .expect("an agent already waking is asked for no wake its journal would refuse");
+    crate::agent_runtime_transition_apply::deferred::wake_for_kept_message(
+        &state,
+        agent,
+        AgentStartCauseV1::Schedule,
+    )
+    .await
+    .expect("an agent already waking is asked for no wake its journal would refuse");
     assert_eq!(launcher.requests().len(), 1, "and one start of its own");
     assert_eq!(
         occurrence(&state).await.launch_state,

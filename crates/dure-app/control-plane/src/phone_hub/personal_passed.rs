@@ -97,7 +97,7 @@ async fn told(state: &ServiceState, opened: &Opened, question: &Due) -> bool {
             record_work_failed(WorkStep::TellPassed, Some(&agent_id), error);
         }
     };
-    let inbox = match AgentInbox::of(state, &recipient).await {
+    let inbox = match AgentInbox::waking(state, &recipient).await {
         Ok(Some(inbox)) => inbox,
         Ok(None) => return true,
         Err(error) => {

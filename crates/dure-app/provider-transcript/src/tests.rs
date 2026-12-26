@@ -217,6 +217,107 @@ fn claude_session_settings_follow_the_latest_main_thread_turn() {
     );
 }
 
+/// The model a conversation runs is its latest turn's, until the person
+/// runs `/model` in Claude Code: that change is recorded with the next turn
+/// only, so the model is unknown until then (#2662).
+#[test]
+fn a_model_command_since_the_latest_turn_leaves_the_model_unknown() {
+    let root = tempfile::tempdir().unwrap();
+    let id = "019f0000-0000-7000-8000-000000000289";
+    let project = root.path().join("projects/project");
+    fs::create_dir_all(&project).unwrap();
+    let empty = root.path().join("sessions");
+    let model = |lines: &[serde_json::Value]| {
+        let content = lines
+            .iter()
+            .map(|line| format!("{line}\n"))
+            .collect::<String>();
+        fs::write(project.join(format!("{id}.jsonl")), content).unwrap();
+        read_session_model_roots(&roots(&root.path().join("projects"), &empty), "claude", id)
+    };
+    let turn = |model: &str| {
+        serde_json::json!({"type":"assistant","requestedModel":model,
+            "message":{"model":model,"content":"ok"}})
+    };
+    let user = |content: &str| serde_json::json!({"type":"user","message":{"content":content}});
+    let model_command = user(
+        "<command-name>/model</command-name>\n<command-message>model</command-message>\n<command-args></command-args>",
+    );
+    let picked = user(
+        "<local-command-stdout>Set model to Opus 5.6 (claude-opus-5-6)</local-command-stdout>",
+    );
+    assert_eq!(model(&[user("start")]), Ok(SessionModel::Unrecorded));
+    assert_eq!(
+        model(&[turn("claude-fable-5-2"), user("next")]),
+        Ok(SessionModel::Recorded("claude-fable-5-2".into()))
+    );
+    assert_eq!(
+        model(&[
+            turn("claude-fable-5-2"),
+            model_command.clone(),
+            picked.clone()
+        ]),
+        Ok(SessionModel::ChangedSince)
+    );
+    // A successor still launches with the turn's settings: it has no others.
+    assert_eq!(
+        read_session_settings_roots(&roots(&root.path().join("projects"), &empty), "claude", id)
+            .map(|settings| settings.model),
+        Ok(Some("claude-fable-5-2".into()))
+    );
+    let with_args = user(
+        "<command-name>/model</command-name>\n<command-message>model</command-message>\n<command-args>opus</command-args>",
+    );
+    assert_eq!(
+        model(&[turn("claude-fable-5-2"), with_args]),
+        Ok(SessionModel::ChangedSince)
+    );
+    // The next turn records the model the command picked.
+    assert_eq!(
+        model(&[
+            turn("claude-fable-5-2"),
+            model_command.clone(),
+            picked,
+            turn("claude-opus-5-6")
+        ]),
+        Ok(SessionModel::Recorded("claude-opus-5-6".into()))
+    );
+    // Another command, a subagent's or Claude's own reply, and the person
+    // only naming the command, change nothing.
+    let other = user(
+        "<command-name>/effort</command-name>\n<command-message>effort</command-message>\n<command-args>max</command-args>",
+    );
+    assert_eq!(
+        model(&[
+            turn("claude-fable-5-2"),
+            other,
+            user("why did /model not change it?"),
+            serde_json::json!({"type":"assistant","isSidechain":true,"requestedModel":"claude-haiku-5-5",
+                "message":{"model":"claude-haiku-5-5","content":"subagent"}}),
+            serde_json::json!({"type":"assistant","isApiErrorMessage":true,
+                "message":{"model":"<synthetic>","content":"You've hit your limit"}}),
+        ]),
+        Ok(SessionModel::Recorded("claude-fable-5-2".into()))
+    );
+    // A latest turn that records no model says nothing of an earlier one.
+    assert_eq!(
+        model(&[
+            turn("claude-fable-5-2"),
+            serde_json::json!({"type":"assistant","message":{"model":"claude-opus-5","content":"ok"}})
+        ]),
+        Ok(SessionModel::Unrecorded)
+    );
+    // A conversation without records reads as unreadable, not as unknown.
+    assert!(
+        read_session_model_roots(
+            &roots(&root.path().join("projects"), &empty),
+            "claude",
+            "missing"
+        )
+        .is_err()
+    );
+}
+
 #[test]
 fn codex_session_settings_follow_the_latest_default_mode_turn() {
     let root = tempfile::tempdir().unwrap();
