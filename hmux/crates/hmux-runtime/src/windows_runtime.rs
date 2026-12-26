@@ -1630,7 +1630,7 @@ fn run_host(packet: WindowsHostLaunchPacket) -> Result<()> {
     });
     let ready = ReadyManifest {
         common: common.clone(),
-        provider_process,
+        provider_process: provider_process.clone(),
         terminal_epoch,
         ready_output_seq: 0,
         endpoint: endpoint.clone(),
@@ -1663,14 +1663,24 @@ fn run_host(packet: WindowsHostLaunchPacket) -> Result<()> {
             next_agent_runtime_expiry = now + AGENT_RUNTIME_EXPIRY_POLL;
         }
     };
-    provider.terminate_job()?;
-    provider.wait_for_job_exit(PROVIDER_JOB_EXIT_TIMEOUT)?;
-    provider.close_console()?;
-    output_thread
-        .join()
-        .map_err(|_| "Windows Hmux output worker panicked")??;
-
-    let status = ProviderExitStatus {
+    let exited_unix_ms = unix_time_ms();
+    let exit = provider_exit::Finalization(|code: &'static str| eprintln!("hmux-runtime: {code}"));
+    exit.step("terminate_job", provider.terminate_job());
+    let job_empty = exit
+        .step(
+            "job_exit",
+            provider.wait_for_job_exit(PROVIDER_JOB_EXIT_TIMEOUT),
+        )
+        .is_some();
+    // Without a closed console the reader may never see EOF.
+    let drained = exit
+        .step("close_console", provider.close_console())
+        .is_some()
+        && exit
+            .step("output_worker", output_thread.join())
+            .and_then(|result| exit.step("output_drain", result))
+            .is_some();
+    let mut status = ProviderExitStatus {
         exit_code: Some(exit_code as i32),
         platform_status: Some(format!("windows_exit_code_{exit_code}")),
         kind: if terminated {
@@ -1685,35 +1695,58 @@ fn run_host(packet: WindowsHostLaunchPacket) -> Result<()> {
         } else {
             format!("provider exited with Windows status {exit_code}")
         },
-        created_unix_ms: unix_time_ms(),
+        created_unix_ms: exited_unix_ms,
         failure: None,
     };
-    let completed = lock(&state.host)?.complete_provider(&fence, status)?;
+    if !job_empty {
+        status.reason.push_str("; ");
+        status
+            .reason
+            .push_str(hmux_host::provider_epoch::PROCESS_SESSION_CLEANUP_INCOMPLETE_REASON);
+    }
+    if !drained {
+        status.reason.push_str("; terminal output incomplete");
+    }
+    let (tombstone, snapshot) = exit.complete(
+        exit.step("host_lock", state.host.lock()).as_deref_mut(),
+        fence,
+        provider_process,
+        status,
+    );
     #[cfg(feature = "terminal-state-stream")]
-    state
-        .agent_prompt_admission
-        .seal_and_wait_for_publications()?;
-    state.broadcast_control(FrameBody::Exit(completed.tombstone.exit.clone()));
+    let sealed = exit
+        .step(
+            "publication_seal",
+            state
+                .agent_prompt_admission
+                .seal_and_wait_for_publications(),
+        )
+        .is_some();
+    #[cfg(not(feature = "terminal-state-stream"))]
+    let sealed = true;
+    if sealed && snapshot.is_some() {
+        state.broadcast_control(FrameBody::Exit(tombstone.exit.clone()));
+    }
     listener_interrupt.interrupt();
-    let _ = accept_thread.join();
-    discovery.publish_exited(
+    exit.step("accept_worker", accept_thread.join());
+    exit.publish(
+        &discovery,
         &lifetime_lock,
         ExitedManifest {
             common,
-            tombstone: Box::new(completed.tombstone),
+            tombstone: Box::new(tombstone),
             endpoint,
             capability_token,
-            exited_unix_ms: unix_time_ms(),
+            exited_unix_ms,
         },
     )?;
-    if terminated && packet.session_class == SessionClass::Standalone {
+    if job_empty && terminated && packet.session_class == SessionClass::Standalone {
         // `terminate_standalone` observes this exact Exited generation before
         // treating retirement as complete. Keep it authoritative for the same
         // grace period as the Unix Host instead of exposing a session
         // directory whose current manifest has already disappeared.
         thread::sleep(EXIT_GRACE);
-        let exited_generation = discovery.read_manifest()?.generation();
-        discovery.retire_exited_current(&lifetime_lock, &exited_generation)?;
+        exit.retire(&discovery, &lifetime_lock);
     }
     Ok(())
 }

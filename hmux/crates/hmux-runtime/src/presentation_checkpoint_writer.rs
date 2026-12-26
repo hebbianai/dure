@@ -79,7 +79,7 @@ pub(crate) enum CheckpointFailureCode {
 }
 
 impl CheckpointFailureCode {
-    fn as_str(self) -> &'static str {
+    pub(crate) fn as_str(self) -> &'static str {
         match self {
             Self::NoSpace => "no_space",
             Self::QuotaExceeded => "quota_exceeded",
@@ -261,7 +261,10 @@ enum WriterCommand {
     },
 }
 
-pub(crate) struct RootRetired;
+pub(crate) enum SkipFinalCheckpoint {
+    RootRetired,
+    Incomplete,
+}
 
 pub(crate) struct PresentationCheckpointWriter {
     command: mpsc::SyncSender<WriterCommand>,
@@ -305,6 +308,15 @@ impl PresentationCheckpointWriter {
 
     pub(crate) fn finalize(mut self, checkpoint: TerminalCheckpoint) -> FinalFlushOutcome {
         let sequence_through = checkpoint.sequence_through;
+        #[cfg(debug_assertions)]
+        let checkpoint = if crate::provider_exit::fault_for_test("stale_snapshot") {
+            TerminalCheckpoint {
+                sequence_through: 0,
+                ..checkpoint
+            }
+        } else {
+            checkpoint
+        };
         let (reply, response) = mpsc::sync_channel(1);
         if self
             .command
@@ -335,7 +347,7 @@ impl PresentationCheckpointWriter {
         }
     }
 
-    pub(crate) fn shutdown(mut self, _reason: RootRetired) -> bool {
+    pub(crate) fn shutdown(mut self, _reason: SkipFinalCheckpoint) -> bool {
         let (reply, response) = mpsc::sync_channel(1);
         if self
             .command
@@ -428,6 +440,12 @@ fn run_writer(
     loop {
         match receiver.recv_timeout(wait) {
             Ok(WriterCommand::Final { checkpoint, reply }) => {
+                if crate::provider_exit::fault_for_test("worker_unavailable") {
+                    // Hold the reply until the timed-out Host detaches and
+                    // drops its command sender. Never publish this snapshot.
+                    let _ = receiver.recv_timeout(config.observation_timeout * 2);
+                    return;
+                }
                 let outcome = flush_final(
                     sink,
                     diagnostics,
@@ -740,6 +758,7 @@ fn unix_time_ms() -> u64 {
 
 #[cfg(test)]
 mod tests {
+    use super::SkipFinalCheckpoint::RootRetired;
     use super::*;
     use hmux_host::local_protocol::SessionFence;
     use hmux_host::terminal_replay::TerminalCheckpointEncoding;

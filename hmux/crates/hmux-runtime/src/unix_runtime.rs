@@ -176,8 +176,9 @@ use idle_retirement::{
 use managed_authorization::ManagedAuthorizationGrants;
 use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
 use presentation_checkpoint_writer::{
-    CheckpointFailureCode, CheckpointSinkError, CheckpointVersion, FinalFlushOutcome,
-    PresentationCheckpointWriter, PresentationSnapshotSource, RootRetired, SessionCheckpointSink,
+    CheckpointSinkError, CheckpointVersion, FinalFlushOutcome,
+    PresentationCheckpointWriter, PresentationSnapshotSource, SessionCheckpointSink,
+    SkipFinalCheckpoint,
 };
 use process_session::OwnedProcessSession;
 use pty_input::{InputAdmission, PtyInput, apply_pty_input};
@@ -2711,7 +2712,7 @@ fn run_host(mut packet: HostLaunchPacket) -> Result<()> {
     }
     let ready = ReadyManifest {
         common: common.clone(),
-        provider_process,
+        provider_process: provider_process.clone(),
         terminal_epoch,
         ready_output_seq: 0,
         endpoint: endpoint.clone(),
@@ -2777,22 +2778,225 @@ fn run_host(mut packet: HostLaunchPacket) -> Result<()> {
         provider_process_session,
         provider_process_control,
     )?;
+    let exited_unix_ms = unix_time_ms();
+    let exit = provider_exit::Finalization(|code| {
+        state.diagnostics.provider_exit_degraded(code);
+        runtime_log(code);
+    });
     #[cfg(feature = "terminal-state-stream")]
     state.agent_prompt_admission.notify();
-    state.retirement_timer.shutdown()?;
+    exit.step("retirement_timer", state.retirement_timer.shutdown());
+    let stop = || {
+        exit.step(
+            "stopped",
+            state.stopped.lock().map(|mut stopped| *stopped = true),
+        );
+    };
     if completion.terminated {
-        *lock(&state.stopped)? = true;
+        stop();
     }
-    let output_drained = output_done_rx.recv_timeout(OUTPUT_DRAIN_TIMEOUT).is_ok();
-    if output_drained {
-        let _ = output_thread.join();
+    let output_drained = exit
+        .step(
+            "output_drain",
+            output_done_rx.recv_timeout(OUTPUT_DRAIN_TIMEOUT),
+        )
+        .is_some()
+        && exit.step("output_worker", output_thread.join()).is_some();
+    let output_complete =
+        output_drained && !state.terminal_mutation_stopped.load(Ordering::Acquire);
+    #[cfg(feature = "terminal-state-stream")]
+    let output_complete = {
+        let history = output_complete
+            && exit
+                .step("history", state.finish_terminal_history())
+                .is_some();
+        // Cross the gate after provider_exit_observed to finish earlier
+        // registrations and exclude later ones from the final seal.
+        drop(lock_attach_gate(&state.attach_gate));
+        history
+            && exit
+                .step(
+                    "viewport",
+                    state.close_terminal_viewport_publication().ok_or(()),
+                )
+                .is_some()
+    };
+    let mut status = provider_exit_status(
+        &completion.status,
+        completion.terminated,
+        output_drained,
+        exited_unix_ms,
+    );
+    let provider_diagnostic =
+        exit_diagnostic_file.and_then(provider_exit_diagnostic::ProviderExitDiagnosticFile::take);
+    let mut final_checkpoint = None;
+    let mut identity = None;
+    let mut host = exit.step("host_lock", state.host.lock());
+    if let Some(host) = host.as_deref_mut() {
+        if output_complete {
+            final_checkpoint = exit.step("checkpoint_capture", host.current_checkpoint());
+        }
+        if let Some(snapshot) = exit.step(
+            "identity_snapshot",
+            host.current_snapshot(ScreenSnapshotProfile::ViewportOnly),
+        ) {
+            identity = snapshot.provider_conversation_identity;
+            status.failure = managed_session_failure(
+                packet.session_class,
+                &fence,
+                &status,
+                completion.terminated,
+                identity.is_some(),
+                host.current_agent_startup_gate(),
+            )
+            .map(|failure| SessionFailureCapsule {
+                provider_diagnostic,
+                ..failure
+            });
+        }
+    }
+    let (mut tombstone, snapshot) =
+        exit.complete(host.as_deref_mut(), fence, provider_process, status);
+    let completed = snapshot.is_some();
+    if let (Some(host), Some(snapshot)) = (host, snapshot) {
+        let broadcasts = snapshot
+            .agent_runtime_state
+            .map(FrameBody::AgentRuntimeState)
+            .into_iter()
+            .collect();
+        state.broadcast_after_host(host, broadcasts);
+        #[cfg(feature = "terminal-state-stream")]
+        state.agent_prompt_admission.notify();
+        let sequence = tombstone.exit.final_output_seq;
+        if provider_exit::fault_for_test("output_fence")
+            || snapshot.sequence_through != sequence
+            || final_checkpoint
+                .as_ref()
+                .is_some_and(|checkpoint| checkpoint.sequence_through != sequence)
+        {
+            exit.degraded("output_fence");
+            final_checkpoint = None;
+        }
+    } else {
+        final_checkpoint = None;
+        tombstone.provider_conversation_identity = identity;
+    }
+    state.diagnostics.record(
+        RuntimeDiagnosticEvent::ProviderExit,
+        RuntimeDiagnosticFields::provider_exit(
+            tombstone.exit_kind.as_str(),
+            tombstone.exit.exit_code,
+            tombstone.exit.final_output_seq,
+        ),
+    );
+    let root_retired = || {
+        state.discovery_root_retired.load(Ordering::Acquire)
+            || discovery_root_generation.is_retired(&packet.discovery_root)
+    };
+    // Never promote an incomplete final screen. A previous periodic checkpoint
+    // keeps its own output sequence, even when the provider exited cleanly.
+    let checkpoint = if root_retired() {
+        state.discovery_root_retired.store(true, Ordering::Release);
+        Err(SkipFinalCheckpoint::RootRetired)
+    } else {
+        final_checkpoint.ok_or(SkipFinalCheckpoint::Incomplete)
+    };
+    match checkpoint {
+        Ok(checkpoint) => {
+            if let FinalFlushOutcome::Degraded { failure_code, .. } =
+                checkpoint_writer.finalize(checkpoint)
+            {
+                exit.degraded(failure_code.as_str());
+            }
+        }
+        Err(reason) => {
+            if !checkpoint_writer.shutdown(reason) {
+                exit.degraded("checkpoint_shutdown");
+            }
+        }
     }
     #[cfg(feature = "terminal-state-stream")]
-    if output_drained {
+    let sealed = exit
+        .step(
+            "publication_seal",
+            state
+                .agent_prompt_admission
+                .seal_and_wait_for_publications(),
+        )
+        .is_some();
+    #[cfg(not(feature = "terminal-state-stream"))]
+    let sealed = true;
+    if sealed && completed {
+        state.broadcast(FrameBody::Exit(tombstone.exit.clone()));
+    }
+    let discovery_root_retired = root_retired();
+    let published = if discovery_root_retired {
+        Ok(())
+    } else {
+        let mut exited_common = common;
+        if let Some(policy) = exit.step("retirement_policy", state.retirement_policy.lock()) {
+            exited_common.retirement_policy = *policy;
+        } else if let Ok(DiscoveryManifest::Ready(ready)) = discovery.read_manifest() {
+            exited_common.retirement_policy = ready.common.retirement_policy;
+        }
+        exit.publish(
+            &discovery,
+            &lifetime_lock,
+            ExitedManifest {
+                common: exited_common,
+                tombstone: Box::new(tombstone),
+                endpoint,
+                capability_token,
+                exited_unix_ms,
+            },
+        )
+    };
+    if !discovery_root_retired && packet.session_class == SessionClass::Managed {
+        exit.step(
+            "conversation_writer",
+            managed_create_ledger::release_exited_conversation_writer(
+                &packet.discovery_root,
+                &packet.workspace_id,
+                &packet.session_id,
+            ),
+        );
+    }
+    stop();
+    state.inspection_pace.stop();
+    #[cfg(feature = "terminal-state-stream")]
+    state.viewport_publication.close();
+    #[cfg(feature = "terminal-state-stream")]
+    state.close_attachment_viewport_workers();
+    #[cfg(feature = "terminal-state-stream")]
+    exit.step("viewport_worker", viewport_thread.join());
+    exit.step("identity_worker", identity_thread.join());
+    exit.step("discovery_worker", discovery_root_thread.join());
+    exit.step(
+        "connections",
+        finish_host_connections(&state, accept_thread, &socket_path, completion.terminated),
+    );
+    if published.is_ok()
+        && !discovery_root_retired
+        && packet.session_class == SessionClass::Standalone
+        && completion.terminated
+    {
+        exit.retire(&discovery, &lifetime_lock);
+    }
+    if let Err(error) = fs::remove_file(&socket_path) {
+        if error.kind() != io::ErrorKind::NotFound {
+            exit.degraded("socket_remove");
+        }
+    }
+    published
+}
+
+#[cfg(feature = "terminal-state-stream")]
+impl ServerState {
+    fn finish_terminal_history(&self) -> Result<()> {
         let deadline = Instant::now() + OUTPUT_DRAIN_TIMEOUT;
         loop {
-            if lock(&state.host)?.reconcile_terminal_history(&fence)? {
-                break;
+            if lock(&self.host)?.reconcile_terminal_history(&self.fence)? {
+                return Ok(());
             }
             if Instant::now() >= deadline {
                 return Err("terminal history did not publish before provider completion".into());
@@ -2800,169 +3004,6 @@ fn run_host(mut packet: HostLaunchPacket) -> Result<()> {
             thread::sleep(Duration::from_millis(1));
         }
     }
-    #[cfg(feature = "terminal-state-stream")]
-    {
-        // `provider_exit_observed` is already published. Crossing the attach
-        // gate now lets any earlier registration finish; `serve_client`'s
-        // guarded admission check refuses every later one before final seal.
-        {
-            let _attach_admission = lock_attach_gate(&state.attach_gate);
-        }
-        let has_view_projections = lock(&state.terminal_surfaces)?
-            .surfaces
-            .values()
-            .any(|surface| surface.projection.is_some());
-        if has_view_projections && !output_drained {
-            return Err("terminal output did not drain before viewport completion".into());
-        }
-        if state.close_terminal_viewport_publication().is_none() {
-            return Err("terminal viewport projector did not close at its final generation".into());
-        }
-    }
-    let provider_termination_requested = completion.terminated;
-    let mut exit_status = provider_exit_status(
-        &completion.status,
-        provider_termination_requested,
-        output_drained,
-    );
-    let provider_diagnostic =
-        exit_diagnostic_file.and_then(provider_exit_diagnostic::ProviderExitDiagnosticFile::take);
-    let (completed, final_checkpoint) = {
-        let mut host = lock(&state.host)?;
-        let final_checkpoint = host.current_checkpoint()?;
-        let conversation_identity_present = host
-            .current_snapshot(ScreenSnapshotProfile::ViewportOnly)?
-            .provider_conversation_identity
-            .is_some();
-        exit_status.failure = managed_session_failure(
-            packet.session_class,
-            &fence,
-            &exit_status,
-            completion.terminated,
-            conversation_identity_present,
-            host.current_agent_startup_gate(),
-        )
-        .map(|failure| SessionFailureCapsule {
-            provider_diagnostic,
-            ..failure
-        });
-        let completed = host.complete_provider(&fence, exit_status)?;
-        let broadcasts = completed
-            .final_snapshot
-            .agent_runtime_state
-            .clone()
-            .map(FrameBody::AgentRuntimeState)
-            .into_iter()
-            .collect();
-        state.broadcast_after_host(host, broadcasts);
-        #[cfg(feature = "terminal-state-stream")]
-        state.agent_prompt_admission.notify();
-        (completed, final_checkpoint)
-    };
-    state.diagnostics.record(
-        RuntimeDiagnosticEvent::ProviderExit,
-        RuntimeDiagnosticFields::provider_exit(
-            completed.tombstone.exit_kind.as_str(),
-            completed.tombstone.exit.exit_code,
-            completed.tombstone.exit.final_output_seq,
-        ),
-    );
-    if completed.final_snapshot.sequence_through != completed.tombstone.exit.final_output_seq {
-        return Err("provider completion output fence mismatch".into());
-    }
-    let discovery_root_retired = state.discovery_root_retired.load(Ordering::Acquire)
-        || discovery_root_generation.is_retired(&packet.discovery_root);
-    if discovery_root_retired {
-        state.discovery_root_retired.store(true, Ordering::Release);
-    }
-    if discovery_root_retired {
-        if !checkpoint_writer.shutdown(RootRetired) {
-            return Err("presentation checkpoint writer shutdown timed out".into());
-        }
-    } else {
-        match checkpoint_writer.finalize(final_checkpoint) {
-            FinalFlushOutcome::Durable { .. } => {}
-            FinalFlushOutcome::Degraded {
-                failure_code: CheckpointFailureCode::StaleSnapshot,
-                ..
-            } => return Err("final presentation checkpoint sequence regressed".into()),
-            FinalFlushOutcome::Degraded {
-                failure_code: CheckpointFailureCode::WorkerUnavailable,
-                ..
-            } => return Err("final presentation checkpoint writer timed out".into()),
-            FinalFlushOutcome::Degraded { .. } => {
-                runtime_log(
-                    "final presentation checkpoint durability is degraded; inspect typed runtime diagnostics",
-                );
-            }
-        }
-    }
-    #[cfg(feature = "terminal-state-stream")]
-    state
-        .agent_prompt_admission
-        .seal_and_wait_for_publications()?;
-    state.broadcast(FrameBody::Exit(completed.tombstone.exit.clone()));
-    let conversation_writer_owner = (common.session_class == SessionClass::Managed).then(|| {
-        (
-            common.lifetime.workspace_id.clone(),
-            common.lifetime.session_id.clone(),
-        )
-    });
-    let publish_error = if discovery_root_retired {
-        None
-    } else {
-        let mut exited_common = common;
-        exited_common.retirement_policy = *lock(&state.retirement_policy)?;
-        discovery
-            .publish_exited(
-                &lifetime_lock,
-                ExitedManifest {
-                    common: exited_common,
-                    tombstone: Box::new(completed.tombstone),
-                    endpoint,
-                    capability_token,
-                    exited_unix_ms: unix_time_ms(),
-                },
-            )
-            .err()
-    };
-    if !discovery_root_retired {
-        if let Some((workspace_id, session_id)) = conversation_writer_owner {
-            if let Err(error) = managed_create_ledger::release_exited_conversation_writer(
-                &packet.discovery_root,
-                &workspace_id,
-                &session_id,
-            ) {
-                runtime_log(&format!(
-                    "managed conversation writer exit checkpoint is degraded: {error}"
-                ));
-            }
-        }
-    }
-    *lock(&state.stopped)? = true;
-    state.inspection_pace.stop();
-    #[cfg(feature = "terminal-state-stream")]
-    state.viewport_publication.close();
-    #[cfg(feature = "terminal-state-stream")]
-    state.close_attachment_viewport_workers();
-    #[cfg(feature = "terminal-state-stream")]
-    let _ = viewport_thread.join();
-    let _ = identity_thread.join();
-    let _ = discovery_root_thread.join();
-    finish_host_connections(&state, accept_thread, &socket_path, provider_termination_requested)?;
-    if publish_error.is_none()
-        && !discovery_root_retired
-        && packet.session_class == SessionClass::Standalone
-        && provider_termination_requested
-    {
-        let generation = discovery.read_manifest()?.generation();
-        let _ = discovery.retire_exited_current(&lifetime_lock, &generation);
-    }
-    let _ = fs::remove_file(&socket_path);
-    if let Some(error) = publish_error {
-        return Err(error.into());
-    }
-    Ok(())
 }
 
 /// Failure code for a managed provider that exited at its sign-in screen. The

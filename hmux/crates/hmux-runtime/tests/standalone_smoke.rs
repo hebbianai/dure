@@ -602,6 +602,44 @@ fn natural_standalone_provider_exit_retains_exact_tombstone_for_reconnect() {
     let created = creator.create(request).unwrap();
     let descriptor = created.session().descriptor().clone();
 
+    // Read the checkpoint on the first Exited observation, before waiting
+    // for Host shutdown. A later successful flush cannot repair this read.
+    let root = DiscoveryRoot::open(&discovery_root).unwrap();
+    let deadline = Instant::now() + STATE_WAIT;
+    loop {
+        let found = root
+            .find_manifest_by_session(&descriptor.workspace_id, &descriptor.session_id)
+            .unwrap();
+        if let DiscoveryManifest::Exited(exited) = found.manifest {
+            let fence = &exited.tombstone.fence;
+            let source = PresentationCheckpointSource::new(
+                &fence.workspace_id,
+                &fence.session_id,
+                &fence.runner_principal,
+                &fence.runner_instance,
+                fence.channel_epoch,
+                &fence.host_instance_id,
+                &fence.terminal_epoch,
+            )
+            .unwrap();
+            let checkpoint = root
+                .open_session(found.key)
+                .unwrap()
+                .read_presentation_checkpoint(&source)
+                .unwrap()
+                .unwrap();
+            assert_eq!(exited.tombstone.exit.exit_code, Some(0));
+            assert!(checkpoint.sequence_through() > 0);
+            assert_eq!(
+                checkpoint.sequence_through(),
+                exited.tombstone.exit.final_output_seq
+            );
+            break;
+        }
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
     assert!(wait_for_process_generation_exit_with_timeout(
         &descriptor.provider_process,
         STATE_WAIT,
@@ -611,12 +649,171 @@ fn natural_standalone_provider_exit_retains_exact_tombstone_for_reconnect() {
         STATE_WAIT,
     ));
 
-    let root = DiscoveryRoot::open(&discovery_root).unwrap();
     let found = root
         .find_manifest_by_session(&descriptor.workspace_id, &descriptor.session_id)
         .expect("natural provider exit must remain exactly inspectable");
     assert!(matches!(found.manifest, DiscoveryManifest::Exited(_)));
     assert!(found.discovery_path.join("presentation.json").is_file());
+    assert!(!std::path::Path::new(&descriptor.endpoint.address).exists());
+}
+
+#[cfg(debug_assertions)]
+mod provider_exit {
+    use super::*;
+
+    fn check(fault: &str) {
+        let state = tempfile::tempdir().unwrap();
+        let root_path = state.path().join("discovery");
+        let (runtime, log) = runtime_fault_wrapper(
+            &state,
+            "exit-hook",
+            "HMUX_RUNTIME_LOG",
+            "log",
+            Some(("HMUX_RUNTIME_TEST_EXIT_FAULT", fault)),
+        );
+        let fixture = IdleRetirementFixture::create_with_runtime(
+            &state,
+            "exit-fault",
+            vec![
+                "/bin/sh".into(),
+                "-c".into(),
+                "printf old; read -r line; printf private-output; exit 23".into(),
+            ],
+            &runtime,
+        );
+        let descriptor = &fixture.descriptor;
+        let root = DiscoveryRoot::open(&root_path).unwrap();
+        let found = root
+            .find_manifest_by_session(&descriptor.workspace_id, &descriptor.session_id)
+            .unwrap();
+        let DiscoveryManifest::Ready(ready) = found.manifest else {
+            panic!("expected a running provider")
+        };
+        let source = PresentationCheckpointSource::from_ready(&ready);
+        let discovery = root.open_session(found.key).unwrap();
+        let old = wait_for_presentation_checkpoint(&root_path, descriptor);
+        let terminated = matches!(fault, "retirement_manifest" | "retire_exited");
+        if terminated {
+            fixture
+                .session
+                .terminate_standalone(&fixture.catalog, STATE_WAIT)
+                .unwrap();
+        } else {
+            fixture.session.send_input(b"finish\n".to_vec()).unwrap();
+        }
+        assert!(wait_for_process_generation_exit_with_timeout(
+            &descriptor.host_process,
+            STATE_WAIT
+        ));
+        let listed = fixture
+            .catalog
+            .find(&SessionSelector::new(
+                &descriptor.session_id,
+                Some(descriptor.workspace_id.clone()),
+            ))
+            .unwrap();
+        if fault == "exit_manifest_permanent" {
+            assert_eq!(listed.lifecycle, SessionLifecycle::Ready);
+        } else {
+            assert_eq!(listed.lifecycle, SessionLifecycle::Exited, "{fault}");
+            let exit = listed.exit.unwrap();
+            if terminated {
+                assert_eq!(exit.kind, "signaled");
+                assert!(exit.platform_status.is_some());
+                assert_eq!(exit.exit_code, Some(1));
+            } else {
+                assert_eq!(exit.exit_code, Some(23), "{fault}");
+            }
+            assert_eq!(listed.provider_process, descriptor.provider_process);
+            let DiscoveryManifest::Exited(exited) = discovery.read_manifest().unwrap() else {
+                panic!("missing tombstone after {fault}")
+            };
+            assert_eq!(exited.exited_unix_ms, exited.tombstone.created_unix_ms);
+            let saved = discovery
+                .read_presentation_checkpoint(&source)
+                .unwrap()
+                .unwrap();
+            if matches!(
+                fault,
+                "output_drain"
+                    | "output_worker"
+                    | "history"
+                    | "viewport"
+                    | "host_lock"
+                    | "checkpoint_capture"
+                    | "complete_provider"
+                    | "output_fence"
+                    | "stale_snapshot"
+                    | "worker_unavailable"
+            ) {
+                assert_eq!(saved.sequence_through(), old.sequence_through(), "{fault}");
+            } else {
+                if !terminated {
+                    assert!(saved.sequence_through() > old.sequence_through());
+                }
+                assert_eq!(
+                    saved.sequence_through(),
+                    exited.tombstone.exit.final_output_seq
+                );
+            }
+        }
+        assert!(
+            !std::path::Path::new(&descriptor.endpoint.address).exists(),
+            "{fault}"
+        );
+        let diagnostics =
+            fs::read_to_string(root_path.join(".diagnostics/runtime-v1/runtime.jsonl")).unwrap();
+        let code = if fault == "exit_manifest_permanent" {
+            "exit_manifest_failed"
+        } else {
+            fault
+        };
+        assert!(
+            diagnostics.lines().any(|line| {
+                let record: serde_json::Value = serde_json::from_str(line).unwrap();
+                record["event"] == "provider_exit_degraded" && record["failureCode"] == code
+            }),
+            "{fault}: {diagnostics}"
+        );
+        for text in [diagnostics, fs::read_to_string(log).unwrap_or_default()] {
+            assert!(!text.contains("private-output"));
+            assert!(!text.contains("/bin/sh"));
+            assert!(!text.contains(state.path().to_str().unwrap()));
+        }
+    }
+
+    macro_rules! exit_faults {
+        ($($fault:ident),+ $(,)?) => {$(
+            #[test]
+            fn $fault() {
+                check(stringify!($fault));
+            }
+        )+};
+    }
+
+    exit_faults!(
+        retirement_timer,
+        output_drain,
+        output_worker,
+        host_lock,
+        checkpoint_capture,
+        identity_snapshot,
+        complete_provider,
+        output_fence,
+        stale_snapshot,
+        worker_unavailable,
+        retirement_policy,
+        exit_manifest_retry,
+        exit_manifest_permanent,
+        stopped,
+        connections,
+        retirement_manifest,
+        retire_exited,
+        identity_worker,
+        discovery_worker,
+    );
+    #[cfg(feature = "terminal-state-stream")]
+    exit_faults!(history, viewport, viewport_worker, publication_seal);
 }
 
 #[test]

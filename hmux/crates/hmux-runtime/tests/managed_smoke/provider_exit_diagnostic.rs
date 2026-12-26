@@ -10,6 +10,18 @@ use super::*;
 /// session carries it and a catalog row leaves it out.
 #[test]
 fn a_failed_providers_exit_diagnostic_stays_with_its_failure() {
+    check_exit_diagnostic(None);
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn managed_exit_survives_snapshot_and_writer_failures() {
+    for fault in ["complete_provider", "conversation_writer"] {
+        check_exit_diagnostic(Some(fault));
+    }
+}
+
+fn check_exit_diagnostic(fault: Option<&str>) {
     let state = tempfile::tempdir().unwrap();
     let discovery_root = state.path().join("discovery");
     let release = state.path().join("release");
@@ -40,7 +52,18 @@ fn a_failed_providers_exit_diagnostic_stays_with_its_failure() {
         80,
     )
     .unwrap();
-    let created = ManagedSessionCreator::new(env!("CARGO_BIN_EXE_hmux-runtime"))
+    let mut runtime = std::path::PathBuf::from(env!("CARGO_BIN_EXE_hmux-runtime"));
+    if let Some(code) = fault {
+        std::os::unix::fs::symlink(&runtime, state.path().join("hook.runtime")).unwrap();
+        runtime = state.path().join("hook");
+        write_fixture_executable(
+            &runtime,
+            format!(
+                "#!/bin/sh\nexport HMUX_RUNTIME_TEST_EXIT_FAULT={code}\nexec \"$0.runtime\" \"$@\"\n"
+            ),
+        );
+    }
+    let created = ManagedSessionCreator::new(runtime)
         .with_discovery_root(&discovery_root)
         .create(request)
         .unwrap();
@@ -78,4 +101,17 @@ fn a_failed_providers_exit_diagnostic_stays_with_its_failure() {
         .expect("the catalog row names the failure");
     assert_eq!(row.correlation_id, failure.correlation_id);
     assert_eq!(row.provider_diagnostic, None);
+    if let Some(code) = fault {
+        let descriptor = created.session().descriptor();
+        wait_for_process_absent(&descriptor.host_process);
+        assert!(!std::path::Path::new(&descriptor.endpoint.address).exists());
+        let diagnostics =
+            fs::read_to_string(discovery_root.join(".diagnostics/runtime-v1/runtime.jsonl"))
+                .unwrap();
+        assert!(diagnostics.lines().any(|line| {
+            let record: serde_json::Value = serde_json::from_str(line).unwrap();
+            record["event"] == "provider_exit_degraded" && record["failureCode"] == code
+        }));
+        assert!(!diagnostics.contains("stream closed"));
+    }
 }

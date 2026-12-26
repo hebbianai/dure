@@ -1,7 +1,7 @@
 //! Provider child-process launch identity, ownership proof, and termination.
 
 use crate::process_session::{OwnedProcessSession, SessionTermination};
-use crate::{Result, runtime_log, unix_time_ms};
+use crate::{Result, runtime_log};
 use hmux_client::exact_local_process_generation;
 use hmux_host::local_protocol::ProcessProof;
 use hmux_host::provider_epoch::{ProviderExitKind, ProviderExitStatus};
@@ -426,6 +426,7 @@ pub(crate) fn provider_exit_status(
     status: &portable_pty::ExitStatus,
     terminated: bool,
     output_drained: bool,
+    created_unix_ms: u64,
 ) -> ProviderExitStatus {
     let exit_code = i32::try_from(status.exit_code()).ok();
     let mut reason = if terminated {
@@ -440,8 +441,8 @@ pub(crate) fn provider_exit_status(
     }
     ProviderExitStatus {
         exit_code,
-        platform_status: None,
-        kind: if terminated {
+        platform_status: status.signal().map(str::to_owned),
+        kind: if terminated || status.signal().is_some() {
             ProviderExitKind::Signaled
         } else if status.success() && output_drained {
             ProviderExitKind::Normal
@@ -449,7 +450,7 @@ pub(crate) fn provider_exit_status(
             ProviderExitKind::ProviderError
         },
         reason,
-        created_unix_ms: unix_time_ms(),
+        created_unix_ms,
         failure: None,
     }
 }
@@ -584,11 +585,11 @@ mod tests {
     fn provider_exit_status_distinguishes_termination_and_output_drain() {
         let success = ExitStatus::with_exit_code(0);
 
-        let normal = provider_exit_status(&success, false, true);
+        let normal = provider_exit_status(&success, false, true, 123);
         assert_eq!(normal.kind, ProviderExitKind::Normal);
         assert_eq!(normal.reason, "provider exited normally");
 
-        let incomplete = provider_exit_status(&success, false, false);
+        let incomplete = provider_exit_status(&success, false, false, 123);
         assert_eq!(incomplete.kind, ProviderExitKind::ProviderError);
         assert!(
             incomplete
@@ -596,9 +597,14 @@ mod tests {
                 .contains("terminal output drain timed out")
         );
 
-        let terminated = provider_exit_status(&success, true, true);
+        let terminated = provider_exit_status(&success, true, true, 123);
         assert_eq!(terminated.kind, ProviderExitKind::Signaled);
         assert_eq!(terminated.reason, "provider terminated by Hmux Host");
+
+        let signaled = provider_exit_status(&ExitStatus::with_signal("SIGTERM"), false, true, 123);
+        assert_eq!(signaled.created_unix_ms, 123);
+        assert_eq!(signaled.kind, ProviderExitKind::Signaled);
+        assert_eq!(signaled.platform_status.as_deref(), Some("SIGTERM"));
     }
 
     #[test]
