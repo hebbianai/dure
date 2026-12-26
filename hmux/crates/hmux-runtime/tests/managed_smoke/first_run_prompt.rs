@@ -107,7 +107,8 @@ fn hooked_launch(label: &str, account: &std::path::Path) -> UnixAgentPromptFixtu
     )
 }
 
-/// The sign-in the published state names, if any.
+/// The sign-in the published state names, if any. The provider can draw its
+/// screen before the Host has published a state, which then names none.
 fn sign_in_of(fixture: &UnixAgentPromptFixture) -> Option<hmux_client::AgentStartupGate> {
     observe(
         &fixture.discovery_root,
@@ -115,8 +116,7 @@ fn sign_in_of(fixture: &UnixAgentPromptFixture) -> Option<hmux_client::AgentStar
     )
     .agent_runtime_state
     .as_ref()
-    .unwrap()
-    .startup_gate
+    .and_then(|state| state.startup_gate)
 }
 
 /// The published wait: attention and the reason the Host raised it for.

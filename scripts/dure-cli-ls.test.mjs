@@ -36,6 +36,7 @@ import {
   withInstalledHostBuild,
   withRecoveryWaits,
   withRestingAgents,
+  withTurnModels,
 } from "../cli/lib/session-query-collector.mjs";
 import { NATIVE_SESSION_RESOLVE_CAPABILITY } from "../cli/lib/run-agent-selection.mjs";
 import { sessionTableRow } from "../cli/lib/session-table.mjs";
@@ -1430,6 +1431,9 @@ function requestedOperations(remote) {
     .map((line) => JSON.parse(line).operation).sort();
 }
 
+/** The place of the CONTINUES column in a row. */
+const CONTINUES = 16;
+
 function rowOf(stdout, sessionId) {
   return stdout.trim().split("\n").find((line) => line.startsWith(`${sessionId}\t`)).split("\t");
 }
@@ -1475,9 +1479,9 @@ describe("dure ls recovery waits", () => {
       ["session-2", []],
     ]);
     expect(table.status, `${table.stdout}\n${table.stderr}`).toBe(0);
-    expect(table.stdout.split("\n")[0].split("\t").at(-1)).toBe("CONTINUES");
-    expect(rowOf(table.stdout, "session-1").at(-1)).toBe("in 2h 10m");
-    expect(rowOf(table.stdout, "session-2").at(-1)).toBe("-");
+    expect(table.stdout.split("\n")[0].split("\t")[CONTINUES]).toBe("CONTINUES");
+    expect(rowOf(table.stdout, "session-1")[CONTINUES]).toBe("in 2h 10m");
+    expect(rowOf(table.stdout, "session-2")[CONTINUES]).toBe("-");
     expect(requestedOperations(remote)).toEqual([
       "agent_recovery.waits", "agent_recovery.waits", "backend.release", "backend.release",
       "sessions.list", "sessions.list",
@@ -1497,8 +1501,8 @@ describe("dure ls recovery waits", () => {
     expect(json.status, `${json.stdout}\n${json.stderr}`).toBe(0);
     expect(JSON.parse(json.stdout).sessions.map((session) => session.recoveryWaits)).toEqual([null, null]);
     // Only a row that names an Agent has a wait to be unknown.
-    expect(rowOf(table.stdout, "session-1").at(-1)).toBe("unknown");
-    expect(rowOf(table.stdout, "session-2").at(-1)).toBe("-");
+    expect(rowOf(table.stdout, "session-1")[CONTINUES]).toBe("unknown");
+    expect(rowOf(table.stdout, "session-2")[CONTINUES]).toBe("-");
     expect(requestedOperations(remote)).toEqual([
       "backend.release", "backend.release", "sessions.list", "sessions.list",
     ]);
@@ -1546,7 +1550,7 @@ describe("dure ls recovery waits", () => {
 
     expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);
     expect(JSON.parse(result.stdout).sessions[0].recoveryWaits).toBeNull();
-    expect(rowOf(table.stdout, "session-1").at(-1)).toBe("unknown");
+    expect(rowOf(table.stdout, "session-1")[CONTINUES]).toBe("unknown");
     expect(existsSync(join(root, "backend", "control-plane.json"))).toBe(false);
     expect(existsSync(join(root, "server.json"))).toBe(false);
   });
@@ -1616,6 +1620,49 @@ describe("dure ls says which exited Sessions an Agent rests from", () => {
     const cells = sessionTableRow(session).split("\t");
     expect(cells[4]).toBe("resting 2d 3h");
     expect(cells[11]).toBe("worker");
+  });
+});
+
+describe("dure ls says what each live Agent's latest turn ran on (#4181)", () => {
+  const row = (id, agents, state = "alive", conversationId = null) => ({ sessionId: id,
+    runtime: conversationId && { conversationIdentity: { conversationId } }, workspaceId: `w-${id}`, provider: { id: "claude", pid: 1 },
+    liveness: { state, observedAtMs: 1 }, chatRuntime: null, backendProjection: null,
+    clientProjection: { state: "current", agents: agents.map((agentId) => ({ id: agentId })) } });
+  const entry = (agentId, model, selected = null) => ({ agentId, selected: { model: selected, effort: null },
+    latestTurn: model && { model, effort: "high", atMs: 5 }, differs: selected !== null });
+  const listed = async (sessions, { agents = [], capabilities = ["agent_runtime.turn_model.list.v1"] } = {}) => {
+    const requestBackend = vi.fn(async () => ({ result: { schemaVersion: 1, agents } }));
+    const collect = withTurnModels(async () => ({ kind: "dure.sessions.list", sessions }),
+      { localBackend: { profile: { id: "local", expected: { capabilities } } } });
+    const report = await collect({ requestBackend });
+    return { requestBackend, rows: report.sessions, cells: report.sessions.map((session) => sessionTableRow(session).split("\t").at(-1)) };
+  };
+
+  it("asks once for the Agents of live rows, and names the model an Agent is set to where another ran", async () => {
+    const { requestBackend, rows, cells } = await listed(
+      [row("one", ["agent-1"], "alive", "conversation-1"), row("two", ["agent-2"]), row("three", ["agent-3"]), row("four", ["agent-4"], "exited"), row("five", [])],
+      { agents: [entry("agent-1", "claude-opus-5-6"), entry("agent-2", "claude-opus-5-6", "claude-fable-5-2"), entry("agent-3", null)] });
+    expect(requestBackend).toHaveBeenCalledTimes(1);
+    expect(requestBackend.mock.calls[0][1]).toMatchObject({ operation: "agent_runtime.turn_model.list",
+      body: { schemaVersion: 1, agents: [
+        { agentId: "agent-1", running: { sessionId: "one", conversationId: "conversation-1" } }, { agentId: "agent-2" }, { agentId: "agent-3" }] } });
+    expect(rows[0].turnModels).toEqual([entry("agent-1", "claude-opus-5-6")]);
+    expect(cells).toEqual(["claude-opus-5-6/high", "claude-opus-5-6/high (set to claude-fable-5-2)", "-", "-", "-"]);
+  });
+
+  it("leaves it to the backend which of two Sessions an Agent runs in, and never sends an unusable ID", async () => {
+    const { requestBackend } = await listed([row("old", ["agent-1"], "alive", "conversation-old"),
+      row("new", ["agent-1", null], "alive", "conversation-new")]);
+    expect(requestBackend.mock.calls[0][1].body.agents).toEqual([{ agentId: "agent-1" }]);
+  });
+
+  it("says unknown where the backend cannot say, and asks nothing when no row names a live Agent", async () => {
+    const older = await listed([row("one", ["agent-1"]), row("two", [])], { capabilities: [] });
+    expect(older.requestBackend).not.toHaveBeenCalled();
+    expect(older.rows.map(({ turnModels }) => turnModels)).toEqual([null, []]);
+    expect(older.cells).toEqual(["unknown", "-"]);
+    expect((await listed([row("one", ["agent-1"])], { agents: [{}] })).cells).toEqual(["unknown"]);
+    expect((await listed([row("one", ["agent-1"], "exited")])).requestBackend).not.toHaveBeenCalled();
   });
 });
 
@@ -1985,7 +2032,7 @@ describe("dure ls shows what a Chat runtime's Agent is doing (#1791)", () => {
     expect(table.status, `${table.stdout}\n${table.stderr}`).toBe(0);
     const shown = [1, 2, 3, 4, 5, 6, 7, 8].map((index) => {
       const row = rowOf(table.stdout, `session-${index}`);
-      return [row[ACTIVITY], row.at(-1)];
+      return [row[ACTIVITY], row[CONTINUES]];
     });
     expect(shown).toEqual([
       ["error:rate_limit", "no, limit resets in 2h 10m"],

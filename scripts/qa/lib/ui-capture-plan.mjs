@@ -7,6 +7,11 @@ export const UI_CAPTURE_THEMES = Object.freeze(["light", "dark"]);
  * a fork's clone names the project's repository `upstream`. */
 export const UI_CAPTURE_BASE_BRANCHES = Object.freeze(["upstream/main", "origin/main", "main"]);
 
+const restingTerminal = {
+  page: "scripts/qa/native-conversation-launch.fixture.html",
+  scenes: ["work-resting-short", "work-resting-long", "work-resting-short-ko", "work-resting-long-ko"],
+};
+
 const launchAccount = {
   page: "scripts/qa/first-start.fixture.html",
   scenes: ["account-switched", "account-picked", "account-full",
@@ -88,6 +93,16 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     page: "scripts/qa/iphone-mirroring.fixture.html",
     viewport: { width: 440, height: 900 },
     about: "The iPhone panel beside a sample phone screen",
+  },
+  "work-resting": {
+    ...restingTerminal,
+    viewport: { width: 1100, height: 760 },
+    about: "A resting terminal's transcript and first message box in Work, in English and Korean",
+  },
+  "work-resting-narrow": {
+    ...restingTerminal,
+    viewport: { width: 440, height: 760 },
+    about: "The same resting terminal in a narrow Work window",
   },
   "native-conversation-launch": {
     page: "scripts/qa/native-conversation-launch.fixture.html",

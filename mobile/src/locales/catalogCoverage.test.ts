@@ -6,7 +6,7 @@
 // from piling up again. The check reads source text, so it needs no render.
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
-import ts from "typescript";
+import * as ts from "typescript/ast";
 import { describe, expect, it } from "vitest";
 import { SEMANTIC_ID } from "@/lib/ui/catalogMessage";
 import {
@@ -24,6 +24,7 @@ import {
 } from "@/test/koreanParticles";
 import { en } from "./en";
 import { ko } from "./ko";
+import { forEachChild, isStringLiteralLike, parseSource } from "../../../scripts/lib/typescript-source.mjs";
 
 const MOBILE_ROOT = resolve(__dirname, "../..");
 const MOBILE_SRC = join(MOBILE_ROOT, "src");
@@ -57,13 +58,7 @@ function parse(file: string): ts.SourceFile {
 		: /\.m?js$/.test(file)
 			? ts.ScriptKind.JS
 			: ts.ScriptKind.TS;
-	return ts.createSourceFile(
-		file,
-		readFileSync(file, "utf8"),
-		ts.ScriptTarget.Latest,
-		true,
-		kind,
-	);
+	return parseSource(file, readFileSync(file, "utf8"), kind);
 }
 
 /** The module a runtime import names, if it is one of ours. */
@@ -87,7 +82,7 @@ function runtimeImports(source: ts.SourceFile): string[] {
 	const visit = (node: ts.Node) => {
 		if (
 			ts.isImportDeclaration(node) &&
-			!node.importClause?.isTypeOnly &&
+			node.importClause?.phaseModifier !== ts.SyntaxKind.TypeKeyword &&
 			ts.isStringLiteral(node.moduleSpecifier)
 		) {
 			specifiers.push(node.moduleSpecifier.text);
@@ -106,7 +101,7 @@ function runtimeImports(source: ts.SourceFile): string[] {
 		) {
 			specifiers.push(node.arguments[0].text);
 		}
-		ts.forEachChild(node, visit);
+		forEachChild(node, visit);
 	};
 	visit(source);
 	return specifiers;
@@ -149,7 +144,7 @@ function producers(modules: readonly ts.SourceFile[]) {
 			COMPOSED_PREFIX.test(node.head.text)
 		)
 			prefixes.add(node.head.text);
-		ts.forEachChild(node, visit);
+		forEachChild(node, visit);
 	};
 	for (const source of modules) visit(source);
 	return { literals, prefixes };
@@ -188,7 +183,7 @@ function literalLookups(
 					lookups.set(key, source.fileName.slice(MOBILE_ROOT.length));
 				}
 			}
-			ts.forEachChild(node, visit);
+			forEachChild(node, visit);
 		};
 		visit(source);
 	}
@@ -203,14 +198,14 @@ function koreanLiterals(modules: readonly ts.SourceFile[]) {
 		const file = relative(MOBILE_ROOT, source.fileName);
 		const visit = (node: ts.Node) => {
 			if (
-				(ts.isStringLiteralLike(node) ||
+				(isStringLiteralLike(node) ||
 					ts.isTemplateHead(node) ||
 					ts.isTemplateMiddle(node) ||
 					ts.isTemplateTail(node)) &&
 				KOREAN.test(node.text)
 			)
 				found.push({ text: node.text, file });
-			ts.forEachChild(node, visit);
+			forEachChild(node, visit);
 		};
 		visit(source);
 	}

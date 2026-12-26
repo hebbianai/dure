@@ -1,7 +1,7 @@
 // Preloaded into a Node process run with --expose-gc. It reports to the file
 // HEAP_REPORT names the most heap the process kept: the heap in use after each
-// major garbage collection, and after collecting everything when it exits. A
-// typecheck keeps its whole program to the end; a bundler lets go as it goes.
+// major garbage collection, and after collecting everything when it exits, since a
+// bundler lets go of memory as it goes.
 import fs from "node:fs";
 import { constants, PerformanceObserver } from "node:perf_hooks";
 
