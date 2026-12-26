@@ -131,7 +131,7 @@ async fn a_live_claude_takes_a_pick_of_its_model_and_effort_without_a_restart() 
     );
     assert!(matches!(
         manager.attach_existing(&launched, &binding).await,
-        Err(dure_control_plane::claude_structured_runtime::ClaudeStructuredRuntimeErrorV1::RuntimeConflict)
+        Err(ClaudeStructuredRuntimeErrorV1::RuntimeConflict)
     ));
     assert_eq!(host.host_launch_count().unwrap(), 1);
     assert_eq!(
@@ -182,12 +182,10 @@ async fn a_live_claude_takes_a_pick_of_its_model_and_effort_without_a_restart() 
     drop(manager);
     drop(host);
     drop(registry);
-    tokio::time::sleep(Duration::from_millis(100)).await;
     let (registry, host, manager) = stack.controller("backend-pick-2");
     let api = AgentConversationApi::new(Arc::clone(&service), Arc::clone(&registry));
     let missed = selection(&binding, 4, "claude-opus-4-6", "max");
-    let reattached = manager
-        .attach_existing(&missed, &binding)
+    let reattached = once_the_host_can_be_asked(|| manager.attach_existing(&missed, &binding))
         .await
         .unwrap_or_else(|error| {
             panic!(
