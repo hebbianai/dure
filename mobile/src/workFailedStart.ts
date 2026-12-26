@@ -60,7 +60,9 @@ export function renderFailedStart(
 	host.setAttribute("role", "dialog");
 	host.setAttribute("aria-modal", "true");
 	host.setAttribute("aria-label", name);
-	panel.append(element("div", "work-row__facts", startPlace(start)), element("p", "session-info__value", startWords(start)));
+	const said = element("div", "failed-start__said");
+	said.append(element("div", "work-row__facts", startPlace(start)), element("p", "failed-start__reason", startWords(start)));
+	panel.append(said);
 	const remove = element("button", "pair-button pair-button--outline pair-button--block", t("agentRemove.action"));
 	remove.type = "button";
 	remove.dataset.remove = "";
@@ -69,6 +71,14 @@ export function renderFailedStart(
 	const close = element("button", "pair-button pair-button--ghost pair-button--block", t("common.close"));
 	close.type = "button";
 	close.addEventListener("click", dismiss);
-	panel.append(remove, close);
+	// This computer can't remove a start that failed on a server it brings.
+	if (start.removable) panel.append(remove);
+	if (start.removable && !start.reachable) {
+		const why = element("p", "failed-start__away", t("talk.unreachable", { computer: start.computer }));
+		why.id = "failed-start-away";
+		remove.setAttribute("aria-describedby", why.id);
+		panel.append(why);
+	}
+	panel.append(close);
 	return host;
 }

@@ -75,7 +75,8 @@ export function renderRemoveAgentConfirm(
   return renderConfirmDialog(
     {
       title: t("agentRemove.confirm.title", { name: target.title }),
-      description: t("agentRemove.confirm.description"),
+      // A start that failed has no agent to stop.
+      description: t(target.startFailedAtMs === undefined ? "agentRemove.confirm.description" : "agentRemove.confirm.failedStart"),
       confirmLabel: t("agentRemove.confirm.verb"),
       busy: target.busy === true,
     },

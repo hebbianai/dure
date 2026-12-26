@@ -46,7 +46,7 @@ applyQaLanguage(query);
 watchTextSize();
 const ko = document.documentElement.lang === "ko";
 const scene = query.get("scene") ?? "list";
-const failed = scene === "failed" || scene === "failed-open" || scene === "failed-remove";
+const failed = scene === "failed" || scene === "failed-open" || scene === "failed-remove" || scene === "failed-away";
 /** The conversation alone, with no list: open, or with a card over it (a question, or a plain message). */
 const alone = scene === "open" || scene === "incoming" || scene === "incoming-plain";
 const now = Date.now();
@@ -99,6 +99,7 @@ let model: CensusModel = {
 	...fixture,
 	...(failed ? { said: fixture.said?.map((source) => source.id !== "laptop" ? source : {
 		...source,
+		...(scene === "failed-away" ? { reachable: false } : {}),
 		rows: [...source.rows, {
 			conversation: "cnv-failed", kind: "dm" as const,
 			with: [{ principal: "prn-notes", kind: "agent" as const, agentId: "notes", name: "release-draft", provider: "codex" as const, project: "Atlas" }],
@@ -257,7 +258,7 @@ function draw(): void {
 		workspace.append(parts.peek);
 	}
 	view.append(workspace);
-	if (scene === "failed-open" || scene === "failed-remove") {
+	if (failed && scene !== "failed") {
 		const start = projectWork(model).list.top.find((row) => row.failedStart)?.failedStart;
 		if (!start) throw new Error("Missing failed start");
 		const sheet = renderFailedStart(start, () => {}, (target) => {

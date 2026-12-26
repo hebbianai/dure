@@ -219,6 +219,7 @@ export const ko: Record<string, string> = {
   "agentRemove.action": "에이전트 제거",
   "agentRemove.confirm.title": "{name} 에이전트를 제거할까요?",
   "agentRemove.confirm.description": "이 에이전트를 중지하고 컴퓨터에서 제거합니다. 폴더와 파일, 대화 기록은 그대로 남습니다.",
+  "agentRemove.confirm.failedStart": "워크트리와 브랜치는 남습니다.",
   "agentRemove.confirm.verb": "제거",
   "agentRemove.done": "에이전트를 제거했습니다",
   "agentRemove.refused.agentUnknown": "컴퓨터에 이 에이전트가 더 이상 없습니다.",

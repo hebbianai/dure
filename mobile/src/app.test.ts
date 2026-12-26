@@ -7813,6 +7813,7 @@ describe("세션 화면의 데스크탑 묶음", () => {
         pick(root, ".failed-start button[data-remove]").click();
         await settle();
         expect(root.querySelector('[role="alertdialog"]')?.textContent).toContain(t("agentRemove.confirm.title", { name: "broken-worker" }));
+        expect(root.querySelector('[role="alertdialog"]')?.textContent).toContain(t("agentRemove.confirm.failedStart"));
         await press(CONFIRM);
         if (refusal) {
           expect(row()?.textContent).toContain(t("agents.startFailure.folderGone"));

@@ -90,6 +90,8 @@ export interface FailedStart extends RecentFailedStart {
 	readonly hubId: string;
 	readonly computer: string;
 	readonly reachable: boolean;
+	/** Its computer can remove it itself: not an agent on a server. */
+	readonly removable: boolean;
 }
 
 /** One row of the list. */
@@ -240,7 +242,7 @@ function workList(
 				failed: {
 					...row.failedStart, agentId: party.agentId, name: workAgentName(party),
 					providerId: party.provider ?? "", projectName: party.project,
-					hubId: source.id, computer: source.label, reachable: source.reachable && !isServer(source.id),
+					hubId: source.id, computer: source.label, reachable: source.reachable, removable: !isServer(source.id),
 				},
 			});
 		}

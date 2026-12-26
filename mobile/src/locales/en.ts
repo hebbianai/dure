@@ -219,6 +219,7 @@ export const en: Record<string, string> = {
   "agentRemove.action": "Remove agent",
   "agentRemove.confirm.title": "Remove {name}?",
   "agentRemove.confirm.description": "Stops this agent and removes it from the computer. Its folder, files and chat history stay.",
+  "agentRemove.confirm.failedStart": "Its worktree and branch are kept.",
   "agentRemove.confirm.verb": "Remove",
   "agentRemove.done": "Agent removed",
   "agentRemove.refused.agentUnknown": "The computer no longer has this agent.",
