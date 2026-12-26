@@ -31,7 +31,7 @@ import { TerminalView } from "@/components/terminal/TerminalView";
 import { useWorkChatComposerInputs } from "@/components/work/useWorkChatComposerInputs";
 import { useWorkEndedRecovery } from "@/components/work/useWorkEndedRecovery";
 import { useWorkAgentFileContext } from "@/components/work/useWorkFileMentions";
-import { WorkWriteFirst } from "@/components/work/WorkWriteFirst";
+import { WorkFirstDraftOnWake, WorkWriteFirst } from "@/components/work/WorkWriteFirst";
 import { useTerminalLaunchSelectionOwner } from "@/components/agents/useTerminalLaunchSelectionOwner";
 import { useWorkLaunchSelection } from "@/components/work/useWorkLaunchSelection";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
@@ -45,9 +45,10 @@ import {
 import { t } from "@/lib/i18n";
 import { TERMINAL_INPUT_ATTRIBUTE } from "@/lib/terminal/interaction/terminalInputMarker";
 import { workPromptRecord, workPromptShown } from "@/lib/work/workRowBox";
-import { sessionRecoveryCopy } from "@/lib/terminal/sessionRecoveryCopy";
 import { agentSessionWindowTarget } from "@/lib/workspace/window/agentSessionWindowTarget";
 import type { Agent } from "@/types";
+
+type FirstMessage = { profile: string; name: string };
 
 /** The agent's conversation in a Work column with the composer each agent
  * has elsewhere: a Chat Agent's committed timeline, goal and composer
@@ -71,7 +72,7 @@ export function WorkConversation({
 }: {
 	agent: Agent;
 	/** Only the main column can open the person's first conversation. */
-	firstMessage?: { profile: string; name: string };
+	firstMessage?: FirstMessage;
 	/** The agent's pane in a Space of this window; absent when it has none. */
 	paneId?: string;
 	/** Absent when the agent has no large window. */
@@ -118,7 +119,7 @@ export function WorkConversation({
 				) : (
 					<WorkNativeConversation
 						agent={agent}
-						endedSession={<WorkEndedSession agent={agent} paneId={paneId} firstMessage={firstMessage} />}
+						firstMessage={firstMessage}
 						paneId={paneId}
 						onOpenLargeWindow={onOpenLargeWindow}
 						composerPlaceholder={composerPlaceholder}
@@ -252,7 +253,7 @@ function WorkChatConversation({
 
 function WorkNativeConversation({
 	agent,
-	endedSession,
+	firstMessage,
 	paneId,
 	onOpenLargeWindow,
 	composerPlaceholder,
@@ -264,7 +265,7 @@ function WorkNativeConversation({
 	onTranscriptReadable,
 }: {
 	agent: Agent;
-	endedSession: ReactNode;
+	firstMessage?: FirstMessage;
 	paneId?: string;
 	onOpenLargeWindow?: () => void;
 	composerPlaceholder?: string;
@@ -315,7 +316,7 @@ function WorkNativeConversation({
 		<WorkNativeTranscript
 			key={`${record.source.conversationId}:${record.terminalEpoch}`}
 			agent={agent}
-			endedSession={endedSession}
+			firstMessage={firstMessage}
 			record={record}
 			state={state}
 			chat={chat}
@@ -335,7 +336,7 @@ function WorkNativeConversation({
 	) : (
 		<>
 			{state === "exited" ? (
-				endedSession
+				<WorkEndedSession agent={agent} paneId={paneId} firstMessage={firstMessage} />
 			) : (
 				<WorkTerminal
 					agent={agent}
@@ -352,7 +353,7 @@ function WorkNativeConversation({
 
 function WorkNativeTranscript({
 	agent,
-	endedSession,
+	firstMessage,
 	record,
 	state,
 	chat,
@@ -370,7 +371,7 @@ function WorkNativeTranscript({
 	onTranscriptReadable,
 }: {
 	agent: Agent;
-	endedSession: ReactNode;
+	firstMessage?: FirstMessage;
 	record: NativeConversationRecordV1;
 	state: AgentDisplayState;
 	chat: NativeAgentChatState;
@@ -408,6 +409,9 @@ function WorkNativeTranscript({
 	// first page replaces it without reopening the side view. The quick
 	// message box offers the agent's composer by the same two rules.
 	const shown = workPromptShown(page, !!readFailure);
+	const endedSession = (
+		<WorkEndedSession agent={agent} paneId={paneId} firstMessage={firstMessage} belowTranscript={shown === true} />
+	);
 	const readable = live && shown !== "reading" ? !!page && shown === true : undefined;
 	useEffect(() => {
 		onTranscriptReadable?.(readable);
@@ -444,6 +448,7 @@ function WorkNativeTranscript({
 	const prompt = live ? (
 		<>
 			<WorkContinuedNote agent={agent} />
+			{composer && firstMessage && <WorkFirstDraftOnWake agent={agent} {...firstMessage} />}
 			{held ??
 				(composer && (
 					<NativeAgentChatComposer
@@ -530,28 +535,39 @@ function WorkContinuedNote({ agent }: { agent: Agent }) {
 
 /** In the composer's place once the session has ended: the end bar its pane
  * shows, so the two never disagree. */
-function WorkEndedSession({ agent, paneId, firstMessage }: {
+function WorkEndedSession({ agent, paneId, firstMessage, belowTranscript }: {
 	agent: Agent;
 	paneId?: string;
-	firstMessage?: { profile: string; name: string };
+	firstMessage?: FirstMessage;
+	belowTranscript?: boolean;
 }) {
 	const { recovery, signInRequired } = useWorkEndedRecovery(agent, paneId);
 	const fileContext = useWorkAgentFileContext(agent);
-	if (firstMessage && recovery.restingSinceMs !== undefined) {
-		return (
-			<div className="mt-auto">
-				<WorkQuietLine slot="work-resting">
-					{sessionRecoveryCopy(recovery, { worktreeMissing: false, signInRequired: false }).pane}
-				</WorkQuietLine>
-				<WorkWriteFirst {...firstMessage} agentId={agent.id} fileContext={fileContext} belowTranscript />
-			</div>
-		);
-	}
 	return (
 		<StructuredTerminalRecoveryStatus
 			error="session_exited"
 			attachRecovery={recovery}
 			signInRequired={signInRequired}
+			renderResting={firstMessage && ((line) => (
+				<div className="mt-auto">
+					{belowTranscript ? (
+						<p
+							data-slot="work-resting"
+							className="mx-auto flex min-h-7 max-w-3xl items-center px-2.5 text-[0.85em] text-muted-foreground @2xl/chat:px-4"
+						>
+							{line}
+						</p>
+					) : (
+						<WorkQuietLine slot="work-resting">{line}</WorkQuietLine>
+					)}
+					<WorkWriteFirst
+						{...firstMessage}
+						agentId={agent.id}
+						fileContext={fileContext}
+						placement={belowTranscript ? "transcript" : "status"}
+					/>
+				</div>
+			))}
 		/>
 	);
 }

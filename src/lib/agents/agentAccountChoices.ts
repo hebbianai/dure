@@ -37,7 +37,7 @@ export function agentLoginBackendProfileId(
 	agent: Agent,
 	project: AgentRuntimeProjectionProjectV1 | undefined,
 ): string | undefined {
-	return project?.kind === "ssh"
+	return (project?.kind ?? agent.runtimeBinding?.source) === "ssh"
 		? agentRuntimeTransitionBackendProfileId(agent, project)
 		: undefined;
 }

@@ -52,6 +52,9 @@ interface StructuredTerminalRecoveryStatusProps {
 	readonly signInRequired?: boolean;
 	readonly onPresentationChange?: (visible: boolean) => void;
 	readonly placement?: SessionMessagePlacement;
+	/** A surface that can wake a resting Agent by writing to it, once
+	 * inspection has ruled out a recovery action taking precedence. */
+	readonly renderResting?: (line: string) => ReactNode;
 	/** What the place shows while there is nothing to say. */
 	readonly fallback?: ReactNode;
 }
@@ -67,6 +70,7 @@ export function StructuredTerminalRecoveryStatus({
 	signInRequired = false,
 	onPresentationChange,
 	placement = "pane",
+	renderResting,
 	fallback = null,
 }: StructuredTerminalRecoveryStatusProps) {
 	const [resumeState, setResumeState] = useState<
@@ -94,6 +98,11 @@ export function StructuredTerminalRecoveryStatus({
 	const rehosting = usePaneActionPending(paneId ?? "", "rehost");
 	const replacing = rehosting || attachRecovery?.transitioning === true;
 	const recoveryVisible = Boolean(!replacing && error && attachRecovery);
+	const worktreeReady =
+		worktreePath === undefined ||
+		worktreeStatus === "present" ||
+		worktreeStatus === "occupied" ||
+		worktreeStatus === "unavailable";
 	// Include the ready-to-run render so manual controls cannot flash before
 	// the automatic effect starts. Inspection alone keeps its manual escape.
 	const automaticResumeReady = Boolean(
@@ -104,10 +113,7 @@ export function StructuredTerminalRecoveryStatus({
 			!checking &&
 			!attachRecovery.heldElsewhere &&
 			resumeState === "idle" &&
-			(worktreePath === undefined ||
-				worktreeStatus === "present" ||
-				worktreeStatus === "occupied" ||
-				worktreeStatus === "unavailable"),
+			worktreeReady,
 	);
 	// The app brings the session back by itself, or a person asked for it here.
 	const broughtBack = usePaneRecoveryRunning(paneId);
@@ -388,6 +394,24 @@ export function StructuredTerminalRecoveryStatus({
 		);
 	}
 
+	const copy = sessionRecoveryCopy(attachRecovery, {
+		worktreeMissing,
+		signInRequired: signInVisible,
+		endUnconfirmed: error.includes(REMOTE_HMUX_HOST_ABSENT),
+	});
+	if (
+		renderResting &&
+		attachRecovery.restingSinceMs !== undefined &&
+		worktreeReady &&
+		!signInRequired &&
+		!checking &&
+		!continuation &&
+		!heldElsewhere &&
+		!failedStartCause
+	) {
+		return renderResting(copy.pane);
+	}
+
 	return (
 		<SessionRecoveryMessage
 			placement={placement}
@@ -395,11 +419,7 @@ export function StructuredTerminalRecoveryStatus({
 			details={errorDetails}
 			detailsOpen={errorDetailsOpen}
 			onDetailsOpenChange={setErrorDetailsOpen}
-			copy={sessionRecoveryCopy(attachRecovery, {
-				worktreeMissing,
-				signInRequired: signInVisible,
-				endUnconfirmed: error.includes(REMOTE_HMUX_HOST_ABSENT),
-			})}
+			copy={copy}
 			instead={
 				continuation ? (
 					<ContinuationSentence

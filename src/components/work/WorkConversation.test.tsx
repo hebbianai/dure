@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import {
+	act,
 	cleanup,
 	fireEvent,
 	render,
@@ -9,6 +10,7 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import * as ended from "@/components/work/useWorkEndedRecovery";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { agentChatDraftKey } from "@/lib/agents/chat/agentChatDraftStoreSlice";
 import type { AgentChatSessionView } from "@/lib/agents/chat/agentChatSessionView";
@@ -16,6 +18,9 @@ import { nativeAgentChatDraftIdentity } from "@/lib/agents/chat/nativeAgentChat"
 import { hmuxSessionMetadataKey } from "@/lib/hmux/identity/hmuxSessionMetadata";
 import { t } from "@/lib/i18n";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
+import { useComposerDrafts } from "@/lib/team/composerDrafts";
+import { directConversations } from "@/lib/team/direct/appDirectConversations";
+import { writeFirstPlace } from "@/lib/work/sendWriteFirst";
 import { useStore } from "@/store";
 import {
 	agentFixture,
@@ -244,7 +249,109 @@ describe("WorkConversation", () => {
 
 	afterEach(() => {
 		cleanup();
+		useComposerDrafts.setState(useComposerDrafts.getInitialState());
 		vi.restoreAllMocks();
+	});
+
+	describe("a resting terminal's first message", () => {
+		const firstMessage = { profile: "local", name: "Native Claude" };
+		const place = writeFirstPlace(firstMessage.profile, nativeClaude.id);
+		const identity = nativeAgentChatDraftIdentity(nativeClaude);
+		const placeholder = t("team.composer.placeholder", { name: firstMessage.name });
+		const show = () => {
+			useStore.setState({ sessionAgentRuntimeState: {} });
+			useAgentAttention.setState({ displayStates: { "native-claude": "exited" }, restingSince: { "native-claude": 5 } });
+			render(<TooltipProvider><WorkConversation agent={nativeClaude} firstMessage={firstMessage} /></TooltipProvider>);
+		};
+		const wake = async () => {
+			act(() => {
+				useStore.setState({ sessionAgentRuntimeState: { "s-native": workingNativeRuntime } });
+				useAgentAttention.setState({ displayStates: { "native-claude": "working" }, restingSince: {} });
+			});
+			return screen.findByPlaceholderText(t("agents.chat.composerPlaceholder"));
+		};
+
+		it.each([
+			["missing worktree", "terminal.recovery.recreateWorktree"],
+			["held conversation", "terminal.recovery.openInSessions"],
+			["signed out", "agents.chat.recovery.signIn"],
+		] as const)("offers recovery instead of a first message when blocked (%s)", async (reason, label) => {
+			const recover = vi.fn();
+			vi.spyOn(ended, "useWorkEndedRecovery").mockReturnValue({
+				signInRequired: reason === "signed out",
+				recovery: {
+					ownerKey: "agent", context: "session", intent: "resume", resume: vi.fn(), restingSinceMs: 5,
+					heldElsewhere: reason === "held conversation", openHeldSession: recover,
+					signIn: { signIn: recover },
+					worktree: reason === "missing worktree" ? {
+						path: "/repo/work", branch: "work", inspect: async () => "missing", recreate: recover,
+					} : undefined,
+				},
+			});
+			show();
+			expect(await screen.findByText("Running auth tests now.")).toBeTruthy();
+			const button = await screen.findByRole("button", { name: t(label) });
+			expect(screen.queryByPlaceholderText(placeholder)).toBeNull();
+			await act(async () => fireEvent.click(button));
+			expect(recover).toHaveBeenCalledOnce();
+		});
+
+		it("moves unfinished words and files once into the live composer on wake", async () => {
+			show();
+			const first = await screen.findByPlaceholderText(placeholder);
+			fireEvent.change(first, { target: { value: "Half a thought" } });
+			const file = new File(["png"], "picture.png", { type: "image/png" });
+			fireEvent.paste(first, { clipboardData: { files: [file], items: [], types: ["Files"], getData: () => "" } });
+			expect(await screen.findByText("picture.png")).toBeTruthy();
+			expect(await wake()).toHaveProperty("value", "Half a thought");
+			expect(screen.getAllByText("picture.png")).toHaveLength(1);
+			expect(useStore.getState().chatDrafts[identity.agentId][agentChatDraftKey(identity)].attachments)
+				.toEqual([{ fileName: "picture.png", dataB64: "cG5n" }]);
+			expect(useComposerDrafts.getState().drafts.has(place)).toBe(false);
+		});
+
+		it("keeps both drafts visible when the live composer already had words", async () => {
+			useStore.getState().updateChatDraft(identity, () => ({ text: "Live draft", attachments: [] }));
+			show();
+			fireEvent.change(await screen.findByPlaceholderText(placeholder), { target: { value: "First draft" } });
+			expect(await wake()).toHaveProperty("value", "Live draft");
+			expect(screen.getByDisplayValue("First draft")).toBeTruthy();
+		});
+
+		it("shows a first send refused after wake without also putting it in the live draft", async () => {
+			let refuse!: () => void;
+			vi.spyOn(directConversations(), "openWith").mockImplementation(() =>
+				new Promise((resolve) => { refuse = () => resolve({ refused: { reason: "frozen" } }); }),
+			);
+			show();
+			const first = await screen.findByPlaceholderText(placeholder);
+			fireEvent.change(first, { target: { value: "Please continue" } });
+			fireEvent.submit(first.closest("form")!);
+			const live = await wake();
+			await act(async () => refuse());
+			expect(screen.getByText(t("team.notice.frozen"))).toBeTruthy();
+			expect(screen.getByDisplayValue("Please continue")).toBeTruthy();
+			expect(live).toHaveProperty("value", "");
+		});
+
+		it("centers the first box below the transcript in the same column as the live composer", async () => {
+			show();
+			const column = (box: HTMLElement) => box.closest("form")!.parentElement!.className;
+			const first = column(await screen.findByPlaceholderText(placeholder));
+			const live = column(await wake());
+			expect(live).toContain("max-w-3xl");
+			expect(first).toBe(live);
+		});
+
+		it("keeps the full-width first box when there are no transcript rows", async () => {
+			mocks.readTranscript.mockResolvedValue({
+				schemaVersion: 1, provider: "claude", conversationId: "conv-native", historyComplete: true, entries: [],
+			});
+			show();
+			const first = await screen.findByPlaceholderText(placeholder);
+			expect(screen.queryByRole("log")).toBeNull();
+			expect(first.closest("form")!.parentElement!.className).not.toContain("max-w-3xl");
+		});
 	});
 
 	it.each(["waiting_owner", "stop_requested", "unconfirmed"] as const)(

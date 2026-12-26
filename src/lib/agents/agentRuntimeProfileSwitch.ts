@@ -127,7 +127,9 @@ export function resolveAgentRuntimeProjectionProject(
 	);
 	// Work kept the Run's location without adding an IDE project. Preserve
 	// that identity across a wake, even when the backend project has another ID.
-	if (!assigned && agentRuntimeTransitionRoute(agent, undefined) && !matchesCommittedWorkspaceMove(agent, context)) {
+	const projectless = !assigned && agentRuntimeTransitionRoute(agent, undefined);
+	const moving = matchesCommittedWorkspaceMove(agent, context);
+	if (projectless && !moving) {
 		if (agent.worktreePath !== context.workspace.rootPath) return undefined;
 		const path = context.project.rootPath;
 		if ((agent.runtimeBinding?.source ?? routeAuthority.target.source) === "local")
@@ -141,13 +143,13 @@ export function resolveAgentRuntimeProjectionProject(
 	if (
 		assigned &&
 		assigned.id !== context.project.projectId &&
-		!matchesCommittedWorkspaceMove(agent, context)
+		!moving
 	)
 		return assigned;
 	const current = projects.find(
 		(candidate) =>
 			candidate.id === context.project.projectId ||
-			(matchesCommittedWorkspaceMove(agent, context) &&
+			(moving &&
 				candidate.path === context.project.rootPath &&
 				(routeAuthority.target.source === "local"
 					? candidate.kind === "local"
@@ -158,14 +160,17 @@ export function resolveAgentRuntimeProjectionProject(
 							}).id)),
 	);
 	if (current) return { ...current, path: context.project.rootPath };
+	// A move between two unlisted folders changes the path, but neither
+	// backend project ID names a project in this window.
+	const id = projectless ? agent.id : context.project.projectId;
 	return routeAuthority.target.source === "local"
 		? {
-				id: context.project.projectId,
+				id,
 				path: context.project.rootPath,
 				kind: "local",
 			}
 		: {
-				id: context.project.projectId,
+				id,
 				path: context.project.rootPath,
 				kind: "ssh",
 				sshHostId: resolveDureBackendSshHost(routeAuthority, sshHosts, () => {
@@ -525,7 +530,7 @@ export function projectRuntimeTransition(
 	}
 
 	const moving =
-		agent.projectId !== project.id &&
+		(agent.projectId !== project.id || agent.worktreePath !== projectionContext.workspace.rootPath) &&
 		matchesCommittedWorkspaceMove(agent, projectionContext);
 	if (
 		moving &&
