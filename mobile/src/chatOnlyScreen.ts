@@ -48,8 +48,8 @@ interface TalkChat {
 type ChatOnlyScreen = SessionChat | TalkChat;
 
 interface ChatOnlyController {
-  /** A resting transcript always follows its computer. A talk needs only its live actions. */
-  needsListing?(): boolean;
+  /** Follows what home lists: a resting transcript whether its computer is there, a
+   * conversation what its agent asks, whether it works and what its last turn failed on. */
   listed?(): void;
   giveFirst?(): void;
   mount(container: HTMLElement): void;
@@ -78,7 +78,6 @@ function talkOf(talk: PersonalTalk, deps: ChatOnlyDeps): ChatOnlyController {
   const view = createTalkView({
     row,
     computer: source.label,
-    syncListing: deps.syncListing,
     terminal: () => {
       if (!agentId || !asks || !deps.place?.(source.id)?.reachable) return undefined;
       const terminal = deps.agent(agentId, source.id).terminal;
@@ -185,7 +184,6 @@ function chatOf(screen: ChatOnlyScreen, deps: ChatOnlyDeps): ChatOnlyController 
 }
 
 interface ChatOnlyDeps {
-  readonly syncListing?: () => void;
   /** A paired place keeps drafts even while it can't be reached. */
   readonly place?: (id: string) => PlaceReach | undefined;
   readonly write?: (id: string, agentId: string, target: { name: string; label: string }) => Promise<OpenProblem | undefined>;
@@ -224,6 +222,8 @@ interface ChatOnlyDeps {
  */
 export function createChatOnlyScreens(deps: ChatOnlyDeps) {
   let kept: { readonly key: string; readonly hubId: string; readonly chat: ChatOnlyController } | undefined;
+  /** What the conversation's header says of its agent, now and as drawn. */
+  let header: { readonly now: () => string; readonly drawn: string } | undefined;
   const keyOf = (screen: ChatOnlyScreen) =>
     "talk" in screen
       ? screen.talk.key
@@ -248,7 +248,12 @@ export function createChatOnlyScreens(deps: ChatOnlyDeps) {
     chat.dispose();
   };
   return {
-    needsListing: () => kept?.chat.needsListing?.() ?? (kept?.chat.listed !== undefined),
+    needsListing: () => kept?.chat.listed !== undefined,
+    /** Whether the open conversation's header says what no longer holds. Not while
+     * the person writes: drawing it again takes the keyboard. */
+    headerIsOld: () =>
+      header !== undefined && header.now() !== header.drawn &&
+      !(document.activeElement instanceof HTMLTextAreaElement || document.activeElement instanceof HTMLInputElement),
     listed: () => kept?.chat.listed?.(),
     restingWrite: (screen: SessionChat) => restingWrite(screen, deps),
     /** `waiting`: what waits on the Work list `back` opens (`waitingElsewhere`). */
@@ -262,6 +267,7 @@ export function createChatOnlyScreens(deps: ChatOnlyDeps) {
         if ("talk" in screen) deps.talking(source.id);
       }
       const { chat } = kept;
+      header = undefined;
       const mount = (container: HTMLElement) => chat.mount(container);
       if (!("talk" in screen)) {
         const { presentation } = screen.session;
@@ -279,6 +285,8 @@ export function createChatOnlyScreens(deps: ChatOnlyDeps) {
       // A background listing can replace the session while the header stays mounted.
       const current = () => party?.agentId ? deps.agent(party.agentId, source.id) : undefined;
       const agent = current();
+      const said = () => JSON.stringify([current()?.project, current()?.open !== undefined]);
+      header = { now: said, drawn: said() };
       chat.agentWorks?.(agent?.works === true);
       return renderAgentChatScreen(
         {

@@ -822,7 +822,7 @@ export function startApp(root: HTMLElement): () => void {
   const openFromTalk = (source: UnifiedSource, intent?: "terminal") =>
     actionsOpenSession(source, intent, state.screen.kind === "talk" && !opensChatOnly(source.session) ? state.screen : undefined);
   const chatOnly = createChatOnlyScreens({ copyText, openLink: (url) => void openLink(url), holdBack: nativeBack.hold,
-    place: (id) => home.reach().find((place) => place.id === id), syncListing: () => sessionCensus.sync(),
+    place: (id) => home.reach().find((place) => place.id === id),
     write: async (id, agentId, target) => {
       const from = state.screen, here = trackScreen(), generation = sessionOpenGeneration;
       const talk = await home.openWith(id, agentId, target);
@@ -877,7 +877,7 @@ export function startApp(root: HTMLElement): () => void {
   /** What home lists, and what this phone remembers of it (`homeListing.ts`). */
   const home = createHomeListing(() => state, (hubId) => {
     publishHome({}, true, homeVisible()); chatOnly.told(hubId); incoming.heard();
-  }, { visible: () => homeVisible(), changed: () => { if (disposed) return; if (state.screen.kind === "talk") { publishHome({}, true, homeVisible()); chatOnly.listed(); } else setState({}); }, approvalGate: homeGate, readAgain: () => void (!disposed && readHubs({ fresh: true })) });
+  }, { visible: () => homeVisible(), changed: () => { if (disposed) return; if (state.screen.kind === "talk") { publishHome({}, true, true); chatOnly.listed(); } else setState({}); }, approvalGate: homeGate, readAgain: () => void (!disposed && readHubs({ fresh: true })) });
   const homeListing = home.current;
   /** A message from another conversation, over the one open (`incomingBanner.ts`). */
   const incoming = createIncomingBanner({ root: view, items: () => workItems(projectWork(homeListing()).list),
@@ -1075,7 +1075,7 @@ export function startApp(root: HTMLElement): () => void {
     for (const back of view.querySelectorAll<HTMLElement>(".list-back")) countListBack(back, listWaiting(state.screen.kind === "key-strip" ? state.screen.returnTo : state.screen));
     // A census updates only the list, or the open conversation (`writeState`). Rebuilding
     // the detail would blur its keyboard field (including an in-progress composition).
-    if (!visible || (state.screen.kind === "talk" && !listBeside())) return;
+    if (!visible || (state.screen.kind === "talk" && !listBeside() && !chatOnly.headerIsOld())) return;
     // Home whose conversation behind came or went with this listing (they arrive
     // after the launch) is drawn whole: the part behind is inert, so no field is lost.
     const sidebar = view.querySelector<HTMLElement>(".workspace__list");

@@ -263,7 +263,12 @@ export function createHomeChatRequests(port: HomeChatRequestsPort): HomeChatRequ
 				// The person may have written since, here or at the computer: that
 				// message is not said again over the turn it started.
 				const { timeline: now } = await port.read(agent.hubId, agent.target, undefined, AGENT_CHAT_PAGE);
-				if (now && lastTurnFailure(now)?.sequence !== card.failure?.sequence) {
+				// Its computer can't say now, so nothing goes over what may run there.
+				if (!now) {
+					settle({ state: "failed", problem: actionError("send") });
+					return false;
+				}
+				if (lastTurnFailure(now)?.sequence !== card.failure?.sequence) {
 					settle({ state: "sent" });
 					movedOn();
 					return false;

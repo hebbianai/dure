@@ -131,11 +131,12 @@ describe("createHomeChatRequests", () => {
 		await flush();
 
 		expect(read).toHaveBeenCalledTimes(3);
-		expect(read.mock.calls).toEqual(expect.arrayContaining([
+		const asked = (read.mock.calls as unknown as Parameters<HomeChatRequestsPort["read"]>[]);
+		expect([...asked].sort(([, a], [, b]) => a.agentId.localeCompare(b.agentId))).toEqual([
 			["qa-hub", { boxId: "this-laptop", agentId: "chat-approval" }, undefined, 1],
-			["qa-hub", { boxId: "this-laptop", agentId: "chat-question" }, undefined, 1],
 			["qa-hub", { boxId: "this-laptop", agentId: "chat-error" }, undefined, AGENT_CHAT_PAGE],
-		]));
+			["qa-hub", { boxId: "this-laptop", agentId: "chat-question" }, undefined, 1],
+		]);
 		expect(changed).toHaveBeenCalledTimes(3);
 		expect(Object.keys(requests.pending())).toHaveLength(2);
 		// This one's timeline holds no failed turn.
@@ -474,6 +475,21 @@ describe("what an agent in error stopped on (#4290)", () => {
 		await flush();
 		expect(card().failure).toMatchObject({ sequence: 9 });
 		expect(waitShown(card(), {}, requests.answers())).toBe(true);
+	});
+
+	it("sends nothing while the computer can't say whether a turn runs since", async () => {
+		const read = vi.fn<HomeChatRequestsPort["read"]>().mockResolvedValueOnce(failedTimeline());
+		read.mockResolvedValueOnce({ outcome: "refused", code: "unavailable" });
+		read.mockResolvedValue(failedTimeline());
+		const { requests, act, card } = requestsOver(read);
+		requests.observe(cardsFor(failedSessions));
+		await flush();
+		expect(await requests.retry(card())).toBe(false);
+		expect(act).not.toHaveBeenCalled();
+		expect(waitShown(card(), {}, requests.answers())).toBe(true);
+		expect(requests.answers()[needsYouKey(card())]?.problem?.key).toBe("agentChat.notReached");
+		expect(await requests.retry(card())).toBe(true);
+		expect(act).toHaveBeenCalledTimes(1);
 	});
 
 	it("names no old failure where the message sent again waits", async () => {

@@ -89,8 +89,6 @@ export interface TalkViewOptions {
 	readonly asks?: () => HTMLElement | undefined;
 	/** Resolve the agent's terminal from the current listing, including at tap time. */
 	readonly terminal?: () => (() => void) | undefined;
-	/** Recheck the census timer when the conversation gains or loses a live action. */
-	readonly syncListing?: () => void;
 }
 
 export interface TalkController {
@@ -100,7 +98,6 @@ export interface TalkController {
 	setVisible(visible: boolean): void;
 	/** Its computer told of a change, or can be reached again, or no longer. */
 	told(): void;
-	needsListing(): boolean;
 	/** The terminal or the agent's request may have changed. */
 	listed(): void;
 	/** What its agent asks, or whether its computer takes answers, may have
@@ -183,8 +180,6 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 	let stale = false;
 	/** Its agent works now. */
 	let works = false;
-	/** The newest message when it was opened: one the person writes after it is owed an answer. */
-	let openedAt: number | undefined;
 	/** The read under way, and the one asked for meanwhile. */
 	let reading: Promise<void> | undefined;
 	let next: Promise<void> | undefined;
@@ -441,7 +436,6 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 			paintTerminal();
 			images.prune();
 		});
-		if (visible) options.syncListing?.();
 	}
 
 	function paint(): void {
@@ -543,7 +537,6 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 			pages = range === "latest" ? withNewest(pages, read.page) : withPage(pages, range, read.page);
 			if (range === "latest") {
 				posted = posted.filter((one) => !taken.includes(one));
-				openedAt ??= pages.messages[pages.messages.length - 1]?.seq ?? 0;
 				readAtMs = now();
 				options.keep({ readAtMs, answer: read.answer });
 			}
@@ -767,7 +760,6 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 			asks.replaceChildren(...(card ? [card] : []));
 			asks.hidden = !card;
 		});
-		if (visible) options.syncListing?.();
 	}
 
 	return {
@@ -788,12 +780,6 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 		told() {
 			if (visible) void refresh();
 		},
-		needsListing() {
-			// An agent that works, or was just written to, may ask or fail next (#4290).
-			const newest = pages?.messages[pages.messages.length - 1];
-			const owed = !!newest && openedAt !== undefined && newest.seq > openedAt && !others.has(newest.author);
-			return visible && (works || owed || asks.childElementCount > 0 || !!frame.list.querySelector("[data-terminal-wait]"));
-		},
 		listed() {
 			if (!visible) return;
 			paintAsks();
@@ -812,7 +798,6 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 		agentWorks(now) {
 			if (works === now) return;
 			works = now;
-			if (visible) options.syncListing?.();
 			paintStatus();
 			frame.followEnd();
 		},
