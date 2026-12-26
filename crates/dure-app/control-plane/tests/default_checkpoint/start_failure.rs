@@ -64,9 +64,9 @@ fn an_activation_says_why_the_backend_could_not_start() {
     std::os::unix::fs::symlink(&elsewhere, root.join("backend/application-state.sqlite3")).unwrap();
 
     let refused = activate(root);
-    let answer = String::from_utf8_lossy(&refused.stdout).into_owned();
+    let answer = String::from_utf8_lossy(&[refused.stdout, refused.stderr].concat()).into_owned();
     assert!(!refused.status.success(), "{answer}");
-    let receipt: Value = serde_json::from_str(&answer).unwrap();
+    let receipt: Value = serde_json::from_str(answer.trim()).expect(&answer);
     assert_eq!(receipt["error"]["code"], "recovering", "{answer}");
     assert_eq!(
         receipt["error"]["message"],
