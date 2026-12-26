@@ -781,7 +781,7 @@ fn a_persons_line_ends_a_silence_nothing_explains() {
         let at = started + UNNAMED_OBSTACLE_GRACE + Duration::from_millis(50);
         replay.expire_agent_runtime_state(at).unwrap();
         assert_eq!(named(&replay), (None, Some(AgentInputReason::StartHeld)));
-        for answer in ["", "1"] {
+        for answer in ["", "1", "12"] {
             submit_line(&mut replay, answer, false);
             assert!(replay.input_reserved_for_person(), "{answer:?}");
         }
@@ -792,6 +792,27 @@ fn a_persons_line_ends_a_silence_nothing_explains() {
             .unwrap();
         assert_eq!(named(&replay), NOTHING, "it never comes back");
     }
+}
+
+/// Text still unsent when the provider first reports stands at its prompt, even
+/// where the account read as signed out, as a shell's profile may choose
+/// another one: it stays the person's, and no brief is typed over it.
+#[test]
+fn text_unsent_at_the_first_report_is_the_persons() {
+    let fresh = fresh_agent_prompt_target();
+    let (mut replay, started, _) = reporting_provider(StartObstacle::SignIn { certain: false });
+    replay
+        .record_controller_draft_edit(
+            ControllerDraftEdit::inserted("fix the build"),
+            ProgramStatusRead::Settled,
+        )
+        .unwrap();
+    replay
+        .apply_agent_state_report_at(idle_report(), started)
+        .unwrap();
+    replay.ingest_output(IDLE).unwrap();
+    assert!(replay.has_unsubmitted_controller_draft());
+    assert!(replay.fresh_prompt_attempt_over(&fresh));
 }
 
 /// A pasted sign-in code is a line of text too, so a named obstacle stays.

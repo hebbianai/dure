@@ -531,6 +531,17 @@ impl ControllerDraft {
         *self == Self::Empty
     }
 
+    /// Whether characters the Host counted are in it.
+    fn has_counted_text(&self) -> bool {
+        matches!(
+            self,
+            Self::Counted(_)
+                | Self::Uncounted {
+                    with_counted_text: true
+                }
+        )
+    }
+
     /// The text, while the Host counts every character of it.
     #[must_use]
     pub(super) fn counted(&self) -> Option<&DraftText> {
@@ -1406,14 +1417,14 @@ impl TerminalReplay {
     }
 
     /// Whether `write` submits a line of text a person wrote. A single
-    /// character may have picked an option instead.
+    /// character, digits, or a line with keys the Host cannot count in it may
+    /// have picked options instead.
     fn submits_a_persons_line(&self, write: SubmitWrite) -> bool {
         match write {
             SubmitWrite::OrdinaryText => true,
             SubmitWrite::OrdinaryEnter => match &self.unsubmitted_controller_draft {
-                ControllerDraft::Counted(text) => text.chars() > 1,
-                ControllerDraft::Uncounted { with_counted_text } => *with_counted_text,
-                ControllerDraft::Empty => false,
+                ControllerDraft::Counted(text) => text.chars() > 1 && !text.is_digits(),
+                ControllerDraft::Uncounted { .. } | ControllerDraft::Empty => false,
             },
             SubmitWrite::Admitted | SubmitWrite::Brief | SubmitWrite::BriefResubmit => false,
         }
@@ -1527,9 +1538,12 @@ impl TerminalReplay {
     fn finish_provider_start(&mut self, reports_turn: bool) {
         self.provider_start = ProviderStart::Ready;
         if self.input_before_provider_start {
-            if reports_turn {
+            // What a sign-in took was submitted there, so text still unsent
+            // now is the person's own, typed at the prompt.
+            if reports_turn || self.unsubmitted_controller_draft.has_counted_text() {
                 self.spend_fresh_prompt();
-            } else {
+            }
+            if !reports_turn {
                 // Navigation during startup belongs to the dialog. Text typed
                 // after its answer has already spent the brief and stays put.
                 if !self.fresh_agent_prompt_consumed {
