@@ -1278,6 +1278,9 @@
 /* Items are spaced from each other, not from the list's edges: the list's own
    margin sets those, so no item's margin collapses out past it. */
 .prose-terminal li + li { margin-top: var(--prose-list-item-gap, 0.3em); }
+/* An item that holds a quote starts with a paragraph; it sits as close to the
+   item above as any other. */
+.prose-terminal li > p:first-child:has(+ blockquote) { margin-top: 0; }
 .prose-terminal ul { list-style: disc; }
 .prose-terminal ol { list-style: decimal; }
 .prose-terminal blockquote {
