@@ -27,6 +27,8 @@ pub enum DictationError {
 impl DictationError {
     pub fn code(&self) -> &'static str {
         match self {
+            // The system's report that no device opened, not a stop of ours.
+            // Not a refusal: microphone_unavailable
             Self::MicrophoneUnavailable(_) => "microphone_unavailable",
             Self::RecordingFailed(_) => "recording_failed",
             Self::AlreadyRecording => "already_recording",
