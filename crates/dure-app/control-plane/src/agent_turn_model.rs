@@ -14,6 +14,7 @@ use futures_util::{StreamExt as _, stream};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::time::Duration;
+use tokio::time::Instant;
 
 use crate::ServiceState;
 use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_unwaited};
@@ -23,6 +24,8 @@ pub(crate) const OPERATION: &str = "agent_runtime.turn_model.list";
 const MAX_AGENTS: usize = 1024;
 /// One Host that doesn't answer must not hold up the others' models.
 const HOST_PATIENCE: Duration = Duration::from_millis(800);
+/// Nor may many such Hosts together use up the time `dure ls` has.
+const ALL_HOSTS_PATIENCE: Duration = Duration::from_millis(1600);
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -80,8 +83,9 @@ pub(crate) async fn list(state: &ServiceState, body: &Value) -> Result<Value, St
         .ok()
         .filter(|body: &ListBody| body.schema_version == 1 && body.agent_ids.len() <= MAX_AGENTS)
         .ok_or("agent_runtime_inspect_request_invalid")?;
+    let hosts_until = Instant::now() + ALL_HOSTS_PATIENCE;
     let agents: Vec<_> = stream::iter(body.agent_ids)
-        .map(|agent_id| read(state, agent_id))
+        .map(|agent_id| read(state, agent_id, hosts_until))
         .buffered(8)
         .filter_map(std::future::ready)
         .collect()
@@ -89,7 +93,11 @@ pub(crate) async fn list(state: &ServiceState, body: &Value) -> Result<Value, St
     Ok(json!({ "schemaVersion": 1, "agents": agents }))
 }
 
-async fn read(state: &ServiceState, agent_id: AgentIdV1) -> Option<AgentTurnModelV1> {
+async fn read(
+    state: &ServiceState,
+    agent_id: AgentIdV1,
+    hosts_until: Instant,
+) -> Option<AgentTurnModelV1> {
     let (observed, _) = read_unwaited(state, &agent_id).await.ok()?;
     let rests = observed.resting_since_ms().is_some();
     let (selection, authority, runs) = match observed {
@@ -112,7 +120,7 @@ async fn read(state: &ServiceState, agent_id: AgentIdV1) -> Option<AgentTurnMode
     if !records_turn_settings(selection.provider_id.as_str()) {
         return None;
     }
-    let run = match conversation(state, &selection, &authority, runs).await {
+    let run = match conversation(state, &selection, &authority, runs, hosts_until).await {
         Some(conversation) => latest_run(state, &selection, conversation).await,
         None => None,
     };
@@ -134,10 +142,11 @@ async fn conversation(
     selection: &AgentRuntimeSelectionV1,
     authority: &AgentRuntimeBindingAuthorityV1,
     runs: bool,
+    hosts_until: Instant,
 ) -> Option<String> {
     if let (true, AgentRuntimeBindingAuthorityV1::NativeCli { authority }) = (runs, authority) {
-        let inspection = tokio::time::timeout(
-            HOST_PATIENCE,
+        let inspection = tokio::time::timeout_at(
+            hosts_until.min(Instant::now() + HOST_PATIENCE),
             crate::agent_final_response::inspect_terminal(state, selection, authority),
         )
         .await;

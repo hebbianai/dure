@@ -1521,7 +1521,7 @@ pub fn read_session_settings_roots(
     let turn = turn_settings_reader(provider).ok_or(SETTINGS_UNSUPPORTED)?;
     Ok(
         read_newest_records(roots, provider, conversation_id, |mut newest_first| {
-            newest_first.find_map(|value| turn(&value))
+            newest_first.find_map(|value| turn(&value).map(Found::Settled))
         })?
         .unwrap_or_default(),
     )
@@ -1562,38 +1562,77 @@ pub fn read_latest_turn_run_roots(
     read_newest_records(roots, provider, conversation_id, read)
 }
 
-fn claude_latest_run(mut newest_first: NewestRecords<'_>) -> Option<ProviderTurnRun> {
-    let mut run = newest_first.find_map(|value| {
-        claude_turn_settings(&value).map(|settings| ProviderTurnRun {
+fn claude_latest_run(mut newest_first: NewestRecords<'_>) -> Option<Found<ProviderTurnRun>> {
+    let (mut run, reply) = newest_first.find_map(|value| {
+        let settings = claude_turn_settings(&value)?;
+        let run = ProviderTurnRun {
             model: recorded_setting(value.pointer("/message/model")).or(settings.model),
             effort: settings.effort,
             recorded_at: recorded_at(&value),
             asked_at: None,
-        })
+        };
+        Some((run, recorded_setting(value.pointer("/message/id"))))
     })?;
-    // Claude asks its model with each prompt and each tool's result.
-    run.asked_at = newest_first
-        .find(|value| {
-            value.get("type").and_then(Value::as_str) == Some("user")
-                && value.get("isSidechain").and_then(Value::as_bool) != Some(true)
-        })
-        .and_then(|value| recorded_at(&value));
-    Some(run)
+    // Claude asks its model with each prompt and each tool's result. It
+    // records a reply in parts, and the result of a tool that one part called
+    // can stand before the next part: only what is older than the whole reply
+    // asked for it.
+    let mut reply_is_whole = reply.is_none();
+    for value in newest_first {
+        if value.get("isSidechain").and_then(Value::as_bool) == Some(true) {
+            continue;
+        }
+        match value.get("type").and_then(Value::as_str) {
+            Some("assistant") if !reply_is_whole => {
+                if recorded_setting(value.pointer("/message/id")) == reply {
+                    run.asked_at = None;
+                } else {
+                    reply_is_whole = true;
+                }
+            }
+            Some("user") if run.asked_at.is_none() => run.asked_at = recorded_at(&value),
+            _ => {}
+        }
+        if reply_is_whole && run.asked_at.is_some() {
+            return Some(Found::Settled(run));
+        }
+    }
+    Some(Found::SoFar(run))
 }
 
-fn codex_latest_run(mut newest_first: NewestRecords<'_>) -> Option<ProviderTurnRun> {
-    newest_first.find_map(|value| {
-        // Codex records it as the turn starts.
-        codex_turn_context(&value).map(|payload| {
-            let settings = codex_recorded_settings(payload);
-            ProviderTurnRun {
-                model: settings.model,
-                effort: settings.effort,
-                recorded_at: recorded_at(&value),
-                asked_at: recorded_at(&value),
-            }
-        })
-    })
+fn codex_latest_run(mut newest_first: NewestRecords<'_>) -> Option<Found<ProviderTurnRun>> {
+    let (mut run, turn) = newest_first.find_map(|value| {
+        let payload = codex_turn_context(&value)?;
+        let settings = codex_recorded_settings(payload);
+        let run = ProviderTurnRun {
+            model: settings.model,
+            effort: settings.effort,
+            recorded_at: recorded_at(&value),
+            asked_at: None,
+        };
+        Some((run, recorded_setting(payload.get("turn_id"))))
+    })?;
+    let mut started_at = run.recorded_at.clone();
+    if turn.is_none() {
+        run.asked_at = started_at;
+        return Some(Found::Settled(run));
+    }
+    // Codex records it as the turn starts, and again when it compacts the
+    // conversation during the turn, which keeps the model it started with.
+    for value in newest_first {
+        let before_the_turn = match codex_turn_context(&value) {
+            Some(payload) => recorded_setting(payload.get("turn_id")) != turn,
+            None => value.get("type").and_then(Value::as_str) == Some("session_meta"),
+        };
+        if before_the_turn {
+            run.asked_at = started_at;
+            return Some(Found::Settled(run));
+        }
+        if codex_turn_context(&value).is_some() {
+            started_at = recorded_at(&value);
+        }
+    }
+    Some(Found::SoFar(run))
 }
 
 fn recorded_at(value: &Value) -> Option<String> {
@@ -1642,7 +1681,7 @@ pub fn read_session_model_roots(
         })
     };
     let latest = read_newest_records(roots, provider, conversation_id, |mut newest_first| {
-        newest_first.find_map(says)
+        newest_first.find_map(|value| says(value).map(Found::Settled))
     })?;
     Ok(latest.unwrap_or(SessionModel::Unrecorded))
 }
@@ -1663,14 +1702,23 @@ fn turn_settings_reader(provider: &str) -> Option<TurnSettingsReader> {
 /// A conversation's records, from the latest back.
 type NewestRecords<'a> = Box<dyn Iterator<Item = Value> + 'a>;
 
+/// What a reader found in a conversation's newest records.
+enum Found<T> {
+    /// No older record changes it.
+    Settled(T),
+    /// Older records than were given could say more.
+    SoFar(T),
+}
+
 /// What `read` finds in the conversation's newest records.
 fn read_newest_records<T>(
     roots: &TranscriptRoots,
     provider: &str,
     conversation_id: &str,
-    read: impl Fn(NewestRecords<'_>) -> Option<T>,
+    read: impl Fn(NewestRecords<'_>) -> Option<Found<T>>,
 ) -> Result<Option<T>, String> {
     let path = conversation_path(roots, provider, conversation_id)?;
+    let mut so_far = None;
     // What is looked for is nearly always among the newest few.
     for max_bytes in [
         NEAR_SESSION_SETTINGS_BYTES,
@@ -1682,12 +1730,13 @@ fn read_newest_records<T>(
             .lines()
             .rev()
             .filter_map(|line| serde_json::from_str(line).ok());
-        let found = read(Box::new(newest_first));
-        if found.is_some() {
-            return Ok(found);
-        }
+        so_far = match read(Box::new(newest_first)) {
+            Some(Found::Settled(found)) => return Ok(Some(found)),
+            Some(Found::SoFar(found)) => Some(found),
+            None => None,
+        };
     }
-    Ok(None)
+    Ok(so_far)
 }
 
 /// Whether `value` records a `/model` the person ran in Claude Code.
