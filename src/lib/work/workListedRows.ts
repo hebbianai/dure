@@ -12,7 +12,7 @@ import { readNeedsPerson } from "@/lib/agents/needsPersonFacts";
 import { agentRelationsOfState } from "@/lib/agents/relations/agentRelationFacts";
 import { currentLang, t } from "@/lib/i18n";
 import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
-import { directConversations, watchDirectConversations } from "@/lib/team/direct/appDirectConversations";
+import { directConversations } from "@/lib/team/direct/appDirectConversations";
 import { useTeamUnread } from "@/lib/team/teamUnreadStore";
 import type { NamedWorkRow, WorkConversationRow } from "@/lib/work/conversationList";
 import { useFailedStarts } from "@/lib/work/failedStartStore";
@@ -191,8 +191,6 @@ export function followWorkListedRows(changed: () => void): () => void {
 		// The rows the person hid, marked unread or put in a section.
 		useWorkListChoices.subscribe(changed),
 		subscribeConversationPresentation(changed),
-		directConversations().subscribe(changed),
-		watchDirectConversations(),
 	];
 	return () => {
 		for (const stop of stops) stop();

@@ -1059,6 +1059,32 @@ async fn an_idle_hibernation_takes_no_agent_whose_records_name_pending_work() {
     }
 }
 
+/// An agent somebody keeps awake (#3928) is not even asked to rest, however
+/// long its Host has seen it idle.
+#[tokio::test]
+async fn an_idle_hibernation_takes_no_agent_kept_awake() {
+    use agent_runtime_transition_apply::deferred::idle::hibernate_if_host_idle;
+    let (_root, _destination, mut state, _launcher) = setup_provider(Vec::new(), "claude").await;
+    make_fixture_mutation_authority(&mut state);
+    write_restart_inspection(&mut state, "claude", json!({}), false, None);
+    let agent_id = AgentIdV1::new("coordinator-1").unwrap();
+    let idle_after = std::time::Duration::from_secs(60);
+    state.store.keep_agent_awake(&agent_id, true).await.unwrap();
+    assert_eq!(
+        hibernate_if_host_idle(&state, &agent_id, 1, idle_after).await,
+        Err("runtime_idle_kept_awake".to_owned())
+    );
+    assert_eq!(active_switch(&state).await, None);
+
+    state
+        .store
+        .keep_agent_awake(&agent_id, false)
+        .await
+        .unwrap();
+    let _ = hibernate_if_host_idle(&state, &agent_id, 1, idle_after).await;
+    assert!(active_switch(&state).await.is_some());
+}
+
 /// Waiting for scheduled tasks is part of a restart's identity: the same
 /// attempt asked the other way is a conflict, never a replay of what it did
 /// not ask for, and asked the same way again it replays. A restart admitted

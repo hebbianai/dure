@@ -2127,6 +2127,7 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     crate::agent_start_names::CREATE_START_NAMES,
     crate::agent_last_starts::CREATE_LAST_STARTS,
     crate::agent_runtime_at_rest::CREATE_AT_REST_CHANGES,
+    crate::agent_kept_awake::CREATE_KEPT_AWAKE,
     CREATE_SESSION_BINDINGS,
     crate::session_checkout::CREATE_BINDINGS,
     crate::agent_runtime_checkout::roots::CREATE_ROOTS,
@@ -4019,6 +4020,20 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                     97,
                     &[crate::agent_runtime_at_rest::CREATE_AT_REST_CHANGES],
                     "migrate_v96_to_v97",
+                )
+                .await?;
+            }
+            97 => {
+                // The Agents that stay awake however long they are idle
+                // (#3928).
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    97,
+                    98,
+                    &[crate::agent_kept_awake::CREATE_KEPT_AWAKE],
+                    "migrate_v97_to_v98",
                 )
                 .await?;
             }

@@ -3,7 +3,7 @@
 // icon's badge.
 import { create } from "zustand";
 import type { TeamClientStore } from "@/lib/team/client/teamClientStore";
-import { nextCountChange, type TeamUnread, teamUnreadCount } from "@/lib/team/teamUnread";
+import { nextCountChange, sameTeamUnread, type TeamUnread, teamUnreadCount } from "@/lib/team/teamUnread";
 
 /** The longest a timer waits; a longer delay overflows and fires at once. */
 const LONGEST_TIMER_MS = 2 ** 31 - 1;
@@ -20,13 +20,7 @@ export function publishTeamUnread(store: TeamClientStore): () => void {
 		const now = Date.now();
 		const state = store.getState();
 		const counted = teamUnreadCount(state, now);
-		const held = useTeamUnread.getState();
-		if (
-			held.channels !== counted.channels ||
-			held.agents !== counted.agents ||
-			held.unreadFrom.join("\n") !== counted.unreadFrom.join("\n")
-		)
-			useTeamUnread.setState(counted);
+		if (!sameTeamUnread(useTeamUnread.getState(), counted)) useTeamUnread.setState(counted);
 		clearTimeout(muteEnds);
 		const next = nextCountChange(state, now);
 		muteEnds =
