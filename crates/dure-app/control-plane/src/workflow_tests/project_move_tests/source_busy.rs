@@ -908,7 +908,7 @@ async fn relaunched_with(state: &ServiceState, relaunch: Relaunch, at_ms: i64) {
             effort: source.effort.clone(),
             permission_mode: Some(
                 if source.permission_mode == ProviderPermissionModeV1::AutoEdit {
-                    ProviderPermissionModeV1::BypassApprovals
+                    ProviderPermissionModeV1::Default
                 } else {
                     ProviderPermissionModeV1::AutoEdit
                 },
