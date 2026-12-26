@@ -1285,10 +1285,7 @@ async fn execute_prepared_stage(
                             .await;
                     }
                     let (error_code, error_detail) = if held {
-                        (
-                            "agent_spawn_prompt_held".to_string(),
-                            Some(held_prompt_detail()),
-                        )
+                        (PROMPT_HELD.to_string(), Some(held_prompt_detail()))
                     } else {
                         (failure.code, None)
                     };
@@ -1742,6 +1739,26 @@ fn structured_binding(
             _ => None,
         })
         .ok_or_else(|| "agent_spawn_structured_receipt_missing".to_string())
+}
+
+const PROMPT_HELD: &str = "agent_spawn_prompt_held";
+
+/// A held brief stays non-replayable in the journal. Only a turn in the
+/// original Host generation can confirm that hold later. Other uncertain
+/// writes have no such handoff, even if the provider goes on to work.
+pub(crate) fn terminal_prompt_taken(
+    receipt: &AgentSpawnJournalReceiptV1,
+    turn: Option<&WorkflowSessionGenerationV1>,
+) -> bool {
+    receipt.completed.iter().any(|stage| match &stage.evidence {
+        AgentSpawnStageEvidenceV1::PromptDelivery { .. } => true,
+        AgentSpawnStageEvidenceV1::RuntimeLaunch { session, .. } => {
+            receipt.state == AgentSpawnJournalStateV1::PromptDeliveryUncertain
+                && receipt.failure_code() == Some(PROMPT_HELD)
+                && turn == Some(session)
+        }
+        _ => false,
+    })
 }
 
 fn runtime_session(

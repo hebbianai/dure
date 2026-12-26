@@ -9,7 +9,7 @@ use dure_app::{
     AgentSpawnJournalStateV1, AgentSpawnJournalStore, AgentSpawnPromptDigestV1,
 };
 use dure_team::host::Settlement;
-use dure_team::id::{AgentRef, ClientId};
+use dure_team::id::{AgentRef, ClientId, DeliveryId};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
@@ -473,6 +473,33 @@ pub(crate) fn is_start(receipt: &AgentSpawnJournalReceiptV1) -> bool {
                 &receipt.plan.request.idempotency_key
             )
         )
+}
+
+/// Only keep_start_note assigns the note's client ID to its delivery.
+/// Ordinary messages, including ones with a similar client ID, use the inbox.
+pub(crate) async fn terminal_note_taken(
+    state: &ServiceState,
+    agent: &AgentIdV1,
+    delivery: &DeliveryId,
+    turn: Option<&dure_app::WorkflowSessionGenerationV1>,
+) -> Result<Option<bool>, BackendDispatchError> {
+    if !delivery.as_str().starts_with("start-") {
+        return Ok(None);
+    }
+    let Some(receipt) = state
+        .store
+        .agent_spawn_receipt_by_agent_id(agent)
+        .await
+        .map_err(crate::agent_spawn_support::store_error)?
+    else {
+        return Ok(None);
+    };
+    if !is_start(&receipt) || note_client_id(&receipt)?.as_str() != delivery.as_str() {
+        return Ok(None);
+    }
+    Ok(Some(crate::agent_spawn_apply::terminal_prompt_taken(
+        &receipt, turn,
+    )))
 }
 
 pub(crate) async fn finish_note(

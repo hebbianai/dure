@@ -887,6 +887,9 @@ echo '{"type":"turn.completed"}'
     let id =
         dure_app::AgentIdV1::new(sent["receipt"]["plan"]["agentId"].as_str().unwrap()).unwrap();
     let binding = service.binding_for_agent(&id).await.unwrap().unwrap();
+    let kept = messages(&state, sent["conversation"]["conversation"].clone()).await;
+    assert_eq!(kept[0]["body"], "Hello");
+    assert!(kept[0].get("notDelivered").is_none(), "{kept:?}");
     wire.operation = crate::agent_conversation_api::READ_OPERATION.into();
     wire.expected.required_capabilities =
         vec![crate::agent_conversation_api::READ_V9_CAPABILITY.into()];
@@ -944,6 +947,8 @@ async fn a_start_that_never_ran_is_discarded_once_and_keeps_its_note_and_worktre
     let sent = start(&state, project_note("failed")).await.unwrap();
     assert_eq!(sent["receipt"]["state"], "retry_required", "{sent}");
     let run = recorded(&state, "failed").await;
+    let before = messages(&state, sent["conversation"]["conversation"].clone()).await;
+    assert!(before[0].get("notDelivered").is_none(), "{before:?}");
     assert!(is_here(&state, &run).await);
     let worktree = run
         .checkout_registration
@@ -973,6 +978,7 @@ async fn a_start_that_never_ran_is_discarded_once_and_keeps_its_note_and_worktre
     let kept = messages(&state, conversation).await;
     assert_eq!(kept.len(), 1);
     assert_eq!(kept[0]["body"], "Write release notes");
+    assert_eq!(kept, before);
 }
 
 /// Work's list tries a failed start again with only what the backend keeps:

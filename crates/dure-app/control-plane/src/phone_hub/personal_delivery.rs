@@ -1,5 +1,5 @@
-//! Work's delivery lines read the same queue and inbox receipts that own
-//! delivery. These are transient annotations on an authorized message page,
+//! Work's delivery lines read the launch, queue and inbox receipts that own
+//! delivery. These are transient annotations on authorized pages and events,
 //! never another delivery journal.
 
 use std::collections::BTreeMap;
@@ -8,10 +8,10 @@ use agent_orchestration::contract::{DeliveryState as InboxState, DeliveryWakeSta
 use dure_app::{
     AgentClientMessageIdV1, AgentIdV1, AgentInputReceiptV1, AgentInteractionBindingV1,
     AgentQueuedTurnStateV1, AgentQueuedTurnStore, AgentTimelinePageV1, AgentTurnEffectReceiptV1,
-    AgentTurnEffectStateV1,
+    AgentTurnEffectStateV1, WorkflowSessionGenerationV1,
 };
 use dure_team::conversation::{Delivery, DeliveryState, NotDelivered, Range};
-use dure_team::host::{MAX_PAGE_ITEMS, MessagePage, RecentPage};
+use dure_team::host::{Answer, Event, MAX_PAGE_ITEMS, RecentPage};
 use dure_team::id::ResourceId;
 
 use crate::agent_conversation_outcome::{ConversationActivity, ConversationAttention, read_tail};
@@ -237,7 +237,10 @@ async fn withdrawn(
 
 enum Recipient {
     Chat(Box<AgentTimelinePageV1>),
-    Terminal { reason: &'static str },
+    Terminal {
+        reason: &'static str,
+        turn: Option<Box<WorkflowSessionGenerationV1>>,
+    },
     Unavailable,
 }
 
@@ -253,11 +256,25 @@ impl Recipient {
             },
             ChildRuntime::Terminal(selection, authority) => {
                 let inspection = inspect_terminal(state, &selection, &authority).await?;
-                let reason = inspection
+                let runtime = inspection
                     .as_ref()
-                    .and_then(|inspection| inspection.agent_runtime_state.as_ref())
-                    .map_or("delivery.waiting", terminal_wait_reason);
-                Self::Terminal { reason }
+                    .and_then(|host| host.agent_runtime_state.as_ref());
+                let reason = runtime.map_or("delivery.waiting", terminal_wait_reason);
+                // As at launch, a provider turn is positive evidence. A dialog
+                // disappearing or an idle prompt alone says nothing.
+                let completed = inspection
+                    .as_ref()
+                    .and_then(|host| host.turn_completed_count())
+                    .is_some_and(|count| count > 0);
+                let working = runtime
+                    .is_some_and(|state| state.provider_reported() && state.is_turn_running());
+                let turn = (completed || working).then(|| {
+                    Box::new(WorkflowSessionGenerationV1::from_checkpoint_authority(
+                        &authority,
+                        &selection.provider_id,
+                    ))
+                });
+                Self::Terminal { reason, turn }
             }
             _ => Self::Unavailable,
         })
@@ -267,11 +284,12 @@ impl Recipient {
         &self,
         state: &ServiceState,
         opened: &Opened,
+        agent: &AgentIdV1,
         delivery: &Delivery,
     ) -> Result<Option<&'static str>, BackendDispatchError> {
-        let ids = mention_ids(&opened.organization, &delivery.id);
         match self {
             Self::Chat(page) => {
+                let ids = mention_ids(&opened.organization, &delivery.id);
                 let progress = read_chat_input(state, &page.binding, &ids.input_id).await?;
                 // A recorded input is not provider acceptance. Keep the
                 // delivery notice after a crash leaves its effect uncertain.
@@ -306,7 +324,18 @@ impl Recipient {
                     _ => "delivery.waiting",
                 }))
             }
-            Self::Terminal { reason } => {
+            Self::Terminal { reason, turn } => {
+                if let Some(taken) = crate::agent_start::terminal_note_taken(
+                    state,
+                    agent,
+                    &delivery.id,
+                    turn.as_deref(),
+                )
+                .await?
+                {
+                    return Ok((!taken).then_some(*reason));
+                }
+                let ids = mention_ids(&opened.organization, &delivery.id);
                 let progress = state
                     .store
                     .orchestration_message_progress(&ids.interaction_id)
@@ -334,22 +363,40 @@ impl Recipient {
 pub(super) async fn annotate(
     state: &ServiceState,
     opened: &Opened,
-    page: &mut MessagePage,
+    answer: &mut Answer,
 ) -> Result<(), BackendDispatchError> {
-    let Some(first) = page.messages.first() else {
-        return Ok(());
+    // A watch can replay a post and edits of the same message across a
+    // page read. Give every copy the same annotation, scoped by conversation.
+    let mut messages: Vec<_> = match answer {
+        Answer::Messages(page) => page.messages.iter_mut().collect(),
+        Answer::Watched(watched) => watched
+            .events
+            .iter_mut()
+            .filter_map(|event| match event {
+                Event::Posted(message) | Event::Edited(message) => Some(message),
+                _ => None,
+            })
+            .collect(),
+        _ => return Ok(()),
     };
-    let conversation = first.conversation.clone();
-    let seqs = page
-        .messages
-        .iter()
-        .filter(|message| message.deleted_at_ms.is_none())
-        .map(|message| message.seq)
-        .collect();
-    let deliveries = opened
-        .message_deliveries(conversation, seqs)
-        .await
-        .map_err(personal_error)?;
+    let mut by_conversation = BTreeMap::<_, Vec<_>>::new();
+    for message in &messages {
+        if message.deleted_at_ms.is_none() {
+            by_conversation
+                .entry(message.conversation.clone())
+                .or_default()
+                .push(message.seq);
+        }
+    }
+    let mut deliveries = Vec::new();
+    for (conversation, seqs) in by_conversation {
+        deliveries.extend(
+            opened
+                .message_deliveries(conversation, seqs)
+                .await
+                .map_err(personal_error)?,
+        );
+    }
     let mut recipients = BTreeMap::new();
     for delivery in deliveries {
         if !matches!(
@@ -369,23 +416,22 @@ pub(super) async fn annotate(
                     .unwrap_or(Recipient::Unavailable),
             );
         }
-        let Some(reason) = recipients[&agent].waiting(state, opened, &delivery).await? else {
-            continue;
-        };
-        let Some(message) = page
-            .messages
-            .iter_mut()
-            .find(|message| message.seq == delivery.seq)
+        let Some(reason) = recipients[&agent]
+            .waiting(state, opened, &agent, &delivery)
+            .await?
         else {
             continue;
         };
-        if !message
-            .not_delivered
-            .iter()
-            .any(|entry| entry.agent == delivery.principal)
-        {
+        for message in messages.iter_mut().filter(|message| {
+            message.conversation == delivery.conversation
+                && message.seq == delivery.seq
+                && !message
+                    .not_delivered
+                    .iter()
+                    .any(|entry| entry.agent == delivery.principal)
+        }) {
             message.not_delivered.push(NotDelivered {
-                agent: delivery.principal,
+                agent: delivery.principal.clone(),
                 limit: dure_team::id::LimitKind::new(reason).map_err(unreadable)?,
                 until_ms: None,
             });
