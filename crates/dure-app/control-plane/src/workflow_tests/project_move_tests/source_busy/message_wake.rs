@@ -26,44 +26,8 @@ async fn rested_with(provider: &'static str, inbox: bool) -> Rested {
         invoke_orchestration(&state, "rested-inbox", "run.create", run).await;
     }
     let agent = AgentIdV1::new("coordinator-1").unwrap();
-    let source = state.store.agent_runtime_selection(&agent).await;
-    let source = source.unwrap().unwrap();
-    let authority = state.store.agent_checkpoint_binding_authority(&agent).await;
-    let operation_id = OperationIdV1::new("rest-once").unwrap();
-    let intent = AgentRuntimeTransitionIntentV1 {
-        schema_version: 1,
-        operation_id: operation_id.clone(),
-        idempotency_key: "rest-once-key".into(),
-        target_execution_profile: source.execution_profile.clone(),
-        source,
-        source_authority: AgentRuntimeBindingAuthorityV1::NativeCli {
-            authority: authority.unwrap().unwrap(),
-        },
-        source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
-        provider_conversation_ref: dure_app::AgentProviderConversationPlanV1::resume(CONVERSATION)
-            .unwrap(),
-        target_interaction_profile: AgentInteractionProfileV1::NativeCli,
-        target_launch_selection: None,
-        workspace_move: None,
-        requested_at_ms: 20,
-        pending_scheduled_prompts: None,
-        continues_turn_stopped_by: None,
-        target_provider_id: None,
-    };
-    let admitted = state.store.admit_deferred_agent_runtime_transition(&intent);
-    let admitted = admitted.await.unwrap();
-    let asleep = state
-        .store
-        .advance_agent_runtime_transition(&dure_app::AgentRuntimeTransitionAdvanceRequestV1 {
-            schema_version: 1,
-            operation_id: operation_id.clone(),
-            expected_journal_revision: 1,
-            advance: AgentRuntimeTransitionAdvanceV1::SourceStopped,
-            advanced_at_ms: 21,
-        })
-        .await
-        .unwrap();
-    assert!(asleep.is_dormant(), "{admitted:?}");
+    let asleep = put_to_rest(&state, &agent, "rest-once", CONVERSATION).await;
+    let operation_id = asleep.intent.operation_id.clone();
     write_restart_inspection(&mut state, provider, json!({}), false, Some(&operation_id));
     Rested {
         _roots: (root, destination),
