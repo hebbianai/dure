@@ -28,6 +28,9 @@ it("does not promote a request or unknown state to completed hibernation", () =>
 	expect(idleObservationReason("runtime_idle_records_unreadable")).toBe(
 		t("usage.cleanup.recordsUnreadable"),
 	);
+	expect(idleObservationReason("runtime_idle_command_running")).toBe(
+		t("usage.cleanup.commandRunning"),
+	);
 	expect(idleObservationReason("new_reason")).toBe(
 		t("usage.cleanup.otherReason"),
 	);

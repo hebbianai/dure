@@ -90,8 +90,11 @@ export async function openStartSignIn(action: ChatSignIn) {
 	}
 	const shell = await createHmuxStandaloneShellSession({ commandLine: action.command });
 	const { sessionId, workspaceId } = shell.created;
+	const end = () => hmux.terminateStandalone(sessionId, workspaceId);
 	return {
 		ownerId, sessionId, binding: shell.binding,
-		close: () => hmux.terminateStandalone(sessionId, workspaceId),
+		// A sign-in can take longer to end than one call waits for it. Asked
+		// again, it has ended, or something is wrong.
+		close: () => end().catch(end),
 	};
 }

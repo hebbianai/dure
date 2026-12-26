@@ -460,6 +460,13 @@ pub(crate) async fn conclude(
         .phone_hub
         .personal_progress
         .clear_through(&opened.organization, &conversation, received);
+    // A Run replay still settles and keeps its answer. Only the person's
+    // alerts and unread count exclude an answer to another agent's order.
+    // The answer is already committed. A failed lookup must leave its
+    // alert eligible now because a retry will see the posted answer.
+    if received == 1 && opened.order_report(state, home, &conversation, seq).await {
+        return Ok(TurnAnswer::Posted);
+    }
     let claim = CallerAgentClaimV1 {
         agent_id: Some(agent.clone()),
         session: None,
