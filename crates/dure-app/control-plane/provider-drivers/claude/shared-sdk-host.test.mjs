@@ -2370,7 +2370,7 @@ function pickingQueryFactory(taken, takes = () => true, answered = () => undefin
 	});
 }
 
-test("a live Query takes a pick of its model and effort and is bound as what it runs", async () => {
+test("a live Query takes a pick of its model and effort and is bound as its selection says", async () => {
 	const taken = [];
 	let takes = true;
 	const host = createSharedClaudeSdkHost({

@@ -860,6 +860,7 @@ export function createClaudeAgentSdkQueryFactory({
 		// of it before Claude's stream goes on, so the turn begins after the
 		// one before it ended and holds all Claude says in it.
 		const openOwnTurn = () => {
+			sendOwedTurnSettings();
 			settleReportedTask();
 			const turn = createTurn({
 				clientMessageId: `provider-turn-${randomUUID()}`,
@@ -1068,6 +1069,11 @@ export function createClaudeAgentSdkQueryFactory({
 				"turn_settings_timeout",
 			);
 			if (request === turnSettingsRequests) turnSettingsOwed = false;
+		};
+		// A session that has yet to answer for a pick is sent all it was told,
+		// ahead of what its next turn says to Claude.
+		const sendOwedTurnSettings = () => {
+			if (turnSettingsOwed) void sendTurnSettings({ ...toldTurnSettings }).catch(() => {});
 		};
 		// A background task reported back to Claude, and Claude has not begun
 		// a turn on the report yet: until it does, the task still counts as
@@ -1699,8 +1705,7 @@ export function createClaudeAgentSdkQueryFactory({
 				boundedString(clientMessageId, "client_message_id_invalid");
 				if (typeof turnInput !== "string") throw adapterError("turn_input_invalid");
 				const sdkUserMessageId = sdkPromptUuid(binding.identity, clientMessageId);
-				// A pick the session did not answer for goes ahead of the prompt.
-				if (turnSettingsOwed) void sendTurnSettings({ ...toldTurnSettings }).catch(() => {});
+				sendOwedTurnSettings();
 				pushPrompt(sdkUserMessageId, turnInput);
 				const turn = joined ?? createTurn({ clientMessageId, own: false, sdkUserMessageId });
 				settleReportedTask();
@@ -1714,10 +1719,10 @@ export function createClaudeAgentSdkQueryFactory({
 			},
 			// A pick of the model or effort reaches the running session through
 			// its settings (#3902): the model from Claude's next call to it, the
-			// effort from its next turn at the latest. Only what the pick names
-			// is sent, since a cleared key is Claude's own default and not what
-			// this Query started with. The pick is what this Query is to run
-			// from here on, also when the session does not answer for it.
+			// effort from its next turn at the latest. A key no pick has named
+			// is never sent, since a cleared key is Claude's own default and
+			// not what this Query started with. The pick is what this Query is
+			// to run from here on, also when the session does not answer for it.
 			async takeTurnSettings({ effort, model }) {
 				if (closing || terminalDelivered) throw adapterError("query_closed");
 				if (typeof sdkQuery?.applyFlagSettings !== "function") {

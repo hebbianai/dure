@@ -16,7 +16,8 @@ fn selection(
         model: Some(dure_app::AgentSpawnModelSelectionV1::parse(model).unwrap()),
         effort: Some(dure_app::AgentSpawnEffortSelectionV1::parse(effort).unwrap()),
         revision,
-        selected_by_operation_id: None,
+        selected_by_operation_id: (revision > 1)
+            .then(|| dure_app::OperationIdV1::new(format!("pick-{revision}")).unwrap()),
         updated_at_ms: binding.updated_at_ms,
     }
 }

@@ -1529,7 +1529,7 @@ test("a session that never answers a pick does not hold it, and is asked again",
 	// It may have taken either or neither, so the next pick names all it was
 	// told, and so does the start of its next turn.
 	await assert.rejects(
-		controller.takeTurnSettings({ effort: "high", model: "claude-opus-4-6" }),
+		controller.takeTurnSettings({ effort: "high", model: null }),
 		/turn_settings_timeout/u,
 	);
 	assert.deepEqual(asked.at(-1), { effortLevel: "high", model: "claude-opus-4-6" });
@@ -1540,8 +1540,39 @@ test("a session that never answers a pick does not hold it, and is asked again",
 	await controller.close();
 });
 
+test("a turn Claude begins by itself is sent the pick its session has yet to answer for", async () => {
+	const prepared = binding();
+	const observed = observations(prepared);
+	const interactive = interactiveQuery(observed);
+	const asked = [];
+	const silent = (input) => ({
+		...interactive(input),
+		applyFlagSettings(settings) {
+			asked.push(settings);
+			return new Promise(() => {});
+		},
+	});
+	const controller = await createController(prepared, observed, silent, {
+		turnSettingsTimeoutMs: 20,
+	});
+	await assert.rejects(
+		controller.takeTurnSettings({ effort: null, model: "claude-opus-4-6" }),
+		/turn_settings_timeout/u,
+	);
+	await controller.startTurn({
+		clientMessageId: "provider-turn-message-1",
+		input: "provider turn after",
+	});
+	await waitForCondition(() => observed.ownTurns.length > 0);
+	// Once by the pick, once ahead of the prompt, once ahead of Claude's own
+	// turn.
+	assert.deepEqual(asked, Array(3).fill({ model: "claude-opus-4-6" }));
+	await waitForCondition(() => observed.ownTurns[0].outcome !== undefined);
+	await controller.close();
+});
+
 test("a pick decides whether the session's next turn is put into ultracode", async () => {
-	const prepared = Object.freeze({ ...binding(21, null), effort: "ultracode" });
+	const prepared = Object.freeze({ ...binding(21, null), effort: "high" });
 	const observed = observations(prepared);
 	const controller = await createController(
 		prepared,
@@ -1549,18 +1580,18 @@ test("a pick decides whether the session's next turn is put into ultracode", asy
 		scriptedQuery(observed, { initializationAfterInput: true }),
 		{ initializationTimeoutMs: 20 },
 	);
-	await controller.takeTurnSettings({ effort: "high", model: null });
-	await controller.startTurn({ clientMessageId: "left-ultracode-1", input: "go on" });
-	await new Promise((resolve) => setTimeout(resolve, 5));
-	assert.deepEqual(observed.flagSettings, [{ effortLevel: "high", ultracode: false }]);
-
 	await controller.takeTurnSettings({ effort: "ultracode", model: null });
 	await controller.startTurn({ clientMessageId: "into-ultracode-1", input: "go on" });
-	await waitForCondition(() => observed.flagSettings.length === 3);
-	assert.deepEqual(observed.flagSettings.slice(1), [
+	await waitForCondition(() => observed.flagSettings.length === 2);
+	assert.deepEqual(observed.flagSettings, [
 		{ effortLevel: "xhigh", ultracode: true },
 		{ ultracode: true },
 	]);
+
+	await controller.takeTurnSettings({ effort: "high", model: null });
+	await controller.startTurn({ clientMessageId: "left-ultracode-1", input: "go on" });
+	await new Promise((resolve) => setTimeout(resolve, 5));
+	assert.deepEqual(observed.flagSettings.slice(2), [{ effortLevel: "high", ultracode: false }]);
 	await controller.close();
 });
 

@@ -61,8 +61,8 @@ function requireExpectedLaunchOptions() {
 requireExpectedLaunchOptions();
 let outputSequence = 0;
 let pendingTurn;
-// What the session was told to run since its launch (`apply_flag_settings`),
-// the newest value of each.
+// What the session took of what it was told to run since its launch
+// (`apply_flag_settings`), the newest value of each.
 const flagSettings = {};
 let flagSettingsRefused = false;
 
