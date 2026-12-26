@@ -1471,6 +1471,12 @@ mod tests {
         capabilities.push(WAIT_FORM.into());
         let told = capabilities_for(&here, &kind).unwrap();
         assert!(told.contains(&WAIT_FORM), "{told:?}");
+        // The since form holds the wait form too (#4149).
+        const SINCE_FORM: &str = "agent_conversation.activity.since.v1";
+        let capabilities = &mut here.profile.expected.capabilities;
+        capabilities.push(SINCE_FORM.into());
+        let told = capabilities_for(&here, &kind).unwrap();
+        assert!(told.contains(&SINCE_FORM), "{told:?}");
     }
 
     #[test]
