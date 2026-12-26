@@ -30,7 +30,7 @@ import { TextShimmer } from "@/components/ui/text-shimmer";
 import { ToolbarControl } from "@/components/ui/toolbar-control";
 import { usePaneInputFocus } from "@/components/workspace/usePaneInputFocus";
 import type { AgentLaunchSelectionSurface } from "@/lib/agents/agentLaunchSelectionSurface";
-import { presentActionError } from "@/lib/agents/chat/actionErrorPresentation";
+import { presentActionError, shownInTranscript } from "@/lib/agents/chat/actionErrorPresentation";
 import type { ChatAttachmentTarget } from "@/lib/agents/chat/chatAttachmentTarget";
 import type { AgentQueuedInputV1 } from "@/lib/agents/chat/agentConversationTypes";
 import type { AgentChatSessionView } from "@/lib/agents/chat/agentChatSessionView";
@@ -112,6 +112,8 @@ export function ChatComposer({
 	ariaLabel?: string;
 }) {
 	const rows = session.page?.rows;
+	const actionError = session.actionError && presentActionError(session.actionError);
+	const actionInTranscript = actionError && shownInTranscript(actionError, rows);
 	const canInterrupt = session.page?.place?.kind !== "cloud" || session.page.binding.providerId !== "claude";
 	const latestFailure = session.page?.latestFailure;
 	const pageFailure = useMemo(
@@ -246,7 +248,7 @@ export function ChatComposer({
 							</Button>
 						</ChatAlert>
 					)}
-					{attachmentError && (
+					{attachmentError && !shownInTranscript(attachmentError, rows) && (
 						<ChatAlert className="mb-2 items-center">
 							<ActionErrorText presentation={attachmentError} />
 						</ChatAlert>
@@ -264,9 +266,9 @@ export function ChatComposer({
 							</IconButton>
 						</ChatAlert>
 					)}
-					{session.actionError && !exitedSendReturning && (
+					{actionError && !exitedSendReturning && (!actionInTranscript || session.retryTurnAvailable) && (
 						<ChatAlert className="mb-2 flex-wrap items-center">
-							<ActionErrorText presentation={presentActionError(session.actionError)} />
+							{!actionInTranscript && <ActionErrorText presentation={actionError} />}
 							{!session.retryTurnAvailable && (
 								<IconButton
 									title={t("common.close")}

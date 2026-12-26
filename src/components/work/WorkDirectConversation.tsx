@@ -456,6 +456,7 @@ function AgentWork({
 				<WorkBackgroundWork agent={agent} />
 				<WorkConversation
 					agent={agent}
+					firstMessage={row.agent && { profile: row.agent.profile, name }}
 					paneId={pane?.panelId}
 					onOpenLargeWindow={openLargeWindow}
 					forceTerminal={terminalOpen}
