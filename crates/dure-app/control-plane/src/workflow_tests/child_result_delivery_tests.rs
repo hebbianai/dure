@@ -951,8 +951,15 @@ async fn a_chat_child_reports_each_outcome_once_after_moving_from_a_terminal() {
     assert_eq!(prompt_deliverer.requests().len(), 5);
     parent_reads_inbox(&state, &context, "read-error").await;
 
+    // A manager feed opened after launch can still discover the child,
+    // but not once it has stopped, even though its Run still succeeded.
+    assert_eq!(
+        state.store.current_run_children().await.unwrap().as_slice(),
+        std::slice::from_ref(&agent)
+    );
     // A stop ends the Run's reports.
     let close = chat.stop(&state).await;
+    assert!(state.store.current_run_children().await.unwrap().is_empty());
     child_result_delivery::tick(&state, &mut deliveries)
         .await
         .unwrap();

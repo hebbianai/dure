@@ -5,7 +5,7 @@ use std::sync::Weak;
 #[path = "folder_question_tests.rs"]
 mod folder_questions;
 #[path = "team_personal_initial_reply_tests.rs"]
-mod personal_replies;
+pub(super) mod personal_replies;
 
 struct StartedLauncher(FakeLauncher, workflow_launch::LaunchPromptObservation);
 
@@ -122,6 +122,16 @@ fn note(key: &str, place: Value) -> Value {
         "worktree":{"kind":"project_root"}})
 }
 
+fn cli_note(key: &str, root: &TempDir) -> Value {
+    note(key, json!({"kind":"current_directory","path":root.path()}))
+}
+
+fn child_note(key: &str, root: &TempDir) -> Value {
+    let mut request = cli_note(key, root);
+    request["parentClaim"] = json!({"agentId":"agent-lead"});
+    request
+}
+
 async fn start(state: &ServiceState, body: Value) -> Result<Value, BackendDispatchError> {
     let mut wire = orchestration_backend_request(state, "start", "", Value::Null);
     wire.operation = agent_start::OPERATION.into();
@@ -176,7 +186,7 @@ async fn a_registered_project_uses_run_and_keeps_the_persons_first_note_once() {
 #[tokio::test]
 async fn an_agent_nobody_named_is_called_by_its_task() {
     let launches = vec![LaunchOutcome::Succeed, LaunchOutcome::Succeed];
-    let (_root, state, _, _) = backend_launching(launches).await;
+    let (root, state, _, _) = backend_launching(launches).await;
     let given = async |sent: &Value| {
         let agent = sent["receipt"]["plan"]["agentId"].as_str().unwrap();
         let agent = dure_app::AgentIdV1::new(agent).unwrap();
@@ -209,9 +219,8 @@ async fn an_agent_nobody_named_is_called_by_its_task() {
     assert_eq!(suggested["name"], "Check the login page");
 
     // The handle an agent gave another is its name already.
-    let mut named = note("titled", json!({"kind":"no_project"}));
+    let mut named = child_note("titled", &root);
     named["name"] = json!("release-notes");
-    named["parentClaim"] = json!({"agentId":"agent-lead"});
     let sent = start(&state, named).await.unwrap();
     assert_eq!(given(&sent).await.1, None);
 }
@@ -236,8 +245,8 @@ async fn a_name_in_plain_words_is_kept_and_makes_the_handle() {
         ("phone-messages", "phone-messages", None, true),
         ("Phone messages", "phone-messages", Some(lead), false),
     ] {
-        let (_root, state, _, _) = backend().await;
-        let mut request = note("words", json!({"kind":"no_project"}));
+        let (root, state, _, _) = backend().await;
+        let mut request = cli_note("words", &root);
         request["name"] = json!(words);
         if let Some(claim) = claim {
             request["parentClaim"] = claim;
@@ -245,6 +254,12 @@ async fn a_name_in_plain_words_is_kept_and_makes_the_handle() {
         let sent = start(&state, request.clone()).await.unwrap();
         let plan = &sent["receipt"]["plan"];
         assert_eq!(plan["request"]["agentName"], handle);
+        assert_eq!(sent["conversation"].is_object(), by_person, "{words}");
+        if by_person {
+            let kept = messages(&state, sent["conversation"]["conversation"].clone()).await;
+            assert_eq!(kept.len(), 1);
+            assert_eq!(kept[0]["body"], "Write release notes");
+        }
         let agent = dure_app::AgentIdV1::new(plan["agentId"].as_str().unwrap()).unwrap();
         let named = state
             .store
@@ -254,6 +269,7 @@ async fn a_name_in_plain_words_is_kept_and_makes_the_handle() {
 
         let again = start(&state, request).await.unwrap();
         assert_eq!(again["receipt"], sent["receipt"]);
+        assert_eq!(again["conversation"], sent["conversation"]);
 
         let other = dure_app::AgentNameInputV1::new("Other").unwrap();
         let by_agent = dure_app::AgentNamedByV1::Agent;
@@ -417,6 +433,109 @@ async fn restart_after_preparation_reuses_the_plan_and_keeps_one_message() {
     .unwrap();
     assert_eq!(status["conversation"], sent["conversation"]);
     assert_eq!(status["place"], sent["place"]);
+}
+
+#[tokio::test]
+async fn opening_the_manager_feed_finds_a_child_started_while_work_was_closed() {
+    let (root, state, _, _) = backend_launching(vec![LaunchOutcome::Succeed; 2]).await;
+    let person = start(&state, note("own", json!({"kind":"no_project"})))
+        .await
+        .unwrap();
+    assert_eq!(person["conversation"]["seq"], 1);
+    let child = start(&state, child_note("away", &root)).await.unwrap();
+    assert_eq!(child.get("conversation"), Some(&Value::Null));
+    assert_manager_snapshot(state, child["receipt"]["plan"]["agentId"].clone()).await;
+}
+
+#[tokio::test]
+async fn opening_the_manager_feed_finds_a_terminal_behind_a_provider_dialog() {
+    use super::child_result_delivery_tests::{apply_registered_child, register_child_project};
+    use crate::workflow_launch::WORKFLOW_PROMPT_HELD_FOR_START;
+
+    let (_root, mut state, _, _) = fixture_with_delivery(
+        vec![LaunchOutcome::Succeed],
+        vec![DeliveryOutcome::Fail(WORKFLOW_PROMPT_HELD_FOR_START, true)],
+    )
+    .await;
+    let _project = register_child_project(&state).await;
+    state.agent_providers = Arc::new(provider_extension::test_bundled_provider_registry(
+        "claude", "/bin/sh", false,
+    ));
+    let run = apply_registered_child(
+        &state,
+        json!({"parentAgent": {"agentId": "agent-lead"}, "providerId": "claude"}),
+        Some("Write release notes"),
+    )
+    .await;
+    assert_eq!(
+        run.state,
+        dure_app::AgentSpawnJournalStateV1::PromptDeliveryUncertain
+    );
+    assert_manager_snapshot(state, json!(run.plan.agent_id)).await;
+}
+
+async fn assert_manager_snapshot(state: ServiceState, child_id: Value) {
+    use tokio::io::{AsyncBufReadExt as _, BufReader};
+
+    let mut wire = orchestration_backend_request(&state, "manager-feed", "", Value::Null);
+    wire.operation = crate::agent_manager::SUBSCRIBE_OPERATION.into();
+    wire.expected.required_capabilities = vec![
+        "agent_manager.v1".into(),
+        PERSISTENT_CONNECTION_CAPABILITY.into(),
+    ];
+    wire.body = json!({"schemaVersion":1});
+    wire.connection = Some(BackendConnection {
+        mode: PERSISTENT_CONNECTION_MODE.into(),
+    });
+    let (client, server) = UnixStream::pair().unwrap();
+    let task = tokio::spawn(crate::agent_manager::handle_subscription(
+        Arc::new(state),
+        BufReader::new(server),
+        wire,
+    ));
+    let mut lines = BufReader::new(client).lines();
+    let frame = async |lines: &mut tokio::io::Lines<BufReader<UnixStream>>| -> Value {
+        let line = tokio::time::timeout(std::time::Duration::from_secs(5), lines.next_line())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        serde_json::from_str(&line).unwrap()
+    };
+    assert_eq!(frame(&mut lines).await["result"]["schemaVersion"], 1);
+    let event = frame(&mut lines).await;
+    assert_eq!(event["event"]["agentIds"], json!([child_id]));
+    drop(lines);
+    task.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn apply_cannot_skip_a_persons_note_after_a_reports_to_preview() {
+    let (_root, state, launcher, _) = backend().await;
+    let repo = super::child_result_delivery_tests::register_child_project(&state).await;
+    let mut body = note("interrupted", json!({"kind":"folder","path":repo.path()}));
+    body["parentClaim"] = json!({"agentId":"agent-lead"});
+    body["prepareOnly"] = json!(true);
+    let result = start(&state, body.clone()).await.unwrap();
+    assert!(result["conversation"].is_null());
+    let mut wire = orchestration_backend_request(&state, "apply", "", Value::Null);
+    wire.operation = "agent_spawn.apply".into();
+    wire.expected.required_capabilities = vec!["agent_spawn.apply".into()];
+    wire.body = json!({
+        "schemaVersion":1,
+        "operationId":result["receipt"]["operationId"],
+        "planToken":result["receipt"]["plan"]["planToken"],
+        "expectedLastSequence":result["receipt"]["lastSequence"],
+        "prompt":"Write release notes",
+    });
+    let error = dispatch(&state, &wire).await.unwrap_err();
+    assert_eq!(error.code, "agent_spawn_request_invalid");
+    assert!(launcher.requests().is_empty());
+
+    body["prepareOnly"] = json!(false);
+    let sent = start(&state, body).await.unwrap();
+    assert_eq!(sent["conversation"]["seq"], 1);
+    assert_eq!(launcher.requests().len(), 1);
 }
 
 #[tokio::test]
@@ -684,6 +803,92 @@ async fn a_current_directory_under_a_linked_agents_folder_stays_no_project() {
             .unwrap()
             .projections()
             .is_empty()
+    );
+}
+
+fn client_note(key: &str, place: Value) -> Value {
+    let mut request = note(key, place);
+    request["parentClient"] = json!({
+        "clientId":super::client_outbox_tests::COMPUTER,"agentId":"agent-on-the-computer"
+    });
+    request
+}
+
+#[tokio::test]
+async fn a_parent_client_owns_the_order_and_name_even_in_a_desktop_place() {
+    let folder = tempfile::tempdir().unwrap();
+    for place in [
+        json!({"kind":"no_project"}),
+        json!({"kind":"folder","path":folder.path()}),
+    ] {
+        let (_root, state, _, _) = backend().await;
+        trust_in_codex(&state.home, folder.path());
+        let mut request = client_note("remote", place);
+        request["name"] = json!("Release notes");
+        let sent = start(&state, request).await.unwrap();
+        assert_eq!(sent["receipt"]["state"], "succeeded");
+        let run = recorded(&state, "remote").await;
+        assert!(run.plan.request.parent_client.is_some());
+        assert_eq!(
+            state.store.current_run_children().await.unwrap().as_slice(),
+            std::slice::from_ref(&run.plan.agent_id)
+        );
+        assert!(run.plan.request.parent_agent.is_none());
+        assert_eq!(sent.get("conversation"), Some(&Value::Null));
+        assert!(!agent_start::note_exists(&state, &run).await.unwrap());
+        let other = dure_app::AgentNameInputV1::new("Other").unwrap();
+        let renamed = state
+            .store
+            .rename_agent(
+                &run.plan.agent_id,
+                Some(&other),
+                dure_app::AgentNamedByV1::Agent,
+                false,
+            )
+            .await
+            .unwrap();
+        assert_eq!(renamed, dure_app::AgentRenameV1::Renamed { changed: true });
+    }
+}
+
+#[tokio::test]
+async fn a_client_child_receives_the_original_file_without_a_work_note() {
+    let (root, state, launcher, _) = backend().await;
+    let file = root.path().join("notes.txt");
+    fs::write(&file, b"release context\n").unwrap();
+    let repo = super::child_result_delivery_tests::register_child_project(&state).await;
+    let mut request = client_note(
+        "client-file",
+        json!({"kind":"registered_path","path":repo.path()}),
+    );
+    request["attachments"] = json!([file]);
+    let sent = start(&state, request.clone()).await.unwrap();
+    assert_eq!(sent["receipt"]["state"], "succeeded");
+    let run = recorded(&state, "client-file").await;
+    assert!(run.plan.request.parent_client.is_some());
+    assert!(run.plan.request.parent_agent.is_none());
+    let prompt = launcher.requests()[0].initial_prompt.clone().unwrap();
+    assert!(prompt.contains(file.to_str().unwrap()));
+    assert_eq!(fs::read(file).unwrap(), b"release context\n");
+    assert_eq!(sent.get("conversation"), Some(&Value::Null));
+    let again = start(&state, request).await.unwrap();
+    assert_eq!(again, sent);
+    assert_eq!(launcher.requests().len(), 1);
+    let status = show_agent_spawn(
+        &state,
+        serde_json::from_value(json!({
+            "schemaVersion":1,"idempotencyKey":"client-file","includeStart":true
+        }))
+        .unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(status.get("conversation"), Some(&Value::Null));
+    assert!(
+        crate::phone_hub::personal_ops::existing(&state)
+            .await
+            .unwrap()
+            .is_none()
     );
 }
 
@@ -1201,6 +1406,37 @@ async fn an_abandoned_start_leaves_no_name() {
         .pass(&state)
         .await;
     assert_eq!(kept_names(&state).await, [waiting.as_str()]);
+}
+
+#[tokio::test]
+async fn a_failed_child_can_be_discarded_without_a_work_note() {
+    let (_root, state, launcher, _) =
+        backend_launching(vec![LaunchOutcome::Fail("launch_failed")]).await;
+    let _repo = super::child_result_delivery_tests::register_child_project(&state).await;
+    let mut request = note(
+        "discard-child",
+        json!({"kind":"project","projectId":"child-result-project"}),
+    );
+    request["parentClaim"] = json!({"agentId":"agent-lead"});
+    let failed = start(&state, request.clone()).await.unwrap();
+    assert_eq!(failed["receipt"]["state"], "retry_required");
+    let operation = &failed["receipt"]["operationId"];
+    let child = recorded(&state, "discard-child").await.plan.agent_id;
+    assert_eq!(state.store.current_run_children().await.unwrap(), [child]);
+    let ended = discard(&state, operation).await.unwrap();
+    assert!(state.store.current_run_children().await.unwrap().is_empty());
+    assert_eq!(ended["receipt"]["state"], "failed");
+    assert_eq!(discard(&state, operation).await.unwrap(), ended);
+    let again = start(&state, request).await.unwrap();
+    assert_eq!(again["receipt"], ended["receipt"]);
+    assert_eq!(again.get("conversation"), Some(&Value::Null));
+    assert_eq!(launcher.requests().len(), 1);
+    assert!(
+        crate::phone_hub::personal_ops::existing(&state)
+            .await
+            .unwrap()
+            .is_none()
+    );
 }
 
 #[tokio::test]

@@ -1,6 +1,5 @@
-//! New is a Run with its first note kept in Work. The spawn journal remains
-//! the only launch owner; the personal store keeps the note and claims its
-//! delivery for that journal in the same transaction as the message.
+//! New keeps the person's first note in Work. The spawn journal delivers
+//! the prompt whether the person or another agent started the Run.
 use std::collections::BTreeSet;
 use std::path::Path;
 
@@ -9,7 +8,7 @@ use dure_app::{
     AgentSpawnJournalStateV1, AgentSpawnJournalStore, AgentSpawnPromptDigestV1,
 };
 use dure_team::host::Settlement;
-use dure_team::id::{AgentRef, ClientId, DeliveryId};
+use dure_team::id::{AgentRef, ClientId, DeliveryId, ResourceId};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
@@ -27,6 +26,11 @@ mod environments;
 pub(crate) use environments::{CLOUD_ENVIRONMENTS, cloud_environments};
 mod place;
 use place::Place;
+
+pub(crate) enum Source {
+    DesktopOrCli,
+    Phone,
+}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -221,6 +225,7 @@ fn planned_prompt(
 pub(crate) async fn start(
     state: &ServiceState,
     authority: &BackendRequestAuthority,
+    source: Source,
     body: &Value,
 ) -> Result<Value, BackendDispatchError> {
     let incoming: Start = serde_json::from_value(body.clone()).map_err(|_| invalid())?;
@@ -354,10 +359,6 @@ pub(crate) async fn start(
         result["conversation"] = Value::Null;
         return Ok(result);
     }
-    // The journal accepted the Run. Preparation alone creates no folder,
-    // project registration or conversation. Keep the message before launch
-    // so an interrupted launch can never lose the person's first note.
-    let (opened, home) = crate::phone_hub::personal_ops::opened(state, None).await?;
     let note_guard = state.agent_operations.acquire(&receipt.plan.agent_id).await;
     // A discarded Run keeps its note and starts nothing again. A discard takes
     // the same lock, so one that came after the plan is seen here.
@@ -373,11 +374,12 @@ pub(crate) async fn start(
         return Ok(result);
     }
     let request = &receipt.plan.request;
+    let kept = kept_note(state, &receipt).await?;
+    let by_agent = started_by_agent(&receipt, source, &incoming.place);
     // Kept before the launch, so the Agent has it once it is registered,
-    // whoever tries a failed launch again. An agent that starts another is its
-    // parent; a Session no Agent is bound to is a person in a Dure terminal
-    // pane. An agent's handle is all the name it gave.
-    let named_by = if named && request.parent_agent.is_none() && request.parent_client.is_none() {
+    // whoever tries a failed launch again. An agent's handle is all the
+    // name it gave.
+    let named_by = if named && !by_agent {
         AgentNamedByV1::Person
     } else {
         AgentNamedByV1::Agent
@@ -403,14 +405,13 @@ pub(crate) async fn start(
             )
             .await;
     }
-    let client = note_client_id(&receipt)?;
-    let kept = opened
-        .start_note(client.clone())
-        .await
-        .map_err(|_| BackendDispatchError::from("team_storage_failed"))?;
-    let (conversation, seq) = match kept {
-        Some(kept) => kept,
+    // A note kept by an older version still gets its reply on replay.
+    let note = match kept {
+        Some(kept) => Some(kept),
+        None if by_agent => None,
         None => {
+            let (opened, home) = crate::phone_hub::personal_ops::opened(state, None).await?;
+            let client = note_client_id(&receipt)?;
             let agent = AgentRef::new(receipt.plan.agent_id.as_str()).map_err(|_| invalid())?;
             let conversation = match opened
                 .open_with(&home, agent.clone(), name.clone())
@@ -434,7 +435,7 @@ pub(crate) async fn start(
                 .await
                 .map_err(|_| BackendDispatchError::from("team_storage_failed"))?
             {
-                Decided::Done(at) => at,
+                Decided::Done(at) => Some(at),
                 _ => return Err(BackendDispatchError::from("team_storage_failed")),
             }
         }
@@ -451,17 +452,36 @@ pub(crate) async fn start(
         state,
         authority,
         apply,
-        crate::folder_questions::UntrustedFolder::Ask,
+        crate::folder_questions::UntrustedFolder::AskFromStart,
         dure_app::AgentStartCauseV1::Request,
     )
     .await?;
     let mut result = applied;
     result["place"] = place_projection(&receipt, project.root());
-    result["conversation"] = json!({"conversation": conversation, "seq": seq});
+    result["conversation"] = note_projection(note);
     if let Some(project) = planned.get("presentationProject") {
         result["presentationProject"] = project.clone();
     }
     Ok(result)
+}
+
+/// Only an agent on another computer sends a parent client, in any place.
+/// A local parent agent can also mean a person chose "Reports to". The phone
+/// has its own entry point and desktop sends only Folder or NoProject. Keep
+/// a local agent's `dure run` with NoProject on the person's side too, so
+/// an ambiguous start never loses the person's first message and reply.
+///
+/// The plan doesn't store the original place, so use this request's on replay.
+fn started_by_agent(receipt: &AgentSpawnJournalReceiptV1, source: Source, place: &Place) -> bool {
+    if receipt.plan.request.parent_client.is_some() {
+        return true;
+    }
+    receipt.plan.request.parent_agent.is_some()
+        && matches!(source, Source::DesktopOrCli)
+        && matches!(
+            place,
+            Place::Project { .. } | Place::CurrentDirectory { .. } | Place::RegisteredPath { .. }
+        )
 }
 
 pub(crate) fn is_start(receipt: &AgentSpawnJournalReceiptV1) -> bool {
@@ -535,14 +555,27 @@ pub(crate) async fn note_exists(
     state: &ServiceState,
     receipt: &AgentSpawnJournalReceiptV1,
 ) -> Result<bool, BackendDispatchError> {
+    Ok(kept_note(state, receipt).await?.is_some())
+}
+
+async fn kept_note(
+    state: &ServiceState,
+    receipt: &AgentSpawnJournalReceiptV1,
+) -> Result<Option<(ResourceId, u64)>, BackendDispatchError> {
     let Some(opened) = crate::phone_hub::personal_ops::existing(state).await? else {
-        return Ok(false);
+        return Ok(None);
     };
     opened
         .start_note(note_client_id(receipt)?)
         .await
-        .map(|note| note.is_some())
         .map_err(|_| BackendDispatchError::from("team_storage_failed"))
+}
+
+fn note_projection(note: Option<(ResourceId, u64)>) -> Value {
+    note.map_or(
+        Value::Null,
+        |(conversation, seq)| json!({"conversation":conversation,"seq":seq}),
+    )
 }
 
 fn note_client_id(receipt: &AgentSpawnJournalReceiptV1) -> Result<ClientId, BackendDispatchError> {
@@ -591,22 +624,11 @@ pub(crate) async fn add_status(
         .map_or(Value::Null, |project| {
             place_projection(receipt, project.root())
         });
-    let opened = crate::phone_hub::personal_ops::existing(state)
-        .await
-        .map_err(|_| "team_storage_failed")?;
-    let Some(opened) = opened else {
-        response["conversation"] = Value::Null;
-        return Ok(());
-    };
-    let client = note_client_id(receipt).map_err(|_| "agent_spawn_request_invalid")?;
-    response["conversation"] = opened
-        .start_note(client)
-        .await
-        .map_err(|_| "team_storage_failed")?
-        .map_or(
-            Value::Null,
-            |(conversation, seq)| json!({"conversation":conversation,"seq":seq}),
-        );
+    response["conversation"] = note_projection(
+        kept_note(state, receipt)
+            .await
+            .map_err(|error| error.code)?,
+    );
     Ok(())
 }
 

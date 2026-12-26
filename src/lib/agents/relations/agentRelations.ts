@@ -61,6 +61,8 @@ export interface AgentRelations {
 	 * stands under it once it is a node too. A shell is never one, nor the
 	 * manager of a node a person put at the top level. */
 	readonly unlistedManagers: readonly string[];
+	/** Missing children whose strongest fact names a listed manager. */
+	readonly unlistedChildren: ReadonlyMap<string, string>;
 	/** Its display managers, outermost first; empty for a root. With
 	 * `below`, only the managers under that agent when it is one of them, so
 	 * a list nested under an agent names the path from there. */
@@ -112,8 +114,14 @@ export function buildAgentRelations(
 	const facts = new Map<string, AgentRelationEdge[]>();
 	/** Each node's highest-priority fact naming an agent outside `nodes`. */
 	const outside = new Map<string, AgentRelationEdge>();
+	const missing = new Map<string, AgentRelationEdge>();
 	for (const edge of edges) {
-		if (edge.child === edge.manager || !order.has(edge.child)) continue;
+		if (edge.child === edge.manager) continue;
+		if (!order.has(edge.child)) {
+			const best = missing.get(edge.child);
+			if (!best || rank(edge) < rank(best)) missing.set(edge.child, edge);
+			continue;
+		}
 		if (!order.has(edge.manager)) {
 			const best = outside.get(edge.child);
 			// A shell outside the nodes is gone; nobody can list it.
@@ -146,6 +154,10 @@ export function buildAgentRelations(
 	breakCycles(order, manager, chosen);
 
 	const unlistedManagers = new Set<string>();
+	const unlistedChildren = new Map<string, string>();
+	for (const [child, edge] of missing) {
+		if (!top.has(child) && order.has(edge.manager)) unlistedChildren.set(child, edge.manager);
+	}
 	for (const [child, edge] of outside) {
 		const shown = facts.get(child)?.[0];
 		if (top.has(child) || (shown && rank(shown) <= rank(edge))) continue;
@@ -171,6 +183,7 @@ export function buildAgentRelations(
 		managedBy: (agentId) => managed.get(agentId) ?? NONE,
 		roots,
 		unlistedManagers: [...unlistedManagers],
+		unlistedChildren,
 		chain(agentId, below) {
 			const chain: string[] = [];
 			for (
