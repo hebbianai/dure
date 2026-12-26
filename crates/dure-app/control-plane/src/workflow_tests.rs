@@ -355,6 +355,7 @@ async fn put_to_rest(
     let source = state.store.agent_runtime_selection(agent).await;
     let source = source.unwrap().unwrap();
     let authority = state.store.agent_checkpoint_binding_authority(agent).await;
+    let requested_at_ms = source.updated_at_ms.max(20);
     let source_authority = AgentRuntimeBindingAuthorityV1::NativeCli {
         authority: authority.unwrap().unwrap(),
     };
@@ -377,7 +378,7 @@ async fn put_to_rest(
         target_interaction_profile: AgentInteractionProfileV1::NativeCli,
         target_launch_selection: None,
         workspace_move: None,
-        requested_at_ms: 20,
+        requested_at_ms,
         pending_scheduled_prompts: None,
         continues_turn_stopped_by: None,
         target_provider_id: None,
@@ -391,7 +392,7 @@ async fn put_to_rest(
             operation_id,
             expected_journal_revision: 1,
             advance: AgentRuntimeTransitionAdvanceV1::SourceStopped,
-            advanced_at_ms: 21,
+            advanced_at_ms: requested_at_ms + 1,
         })
         .await
         .unwrap();

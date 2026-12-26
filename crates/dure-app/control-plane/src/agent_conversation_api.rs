@@ -709,8 +709,17 @@ where
             .map_err(Into::into)
     }
 
+    #[cfg(test)]
     pub(crate) fn notifications(&self) -> broadcast::Receiver<AgentConversationNotificationV1> {
         self.service.subscribe()
+    }
+
+    /// Notifications excluding `LiveText`-only streaming token deltas, so state
+    /// followers do not lag and trigger full snapshots during heavy streaming.
+    pub(crate) fn state_notifications(
+        &self,
+    ) -> broadcast::Receiver<AgentConversationNotificationV1> {
+        self.service.subscribe_state()
     }
 
     /// The service that commits provider events and announces each change,
