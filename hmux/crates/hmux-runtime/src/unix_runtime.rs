@@ -2785,9 +2785,9 @@ fn run_host(mut packet: HostLaunchPacket) -> Result<()> {
     });
     #[cfg(feature = "terminal-state-stream")]
     state.agent_prompt_admission.notify();
-    exit.step("retirement_timer", state.retirement_timer.shutdown());
+    exit.best_effort("retirement_timer", state.retirement_timer.shutdown());
     let stop = || {
-        exit.step(
+        exit.best_effort(
             "stopped",
             state.stopped.lock().map(|mut stopped| *stopped = true),
         );
@@ -2796,31 +2796,30 @@ fn run_host(mut packet: HostLaunchPacket) -> Result<()> {
         stop();
     }
     let output_drained = exit
-        .step(
+        .best_effort(
             "output_drain",
             output_done_rx.recv_timeout(OUTPUT_DRAIN_TIMEOUT),
         )
         .is_some()
-        && exit.step("output_worker", output_thread.join()).is_some();
-    let output_complete =
-        output_drained && !state.terminal_mutation_stopped.load(Ordering::Acquire);
+        && exit
+            .best_effort("output_worker", output_thread.join())
+            .is_some();
     #[cfg(feature = "terminal-state-stream")]
-    let output_complete = {
-        let history = output_complete
+    {
+        let history_ready = output_drained
             && exit
-                .step("history", state.finish_terminal_history())
+                .best_effort("history", state.finish_terminal_history())
                 .is_some();
-        // Cross the gate after provider_exit_observed to finish earlier
-        // registrations and exclude later ones from the final seal.
+        // Finish earlier registrations. After provider_exit_observed the
+        // guarded admission check in serve_client refuses every later one.
         drop(lock_attach_gate(&state.attach_gate));
-        history
-            && exit
-                .step(
-                    "viewport",
-                    state.close_terminal_viewport_publication().ok_or(()),
-                )
-                .is_some()
-    };
+        if history_ready {
+            exit.best_effort(
+                "viewport",
+                state.close_terminal_viewport_publication().ok_or(()),
+            );
+        }
+    }
     let mut status = provider_exit_status(
         &completion.status,
         completion.terminated,
@@ -2829,37 +2828,47 @@ fn run_host(mut packet: HostLaunchPacket) -> Result<()> {
     );
     let provider_diagnostic =
         exit_diagnostic_file.and_then(provider_exit_diagnostic::ProviderExitDiagnosticFile::take);
-    let mut final_checkpoint = None;
-    let mut identity = None;
-    let mut host = exit.step("host_lock", state.host.lock());
-    if let Some(host) = host.as_deref_mut() {
-        if output_complete {
-            final_checkpoint = exit.step("checkpoint_capture", host.current_checkpoint());
-        }
-        if let Some(snapshot) = exit.step(
+    let root_retired = || {
+        state.discovery_root_retired.load(Ordering::Acquire)
+            || discovery_root_generation.is_retired(&packet.discovery_root)
+    };
+    let host = provider_exit::step("host_lock", state.host.lock());
+    let snapshot = host.as_ref().ok().and_then(|host| {
+        exit.best_effort(
             "identity_snapshot",
             host.current_snapshot(ScreenSnapshotProfile::ViewportOnly),
-        ) {
-            identity = snapshot.provider_conversation_identity;
-            status.failure = managed_session_failure(
-                packet.session_class,
-                &fence,
-                &status,
-                completion.terminated,
-                identity.is_some(),
-                host.current_agent_startup_gate(),
-            )
-            .map(|failure| SessionFailureCapsule {
-                provider_diagnostic,
-                ..failure
-            });
-        }
-    }
-    let (mut tombstone, snapshot) =
-        exit.complete(host.as_deref_mut(), fence, provider_process, status);
-    let completed = snapshot.is_some();
-    if let (Some(host), Some(snapshot)) = (host, snapshot) {
-        let broadcasts = snapshot
+        )
+    });
+    status.failure = managed_session_failure(
+        packet.session_class,
+        &fence,
+        &status,
+        completion.terminated,
+        snapshot
+            .as_ref()
+            .map(|s| s.provider_conversation_identity.is_some()),
+        host.as_ref()
+            .ok()
+            .and_then(|host| host.current_agent_startup_gate()),
+    )
+    .map(|failure| SessionFailureCapsule {
+        provider_diagnostic,
+        ..failure
+    });
+
+    let mut final_output_seq = 0;
+    let finish = || {
+        let mut host = host?;
+        final_output_seq = host.current_output_seq();
+        // Even after a drain timeout or mutation stop, this is the same screen
+        // a periodic writer could save at the last accepted output sequence.
+        let checkpoint = exit.best_effort("checkpoint_capture", host.current_checkpoint());
+        let completed = provider_exit::step(
+            "complete_provider",
+            host.complete_provider(&fence, status.clone()),
+        )?;
+        let broadcasts = completed
+            .final_snapshot
             .agent_runtime_state
             .map(FrameBody::AgentRuntimeState)
             .into_iter()
@@ -2867,20 +2876,45 @@ fn run_host(mut packet: HostLaunchPacket) -> Result<()> {
         state.broadcast_after_host(host, broadcasts);
         #[cfg(feature = "terminal-state-stream")]
         state.agent_prompt_admission.notify();
-        let sequence = tombstone.exit.final_output_seq;
-        if provider_exit::fault_for_test("output_fence")
-            || snapshot.sequence_through != sequence
-            || final_checkpoint
+
+        let sequence = completed.tombstone.exit.final_output_seq;
+        let matches = completed.final_snapshot.sequence_through == sequence
+            && checkpoint
                 .as_ref()
-                .is_some_and(|checkpoint| checkpoint.sequence_through != sequence)
-        {
-            exit.degraded("output_fence");
-            final_checkpoint = None;
+                .is_none_or(|c| c.sequence_through == sequence);
+        provider_exit::step("output_fence", matches.then_some(()).ok_or(()))?;
+        if root_retired() {
+            state.discovery_root_retired.store(true, Ordering::Release);
+            if !checkpoint_writer.shutdown(SkipFinalCheckpoint::RootRetired) {
+                exit.degraded("checkpoint_shutdown");
+            }
+        } else if let Some(checkpoint) = checkpoint {
+            if let FinalFlushOutcome::Degraded { failure_code, .. } =
+                checkpoint_writer.finalize(checkpoint)
+            {
+                exit.degraded(failure_code.as_str());
+            }
+        } else if !checkpoint_writer.shutdown(SkipFinalCheckpoint::Incomplete) {
+            exit.degraded("checkpoint_shutdown");
         }
-    } else {
-        final_checkpoint = None;
-        tombstone.provider_conversation_identity = identity;
-    }
+        #[cfg(feature = "terminal-state-stream")]
+        provider_exit::step(
+            "publication_seal",
+            state
+                .agent_prompt_admission
+                .seal_and_wait_for_publications(),
+        )?;
+        state.broadcast(FrameBody::Exit(completed.tombstone.exit.clone()));
+        Ok(completed.tombstone)
+    };
+    let tombstone = finish().unwrap_or_else(|code| {
+        exit.degraded(code);
+        let mut tombstone =
+            provider_exit::fallback(fence, provider_process, status, final_output_seq);
+        tombstone.provider_conversation_identity =
+            snapshot.and_then(|s| s.provider_conversation_identity);
+        tombstone
+    });
     state.diagnostics.record(
         RuntimeDiagnosticEvent::ProviderExit,
         RuntimeDiagnosticFields::provider_exit(
@@ -2889,61 +2923,19 @@ fn run_host(mut packet: HostLaunchPacket) -> Result<()> {
             tombstone.exit.final_output_seq,
         ),
     );
-    let root_retired = || {
-        state.discovery_root_retired.load(Ordering::Acquire)
-            || discovery_root_generation.is_retired(&packet.discovery_root)
-    };
-    // Never promote an incomplete final screen. A previous periodic checkpoint
-    // keeps its own output sequence, even when the provider exited cleanly.
-    let checkpoint = if root_retired() {
-        state.discovery_root_retired.store(true, Ordering::Release);
-        Err(SkipFinalCheckpoint::RootRetired)
-    } else {
-        final_checkpoint.ok_or(SkipFinalCheckpoint::Incomplete)
-    };
-    match checkpoint {
-        Ok(checkpoint) => {
-            if let FinalFlushOutcome::Degraded { failure_code, .. } =
-                checkpoint_writer.finalize(checkpoint)
-            {
-                exit.degraded(failure_code.as_str());
-            }
-        }
-        Err(reason) => {
-            if !checkpoint_writer.shutdown(reason) {
-                exit.degraded("checkpoint_shutdown");
-            }
-        }
-    }
-    #[cfg(feature = "terminal-state-stream")]
-    let sealed = exit
-        .step(
-            "publication_seal",
-            state
-                .agent_prompt_admission
-                .seal_and_wait_for_publications(),
-        )
-        .is_some();
-    #[cfg(not(feature = "terminal-state-stream"))]
-    let sealed = true;
-    if sealed && completed {
-        state.broadcast(FrameBody::Exit(tombstone.exit.clone()));
-    }
     let discovery_root_retired = root_retired();
     let published = if discovery_root_retired {
         Ok(())
     } else {
-        let mut exited_common = common;
-        if let Some(policy) = exit.step("retirement_policy", state.retirement_policy.lock()) {
-            exited_common.retirement_policy = *policy;
-        } else if let Ok(DiscoveryManifest::Ready(ready)) = discovery.read_manifest() {
-            exited_common.retirement_policy = ready.common.retirement_policy;
-        }
+        // Serialize the read and both publish attempts with Configure. Even
+        // a poisoned result owns the guard until this scope ends.
+        let policy = state.retirement_policy.lock();
+        exit.best_effort("retirement_policy", policy.as_ref());
         exit.publish(
             &discovery,
             &lifetime_lock,
             ExitedManifest {
-                common: exited_common,
+                common,
                 tombstone: Box::new(tombstone),
                 endpoint,
                 capability_token,
@@ -2952,7 +2944,7 @@ fn run_host(mut packet: HostLaunchPacket) -> Result<()> {
         )
     };
     if !discovery_root_retired && packet.session_class == SessionClass::Managed {
-        exit.step(
+        exit.best_effort(
             "conversation_writer",
             managed_create_ledger::release_exited_conversation_writer(
                 &packet.discovery_root,
@@ -2968,10 +2960,10 @@ fn run_host(mut packet: HostLaunchPacket) -> Result<()> {
     #[cfg(feature = "terminal-state-stream")]
     state.close_attachment_viewport_workers();
     #[cfg(feature = "terminal-state-stream")]
-    exit.step("viewport_worker", viewport_thread.join());
-    exit.step("identity_worker", identity_thread.join());
-    exit.step("discovery_worker", discovery_root_thread.join());
-    exit.step(
+    exit.best_effort("viewport_worker", viewport_thread.join());
+    exit.best_effort("identity_worker", identity_thread.join());
+    exit.best_effort("discovery_worker", discovery_root_thread.join());
+    exit.best_effort(
         "connections",
         finish_host_connections(&state, accept_thread, &socket_path, completion.terminated),
     );
@@ -3016,13 +3008,15 @@ fn managed_session_failure(
     fence: &SessionFence,
     status: &ProviderExitStatus,
     terminated: bool,
-    conversation_identity_present: bool,
+    conversation_identity_present: Option<bool>,
     startup_gate: Option<hmux_host::local_protocol::AgentStartupGate>,
 ) -> Option<SessionFailureCapsule> {
     if session_class != SessionClass::Managed || terminated {
         return None;
     }
-    let (code, phase, summary) = if !conversation_identity_present
+    // A missing snapshot says nothing about whether a conversation began.
+    let before_identity = conversation_identity_present == Some(false);
+    let (code, phase, summary) = if before_identity
         && startup_gate == Some(hmux_host::local_protocol::AgentStartupGate::Login)
     {
         let summary = match status.exit_code {
@@ -3036,7 +3030,7 @@ fn managed_session_failure(
             SessionFailurePhase::ConversationIdentity,
             summary,
         )
-    } else if !conversation_identity_present {
+    } else if before_identity {
         let summary = match status.exit_code {
             Some(exit_code) => format!(
                 "Managed provider exited with status {exit_code} before conversation identity was established."
@@ -3969,7 +3963,10 @@ impl ServerState {
             );
         };
         let attach = lock_attach_gate(&self.attach_gate);
-        if self.termination_requested.load(Ordering::Acquire) {
+        if self.termination_requested.load(Ordering::Acquire)
+            || (matches!(request.action, SessionRetirementAction::Configure { .. })
+                && self.provider_exit_observed.load(Ordering::Acquire))
+        {
             return RetirementHandling::refused(
                 request.request_id,
                 policy,
@@ -6525,7 +6522,7 @@ mod tests {
             &fence,
             &provider_error_exit(1),
             false,
-            false,
+            Some(false),
             Some(hmux_host::local_protocol::AgentStartupGate::Login),
         )
         .unwrap();
@@ -6545,7 +6542,7 @@ mod tests {
             &fence,
             &provider_error_exit(1),
             false,
-            false,
+            Some(false),
             None,
         )
         .unwrap();
@@ -6558,7 +6555,7 @@ mod tests {
             &fence,
             &provider_error_exit(1),
             false,
-            true,
+            Some(true),
             Some(hmux_host::local_protocol::AgentStartupGate::Login),
         )
         .unwrap();
@@ -6569,7 +6566,7 @@ mod tests {
                 &fence,
                 &provider_error_exit(1),
                 true,
-                false,
+                Some(false),
                 Some(hmux_host::local_protocol::AgentStartupGate::Login),
             )
             .is_none(),
