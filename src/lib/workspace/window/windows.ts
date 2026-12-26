@@ -44,6 +44,7 @@ import {
 	subscribeAgentSessionRuntimeState,
 } from "@/lib/workspace/window/agentSessionWindowSource";
 import { backendStatusWindowMirror } from "@/lib/platform/backendStatusWindowMirror";
+import { shareLaunchPresentations } from "@/lib/agents/launchPresentationSharing";
 import { agentRuntimeWindowMirror } from "@/lib/workspace/window/agentRuntimeWindowMirror";
 import { paneRecoveryWindowMirror } from "@/lib/workspace/window/paneRecoveryWindowMirror";
 import { subscribeAgentSessionWindowCommands } from "@/lib/workspace/window/agentSessionWindowCommand";
@@ -699,6 +700,7 @@ export function startWindowSync() {
   );
   const mirrorSide = isMainWindow() ? "publish" : "follow";
   const stopMirrors = MAIN_WINDOW_MIRRORS.map((mirror) => mirror[mirrorSide]());
+  const stopLaunchSettings = shareLaunchPresentations();
   const onStorage = (event: StorageEvent) => {
 		if (event.key !== DURABLE_APP_STORE_NAME) return;
 		rehydration.request();
@@ -725,6 +727,7 @@ export function startWindowSync() {
     stopAgentSessionCommands();
     stopRuntimeState();
     for (const stopMirror of stopMirrors) stopMirror();
+    stopLaunchSettings();
     stopDurableStore();
     void stopManagedRehost.then((stop) => stop());
   };

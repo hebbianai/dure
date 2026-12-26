@@ -1,8 +1,10 @@
 import { describe, expect, expectTypeOf, it } from "vitest";
 import {
 	type AgentRuntimeLaunchSelectionUpdateV1,
+	agentRuntimeLaunchFailure,
 	agentRuntimeLaunchRejected,
 } from "@/lib/agents/agentRuntimeLaunchSelection";
+import { t } from "@/lib/i18n";
 import {
 	DureAgentRuntimeChangeRefusal,
 	type DureAgentRuntimeLaunchSelectionTargetV1,
@@ -44,6 +46,18 @@ describe("a launch-settings change the backend refused (#2662)", () => {
 			outcome: "refused",
 			error: { code: final.code, retryable: false },
 		});
+	});
+
+	it("tells a person that nothing changed only when that is known", () => {
+		expect(
+			agentRuntimeLaunchFailure(new DureAgentRuntimeChangeRefusal(answer)),
+		).toEqual({
+			detail: answer.message,
+			message: t("agents.runtime.pickRefused"),
+		});
+		expect(agentRuntimeLaunchFailure(answer).message).toBe(
+			t("agents.runtime.pickFailed"),
+		);
 	});
 
 	it("leaves the outcome open otherwise", () => {

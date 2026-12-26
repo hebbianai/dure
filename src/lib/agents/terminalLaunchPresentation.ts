@@ -1,0 +1,73 @@
+import { observeRuntimeConvergence } from "@/lib/agents/agentRuntimeConvergence";
+import {
+	type AgentRuntimeLaunchPresentation,
+	projectAgentRuntimeLaunchPresentation,
+} from "@/lib/agents/agentRuntimeLaunchPresentation";
+import { agentRuntimePresentationOwnerKey } from "@/lib/agents/agentRuntimePresentationOwner";
+import { inspectAgentRuntimeProjection } from "@/lib/agents/agentRuntimeProjectionInspection";
+import { useStore } from "@/store";
+import type { Agent } from "@/types";
+
+/** Reads of a runtime that is still changing before this one gives up. */
+const READ_LIMIT = 8;
+
+/** Records an Agent's launch settings alone, in the order the backend
+ * committed them: nothing else of the Agent moves. */
+export function recordAgentLaunchPresentation(
+	agentId: string,
+	incoming: AgentRuntimeLaunchPresentation,
+): void {
+	useStore.setState((state) => {
+		const current = state.agentRuntimeLaunchPresentation[agentId];
+		const next = projectAgentRuntimeLaunchPresentation(current, incoming);
+		return next === current
+			? state
+			: {
+					agentRuntimeLaunchPresentation: {
+						...state.agentRuntimeLaunchPresentation,
+						[agentId]: next,
+					},
+				};
+	});
+}
+
+/** Reads the launch settings a terminal Agent runs with from its backend and
+ * records them for every surface of this window. A runtime that moved on
+ * meanwhile records nothing: its successor is read in its own turn. Rejects
+ * where the backend can't be read. */
+export async function readTerminalLaunchPresentation(
+	source: { readonly agentId: string; readonly backendProfileId: string },
+	getAgent: () => Agent | undefined,
+	isCurrent: () => boolean,
+): Promise<void> {
+	const { agentId, backendProfileId } = source;
+	const observed = await observeRuntimeConvergence(
+		{ inspect: () => inspectAgentRuntimeProjection(source) },
+		agentId,
+		{ maxInspections: READ_LIMIT, shouldContinue: isCurrent },
+	);
+	if (!isCurrent()) return;
+	if (!observed) {
+		throw new Error("The backend did not say what the agent runs with.");
+	}
+	// Nothing runs that has settings to show: a pick reads its own source.
+	if (observed.state !== "stable") return;
+	const agent = getAgent();
+	const binding = agent?.runtimeBinding;
+	if (
+		!agent ||
+		binding?.runtime !== "hmux_managed_v1" ||
+		observed.interactionProfile !== "native_cli" ||
+		observed.routeAuthority.profileId !== backendProfileId ||
+		observed.sessionId !== binding.sessionId ||
+		observed.workspaceId !== binding.workspaceId
+	) {
+		return;
+	}
+	recordAgentLaunchPresentation(agentId, {
+		ownerKey: agentRuntimePresentationOwnerKey(agent),
+		routeAuthority: observed.routeAuthority,
+		selectionRevision: observed.selectionRevision,
+		launchSelection: observed.launchSelection,
+	});
+}

@@ -2,7 +2,6 @@ import { useCallback, useMemo } from "react";
 import { useNativeAgentResponseState } from "@/components/agents/useAgentDisplayState";
 import { useAgentTitle } from "@/components/agents/useAgentTitle";
 import { useAgentRevealTargets } from "@/components/agents/useNextUp";
-import { useAgentLaunchPaneId } from "@/components/work/useAgentLaunchPaneId";
 import { hostWaitOf } from "@/lib/agents/inputReason";
 import { hasSessionAgentRuntimeObservation } from "@/lib/sessions/runtime/sessionRuntimeStoreSlice";
 import { agentNow } from "@/lib/work/agentNow";
@@ -93,7 +92,6 @@ export function useWorkSideWork({
 	const revealTarget = useAgentRevealTargets(agentIds).get(agent.id);
 	const title = useAgentTitle(agent);
 	const pane = revealTarget?.kind === "pane" ? revealTarget : undefined;
-	const launchPaneId = useAgentLaunchPaneId(agent.id, pane?.panelId);
 	const paneOwnerId = pane ? `${pane.desktopId}:${pane.panelId}` : undefined;
 
 	const surface = useMemo(
@@ -176,7 +174,6 @@ export function useWorkSideWork({
 		runtime,
 		displayState: state,
 		paneId: pane?.panelId,
-		launchPaneId,
 		openLargeWindow,
 		showTerminalInPlace,
 		switchChatToTerminal,

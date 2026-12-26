@@ -9,6 +9,10 @@
 //! ([`crate::agent_recovery`]). A move to another provider is told its
 //! handover instead ([`super::provider_handover`]).
 //!
+//! A Claude terminal conversation that starts without its earlier messages,
+//! since Claude keeps no record of them any more, is told that instead
+//! (`conversation_is_gone`, #4047).
+//!
 //! A Claude terminal conversation Dure brought back after its session had
 //! ended, which no change records, is told what its own records say it may
 //! have missed ([`tell_restored_session`], #2954).
@@ -46,6 +50,7 @@ use sha2::{Digest, Sha256};
 use super::ServiceState;
 use super::native::target_attempt_operation_id;
 use super::provider_handover;
+use super::session_settings::{provider_home, unwritten_before};
 use super::source_background_work::{
     RestartGap, dropped_wakeup, restored_session_notice, restored_work, scheduled_prompts_notice,
     wakeup_notice,
@@ -148,17 +153,79 @@ fn stopped_turn_notice(reason: AgentTurnFailureReasonV1) -> String {
     )
 }
 
+/// Whether `committed` started a Claude Terminal conversation whose earlier
+/// messages are gone, as once Claude has deleted its old transcript (#4047).
+/// One in which nothing was ever said has none to lose. Where that can't be
+/// told, they count as gone. `launched_at_ms` is what its launch compared
+/// the transcript with, so both read the same.
+async fn conversation_is_gone(
+    state: &ServiceState,
+    committed: &AgentRuntimeTransitionRecordV1,
+    launched_at_ms: i64,
+) -> bool {
+    let intent = &committed.intent;
+    let source = &intent.source;
+    let home = provider_home(state, &source.provider_id, &intent.target_execution_profile).await;
+    if !unwritten_before(intent, home, launched_at_ms).await {
+        return false;
+    }
+    let AgentRuntimeBindingAuthorityV1::NativeCli { authority } = &intent.source_authority else {
+        return true;
+    };
+    !super::inspect_native_source(state, source, authority)
+        .await
+        .is_ok_and(|record| record.nothing_was_said())
+}
+
+/// What a session is told that started without the messages of its
+/// conversation. Its answer is how the person reads of it, and how an agent
+/// that waits for its result does ([`crate::child_result_delivery`]).
+fn gone_conversation_notice() -> SuccessorNotice {
+    SuccessorNotice {
+        title: "The earlier messages of this conversation are gone",
+        text: "Dure started this conversation again in a new session, but Claude has no record of \
+            earlier messages on this computer any more. You start without them, and without the \
+            cron jobs and wakeups set in it. Do not guess what it was about. Answer now, and \
+            begin by saying that the earlier conversation is gone and that you started empty. \
+            Then say what you need to know to go on. If a message is waiting for you, do what it \
+            asks too, and begin your answer to it the same way."
+            .into(),
+        chat_notice: None,
+    }
+}
+
 /// Tells the session or Chat that `committed` started what its change
-/// recorded for it; nothing when it recorded nothing.
+/// recorded for it, or that its earlier messages are gone; nothing
+/// otherwise. `launched_at_ms` is the time its launch went by.
 pub(super) async fn tell_committed_target(
     state: &ServiceState,
     committed: &AgentRuntimeTransitionRecordV1,
+    launched_at_ms: i64,
 ) {
     if committed.intent.moves_provider() {
         tell_moved_target(state, committed).await;
         return;
     }
     let intent = &committed.intent;
+    if let Some(AgentRuntimeBindingAuthorityV1::NativeCli { authority }) =
+        &committed.target_authority
+        && conversation_is_gone(state, committed, launched_at_ms).await
+    {
+        // One that reached nobody is logged there.
+        let _ = send_successor_prompt(
+            state,
+            gone_conversation_notice(),
+            &authority.binding.runtime_kind_id,
+            &WorkflowSessionGenerationV1::from_checkpoint_authority(
+                authority,
+                &intent.source.provider_id,
+            ),
+            target_attempt_operation_id(committed),
+            None,
+        )
+        .await;
+        return;
+    }
     let recovery_continues =
         intent.continues_turn_stopped_by.is_some() && recovery_continues(state, intent).await;
     // Read now that the source has stopped, so the prompt it sets never
