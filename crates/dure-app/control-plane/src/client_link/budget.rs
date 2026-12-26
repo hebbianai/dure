@@ -33,7 +33,7 @@ pub(crate) struct Rates {
     pub(crate) profile_day: Rate,
     /// Per recipient: 6 a minute.
     pub(crate) recipient: Rate,
-    /// Per recipient: 30 an hour.
+    /// Per recipient, over an hour: 120.
     pub(crate) recipient_hour: Rate,
     /// Per parent, of its child Runs' results: a burst of 20, then one
     /// every 5 s.
@@ -62,8 +62,8 @@ impl Rates {
             every: Duration::from_secs(10),
         },
         recipient_hour: Rate {
-            burst: 30,
-            every: Duration::from_secs(120),
+            burst: 120,
+            every: Duration::from_secs(30),
         },
         child_result: Rate {
             burst: 20,
@@ -252,7 +252,7 @@ fn forget_paid_back<K>(pairs: &mut HashMap<K, Pair>, now: Instant) {
 }
 
 /// The budgets of the agents on other backends that relays go to, shared by
-/// every profile that relays to them: 6 a minute and 30 an hour each,
+/// every profile that relays to them: 6 a minute and 120 an hour each,
 /// whoever relays. A backend is known by its place, which every profile of
 /// it names alike ([`ClientLinkDestinationV1::place`]).
 #[derive(Debug)]
@@ -353,8 +353,31 @@ mod tests {
         assert!((500..=521).contains(&spent), "spent {spent}");
     }
 
+    /// One agent's hour allows more in a day than its backend's day does: the
+    /// backend's day bounds what a single agent gets too.
     #[test]
-    fn a_recipient_takes_six_a_minute_and_thirty_an_hour() {
+    fn a_profiles_day_bounds_a_single_recipient() {
+        let start = Instant::now();
+        let mut budgets = Budgets::new(Rates::STANDARD, start);
+        let one = agent("agent-one");
+        let day = start + Duration::from_secs(24 * 60 * 60);
+        let mut given = 0;
+        let mut now = start;
+        while now < day {
+            budgets.spend_profile(now);
+            budgets.spend_recipient(Kind::Message, &one, now);
+            given += 1;
+            now = budgets
+                .profile_ready_at(now)
+                .max(budgets.recipient_ready_at(Kind::Message, &one, now));
+        }
+        // The day's 500 and the 500 a day gives back; the agent's own hour
+        // alone would allow 120 + 2,880.
+        assert!((500..=1_000).contains(&given), "given {given}");
+    }
+
+    #[test]
+    fn a_recipient_takes_six_a_minute_and_120_an_hour() {
         let start = Instant::now();
         let mut budgets = Budgets::new(Rates::STANDARD, start);
         let one = agent("agent-one");
@@ -383,9 +406,9 @@ mod tests {
             given += 1;
             now = budgets.recipient_ready_at(Kind::Message, &one, now);
         }
-        // The hour's 30, and the one every 120 s the hour gives back; the
+        // The hour's 120, and the one every 30 s the hour gives back; the
         // minute's alone would allow 6 + 360.
-        assert!((30..=60).contains(&given), "given {given}");
+        assert!((120..=240).contains(&given), "given {given}");
     }
 
     #[test]

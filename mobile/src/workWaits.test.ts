@@ -28,7 +28,7 @@ vi.mock("@tauri-apps/plugin-biometric", () => ({
 import { startApp } from "./app";
 import { renderHomeScreen, type CensusModel } from "./censusView";
 import { recoveryText } from "./agentRowText";
-import { homeRows, needsYou, type NeedsYouCard } from "./homeProjection";
+import { homeRows, openRequests, type NeedsYouCard } from "./homeProjection";
 import { t } from "./i18n";
 import { projectWork, workItems } from "./workList";
 import { renderWorkList } from "./workListView";
@@ -135,9 +135,9 @@ function model(sessions: HubProbeSession[], reachable = true): CensusModel {
 }
 
 const cardsOf = (sessions: HubProbeSession[], reachable = true) =>
-	needsYou(homeRows(model(sessions, reachable)).rows);
+	openRequests(homeRows(model(sessions, reachable)).rows);
 
-describe("needsYou", () => {
+describe("openRequests", () => {
 	it("lists every agent only a person can move forward, across Spaces, newest wait first, and nothing else", () => {
 		const cards = cardsOf([
 			session("older-approval", "blocked", { presentation: { activityAt: now - 60_000 } }),
@@ -297,7 +297,7 @@ describe("needsYou", () => {
 			layout: { desktop_order: [], placements: {} },
 			census: [own("crashed", exitOf("crashed")), own("signed-out", exitOf("signed-out", "provider_exited_at_sign_in")), own("older")],
 		};
-		const cards = needsYou(homeRows(phoneOnly).rows);
+		const cards = openRequests(homeRows(phoneOnly).rows);
 		expect(cards.map((card) => [card.view.row.sessionId, card.status.kind, card.server])).toEqual([
 			["crashed", "unexpected_exit", "Build box"],
 			["signed-out", "sign_in_exit", "Build box"],

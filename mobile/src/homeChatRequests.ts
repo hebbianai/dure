@@ -83,7 +83,7 @@ export interface HomeChatRequestsPort {
 }
 
 export interface HomeChatRequests {
-	/** Observe the current Needs you cards; fetches timelines only for waiting Chat agents. */
+	/** Observe the open requests, also those a lead may still answer; fetches timelines only for waiting Chat agents. */
 	observe(cards: readonly NeedsYouCard[]): void;
 	pending(): HomeChatPending;
 	answers(): HomeChatAnswers;

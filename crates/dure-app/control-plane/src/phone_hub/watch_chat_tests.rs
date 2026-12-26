@@ -329,6 +329,10 @@ async fn a_chat_workers_request_waits_a_minute_for_its_lead() {
     assert_eq!(watched.pass().await, []);
     watched.later(Duration::from_secs(19));
     assert_eq!(watched.pass().await, []);
+    // The phone's row says so too.
+    let waits =
+        crate::phone_hub::lead_wait::wait_for_leads(&watched.hosts.state, Duration::from_secs(10));
+    assert_eq!(waits.await, ["worker".to_owned()].into());
     assert!(!owner.was_sent(&worker.event_id("attention:permission-1")));
     watched.later(Duration::from_secs(1));
     assert_eq!(

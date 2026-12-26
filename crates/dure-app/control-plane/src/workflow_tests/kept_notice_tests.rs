@@ -172,6 +172,8 @@ async fn a_server_with_no_phone_and_no_app_keeps_what_its_agent_says() {
             "agentId": LEAD,
             "name": LEAD,
             "here": true,
+            "provider": "claude",
+            "project": "Lookup",
         }]),
         "{page}"
     );
@@ -579,6 +581,8 @@ async fn the_person_opens_an_agents_conversation_which_stays_once_it_is_gone() {
     let party = &page["items"][0]["with"][0];
     assert_eq!(party["here"], false, "{page}");
     assert_eq!(party["name"], "Chat coordinator", "its last name stays");
+    assert_eq!(party["provider"], "codex", "so does what it ran on");
+    assert_eq!(party["project"], "Fixture project");
     let refused = personal(&state, "team.personal_open", open(&agent)).await;
     assert_eq!(code(refused), "team_agent_unknown");
 }

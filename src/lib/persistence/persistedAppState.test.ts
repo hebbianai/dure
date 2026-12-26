@@ -5,7 +5,6 @@ import {
   persistedSlice,
 } from "@/lib/persistence/persistedAppState";
 import { DEFAULT_UI_PREFS } from "@/lib/settings/uiPrefs";
-import { DEFAULT_SPACES_VIEW_OPTIONS } from "@/lib/spaces/spacesViewOptions";
 import { DEFAULT_TERMINAL_LINE_HEIGHT } from "@/lib/terminal/renderer/terminalFont";
 import { setDesktopPlatform } from "@/test/desktopPlatform";
 
@@ -494,65 +493,16 @@ describe("normalizePersistedState — 새 영속 필드", () => {
 		).toEqual(["antigravity"]);
 	});
 
-	it("migrates the former Spaces grouping preference into view options", () => {
-		const legacySpaceFirst = normalizePersistedState({
-			uiPrefs: { spacesGroupBy: "space" },
-		});
-		expect(legacySpaceFirst.uiPrefs.spacesViewOptions).toEqual({
-			...DEFAULT_SPACES_VIEW_OPTIONS,
-			groupBy: "space",
-		});
-		expect("spacesGroupBy" in legacySpaceFirst.uiPrefs).toBe(false);
-
-		expect(
-			normalizePersistedState({
-				uiPrefs: { spacesViewOptions: { groupBy: "machine" } },
-			}).uiPrefs.spacesViewOptions,
-		).toEqual(DEFAULT_SPACES_VIEW_OPTIONS);
-		expect(
-			normalizePersistedState({
-				uiPrefs: {
-					spacesViewOptions: { groupBy: "space", orderBy: "status" },
-				},
-			}).uiPrefs.spacesViewOptions,
-		).toEqual({
-			...DEFAULT_SPACES_VIEW_OPTIONS,
-			groupBy: "space",
-			orderBy: "status",
-		});
-		expect(
-			normalizePersistedState({
-				uiPrefs: {
-					spacesViewOptions: { groupBy: "updated", orderBy: "status" },
-				},
-			}).uiPrefs.spacesViewOptions,
-		).toEqual({
-			...DEFAULT_SPACES_VIEW_OPTIONS,
-			groupBy: "updated",
-			orderBy: "status",
-		});
-		expect(
-			normalizePersistedState({
-				uiPrefs: {
-					spacesViewOptions: { groupBy: "location", orderBy: "status" },
-				},
-			}).uiPrefs.spacesViewOptions,
-		).toEqual({
-			...DEFAULT_SPACES_VIEW_OPTIONS,
-			groupBy: "location",
-			orderBy: "status",
-		});
-		expect(
-			normalizePersistedState({
-				uiPrefs: {
-					spacesViewOptions: { groupBy: "environment", orderBy: "status" },
-				},
-			}).uiPrefs.spacesViewOptions,
-		).toEqual({
-			...DEFAULT_SPACES_VIEW_OPTIONS,
-			groupBy: "environment",
-			orderBy: "status",
-		});
+	it("ignores legacy and unknown Spaces views without losing other preferences", () => {
+		for (const groupBy of ["space", "repository", "status", "updated", "environment", "location", "machine"]) {
+			const { uiPrefs } = normalizePersistedState({ uiPrefs: {
+				spacesGroupBy: groupBy, spacesViewOptions: { groupBy, orderBy: "status", filters: { status: ["input"] } },
+				confirmClosePinnedTab: false,
+			} });
+			expect(uiPrefs).not.toHaveProperty("spacesGroupBy");
+			expect(uiPrefs).not.toHaveProperty("spacesViewOptions");
+			expect(uiPrefs.confirmClosePinnedTab).toBe(false);
+		}
 	});
 
 	it("normalizes Sessions view options at the persistence boundary", () => {
