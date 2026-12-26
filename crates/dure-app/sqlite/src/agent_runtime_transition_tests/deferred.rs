@@ -156,9 +156,14 @@ async fn a_rest_keeps_the_failure_of_the_last_turn_until_the_wake() {
             .unwrap()
             .unwrap();
         assert_eq!(read.resting_failure(), failure);
-        let woken = reopened
+        reopened
             .authorize_agent_runtime_transition_wake(&wake(&plan))
             .await
+            .unwrap();
+        let woken = reopened
+            .agent_runtime_transition(&plan.operation_id)
+            .await
+            .unwrap()
             .unwrap();
         assert_eq!(woken.resting_failure(), None, "it wakes");
     }
