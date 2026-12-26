@@ -391,6 +391,20 @@ describe("New's shared start adapter", () => {
 			"/saved/note.txt",
 		]);
 	});
+	it.each([
+		[{}, { kind: "no_project" }],
+		[{ folderPath: "/chosen" }, { kind: "folder", path: "/chosen" }],
+		[{ projectId: "app-project" }, { kind: "folder", path: "/work/cedar" }],
+	] as const)("sends only folder or no_project for a desktop start with %j", async (selection, place) => {
+		// The backend recognizes a person's start by these places even with "Reports to".
+		fixture.projects = [{ id: "app-project", path: "/work/cedar" }];
+		await startNewAgent(request({ ...selection, name: "Review", reportsTo: "lead-1" }));
+		const [preview, start] = fixture.request.mock.calls;
+		expect(preview?.[1].place).toEqual(place);
+		expect(start?.[1].place).toEqual(place);
+		expect(preview?.[1]).not.toHaveProperty("parentClient");
+		expect(start?.[1]).not.toHaveProperty("parentClient");
+	});
 	it("passes an exact folder and explicit parent and never derives a branch from the name", async () => {
 		fixture.projects = [{ id: "app-project", path: "/work/cedar" }];
 		await startNewAgent(

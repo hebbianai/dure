@@ -100,7 +100,7 @@ function answer(result: Record<string, unknown>) {
 }
 
 describe("the Chat sessions of one backend", () => {
-	it("stay connected when a send makes them read at once and the newest read is answered first (#3632)", async () => {
+	it("stay connected when concurrent sends read at once and the newest read is answered first (#3632)", async () => {
 		/** The reads waiting at the backend, in the order they were asked. */
 		const reads: (() => void)[] = [];
 		backend.invoke = async (command, arguments_) => {
@@ -158,11 +158,12 @@ describe("the Chat sessions of one backend", () => {
 		}
 
 		try {
-			// Each agent sends once, so each is once the one that took no part.
-			for (const { chat } of sessions) {
-				await chat.send("An ordinary message.");
-				await answerReadsNewestFirst();
-			}
+			// A write for one Chat no longer causes the other Chat to read.
+			await Promise.all(
+				sessions.map(({ chat }) => chat.send("An ordinary message.")),
+			);
+			await vi.waitFor(() => expect(reads).toHaveLength(2));
+			await answerReadsNewestFirst();
 			expect([...reconnected]).toEqual([]);
 			expect(sessions.map(({ chat }) => chat.getSnapshot().error)).toEqual([
 				undefined,

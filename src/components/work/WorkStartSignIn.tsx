@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { IconButton } from "@/components/ui/icon-button";
 import { WorkSignInSide } from "@/components/work/WorkConversationArea";
 import { t } from "@/lib/i18n";
+import { useFailedStarts } from "@/lib/work/failedStartStore";
 import type { FailedStart } from "@/lib/work/failedStart";
 import { useWorkStartSignIn } from "@/components/work/useWorkStartSignIn";
 
@@ -31,7 +32,12 @@ export function WorkStartSignIn({ start, profile, busy }: {
 					</div>
 					{panel.shell ? (
 						<div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
-							<TerminalView kind="pty" sessionId={panel.shell.sessionId} surfaceId={panel.shell.ownerId} binding={panel.shell.binding} />
+							<TerminalView
+								kind="pty" sessionId={panel.shell.sessionId} surfaceId={panel.shell.ownerId} binding={panel.shell.binding}
+								onHmuxSessionExit={({ exitCode }) => {
+									if (exitCode === 0) useFailedStarts.getState().signedIn(start);
+								}}
+							/>
 						</div>
 					) : (
 						<p role="status" className="p-3 text-xs">{t("work.side.terminal.starting")}</p>

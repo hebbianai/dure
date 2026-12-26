@@ -4,7 +4,7 @@
 // rehost does. Each change becomes a refresh hint for the runtime projection
 // reconciler, which reads the backend and projects what it says.
 
-import { managedBackendProfileId } from "@/lib/agents/agentBackendProfile";
+import { managedBackendProfileId, noticeProfiles } from "@/lib/agents/agentBackendProfile";
 import {
 	type AgentRuntimeProjectionRefreshHintV1,
 	reconciledAgentBackendProfile,
@@ -17,6 +17,7 @@ import {
 	type DureAgentRuntimeChangeEventV1,
 	subscribeDureAgentRuntimeChanges,
 } from "@/lib/ipc/dureAgentRuntimeChanges";
+import { directConversations } from "@/lib/team/direct/appDirectConversations";
 import { useStore } from "@/store";
 
 type StoreState = ReturnType<typeof useStore.getState>;
@@ -34,9 +35,12 @@ function agentsByProfile(state: StoreState): Map<string, string[]> {
 	return byProfile;
 }
 
+export type RuntimeChanges = (profile: string, ids: readonly string[]) => void;
+
 export function installAgentRuntimeChangeWatch(
 	refresh: (hint: AgentRuntimeProjectionRefreshHintV1) => void,
 	subscribe: SubscribeBackendFeed<DureAgentRuntimeChangeEventV1> = subscribeDureAgentRuntimeChanges,
+	changed?: RuntimeChanges,
 ): () => void {
 	// Each announcement is new evidence, even for an Agent read before.
 	let announcement = 0;
@@ -59,14 +63,16 @@ export function installAgentRuntimeChangeWatch(
 			});
 		}
 	};
+	// A child may be the first agent on a server Work knows.
+	const work = changed && directConversations();
 	return installBackendProfileFeedWatch({
-		profiles: (state) => new Set(agentsByProfile(state).keys()),
+		profiles: (state) => work ? noticeProfiles(state, work.getState().sources) : new Set(agentsByProfile(state).keys()),
+		onProfilesChanged: work?.subscribe,
 		subscribe,
-		apply: (profileId, event) =>
-			readAgain(
-				profileId,
-				event.kind === "changed" ? event.agentIds : undefined,
-			),
+		apply: (profileId, event) => {
+			if (event.kind === "changed") changed?.(profileId, event.agentIds);
+			readAgain(profileId, event.kind === "changed" ? event.agentIds : undefined);
+		},
 		opened: (profileId) => {
 			if (gaps.delete(profileId)) return readAgain(profileId);
 			// The census cannot report Chat moves or a restarted terminal's
