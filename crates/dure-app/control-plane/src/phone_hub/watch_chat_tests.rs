@@ -1419,7 +1419,6 @@ async fn a_typed_chat_input_alerts_the_desktop_and_the_phone_once() {
         }
         // Nothing more: from a later look, from another agent or a muted one.
         watch.end(true).await;
-        watch.announce_answers().await;
         tokio::time::sleep(Duration::from_millis(200)).await;
         sent.extend(watched.pushes.take_events());
         assert_eq!(sent.len(), usize::from(!looks_at_it), "{sent:?}");

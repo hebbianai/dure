@@ -50,3 +50,26 @@ async fn a_prompt_is_known_by_its_words_in_its_own_session() {
     assert!(!record.dure_typed("other", "Run it now", 2).await);
     assert!(!record.dure_typed("s", "Run it later", 2).await);
 }
+
+#[tokio::test]
+async fn a_full_record_keeps_no_new_id_and_leaves_the_limits_theirs() {
+    let home = tempfile::tempdir().unwrap();
+    let limits = NoticeRecord::limits(home.path());
+    let mut open = limits.open(1).await;
+    open.insert(id(0), 5);
+    assert!(open.save().await);
+    let answers = NoticeRecord::new(home.path());
+    for n in 1..MAX_IDS {
+        answers.open(1).await.insert(id(n), 100);
+    }
+    assert!(answers.open(1).await.keep(id(MAX_IDS), 10).await);
+    assert!(!answers.open(1).await.keep(id(MAX_IDS), 10).await);
+    assert!(!answers.open(1).await.keep(id(MAX_IDS + 1), 1_000).await);
+    // There is room again once one ends.
+    assert!(answers.open(10).await.keep(id(MAX_IDS + 1), 1_000).await);
+
+    let answers = NoticeRecord::new(home.path());
+    assert!(answers.open(10).await.contains_key(&id(1)));
+    let limits = NoticeRecord::limits(home.path());
+    assert!(limits.open(1).await.contains_key(&id(0)));
+}

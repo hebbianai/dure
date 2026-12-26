@@ -319,7 +319,10 @@ describe("spawn saga journal authority and compensation", () => {
 					}),
 				}),
 			);
-			expect(mocks.sendInitialPrompt).toHaveBeenCalledWith(launched, "ship it");
+			expect(mocks.sendInitialPrompt).toHaveBeenCalledWith(
+				launched,
+				"[dure send · unregistered] ship it",
+			);
 			expect(mocks.append).toHaveBeenCalledWith(
 				"spawn-1",
 				expect.objectContaining({ event: "saga_finished", state: "succeeded" }),
@@ -525,7 +528,7 @@ describe("spawn saga journal authority and compensation", () => {
 				expect(mocks.ensureManaged).toHaveBeenCalledOnce();
 				expect(mocks.sendInitialPrompt).toHaveBeenCalledWith(
 					successorAgent,
-					"ship it",
+					"[dure send · unregistered] ship it",
 				);
 			} finally {
 				digest.mockRestore();
@@ -1403,7 +1406,7 @@ describe("spawn saga journal authority and compensation", () => {
 			expect(mocks.sendInitialPrompt).toHaveBeenCalledTimes(2);
 			expect(mocks.sendInitialPrompt).toHaveBeenCalledWith(
 				agent,
-				"ship it",
+				"[dure send · unregistered] ship it",
 			);
 			expect(receipt.state).toBe("manual_intervention_required");
 			expect(promptStep.error).toMatchObject({

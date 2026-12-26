@@ -1,8 +1,8 @@
-//! What the notice path keeps across restarts, in one owner-only file: each
+//! What the notice path keeps across restarts, each in an owner-only file: an
 //! id is a SHA-256 in hex, with the time it is kept until. The grouped limit
-//! notices (#3057), the answers already alerted and the prompts Dure typed
-//! itself (#3242) share it, so none overwrites another's ids. An older
-//! backend reads the file too, and drops what it does not know in time.
+//! notices (#3057) have one file, and the answers already alerted share the
+//! other with the prompts Dure typed itself (#3242), so that neither fills
+//! the other's.
 
 use std::collections::BTreeMap;
 use std::ops::{Deref, DerefMut};
@@ -18,7 +18,8 @@ use tokio::sync::{Mutex, MutexGuard};
 
 use crate::private_record;
 
-const FILE: &str = "limit-notices.json";
+const LIMITS: &str = "limit-notices.json";
+const ANSWERS: &str = "answer-alerts.json";
 const MAX_IDS: usize = 2048;
 /// How long a prompt Dure typed is told from the person's: longer than a
 /// turn that takes it runs.
@@ -32,9 +33,18 @@ pub(crate) struct NoticeRecord {
 }
 
 impl NoticeRecord {
+    /// The answers alerted and the prompts Dure typed.
     pub(super) fn new(dure_home: &Path) -> Self {
+        Self::at(dure_home.join(ANSWERS))
+    }
+
+    pub(super) fn limits(dure_home: &Path) -> Self {
+        Self::at(dure_home.join(LIMITS))
+    }
+
+    fn at(path: PathBuf) -> Self {
         Self {
-            path: dure_home.join(FILE),
+            path,
             ids: Mutex::new(None),
         }
     }
@@ -106,6 +116,16 @@ impl DerefMut for OpenRecord<'_> {
 }
 
 impl OpenRecord<'_> {
+    /// Keep one more id across a restart: whether it is new and kept. A full
+    /// record takes none, for it would drop another.
+    pub(super) async fn keep(mut self, id: String, until: i64) -> bool {
+        if self.len() >= MAX_IDS || self.contains_key(&id) {
+            return false;
+        }
+        self.insert(id, until);
+        self.save().await
+    }
+
     /// Keep the ids across a restart: whether they are.
     pub(super) async fn save(mut self) -> bool {
         let began = began_id();
@@ -171,11 +191,19 @@ impl WorkflowPromptDeliverer for RecordedPrompts {
             let id = typed_id(&request.session.session_id, &request.handoff);
             // Before it is typed: its turn may end before this returns.
             let mut open = record.open(now).await;
-            let known = open.insert(id.clone(), now + TYPED_FOR_MS);
+            let known = open.contains_key(&id);
+            // Without room for it, its turn would read as the person's: then
+            // no turn is news until this one is over.
+            let kept = if known || open.len() < MAX_IDS {
+                id.clone()
+            } else {
+                began_id()
+            };
+            open.insert(kept, now + TYPED_FOR_MS);
             open.save().await;
             let delivered = deliverer.deliver(request).await;
             if let Err(failure) = &delivered
-                && known.is_none()
+                && !known
                 && !failure.may_have_written
             {
                 let mut open = record.open(now).await;

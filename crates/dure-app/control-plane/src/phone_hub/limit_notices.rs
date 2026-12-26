@@ -301,7 +301,7 @@ impl LimitNotices {
         if groups.is_empty() {
             return;
         }
-        let mut sent = state.phone_hub.notices.record.open(now).await;
+        let mut sent = state.phone_hub.notices.limits.open(now).await;
         let mut held = None;
         for (id, mut group) in groups {
             let reset = group[0].reading.stop.resets_at_ms;

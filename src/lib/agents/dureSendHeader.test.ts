@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
 	formatDureSendHeader,
+	markDureSend,
 	splitDureSendHeader,
 } from "@/lib/agents/dureSendHeader";
 
@@ -51,5 +52,17 @@ describe("dure send header", () => {
 		expect(formatDureSendHeader({ agentName: " \n " })).toBe(
 			"[dure send · unregistered]",
 		);
+	});
+
+	it("marks text a script typed, but a provider command or text that is marked (#3242)", () => {
+		expect(markDureSend("Fix the build")).toBe(
+			"[dure send · unregistered] Fix the build",
+		);
+		expect(markDureSend("/Users/me/log says what failed")).toBe(
+			"[dure send · unregistered] /Users/me/log says what failed",
+		);
+		for (const text of ["/compact", "[dure send · from lead] Fix it"]) {
+			expect(markDureSend(text)).toBe(text);
+		}
 	});
 });

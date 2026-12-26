@@ -21,6 +21,7 @@ import {
   type LaunchAgentRegistrationEvidence,
   rollbackCreatedAgentRegistration,
 } from "@/lib/agents/agentRegistrationRollback";
+import { markDureSend } from "@/lib/agents/dureSendHeader";
 import { useStore } from "@/store";
 import { addAgent } from "@/lib/agents/agentRegistration";
 import type { Agent, Project, Provider } from "@/types";
@@ -661,7 +662,8 @@ async function runManagedSteps(
     const operation = beginManagedRuntimeEnsure(candidate, {
       columns: 120,
       rows: 30,
-      initialPrompt: request.prompt,
+      // Only a script starts an agent here with a prompt: the phone has none.
+      initialPrompt: request.prompt && markDureSend(request.prompt),
     });
     if (!operation) {
       throw new SagaStepError(
@@ -792,7 +794,10 @@ async function runManagedSteps(
       }
     }
     try {
-      const receipt = await sendHmuxInitialAgentPrompt(launched, prompt);
+      const receipt = await sendHmuxInitialAgentPrompt(
+        launched,
+        markDureSend(prompt),
+      );
       return { state: receipt.held ? "held" : "written", receipt };
     } catch (error) {
       if (error instanceof ManagedAgentInputError) {

@@ -7,6 +7,7 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, Weak};
+use std::time::{Duration, Instant};
 
 use dure_app::{
     AgentExecutionProfileV1, DomainStore as _, RuntimeKindIdV1, WorkflowPromptDeliverer,
@@ -42,6 +43,8 @@ struct Terminal {
     watch: Watch,
     subscriber: String,
     events: mpsc::Receiver<FeedEvent>,
+    /// What the desktop answers to each notice.
+    desktop: Value,
     clock: Arc<AtomicU64>,
     transcript: Vec<Value>,
     turns: u64,
@@ -109,6 +112,7 @@ impl Terminal {
             watch,
             subscriber,
             events,
+            desktop: json!({ "status": "shown" }),
             clock,
             transcript,
             turns: 0,
@@ -212,6 +216,12 @@ impl Terminal {
     /// The Host shows the turns that ended so far. The words of the alerts
     /// the desktop was told of the answers.
     async fn pass(&mut self) -> Vec<String> {
+        self.shows().await;
+        self.told().await
+    }
+
+    /// What the watch's own task does with the Host's reading.
+    async fn shows(&mut self) {
         let mut runtime = resting(3);
         runtime["terminal_epoch"] = "a-terminal".into();
         runtime["turn_completed_count"] = self.turns.to_string().into();
@@ -224,21 +234,41 @@ impl Terminal {
             answer: None,
         };
         self.watch.look(&shown).await;
-        self.watch.announce_answers().await;
-        // What it raises, it raises from a task.
-        for _ in 0..64 {
-            tokio::task::yield_now().await;
-        }
+    }
+
+    /// What the desktop is told until no look for an answer is left.
+    async fn told(&mut self) -> Vec<String> {
         let mut told = Vec::new();
-        while let Ok(event) = self.events.try_recv() {
+        loop {
+            let event = tokio::select! {
+                biased;
+                event = self.events.recv() => event.unwrap(),
+                look = self.watch.answers.looks.join_next() => match look {
+                    Some(look) => {
+                        look.unwrap();
+                        continue;
+                    }
+                    None => return told,
+                },
+            };
             if event.kept.is_none() {
+                let receipt = json!({ "schemaVersion": 1, "notice": event.id,
+                    "subscriber": self.subscriber, "desktop": self.desktop });
+                notices::dispatch(&self.state, notices::RECEIPT, &receipt)
+                    .await
+                    .unwrap();
                 assert!(event.id.starts_with("t.") && event.id.len() <= 64);
                 assert!(event.limit.is_none() && event.summary_count.is_none());
                 assert_eq!(event.sender.unwrap().agent_id, agent());
                 told.push(event.text);
             }
         }
-        told
+    }
+
+    /// The agent's own next `dure notify` would go out now.
+    fn may_notify(&self) -> bool {
+        let notices = &self.state.phone_hub.notices;
+        notices.sender_wait("a", Instant::now()).is_zero()
     }
 
     /// The backend starts again on the same home.
@@ -327,12 +357,16 @@ fn listening(
         Arc::default(),
     );
     watch.backend = Arc::downgrade(state);
+    watch.answers.waits = Waits {
+        between: Duration::from_millis(20),
+        ..Waits::default()
+    };
     let (subscriber, events) = state.phone_hub.notices.join().unwrap();
     (watch, subscriber, events)
 }
 
 fn record_of(home: &Path) -> String {
-    fs::read_to_string(home.join("limit-notices.json")).unwrap()
+    fs::read_to_string(home.join("answer-alerts.json")).unwrap()
 }
 
 #[tokio::test]
@@ -386,14 +420,18 @@ async fn a_turn_from_before_this_version_first_ran_or_long_ago_is_no_news() {
 async fn a_turn_agents_or_dures_schedules_started_or_steered_stays_silent() {
     const SEND: &str = "[dure send · from lead · reply with dure send]\nRun the tests";
     const SCHEDULE: &str = "Scheduled prompts were stopped.\n\n  Schedule them again.";
+    const UPDATE: &str = "This message comes from Dure, not from a person. Dure restarted you.";
     for provider in PROVIDERS {
         let wake = InboxWake::for_message("abcdef012345");
         for prompts in [
             vec![SEND],
             vec![SCHEDULE],
+            vec![UPDATE],
+            vec!["/review"],
             vec![wake.as_str()],
             vec!["Fix the build", SEND],
             vec!["Fix the build", SCHEDULE],
+            vec!["Fix the build", UPDATE],
             vec!["Fix the build", &wake],
         ] {
             let mut terminal = Terminal::new(provider).await;
@@ -449,7 +487,7 @@ async fn an_agent_that_ran_dure_notify_during_the_turn_is_not_told_again() {
 }
 
 #[tokio::test]
-async fn a_turn_written_a_moment_late_is_told_on_a_later_pass() {
+async fn a_turn_written_a_moment_late_is_told_whatever_else_is_heard_meanwhile() {
     let mut terminal = Terminal::new("codex").await;
     terminal.turn(&["Fix the build"], "Fixed.");
     assert_eq!(terminal.pass().await, ["Fixed."]);
@@ -457,9 +495,148 @@ async fn a_turn_written_a_moment_late_is_told_on_a_later_pass() {
     terminal.later(SECOND);
     terminal.begins(&["And the tests?"]);
     terminal.write();
-    assert_eq!(terminal.pass().await, [""; 0]);
+    for _ in 0..20 {
+        terminal.shows().await;
+    }
+    tokio::time::sleep(Duration::from_millis(30)).await;
     terminal.ends("They pass.");
-    assert_eq!(terminal.pass().await, ["They pass."]);
+    assert_eq!(terminal.told().await, ["They pass."]);
+}
+
+#[tokio::test]
+async fn an_old_turn_is_not_taken_for_one_that_is_written_late() {
+    let mut terminal = Terminal::new("claude").await;
+    // A conversation from before, which this terminal goes on with.
+    terminal.turn(&["Fix the build"], "Fixed.");
+    terminal.later(11 * MINUTE);
+    terminal.begins(&["And the tests?"]);
+    terminal.write();
+    terminal.shows().await;
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    terminal.ends("They pass.");
+    assert_eq!(terminal.told().await, ["They pass."]);
+}
+
+/// A Host that does not answer: `hmux session show` waits on a pipe.
+fn hang(terminal: &Terminal) -> impl FnOnce() + use<> {
+    let shown = terminal._root.path().join("show-a-session");
+    let answer = fs::read(&shown).unwrap();
+    fs::remove_file(&shown).unwrap();
+    let path = std::ffi::CString::new(shown.to_str().unwrap()).unwrap();
+    // SAFETY: the path is a valid C string for the whole call.
+    assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
+    move || {
+        fs::remove_file(&shown).unwrap();
+        fs::write(shown, answer).unwrap();
+    }
+}
+
+#[tokio::test]
+async fn no_other_alert_waits_for_the_read_of_an_answer() {
+    let mut terminal = Terminal::new("claude").await;
+    terminal.turn(&["Fix the build"], "Fixed.");
+    let answers = hang(&terminal);
+    let asked = Instant::now();
+    terminal.shows().await;
+    assert!(
+        asked.elapsed() < Duration::from_secs(1),
+        "{:?}",
+        asked.elapsed()
+    );
+    // It is told once its Host answers.
+    answers();
+    assert_eq!(terminal.told().await, ["Fixed."]);
+}
+
+#[tokio::test]
+async fn a_read_ends_in_time_and_only_a_few_run_at_once() {
+    let mut terminal = Terminal::new("claude").await;
+    terminal.turn(&["Fix the build"], "Fixed.");
+    let answers = hang(&terminal);
+    terminal.watch.answers.waits.within = Duration::from_millis(50);
+    let asked = Instant::now();
+    assert_eq!(terminal.pass().await, [""; 0]);
+    assert!(
+        asked.elapsed() < Duration::from_secs(1),
+        "{:?}",
+        asked.elapsed()
+    );
+    answers();
+
+    // While the reads that may run at once do, the next one waits.
+    terminal.later(SECOND);
+    terminal.turn(&["And the tests?"], "They pass.");
+    terminal.watch.answers.waits = Waits::default();
+    let reads = Arc::clone(&terminal.watch.answers.reads);
+    let running = reads.acquire_many(READS_AT_ONCE as u32).await.unwrap();
+    terminal.shows().await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(terminal.events.try_recv().is_err());
+    drop(running);
+    assert_eq!(terminal.told().await, ["They pass."]);
+}
+
+#[tokio::test]
+async fn an_answer_spends_its_own_limit_and_only_when_it_was_shown() {
+    let mut terminal = Terminal::new("claude").await;
+    let mut turns = 0..;
+    let mut answers = async |terminal: &mut Terminal, desktop: Value, count: usize| {
+        let mut told = 0;
+        terminal.desktop = desktop;
+        for turn in turns.by_ref().take(count) {
+            terminal.later(SECOND);
+            terminal.turn(&["Fix the build"], &format!("Fixed {turn}."));
+            told += terminal.pass().await.len();
+        }
+        told
+    };
+    let limit = 30;
+    for hidden in [
+        json!({ "status": "not_sent", "reason": "visible" }),
+        json!({ "status": "not_sent", "reason": "muted" }),
+        json!({ "status": "disabled" }),
+    ] {
+        let told = answers(&mut terminal, hidden, 12).await;
+        assert_eq!(told, 12);
+    }
+    let shown = json!({ "status": "shown" });
+    let told = answers(&mut terminal, shown, limit + 5).await;
+    assert_eq!(told, limit, "a loop can't ring for ever");
+    assert!(terminal.may_notify());
+}
+
+#[tokio::test]
+async fn a_turn_a_full_record_cannot_keep_is_never_told() {
+    let mut terminal = Terminal::new("claude").await;
+    let now = terminal.now() as i64;
+    let record = &terminal.state.phone_hub.notices.record;
+    let mut open = record.open(now).await;
+    for n in 1..2048 {
+        open.insert(opaque(&n), now + 2 * ALERTED_FOR_MS);
+    }
+    assert!(open.save().await);
+    terminal.turn(&["Fix the build"], "Fixed.");
+    let mut told = terminal.pass().await;
+    terminal.restart().await;
+    told.extend(terminal.pass().await);
+    assert_eq!(told, [""; 0]);
+}
+
+#[tokio::test]
+async fn nothing_is_told_while_a_prompt_dure_typed_could_not_be_recorded() {
+    let mut terminal = Terminal::new("claude").await;
+    let now = terminal.now() as i64;
+    let record = &terminal.state.phone_hub.notices.record;
+    let mut open = record.open(now).await;
+    for n in 1..2048 {
+        open.insert(opaque(&n), now + MINUTE as i64);
+    }
+    assert!(open.save().await);
+    terminal.dure_types("Run the tests", Ok(())).await;
+    // There is room again when its turn ends.
+    terminal.later(2 * MINUTE);
+    terminal.turn(&["Run the tests"], "They pass.");
+    assert_eq!(terminal.pass().await, [""; 0]);
 }
 
 #[tokio::test]
@@ -491,7 +668,7 @@ async fn what_cannot_be_read_or_recorded_raises_nothing() {
     );
 
     // The record cannot be written: a restart would alert again.
-    let record = terminal.home.join("limit-notices.json");
+    let record = terminal.home.join("answer-alerts.json");
     fs::remove_file(&record).unwrap();
     fs::create_dir(&record).unwrap();
     assert_eq!(terminal.pass().await, [""; 0]);

@@ -1,5 +1,6 @@
 import { emit } from "@tauri-apps/api/event";
 import { effectiveAgentPermissionMode } from "@/lib/agents/agentPermissionMode";
+import { markDureSend } from "@/lib/agents/dureSendHeader";
 import { PROVIDER_IDS } from "@/lib/agents/providers";
 import { claimCliRequest } from "@/lib/cli/cliRequestBroker";
 import { containsCliControlCharacter } from "@/lib/cli/cliTextBoundary";
@@ -285,7 +286,7 @@ async function reuseManagedAgent(
 		reused = exactPane.agent;
 	}
 
-	if (prompt) await deps.sendInput(reused, prompt, true);
+	if (prompt) await deps.sendInput(reused, markDureSend(prompt), true);
 	return reused;
 }
 
@@ -347,7 +348,11 @@ export async function reuseAgentByName(
 		);
 	}
 	if (request.prompt) {
-		await sendHmuxAgentCommandInput(existing, request.prompt, true);
+		await sendHmuxAgentCommandInput(
+			existing,
+			markDureSend(request.prompt),
+			true,
+		);
 	}
 	return existing;
 }

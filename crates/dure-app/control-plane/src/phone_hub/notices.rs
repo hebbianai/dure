@@ -53,7 +53,7 @@ use dure_hub_protocol::notice::{
 };
 use dure_hub_protocol::push::{PushId, PushKind};
 use dure_phone_hub::alerts::{AgentFacts, Alert, Occasion, Subject};
-use dure_phone_hub::notice::{HUB_PACE, KEPT_FOR, NoticeStore, SenderBudgets};
+use dure_phone_hub::notice::{HUB_PACE, KEPT_FOR, NoticeStore, Pace, SenderBudgets};
 use dure_team::ask::Question;
 use dure_team::conversation::{MAX_BODY_BYTES, beginning};
 use dure_team::decision::check_project;
@@ -99,6 +99,13 @@ const QUEUE: usize = 8;
 /// An alert of the answer to what the person typed at an agent (#3242). An
 /// app that knows it shows none while the person looks at that agent.
 const ANSWER_NOTICE_PREFIX: &str = "t.";
+/// The answers of one agent that alert: as many as a person asks for in a
+/// busy hour, then one every 20 minutes, should something else be asking.
+const ANSWER_PACE: Pace = Pace {
+    burst: 30,
+    refill: Duration::from_secs(20 * 60),
+    hourly: 30,
+};
 /// How long a notice waits for the apps it told.
 const RECEIPT_WAIT: Duration = Duration::from_secs(3);
 /// Total backend time budget for a kept agent notice before cutting the
@@ -140,8 +147,13 @@ pub(crate) fn offered() -> bool {
 /// Everything the backend keeps of notices, in memory but for the day's count.
 pub(crate) struct Notices {
     on: bool,
-    /// What the notice path keeps across restarts.
+    /// The answers alerted and the prompts Dure typed, across restarts.
     pub(crate) record: Arc<NoticeRecord>,
+    /// The limit notices sent, across restarts.
+    pub(super) limits: NoticeRecord,
+    /// How often each agent's answers alert. Apart from what the agent may
+    /// send itself.
+    answers: Mutex<SenderBudgets>,
     admission: Arc<Mutex<Admission>>,
     feed: Mutex<Feed>,
     /// What a paired phone reads by the id its alert named.
@@ -545,6 +557,8 @@ impl Notices {
         Self {
             on,
             record: Arc::new(NoticeRecord::new(dure_home)),
+            limits: NoticeRecord::limits(dure_home),
+            answers: Mutex::new(SenderBudgets::new(ANSWER_PACE)),
             admission: Arc::new(Mutex::new(Admission {
                 senders: SenderBudgets::default(),
                 hub: SenderBudgets::new(HUB_PACE),
@@ -1782,15 +1796,17 @@ pub(super) async fn announce_limit(
 }
 
 /// Alerts once with the beginning of an answer the person typed for, under
-/// the turn's `id`. As an answer kept in Work ([`alert_kept`]), it spends the
-/// sender's own budget alone. It is not kept: the answer is in the agent.
+/// the turn's `id`. It spends [`ANSWER_PACE`] alone, and only once an app or a
+/// phone took it. It is not kept: the answer is in the agent.
 pub(super) async fn alert_answer(state: &ServiceState, sender: Sender, id: &str, text: String) {
-    let notices = &state.phone_hub.notices;
-    let now = Instant::now();
-    if !notices.sender_wait(sender.agent_id.as_str(), now).is_zero() {
+    let agent = sender.agent_id.clone();
+    let budgets = || {
+        let budgets = &state.phone_hub.notices.answers;
+        budgets.lock().unwrap_or_else(PoisonError::into_inner)
+    };
+    if !budgets().wait(agent.as_str(), Instant::now()).is_zero() {
         return;
     }
-    notices.spend_sender(sender.agent_id.as_str(), now);
     let event = FeedEvent {
         limit: None,
         id: format!("{ANSWER_NOTICE_PREFIX}{}", &id[..32]),
@@ -1799,7 +1815,12 @@ pub(super) async fn alert_answer(state: &ServiceState, sender: Sender, id: &str,
         kept: None,
         summary_count: None,
     };
-    alert_within(state, event, None, RECEIPT_WAIT).await;
+    let (desktop, phone) = alert_within(state, event, None, RECEIPT_WAIT).await;
+    // An app that has not answered may have shown it.
+    let shown = ["shown", "unconfirmed"].contains(&desktop.status.as_str());
+    if shown || phone == PhonePart::Queued {
+        let _ = budgets().spend(agent.as_str(), Instant::now());
+    }
 }
 
 /// Admit, tell the apps, hand the phones their part and answer.

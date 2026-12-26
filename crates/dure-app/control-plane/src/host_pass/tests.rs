@@ -47,7 +47,7 @@ impl FakeHosts {
             &hmux,
             format!(
                 "#!/bin/sh\nif [ \"$5\" = show ]; then printf '%s\\n' \"$6\" >> '{inspected}'; \
-                 if [ -f '{root}/show-'\"$6\" ]; then exec cat '{root}/show-'\"$6\"; fi; fi\n\
+                 if [ -e '{root}/show-'\"$6\" ]; then exec cat '{root}/show-'\"$6\"; fi; fi\n\
                  printf '%s\\n' \"$7\" >> '{calls}'\ncat '{receipt}'\n",
                 inspected = inspected.display(),
                 root = root.path().display(),

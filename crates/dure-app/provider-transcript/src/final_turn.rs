@@ -11,7 +11,9 @@ use crate::{
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum InputOrigin {
     InboxWake(InboxWake),
-    /// The input carries Dure's send header; it is no proof of an author.
+    /// The input carries Dure's send header, says that it comes from Dure, or
+    /// is a command, which `dure send` passes on without its header. It is no
+    /// proof of an author.
     AgentMessage,
     Provider,
     /// No marker says who supplied this text.
@@ -244,15 +246,35 @@ impl Collector {
     }
 }
 
+/// How each message the desktop's Update agents types begins
+/// (`agentUpdateAsk.ts`).
+const FROM_DURE: &str = "This message comes from Dure, not from a person.";
+
 #[must_use]
 pub fn input_origin(text: &str) -> InputOrigin {
     if let Some(wake) = InboxWake::read(text) {
         InputOrigin::InboxWake(wake)
-    } else if text.starts_with("[dure send · ") {
+    } else if text.contains("[dure send · ")
+        || text.starts_with(FROM_DURE)
+        || is_provider_command(text)
+    {
         InputOrigin::AgentMessage
     } else {
         InputOrigin::Unattributed
     }
+}
+
+/// Whether `text` starts with a command such as `/compact`, not with a path:
+/// the rule of `parseSlashCommandDraft` (`slash-command.mjs`).
+fn is_provider_command(text: &str) -> bool {
+    text.trim_start().strip_prefix('/').is_some_and(|line| {
+        let name = line.split_whitespace().next().unwrap_or_default();
+        line.starts_with(|first: char| first.is_ascii_alphanumeric())
+            && name.len() <= 64
+            && name
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"._:-".contains(&byte))
+    })
 }
 
 fn timestamp(value: &Value) -> Option<String> {
@@ -456,6 +478,28 @@ mod tests {
             matches!(&turn.inputs[1], InputOrigin::InboxWake(wake) if wake.reference == "abcdef012345")
         );
         assert_eq!(turn.unattributed, ["Keep working"]);
+    }
+
+    #[test]
+    fn text_a_marker_names_is_not_unattributed() {
+        // The words the desktop's Update agents types, which its own test
+        // finds at the start of each of them.
+        const ASKS: &str = include_str!("../../../../src/lib/agents/agentUpdateAsk.ts");
+        assert_eq!(ASKS.matches(&format!("`{FROM_DURE}")).count(), 3);
+        for text in [
+            &format!("{FROM_DURE} Dure restarted you."),
+            "[dure send · unregistered] Fix the build",
+            // `dure send --ignore-draft` after what the person had typed.
+            "Fix the build[dure send · from lead] And the tests",
+            // `dure send` passes a provider's command on as it is.
+            "/review",
+            "  /project:fix the build",
+        ] {
+            assert_eq!(input_origin(text), InputOrigin::AgentMessage, "{text}");
+        }
+        for text in ["Fix the build", "/tmp/log says what failed", "/", "// why?"] {
+            assert_eq!(input_origin(text), InputOrigin::Unattributed, "{text}");
+        }
     }
 
     #[test]

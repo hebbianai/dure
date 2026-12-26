@@ -3,8 +3,9 @@
 //! alerts (#3143), and any other finished turn stays silent (#3124). The
 //! watch hands over each reading it looks at, in a terminal or on chat.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use dure_app::AgentIdV1;
 use dure_hub_protocol::notice::{check_notice_text, is_unseen_character};
@@ -13,15 +14,18 @@ use dure_team::conversation::beginning;
 use dure_team::host::RECENT_TEXT_CHARACTERS;
 use dure_team::id::AgentRef;
 use dure_team::redact::redact;
+use tokio::sync::{Mutex, Semaphore};
+use tokio::task::JoinSet;
+use tokio::time::timeout;
 
-use super::Shown;
-use crate::ServiceState;
+use super::{Clock, Shown};
 use crate::agent_final_response::turn::{self, Completed};
 use crate::caller_agent_claim::CallerAgentClaimV1;
 use crate::phone_hub::notice_record::opaque;
 use crate::phone_hub::notices::{Sender, alert_answer, resolve};
 use crate::phone_hub::personal_ops;
 use crate::phone_hub::personal_replies::{answers_a_work_message, started_with_its_run};
+use crate::{BackendDispatchError, ServiceState};
 
 /// How long after it ended a turn is news, such as one that ended while the
 /// backend restarted.
@@ -29,105 +33,174 @@ const NEWS_FOR_MS: i64 = 10 * 60 * 1000;
 /// Longer than [`NEWS_FOR_MS`]: past it the turn is too old to alert.
 const ALERTED_FOR_MS: i64 = 60 * 60 * 1000;
 /// How often a turn the Host counted is looked for: its provider may write
-/// it a moment later.
-const READS: u8 = 5;
+/// it some seconds later.
+const READS: usize = 5;
+/// How many turns are read at once.
+const READS_AT_ONCE: usize = 3;
 
-#[derive(Default)]
 pub(super) struct AnswerAlerts {
     seen: BTreeMap<AgentIdV1, Seen>,
-    /// The agents that finished a turn not read yet.
-    due: BTreeSet<AgentIdV1>,
+    /// Each looks for one finished turn. None holds up the watch.
+    looks: JoinSet<()>,
+    reads: Arc<Semaphore>,
+    waits: Waits,
 }
 
 struct Seen {
     epoch: String,
     turns: u64,
-    /// The turn read last.
-    turn: Option<String>,
-    reads: u8,
+    /// The turn read last, held by one look of the agent at a time.
+    turn: Arc<Mutex<Option<String>>>,
+}
+
+#[derive(Clone, Copy)]
+struct Waits {
+    /// Between two reads for one turn.
+    between: Duration,
+    /// For one read. Past it nothing is raised.
+    within: Duration,
+}
+
+impl Default for Waits {
+    fn default() -> Self {
+        Self {
+            between: Duration::from_secs(2),
+            within: Duration::from_secs(10),
+        }
+    }
+}
+
+impl Default for AnswerAlerts {
+    fn default() -> Self {
+        Self {
+            seen: BTreeMap::new(),
+            looks: JoinSet::new(),
+            reads: Arc::new(Semaphore::new(READS_AT_ONCE)),
+            waits: Waits::default(),
+        }
+    }
 }
 
 impl AnswerAlerts {
-    /// Heard in memory alone. The turn is read once the reading's own alert
-    /// went out ([`Self::announce`]).
-    pub(super) fn observe(&mut self, shown: &Shown) {
+    /// Heard in memory alone: a finished turn is looked for in its own task.
+    pub(super) fn observe(&mut self, state: &Arc<ServiceState>, shown: &Shown, now_ms: &Clock) {
+        while self.looks.try_join_next().is_some() {}
         let (epoch, turns) = (
             &shown.reading.terminal_epoch,
             shown.reading.turn_completed_count,
         );
         let seen = self.seen.get(&shown.agent_id);
-        if seen.is_some_and(|seen| seen.epoch == *epoch && seen.turns == turns) {
+        if !state.phone_hub.notices.on()
+            || seen.is_some_and(|seen| seen.epoch == *epoch && seen.turns == turns)
+        {
             return;
         }
-        let turn = seen.and_then(|seen| seen.turn.clone());
+        let watched = seen.is_some();
+        let turn = seen.map(|seen| Arc::clone(&seen.turn)).unwrap_or_default();
         self.seen.insert(
             shown.agent_id.clone(),
             Seen {
                 epoch: epoch.clone(),
                 turns,
-                turn,
-                reads: 0,
+                turn: Arc::clone(&turn),
             },
         );
-        if turns > 0 {
-            self.due.insert(shown.agent_id.clone());
-        }
+        let look = Look {
+            state: Arc::clone(state),
+            agent: shown.agent_id.clone(),
+            watched,
+            turn,
+            reads: Arc::clone(&self.reads),
+            waits: self.waits,
+            now_ms: Arc::clone(now_ms),
+        };
+        self.looks.spawn(look.run(turns > 0));
     }
 
     pub(super) fn forget(&mut self, agent: &AgentIdV1) {
         self.seen.remove(agent);
-        self.due.remove(agent);
     }
+}
 
-    pub(super) async fn announce(&mut self, state: &Arc<ServiceState>, now: i64) {
-        let due = std::mem::take(&mut self.due);
-        if !state.phone_hub.notices.on() {
+struct Look {
+    state: Arc<ServiceState>,
+    agent: AgentIdV1,
+    /// Whether the turn was counted while the agent was watched, not before.
+    watched: bool,
+    turn: Arc<Mutex<Option<String>>>,
+    reads: Arc<Semaphore>,
+    waits: Waits,
+    now_ms: Clock,
+}
+
+impl Look {
+    async fn run(self, finished: bool) {
+        let now = || (self.now_ms)() as i64;
+        // The first look of all says since when answers are news.
+        self.state
+            .phone_hub
+            .notices
+            .record
+            .answers_since(now())
+            .await;
+        if !finished {
             return;
         }
-        let since = state.phone_hub.notices.record.answers_since(now).await;
-        for agent in due {
-            let Some(seen) = self.seen.get_mut(&agent) else {
-                continue;
-            };
-            let read = turn::read(state, &agent).await;
-            match read {
-                Ok(Some(turn)) if seen.turn.as_ref() != Some(&turn.key) => {
-                    seen.turn = Some(turn.key.clone());
-                    alert(state, &agent, &turn, since, now).await;
-                }
-                Err(error) if error.code == "agent_runtime_native_history_unsupported" => {}
-                // Not written yet, or not readable now.
-                _ => {
-                    seen.reads += 1;
-                    if seen.reads < READS {
-                        self.due.insert(agent);
+        let mut last = self.turn.lock().await;
+        for read in 0..READS {
+            if read > 0 {
+                tokio::time::sleep(self.waits.between).await;
+            }
+            match self.read().await {
+                Some(Ok(Some(turn))) if last.as_ref() != Some(&turn.key) => {
+                    alert(&self.state, &self.agent, &turn, now()).await;
+                    *last = Some(turn.key);
+                    // One of a conversation the agent goes on with is not
+                    // the turn that ended just now.
+                    if !self.watched || turn.finished_at_ms.is_none_or(|at| is_news(at, now())) {
+                        return;
                     }
                 }
+                Some(Err(error)) if error.code == "agent_runtime_native_history_unsupported" => {
+                    return;
+                }
+                // Not written yet, or not readable now.
+                Some(_) => {}
+                None => return,
             }
         }
+    }
+
+    /// None when it takes too long. It then goes on alone, and still counts
+    /// as one of the reads that run at once.
+    async fn read(&self) -> Option<Result<Option<Completed>, BackendDispatchError>> {
+        let permit = Arc::clone(&self.reads).acquire_owned().await.ok()?;
+        let (state, agent) = (Arc::clone(&self.state), self.agent.clone());
+        let read = tokio::spawn(async move {
+            let _permit = permit;
+            turn::read(&state, &agent).await
+        });
+        timeout(self.waits.within, read).await.ok()?.ok()
     }
 }
 
 /// Raises the alert of `turn` when it is due one. The turn is recorded
-/// first: one that cannot be recorded could alert again after a restart.
-async fn alert(
-    state: &Arc<ServiceState>,
-    agent: &AgentIdV1,
-    turn: &Completed,
-    since: i64,
-    now: i64,
-) {
+/// first: one that is not kept could alert again after a restart.
+async fn alert(state: &ServiceState, agent: &AgentIdV1, turn: &Completed, now: i64) {
+    let record = &state.phone_hub.notices.record;
+    let since = record.answers_since(now).await;
     let Some((sender, text)) = due(state, agent, turn, since, now).await else {
         return;
     };
     let id = opaque(&("answer", agent, &turn.key));
-    let mut record = state.phone_hub.notices.record.open(now).await;
-    if record.insert(id.clone(), now + ALERTED_FOR_MS).is_some() || !record.save().await {
-        return;
+    let open = record.open(now).await;
+    if open.keep(id.clone(), now + ALERTED_FOR_MS).await {
+        alert_answer(state, sender, &id, text).await;
     }
-    // It waits for the desktop to say whether the person looks at the agent.
-    let state = Arc::clone(state);
-    tokio::spawn(async move { alert_answer(&state, sender, &id, text).await });
+}
+
+fn is_news(finished: i64, now: i64) -> bool {
+    now.saturating_sub(finished) <= NEWS_FOR_MS
 }
 
 /// Who `turn` is from and its answer's first line, when it is due an alert.
@@ -142,7 +215,7 @@ async fn due(
     let (started, finished) = (turn.started_at_ms?, turn.finished_at_ms?);
     if !turn.inputs_complete
         || finished <= since
-        || now.saturating_sub(finished) > NEWS_FOR_MS
+        || !is_news(finished, now)
         || !typed_by_the_person(turn)
     {
         return None;
