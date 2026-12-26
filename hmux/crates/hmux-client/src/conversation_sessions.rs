@@ -84,6 +84,15 @@ pub(crate) fn exited_conversation(
     catalog: &LocalSessionCatalog,
     descriptor: &SessionDescriptor,
 ) -> Result<Option<ProviderConversationIdentityDescriptor>, ClientError> {
+    Ok(exited_session(catalog, descriptor)?.exited_conversation_identity())
+}
+
+/// The record of the exited generation `descriptor` names; an error when it
+/// can't be read any more.
+pub(crate) fn exited_session(
+    catalog: &LocalSessionCatalog,
+    descriptor: &SessionDescriptor,
+) -> Result<crate::LocalSession, ClientError> {
     let session = catalog.open(&SessionSelector::new(
         descriptor.session_id.clone(),
         Some(descriptor.workspace_id.clone()),
@@ -94,5 +103,5 @@ pub(crate) fn exited_conversation(
             "the session's record is another generation's now",
         ));
     }
-    Ok(session.exited_conversation_identity())
+    Ok(session)
 }

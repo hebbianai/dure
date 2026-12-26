@@ -72,6 +72,11 @@ pub struct SessionInspection {
     pub provider_conversation_identity: Option<Box<ProviderConversationIdentityDescriptor>>,
     pub process_load: Option<ProcessLoadDescriptor>,
     pub recovered_presentation: Option<Box<RecoveredPresentationDescriptor>>,
+    /// Why an exited session ended, as its record says: one whose Host died
+    /// without recording the exit says so, and its record then names no
+    /// conversation whether or not there was one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exit_reason: Option<String>,
     #[serde(skip)]
     probe: Option<SessionProbeStatus>,
 }
@@ -89,6 +94,7 @@ struct SessionProbeObservation {
     provider_conversation_identity: Option<Box<ProviderConversationIdentityDescriptor>>,
     process_load: Option<ProcessLoadDescriptor>,
     recovered_presentation: Option<Box<RecoveredPresentationDescriptor>>,
+    exit_reason: Option<String>,
 }
 
 impl From<SessionProbeStatus> for SessionProbeObservation {
@@ -105,6 +111,7 @@ impl From<SessionProbeStatus> for SessionProbeObservation {
             provider_conversation_identity: None,
             process_load: None,
             recovered_presentation: None,
+            exit_reason: None,
         }
     }
 }
@@ -350,6 +357,7 @@ fn try_probe_local_session_observation_until(
                 provider_conversation_identity,
                 process_load,
                 recovered_presentation,
+                exit_reason: None,
             })
         }
         Err(error) => Err(error),
@@ -375,9 +383,12 @@ pub fn inspect_local_session(
         // Its Host is gone, and its record says which conversation it last had.
         // One that can't be read any more isn't known to name none.
         SessionLifecycle::Exited => {
-            match crate::conversation_sessions::exited_conversation(catalog, &descriptor) {
-                Ok(identity) => Some(SessionProbeObservation {
-                    provider_conversation_identity: identity.map(Box::new),
+            match crate::conversation_sessions::exited_session(catalog, &descriptor) {
+                Ok(session) => Some(SessionProbeObservation {
+                    provider_conversation_identity: session
+                        .exited_conversation_identity()
+                        .map(Box::new),
+                    exit_reason: session.exit_reason().map(str::to_owned),
                     ..SessionProbeStatus::Exited.into()
                 }),
                 Err(_) => {
@@ -471,6 +482,9 @@ fn inspection_from_observation(
         process_load: observation
             .as_ref()
             .and_then(|observation| observation.process_load),
+        exit_reason: observation
+            .as_ref()
+            .and_then(|observation| observation.exit_reason.clone()),
         recovered_presentation: observation
             .and_then(|observation| observation.recovered_presentation),
         probe,
