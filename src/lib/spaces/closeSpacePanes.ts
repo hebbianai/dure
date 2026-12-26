@@ -1,3 +1,7 @@
+import { inspectHmuxSessionExact } from "@/lib/hmux/identity/exactHmuxSessionInspection";
+import { getDockview } from "@/lib/workspace/dock/dockRegistry";
+import { useStore } from "@/store";
+import { localShellRuntime, shellHasAgent } from "./paneLayoutOrder";
 import { hmux } from "@/lib/ipc";
 import { asRecord } from "@/lib/payloadGuards";
 import { isTerminalPaneBindingV1 } from "@/lib/terminal/terminalBinding";
@@ -17,7 +21,8 @@ export interface PaneCloseTarget {
 	component?: string;
 	agentId?: string;
 	hidden?: boolean;
-	standalone?: boolean;
+	localShellRuntime?: ReturnType<typeof localShellRuntime>;
+	sourceEpoch?: string;
 	sourceSessionId?: string;
 	sourceWorkspaceId?: string;
 }
@@ -43,15 +48,74 @@ function stillMatches(item: PaneCloseTarget, raw: unknown) {
 	}
 	if (component === "agent" || agentIdFromPaneParameters(params)) return false;
 	if (!isTerminalPaneBindingV1(binding))
-		return !item.standalone && !item.sourceSessionId;
+		return !item.localShellRuntime && !item.sourceSessionId;
+	const runtime = localShellRuntime(component, binding);
+	const claimed =
+		runtime &&
+		shellHasAgent(
+			useStore.getState().agents,
+			binding.sessionId,
+			binding.workspaceId,
+		);
+	// A stale standalone view must never request graceful departure for
+	// a newly registered agent. Wait for the converted panel instead.
+	if (claimed && runtime === "hmux_standalone_v1") return false;
 	return (
 		binding.sessionId === item.sourceSessionId &&
 		binding.workspaceId === item.sourceWorkspaceId &&
-		(!item.standalone ||
-			(component === "terminal" &&
-				binding.runtime === "hmux_standalone_v1" &&
-				binding.source === "local"))
+		(!params?.sessionId || params.sessionId === binding.sessionId) &&
+		(claimed ? undefined : runtime) === item.localShellRuntime &&
+		(binding.runtime !== "hmux_managed_v1" ||
+			binding.stopFence?.terminalEpoch === item.sourceEpoch)
 	);
+}
+
+function currentShell(item: PaneCloseTarget) {
+	const state = useStore.getState();
+	const live = getDockview(item.desktopId);
+	const layout = live ? live.toJSON() : state.layouts[item.desktopId];
+	const raw = asRecord(asRecord(layout)?.panels)?.[item.panelId];
+	return stillMatches(item, raw);
+}
+
+/** Do not remove the last visible handle on a program until the Host has
+ * confirmed its end. A lookup error is not proof of exit. */
+async function endLocalShell(item: PaneCloseTarget) {
+	const {
+		sourceSessionId: sessionId,
+		sourceWorkspaceId: workspaceId,
+		localShellRuntime: runtime,
+	} = item;
+	if (
+		!sessionId ||
+		!workspaceId ||
+		item.kind !== "term" ||
+		item.agentId ||
+		!currentShell(item)
+	)
+		return false;
+	const session = await inspectHmuxSessionExact({ sessionId, workspaceId });
+	if (!currentShell(item)) return false;
+	if (!session) return true;
+	if (item.sourceEpoch && item.sourceEpoch !== session.terminalEpoch)
+		return false;
+	const { sessionClass, terminalEpoch, lifecycle } = session;
+	if (lifecycle === "exited") return true;
+	if (
+		!sessionClass ||
+		(runtime !== "hmux_session_v1" &&
+			sessionClass !==
+				(runtime === "hmux_managed_v1" ? "managed" : "standalone"))
+	)
+		return false;
+	if (lifecycle !== "ready" || !terminalEpoch) return false;
+	await hmux.terminateExact(
+		sessionId,
+		workspaceId,
+		terminalEpoch,
+		sessionClass,
+	);
+	return true;
 }
 
 async function closeView(item: PaneCloseTarget) {
@@ -66,13 +130,10 @@ async function closeView(item: PaneCloseTarget) {
 	)
 		return false;
 
-	// A second request can join an in-flight close. It must not terminate a
-	// session if the coordinator never checked this request's expectation.
-	let verified = false;
-	const receipt = await closePanelById(panelId, desktopId, (raw) => {
-		verified = stillMatches(item, raw);
-		return verified;
-	});
+	if (item.localShellRuntime && !(await endLocalShell(item))) return false;
+	const receipt = await closePanelById(panelId, desktopId, (raw) =>
+		stillMatches(item, raw),
+	);
 	// A hidden floating view may have only its restore record left.
 	if (item.hidden) {
 		if (agentId && useHiddenPanes.getState().hidden[agentId] === hidden)
@@ -81,16 +142,7 @@ async function closeView(item: PaneCloseTarget) {
 			files.clearHidden(panelId);
 		return true;
 	}
-	if (!receipt || !verified) return false;
-	// Only an explicit End terminal owns this extra step. A persisted close
-	// alone never ends a program, and live departure may preserve it too.
-	if (item.standalone && item.sourceSessionId && item.sourceWorkspaceId) {
-		await hmux.terminateStandalone(
-			item.sourceSessionId,
-			item.sourceWorkspaceId,
-		);
-	}
-	return true;
+	return receipt !== null;
 }
 
 export async function closeSpacePanes(items: readonly PaneCloseTarget[]) {

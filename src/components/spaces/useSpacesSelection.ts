@@ -45,7 +45,7 @@ import {
   rowPicksTargets,
   rowPicksWithin,
 } from "@/lib/ui/rowPicks";
-import { paneRemovalLabel } from "@/lib/spaces/spacesRemovalAction";
+import { paneRemovalQuestion } from "@/lib/spaces/spacesRemovalAction";
 import type { SpaceMenuHandlers } from "@/components/spaces/SpacesRows";
 import type { PaneRow as SpaceRow } from "./spacesRowTypes";
 import type { useDiffReviewCapabilities } from "@/components/scm/useDiffReviewCapabilities";
@@ -119,7 +119,7 @@ export function useSpacesSelection({
     let deferred = 0;
     for (const space of spaces) {
       if (!selected.has(space.key)) continue;
-      if (space.standalone) terminals++;
+      if (space.localShellRuntime) terminals++;
       if (space.managedPromotion === "hidden") continue;
       if (space.managedPromotion === "eligible") eligible += 1;
       else deferred += 1;
@@ -209,6 +209,16 @@ export function useSpacesSelection({
     },
     [],
   );
+
+  const runClose = useCallback(async (items: readonly PaneCloseTarget[]) => {
+    const receipt = await closeSpacePanes(items);
+    if (receipt.failed.length > 0) {
+      showErrorToast(
+        t("spaces.actions.closeFailed", { n: receipt.failed.length }),
+      );
+    }
+    setSelected(new Set());
+  }, []);
 
   const menuHandlers = useMemo<SpaceMenuHandlers>(
     () => ({
@@ -342,23 +352,32 @@ export function useSpacesSelection({
           component: space.component,
           agentId: space.agentId,
           hidden: space.hidden,
-          standalone: space.standalone,
+          localShellRuntime: space.localShellRuntime,
+          sourceEpoch: space.sourceEpoch,
           sourceSessionId: space.sourceSessionId,
           sourceWorkspaceId: space.sourceWorkspaceId,
         }));
         if (!items.length) return;
-        const terminals = items.filter((row) => row.standalone).length;
-        const action = paneRemovalLabel(items.length, terminals);
+        const terminals = items.filter((row) => row.localShellRuntime).length;
+        const agents = items.filter(
+          (row) => row.kind === "agent" || row.agentId,
+        ).length;
+        const question = paneRemovalQuestion(items.length, terminals, agents);
+        if (!question) {
+          setCloseConfirm(null);
+          void runClose(items);
+          return;
+        }
         setCloseConfirm({
           anchorKey: key,
           destructive: terminals > 0,
-          question: t("spaces.actions.confirmClose", { action }),
+          question,
           items,
           busy: false,
         });
       },
     }),
-    [addSpace],
+    [addSpace, runClose],
   );
 
   const cancelCloseConfirm = useCallback(() => setCloseConfirm(null), []);
@@ -366,21 +385,11 @@ export function useSpacesSelection({
     if (!closeConfirm || closeConfirm.busy) return;
     setCloseConfirm({ ...closeConfirm, busy: true });
     try {
-      // 부분 실패(다른 pane의 hydration이 pane_changed를 던지는 등)를 삼키면
-      // 확인까지 받은 종료가 조용히 무시된다 — 실패 수를 반드시 알린다.
-      const receipt = await closeSpacePanes(closeConfirm.items);
-      if (receipt.failed.length > 0) {
-        showErrorToast(
-          t("spaces.actions.closeFailed", {
-            n: receipt.failed.length,
-          }),
-        );
-      }
-      setSelected(new Set());
+      await runClose(closeConfirm.items);
     } finally {
       setCloseConfirm(null);
     }
-  }, [closeConfirm]);
+  }, [closeConfirm, runClose]);
 
   return {
     selected,

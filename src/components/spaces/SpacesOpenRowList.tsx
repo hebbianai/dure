@@ -80,7 +80,7 @@ export function SpacesOpenRowList({
 					terminalCount={
 						selected.has(space.key)
 							? selectedTerminals
-							: Number(space.standalone === true)
+							: Number(space.localShellRuntime !== undefined)
 					}
 					canViewDiff={
 						availableStandaloneDiff(space, diffCapabilities) !== undefined

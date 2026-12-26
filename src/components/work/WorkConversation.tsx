@@ -30,6 +30,7 @@ import { StructuredTerminalRecoveryStatus } from "@/components/terminal/structur
 import { TerminalView } from "@/components/terminal/TerminalView";
 import { useWorkChatComposerInputs } from "@/components/work/useWorkChatComposerInputs";
 import { useWorkAgentSignIn } from "@/components/work/useWorkAgentSignIn";
+import { useWorkTurnRecovery } from "@/components/work/useWorkTurnRecovery";
 import { useWorkEndedRecovery } from "@/components/work/useWorkEndedRecovery";
 import { useWorkAgentFileContext } from "@/components/work/useWorkFileMentions";
 import { WorkFirstDraftOnWake, WorkWriteFirst } from "@/components/work/WorkWriteFirst";
@@ -156,7 +157,7 @@ function WorkChatConversation({
 	const session = useAgentChatSession(agent.id, profile);
 	// What the column's composer takes: its cloud, where its files go and
 	// the agent's launch pills. Like a shared conversation, the column runs
-	// no other pane controls: it has no recovery or new conversation, and its
+	// no other pane controls: it has no new conversation, and its
 	// team is the managed list above, so there is no team line.
 	const {
 		cloud,
@@ -177,6 +178,7 @@ function WorkChatConversation({
 	// input alike, so the column offers its Resume and sign-in too. The
 	// account menu belongs to the Agent's pane.
 	const signIn = useWorkAgentSignIn(agent);
+	const recovery = useWorkTurnRecovery(agent);
 	const repair = useAgentRuntimeRepair(agent.id, {
 		canSignIn: signIn !== undefined,
 		canChooseAccount: false,
@@ -198,6 +200,7 @@ function WorkChatConversation({
 			session={session}
 			typography={{ fontSize, lineHeight }}
 			attachmentTarget={attachmentTarget}
+			recovery={recovery}
 			offersModelPicker={launchSelection !== undefined}
 			composerClosed={
 				lostThread || launchSelection?.presentation.switching === true

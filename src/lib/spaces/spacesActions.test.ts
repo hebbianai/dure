@@ -180,10 +180,10 @@ describe("buildSpaceMenu", () => {
 });
 
 describe("pane ownership", () => {
-  it("offers close only on an agent, even with a provider and a diff", () => {
+  it("offers only move and close on an agent, even with a provider and a diff", () => {
     const entries = buildSpaceMenu({ count: 1, isAgent: true, pinned: false, canViewDiff: true, hasProvider: true });
-    expect(entries).toMatchObject([{ label: t("common.closePane"), action: { type: "close" } }]);
-    expect(entries).toHaveLength(1);
+    expect(ids(entries)).toEqual(["move-new", "sep-close", "close"]);
+    expect(entries[entries.length - 1]).toMatchObject({ label: t("common.closePane"), action: { type: "close" } });
   });
   it.each([true, false])("ends only a free terminal (CLI %s)", (cli) => {
     const entries = buildSpaceMenu({ count: 1, terminalCount: 1, hasProvider: cli,

@@ -88,7 +88,8 @@ const SPACE_ROW_VIEW_KEYS: readonly (keyof SpaceRowView)[] = [
   "panelId",
   "focused",
   "pinned",
-  "standalone",
+  "localShellRuntime",
+  "sourceEpoch",
   "component",
   "path",
   "notificationsMuted",
@@ -252,7 +253,7 @@ export const OpenSpaceRow = memo(function OpenSpaceRow({
       mono: !space.projectId && isMonoRowDetail("location"),
     },
     { text: space.branch ?? "", mono: true },
-    { text: space.hostLabel || space.hostId || "" },
+    { text: space.hostId ? space.hostLabel || space.hostId : "" },
   ].filter(({ text }) => text);
   const hasInfoLine =
     infoParts.length > 0 ||

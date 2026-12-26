@@ -29,23 +29,25 @@ export function SpacesRowInfoLine({
 	className?: string;
 }) {
 	if (wrap) {
+		// Each field owns its leading separator. Clip that gutter at the
+		// start of every flex line, including when a field wraps.
 		return (
 			<span
-				data-slot="space-row-info"
-				className={cn(
-					"flex min-w-0 flex-1 flex-wrap gap-x-1 text-meta",
-					className,
-				)}
+				className={cn("min-w-0 flex-1 overflow-hidden text-meta", className)}
 			>
-				{parts.map(({ text, mono }, index) => (
-					<span
-						key={index}
-						className={cn("max-w-full truncate", mono && "font-mono")}
-					>
-						{index > 0 && SEPARATOR}
-						{text}
-					</span>
-				))}
+				<span data-slot="space-row-info" className="-ml-3 flex flex-wrap">
+					{parts.map(({ text, mono }, index) => (
+						<span
+							key={index}
+							className={cn(
+								"relative max-w-full truncate pl-3 before:absolute before:inset-y-0 before:left-0 before:w-3 before:text-center before:font-sans before:content-['·']",
+								mono && "font-mono",
+							)}
+						>
+							{text}
+						</span>
+					))}
+				</span>
 			</span>
 		);
 	}

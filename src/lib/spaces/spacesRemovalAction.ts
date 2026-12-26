@@ -9,3 +9,31 @@ export function paneRemovalLabel(count: number, terminals: number): string {
 	if (!panes) return t("spaces.actions.endTerminals", { n: terminals });
 	return t("spaces.actions.closeMixed", { panes, terminals });
 }
+
+/** A single agent close only dismisses a view. For mixed selections,
+ * describe both lifetimes in the same question. */
+export function paneRemovalQuestion(
+	count: number,
+	terminals: number,
+	agents: number,
+): string | null {
+	if (count === 1 && agents === 1) return null;
+	const panes = count - terminals;
+	const question =
+		terminals === 0
+			? count === 1
+				? t("spaces.actions.confirmClose")
+				: t("spaces.actions.confirmClosePanes", { n: panes })
+			: panes
+				? t("spaces.actions.confirmMixed", { panes, terminals })
+				: terminals === 1
+					? t("spaces.actions.confirmEnd")
+					: t("spaces.actions.confirmEndTerminals", { n: terminals });
+	return [
+		question,
+		terminals > 0 && t("spaces.actions.terminalWarning"),
+		agents > 0 && agents < count && t("spaces.actions.agentsContinue"),
+	]
+		.filter(Boolean)
+		.join(" ");
+}

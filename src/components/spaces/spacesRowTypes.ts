@@ -1,3 +1,4 @@
+import type { TerminalPaneBindingV1 } from "@/lib/terminal/terminalBinding";
 import type { SpaceRow } from "@/components/spaces/useSpaces";
 
 /** useSpaces 행(SpaceRow)의 렌더에 필요한 부분집합 — 필드를 재선언하지 않고
@@ -8,7 +9,8 @@ export type SpaceRowView = {
 	component?: string;
 	path?: string;
 	pinned?: boolean;
-	standalone?: boolean;
+	localShellRuntime?: TerminalPaneBindingV1["runtime"];
+	sourceEpoch?: string;
 	sourceSessionId?: string;
 	sourceWorkspaceId?: string;
 	kind: SpaceRow["kind"] | "tool";

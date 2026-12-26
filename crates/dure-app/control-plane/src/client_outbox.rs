@@ -86,6 +86,11 @@ impl OutboxRuntime {
         &self.read_slots
     }
 
+    #[cfg(test)]
+    pub(crate) fn has_waiting_read(&self) -> bool {
+        !self.held.lock().unwrap().is_empty()
+    }
+
     /// Makes this read the one `client_id` has waiting. A read it already
     /// had is told to answer now: its connection may be gone, and a
     /// computer that reads again must not wait behind it.

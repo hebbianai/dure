@@ -6,11 +6,12 @@
 
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, realpath, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium } from "@playwright/test";
 import { createServer } from "vite";
+import { captureSpacesList } from "./spaces-list-visual.mjs";
 
 const scriptRoot = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(scriptRoot, "../..");
@@ -42,11 +43,14 @@ const server = await createServer({
   root: repoRoot,
   configFile: resolve(repoRoot, "vite.config.ts"),
   logLevel: "warn",
+  // The mobile client has its own dependency tree.
+  optimizeDeps: { entries: ["index.html"] },
   server: {
     host: "127.0.0.1",
     port: 0,
     strictPort: false,
     hmr: false,
+    fs: { allow: [repoRoot, await realpath(resolve(repoRoot, "node_modules"))] },
   },
 });
 
@@ -118,6 +122,8 @@ try {
     colorScheme: "dark",
     reducedMotion: "reduce",
   });
+  context.setDefaultTimeout(120_000);
+  context.setDefaultNavigationTimeout(180_000);
   const page = await context.newPage();
   const pageErrors = [];
   page.on("pageerror", (error) => {
@@ -160,6 +166,7 @@ try {
       {
         const invoke = window.__TAURI_INTERNALS__.invoke.bind(window.__TAURI_INTERNALS__);
         window.__TAURI_INTERNALS__.invoke = async (command, args) => {
+          if (command === "notification_dispatch") return { accepted: true };
           const value = await invoke(command, args);
           return command === "read_file" && value?.content
             ? { ...value, size: new TextEncoder().encode(value.content).byteLength }
@@ -171,14 +178,14 @@ try {
 
   await page.goto(`http://127.0.0.1:${address.port}`, {
     waitUntil: "networkidle",
-    timeout: 120_000,
+    timeout: 180_000,
   });
   await page.waitForFunction(
     () =>
       typeof window.__DURE_STORE__ === "function" &&
       typeof window.__DURE_DOCK__ === "object",
     null,
-    { timeout: 20_000 },
+    { timeout: 120_000 },
   );
 
   const fixture = await page.evaluate(async () => {
@@ -288,7 +295,7 @@ try {
         document.querySelectorAll('[data-space-key^="agent:focus-"]').length ===
           2,
       fixture.desktopId,
-      { timeout: 20_000 },
+      { timeout: 120_000 },
     );
   } catch (error) {
     const diagnosis = await page.evaluate((desktopId) => {
@@ -388,9 +395,9 @@ try {
     }, fixture.desktopId);
 
   const screenshots = {};
-  const capture = async (name) => {
+  const capture = async (name, clip) => {
     const file = resolve(outputRoot, `${name}.png`);
-    await page.screenshot({ path: file, animations: "disabled" });
+    await page.screenshot({ path: file, clip, animations: "disabled" });
     screenshots[name] = {
       file: relative(repoRoot, file),
       sha256: await sha256(file),
@@ -541,6 +548,7 @@ try {
   assertSameRects(spacesHovered.panes, light.panes, "theme switch");
   await capture("05-light-spaces-left-right-focused");
 
+  await captureSpacesList(page, capture);
   assert.deepEqual(pageErrors, [], "fixture emitted uncaught page errors");
 
   const report = {

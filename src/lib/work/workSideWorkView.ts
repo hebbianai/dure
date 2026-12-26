@@ -159,6 +159,8 @@ export type WorkAttentionRoute =
 	 * in-place terminal here (for example a structured Chat agent or an exited
 	 * signed-out agent): reveal the agent's pane where Sign in / recovery lives. */
 	| { readonly kind: "reveal_pane" }
+	/** A failed turn of a Chat agent: its work beside has the whole of it. */
+	| { readonly kind: "show_work" }
 	/** No interactive surface can answer this state: keep the status line
 	 * non-clickable and never open a read-only view. */
 	| { readonly kind: "none" };
@@ -179,12 +181,16 @@ export function resolveWorkAttentionRoute({
 	 * request cards the session holds. `undefined` while not yet read. */
 	pendingChatRequestCount?: number;
 }): WorkAttentionRoute {
-	if (!agent || !isWorkAttentionState(display)) {
+	if (!agent || !(isWorkAttentionState(display) || display === "error")) {
 		return { kind: "none" };
 	}
 	const target = agentSessionWindowTarget(agent);
 	if (!target) {
 		return { kind: "none" };
+	}
+	if (display === "error") {
+		if (target.kind === "chat") return { kind: "show_work" };
+		return { kind: runtime?.lifecycle === "exited" ? "none" : "terminal" };
 	}
 	// Sign-in is never answered by Work's approval/question card. Open the
 	// live terminal in place when this

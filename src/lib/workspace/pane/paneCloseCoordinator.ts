@@ -256,6 +256,9 @@ async function closePersistedPanel(
         desktopId,
         removePanelIdsFromLayout(current, new Set([panelId])),
       );
+    // The other window may have keyboard focus and ignore ordinary saves.
+    // Force it to project this close before it can write back its old grid.
+    publishLayoutPush([desktopId]);
     return { desktopId, mode: "persisted" as const };
   });
 }

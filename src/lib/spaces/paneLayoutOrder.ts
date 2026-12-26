@@ -1,12 +1,55 @@
+import type { Agent } from "@/types";
 import { fileDraftKey, fileTargetFromPane } from "@/lib/files/fileTarget";
 import { asNonEmptyString, asRecord } from "@/lib/payloadGuards";
 import { panelsFromLayout } from "@/lib/workspace/layout/layoutLifecycle";
+import { sessionKindExecutionProfile } from "@/lib/terminal/sessionKindExecutionProfile";
 import { terminalPaneHostId } from "@/lib/terminal/paneHostIdentity";
 import { agentIdFromPane } from "@/lib/workspace/layout/agentPaneParameters";
-import { isTerminalPaneBindingV1 } from "@/lib/terminal/terminalBinding";
+import { isHmuxLocalShellBinding } from "@/lib/hmux/identity/hmuxProviderSessionSource";
+import {
+	isTerminalPaneBindingV1,
+	type TerminalPaneBindingV1,
+} from "@/lib/terminal/terminalBinding";
 
-/** A Dockview panel map is in insertion order. Walk split children and tab
- * views instead, then retain catalog-only entries from partial old layouts. */
+/** A managed shell is a free terminal only in the local shell workspace.
+ * A converted agent can keep that workspace, so require terminal content. */
+export function localShellRuntime(
+	component: string | undefined,
+	binding: TerminalPaneBindingV1 | undefined,
+) {
+	if (component !== "terminal" || binding?.source !== "local") return;
+	if (
+		binding.runtime === "hmux_standalone_v1" ||
+		isHmuxLocalShellBinding(binding, component)
+	)
+		return binding.runtime;
+}
+
+/** The agent registration can arrive before the terminal is replaced in Dockview. */
+export function shellHasAgent(
+	agents: readonly Agent[],
+	sessionId: string | undefined,
+	workspaceId: string | undefined,
+) {
+	return (
+		!!sessionId &&
+		agents.some((agent) => {
+			const binding = agent.runtimeBinding;
+			if (!binding)
+				return (
+					agent.sessionId === sessionId &&
+					sessionKindExecutionProfile(agent.sessionKind)?.transport !== "ssh"
+				);
+			return (
+				binding.source === "local" &&
+				binding.sessionId === sessionId &&
+				binding.workspaceId === workspaceId
+			);
+		})
+	);
+}
+
+/** Follow the split tree and tabs before catalog-only entries in partial layouts. */
 export function orderedPaneSlots(
 	desktopId: string,
 	layout: unknown,
@@ -59,10 +102,11 @@ export function orderedPaneSlots(
 				component === "diff" ? asNonEmptyString(params.agentId) : undefined,
 			hostId: terminalPaneHostId(params),
 			branch: asNonEmptyString(params.branch),
-			standalone:
-				component === "terminal" &&
-				binding?.runtime === "hmux_standalone_v1" &&
-				binding.source === "local",
+			localShellRuntime: localShellRuntime(component, binding),
+			sourceEpoch:
+				binding?.runtime === "hmux_managed_v1"
+					? binding.stopFence?.terminalEpoch
+					: undefined,
 			sessionId: binding?.sessionId,
 			workspaceId: binding?.workspaceId,
 		};

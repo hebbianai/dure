@@ -12,7 +12,7 @@ import {
 } from "@/lib/files/paths";
 import { t } from "@/lib/i18n";
 import { projectIndexFor } from "@/lib/spaces/projectIndex";
-import { orderedPaneSlots, type PaneSlot } from "@/lib/spaces/paneLayoutOrder";
+import { orderedPaneSlots, shellHasAgent, type PaneSlot } from "@/lib/spaces/paneLayoutOrder";
 import { spacesPaneHoverKey } from "@/lib/spaces/spacesPaneHover";
 import { reuseStableRows } from "@/lib/ui/stableRows";
 import { getDockview } from "@/lib/workspace/dock/dockRegistry";
@@ -164,7 +164,10 @@ export function usePaneRows(state: PaneState) {
 				panelId,
 				path,
 				focused: slot?.focused,
-				standalone: slot?.standalone,
+				localShellRuntime: slot?.localShellRuntime && !agentId &&
+					!shellHasAgent(agents, slot.sessionId, slot.workspaceId)
+					? slot.localShellRuntime : undefined,
+				sourceEpoch: slot?.sourceEpoch,
 				sourceSessionId: slot?.sessionId,
 				sourceWorkspaceId: slot?.workspaceId,
 				pinned: isPanePinned(

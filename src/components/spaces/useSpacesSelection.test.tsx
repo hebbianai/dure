@@ -5,7 +5,6 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { MouseEvent } from "react";
 import { useSpacesSelection } from "@/components/spaces/useSpacesSelection";
 import type { SpaceRow } from "@/components/spaces/useSpaces";
-import { t } from "@/lib/i18n";
 import { standaloneDiffKey } from "@/lib/scm/review/diffReviewCapability";
 import { openSessionDiffPanel } from "@/lib/workspace/dock/openScmPanel";
 import type { Agent } from "@/types";
@@ -64,14 +63,20 @@ describe("useSpacesSelection agent removal", () => {
   it("confirms the exact selection and never sends a registered agent to removal", async () => {
     const spaces = [
       { key: "one", panelId: "slot", desktopId: "d1", kind: "agent", agentId: "agent-1" },
-      { key: "two", panelId: "slot", desktopId: "d2", kind: "term", standalone: true },
+      { key: "two", panelId: "slot", desktopId: "d2", kind: "term", localShellRuntime: "hmux_standalone_v1" as const },
     ] as unknown as SpaceRow[];
     const { result } = renderHook(() => useSpacesSelection({
       spaces, selectionOrder: ["one", "two"], diffCapabilities: new Map(), probeDiffCapability: vi.fn(),
     }));
     const click = { metaKey: true, preventDefault: vi.fn() } as unknown as MouseEvent;
-    act(() => result.current.menuHandlers.onClose("one"));
-    expect(result.current.closeConfirm?.question).toContain(t("common.closePane"));
+    mocks.closeSpacePanes.mockResolvedValue({ failed: [] });
+    await act(async () => { result.current.menuHandlers.onClose("one"); });
+    expect(result.current.closeConfirm).toBeNull();
+    expect(mocks.closeSpacePanes).toHaveBeenCalledExactlyOnceWith([expect.objectContaining({ agentId: "agent-1" })]);
+    mocks.closeSpacePanes.mockClear();
+    act(() => result.current.menuHandlers.onClose("two"));
+    expect(result.current.closeConfirm?.question).toContain("되돌릴 수 없");
+    expect(result.current.closeConfirm?.question).not.toContain("에이전트");
     act(() => result.current.cancelCloseConfirm());
     expect(mocks.closeSpacePanes).not.toHaveBeenCalled();
     act(() => {
@@ -79,13 +84,16 @@ describe("useSpacesSelection agent removal", () => {
       result.current.onSpaceClick(click, "two", "d2");
     });
     act(() => result.current.menuHandlers.onClose("one"));
-    expect(result.current.closeConfirm?.question).toContain(t("spaces.actions.closeMixed", { panes: 1, terminals: 1 }));
+    expect(result.current.closeConfirm?.question).toContain("pane 1개");
+    expect(result.current.closeConfirm?.question).toContain("터미널 1개");
+    expect(result.current.closeConfirm?.question).toContain("되돌릴 수 없");
+    expect(result.current.closeConfirm?.question).toContain("에이전트는 계속 실행");
     act(() => result.current.clearSelection());
     mocks.closeSpacePanes.mockResolvedValue({ failed: [] });
     await act(() => result.current.confirmClose());
     expect(mocks.closeSpacePanes).toHaveBeenCalledWith([
       expect.objectContaining({ panelId: "slot", desktopId: "d1", agentId: "agent-1" }),
-      expect.objectContaining({ panelId: "slot", desktopId: "d2", standalone: true }),
+      expect.objectContaining({ panelId: "slot", desktopId: "d2", localShellRuntime: "hmux_standalone_v1" as const }),
     ]);
   });
 

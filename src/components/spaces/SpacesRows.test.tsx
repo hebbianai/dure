@@ -225,18 +225,18 @@ describe("OpenSpaceRow managed promotion", () => {
     expect(useStore.getState().pinnedPanes).toEqual({ [panePinKey(space.desktopId, "browser:main")]: true });
   });
 
-  it("opens the single agent command from the keyboard", async () => {
+  it("opens Move and Close on an agent pane from the keyboard", async () => {
     const actions = handlers();
     render(row(actions, { ...space, kind: "agent", agentId: "a", managedPromotion: "hidden" }));
     fireEvent.keyDown(screen.getByText(space.title), { key: "F10", shiftKey: true });
     const close = await screen.findByRole("menuitem", { name: t("common.closePane") });
-    expect(screen.getAllByRole("menuitem")).toHaveLength(1);
+    expect(screen.getAllByRole("menuitem")).toHaveLength(2);
     fireEvent.click(close);
     expect(actions.onClose).toHaveBeenCalledWith(space.key);
   });
 
   it("keeps the project, branch and host together and wraps at field boundaries", () => {
-    render(row(handlers(), { ...space, projectId: "p", projectName: "Dure", branch: "release", hostLabel: "server" }));
+    render(row(handlers(), { ...space, projectId: "p", projectName: "Dure", branch: "release", hostId: "remote", hostLabel: "server" }));
     expect(screen.getByText("Dure").parentElement?.classList.contains("flex-wrap")).toBe(true);
     expect(screen.getByText(/release/).classList.contains("font-mono")).toBe(true);
     expect(screen.getByText(/server/)).toBeTruthy();
@@ -246,7 +246,7 @@ describe("OpenSpaceRow managed promotion", () => {
     const title = "A pane with a name too long to fit in the sidebar";
     const branch = "refs/heads/feature/long-name";
     const hostLabel = "remote-development-machine";
-    render(row(handlers(), { ...space, title, branch, hostLabel }));
+    render(row(handlers(), { ...space, title, branch, hostId: "remote", hostLabel }));
     const target = screen.getByText(title).closest("button")!;
     vi.useFakeTimers();
     try {
@@ -258,6 +258,13 @@ describe("OpenSpaceRow managed promotion", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("omits the local computer and keeps separators outside wrapped fields", () => {
+    render(row(handlers(), { ...space, branch: "review" }));
+    const line = document.querySelector("[data-slot=space-row-info]")!;
+    expect([...line.children].map(field => field.textContent)).toEqual(["/repo", "review"]);
+    expect(line.lastElementChild?.classList.contains("font-mono")).toBe(true);
   });
 
   it("hides an ineligible shield until the row is hovered, keeping its slot", () => {
@@ -420,7 +427,7 @@ describe("OpenSpaceRow managed promotion", () => {
     );
   });
 
-  it("opens a move submenu listing target desktops and routes the move", async () => {
+  it.each(["terminal", "agent"])("opens a move submenu and routes the %s pane to the chosen desktop", async kind => {
     const prevDesktops = useStore.getState().desktops;
     useStore.setState({
       desktops: [
@@ -430,8 +437,10 @@ describe("OpenSpaceRow managed promotion", () => {
     } as never);
     try {
       const menuHandlers = handlers();
-      const { container } = render(row(menuHandlers));
-      fireEvent.contextMenu(
+      const { container } = render(row(menuHandlers, kind === "agent"
+        ? { ...space, kind: "agent", agentId: "a", managedPromotion: "hidden" } : space));
+      if (kind === "agent") fireEvent.keyDown(screen.getByText(space.title), { key: "F10", shiftKey: true });
+      else fireEvent.contextMenu(
         container.querySelector(`[data-space-key="${space.key}"]`) as Element,
       );
       const subTrigger = await screen.findByRole("menuitem", {
@@ -439,7 +448,9 @@ describe("OpenSpaceRow managed promotion", () => {
       });
       subTrigger.focus();
       fireEvent.keyDown(subTrigger, { key: "ArrowRight" });
-      fireEvent.click(await screen.findByRole("menuitem", { name: "Two" }));
+      const destination = await screen.findByRole("menuitem", { name: "Two" });
+      if (kind === "agent") fireEvent.keyDown(destination, { key: "Enter" });
+      else fireEvent.click(destination);
       await waitFor(() =>
         expect(menuHandlers.onMoveToDesktop).toHaveBeenCalledWith(
           space.key,

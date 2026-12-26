@@ -94,7 +94,9 @@ export function buildSpaceMenu(context: SpaceMenuContext): SpaceMenuEntry[] {
     variant: ends ? "destructive" : undefined,
     action: { type: "close" },
   };
-  if (context.count === 1 && context.isAgent) return [close];
+  const move = moveEntry(context);
+  if (context.count === 1 && context.isAgent)
+    return [move, { kind: "separator", id: "sep-close" }, close];
   const entries: SpaceMenuEntry[] =
     context.count > 1
       ? [
@@ -154,44 +156,7 @@ export function buildSpaceMenu(context: SpaceMenuContext): SpaceMenuEntry[] {
     });
     entries.push({ kind: "separator", id: "sep-diff" });
   }
-  // 이동 대상 판정은 메뉴가 소유한다: popout은 원본의 위성이라 이동 대상이
-  // 아니고, 현재 데스크탑으로의 "이동"은 무의미하다. 대상이 있으면 드래그와
-  // 같은 의미의 서브메뉴, 없으면 기존 평면 '새 데스크탑으로 이동'.
-  const moveTargets = (context.desktops ?? []).filter(
-    (desktop) =>
-      desktop.kind !== "popout" && desktop.id !== context.currentDesktopId,
-  );
-  if (moveTargets.length > 0) {
-    entries.push({
-      kind: "submenu",
-      id: "move",
-      label: t("spaces.desktop.moveToDesktop"),
-      entries: [
-        ...moveTargets.map(
-          (desktop): SpaceMenuEntry => ({
-            kind: "item",
-            id: `move-to:${desktop.id}`,
-            label: desktop.name,
-            action: { type: "move-to-desktop", desktopId: desktop.id },
-          }),
-        ),
-        { kind: "separator", id: "sep-move-new" },
-        {
-          kind: "item",
-          id: "move-new",
-          label: t("common.newDesktop"),
-          action: { type: "move-to-new-desktop" },
-        },
-      ],
-    });
-  } else {
-    entries.push({
-      kind: "item",
-      id: "move-new",
-      label: t("spaces.desktop.moveToNew"),
-      action: { type: "move-to-new-desktop" },
-    });
-  }
+  entries.push(move);
   // 계정 전환 — 시안의 가운데 절. 계정이 둘 이상일 때만 의미가 있다
   // (하나뿐이면 고를 게 없다). 잔량 %는 시안에 있지만 아직 데이터가 없다:
   // usage_recent는 프로바이더 단위 집계라 계정별로 쪼갤 수 없다.
@@ -216,4 +181,42 @@ export function buildSpaceMenu(context: SpaceMenuContext): SpaceMenuEntry[] {
   entries.push({ kind: "separator", id: "sep-close" });
   entries.push(close);
   return entries;
+}
+
+function moveEntry(context: SpaceMenuContext): SpaceMenuEntry {
+  const moveTargets = (context.desktops ?? []).filter(
+    (desktop) =>
+      desktop.kind !== "popout" && desktop.id !== context.currentDesktopId,
+  );
+  if (moveTargets.length > 0) {
+    return {
+      kind: "submenu",
+      id: "move",
+      label: t("spaces.desktop.moveToDesktop"),
+      entries: [
+        ...moveTargets.map(
+          (desktop): SpaceMenuEntry => ({
+            kind: "item",
+            id: `move-to:${desktop.id}`,
+            label: desktop.name,
+            action: { type: "move-to-desktop", desktopId: desktop.id },
+          }),
+        ),
+        { kind: "separator", id: "sep-move-new" },
+        {
+          kind: "item",
+          id: "move-new",
+          label: t("common.newDesktop"),
+          action: { type: "move-to-new-desktop" },
+        },
+      ],
+    };
+  } else {
+    return {
+      kind: "item",
+      id: "move-new",
+      label: t("spaces.desktop.moveToNew"),
+      action: { type: "move-to-new-desktop" },
+    };
+  }
 }
