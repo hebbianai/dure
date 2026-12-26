@@ -130,6 +130,28 @@ fn may_wait(
         && *permission_mode == source.permission_mode
 }
 
+/// Whether prompts its Agent scheduled for later hold this change's move
+/// into Chat: the move of a change that ends no work and may wait. A request
+/// that asked to wait and may not is the request it would be without the
+/// wait, here as everywhere.
+pub(super) fn scheduled_prompts_hold_the_move(
+    never_ends_work: bool,
+    source: &AgentRuntimeSelectionV1,
+    target_interaction_profile: AgentInteractionProfileV1,
+    moves_provider: bool,
+    permission_mode: &ProviderPermissionModeV1,
+) -> bool {
+    never_ends_work
+        && target_interaction_profile != source.interaction_profile
+        && target_interaction_profile == AgentInteractionProfileV1::StructuredProtocol
+        && may_wait(
+            source,
+            target_interaction_profile,
+            moves_provider,
+            permission_mode,
+        )
+}
+
 /// Whether the busy refusal `refusal` leaves this request's change waiting
 /// instead of refusing it.
 pub(super) fn waits_for(
@@ -228,7 +250,9 @@ struct AskedV1 {
 }
 
 /// The answer to a request whose change waits. It is sent only to a request
-/// that carried `atRest`, and has no receipt: nothing changed yet.
+/// that carried `atRest`, and has no receipt: it says what was asked to
+/// wait. What its Agent runs on since is in its projection, also where the
+/// terminal took part of the change at once.
 fn waiting(change: &AgentRuntimeAtRestChangeV1, reason_code: &str) -> serde_json::Value {
     serde_json::json!({
         "schemaVersion": AGENT_RUNTIME_TRANSITION_SCHEMA_VERSION_V1,
@@ -641,12 +665,13 @@ async fn look_locked(
     };
     let in_terminal = without_the_move(&source, &change, &body);
     let mut tried = request(state, &change, body).await;
-    // Work its turn left can hold the move into Chat where a terminal's
-    // change goes ahead: over prompts scheduled for later, or at its
-    // account's limit. They hold the move, and only the move: what else the
-    // change chose is applied in the terminal, under the same identity, since
-    // the refused request left nothing under it. The row stays as it is, and
-    // the next try finds only the move left.
+    // Prompts scheduled for later hold the move into Chat where a terminal's
+    // change goes ahead, also at its account's limit. They hold the move,
+    // and only the move: what else the change chose is asked for in the
+    // terminal, under the same identity, since the refused request left
+    // nothing under it. Where a shell or a subagent still runs that request
+    // is refused too, and the whole change waits. Its commit takes what it
+    // applied out of the row, so the next try finds only the move left.
     let holds_the_move = matches!(&tried, Err(refusal)
         if refusal.code == SOURCE_BUSY_CODE
             && refusal_reason(refusal) == AgentBusyReason::BackgroundWork.code());

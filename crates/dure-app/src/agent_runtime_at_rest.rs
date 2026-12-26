@@ -132,8 +132,9 @@ pub struct AgentRuntimeAtRestChangeV1 {
     /// a request replaces or removes it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cause: Option<String>,
-    /// How many tries ended in a journal that did not commit. Each try has
-    /// its own request identity ([`Self::try_identity`]).
+    /// How many tries are over: each ended in a journal that did not
+    /// commit, or in one that applied all but the move into Chat. Each try
+    /// has its own request identity ([`Self::try_identity`]).
     #[serde(default, skip_serializing_if = "no_tries")]
     pub tries: u32,
 }
@@ -257,8 +258,9 @@ pub enum AgentRuntimeAtRestEndKindV1 {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AgentRuntimeAtRestEndV1 {
-    /// The waiting change the commit removes in its own transaction: the one
-    /// that applies, or the one a newer request replaces.
+    /// The waiting change the commit settles in its own transaction: the
+    /// one that applies, or the one a newer request replaces. Its row goes,
+    /// unless the commit left its move into Chat to wait on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub change_id: Option<String>,
     pub kind: AgentRuntimeAtRestEndKindV1,
@@ -381,8 +383,9 @@ pub trait AgentRuntimeAtRestStore: Send + Sync {
         change_id: &'a str,
     ) -> DomainStoreFuture<'a, bool>;
 
-    /// A try of `change_id` ended in a journal that did not commit: the next
-    /// one takes a new identity.
+    /// A try of `change_id` is over, in a journal that did not commit or
+    /// one that left its move into Chat to wait on: the next one takes a new
+    /// identity.
     fn count_agent_runtime_at_rest_try<'a>(
         &'a self,
         agent_id: &'a AgentIdV1,

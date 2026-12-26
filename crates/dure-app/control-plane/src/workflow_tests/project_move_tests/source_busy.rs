@@ -387,7 +387,7 @@ async fn at_the_limit_a_switch_goes_at_once_and_a_restart_waits_only_for_work_be
 
 /// This host's latest reading of the source's login, as the app's usage
 /// check records it: weekly `windows` that reset in an hour.
-fn read_login(state: &ServiceState, windows: &[(&str, Option<&str>, f64)]) {
+pub(super) fn read_login(state: &ServiceState, windows: &[(&str, Option<&str>, f64)]) {
     read_login_of(state, "move-account", 3_600, windows);
 }
 
@@ -871,6 +871,18 @@ pub(super) fn record_cron_job(root: &std::path::Path, job: &str) {
                 "durable": false, "nextFireAt": now + 60_000}}),
     ];
     append_records(root, &lines);
+}
+
+/// Claude's own record that the conversation removed the cron job `job`.
+pub(super) fn record_cron_delete(root: &std::path::Path, job: &str) {
+    let at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    append_records(
+        root,
+        &[json!({"type": "assistant", "timestamp": at, "message": {
+            "id": format!("message-delete-{job}"), "role": "assistant", "content": [{
+                "type": "tool_use", "id": format!("tool-delete-{job}"), "name": "CronDelete",
+                "input": {"id": job}}]}})],
+    );
 }
 
 /// Claude's own record of a `ScheduleWakeup` call, as Claude Code (2.1.353)

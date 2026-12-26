@@ -443,10 +443,10 @@ pub(super) async fn load_or_admit_with_activation(
             source_already_stopped || activation.defers_target(),
         )?;
 
-        // Only into a terminal session, whose launch can tell it that they
-        // ended. A Chat can't be told, so a move into Chat waits for them,
-        // and what its row holds besides goes ahead in the terminal
-        // (`at_rest::look_locked`).
+        // Only into a terminal session, whose first prompt says what became
+        // of them (`successor_prompt`). A Chat is told nothing, so a move
+        // into Chat waits for them, and what its row holds besides goes
+        // ahead in the terminal (`at_rest::look_locked`).
         let may_end_scheduled_prompts = body.source_stop_policy
             == AgentRuntimeSourceStopPolicyV1::Preserve
             && activation.may_end_scheduled_prompts()
@@ -628,26 +628,33 @@ pub(super) async fn load_or_admit_with_activation(
                 }
                 // A move into Chat that waits for rest ends no prompt its
                 // Agent scheduled for later either, nor a wakeup it set
-                // (#3902). Its Host holds the move while those are all that
-                // is pending, and can't say after a turn that settled on an
-                // error or stopped at its account's limit: there the records
-                // do. The move then waits, and the account goes at once in
-                // the terminal, as without the move. A person's change that
-                // asks for no wait goes into Chat as before.
+                // (#3902). Its Host holds the move while it shows that those
+                // are all that is pending, which it does only after a turn
+                // that ended normally: not after one that settled on an
+                // error or stopped at its account's limit, nor in a session
+                // that just resumed its conversation, as the one this very
+                // change started for its terminal. There the records name
+                // them. The move then waits, and what else the change chose
+                // goes ahead in the terminal, at a limit at once, as without
+                // the move. A person's change that asks for no wait goes
+                // into Chat as before, and so does one that may not wait.
                 if busy.is_none()
-                    && at_rest.never_ends_work()
-                    && body.target_interaction_profile
-                        == AgentInteractionProfileV1::StructuredProtocol
-                    && (goes_at_limit || inspection.is_settled_on_error())
                     && !inspection.is_exited_exact()
-                {
-                    busy = recorded_scheduled_work(
-                        state,
+                    && at_rest::scheduled_prompts_hold_the_move(
+                        at_rest.never_ends_work(),
                         &source,
-                        &inspection,
-                        provider_conversation_ref.as_option(),
+                        body.target_interaction_profile,
+                        target_provider.is_some(),
+                        &effective_permission,
                     )
-                    .await;
+                {
+                    let conversation = provider_conversation_ref.as_option();
+                    busy = if inspection.only_scheduled_work() == Some(true) {
+                        // Its login's reading named the limit, not its Host.
+                        Some(source_busy_refusal(state, &source, &inspection, conversation).await)
+                    } else {
+                        recorded_scheduled_work(state, &source, &inspection, conversation).await
+                    };
                 }
                 if let Some(refusal) = busy {
                     if replacing.is_some()

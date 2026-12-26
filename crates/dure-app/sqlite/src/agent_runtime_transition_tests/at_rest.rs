@@ -435,22 +435,32 @@ async fn commit_in_a_terminal(store: &SqliteDomainStore, plan: &AgentRuntimeTran
 
 /// Prompts an Agent scheduled for later hold its move into Chat, and only
 /// the move: the change applies what else it chose in the terminal, and
-/// that commit leaves the row for the move. The commit that makes the move
-/// removes the row. So does a person's change, wherever it takes the Agent.
+/// that commit leaves the row for the move alone. What the Agent runs on
+/// since no longer waits, so a change the backend makes later is not undone
+/// at the next rest. A successor that took the Agent elsewhere under the
+/// same mark takes from the row only what the Agent then runs on. The
+/// commit that makes the move removes the row. So does a person's change,
+/// wherever it takes the Agent.
 #[tokio::test]
 async fn a_commit_in_the_terminal_keeps_the_row_for_the_move_into_chat_it_did_not_make() {
     use AgentInteractionProfileV1::{NativeCli, StructuredProtocol};
     use AgentRuntimeAtRestEndKindV1::{Applies, Asked, Immediate};
-    for (kind, target, kept) in [
-        (Applies, NativeCli, true),
-        (Applies, StructuredProtocol, false),
-        (Asked, NativeCli, false),
-        (Immediate, NativeCli, false),
+    for (kind, target, takes_what_it_chose, kept) in [
+        (Applies, NativeCli, true, true),
+        (Applies, NativeCli, false, true),
+        (Applies, StructuredProtocol, true, false),
+        (Asked, NativeCli, true, false),
+        (Immediate, NativeCli, true, false),
     ] {
         let root = TempDir::new().unwrap();
         let store = store_keeping(&root, "first").await;
         let mut moves = put("moves", Some(&change("first")));
         moves.change.choice.interaction_profile = Some(StructuredProtocol);
+        if takes_what_it_chose {
+            moves.change.choice.account = Some(AgentRuntimeAtRestPickV1 {
+                id: Some("account-b".into()),
+            });
+        }
         store
             .put_agent_runtime_at_rest_change(&moves)
             .await
@@ -463,6 +473,9 @@ async fn a_commit_in_the_terminal_keeps_the_row_for_the_move_into_chat_it_did_no
                 reference_id: "account-b".into(),
                 credential_generation: Some("credential-b-1".into()),
             };
+            if takes_what_it_chose {
+                plan.target_launch_selection = Some(moves.change.choice.launch_over(&plan.source));
+            }
         }
         store
             .admit_agent_runtime_transition_ending_at_rest(&plan, &ends("moves", kind))
@@ -473,10 +486,26 @@ async fn a_commit_in_the_terminal_keeps_the_row_for_the_move_into_chat_it_did_no
         } else {
             commit(&store, &plan).await;
         }
+        let left = kept.then(|| AgentRuntimeAtRestChangeV1 {
+            choice: if takes_what_it_chose {
+                AgentRuntimeAtRestChoiceV1 {
+                    interaction_profile: Some(StructuredProtocol),
+                    ..Default::default()
+                }
+            } else {
+                // On another account and no model of its choice: only the
+                // default effort it chose is what the Agent runs on.
+                AgentRuntimeAtRestChoiceV1 {
+                    effort: None,
+                    ..moves.change.choice.clone()
+                }
+            },
+            ..moves.change.clone()
+        });
         assert_eq!(
             held(&store).await,
-            kept.then(|| moves.change.clone()),
-            "{kind:?} into {target:?}"
+            left,
+            "{kind:?} into {target:?}, takes what it chose: {takes_what_it_chose}"
         );
     }
 }
@@ -545,7 +574,12 @@ async fn an_ended_change_outlives_its_own_way_back_but_not_a_persons_change() {
             .await
             .unwrap();
         commit(&store, &plan).await;
-        assert_eq!(held(&store).await.is_some(), stays, "{kind:?}");
+        // It keeps what it chose, to be read with its cause.
+        assert_eq!(
+            held(&store).await.map(|ended| (ended.choice, ended.cause)),
+            stays.then(|| (first.choice.clone(), Some("launch_failed".into()))),
+            "{kind:?}"
+        );
     }
 }
 

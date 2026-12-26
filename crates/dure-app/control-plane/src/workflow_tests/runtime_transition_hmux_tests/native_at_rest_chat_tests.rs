@@ -203,9 +203,13 @@ async fn prompts_scheduled_for_later_hold_the_move_into_chat_and_only_the_move()
         (kept.change_id.as_str(), kept.cause.as_deref()),
         (change_id, None)
     );
+    // What it applied no longer waits: the row holds the move alone.
     assert_eq!(
-        kept.choice.interaction_profile,
-        Some(AgentInteractionProfileV1::StructuredProtocol)
+        kept.choice,
+        dure_app::AgentRuntimeAtRestChoiceV1 {
+            interaction_profile: Some(AgentInteractionProfileV1::StructuredProtocol),
+            ..Default::default()
+        }
     );
     let current = projection(&state, &agent_id).await;
     assert_eq!(current["state"], "stable", "{current}");

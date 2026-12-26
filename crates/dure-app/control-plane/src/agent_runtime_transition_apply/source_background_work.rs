@@ -175,10 +175,12 @@ pub(super) async fn recorded_running_work(
 
 /// The busy refusal of a move into Chat that waits for its Agent's rest
 /// (#3902), when the records of the account `source` runs on name prompts
-/// its conversation scheduled for later, or a wakeup it set. A Chat can't be
-/// told that they ended, as a terminal's launch is, and its Host says nothing
-/// of them after a turn that settled on an error, its account's limit
-/// included. Records that can't be read hold nothing.
+/// its conversation scheduled for later, or a wakeup it set. A Chat is not
+/// told what became of them, as a terminal session's first prompt is, and
+/// the Host shows them only after a turn that ended normally
+/// (`refuse_recorded_work`). Earlier processes' jobs count, and what the
+/// session left running is named beside them: at a limit nothing else asked
+/// for that. Records that can't be read hold nothing.
 pub(super) async fn recorded_scheduled_work(
     state: &ServiceState,
     source: &AgentRuntimeSelectionV1,
@@ -187,8 +189,16 @@ pub(super) async fn recorded_scheduled_work(
 ) -> Option<crate::BackendDispatchError> {
     let conversation = claude_conversation(inspection, bound_conversation)?.to_owned();
     let now_unix_ms = crate::now_ms().ok().and_then(|now| u64::try_from(now).ok());
+    let since = inspection.created_unix_ms();
     let work = read_records(state, source, move |projects| {
-        recorded_work_in_projects(projects, &conversation, None, now_unix_ms)
+        let mut work = recorded_work_in_projects(projects, &conversation, None, now_unix_ms)?;
+        if let Some(beside) =
+            since.and_then(|since| running_work_in_projects(projects, &conversation, since))
+        {
+            work.running = beside.running;
+            work.scheduled_only = Some(false);
+        }
+        Some(work)
     })
     .await?;
     Some(source_busy(AgentBusyReason::BackgroundWork, Some(&work)))
