@@ -483,6 +483,22 @@ function backendErrorReport(action, error, profile, startedAt, limits) {
   );
 }
 
+const reportCapabilitiesManifest = new WeakMap();
+
+/** Returns the Hmux capabilities manifest read while collecting `report`, if any. */
+export function capabilitiesManifestOf(report) {
+  return report && typeof report === "object" ? reportCapabilitiesManifest.get(report) : undefined;
+}
+
+/** Propagates a cached Hmux capabilities manifest onto a derived report object. */
+export function preserveCapabilitiesManifest(source, derived) {
+  const manifest = capabilitiesManifestOf(source);
+  if (manifest !== undefined && derived && typeof derived === "object") {
+    reportCapabilitiesManifest.set(derived, manifest);
+  }
+  return derived;
+}
+
 export async function collectSessionQuery({
   action,
   hmuxCommand = "hmux",
@@ -497,6 +513,8 @@ export async function collectSessionQuery({
   backend = null,
   execute = runBoundedCommand,
   requestBackend = performBackendProfileRequest,
+  hmuxCapabilitiesCache,
+  skipProbeIdentities,
   signal,
 } = {}) {
   const invalid = sessionQueryTimingError(action, deadlineMs, probeBudgetMs);
@@ -536,6 +554,7 @@ export async function collectSessionQuery({
   let bindingSource = "local";
   let bindingHostId = "local";
   let probeProjections = [];
+  let capabilitiesManifest;
   if (backend) {
     const profile = backend.profile;
     if (backend.error || !profile) {
@@ -610,32 +629,40 @@ export async function collectSessionQuery({
           )).slice(0, MAX_SESSION_QUERY_ITEMS)
         : [];
     if (action === "list") {
-      const capability = await execute(
-        [hmuxCommand, "capabilities", "--json"],
-        {
-          timeoutMs: deadline,
-          maxCaptureBytes: HMUX_CAPABILITY_OUTPUT_BYTES,
-          signal,
-        },
-      );
-      const capabilityObservedAtMs = Date.now();
-      const capabilityDurationMs = Math.max(
-        0,
-        capabilityObservedAtMs - startedAt,
-      );
-      if (capability.kind !== "success") {
-        return errorReport(
-          action,
-          commandErrorCode(capability),
-          capabilityObservedAtMs,
-          capabilityDurationMs,
-          limits,
+      let manifest = hmuxCapabilitiesCache?.get(hmuxCommand);
+      let capabilityObservedAtMs = Date.now();
+      let capabilityDurationMs = 0;
+      if (manifest === undefined) {
+        const capability = await execute(
+          [hmuxCommand, "capabilities", "--json"],
+          {
+            timeoutMs: deadline,
+            maxCaptureBytes: HMUX_CAPABILITY_OUTPUT_BYTES,
+            signal,
+          },
         );
+        capabilityObservedAtMs = Date.now();
+        capabilityDurationMs = Math.max(
+          0,
+          capabilityObservedAtMs - startedAt,
+        );
+        if (capability.kind !== "success") {
+          return errorReport(
+            action,
+            commandErrorCode(capability),
+            capabilityObservedAtMs,
+            capabilityDurationMs,
+            limits,
+          );
+        }
+        try {
+          manifest = JSON.parse(capability.stdout || "");
+        } catch {}
+        if (manifest !== undefined && hmuxCapabilitiesCache) {
+          hmuxCapabilitiesCache.set(hmuxCommand, manifest);
+        }
       }
-      let manifest;
-      try {
-        manifest = JSON.parse(capability.stdout || "");
-      } catch {}
+      capabilitiesManifest = manifest;
       if (
         !supportsHmuxCapability(
           manifest,
@@ -728,10 +755,17 @@ export async function collectSessionQuery({
         parsed = { error: "hmux_session_payload_invalid" };
       } else {
         const selected = prioritized.slice(0, MAX_SESSION_QUERY_ITEMS);
-        const targets = selected.map((session) => ({
-          sessionId: session.session_id,
-          workspaceId: session.workspace_id,
-        }));
+        const toProbeIndices = [];
+        const targets = [];
+        for (let index = 0; index < selected.length; index += 1) {
+          const session = selected[index];
+          if (skipProbeIdentities?.has(sessionIdentity(session))) continue;
+          toProbeIndices.push(index);
+          targets.push({
+            sessionId: session.session_id,
+            workspaceId: session.workspace_id,
+          });
+        }
         const remainingMs = Math.max(0, deadline - durationMs);
         const probeWindowMs = Math.min(
           probeBudget,
@@ -763,12 +797,15 @@ export async function collectSessionQuery({
             if (!receipts) {
               parsed = { ...parsed, sessions: prioritized };
             } else {
+              const applied = [...selected];
+              for (let i = 0; i < toProbeIndices.length; i += 1) {
+                const slot = toProbeIndices[i];
+                applied[slot] = applyProbeReceipt(applied[slot], receipts[i]);
+              }
               parsed = {
                 ...parsed,
                 sessions: [
-                  ...selected.map((session, index) =>
-                    applyProbeReceipt(session, receipts[index]),
-                  ),
+                  ...applied,
                   ...prioritized.slice(MAX_SESSION_QUERY_ITEMS),
                 ],
               };
@@ -894,6 +931,9 @@ export async function collectSessionQuery({
       backend?.profile ? { profileId: backend.profile.id } : {},
       source.kind,
     );
+  }
+  if (capabilitiesManifest !== undefined) {
+    reportCapabilitiesManifest.set(report, capabilitiesManifest);
   }
   return report;
 }

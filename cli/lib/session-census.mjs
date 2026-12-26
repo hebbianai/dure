@@ -1,4 +1,10 @@
-import { collectSessionQuery, isUnprobed, sessionIdentity } from "./session-query.mjs";
+import {
+  capabilitiesManifestOf,
+  collectSessionQuery,
+  isUnprobed,
+  preserveCapabilitiesManifest,
+  sessionIdentity,
+} from "./session-query.mjs";
 
 // Listings over the whole session census, not only its first bounded page.
 
@@ -13,25 +19,42 @@ const isAlive = (session) => session.liveness.state === "alive";
  * `observationComplete` says every row read was probed. */
 async function readSessionCensus(options, first, collect) {
   const rows = new Map();
+  const probed = new Set();
   const add = (page) => {
     for (const session of page.sessions) {
       const identity = sessionIdentity(session);
-      if (!rows.has(identity)) rows.set(identity, session);
+      if (!rows.has(identity)) {
+        rows.set(identity, session);
+      } else if (isUnprobed(rows.get(identity)) && !isUnprobed(session)) {
+        rows.set(identity, session);
+      }
+      if (!isUnprobed(session)) probed.add(identity);
     }
   };
   add(first);
-  let observationComplete = first.observationComplete;
+  const hmuxCapabilitiesCache = new Map();
+  const firstManifest = capabilitiesManifestOf(first);
+  if (firstManifest !== undefined) {
+    hmuxCapabilitiesCache.set(options.hmuxCommand ?? "hmux", firstManifest);
+  }
   let cursor = first.inventoryComplete ? null : "start";
   let last = first;
   for (let pages = 0; cursor && pages < MAX_CENSUS_PAGES; pages += 1) {
-    const page = await collect({ ...options, action: "list", cursor });
+    const page = await collect({
+      ...options,
+      action: "list",
+      cursor,
+      hmuxCapabilitiesCache,
+      skipProbeIdentities: probed,
+    });
     if (page.kind !== "dure.sessions.list") break;
     add(page);
-    observationComplete &&= page.observationComplete;
     last = page;
     cursor = page.pagination?.nextCursor ?? null;
   }
-  return { sessions: [...rows.values()], complete: cursor === null, observationComplete, last, cursor };
+  const sessions = [...rows.values()];
+  const observationComplete = !sessions.some(isUnprobed);
+  return { sessions, complete: cursor === null, observationComplete, last, cursor };
 }
 
 /** No live Session is left out of `listed`: the census was read to its end and
@@ -56,7 +79,7 @@ export async function collectFilteredSessionQuery(options, keep, collect = colle
   const census = await readSessionCensus(options, first, collect);
   const omittedCount = census.complete ? 0 : Math.max(1, census.last.truncation.omittedCount);
   const sessions = census.sessions.filter(keep);
-  return {
+  return preserveCapabilitiesManifest(first, {
     ...first,
     inventoryComplete: census.complete,
     observationComplete: census.observationComplete,
@@ -68,7 +91,7 @@ export async function collectFilteredSessionQuery(options, keep, collect = colle
       ? {}
       : { pagination: { nextCursor: census.cursor, consistency: "live" } }),
     sessions,
-  };
+  });
 }
 
 export function collectAliveSessionQuery(options, collect = collectSessionQuery) {
@@ -94,7 +117,7 @@ export async function collectLiveFirstSessionQuery(options, collect = collectSes
     : first.sessions.length + first.truncation.omittedCount;
   const omittedCount = Math.max(census.complete ? 0 : 1, total - sessions.length);
   const observationComplete = !sessions.some(isUnprobed);
-  return {
+  return preserveCapabilitiesManifest(first, {
     ...first,
     inventoryComplete: omittedCount === 0,
     observationComplete,
@@ -103,5 +126,5 @@ export async function collectLiveFirstSessionQuery(options, collect = collectSes
     durationMs: first.durationMs + Math.max(0, Date.now() - startedAt),
     truncation: { items: omittedCount > 0, omittedCount },
     sessions,
-  };
+  });
 }
