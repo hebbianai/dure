@@ -7,6 +7,7 @@ use crate::session::{
 };
 use russh::keys::{HashAlg, PublicKey, PublicKeyOrCertificate};
 use std::io;
+use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -178,24 +179,31 @@ fn observe_blocking(
         })?
 }
 
-/// A TCP connection to `endpoint`. Its addresses are tried in their order, and
-/// each has its share of [`DIAL_LIMIT`], so a failure is that of them all.
-async fn dial(endpoint: &SshEndpoint) -> io::Result<TcpStream> {
+/// A TCP connection to `endpoint`, at the first of its addresses that takes one.
+async fn dial(endpoint: &SshEndpoint) -> Result<TcpStream, (io::Error, ServerConnection)> {
     let place = (endpoint.host.as_str(), endpoint.port);
-    let addresses: Vec<_> = lookup_host(place).await?.collect();
+    match lookup_host(place).await {
+        Ok(addresses) => dial_each(&addresses.collect::<Vec<_>>()).await,
+        Err(error) => Err((error, ServerConnection::NeverStood)),
+    }
+}
+
+/// Tries `addresses` in their order, each with its share of [`DIAL_LIMIT`]. A
+/// failure is that of them all, and one that may have reached the server counts
+/// whatever the others say.
+async fn dial_each(addresses: &[SocketAddr]) -> Result<TcpStream, (io::Error, ServerConnection)> {
     let share = DIAL_LIMIT.div_f64(addresses.len().clamp(1, 4) as f64);
     let mut failed = io::Error::new(io::ErrorKind::NotFound, "it has no address");
+    let mut never_stood = true;
     for address in addresses {
         match timeout(share, TcpStream::connect(address)).await {
             Ok(Ok(stream)) => return Ok(stream),
             Ok(Err(error)) => failed = error,
             Err(_) => failed = io::Error::new(io::ErrorKind::TimedOut, "it did not answer in time"),
         }
-        if may_have_stood(&failed) {
-            break;
-        }
+        never_stood &= !may_have_stood(&failed);
     }
-    Err(failed)
+    Err((failed, ServerConnection::unless(never_stood)))
 }
 
 /// Whether a dial that failed with `error` may have reached its server: one
@@ -234,8 +242,7 @@ async fn observe(
         }
         _ => match dial(endpoint).await {
             Ok(stream) => russh::client::connect_stream(client, stream, observer).await,
-            Err(error) => {
-                let connection = ServerConnection::unless(!may_have_stood(&error));
+            Err((error, connection)) => {
                 let detail = error.to_string();
                 let error = SshTransportError::Connect { target, detail };
                 return Err(UnreadHostKey { error, connection });
@@ -266,6 +273,24 @@ async fn observe(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn every_address_of_a_server_is_dialled() {
+        let local = "127.0.0.1:0";
+        let server = std::net::TcpListener::bind(local).unwrap();
+        let open = server.local_addr().unwrap();
+        let closed = std::net::TcpListener::bind(local)
+            .unwrap()
+            .local_addr()
+            .unwrap();
+
+        let stream = dial_each(&[closed, open]).await.unwrap();
+        assert_eq!(stream.peer_addr().unwrap(), open);
+        for addresses in [&[closed, closed][..], &[]] {
+            let (_, connection) = dial_each(addresses).await.unwrap_err();
+            assert_eq!(connection, ServerConnection::NeverStood, "{addresses:?}");
+        }
+    }
 
     /// A server that takes a connection and resets it at once can fail the dial.
     #[test]
