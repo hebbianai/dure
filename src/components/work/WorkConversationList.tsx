@@ -58,13 +58,15 @@ export function WorkConversationList({ className }: { className?: string }) {
 	const [showHidden, setShowHidden] = useState(false);
 	const shortId = useMemo(() => workShortIds(list.every), [list.every]);
 	const stableSectionNamesRef = useRef<readonly string[]>(projected.sectionNames);
-	const sectionNames =
-		stableSectionNamesRef.current.length === projected.sectionNames.length &&
-		stableSectionNamesRef.current.every(
+	if (
+		stableSectionNamesRef.current.length !== projected.sectionNames.length ||
+		!stableSectionNamesRef.current.every(
 			(name, index) => name === projected.sectionNames[index],
 		)
-			? stableSectionNamesRef.current
-			: (stableSectionNamesRef.current = projected.sectionNames);
+	) {
+		stableSectionNamesRef.current = projected.sectionNames;
+	}
+	const sectionNames = stableSectionNamesRef.current;
 	const menu = useMemo(
 		() => ({
 			names: sectionNames,
