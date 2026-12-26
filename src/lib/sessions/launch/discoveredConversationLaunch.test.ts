@@ -240,6 +240,7 @@ describe("launchDiscoveredLocalConversationPane", () => {
 		expect(mocks.resolveOwnership).toHaveBeenCalledWith({
 			providerId: "claude",
 			conversationId,
+			backendProfileId: "local",
 		});
 		expect(mocks.ensureManagedAgentRuntime).toHaveBeenCalledOnce();
 	});

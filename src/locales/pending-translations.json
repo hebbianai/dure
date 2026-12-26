@@ -1,4 +1,6 @@
 [
+  "agents.conversation.serverEndedFresh",
+  "agents.conversation.serverEndedOther",
   "common.backend.updatingData",
   "team.notDelivered.agentApproval",
   "team.notDelivered.agentQuestion",

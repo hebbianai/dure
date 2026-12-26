@@ -4,6 +4,7 @@ import {
 	cutName,
 	MAX_AGENT_DISPLAY_NAME_LENGTH,
 } from "@/lib/agents/agentDisplayName";
+import { agentTargetBackendProfileId } from "@/lib/agents/agentBackendProfile";
 import { renameAgentDisplayName } from "@/lib/agents/agentDisplayNameState";
 import { agentNameGiven } from "@/lib/agents/agentNameGiven";
 import {
@@ -40,6 +41,8 @@ import {
 	assertManagedConversationLaunchPermit,
 	type ManagedConversationOwnership,
 	ManagedConversationOwnershipUnavailableError,
+	ManagedConversationUnlistedHolderError,
+	otherConversationHolder,
 	resolveManagedConversationOwnership,
 	revalidateManagedConversationLaunchPermit,
 } from "@/lib/sessions/managed/managedConversationOwnership";
@@ -136,6 +139,10 @@ export async function launchPreparedManagedConversationPane(
 			? await resolveManagedConversationOwnership({
 					providerId: agent.provider,
 					conversationId,
+					backendProfileId: agentTargetBackendProfileId(
+						agent,
+						useStore.getState().projects,
+					),
 				})
 			: undefined);
 	if (ownership?.state === "active") {
@@ -208,7 +215,10 @@ export async function launchPreparedManagedConversationPane(
 export function managedConversationLaunchFailureMessage(
 	error: unknown,
 ): string {
-	if (error instanceof ManagedConversationPresentedInBackgroundError) {
+	if (
+		error instanceof ManagedConversationPresentedInBackgroundError ||
+		error instanceof ManagedConversationUnlistedHolderError
+	) {
 		return error.message;
 	}
 	if (error instanceof ManagedConversationOwnershipUnavailableError) {
@@ -353,6 +363,10 @@ export async function launchManagedConversationPane(input: {
 		? await resolveManagedConversationOwnership({
 				providerId: initialSource.provider,
 				conversationId,
+				backendProfileId: agentTargetBackendProfileId(
+					initialSource,
+					initialState.projects,
+				),
 			})
 		: undefined;
 	if (ownership?.state === "active") {
@@ -490,7 +504,9 @@ export async function launchManagedConversationPane(input: {
 
 /** Resolve an exited-pane action without treating the dead source Host as
  * conversation authority. Pane-scoped actions replace that pane; recovery
- * actions without a pane reference open or attach an owner in the desktop. */
+ * actions without a pane reference open or attach an owner in the desktop. A
+ * conversation another Agent holds rejects with that Agent
+ * (`ManagedConversationAlreadyActiveError`), and nothing starts. */
 export async function recoverExitedManagedConversationPane(
 	input: ExitedManagedConversationRecoveryInput,
 	lease?: { checkpoint(): void },
@@ -534,6 +550,11 @@ export async function recoverExitedManagedConversationPane(
 	}
 	if (input.panelId) {
 		const { panelId, target } = input;
+		const agent = useStore
+			.getState()
+			.agents.find((candidate) => candidate.id === input.agentId);
+		const holder = agent && (await otherConversationHolder(agent, target.id));
+		if (holder) throw new ManagedConversationAlreadyActiveError(holder.id);
 		const failed = (cause: unknown): never => {
 			recordManagedRecoveryFailure("exact_resume", input.agentId, cause);
 			throw cause;

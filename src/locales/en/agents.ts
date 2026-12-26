@@ -679,6 +679,8 @@ export const agentsEnglishTranslations: Record<string, string> = {
 	"agents.conversation.sessionEnded": "The session ended. Its conversation history is preserved.",
 	"agents.conversation.sshFailed": "SSH connection failed",
 	"agents.conversation.startFresh": "Start fresh",
+	"agents.conversation.serverEndedOther": "This agent ended on its server and can't switch to another conversation.",
+	"agents.conversation.serverEndedFresh": "This agent ended on its server and can't start a new conversation. Start a new agent there instead.",
 	"agents.delegate.assignExisting": "Assign to existing agent",
 	"agents.delegate.assignExistingDescription": "Assign the task to an existing agent pane through its durable inbox.",
 	"agents.delegate.createWorker": "Create a new worker",

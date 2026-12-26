@@ -1,5 +1,5 @@
 import { Check, History, Plus } from "lucide-react";
-import { useLayoutEffect, useRef, useState } from "react";
+import { useId, useLayoutEffect, useRef, useState } from "react";
 import { Titled } from "@/components/ui/tooltip";
 import {
 	DropdownMenu,
@@ -28,6 +28,10 @@ export interface AgentConversationList {
 	disabledTitle: string;
 	freshDisabled?: boolean;
 	freshLabel?: string;
+	/** Why New can't work, which its entry says. */
+	freshRefused?: string;
+	/** Why no conversation but `except` can be chosen, said above them. */
+	othersRefused?: { except: string | null; reason: string };
 	onError(error: unknown): void;
 	onSwitch(target: AgentConversationTarget): Promise<void>;
 	resumeLabel?: string;
@@ -42,6 +46,7 @@ function ConversationItem({
 	disabled,
 	disabledTitle,
 	onChoose,
+	reasonId,
 	resumeLabel,
 }: {
 	active: boolean;
@@ -49,6 +54,8 @@ function ConversationItem({
 	disabled: boolean;
 	disabledTitle: string;
 	onChoose(): void;
+	/** The text that says why it can't be chosen. */
+	reasonId?: string;
 	resumeLabel: string;
 }) {
 	const item = useRef<HTMLDivElement>(null);
@@ -62,6 +69,7 @@ function ConversationItem({
 			ref={item}
 			className="flex items-start gap-2"
 			disabled={disabled || active}
+			aria-describedby={reasonId}
 			title={disabled ? disabledTitle : conversation.title}
 			onBlur={() => setWhole(false)}
 			onClick={onChoose}
@@ -78,7 +86,7 @@ function ConversationItem({
 					{formatRelativeAge(conversation.mtime * 1000)}
 				</span>
 			</span>
-			{!active && (
+			{!active && !reasonId && (
 				<span className="shrink-0 self-center rounded bg-accent/70 px-1 py-0.5 text-[9px] leading-none text-muted-foreground">
 					{resumeLabel}
 				</span>
@@ -96,23 +104,48 @@ export function AgentConversationItems({
 	disabledTitle,
 	freshDisabled = disabled,
 	freshLabel = t("common.newConversation"),
+	freshRefused,
 	onError,
 	onSwitch,
+	othersRefused,
 	resumeLabel = t("agents.conversation.resume"),
 }: AgentConversationList) {
+	const othersReasonId = useId();
+	const refused = (id: string) =>
+		othersRefused !== undefined && othersRefused.except !== id;
+	const saysWhyNot = conversations?.some(({ id }) => refused(id)) ?? false;
 	return (
 		<>
 			<DropdownMenuItem
-				disabled={disabled || freshDisabled}
+				className={freshRefused ? "items-start data-disabled:opacity-100" : undefined}
+				disabled={disabled || freshDisabled || freshRefused !== undefined}
 				title={disabled || freshDisabled ? disabledTitle : undefined}
 				onClick={() => void onSwitch({ kind: "fresh" }).catch(onError)}
 			>
-				<Plus className="size-4" /> {freshLabel}
+				<Plus className={cn("size-4", freshRefused && "mt-0.5 opacity-50")} />
+				{freshRefused ? (
+					<span className="min-w-0">
+						<span className="block opacity-50">{freshLabel}</span>
+						<span className="block text-xs whitespace-normal text-muted-foreground">
+							{freshRefused}
+						</span>
+					</span>
+				) : (
+					freshLabel
+				)}
 			</DropdownMenuItem>
 			<DropdownMenuSeparator />
 			<DropdownMenuLabel className="text-[10px] text-muted-foreground">
 				{t("agents.conversation.recent")} {conversations ? `(${conversations.length})` : "…"}
 			</DropdownMenuLabel>
+			{othersRefused && saysWhyNot && (
+				<div
+					id={othersReasonId}
+					className="px-2 pb-1.5 text-xs text-muted-foreground"
+				>
+					{othersRefused.reason}
+				</div>
+			)}
 			{conversations === null && (
 				<div className="px-2 py-2 text-xs text-muted-foreground">
 					{t("common.loading")}
@@ -128,8 +161,9 @@ export function AgentConversationItems({
 					key={conversation.id}
 					active={activeConversationId === conversation.id}
 					conversation={conversation}
-					disabled={disabled}
-					disabledTitle={disabledTitle}
+					disabled={disabled || refused(conversation.id)}
+					disabledTitle={disabled ? disabledTitle : (othersRefused?.reason ?? "")}
+					reasonId={refused(conversation.id) ? othersReasonId : undefined}
 					onChoose={() =>
 						void onSwitch({ kind: "id", id: conversation.id }).catch(onError)
 					}

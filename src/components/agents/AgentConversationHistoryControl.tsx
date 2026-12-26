@@ -5,12 +5,18 @@ import {
 	type AgentConversationTarget,
 } from "@/components/agents/AgentConversationControls";
 import { managedLiveConversationHistoryAvailable } from "@/lib/agents/agentConversationHistory";
+import { revealAgent } from "@/lib/agents/nextUpNavigation";
 import { t } from "@/lib/i18n";
 import type { Conversation } from "@/lib/ipc";
+import { endedRemoteAgentChoices } from "@/lib/sessions/launch/managedAgentFirstStart";
+import { managedConversationId } from "@/lib/sessions/managed/managedConversationIdentity";
 import {
 	launchManagedConversationTargetInSibling,
+	ManagedConversationAlreadyActiveError,
 	managedConversationLaunchFailureMessage,
 } from "@/lib/sessions/managed/managedConversationLaunch";
+import { ManagedConversationUnlistedHolderError } from "@/lib/sessions/managed/managedConversationOwnership";
+import { tellUnlistedConversationHolder } from "@/lib/sessions/managed/unlistedConversationHolder";
 import type { TerminalPaneBindingV1 } from "@/lib/terminal/terminalBinding";
 import { subscribeConversationHistoryMenu } from "@/lib/workspace/pane/paneMenuSignals";
 import { useStore } from "@/store";
@@ -68,7 +74,8 @@ interface AgentConversationHistoryInput {
 
 /** What an Agent's conversation history offers, wherever it opens: beside a
  * live Agent, which goes on, a chosen conversation starts through
- * `launchBeside`; an ended one is taken to it. Null when it offers none. */
+ * `launchBeside`; an ended one is taken to it. One that another Agent holds
+ * starts nothing: `showHolder` shows that Agent. Null when it offers none. */
 export function agentConversationHistory({
 	actionLease,
 	activeConversationId,
@@ -83,8 +90,10 @@ export function agentConversationHistory({
 	onSwitchExisting,
 	projectKind,
 	resuming,
+	showHolder,
 }: AgentConversationHistoryInput & {
 	launchBeside(target: AgentConversationTarget): Promise<void>;
+	showHolder(agentId: string): void;
 }): { live: boolean; list: AgentConversationList } | null {
 	const live = managedLiveConversationHistoryAvailable({
 		activity,
@@ -98,10 +107,22 @@ export function agentConversationHistory({
 		activity === "exited" &&
 		binding?.runtime === "hmux_managed_v1" &&
 		binding.source === "local";
+	const remote = live ? undefined : endedRemoteAgentChoices(agent);
 	return {
 		live,
 		list: {
-			activeConversationId,
+			// Where only its own can go on, that is the one to offer.
+			activeConversationId:
+				remote?.own && !remote.others ? null : activeConversationId,
+			...(remote?.others === false && {
+				othersRefused: {
+					except: (remote.own && managedConversationId(agent)) || null,
+					reason: t("agents.conversation.serverEndedOther"),
+				},
+			}),
+			...(remote?.fresh === false && {
+				freshRefused: t("agents.conversation.serverEndedFresh"),
+			}),
 			conversations,
 			disabled:
 				resuming ||
@@ -116,7 +137,15 @@ export function agentConversationHistory({
 					if (!mutationAllowed && (target.kind !== "id" || !exactResumeAvailable)) {
 						throw new Error(mutationDisabledTitle);
 					}
-					await (live ? launchBeside(target) : onSwitchExisting(target));
+					try {
+						await (live ? launchBeside(target) : onSwitchExisting(target));
+					} catch (error) {
+						if (error instanceof ManagedConversationAlreadyActiveError) {
+							showHolder(error.agentId);
+						} else if (error instanceof ManagedConversationUnlistedHolderError) {
+							tellUnlistedConversationHolder(error, showHolder);
+						} else throw error;
+					}
 				});
 			},
 		},
@@ -157,6 +186,7 @@ export function AgentConversationHistoryControl({
 				target,
 			});
 		},
+		showHolder: revealAgent,
 	});
 	if (!history) return null;
 

@@ -27,6 +27,7 @@
 		"agent_recovery.pin.put": "account_recovery.boundary.v1",
 		"agent_recovery.read": "account_recovery.v1",
 		"agent_recovery.waits": "account_recovery.waits.v1",
+		"agent_runtime.conversation.resolve.v1": "agent_runtime.conversation.resolve.v1",
 		"agent_runtime.hibernate": "agent_runtime.hibernate",
 		"agent_runtime.idle.inspect": "agent_runtime.idle.inspect",
 		"agent_runtime.keep_awake.get": "agent_runtime.keep_awake.v1",

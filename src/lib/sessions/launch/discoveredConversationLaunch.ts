@@ -14,7 +14,10 @@ import {
 } from "@/lib/agents/providers";
 import { normalizeSlashPath } from "@/lib/files/paths";
 import { t } from "@/lib/i18n";
-import { isDureProviderConversationRefV1 } from "@/lib/ipc/dureProtocolIdentity";
+import {
+	isDureProviderConversationRefV1,
+	LOCAL_BACKEND_PROFILE,
+} from "@/lib/ipc/dureProtocolIdentity";
 import {
 	advanceRemoteManagedAgentRuntime,
 	ensureRemoteManagedAgentRuntime,
@@ -173,6 +176,8 @@ export async function launchDiscoveredLocalConversationPane(input: {
 	const ownership = await resolveManagedConversationOwnership({
 		providerId: input.provider,
 		conversationId,
+		// Its folder is on this computer.
+		backendProfileId: LOCAL_BACKEND_PROFILE,
 	});
 	if (ownership.state === "active" || ownership.state === "pending") {
 		assertConversationOwnerLocation(ownership.agent, { cwd, workspaceRoot });
