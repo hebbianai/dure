@@ -1116,6 +1116,10 @@ log_events! {
     /// may still read as running.
     chat_move_session_unclosed(agent: Option<AgentId>);
 
+    /// A stop left an Agent's session running as it was, for a cause the
+    /// refusal of the change that asked for it doesn't tell the person.
+    source_kept(agent: Option<AgentId>, change: Option<ChangeId>, cause: Option<Reason>);
+
     /// A round over all Hosts went on without this Agent: the store did not
     /// say which Host it has.
     host_round_skipped(agent: Option<AgentId>);

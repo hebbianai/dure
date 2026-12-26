@@ -2302,6 +2302,14 @@ async fn a_kept_source_read_again_records_why_it_was_kept() {
     for (deferred, reason, login, code) in [
         (false, Some("agent_working"), None, "agent_working"),
         (false, None, None, "agent_runtime_source_retained"),
+        // A cause for reports only is no failure code, as on the first pass
+        // (#4040).
+        (
+            false,
+            Some("host_reports_change"),
+            None,
+            "agent_runtime_source_retained",
+        ),
         (true, Some("agent_working"), None, "agent_working"),
         (
             false,

@@ -700,6 +700,11 @@ describe("headless runtime command", () => {
     const own = await keptWith({});
     expect(own.error.message).toContain("The session's provider says nobody is signed in to its account.");
     expect(own.error.message).not.toContain("work");
+    // A cause nobody can act on is passed on, and worded as none (#4040).
+    const unexplained = await keptWith({ reasonCode: undefined });
+    const caused = await keptWith({ reasonCode: undefined, keptCause: "host_reports_change" });
+    expect(caused).toMatchObject({ ok: false, error: { keptCause: "host_reports_change" } });
+    expect(caused.error.message).toBe(unexplained.error.message);
     // Another reason found on that login isn't worded as the session's own.
     const folder = await keptWith({ reasonCode: "managed_provider_credential_unavailable", reasonLogin: "target" });
     expect(folder.error.message).toContain("The session could not be stopped safely");

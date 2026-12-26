@@ -137,9 +137,10 @@ export class DureAgentRuntimeSourceActiveError extends Error {
 
 	/** A later idle moment can admit the same change: the session was busy,
 	 * refused before admission or kept by a stop that found it busy, or the
-	 * stop kept it without naming a cause, as when it changed between the
-	 * look and the stop (#2662, #2877). A session kept for a cause it names
-	 * can't be waited out. */
+	 * stop kept it without a `reasonCode`, as when it changed between the
+	 * look and the stop (#2662, #2877); a `keptCause` beside it is for
+	 * reports only (#4040). A session kept for a reason it names can't be
+	 * waited out. */
 	get waitable(): boolean {
 		const { code, details } = this.requestError;
 		return (
