@@ -7,7 +7,8 @@ const projects = [
 	{ id: "there", kind: "ssh", sshHostId: "ssh:build-box" },
 ] as unknown as Project[];
 
-const on = (agent: object) => agentOnHost(agent as Agent, projects);
+const on = (agent: object) =>
+	agentOnHost(agent as Agent, projects, new Map([["build", "ssh:build-box"]]));
 
 describe("agentOnHost", () => {
 	it("names the Host and the backend an agent runs on there", () => {
@@ -33,6 +34,16 @@ describe("agentOnHost", () => {
 				},
 			}),
 		).toEqual(there);
+		// Or, without a project here, where its backend is.
+		expect(
+			on({
+				projectId: "not-added",
+				interactionProfile: {
+					kind: "structured_protocol",
+					backendProfileId: "build",
+				},
+			}),
+		).toEqual(there);
 	});
 
 	it("names none for an agent here, or on a server no backend there runs", () => {
@@ -49,6 +60,15 @@ describe("agentOnHost", () => {
 					runtime: "hmux_managed_v1",
 					source: "ssh",
 					hostId: "ssh:build-box",
+				},
+			}),
+		).toBeUndefined();
+		expect(
+			on({
+				projectId: "not-added",
+				interactionProfile: {
+					kind: "structured_protocol",
+					backendProfileId: "nobody-knows",
 				},
 			}),
 		).toBeUndefined();

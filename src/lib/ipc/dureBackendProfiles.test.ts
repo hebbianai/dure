@@ -5,6 +5,7 @@ import {
 	listDureBackendProfiles,
 	hostBackend,
 	resolveSshHostDureBackendRouteAuthority,
+	sshHostIdsByProfile,
 	sshHostOfProfile,
 } from "@/lib/ipc/dureBackendProfiles";
 import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
@@ -245,6 +246,20 @@ describe("SSH Host backend routes", () => {
 			expect(backends.resolve).not.toHaveBeenCalled();
 		},
 	);
+
+	it("lists the Host of each profile that has one, by the profile's ID", () => {
+		const profiles = [
+			testDureBackendProfile("local", "local"),
+			// Each is called what the other Host is.
+			sshProfile("host-b", A, { appHostId: "host-a" }),
+			sshProfile("host-a", B, { appHostId: "host-b" }),
+			sshProfile("profile-gone", B, { appHostId: "host-gone" }),
+		];
+		expect([...sshHostIdsByProfile(profiles, hosts)]).toEqual([
+			["host-b", "host-a"],
+			["host-a", "host-b"],
+		]);
+	});
 
 	it("gives a pinned profile no Host once their addresses differ", () => {
 		const moved = sshProfile("profile-pinned", { ...A, port: 2200 }, { appHostId: "host-a" });

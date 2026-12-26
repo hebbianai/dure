@@ -1,4 +1,4 @@
-import { agentReferencesHost } from "@/lib/agents/agentHostReferences";
+import { agentLocation } from "@/lib/agents/agentHostReferences";
 import {
 	captureSshHostRemovalScope,
 	type SshHostRemovalScopeSnapshot,
@@ -9,6 +9,8 @@ import {
 	hostBackend,
 	hostNamedByBackend,
 	listDureBackendProfilesIfAny,
+	type ProfileHostEvidence,
+	sshHostIdsByProfile,
 } from "@/lib/ipc/dureBackendProfiles";
 import { readClientLinkConsents } from "@/lib/ipc/dureClientLinkConsents";
 import { recheckBackends } from "@/lib/platform/backendCompatibilityStore";
@@ -24,6 +26,7 @@ import {
 	terminalSessionsFromLayout,
 } from "@/lib/workspace/layout/terminalSessionRefs";
 import { panelsFromLayout } from "@/lib/workspace/layout/layoutLifecycle";
+import { PaneCommandError } from "@/lib/workspace/pane/paneCommandError";
 import { useStore } from "@/store";
 import type { Agent, SshHostConfig } from "@/types";
 
@@ -65,17 +68,48 @@ export function captureSshHostRemovalLayouts(): readonly {
 	}));
 }
 
-export function planSshHostRemoval(hostId: string): SshHostRemovalPlan {
+/** Plans the removal a person is asked to confirm, with the Chat agents whose
+ * server only this computer's catalog names. While it can't be read, they are
+ * not in the plan. */
+export async function readSshHostRemovalPlan(
+	hostId: string,
+): Promise<SshHostRemovalPlan> {
+	const profiles = await listDureBackendProfilesIfAny().catch(() => []);
+	return planSshHostRemoval(hostId, profiles);
+}
+
+/** Refuses `plan` unless the Agents in it by their backend profile alone are
+ * still on its Host, as the catalog says now: a profile can be pinned for
+ * another Host while the person is asked. */
+export async function assertSshHostRemovalBackends(
+	plan: SshHostRemovalPlan,
+): Promise<void> {
+	const byProfile = plan.scope.agents.filter(
+		(agent) => agentLocation(agent, plan.scope.projects) === undefined,
+	);
+	if (byProfile.length === 0) return;
+	const hostIds = sshHostIdsByProfile(
+		await listDureBackendProfilesIfAny(),
+		useStore.getState().sshHosts,
+	);
+	const unchanged = byProfile.every(
+		({ backendProfileId }) =>
+			backendProfileId !== undefined &&
+			hostIds.get(backendProfileId) === plan.hostId,
+	);
+	if (!unchanged) {
+		throw new PaneCommandError("pane_changed", "SSH host backend changed");
+	}
+}
+
+export function planSshHostRemoval(
+	hostId: string,
+	profiles?: readonly ProfileHostEvidence[],
+): SshHostRemovalPlan {
 	const state = useStore.getState();
-	const scope = captureSshHostRemovalScope(hostId, state);
-	const projects = state.projects.filter(
-		(project) => project.sshHostId === hostId,
-	);
-	const projectIds = new Set(projects.map((project) => project.id));
-	const agents = state.agents.filter(
-		(agent) =>
-			projectIds.has(agent.projectId) || agentReferencesHost(agent, hostId),
-	);
+	const scope = captureSshHostRemovalScope(hostId, state, profiles);
+	const agentIds = new Set(scope.agents.map((agent) => agent.id));
+	const agents = state.agents.filter((agent) => agentIds.has(agent.id));
 	const panes: SshHostRemovalPlan["panes"][number][] = [];
 
 	for (const { spaceId, layout } of captureSshHostRemovalLayouts()) {
@@ -95,7 +129,7 @@ export function planSshHostRemoval(hostId: string): SshHostRemovalPlan {
 	return {
 		hostId,
 		scope,
-		projectIds: [...projectIds],
+		projectIds: scope.projects.map((project) => project.id),
 		agents,
 		panes,
 	};

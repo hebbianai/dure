@@ -8,6 +8,10 @@ import {
 	sameProjectOperationalIdentity,
 	sameSshHostOperationalIdentity,
 } from "@/lib/agents/resourceOperationalIdentity";
+import {
+	type ProfileHostEvidence,
+	sshHostIdsByProfile,
+} from "@/lib/ipc/dureBackendProfiles";
 import type { Agent, Project, SshHostConfig } from "@/types";
 
 export interface SshHostRemovalScopeState {
@@ -21,12 +25,36 @@ export interface SshHostRemovalScopeSnapshot {
 	readonly host?: SshHostConfig;
 	readonly projects: readonly Project[];
 	readonly agents: readonly AgentRemovalRegistrationIdentity[];
+	/** The backend profiles that were the Host's (`sshHostOfProfile`): a Chat
+	 * agent without a project here names its server by its profile alone. */
+	readonly backendProfileIds: readonly string[];
 }
 
+/** Whether an Agent outside the Host's projects is on the Host, by the backend
+ * profiles that were the Host's when `snapshot` was captured. */
+export function agentOnRemovedSshHost(
+	agent: Agent,
+	snapshot: Pick<SshHostRemovalScopeSnapshot, "hostId" | "backendProfileIds">,
+	projects: readonly Project[],
+): boolean {
+	return agentReferencesHost(
+		agent,
+		snapshot.hostId,
+		projects,
+		new Map(snapshot.backendProfileIds.map((id) => [id, snapshot.hostId])),
+	);
+}
+
+/** `profiles` is the whole catalog. Without it, a Chat agent without a project
+ * here is not in the scope: its server is not known. */
 export function captureSshHostRemovalScope(
 	hostId: string,
 	state: SshHostRemovalScopeState,
+	profiles: readonly ProfileHostEvidence[] = [],
 ): SshHostRemovalScopeSnapshot {
+	const backendProfileIds = [...sshHostIdsByProfile(profiles, state.sshHosts)]
+		.filter(([, profileHostId]) => profileHostId === hostId)
+		.map(([profileId]) => profileId);
 	const projects = state.projects
 		.filter((project) => project.sshHostId === hostId)
 		.map((project) => ({ ...project }));
@@ -39,9 +67,15 @@ export function captureSshHostRemovalScope(
 		agents: state.agents
 			.filter(
 				(agent) =>
-					projectIds.has(agent.projectId) || agentReferencesHost(agent, hostId),
+					projectIds.has(agent.projectId) ||
+					agentOnRemovedSshHost(
+						agent,
+						{ hostId, backendProfileIds },
+						state.projects,
+					),
 			)
 			.map(agentRemovalRegistrationIdentity),
+		backendProfileIds,
 	};
 }
 
@@ -77,7 +111,7 @@ export function matchesSshHostRemovalScope(
 		(agent) =>
 			projectIds.has(agent.projectId) ||
 			agentIds.has(agent.id) ||
-			agentReferencesHost(agent, snapshot.hostId),
+			agentOnRemovedSshHost(agent, snapshot, state.projects),
 	);
 	return (
 		currentAgents.length === snapshot.agents.length &&

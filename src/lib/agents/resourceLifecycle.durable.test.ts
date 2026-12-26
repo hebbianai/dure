@@ -37,6 +37,12 @@ vi.mock("@/lib/ipc", async (importOriginal) => ({
 	sshCredentialClaimRetire: mocks.sshCredentialClaimRetire,
 }));
 
+const catalog = vi.hoisted(() => ({ profiles: [] as unknown[] }));
+vi.mock("@/lib/ipc/dureBackendProfiles", async (importOriginal) => ({
+	...(await importOriginal<typeof import("@/lib/ipc/dureBackendProfiles")>()),
+	listDureBackendProfilesIfAny: async () => catalog.profiles,
+}));
+
 vi.mock("@/lib/ipc/fileDrafts", () => ({
 	removeFileDraftsUnder: mocks.removeFileDraftsUnder,
 }));
@@ -83,7 +89,10 @@ import {
 	planProjectRemoval,
 	removeProjectWithResources,
 } from "@/lib/agents/resourceLifecycle";
-import { planSshHostRemoval } from "@/lib/agents/sshHostRemovalPlan";
+import {
+	planSshHostRemoval,
+	readSshHostRemovalPlan,
+} from "@/lib/agents/sshHostRemovalPlan";
 import { removeAgentProjectionDurably } from "@/lib/agents/durableAgentRemoval";
 import { agentPinKeyOf, withAgentPanePinsMoved } from "@/lib/agents/agentPin";
 import { rollbackCreatedAgentRegistration } from "@/lib/agents/agentRegistrationRollback";
@@ -100,7 +109,10 @@ import {
 	managedAgentFixture,
 	stopFenceFixture,
 } from "@/test/agentFixtures";
-import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
+import {
+	testDureBackendProfile,
+	testDureBackendRouteAuthority,
+} from "@/test/dureBackendRouteFixtures";
 
 const spaceId = "desk-1";
 const collisionSpaceId = "desk-2";
@@ -1582,6 +1594,123 @@ describe("durable Project and SSH-host removal", () => {
 		expect(final.sshHosts).toEqual([]);
 		expect(panelsFromLayout(final.layouts[orphanSpaceId])).toEqual([]);
 		expect(final.pinnedPanes).toEqual({});
+	});
+
+	describe("with Chat agents of no project here", () => {
+		const targetHost = host("host-remove", "remove.example.test");
+		const survivorHost = host("host-keep", "keep.example.test");
+		const chat = (id: string, backendProfileId: string, projectId = id) => ({
+			...structuredAgent(id, projectId, `session-${id}`, backendProfileId),
+			sessionKind: "ssh" as const,
+		});
+		const ownFolder = chat("agent-own-folder", "build");
+		const notAdded = chat("agent-not-added", "build", "project-never-added");
+		const survivors = [
+			chat("agent-elsewhere", "office"),
+			chat("agent-unknown", "nobody-knows"),
+			chat("agent-here", "local"),
+		];
+		const pinnedFor = (id: string, on: SshHostConfig) =>
+			testDureBackendProfile(id, "ssh", {
+				target: {
+					source: "ssh",
+					hostId: id,
+					appHostId: on.id,
+					remote: { host: on.host, port: on.port, user: on.user },
+				},
+			});
+
+		beforeEach(async () => {
+			catalog.profiles = [
+				pinnedFor("build", targetHost),
+				pinnedFor("office", survivorHost),
+			];
+			mocks.inspectRuntime.mockResolvedValue({
+				state: "stable",
+				routeAuthority: testDureBackendRouteAuthority(
+					"dure-build",
+					"generation-1",
+					"build",
+				),
+			});
+			const agents = [ownFolder, notAdded, ...survivors];
+			await installBaseline(
+				persistedState({
+					sshHosts: [targetHost, survivorHost],
+					agents,
+					layouts: {
+						[spaceId]: layout({
+							[`agent:${ownFolder.id}`]: { component: "agent" },
+							"agent:agent-elsewhere": { component: "agent" },
+						}),
+					},
+				}),
+				{},
+			);
+		});
+
+		afterEach(() => {
+			catalog.profiles = [];
+		});
+
+		it("takes those on the Host, stopped through their own backend, and leaves the rest", async () => {
+			await executeSshHostRemoval(await readSshHostRemovalPlan(targetHost.id));
+			await durableAppStorage.flush();
+
+			const final = readDurableState();
+			expect(final.sshHosts).toEqual([survivorHost]);
+			expect(final.agents.map(({ id }) => id)).toEqual(
+				survivors.map(({ id }) => id),
+			);
+			expect(panelIds(final)).toEqual(["agent:agent-elsewhere"]);
+			expect(mocks.createRuntimeClient.mock.calls).toEqual([
+				[{ profileId: "build" }],
+				[{ profileId: "build" }],
+			]);
+			expect(mocks.stopRuntime.mock.calls.map(([id]) => id)).toEqual([
+				ownFolder.id,
+				notAdded.id,
+			]);
+		});
+
+		it("stops and removes nothing once their profile is another Host's", async () => {
+			const plan = await readSshHostRemovalPlan(targetHost.id);
+			catalog.profiles = [pinnedFor("build", survivorHost)];
+
+			await expect(executeSshHostRemoval(plan)).rejects.toMatchObject({
+				code: "pane_changed",
+			});
+
+			expect(mocks.stopRuntime).not.toHaveBeenCalled();
+			expect(mocks.takeBackSshHostKeys).not.toHaveBeenCalled();
+			expect(readDurableState().agents).toHaveLength(5);
+		});
+
+		it("refuses while another one started there after consent", async () => {
+			const plan = await readSshHostRemovalPlan(targetHost.id);
+			useStore.setState({
+				agents: [...useStore.getState().agents, chat("agent-new", "build")],
+			});
+
+			await expect(executeSshHostRemoval(plan)).rejects.toMatchObject({
+				code: "pane_changed",
+			});
+			expect(mocks.stopRuntime).not.toHaveBeenCalled();
+		});
+
+		it("refuses to leave one behind that started there during the stop", async () => {
+			const plan = await readSshHostRemovalPlan(targetHost.id);
+			const late = chat("agent-late", "build");
+			mocks.stopRuntime.mockImplementationOnce(async () => {
+				useStore.setState({ agents: [...useStore.getState().agents, late] });
+			});
+
+			await expect(executeSshHostRemoval(plan)).rejects.toMatchObject({
+				code: "pane_changed",
+			});
+			expect(useStore.getState().sshHosts).toEqual([targetHost, survivorHost]);
+			expect(useStore.getState().agents).toContainEqual(late);
+		});
 	});
 
 	it("rejects a same-location pane successor created after consent", async () => {

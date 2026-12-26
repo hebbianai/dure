@@ -57,7 +57,7 @@ import {
 import {
   forgetSshHostBackendProfile,
   messagesStoppedWithHost,
-  planSshHostRemoval,
+  readSshHostRemovalPlan,
   sshHostHasBackendProfile,
   sshHostRemovalSessionCount,
   type SshHostRemovalPlan,
@@ -197,8 +197,8 @@ export function SshPane() {
     readonly hostId: string;
     readonly messagesStopFor?: readonly string[];
   } | null>(null);
-  const armRemoval = (hostId: string) => {
-    setConfirmingRemoveHost(planSshHostRemoval(hostId));
+  const armRemoval = async (hostId: string) => {
+    setConfirmingRemoveHost(await readSshHostRemovalPlan(hostId));
     setRemovalBackend(null);
     void sshHostHasBackendProfile(hostId).then(async (has) => {
       if (!has) return;
@@ -569,7 +569,7 @@ export function SshPane() {
                   <ContextMenuSeparator />
                   <ContextMenuItem
                     variant="destructive"
-                    onClick={() => armRemoval(h.id)}
+                    onClick={() => void armRemoval(h.id)}
                   >
                     <Trash2 />
                     <span className="text-xs">{t("ssh.removeHost.action")}</span>

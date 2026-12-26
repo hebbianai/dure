@@ -160,7 +160,7 @@ export async function listDureBackendProfilesIfAny(
 }
 
 /** What tells which registered SSH Host a profile is the backend of. */
-type ProfileHostEvidence = Pick<DureBackendProfileSummary, "id" | "target">;
+export type ProfileHostEvidence = Pick<DureBackendProfileSummary, "id" | "target">;
 
 /** The registered SSH Host `profile` was pinned for, as the CLI recorded it;
  * undefined for one it recorded none for. */
@@ -257,6 +257,20 @@ export function sshHostOfProfile(
 		!profiles.some((other) => pinnedForHost(other, [host]) !== undefined)
 		? host
 		: undefined;
+}
+
+/** The registered SSH Host of each of `profiles` that has one
+ * (`sshHostOfProfile`), by the profile's ID. */
+export function sshHostIdsByProfile(
+	profiles: readonly ProfileHostEvidence[],
+	hosts: readonly SshHostConfig[],
+): ReadonlyMap<string, string> {
+	return new Map(
+		profiles.flatMap((profile) => {
+			const host = sshHostOfProfile(profile, profiles, hosts);
+			return host ? [[profile.id, host.id] as const] : [];
+		}),
+	);
 }
 
 /** The Host a list names `profile`'s backend after: the one whose only backend
