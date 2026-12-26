@@ -2,7 +2,7 @@
 // last message in the new Work screen (#2967). Read from the app's one
 // display state and the runtime it already holds; nothing of its own.
 import { type AgentDisplayState, hostTurnRuns } from "@/lib/agents/agentStateModel";
-import { formatWorkedDuration } from "@/lib/agents/chat/chatFormat";
+import { currentLang } from "@/lib/i18n";
 import { waitsForPerson } from "@/lib/agents/needsPerson";
 import {
 	readableProgramMessage,
@@ -11,7 +11,7 @@ import {
 } from "@/lib/agents/programStatus";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
 import type { PrincipalId, TeamMessage } from "@/lib/team/teamModel";
-import { compactDuration } from "@/lib/ui/moment";
+import { workedForIn } from "@/lib/ui/compactDuration";
 
 export type AgentNow =
 	/** It works, as its mark names it: what its program reports it is doing
@@ -77,9 +77,7 @@ export function unansweredSinceMs(
  * time without its seconds ("9 min", "1 hr 5 min" in English), and nothing in
  * its first minute. A row is read at a glance and its clock ticks twice a minute. */
 export function workedFor(sinceMs: number | undefined, nowMs: number): string {
-	const ms = sinceMs === undefined ? 0 : nowMs - sinceMs;
-	if (ms < 60_000) return "";
-	return ms < 3_600_000 ? compactDuration([[Math.floor(ms / 60_000), "minute"]]) : formatWorkedDuration(ms);
+	return workedForIn(currentLang(), sinceMs, nowMs);
 }
 
 /** At rest there is no line. */

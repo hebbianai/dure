@@ -28,6 +28,7 @@ impl CatalogSource for NoSessions {
             held_hosts: false,
             chat_sessions: Vec::new(),
             hub_catalog_version: HUB_CATALOG_VERSION,
+            now_unix_ms: None,
             layout: None,
             push_registration: None,
             sessions: Vec::new(),

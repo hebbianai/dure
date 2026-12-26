@@ -131,6 +131,7 @@ mod tests {
             // The last one runs on another backend and is listed here too.
             chat_sessions: vec![chat("muted", true), chat("loud", false)],
             hub_catalog_version: dure_hub_protocol::catalog::HUB_CATALOG_VERSION,
+            now_unix_ms: None,
             layout: None,
             push_registration: None,
             sessions: vec![
