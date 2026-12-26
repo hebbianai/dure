@@ -1,5 +1,6 @@
 mod approval_request;
 mod background_work;
+mod before_first_report;
 mod brief_submit;
 mod causal_reports;
 mod choice_keys;

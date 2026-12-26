@@ -19,6 +19,7 @@ export const usage: Record<string, string> = {
 	"usage.cleanup.inputPending": "Une saisie non envoyée est présente.",
 	"usage.cleanup.notQuiescent": "L’environnement n’a pas confirmé une inactivité sûre.",
 	"usage.cleanup.busy": "Une autre opération de l’agent est en cours.",
+	"usage.cleanup.keptAwake": "Il est gardé éveillé. Pour le laisser se reposer, choisissez « Autoriser le repos » dans son menu.",
 	"usage.cleanup.notStable": "Aucun environnement stable n’est disponible pour cette observation.",
 	"usage.cleanup.noConversation": "La conversation nécessaire à la reprise n’a pas été confirmée.",
 	"usage.cleanup.unavailable": "Les données nécessaires de l’environnement sont indisponibles.",

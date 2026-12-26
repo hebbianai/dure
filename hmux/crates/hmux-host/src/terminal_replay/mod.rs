@@ -607,6 +607,14 @@ pub struct TerminalReplay {
     /// report, including idle announcements (`causal_identity_matches`) that
     /// leave `report_causality` untouched.
     conversation_identity_sequence: Option<u64>,
+    /// The agent may be in another conversation than the one the launch named,
+    /// so the launch's word no longer counts (`rests_before_its_first_report`).
+    /// The provider named another one, in a report that is refused as a whole
+    /// but for this; or something was submitted at the prompt, by the person or
+    /// a sender, where a command opens another one that a provider may not
+    /// report before its first turn there. A message begins the turn that
+    /// brings the provider's report, so it needs the launch's word only once.
+    launch_conversation_in_doubt: bool,
     process_load: Option<ProcessLoadObservation>,
     recovered_presentation: Option<RecoveredPresentation>,
     recovered_history_boundary: Option<RecoveredHistoryBoundary>,
@@ -1020,6 +1028,7 @@ impl TerminalReplay {
             begun_turns: Default::default(),
             provider_conversation_identity: None,
             conversation_identity_sequence: None,
+            launch_conversation_in_doubt: false,
             process_load: None,
             recovered_presentation: None,
             recovered_history_boundary: None,
@@ -1417,6 +1426,8 @@ impl TerminalReplay {
                 || observation.previous_conversation_id.as_deref()
                     != Some(current.conversation_id.as_str())
             {
+                self.launch_conversation_in_doubt |= current.provider_id == observation.provider_id
+                    && observation.source == ProviderConversationIdentitySource::ProviderEvent;
                 return Err(TerminalReplayError::ProviderConversationIdentityConflict);
             }
         } else if observation.previous_conversation_id.is_some() {
@@ -1591,7 +1602,8 @@ impl TerminalReplay {
                 _ => target.unresolved_authority(),
             };
         };
-        if identity.source != ProviderConversationIdentitySource::ProviderEvent {
+        let reported = identity.source == ProviderConversationIdentitySource::ProviderEvent;
+        if !reported && !self.rests_before_its_first_report(target) {
             return target.unresolved_authority();
         }
         if target
@@ -1616,9 +1628,40 @@ impl TerminalReplay {
         runtime_agent_prompt_admission(
             target,
             runtime,
-            AgentRuntimeStateSource::ProviderEvent,
+            if reported {
+                AgentRuntimeStateSource::ProviderEvent
+            } else {
+                runtime.source
+            },
             self.terminal_prompt_facts(),
         )
+    }
+
+    /// Whether a prompt to the conversation the launch named may go in though
+    /// the provider has reported nothing since it started. Some report only
+    /// with their first turn, which the prompt is to begin, so waiting for
+    /// that report never ends. The program's own status then has to say that
+    /// it rests at its prompt: one that says nothing may show a sign-in or a
+    /// question to trust its folder. An Enter that answered such a question
+    /// counts as work until its lease ends. Once the agent may be in another
+    /// conversation, only the provider's report says which
+    /// (`launch_conversation_in_doubt`). A fresh brief still waits for that
+    /// report.
+    fn rests_before_its_first_report(&self, target: &AgentPromptTarget) -> bool {
+        !target.is_fresh()
+            && !self.launch_conversation_in_doubt
+            && matches!(
+                self.program_state(),
+                Some(ProgramStatusState::Idle | ProgramStatusState::Done)
+            )
+            && self.agent_runtime_state.as_ref().is_some_and(|runtime| {
+                runtime.activity == AgentRuntimeActivity::Waiting
+                    && matches!(
+                        runtime.source,
+                        AgentRuntimeStateSource::ProcessLifecycle
+                            | AgentRuntimeStateSource::ControllerInput
+                    )
+            })
     }
 
     /// Prepares the exact provider target under the caller's serialized PTY

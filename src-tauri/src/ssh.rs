@@ -15,7 +15,7 @@ pub mod directory;
 pub(crate) mod files;
 pub use command::exec_once;
 pub(crate) use command::{
-    exec_once_within, upload, ExecBudget, ExecBudgetName, UploadCheck, DEFAULT_BUDGET,
+    exec_once_within, exec_with_input, upload, ExecBudget, ExecBudgetName, UploadCheck, DEFAULT_BUDGET,
 };
 #[cfg(all(test, unix))]
 mod route_tests;

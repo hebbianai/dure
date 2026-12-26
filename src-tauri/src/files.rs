@@ -114,6 +114,19 @@ pub fn write_local(path: &str, content: &str) -> Result<u64, String> {
     write_local_from(path, content.as_bytes(), |_| ())
 }
 
+/// The file a save at `path` writes: where its links lead, or `path` itself.
+fn link_target(path: &str) -> Result<std::path::PathBuf, String> {
+    let mut file = std::path::PathBuf::from(path);
+    for _ in 0..40 {
+        let Ok(to) = std::fs::read_link(&file) else {
+            return Ok(file);
+        };
+        file.pop();
+        file.push(to);
+    }
+    Err(format!("{path}: too many links"))
+}
+
 /// Saves what `source` reads over the local file at `path` the way
 /// `write_local` saves text: whole or not at all, keeping an existing file's permissions.
 /// `prepare` is given the written file before it takes its place at `path`,
@@ -124,7 +137,7 @@ pub fn write_local_from(
     mut source: impl std::io::Read,
     prepare: impl FnOnce(&std::path::Path),
 ) -> Result<u64, String> {
-    let p = std::path::Path::new(path);
+    let p = &link_target(path)?;
     if p.is_dir() {
         return Err("The path is a directory".into());
     }
@@ -145,8 +158,17 @@ pub fn write_local_from(
         std::process::id()
     ));
 
+    let replaced = std::fs::metadata(p).ok();
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    // Takes the permissions of the file it replaces once it is written.
+    #[cfg(unix)]
+    if replaced.is_some() {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
     let write_result = (|| -> Result<u64, String> {
-        let mut f = std::fs::File::create(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
+        let mut f = options.open(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
         let written = std::io::copy(&mut source, &mut f).map_err(|e| e.to_string())?;
         f.sync_all().map_err(|e| e.to_string())?;
         Ok(written)
@@ -161,7 +183,7 @@ pub fn write_local_from(
     prepare(&tmp);
 
     // 원본 권한 유지 (신규 파일이면 기본 권한 그대로).
-    if let Ok(meta) = std::fs::metadata(p) {
+    if let Some(meta) = replaced {
         let _ = std::fs::set_permissions(&tmp, meta.permissions());
     }
     if let Err(e) = std::fs::rename(&tmp, p) {
@@ -169,45 +191,6 @@ pub fn write_local_from(
         return Err(format!("{path}: {e}"));
     }
     Ok(written)
-}
-
-/// SSH: 텍스트를 base64로 인코딩해 원격에 저장. 인자 길이 상한(ARG_MAX)에 걸리지
-/// 않도록 청크로 나눠 임시 파일에 append 한 뒤 디코드해 mv 한다.
-pub fn write_remote(
-    exec: impl Fn(&str) -> Result<String, String>,
-    path: &str,
-    content: &str,
-) -> Result<u64, String> {
-    let quoted = quote_remote(path);
-    let bytes = content.as_bytes();
-    let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
-
-    // 임시 경로도 같은 셸 확장 규칙을 따라야 한다(~/ 처리).
-    let tmp_quoted = quote_remote(&format!("{path}.agent-ide.tmp"));
-
-    // 첫 청크는 > 로 잘라내고, 이후 >> 로 이어붙인다.
-    const CHUNK: usize = 60_000;
-    let mut first = true;
-    for chunk in b64.as_bytes().chunks(CHUNK) {
-        let part = std::str::from_utf8(chunk).map_err(|e| e.to_string())?;
-        let redir = if first { ">" } else { ">>" };
-        first = false;
-        exec(&format!("printf '%s' '{part}' {redir} {tmp_quoted}.b64"))?;
-    }
-    if first {
-        // 빈 파일
-        exec(&format!("printf '' > {tmp_quoted}.b64"))?;
-    }
-
-    // 디코드 → 원자적 교체. 실패하면 임시 파일을 남기지 않는다.
-    let cmd = format!(
-        "base64 -d < {tmp_quoted}.b64 > {tmp_quoted} && mv {tmp_quoted} {quoted} && rm -f {tmp_quoted}.b64 && echo ok || {{ rm -f {tmp_quoted} {tmp_quoted}.b64; echo fail; }}"
-    );
-    let out = exec(&cmd)?;
-    if !out.contains("ok") {
-        return Err("Could not save the remote file".into());
-    }
-    Ok(bytes.len() as u64)
 }
 
 const REMOTE_DELETE_OK: &str = "__DURE_REMOTE_DELETE_OK_V1__";
@@ -310,7 +293,7 @@ pub fn delete_remote(
 }
 
 /// 원격 셸 인용: 선두 `~/`는 셸이 확장하도록 따옴표 밖에 둔다.
-fn quote_remote(path: &str) -> String {
+pub(crate) fn quote_remote(path: &str) -> String {
     if path == "~" {
         "~".into()
     } else if let Some(rest) = path.strip_prefix("~/") {
@@ -651,6 +634,38 @@ mod tests {
         assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 1);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_local_save_keeps_permissions_and_links() {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |path: &std::path::Path| {
+            std::fs::metadata(path).unwrap().permissions().mode() & 0o7777
+        };
+        let root = tempfile::tempdir().unwrap();
+        let file = root.path().join("file");
+        let link = root.path().join("link");
+        std::os::unix::fs::symlink("file", &link).unwrap();
+        for wanted in [0o600, 0o644, 0o755, 0o444] {
+            std::fs::write(&file, "before").unwrap();
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(wanted)).unwrap();
+            write_local_from(link.to_str().unwrap(), "after".as_bytes(), |waiting| {
+                assert_eq!(mode(waiting), 0o600);
+            })
+            .unwrap();
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), "after");
+            assert_eq!(mode(&file), wanted, "{wanted:o}");
+            assert!(link.is_symlink());
+            std::fs::remove_file(&file).unwrap();
+        }
+        // A new file has what any new file here has, through a link too.
+        write_local(link.to_str().unwrap(), "new").unwrap();
+        let other = root.path().join("other");
+        std::fs::write(&other, "").unwrap();
+        assert_eq!(mode(&file), mode(&other));
+        std::fs::remove_file(&other).unwrap();
+        assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 2);
+    }
+
     #[test]
     fn write_local_rejects_directory() {
         let dir = std::env::temp_dir();
@@ -692,31 +707,6 @@ mod tests {
         assert_eq!(quote_remote("~/a b.md"), "~/'a b.md'");
         assert_eq!(quote_remote("/tmp/x.txt"), "'/tmp/x.txt'");
         assert_eq!(quote_remote("/tmp/it's.txt"), "'/tmp/it'\"'\"'s.txt'");
-    }
-
-    #[test]
-    fn write_remote_chunks_and_moves_atomically() {
-        let sent: RefCell<Vec<String>> = RefCell::new(Vec::new());
-        let content = "x".repeat(100_000); // base64로 ~133KB → 여러 청크
-        let n = write_remote(
-            |cmd| {
-                sent.borrow_mut().push(cmd.to_string());
-                Ok("ok\n".into())
-            },
-            "~/big.txt",
-            &content,
-        )
-        .unwrap();
-
-        assert_eq!(n, 100_000);
-        let cmds = sent.borrow();
-        // 첫 청크는 덮어쓰기(>), 나머지는 이어붙이기(>>)
-        assert!(cmds[0].contains("printf '%s'") && cmds[0].contains("> ~/'big.txt.agent-ide.tmp'.b64"));
-        assert!(cmds.len() > 3, "expected chunking, got {} commands", cmds.len());
-        assert!(cmds[1].contains(">> ~/'big.txt.agent-ide.tmp'.b64"));
-        // 마지막은 디코드 후 원본 자리로 mv
-        let last = cmds.last().unwrap();
-        assert!(last.contains("base64 -d") && last.contains("mv ") && last.contains("~/'big.txt'"));
     }
 
     #[test]
@@ -785,11 +775,6 @@ vendor/TerminalView.tsx
                 "/srv/repo/src/components/TerminalView.tsx",
             ]
         );
-    }
-
-    #[test]
-    fn write_remote_reports_failure() {
-        assert!(write_remote(|_| Ok("fail\n".into()), "/tmp/x.txt", "hi").is_err());
     }
 
     #[test]

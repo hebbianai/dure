@@ -3604,6 +3604,7 @@ describe("dure run and spawn CLI", () => {
     expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);
     expect(result.stdout).toContain("dure run");
     expect(result.stdout).toContain("--space");
+    expect(result.stdout).toContain("With --parent, the new agent belongs to that parent and sends its answers there, outside your conversation.");
     expect(result.stdout).toContain("A prompt holds at most 16,384 bytes (16 KiB)");
     expect(result.stdout).toContain("--deadline-ms");
     expect(result.stdout).toContain("15 seconds");

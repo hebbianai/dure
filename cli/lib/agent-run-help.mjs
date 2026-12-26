@@ -100,6 +100,7 @@ ${RUN_PROMPT_HELP}
 Run from inside an agent's terminal pane on the local backend, the new Run records that
 agent's exact Session as its parent (summary.parent in --json); run from a Chat agent's
 tool shell, it records that agent's ID (summary.parentAgent). --no-parent records none.
+With --parent, the new agent belongs to that parent and sends its answers there, outside your conversation.
 --parent links another agent on the same backend by name, Agent ID or Session ID through
 the app's Agent list; with --parent-workspace it takes a Session and workspace as dure ls
 shows them, whole or by their first 6 or more characters. The backend
