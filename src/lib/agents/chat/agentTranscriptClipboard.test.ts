@@ -105,7 +105,7 @@ describe("agent transcript clipboard adapter", () => {
 		);
 	});
 
-	it("copies each notice of Dure's as the words dure transcript prints", async () => {
+	it("copies each notice of Dure's and a goal's words as dure transcript prints them", async () => {
 		const notice = (kind: string, summary: string, rest: object = {}) => ({
 			type: "notice",
 			notice: { kind, parts: [], revision: kind, summary, ...rest },
@@ -113,7 +113,7 @@ describe("agent transcript clipboard adapter", () => {
 		});
 		// Each kind `agent_conversation.read.v10` can carry, the newest form,
 		// which the desktop asks for (`NEWER_FORMS`), and one of a later Dure.
-		const typed = [
+		const notices = [
 			notice("child_results", "builder reported back.", {
 				parts: [{ agentId: null, name: "builder", outcome: "turn_completed" }],
 			}),
@@ -125,12 +125,21 @@ describe("agent transcript clipboard adapter", () => {
 			}),
 			notice("later_kind", "Something happened."),
 		];
+		const goal = {
+			type: "goal_continuation",
+			objective: "Finish the report",
+			goal_revision: 2,
+		};
+		const typed = [...notices, goal];
 		// The same rows in the v7 form, which `dure transcript` asks for.
-		const untyped = typed.map(({ markdown }) => ({
-			type: "message",
-			role: "user",
-			markdown,
-		}));
+		const untyped = [
+			...notices.map(({ markdown }) => ({
+				type: "message",
+				role: "user",
+				markdown,
+			})),
+			goal,
+		];
 		const pageOf = (bodies: readonly object[]) => ({
 			type: "page",
 			page: {
@@ -202,7 +211,8 @@ describe("agent transcript clipboard adapter", () => {
 				readPage: async () => pageOf(untyped),
 			}),
 		);
-		for (const { markdown } of typed) expect(printed).toContain(markdown);
+		for (const { markdown } of notices) expect(printed).toContain(markdown);
+		expect(printed).toContain(goal.objective);
 		expect(copyText).toHaveBeenCalledExactlyOnceWith(printed);
 	});
 
