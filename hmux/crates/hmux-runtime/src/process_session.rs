@@ -32,6 +32,8 @@ pub(crate) struct OwnedProcessSession {
     leader: libc::pid_t,
     leader_witness: ProcessGroupWitness,
     host_process_group: libc::pid_t,
+    #[cfg(all(target_os = "linux", debug_assertions))]
+    diagnostics: crate::runtime_diagnostics::RuntimeDiagnostics,
     #[cfg(test)]
     signal_override: Option<SignalOverride>,
     #[cfg(test)]
@@ -148,6 +150,8 @@ impl OwnedProcessSession {
             leader,
             leader_witness,
             host_process_group,
+            #[cfg(all(target_os = "linux", debug_assertions))]
+            diagnostics: crate::runtime_diagnostics::RuntimeDiagnostics::disabled(),
             #[cfg(test)]
             signal_override: None,
             #[cfg(test)]
@@ -162,6 +166,15 @@ impl OwnedProcessSession {
         attempts: Arc<AtomicUsize>,
     ) {
         self.sigkill_refusal = Some(TestSigkillRefusal { enabled, attempts });
+    }
+
+    #[cfg(all(target_os = "linux", debug_assertions))]
+    pub(crate) fn with_diagnostics(
+        mut self,
+        diagnostics: crate::runtime_diagnostics::RuntimeDiagnostics,
+    ) -> Self {
+        self.diagnostics = diagnostics;
+        self
     }
 
     pub(crate) fn process_id(&self) -> u32 {
@@ -673,10 +686,13 @@ impl OwnedProcessSession {
         }
         // SAFETY: ownership was revalidated immediately above. A negative PID
         // addresses exactly the provider-session process group.
-        if unsafe { libc::kill(-group, signal) } == 0 {
+        let error = (unsafe { libc::kill(-group, signal) } != 0).then(io::Error::last_os_error);
+        #[cfg(all(target_os = "linux", debug_assertions))]
+        self.diagnostics
+            .provider_signal(group, signal, error.as_ref());
+        let Some(error) = error else {
             return Ok(GroupSignalOutcome::Signaled);
-        }
-        let error = io::Error::last_os_error();
+        };
         if error.raw_os_error() == Some(libc::ESRCH) {
             return Ok(GroupSignalOutcome::Signaled);
         }

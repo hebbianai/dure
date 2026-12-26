@@ -2391,6 +2391,33 @@ fn session_wide_discovery_refuses_a_parallel_runner_generation() {
     );
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn retirement_between_manifest_probe_and_open_is_not_stale_discovery() {
+    let temp = TempDir::new().unwrap();
+    let root = DiscoveryRoot::create(temp.path().join("hmux")).unwrap();
+    let session = publish_ready_session(&root, "runner-1", 4, "host-1");
+    let lock = session.acquire_lifetime_lock().unwrap();
+    session.publish_exited(&lock, exited("host-1")).unwrap();
+    let generation = session.read_manifest().unwrap().generation();
+    let lookup = SessionLookupKey::new("workspace", "session").unwrap();
+
+    let result = crate::local_discovery::session_lookup::read_candidate(
+        &root,
+        session.path(),
+        &lookup,
+        false,
+        |path| {
+            assert!(session.retire_exited_current(&lock, &generation).unwrap());
+            read_current_manifest_at(path, root.limits())
+        },
+    );
+    assert!(
+        matches!(result, Err(DiscoveryError::SessionNotFound)),
+        "{result:?}"
+    );
+}
+
 #[test]
 fn exact_session_lookup_surfaces_incomplete_discovery_as_stale() {
     let temp = TempDir::new().unwrap();

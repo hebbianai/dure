@@ -1,5 +1,9 @@
 #![cfg(unix)]
 
+#[cfg(feature = "terminal-state-stream")]
+#[path = "support/exit_evidence.rs"]
+mod exit_evidence;
+
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[path = "managed_smoke/private_input.rs"]
 mod private_input;
@@ -923,7 +927,8 @@ fn managed_create_predecessor_launches_at_the_checkpoint_geometry() {
         }
         assert!(
             Instant::now() < deadline,
-            "managed source did not publish an exited tombstone"
+            "managed source did not publish an exited tombstone\n{}",
+            exit_evidence::report(&catalog, &source)
         );
         thread::sleep(Duration::from_millis(20));
     }
@@ -979,7 +984,8 @@ fn managed_create_predecessor_launches_at_the_checkpoint_geometry() {
     {
         assert!(
             Instant::now() < deadline,
-            "managed replacement did not publish an exited tombstone"
+            "managed replacement did not publish an exited tombstone\n{}",
+            exit_evidence::report(&catalog, &replacement)
         );
         thread::sleep(Duration::from_millis(20));
     }

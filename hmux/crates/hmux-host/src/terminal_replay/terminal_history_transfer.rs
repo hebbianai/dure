@@ -105,6 +105,10 @@ impl TerminalHistoryTransfer {
         self.commit_worker.is_some()
     }
 
+    pub(super) fn commit_in_flight(&self) -> bool {
+        self.in_flight_transfer_id.is_some()
+    }
+
     pub fn abandon(&mut self, source: &mut dyn TerminalHistoryTransferSource) {
         source.abandon_history_transfer();
         if let Some(worker) = self.commit_worker.take() {
@@ -456,6 +460,20 @@ impl Drop for ColdHistoryCommitWorker {
         if let Some(worker) = self.thread.take() {
             let _ = worker.join();
         }
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+impl super::TerminalReplay {
+    pub(crate) fn block_history_commits(&mut self) -> impl FnOnce() + use<> {
+        let gate = CommitGate::closed();
+        self.history_transfer = TerminalHistoryTransfer::new_with_commit_gate(
+            self.history_transfer.store().clone(),
+            self.limits.max_pending_history_transfer_bytes,
+            gate.clone(),
+        )
+        .unwrap();
+        move || gate.open()
     }
 }
 

@@ -2772,6 +2772,9 @@ fn run_host(mut packet: HostLaunchPacket) -> Result<()> {
         &state.pty_master,
         &provider_wake,
     );
+    #[cfg(all(target_os = "linux", debug_assertions))]
+    let provider_process_session =
+        provider_process_session.with_diagnostics(state.diagnostics.clone());
     let completion = wait_for_provider(
         &mut child,
         &termination_rx,
@@ -2779,6 +2782,8 @@ fn run_host(mut packet: HostLaunchPacket) -> Result<()> {
         provider_process_control,
     )?;
     let exited_unix_ms = unix_time_ms();
+    #[cfg(all(target_os = "linux", debug_assertions))]
+    state.diagnostics.provider_reaped(&completion.status);
     let exit = provider_exit::Finalization(|code| {
         state.diagnostics.provider_exit_degraded(code);
         runtime_log(code);
@@ -2836,11 +2841,12 @@ fn run_host(mut packet: HostLaunchPacket) -> Result<()> {
         if output_complete {
             final_checkpoint = exit.step("checkpoint_capture", host.current_checkpoint());
         }
-        if let Some(snapshot) = exit.step(
-            "identity_snapshot",
-            host.current_snapshot(ScreenSnapshotProfile::ViewportOnly),
-        ) {
-            identity = snapshot.provider_conversation_identity;
+        // Identity is independent of any history commit still in progress.
+        if let Some((metadata, _)) = exit.step("identity_snapshot", host.inspect_metadata(&fence)) {
+            identity = metadata
+                .provider_conversation_identity
+                .cloned()
+                .map(Box::new);
             status.failure = managed_session_failure(
                 packet.session_class,
                 &fence,

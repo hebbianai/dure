@@ -604,7 +604,7 @@ impl SessionHost {
                 if replay.has_agent_runtime_state() {
                     replay.observe_agent_runtime_state(AgentRuntimeObservation::exited())?;
                 }
-                let mut final_snapshot = replay.snapshot(ScreenSnapshotProfile::Full)?;
+                let mut final_snapshot = replay.exit_snapshot()?;
                 // An exited provider has no load; its last reading must not
                 // outlive it in the retained epoch.
                 final_snapshot.process_load = None;
@@ -1250,6 +1250,36 @@ mod tests {
         assert_eq!(
             snapshot.provider_conversation_identity.as_deref(),
             Some(&first)
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn provider_exit_does_not_wait_for_a_stalled_history_commit() {
+        let mut host = host();
+        let current = fence("runner-1", 1, "terminal-1");
+        let ProviderEpoch::Running { replay, .. } = &mut host.current else {
+            unreachable!()
+        };
+        let release = replay.block_history_commits();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            host.ingest_output(&current, &b"line\r\n".repeat(5_000))
+                .unwrap();
+            assert!(!host.reconcile_terminal_history(&current).unwrap());
+            let completed = host.complete_provider(&current, exit_status(ProviderExitKind::Normal));
+            tx.send(completed).unwrap();
+        });
+
+        let result = rx.recv_timeout(std::time::Duration::from_secs(2));
+        release();
+        worker.join().unwrap();
+        let completed = result.expect("exit must precede storage recovery").unwrap();
+        assert_eq!(completed.tombstone.exit.final_output_seq, 1);
+        assert_eq!(completed.final_snapshot.sequence_through, 1);
+        assert_eq!(
+            completed.final_snapshot.actual_profile,
+            Some(ScreenSnapshotProfile::ViewportOnly)
         );
     }
 
