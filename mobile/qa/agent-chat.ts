@@ -39,6 +39,8 @@
  *   computer queued it again (#3633): it shows once, among the queued ones.
  *   `&withdrawn`: its person took it back out of the queue, so the turn that
  *   was cut shows again, with its failure.
+ * - `stopped`: its person had pressed Stop in the turn the agent's provider
+ *   ended on, so the computer ended the turn as stopped and queued nothing.
  */
 import "../src/styles.css";
 import { createAgentChatView, renderAgentChatScreen } from "../src/agentChatView";
@@ -288,6 +290,12 @@ if (shown === "notices") {
   };
   // While the message waits again, the computer sends the session's end alone.
   items.push(...(query.has("withdrawn") ? [message, ended, failed] : [ended]));
+} else if (shown === "stopped") {
+  items.push(
+    said("user", "Run the login suite now.", "prompt-2"),
+    { kind: "status", sequence: ++sequence, state: "session_exited" },
+    { kind: "status", sequence: ++sequence, state: "turn_canceled", client_message_id: "prompt-2" },
+  );
 } else if (shown === "none" || shown === "queued" || shown === "files" || shown === "hooks" || shown === "reconnect") {
   items.push(...turn("prompt-2", "Run the login suite now.", undefined, "All 42 login tests pass."));
 } else {

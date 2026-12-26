@@ -81,11 +81,6 @@ export function SpacesDesktopSection({
 			ref={fold.sectionRef}
 			className={cn(
 				"rounded-md",
-				// popout은 원본 아래에 nested로 — 들여쓰기 + 좌측 경계선 (top level
-				// only; under a repository a popout is just another space).
-				level === "group" &&
-					desktop.kind === "popout" &&
-					"ml-3 border-l border-glass-hairline",
 				// The first space under a repository closes the gap its boxes
 				// leave: the head row is a 32px box and this label a 24px one, so
 				// with no margin at all between them the two baselines still sit

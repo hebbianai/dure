@@ -462,12 +462,14 @@ async fn the_cut_and_the_message_queued_again_are_one_write() {
 /// One turn runs at a time. A start its runtime wrote again is the same
 /// turn, and its message is given again. Where the turn of another message
 /// stood open beside it, the conversation is in no state to read a message
-/// from as unread, and none is given again.
+/// from as unread, and none is given again: also where the person had asked
+/// that other turn to stop, which then ends as stopped and is not cut.
 #[tokio::test]
 async fn a_message_is_given_again_only_where_its_turn_alone_stood_open() {
-    for (turn, message, given) in [
-        ("turn-1", "client-message-1", true),
-        ("turn-stray", "client-message-stray", false),
+    for (turn, message, stopped, given) in [
+        ("turn-1", "client-message-1", false, true),
+        ("turn-stray", "client-message-stray", false, false),
+        ("turn-stray", "client-message-stray", true, false),
     ] {
         let root = TempDir::new().unwrap();
         let store = provision(&root.path().join("unread-open-turns.sqlite")).await;
@@ -487,6 +489,14 @@ async fn a_message_is_given_again_only_where_its_turn_alone_stood_open() {
             },
         )
         .await;
+        if stopped {
+            let asked = dure_app::AgentInterruptTurnRequestV1 {
+                turn_id: AgentTurnIdV1::new(turn).unwrap(),
+                client_message_id: AgentClientMessageIdV1::new(message).unwrap(),
+                ..stop("stop-stray")
+            };
+            assert!(store.record_agent_turn_stop_asked(&asked).await.unwrap());
+        }
         host_records(&store, 1, 2, exited(KILLED)).await;
 
         store
@@ -498,7 +508,7 @@ async fn a_message_is_given_again_only_where_its_turn_alone_stood_open() {
         if given {
             assert_eq!(waiting, ["client-message-1-queued"], "{message}");
         } else {
-            assert!(waiting.is_empty(), "{message}: {waiting:?}");
+            assert!(waiting.is_empty(), "{message}, {stopped}: {waiting:?}");
         }
     }
 }
@@ -584,4 +594,221 @@ async fn a_cut_message_its_provider_may_have_read_is_not_given_again() {
             "{case:?}"
         );
     }
+}
+
+/// The Stop the person asks of the turn [`start_turn`] began, as `request`.
+fn stop(request: &str) -> dure_app::AgentInterruptTurnRequestV1 {
+    let turn = start_turn();
+    dure_app::AgentInterruptTurnRequestV1 {
+        schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
+        interaction_session_id: session(),
+        runtime: runtime(1),
+        turn_id: turn.turn_id,
+        client_message_id: turn.client_message_id,
+        interrupt_request_id: request.into(),
+        requested_at_ms: 118,
+    }
+}
+
+/// The person asked the running turn to stop, and its provider, frozen, never
+/// did: it was killed with the message unread. The Stop was kept when it was
+/// asked, once however often, and stands whatever the provider says of the
+/// turn's start afterwards, so the replacement ends the turn as stopped and
+/// gives nothing again. Asked again, the replacement changes nothing.
+#[tokio::test]
+async fn a_turn_the_person_asked_to_stop_ends_as_stopped_and_is_not_given_again() {
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("stopped.sqlite")).await;
+    let message = start_turn();
+    store
+        .record_agent_turn_intent(&message, None)
+        .await
+        .unwrap();
+    acknowledge(&store, 1, "client-message-1").await;
+
+    assert!(
+        store
+            .record_agent_turn_stop_asked(&stop("stop-1"))
+            .await
+            .unwrap()
+    );
+    let kept = tail(&store).await;
+    for again in ["stop-1", "stop-2"] {
+        assert!(
+            !store
+                .record_agent_turn_stop_asked(&stop(again))
+                .await
+                .unwrap()
+        );
+    }
+    assert_eq!(tail(&store).await.final_cursor, kept.final_cursor);
+    // The Stop is its provider's to carry out: until then the turn runs.
+    assert_eq!(
+        kept.active_turn.map(|turn| turn.client_message_id),
+        Some(message.client_message_id.clone())
+    );
+    // The provider says only now that the turn started: the Stop stands.
+    host_records_of(
+        &store,
+        1,
+        1,
+        Some(("turn-1", "client-message-1")),
+        AgentTimelineItemBodyV1::Lifecycle {
+            state: AgentTimelineLifecycleStateV1::TurnStarted,
+            detail: None,
+        },
+    )
+    .await;
+    host_records(&store, 1, 2, exited(KILLED)).await;
+
+    store
+        .replace_agent_interaction_runtime(&replacement(1, 2, 1, 160))
+        .await
+        .unwrap();
+
+    assert!(waiting(&store).await.is_empty());
+    let replaced = tail(&store).await;
+    assert!(replaced.active_turn.is_none());
+    let newest = replaced.rows.last().unwrap();
+    assert_eq!(
+        newest.item.client_message_id,
+        Some(message.client_message_id.clone())
+    );
+    assert_eq!(
+        newest.item.body,
+        AgentTimelineItemBodyV1::Lifecycle {
+            state: AgentTimelineLifecycleStateV1::TurnCanceled,
+            detail: None,
+        }
+    );
+    assert_eq!(
+        store
+            .inspect_agent_input(&session(), &id("client-message-1-queued"))
+            .await
+            .unwrap(),
+        None
+    );
+
+    // The same replacement asked again, as after a lost answer.
+    store
+        .replace_agent_interaction_runtime(&replacement(1, 2, 1, 160))
+        .await
+        .unwrap();
+    assert_eq!(tail(&store).await.final_cursor, replaced.final_cursor);
+    assert!(waiting(&store).await.is_empty());
+}
+
+/// A Stop is kept for the turn that runs on the conversation's runtime, and
+/// for no other: one asked of another turn, or once the turn is over, is not
+/// kept, and one from a runtime that is not the conversation's is refused. A
+/// turn nobody stopped is cut and given again as before.
+#[tokio::test]
+async fn a_stop_is_kept_only_for_the_turn_that_runs() {
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("stop-kept.sqlite")).await;
+    store
+        .record_agent_turn_intent(&start_turn(), None)
+        .await
+        .unwrap();
+    acknowledge(&store, 1, "client-message-1").await;
+    let before = tail(&store).await.final_cursor;
+
+    let another = dure_app::AgentInterruptTurnRequestV1 {
+        turn_id: AgentTurnIdV1::new("turn-other").unwrap(),
+        ..stop("stop-other")
+    };
+    assert!(!store.record_agent_turn_stop_asked(&another).await.unwrap());
+    let stale = dure_app::AgentInterruptTurnRequestV1 {
+        runtime: runtime(2),
+        ..stop("stop-stale")
+    };
+    assert!(store.record_agent_turn_stop_asked(&stale).await.is_err());
+    assert_eq!(tail(&store).await.final_cursor, before);
+
+    host_records(&store, 1, 1, exited(KILLED)).await;
+    store
+        .replace_agent_interaction_runtime(&replacement(1, 2, 1, 160))
+        .await
+        .unwrap();
+    assert_eq!(waiting(&store).await, ["client-message-1-queued"]);
+
+    // The turn is over: a Stop that comes now is of nothing.
+    let late = dure_app::AgentInterruptTurnRequestV1 {
+        runtime: runtime(2),
+        ..stop("stop-late")
+    };
+    let cut = tail(&store).await.final_cursor;
+    assert!(!store.record_agent_turn_stop_asked(&late).await.unwrap());
+    assert_eq!(tail(&store).await.final_cursor, cut);
+}
+
+/// What the person sends after pressing Stop is a new wish. It does not join
+/// the turn they stopped: a steer at that turn is refused before anything is
+/// written, and input that waits in the queue stays there. When the
+/// replacement has ended the stopped turn, the next runtime starts that
+/// input in a turn of its own, and the stopped turn's message is not given.
+#[tokio::test]
+async fn what_the_person_sends_after_a_stop_waits_for_a_turn_of_its_own() {
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("after-stop.sqlite")).await;
+    store
+        .record_agent_turn_intent(&start_turn(), None)
+        .await
+        .unwrap();
+    acknowledge(&store, 1, "client-message-1").await;
+    store
+        .record_agent_turn_stop_asked(&stop("stop-1"))
+        .await
+        .unwrap();
+    let asked = tail(&store).await.final_cursor;
+
+    let steer = AgentStartTurnIntentV1 {
+        client_message_id: id("client-message-after"),
+        input: "and now the docs".into(),
+        requested_at_ms: 119,
+        ..start_turn()
+    };
+    let refused = store
+        .record_agent_steer_intent(&steer, Some(dure_app::AgentInputOriginV1::Person))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(
+            &refused,
+            dure_app::DomainStoreErrorV1::IdentityConflict { reason, .. }
+                if reason == "the active turn was asked to stop"
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(tail(&store).await.final_cursor, asked);
+
+    store
+        .enqueue_agent_turn(&later(), Some(dure_app::AgentInputOriginV1::Person))
+        .await
+        .unwrap();
+    assert!(
+        store
+            .prepare_queued_agent_steer(&session(), &runtime(1), 121)
+            .await
+            .unwrap()
+            .is_none(),
+        "nothing joins a turn the person asked to stop"
+    );
+    assert_eq!(waiting(&store).await, ["client-message-later"]);
+
+    host_records(&store, 1, 1, exited(KILLED)).await;
+    store
+        .replace_agent_interaction_runtime(&replacement(1, 2, 1, 160))
+        .await
+        .unwrap();
+    assert_eq!(waiting(&store).await, ["client-message-later"]);
+
+    let own = store
+        .prepare_queued_agent_turn(&session(), &runtime(2), 170)
+        .await
+        .unwrap()
+        .expect("the new runtime starts what the person sent after the Stop");
+    assert_eq!(own.intent.client_message_id, id("client-message-later"));
+    assert_eq!(own.intent.turn_id, later().turn_id);
+    assert!(waiting(&store).await.is_empty());
 }

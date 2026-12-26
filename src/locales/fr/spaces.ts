@@ -41,7 +41,7 @@ export const spaces: Record<string, string> = {
 	"spaces.managed.unavailable": "Les sessions sélectionnées ne peuvent pas être converties en session gérée pour le moment.",
 	"spaces.locations.sessionCount": "{n} sessions",
 	"spaces.kill.session": "Terminer la session",
-	"spaces.pane.searchPlaceholder": "Rechercher des sessions et des agents",
+	"spaces.pane.searchPlaceholder": "Rechercher sessions, agents",
 	"spaces.session.shell": "shell",
 	"spaces.pane.viewOptions": "Options d’affichage",
 	"spaces.pane.grouping": "Regroupement",

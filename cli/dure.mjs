@@ -1707,8 +1707,13 @@ async function cmdAgentSpawn(sub, opts) {
       return;
     }
   }
-  const project = action === "preview" ? await wholeProjectId(opts.project || undefined, { backend }) : {};
-  const report = project.error ? agentSpawnErrorReport(action, project.error.code, Date.now(), 0, project.error) : await collectAgentSpawnQuery({
+  const { createPreviewWait } = await import("./lib/agent-spawn-preview.mjs");
+  const deadlineMs = opts.deadlineMs === undefined ? undefined : Number(opts.deadlineMs);
+  const previewWait = createPreviewWait({ deadlineMs, json: opts.json });
+  const startedAt = Date.now();
+  const project = action === "preview" ? await wholeProjectId(opts.project || undefined, { backend, previewWait }) : {};
+  const report = project.error ? agentSpawnErrorReport(action, project.error.code, Date.now(),
+    Date.now() - startedAt, { deadlineMs, ...project.error }) : await collectAgentSpawnQuery({
     action,
     projectId: project.projectId,
     projectPath: backendProjectPathSelector(opts, backend),
@@ -1725,14 +1730,9 @@ async function cmdAgentSpawn(sub, opts) {
     prompt: opts.prompt || undefined,
     operationId,
     planToken: opts.planToken,
-    expectedLastSequence:
-      opts.expectedSequence === undefined
-        ? undefined
-        : Number(opts.expectedSequence),
+    expectedLastSequence: opts.expectedSequence === undefined ? undefined : Number(opts.expectedSequence),
     idempotencyKey,
-    backend,
-    deadlineMs:
-      opts.deadlineMs === undefined ? undefined : Number(opts.deadlineMs),
+    backend, deadlineMs, previewWait,
     verbose: opts.verbose === true,
   });
   writeAgentSpawnReport(report, opts, {
@@ -2036,7 +2036,7 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
     agentName,
     agentNameSupplied: Boolean(suppliedName),
     prompt: runPrompt,
-    idempotencyKey,
+    idempotencyKey, generatedKey: !opts.idempotencyKey,
     worktree,
     permissionOverride: opts.skipPermissions
       ? "bypass_approvals"
@@ -2050,7 +2050,7 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
     notify, noRecovery: opts.noRecovery === true, ephemeral: opts.ephemeral === true,
     backend,
     deadlineMs,
-    verbose: opts.verbose === true,
+    json: opts.json === true, verbose: opts.verbose === true,
   });
   if (interactionFallback) process.stderr.write(interactionFallbackNotice(interactionFallback, providerId));
   if (report.place?.path) process.stderr.write(`Folder: ${report.place.path}\n`);

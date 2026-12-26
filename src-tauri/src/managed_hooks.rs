@@ -607,6 +607,8 @@ pub(crate) fn prepare_managed_exec_with_prefix(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    use crate::fixture_executable::write_fixture_executable;
 
     #[test]
     fn settings_use_a_token_free_channel_handoff_command() {
@@ -781,15 +783,13 @@ mod tests {
         std::fs::create_dir_all(&control).unwrap();
         let marker = fixture.join("user-notify-received");
         let user_script = fixture.join("user-notify.sh");
-        std::fs::write(
+        write_fixture_executable(
             &user_script,
             format!(
                 "#!/bin/sh\nprintf '%s\\n%s' \"$1\" \"$2\" > '{}'\n",
                 marker.display()
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&user_script, std::fs::Permissions::from_mode(0o700)).unwrap();
+        );
         let private_argument = "private-user-notify-argument";
         let chain = vec![
             user_script.to_string_lossy().into_owned(),
@@ -818,11 +818,12 @@ mod tests {
                 .unwrap()
                 .permissions()
                 .mode()
-                & 0o077,
-            0
+                & 0o777,
+            0o700
         );
 
         let payload = r#"{"type":"agent-turn-complete","turn-id":"0199cccc-dddd-7b80"}"#;
+        crate::fixture_executable::rewrite_fixture_executable(&wrapper);
         let status = std::process::Command::new(&wrapper)
             .arg(payload)
             .status()
@@ -855,7 +856,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn standalone_provider_is_found_and_resumed_with_a_gui_path() {
-        use std::os::unix::fs::{symlink, PermissionsExt};
+        use std::os::unix::fs::symlink;
         let fixture = tempfile::tempdir().unwrap();
         let home = fixture.path().join("home ' $(literal)");
         let bin = home.join(".local/bin");
@@ -863,8 +864,7 @@ mod tests {
         std::fs::create_dir_all(&bin).unwrap();
         std::fs::create_dir_all(&release).unwrap();
         let provider = release.join("codex");
-        std::fs::write(&provider, "#!/bin/sh\nif [ \"$1\" = --version ]; then printf 'codex-cli fixture\\n'; else printf '%s\\n' \"$@\" \"$CODEX_HOME\" \"$DURE_APP_CHANNEL\"; fi\n").unwrap();
-        std::fs::set_permissions(&provider, std::fs::Permissions::from_mode(0o700)).unwrap();
+        write_fixture_executable(&provider, "#!/bin/sh\nif [ \"$1\" = --version ]; then printf 'codex-cli fixture\\n'; else printf '%s\\n' \"$@\" \"$CODEX_HOME\" \"$DURE_APP_CHANNEL\"; fi\n");
         symlink(&provider, bin.join("codex")).unwrap();
         // A real login startup file can replace the inherited GUI PATH.
         std::fs::write(home.join(".zprofile"), "export PATH=/usr/bin:/bin\n").unwrap();
@@ -992,14 +992,11 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn managed_exec_runs_a_provider_found_only_on_the_interactive_path() {
-        use std::os::unix::fs::PermissionsExt;
-
         let fixture = tempfile::tempdir().unwrap();
         let tools = fixture.path().join("nvm bin");
         std::fs::create_dir(&tools).unwrap();
         let provider = tools.join("fixture-provider");
-        std::fs::write(&provider, "#!/bin/sh\nprintf interactive-provider-ran\n").unwrap();
-        std::fs::set_permissions(&provider, std::fs::Permissions::from_mode(0o700)).unwrap();
+        write_fixture_executable(&provider, "#!/bin/sh\nprintf interactive-provider-ran\n");
         let command = render_managed_exec_from(
             "fixture-provider",
             "dev-feature-a1b2c3d4",

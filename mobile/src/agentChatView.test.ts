@@ -256,6 +256,33 @@ describe("the chat of a chat-owned agent", () => {
     expect(container.textContent).not.toContain("personal workspace");
   });
 
+  it("draws Work quotes above the new words and files without sending anything", async () => {
+    const own = workMessages.messages.find((message) => message.case === "a reply that quotes the agent's person");
+    const missing = workMessages.messages.find((message) => message.case === "a reply to a message that cannot be quoted");
+    if (!own || !missing) throw new Error("Missing Work replies");
+    const text = own.prompt.replace('"Wait"', '"The key is [redacted]"') +
+      "\nFiles sent with it, on this computer:\n\n- /received/notes.md\n";
+    const literal = 'In reply to their own "Wait":\n> Hello';
+    const { container, options } = open({
+      fetch: async () => answer(timeline({
+        items: [
+          { kind: "message", sequence: 1, role: "user", text },
+          { kind: "message", sequence: 2, role: "user", text: missing.prompt },
+          { kind: "message", sequence: 3, role: "user", text: literal },
+        ],
+      })),
+    });
+    await flush();
+    const [reply, earlier, plain] = container.querySelectorAll(".chat__row--user .chat__bubble");
+    expect(reply.querySelector("blockquote.chat__quote")?.textContent).toBe("The key is [redacted]");
+    expect([...reply.children].map((child) => child.textContent)).toEqual(["The key is [redacted]", "notes.md", "Hello"]);
+    expect(earlier.querySelector(".chat__quote")?.textContent).toBe(t("chat.quoteEarlier"));
+    expect(earlier.querySelector(".chat__p")?.textContent).toBe("Hello");
+    expect(plain.querySelector(".chat__quote")).toBeNull();
+    expect(plain.textContent).toBe(literal);
+    expect(options.act).not.toHaveBeenCalled();
+  });
+
   it("draws Dure's notices as the desktop does, never as the person's message (#2012, #1799)", async () => {
     const told = "Your child Run `work-5` stopped on an error.\n\nYour child Run `work-6` finished a turn.";
     const framed =

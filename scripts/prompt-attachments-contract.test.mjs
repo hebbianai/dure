@@ -113,6 +113,7 @@ describe("a message the person wrote in Work", () => {
       whose: "agent",
       words: "The release can go out tomorrow",
     });
+    expect(splitPromptAttachments(agentReply.prompt).replyTo).toEqual(openWorkMessage(agentReply.prompt).replyTo);
     const userReply = work.messages.find(({ prompt }) =>
       prompt.includes('In reply to their own "Wait":\n'),
     );
@@ -120,8 +121,33 @@ describe("a message the person wrote in Work", () => {
       whose: "user",
       words: "Wait",
     });
+    expect(splitPromptAttachments(userReply.prompt).replyTo).toEqual(openWorkMessage(userReply.prompt).replyTo);
     const plain = work.messages.find(({ prompt }) => !prompt.includes("In reply to "));
     expect(openWorkMessage(plain.prompt)?.replyTo).toBeUndefined();
+  });
+
+  it("keeps a redacted quote apart from the reply and its file", () => {
+    const own = work.messages.find((message) => message.case === "a reply that quotes the agent's person");
+    const prompt = own.prompt.replace('"Wait"', '"The key is [redacted]"') +
+      "\nFiles sent with it, on this computer:\n\n- /received/notes.md\n";
+    expect(splitPromptAttachments(prompt)).toEqual({
+      replyTo: { whose: "user", words: "The key is [redacted]" },
+      body: "Hello",
+      attachments: [{ path: "/received/notes.md", fileName: "notes.md", received: true }],
+    });
+  });
+
+  it("recognizes a reply without an excerpt only when the instructions say it answers a message", () => {
+    const reply = work.messages.find((message) => message.case === "a reply to a message that cannot be quoted");
+    expect(splitPromptAttachments(reply.prompt)).toEqual({
+      replyTo: { whose: "unknown", words: null },
+      body: "Hello",
+      attachments: [],
+    });
+    const literal = 'In reply to your "Wait":\n> Hello';
+    expect(splitPromptAttachments(literal)).toEqual({ body: literal, attachments: [] });
+    const direct = work.messages[0].prompt.replace("> Which one?", '> In reply to your "Wait":\n> > Hello');
+    expect(splitPromptAttachments(direct)).toEqual({ body: literal, attachments: [] });
   });
 
   it.each(work.whole)("stays whole: $case", ({ prompt }) => {

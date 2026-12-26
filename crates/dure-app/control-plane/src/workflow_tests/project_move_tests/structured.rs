@@ -6,6 +6,8 @@ use std::io::Write;
 use std::path::Path;
 use std::sync::Mutex;
 
+mod at_rest;
+
 struct WorkspaceRuntime {
     store: Arc<SqliteDomainStore>,
     opens: Mutex<Vec<WorkspaceRecordV1>>,
@@ -19,6 +21,10 @@ struct WorkspaceRuntime {
     activity: Mutex<Option<AgentActivityEvidence>>,
     /// How the stop fails, when not for a busy source.
     stop_error: Mutex<Option<StructuredProviderRuntimeErrorV1>>,
+    /// What the fake provider confirms of the source's driver.
+    driver: Mutex<SourceDriver>,
+    /// Whether the fake provider tells of work it left running after a turn.
+    tells_of_work_left: AtomicBool,
 }
 
 impl WorkspaceRuntime {
@@ -150,6 +156,16 @@ impl StructuredProviderRuntime for WorkspaceRuntime {
         let activity = *self.activity.lock().unwrap();
         Box::pin(async move { Ok(activity) })
     }
+    fn source_driver<'a>(
+        &'a self,
+        _: &'a AgentInteractionBindingV1,
+    ) -> StructuredProviderRuntimeFuture<'a, SourceDriver> {
+        let driver = *self.driver.lock().unwrap();
+        Box::pin(async move { Ok(driver) })
+    }
+    fn reports_background_work(&self) -> bool {
+        self.tells_of_work_left.load(Ordering::SeqCst)
+    }
     fn quiesce_workspace_target<'a>(
         &'a self,
         transition: &'a AgentRuntimeTransitionRecordV1,
@@ -195,6 +211,8 @@ async fn fixture(
         gone_once_started: AtomicBool::new(false),
         activity: Mutex::new(None),
         stop_error: Mutex::new(None),
+        driver: Mutex::new(SourceDriver::Unknown),
+        tells_of_work_left: AtomicBool::new(false),
     });
     let mut runtimes = StructuredProviderRuntimeRegistry::default();
     runtimes

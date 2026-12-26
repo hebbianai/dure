@@ -1322,6 +1322,8 @@ impl Drop for StagingGuard {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    use crate::fixture_executable::write_fixture_executable;
     use std::time::Instant;
     use tempfile::TempDir;
 
@@ -1371,8 +1373,7 @@ mod tests {
             .join(build_id)
             .join("bin")
             .join(cli_file_name());
-        fs::write(&cli, script).unwrap();
-        fs::set_permissions(&cli, fs::Permissions::from_mode(0o755)).unwrap();
+        write_fixture_executable(&cli, script);
     }
 
     #[cfg(unix)]
@@ -1841,14 +1842,12 @@ printf '%s' '{"schemaVersion":1,"sessionId":"session-1","workspaceId":"workspace
     fn bundled_runtime_is_activated_as_an_immutable_current_build() {
         let temp = TempDir::new().unwrap();
         let source = temp.path().join("bundled-hmux-runtime");
-        fs::write(
+        write_fixture_executable(
             &source,
             barrier_script(
                 "printf '%s' '{\"schemaVersion\":1,\"buildId\":\"bundled-1\",\"protocol\":{\"minimum\":\"1.0\",\"maximum\":\"1.0\"},\"capabilities\":[\"managed_create_v6\",\"standalone_request_bound_create_v1\",\"agent_state_report_causality_v1\"]}'",
             ),
-        )
-        .unwrap();
-        fs::set_permissions(&source, fs::Permissions::from_mode(0o755)).unwrap();
+        );
         let install_root = temp.path().join("install");
 
         let activated = run_after_fixture_ready(&source, || {
@@ -1877,14 +1876,12 @@ printf '%s' '{"schemaVersion":1,"sessionId":"session-1","workspaceId":"workspace
     fn bundled_runtime_repairs_a_safe_current_link_with_missing_metadata() {
         let temp = TempDir::new().unwrap();
         let source = temp.path().join("bundled-hmux-runtime");
-        fs::write(
+        write_fixture_executable(
             &source,
             barrier_script(
                 "printf '%s' '{\"schemaVersion\":1,\"buildId\":\"bundled-1\",\"protocol\":{\"minimum\":\"1.0\",\"maximum\":\"1.0\"},\"capabilities\":[\"managed_create_v6\",\"standalone_request_bound_create_v1\",\"agent_state_report_causality_v1\"]}'",
             ),
-        )
-        .unwrap();
-        fs::set_permissions(&source, fs::Permissions::from_mode(0o755)).unwrap();
+        );
 
         let install_root = temp.path().join("install");
         installed_build(&install_root, "bundled-1", false);
@@ -1923,14 +1920,12 @@ printf '%s' '{"schemaVersion":1,"sessionId":"session-1","workspaceId":"workspace
     fn reusing_an_installed_build_dates_its_folder_like_the_installer() {
         let temp = TempDir::new().unwrap();
         let source = temp.path().join("bundled-hmux-runtime");
-        fs::write(
+        write_fixture_executable(
             &source,
             barrier_script(
                 "printf '%s' '{\"schemaVersion\":1,\"buildId\":\"bundled-1\",\"protocol\":{\"minimum\":\"1.0\",\"maximum\":\"1.0\"},\"capabilities\":[\"managed_create_v6\",\"standalone_request_bound_create_v1\",\"agent_state_report_causality_v1\"]}'",
             ),
-        )
-        .unwrap();
-        fs::set_permissions(&source, fs::Permissions::from_mode(0o755)).unwrap();
+        );
         let install_root = temp.path().join("install");
         installed_build(&install_root, "bundled-1", false);
         create_compatibility_tests::runtime_script(
@@ -1971,14 +1966,12 @@ printf '%s' '{"schemaVersion":1,"sessionId":"session-1","workspaceId":"workspace
     fn bundled_runtime_does_not_repair_an_unsafe_current_link() {
         let temp = TempDir::new().unwrap();
         let source = temp.path().join("bundled-hmux-runtime");
-        fs::write(
+        write_fixture_executable(
             &source,
             barrier_script(
                 "printf '%s' '{\"schemaVersion\":1,\"buildId\":\"bundled-1\",\"protocol\":{\"minimum\":\"1.0\",\"maximum\":\"1.0\"},\"capabilities\":[\"managed_create_v6\",\"standalone_request_bound_create_v1\",\"agent_state_report_causality_v1\"]}'",
             ),
-        )
-        .unwrap();
-        fs::set_permissions(&source, fs::Permissions::from_mode(0o755)).unwrap();
+        );
 
         let install_root = temp.path().join("install");
         installed_build(&install_root, "bundled-1", false);
@@ -2005,14 +1998,12 @@ printf '%s' '{"schemaVersion":1,"sessionId":"session-1","workspaceId":"workspace
     fn qa_bundled_runtime_allows_a_loaded_but_valid_build_info_probe() {
         let temp = TempDir::new().unwrap();
         let source = temp.path().join("bundled-hmux-runtime");
-        fs::write(
+        write_fixture_executable(
             &source,
             barrier_script(
                 "printf '%s' '{\"schemaVersion\":1,\"buildId\":\"loaded-valid\",\"protocol\":{\"minimum\":\"1.0\",\"maximum\":\"1.0\"},\"capabilities\":[\"managed_create_v6\",\"standalone_request_bound_create_v1\",\"agent_state_report_causality_v1\"]}'",
             ),
-        )
-        .unwrap();
-        fs::set_permissions(&source, fs::Permissions::from_mode(0o755)).unwrap();
+        );
         let install_root = temp.path().join("install");
 
         let activated = run_after_fixture_ready_with_hold(
@@ -2036,8 +2027,7 @@ printf '%s' '{"schemaVersion":1,"sessionId":"session-1","workspaceId":"workspace
     fn bundled_runtime_timeout_identifies_the_process_exit_stage() {
         let temp = TempDir::new().unwrap();
         let source = temp.path().join("bundled-hmux-runtime");
-        fs::write(&source, b"#!/bin/sh\nwhile :; do :; done\n").unwrap();
-        fs::set_permissions(&source, fs::Permissions::from_mode(0o755)).unwrap();
+        write_fixture_executable(&source, b"#!/bin/sh\nwhile :; do :; done\n");
 
         assert_eq!(
             inspect_runtime_at(&source, Duration::from_millis(30)).unwrap_err(),
@@ -2169,8 +2159,7 @@ printf '%s' '{"schemaVersion":1,"sessionId":"session-1","workspaceId":"workspace
         let temp = TempDir::new().unwrap();
         let cli = temp.path().join("hmux-probe");
         let probe_with_timeout = |script: &[u8], timeout| {
-            fs::write(&cli, script).unwrap();
-            fs::set_permissions(&cli, fs::Permissions::from_mode(0o755)).unwrap();
+            write_fixture_executable(&cli, script);
             probe_pairing_cli_at(&cli, "expected-build", timeout)
         };
         let probe = |script: &[u8]| probe_with_timeout(script, FIXTURE_OPERATION_TIMEOUT);
@@ -2255,19 +2244,15 @@ printf '%s' '{"schemaVersion":1,"sessionId":"session-1","workspaceId":"workspace
         let commands = temp.path().join("commands");
         fs::create_dir_all(&artifacts).unwrap();
         let cli_source = artifacts.join(cli_file_name());
-        fs::write(
+        write_fixture_executable(
             &cli_source,
             pairing_capability_script(build_id, &[PAIRING_CLI_CAPABILITY]),
-        )
-        .unwrap();
-        fs::set_permissions(&cli_source, fs::Permissions::from_mode(0o755)).unwrap();
+        );
         let runtime_source = artifacts.join(runtime_file_name());
-        fs::write(
+        write_fixture_executable(
             &runtime_source,
             b"#!/bin/sh\nprintf '%s\\n' '{\"productProfile\":\"structured-terminal-v1\"}'\n",
-        )
-        .unwrap();
-        fs::set_permissions(&runtime_source, fs::Permissions::from_mode(0o755)).unwrap();
+        );
         let repository = Path::new(env!("CARGO_MANIFEST_DIR"))
             .parent()
             .expect("src-tauri has the repository as its parent");

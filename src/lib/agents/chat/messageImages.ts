@@ -1,6 +1,5 @@
 import {
 	isShownImageFile,
-	openWorkMessage,
 	splitPromptAttachments,
 } from "@/lib/agents/attachmentPrompt";
 import type { ProviderTranscriptAttachmentV1 } from "../../../../cli/lib/agent-transcript.mjs";
@@ -82,8 +81,7 @@ export function presentUserMessage(
 	imagesOnHost?: { host: string; count: number };
 	replyTo?: WorkMessageReplyQuote;
 } {
-	const { body, attachments } = splitPromptAttachments(markdown);
-	const replyTo = openWorkMessage(markdown)?.replyTo;
+	const { body, attachments, replyTo } = splitPromptAttachments(markdown);
 	const shown = new Set(
 		images.flatMap(({ pasteId }) => (pasteId === undefined ? [] : [pasteId])),
 	);

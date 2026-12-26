@@ -39,6 +39,7 @@ export function chatLogRow(row: ChatRow, options: ChatLogRowOptions): LogRow {
     picturesKey(conversationId, row.images, files),
     row.summary,
     row.inboxWake,
+    row.replyTo,
   ]);
   const { summary, inboxWake } = row;
   if (summary) return { key, draw: () => summaryRow(summary, copyText, opened, key) };
@@ -57,6 +58,7 @@ export function chatLogRow(row: ChatRow, options: ChatLogRowOptions): LogRow {
         copyText,
         messagePictures(images, conversationId, row.images, files),
         files.others,
+        row.replyTo,
       ),
   };
 }

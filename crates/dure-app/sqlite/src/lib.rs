@@ -56,6 +56,7 @@ mod agent_spawn;
 mod agent_stake;
 mod agent_start_names;
 mod agent_timeline;
+mod agent_turn_stop;
 mod app_selected_accounts;
 mod browser_profiles;
 mod checkpoint_bindings;
@@ -869,6 +870,13 @@ impl AgentTimelineStore for SqliteDomainStore {
         completion: &'a dure_app::AgentCompleteTurnEffectV1,
     ) -> DomainStoreFuture<'a, dure_app::AgentTurnEffectReceiptV1> {
         Box::pin(agent_timeline::complete_turn_effect(&self.pool, completion))
+    }
+
+    fn record_agent_turn_stop_asked<'a>(
+        &'a self,
+        request: &'a dure_app::AgentInterruptTurnRequestV1,
+    ) -> DomainStoreFuture<'a, bool> {
+        Box::pin(agent_turn_stop::record(&self.pool, request))
     }
 
     fn prepare_agent_pending_answer<'a>(

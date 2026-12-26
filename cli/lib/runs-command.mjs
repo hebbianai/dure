@@ -11,6 +11,7 @@ import { appPresentsAgentRuntime, presentAgentRunRuntime, presentAgentRuntime } 
 import { refuseSharingByAgent } from "./account-conversation-sharing.mjs";
 import { collectRunAccountSwitch, formatAccountSwitchWaiting, formatRunAccountSwitch } from "./run-account-switch.mjs";
 import { collectAgentProjectMove, formatAgentProjectMove } from "./agent-project-move-command.mjs";
+import { createPreviewWait, previewTimeoutText } from "./agent-spawn-preview.mjs";
 import { wholeProjectId } from "./project-selector.mjs";
 import { collectAgentManager, collectAgentManagerChoice, formatAgentManager, formatAgentManagerChoice }
   from "./agent-manager-choice.mjs";
@@ -550,7 +551,9 @@ async function collectConversationResume({ opts, base, chosenBackend, errorOutpu
     if (!backend?.profile || backend.error) return failure(backendRequestFailure(backend?.error, backend?.profile));
     const remote = backend.profile.transport?.kind === "ssh";
     // A project as people type it (project-selector.mjs); both paths below name its whole ID.
-    const project = await wholeProjectId(opts.project, { backend, requestBackend });
+    const previewWait = createPreviewWait({ json: opts.json, generatedKey: opts.idempotencyKey === undefined,
+      warn: (text) => errorOutput(text.trimEnd()) });
+    const project = await wholeProjectId(opts.project, { backend, requestBackend, previewWait });
     if (project.error) return failure(project.error);
     const asked = { conversationId: opts.conversation, providerId: opts.provider };
     const report = (raw) => {
@@ -626,7 +629,7 @@ async function collectConversationResume({ opts, base, chosenBackend, errorOutpu
     const notice = newAgentNotice({ agentLookup, hmuxAnswered: holders?.hmuxAnswered ?? true });
     if (notice) errorOutput(notice);
     return report(await collectRunConversationResume({
-      ...asked, ...chosenBackend, agentLookup, notice, running: holders?.running ?? [],
+      ...asked, ...chosenBackend, previewWait, agentLookup, notice, running: holders?.running ?? [],
       heldBy: opts.newAgent ? [] : candidates(holders?.agents ?? listed),
       mayHaveIt: !opts.newAgent && holders ? async (place) => {
         const { here, others } = await holders.mayHaveIt(place);
@@ -667,6 +670,8 @@ const listedName = ({ givenName, selector, name }) => givenName === undefined ? 
   : `${givenName} (${selector && selector !== givenName ? selector : name})`;
 
 export function formatRunsCommand(report, nowMs = Date.now()) {
+  const timeout = previewTimeoutText(report.error);
+  if (timeout) return timeout;
   if (report.conversationResume) return report.conversationResume.keepsAgent
     ? formatConversationAgentResume(report.conversationResume) : formatRunConversationResume(report.conversationResume);
   const reference = runReference(report);
