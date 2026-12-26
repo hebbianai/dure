@@ -4,10 +4,9 @@
 use std::path::PathBuf;
 
 use dure_app::{
-    AgentExecutionProfileV1, AgentIdV1, AgentInteractionProfileV1, AgentRuntimeTransitionStore,
-    AgentSpawnJournalReceiptV1, AgentSpawnJournalStore, AgentSpawnWorktreePolicyV1, DomainStore,
-    GitCheckoutRegistrationV1, GitCheckoutRemovalPolicyV1, GitCheckoutRemovalRequestV1,
-    ProviderIdV1,
+    AgentExecutionProfileV1, AgentIdV1, AgentSpawnJournalReceiptV1, AgentSpawnJournalStore,
+    AgentSpawnWorktreePolicyV1, DomainStore, GitCheckoutRegistrationV1, GitCheckoutRemovalPolicyV1,
+    GitCheckoutRemovalRequestV1, ProviderIdV1,
 };
 use dure_git_checkout::{
     GitCheckoutInstanceError, GitCheckoutRemovalOperation, capture_git_checkout_registration,

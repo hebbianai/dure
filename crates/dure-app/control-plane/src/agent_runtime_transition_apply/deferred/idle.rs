@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use dure_app::{
     AgentIdV1, AgentInteractionProfileV1, AgentRuntimeBindingAuthorityV1, AgentRuntimeSelectionV1,
-    AgentStartCauseV1,
+    AgentRuntimeTransitionStore as _, AgentStartCauseV1,
 };
 use serde::Serialize;
 use tokio::sync::{Mutex, OwnedMutexGuard};

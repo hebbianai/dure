@@ -20,7 +20,7 @@ mod advance;
 pub use advance::advance_agent_runtime_transition_v1;
 mod deferred;
 pub use deferred::{
-    AgentRuntimeDeferredTargetV1, AgentRuntimeTransitionWakeRequestV1,
+    AgentRestOutcomeV1, AgentRuntimeDeferredTargetV1, AgentRuntimeTransitionWakeRequestV1,
     authorize_agent_runtime_transition_wake_v1,
 };
 mod history;
