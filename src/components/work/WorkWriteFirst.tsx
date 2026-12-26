@@ -3,6 +3,7 @@ import { useAgentChatDraft } from "@/components/agents/chat/useAgentChatDraft";
 import { useChatContentTypography } from "@/components/agents/chat/useChatContentTypography";
 import { PaneEmptyState } from "@/components/common/PaneEmptyState";
 import { FileDropArea } from "@/components/files/FileDropArea";
+import { WorkConversationAway } from "@/components/work/WorkConversationWait";
 import { AgentWaitBar } from "@/components/team/TeamAgentNow";
 import { MessageComposer } from "@/components/team/TeamComposer";
 import { useWorkAgentFileContext } from "@/components/work/useWorkFileMentions";
@@ -76,6 +77,7 @@ export function WorkWriteFirst({
 		>
 			{placement === "standalone" && <PaneEmptyState title={t("work.conversation.nothingYet")} />}
 			{now?.kind === "waits" && <AgentWaitBar display={now.display} reported={now.reported} />}
+			<WorkConversationAway profile={profile} />
 			<MessageComposer
 				layout={placement === "transcript" ? "centered" : "start"}
 				here={here}

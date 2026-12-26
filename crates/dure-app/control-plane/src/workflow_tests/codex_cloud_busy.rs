@@ -893,3 +893,45 @@ async fn a_duplicate_send_during_a_probe_does_not_withdraw_or_restart_it() {
     assert_eq!(chat.read("attempts"), "First\nnote\n");
     chat.lose().await;
 }
+
+#[tokio::test]
+async fn a_person_can_withdraw_a_claim_before_the_restarted_backend_attaches() {
+    use dure_app::AgentQueuedTurnStore as _;
+    let chat = Cloud::new().await;
+    assert_eq!(chat.send("note").await["delivery"], "queued");
+    chat.lose().await;
+    let session = &chat.binding.interaction_session_id;
+    chat.state
+        .store
+        .prepare_queued_agent_turn_with_admission(
+            session,
+            &chat.binding.runtime,
+            now_ms().unwrap(),
+            true,
+            None,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    let reopened =
+        reopen_goal_runtime_fixture(&chat.state, &chat.root.path().join("domain.sqlite")).await;
+    reopened
+        .agent_conversations
+        .dispatch(
+            "agent_conversation.cancel_queued_turn",
+            &json!({"schemaVersion":1,"interactionSessionId":session, "clientMessageId":"note"}),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        reopened
+            .store
+            .interrupted_turn(&chat.binding)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(chat.send("note").await["delivery"], "withdrawn");
+    assert_eq!(chat.read("attempts"), "First\n");
+}

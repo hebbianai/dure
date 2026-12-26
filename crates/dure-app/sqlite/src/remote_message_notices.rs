@@ -36,6 +36,12 @@ pub(crate) const REFUSED_WITH_FALLBACK: &str = "SELECT \
     AND EXISTS(SELECT 1 FROM agent_queued_turns \
       WHERE interaction_session_id = ?1 AND client_message_id = ?2 || '-queued')";
 
+// Keep the page range on the outside of the join, with one effect key per row.
+pub(crate) const CLOUD_REFUSALS: &str = "SELECT r.client_message_id FROM agent_timeline_rows r \
+             CROSS JOIN agent_turn_effects e USING (interaction_session_id, client_message_id) \
+             WHERE r.interaction_session_id = ?1 AND r.timeline_epoch = ?2 AND r.sequence BETWEEN ?3 AND ?4 \
+               AND e.state = 'failed' AND json_extract(e.provider_receipt_json, '$.errorCode') = 'cloud_thread_busy'";
+
 /// Keep the failed attempt in the journal, but show its queued replacement
 /// once. Preserve every cursor: a history page may end before the fallback's
 /// own state row, and old clients already ignore unrecognized evidence.
@@ -51,19 +57,14 @@ pub(crate) async fn project_replaced_steers(
     if binding.provider_id.as_str() == "codex"
         && let (Some(first), Some(last)) = (rows.first(), rows.last())
     {
-        let ids = sqlx::query_scalar::<_, String>(
-            "SELECT r.client_message_id FROM agent_timeline_rows r \
-             JOIN agent_turn_effects e USING (interaction_session_id, client_message_id) \
-             WHERE r.interaction_session_id = ?1 AND r.timeline_epoch = ?2 AND r.sequence BETWEEN ?3 AND ?4 \
-               AND e.state = 'failed' AND json_extract(e.provider_receipt_json, '$.errorCode') = 'cloud_thread_busy'",
-        )
-        .bind(session.as_str())
-        .bind(binding.timeline_epoch.as_str())
-        .bind(first.cursor.sequence)
-        .bind(last.cursor.sequence)
-        .fetch_all(&mut *connection)
-        .await
-        .map_err(|error| map_sqlx("read_cloud_refusals", error))?;
+        let ids = sqlx::query_scalar::<_, String>(CLOUD_REFUSALS)
+            .bind(session.as_str())
+            .bind(binding.timeline_epoch.as_str())
+            .bind(first.cursor.sequence)
+            .bind(last.cursor.sequence)
+            .fetch_all(&mut *connection)
+            .await
+            .map_err(|error| map_sqlx("read_cloud_refusals", error))?;
         busy.extend(ids);
     }
     for row in &mut rows {

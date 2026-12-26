@@ -19,6 +19,10 @@ struct Timing {
 }
 
 impl Admission {
+    pub(crate) fn awaiting_answer(&self) -> bool {
+        self.serial.try_lock().is_err()
+    }
+
     pub(crate) fn output(&self, turn: &AgentTimelineActiveTurnV1) {
         let mut timing = self.timing.lock().unwrap();
         if let Some((running, at)) = &mut timing.active

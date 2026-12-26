@@ -74,6 +74,8 @@ export const work: Record<string, string> = {
 	"work.conversation.resting": "自 {time} 起休息中。发送消息即可唤醒。",
 	"work.conversation.reading": "正在读取…",
 	"work.conversation.unreachable": "无法连接 {server}。",
+	"work.conversation.busyHere": "这台电脑上的 Dure 后端响应较慢。Dure 仍在等待。",
+	"work.conversation.busyServer": "{server} 上的 Dure 后端响应较慢。Dure 仍在等待。",
 	"work.conversation.notRead": "无法读取此对话。",
 	"work.conversation.copySessionId": "复制会话 ID",
 	"work.new.greeting": "我们来做些什么？",

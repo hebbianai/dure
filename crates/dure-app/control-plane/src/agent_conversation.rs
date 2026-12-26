@@ -631,21 +631,17 @@ where
             .map(Some)
     }
 
-    /// Queues `intent`; as Dure's `notice` only for input this backend
-    /// itself gives (#1799, #2790).
+    /// Queues `intent`, which came by `route`.
     pub(crate) async fn enqueue_turn(
         &self,
         intent: &AgentStartTurnIntentV1,
         origin: Option<AgentInputOriginV1>,
-        notice: Option<&dure_app::AgentNoticeV1>,
+        route: dure_app::AgentQueuedInputRouteV1<'_>,
     ) -> Result<dure_app::AgentQueuedTurnRecordV1, AgentConversationErrorV1>
     where
         S: dure_app::AgentQueuedTurnStore,
     {
-        let receipt = self
-            .store
-            .enqueue_agent_turn_from(intent, origin, notice)
-            .await?;
+        let receipt = self.store.queue_agent_input(intent, origin, route).await?;
         self.publish_after_commit(
             intent.interaction_session_id.clone(),
             receipt.timeline_cursor.clone(),
@@ -683,13 +679,14 @@ where
     pub(crate) async fn cancel_queued_turn(
         &self,
         request: &dure_app::AgentCancelQueuedTurnV1,
+        awaiting: &(dyn Fn(&AgentInteractionBindingV1) -> bool + Sync),
     ) -> Result<dure_app::AgentQueuedTurnRecordV1, AgentConversationErrorV1>
     where
         S: dure_app::AgentQueuedTurnStore,
     {
         let receipt = self
             .store
-            .cancel_queued_agent_turn(request, now_ms()?)
+            .cancel_queued_agent_turn_unless(request, now_ms()?, awaiting)
             .await?;
         self.publish_after_commit(
             request.interaction_session_id.clone(),
@@ -768,6 +765,17 @@ where
             )
             .await?
         else {
+            // The queue can have settled its last unanswered reservation
+            // without starting a turn to publish the timeline change.
+            if admission.is_some()
+                && !self
+                    .store
+                    .has_queued_agent_turns(&binding.interaction_session_id)
+                    .await?
+            {
+                self.announce_queue_change(&binding.interaction_session_id)
+                    .await;
+            }
             return Ok(None);
         };
         match self

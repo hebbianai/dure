@@ -4,6 +4,7 @@ import {
 	dureBackendCapabilityMissing,
 	dureBackendGatewayNotFound,
 	dureBackendNotPinned,
+	dureBackendRefused,
 	dureBackendReplaced,
 	dureBackendUnreachable,
 } from "@/lib/ipc/dureBackend";
@@ -101,10 +102,11 @@ function waitForPrevious(
  * pins no host key, or answered in a way not read here. */
 export function failedReleaseObservation(
 	error: unknown,
+	status = false,
 ): DureBackendReleaseObservation {
 	if (dureBackendNotPinned(error)) return NOT_PINNED;
 	if (dureBackendGatewayNotFound(error)) return GATEWAY_NOT_FOUND;
-	if (dureBackendUnreachable(error)) {
+	if (dureBackendUnreachable(error, status)) {
 		const jumpHost = failedJumpHostOf(error);
 		return { state: "unreachable", ...(jumpHost && { jumpHost }) };
 	}
@@ -142,6 +144,7 @@ export async function observeDureBackendRelease(
 			{ schemaVersion: 1, ...body },
 			{ kind: "exact", authority },
 		);
+	let late = false;
 	try {
 		const version = releaseVersion((await ask("backend.release")).result);
 		if (!version) return UNKNOWN;
@@ -158,13 +161,15 @@ export async function observeDureBackendRelease(
 			...(waitsForPrevious && { waitsForPrevious }),
 		};
 	} catch (error) {
-		if (!dureBackendCapabilityMissing(error, BACKEND_RELEASE_CAPABILITY))
+		late = dureBackendRefused(error, "backend_transport_timeout");
+		if (!late && !dureBackendCapabilityMissing(error, BACKEND_RELEASE_CAPABILITY))
 			return failedReleaseObservation(error);
 	}
 	try {
 		await ask("backend.ping");
-		return { state: "unreported" };
+		// A late report may still be available on the next check.
+		return late ? UNKNOWN : { state: "unreported" };
 	} catch (error) {
-		return failedReleaseObservation(error);
+		return failedReleaseObservation(error, true);
 	}
 }

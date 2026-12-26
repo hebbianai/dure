@@ -3717,6 +3717,30 @@ async fn complete_turn_effect_on(
     .ok_or_else(|| storage("turn_effect_lost", "completed turn effect disappeared"))
 }
 
+/// Use the same user or notice row and diagnostic as an unanswered probe.
+/// The old effect is already uncertain and cannot be completed on this runtime.
+pub(crate) async fn settle_unanswered_on(
+    connection: &mut SqliteConnection,
+    binding: &AgentInteractionBindingV1,
+    intent: &AgentStartTurnIntentV1,
+    at_ms: i64,
+) -> Result<(), DomainStoreErrorV1> {
+    let body = crate::agent_queue::confirm_dispatch_on(connection, binding, intent, at_ms).await?;
+    append_user_on(connection, binding, intent, body).await?;
+    append_admission_rows_on(
+        connection,
+        binding,
+        intent,
+        vec![AgentTimelineItemBodyV1::Error {
+            code: dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE.into(),
+            message: "Codex Cloud did not confirm the turn.".into(),
+        }],
+        at_ms,
+        false,
+    )
+    .await
+}
+
 async fn append_admission_rows_on(
     connection: &mut SqliteConnection,
     binding: &AgentInteractionBindingV1,
