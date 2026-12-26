@@ -325,7 +325,7 @@ function describeFull(full, nowMs = Date.now()) {
   }[full.limit];
   const read = full.computerLastReadAtMs === undefined ? ""
     : ` That computer last read this backend ${ageText(full.computerLastReadAtMs, nowMs)} ago.`;
-  return `${full.count} messages ${wait}, as many as may. The oldest has waited ` +
+  return `${full.count} ${full.limit === "computer" ? "messages and results" : "messages"} ${wait}, as many as may. The oldest has waited ` +
     `${ageText(full.oldestCreatedAtMs, nowMs)}.${read} Send this one again once some have gone.`;
 }
 
@@ -398,7 +398,7 @@ export async function messageStatus({ entryId, backend, environment = process.en
       throw unread("This backend doesn't know the agent this process runs as, so --status takes the whole entry ID, as --json prints it.", code);
     }
     if (code !== "client_outbox_entry_not_found") throw error;
-    throw unread(`${short ? "No message this agent left, or more than one, has an ID that begins so" : "This backend keeps no message with that ID"}. It forgets one at most 7 days after it was delivered or not, so this doesn't say what became of it.`, "client_outbox_entry_not_found");
+    throw unread(`${short ? "No message this agent left, or more than one, has an ID that begins so; --json prints the whole ID" : "This backend keeps no message with that ID"}. This backend forgets one at most 7 days after it was delivered or not, so this doesn't say what became of it.`, "client_outbox_entry_not_found");
   }
   const state = { queued: "waiting", delivered: "delivered" }[status.state] ?? "not_delivered";
   return {

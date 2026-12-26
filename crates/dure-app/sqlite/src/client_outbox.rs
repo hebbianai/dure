@@ -1576,21 +1576,31 @@ mod tests {
         let (_root, store) = store().await;
         read(&store, LAPTOP, 0, 0).await;
         let mut n = 0;
-        // One agent on the computer: 64.
-        for _ in 0..CLIENT_OUTBOX_MAX_QUEUED_PER_RECIPIENT_V1 {
+        // One agent on the computer: 64, the oldest left at 0, the others at 1.
+        for k in 0..CLIENT_OUTBOX_MAX_QUEUED_PER_RECIPIENT_V1 {
             n += 1;
-            send(&store, n, &format!("work-{}", n % 8), "claude-1", 0)
-                .await
-                .unwrap();
+            send(
+                &store,
+                n,
+                &format!("work-{}", n % 8),
+                "claude-1",
+                i64::from(k.min(1)),
+            )
+            .await
+            .unwrap();
         }
+        read(&store, LAPTOP, 0, 2).await;
         assert_eq!(
-            send(&store, 999, "work-9", "claude-1", 0).await,
-            Err(full_with(
-                ClientOutboxLimitV1::Recipient,
-                CLIENT_OUTBOX_MAX_QUEUED_PER_RECIPIENT_V1,
-                0
-            ))
+            send(&store, 999, "work-9", "claude-1", 3).await,
+            Err(ClientOutboxSendRefusalV1::Full(ClientOutboxFullV1 {
+                limit: ClientOutboxLimitV1::Recipient,
+                count: CLIENT_OUTBOX_MAX_QUEUED_PER_RECIPIENT_V1,
+                oldest_created_at_ms: 0,
+                computer_last_read_at_ms: Some(2),
+            }))
         );
+        // The read after sets the time the next refusals say.
+        read(&store, LAPTOP, 0, 0).await;
         // One sender: 128, over every recipient.
         for k in 0..CLIENT_OUTBOX_MAX_QUEUED_PER_SENDER_V1 {
             n += 1;

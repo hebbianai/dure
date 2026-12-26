@@ -162,7 +162,7 @@ describe("sendToClient", () => {
         limit, count: 64, oldestCreatedAtMs: now - 32 * 60_000, computerLastReadAtMs: now - 5_000 } } });
       const request = vi.fn(async () => { throw new BackendTransportError("backend_transport_remote_error", { details }); });
       await expect(send(request), limit).rejects.toMatchObject({ code: "client_outbox_full",
-        message: `64 messages ${whose}, as many as may. The oldest has waited 32m. That computer last read this backend ` +
+        message: `64 ${limit === "computer" ? "messages and results" : "messages"} ${whose}, as many as may. The oldest has waited 32m. That computer last read this backend ` +
           "5s ago. Send this one again once some have gone. Nothing was sent." });
     }
     clock.mockRestore();
