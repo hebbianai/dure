@@ -208,7 +208,6 @@ export const work: Record<string, string> = {
 	"work.side.about.chooseComputerQuestion": "둘 이상의 컴퓨터에 {name} 에이전트가 있습니다. 어느 컴퓨터에 적용할까요?",
 	"work.side.about.duplicateTarget": "같은 컴퓨터에 이 에이전트와 일치하는 항목이 둘 이상 있습니다. 변경하기 전에 Work에서 새로고침하거나 다시 선택해 주세요.",
 	"work.conversation.openTerminal": "터미널 열기",
-	"work.conversation.openShell": "에이전트 폴더에서 셸 열기",
 	"work.side.tab.terminal": "셸",
 	"work.side.terminal.starting": "셸 시작 중…",
 	"work.side.terminal.open": "셸 열기",

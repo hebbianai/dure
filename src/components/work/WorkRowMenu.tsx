@@ -213,7 +213,7 @@ export function WorkRowMenu({ row, children, ...place }: WorkRowMenuProps) {
 					)}
 					{place.onOpenShell && (
 						<DropdownMenuItem onSelect={place.onOpenShell}>
-							<SquareChevronRight /> {t("work.conversation.openShell")}
+							<SquareChevronRight /> {t("work.side.terminal.open")}
 						</DropdownMenuItem>
 					)}
 				</>

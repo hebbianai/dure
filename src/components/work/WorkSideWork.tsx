@@ -25,6 +25,10 @@ import { t } from "@/lib/i18n";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
 import type { Agent } from "@/types";
 
+/** The agent's terminal shows over a conversation it can go back to, or is all
+ * there is to show. */
+export type WorkSideTerminalShown = "over_conversation" | "alone";
+
 const CHAT_ATTENTION_STATES: ReadonlySet<AgentDisplayState> = new Set([
 	"blocked",
 	"input",
@@ -108,7 +112,8 @@ export function WorkSideWorkActions({
 					conversationOffered={surface.conversationOffered}
 					conversationAvailable={surface.conversationAvailable}
 					chatAvailable={surface.chatAvailable}
-					reveal={reveal}
+					direct
+					reveal={1}
 					disabled={transitioning}
 					disabledTitle={transitioning ? t("common.loading") : undefined}
 					chatDisabledTitle={
@@ -214,6 +219,7 @@ export function WorkSideWork({
 	nativeView,
 	transitioning = false,
 	onSelectNativeView,
+	onTerminalShown,
 	focusCardToken,
 	focusTerminalToken,
 }: {
@@ -221,6 +227,8 @@ export function WorkSideWork({
 	nativeView?: NativeAgentViewV1;
 	transitioning?: boolean;
 	onSelectNativeView: (view: NativeAgentViewV1) => void;
+	/** Says what the terminal stands for while it shows here. Keep it stable. */
+	onTerminalShown?: (shown: WorkSideTerminalShown | undefined) => void;
 	focusCardToken?: number;
 	focusTerminalToken?: number;
 }) {
@@ -238,6 +246,16 @@ export function WorkSideWork({
 		transitioning,
 		onSelectNativeView,
 	});
+	const terminalShown =
+		surface.kind === "terminal" && surface.showsTerminal
+			? surface.conversationAvailable
+				? "over_conversation"
+				: "alone"
+			: undefined;
+	useEffect(() => {
+		onTerminalShown?.(terminalShown);
+		return () => onTerminalShown?.(undefined);
+	}, [onTerminalShown, terminalShown]);
 	const showNativeTopCard =
 		surface.kind === "terminal" &&
 		!surface.showsTerminal &&

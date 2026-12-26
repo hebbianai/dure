@@ -298,7 +298,7 @@ function directSource(app: Agent, convId: string, patch: Partial<TeamMessage> = 
 
 describe("the terminal the agent runs in (#4106)", () => {
 	const openTerminal = { name: t("work.conversation.openTerminal") };
-	const openShell = { name: t("work.conversation.openShell") };
+	const openShell = { name: t("work.side.terminal.open") };
 	const titleMenu = () =>
 		fireEvent.keyDown(within(screen.getByRole("heading", { level: 1 })).getByRole("button"), { key: "Enter" });
 
@@ -316,6 +316,33 @@ describe("the terminal the agent runs in (#4106)", () => {
 		titleMenu();
 		expect(screen.getByRole("menuitem", openTerminal)).toBeTruthy();
 		expect(screen.getByRole("menuitem", openShell)).toBeTruthy();
+	});
+
+	it("is a pressed button while it shows, and a second press puts the side back as it was", () => {
+		const app = agent("solo", { worktreePath: "/app" });
+		const row = directRow(app);
+		render(<WorkDirectConversation row={row} />);
+		const button = screen.getByRole("button", openTerminal);
+		const side = () => screen.queryByRole("complementary", { name: t("work.side.label") });
+		const about = () => within(side()!).getByRole("tab", { name: t("work.side.tab.about") });
+		expect(button.getAttribute("aria-pressed")).toBe("false");
+		fireEvent.click(button);
+		expect(button.getAttribute("aria-pressed")).toBe("true");
+		fireEvent.click(button);
+		expect(side()).toBeNull();
+		expect(button.getAttribute("aria-pressed")).toBe("false");
+
+		act(() => useWorkSideStore.getState().openTab(row.key, "about"));
+		fireEvent.click(button);
+		expect(screen.getByTestId("terminal")).toBeTruthy();
+		// Behind another tab it doesn't show, so the button opens it again.
+		fireEvent.click(about());
+		expect(button.getAttribute("aria-pressed")).toBe("false");
+		fireEvent.click(button);
+		expect(button.getAttribute("aria-pressed")).toBe("true");
+		fireEvent.click(button);
+		expect(about().getAttribute("aria-selected")).toBe("true");
+		expect(screen.queryByTestId("terminal")).toBeNull();
 	});
 
 	it("takes the place of the agent's own work and gives it back, never drawn twice", async () => {

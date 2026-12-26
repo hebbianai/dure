@@ -527,6 +527,22 @@ describe("WorkSide right panel", () => {
 			).toBe("false");
 		});
 
+		// One press on the switch goes where its name says, and back.
+		const shown = () => within(aside).getByTestId("work-session").getAttribute("data-force-terminal");
+		const goTo = (name: string) => fireEvent.click(within(aside).getByRole("button", { name }));
+		goTo(t("common.terminal"));
+		await waitFor(() => expect(shown()).toBe("true"));
+		expect(within(aside).queryByRole("button", { name: t("common.terminal") })).toBeNull();
+		goTo(t("agents.nativeChat.conversation"));
+		await waitFor(() => expect(shown()).toBe("false"));
+
+		// So does the button above the conversation, pressed while it shows.
+		const own = screen.getByRole("button", { name: t("work.conversation.openTerminal") });
+		fireEvent.click(own);
+		expect([shown(), own.getAttribute("aria-pressed")]).toEqual(["true", "true"]);
+		fireEvent.click(own);
+		expect([shown(), own.getAttribute("aria-pressed")]).toEqual(["false", "false"]);
+
 		// In-conversation "Continue in terminal" also switches in place.
 		fireEvent.click(within(aside).getByTestId("continue-in-terminal"));
 		expect(

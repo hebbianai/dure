@@ -17,6 +17,7 @@ import {
 	WorkSideTerminalActions,
 } from "@/components/work/WorkSideTerminal";
 import {
+	type WorkSideTerminalShown,
 	WorkSideWork,
 	WorkSideWorkActions,
 } from "@/components/work/WorkSideWork";
@@ -75,6 +76,7 @@ export function WorkSide({
 	showDialog,
 	onSelectTab: selectTab,
 	onShowConversation,
+	onTerminalShown,
 	onOpenFilePreview,
 	onClearFilePreview,
 	onClose,
@@ -98,6 +100,8 @@ export function WorkSide({
 	onSelectTab: (tab: WorkSideTab) => void;
 	/** The person turned the Work tab back to its conversation. */
 	onShowConversation?: () => void;
+	/** Whether the Work tab shows the agent's terminal now. Keep it stable. */
+	onTerminalShown?: (shown: WorkSideTerminalShown | undefined) => void;
 	onOpenFilePreview?: (target: WorkSidePreviewTarget) => void;
 	onClearFilePreview?: () => void;
 	onClose: () => void;
@@ -264,6 +268,7 @@ export function WorkSide({
 						nativeView={workNativeView}
 						transitioning={workTransitioning}
 						onSelectNativeView={selectView}
+						onTerminalShown={onTerminalShown}
 						focusCardToken={
 							attentionRequest?.kind === "work_card" ? focusToken : undefined
 						}

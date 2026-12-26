@@ -208,7 +208,6 @@ export const work: Record<string, string> = {
 	"work.side.about.chooseComputerQuestion": "複数のコンピューターに {name} があります。どのコンピューターに適用しますか？",
 	"work.side.about.duplicateTarget": "同じコンピューター上にこのエージェントと一致する項目が複数あります。変更する前に Work で更新するか選び直してください。",
 	"work.conversation.openTerminal": "ターミナルを開く",
-	"work.conversation.openShell": "エージェントのフォルダーでシェルを開く",
 	"work.side.tab.terminal": "シェル",
 	"work.side.terminal.starting": "シェルを起動しています…",
 	"work.side.terminal.open": "シェルを開く",

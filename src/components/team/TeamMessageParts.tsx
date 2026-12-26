@@ -373,6 +373,7 @@ export function NotDeliveredLines({ message }: { message: TeamMessage }) {
 					className="flex items-baseline gap-1.5 text-meta text-muted-foreground"
 				>
 					<CircleSlash aria-hidden="true" className="size-3 shrink-0 translate-y-0.5" />
+					<span className="flex min-w-0 flex-wrap items-baseline gap-x-1.5">
 					<span>
 						{t(notDeliveredKey(each.reason), {
 							agent: nameInWords(principalName(snapshot.directory, each.agent)),
@@ -388,6 +389,7 @@ export function NotDeliveredLines({ message }: { message: TeamMessage }) {
 							{t("work.conversation.openTerminal")}
 						</Button>
 					)}
+					</span>
 				</li>
 			))}
 		</ul>

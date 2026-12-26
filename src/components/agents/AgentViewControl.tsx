@@ -1,4 +1,5 @@
 import {
+	ChevronDown,
 	Clock3,
 	MessageSquareText,
 	ScrollText,
@@ -74,6 +75,7 @@ export function AgentViewControl({
 	port,
 	onSwitchingChange,
 	reveal = 4,
+	direct = false,
 }: {
 	agentId: string;
 	/** The observer view currently presented. */
@@ -89,6 +91,9 @@ export function AgentViewControl({
 	port: NativeAgentViewPort;
 	onSwitchingChange?(switching: boolean): void;
 	reveal?: ToolbarControlReveal;
+	/** One press goes to the other of terminal and conversation, and the button
+	 * is named for it; the menu stands beside it for the move into Chat. */
+	direct?: boolean;
 }) {
 	const inFlight = useChatHandoverInFlight(agentId);
 	const [requesting, setRequesting] = useState(false);
@@ -170,11 +175,41 @@ export function AgentViewControl({
 			? chatName
 			: viewName;
 
+	const goesTo =
+		direct && conversationAvailable && !pending && !switching
+			? view === "conversation"
+				? ({ view: "terminal", name: t("common.terminal"), Icon: SquareTerminal } as const)
+				: ({ view: "conversation", name: t("agents.nativeChat.conversation"), Icon: ScrollText } as const)
+			: undefined;
+
 	return (
 		<>
 			<div className="flex min-w-0 items-center gap-0.5">
+				{goesTo && (
+					<ToolbarControl
+						data-slot="agent-view-switch"
+						label={goesTo.name}
+						title={disabledTitle}
+						icon={<goesTo.Icon className="size-3.5 shrink-0" />}
+						reveal={reveal}
+						disabled={disabled}
+						onClick={() => choose(goesTo.view)}
+					>
+						{goesTo.name}
+					</ToolbarControl>
+				)}
+				{(!goesTo || chatAvailable) && (
 				<DropdownMenu>
 					<DropdownMenuTrigger asChild disabled={disabled || switching}>
+						{goesTo ? (
+							<ToolbarControl
+								label={viewLabel}
+								title={title}
+								icon={<ChevronDown className="size-3 shrink-0" />}
+								data-view-state={view}
+								className="-ml-0.5 min-w-4 px-0.5"
+							/>
+						) : (
 						<ToolbarControl
 							label={viewLabel}
 							title={title}
@@ -208,6 +243,7 @@ export function AgentViewControl({
 						>
 							<span className="truncate">{display}</span>
 						</ToolbarControl>
+						)}
 					</DropdownMenuTrigger>
 					<DropdownMenuContent align="end" className="w-60">
 						{pending && (
@@ -277,6 +313,7 @@ export function AgentViewControl({
 						)}
 					</DropdownMenuContent>
 				</DropdownMenu>
+				)}
 				{!confirmDiscard && failure && (
 					<ErrorText
 						className="max-w-40 truncate text-[10px]"

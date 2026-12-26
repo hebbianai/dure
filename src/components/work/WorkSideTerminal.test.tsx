@@ -221,7 +221,7 @@ function directRow(profile: string, agent: Agent): WorkRow {
 function openShell() {
 	const title = within(screen.getByRole("heading", { level: 1 })).getByRole("button");
 	fireEvent.keyDown(title, { key: "Enter" });
-	fireEvent.click(screen.getByRole("menuitem", { name: t("work.conversation.openShell") }));
+	fireEvent.click(screen.getByRole("menuitem", { name: t("work.side.terminal.open") }));
 }
 
 describe("WorkSideTerminal personal shell beside Work conversation (#3327)", () => {

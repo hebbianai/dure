@@ -208,7 +208,6 @@ export const work: Record<string, string> = {
 	"work.side.about.chooseComputerQuestion": "多台电脑上都有 {name}。要应用到哪一台电脑？",
 	"work.side.about.duplicateTarget": "同一台电脑上有多个条目与此智能体匹配。请先在 Work 中刷新或重新选择后再更改。",
 	"work.conversation.openTerminal": "打开终端",
-	"work.conversation.openShell": "在智能体的文件夹中打开 Shell",
 	"work.side.tab.terminal": "Shell",
 	"work.side.terminal.starting": "正在启动 Shell…",
 	"work.side.terminal.open": "打开 Shell",

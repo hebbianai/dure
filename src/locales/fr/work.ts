@@ -208,7 +208,6 @@ export const work: Record<string, string> = {
 	"work.side.about.chooseComputerQuestion": "Plusieurs ordinateurs ont {name}. Sur quel ordinateur l'appliquer ?",
 	"work.side.about.duplicateTarget": "Plusieurs entrées correspondent à cet agent sur le même ordinateur. Actualisez ou resélectionnez-le dans Travail avant de le modifier.",
 	"work.conversation.openTerminal": "Ouvrir le terminal",
-	"work.conversation.openShell": "Ouvrir le shell dans son dossier",
 	"work.side.tab.terminal": "Shell",
 	"work.side.terminal.starting": "Démarrage du shell…",
 	"work.side.terminal.open": "Ouvrir le shell",
