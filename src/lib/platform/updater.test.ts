@@ -13,15 +13,30 @@ import {
 	resetUpdateNotices,
 	updateNoticeSnapshot,
 } from "@/lib/updates/updateNotice";
+import { RESTART_WOULD_INTERRUPT } from "@/lib/workspace/window/appRestartProtocol";
 import { useStore } from "@/store";
 
-const mocks = vi.hoisted(() => ({ check: vi.fn(), relaunch: vi.fn() }));
+const mocks = vi.hoisted(() => ({
+	check: vi.fn(),
+	relaunch: vi.fn(),
+	/** Whether the person is writing when a restart is prepared. */
+	writing: false,
+}));
 // The app reads its feed through the Tauri adapter (#2865).
 vi.mock("@/lib/ipc/appUpdateFeed", async (original) => ({
 	...(await original<typeof import("@/lib/ipc/appUpdateFeed")>()),
 	checkAppUpdateFeed: mocks.check,
 }));
 vi.mock("@tauri-apps/plugin-process", () => ({ relaunch: mocks.relaunch }));
+vi.mock("@/lib/workspace/window/appRestart", async (original) => ({
+	...(await original<typeof import("@/lib/workspace/window/appRestart")>()),
+	withPreparedAppRestart: async (
+		commit: (verify: () => Promise<void>) => Promise<void>,
+	) => {
+		if (mocks.writing) throw new Error(RESTART_WOULD_INTERRUPT);
+		await commit(async () => {});
+	},
+}));
 function deferred<T>() {
 	let resolve!: (value: T) => void;
 	let reject!: (error: Error) => void;
@@ -33,7 +48,7 @@ function deferred<T>() {
 }
 
 function release(version: string, download = vi.fn().mockResolvedValue(undefined)) {
-	return { currentVersion: "1.0.0", version, download, close: vi.fn().mockResolvedValue(undefined) };
+	return { currentVersion: "1.0.0", version, download, install: vi.fn().mockResolvedValue(undefined), close: vi.fn().mockResolvedValue(undefined) };
 }
 
 /** Serve `version` from the feed. Like the plugin, every check returns a new
@@ -47,6 +62,7 @@ function publish(version: string, download?: Parameters<typeof release>[1]) {
 afterEach(() => {
 	useStore.getState().setUiPrefs({ appUpdateBeta: undefined });
 	resetUpdateNotices();
+	mocks.writing = false;
 	vi.resetAllMocks();
 	vi.useRealTimers();
 	vi.unstubAllEnvs();
@@ -275,6 +291,7 @@ describe("the Beta and Stable feeds (#2865)", () => {
 
 	it("never installs the feed the person left, even when the new feed can't be read", async () => {
 		const beta = publish("1.0.3");
+		mocks.writing = true;
 		await checkForAppUpdates();
 		await performUpdateNoticeAction(APP_UPDATE_SOURCE_REF);
 		expect(beta.download).toHaveBeenCalledOnce();
