@@ -2,6 +2,7 @@
 //! conversation (#2046). The Hosts, the stop and the folders are real; a
 //! script stands in for agy, on made-up conversations in a temporary home.
 
+use super::native_at_rest_tests::{ask, held};
 use super::*;
 use hmux_client::{AgentRuntimeActivity, AgentRuntimeAttention};
 
@@ -396,6 +397,90 @@ async fn an_agy_conversation_goes_on_under_another_account_uses_real_hmux() {
     agent_runtime_close_apply::apply(
         &accounts.state,
         "close-shared-conversation-fixture",
+        agent_runtime_close_apply::AgentRuntimeStopBodyV1 {
+            schema_version: 1,
+            agent_id,
+        },
+    )
+    .await
+    .unwrap();
+}
+
+/// What its person agreed to for an account holds while that account waits
+/// (#3902). A request that replaces the change, and the same change asked
+/// at once, name the account and not the agreement: no client is shown it,
+/// so none could say it again.
+#[tokio::test]
+#[ignore = "requires isolated real Hmux binaries; run pnpm test:hmux-shared-conversations"]
+async fn an_agreement_holds_for_the_account_that_waits_uses_real_hmux() {
+    let accounts = Accounts::new().await;
+    let (agent_id, source) = accounts.agent("agreed").await;
+    let original = accounts.hmux.session(&source);
+    state_reporter::report_conversation(
+        &accounts.hmux,
+        &source,
+        AgentRuntimeActivity::Working,
+        AgentRuntimeAttention::None,
+        false,
+        Some(CONVERSATION),
+    );
+
+    // Nobody agreed: nothing waits.
+    let refused = ask(
+        &accounts.state,
+        "waits-not-agreed",
+        &accounts.to_home(&agent_id, false),
+        json!({}),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(refused.code, "account_switch_shares_conversations");
+    assert_eq!(held(&accounts.state, &agent_id).await, None);
+
+    let waits = ask(
+        &accounts.state,
+        "waits-agreed",
+        &accounts.to_home(&agent_id, true),
+        json!({}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        waits["atRest"]["choice"],
+        json!({"account": {"id": "home"}}),
+        "{waits}"
+    );
+
+    // The request that replaces it names the account again.
+    let again = ask(
+        &accounts.state,
+        "waits-again",
+        &accounts.to_home(&agent_id, false),
+        json!({"replaces": waits["atRest"]["changeId"], "withinMs": 60_000}),
+    )
+    .await
+    .unwrap();
+    assert_ne!(again["atRest"]["changeId"], waits["atRest"]["changeId"]);
+    let kept = held(&accounts.state, &agent_id).await.unwrap();
+    assert!(kept.shares_conversations, "{kept:?}");
+
+    // So does the same change asked at once, which ends the turn.
+    let mut at_once = accounts.to_home(&agent_id, false);
+    at_once.source_stop_policy = dure_app::AgentRuntimeSourceStopPolicyV1::Discard;
+    let receipt = agent_runtime_transition_apply::apply(&accounts.state, "at-once", at_once)
+        .await
+        .unwrap();
+    let receipt = serde_json::to_value(&receipt).unwrap();
+    assert_eq!(receipt["selectionRevision"], 2, "{receipt}");
+    assert_eq!(receipt["providerConversationRef"], CONVERSATION);
+    assert_eq!(held(&accounts.state, &agent_id).await, None);
+    RealHmux::assert_exited(&original).await;
+    accounts.until("antigravity-home opened").await;
+    assert!(accounts.agy("work").join("before-sharing").exists());
+
+    agent_runtime_close_apply::apply(
+        &accounts.state,
+        "close-agreed-fixture",
         agent_runtime_close_apply::AgentRuntimeStopBodyV1 {
             schema_version: 1,
             agent_id,

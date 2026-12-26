@@ -27,6 +27,10 @@ pub(super) struct AtRest {
     /// body with the field, so the same ID with another field is another
     /// request.
     fingerprint: Option<String>,
+    /// The change it replaces or ends holds its person's agreement, for the
+    /// account this request names too, that the accounts share the
+    /// conversation's folder.
+    agreed: bool,
 }
 
 impl AtRest {
@@ -40,6 +44,7 @@ impl AtRest {
         Self {
             end: Some(AgentRuntimeAtRestEndV1 { change_id, kind }),
             fingerprint: None,
+            agreed: false,
         }
     }
 
@@ -50,15 +55,18 @@ impl AtRest {
     /// stays, and nothing reads it.
     pub(super) async fn ended_by_a_person(
         state: &ServiceState,
-        agent_id: &AgentIdV1,
+        body: &AgentRuntimeTransitionApplyBodyV1,
     ) -> Result<Self, String> {
         let row = state
             .store
-            .agent_runtime_at_rest_row(agent_id)
+            .agent_runtime_at_rest_row(&body.agent_id)
             .await
             .map_err(store_error)?;
         Ok(row
-            .map(|row| Self::of(Kind::Immediate, Some(row.change_id().to_owned())))
+            .map(|row| Self {
+                agreed: agreed_for(&row, body),
+                ..Self::of(Kind::Immediate, Some(row.change_id().to_owned()))
+            })
             .filter(|ends| ends.end.as_ref().is_some_and(|end| end.validate().is_ok()))
             .unwrap_or_default())
     }
@@ -89,6 +97,30 @@ impl AtRest {
             .as_ref()
             .is_some_and(AgentRuntimeAtRestEndV1::never_ends_work)
     }
+
+    /// Whether the accounts may share the conversation's folder for `body`:
+    /// its person agreed in this request, or for the same account in the
+    /// change it replaces or ends.
+    pub(super) fn shares_conversations(&self, body: &AgentRuntimeTransitionApplyBodyV1) -> bool {
+        body.share_conversations || self.agreed
+    }
+}
+
+/// Whether the change `row` holds has its person's agreement, for the
+/// account `body` names, that the accounts share the conversation's folder.
+/// It was given for that account. A request that names it again, to choose
+/// something beside it or to apply it at once, stands on it: no client is
+/// shown the agreement, so none could send it again.
+fn agreed_for(row: &Row, body: &AgentRuntimeTransitionApplyBodyV1) -> bool {
+    let Row::Change(held) = row else {
+        return false;
+    };
+    held.shares_conversations
+        && held.choice.account.as_ref().is_some_and(|pick| {
+            body.target_execution_profile
+                .as_ref()
+                .is_some_and(|target| pick.id.as_deref() == target.reference_id())
+        })
 }
 
 /// What a change waits on: a running turn, work the turn left, a question or
@@ -349,11 +381,15 @@ pub(crate) async fn ask(
     // waiting change it was built on, or none. One that already ran is
     // answered as it was. A row no client can read is none a request has to
     // name: this request replaces it.
-    let (held, unread) = match store
+    let row = store
         .agent_runtime_at_rest_row(&body.agent_id)
         .await
-        .map_err(store_error)?
-    {
+        .map_err(store_error)?;
+    let at_rest = AtRest {
+        agreed: row.as_ref().is_some_and(|row| agreed_for(row, &body)),
+        ..at_rest
+    };
+    let (held, unread) = match row {
         Some(Row::Change(held)) => (Some(held.change_id), None),
         Some(Row::Unread { change_id, .. }) => (None, Some(change_id)),
         None => (None, None),
@@ -362,7 +398,7 @@ pub(crate) async fn ask(
         return Err(CONFLICT.into());
     }
     let agent_id = body.agent_id.clone();
-    let shares_conversations = body.share_conversations;
+    let shares_conversations = at_rest.shares_conversations(&body);
     let kept = match apply_marked(
         state,
         attempt_id,

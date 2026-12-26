@@ -8,7 +8,7 @@ pub(crate) async fn apply(
     body: AgentRuntimeTransitionApplyBodyV1,
 ) -> Result<AgentRuntimeTransitionApplyReceiptV1, crate::BackendDispatchError> {
     let _agent_guard = state.agent_operations.acquire(&body.agent_id).await;
-    let at_rest = at_rest::AtRest::ended_by_a_person(state, &body.agent_id).await?;
+    let at_rest = at_rest::AtRest::ended_by_a_person(state, &body).await?;
     let applied = apply_marked(
         state,
         attempt_id,

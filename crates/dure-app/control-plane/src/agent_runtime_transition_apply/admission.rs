@@ -873,7 +873,7 @@ pub(super) async fn load_or_admit_with_activation(
             &target_execution_profile,
             &target_conversation,
             source_already_stopped,
-            body.share_conversations,
+            at_rest.shares_conversations(body),
         )
         .await?;
         // As a move's apply does (#2902): the launch also prepares the
