@@ -18,6 +18,7 @@ import { removeAgentWithResources } from "@/lib/agents/resourceLifecycle";
 import { t } from "@/lib/i18n";
 import { showErrorToast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
+import { changeWorkRow } from "@/lib/work/workListActions";
 import {
 	cleanupFinishedAgents,
 	removableFinishedAgentIds,
@@ -32,11 +33,13 @@ export function WorkFinishedBand({
 	rows,
 	renderRow,
 	rowNameOf,
+	stillFinished,
 	removeAgent = removeAgentWithResources,
 }: {
 	readonly rows: readonly WorkRow[];
 	readonly renderRow: (row: WorkRow) => ReactNode;
 	readonly rowNameOf: (row: WorkRow) => string;
+	readonly stillFinished: (row: WorkRow) => boolean;
 	readonly removeAgent?: (agentId: string) => Promise<void>;
 }) {
 	const [open, setOpen] = useState(false);
@@ -48,31 +51,30 @@ export function WorkFinishedBand({
 	} | null>(null);
 
 	const removableIds = useMemo(() => removableFinishedAgentIds(rows), [rows]);
-	const previewNames = useMemo(() => {
-		const byId = new Map<string, string>();
-		for (const row of rows) {
-			const id = row.agent?.id;
-			if (!id || byId.has(id)) continue;
-			byId.set(id, rowNameOf(row) || id);
-		}
-		return removableIds.map((id) => byId.get(id) ?? id);
-	}, [rows, removableIds, rowNameOf]);
-
 	if (rows.length === 0) return null;
 
-	const visibleNames = previewNames.slice(0, MAX_PREVIEW_NAMES);
-	const overflowCount = Math.max(0, previewNames.length - MAX_PREVIEW_NAMES);
+	const visibleRows = rows.slice(0, MAX_PREVIEW_NAMES);
+	const overflowCount = Math.max(0, rows.length - MAX_PREVIEW_NAMES);
 
 	const handleConfirmCleanup = async () => {
-		if (cleaning || removableIds.length === 0) return;
-		const targets = [...removableIds];
+		if (cleaning) return;
+		const byKey = new Map(rows.map((row) => [row.key, row]));
+		const targets = [...byKey.keys()];
+		const remaining = new Set(removableIds);
 		setCleaning(true);
 		setProgress({ done: 0, total: targets.length });
 		try {
 			const result = await cleanupFinishedAgents(
 				targets,
-				removeAgent,
+				async (key) => {
+					const row = byKey.get(key)!;
+					if (row.agent && remaining.delete(row.agent.id)) await removeAgent(row.agent.id);
+					// Removal preserves history. Hide only this message, so a
+					// later one makes the conversation visible again.
+					if (row.direct) await changeWorkRow(row, { operation: "hide" });
+				},
 				(done, total) => setProgress({ done, total }),
+				(key) => stillFinished(byKey.get(key)!),
 			);
 			if (result.failed.length > 0) {
 				showErrorToast(
@@ -114,19 +116,17 @@ export function WorkFinishedBand({
 						{rows.length}
 					</span>
 				</button>
-				{removableIds.length > 0 && (
-					<Button
-						type="button"
-						variant="ghost"
-						size="xs"
-						aria-label={t("work.list.finished.cleanUpLabel")}
-						disabled={cleaning}
-						onClick={() => setConfirmOpen(true)}
-						className="h-5 shrink-0 px-1.5 text-[11px] font-normal text-muted-foreground hover:text-foreground"
-					>
-						{t("work.list.finished.cleanUp")}
-					</Button>
-				)}
+				<Button
+					type="button"
+					variant="ghost"
+					size="xs"
+					aria-label={t("work.list.finished.cleanUpLabel")}
+					disabled={cleaning}
+					onClick={() => setConfirmOpen(true)}
+					className="h-5 shrink-0 px-1.5 text-[11px] font-normal text-muted-foreground hover:text-foreground"
+				>
+					{t("work.list.finished.cleanUp")}
+				</Button>
 			</div>
 			{open && (
 				<ul className="flex flex-col gap-px px-1.5">
@@ -143,21 +143,23 @@ export function WorkFinishedBand({
 					<DialogHeader>
 						<DialogTitle>{t("work.list.finished.confirmTitle")}</DialogTitle>
 						<DialogDescription>
-							{removableIds.length === 1
+							{removableIds.length !== rows.length
+								? t("work.list.finished.confirmWithHistory", { count: rows.length })
+								: rows.length === 1
 								? t("work.list.finished.confirmDescriptionOne")
 								: t("work.list.finished.confirmDescription", {
-										count: removableIds.length,
+										count: rows.length,
 									})}
 						</DialogDescription>
 					</DialogHeader>
 					<InsetPanel className="max-h-48 overflow-y-auto px-3 py-2">
 						<ul className="m-0 flex list-none flex-col gap-1 p-0 text-xs text-foreground">
-							{visibleNames.map((name, index) => (
+							{visibleRows.map((row) => (
 								<li
-									key={`${removableIds[index] ?? name}`}
+									key={row.key}
 									className="truncate"
 								>
-									{name}
+									{rowNameOf(row) || row.agent?.id || row.key}
 								</li>
 							))}
 							{overflowCount > 0 && (
@@ -190,7 +192,6 @@ export function WorkFinishedBand({
 								: undefined
 						}
 						busy={cleaning}
-						disabled={removableIds.length === 0}
 						variant="destructive"
 						onConfirm={() => void handleConfirmCleanup()}
 					/>

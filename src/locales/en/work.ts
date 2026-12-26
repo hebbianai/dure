@@ -273,6 +273,7 @@ export const workEnglishTranslations: Record<string, string> = {
 	"work.list.finished.confirmTitle": "Clean up finished agents",
 	"work.list.finished.confirmDescriptionOne": "Remove 1 finished agent from Dure? Its workspace, worktree, and conversation history are kept.",
 	"work.list.finished.confirmDescription": "Remove {count} finished agents from Dure? Their workspaces, worktrees, and conversation history are kept.",
+	"work.list.finished.confirmWithHistory": "Clean up Finished ({count})? Dure removes any remaining agents and hides the conversations. Workspaces, worktrees, and conversation history are kept.",
 	"work.list.finished.confirmAction": "Clean up",
 	"work.list.finished.cleaning": "Cleaning up {done} of {total}…",
 	"work.list.finished.cleanUpPartialFailed": "Could not remove {failed} of {total} finished agents. Try again.",

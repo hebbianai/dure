@@ -1,8 +1,16 @@
-import { useCallback, useMemo } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { useShallow } from "zustand/react/shallow";
+import { useClockValue } from "@/components/spaces/useNowTick";
 import type { WorkRow } from "@/components/work/useWorkConversations";
 import { listedDisplayStates, useAgentAttention } from "@/lib/agents/agentAttentionStore";
+import { resolveBackendAgentTarget } from "@/lib/agents/agentBackendProfile";
+import { agentRemovalRegistrationIdentity, sameAgentRemovalTarget } from "@/lib/agents/agentRemovalRegistration";
 import { agentTitle } from "@/lib/agents/agentTitle";
 import { workRowName } from "@/lib/work/conversationList";
+import { collectActiveLeadKeys, finishedClock, isFinishedWorkRow } from "@/lib/work/finishedAgents";
+import { useWorkListChoices } from "@/lib/work/workListStore";
+import { readWorkConversationList } from "@/lib/work/workRows";
+import { type CompletedTurns, confirmedTurns, createWorkTurnReader, workTurnReads } from "@/lib/work/workTurnReads";
 import {
 	projectWorkListView,
 	type WorkListViewOptions,
@@ -33,6 +41,7 @@ export function useWorkListProjection(list: WorkListProjectionInput): {
 	readonly projected: WorkProjectedView<WorkRow>;
 	readonly projectOf: (row: WorkRow) => WorkRowProject | undefined;
 	readonly nameOf: (row: WorkRow) => string;
+	readonly stillFinished: (row: WorkRow) => boolean;
 } {
 	const organizeBy = useWorkListViewStore((state) => state.organizeBy);
 	const sortBy = useWorkListViewStore((state) => state.sortBy);
@@ -109,6 +118,19 @@ export function useWorkListProjection(list: WorkListProjectionInput): {
 	}, [list.projectOf, list.groups]);
 
 	const { rows, every, choices } = list;
+	const nowMs = useClockValue(useMemo(() => finishedClock(every), [every]));
+	const runtime = useStore(useShallow(({ sessionAgentRuntimeState, structuredAgentRuntimeTiers }) =>
+		({ sessionAgentRuntimeState, structuredAgentRuntimeTiers })));
+	const attention = useAgentAttention(useShallow(({ turns, readMarks, watchedFinishes, restingSince, waitsForLead }) =>
+		({ turns, readMarks, watchedFinishes, restingSince, waitsForLead })));
+	const reads = useMemo(
+		() => workTurnReads(every, choices, displayStates, nowMs, runtime, attention),
+		[every, choices, displayStates, nowMs, runtime, attention],
+	);
+	const [completed, setCompleted] = useState<CompletedTurns>(new Map());
+	const [check] = useState(() => createWorkTurnReader(setCompleted));
+	useEffect(() => check(reads), [check, reads]);
+	const finish = useMemo(() => ({ nowMs, turns: confirmedTurns(reads, completed) }), [nowMs, reads, completed]);
 	const projected = useMemo(
 		() =>
 			projectWorkListView({
@@ -119,9 +141,33 @@ export function useWorkListProjection(list: WorkListProjectionInput): {
 				connectionOf,
 				nameOf,
 				displayStates,
+				finish,
 			}),
-		[rows, every, choices, view, projectOf, connectionOf, nameOf, displayStates],
+		[rows, every, choices, view, projectOf, connectionOf, nameOf, displayStates, finish],
 	);
 
-	return { view, projected, projectOf, nameOf };
+	// Cleanup can span many awaits. Read the stores directly, even if React
+	// hasn't committed a render yet, using only the turns confirmed up front.
+	const stillFinished = (target: WorkRow) => {
+		const current = readWorkConversationList().every;
+		const row = current.find((item) => item.key === target.key);
+		if (!row || row.direct?.conversation !== target.direct?.conversation ||
+			row.direct?.newest.seq !== target.direct?.newest.seq || row.atMs !== target.atMs) return false;
+		const app = useStore.getState();
+		if (target.agent) {
+			// The remover takes a bare ID. Never let a twin on another
+			// backend or a new registration take the confirmed one's place.
+			const match = resolveBackendAgentTarget(app.agents, app.projects, target.agent.id);
+			if (!row.agent || match.kind !== "match" ||
+				!sameAgentRemovalTarget(match.agent, agentRemovalRegistrationIdentity(target.agent.app))) return false;
+		} else if (row.agent) return false;
+		const prefs = useWorkListChoices.getState();
+		const latest = useAgentAttention.getState();
+		const states = listedDisplayStates(latest);
+		const nowMs = Date.now();
+		const wanted = workTurnReads(current, prefs, states, nowMs, app, latest);
+		const facts = { nowMs, turns: confirmedTurns(wanted, completed) };
+		return isFinishedWorkRow(row, prefs, states, collectActiveLeadKeys(current, prefs, states, facts), facts);
+	};
+	return { view, projected, projectOf, nameOf, stillFinished };
 }

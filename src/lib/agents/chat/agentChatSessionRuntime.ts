@@ -57,6 +57,19 @@ function clientForProfile(backendProfileId: string) {
 	return client;
 }
 
+/** Read a bounded tail without opening a pane, subscribing or starting a
+ * stopped runtime. Work also lists conversations nobody has opened here. */
+export async function readAgentChatTail(profile: AgentStructuredInteractionProfileV1) {
+	const { read } = await clientForProfile(profile.backendProfileId).read({
+		schemaVersion: 1,
+		interactionSessionId: profile.interactionSessionId,
+		direction: "tail",
+		cursor: null,
+		limit: 32,
+	});
+	return read.type === "page" ? read.page : undefined;
+}
+
 const registry = createAgentChatSessionRegistry({
 	create: ({
 		agentId,

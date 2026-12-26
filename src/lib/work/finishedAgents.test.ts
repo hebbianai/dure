@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
+import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
+import cases from "./finishedAgents.cases.json";
 import type { WorkConversationRow } from "@/lib/work/conversationList";
 import {
 	cleanupFinishedAgents,
@@ -71,6 +73,28 @@ function makeRow(
 }
 
 describe("finishedAgents", () => {
+	it.each(cases)("$name", (test) => {
+		const lead = makeRow("lead", {
+			...test, session: "live", withDirect: !test.noMessage,
+			newestAuthor: test.person ? "person" : undefined,
+		});
+		lead.startWaits = test.startWaits;
+		const worker = makeRow("worker", { lead: "lead", session: "live", withDirect: true });
+		const rows = test.worker ? [lead, worker] : [lead];
+		const choices = test.section ? changeRow(noChoices, lead, { operation: "move", section: test.section })
+			: test.marked ? changeRow(noChoices, lead, { operation: "unread" }) : noChoices;
+		const states = { lead: test.state ?? "waiting", worker: test.worker } as Record<string, AgentDisplayState>;
+		const nowMs = 1_000 + (test.minutes ?? 1440) * 60_000;
+		if (test.maintenance) lead.agent!.activityAt = nowMs;
+		const facts = {
+			nowMs,
+			turns: new Map(rows.map((row) => [row.key, test.completed ?? true])),
+		};
+		const leads = collectActiveLeadKeys(rows, choices, states, facts);
+		expect(isFinishedWorkRow(lead, choices, states, leads, facts)).toBe(test.finished);
+		if (test.worker) expect(isFinishedWorkRow(worker, choices, states, leads, facts)).toBe(test.finished);
+	});
+
 	it("classifies ended idle agents with no pending person wait as finished", () => {
 		const endedQuiet = makeRow("quiet", { session: "ended" });
 		const endedReplied = makeRow("replied", {
@@ -217,5 +241,15 @@ describe("finishedAgents", () => {
 			[2, 3],
 			[3, 3],
 		]);
+	});
+
+	it("checks each target against current work after the preceding removal", async () => {
+		const active = new Set<string>();
+		const remove = vi.fn(async () => { active.add("resumed"); });
+		const result = await cleanupFinishedAgents(
+			["first", "resumed", "last"], remove, undefined, (key) => !active.has(key),
+		);
+		expect(result).toEqual({ removed: ["first", "last"], failed: [] });
+		expect(remove.mock.calls).toEqual([["first"], ["last"]]);
 	});
 });

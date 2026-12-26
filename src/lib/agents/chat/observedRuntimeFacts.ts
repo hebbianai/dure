@@ -2,7 +2,8 @@ import type { AgentTimelinePageV1 } from "@/lib/agents/chat/agentConversationCon
 import { sessionHeldUntil } from "@/lib/agents/chat/lifecycleRowPresentation";
 import type { ObservedProviderModelV1 } from "@/lib/agents/providerModels";
 import { parseProviderModels } from "@/lib/agents/providerModels";
-import { observedProviderExit as readProviderExit } from "../../../../cli/lib/contracts/agent-session-exit.mjs";
+import { cloudContactLost, observedProviderExit as readProviderExit } from "../../../../cli/lib/contracts/agent-session-exit.mjs";
+import { remoteCloudSession } from "../../../../cli/lib/contracts/remote-cloud.mjs";
 import { summarizedPrompt } from "../../../../cli/lib/contracts/conversation-summary.mjs";
 
 export interface ObservedSessionInit {
@@ -11,6 +12,23 @@ export interface ObservedSessionInit {
 }
 
 const EMPTY: ObservedSessionInit = { model: null, permissionMode: null };
+
+/** A completion counter can still name an earlier success after a cut-off
+ * turn. Read back to the newest turn boundary, past process restarts only. */
+export function observedTurnCompleted(page: AgentTimelinePageV1): boolean {
+	if (page.activeTurn || page.latestFailure || page.pendingRequests.length ||
+		page.queuedInputs?.inputs.length || page.goal?.status === "active") return false;
+	const remote = remoteCloudSession(page.place, page);
+	if (remote && remote.status !== "result") return false;
+	for (let at = page.rows.length - 1; at >= 0; at--) {
+		const { body } = page.rows[at].item;
+		if (body.type === "message" && body.role === "user") return false;
+		if (body.type !== "lifecycle") continue;
+		if (cloudContactLost(body)) return false;
+		if (body.state.startsWith("turn_")) return body.state === "turn_completed";
+	}
+	return false;
+}
 
 /** Shared sidebar activity from durable rows and the current live projection.
  * Loading an older page cannot make the latest observed activity go backwards.
