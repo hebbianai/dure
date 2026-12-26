@@ -1061,11 +1061,11 @@ where
         launch_preparer: Arc<dyn ProviderCredentialProfileLaunchPreparer>,
     ) -> Self {
         Self {
+            sign_ins: ProviderSignIns::at_startup(&home),
             home,
             store,
             launch_preparer,
             listed_sign_ins: ListedSignIns::default(),
-            sign_ins: ProviderSignIns::default(),
         }
     }
 
@@ -1145,6 +1145,26 @@ where
         provider_id: &ProviderIdV1,
         name: &ProviderCredentialProfileDirectoryNameV1,
     ) -> Result<ProviderStateEnvironment, ProviderCredentialLaunchFailureV1> {
+        // Preparing a folder can refresh its settings from the person's
+        // home. Check the existing account's store before that happens too.
+        let unavailable = ProviderCredentialProfileErrorV1::Unavailable;
+        if provider_id.as_str() == "codex"
+            && self
+                .home
+                .join("accounts")
+                .join(name.as_str())
+                .try_exists()
+                .map_err(|_| unavailable)?
+        {
+            let existing = observe_profile_directory(&self.home, name, unavailable)?;
+            dure_provider_profile::sign_in::codex_file_settings(&existing.canonical_path).map_err(
+                |_| {
+                    ProviderCredentialLaunchFailureV1::unavailable(
+                        crate::provider_sign_in::CODEX_FILE_STORAGE_REQUIRED.into(),
+                    )
+                },
+            )?;
+        }
         let directory = self
             .launch_preparer
             .create_profile_directory(provider_id, name)?;

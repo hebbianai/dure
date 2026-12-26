@@ -14,6 +14,9 @@ use crate::provider_credential_profile::{
     ProviderCredentialProfileRegistry, RegisterProviderCredentialProfileBodyV1,
 };
 
+mod replacement;
+use replacement::*;
+
 const NOW_MS: i64 = 2_000_000_000_000;
 const SIGN_IN_ID: &str = "0123456789abcdef0123456789abcdef";
 
@@ -23,6 +26,7 @@ fn codex_fixture(root: &Path) -> PathBuf {
     let record = root.display();
     let script = format!(
         r#"#!/bin/sh
+rm -f "${{CODEX_HOME:?}}/auth.json"
 printf '%s\n' "$CODEX_HOME" > '{record}/home'
 echo $$ > '{record}/pid'
 sleep 600 &
@@ -75,6 +79,7 @@ IFS= read -r code
 mkdir -p "$2/antigravity-cli"
 chmod 755 "$2" "$2/antigravity-cli"
 printf token > "$2/antigravity-cli/antigravity-oauth-token-unified"
+printf session > "$2/antigravity-cli/antigravity-oauth-token-unified-session"
 chmod 644 "$2/antigravity-cli/antigravity-oauth-token-unified"
 echo 'Signed in.'
 "#
@@ -103,8 +108,11 @@ fn target(provider_id: &str, directory: &str) -> SignInTarget {
 }
 
 fn launch(provider_id: &str, executable: PathBuf, home: &Path) -> SignInLaunch {
+    // Production prepares every account as an owner-only directory.
+    fs::set_permissions(home, fs::Permissions::from_mode(0o700)).unwrap();
     let state_root = match provider_id {
         "antigravity" => "DURE_ANTIGRAVITY_CONFIG_DIR",
+        "claude" => "CLAUDE_CONFIG_DIR",
         _ => "CODEX_HOME",
     };
     let environment = ProviderStateEnvironment::from_mutations(
@@ -168,7 +176,7 @@ async fn read_until(
     panic!("the sign-in never got there: {current:?}");
 }
 
-fn pid(root: &Path, file: &str) -> String {
+fn recorded(root: &Path, file: &str) -> String {
     for _ in 0..100 {
         if let Ok(pid) = fs::read_to_string(root.join(file)) {
             if !pid.trim().is_empty() {
@@ -206,6 +214,8 @@ async fn codex_shows_its_page_and_code_with_the_login_s_environment_until_cancel
     let sign_ins = ProviderSignIns::default();
     let executable = codex_fixture(root.path());
     let login = root.path().join("codex-work");
+    dure_private_files::create_private_directory(&login).unwrap();
+    seed(&login);
 
     let started = start(&sign_ins, "codex", "codex-work", executable, &login).await;
     assert_eq!(
@@ -232,12 +242,11 @@ async fn codex_shows_its_page_and_code_with_the_login_s_environment_until_cancel
             "expiresAtMs": NOW_MS + SIGN_IN_LIFETIME.as_millis() as i64,
         })
     );
-    // The provider signs in where launches on that login look.
-    assert_eq!(
-        fs::read_to_string(root.path().join("home")).unwrap().trim(),
-        login.display().to_string()
-    );
-    let (provider_pid, child_pid) = (pid(root.path(), "pid"), pid(root.path(), "child"));
+    let stage = PathBuf::from(recorded(root.path(), "home"));
+    assert_eq!(stage, login.join(format!(".dure-sign-in-{sign_in_id}")));
+    assert_eq!(mode(&stage), 0o700);
+    assert!(unchanged(&login));
+    let (provider_pid, child_pid) = (recorded(root.path(), "pid"), recorded(root.path(), "child"));
     assert!(alive(&provider_pid) && alive(&child_pid));
 
     // Starting again joins the sign-in that runs there.
@@ -290,6 +299,7 @@ async fn codex_shows_its_page_and_code_with_the_login_s_environment_until_cancel
         Some(SignInFailureV1::new("provider_sign_in_canceled", None))
     );
     assert_eq!((canceled.url, canceled.code), (None, None));
+    kept(&login);
     assert!(gone(&provider_pid), "the provider outlived its sign-in");
     assert!(
         gone(&child_pid),
@@ -298,14 +308,29 @@ async fn codex_shows_its_page_and_code_with_the_login_s_environment_until_cancel
 }
 
 #[tokio::test]
-async fn antigravity_signs_in_on_the_account_s_folder_and_leaves_its_login_owner_only() {
+async fn antigravity_publishes_both_private_files_and_preserves_settings_and_links() {
     let root = tempfile::tempdir().unwrap();
     let account = root.path().join("antigravity-work");
     fs::create_dir(&account).unwrap();
     fs::set_permissions(&account, fs::Permissions::from_mode(0o700)).unwrap();
     let sign_ins = ProviderSignIns::default();
     let executable = antigravity_fixture(root.path());
+    let login = account.join(".gemini/antigravity-cli");
+    fs::create_dir_all(&login).unwrap();
+    let settings = login.join("settings.json");
+    fs::write(&settings, b"{}").unwrap();
+    std::os::unix::fs::symlink(root.path(), login.join("brain")).unwrap();
+    for suffix in ["", "-session"] {
+        fs::write(
+            login.join(format!("antigravity-oauth-token-unified{suffix}")),
+            OLD,
+        )
+        .unwrap();
+    }
 
+    dure_app::ANTIGRAVITY_ACCOUNT_INVOCATION_V1
+        .secure_login(&account)
+        .unwrap();
     let started = start(
         &sign_ins,
         "antigravity",
@@ -326,7 +351,9 @@ async fn antigravity_signs_in_on_the_account_s_folder_and_leaves_its_login_owner
         fs::read_to_string(root.path().join("arguments")).unwrap(),
         format!(
             "--gemini_dir\n{}/.gemini\nlogin\n--no-browser\n",
-            account.display()
+            account
+                .join(format!(".dure-sign-in-{sign_in_id}"))
+                .display()
         )
     );
     assert_eq!(
@@ -340,8 +367,15 @@ async fn antigravity_signs_in_on_the_account_s_folder_and_leaves_its_login_owner
         .unwrap();
     let signed_in = read_until(&sign_ins, &started, |state| state.stage.finished()).await;
     assert_eq!(signed_in.stage, SignInStageV1::SignedIn);
-    let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
-    let login = account.join(".gemini/antigravity-cli");
+    assert!(fs::read(login.join("antigravity-oauth-token-unified")).unwrap() == b"token");
+    assert!(fs::read(login.join("antigravity-oauth-token-unified-session")).unwrap() == b"session");
+    assert_eq!(
+        mode(&login.join("antigravity-oauth-token-unified-session")),
+        0o600
+    );
+    assert_eq!(fs::read(&settings).unwrap(), b"{}");
+    assert_eq!(fs::read_link(login.join("brain")).unwrap(), root.path());
+    no_stage(&account);
     assert_eq!(mode(&account.join(".gemini")), 0o700);
     assert_eq!(mode(&login), 0o700);
     assert_eq!(mode(&login.join("antigravity-oauth-token-unified")), 0o600);
@@ -403,7 +437,7 @@ async fn claude_takes_the_code_its_page_shows_and_says_what_it_did_not_take() {
     let signed_in = read_until(&sign_ins, &started, |state| state.stage.finished()).await;
     assert_eq!(signed_in.stage, SignInStageV1::SignedIn);
     assert_eq!(signed_in.failure, None);
-    assert!(gone(&pid(root.path(), "pid")));
+    assert!(gone(&recorded(root.path(), "pid")));
     // A finished sign-in takes no more answers, and stays readable.
     assert!(matches!(
         sign_ins
@@ -452,6 +486,7 @@ async fn a_sign_in_expires_and_stops_its_provider() {
         lifetime: Duration::from_millis(400),
         ..ProviderSignIns::default()
     };
+    seed(root.path());
     let started = start(
         &sign_ins,
         "codex",
@@ -460,13 +495,14 @@ async fn a_sign_in_expires_and_stops_its_provider() {
         root.path(),
     )
     .await;
-    let provider_pid = pid(root.path(), "pid");
+    let provider_pid = recorded(root.path(), "pid");
 
     let expired = read_until(&sign_ins, &started, |state| state.stage.finished()).await;
     assert_eq!(
         expired.failure,
         Some(SignInFailureV1::new("provider_sign_in_expired", None))
     );
+    kept(root.path());
     assert!(gone(&provider_pid));
 }
 
@@ -477,6 +513,7 @@ async fn a_sign_in_no_client_reads_any_more_is_canceled_with_its_provider() {
         caller_lease: Duration::from_millis(600),
         ..ProviderSignIns::default()
     };
+    seed(root.path());
     let started = start(
         &sign_ins,
         "codex",
@@ -486,7 +523,7 @@ async fn a_sign_in_no_client_reads_any_more_is_canceled_with_its_provider() {
     )
     .await;
     let (provider_id, sign_in_id) = id(&started);
-    let provider_pid = pid(root.path(), "pid");
+    let provider_pid = recorded(root.path(), "pid");
     // While a client reads it, it keeps waiting for the person.
     for _ in 0..6 {
         tokio::time::sleep(Duration::from_millis(200)).await;
@@ -507,6 +544,7 @@ async fn a_sign_in_no_client_reads_any_more_is_canceled_with_its_provider() {
         abandoned.failure,
         Some(SignInFailureV1::new("provider_sign_in_abandoned", None))
     );
+    kept(root.path());
     assert!(gone(&provider_pid));
 }
 
@@ -567,6 +605,7 @@ async fn running_sign_ins_are_bounded_and_shutdown_stops_them_all() {
     for index in 0..MAX_RUNNING_SIGN_INS {
         let record = root.path().join(index.to_string());
         fs::create_dir(&record).unwrap();
+        seed(&record);
         let directory = format!("codex-{index}");
         start(
             &sign_ins,
@@ -576,7 +615,7 @@ async fn running_sign_ins_are_bounded_and_shutdown_stops_them_all() {
             &record,
         )
         .await;
-        pids.push(pid(&record, "pid"));
+        pids.push(recorded(&record, "pid"));
     }
     assert!(matches!(
         sign_ins
@@ -588,7 +627,8 @@ async fn running_sign_ins_are_bounded_and_shutdown_stops_them_all() {
     ));
 
     sign_ins.shutdown().await;
-    for pid in pids {
+    for (index, pid) in pids.into_iter().enumerate() {
+        kept(&root.path().join(index.to_string()));
         assert!(gone(&pid), "a provider outlived the backend's shutdown");
     }
 }

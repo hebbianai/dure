@@ -15,6 +15,7 @@ use tokio::process::{Child, ChildStdin};
 use tokio::sync::{Notify, mpsc, watch};
 
 use super::prompt::{SignInProgram, plain_text};
+use super::staging::Stage;
 use super::{Control, ProviderSignInV1, SignInFailureV1, SignInLaunch, SignInStageV1};
 use crate::owned_process_group::OwnedProcessGroup;
 
@@ -28,10 +29,9 @@ const OUTPUT_DRAIN: Duration = Duration::from_millis(500);
 /// stops the provider and everything it started.
 pub(super) struct Supervision {
     program: &'static SignInProgram,
-    /// The account folder of a provider whose accounts need an invocation.
-    account: Option<super::SignInAccount>,
     child: Child,
     group: Option<OwnedProcessGroup>,
+    stage: Option<Stage>,
     _workspace: tempfile::TempDir,
     lifetime: Duration,
     caller_lease: Duration,
@@ -62,9 +62,9 @@ impl Supervision {
         // beside its login lands in a person's folder.
         let workspace = tempfile::tempdir().map_err(|_| unavailable())?;
         let mut command = tokio::process::Command::new(&launch.executable);
-        if let Some(account) = &launch.account {
-            command.args(account.invocation.arguments(&account.directory));
-        }
+        crate::provider_executable::apply_provider_environment(&mut command, &launch.environment);
+        let id = initial.sign_in_id.as_deref().ok_or_else(unavailable)?;
+        let stage = Stage::prepare(&launch, id, &mut command)?;
         command
             .args(launch.program.arguments)
             .current_dir(workspace.path())
@@ -73,16 +73,12 @@ impl Supervision {
             .stderr(Stdio::piped())
             .kill_on_drop(true)
             .process_group(0);
-        crate::provider_executable::apply_provider_environment(&mut command, &launch.environment);
-        if let Some(account) = &launch.account {
-            command.envs(account.invocation.environment().iter().copied());
-        }
         let child = command.spawn().map_err(|_| unavailable())?;
         let group = OwnedProcessGroup::of(&child).ok_or_else(unavailable)?;
         let (control, controls) = mpsc::channel(4);
         Ok(Self {
             program: launch.program,
-            account: launch.account,
+            stage,
             child,
             group: Some(group),
             _workspace: workspace,
@@ -110,7 +106,7 @@ impl Supervision {
         // What the provider says after an answer is shown once it has been
         // quiet for a moment, so its last word before it exits is not.
         let mut settling: Option<std::pin::Pin<Box<tokio::time::Sleep>>> = None;
-        let ending = loop {
+        let mut ending = loop {
             tokio::select! {
                 read = next_chunk(&mut stdout, &mut stdout_chunk) => {
                     append(&mut output, &stdout_chunk[..read]);
@@ -146,7 +142,7 @@ impl Supervision {
         // Nothing the provider started outlives it, and its pipes close.
         let _ = self.child.start_kill();
         drop(self.group.take());
-        if let Ending::Exited(_) = ending {
+        if matches!(ending, Ending::Exited(status) if !status.is_some_and(|s| s.success())) {
             // What the provider printed last says why it stopped.
             let _ = tokio::time::timeout(OUTPUT_DRAIN, async {
                 append(&mut output, &rest_of(stdout).await);
@@ -154,22 +150,34 @@ impl Supervision {
             })
             .await;
         }
+        let _ = self.child.wait().await;
+        // A cancel or deadline may have raced a successful process exit.
+        if matches!(ending, Ending::Exited(_)) {
+            if expiry.is_elapsed() {
+                ending = Ending::Expired;
+            } else if lease.is_elapsed() {
+                ending = Ending::Abandoned;
+            }
+            while let Ok(control) = self.controls.try_recv() {
+                if matches!(control, Control::Cancel) {
+                    ending = Ending::Canceled;
+                    break;
+                }
+            }
+        }
         let (stage, failure) = match ending {
-            // A login kept in the account's folder is left owner-only.
-            Ending::Exited(Some(status)) if status.success() => match self
-                .account
-                .as_ref()
-                .map(|account| account.invocation.secure_login(&account.directory))
-            {
-                Some(Err(refusal)) => (
-                    SignInStageV1::Failed,
-                    Some(SignInFailureV1::new(
-                        refusal.code(),
-                        Some(refusal.message().to_owned()),
-                    )),
-                ),
-                _ => (SignInStageV1::SignedIn, None),
-            },
+            Ending::Exited(Some(status)) if status.success() => {
+                match self.stage.as_ref().map(Stage::publish) {
+                    Some(Err(_)) => (
+                        SignInStageV1::Failed,
+                        Some(SignInFailureV1::new(
+                            "provider_sign_in_refused",
+                            Some("Dure could not safely install the new login.".into()),
+                        )),
+                    ),
+                    _ => (SignInStageV1::SignedIn, None),
+                }
+            }
             Ending::Exited(_) => {
                 let plain = plain_text(&output);
                 let said = answered_at
@@ -194,7 +202,7 @@ impl Supervision {
                 Some(SignInFailureV1::new("provider_sign_in_abandoned", None)),
             ),
         };
-        let _ = self.child.wait().await;
+        drop(self.stage.take());
         self.state
             .send_if_modified(|state| state.end(stage, failure));
     }
