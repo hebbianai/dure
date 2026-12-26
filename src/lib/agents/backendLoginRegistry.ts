@@ -5,7 +5,7 @@ import {
 	createAccountRecoveryClient,
 	type RecoverySettingsSnapshot,
 } from "@/lib/ipc/dureAccountRecovery";
-import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
+import { type DureBackendRouteAuthorityV1, sameDureBackendRouteAuthority } from "@/lib/ipc/dureBackendRoute";
 import type { Provider } from "@/types";
 
 /**
@@ -23,6 +23,8 @@ export type BackendLoginRegistry = Pick<
 >;
 
 interface Entry {
+	readonly readAtMs?: number;
+	readonly authority?: DureBackendRouteAuthorityV1;
 	readonly registry?: BackendLoginRegistry;
 	readonly loading: boolean;
 	readonly failed: boolean;
@@ -52,9 +54,24 @@ function entryKey({ profileId, provider, routeAuthority }: Place): string {
 	return `${profileId}\u0000${provider}\u0000${route}`;
 }
 
-/** The picker’s last read, for naming a start without holding up its receipt. */
+/** The picker's last read, for naming a start without holding up its receipt. */
 export function knownBackendLogins(profileId: string, provider: Provider) {
 	return useEntries.getState()[entryKey({ profileId, provider })]?.registry;
+}
+
+/** A failed start needs a fresh observation on its exact route. A failed
+ * refresh leaves the old picker data available, but cannot clear the row. */
+export async function observeBackendLogins(
+	authority: DureBackendRouteAuthorityV1,
+	provider: Provider,
+	sinceMs: number,
+) {
+	const place = { profileId: authority.profileId, provider, routeAuthority: authority };
+	await readBackendLogins(place, true);
+	const entry = useEntries.getState()[entryKey(place)];
+	if (!entry?.authority || entry.failed || entry.loading || entry.readAtMs === undefined ||
+		entry.readAtMs <= sinceMs || !sameDureBackendRouteAuthority(entry.authority, authority)) return;
+	return entry.registry;
 }
 
 const EMPTY: Entry = { loading: false, failed: false, observing: false };
@@ -73,6 +90,7 @@ function readBackendLogins(place: Place, observe: boolean): Promise<void> {
 	const running = inFlight.get(flight);
 	if (running) return running;
 	const read = ++reads;
+	const readAtMs = Date.now();
 	latest.set(key, read);
 	patch(key, { loading: true, failed: false, observing: observe });
 	const done = createAccountRecoveryClient(place.profileId)
@@ -81,6 +99,8 @@ function readBackendLogins(place: Place, observe: boolean): Promise<void> {
 			(snapshot) => {
 				if (latest.get(key) !== read) return;
 				patch(key, {
+					readAtMs,
+					authority: snapshot.routeAuthority,
 					registry: {
 						profiles: snapshot.profiles,
 						policy: snapshot.policy,

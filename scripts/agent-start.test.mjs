@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, expect, it } from "vitest";
+import { startPlace } from "../cli/lib/agent-start-query.mjs";
 import { canonicalNativeReceipt, request, succeededNativeReceipt } from "./fixtures/agent-spawn-receipts.mjs";
 import { listen, localBackendServer, managedLocalCatalog } from "./fixtures/local-backend.mjs";
 
@@ -24,6 +25,15 @@ function run(root, args, cwd = root) {
     child.on("close", (status) => resolve({ status, stdout, stderr }));
   });
 }
+
+it("uses CLI start places and reserves no_project for a missing project", () => {
+  // The backend uses these place kinds to distinguish a person's start from an agent's.
+  const path = "/work/cedar";
+  expect(startPlace({ projectId: "cedar" })).toEqual({ kind: "project", projectId: "cedar" });
+  expect(startPlace({ projectPath: path, implicitProject: true })).toEqual({ kind: "current_directory", path });
+  expect(startPlace({ projectPath: path, implicitProject: false })).toEqual({ kind: "registered_path", path });
+  expect(startPlace({})).toEqual({ kind: "no_project" });
+});
 
 it.each(["home", "folder"])("starts from an unregistered %s through the shared operation with a backend-generated name", async (selection) => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "dn-"))); roots.push(root);
