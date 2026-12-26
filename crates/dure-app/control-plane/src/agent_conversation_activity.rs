@@ -84,7 +84,7 @@ pub(crate) struct AgentActivityV1 {
     pub(crate) activity: &'static str,
     pub(crate) attention: &'static str,
     /// What the attention waits on: the open request a person must answer,
-    /// or the failed turn.
+    /// a failed turn or the client whose exit left a response unknown.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) attention_id: Option<String>,
     pub(crate) timeline_epoch: AgentTimelineEpochV1,
@@ -420,7 +420,9 @@ async fn activity(
         let attention_id = match (outcome.activity.attention, &outcome.activity.person_wait) {
             (ConversationAttention::Error, Some(wait)) => Some(wait.attention_id.clone()),
             (ConversationAttention::Error, None) => outcome
-                .latest_failure
+                .client_exit
+                .map(|(id, _)| id)
+                .or(outcome.latest_failure)
                 .map(|failure| failure.as_str().to_owned()),
             _ => outcome.attention_id.map(|id| id.as_str().to_owned()),
         };

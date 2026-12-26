@@ -660,6 +660,16 @@ where
         P: AgentProviderCommands + ?Sized,
         S: dure_app::AgentQueuedTurnStore,
     {
+        if !provider.steers()
+            && binding.provider_id.as_str() == "codex"
+            && crate::agent_conversation_outcome::queue_waits_for_client(
+                self.store.as_ref(),
+                binding,
+            )
+            .await?
+        {
+            return Ok(None);
+        }
         if provider.steers()
             && let Some(prepared) = self
                 .store

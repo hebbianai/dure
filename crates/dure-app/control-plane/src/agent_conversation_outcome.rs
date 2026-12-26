@@ -62,9 +62,14 @@ pub(crate) struct ConversationActivity {
 
 impl ConversationActivity {
     pub(crate) fn from_page(page: &AgentTimelinePageV1) -> Self {
+        Self::activity(page, client_exit(page).is_some())
+    }
+
+    fn activity(page: &AgentTimelinePageV1, disconnected: bool) -> Self {
         // Streamed text belongs to the active turn; a stray fragment after
         // the turn ended does not keep a finished agent awake.
-        let working = page.active_turn.is_some() || !page.queued_inputs.inputs.is_empty();
+        let busy = page.active_turn.is_some() || !page.queued_inputs.inputs.is_empty();
+        let working = !disconnected && busy;
         let attention = if page
             .pending_requests
             .iter()
@@ -73,7 +78,7 @@ impl ConversationActivity {
             ConversationAttention::ApprovalRequired
         } else if !page.pending_requests.is_empty() {
             ConversationAttention::InputRequired
-        } else if !working && page.latest_failure.is_some() {
+        } else if disconnected || (!working && page.latest_failure.is_some()) {
             ConversationAttention::Error
         } else {
             ConversationAttention::None
@@ -95,7 +100,7 @@ impl ConversationActivity {
         Self {
             working,
             attention,
-            quiescent: !working && page.pending_requests.is_empty() && !goal_active,
+            quiescent: !busy && page.pending_requests.is_empty() && !goal_active,
             last_activity_ms,
             person_wait: None,
         }
@@ -219,7 +224,15 @@ impl ConversationOutcome {
     }
 
     pub(crate) fn from_page(page: &AgentTimelinePageV1) -> Self {
-        let activity = ConversationActivity::from_page(page);
+        let client_exit = client_exit(page).map(|(exit, mut reason)| {
+            if holds_input(page, exit) {
+                reason.push_str(
+                    " Earlier input is still queued. Withdraw it before sending a follow-up.",
+                );
+            }
+            (exit.item.item_id.clone(), reason)
+        });
+        let activity = ConversationActivity::activity(page, client_exit.is_some());
         let attention_id = page
             .pending_requests
             .iter()
@@ -237,7 +250,7 @@ impl ConversationOutcome {
                 .map(|failure| failure.item_id.clone()),
             left_ended: exit.is_some_and(says_left_ended),
             provider_exit: exit.map(|row| row.item.item_id.clone()),
-            client_exit: client_exit(page),
+            client_exit,
         }
     }
 
@@ -377,7 +390,9 @@ pub(crate) async fn observe_agent(state: &ServiceState, agent_id: &AgentIdV1) ->
     };
     let outcome = ConversationOutcome::read(&page, &state.agent_conversation_runtimes);
     if outcome.client_exit.is_some() {
-        return unavailable();
+        // The observation ended. Released wait clients retry an unavailable
+        // read, but settle a stopped observation with an unknown response.
+        return Some(json!({ "state": "stopped" }));
     }
     let Ok(latest) = latest_turn_completed(&state.store, &page.binding).await else {
         return unavailable();
@@ -388,9 +403,9 @@ pub(crate) async fn observe_agent(state: &ServiceState, agent_id: &AgentIdV1) ->
 /// Codex Cloud's exec session belongs to one turn. Its exit and the
 /// binding's readiness are committed together. Never infer a disconnect
 /// from the words of a message, or carry it past the next input.
-fn client_exit(page: &AgentTimelinePageV1) -> Option<(AgentTimelineItemIdV1, String)> {
+fn client_exit(page: &AgentTimelinePageV1) -> Option<(&AgentTimelineRowV1, String)> {
     use AgentTimelineItemBodyV1::Lifecycle;
-    use AgentTimelineLifecycleStateV1::{SessionExited, SessionReady};
+    use AgentTimelineLifecycleStateV1::SessionReady;
     if page.binding.provider_id.as_str() != "codex" || page.active_turn.is_some() {
         return None;
     }
@@ -400,27 +415,43 @@ fn client_exit(page: &AgentTimelinePageV1) -> Option<(AgentTimelineItemIdV1, Str
         .rev()
         .filter(|row| matches!(row.item.body, Lifecycle { .. }));
     let ready = &rows.next()?.item;
-    let exit = &rows.next()?.item;
-    let Lifecycle {
-        state: SessionExited,
-        detail: Some(detail),
-    } = &exit.body
-    else {
-        return None;
-    };
+    let exit = rows.next()?;
     if !matches!(
         ready.body,
         Lifecycle {
             state: SessionReady,
             ..
         }
-    ) || ready.turn_id.as_ref()? != exit.turn_id.as_ref()?
-        || ready.client_message_id.as_ref()? != exit.client_message_id.as_ref()?
+    ) || ready.turn_id != exit.item.turn_id
+        || ready.client_message_id != exit.item.client_message_id
     {
         return None;
     }
-    let status: Value = serde_json::from_str(detail).ok()?;
-    Some((exit.item_id.clone(), status["reason"].as_str()?.to_owned()))
+    Some((
+        exit,
+        exit.item
+            .codex_cloud_client_exit(&page.binding.provider_id)?,
+    ))
+}
+
+fn holds_input(page: &AgentTimelinePageV1, exit: &AgentTimelineRowV1) -> bool {
+    page.queued_inputs
+        .inputs
+        .first()
+        .is_some_and(|input| input.sequence < exit.cursor.sequence)
+}
+
+/// A send queued after the exit can resume the thread. Never drain input
+/// that was already waiting when the client disappeared, or jump ahead of it.
+pub(crate) async fn queue_waits_for_client(
+    store: &impl AgentTimelineStore,
+    binding: &AgentInteractionBindingV1,
+) -> Result<bool, DomainStoreErrorV1> {
+    let Some(page) = outcome_tail(store, binding, 2).await? else {
+        return Ok(true);
+    };
+    Ok(page.active_turn.is_some()
+        || client_exit(&page).is_some_and(|(exit, _)| holds_input(&page, exit)))
 }
 
 fn completed_turn(page: &AgentTimelinePageV1) -> Option<CompletedTurn> {
@@ -511,24 +542,60 @@ pub(crate) async fn read_tail(
     binding: &AgentInteractionBindingV1,
     limit: usize,
 ) -> Result<Option<AgentTimelinePageV1>, DomainStoreErrorV1> {
-    let read = store
-        .read_agent_timeline(&AgentTimelineReadRequestV1 {
-            schema_version: 1,
-            interaction_session_id: binding.interaction_session_id.clone(),
-            direction: AgentTimelineReadDirectionV1::Tail,
-            cursor: None,
-            limit,
-        })
-        .await?;
-    Ok(match read {
-        AgentTimelineReadV1::Page { page }
-            if page.binding.interaction_session_id == binding.interaction_session_id
-                && page.binding.runtime == binding.runtime =>
-        {
-            Some(*page)
+    outcome_tail(store, binding, limit).await
+}
+
+async fn outcome_tail(
+    store: &impl AgentTimelineStore,
+    binding: &AgentInteractionBindingV1,
+    limit: usize,
+) -> Result<Option<AgentTimelinePageV1>, DomainStoreErrorV1> {
+    let codex = binding.provider_id.as_str() == "codex";
+    let mut request = AgentTimelineReadRequestV1 {
+        schema_version: 1,
+        interaction_session_id: binding.interaction_session_id.clone(),
+        direction: AgentTimelineReadDirectionV1::Tail,
+        cursor: None,
+        limit: if codex { limit.max(2) } else { limit },
+    };
+    let AgentTimelineReadV1::Page { mut page } = store.read_agent_timeline(&request).await? else {
+        return Ok(None);
+    };
+    if page.binding.interaction_session_id != binding.interaction_session_id
+        || page.binding.runtime != binding.runtime
+    {
+        return Ok(None);
+    }
+    // Enqueueing or withdrawing input can push the pair out of a short tail.
+    // Keep the tail's cursor and queue, looking back only for the two newest
+    // non-queue rows, even when the queue spans several pages.
+    if codex && page.active_turn.is_none() {
+        let relevant = |row: &&AgentTimelineRowV1| {
+            !matches!(row.item.body, AgentTimelineItemBodyV1::QueuedInput { .. })
+        };
+        let mut needed = 2 - page.rows.iter().rev().filter(relevant).take(2).count();
+        let mut more = page.has_more;
+        request.direction = AgentTimelineReadDirectionV1::Before;
+        request.cursor = page.rows.first().map(|row| row.cursor.clone());
+        request.limit = OUTCOME_TAIL_ROWS;
+        while needed > 0 && more && request.cursor.is_some() {
+            let AgentTimelineReadV1::Page { page: older } =
+                store.read_agent_timeline(&request).await?
+            else {
+                return Ok(None);
+            };
+            if older.binding.runtime != binding.runtime {
+                return Ok(None);
+            }
+            more = older.has_more;
+            request.cursor = older.rows.first().map(|row| row.cursor.clone());
+            for row in older.rows.iter().rev().filter(relevant).take(needed) {
+                page.rows.insert(0, row.clone());
+                needed -= 1;
+            }
         }
-        _ => None,
-    })
+    }
+    Ok(Some(*page))
 }
 
 /// The newest finished turn of the binding's conversation, however far back

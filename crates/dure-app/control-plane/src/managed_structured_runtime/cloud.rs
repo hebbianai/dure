@@ -212,6 +212,18 @@ impl ManagedStructuredRuntimeManager<SqliteDomainStore> {
         .map_err(|_| unavailable())?;
         if journal.sequence().await == 0 {
             journal.start_session().await.map_err(|_| unavailable())?;
+        } else if provider.kind == ManagedProviderKind::Codex {
+            // The slot and registry check above exclude a live client here.
+            // A replacement backend cannot inherit the old exec process.
+            let page = crate::agent_conversation_outcome::read_tail(&self.store, &binding, 1)
+                .await
+                .map_err(|_| unavailable())?
+                .ok_or_else(conflict)?;
+            if let Some(turn) = page.active_turn {
+                codex_cloud::lost_client(&journal, &turn, "The backend restarted during the turn.")
+                    .await
+                    .map_err(|_| unavailable())?;
+            }
         }
         let commands: Arc<dyn crate::agent_conversation::AgentProviderCommands> =
             match provider.kind {

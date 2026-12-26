@@ -581,6 +581,15 @@ function waitOnAgent(selector, readings, { capabilities = OBSERVES, registry: ag
 }
 
 describe("dure wait <chat agent>", () => {
+  it("ends promptly with an unknown response on a chat client exit", async () => {
+    const { result, observeRun } = waitOnAgent("agent-a", [{ state: "stopped" }]);
+    expect(await result).toMatchObject({
+      state: "unknown", exitCode: 2, durationMs: 0,
+      error: { code: "wait_response_exited", message: expect.stringContaining("response outcome is unknown") },
+    });
+    expect(observeRun.mock.calls.length).toBeLessThanOrEqual(2);
+  });
+
   it("completes when the agent's next turn finishes after the wait started", async () => {
     const { result, observeRun } = waitOnAgent("agent-a", [
       finishedTurn("4"), finishedTurn("4"), conversation({ turnCompletedSequence: "4" }), finishedTurn("9"),
@@ -832,6 +841,25 @@ describe("dure wait --children next", () => {
   const chat = (name, settlement) => reported(name, settlement, { sessionId: undefined });
   const finished = (name, sequence) => chat(name, { state: "turn_completed", turnCompletedSequence: sequence });
   const working = (name, sequence) => chat(name, { state: "working", turnCompletedSequence: sequence });
+
+  it.each(["next", "all"])("counts a chat exit once and names the unknown response for %s", async (mode) => {
+    const done = finished("a", "5");
+    const first = await waitOnReported("any", [[done, working("b", null)]]).result;
+    const after = mode === "next" ? ["--after", first.observation.cursor] : [];
+    const exit = { ...chat("b", { state: "exited", turnCompletedSequence: null }), outcomeId: "1".repeat(32) };
+    const readChildren = vi.fn(async () => ({ children: [done, exit] }));
+    let text = "";
+    const code = await runWaitCommand(["--children", mode, ...after, "--timeout", "0"], {
+      resolveContext: async () => ({ backend: backend({ capabilities: REPORTS }), environment: CALLER_ENV, readChildren }),
+      output: (chunk) => { text += chunk; },
+    });
+    expect(code).toBe(0);
+    expect(readChildren).toHaveBeenCalledTimes(1);
+    expect(text).toMatch(/b\t.*\texited.*response outcome is unknown/u);
+    const cursor = text.match(/--after (\S+)/u)[1];
+    const same = waitOnReported(["next", "--after", cursor], [[done, exit]]);
+    expect(await same.result).toMatchObject({ exitCode: 124 });
+  });
   const cursorOf = (marks) => `c1.${Buffer.from(JSON.stringify(marks)).toString("base64url")}`;
 
   it("resumes a large legacy history with a fixed-size cursor and notices only new exits", async (t) => {

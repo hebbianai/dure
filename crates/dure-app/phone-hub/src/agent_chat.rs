@@ -978,6 +978,25 @@ fn project(
         // can draw a typed `/compact` as its summary's row across the pages
         // it holds, as the desktop does.
         let prompt = row.item.client_message_id.as_ref().map(ToString::to_string);
+        // A phone reads SessionExited as "The agent stopped." Only this
+        // turn's client ended. Keep lifecycle detail on the backend.
+        if row
+            .item
+            .codex_cloud_client_exit(&binding.provider_id)
+            .is_some()
+        {
+            items.push(AgentChatItem::Error {
+                sequence: at,
+                message: format!(
+                    "{} {}",
+                    dure_app::CODEX_CLOUD_CONTACT_LOST,
+                    dure_app::CODEX_CLOUD_ASK_AGAIN
+                ),
+                code: None,
+                client_message_id: prompt,
+            });
+            continue;
+        }
         if let Some(summary) = AgentConversationSummaryV1::read(&row.item.body) {
             items.push(AgentChatItem::ConversationSummary {
                 sequence: at,

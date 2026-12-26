@@ -989,6 +989,36 @@ fn backend_with_page(
     })
 }
 
+#[test]
+fn codex_cloud_client_loss_crosses_as_an_error_even_at_a_page_boundary() {
+    let message = "Dure lost contact with this Codex Cloud turn. The agent may still be working in the cloud. Ask again once the cloud thread is idle.";
+    let mut read = page(false);
+    read["page"]["binding"]["providerId"] = json!("codex");
+    read["page"]["rows"] = json!([
+        row(
+            9,
+            json!({"type":"lifecycle","state":"session_exited","detail":null})
+        ),
+        of_prompt(
+            10,
+            "message-a",
+            json!({"type":"lifecycle","state":"session_exited",
+            "detail":json!({"reason":message}).to_string()})
+        ),
+    ]);
+    let page: AgentTimelinePageV1 = serde_json::from_value(read["page"].take()).unwrap();
+    let timeline = project(&page.binding.clone(), page, &BTreeSet::new());
+    assert!(timeline.latest_failure.is_none());
+    assert!(
+        matches!(timeline.items.as_slice(), [
+        AgentChatItem::Status { state: AgentChatStatus::SessionExited, .. },
+        AgentChatItem::Error { sequence: 10, message: shown, .. }
+    ] if shown == message),
+        "{:?}",
+        timeline.items
+    );
+}
+
 /// A failed turn crosses as the desktop records it (#2010): its reason, what
 /// the provider reported and its words, all under the prompt's id, so the
 /// phone words the failure with the desktop's own sentence; and which failure

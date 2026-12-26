@@ -882,7 +882,33 @@ pub struct AgentTimelineItemDraftV1 {
     pub created_at_ms: i64,
 }
 
+/// The per-turn client's exit can be the last row of a page. Its companion
+/// SessionReady says the binding still takes input, even across that boundary.
+pub const CODEX_CLOUD_CONTACT_LOST: &str =
+    "Dure lost contact with this Codex Cloud turn. The agent may still be working in the cloud.";
+pub const CODEX_CLOUD_ASK_AGAIN: &str = "Ask again once the cloud thread is idle.";
+
 impl AgentTimelineItemDraftV1 {
+    /// Codex Cloud scopes the exec client's exit to its prompt. A provider
+    /// process exit or a close of the binding has no such scope.
+    pub fn codex_cloud_client_exit(&self, provider: &ProviderIdV1) -> Option<String> {
+        if provider.as_str() != "codex"
+            || self.turn_id.is_none()
+            || self.client_message_id.is_none()
+        {
+            return None;
+        }
+        let AgentTimelineItemBodyV1::Lifecycle {
+            state: AgentTimelineLifecycleStateV1::SessionExited,
+            detail: Some(detail),
+        } = &self.body
+        else {
+            return None;
+        };
+        let status: Value = serde_json::from_str(detail).ok()?;
+        Some(status["reason"].as_str()?.to_owned())
+    }
+
     pub fn validate(&self) -> Result<(), DomainStoreErrorV1> {
         self.body.validate()?;
         timestamp("createdAtMs", self.created_at_ms)

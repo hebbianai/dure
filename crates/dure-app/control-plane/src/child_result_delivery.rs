@@ -712,14 +712,6 @@ impl ObservedOutcome {
             .as_deref()
             .filter(|_| self.outcome == ChildOutcomeV1::SessionEnded)
     }
-
-    fn settlement(&self) -> &'static str {
-        if self.client_exit().is_some() {
-            "unobservable"
-        } else {
-            self.outcome.code()
-        }
-    }
 }
 
 /// What a child reports now.
@@ -1244,7 +1236,7 @@ async fn read_chat(
     let settles_on_turn = reading.provider_exit.is_some()
         || (reading.activity.quiescent
             && reading.activity.attention == ConversationAttention::None);
-    if reading.turn_completed.is_none() && settles_on_turn && reading.client_exit.is_none() {
+    if reading.turn_completed.is_none() && settles_on_turn {
         reading.turn_completed = completed_turn_behind(&state.store, binding)
             .await
             .map_err(|_| BackendDispatchError::from("child_result_conversation_unavailable"))?;
@@ -1313,8 +1305,7 @@ pub(crate) struct ChildSettlement {
     /// The child's `settlement`. Its `state` is the outcome the parent's
     /// Messages report, or `working` while there is none. A terminal child
     /// whose Host reports no response state is `unobservable`, and a reading
-    /// that failed is `unavailable`, never a state of the child. A cloud
-    /// turn whose client ended without a result is also `unobservable`. The newest
+    /// that failed is `unavailable`, never a state of the child. The newest
     /// finished turn is a terminal child's `turnCompletedCount` and a chat
     /// child's `turnCompletedSequence`, its position in the conversation.
     pub(crate) reading: Value,
@@ -1392,7 +1383,7 @@ async fn read_settlement(
                 .map_err(|_| BackendDispatchError::from("child_result_conversation_unavailable"))?;
             (
                 json!({
-                    "state": outcome.as_ref().map_or("working", ObservedOutcome::settlement),
+                    "state": outcome.as_ref().map_or("working", |observed| observed.outcome.code()),
                     "turnCompletedSequence": latest.map(|sequence| sequence.to_string()),
                 }),
                 outcome.map(|observed| observed.marker),
@@ -1420,12 +1411,19 @@ fn chat_outcome(
     let attention = (reading.activity.attention, &reading.attention_id);
     let wait = reading.activity.person_wait.as_ref();
     let resume_wait = wait.is_some_and(|wait| wait.waits_for != WaitsFor::Login);
-    let exit = reading.exit_to_report().filter(|_| !resume_wait);
+    let exit = reading
+        .exit_to_report()
+        .filter(|_| !resume_wait)
+        .or_else(|| reading.client_exit.as_ref().map(|(id, _)| id));
     let (outcome, id, result) = match (exit, attention) {
         (Some(exit), _) => (
             ChildOutcomeV1::SessionEnded,
             exit.as_str().to_owned(),
-            chat_answer(reading),
+            if reading.client_exit.is_some() {
+                None
+            } else {
+                chat_answer(reading)
+            },
         ),
         (None, (ConversationAttention::ApprovalRequired, Some(id))) => (
             ChildOutcomeV1::ApprovalRequired,
@@ -1444,16 +1442,12 @@ fn chat_outcome(
             ),
         },
         (None, (ConversationAttention::None, _)) if reading.activity.quiescent => {
-            if let Some((id, _)) = &reading.client_exit {
-                (ChildOutcomeV1::SessionEnded, id.as_str().to_owned(), None)
-            } else {
-                let turn = reading.turn_completed.as_ref()?;
-                (
-                    ChildOutcomeV1::TurnCompleted,
-                    turn.item_id.as_str().to_owned(),
-                    chat_answer(reading),
-                )
-            }
+            let turn = reading.turn_completed.as_ref()?;
+            (
+                ChildOutcomeV1::TurnCompleted,
+                turn.item_id.as_str().to_owned(),
+                chat_answer(reading),
+            )
         }
         _ => return None,
     };

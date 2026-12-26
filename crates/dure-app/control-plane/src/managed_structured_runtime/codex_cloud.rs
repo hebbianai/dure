@@ -317,26 +317,59 @@ struct Turn {
     ack: Option<Acknowledgment>,
 }
 
+async fn append<const N: usize>(
+    journal: &Journal,
+    turn: &AgentTimelineActiveTurnV1,
+    bodies: [AgentTimelineItemBodyV1; N],
+) -> Result<(), CommandError> {
+    let sequence = journal.sequence().await;
+    let mut items = Vec::with_capacity(N);
+    for (index, body) in bodies.into_iter().enumerate() {
+        let key = format!("cloud-{}-{sequence}-{index}", turn.turn_id);
+        items.push(AgentTimelineItemDraftV1 {
+            item_id: AgentTimelineItemIdV1::new(digest(&key))
+                .map_err(|_| protocol_error("Invalid cloud item ID."))?,
+            turn_id: Some(turn.turn_id.clone()),
+            client_message_id: Some(turn.client_message_id.clone()),
+            provider_message_id: None,
+            body,
+            created_at_ms: now_ms()?,
+        });
+    }
+    journal.append_once(items).await
+}
+
+/// Only this turn's exec session ended. Release the local turn and keep the
+/// binding ready for an explicit resume in the same commit.
+pub(super) async fn lost_client(
+    journal: &Journal,
+    turn: &AgentTimelineActiveTurnV1,
+    reason: &str,
+) -> Result<(), CommandError> {
+    let message = format!("{CODEX_CLOUD_CONTACT_LOST} {reason} {CODEX_CLOUD_ASK_AGAIN}");
+    append(
+        journal,
+        turn,
+        [
+            AgentTimelineItemBodyV1::Lifecycle {
+                state: AgentTimelineLifecycleStateV1::SessionExited,
+                detail: Some(json!({"reason":message}).to_string()),
+            },
+            AgentTimelineItemBodyV1::Lifecycle {
+                state: AgentTimelineLifecycleStateV1::SessionReady,
+                detail: None,
+            },
+        ],
+    )
+    .await
+}
+
 impl Turn {
     async fn append<const N: usize>(
         &self,
         bodies: [AgentTimelineItemBodyV1; N],
     ) -> Result<(), CommandError> {
-        let sequence = self.journal.sequence().await;
-        let mut items = Vec::with_capacity(N);
-        for (index, body) in bodies.into_iter().enumerate() {
-            let key = format!("cloud-{}-{sequence}-{index}", self.turn.turn_id);
-            items.push(AgentTimelineItemDraftV1 {
-                item_id: AgentTimelineItemIdV1::new(digest(&key))
-                    .map_err(|_| protocol_error("Invalid cloud item ID."))?,
-                turn_id: Some(self.turn.turn_id.clone()),
-                client_message_id: Some(self.turn.client_message_id.clone()),
-                provider_message_id: None,
-                body,
-                created_at_ms: now_ms()?,
-            });
-        }
-        self.journal.append_once(items).await
+        append(&self.journal, &self.turn, bodies).await
     }
 
     async fn finish(
@@ -357,24 +390,12 @@ impl Turn {
                     .or_else(|| diagnostic().classified())
                     .map(|f| format!("{}: {}", f.error.code, f.error.detail))
                     .unwrap_or_else(|| format!("{status}."));
-                // Only this turn's exec session ended. Release its local turn and
-                // keep the binding ready for an explicit resume in the same commit.
-                let message = format!(
-                    "Dure lost contact with this Codex Cloud turn. The agent may still be working in the cloud. \
-                     Codex CLI reported {reason} Ask again once the cloud thread is idle."
-                );
-                return self
-                    .append([
-                        AgentTimelineItemBodyV1::Lifecycle {
-                            state: AgentTimelineLifecycleStateV1::SessionExited,
-                            detail: Some(json!({"reason":message}).to_string()),
-                        },
-                        AgentTimelineItemBodyV1::Lifecycle {
-                            state: AgentTimelineLifecycleStateV1::SessionReady,
-                            detail: None,
-                        },
-                    ])
-                    .await;
+                return lost_client(
+                    &self.journal,
+                    &self.turn,
+                    &format!("Codex CLI reported {reason}"),
+                )
+                .await;
             }
         };
         let boundary = TurnBoundary::Failed(failure.reason).body();
