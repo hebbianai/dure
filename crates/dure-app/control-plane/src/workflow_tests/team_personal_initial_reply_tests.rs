@@ -14,6 +14,7 @@ use workflow_launch::LaunchPromptObservation;
 
 struct TerminalStart {
     root: TempDir,
+    transcript_at_ms: i64,
     state: Arc<ServiceState>,
     deliverer: FakePromptDeliverer,
     sent: Value,
@@ -103,6 +104,7 @@ async fn start_with(
     }
     TerminalStart {
         root,
+        transcript_at_ms: crate::now_ms().unwrap(),
         state: Arc::new(state),
         deliverer,
         sent,
@@ -175,13 +177,20 @@ impl TerminalStart {
         self.turns(&prompts.iter().map(|p| (*p, None)).collect::<Vec<_>>());
     }
 
+    fn path(&self) -> std::path::PathBuf {
+        self.root
+            .path()
+            .join("accounts")
+            .join(if self.session.provider_id.as_str() == "codex" {
+                "codex-start/sessions/rollout-first-conversation.jsonl"
+            } else {
+                "claude-start/projects/project/first-conversation.jsonl"
+            })
+    }
+
     fn turns(&self, turns: &[(&str, Option<&str>)]) {
         let codex = self.session.provider_id.as_str() == "codex";
-        let path = self.root.path().join("accounts").join(if codex {
-            "codex-start/sessions/rollout-first-conversation.jsonl"
-        } else {
-            "claude-start/projects/project/first-conversation.jsonl"
-        });
+        let path = self.path();
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         let mut history = String::new();
         if codex {
@@ -191,29 +200,40 @@ impl TerminalStart {
             ));
         }
         for (index, (prompt, reply)) in turns.iter().enumerate() {
+            // Stable, ordered provider times before any live notice.
+            let time = |second: i64| {
+                chrono::DateTime::from_timestamp_millis(
+                    self.transcript_at_ms + 3 * index as i64 + second,
+                )
+                .unwrap()
+                .to_rfc3339()
+            };
             if prompt.starts_with("<command-name>") {
                 let caveat = json!({"type":"user","isMeta":true,"message":{"role":"user",
                     "content":"<local-command-caveat>Run directly.</local-command-caveat>"}});
                 history.push_str(&format!("{caveat}\n"));
             }
             let mut record = if codex {
-                let task = json!({"timestamp":"2026-12-20T10:00:00Z","type":"event_msg",
+                let task = json!({"timestamp":time(0),"type":"event_msg",
                     "payload":{"type":"task_started","turn_id":format!("turn-{index}")}});
                 history.push_str(&format!("{task}\n"));
+                let context = json!({"type":"response_item","payload":{"type":"message",
+                    "role":"user","content":[{"type":"input_text","text":"# AGENTS.md instructions for /project"}]}});
+                history.push_str(&format!("{context}\n"));
                 json!({"type":"response_item","payload":{"type":"message","role":"user",
                     "content":[{"type":"input_text","text":prompt}]}})
             } else {
                 json!({"type":"user","uuid":format!("prompt-{index}"),
                     "message":{"role":"user","content":prompt}})
             };
-            record["timestamp"] = json!("2026-12-20T10:00:01Z");
+            record["timestamp"] = json!(time(1));
             history.push_str(&format!("{record}\n"));
             if let Some(reply) = reply {
                 let end = if codex {
-                    json!({"timestamp":"2026-12-20T10:00:02Z","type":"event_msg",
+                    json!({"timestamp":time(2),"type":"event_msg",
                         "payload":{"type":"task_complete","last_agent_message":reply}})
                 } else {
-                    json!({"timestamp":"2026-12-20T10:00:02Z","type":"assistant",
+                    json!({"timestamp":time(2),"type":"assistant",
                         "message":{"content":reply,"stop_reason":"end_turn"}})
                 };
                 history.push_str(&format!("{end}\n"));
@@ -344,11 +364,12 @@ async fn a_held_answer_arrives_once_with_unread_and_alert_before_any_read() {
     assert_eq!(page[1]["body"], "First answer");
 }
 
-#[tokio::test]
-async fn two_turns_finish_between_checks_and_answer_in_order() {
+#[path = "personal_reply_recovery_tests.rs"]
+mod recovery;
+
+async fn follow_up(start: &mut TerminalStart) -> String {
     use team_personal_tests::{command, post};
 
-    let start = TerminalStart::held().await;
     let state = &start.state;
     start.report("working", "none", 0);
     let mut body = existing_session_run_body();
@@ -378,11 +399,24 @@ async fn two_turns_finish_between_checks_and_answer_in_order() {
         .unwrap()
         .push_back(DeliveryOutcome::Succeed);
     start.pass().await;
+    start.transcript_at_ms = crate::now_ms().unwrap();
     let requests = start.deliverer.requests();
+    if start.session.provider_id.as_str() == "codex" {
+        // The Codex launch supplied its prompt on the command line.
+        assert_eq!(requests.len(), 1);
+        return requests[0].handoff.clone();
+    }
     assert_eq!(requests.len(), 2);
+    requests[1].handoff.clone()
+}
+
+#[tokio::test]
+async fn two_turns_finish_between_checks_and_answer_in_order() {
+    let mut start = TerminalStart::held().await;
+    let wake = follow_up(&mut start).await;
     start.turns(&[
         ("Write release notes", Some("First answer")),
-        (&requests[1].handoff, Some("Second answer")),
+        (&wake, Some("Second answer")),
     ]);
     start.report("waiting", "none", 2);
     for _ in 0..3 {
@@ -393,6 +427,25 @@ async fn two_turns_finish_between_checks_and_answer_in_order() {
     assert_eq!(page[2]["body"], "First answer");
     assert_eq!(page[3]["body"], "Second answer");
     assert_eq!(start.delivery().await, DeliveryState::Taken);
+}
+
+#[tokio::test]
+async fn codex_context_before_a_committed_note_keeps_its_first_answer() {
+    let start = start_with(
+        "codex",
+        DeliveryOutcome::Succeed,
+        LaunchPromptObservation::TakenUp,
+        1,
+    )
+    .await;
+    assert_eq!(start.delivery().await, DeliveryState::Taken);
+    start.turns(&[("Write release notes", Some("Done"))]);
+    start.report("waiting", "none", 1);
+    start.pass().await;
+    start.pass().await;
+    let page = start.page().await;
+    assert_eq!(page.len(), 2);
+    assert_eq!(page[1]["body"], "Done");
 }
 
 #[tokio::test]
@@ -1838,6 +1891,65 @@ async fn old_order_and_report_are_the_agents_on_desktop_and_phone() {
     state.phone_hub.host(Weak::new()).await.unwrap();
     assert_eq!(kept_notice_tests::recent(&state).await, recent);
     assert_eq!(messages(&state, json!(dm)).await, page);
+}
+
+#[tokio::test]
+async fn an_old_order_report_after_a_notice_does_not_alert_the_person() {
+    recovered_order(false).await;
+}
+
+#[tokio::test]
+async fn an_old_order_report_after_a_notice_leaves_only_the_notice_unread() {
+    recovered_order(true).await;
+}
+
+async fn recovered_order(check_unread: bool) {
+    let (root, mut state, _, _) = backend().await;
+    state.phone_hub.notices = crate::phone_hub::notices::Notices::new(root.path(), true);
+    let state = Arc::new(state);
+    let (run, dm) = old_order(&state, child_note("run-abcdef012345", &root)).await;
+    let (opened, home) = personal_ops::opened(&state, None).await.unwrap();
+    let agent = &run.plan.agent_id;
+    let mut first = first_turn(&run);
+    let next = crate::now_ms().unwrap();
+    first.finished_at_ms = Some(next);
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    let sent = kept_notice_tests::notify(
+        &state,
+        json!({
+            "schemaVersion": 1, "text":"Agent notice", "sender":{"agentId":agent}
+        }),
+    )
+    .await;
+    assert_eq!(sent["result"]["kept"]["seq"], 2, "{sent}");
+    assert_eq!(
+        kept_notice_tests::recent(&state).await["items"][0]["unread"],
+        1
+    );
+    let (_subscriber, mut alerts) = state.phone_hub.notices.join().unwrap();
+    assert_eq!(
+        personal_replies::conclude(&state, &opened, &home, agent, &first, Some(next))
+            .await
+            .unwrap(),
+        personal_replies::TurnAnswer::Posted
+    );
+    let page = messages(&state, json!(dm)).await;
+    assert_eq!(page.len(), 3);
+    assert_eq!(page[2]["body"], "The release notes are ready.");
+    if check_unread {
+        for _ in 0..2 {
+            let row = &kept_notice_tests::recent(&state).await["items"][0];
+            assert_eq!(row["unread"], 1);
+            assert_eq!(row["lastReadSeq"], 1);
+            state.phone_hub.shutdown().await;
+            state.phone_hub.host(Weak::new()).await.unwrap();
+        }
+    } else {
+        assert!(matches!(
+            alerts.try_recv(),
+            Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+        ));
+    }
 }
 
 #[tokio::test]

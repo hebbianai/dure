@@ -35,6 +35,7 @@ import {
 	DropdownMenuSeparator,
 } from "@/components/ui/dropdown-menu";
 import { QuickDispatchFolderDialog } from "@/components/agents/quickDispatch/QuickDispatchFolderDialog";
+import { providerInstallGuidanceForRun } from "@/lib/agents/providerInstallCommand";
 import { ProviderPreflightError } from "@/lib/agents/providerPreflight";
 import { preflightDisplay } from "@/lib/agents/providerPreflightStatus";
 import { t } from "@/lib/i18n";
@@ -63,6 +64,7 @@ import { WorkNewRunLine } from "./WorkNewRunLine";
 import { directConversations } from "@/lib/team/direct/appDirectConversations";
 import { inspectLocalProject } from "@/lib/spaces/projectAdd";
 import { useRowName } from "./useWorkConversations";
+import { PROVIDERS } from "@/types";
 
 /** `hostName` is the server the start was for, null for this computer. */
 function launchErrorText(cause: unknown, hostName: string | null): string {
@@ -113,12 +115,25 @@ function NewComposer({
 	const draft = useComposerDrafts((state) => draftAt(state, NEW_AGENT_DRAFT));
 	const changeDraft = (patch: Partial<typeof draft>) =>
 		useComposerDrafts.getState().change(NEW_AGENT_DRAFT, () => patch);
-	const [cause, setCause] = useState<unknown>();
-	const [error, setError] = useState<string>();
-	// A failed start stands above the box, where its details have room.
-	const failureDetails = startFailureDetails(cause);
+	const [failed, setCause] = useState<unknown>();
+	const [failure, setError] = useState<string>();
+	const [failedFor, setFailedFor] = useState<Pick<typeof state.choices, "provider" | "hostId">>();
+	// Whose installer finished after a start that missed it, until the next send.
+	const [installed, setInstalled] = useState<Pick<typeof state.choices, "provider" | "hostId">>();
 	const hostName =
 		state.hosts.find((host) => host.id === state.choices?.hostId)?.name ?? null;
+	// A failed start stands above the box, where its details have room, and so
+	// does a missing CLI with its installer.
+	const installOffered = failedFor && providerInstallGuidanceForRun(failed, {
+		provider: failedFor.provider,
+		source: failedFor.hostId ? "ssh" : "local",
+	}) !== undefined;
+	// A missing CLI says nothing about another provider or machine chosen since.
+	const elsewhere = installOffered &&
+		(failedFor.provider !== state.choices.provider || failedFor.hostId !== state.choices.hostId);
+	const cause = elsewhere ? undefined : failed;
+	const error = elsewhere ? undefined : failure;
+	const failureDetails = startFailureDetails(cause);
 	const [checking, setChecking] = useState(false);
 	const checked = useRef<string | undefined>(undefined);
 	const shown = state.attempt ?? draft;
@@ -204,6 +219,7 @@ function NewComposer({
 		setChecking(checkOnly);
 		setError(undefined);
 		setCause(undefined);
+		setInstalled(undefined);
 		try {
 			const result = await launch(
 				checkOnly ? { ...attempt, checkOnly: true } : attempt,
@@ -227,6 +243,7 @@ function NewComposer({
 			const unwrapped =
 				cause instanceof NewAgentNotStarted ? cause.cause : cause;
 			setCause(unwrapped);
+			setFailedFor(attempt);
 			setError(launchErrorText(unwrapped, hostName));
 			changeDraft({ sending: false });
 		} finally {
@@ -332,11 +349,11 @@ function NewComposer({
 							state={state}
 							cause={cause}
 							failure={failureDetails && error ? { text: error, details: failureDetails } : undefined}
-							busy={draft.sending}
-							onBusyChange={(sending) => changeDraft({ sending })}
-							onError={(cause) => {
-								setCause(cause);
-								setError(launchErrorText(cause, hostName));
+							onInstalled={() => {
+								setCause(undefined);
+								setError(undefined);
+								setInstalled(state.choices);
+								input.current?.focus();
 							}}
 						/>
 						{state.lead && (
@@ -508,13 +525,20 @@ function NewComposer({
 														(host) => host.id === state.choices.hostId,
 													)?.name ?? "",
 											})
-										: failureDetails
+										: failureDetails || installOffered
 											? undefined
 											: error
 							}
 							onFolder={() => setFolderOpen(true)}
 						/>
 					</>
+				}
+				below={
+					installed?.provider === state.choices.provider && installed.hostId === state.choices.hostId && (
+						<p role="status" className="m-0 mt-2 px-1 text-meta text-muted-foreground">
+							<WholeWords text={t("work.new.installerFinished", { provider: PROVIDERS[installed.provider].label })} />
+						</p>
+					)
 				}
 				action={
 					<ChatComposerSendButton

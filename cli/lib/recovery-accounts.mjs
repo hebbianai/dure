@@ -474,9 +474,10 @@ function signInLines({ providerId, accounts, environment, homeDirectory }) {
   const signedOut = accounts.filter(({ signedIn, profileName }) => signedIn === false && profileName);
   if (!signedOut.length || !provider?.configEnv || !provider.loginCmd) return [];
   const accountsRoot = join(appRootDirectory(environment, homeDirectory), "accounts");
+  const login = provider.localLoginCmd ?? provider.loginCmd;
   return ["A signed-out login stops at the provider's sign-in screen. Sign it in on this computer first:",
     ...signedOut.map(({ profileName }) => `  ${provider.configEnv}=` +
-      `${shellPath(join(accountsRoot, profileName), homeDirectory)} ${provider.loginCmd}`)];
+      `${shellPath(join(accountsRoot, profileName), homeDirectory)} ${login}`)];
 }
 
 function policyState(policy) {

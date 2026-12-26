@@ -1,14 +1,17 @@
 /**
- * Pending requests of waiting chat-owned agents on Home / Work (#2471).
+ * What waiting chat-owned agents ask on Home / Work (#2471), and what those
+ * in error stopped on (#4290).
  *
- * Reads the timeline (`limit: 1`) only for chat-owned agents that currently
- * wait for an approval or an answer, and answers them in place through the
+ * Reads the timeline only for chat-owned agents that currently wait for an
+ * approval or an answer (`limit: 1`) or whose last turn failed (the page
+ * their own chat reads), and answers them in place through the
  * shared `sendAgentChatAnswer` module — passing permission answers through the
  * same Face ID approval gate as terminal approvals.
  */
 
 import { newActionId } from "./actionId";
-import { canAllowPermission, type ChatRequestAnswer, sendAgentChatAnswer } from "./agentChatPending";
+import { AGENT_CHAT_PAGE, type AgentChatLastFailure, actionError, actionNotice, lastTurnFailure } from "./agentChat";
+import { canAllowPermission, canRetry, type ChatRequestAnswer, sendAgentChatAnswer } from "./agentChatPending";
 import type { AgentChatAnswer, AgentChatPending } from "./agentChatPendingWire";
 import { allowRefusals } from "./allowRefusals";
 import { sendChatAction } from "./approvalAnswers";
@@ -20,6 +23,10 @@ import { needsYouKey, rowRequestKey } from "./workWaits";
 
 /** Pending requests read for waiting chat-owned agents, keyed by `HomeRow.row.key`. */
 type HomeChatPending = Readonly<Record<string, readonly AgentChatPending[]>>;
+
+/** What chat-owned agents in error stopped on, keyed by `HomeRow.row.key`:
+ * null for one whose timeline can't be read or says none. */
+type HomeChatFailures = Readonly<Record<string, AgentChatLastFailure | null>>;
 
 /** Latest answers to chat-owned agent requests, keyed by `needsYouKey`. */
 type HomeChatAnswers = Readonly<Record<string, ChatRequestAnswer>>;
@@ -47,7 +54,7 @@ function isWaitingChatCard(card: NeedsYouCard): card is WaitingChatCard {
 		source.kind === "hub" &&
 		source.reachable &&
 		source.session.agent_chat === true &&
-		(card.status.kind === "approval" || card.status.kind === "input")
+		(card.status.kind === "approval" || card.status.kind === "input" || card.status.kind === "error")
 	);
 }
 
@@ -69,6 +76,8 @@ interface Entry {
 	/** Catalog snapshot for which a definitive read landed. */
 	settled?: string;
 	pending: readonly AgentChatPending[];
+	/** For an agent in error; absent until its timeline was read. */
+	failure?: AgentChatLastFailure | null;
 	reading: boolean;
 	/** A fresh read was requested while one was already in flight. */
 	again: boolean;
@@ -83,11 +92,15 @@ export interface HomeChatRequestsPort {
 }
 
 export interface HomeChatRequests {
-	/** Observe the open requests, also those a lead may still answer; fetches timelines only for waiting Chat agents. */
+	/** Observe the open requests, also those a lead may still answer; fetches
+	 * timelines only for Chat agents that wait or are in error. */
 	observe(cards: readonly NeedsYouCard[]): void;
 	pending(): HomeChatPending;
+	failures(): HomeChatFailures;
 	answers(): HomeChatAnswers;
 	answer(card: NeedsYouCard, requestId: string, value: AgentChatAnswer): Promise<boolean>;
+	/** Sends the message of the failed turn once more, where its chat offers that. */
+	retry(card: NeedsYouCard): Promise<boolean>;
 	dispose(): void;
 }
 
@@ -95,6 +108,8 @@ export function createHomeChatRequests(port: HomeChatRequestsPort): HomeChatRequ
 	const entries = new Map<string, Entry>();
 	let answers: HomeChatAnswers = {};
 	const actionId = port.actionId ?? newActionId;
+	/** The failed turns' messages sent without an answer, by `needsYouKey`. */
+	const unanswered = new Map<string, string>();
 	let disposed = false;
 
 	const pending = (): HomeChatPending => {
@@ -103,6 +118,21 @@ export function createHomeChatRequests(port: HomeChatRequestsPort): HomeChatRequ
 			if (entry.pending.length > 0) out[key] = entry.pending;
 		}
 		return out;
+	};
+
+	const failures = (): HomeChatFailures => {
+		const out: Record<string, AgentChatLastFailure | null> = {};
+		for (const [key, { card, failure }] of entries) {
+			if (card.status.kind === "error" && failure !== undefined) out[key] = failure;
+		}
+		return out;
+	};
+
+	/** Keeps what a read said the agent in error stopped on. */
+	const keepFailure = (entry: Entry, failure: AgentChatLastFailure | null | undefined): void => {
+		if (JSON.stringify(entry.failure) === JSON.stringify(failure)) return;
+		entry.failure = failure;
+		port.changed();
 	};
 
 	/** Whether this phone answered one of `list`, and the answer landed or was
@@ -118,11 +148,22 @@ export function createHomeChatRequests(port: HomeChatRequestsPort): HomeChatRequ
 		const asked = entry.observed;
 		entry.reading = true;
 		const target = { boxId: source.session.box_id, agentId: source.session.session_id };
-		void port.read(source.hubId, target, undefined, 1).then(
+		const failed = entry.card.status.kind === "error";
+		void port.read(source.hubId, target, undefined, failed ? AGENT_CHAT_PAGE : 1).then(
 			(result) => {
 				if (disposed || entries.get(rowKey) !== entry) return;
 				entry.reading = false;
-				if (result.outcome === "timeline" && result.timeline) {
+				const said = result.outcome === "timeline" ? result.timeline : undefined;
+				if (failed && entry.observed === asked) {
+					if (said) entry.settled = asked;
+					// A turn runs there again, which the next listing says. One read
+					// already stays while its computer is slow to answer.
+					if (said?.turn) keepFailure(entry, undefined);
+					else keepFailure(entry, (said ? lastTurnFailure(said) : entry.failure) ?? null);
+				}
+				if (failed) {
+					if (result.outcome === "refused" && !RETRYABLE_REFUSALS.has(result.code ?? "")) entry.settled = asked;
+				} else if (result.outcome === "timeline" && result.timeline) {
 					const next = result.timeline.pending;
 					// If we already answered the only pending request and the catalog has not
 					// refreshed yet, keep the answered entry: a landed one's bare card does not
@@ -149,6 +190,7 @@ export function createHomeChatRequests(port: HomeChatRequestsPort): HomeChatRequ
 				entry.reading = false;
 				const code = isCommandError(error) ? error.code : "";
 				if (PERMANENT_ERRORS.has(code)) entry.settled = asked;
+				if (failed && entry.observed === asked) keepFailure(entry, entry.failure ?? null);
 				if (entry.again) {
 					entry.again = false;
 					read(rowKey, entry);
@@ -183,6 +225,7 @@ export function createHomeChatRequests(port: HomeChatRequestsPort): HomeChatRequ
 					entries.set(rowKey, entry);
 					read(rowKey, entry);
 				} else {
+					if (existing.card.status.kind !== card.status.kind) existing.failure = undefined;
 					existing.card = card;
 					existing.observed = observed;
 					if (!existing.reading && existing.settled !== observed) read(rowKey, existing);
@@ -191,7 +234,60 @@ export function createHomeChatRequests(port: HomeChatRequestsPort): HomeChatRequ
 		},
 
 		pending,
+		failures,
 		answers: () => answers,
+
+		async retry(card) {
+			const { source } = card.view.row;
+			const [recovery] = card.failure?.recoveries ?? [];
+			if (source.kind !== "hub" || recovery?.kind !== "retry") return false;
+			const key = needsYouKey(card);
+			if (!canRetry(answers[key])) return false;
+			const settle = (next: Omit<ChatRequestAnswer, "requestId">) => {
+				answers = { ...answers, [key]: { requestId: key, ...next } };
+				if (!disposed) port.changed();
+			};
+			// Still in error at the next listing, it stopped on something else.
+			const movedOn = () => {
+				const entry = entries.get(card.view.row.key);
+				if (entry) entry.settled = undefined;
+				if (!disposed) port.readAgain();
+			};
+			settle({ state: "sending" });
+			const agent = {
+				hubId: source.hubId,
+				target: { boxId: source.session.box_id, agentId: source.session.session_id },
+				terminalEpoch: source.session.terminal_epoch,
+			};
+			try {
+				// The person may have written since, here or at the computer: that
+				// message is not said again over the turn it started.
+				const { timeline: now } = await port.read(agent.hubId, agent.target, undefined, AGENT_CHAT_PAGE);
+				// Its computer can't say now, so nothing goes over what may run there.
+				if (!now) {
+					settle({ state: "failed", problem: actionError("send") });
+					return false;
+				}
+				if (lastTurnFailure(now)?.sequence !== card.failure?.sequence) {
+					settle({ state: "sent" });
+					movedOn();
+					return false;
+				}
+				// Without an answer it may have landed: the next try is the same action.
+				const id = unanswered.get(key) ?? actionId();
+				unanswered.set(key, id);
+				const result = await sendChatAction(port.approvalGate, agent, { kind: "send", actionId: id, text: recovery.text });
+				unanswered.delete(key);
+				const done = result?.state === "done";
+				const problem = result && !done ? actionNotice("send", result) : undefined;
+				settle(done ? { state: "sent" } : { state: "failed", problem: problem ?? actionError("send") });
+				if (done) movedOn();
+				return done;
+			} catch {
+				settle({ state: "failed", problem: actionError("send") });
+				return false;
+			}
+		},
 
 		async answer(card, requestId, value) {
 			const { source } = card.view.row;

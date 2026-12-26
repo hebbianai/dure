@@ -448,7 +448,11 @@ async fn a_resting_agent_reads_as_resting_since_it_stopped_until_it_wakes() {
         session_id: session_id.clone(),
         workspace_id: workspace_id.clone(),
     };
-    assert_eq!(rows().await, [(session, 21)].into());
+    let rest = dure_phone_hub::watched_rows::Rest {
+        since_ms: 21,
+        after_failure: false,
+    };
+    assert_eq!(rows().await, [(session, rest)].into());
     // With no screen, the hub finds whose Session it is.
     let owner = crate::agent_runtime_session_lookup::session_agent(state, session_id, workspace_id);
     assert_eq!(owner.await.as_ref(), Some(&rested.agent));

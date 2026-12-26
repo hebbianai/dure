@@ -465,6 +465,23 @@ describe("what waits on the Work list", () => {
 		for (const id of ["ended", "crashed", "woken"]) expect(words(id) ?? "").not.toContain(t("home.row.resting"));
 	});
 
+	/** #3928: resting settles nothing for the person. Its terminal exited, and a
+	 * Chat's session reads ready. */
+	it("still counts an agent whose last turn failed while it rests", () => {
+		const exited = { ready: false, lifecycle: "exited" };
+		const resting = { presentation: { restingSinceMs: Date.now() - 50 * 3_600_000 } };
+		draw([
+			session("terminal", "error", { ...exited, ...resting }),
+			session("chat", "error", resting),
+			session("ended", "error", exited),
+		]);
+		expect(waits()).toHaveLength(2);
+		for (const id of ["terminal", "chat"]) {
+			expect(row(id).classList).toContain("work-row--waits");
+			expect(words(id)).toBe(t("home.needsYou.error"));
+		}
+	});
+
 	it("says on the agent's row when its limit is reached, only while the reset is in the future (#2170)", () => {
 		const future = Date.now() + 600_000;
 		draw([session("limited", "error", { presentation: { limitResetsAtMs: future } })]);
