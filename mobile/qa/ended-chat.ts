@@ -4,6 +4,7 @@
  * pages, and `?case=` what the computer answers:
  * - `few` (default): a short conversation, ended 22 hours ago;
  * - `resting`: the same one, of an agent that rests (#3928);
+ * - `long`: a resting agent with a long name (#4179);
  * - `many`: a long one, which leaves its earliest messages out;
  * - `none`: the computer recorded no conversation for the agent;
  * - `unread`: the computer could not answer, which offers Try again.
@@ -60,6 +61,7 @@ function answer(): ConversationTranscriptAnswer {
   };
 }
 
+const title = shown === "long" ? "MenuBarMeasurementAndWindowFocusRegressionInvestigation" : "menu-flicker";
 const chat = createEndedChatView({
   fetch: async () => {
     if (shown === "unread") throw new Error("the computer closed without answering");
@@ -67,11 +69,14 @@ const chat = createEndedChatView({
   },
   copyText: async () => true,
   activityAt: Date.now() - 22 * HOUR,
-  ...(shown === "resting" ? { restingSinceMs: Date.now() - 50 * HOUR } : {}),
+  ...(shown === "resting" || shown === "long" ? {
+    restingSinceMs: Date.now() - 50 * HOUR,
+    write: { name: title, open: async () => undefined },
+  } : {}),
 });
 document.querySelector("#root")?.replaceChildren(
   renderAgentChatScreen(
-    { title: "menu-flicker", machine: "MacBook Pro" },
+    { title, machine: "MacBook Pro" },
     { back: () => {}, chat: (container) => chat.mount(container) },
   ),
 );

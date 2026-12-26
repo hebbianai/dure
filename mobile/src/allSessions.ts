@@ -58,6 +58,7 @@ export type UnifiedSource =
       hubId: string;
       hubLabel: string;
       reachable: boolean;
+      personal?: true;
       session: HubProbeSession;
       holder?: Holder;
       /** The Host whose account the hub reached the session as, also while
@@ -324,6 +325,7 @@ function preferredSources(input: ListingInput, hosts: HostListing): UnifiedSourc
           hubId: hub.hubId,
           hubLabel: hub.hubLabel,
           reachable: hub.reachable,
+          ...(hub.personal ? { personal: true } : {}),
           session,
           ...(holder ? { holder } : {}),
           ...(account ? { account } : {}),

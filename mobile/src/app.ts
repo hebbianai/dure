@@ -44,14 +44,13 @@ import {
   ipc,
 } from "./ipc";
 import { createHomeListing } from "./homeListing";
-import type { RecentListRow } from "@/lib/team/recentConversations";
 import {
   computerListItems, forgetQuestion, hubListing, hubTitle, reachOf, shownEndpoint, sortHubs, unreadHubs,
 } from "./hubs";
 import { newActionId } from "./actionId";
 import { createNewAgentView, opensOnNew } from "./newAgentView";
 import { NEW_CAPABILITY } from "./newAgent";
-import { personalCommands } from "./personalCommands";
+import type { PersonalTalk } from "./personalCommands";
 import {
   accountHub,
   accountName,
@@ -395,7 +394,7 @@ type Screen =
   /** A chat-owned agent (#562): its chat only. It has no terminal to attach. */
   | { kind: "agent-chat"; source: Extract<SessionSource, { kind: "hub" }>; session: RemoteSession; returnTo: Screen }
   /** A conversation with an agent that said something to the person (#2824). */
-  | { kind: "talk"; talk: RecentListRow; returnTo: Screen };
+  | { kind: "talk"; talk: PersonalTalk; returnTo: Screen };
 
 type SessionSource =
   | { kind: "ssh"; id: string; label: string }
@@ -824,7 +823,14 @@ export function startApp(root: HTMLElement): () => void {
   let chatKey: string | undefined;
   /** The chat-only screen's chat: a chat-owned agent's, or an ended one's. */
   const chatOnly = createChatOnlyScreens({ copyText, openLink: (url) => void openLink(url), holdBack: nativeBack.hold,
-    agent: (id) => home.agentWay(id, actionsOpenSession), talking: (hubId) => home.showTalk(hubId), approvalGate: homeGate,
+    write: async (id, agentId, target) => {
+      const from = state.screen, here = trackScreen(), generation = sessionOpenGeneration;
+      const talk = await home.openWith(id, agentId, target);
+      if (!here() || state.screen !== from || generation !== sessionOpenGeneration) return;
+      if (typeof talk === "string") return talk;
+      openTalk(talk);
+    },
+    agent: (id, place) => home.agentWay(id, place, actionsOpenSession), talking: (hubId) => home.showTalk(hubId), approvalGate: homeGate,
     removeAgent: (target) => setState({ rowMenu: undefined, removeConfirm: target }),
     asks: { listing: () => home.current(), answers: () => state.homeApprovals, chatAnswers: () => home.chatAnswers(),
       open: actionsOpenSession, answer: answerHomeCard, answerChat: (card, id, answer) => home.answerChat(card, id, answer) } });
@@ -909,11 +915,6 @@ export function startApp(root: HTMLElement): () => void {
     }
   }
 
-  // A Work tap leaves New while the conversation can still be committing.
-  function openTalkFromNew(from: Screen, talk: RecentListRow): void {
-    if (from.kind === "new" && state.screen === from) openTalk(talk);
-  }
-
   const newAgent = createNewAgentView({
     storage: localStorage,
     computers: () => sortHubs(state.hubs).map((hub) => ({
@@ -925,26 +926,16 @@ export function startApp(root: HTMLElement): () => void {
     opened: async (hubId, result) => {
       const from = state.screen;
       await readHubs({ fresh: true });
-      const conversation = result.conversation?.conversation;
-      const receipt = result.receipt;
-      if (!conversation || !receipt) throw new Error("The new conversation is not committed");
-      const talk = await home.talk(hubId, conversation);
-      if (!talk) throw new Error("The new conversation could not be read yet");
-      home.started(hubId, conversation);
-      const named = { ...talk, row: { ...talk.row, with: talk.row.with.map((party) =>
-        party.agentId === receipt.plan.agentId ? { ...party, name: receipt.plan.request.agentName } : party) } };
-      openTalkFromNew(from, named);
+      const talk = await home.started(hubId, result);
+      // A Work tap can leave New while the conversation is still committing.
+      if (from.kind === "new" && state.screen === from) openTalk(talk);
     },
     moveToLead: async (hubId, agentId, note) => {
       const from = state.screen;
-      const answer = await personalCommands.hubPersonalCommand(hubId, { do: "open", agentId });
-      if (!("result" in answer)) throw new Error("The lead conversation could not be opened");
-      const conversation = (answer.result as { conversation?: string }).conversation;
-      if (!conversation) throw new Error("The lead conversation is missing");
-      const talk = await home.talk(hubId, conversation);
-      if (!talk) throw new Error("The lead conversation could not be read");
-      if (note && !chatOnly.putBack(hubId, conversation, { text: note })) throw new Error("The lead draft could not be saved");
-      openTalkFromNew(from, talk);
+      const talk = await home.openWith(hubId, agentId);
+      if (typeof talk === "string") throw new Error(talk);
+      if (note && !chatOnly.putBack(hubId, talk.row.conversation, { text: note })) throw new Error("The lead draft could not be saved");
+      if (from.kind === "new" && state.screen === from) openTalk(talk);
     },
     showQuestion: (hubId, operationId) => { newAgent.release(); setState({ screen: { kind: "home" } });
       void showFolderQuestion(hubId, operationId, { root: view, hubs: () => Object.values(state.hubSessions), read: () => readHubs({ fresh: true }), shown: () => !disposed && state.screen.kind === "home" }); },
@@ -2414,7 +2405,7 @@ export function startApp(root: HTMLElement): () => void {
   }
 
   /** A conversation from home's list, or from its alert. */
-  const openTalk = (talk: RecentListRow, giveFirst = false) => leaveForHomeAction(() => {
+  const openTalk = (talk: PersonalTalk, giveFirst = false) => leaveForHomeAction(() => {
     setState({ screen: { kind: "talk", talk, returnTo: { kind: "home" } } });
     if (giveFirst) chatOnly.giveFirst(talk.key);
   });
@@ -2546,6 +2537,8 @@ export function startApp(root: HTMLElement): () => void {
       leaveForHomeAction(() => setState({ banner: undefined, opening: undefined, screen }));
       return;
     }
+    const write = source.kind === "hub" && intent === "open" && !session.ready && chatOnly.restingWrite({ source, session });
+    if (write && state.opening === session.session_id) return;
     const selected = selectedTerminal(state.screen);
     if (intent !== "reconnect" && selected?.session.session_id === session.session_id &&
       selected.source.kind === source.kind && selected.source.id === source.id) {
@@ -2561,6 +2554,11 @@ export function startApp(root: HTMLElement): () => void {
       (state.screen === openedFrom || state.screen === returnTo);
     setState({ banner: undefined, opening: session.session_id });
     try {
+      if (write) {
+        const problem = await write.open();
+        if (problem && isCurrent()) setState({ banner: { title: problem, detail: t("chat.restingWake") } });
+        return;
+      }
       if (intent === "reconnect") {
         // Only explicit reconnect refreshes discovery. Keep the old transcript
         // until selection succeeds; ordinary opens already carry a listed target.

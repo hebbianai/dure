@@ -8,21 +8,21 @@
  * on one of the first two is `chat.opensChatOnly`.
  */
 
-import { type RecentListRow, recentAgent, recentKey } from "@/lib/team/recentConversations";
+import { recentKey } from "@/lib/team/recentConversations";
 import { AGENT_CHAT_PAGE } from "./agentChat";
 import { createAgentChatView, renderAgentChatScreen } from "./agentChatView";
 import { recoveryText } from "./agentRowText";
 import { allowRefusals } from "./allowRefusals";
 import { sendChatAction } from "./approvalAnswers";
 import type { ApprovalGate } from "./approvalGate";
-import { CHAT_TRANSCRIPT_LIMIT } from "./chat";
+import { CHAT_TRANSCRIPT_LIMIT, restingAgentId } from "./chat";
 import type { CopyText } from "./chatCodeBlock";
 import { createEndedChatView } from "./endedChatView";
 import { t } from "./i18n";
 import { type HubProbeSession, ipc } from "./ipc";
-import { personalCommands } from "./personalCommands";
+import { type PersonalTalk, personalCommands, talkAgent } from "./personalCommands";
 import { keepDraft, keepTalk, keptDraft, keptTalk, putBack, type Unsent } from "./personalKept";
-import { isServer, placeOf } from "./personalPlaces";
+import { isServer, placeId, placeOf } from "./personalPlaces";
 import { sessionRestingSince } from "./sessionRows";
 import { type RemoteSession, sessionTitle } from "./sessions";
 import { type TalkAskApp, talkAskCard } from "./talkAsk";
@@ -39,7 +39,7 @@ interface SessionChat {
 
 /** The conversation one opened on (`homeTalks.ts`). */
 interface TalkChat {
-  readonly talk: RecentListRow;
+  readonly talk: PersonalTalk;
 }
 
 type ChatOnlyScreen = SessionChat | TalkChat;
@@ -62,7 +62,7 @@ interface ChatOnlyController {
 /** What the person did on questions' cards, by conversation, while the app runs. */
 const questionDrafts = new Map<string, Map<number, QuestionDraft>>();
 
-function talkOf(talk: RecentListRow, deps: ChatOnlyDeps): ChatOnlyController {
+function talkOf(talk: PersonalTalk, deps: ChatOnlyDeps): ChatOnlyController {
   const { source, row } = talk;
   const asks = deps.asks;
   const { hubId } = placeOf(source.id);
@@ -109,6 +109,16 @@ export function limitedPlace(place: string, presentation: HubProbeSession["prese
   return limit ? `${limit} · ${place}` : place;
 }
 
+/** The same action from the end of the transcript or directly from Work. */
+function restingWrite({ source, session }: SessionChat, deps: ChatOnlyDeps) {
+  const hub = deps.asks?.listing().hubs.find((hub) => hub.hubId === source.id);
+  const agentId = restingAgentId(session, hub?.reachable && hub.personal);
+  const write = deps.write;
+  if (!agentId || !write) return undefined;
+  const name = sessionTitle(session);
+  return { name, open: () => write(placeId(source.id, source.boxId), agentId, { name, label: source.label }) };
+}
+
 /** The chat a chat-only screen shows, made for its row. */
 function chatOf(screen: ChatOnlyScreen, deps: ChatOnlyDeps): ChatOnlyController {
   if ("talk" in screen) return talkOf(screen.talk, deps);
@@ -139,7 +149,7 @@ function chatOf(screen: ChatOnlyScreen, deps: ChatOnlyDeps): ChatOnlyController 
     });
   }
   const target = { boxId: source.boxId, workspaceId: session.workspace_id, sessionId: session.session_id };
-  const restingSinceMs = sessionRestingSince(offers.presentation ? { ...session, presentation: offers.presentation } : session);
+  const restingSinceMs = sessionRestingSince(session);
   return createEndedChatView({
     fetch: () => ipc.hubConversationTranscript(source.id, target, undefined, CHAT_TRANSCRIPT_LIMIT),
     readImage: (conversationId, image) => ipc.hubConversationImage(source.id, target, conversationId, image),
@@ -147,10 +157,12 @@ function chatOf(screen: ChatOnlyScreen, deps: ChatOnlyDeps): ChatOnlyController 
     holdBack: deps.holdBack,
     ...(offers.presentation?.activityAt === undefined ? {} : { activityAt: offers.presentation.activityAt }),
     ...(restingSinceMs === undefined ? {} : { restingSinceMs }),
+    write: restingWrite(screen, deps),
   });
 }
 
 interface ChatOnlyDeps {
+  readonly write?: (id: string, agentId: string, target: { name: string; label: string }) => Promise<string | undefined>;
   readonly copyText: CopyText;
   /** Opens a page in the system browser, and says so when it can't. */
   readonly openLink: (url: string) => void;
@@ -159,6 +171,7 @@ interface ChatOnlyDeps {
    * project, as home lists it. */
   readonly agent: (
     agentId: string,
+    place: string,
   ) => { readonly project?: string; readonly open?: () => void; readonly works?: true };
   /** A conversation with an agent of this computer is open, or none. */
   readonly talking: (hubId: string | undefined) => void;
@@ -209,6 +222,7 @@ export function createChatOnlyScreens(deps: ChatOnlyDeps) {
     chat.dispose();
   };
   return {
+    restingWrite: (screen: SessionChat) => restingWrite(screen, deps),
     /** `waiting`: what waits on the Work list `back` opens (`waitingElsewhere`). */
     render(screen: ChatOnlyScreen, back: () => void, waiting = 0): HTMLElement {
       const key = keyOf(screen);
@@ -233,8 +247,8 @@ export function createChatOnlyScreens(deps: ChatOnlyDeps) {
         );
       }
       const { source, row } = screen.talk;
-      const party = recentAgent(row);
-      const agent = party?.agentId ? deps.agent(party.agentId) : undefined;
+      const party = talkAgent(row);
+      const agent = party?.agentId ? deps.agent(party.agentId, source.id) : undefined;
       chat.agentWorks?.(agent?.works === true);
       return renderAgentChatScreen(
         {

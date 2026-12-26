@@ -14,11 +14,13 @@ import { type HomeRow, homeRowDisplayState, homeRows, markedAgentId, needsYou } 
 import { heldAccounts, oneOfEachAccount } from "./hostAccounts";
 import { arrangementsOf, createHostArrangements } from "./hostArrangement";
 import { hubTitle } from "./hubs";
+import { t } from "./i18n";
 import { type HubLayout, type HubRow, type ServerRow, ipc } from "./ipc";
 import { type LastConversation, sameConversation } from "./lastConversation";
-import { personalCommands } from "./personalCommands";
+import type { NewResult } from "./newAgent";
+import { type PersonalTalk, personalCommands, readPersonal } from "./personalCommands";
 import { createPersonalInbox } from "./personalInbox";
-import { personalPlaces } from "./personalPlaces";
+import { personalPlaces, placeId } from "./personalPlaces";
 import { createSecretEnds } from "./secretEnds";
 import { attachPullToRefresh } from "./pullToRefresh";
 import { watchCommands } from "./watchCommands";
@@ -30,8 +32,13 @@ export function agentWay(
 	rows: readonly HomeRow[],
 	agentId: string,
 	open: (source: UnifiedSource) => void,
+	place?: string,
 ): { readonly project?: string; readonly open?: () => void; readonly works?: true } {
-	const view = rows.find((row) => markedAgentId(row) === agentId);
+	const view = rows.find((row) => {
+		const { source } = row.row;
+		return markedAgentId(row) === agentId &&
+			(place === undefined || (source.kind === "hub" && placeId(source.hubId, source.session.box_id) === place));
+	});
 	if (!view) return {};
 	const { source } = view.row;
 	return {
@@ -151,12 +158,49 @@ export function createHomeListing(
 			...(chatRequests ? { chatPending: chatRequests.pending() } : {}),
 		};
 	};
+	const listed = (id: string, conversation: string) =>
+		recentList(inbox.sources()).find(({ source, row }) => source.id === id && row.conversation === conversation);
+	/** An alert may arrive before its conversation is listed. Look again then. */
+	const talk = async (id: string, conversation: string) =>
+		listed(id, conversation) ?? inbox.read(id).then(() => listed(id, conversation));
 	return {
 		current,
+		talk,
+		/** Ask the same place that listed the agent, even when another lists the same ID. */
+		async openWith(id: string, agentId: string, target?: { name: string; label: string }): Promise<PersonalTalk | string> {
+			const unavailable = t("agentChat.refused.unavailable");
+			try {
+				const answer = await personalCommands.hubPersonalCommand(id, { do: "open", agentId });
+				const opened = readPersonal(answer, ({ conversation, principal }) => ({ conversation, principal }));
+				if ("refused" in opened)
+					return opened.refused.reason === "computer.agent_unknown" ? t("agentChat.refused.agentNotFound") : unavailable;
+				const { conversation, principal } = opened;
+				if (typeof conversation !== "string" || !conversation) return unavailable;
+				if (!target || typeof principal !== "string" || !principal) return (await talk(id, conversation)) ?? unavailable;
+				// Until the first message, recent has no row. Use open's parties
+				// for the screen alone, leaving the inbox as the computer gave it.
+				return listed(id, conversation) ?? {
+					key: recentKey(id, conversation),
+					source: { id, label: target.label },
+					row: { conversation, kind: "dm", lastReadSeq: 0, with: [{ kind: "agent", agentId, principal, name: target.name }] },
+				};
+			} catch {
+				return unavailable;
+			}
+		},
 		/** A newly started conversation leads Work for as long as `leadingTalk`
 		 * says, or until another New is sent. */
-		started: (hubId: string, conversation: string) => {
+		started: async (hubId: string, result: NewResult) => {
+			const conversation = result.conversation?.conversation;
+			const receipt = result.receipt;
+			if (!conversation || !receipt) throw new Error("The new conversation is not committed");
+			const found = await talk(hubId, conversation);
+			if (!found) throw new Error("The new conversation could not be read yet");
 			first = startedTalk(recentKey(hubId, conversation), state().lastConversation, inbox.sources());
+			const parties = found.row.with.map((party) =>
+				party.agentId === receipt.plan.agentId ? { ...party, name: receipt.plan.request.agentName } : party,
+			);
+			return { ...found, row: { ...found.row, with: parties } };
 		},
 		/** Every row home lists, as it is now. */
 		rows: () => homeRows(current()).rows,
@@ -171,8 +215,8 @@ export function createHomeListing(
 		/** Whether each place answers (`PersonalInbox.reach`). */
 		reach: () => inbox.reach(),
 		/** The way from a conversation to its agent (`agentWay`). */
-		agentWay: (agentId: string, open: (source: UnifiedSource) => void) =>
-			agentWay(homeRows(current()).rows, agentId, open),
+		agentWay: (agentId: string, place: string, open: (source: UnifiedSource) => void) =>
+			agentWay(homeRows(current()).rows, agentId, open, place),
 		/** The key of an agent on a full Host's account, by the hub and session
 		 * its screen came from (`heldAgentKey`). */
 		heldAgent: (hubId: string, sessionId: string) => heldAgentKey(current(), hubId, sessionId),
@@ -192,15 +236,6 @@ export function createHomeListing(
 			const paired = hubs.map((hub) => ({ id: hub.id, label: hubTitle(hub) }));
 			inbox.observe(personalPlaces(paired, hubSessions, now.held.boxes), hubSessions, hubErrors);
 			chatRequests?.observe(needsYou(homeRows(now).rows, now.chatPending));
-		},
-		/** A conversation as this computer lists it. One that isn't listed yet, such
-		 * as one whose alert just came, is looked for in a fresh read. */
-		talk: async (hubId: string, conversation: string) => {
-			const listed = () =>
-				recentList(inbox.sources()).find(
-					({ source, row }) => source.id === hubId && row.conversation === conversation,
-				);
-			return listed() ?? inbox.read(hubId).then(listed);
 		},
 		/** A conversation of this computer is open, or none. */
 		showTalk: inbox.show,

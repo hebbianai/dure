@@ -130,7 +130,7 @@ export function renderTalkAsk(
 }
 
 /** The card above the box of `talk`, as home lists its agent now, or none. */
-export function talkAskCard(app: TalkAskApp, talk: RecentListRow): HTMLElement | undefined {
+export function talkAskCard(app: TalkAskApp, talk: Pick<RecentListRow, "key">): HTMLElement | undefined {
 	const card = talkAsk(workNow(app.listing()), talk.key);
 	return (
 		card &&

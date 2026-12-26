@@ -302,6 +302,22 @@ describe("the Work list's groups", () => {
 });
 
 describe("the Work list's conversations", () => {
+	it("does not take another computer's conversation when a resting agent has the same ID", () => {
+		const resting = (id: string): HubSessions => ({
+			...hub(id, id, [agent(id, "exited", { patch: {
+				ready: false, lifecycle: "exited", presentation: { agentId: "shared", restingSinceMs: now - MINUTE },
+			} })]),
+			personal: true,
+		});
+		const rows = workItems(listOf(model(
+			[resting("alpha"), resting("beta")],
+			[said("beta", "Beta", [talk("beta", 1, "On Beta", { with: "shared" })])],
+		)));
+		const alpha = rows.find((row) => row.view?.row.sessionId === "session-alpha");
+		expect(alpha && workItemOpens(alpha)).toEqual({ source: expect.objectContaining({ hubId: "alpha" }) });
+		expect(rows.find((row) => row.view?.row.sessionId === "session-beta")?.talk?.source.id).toBe("beta");
+	});
+
 	it("gives a conversation its agent's row by the agent's id, and one with no listed agent its own", () => {
 		const list = listOf(
 			model(

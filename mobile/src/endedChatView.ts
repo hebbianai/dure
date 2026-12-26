@@ -4,10 +4,9 @@
  * Work view shows it once the agent reads Exited (#820).
  *
  * It stands on the chats' own frame and log (`chatFrame.ts`,
- * `createTranscriptLog`). Where the composer stands, one quiet line says the
- * session ended and when the agent was last active. Nothing in it moves, so
- * it reads once when first shown and again when pulled, and never polls or
- * watches.
+ * `createTranscriptLog`). Where the composer stands, the closing line dates
+ * the session and can lead to the person's conversation with a resting agent.
+ * The transcript reads once when first shown and again when pulled.
  */
 
 import "./chatView.css";
@@ -36,6 +35,8 @@ export interface EndedChatOptions {
   readonly activityAt?: number;
   /** Since when the agent rests, for one whose computer put it to rest. */
   readonly restingSinceMs?: number;
+  /** Opens Work, or returns the reason the conversation could not open. */
+  readonly write?: { readonly name: string; readonly open: () => Promise<string | undefined> };
   readonly now?: () => number;
 }
 
@@ -127,13 +128,37 @@ export function createEndedChatView(options: EndedChatOptions): EndedChatControl
 /** Where the composer stands: the session ended, and when the agent was last
  * active; or that the agent rests, and for how long (#3928). */
 function closedLine(
-  { activityAt, restingSinceMs }: Pick<EndedChatOptions, "activityAt" | "restingSinceMs">,
+  { activityAt, restingSinceMs, write }: EndedChatOptions,
   now: number,
 ): HTMLElement {
   const line = element("p", "chat__closed");
   const resting = recoveryText({ restingSinceMs }, now);
   line.append(element("span", undefined, resting ?? t("chat.ended")));
-  // Nothing here wakes it, so the line says where that is done.
+  if (resting && write) {
+    const problem = element("span");
+    problem.setAttribute("role", "alert");
+    problem.hidden = true;
+    const button = element("button", "pair-button pair-button--outline", t("chat.writeTo", { name: write.name }));
+    button.type = "button";
+    button.addEventListener("click", async () => {
+      if (button.disabled) return;
+      button.disabled = true;
+      button.setAttribute("aria-busy", "true");
+      const busy = loader(16);
+      button.prepend(busy);
+      problem.hidden = true;
+      const failure = await write.open();
+      busy.remove();
+      button.removeAttribute("aria-busy");
+      button.disabled = false;
+      if (failure) {
+        problem.textContent = `${failure} ${t("chat.restingWake")}`;
+        problem.hidden = false;
+      }
+    });
+    line.append(problem, button);
+    return line;
+  }
   const then = resting ? t("chat.restingWake") : activityAt !== undefined && relativeTime(activityAt, now);
   if (then) {
     const dot = element("span", undefined, "·");
