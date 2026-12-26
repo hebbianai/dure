@@ -353,23 +353,6 @@ describe("every local agent whose Host is gone (#4090)", () => {
 		},
 	);
 
-	// Nothing in this app applies it any more: its backend is asked to keep
-	// it once the agent is back (#3902).
-	it("restores an agent whose waiting switch was saved for its backend before the update", () => {
-		expect(
-			candidates({
-				agents: [
-					agent({
-						pendingCredentialSwitch: {
-							targetCredentialId: "account-2",
-							sourceSelectionRevision: 7,
-						} as Agent["pendingCredentialSwitch"],
-					}),
-				],
-			}),
-		).toEqual([expect.objectContaining({ agentId: "agent-1" })]);
-	});
-
 	it("leaves out agents whose Host still runs, Chat agents and remote agents", () => {
 		expect(
 			candidates({

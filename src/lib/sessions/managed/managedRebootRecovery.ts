@@ -2,7 +2,6 @@ import { providerSupportsExplicitResume } from "@/lib/agents/providers";
 import { sameHmuxManagedGeneration } from "@/lib/hmux/identity/hmuxManagedGeneration";
 import { isHmuxLocalShellBinding } from "@/lib/hmux/identity/hmuxProviderSessionSource";
 import type { HmuxSessionSummary } from "@/lib/ipc";
-import { savedForBackend } from "@/lib/sessions/credentials/deferredCredentialSwitch";
 import { managedConversationId } from "@/lib/sessions/managed/managedConversationIdentity";
 import {
 	type NamedProviders,
@@ -121,11 +120,7 @@ export function automaticManagedRebootRecoveryCandidates(
 			);
 			if (
 				agent.interactionProfile !== undefined ||
-				// A switch this app saved for the agent's backend applies
-				// nothing here any more (#3902): the agent comes back, and
-				// its backend is then asked to keep the change.
-				(agent.pendingCredentialSwitch !== undefined &&
-					!savedForBackend(agent.pendingCredentialSwitch)) ||
+				agent.pendingCredentialSwitch !== undefined ||
 				project?.kind !== "local" ||
 				binding?.runtime !== "hmux_managed_v1" ||
 				binding.source !== "local" ||
