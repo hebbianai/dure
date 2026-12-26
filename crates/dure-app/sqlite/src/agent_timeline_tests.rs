@@ -1026,6 +1026,37 @@ async fn a_replacement_keeps_the_answer_its_cut_turn_had_streamed() {
     );
 }
 
+/// Most providers don't say when they asked. Their open request reads as
+/// begun when it was recorded, also after the provider named it again
+/// (#4149).
+#[tokio::test]
+async fn an_undated_request_began_when_it_was_recorded() {
+    let temp_dir = TempDir::new().unwrap();
+    let store = provision(&temp_dir.path().join("domain.sqlite")).await;
+    store
+        .record_agent_turn_intent(&start_turn(), None)
+        .await
+        .unwrap();
+    let undated = AgentPendingRequestDraftV1 {
+        created_at_ms: 0,
+        ..pending_request()
+    };
+    let put = || {
+        vec![AgentTimelineMutationV1::PutPending {
+            request: undated.clone(),
+        }]
+    };
+    let mut first = provider_event(1, put());
+    first.recorded_at_ms = 5_000;
+    store.apply_agent_provider_event(&first).await.unwrap();
+    let mut again = provider_event(2, put());
+    again.recorded_at_ms = 9_000;
+    store.apply_agent_provider_event(&again).await.unwrap();
+    let open = tail(&store).await.pending_requests;
+    assert_eq!(open.len(), 1);
+    assert_eq!(open[0].request.created_at_ms, 5_000);
+}
+
 #[tokio::test]
 async fn pending_snapshots_converge_and_runtime_replacement_fences_stale_answers_and_events() {
     let temp_dir = TempDir::new().unwrap();
