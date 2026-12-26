@@ -16,8 +16,7 @@ import { recoveryText } from "./agentRowText";
 import { allowRefusals } from "./allowRefusals";
 import { sendChatAction } from "./approvalAnswers";
 import type { ApprovalGate } from "./approvalGate";
-import { CHAT_TRANSCRIPT_LIMIT, type CompletedTerminalTurn, restingAgentId } from "./chat";
-import { queueKey } from "./chatQueue";
+import { CHAT_TRANSCRIPT_LIMIT, restingAgentId } from "./chat";
 import type { CopyText } from "./chatCodeBlock";
 import { createEndedChatView } from "./endedChatView";
 import type { agentWay } from "./homeListing";
@@ -49,8 +48,8 @@ interface TalkChat {
 type ChatOnlyScreen = SessionChat | TalkChat;
 
 interface ChatOnlyController {
-  /** A resting transcript always follows its computer. A talk needs only its live actions. */
-  needsListing?(): boolean;
+  /** Follows what home lists: a resting transcript whether its computer is there, a
+   * conversation what its agent asks, whether it works and what its last turn failed on. */
   listed?(): void;
   giveFirst?(): void;
   mount(container: HTMLElement): void;
@@ -76,10 +75,9 @@ function talkOf(talk: PersonalTalk, deps: ChatOnlyDeps): ChatOnlyController {
   const { hubId } = placeOf(source.id);
   const drafts = questionDrafts.get(talk.key) ?? new Map<number, QuestionDraft>();
   questionDrafts.set(talk.key, drafts);
-  return createTalkView({
+  const view = createTalkView({
     row,
     computer: source.label,
-    syncListing: deps.syncListing,
     terminal: () => {
       if (!agentId || !asks || !deps.place?.(source.id)?.reachable) return undefined;
       const terminal = deps.agent(agentId, source.id).terminal;
@@ -111,6 +109,13 @@ function talkOf(talk: PersonalTalk, deps: ChatOnlyDeps): ChatOnlyController {
     holdBack: deps.holdBack,
     ...(asks ? { asks: () => talkAskCard(asks, talk) } : {}),
   });
+  return {
+    ...view,
+    listed() {
+      view.agentWorks(!!agentId && deps.agent(agentId, source.id).works === true);
+      view.listed();
+    },
+  };
 }
 
 /** The header's line for an agent on `place`, led by the usage limit that
@@ -168,7 +173,6 @@ function chatOf(screen: ChatOnlyScreen, deps: ChatOnlyDeps): ChatOnlyController 
   const target = { boxId: source.boxId, workspaceId: session.workspace_id, sessionId: session.session_id };
   const restingSinceMs = sessionRestingSince(session);
   return createEndedChatView({
-    turn: (turn) => deps.turn?.(queueKey(source.id, source.boxId, session.workspace_id, session.session_id), turn),
     fetch: () => ipc.hubConversationTranscript(source.id, target, undefined, CHAT_TRANSCRIPT_LIMIT),
     readImage: (conversationId, image) => ipc.hubConversationImage(source.id, target, conversationId, image),
     copyText: deps.copyText,
@@ -180,8 +184,6 @@ function chatOf(screen: ChatOnlyScreen, deps: ChatOnlyDeps): ChatOnlyController 
 }
 
 interface ChatOnlyDeps {
-  readonly turn?: (key: string, turn: CompletedTerminalTurn | undefined) => void;
-  readonly syncListing?: () => void;
   /** A paired place keeps drafts even while it can't be reached. */
   readonly place?: (id: string) => PlaceReach | undefined;
   readonly write?: (id: string, agentId: string, target: { name: string; label: string }) => Promise<OpenProblem | undefined>;
@@ -244,7 +246,7 @@ export function createChatOnlyScreens(deps: ChatOnlyDeps) {
     chat.dispose();
   };
   return {
-    needsListing: () => kept?.chat.needsListing?.() ?? (kept?.chat.listed !== undefined),
+    needsListing: () => kept?.chat.listed !== undefined,
     listed: () => kept?.chat.listed?.(),
     restingWrite: (screen: SessionChat) => restingWrite(screen, deps),
     /** `waiting`: what waits on the Work list `back` opens (`waitingElsewhere`). */

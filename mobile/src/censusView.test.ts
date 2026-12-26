@@ -442,8 +442,8 @@ describe("the Work list", () => {
     const key = recentKey("h1", "cnv-done");
     const openTalk = vi.fn();
     const draw = (search?: { query: string }) => renderHomeScreen(model({
-      ...onLaptop([agent("done", "waiting", 1)]),
-      current: { talk: key }, said: inbox([said("done", "Published", 1440)]), completed: () => true, search,
+      ...onLaptop([agent("done", "waiting", 1, { presentation: { settledAtMs: NOW - 1440 * MINUTE } })]),
+      current: { talk: key }, said: inbox([said("done", "Published", 1440)]), search,
     }), { ...noActions, openTalk }, NOW);
     const screen = draw();
     const heading = screen.querySelector<HTMLButtonElement>('[data-group="finished"]');
@@ -463,21 +463,25 @@ describe("the Work list", () => {
 
   it("schedules just the next change for 300 rows, with no deadline for rows that cannot fold", () => {
     const ids = Array.from({ length: 300 }, (_, i) => String(i));
-    const completed = vi.fn(() => true);
+    const settled = vi.fn((): number | undefined => NOW - 1439 * MINUTE);
     const finishAt = vi.fn();
     const draw = (now: number) => renderHomeScreen(model({
-      ...onLaptop(ids.map((id) => agent(id, "waiting", 0))),
-      said: inbox(ids.map((id) => said(id, "Published", 1439))), completed,
+      ...onLaptop(ids.map((id) => {
+        const session = agent(id, "waiting", 0);
+        Object.defineProperty(session.presentation, "settledAtMs", { enumerable: true, get: settled });
+        return session;
+      })),
+      said: inbox(ids.map((id) => said(id, "Published", 1439))),
     }), { ...noActions, finishAt }, now);
     const screen = draw(NOW);
     expect(opens(screen)).toHaveLength(300);
     expect(finishAt.mock.calls).toEqual([[NOW + MINUTE]]);
-    expect(completed).toHaveBeenCalledTimes(300);
+    expect(settled).toHaveBeenCalledTimes(300);
     const folded = draw(NOW + MINUTE);
     expect(headings(folded)[0][0]).toContain("300");
     expect(opens(folded)).toHaveLength(0);
     expect(finishAt).toHaveBeenLastCalledWith(undefined);
-    completed.mockReturnValue(false);
+    settled.mockReturnValue(undefined);
     draw(NOW);
     expect(finishAt).toHaveBeenLastCalledWith(undefined);
   });

@@ -62,7 +62,12 @@ function onServer(box: string, label: string, agent: string, minutes: number, wo
 	return { id: placeId("laptop", box), label, reachable: true, readAtMs: now, rows: [row] };
 }
 const fixture = workFixture(ko, now,
-	scene === "finished" ? { "certificate-check": { minutes: 1440 } } :
+	scene === "finished" ? {
+		"certificate-check": { minutes: 1440, settled: "terminal" },
+		"help-ko": { minutes: 1500, settled: "chat" },
+		"search-index": { minutes: 1620, settled: "cloud", name: "cloud-index",
+			said: { en: "The search index is up to date.", ko: "검색 색인을 업데이트했어요." } },
+	} :
 	scene === "limited" ? LIMITED : scene === "asks" ? ASKING : scene === "resting" ? RESTING : {});
 if (query.has("light")) document.documentElement.classList.add("qa-light");
 const servers = [
@@ -88,7 +93,6 @@ const sheet = sheetComputers({
 const open = { talk: recentKey(OPEN_TALK.hub, OPEN_TALK.conversation) };
 let model: CensusModel = {
 	...fixture,
-	...(scene === "finished" ? { completed: (view) => view.agentId === "certificate-check" } : {}),
 	...(scene === "servers" ? { said: [...(fixture.said ?? []), ...servers] } : {}),
 	...(scene === "first" || scene === "asks" ? {} : { current: { talk: recentKey(OPEN_TALK.hub, OPEN_TALK.conversation) } }),
 	...(scene === "search"

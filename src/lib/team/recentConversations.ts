@@ -78,3 +78,14 @@ export function newestIsReaders(row: TeamRecentConversation): boolean {
 export function readerMessageWaits(row: TeamRecentConversation): boolean {
 	return newestIsReaders(row) && !row.messagesWithdrawn;
 }
+
+/** A server clock ahead of ours is capped at each read. Keep the earliest
+ * reported millisecond for the same message so its age can advance. */
+export function firstMessageTime(
+	previous: readonly TeamRecentConversation[],
+	row: TeamRecentConversation,
+): TeamRecentConversation {
+	const before = previous.find((each) => each.conversation === row.conversation)?.newest;
+	if (before?.seq !== row.newest.seq || before.atMs >= row.newest.atMs) return row;
+	return { ...row, newest: { ...row.newest, atMs: before.atMs } };
+}

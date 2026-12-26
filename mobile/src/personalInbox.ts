@@ -11,7 +11,7 @@
 
 import { readHostAnswer } from "@/lib/team/client/contract";
 import type { TeamRecentConversation } from "@/lib/team/teamModel";
-import type { RecentSource } from "@/lib/team/recentConversations";
+import { firstMessageTime, type RecentSource } from "@/lib/team/recentConversations";
 import type { HubSessions } from "./allSessions";
 import { createHubWatch, type HubWatch, rewatchDelay } from "./hubWatch";
 import { type personalCommands, readPersonal } from "./personalCommands";
@@ -190,7 +190,7 @@ export function createPersonalInbox(options: {
 			entry.away = !rows;
 			if (rows) {
 				entry.kept = { readAtMs: now(), answer };
-				entry.rows = rows;
+				entry.rows = rows.map((row) => firstMessageTime(entry.rows, row));
 				keep();
 			}
 			options.changed(id);

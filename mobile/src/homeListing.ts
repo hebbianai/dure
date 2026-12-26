@@ -9,10 +9,9 @@ import { type RecentSource, recentAgent, recentKey, recentList } from "@/lib/tea
 import { type HubSessions, heldAgentKey, mergeLayouts, sourceOpenable, type UnifiedSource } from "./allSessions";
 import type { ApprovalGate } from "./approvalGate";
 import { mergeSessions } from "./census";
-import { type CompletedTerminalTurn, opensChatOnly } from "./chat";
-import { queueKey } from "./chatQueue";
+import { opensChatOnly } from "./chat";
 import { createHomeChatRequests } from "./homeChatRequests";
-import { type HomeRow, homeRowDisplayState, homeRows, markedAgentId, openRequests } from "./homeProjection";
+import { type HomeRow, homeRowDisplayState, homeRows, markedAgentId, type NeedsYouCard, openRequests } from "./homeProjection";
 import { accountId, heldAccounts, oneOfEachAccount } from "./hostAccounts";
 import { arrangementsOf, createHostArrangements } from "./hostArrangement";
 import { hubTitle } from "./hubs";
@@ -23,7 +22,6 @@ import type { NewResult } from "./newAgent";
 import { type OpenProblem, type PersonalTalk, personalCommands, readPersonal } from "./personalCommands";
 import { createPersonalInbox } from "./personalInbox";
 import { unconfirmedTalks } from "./personalKept";
-import { sessionRestingSince } from "./sessionRows";
 import { agentPlace, personalPlaces } from "./personalPlaces";
 import { createSecretEnds } from "./secretEnds";
 import { attachPullToRefresh } from "./pullToRefresh";
@@ -122,42 +120,11 @@ export function createHomeListing(
 	said: (hubId: string) => void,
 	chat?: {
 		readonly visible: () => boolean;
-		readonly turnChanged?: () => void;
 		readonly changed: () => void;
 		readonly approvalGate: () => ApprovalGate;
 		readonly readAgain: () => void;
 	},
 ) {
-	// Only the terminal's own Chat can confirm a final response. A catalog
-	// count identifies that observation, but cannot establish one: a canceled
-	// turn can leave the preceding count in place. Keep no transcript or text.
-	const turns = new Map<string, CompletedTerminalTurn & { agent: string; activityAt?: number; restedAt?: number }>();
-	function listedSession(key: string) {
-		for (const hub of Object.values(state().hubSessions)) {
-			if (!hub.reachable) continue;
-			const session = hub.sessions.find((s) => queueKey(hub.hubId, s.box_id, s.workspace_id, s.session_id) === key);
-			if (session) return session;
-		}
-	}
-	function confirmedKey(view: HomeRow): string | undefined {
-		const { source } = view.row;
-		if (source.kind !== "hub" || !source.reachable || source.session.agent_chat || !view.agentId ||
-			view.need || view.asksLead || workRowState(view) !== "waiting") return;
-		const session = source.session;
-		const key = queueKey(source.hubId, session.box_id, session.workspace_id, session.session_id);
-		const turn = turns.get(key);
-		if (!turn || turn.agent !== view.agentId || turn.epoch !== session.terminal_epoch ||
-			turn.provider !== session.provider_id || session.failure) return;
-		// A rested terminal's recorded transcript belongs to its exact stopped
-		// generation. There is no live Host to report a count for it.
-		const restedAt = sessionRestingSince(session);
-		if (turn.restedAt !== undefined) return turn.restedAt === restedAt ? key : undefined;
-		// A change between two idle readings can be a turn that started and
-		// was cut off. Activity only invalidates a cached result, never dates it.
-		if (restedAt === undefined && (!session.ready || view.displayState !== "waiting")) return;
-		if (view.activityAt === turn.activityAt && view.read?.terminalEpoch === turn.epoch && view.read.turns === turn.turns)
-			return key;
-	}
 	let first: StartedTalk | undefined;
 	const ends = chat && createSecretEnds(chat.visible);
 	const arrangements = createHostArrangements();
@@ -190,12 +157,9 @@ export function createHomeListing(
 			layout: mergeLayouts(hubLayouts),
 			arranged: arrangements.current(),
 			firstTalk: first?.key,
-			...(turns.size ? {
-				completed: (view: HomeRow) => confirmedKey(view) !== undefined,
-				notSent: unconfirmedTalks(localStorage),
-			} : {}),
+			notSent: unconfirmedTalks(localStorage),
 			said,
-			...(chatRequests ? { chatPending: chatRequests.pending() } : {}),
+			...(chatRequests ? { chatPending: chatRequests.pending(), chatFailures: chatRequests.failures() } : {}),
 		};
 	};
 	const listed = (id: string, conversation: string) =>
@@ -206,21 +170,6 @@ export function createHomeListing(
 	return {
 		current,
 		talk,
-		turn(key: string, result: CompletedTerminalTurn | undefined) {
-			const before = turns.get(key);
-			const session = result && listedSession(key);
-			const agent = session?.presentation?.agentId;
-			if (!result || !session || !agent || session.agent_chat || result.epoch !== session.terminal_epoch) {
-				if (!turns.delete(key)) return;
-			} else {
-				const activityAt = session.presentation?.activityAt;
-				const restedAt = sessionRestingSince(session);
-				if (before && before.agent === agent && before.epoch === result.epoch && before.turns === result.turns &&
-					before.provider === result.provider && before.activityAt === activityAt && before.restedAt === restedAt) return;
-				turns.set(key, { ...result, agent, activityAt, restedAt });
-			}
-			chat?.turnChanged?.();
-		},
 		/** Ask the same place that listed the agent, even when another lists the same ID. */
 		async openWith(id: string, agentId: string, target: { name: string; label: string }): Promise<PersonalTalk | { problem: OpenProblem }> {
 			const unavailable = { problem: { text: t("agentChat.refused.unavailable"), gone: false } };
@@ -274,6 +223,8 @@ export function createHomeListing(
 			requestId: string,
 			value: Parameters<NonNullable<typeof chatRequests>["answer"]>[2],
 		) => chatRequests?.answer(card, requestId, value) ?? Promise.resolve(false),
+		/** Sends the message of a chat-owned agent's failed turn once more. */
+		retryTurn: (card: NeedsYouCard) => chatRequests?.retry(card) ?? Promise.resolve(false),
 		/** Whether each place answers (`PersonalInbox.reach`). */
 		reach: () => inbox.reach(),
 		/** The way from a conversation to its agent (`agentWay`). */
@@ -297,14 +248,7 @@ export function createHomeListing(
 			const { hubs, hubSessions, hubErrors } = state();
 			const paired = hubs.map((hub) => ({ id: hub.id, label: hubTitle(hub) }));
 			inbox.observe(personalPlaces(paired, hubSessions, now.held.boxes), hubSessions, hubErrors);
-			if (turns.size || chatRequests) {
-				const { rows } = homeRows(now);
-				if (turns.size) {
-					const valid = new Set(rows.map(confirmedKey));
-					for (const key of turns.keys()) if (!valid.has(key)) turns.delete(key);
-				}
-				chatRequests?.observe(openRequests(rows, now.chatPending));
-			}
+			chatRequests?.observe(openRequests(homeRows(now).rows, now.chatPending, now.chatFailures));
 		},
 		/** A conversation of this computer is open, or none. */
 		showTalk: inbox.show,

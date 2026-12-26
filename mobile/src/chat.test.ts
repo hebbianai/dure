@@ -1000,18 +1000,3 @@ describe("a pending approval in the chat", () => {
     expect(approvalAnswerProblem({ state: "refused", code: "probe_timeout" })).toBe("chat.approval.failed");
   });
 });
-
-it("does not carry a confirmed result across a runtime change, an append or a running command", () => {
-  const answer = transcriptAnswer({ final_response: "Done." });
-  const previous = shown(answer);
-  expect(previous.completed).toBeDefined();
-  for (const next of [
-    transcriptAnswer({ outcome: "unchanged", cursor: cursor({ runtime_revision: 11 }) }),
-    transcriptAnswer({ outcome: "transcript", final_response: "Done", cursor: cursor({ turn_completed_count: -1 }) }),
-    transcriptAnswer({ outcome: "appended" }),
-    { ...answer, tools: [{ name: "shell", id: "test", state: "running", after_entries: 1 }] },
-  ]) {
-    const step = applyTranscriptAnswer(previous, next);
-    expect(step.kind === "show" && step.transcript.completed).toBeUndefined();
-  }
-});

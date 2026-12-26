@@ -72,7 +72,38 @@ export interface RuntimeTransitionIntent<ExecutionProfile = unknown> {
   readonly targetLaunchSelection?: RuntimeLaunchSelectionTarget;
   /** Another provider the agent goes on with, as the same agent (#2857). */
   readonly targetProviderId?: string;
+  /** The change waits for the agent's rest instead of being refused while it
+   * is busy (#3902). `replaces` names the waiting change the request was
+   * built on; `withinMs` is how long it may wait, a day when left out. */
+  readonly atRest?: { readonly replaces?: string; readonly withinMs?: number };
 }
+
+/** One chosen value. A null `id` is the provider's own default. */
+export interface RuntimeAtRestPick {
+  readonly id: string | null;
+}
+
+/** The change an Agent keeps for its rest (#3902): only what was changed. */
+export interface RuntimeAtRest {
+  readonly changeId: string;
+  readonly askedRevision: number;
+  readonly choice: {
+    readonly account?: RuntimeAtRestPick;
+    readonly model?: RuntimeAtRestPick;
+    readonly effort?: RuntimeAtRestPick;
+    readonly interactionProfile?: RuntimeInteractionProfile;
+  };
+  readonly askedAtMs: number;
+  readonly deadlineMs: number;
+  /** Why it ended without applying. One without a cause waits. */
+  readonly cause?: string;
+}
+
+export function parseAgentRuntimeAtRest(value: unknown): RuntimeAtRest | undefined;
+
+export function parseAgentRuntimeWaitingEnvelope(
+  value: unknown,
+): { readonly atRest: RuntimeAtRest; readonly reasonCode: string } | undefined;
 
 export interface RuntimeTransitionLineageV1 {
   readonly operationId: string;

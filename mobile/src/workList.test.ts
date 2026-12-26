@@ -5,8 +5,9 @@ import type { CensusModel } from "./censusView";
 import cases from "@/lib/work/finishedAgents.cases.json";
 import { changeRow, noChoices } from "@/lib/work/workSections";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
-import type { WorkConversationRow } from "@/lib/work/conversationList";
-import { queueKey } from "./chatQueue";
+import { workConversationList, type WorkConversationRow } from "@/lib/work/conversationList";
+import { readHostAnswer } from "@/lib/team/client/contract";
+import { sessionPresentation } from "@/lib/hub/sessionPresentation";
 import { keepDraft } from "./personalKept";
 import type { HubSessions } from "./allSessions";
 import type { HubProbeSession } from "./ipc";
@@ -830,14 +831,68 @@ describe("Finished on the phone", () => {
 		expect(finished).toEqual(test.finished ? rows : []);
 	});
 
-	const project = (sessions: HubProbeSession[], words: TeamRecentConversation[], completed?: (view: HomeRow) => boolean) =>
-		projectWork({ ...model([hub("alpha", "Mac", sessions)], [said("alpha", "Mac", words)]), completed }, { now }).list;
-	const idle = agent("lead", "waiting", { minutes: 0 });
 	const old = talk("lead", 1440, "The build passed.");
+	const settledAtMs = old.newest.atMs;
+	const idle = agent("lead", "waiting", { minutes: 0, patch: { presentation: { settledAtMs } } });
+	const project = (sessions: HubProbeSession[], words: TeamRecentConversation[]) =>
+		projectWork(model([hub("alpha", "Mac", sessions)], [said("alpha", "Mac", words)]), { now }).list;
 	const finished = (list: WorkList) => names(list.groups.find((group) => group.key === "finished")?.items ?? []);
 
+	it.each(["terminal", "Chat", "cloud"])("matches the desktop's exact message milliseconds for a %s row", (kind) => {
+		const time = settledAtMs - 123;
+		const newest = { ...old.newest, atMs: time };
+		const read = readHostAnswer({ answer: "recent", with: { items: [{ ...old, newest }] } }, () => "agent");
+		if (!("answer" in read) || read.answer !== "recent") throw new Error("No recent conversations");
+		const desktop = workConversationList([{
+			id: "agent-lead", profile: "local", managed: false, leads: false,
+			needsPerson: false, session: "live", activityAt: now,
+		}], [{ ...read.items[0], key: "local cnv-lead", source: { profile: "local" } }]).rows[0];
+		expect(desktop.atMs).toBe(time);
+		const presentation = sessionPresentation({
+			kind: "agent", provider: "codex", displayState: "waiting", activityAt: now, settledAtMs: desktop.atMs,
+		}, undefined, { agentId: "agent-lead" });
+		const session = agent("lead", "waiting", { patch: {
+			agent_chat: kind !== "terminal", provider_id: "codex", presentation: JSON.parse(JSON.stringify(presentation)),
+		} });
+		expect(finished(project([session], [...read.items]))).toEqual(["Agent lead"]);
+		expect(workItems(project([session], [...read.items]))[0].atMs).toBe(time);
+	});
+
+	it("requires a message and an exact time even when both dates are old", () => {
+		for (const value of [undefined, settledAtMs - 1, settledAtMs + 1, settledAtMs - MINUTE, 0, NaN]) {
+			const session = agent("lead", "waiting", { patch: { presentation: { settledAtMs: value } } });
+			expect(finished(project([session], [old]))).toEqual([]);
+		}
+		expect(finished(project([agent("lead", "waiting", {
+			minutes: 1440, patch: { presentation: { settledAtMs } },
+		})], []))).toEqual([]);
+	});
+
+	it("uses the listing computer's value for a server Chat and its namesake", () => {
+		const server = agent("lead", "waiting", { patch: { agent_chat: true, runs_on: "build", presentation: { settledAtMs } } });
+		const other = agent("lead", "waiting", { patch: { session_id: "second" } });
+		const place = JSON.stringify(["mac", "build"]);
+		const { list } = projectWork(model(
+			[hub("mac", "Mac", [server]), hub("other", "Other", [other])],
+			[said(place, "Build", [old]), said("other", "Other", [old])],
+		), { now });
+		expect(workItems(list)).toHaveLength(2);
+		expect(list.groups.find((group) => group.key === "finished")?.items.map((item) => item.talk?.source.id)).toEqual([place]);
+	});
+
+	it("does not borrow confirmation from a different computer listing the same session", () => {
+		const both = (first: HubProbeSession, chosen: HubProbeSession) => projectWork(model(
+			[hub("other", "Other", [{ ...first, ready: false }]), hub("alpha", "Mac", [chosen])],
+			[said("alpha", "Mac", [old])],
+		), { now }).list;
+		const missing = agent("lead", "waiting");
+		expect(finished(both(idle, missing))).toEqual([]);
+		expect(finished(both(idle, agent("lead", "working", { patch: { presentation: { settledAtMs } } })))).toEqual([]);
+		expect(finished(both(missing, idle))).toEqual(["Agent lead"]);
+	});
+
 	it("folds on the message clock and returns on a turn, either writer's message or a question", () => {
-		const build = (session = idle, message = old) => project([session], [message], () => true);
+		const build = (session = idle, message = old) => project([{ ...session, presentation: { ...session.presentation, settledAtMs } }], [message]);
 		const list = build();
 		expect(finished(list)).toEqual(["Agent lead"]);
 		expect(names(searchWork(list, { query: "build" }))).toEqual(["Agent lead"]);
@@ -851,8 +906,8 @@ describe("Finished on the phone", () => {
 
 	it("keeps pins and unread rows and leaves the back count alone", () => {
 		const list = project(
-			[idle, agent("pin", "waiting", { pinned: true }), agent("new", "waiting")],
-			[old, talk("pin", 2000, "Pinned"), talk("new", 2000, "Answer", { unread: 2 })], () => true,
+			[idle, agent("pin", "waiting", { pinned: true, patch: { presentation: { settledAtMs } } }), agent("new", "waiting", { patch: { presentation: { settledAtMs } } })],
+			[old, talk("pin", 1440, "Pinned"), talk("new", 1440, "Answer", { unread: 2 })],
 		);
 		expect(finished(list)).toEqual(["Agent lead"]);
 		expect(names(list.top)).toEqual(["Agent new"]);
@@ -863,8 +918,10 @@ describe("Finished on the phone", () => {
 
 	it("keeps a lead for working, asking or unconfirmed workers and folds the whole quiet team together", () => {
 		const team = (state: string, confirmed = true) => project(
-			[idle, agent("worker", state, { manager: "lead", patch: { presentation: { waitsForLead: true } } })],
-			[old, talk("worker", 1440, "Done")], (view) => confirmed || view.agentId === "agent-lead",
+			[idle, agent("worker", state, { manager: "lead", patch: {
+				presentation: { waitsForLead: true, settledAtMs: confirmed ? settledAtMs : undefined },
+			} })],
+			[old, talk("worker", 1440, "Done")],
 		);
 		expect(finished(team("working"))).toEqual([]);
 		expect(finished(team("blocked"))).toEqual([]);
@@ -872,49 +929,21 @@ describe("Finished on the phone", () => {
 		expect(finished(team("waiting"))).toEqual(["Agent lead", "Agent worker"]);
 	});
 
-	it("uses only a matching terminal result and forgets it when a turn starts, even if the count never advances", () => {
-		const read = { terminalEpoch: "epoch-lead", turns: 3, readThrough: 3 };
-		const session = agent("lead", "waiting", { patch: { presentation: { read } } });
+	it("keeps unsent replies visible and accepts the desktop's confirmation for resting agents", () => {
+		const session = agent("lead", "exited", { patch: {
+			lifecycle: "exited", ready: false, presentation: { settledAtMs, restingSinceMs: now },
+		} });
 		const listing = hub("alpha", "Mac", [session]);
 		const home = createHomeListing(() => ({
 			hubs: [], servers: [], hubSessions: { alpha: listing }, hubErrors: {}, hubLayouts: {}, serverListings: {},
 		}), vi.fn());
-		const key = queueKey("alpha", "this-laptop", "qa", session.session_id);
-		const turn = { epoch: read.terminalEpoch, turns: read.turns, provider: "claude" };
 		const folded = () => finished(projectWork({ ...home.current(), said: [said("alpha", "Mac", [old])] }, { now }).list);
 		try {
-			home.turn(key, { ...turn, epoch: "before" });
-			expect(folded()).toEqual([]);
-			home.turn(key, { ...turn, turns: 2 });
-			expect(folded()).toEqual([]);
-			home.turn(key, turn);
 			expect(folded()).toEqual(["Agent lead"]);
-			session.presentation = { ...session.presentation, displayState: "working" };
-			home.landed();
-			session.presentation = { ...session.presentation, displayState: "waiting" };
-			home.landed();
-			expect(folded()).toEqual([]);
-			home.turn(key, turn);
 			keepDraft(localStorage, "alpha", "cnv-lead", { text: "Again", answer: { text: "Again", clientId: "retry" } }, () => true);
 			expect(folded()).toEqual([]);
 			keepDraft(localStorage, "alpha", "cnv-lead", { text: "" }, () => true);
 			expect(folded()).toEqual(["Agent lead"]);
-			session.presentation = { ...session.presentation, activityAt: now + MINUTE };
-			home.landed();
-			expect(folded()).toEqual([]);
-			home.turn(key, turn);
-			expect(folded()).toEqual(["Agent lead"]);
-			session.ready = false;
-			session.lifecycle = "exited";
-			session.presentation = { ...session.presentation, displayState: "exited", restingSinceMs: now };
-			home.landed();
-			expect(folded()).toEqual(["Agent lead"]);
-			session.presentation = { ...session.presentation, read: undefined };
-			expect(folded()).toEqual([]);
-			home.turn(key, { ...turn, turns: 0 });
-			expect(folded()).toEqual(["Agent lead"]);
-			session.agent_chat = true;
-			expect(folded()).toEqual([]);
 		} finally {
 			home.dispose();
 			localStorage.clear();
@@ -932,11 +961,11 @@ describe("Finished on the phone", () => {
 			{ displayState: "error" as const, continuesAtMs: now + MINUTE }, { switchingAccount: true as const },
 			{ heldPrompts: 1 }, { terminalDialog: true as const },
 		]) {
-			const session = agent("lead", "waiting", { patch: { presentation } });
-			expect(finished(project([session], [old], () => true))).toEqual([]);
+			const session = agent("lead", "waiting", { patch: { presentation: { settledAtMs, ...presentation } } });
+			expect(finished(project([session], [old]))).toEqual([]);
 		}
 		const stale = { ...said("alpha", "Mac", [old]), reachable: false };
 		const census = model([hub("alpha", "Mac", [idle])], [stale]);
-		expect(finished(projectWork({ ...census, completed: () => true }, { now }).list)).toEqual([]);
+		expect(finished(projectWork(census, { now }).list)).toEqual([]);
 	});
 });

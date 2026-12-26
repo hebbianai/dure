@@ -87,6 +87,8 @@ import {
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
 import { isMainWindow } from "@/lib/workspace/window/windows";
 import { isPanePinned, panePinKey } from "@/lib/workspace/pane/panePin";
+import { directConversations } from "@/lib/team/direct/appDirectConversations";
+import { settledWorkTimes, settledWorkVerdicts, subscribeSettledWork } from "@/lib/work/workTurnReads";
 import { useStore } from "@/store";
 import type { Agent } from "@/types";
 
@@ -156,6 +158,14 @@ export function useHubSidebarLayoutForSpaces(
 	// The Host's runtime state, for the approval a row waits on, which the
 	// phone's home answers beside the row's `displayState`, or its question.
 	const runtimeStates = useStore((state) => state.sessionAgentRuntimeState);
+	const tiers = useStore((state) => state.structuredAgentRuntimeTiers);
+	const verdicts = useSyncExternalStore(subscribeSettledWork, settledWorkVerdicts);
+	// Subscribe only to messages already read by the app. No new watch.
+	const list = directConversations();
+	const directs = useSyncExternalStore(list.subscribe, () => list.getState().rows);
+	const settled = useMemo(() => settledWorkTimes(verdicts, agents, directs, {
+		sessionAgentRuntimeState: runtimeStates, structuredAgentRuntimeTiers: tiers,
+	}, restingSince), [verdicts, agents, directs, runtimeStates, tiers, restingSince]);
 	// The same history the Spaces pane reads for its unopened rows, and the
 	// same live-title revision counter `useSpaces` subscribes to.
 	const history = useRecentSessionHistory(sshHosts);
@@ -235,11 +245,12 @@ export function useHubSidebarLayoutForSpaces(
 	const readOf = useMemo(
 		() => (agent: Agent) => {
 			const counted = turns[agent.id];
-			return readMarksKnown[agent.id] && counted
-				? { read: agentResultRead(counted, readMarks[agent.id]) }
-				: {};
+			return {
+				settledAtMs: settled.get(agent),
+				read: readMarksKnown[agent.id] && counted ? agentResultRead(counted, readMarks[agent.id]) : undefined,
+			};
 		},
-		[turns, readMarks, readMarksKnown],
+		[turns, readMarks, readMarksKnown, settled],
 	);
 
 	/** The repository a project's rows are listed under, named as this

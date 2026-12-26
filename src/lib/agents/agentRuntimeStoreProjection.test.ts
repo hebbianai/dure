@@ -18,6 +18,58 @@ function transition(sessionId: string, selectionRevision: number) {
 }
 
 describe("agent runtime store projection", () => {
+	// The change a backend keeps for an agent's rest (#3902).
+	describe("the change that waits for the agent's rest", () => {
+		const kept = {
+			changeId: "change-1",
+			askedRevision: 4,
+			choice: { model: { id: "gpt-6-nova" } },
+			askedAtMs: 1_000,
+			deadlineMs: 2_000,
+		};
+		const read = (atRest?: typeof kept) =>
+			({
+				...transition("session-1", 4),
+				state: "stable",
+				...(atRest && { atRest }),
+			}) as AgentRuntimeActionProjectionV1;
+		const projectedAgent = (
+			current: ReturnType<typeof agentFixture>,
+			projection: AgentRuntimeActionProjectionV1,
+		) => {
+			const state = {
+				...useStore.getState(),
+				agents: [current],
+				agentRuntimeLaunchPresentation: {},
+			};
+			// What the projection makes of the agent names no change itself.
+			const { atRest: _, ...projected } = current;
+			return agentRuntimeTransitionStatePatch(
+				state,
+				current,
+				projected,
+				projection,
+			).agents?.[0];
+		};
+
+		it("is what a read of the backend's projection names", () => {
+			const agent = agentFixture({ sessionId: "session-1" });
+			expect(projectedAgent(agent, read(kept))?.atRest).toEqual(kept);
+		});
+
+		it("is gone when a read names none: it applied, or was removed", () => {
+			const agent = agentFixture({ sessionId: "session-1", atRest: kept });
+			expect(projectedAgent(agent, read())?.atRest).toBeUndefined();
+		});
+
+		it("stays over a receipt, which says nothing of it", () => {
+			const agent = agentFixture({ sessionId: "session-1", atRest: kept });
+			expect(
+				projectedAgent(agent, transition("session-1", 5))?.atRest,
+			).toEqual(kept);
+		});
+	});
+
 	it("keeps the whole Agent snapshot with the newer backend selection", () => {
 		const old = agentFixture({ sessionId: "session-old" });
 		const current = { ...old, sessionId: "session-new" };

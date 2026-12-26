@@ -27,6 +27,7 @@ import {
 	hubSessionKey,
 	type UnifiedRow,
 } from "./allSessions";
+import type { AgentChatLastFailure } from "./agentChat";
 import { type HomeChatRequest, homeChatRequestFor } from "./agentChatPending";
 import type { AgentChatPending } from "./agentChatPendingWire";
 import type { NeedsPersonStatus } from "./agentRowText";
@@ -64,6 +65,7 @@ export interface HomeRow extends SpacesFacetSource {
 	/** Since when the agent rests (#3928), as its computer says: a message
 	 * wakes it. */
 	readonly restingSinceMs?: number;
+	readonly settledAtMs?: SessionPresentation["settledAtMs"];
 	/** Why the computer's recovery keeps that waiting agent on its own
 	 * account, and the account it waits for. A reason this phone does not
 	 * know reads as a plain wait. */
@@ -134,6 +136,10 @@ export interface NeedsYouCard {
 	 * a permission request, or a single-choice question.
 	 */
 	readonly chatRequest?: HomeChatRequest;
+	/** The failure a chat-owned agent in error stopped on, read from its
+	 * timeline (`homeChatRequests.ts`): null once that said none, and absent
+	 * until it was read. */
+	readonly failure?: AgentChatLastFailure | null;
 	/**
 	 * The server the agent runs on, as the shared row facets name its machine:
 	 * where the person acts on it. Absent for an agent on the computer and for
@@ -249,6 +255,7 @@ function questionToAnswer(view: HomeRow): PendingQuestion | undefined {
 export function openRequests(
 	rows: readonly HomeRow[],
 	chatPending?: Readonly<Record<string, readonly AgentChatPending[]>>,
+	chatFailures?: Readonly<Record<string, AgentChatLastFailure | null>>,
 ): NeedsYouCard[] {
 	const cards: NeedsYouCard[] = [];
 	for (const view of rows) {
@@ -269,6 +276,7 @@ export function openRequests(
 			view.row.source.kind === "hub" && view.row.source.session.agent_chat === true
 				? homeChatRequestFor(status.kind, chatPending?.[view.row.key])
 				: undefined;
+		const failure = status.kind === "error" ? chatFailures?.[view.row.key] : undefined;
 		const { environment, machine } = spacesRowFacets(view);
 		const server = environment === "ssh" ? machine.label : undefined;
 		cards.push({
@@ -277,6 +285,7 @@ export function openRequests(
 			...(approval ? { approval } : {}),
 			...(question ? { question } : {}),
 			...(chatRequest ? { chatRequest } : {}),
+			...(failure === undefined ? {} : { failure }),
 			...(server ? { server } : {}),
 		});
 	}
@@ -425,7 +434,7 @@ function homeViews(model: Pick<CensusModel, "census" | "hubs" | "layout" | "held
 	// Kept by row key (`rowKey`): a full Host's own hub speaks only of its
 	// own account's rows, and while it answers with one only it speaks of it.
 	const hosts = hostListing(model);
-	const presentations = new Map<string, PresentedSession>();
+	const presentations = new Map<string, SessionPresentation>();
 	const failures = new Map<string, NeedsPersonFailure>();
 	const listings = new Map<string, HubComputer>();
 	/** The rows an answering computer has on itself, on none of its servers. */
@@ -439,10 +448,7 @@ function homeViews(model: Pick<CensusModel, "census" | "hubs" | "layout" | "held
 			if (!listings.has(key)) listings.set(key, { hubId: hub.hubId, label: hub.hubLabel });
 			if (session.box_id === "this-laptop" && !session.presentation?.hostId) own.add(key);
 			if (session.presentation && !presentations.has(key))
-				presentations.set(key, {
-					...session.presentation,
-					displayState: presentedDisplayState(session.presentation),
-				});
+				presentations.set(key, session.presentation);
 			const failure = failures.has(key) ? undefined : currentFailure(session);
 			if (failure) failures.set(key, failure);
 		}
@@ -457,7 +463,11 @@ function homeViews(model: Pick<CensusModel, "census" | "hubs" | "layout" | "held
 	const views = rows.map((row): HomeRow => {
 		const source = row.source;
 		const seat = row.hostGroup ? undefined : model.layout.placements[row.sessionId];
-		const presentation = presentations.get(row.key);
+		const shown = presentations.get(row.key);
+		const presentation: PresentedSession | undefined = shown && {
+			...shown,
+			displayState: presentedDisplayState(shown),
+		};
 		// A row on a Host's account is on that Host, whichever way it came:
 		// it keeps its machine, and its place, when the way changes.
 		const holder = source.holder;
@@ -506,6 +516,12 @@ function homeViews(model: Pick<CensusModel, "census" | "hubs" | "layout" | "held
 						? undefined
 						: source.session.provider_id,
 			...presentation,
+			// A hub route must vouch for its own conversation, even if the
+			// first computer to describe this session used a different route.
+			...(source.kind === "hub" && last !== shown && {
+				settledAtMs: last && last.agentId === shown?.agentId && last.displayState === shown?.displayState
+					? last.settledAtMs : undefined,
+			}),
 			...(asksLead ? { asksLead, displayState: "waiting" as const } : {}),
 			...lentTo(row, arranged),
 			desktopId: row.hostGroup ? hostGroupId(row.hostGroup) : seat?.desktop,

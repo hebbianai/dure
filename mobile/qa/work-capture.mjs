@@ -165,6 +165,8 @@ try {
 					const open = path.includes("&open");
 					if ((await group.getAttribute("aria-expanded")) !== String(open)) throw new Error("Wrong Finished state");
 					await page.locator('[data-list="finished"]').waitFor({ state: open ? "visible" : "hidden" });
+					if (open && await page.locator('[data-list="finished"] .work-row').count() !== 3)
+						throw new Error("Expected three confirmed agents");
 					await page.locator(".home__body").evaluate((body) => { body.scrollTop = body.scrollHeight; });
 				}
 				await page.waitForTimeout(1200);

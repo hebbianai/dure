@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 
 import { act, cleanup, fireEvent, render, renderHook, screen } from "@testing-library/react";
+import { useHubSidebarLayoutForSpaces } from "@/components/hub/useHubSidebarLayout";
+import type { SidebarLayout } from "@/lib/hub/sidebarLayout";
 import { WorkFinishedBand } from "@/components/work/WorkFinishedBand";
 import { useWorkListProjection } from "@/components/work/useWorkListProjection";
 import { t } from "@/lib/i18n";
@@ -97,6 +99,16 @@ describe("the Work list's order by activity (#3259)", () => {
 });
 
 describe("Work conversations with an agent", () => {
+	function phone() {
+		const send = vi.fn<(layout: SidebarLayout) => void>();
+		const spaces: never[] = [];
+		const hook = renderHook(() => useHubSidebarLayoutForSpaces(send, spaces));
+		const placements = () => send.mock.calls[send.mock.calls.length - 1][0].placements;
+		const time = (id: string) => Object.values(placements())
+			.find((seat) => seat.presentation?.agentId === id)?.presentation?.settledAtMs;
+		return { send, time, placements, ...hook };
+	}
+
 	/** The person's conversation with `agentId`, its newest words by `author`. */
 	const talk = (agentId: string, author: string): DirectConversation => ({
 		conversation: `dm-${agentId}`,
@@ -140,6 +152,84 @@ describe("Work conversations with an agent", () => {
 			pendingRequests: [], activeTurn: null, latestFailure: state === "turn_failed" ? { reason: "unknown" } : null,
 		};
 	}
+
+	it("sends one changed layout for 300 confirmations and none for an equivalent feed", async () => {
+		const local = chats("send", 300);
+		let release!: () => void;
+		const last = new Promise<void>((resolve) => { release = resolve; });
+		listed.tail.mockImplementation(async ({ interactionSessionId: id }) => {
+			if (listed.tail.mock.calls.length === 300) await last;
+			return answer(id);
+		});
+		const hub = phone();
+		expect(hub.send).toHaveBeenCalledTimes(1);
+		expect(listed.tail).not.toHaveBeenCalled();
+		const work = renderHook(useList);
+		await act(async () => {});
+		expect(listed.tail).toHaveBeenCalledTimes(300);
+		expect(hub.send).toHaveBeenCalledTimes(1);
+		await act(async () => release());
+		expect(Object.values(hub.placements()).filter((seat) => seat.presentation?.settledAtMs === 1_000)).toHaveLength(300);
+		expect(hub.send).toHaveBeenCalledTimes(2);
+		work.unmount();
+		await act(async () => useStore.setState({ structuredAgentRuntimeTiers: { local: structuredClone(local) } }));
+		expect(hub.send).toHaveBeenCalledTimes(2);
+		expect(listed.tail).toHaveBeenCalledTimes(300);
+	});
+
+	it("retains a confirmation with Work closed only for its message and turn", async () => {
+		const local = chats("kept", 3);
+		const hub = phone();
+		const work = renderHook(useList);
+		await act(async () => {});
+		work.unmount();
+		expect(hub.time("kept-0")).toBe(1_000);
+		listed.rows = listed.rows.map((row, i) => i ? row : { ...row, newest: { ...row.newest, seq: 3, atMs: 1_001 } });
+		hub.rerender();
+		expect(hub.time("kept-0")).toBeUndefined();
+		act(() => useStore.setState({ structuredAgentRuntimeTiers: { local: {
+			...local, "kept-1": { ...local["kept-1"], turnCompletedSequence: "2" },
+		} } }));
+		expect(hub.time("kept-1")).toBeUndefined();
+		act(() => useAgentAttention.setState({ displayStates: { "kept-2": "working" } }));
+		act(() => useAgentAttention.setState({ displayStates: { "kept-2": "waiting" } }));
+		expect(hub.time("kept-2")).toBeUndefined();
+		expect(listed.tail).toHaveBeenCalledTimes(3);
+	});
+
+	it("withdraws the time when a different direct conversation takes the row", async () => {
+		chats("another");
+		const hub = phone();
+		const work = renderHook(useList);
+		await act(async () => {});
+		work.unmount();
+		expect(hub.time("another")).toBe(1_000);
+		const previous = listed.rows[0];
+		listed.rows = [{
+			...previous, key: "local newer", conversation: "newer", newest: { ...previous.newest, atMs: 2_000 },
+		}, previous];
+		hub.rerender();
+		expect(hub.time("another")).toBeUndefined();
+		expect(listed.tail).toHaveBeenCalledTimes(1);
+	});
+
+	it.each(["turn_canceled", "turn_failed", "question", "lost"])("withdraws the phone value on %s", async (reason) => {
+		const id = `reject-${reason}`;
+		const local = chats(id);
+		const hub = phone();
+		renderHook(useList);
+		await act(async () => {});
+		expect(hub.time(id)).toBe(1_000);
+		const next = reason === "lost"
+			? { ...answer(id, "session_exited", JSON.stringify({ kind: "codex_cloud_contact_lost", reason: "offline", cause: "timeout" })),
+				place: { kind: "cloud" } }
+			: reason === "question" ? { ...answer(id), pendingRequests: [{}] } : answer(id, reason);
+		listed.tail.mockResolvedValue(next);
+		await act(async () => useStore.setState({ structuredAgentRuntimeTiers: { local: {
+			[id]: { ...local[id], turnCompletedSequence: "2" },
+		} } }));
+		expect(hub.time(id)).toBeUndefined();
+	});
 
 	it("folds an answer read only in Work even when Spaces watched the finish", async () => {
 		chats("watched");
@@ -362,6 +452,7 @@ describe("Work conversations with an agent", () => {
 		useStore.setState({ agents: [agent], structuredAgentRuntimeTiers: { local: { cloud } } });
 		useAgentAttention.setState({ displayStates: { cloud: "waiting" } });
 		const dm = talk(agent.id, "p-cloud");
+		const hub = phone();
 		listed.rows = [talk("other", "p-other"), dm];
 		useWorkConversationStore.setState({ selected: key, columns: [key] });
 		const { result, rerender } = renderHook(useList);
@@ -370,6 +461,7 @@ describe("Work conversations with an agent", () => {
 		expect(listed.tail).not.toHaveBeenCalled();
 		await act(() => vi.advanceTimersByTimeAsync(61_000));
 		expect(finished()).toEqual([key]);
+		expect(hub.time("cloud")).toBe(dm.newest.atMs);
 		expect(result.current.selected?.key).toBe(key);
 		expect(useWorkConversationStore.getState()).toMatchObject({ selected: key, columns: [key] });
 		const projection = result.current.projected;
@@ -429,6 +521,9 @@ describe("Work conversations with an agent", () => {
 		});
 		const { result } = renderHook(useList);
 		await act(async () => {});
+		const hub = phone();
+		expect(hub.time("native-a")).toBe(1_000);
+		expect(hub.time("priority")).toBe(1_000);
 		expect(events).toEqual(["Chat done", "start", "end", "start", "end"]);
 		expect(result.current.projected.finished).toHaveLength(3);
 	});

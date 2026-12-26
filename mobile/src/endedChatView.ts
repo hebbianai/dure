@@ -11,7 +11,7 @@
 
 import "./chatView.css";
 import { recoveryText } from "./agentRowText";
-import type { ChatTranscript, CompletedTerminalTurn } from "./chat";
+import type { ChatTranscript } from "./chat";
 import type { CopyText } from "./chatCodeBlock";
 import { createChatFrame } from "./chatFrame";
 import type { AskImage } from "./chatImages";
@@ -36,7 +36,6 @@ export interface EndedChatOptions {
   readonly activityAt?: number;
   /** Since when the agent rests, for one whose computer put it to rest. */
   readonly restingSinceMs?: number;
-  readonly turn?: (turn: CompletedTerminalTurn | undefined) => void;
   /** Opens Work, or returns why the conversation could not open. */
   readonly write?: () => { readonly name: string; readonly open: () => Promise<OpenProblem | undefined> } | undefined;
   readonly now?: () => number;
@@ -99,7 +98,6 @@ export function createEndedChatView(options: EndedChatOptions): EndedChatControl
     reading = false;
     if (disposed) return;
     read = next;
-    if (options.restingSinceMs !== undefined) options.turn?.(next.kind === "shown" ? next.transcript.completed : undefined);
     if (next.kind === "shown") {
       transcript = next.transcript;
       if (next.changed) log.show(transcript);

@@ -24,7 +24,6 @@ import type {
 } from "@/lib/workspace/window/largeViewReturnHandoff";
 import { LargeViewReturnSourceCoordinator } from "@/lib/workspace/window/largeViewReturnSourceCoordinator";
 import { LargeViewReturnSourceTransaction } from "@/lib/workspace/window/largeViewReturnTransaction";
-import { createPendingChatHandover } from "@/lib/agents/chatHandover";
 import type { AgentLaunchSelectionSurface } from "@/lib/agents/agentLaunchSelectionSurface";
 import {
 	AGENT_TOOLBAR_CONTROLS,
@@ -1300,12 +1299,13 @@ describe("AgentSessionWindowRoot", () => {
 			agents: [
 				{
 					...target,
-					pendingChatHandover: createPendingChatHandover(
-						target,
-						undefined,
-						"handover-1",
-						1,
-					),
+					atRest: {
+						changeId: "change-1",
+						askedRevision: 7,
+						choice: { interactionProfile: "structured_protocol" },
+						askedAtMs: 1,
+						deadlineMs: 2,
+					},
 				},
 			],
 		});

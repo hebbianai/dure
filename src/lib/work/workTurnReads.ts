@@ -6,7 +6,8 @@ import { observedCloudTurnUnconfirmed, observedTurnCompleted } from "@/lib/agent
 import { nativeConversationRecord } from "@/lib/agents/nativeConversationView";
 import { nativeFinalResponse } from "@/lib/agents/nativeFinalResponse";
 import { readProviderConversationTranscript } from "@/lib/ipc/conversations";
-import type { ListAgent, WorkConversationRow } from "@/lib/work/conversationList";
+import { workRowKeyOf } from "@/lib/work/agentInWork";
+import { agentKey, type ListAgent, type ListDirect, partyAgentId, type WorkConversationRow } from "@/lib/work/conversationList";
 import { finishCandidate } from "@/lib/work/finishedAgents";
 import type { WorkListChoices } from "@/lib/work/workSections";
 import type { AppState } from "@/store";
@@ -16,7 +17,14 @@ type Attention = Pick<ReturnType<typeof useAgentAttention.getState>,
 	"turns" | "watchedFinishes" | "readMarks" | "restingSince" | "waitsForLead">;
 type Runtime = Pick<AppState, "sessionAgentRuntimeState" | "structuredAgentRuntimeTiers">;
 
+interface TurnMessage {
+	direct: string;
+	seq: number;
+	atMs: number;
+}
+
 interface TurnRead {
+	message?: TurnMessage;
 	agentId: string;
 	kind: "chat" | "terminal";
 	session: string;
@@ -89,13 +97,20 @@ export function workTurnReads(
 		if (!candidate || attention.waitsForLead[id] || (!row.direct && isAgentUnread(attention, id))) {
 			reads.set(row.key, false);
 		} else if (candidate === "quiet" || app.interactionProfile) {
-			reads.set(row.key, turnRead(app, runtime, attention.restingSince[id] !== undefined, candidate === "ended"));
+			const request = turnRead(app, runtime, attention.restingSince[id] !== undefined, candidate === "ended");
+			// An ended Chat may be removable after a failed turn. Only the
+			// quiet path establishes normal completion for a direct message.
+			if (request && candidate === "quiet" && row.direct && row.atMs !== undefined) {
+				request.message = { direct: row.direct.key, seq: row.direct.newest.seq, atMs: row.atMs };
+			}
+			reads.set(row.key, request);
 		}
 	}
 	return reads;
 }
 
 interface Verdict {
+	message?: TurnMessage;
 	agentId: string;
 	session: string;
 	version: string;
@@ -111,15 +126,62 @@ type Job = [string, TurnRead];
 const MAX_VERDICTS = 1024;
 let verdicts: Verdicts = new Map();
 export const workTurnVerdicts = () => verdicts;
+// The Hub observes Work without keeping a list open or scheduling reads.
+// Publish newly confirmed rows together after the queue drains. Withdrawals
+// outside the queue (including work while the list is closed) go out at once.
+const listeners = new Set<() => void>();
+let settledSnapshot = verdicts;
+export const settledWorkVerdicts = () => settledSnapshot;
+export function subscribeSettledWork(notify: () => void) {
+	listeners.add(notify);
+	return () => { listeners.delete(notify); };
+}
+
+function publishSettled() {
+	settledSnapshot = verdicts;
+	for (const notify of listeners) notify();
+}
+
+/** Match a confirmed Work result to the current message and runtime, even
+ * with Work closed. Constructing a turn identity never runs its read. */
+export function settledWorkTimes(
+	snapshot: Verdicts,
+	agents: readonly Agent[],
+	directs: readonly ListDirect[],
+	runtime: Runtime,
+	resting: Attention["restingSince"],
+) {
+	const times = new Map<Agent, number>();
+	if (!snapshot.size) return times;
+	const byKey = new Map(agents.map((agent) => [workRowKeyOf(agent), agent]));
+	for (const row of directs) {
+		const id = partyAgentId(row);
+		if (!id) continue;
+		const key = agentKey(row.source.profile, id);
+		const agent = byKey.get(key);
+		if (!agent) continue;
+		// As in workConversationList, only the first (newest) direct gets the agent.
+		byKey.delete(key);
+		const verdict = snapshot.get(key);
+		if (!verdict?.finished || !verdict.message) continue;
+		const { direct, seq, atMs } = verdict.message;
+		if (row.key !== direct || row.newest.seq !== seq || row.newest.atMs !== atMs || row.asking || row.notSent) continue;
+		const current = turnRead(agent, runtime, resting[agent.id] !== undefined, false);
+		if (current && matches(verdict, current)) times.set(agent, atMs);
+	}
+	return times;
+}
+
 const lists = new Map<() => void, WorkTurnReads>();
 const active = new Map<string, TurnRead>();
 let chats: Job[] = [];
 let terminals: Job[] = [];
 let running = false;
 
-function publish(next: Map<string, Verdict>) {
+function publish(next: Map<string, Verdict>, batch = false) {
 	while (next.size > MAX_VERDICTS) next.delete(next.keys().next().value!);
 	verdicts = next;
+	if (!batch) publishSettled();
 	for (const notify of lists.keys()) notify();
 }
 
@@ -141,13 +203,15 @@ async function drain() {
 			active.delete(key);
 			next.delete(key);
 			next.set(key, {
+				message: request.message,
 				agentId: request.agentId, session: request.session, version: request.version, finished: finished === true,
 				...(finished === undefined && { retryAt: Date.now() + 60_000 }),
 			});
 		}
-		publish(next);
+		publish(next, true);
 	}
 	running = false;
+	publishSettled();
 }
 
 function matches(previous: Verdict | TurnRead, request: TurnRead) {

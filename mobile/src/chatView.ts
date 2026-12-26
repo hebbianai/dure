@@ -53,10 +53,8 @@ import {
   CHAT_POLL_INTERVAL_MS,
   type ChatFallback,
   type ChatTranscript,
-  type CompletedTerminalTurn,
   type ChatWait,
   completedTurns,
-  confirmedTurn,
   promptAdmission,
   applyAnswerFrom,
   refreshMark,
@@ -104,8 +102,6 @@ import type { AgentPromptAnswer } from "./agentPromptCommands";
 export interface ChatViewOptions extends ChatWatchSources, ChatAnswerOptions {
   /** `chatQueue.queueKey` of this session. */
   readonly queueKey: string;
-  /** Work only observes what this open chat already read. */
-  readonly turn?: (key: string, turn: CompletedTerminalTurn | undefined) => void;
   /** The provider process the catalog named, until a transcript names one. */
   readonly terminalEpoch: string;
   readonly fetch: (after?: ConversationCursor) => Promise<ConversationTranscriptAnswer>;
@@ -611,14 +607,7 @@ export function createChatView(options: ChatViewOptions): ChatController {
     }
   }
 
-  let reported: CompletedTerminalTurn | undefined | null = null;
   function paint(rows = false): void {
-    if (options.turn) {
-      const current = queued || sent || returned || wait || fallback
-        ? undefined : confirmedTurn(transcript, runtime, options.terminalEpoch);
-      if (reported !== current) options.turn(key, current);
-      reported = current;
-    }
     if (rows) paintRows();
     paintOutgoing();
     paintStatus();

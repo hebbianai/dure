@@ -263,40 +263,8 @@ export function refreshMark(runtime: AgentRuntimeState | undefined): string | un
   return runtime ? `${runtime.turnCompletedCount}|${hostTurnRuns(runtime)}` : undefined;
 }
 
-/** The provider's final answer, identified without its text. */
-export interface CompletedTerminalTurn {
-  readonly provider: string;
-  readonly epoch: string;
-  readonly turns: number;
-}
-
-/** The Host and transcript arrive independently. Only an idle reading
- * of the very same revision can confirm the provider's result. */
-export function confirmedTurn(
-  transcript: ChatTranscript | undefined,
-  runtime: AgentRuntimeState | undefined,
-  epoch: string,
-): CompletedTerminalTurn | undefined {
-  const result = transcript?.completed;
-  if (result && result.epoch === epoch && runtime?.lifecycle === "running" &&
-    runtime.activity === "waiting" && runtime.attention === "none" && !runtime.heldPrompts &&
-    result.turns === completedTurns(runtime) && String(transcript.cursor?.runtime_revision) === runtime.revision)
-    return result;
-}
-
-/** Only a complete provider transcript can establish a normal result. */
-function finalTurn(answer: ConversationTranscriptAnswer): CompletedTerminalTurn | undefined {
-  const { cursor, provider, final_response: response } = answer;
-  if (!answer.history_complete || typeof response !== "string" || !response.trim() || !provider ||
-    cursor?.turn_open !== false || !cursor.conversation_id || cursor.conversation_id !== answer.conversation_id ||
-    !cursor.terminal_epoch || !Number.isSafeInteger(cursor.turn_completed_count) || cursor.turn_completed_count < 0 ||
-    answer.tools?.some((tool) => tool.state === "running")) return;
-  return { provider, epoch: cursor.terminal_epoch, turns: cursor.turn_completed_count };
-}
-
 /** What the chat currently shows. */
 export interface ChatTranscript {
-  readonly completed?: CompletedTerminalTurn;
   readonly entries: readonly ConversationEntry[];
   /** The tool calls between the entries, placed among them; absent when there are none. */
   readonly tools?: readonly ProviderToolCall[];
@@ -385,7 +353,6 @@ export function applyTranscriptAnswer(
         entries: answer.entries,
         tools: shownCalls(transcriptCalls(answer)),
         historyComplete: answer.history_complete,
-        completed: finalTurn(answer),
         ...(answer.cursor ? { cursor: answer.cursor } : {}),
         ...(answer.provider ? { provider: answer.provider } : {}),
         ...(answer.conversation_id ? { conversationId: answer.conversation_id } : {}),
@@ -412,7 +379,6 @@ export function applyTranscriptAnswer(
         kind: "show",
         transcript: {
           ...previous,
-          completed: undefined,
           entries,
           tools: shownCalls(calls),
           historyComplete: previous.historyComplete && entries.length === joined.length,
@@ -426,11 +392,6 @@ export function applyTranscriptAnswer(
         kind: "show",
         transcript: {
           ...(previous ?? { entries: [], historyComplete: false }),
-          // An unchanged count can survive a canceled turn.
-          ...(previous?.completed && (answer.cursor?.turn_open !== false ||
-            answer.cursor.runtime_revision !== previous.cursor?.runtime_revision ||
-            answer.cursor.turn_completed_count !== previous.completed.turns ||
-            !sameRead(previous.cursor, answer.cursor)) ? { completed: undefined } : {}),
           ...(answer.cursor ? { cursor: answer.cursor } : {}),
         },
         changed: previous === undefined,

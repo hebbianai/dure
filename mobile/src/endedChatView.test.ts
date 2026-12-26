@@ -148,13 +148,3 @@ describe("an ended agent's last conversation", () => {
     expect(readImage).toHaveBeenCalledWith("conversation-1", expect.objectContaining({ record: 512, index: 0 }));
   });
 });
-
-it("shares the recorded final response of a rested terminal without reading twice", async () => {
-  const turn = vi.fn();
-  const fetch = vi.fn(async () => ({ ...recorded, final_response: "Fixed" }));
-  open({ restingSinceMs: NOW - HOUR, turn, fetch });
-  controller?.setVisible(true);
-  await flush();
-  expect(turn).toHaveBeenCalledWith({ epoch: "terminal-1", turns: 0, provider: "claude" });
-  expect(fetch).toHaveBeenCalledTimes(1);
-});

@@ -21,7 +21,8 @@ const MAX_DEPTH = 64;
 const OPAQUE = Symbol("toml value");
 
 class Reader {
-  constructor(content) {
+  constructor(content, onString) {
+    this.onString = onString;
     this.content = content;
     this.at = content.startsWith("\ufeff") ? 1 : 0;
   }
@@ -118,7 +119,11 @@ class Reader {
   value(depth = 0) {
     if (depth > MAX_DEPTH) this.fail();
     const first = this.content[this.at];
-    if (first === '"' || first === "'") return this.string(true);
+    if (first === '"' || first === "'") {
+      const value = this.string(true);
+      this.onString?.(value);
+      return value;
+    }
     if (this.skip("[")) {
       const values = [];
       for (this.blank(); !this.skip("]"); this.blank()) {
@@ -145,6 +150,7 @@ class Reader {
 }
 
 /**
+ * onString visits string values (including inside inline tables and arrays), never keys.
  * The tables of `content` in order, each with the `path` its header names, the
  * lines from its header at `start` to the last statement in it at `end`, the
  * `header` line itself and its `statements`. What comes before the first header
@@ -155,8 +161,8 @@ class Reader {
  * table, as they can be about the next one. Throws when the document can't be
  * read, or sets a table or a key twice.
  */
-export function tomlStatements(content) {
-  const reader = new Reader(content);
+export function tomlStatements(content, onString) {
+  const reader = new Reader(content, onString);
   const tables = [{ path: [], start: 0, end: 0, header: { start: 0, end: 0 }, statements: [] }];
   const comments = [];
   const headers = new Set();

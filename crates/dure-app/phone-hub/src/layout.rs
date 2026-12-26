@@ -553,8 +553,9 @@ impl LayoutState {
 }
 
 /// The part of a row's presentation that holds with no screen to observe it:
-/// what the row is, where it sits and who manages it. What the screen
-/// observes live is dropped, so no row says "working" from memory and the
+/// what the row is, where it sits and who manages it. A message's time stays
+/// true without a screen. The phone checks it against the newest message.
+/// Live observations are dropped, so no row says "working" from memory and the
 /// phone offers no switch or setting that nobody can carry out. Every field
 /// is named, so a new one has to be put on one side.
 fn kept_presentation(presentation: &SessionPresentation) -> SessionPresentation {
@@ -573,6 +574,7 @@ fn kept_presentation(presentation: &SessionPresentation) -> SessionPresentation 
         agent_id,
         manager_agent_id,
         manager_session_id,
+        settled_at_ms,
         activity_at: _,
         display_state: _,
         detail: _,
@@ -611,6 +613,7 @@ fn kept_presentation(presentation: &SessionPresentation) -> SessionPresentation 
         agent_id,
         manager_agent_id,
         manager_session_id,
+        settled_at_ms,
         ..SessionPresentation::default()
     }
 }
@@ -690,6 +693,19 @@ mod tests {
         let named: RemoteHost =
             serde_json::from_value(serde_json::json!({ "id": "box-1", "name": "Box" })).unwrap();
         assert_eq!(named.ssh, None);
+    }
+
+    #[test]
+    fn the_settled_message_time_survives_the_screen_closing() {
+        let time = 1_700_000_000_123_u64;
+        let live = serde_json::from_value(serde_json::json!({
+            "settledAtMs": time, "displayState": "waiting", "activityAt": time + 1
+        }))
+        .unwrap();
+        assert_eq!(
+            serde_json::to_value(kept_presentation(&live)).unwrap(),
+            serde_json::json!({"settledAtMs": time})
+        );
     }
 
     /// What a hub keeps once its screen is gone: every seat where it was,

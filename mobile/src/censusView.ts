@@ -21,13 +21,14 @@ import { type PhoneUpdateActions, renderPhoneUpdateLine } from "./phoneUpdateVie
 import type { HomeAskAnswers } from "./homeAsk";
 import type { FolderCard } from "./homeFolderQuestion";
 import type { KeyAskCard } from "./homeKeyAsk";
+import type { AgentChatLastFailure } from "./agentChat";
 import type { ChatRequestAnswer } from "./agentChatPending";
 import type { AgentChatAnswer, AgentChatPending } from "./agentChatPendingWire";
 import type { ApprovalAnswer } from "./chat";
 import type { AgentApprovalChoice } from "@/lib/agents/approvalRequest";
 import type { RecentListRow, RecentSource } from "@/lib/team/recentConversations";
 import type { MenuAnchor } from "./sessionRowMenuPlacement";
-import type { HomeRow, NeedsYouCard } from "./homeProjection";
+import type { NeedsYouCard } from "./homeProjection";
 import { loadWorkFolds, saveWorkFold } from "./workFolds";
 import { namesOnSeveralComputers, projectWork, type WorkSearch, workItems } from "./workList";
 import {
@@ -79,6 +80,8 @@ export interface CensusModel {
   readonly approvalAnswers?: Readonly<Record<string, ApprovalAnswer>>;
   /** Pending requests read for waiting chat-owned agents, by `HomeRow.row.key`. */
   readonly chatPending?: Readonly<Record<string, readonly AgentChatPending[]>>;
+  /** What chat-owned agents in error stopped on, by `HomeRow.row.key`. */
+  readonly chatFailures?: Readonly<Record<string, AgentChatLastFailure | null>>;
   /** This phone's answers to chat-owned agent requests, by `needsYouKey`. */
   readonly chatAnswers?: Readonly<Record<string, ChatRequestAnswer>>;
   /** Home's answers to server keys, each under its card (`keyAskKey`). */
@@ -87,8 +90,6 @@ export interface CensusModel {
   readonly folderAnswers?: HomeAskAnswers;
   /** What each computer's agents said to the person (`personalInbox.ts`). */
   readonly said?: readonly RecentSource[];
-  /** Positive evidence for this session's latest turn, when available. */
-  readonly completed?: (view: HomeRow) => boolean;
   readonly notSent?: ReadonlySet<string>;
   /** A conversation the person just started with New (`homeListing.started`):
    * it leads the Work list's unpinned rows until another New is sent. */
