@@ -6,7 +6,9 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import { track } from "@/lib/ipc/telemetry";
-import { createReferenceAwareLocalStorage } from "@/lib/persistence/persistStorage";
+import { followDurableStore } from "@/lib/persistence/followDurableStore";
+import { rehydrateFromDurableStorage } from "@/lib/persistence/persistStorage";
+import { createHiddenPaneStorage } from "@/lib/workspace/pane/hiddenPaneStorage";
 
 /** 원래 자리 복원 힌트.
  *  - grid: 이웃 pane과 그 이웃 기준 방향 — 구 저장분/stacked-group 폴백용.
@@ -95,6 +97,9 @@ export function normalizeHiddenPanes(
 	return entries;
 }
 
+const STORAGE_KEY = "agent-ide-hidden-panes";
+const storage = createHiddenPaneStorage(normalizeHiddenPanes);
+
 export const useHiddenPanes = create<HiddenPanesStore>()(
 	persist(
 		(set) => ({
@@ -126,9 +131,9 @@ export const useHiddenPanes = create<HiddenPanesStore>()(
 				}),
 		}),
 		{
-			name: "agent-ide-hidden-panes",
+			name: STORAGE_KEY,
 			version: 1,
-			storage: createReferenceAwareLocalStorage(),
+			storage,
 			partialize: (state) => ({ hidden: state.hidden }),
 			merge: (persisted, current) => ({
 				...current,
@@ -139,6 +144,15 @@ export const useHiddenPanes = create<HiddenPanesStore>()(
 		},
 	),
 );
+
+/** Keeps this window's hidden agent panes in step with what the other windows
+ *  hide and bring back, until the returned function is called. */
+export const followHiddenPanesOfOtherWindows = (): (() => void) =>
+	followDurableStore(STORAGE_KEY, () =>
+		rehydrateFromDurableStorage(storage, STORAGE_KEY, () =>
+			useHiddenPanes.persist.rehydrate(),
+		),
+	).stop;
 
 export function markPaneHidden(
 	agentId: string,
