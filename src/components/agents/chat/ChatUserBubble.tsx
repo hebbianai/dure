@@ -46,8 +46,9 @@ export const readAgentMessageImage = (image: PresentedMessageImage) =>
 
 /** A person's message as its bubble shows it: a `dure send` header apart,
  * the rest with its images and any Work reply quote. A message Dure gave its
- * agent again inside its notice of a cut turn shows as it did at first: the
- * notice's words are the agent's. */
+ * agent again inside its notice of a cut turn shows as it did at first, and
+ * the messages of one notice as their words, in the order sent: the notice's
+ * words are the agent's. */
 export function presentBubble(
 	markdown: string,
 	images: readonly MessageImageV1[] | undefined,
