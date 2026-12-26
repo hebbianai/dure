@@ -2199,6 +2199,47 @@ async fn messages_an_agent_cant_take_yet_all_wait() {
     a_flood_waits_for_its_recipient(Remote::Flooding).await;
 }
 
+/// Messages for an agent that is starting wait together, and it is looked for
+/// again in the next pass: once it turns out not to be here, each is reported
+/// as not delivered, in order.
+#[tokio::test]
+async fn messages_for_a_starting_agent_wait_until_it_is_known() {
+    use super::client_link_delivery_tests::{consented, namesake};
+    let (_root, mut state, _deliverer, _context, _consent) = consented("any").await;
+    make_fixture_mutation_authority(&mut state);
+    let starting = namesake(&state, "chat-coordinator").await;
+    let log = Arc::new(Mutex::new(RemoteLog::default()));
+    state.client_links = Arc::new(crate::client_link::Links::new(
+        FAST,
+        crate::client_link::Rates::STANDARD,
+    ));
+    state.remote_outboxes = Arc::new(FakeRemotes {
+        remote: Remote::Flooding,
+        log: Arc::clone(&log),
+    });
+    let state = Arc::new(state);
+    let launch = state.agent_operations.acquire(&starting).await;
+    let keeper = tokio::spawn(crate::client_link::keep_links(Arc::clone(&state)));
+    holds_entries(&state, 23).await;
+    let link = state.client_links.state("remote-a").unwrap();
+    let waiting = serde_json::to_value(&link.waiting).unwrap();
+    assert_eq!(waiting[0]["name"], "chat-coordinator", "{waiting}");
+    assert_eq!(waiting[0]["count"], 23, "{waiting}");
+    assert_eq!(waiting.as_array().map(Vec::len), Some(1), "{waiting}");
+    assert_eq!(log.lock().unwrap().settled, vec![]);
+    drop(launch);
+    clock_advances(Duration::from_secs(40)).await;
+    eventually(async || log.lock().unwrap().settled.len() == 23)
+        .await
+        .unwrap();
+    keeper.abort();
+    let refused = |n: u64| (carried(n), dure_app::ClientOutboxOutcomeV1::NotDelivered);
+    assert_eq!(
+        log.lock().unwrap().settled,
+        (1..=23).map(refused).collect::<Vec<_>>()
+    );
+}
+
 /// 40 messages at once for one agent all reach its inbox, in order, at the
 /// pace its budget allows, and a message for another agent, sent after them,
 /// doesn't wait for the last of them.
@@ -2298,6 +2339,20 @@ async fn a_flood_waits_for_its_recipient(remote: Remote) {
     clock_advances(Duration::from_secs(20)).await;
     held_entries_decided_again(&log, 23).await;
     assert_eq!(state.client_links.state("remote-a").unwrap().held, 21);
+    // This computer's own consents say for whom, and since when.
+    let consents = link_request(
+        &state,
+        "client_link.consents",
+        json!({ "schemaVersion": 1 }),
+    )
+    .await
+    .unwrap();
+    let waiting = &consents["consents"][0]["link"]["waiting"];
+    assert_eq!(waiting.as_array().map(Vec::len), Some(1), "{waiting}");
+    assert_eq!(waiting[0]["agentId"], json!(chat.binding.agent_id));
+    assert!(waiting[0]["name"].is_string(), "{waiting}");
+    assert_eq!(waiting[0]["count"], 21);
+    assert!(waiting[0]["oldestSentAtMs"].is_i64(), "{waiting}");
     let delivered = |n: u64| (carried(n), dure_app::ClientOutboxOutcomeV1::Delivered);
     assert_eq!(
         log.lock().unwrap().settled,

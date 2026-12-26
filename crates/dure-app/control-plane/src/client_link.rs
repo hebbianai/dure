@@ -812,27 +812,26 @@ pub(crate) async fn invoke(
                     json!({ "relay": relay, "holds": holds })
                 })
                 .collect::<Vec<_>>();
-            let consents = set
-                .consents
-                .into_iter()
-                .map(|consent| {
-                    let lapsed = lapse(state, key.as_ref(), &consent);
-                    let link = state.client_links.state(&consent.profile_id);
-                    let mut entry = json!({
-                        "consent": consent,
-                        "holds": lapsed.is_none(),
-                        "link": link,
-                    });
-                    match lapsed {
-                        Some(lapsed) => entry["lapsed"] = json!(lapsed),
-                        None => {
-                            entry["alsoFor"] =
-                                json!(reach::also_for(&state.home, &consent.profile_id));
-                        }
+            let mut consents = Vec::with_capacity(set.consents.len());
+            for consent in set.consents {
+                let lapsed = lapse(state, key.as_ref(), &consent);
+                let mut link = state.client_links.state(&consent.profile_id);
+                if let Some(link) = &mut link {
+                    name_waiting(state, &mut link.waiting).await;
+                }
+                let mut entry = json!({
+                    "consent": consent,
+                    "holds": lapsed.is_none(),
+                    "link": link,
+                });
+                match lapsed {
+                    Some(lapsed) => entry["lapsed"] = json!(lapsed),
+                    None => {
+                        entry["alsoFor"] = json!(reach::also_for(&state.home, &consent.profile_id));
                     }
-                    entry
-                })
-                .collect::<Vec<_>>();
+                }
+                consents.push(entry);
+            }
             Ok(json!({
                 "schemaVersion": CLIENT_LINK_SCHEMA_VERSION_V1,
                 "asks": state.consent_asking.name(),
@@ -849,6 +848,18 @@ pub(crate) async fn invoke(
             }))
         }
         _ => Err("backend_operation_unsupported".into()),
+    }
+}
+
+/// Names the agents here that a link holds messages for, as this computer
+/// knows them. One it can't read now keeps its Agent ID alone.
+async fn name_waiting(state: &ServiceState, waiting: &mut [link::WaitingFor]) {
+    for agent in waiting {
+        if let (None, Some(agent_id)) = (&agent.on, &agent.agent_id)
+            && let Ok(Some(record)) = dure_app::DomainStore::agent(&*state.store, agent_id).await
+        {
+            agent.name = Some(record.display_name);
+        }
     }
 }
 

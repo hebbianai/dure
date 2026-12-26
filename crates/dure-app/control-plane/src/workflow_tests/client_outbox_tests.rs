@@ -87,6 +87,46 @@ async fn a_message_is_left_read_and_settled() {
     assert_eq!(sent["state"], "queued");
     assert_eq!(sent["clientId"], COMPUTER);
     let entry_id = sent["entryId"].as_str().unwrap().to_owned();
+    // What waits for that agent is counted here, this one included.
+    assert_eq!(
+        sent["waiting"],
+        json!({ "count": 1, "oldestCreatedAtMs": sent["createdAtMs"] })
+    );
+    let next = outbox_request(
+        &state,
+        "client_outbox.send",
+        send_body(json!({ "agentId": "agent-work" }), "and merged"),
+    )
+    .await
+    .unwrap();
+    let both = json!({ "count": 2, "oldestCreatedAtMs": sent["createdAtMs"] });
+    assert_eq!(next["waiting"], both);
+    let status = outbox_request(
+        &state,
+        "client_outbox.status",
+        json!({ "schemaVersion": 1, "entryId": entry_id }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        (&status["state"], &status["waiting"]),
+        (&json!("queued"), &both)
+    );
+    // Its beginning, as text shows it, names it for the agent that sent it.
+    known_agent(&state, "agent-other", "project-one").await;
+    let by_beginning = async |agent: &str| {
+        let body = json!({
+            "schemaVersion": 1,
+            "entryId": &entry_id[..31],
+            "sender": { "agentId": agent }
+        });
+        outbox_request(&state, "client_outbox.status", body).await
+    };
+    assert_eq!(by_beginning("agent-work").await.unwrap(), status);
+    assert_eq!(
+        refused(by_beginning("agent-other").await),
+        "client_outbox_entry_not_found"
+    );
 
     let page = outbox_request(&state, "client_outbox.read", read_body(0))
         .await
@@ -124,6 +164,7 @@ async fn a_message_is_left_read_and_settled() {
     .await
     .unwrap();
     assert_eq!(status["state"], "delivered");
+    assert_eq!(status.get("waiting"), None);
     let clients = outbox_request(
         &state,
         "client_outbox.clients",
@@ -132,6 +173,45 @@ async fn a_message_is_left_read_and_settled() {
     .await
     .unwrap();
     assert_eq!(clients["clients"][0]["clientId"], COMPUTER);
+}
+
+/// A send past a bound says which one, how many wait there and since when, and
+/// when that computer last read this backend.
+#[tokio::test]
+async fn a_full_outbox_says_what_fills_it() {
+    let (_root, state, _, _) = fixture(Vec::new()).await;
+    known_agent(&state, "agent-work", "project-one").await;
+    outbox_request(&state, "client_outbox.read", read_body(0))
+        .await
+        .unwrap();
+    let send = async || {
+        let body = send_body(json!({ "agentId": "agent-work" }), "hi");
+        outbox_request(&state, "client_outbox.send", body).await
+    };
+    let first = send().await.unwrap();
+    for _ in 1..dure_app::CLIENT_OUTBOX_MAX_QUEUED_PER_RECIPIENT_V1 {
+        send().await.unwrap();
+    }
+    let error = backend_error_body(send().await.unwrap_err());
+    assert_eq!(error["code"], "client_outbox_full");
+    let full = &error["details"]["outboxFull"];
+    assert_eq!(full["limit"], "recipient");
+    assert_eq!(
+        full["count"],
+        dure_app::CLIENT_OUTBOX_MAX_QUEUED_PER_RECIPIENT_V1
+    );
+    assert_eq!(full["oldestCreatedAtMs"], first["createdAtMs"]);
+    let clients = outbox_request(
+        &state,
+        "client_outbox.clients",
+        json!({ "schemaVersion": 1 }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        full["computerLastReadAtMs"],
+        clients["clients"][0]["lastSeenAtMs"]
+    );
 }
 
 /// Only an agent this backend has can leave a message, and the request
