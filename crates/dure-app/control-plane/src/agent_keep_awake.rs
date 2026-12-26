@@ -28,11 +28,11 @@ struct SetBodyV1 {
 }
 
 fn request_invalid() -> BackendDispatchError {
-    BackendDispatchError::terminal("agent_keep_awake_request_invalid")
+    BackendDispatchError::terminal("agent_runtime_hibernate_request_invalid")
 }
 
 fn unavailable() -> BackendDispatchError {
-    BackendDispatchError::from("agent_keep_awake_unavailable")
+    BackendDispatchError::from("agent_runtime_store_failed")
 }
 
 fn answer(agent_id: &AgentIdV1, keep_awake: bool) -> serde_json::Value {

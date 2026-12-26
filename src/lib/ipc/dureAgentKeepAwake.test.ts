@@ -21,7 +21,7 @@ it("reads and sets one agent's choice, and takes no answer about another", async
 		operation: "agent_runtime.keep_awake.set",
 		body: { schemaVersion: 1, agentId: "a", keepAwake: true },
 	});
-	await expect(client.get("b")).rejects.toMatchObject({ code: "agent_keep_awake_response_invalid" });
+	await expect(client.get("b")).rejects.toMatchObject({ code: "agent_runtime_transition_response_invalid" });
 	invoke.mockResolvedValue(answer({ agentId: "a" }));
-	await expect(client.get("a")).rejects.toMatchObject({ code: "agent_keep_awake_response_invalid" });
+	await expect(client.get("a")).rejects.toMatchObject({ code: "agent_runtime_transition_response_invalid" });
 });

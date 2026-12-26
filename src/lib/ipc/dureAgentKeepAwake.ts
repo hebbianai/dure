@@ -12,7 +12,7 @@ export function createAgentKeepAwakeClient(profileId: string, invokeCommand?: Du
 	const request = createDureBackendRequester({
 		profileId,
 		invokeCommand,
-		invalidResponseCode: "agent_keep_awake_response_invalid",
+		invalidResponseCode: "agent_runtime_transition_response_invalid",
 		invalidResponseMessage: "ipc.dureRun.invalidResponse",
 		backendChangedCode: "agent_keep_awake_backend_changed",
 		backendChangedMessage: "ipc.dureBackend.generationChanged",
@@ -22,7 +22,7 @@ export function createAgentKeepAwakeClient(profileId: string, invokeCommand?: Du
 	const ask = async (operation: "agent_runtime.keep_awake.get" | "agent_runtime.keep_awake.set", agentId: string, choice: object, route: Parameters<typeof request>[2]): Promise<AgentKeepAwake> => {
 		const { result, routeAuthority } = await request(operation, { schemaVersion: 1, agentId, ...choice }, route);
 		if (result.agentId !== agentId || typeof result.keepAwake !== "boolean") {
-			throw new DureBackendRequestError("agent_keep_awake_response_invalid", "ipc.dureRun.invalidResponse", { kind: "contract" });
+			throw new DureBackendRequestError("agent_runtime_transition_response_invalid", "ipc.dureRun.invalidResponse", { kind: "contract" });
 		}
 		return { keepAwake: result.keepAwake, routeAuthority };
 	};
