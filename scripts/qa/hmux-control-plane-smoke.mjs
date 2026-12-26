@@ -102,8 +102,10 @@ function runAll() {
   });
   native.DURE_QA_CONTROL_PLANE_TEST_BINARY = builtPrograms(printed([...testCommand, "--no-run", "--message-format=json"]))
     .find((built) => built.target.name === "dure_control_plane").executable;
-  const listed = listedTests(printed([...testCommand, "--", "--ignored", "--list", "--format", "terse"]));
-  const selected = selectOnDemandTests(listed);
+  const list = ["--ignored", "--list", "--format", "terse"];
+  const listed = listedTests(printed([...testCommand, "--", ...list]));
+  const controlPlane = listedTests(printed([native.DURE_QA_CONTROL_PLANE_TEST_BINARY, ...list]));
+  const selected = selectOnDemandTests(listed, controlPlane);
   console.log(`on-demand backend tests: ${selected.length} of ${listed.length}`);
   const failed = [];
   for (const tests of [

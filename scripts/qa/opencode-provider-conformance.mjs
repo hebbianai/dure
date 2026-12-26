@@ -87,10 +87,14 @@ try {
   // The npm package `opencode-ai` only starts this one, the program itself.
   const native = `opencode-${process.platform}-${process.arch}`;
   const opencode = await providerProgram("DURE_QA_OPENCODE_BIN", { release: `${native}@${VERSION}`, program: `${native}/bin/opencode`, root });
+  // The model list is read from the `opencode` on PATH, whatever the file's own name.
+  const programs = path.join(root, "bin");
+  fs.mkdirSync(programs, { mode: 0o700 });
+  fs.symlinkSync(opencode, path.join(programs, "opencode"));
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   const model = { name: "Fixture model", reasoning: true, variants: { low: { reasoningEffort: "low" }, high: { reasoningEffort: "high" } }, limit: { context: 8192, output: 1024 } };
   const env = {
-    HOME: home, PATH: `${path.dirname(opencode)}:/usr/bin:/bin:/usr/sbin:/sbin`, TMPDIR: root, LANG: "en_US.UTF-8",
+    HOME: home, PATH: `${programs}:/usr/bin:/bin:/usr/sbin:/sbin`, TMPDIR: root, LANG: "en_US.UTF-8",
     XDG_CONFIG_HOME: path.join(home, ".config"), XDG_DATA_HOME: path.join(home, ".local/share"), XDG_CACHE_HOME: path.join(home, ".cache"), XDG_STATE_HOME: path.join(home, ".local/state"),
     DURE_HOME: path.join(home, "dure"), HMUX_DISCOVERY_ROOT: path.join(root, "discovery"),
     OPENCODE_DISABLE_AUTOUPDATE: "1", OPENCODE_DISABLE_DEFAULT_PLUGINS: "1", OPENCODE_DISABLE_PROJECT_CONFIG: "1",
@@ -102,12 +106,11 @@ try {
     DURE_QA_OPENCODE_BIN: opencode, DURE_QA_CONTROL_PLANE_BIN: controlPlane, DURE_QA_HMUX_RUNTIME: hmuxRuntime, DURE_QA_OPENCODE_RUNTIME_ROOT: root,
   };
   assert.equal((await run(opencode, ["--version"], { env })).trim(), VERSION, "qualify and update the pinned provider contract before changing this version");
-  process.stdout.write(await run(test, ["--ignored", "--nocapture", "--test-threads=1", "live_opencode"], { env }));
+  process.stdout.write(await run(test, ["--ignored", "--nocapture", "--test-threads=1", "live_opencode_"], { env }));
   const actual = observations.filter((entry) => entry.mainTurn);
-  for (const [modelId, effort] of [["fixture-model", "low"], ["fixture-alternate", "low"], ["fixture-alternate", "high"]]) {
-    assert(actual.some((entry) => entry.model === modelId && entry.effort === effort), `missing actual LLM request for ${modelId}/${effort}`);
-  }
-  assert.equal(actual.filter((entry) => entry.needsPermission).length, 4);
+  // Only Chat asks for the permission, after each switch of its settings and once offline.
+  assert.deepEqual(actual.filter((entry) => entry.needsPermission).map((entry) => `${entry.model}/${entry.effort}`),
+    ["fixture-model/low", "fixture-alternate/low", "fixture-alternate/high", "fixture-alternate/high"], "each Chat turn uses the settings it was switched to");
   assert.equal(actual.filter((entry) => entry.largeRead).length, 2, "OpenCode reads the large PDF once in the Terminal and once in Chat");
   assert.deepEqual(actual.map((entry) => entry.refused).filter(Boolean), [401, 503, 400], "OpenCode asks again only for a request it retries");
   const evidence = process.env.DURE_QA_OPENCODE_EVIDENCE ?? `/tmp/dure-opencode-conformance-${process.pid}.json`;

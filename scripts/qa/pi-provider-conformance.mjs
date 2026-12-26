@@ -78,7 +78,7 @@ try {
     DURE_QA_CONTROL_PLANE_BIN: controlPlane, DURE_QA_HMUX_RUNTIME: hmux, DURE_QA_PI_FIXTURE_URL: url,
   };
   assert.equal((await run(pi, ["--version"], { env })).trim(), VERSION, "qualify the exact public Pi protocol before changing its pin");
-  process.stdout.write(await run(test, ["--ignored", "--nocapture", "--test-threads=1", "live_pi"], { env }));
+  process.stdout.write(await run(test, ["--ignored", "--nocapture", "--test-threads=1", "live_pi_"], { env }));
   for (const [model, effort] of [["model-a", "high"], ["model-b", "high"], ["model-b", "low"]]) {
     assert(observations.some((entry) => entry.model === model && entry.effort === effort));
   }
