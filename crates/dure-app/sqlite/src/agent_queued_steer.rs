@@ -22,42 +22,76 @@ use crate::agent_timeline::{
 };
 use crate::error::{corrupt_identifier, map_sqlx, serialization};
 
-pub(crate) const NEXT_INPUT: &str = "SELECT queued.record_json FROM agent_queued_turns AS queued \
-    WHERE queued.interaction_session_id = ?1 AND queued.state = 'queued' \
-      AND NOT EXISTS (SELECT 1 FROM agent_turn_effects AS failed \
-        WHERE failed.interaction_session_id = queued.interaction_session_id \
-          AND failed.client_message_id = substr(queued.client_message_id, 1, length(queued.client_message_id) - 7) \
-          AND substr(queued.client_message_id, -7) = '-queued' AND failed.state = 'failed') \
-    ORDER BY queued.queued_sequence LIMIT 1";
+/// The oldest input that waits and can join a running turn, of those `$only`
+/// keeps. A steer its provider refused waits under its second ID for a new
+/// turn instead, and is left out.
+macro_rules! next_input {
+    ($only:literal) => {
+        concat!(
+            "SELECT queued.record_json FROM agent_queued_turns AS queued \
+             WHERE queued.interaction_session_id = ?1 AND queued.state = 'queued' ",
+            $only,
+            " AND NOT EXISTS (SELECT 1 FROM agent_turn_effects AS failed \
+                WHERE failed.interaction_session_id = queued.interaction_session_id \
+                  AND failed.client_message_id = substr(queued.client_message_id, 1, length(queued.client_message_id) - 7) \
+                  AND substr(queued.client_message_id, -7) = '-queued' AND failed.state = 'failed') \
+             ORDER BY queued.queued_sequence LIMIT 1"
+        )
+    };
+}
 
-/// When the active turn already carries a person input, only queued person
-/// inputs may steer into it; queued non-person background inputs wait for
-/// the next turn.
-pub(crate) const NEXT_PERSON_INPUT: &str = "SELECT queued.record_json FROM agent_queued_turns AS queued \
-    WHERE queued.interaction_session_id = ?1 AND queued.state = 'queued' \
-      AND EXISTS (SELECT 1 FROM agent_person_inputs AS person \
-        WHERE person.interaction_session_id = queued.interaction_session_id \
-          AND person.client_message_id = queued.client_message_id) \
-      AND NOT EXISTS (SELECT 1 FROM agent_turn_effects AS failed \
-        WHERE failed.interaction_session_id = queued.interaction_session_id \
-          AND failed.client_message_id = substr(queued.client_message_id, 1, length(queued.client_message_id) - 7) \
-          AND substr(queued.client_message_id, -7) = '-queued' AND failed.state = 'failed') \
-    ORDER BY queued.queued_sequence LIMIT 1";
+/// Which waiting input is looked for.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Waiting {
+    Any,
+    /// The person's own.
+    Person,
+    /// What a client sent to the agent, such as a `dure send`
+    /// ([`crate::agent_sent_inputs`]).
+    Sent,
+}
+
+impl Waiting {
+    pub(crate) const fn next(self) -> &'static str {
+        match self {
+            Self::Any => next_input!(""),
+            Self::Person => next_input!(
+                "AND EXISTS (SELECT 1 FROM agent_person_inputs AS person \
+                 WHERE person.interaction_session_id = queued.interaction_session_id \
+                   AND person.client_message_id = queued.client_message_id)"
+            ),
+            Self::Sent => next_input!(
+                "AND EXISTS (SELECT 1 FROM agent_sent_inputs AS sent \
+                 WHERE sent.interaction_session_id = queued.interaction_session_id \
+                   AND sent.client_message_id = queued.client_message_id)"
+            ),
+        }
+    }
+}
 
 pub(crate) async fn next_on(
     connection: &mut SqliteConnection,
     session: &AgentInteractionSessionIdV1,
-    person_only: bool,
+    waiting: Waiting,
 ) -> Result<Option<String>, DomainStoreErrorV1> {
-    sqlx::query_scalar(if person_only {
-        NEXT_PERSON_INPUT
-    } else {
-        NEXT_INPUT
-    })
-    .bind(session.as_str())
-    .fetch_optional(connection)
-    .await
-    .map_err(|error| map_sqlx("prepare_queued_steer", error))
+    sqlx::query_scalar(waiting.next())
+        .bind(session.as_str())
+        .fetch_optional(connection)
+        .await
+        .map_err(|error| map_sqlx("prepare_queued_steer", error))
+}
+
+/// The input that next joins a running turn that carries the person's
+/// message: the person's own, then what was sent to the agent. The backend's
+/// own deliveries wait for the next turn (#3568).
+pub(crate) async fn next_for_person_turn_on(
+    connection: &mut SqliteConnection,
+    session: &AgentInteractionSessionIdV1,
+) -> Result<Option<String>, DomainStoreErrorV1> {
+    match next_on(connection, session, Waiting::Person).await? {
+        Some(source) => Ok(Some(source)),
+        None => next_on(connection, session, Waiting::Sent).await,
+    }
 }
 
 pub(crate) async fn prepare(
@@ -83,7 +117,11 @@ pub(crate) async fn prepare(
             .await?;
     // A refused steer's second ID waits for a new turn instead of retrying
     // the same provider endlessly. Each claim takes at most one input.
-    let source = next_on(&mut tx, session, person_turn).await?;
+    let source = if person_turn {
+        next_for_person_turn_on(&mut tx, session).await?
+    } else {
+        next_on(&mut tx, session, Waiting::Any).await?
+    };
     let Some(source) = source else {
         return Ok(None);
     };

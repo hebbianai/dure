@@ -794,7 +794,11 @@ async fn queued_work_still_starts_an_ended_chat_on_the_recovered_account() {
     };
     state
         .agent_conversations
-        .queue_input(&message, None, Some(dure_app::AgentInputOriginV1::Person))
+        .queue_input(
+            &message,
+            dure_app::AgentQueuedInputRouteV1::Backend(None),
+            Some(dure_app::AgentInputOriginV1::Person),
+        )
         .await
         .unwrap();
     for _ in 0..3 {
@@ -1246,7 +1250,11 @@ async fn a_message_the_person_sent_before_the_switch_runs_instead_of_its_notice(
     };
     state
         .agent_conversations
-        .queue_input(&message, None, Some(dure_app::AgentInputOriginV1::Person))
+        .queue_input(
+            &message,
+            dure_app::AgentQueuedInputRouteV1::Backend(None),
+            Some(dure_app::AgentInputOriginV1::Person),
+        )
         .await
         .unwrap();
     let receipt = switch_to_first_account(&state, &agent_id, "a-person-switches").await;

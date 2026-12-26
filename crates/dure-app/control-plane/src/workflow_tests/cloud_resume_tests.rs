@@ -70,7 +70,7 @@ async fn resume(running: bool) {
                     requested_at_ms: now_ms().unwrap(),
                 },
                 None,
-                None,
+                dure_app::AgentQueuedInputRouteV1::Sent,
             )
             .await
             .unwrap();

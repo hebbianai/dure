@@ -22,6 +22,7 @@ const mocks = vi.hoisted(() => ({
     projects: [{ id: "project-a", name: "Workspace" }],
     sessionAgentRuntimeState: {} as Record<string, unknown>,
     sessionAgent: {} as Record<string, string | null>,
+    sshHosts: [] as unknown[],
     structuredAgentRuntimeTiers: {} as Record<string, Record<string, unknown>>,
   },
 }));
@@ -86,7 +87,9 @@ import {
 } from "@/lib/agents/agentAttentionNotifier";
 import type { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { agentRecoveryBackendProfileId } from "@/lib/agents/agentRecoveryWaitRuntime";
+import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
 import { managedAgentFixture } from "@/test/agentFixtures";
+import { testDureBackendProfile } from "@/test/dureBackendRouteFixtures";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import { windowChatViews } from "@/lib/team/chatViews";
 
@@ -188,12 +191,32 @@ describe("phone push delivery", () => {
         sessionId: "session-b",
         runtimeBinding: { ...binding, sessionId: "managed_b" },
       },
+      // A Chat agent of no project here is where its backend is.
+      {
+        id: "agent-c",
+        name: "Codex",
+        projectId: "agent-c",
+        sessionId: "session-c",
+        interactionProfile: { kind: "structured_protocol", backendProfileId: "build" },
+      },
     ];
+    const remote = { host: "build.example.test", port: 22, user: "dure" };
+    mocks.storeState.sshHosts = [{ id: "ssh:build-box", ...remote }];
+    useBackendCompatibilityStore.setState({
+      profiles: [
+        testDureBackendProfile("build", "ssh", {
+          target: { source: "ssh", hostId: "build", appHostId: "ssh:build-box", remote },
+        }),
+      ],
+    });
     notifyAgentEvent("agent-a", "approval", "Approval", { eventId: "event-a" });
     notifyAgentEvent("agent-b", "approval", "Approval", { eventId: "event-b" });
+    notifyAgentEvent("agent-c", "approval", "Approval", { eventId: "event-c" });
+    useBackendCompatibilityStore.setState({ profiles: [] });
     expect(mocks.pushAgentNotification.mock.calls.map(([, , onHost]) => onHost)).toEqual([
       { boxId: "ssh:build-box", profileId: "build" },
       undefined,
+      { boxId: "ssh:build-box", profileId: "build" },
     ]);
   });
 

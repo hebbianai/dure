@@ -4746,6 +4746,7 @@ async fn dispatch_authorized(
         | "agent_runtime.projection.inspect"
         | "agent_runtime.conversation_account.inspect"
         | "agent_runtime.native_session.resolve.v1"
+        | agent_runtime_session_lookup::LIST_OPERATION
         | agent_runtime_conversation_lookup::OPERATION
         | agent_runtime_stake::OPERATION
         | "agent_runtime.native.read"

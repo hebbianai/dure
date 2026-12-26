@@ -91,6 +91,14 @@ function row(key: string, unread: number, extra: Partial<DirectConversation> = {
 	};
 }
 
+it("shows the logo of an agent this app doesn't list once its backend names its provider (#3622)", () => {
+	const party = { principal: "agent", kind: "agent", agentId: "told", name: "told" } as const;
+	listed.rows = [row("told", 0, { with: [{ ...party, provider: "claude" }] }), row("untold", 0), agentRow("own", 0, "waiting")];
+	render(<WorkConversationList />);
+	const logo = (key: string) => named(key).querySelector<HTMLElement>("[data-provider]")?.dataset.provider;
+	expect([logo("told"), logo("own"), logo("untold")]).toEqual(["claude", "claude", undefined]);
+});
+
 describe("the account on a Work row (#3901)", () => {
 	/** The agent's row on the login registered under its folder's name, which
 	 * this computer's account "Work" uses. */
