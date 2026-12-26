@@ -252,6 +252,19 @@ fn try_probe_local_session_exact_until(
         .map(|observation| observation.status)
 }
 
+#[cfg(all(any(unix, windows), feature = "local-runtime"))]
+fn recorded_host_process_is_absent(descriptor: &SessionDescriptor) -> bool {
+    matches!(
+        crate::probe_local_process_generation(&descriptor.host_process),
+        Ok(crate::LocalProcessGenerationStatus::Absent)
+    )
+}
+
+#[cfg(not(all(any(unix, windows), feature = "local-runtime")))]
+fn recorded_host_process_is_absent(_descriptor: &SessionDescriptor) -> bool {
+    false
+}
+
 fn try_probe_local_session_observation_until(
     catalog: &LocalSessionCatalog,
     descriptor: &SessionDescriptor,
@@ -268,10 +281,7 @@ fn try_probe_local_session_observation_until(
     // provably absent, verify the current manifest once instead of dialing a
     // dead socket. Unprovable/synthetic descriptors return Err and fall through
     // fail-closed.
-    if matches!(
-        crate::probe_local_process_generation(&descriptor.host_process),
-        Ok(crate::LocalProcessGenerationStatus::Absent)
-    ) {
+    if recorded_host_process_is_absent(descriptor) {
         match catalog.find(&selector) {
             Ok(current) if !descriptor.same_generation(&current) => {
                 return Ok(SessionProbeStatus::GenerationChanged.into());
