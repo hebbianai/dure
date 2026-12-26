@@ -943,7 +943,10 @@ before anything is saved.
 
 An agent started by a schedule hibernates after 30 minutes of confirmed idle,
 keeping its conversation for `dure runtime wake`. `dure ls` and `dure runs list`
-show it as `resting`, and for how long. A `dure send` wakes a hibernated
+show it as `resting`, and for how long; in `--json`, `resting.sinceMs` on a
+`dure ls` row, and `liveness: "resting"` with `restingSinceMs` on a Run, which
+read `exited` before. The `state` of a candidate in an ambiguous-name refusal
+reads `resting` too, where it read `dormant`. A `dure send` wakes a hibernated
 terminal agent, and a hibernated chat-runtime agent it reaches through its backend,
 as where no app runs. While the account of a hibernated terminal agent is at its
 usage limit, `dure send` sends nothing and says until when; a mention or a child's
