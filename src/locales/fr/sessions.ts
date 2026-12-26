@@ -80,10 +80,10 @@ export const sessions: Record<string, string> = {
 	"sessions.identity.timeout": "L'identité de la conversation n'a pas pu être confirmée à temps — envoyez un autre message, puis réessayez",
 	"sessions.identity.unknownCode": "Impossible de confirmer l'identité de la conversation ({code})",
 	"sessions.launch.projectMoveUnsupported": "Cette conversation est déjà associée à un autre dossier de travail. Dure ne peut pas encore la déplacer vers un autre projet. Ouvrez son agent existant pour continuer ou démarrez une nouvelle conversation dans le projet cible.",
-	"sessions.launch.ownershipUnavailable": "La génération active actuelle de cette conversation n’a pas pu être vérifiée ; aucun volet n’a donc été créé. La session et le dossier de travail restent inchangés. Actualisez les sessions récentes et réessayez. Motif : {reason}",
+	"sessions.launch.ownershipUnavailable": "Dure n’a pas pu confirmer quelle session tient actuellement cette conversation ; elle n’a donc pas été ouverte. Rien n’a changé. Réessayez. Motif : {reason}",
 	"sessions.launch.presentedInBackground":
 		"La conversation a démarré, mais son volet n’a pas pu s’ouvrir. L’agent reste disponible dans Agents non ouverts.",
-	"sessions.launch.recoveryRefused": "La récupération sûre a été refusée ; aucun nouveau volet n’a donc été créé. La session d’origine reste inchangée. Actualisez les sessions récentes et réessayez, ou consultez les diagnostics dans Récupération de session. Motif : {reason}",
+	"sessions.launch.recoveryRefused": "La récupération sûre a été refusée ; rien de nouveau n’a donc été ouvert. La session d’origine reste inchangée. Réessayez, ou consultez les diagnostics dans Récupération de session. Motif : {reason}",
 	"sessions.list.searchEmpty": "Aucune session de travail ne correspond à la recherche",
 	"sessions.list.searchPlaceholder": "Rechercher par nom, ID ou dossier de session",
 	"sessions.placement.desktopNewPane": "{desktop} · nouveau volet",

@@ -57,10 +57,20 @@ import {
 	type MountedPaneWindow,
 	parseMountedPaneWindow,
 } from "./mountedPaneWindow";
+import { type OpenWindows, tauriOpenWindows } from "./openWindows";
 
 const COMMAND_EVENT = "dure://agent-session/source-command";
 const RESULT_EVENT = "dure://agent-session/source-command-result";
 const COMMAND_TIMEOUT_MS = 120_000;
+
+/** The window a command went to is not open, or closed before it answered.
+ * Nothing there will answer, and what that window held in memory went with
+ * it. */
+export class AgentSessionWindowClosedError extends Error {
+	constructor() {
+		super("the window this command was sent to is closed");
+	}
+}
 
 type AgentSessionCredentialCommand =
 	| {
@@ -193,6 +203,8 @@ type ResultPayload =
 
 export interface AgentSessionWindowCommandBackend {
 	currentWindowLabel(): string;
+	/** The app's windows, to learn that the one a command went to has closed. */
+	openWindows(): Pick<OpenWindows, "labels" | "listenChanged">;
 	listenCommand(listener: (payload: unknown) => void): Promise<() => void>;
 	listenResult(listener: (payload: unknown) => void): Promise<() => void>;
 	emitCommand(
@@ -204,6 +216,7 @@ export interface AgentSessionWindowCommandBackend {
 
 const backend: AgentSessionWindowCommandBackend = {
 	currentWindowLabel: () => getCurrentWebviewWindow().label,
+	openWindows: tauriOpenWindows,
 	listenCommand: (listener) =>
 		listenWhenReady<unknown>(
 			COMMAND_EVENT,
@@ -426,6 +439,7 @@ function requestAgentSessionWindowCommand(
 	const expiresAtMs = now() + COMMAND_TIMEOUT_MS;
 	let disposed = false;
 	let stop: (() => void) | undefined;
+	let stopWindows: (() => void) | undefined;
 	let timer: ReturnType<typeof setTimeout> | undefined;
 
 	return new Promise<AgentSessionWindowCommandResult>((resolve, reject) => {
@@ -434,8 +448,30 @@ function requestAgentSessionWindowCommand(
 			disposed = true;
 			if (timer) clearTimeout(timer);
 			stop?.();
+			stopWindows?.();
 			settle();
 		};
+		// A window that is not open answers nothing. The request ends when that
+		// is seen, as it starts or as the window closes, instead of after its two
+		// minutes (#3635). A list of windows that cannot be read says nothing,
+		// and the request waits as it did.
+		const windows = transport.openWindows();
+		const endIfClosed = async () => {
+			const labels = await windows.labels().catch(() => undefined);
+			if (labels && !labels.includes(request.sourceWindowLabel))
+				finish(() => reject(new AgentSessionWindowClosedError()));
+		};
+		void windows
+			.listenChanged(() => void endIfClosed())
+			.then(
+				(stopListening) => {
+					if (disposed) stopListening();
+					else stopWindows = stopListening;
+				},
+				() => undefined,
+			)
+			// A window that closed while this subscribed counts too.
+			.then(endIfClosed);
 		timer = setTimeout(
 			() =>
 				finish(() =>

@@ -157,6 +157,26 @@ describe("managed conversation ownership", () => {
 			revalidateManagedConversationLaunchPermit(ownership.permit, pending.id),
 		).rejects.toThrow("became live before create");
 	});
+	it("finds the Chat agent that keeps the conversation, of that provider only (#4172)", async () => {
+		const chat = designLabsAgent({
+			id: "agent-chat",
+			runtimeBinding: undefined,
+			interactionProfile: {
+				schemaVersion: 1,
+				kind: "structured_protocol",
+				backendProfileId: "local",
+				interactionSessionId: "interaction-chat",
+			},
+		});
+		// The terminal that had it before has ended: it isn't a second owner.
+		useStore.setState({ agents: [designLabsAgent(), chat] });
+		await expect(resolveManagedConversationOwnership(request)).resolves.toEqual({
+			state: "active",
+			agent: chat,
+		});
+		useStore.setState({ agents: [{ ...chat, provider: "codex" }] });
+		await expect(resolveManagedConversationOwnership(request)).resolves.toMatchObject({ state: "vacant" });
+	});
 	it("does not choose between two unfinished creates for the same local conversation", async () => {
 		const pending = designLabsAgent({
 			started: false,

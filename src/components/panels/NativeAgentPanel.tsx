@@ -22,18 +22,13 @@ import { AgentExitedSessionSurface } from "@/components/agents/AgentExitedSessio
 import { ContinuedConversationNote } from "@/components/sessions/ContinuedConversationNote";
 import { AgentStatusCard } from "@/components/agents/AgentStatusCard";
 import { AgentConversationHistoryControl } from "@/components/agents/AgentConversationHistoryControl";
+import { useAgentConversations } from "@/components/agents/useAgentConversations";
 import { useManagedRecoveryRequest } from "@/components/agents/useManagedRecoveryRequest";
 import { useManagedAgentTerminalFallback } from "@/components/agents/useManagedAgentTerminalFallback";
 import {
   useRuntimeOwnedRequest,
   useRuntimeOwnedValue,
 } from "@/components/agents/useRuntimeOwnedValue";
-import {
-  hostToOpts,
-  listConversations,
-  sshListConversations,
-  type Conversation,
-} from "@/lib/ipc";
 import { workspacePerformance } from "@/lib/workspace/performance/workspacePerformance";
 import {
   providerLoginCmd,
@@ -70,7 +65,6 @@ import type {
   TerminalAttachSignInRecovery,
 } from "@/lib/terminal/terminalAttachRecovery";
 import { evaluateAgentProviderMutation } from "@/lib/agents/agentProviderMutationPolicy";
-import { conversationHistoryCredentialProfile } from "@/lib/agents/agentConversationHistory";
 import { agentLoginAccount } from "@/lib/agents/agentAccountChoices";
 import { agentCredentialReferenceId } from "@/lib/agents/agentLaunchCredential";
 import { revealAgent } from "@/lib/agents/nextUpNavigation";
@@ -137,7 +131,6 @@ export function NativeAgentPanel({
     sshHosts,
     project,
     getActiveSpaceId,
-    getProjectSshHost,
   } = useNativeAgentPanelState(agent);
   const binding = agent.runtimeBinding;
   const isHmux = isHmuxPaneBinding(binding);
@@ -240,12 +233,16 @@ export function NativeAgentPanel({
     onTransitioningChange: setResuming,
     onError: reportConversationError,
   });
-  const [ownedConvs, setConvs] =
-    useRuntimeOwnedValue<Conversation[] | null>(runtimeOwnerKey);
-  const beginConversationLoad = useRuntimeOwnedRequest(runtimeOwnerKey);
+  const { conversations, load: loadConversations } = useAgentConversations({
+    agent,
+    accounts,
+    project,
+    sshHosts,
+    onFailure: (error) =>
+      setConversationFailure(error === undefined ? undefined : String(error)),
+  });
   const beginExitedConversationTransition =
     useRuntimeOwnedRequest(runtimeOwnerKey);
-  const convs = ownedConvs ?? null;
   const [ownedActiveConvId, setActiveConvId] =
     useRuntimeOwnedValue<string | null>(runtimeOwnerKey);
   const activeConvId = ownedActiveConvId ?? null;
@@ -344,31 +341,6 @@ export function NativeAgentPanel({
   };
   const switchConversation = (target: AgentConversationTarget) =>
     runExitedConversationTransition(async () => target);
-
-  // 대화 목록 조회 (드롭다운/폴백 공용)
-  const fetchConversations = async (): Promise<Conversation[]> => {
-    const credentialProfile = conversationHistoryCredentialProfile({
-      agent,
-      accounts,
-      remote: isSshSession,
-    });
-    if (!isSshSession) {
-      return await listConversations(
-        agent.worktreePath,
-        agent.provider,
-        credentialProfile,
-      );
-    }
-    const host = getProjectSshHost(agent.projectId);
-    return host
-      ? await sshListConversations({
-          connectOpts: hostToOpts(host),
-          cwd: agent.worktreePath,
-          provider: agent.provider,
-          credentialProfile,
-        })
-      : [];
-  };
 
   // --- 계정 스위처 ---
   const effectiveAccountId = agentCredentialReferenceId(agent) ?? null;
@@ -491,22 +463,6 @@ export function NativeAgentPanel({
     context: paneContext,
   };
 
-  // 대화 목록 로드 (드롭다운 열 때)
-  const loadConversations = async () => {
-    const isCurrent = beginConversationLoad();
-    setConversationFailure(undefined);
-    setConvs(null);
-    try {
-      const conversations = await fetchConversations();
-      if (!isCurrent()) return;
-      setConvs(conversations);
-    } catch (error) {
-      if (!isCurrent()) return;
-      setConvs([]);
-      reportConversationError(error);
-    }
-  };
-
   // The toolbar's View and the response view read the same two locks, so
   // both agree on what the pane presents, and the launch pills sit in one.
   const conversationViewDisabled =
@@ -538,7 +494,7 @@ export function NativeAgentPanel({
     actionLease: historyActionLease,
     activeConversationId: agent.conversationId ?? activeConvId,
     activity,
-    conversations: convs,
+    conversations,
     mutationAllowed: conversationMutation.allowed,
     mutationDisabledTitle: standaloneMutationMessage,
     onError: reportConversationError,

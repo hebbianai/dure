@@ -14,6 +14,7 @@ import {
   sshExecOnce,
 } from "@/lib/ipc";
 import type { BranchInfo, WorktreeSummary } from "@/lib/scm/worktrees/worktreePlan";
+import { t } from "@/lib/i18n";
 import type { Project, SshHostConfig } from "@/types";
 
 export interface RepoBranchState {
@@ -40,27 +41,34 @@ export async function loadRepoBranchState(
   sshHosts: readonly SshHostConfig[],
 ): Promise<RepoBranchState> {
   if (!project.isRepo) return EMPTY;
-  try {
-    if (project.kind === "local") {
-      const [branches, worktrees] = await Promise.all([
-        listBranches(project.path),
-        scanWorktrees(project.path),
-      ]);
-      return { branches, worktrees: worktrees.map(toSummary) };
-    }
-    const host = sshHosts.find((candidate) => candidate.id === project.sshHostId);
-    if (!host) return EMPTY;
-    const opts = hostToOpts(host);
-    const [branchOut, worktreeOut] = await Promise.all([
-      sshExecOnce(opts, await listBranchesCommand(project.path)),
-      sshExecOnce(opts, await scanWorktreesCommand(project.path)),
-    ]);
+  return readRepoBranchState(project, sshHosts).catch(() => EMPTY);
+}
+
+/** The same lists for a picker, which says so when they can't be read. */
+export async function readRepoBranchState(
+  project: Project,
+  sshHosts: readonly SshHostConfig[],
+): Promise<RepoBranchState> {
+  if (project.kind === "local") {
     const [branches, worktrees] = await Promise.all([
-      parseBranches(branchOut.stdout),
-      parseWorktreeScan(worktreeOut.stdout),
+      listBranches(project.path),
+      scanWorktrees(project.path),
     ]);
     return { branches, worktrees: worktrees.map(toSummary) };
-  } catch {
-    return EMPTY;
   }
+  const host = sshHosts.find((candidate) => candidate.id === project.sshHostId);
+  if (!host) throw new Error(t("common.sshHostNotFound"));
+  const opts = hostToOpts(host);
+  const [branchOut, worktreeOut] = await Promise.all([
+    sshExecOnce(opts, await listBranchesCommand(project.path)),
+    sshExecOnce(opts, await scanWorktreesCommand(project.path)),
+  ]);
+  const [branches, worktrees] = await Promise.all([
+    parseBranches(branchOut.stdout),
+    parseWorktreeScan(worktreeOut.stdout),
+  ]);
+  // The remote commands print nothing for a folder Git can't read, and every
+  // repository has its own checkout.
+  if (!worktrees.length) throw new Error("repository_unreadable");
+  return { branches, worktrees: worktrees.map(toSummary) };
 }

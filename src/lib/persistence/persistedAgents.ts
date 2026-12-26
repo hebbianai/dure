@@ -67,6 +67,7 @@ export function normalizePersistedAgents(
 			canonicalSpawn: rawCanonicalSpawn,
 			runParent: rawRunParent,
 			managerChoice: rawManagerChoice,
+			leadNotTold: rawLeadNotTold,
 			notificationsMuted: rawNotificationsMuted,
 			muteHeld: rawMuteHeld,
 			nameSupplied: rawNameSupplied,
@@ -151,6 +152,7 @@ export function normalizePersistedAgents(
 			...(canonicalSpawn ? { canonicalSpawn } : {}),
 			...(runParent ? { runParent } : {}),
 			...(managerChoice ? { managerChoice } : {}),
+			...(rawLeadNotTold === true ? { leadNotTold: true as const } : {}),
 			displayName: normalizeAgentDisplayName(agent.name, agent.displayName),
 			...(typeof rawSuggestedName === "string"
 				? { suggestedName: rawSuggestedName }

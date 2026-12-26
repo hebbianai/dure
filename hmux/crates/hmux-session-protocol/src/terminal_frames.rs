@@ -594,6 +594,12 @@ pub struct AgentRuntimeStateProjection {
     pub attention: AgentRuntimeAttention,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attention_id: Option<String>,
+    /// When the attention `attention_id` names began, on the Host's clock in
+    /// Unix milliseconds. Only beside an attention, and kept for exactly that
+    /// one. Additive, so older decoders ignore it and older Hosts never send
+    /// it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attention_since_unix_ms: Option<u64>,
     pub source: AgentRuntimeStateSource,
     // Additive turn-completion counter. Completed turns are counted rather
     // than modeled as an activity value so a completion that leaves the
@@ -908,6 +914,7 @@ impl fmt::Debug for AgentRuntimeStateProjection {
             .field("activity", &self.activity)
             .field("attention", &self.attention)
             .field("has_attention_id", &self.attention_id.is_some())
+            .field("attention_since_unix_ms", &self.attention_since_unix_ms)
             .field("source", &self.source)
             .field("turn_completed_count", &self.turn_completed_count)
             .field("program_status", &self.program_status)

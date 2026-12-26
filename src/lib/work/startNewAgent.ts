@@ -5,6 +5,7 @@ import {
 	parseAgentExecutionProfileV1,
 	sameAgentExecutionProfileV1,
 } from "@/lib/agents/chat/agentConversationContract";
+import { newAgentFolder, startWorktree } from "./newAgentCheckout";
 import { cloudProblem, cloudProvider, cloudWriter, sameCloudPlace } from "./cloudPlace";
 import { setAgentName } from "@/lib/ipc/dureAgentManager";
 import { createAgentStartClient } from "@/lib/ipc/dureAgentStart";
@@ -112,6 +113,7 @@ async function prepare(
 			await assertDureBackendRouteAuthority(route);
 		},
 	});
+	const worktree = await startWorktree(request, newAgentFolder(request, state.projects));
 	const files = request.files.map((file) => {
 		if (file.dataB64 === undefined)
 			throw new Error(t("agents.chat.attachmentUnavailable"));
@@ -137,11 +139,7 @@ async function prepare(
 				: project
 					? { kind: "folder", path: project.path }
 					: { kind: "no_project" },
-			...(request.cloud
-				? { worktree: request.cloud }
-				: request.useWorktree === false
-					? { worktree: { kind: "project_root" } }
-					: {}),
+			...(worktree ? { worktree } : {}),
 			...(request.name?.trim() ? { name: request.name.trim() } : {}),
 			providerId: request.provider,
 			executionProfile,

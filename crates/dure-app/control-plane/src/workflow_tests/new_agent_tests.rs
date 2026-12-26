@@ -1508,6 +1508,67 @@ fn project_note(key: &str) -> Value {
     request
 }
 
+/// The three places New offers in a repository (#4174), as it asks for them.
+#[tokio::test]
+async fn new_starts_in_the_checkout_the_worktree_or_from_the_commit_it_names() {
+    let (_root, state, launcher, _) = backend_launching(vec![
+        LaunchOutcome::Succeed,
+        LaunchOutcome::Succeed,
+        LaunchOutcome::Succeed,
+    ])
+    .await;
+    let repository = super::child_result_delivery_tests::register_child_project(&state).await;
+    let root = repository.path().canonicalize().unwrap();
+    let git = |folder: &Path, arguments: &[&str]| {
+        let output = std::process::Command::new("git")
+            .arg("-C")
+            .arg(folder)
+            .args(["-c", "user.name=QA", "-c", "user.email=qa@example.invalid"])
+            .args(arguments)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    };
+    let linked = root.join("linked");
+    git(
+        &root,
+        &["worktree", "add", "-b", "release", linked.to_str().unwrap()],
+    );
+    git(&linked, &["commit", "--allow-empty", "-m", "release"]);
+    let release = git(&linked, &["rev-parse", "HEAD"]);
+    assert_ne!(release, git(&root, &["rev-parse", "HEAD"]));
+
+    for (key, worktree) in [
+        ("own", json!({"kind":"project_root"})),
+        (
+            "existing",
+            json!({"kind":"existing_checkout_path","path":linked}),
+        ),
+        (
+            "based",
+            json!({"kind":"dedicated","branch":"agent/notes-0123abcd","base_commit_sha":release}),
+        ),
+    ] {
+        let mut request = note(key, json!({"kind":"folder","path":root}));
+        request["worktree"] = worktree;
+        let started = start(&state, request).await.unwrap();
+        assert_eq!(started["receipt"]["state"], "succeeded", "{key}: {started}");
+    }
+    let folders: Vec<_> = launcher
+        .requests()
+        .into_iter()
+        .map(|request| std::path::PathBuf::from(request.working_directory))
+        .collect();
+    assert_eq!(folders[..2], [root.clone(), linked.clone()]);
+    assert!(folders[2] != root && folders[2] != linked);
+    assert_eq!(git(&folders[2], &["rev-parse", "HEAD"]), release);
+    assert_eq!(
+        git(&folders[2], &["branch", "--show-current"]),
+        "agent/notes-0123abcd"
+    );
+}
+
 async fn recorded(state: &ServiceState, key: &str) -> dure_app::AgentSpawnJournalReceiptV1 {
     use dure_app::AgentSpawnJournalStore as _;
     state

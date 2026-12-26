@@ -67,7 +67,7 @@ pub(crate) async fn project_replaced_steers(
             continue;
         }
         if matches!(&row.item.body, AgentTimelineItemBodyV1::Notice { notice, .. }
-            if matches!(notice.kind, AgentNoticeKindV1::RemoteMessage | AgentNoticeKindV1::ChildResults | AgentNoticeKindV1::AccountMove))
+            if notice.kind.given_again())
             && let Some(id) = &row.item.client_message_id
             && sqlx::query_scalar::<_, bool>(REFUSED_WITH_FALLBACK)
                 .bind(session.as_str())

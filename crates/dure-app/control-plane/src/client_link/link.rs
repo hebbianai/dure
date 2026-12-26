@@ -29,6 +29,7 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::path::Path;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::task::Poll;
 use std::time::Duration;
@@ -218,6 +219,8 @@ pub(crate) struct Links {
     relay_recipients: Mutex<RelayRecipients>,
     /// The entries being decided, by digest.
     deciding: Mutex<HashSet<String>>,
+    /// A client was answered while the consents couldn't be read.
+    answered_unread: AtomicBool,
 }
 
 /// An entry taken by [`Links::decide_alone`], until this is dropped.
@@ -253,6 +256,7 @@ impl Links {
             gates: Mutex::new(HashMap::new()),
             relay_recipients: Mutex::new(RelayRecipients::new(rates)),
             deciding: Mutex::new(HashSet::new()),
+            answered_unread: AtomicBool::new(false),
         }
     }
 
@@ -346,6 +350,12 @@ impl Links {
                 .entry(profile_id.to_owned())
                 .or_insert_with(|| Arc::new(Mutex::new(Budgets::new(rates, Instant::now())))),
         )
+    }
+
+    /// Has the keeper tell clients to ask again once the consents can be read:
+    /// one was answered while they couldn't.
+    pub(crate) fn answered_unread(&self) {
+        self.answered_unread.store(true, Ordering::Release);
     }
 
     /// Wakes the keeper: the consents changed.
@@ -605,6 +615,7 @@ pub(crate) async fn keep(state: Arc<ServiceState>) {
     let mut parked: HashSet<LinkKey> = HashSet::new();
     let mut fresh = true;
     let mut sweep_at = Instant::now() + links.timing.sweep;
+    let mut held = None;
     loop {
         let changed = links.changed.notified();
         tokio::pin!(changed);
@@ -614,7 +625,7 @@ pub(crate) async fn keep(state: Arc<ServiceState>) {
             parked.clear();
             fresh = true;
         }
-        let look_again_at = if look(&state, &mut running, &parked, fresh).await {
+        let look_again_at = if look(&state, &mut running, &parked, fresh, &mut held).await {
             sweep_at
         } else {
             sweep_at.min(Instant::now() + RECONCILE_AGAIN)
@@ -651,6 +662,7 @@ async fn look(
     running: &mut HashMap<LinkKey, Running>,
     parked: &HashSet<LinkKey>,
     fresh: bool,
+    held: &mut Option<HashSet<String>>,
 ) -> bool {
     let links = &state.client_links;
     let authority = state.is_mutation_authority();
@@ -665,6 +677,14 @@ async fn look(
     let Ok(holding) = holding else {
         return true;
     };
+    // Whether a child on a server is reported to its parent here goes with
+    // its consent, which names no child.
+    let profiles: HashSet<String> = holding.iter().map(|one| one.profile_id.clone()).collect();
+    let unread_before = links.answered_unread.swap(false, Ordering::AcqRel);
+    if unread_before || held.as_ref().is_some_and(|before| *before != profiles) {
+        state.agent_manager_changes.announce_any();
+    }
+    *held = Some(profiles);
     let wanted = one_for_each_backend(&state.home, links, &holding, running, parked);
     // What became of entries is kept only while a remote may hand them
     // out again.

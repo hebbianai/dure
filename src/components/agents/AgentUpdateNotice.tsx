@@ -148,8 +148,8 @@ function offerBody(card: Extract<AgentUpdateCard, { kind: "offer" }>) {
 
 /** After an update, the agents that were running keep the build they started
  * with (#2694). This card says so in the main window's notice corner, after
- * the app's own update and Restore all, and opens the list; "Not now" keeps
- * it away until an agent can go to a newer release. */
+ * the app's own update, and opens the list; "Not now" keeps it away until an
+ * agent can go to a newer release. */
 export function AgentUpdateNotice({ hidden = false }: { hidden?: boolean }) {
 	const card = useAgentUpdateCard();
 	const [, answerNotNow] = useAgentUpdateNotNow();
