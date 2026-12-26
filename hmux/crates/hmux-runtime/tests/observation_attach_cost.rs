@@ -1,4 +1,4 @@
-#![cfg(all(unix, feature = "terminal-state-stream"))]
+#![cfg(unix)]
 
 //! Opt-in, content-free cost evidence for the production exact-probe path.
 //! The same isolated Host is sampled before and after deterministic history;
