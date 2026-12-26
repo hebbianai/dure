@@ -89,6 +89,14 @@ export function askingTalk(list: WorkList, rowKey: string): RecentListRow | unde
 	return item?.talk && item.card && asksInTalk(item.card) ? item.talk : undefined;
 }
 
+/** The way out of a conversation to the agent, normally to its terminal. */
+export function talkOpenButton(open: () => void, label = t("chat.openTerminal")): HTMLButtonElement {
+	const button = element("button", "needs-you__action needs-you__action--primary", label);
+	button.type = "button";
+	button.addEventListener("click", open);
+	return button;
+}
+
 /**
  * The card above the box, or none once there is nothing to show. An approval
  * is the row's own (`renderApprovalRow`): Allow and Deny where the computer
@@ -128,14 +136,7 @@ export function renderTalkAsk(
 	const line = element("div", "needs-you__line");
 	const ask = element("p", "needs-you__ask");
 	ask.append(...drawParts(waitParts(card)));
-	const open = element(
-		"button",
-		"needs-you__action needs-you__action--primary",
-		opens.openLabel ?? t("home.needsYou.open"),
-	);
-	open.type = "button";
-	open.addEventListener("click", openCard);
-	line.append(ask, open);
+	line.append(ask, talkOpenButton(openCard, opens.openLabel ?? t("home.needsYou.open")));
 	item.append(line);
 	return item;
 }

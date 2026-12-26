@@ -41,6 +41,14 @@ const resume = {
 } as const;
 
 describe("chatCardMessage", () => {
+	it("has no retry action while an answering backend is busy", () => {
+		const retry = { ...ready, reconnecting: true, backendWait: "waiting" as const };
+		expect(chatCardMessage(retry)).toBeUndefined();
+		expect(chatCardMessage({ ...retry, backendWait: "busy" })).toEqual({
+			text: t("work.conversation.busyHere"),
+		});
+	});
+
 	it("has nothing to say about a conversation that is there or just connecting", () => {
 		expect(chatCardMessage(ready)).toBeUndefined();
 		for (const phase of ["detached", "connecting"] as const) {
