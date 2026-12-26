@@ -582,7 +582,7 @@ async fn a_lead_lost_in_a_reboot_goes_on_with_the_model_it_last_used() {
     let launched = root.join("resumed-arguments");
     write_fixture_executable(
         root.join("codex-fixture"),
-        &format!(
+        format!(
             "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\nexec sleep 300\n",
             launched.display()
         ),
