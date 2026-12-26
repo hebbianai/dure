@@ -163,6 +163,8 @@ export function agentRuntimeWakeTarget(
   value: unknown,
 ): { readonly operationId: string; readonly expectedJournalRevision: number } | undefined;
 
+export function agentRuntimeRestingSinceMs(value: unknown): number | undefined;
+
 export function agentRuntimeRepairTarget(
   value: unknown, stage?: "repair_required" | "admitted",
 ): { readonly operationId: string; readonly expectedJournalRevision: number } | undefined;

@@ -234,7 +234,7 @@ describe("headless runtime command", () => {
     });
     expect(report).toMatchObject({ ok: true, result });
     expect(formatAgentRuntimeCommand(report)).not.toContain("Wake:");
-    expect(formatAgentRuntimeCommand(report)).not.toContain("dormant");
+    expect(formatAgentRuntimeCommand(report)).not.toContain("resting");
   });
 
   it.each(["local", "ssh"])("uses journal-fenced hibernate and wake over %s without a second cleanup path", async (kind) => {
@@ -244,7 +244,7 @@ describe("headless runtime command", () => {
       operationId: "hibernate-1", journalRevision: 2, stage: "source_stopped",
       targetInteractionProfile: "native_cli",
       targetExecutionProfile: { kind: "provider_default" },
-      deferredTarget: { state: "waiting" },
+      deferredTarget: { state: "waiting" }, restingSinceMs: Date.UTC(2026, 11, 24),
     };
     for (const action of ["hibernate", "wake"]) {
       const calls = [];
@@ -265,7 +265,8 @@ describe("headless runtime command", () => {
           : { schemaVersion: 1, agentId: "agent-1", operationId: "hibernate-1", expectedJournalRevision: 2 },
       }]);
       if (action === "hibernate") {
-        expect(formatAgentRuntimeCommand(report)).toContain("dormant");
+        expect(formatAgentRuntimeCommand(report)).toContain("agent-1: resting\n");
+        expect(formatAgentRuntimeCommand(report)).toContain("Resting since: 2026-12-24T00:00:00.000Z");
         expect(formatAgentRuntimeCommand(report)).toContain("--operation-id hibernate-1 --expected-revision 2");
         expect(formatAgentRuntimeCommand(report)).toContain("--backend selected");
       }
@@ -285,7 +286,7 @@ describe("headless runtime command", () => {
       requiredCapabilities: ["agent_runtime.hibernate", "agent_runtime.hibernate.wake_after_stop.v1"],
       body: { schemaVersion: 1, agentId: "agent-1", expectedSourceRevision: 2, wakeAfterStop: true },
     }]);
-    expect(formatAgentRuntimeCommand(report)).not.toContain("dormant");
+    expect(formatAgentRuntimeCommand(report)).not.toContain("resting");
   });
 
   it("says an agent whose restart the backend refused after its stop sleeps, with the wake to run", async () => {

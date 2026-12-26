@@ -186,7 +186,7 @@ describe.each(["exited", "unreachable"])("dure send <name> when the registered S
 
   it.each([
     ["dormant, naming its wake", { interactionProfile: "native_cli", state: "dormant" },
-      (agentId) => "Its backend has it dormant. Wake it with dure runtime wake " +
+      (agentId) => "Its backend has it resting. Wake it with dure runtime wake " +
         `${agentId} --operation-id sleep-1 --expected-revision 2 --backend remote-build, then send again.`],
     ["restarting, saying it goes on by itself", { interactionProfile: "native_cli", state: "restarting" },
       (agentId) => "Its backend has it transitioning:source_stopped. This Agent is restarting (operation sleep-1) " +
@@ -373,7 +373,7 @@ describe("runSendCommand after the registered Session exited", () => {
       "dure_send_target_unreadable", "Dure could not ask its backend where it runs now (backend_transport_unavailable). " +
       "Send again once the backend answers."],
     ["has it dormant", { observation: runtimeOf("agent-1", { interactionProfile: "native_cli", state: "dormant" }),
-      backendProfileId: "local" }, "dure_send_target_unavailable", "Its backend has it dormant. Wake it with dure " +
+      backendProfileId: "local" }, "dure_send_target_unavailable", "Its backend has it resting. Wake it with dure " +
       "runtime wake agent-1 --operation-id sleep-1 --expected-revision 2 --backend local, then send again."],
   ])("sends the durable message nowhere else when the backend %s", async (_case, lookup, code, line) => {
     const output = quiet();

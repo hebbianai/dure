@@ -35,6 +35,10 @@ pub(crate) enum AgentRuntimeInspectObservationV1 {
         target_failure: Option<AgentRuntimeTargetFailureV1>,
         #[serde(skip_serializing_if = "Option::is_none")]
         deferred_target: Option<dure_app::AgentRuntimeDeferredTargetV1>,
+        /// Since when it rests, for one that hibernated and that nothing has
+        /// woken (#3928).
+        #[serde(skip_serializing_if = "Option::is_none")]
+        resting_since_ms: Option<i64>,
         /// The conversation the transition resumes, if it carries one.
         #[serde(skip_serializing_if = "Option::is_none")]
         provider_conversation_ref: Option<String>,
@@ -82,6 +86,10 @@ pub(crate) enum AgentRuntimeProjectionInspectObservationV1 {
         target_failure: Option<AgentRuntimeTargetFailureV1>,
         #[serde(skip_serializing_if = "Option::is_none")]
         deferred_target: Option<dure_app::AgentRuntimeDeferredTargetV1>,
+        /// Since when it rests, for one that hibernated and that nothing has
+        /// woken (#3928).
+        #[serde(skip_serializing_if = "Option::is_none")]
+        resting_since_ms: Option<i64>,
         #[serde(skip_serializing_if = "Option::is_none")]
         provider_conversation_ref: Option<String>,
         /// The change the Agent keeps for its rest, or the one that ended
@@ -121,6 +129,7 @@ async fn inspect_observed(
     agent_id: AgentIdV1,
     observed: crate::agent_runtime_projection::AgentRuntimeObservedV1,
 ) -> Result<AgentRuntimeInspectObservationV1, String> {
+    let resting_since_ms = observed.resting_since_ms();
     match observed {
         crate::agent_runtime_projection::AgentRuntimeObservedV1::Unmanaged => {
             Ok(AgentRuntimeInspectObservationV1::Unmanaged {
@@ -149,6 +158,7 @@ async fn inspect_observed(
         } => Ok(AgentRuntimeInspectObservationV1::Transitioning {
             schema_version: AGENT_RUNTIME_TRANSITION_SCHEMA_VERSION_V1,
             agent_id,
+            resting_since_ms,
             operation_id: transition.intent.operation_id,
             stage: transition.state,
             journal_revision: transition.journal_revision,
@@ -239,6 +249,7 @@ async fn project_inspection(
             target_execution_profile,
             target_failure,
             deferred_target,
+            resting_since_ms,
             provider_conversation_ref,
         } => {
             let projection_context = Box::new(
@@ -256,6 +267,7 @@ async fn project_inspection(
                 target_execution_profile,
                 target_failure,
                 deferred_target,
+                resting_since_ms,
                 provider_conversation_ref,
             })
         }

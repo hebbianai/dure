@@ -14,6 +14,7 @@ import {
   agentRuntimeTargetFailure,
   agentRuntimeTransitionBody,
   agentRuntimeWakeBody,
+  agentRuntimeRestingSinceMs,
   agentRuntimeWakeTarget,
   parseAgentRuntimeInspectionEnvelope,
   parseAgentRuntimeIntent,
@@ -539,11 +540,13 @@ export function formatAgentRuntimeCommand(report, { registry } = {}) {
   }
   const profile = report.result.receipt?.authority?.interactionProfile;
   const wakeTarget = agentRuntimeWakeTarget(report.result);
+  const restingSinceMs = agentRuntimeRestingSinceMs(report.result);
   const repair = agentRuntimeRepairTarget(report.result);
   const failure = agentRuntimeTargetFailure(report.result);
   const label = labelFor(report.agentId, report.agentName ?? report.result.projectionContext?.agent?.name);
   const lines = [
-    `${label}: ${wakeTarget ? "dormant" : report.result.state ?? "stable"}${profile ? ` (${profile})` : ""}`,
+    `${label}: ${wakeTarget ? "resting" : report.result.state ?? "stable"}${profile ? ` (${profile})` : ""}`,
+    ...(restingSinceMs === undefined ? [] : [`Resting since: ${new Date(restingSinceMs).toISOString()}`]),
     ...(report.result.stage ? [`Stage: ${report.result.stage}`] : []),
     ...(report.result.closedBy ? [`Closed by: ${report.result.closedBy}`] : []),
     ...(report.result.operationId

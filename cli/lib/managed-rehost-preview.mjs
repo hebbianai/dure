@@ -381,7 +381,7 @@ export async function collectManagedRehostPreview({
  * `repeatable` one changes nothing when it is asked for again. Native rehost
  * has none of these. */
 export const BACKEND_RECOVERY = {
-  runtime_wake: { subject: "dormant runtime", label: "Wake",
+  runtime_wake: { subject: "resting runtime", label: "Wake",
     guidance: "The backend owns wake and binding publication.",
     retain: "Retain this exact operation, revision and request key." },
   runtime_restart: { subject: "stopped runtime", label: "Restart", transition: true,

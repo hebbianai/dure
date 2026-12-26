@@ -255,7 +255,7 @@ it.each([false, true])("prints named dormant recovery without a native executabl
   const output = await runCommand([...previewArgs.filter((arg) => arg !== "--json"),
     ...(confirmed ? ["--confirm-restart"] : [])]);
   expect(output.code, output.stderr).toBe(0);
-  expect(output.stdout).toContain(confirmed ? "wake completed" : "dormant runtime");
+  expect(output.stdout).toContain(confirmed ? "wake completed" : "resting runtime");
   expect(output.stdout).toContain("Wake: dure runtime wake agent-1");
   expect(output.stdout).toContain("--expected-revision 3");
   expect(output.stdout).toContain("--idempotency-key");

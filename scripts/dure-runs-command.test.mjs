@@ -258,6 +258,18 @@ describe("durable Run commands", () => {
     expect(formatRunsCommand(report)).toContain(`\tunknown\t${live}\t`);
     expect(operations(f)).not.toContain("agent_runtime.wake");
   });
+  it.each([
+    ["for how long", { restingSinceMs: 1_000_000 }, "resting 2d 3h"],
+    ["without a time its backend does not give", {}, "resting"],
+  ])("lists a Run whose agent rests as resting, %s, without waking it", async (_, since, cell) => {
+    const f = dormantFixture();
+    Object.assign(f.asleep, since);
+    const report = await collectRunsCommand({ ...f, opts: { rest: ["list"] } });
+    expect(report.runs[0]).toMatchObject({ liveness: "resting", ...since });
+    expect(Object.hasOwn(report.runs[0], "restingSinceMs")).toBe(Object.hasOwn(since, "restingSinceMs"));
+    expect(formatRunsCommand(report, 1_000_000 + 51 * 3_600_000)).toContain(`\tunknown\t${cell}\t`);
+    expect(operations(f)).not.toContain("agent_runtime.wake");
+  });
   it("keeps a Run visible with unknown facts when observation fails", async () => {
     const f = fixture();
     f.backend.profile.expected = { capabilities: ["account_recovery.boundary.v1"] };

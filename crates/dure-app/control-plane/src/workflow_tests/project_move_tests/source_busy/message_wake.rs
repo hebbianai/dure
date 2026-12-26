@@ -401,3 +401,47 @@ async fn a_message_written_in_work_wakes_a_resting_agent() {
     assert_eq!(rested.launcher.requests().len(), 1);
     assert_eq!(rested.holds("are you there?").await, 1);
 }
+
+/// Its backend says that it rests and since when, on its own and in one list
+/// of all, until something wakes it (#3928).
+#[tokio::test]
+async fn a_resting_agent_reads_as_resting_since_it_stopped_until_it_wakes() {
+    let rested = rested("codex").await;
+    let state = &rested.state;
+    let list = async || {
+        let body = json!({"schemaVersion": 1});
+        crate::agent_runtime_resting::list(state, &body)
+            .await
+            .unwrap()
+    };
+    let inspected = async || {
+        let body = agent_runtime_transition_apply::AgentRuntimeInspectBodyV1 {
+            schema_version: 1,
+            agent_id: rested.agent.clone(),
+        };
+        let projection = agent_runtime_transition_apply::inspect_projection(state, body);
+        serde_json::to_value(projection.await.unwrap()).unwrap()
+    };
+    let AgentRuntimeBindingAuthorityV1::NativeCli { authority } =
+        &rested.asleep.intent.source_authority
+    else {
+        panic!("the fixture runs in a terminal");
+    };
+    let listed = list().await;
+    let agent = &listed["agents"][0];
+    assert_eq!(listed["agents"].as_array().unwrap().len(), 1, "{listed}");
+    assert_eq!(agent["agentId"], rested.agent.as_str());
+    assert_eq!(agent["restingSinceMs"], 21);
+    assert_eq!(
+        agent["session"],
+        json!({
+            "sessionId": authority.binding.session_id,
+            "workspaceId": authority.runtime_workspace_id,
+        })
+    );
+    assert_eq!(inspected().await["restingSinceMs"], 21);
+
+    wake(state, "sender-1", rested.body("hello")).await.unwrap();
+    assert_eq!(list().await["agents"], json!([]));
+    assert_eq!(inspected().await.get("restingSinceMs"), None);
+}

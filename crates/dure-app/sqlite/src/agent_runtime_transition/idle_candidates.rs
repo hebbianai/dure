@@ -29,6 +29,26 @@ impl SqliteDomainStore {
         Ok((records, partial))
     }
 
+    /// The Agents whose runtime stopped for a change that nothing has carried
+    /// on, in Agent order. Whether one rests is its projection's to say.
+    pub async fn deferred_agent_runtime_agents(
+        &self,
+    ) -> Result<Vec<AgentIdV1>, DomainStoreErrorV1> {
+        let rows = sqlx::query_scalar::<_, String>(
+            "SELECT agent_id FROM agent_runtime_transitions \
+             WHERE state = 'source_stopped' ORDER BY agent_id",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|error| map_sqlx("read_deferred_runtime_agents", error))?;
+        rows.into_iter()
+            .map(|id| {
+                AgentIdV1::new(id)
+                    .map_err(|error| storage("corrupt_deferred_runtime_agent", error.to_string()))
+            })
+            .collect()
+    }
+
     /// Candidate enumeration only: the native terminal Agents that are not
     /// stopped, as `agent_native_terminal_agents` lists them. Neither selection
     /// nor absence from a page proves runtime liveness, inactivity, or

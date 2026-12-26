@@ -942,7 +942,8 @@ and `set` changes its `--cron`, `--timezone`, `--name` and `--prompt`. It needs
 before anything is saved.
 
 An agent started by a schedule hibernates after 30 minutes of confirmed idle,
-keeping its conversation for `dure runtime wake`. A `dure send` wakes a hibernated
+keeping its conversation for `dure runtime wake`. `dure ls` and `dure runs list`
+show it as `resting`, and for how long. A `dure send` wakes a hibernated
 terminal agent, and a hibernated chat-runtime agent it reaches through its backend,
 as where no app runs. While the account of a hibernated terminal agent is at its
 usage limit, `dure send` sends nothing and says until when; a mention or a child's

@@ -297,10 +297,10 @@ async function liveMatches(runs, inspect, { environment, ...scope }) {
 }
 
 /** A runtime label for choosing between candidates, not proof of liveness.
- * A runtime that hibernated reads `dormant`, as dure runtime get says. */
+ * A runtime that hibernated reads `resting`, as dure runtime get says. */
 export function runtimeStateLabel(observation) {
   if (!observation?.state) return "unavailable";
-  if (agentRuntimeWakeTarget(observation)) return "dormant";
+  if (agentRuntimeWakeTarget(observation)) return "resting";
   return ["closed", "transitioning"].includes(observation.state) && typeof observation.stage === "string"
     ? `${observation.state}:${observation.stage}` : observation.state;
 }
