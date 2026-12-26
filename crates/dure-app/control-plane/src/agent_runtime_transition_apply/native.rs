@@ -104,10 +104,7 @@ pub(super) async fn stop_source(
             let policy = &transition.intent.source_stop_policy;
             let starts_now = transition.deferred_target.is_none();
             limit_change_goes_over(policy, starts_now, inspection).is_some()
-                || (transition.intent.continues_turn_stopped_by.is_some()
-                    && limit_read_goes_over(state, policy, starts_now, &transition.intent.source)
-                        .await
-                        .is_some())
+                || stop_reads_limit(state, transition).await
         }
         _ => false,
     };
@@ -270,28 +267,52 @@ pub(super) fn limit_change_goes_over(
 
 /// The same limit where nothing typed it (#2662): this host's latest reading
 /// of the source's login says a window that keeps the agent's model waiting
-/// is used up and hasn't reset, that model's own or the one over every
-/// model. Claude names no limit while its own limit dialog is open, nor when
-/// only a subagent's turn failed. Admission asks it only where the session
-/// would otherwise keep the change waiting: what runs there stops on the
-/// limit, and the new session goes on with it, as after a typed one.
+/// is used up and hasn't reset, the one over every model or the model's own.
+/// The model is the one the conversation runs, as its successor would launch
+/// with it (`session_settings::running_model`). Claude names no limit while
+/// its own limit dialog is open, nor when only a subagent's turn failed.
+/// Admission asks it only where the session would otherwise keep the change
+/// waiting: what runs there stops on the limit, and the new session goes on
+/// with it, as after a typed one.
 pub(super) async fn limit_read_goes_over(
     state: &ServiceState,
     policy: &dure_app::AgentRuntimeSourceStopPolicyV1,
     starts_now: bool,
     source: &AgentRuntimeSelectionV1,
+    conversation: Option<&str>,
 ) -> Option<dure_app::AgentTurnFailureReasonV1> {
     if *policy != dure_app::AgentRuntimeSourceStopPolicyV1::Preserve || !starts_now {
         return None;
     }
     let now = clock_at_least(0).ok()?;
-    let model = source.model.as_ref().map(|model| model.as_str());
-    state
+    let reading = state
         .credential_profiles
         .observe_profile_login(&source.provider_id, &source.execution_profile, now)
-        .await?
-        .launch_limit(model, now)
-        .map(|_| dure_app::AgentTurnFailureReasonV1::UsageLimit)
+        .await?;
+    // Only a window that is not over every model needs the model's records.
+    if reading.launch_limit(None, now).is_none() {
+        let model = super::session_settings::running_model(state, source, conversation).await?;
+        reading.launch_limit(Some(&model), now)?;
+    }
+    Some(dure_app::AgentTurnFailureReasonV1::UsageLimit)
+}
+
+/// Whether the stop of a change that continues a turn its admission let go
+/// at the limit finds the reading still says so, for the same conversation.
+pub(crate) async fn stop_reads_limit(
+    state: &ServiceState,
+    transition: &AgentRuntimeTransitionRecordV1,
+) -> bool {
+    transition.intent.continues_turn_stopped_by.is_some()
+        && limit_read_goes_over(
+            state,
+            &transition.intent.source_stop_policy,
+            transition.deferred_target.is_none(),
+            &transition.intent.source,
+            transition.intent.provider_conversation_ref.as_option(),
+        )
+        .await
+        .is_some()
 }
 
 /// The native source a transition stops, while its Agent is still bound to
