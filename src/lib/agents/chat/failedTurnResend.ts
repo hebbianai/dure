@@ -1,8 +1,19 @@
-import { withoutCutNotice } from "@/lib/agents/attachmentPrompt";
+import { cutNoticeMessages } from "@/lib/agents/attachmentPrompt";
 import { agentChatErrorMessage } from "@/lib/agents/chat/agentChatConnectionError";
 import type { AgentChatSessionPort } from "@/lib/agents/chat/agentChatRuntimeRecovery";
 import type { AgentChatSettledSnapshot } from "@/lib/agents/chat/agentChatSessionView";
 import { chatComposerGate } from "@/lib/agents/chat/chatComposerGate";
+
+/** The message a failed turn held, as its person sent it: their own words,
+ * where Dure had given them to the agent inside its notice of a cut turn.
+ * Undefined where that notice gave more than one message: they were sent
+ * apart, each with what Dure wrote around it, and are not sent again as
+ * one. */
+function failedMessage(userInput: string | null | undefined): string | undefined {
+	if (!userInput) return undefined;
+	const messages = cutNoticeMessages(userInput);
+	return messages.length === 1 ? messages[0] : undefined;
+}
 
 /** Whether the session can send its latest failed turn's message again, at
  * the person's press: the store kept that message, this failure's was not
@@ -28,14 +39,13 @@ export function canResendFailedTurn(
 			sessionReady: session.phase === "ready",
 			sessionSending: session.sending,
 			unconfirmedSend: session.retryTurnAvailable,
-			hasContent: Boolean(failure.userInput?.trim()),
+			hasContent: Boolean(failedMessage(failure.userInput)?.trim()),
 		}).send.kind === "ready"
 	);
 }
 
-/** Sends the latest failed turn's message again as the composer's send does:
- * the person's own words, where Dure had given them to the agent inside its
- * notice of a cut turn. The session records it before it sends, for every
+/** Sends the latest failed turn's message again as the composer's send does
+ * (`failedMessage`). The session records it before it sends, for every
  * surface of the window that shows the failure, so a second press sends
  * nothing. */
 export async function resendFailedTurn(
@@ -44,10 +54,11 @@ export async function resendFailedTurn(
 	const snapshot = session.snapshot();
 	const { page } = snapshot;
 	const failure = page?.latestFailure;
-	if (!page || !failure?.userInput) return;
+	const message = failedMessage(failure?.userInput);
+	if (!page || !failure || !message) return;
 	if (!canResendFailedTurn(snapshot, page.liveText.length > 0)) return;
 	session.update({ resentFailureItemId: failure.itemId });
-	await session.send(withoutCutNotice(failure.userInput), (_input, error) => {
+	await session.send(message, (_input, error) => {
 		// Nothing was sent or retained: the failure offers it again.
 		session.update({
 			resentFailureItemId: undefined,
