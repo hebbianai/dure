@@ -1561,6 +1561,53 @@ async fn old_order_on_desktop_preserves_the_child_and_the_wait_until_taken() {
     assert_ne!(lead, &json!(opened.person));
 }
 
+#[tokio::test]
+async fn discarding_a_held_old_order_reveals_the_lead_as_its_author() {
+    use dure_team::id::AgentRef;
+    let (root, state, _, _) = backend().await;
+    let (opened, home) = personal_ops::opened(&state, None).await.unwrap();
+    let crate::team::Decided::Done((_, lead)) = opened
+        .open_with(&home, AgentRef::new("agent-lead").unwrap(), "Lead".into())
+        .await
+        .unwrap()
+    else {
+        panic!("lead missing")
+    };
+    let key = "run-333344445555";
+    let dm = held_order(&state, &child_note(key, &root)).await;
+    let run = recorded(&state, key).await;
+    let before = messages(&state, json!(dm)).await;
+    assert_eq!(before[0]["author"], json!(opened.person));
+
+    discard(&state, &json!(run.operation_id)).await.unwrap();
+    let row = &kept_notice_tests::recent(&state).await["items"][0];
+    assert_eq!(row["newest"]["author"], row["with"][0]["principal"]);
+    assert_eq!(row["unread"], 0);
+    assert_eq!(messages(&state, json!(dm)).await[0]["author"], json!(lead));
+}
+
+#[tokio::test]
+async fn a_held_old_order_still_waits_for_the_person_on_desktop_after_rehosting() {
+    let (root, state, _, _) = backend_launching(vec![LaunchOutcome::Fail("launch_failed")]).await;
+    let request = child_note("run-666677778888", &root);
+    let dm = held_order(&state, &request).await;
+    let failed = start(&state, request).await.unwrap();
+    assert_eq!(failed["receipt"]["state"], "retry_required");
+    let before = kept_notice_tests::recent(&state).await;
+
+    state.phone_hub.shutdown().await;
+    state.phone_hub.host(Weak::new()).await.unwrap();
+    let (opened, _) = personal_ops::opened(&state, None).await.unwrap();
+    let recent = kept_notice_tests::recent(&state).await;
+    let row = &recent["items"][0];
+    assert_eq!(row["conversation"], json!(dm));
+    assert_eq!(row["with"].as_array().unwrap().len(), 1);
+    assert_eq!(row["with"][0]["here"], true);
+    assert_eq!(row["newest"]["author"], json!(opened.person));
+    assert_ne!(row["messagesWithdrawn"], true);
+    assert_eq!(recent, before);
+}
+
 async fn phone_row(state: &Arc<ServiceState>) -> Value {
     use dure_hub_protocol::personal::{PersonalKind, PersonalOutcome, PersonalQuery};
     let phones = crate::phone_hub::test_support::personal_phones(state).await;
@@ -1810,26 +1857,20 @@ async fn old_order_reverts_to_the_original_conversation_when_the_person_writes()
         .await
         .unwrap()
     );
-    assert_eq!(
-        kept_notice_tests::recent(&state).await["items"][0]["unread"],
-        0
-    );
-    // Opening a visible conversation stores a mark only when behind.
-    let page = kept_notice_tests::recent(&state).await;
-    let row = &page["items"][0];
-    let seq = row["newest"]["seq"].as_u64().unwrap();
-    if row["lastReadSeq"].as_u64().unwrap() < seq {
-        command(
-            &state,
-            None,
-            &dure_team::host::Command::MarkRead {
-                conversation: dm.clone(),
-                seq,
-            },
-        )
-        .await
-        .unwrap();
-    }
+    let row = &kept_notice_tests::recent(&state).await["items"][0];
+    assert_eq!(row["unread"], 0);
+    assert_eq!(row["lastReadSeq"], 1);
+    assert_eq!(row["newest"]["seq"], 2);
+    command(
+        &state,
+        None,
+        &dure_team::host::Command::MarkRead {
+            conversation: dm.clone(),
+            seq: 2,
+        },
+    )
+    .await
+    .unwrap();
     let cursor = watch(&state, None).await["cursor"].clone();
     command(&state, None, &post(&dm, "My own question", "mine"))
         .await
@@ -1847,6 +1888,34 @@ async fn old_order_reverts_to_the_original_conversation_when_the_person_writes()
         state.phone_hub.shutdown().await;
         state.phone_hub.host(Weak::new()).await.unwrap();
     }
+}
+
+#[tokio::test]
+async fn posting_without_opening_an_old_order_keeps_the_original_unread_count() {
+    use team_personal_tests::{command, post};
+    let (root, state, _, _) = backend().await;
+    let (run, dm) = old_order(&state, child_note("run-9999aaaabbbb", &root)).await;
+    let (opened, home) = personal_ops::opened(&state, None).await.unwrap();
+    let agent = &run.plan.agent_id;
+    assert!(
+        answer(&state, &opened, &home, agent, &first_turn(&run))
+            .await
+            .unwrap()
+    );
+    let before = kept_notice_tests::recent(&state).await;
+    assert_eq!(before["items"][0]["unread"], 0);
+    assert_eq!(before["items"][0]["lastReadSeq"], 1);
+
+    command(&state, None, &post(&dm, "My own question", "mine"))
+        .await
+        .unwrap();
+    let row = &kept_notice_tests::recent(&state).await["items"][0];
+    assert_eq!(row["lastReadSeq"], 1);
+    assert_eq!(row["unread"], 2);
+    assert_eq!(
+        messages(&state, json!(dm)).await[0]["author"],
+        json!(opened.person)
+    );
 }
 
 #[tokio::test]
