@@ -77,6 +77,8 @@ describe("AgentConversationMenu", () => {
 		const entry = await rendered.findByRole("menuitem", { name: new RegExp(long) });
 		const title = rendered.getByText(long);
 		expect(title.className).toContain("line-clamp-2");
+		// A menu entry keeps its text on one line unless told otherwise.
+		expect(title.className).toContain("whitespace-normal");
 		expect(entry.title).toBe(long);
 
 		// The mouse passing over it moves nothing.

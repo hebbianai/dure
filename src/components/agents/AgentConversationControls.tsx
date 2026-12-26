@@ -71,7 +71,7 @@ function ConversationItem({
 				{active && <Check className="text-status-run" />}
 			</span>
 			<span className="min-w-0 flex-1">
-				<span className={cn("text-xs wrap-anywhere", whole ? "block" : "line-clamp-2")}>
+				<span className={cn("text-xs whitespace-normal wrap-anywhere", whole ? "block" : "line-clamp-2")}>
 					{conversation.title}
 				</span>
 				<span className="block font-mono text-[10px] text-muted-foreground">
