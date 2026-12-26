@@ -1,13 +1,15 @@
-//! The app's update check: the Beta or the Stable feed, as the person chose
-//! under App updates (#2865).
+//! The app's update: the Beta or the Stable feed, as the person chose under
+//! App updates (#2865), and the download and install of what it offers.
 //!
 //! Both feeds offer the same signed files. The window says which feed it
-//! reads and never passes a URL. Downloading, the signature check and
-//! installing stay the updater plugin's own commands, on the resource this
-//! returns.
+//! reads and never passes a URL. The transfer, the signature check and the
+//! install are the updater plugin's; its own window commands can't stop a
+//! download, so the app has these instead (#4105).
+
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use serde::Serialize;
-use tauri::{Manager, Url};
+use tauri::{ipc::Channel, Manager, Resource, ResourceId, Url};
 use tauri_plugin_updater::{Update, UpdaterBuilder, UpdaterExt};
 
 /// The feeds the release tooling writes (`scripts/lib/release-feed.mjs`;
@@ -17,17 +19,163 @@ const BETA_FEED: &str =
 const STABLE_FEED: &str =
     "https://raw.githubusercontent.com/hebbianai/hebbian-releases/main/stable/latest.json";
 
-/// The fields of the plugin's own check result that the window's `Update`
-/// class reads. The window doesn't use the date; the manifest's `pub_date`
-/// is in `raw_json`.
+/// What the window's `AppUpdate` class reads (`src/lib/ipc/appUpdateFeed.ts`).
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct AppUpdateOffer {
-    rid: tauri::ResourceId,
+    rid: ResourceId,
     current_version: String,
     version: String,
     body: Option<String>,
-    raw_json: serde_json::Value,
+}
+
+/// How far a download is, as the window's `AppUpdateDownloadEvent`.
+#[derive(Clone, Serialize)]
+#[serde(tag = "event", content = "data")]
+pub(crate) enum DownloadEvent {
+    #[serde(rename_all = "camelCase")]
+    Started { content_length: Option<u64> },
+    #[serde(rename_all = "camelCase")]
+    Progress { chunk_length: usize },
+    /// The transfer is over; the signature is not checked yet.
+    Finished,
+}
+
+/// The update's package: about 200 MB of memory while there is one.
+enum Package {
+    None,
+    Downloading(tokio::task::AbortHandle),
+    /// Downloaded, and its signature checked.
+    Ready(Vec<u8>),
+}
+
+/// One offered release and its package, until the window closes it.
+pub(crate) struct AppUpdate {
+    update: Update,
+    package: Mutex<Package>,
+}
+
+impl Resource for AppUpdate {
+    fn close(self: Arc<Self>) {
+        self.drop_package();
+    }
+}
+
+impl AppUpdate {
+    fn new(update: Update) -> Self {
+        Self {
+            update,
+            package: Mutex::new(Package::None),
+        }
+    }
+
+    fn package(&self) -> MutexGuard<'_, Package> {
+        self.package.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Downloads the package and checks its signature. A download that fails
+    /// or is cancelled keeps none of it.
+    async fn download(
+        &self,
+        on_event: impl Fn(DownloadEvent) + Send + Sync + 'static,
+    ) -> Result<(), String> {
+        let task = {
+            let mut package = self.package();
+            if matches!(*package, Package::Downloading(_)) {
+                return Err("app_update_busy: this update is already downloading".into());
+            }
+            let update = self.update.clone();
+            // A task of its own, so cancelling drops the transfer and what it
+            // has read at once.
+            let task = tauri::async_runtime::spawn(async move {
+                let mut started = false;
+                update
+                    .download(
+                        |chunk_length, content_length| {
+                            if !std::mem::replace(&mut started, true) {
+                                on_event(DownloadEvent::Started { content_length });
+                            }
+                            on_event(DownloadEvent::Progress { chunk_length });
+                        },
+                        || on_event(DownloadEvent::Finished),
+                    )
+                    .await
+            });
+            *package = Package::Downloading(task.inner().abort_handle());
+            task
+        };
+        let downloaded = task.await;
+        let mut package = self.package();
+        if !matches!(*package, Package::Downloading(_)) {
+            return Err("app_update_cancelled".into());
+        }
+        *package = Package::None;
+        let bytes = downloaded
+            .map_err(|error| error.to_string())?
+            .map_err(|error| error.to_string())?;
+        *package = Package::Ready(bytes);
+        Ok(())
+    }
+
+    /// Stops a download under way, and lets go of a finished one.
+    fn drop_package(&self) {
+        if let Package::Downloading(task) = std::mem::replace(&mut *self.package(), Package::None) {
+            task.abort();
+        }
+    }
+
+    /// Installs the package. One that could not be installed is kept, so the
+    /// person can try again without another download.
+    fn install(&self) -> Result<(), String> {
+        let mut package = self.package();
+        let Package::Ready(bytes) = &*package else {
+            return Err("app_update_missing: nothing is downloaded".into());
+        };
+        self.update
+            .install(bytes)
+            .map_err(|error| error.to_string())?;
+        *package = Package::None;
+        Ok(())
+    }
+}
+
+fn offer(webview: &tauri::Webview, rid: ResourceId) -> Result<Arc<AppUpdate>, String> {
+    webview
+        .resources_table()
+        .get::<AppUpdate>(rid)
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+pub(crate) async fn app_update_download(
+    webview: tauri::Webview,
+    rid: ResourceId,
+    on_event: Channel<DownloadEvent>,
+) -> Result<(), String> {
+    offer(&webview, rid)?
+        .download(move |event| {
+            let _ = on_event.send(event);
+        })
+        .await
+}
+
+#[tauri::command]
+pub(crate) async fn app_update_cancel(
+    webview: tauri::Webview,
+    rid: ResourceId,
+) -> Result<(), String> {
+    offer(&webview, rid)?.drop_package();
+    Ok(())
+}
+
+/// On Windows the app exits once the installer has started; elsewhere the
+/// window restarts it.
+#[tauri::command]
+pub(crate) async fn app_update_install(
+    webview: tauri::Webview,
+    rid: ResourceId,
+) -> Result<(), String> {
+    offer(&webview, rid)?.install()
 }
 
 #[tauri::command]
@@ -35,6 +183,11 @@ pub(crate) async fn app_update_check(
     webview: tauri::Webview,
     beta: bool,
 ) -> Result<Option<AppUpdateOffer>, String> {
+    // Only the app's own windows show an update and prepare a restart, and
+    // without an offer the other commands have nothing to act on.
+    if webview.label() == crate::durable_window_exit::QUICK_MESSAGE_LABEL {
+        return Err("app_update_unavailable: the quick message box shows no updates".into());
+    }
     // A worktree build updates by being rebuilt, and has no updater plugin.
     if crate::worktree_release::profile()
         .map_err(|error| error.to_string())?
@@ -51,8 +204,7 @@ pub(crate) async fn app_update_check(
         current_version: update.current_version.clone(),
         version: update.version.clone(),
         body: update.body.clone(),
-        raw_json: update.raw_json.clone(),
-        rid: webview.resources_table().add(update),
+        rid: webview.resources_table().add(AppUpdate::new(update)),
     }))
 }
 
@@ -187,6 +339,72 @@ mod tests {
         let app = app();
         let root = serve(vec![("/stable/latest.json", manifest("0.0.1"))]);
         assert_eq!(offered(&app, &root, "stable/latest.json", false), Ok(None));
+    }
+
+    /// A cancelled download ends at once: the server's connection closes, and
+    /// nothing is left to install. The same offer can be downloaded again.
+    #[test]
+    fn a_cancelled_download_stops_the_transfer_and_keeps_nothing() {
+        let packages = TcpListener::bind("127.0.0.1:0").unwrap();
+        let package_url = format!("http://{}/Dure.app.tar.gz", packages.local_addr().unwrap());
+        let (closed, connection_closed) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for stream in packages.incoming() {
+                let mut stream = stream.unwrap();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut line = String::new();
+                while reader.read_line(&mut line).is_ok_and(|read| read > 0) && line != "\r\n" {
+                    line.clear();
+                }
+                // Part of the package, and then nothing more: only the app
+                // ends this transfer.
+                stream
+                    .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 1000\r\n\r\npart")
+                    .unwrap();
+                line.clear();
+                let _ = reader.read_line(&mut line);
+                closed.send(()).unwrap();
+            }
+        });
+        let app = app();
+        let root = serve(vec![(
+            "/beta/latest.json",
+            manifest("9.0.0").replace("https://example.invalid/Dure.app.tar.gz", &package_url),
+        )]);
+        let builder = app.handle().updater_builder().no_proxy();
+        let update = tauri::async_runtime::block_on(newer_release(
+            builder,
+            root.join("beta/latest.json").unwrap(),
+            true,
+        ))
+        .unwrap()
+        .unwrap();
+        let offer = Arc::new(AppUpdate::new(update));
+        for _ in 0..2 {
+            let (progress, progressed) = std::sync::mpsc::channel();
+            let downloading = tauri::async_runtime::spawn({
+                let offer = offer.clone();
+                async move {
+                    offer
+                        .download(move |event| {
+                            if matches!(event, DownloadEvent::Progress { .. }) {
+                                let _ = progress.send(());
+                            }
+                        })
+                        .await
+                }
+            });
+            let wait = std::time::Duration::from_secs(20);
+            progressed.recv_timeout(wait).unwrap();
+            offer.drop_package();
+            assert_eq!(
+                tauri::async_runtime::block_on(downloading).unwrap(),
+                Err("app_update_cancelled".to_string())
+            );
+            connection_closed.recv_timeout(wait).unwrap();
+            assert!(matches!(*offer.package(), Package::None));
+            assert!(offer.install().is_err());
+        }
     }
 
     #[test]

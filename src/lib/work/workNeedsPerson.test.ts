@@ -10,6 +10,11 @@ const mocks = vi.hoisted(() => ({
 	sources: [{ profile: "local", state: "ready" }] as { profile: string; state: string }[],
 }));
 
+vi.mock("@/lib/ipc", async (original) => ({
+	...await original<typeof import("@/lib/ipc")>(),
+	accountLoginIdentity: vi.fn(),
+}));
+
 // The needs-person authority and the person's conversations, as the stores
 // would hold them: what every surface below reads.
 vi.mock("@/lib/agents/needsPersonFacts", () => ({ readNeedsPerson: () => mocks.needs }));
@@ -26,6 +31,8 @@ vi.mock("@/lib/team/direct/appDirectConversations", () => {
 	};
 });
 
+import { installUnlistedManagerListing } from "@/lib/agents/unlistedManagerListing";
+import { accountLoginIdentity } from "@/lib/ipc";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { readNextUp } from "@/lib/agents/nextUpNavigation";
 import { waitingCount } from "@/lib/agents/waitingCount";
@@ -253,6 +260,67 @@ describe("Work's rows and the counts that lead to them (#3407)", () => {
 		});
 		expect(orangeKeys()).toEqual(["local\napproval", "local\nasked"]);
 		expect([counted(), nextUp().length, waitingCount()]).toEqual([2, 2, 2]);
+	});
+
+	it("retires only the child's recovered login across Work, Next up and the app count", async () => {
+		seed();
+		vi.useFakeTimers();
+		const accounts = useStore.getState().accounts;
+		useStore.setState({ accounts: [{ id: "account", name: "Team", provider: "codex", dir: "/accounts/codex-team" }] });
+		const identity = vi.mocked(accountLoginIdentity);
+		identity.mockResolvedValue({ status: "unauthenticated", email: null, plan: null });
+		const failed = { agentId: "login", name: "Login", login: { provider: "codex", referenceId: "codex-team" },
+			authority: { profileId: "local", target: { source: "local" } } } as FailedStart;
+		let answered = false;
+		const install = () => installUnlistedManagerListing({
+			readManagers: () => [], subscribe: () => () => {}, now: Date.now, setTimeout, clearTimeout,
+			list: async (_, scope) => { scope?.child?.absent("unmanaged"); return false; },
+			start: async (_, id) => id === "login" ? { is: "failed", start: failed, updatedAtMs: Date.now() - 1_000 }
+				: answered ? { is: "other" } : { is: "waits", name: "Folder", updatedAtMs: 50 },
+		}, (tell) => tell(new Map([["login", { profile: "local", lead: "local\napproval" }], ["held", { profile: "local", lead: "local\napproval" }]])));
+		let stop = install();
+		try {
+			await vi.advanceTimersByTimeAsync(0);
+			expect(nextUp()).toEqual(["approval", "asked", "held", "login"]);
+			expect(waitingCount()).toBe(4);
+			expect(readWorkNeedsPerson().get("held")?.sinceMs).toBe(50);
+			expect(readWorkConversationList().rows.find(({ child }) => child?.agentId === "held")?.child?.lead).toBe("local\napproval");
+			identity.mockResolvedValue({ status: "authenticated", email: null, plan: null });
+			await vi.advanceTimersByTimeAsync(60_000);
+			expect(identity).toHaveBeenCalledWith("codex", "/accounts/codex-team");
+			expect(nextUp()).toEqual(["approval", "asked", "held"]);
+			expect(waitingCount()).toBe(3);
+			expect(readWorkConversationList().rows.some((row) => row.child?.agentId === "login")).toBe(false);
+			stop();
+			stop = install();
+			await vi.advanceTimersByTimeAsync(0);
+			expect(useFailedStarts.getState().starts.size).toBe(0);
+			expect(waitingCount()).toBe(3);
+			answered = true;
+			useFailedStarts.getState().questionsChanged();
+			await vi.advanceTimersByTimeAsync(0);
+			expect(waitingCount()).toBe(2);
+		} finally {
+			stop();
+			useStore.setState({ accounts });
+			vi.useRealTimers();
+		}
+	});
+
+	it("counts a child's folder and sign-in without a conversation, once each", () => {
+		seed();
+		const unlisted = { profile: "local", sinceMs: 1000 };
+		const held = { name: "Folder", agentId: "held", unlisted };
+		const login = { name: "Login", agentId: "login", login: { provider: "codex" }, onlyRemove: true, unlisted } as FailedStart;
+		useFailedStarts.getState().keep("local\nheld", undefined, held);
+		useFailedStarts.getState().keep("local\nlogin", login);
+		expect(readWorkNeedsPerson().get("held")?.reason).toBe("folder_trust");
+		expect(readWorkNeedsPerson().get("login")?.reason).toBe("start_failed");
+		expect(waitingCount()).toBe(4);
+		mocks.rows = [...mocks.rows, talk("held", "agent")];
+		const rows = readWorkConversationList().rows.filter((row) => row.startWaits);
+		expect(rows.map((row) => row.key).sort()).toEqual(["local\nheld", "local\nlogin"]);
+		expect(rows.find((row) => row.key === "local\nlogin")?.direct).toBeUndefined();
 	});
 
 	it("count a start that waits for the person's answer about its folder, whether or not a message waits (#3460)", () => {

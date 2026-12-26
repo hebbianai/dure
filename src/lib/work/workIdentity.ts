@@ -2,10 +2,10 @@ import { recentAgent } from "@/lib/team/recentConversations";
 import type { WorkConversationRow } from "@/lib/work/conversationList";
 import { beginsWith, idBeginning, shortIds } from "../../../cli/lib/short-id.mjs";
 
-export function workIdentity({ direct, agent }: WorkConversationRow) {
+export function workIdentity({ direct, agent, child }: WorkConversationRow) {
 	return {
-		profile: direct?.source.profile ?? agent?.profile,
-		agentId: agent?.id ?? (direct && recentAgent(direct)?.agentId),
+		profile: direct?.source.profile ?? agent?.profile ?? child?.profile,
+		agentId: agent?.id ?? (direct && recentAgent(direct)?.agentId) ?? child?.agentId,
 		conversationId: direct?.conversation,
 	};
 }

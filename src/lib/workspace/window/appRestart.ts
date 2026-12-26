@@ -4,6 +4,7 @@ import {
 } from "@tauri-apps/api/webviewWindow";
 import { emitWhenReady, listenWhenReady } from "@/lib/platform/tauriBridge";
 import { checkpointWindowWork } from "@/lib/persistence/windowWorkCheckpoint";
+import { QUICK_MESSAGE_WINDOW } from "@/lib/quickMessage/quickMessageProtocol";
 import { createValueStore } from "@/lib/state/broadcast";
 import {
 	createRestartParticipant,
@@ -39,6 +40,7 @@ function requestFrom(value: unknown): RestartRequest | undefined {
 		id: valueRecord.id,
 		owner: valueRecord.owner,
 		phase: valueRecord.phase,
+		...(valueRecord.unattended === true ? { unattended: true } : {}),
 	};
 }
 
@@ -47,6 +49,12 @@ export async function installAppRestartParticipant(): Promise<() => void> {
 	const participant = createRestartParticipant({
 		window: getCurrentWebviewWindow().label,
 		realm: crypto.randomUUID(),
+		interrupts: async () => {
+			const { personIsWriting } = await import(
+				"@/lib/workspace/window/personIsWriting"
+			);
+			return personIsWriting();
+		},
 		checkpoint: checkpointWindowWork,
 		settle: async () => {
 			const { settleDurableAppState } = await import(
@@ -101,9 +109,12 @@ export async function installAppRestartParticipant(): Promise<() => void> {
 	};
 }
 
-/** The origin-wide lock prevents two windows from installing competing updates. */
+/** The origin-wide lock prevents two windows from installing competing updates.
+ * `unattended`: the person did not press Restart just now, so it is refused
+ * with `RESTART_WOULD_INTERRUPT` where it would cut them off. */
 export async function withPreparedAppRestart(
 	commit: (verify: () => Promise<void>) => Promise<void>,
+	unattended = false,
 ): Promise<void> {
 	if (!navigator.locks) throw new Error("app_restart_lock_unavailable");
 	await navigator.locks.request(
@@ -114,8 +125,12 @@ export async function withPreparedAppRestart(
 			await runPreparedRestart(
 				{
 					owner: getCurrentWebviewWindow().label,
+					// The quick message box stays built while it is hidden, and takes no
+					// part: its words are a full window's drafts.
 					windows: async () =>
-						(await getAllWebviewWindows()).map((window) => window.label),
+						(await getAllWebviewWindows())
+							.map((window) => window.label)
+							.filter((label) => label !== QUICK_MESSAGE_WINDOW),
 					send: (payload) => emitWhenReady(REQUEST, payload),
 					listen: (listener) =>
 						listenWhenReady<unknown>(RESPONSE, ({ payload }) => {
@@ -155,6 +170,8 @@ export async function withPreparedAppRestart(
 						}),
 				},
 				commit,
+				undefined,
+				unattended,
 			);
 		},
 	);

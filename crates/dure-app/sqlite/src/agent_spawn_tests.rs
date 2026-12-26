@@ -243,6 +243,52 @@ async fn create_v11_fixture(path: &Path) {
 }
 
 #[tokio::test]
+async fn current_run_children_omits_old_failures_but_keeps_unanswered_folders() {
+    let dir = TempDir::new().unwrap();
+    let store = SqliteDomainStore::open(database_path(&dir)).await.unwrap();
+    for (id, code) in [
+        ("old", "launch_failed"),
+        ("held", "agent_spawn_waiting_for_folder_trust"),
+    ] {
+        let mut draft = spawn_draft(id, id, false, id, AgentSpawnWorktreePolicyV1::ProjectRoot);
+        draft.request.parent_agent = Some(dure_app::AgentSpawnParentAgentV1 {
+            agent_id: AgentIdV1::new("lead").unwrap(),
+        });
+        let plan = create_agent_spawn_plan_v1(draft).unwrap();
+        for next in successful_events(&plan).into_iter().take(4) {
+            store.append_agent_spawn_event(&next).await.unwrap();
+        }
+        let failure = event(
+            &plan,
+            5,
+            AgentSpawnJournalEventBodyV1::StageFailed {
+                stage: dure_app::AgentSpawnStageV1::RuntimeLaunch,
+                attempt: 1,
+                error_code: code.into(),
+                error_detail: None,
+                may_have_written: None,
+            },
+        );
+        store.append_agent_spawn_event(&failure).await.unwrap();
+        if id == "held" {
+            store
+                .hold_agent_start(&dure_app::HeldAgentStartV1 {
+                    operation_id: plan.operation_id,
+                    folder: "/work".into(),
+                    prompt: None,
+                    held_at_ms: failure.recorded_at_ms,
+                })
+                .await
+                .unwrap();
+        }
+    }
+    assert_eq!(
+        store.current_run_children().await.unwrap(),
+        [AgentIdV1::new("held").unwrap()]
+    );
+}
+
+#[tokio::test]
 async fn append_replay_and_both_receipt_queries_preserve_one_authoritative_stream() {
     let temp_dir = TempDir::new().unwrap();
     let store = SqliteDomainStore::open(database_path(&temp_dir))

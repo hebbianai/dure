@@ -337,7 +337,7 @@ describe("an agent with nothing to list (#3532)", () => {
 	it("keeps its failed start until it is listed or its conversation goes", async () => {
 		const direct = feed(row);
 		const list = vi.fn<typeof listUnlistedAgent>().mockResolvedValue(false);
-		const read = reads({ is: "failed", start: failure }, { is: "failed", start: failure });
+		const read = reads({ is: "failed", updatedAtMs: 1, start: failure }, { is: "failed", updatedAtMs: 1, start: failure });
 		stop = installWorkAgentListing(direct, list, read);
 		await vi.waitFor(() => expect(shown()).toBe(failure));
 		list.mockResolvedValue(true);
@@ -354,7 +354,7 @@ describe("an agent with nothing to list (#3532)", () => {
 	it("reads one that is still starting again until it settles", async () => {
 		vi.useFakeTimers();
 		const list = vi.fn<typeof listUnlistedAgent>().mockResolvedValue(false);
-		const read = reads({ is: "starting" }, { is: "failed", start: failure });
+		const read = reads({ is: "starting" }, { is: "failed", updatedAtMs: 1, start: failure });
 		stop = installWorkAgentListing(feed(row), list, read);
 		await vi.advanceTimersByTimeAsync(29_000);
 		expect(read).toHaveBeenCalledOnce();
@@ -367,7 +367,7 @@ describe("an agent with nothing to list (#3532)", () => {
 
 	it("says one waits about its folder, and reads it again as soon as the questions change (#3460)", async () => {
 		const waits = () => useFailedStarts.getState().waits.get(key);
-		const waiting = { is: "waits", name: "review" } as const;
+		const waiting = { is: "waits", updatedAtMs: 1, name: "review" } as const;
 		const direct = feed(row);
 		const list = vi.fn<typeof listUnlistedAgent>().mockResolvedValue(false);
 		const read = reads({ is: "starting" }, waiting, { is: "starting" }, waiting);
@@ -391,7 +391,7 @@ describe("an agent with nothing to list (#3532)", () => {
 	it("says why once the person didn't trust its folder, though its backend has it no more (#3460)", async () => {
 		const direct = feed(row);
 		const list = vi.fn<typeof listUnlistedAgent>().mockResolvedValue(false);
-		const read = reads({ is: "waits", name: "review" }).mockResolvedValue({ is: "failed", start: declined });
+		const read = reads({ is: "waits", updatedAtMs: 1, name: "review" }).mockResolvedValue({ is: "failed", updatedAtMs: 1, start: declined });
 		stop = installWorkAgentListing(direct, list, read);
 		await vi.waitFor(() => expect(useFailedStarts.getState().waits.has(key)).toBe(true));
 		direct.change({ rows: [gone] });
@@ -407,7 +407,7 @@ describe("an agent with nothing to list (#3532)", () => {
 		vi.useFakeTimers();
 		const direct = feed(row);
 		const list = vi.fn<typeof listUnlistedAgent>().mockResolvedValue(false);
-		const read = reads({ is: "waits", name: "review" }).mockRejectedValue(new Error("away"));
+		const read = reads({ is: "waits", updatedAtMs: 1, name: "review" }).mockRejectedValue(new Error("away"));
 		stop = installWorkAgentListing(direct, list, read);
 		await vi.advanceTimersByTimeAsync(0);
 		direct.change({ rows: [gone] });
@@ -421,7 +421,7 @@ describe("an agent with nothing to list (#3532)", () => {
 	it("drops a failed start that was removed elsewhere, also while it is selected", async () => {
 		const direct = feed(row);
 		const list = vi.fn<typeof listUnlistedAgent>().mockResolvedValue(false);
-		const read = reads({ is: "failed", start: failure }).mockResolvedValue({ is: "failed", start: { ...failure, onlyRemove: true } });
+		const read = reads({ is: "failed", updatedAtMs: 1, start: failure }).mockResolvedValue({ is: "failed", updatedAtMs: 1, start: { ...failure, onlyRemove: true } });
 		useWorkConversationStore.setState({ selected: key });
 		stop = installWorkAgentListing(direct, list, read);
 		await vi.waitFor(() => expect(shown()).toBe(failure));
@@ -431,7 +431,7 @@ describe("an agent with nothing to list (#3532)", () => {
 
 	it("reads an agent its backend has no more only when it is selected, and says only that (#3460)", async () => {
 		const list = vi.fn<typeof listUnlistedAgent>().mockResolvedValue(false);
-		const read = reads({ is: "failed", start: { ...failure, onlyRemove: true } }, { is: "failed", start: declined });
+		const read = reads({ is: "failed", updatedAtMs: 1, start: { ...failure, onlyRemove: true } }, { is: "failed", updatedAtMs: 1, start: declined });
 		stop = installWorkAgentListing(feed(gone), list, read);
 		expect(read).not.toHaveBeenCalled();
 		useWorkConversationStore.setState({ selected: key });
@@ -446,7 +446,7 @@ describe("an agent with nothing to list (#3532)", () => {
 	it("reads it again once the person's try or removal answered, even with an error", async () => {
 		const list = vi.fn<typeof listUnlistedAgent>().mockResolvedValue(false);
 		const ended: FailedStart = { ...failure, onlyRemove: true };
-		const read = reads({ is: "failed", start: failure }, { is: "failed", start: ended });
+		const read = reads({ is: "failed", updatedAtMs: 1, start: failure }, { is: "failed", updatedAtMs: 1, start: ended });
 		stop = installWorkAgentListing(feed(row), list, read);
 		await vi.waitFor(() => expect(shown()).toBe(failure));
 		// Its backend is not there, so the removal can't say how it went.
@@ -460,7 +460,7 @@ describe("an agent with nothing to list (#3532)", () => {
 	it("reads again after a read that failed, and stops after five in a row", async () => {
 		vi.useFakeTimers();
 		const list = vi.fn<typeof listUnlistedAgent>().mockResolvedValue(false);
-		const read = reads({ is: "failed", start: failure }).mockRejectedValue(new Error("away"));
+		const read = reads({ is: "failed", updatedAtMs: 1, start: failure }).mockRejectedValue(new Error("away"));
 		stop = installWorkAgentListing(feed(row), list, read);
 		await vi.advanceTimersByTimeAsync(0);
 		expect(shown()).toBe(failure);
@@ -479,7 +479,7 @@ describe("an agent with nothing to list (#3532)", () => {
 	it("keeps it while its backend is away", async () => {
 		const direct = feed(row);
 		const list = vi.fn<typeof listUnlistedAgent>().mockResolvedValue(false);
-		stop = installWorkAgentListing(direct, list, reads({ is: "failed", start: failure }));
+		stop = installWorkAgentListing(direct, list, reads({ is: "failed", updatedAtMs: 1, start: failure }));
 		await vi.waitFor(() => expect(shown()).toBe(failure));
 		direct.change({ sources: [] });
 		expect(shown()).toBe(failure);

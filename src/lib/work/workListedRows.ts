@@ -127,7 +127,7 @@ export function readWorkListedRows(limit = Number.POSITIVE_INFINITY): WorkListed
 			? t("common.backend.thisComputer")
 			: (sources.find((source) => source.profile === profile)?.server ?? t("common.remote"));
 	const rows = shown.slice(0, limit).map(({ row, waits }): WorkListedRow => {
-		const profile = row.agent?.profile ?? row.direct?.source.profile ?? LOCAL_BACKEND_PROFILE;
+		const profile = row.agent?.profile ?? row.direct?.source.profile ?? row.child?.profile ?? LOCAL_BACKEND_PROFILE;
 		const organization = row.direct && direct.workspaceOf(row.direct.source.profile)?.organization;
 		const app = row.agent?.app;
 		return {
