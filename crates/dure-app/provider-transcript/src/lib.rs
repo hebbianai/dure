@@ -502,15 +502,26 @@ pub fn find_claude_conversation(root: &Path, conversation_id: &str) -> Option<(P
 }
 
 pub fn codex_file_has_identity(path: &Path, conversation_id: &str) -> bool {
-    bounded_prefix(path, MAX_SESSION_BYTES).is_some_and(|prefix| {
-        prefix
-            .lines()
-            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-            .any(|value| {
-                value.get("type").and_then(Value::as_str) == Some("session_meta")
-                    && value.pointer("/payload/id").and_then(Value::as_str) == Some(conversation_id)
-            })
-    })
+    let Ok(mut file) = TranscriptFile::open(path) else {
+        return false;
+    };
+    if !file.metadata().is_file() {
+        return false;
+    }
+    let Ok(records) = file.records_from(0) else {
+        return false;
+    };
+    // A reply poll still verifies the rollout, but usually the first
+    // record proves its identity. Stop there instead of reading a MiB.
+    records
+        .take(MAX_SESSION_BYTES)
+        .split(b'\n')
+        .map_while(Result::ok)
+        .filter_map(|line| serde_json::from_str::<Value>(&String::from_utf8_lossy(&line)).ok())
+        .any(|value| {
+            value.get("type").and_then(Value::as_str) == Some("session_meta")
+                && value.pointer("/payload/id").and_then(Value::as_str) == Some(conversation_id)
+        })
 }
 
 /// The newest written rollout of Codex conversation `conversation_id` under

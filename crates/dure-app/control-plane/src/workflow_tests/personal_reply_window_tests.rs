@@ -29,7 +29,12 @@ async fn fifty_agents_with_long_waiting_turns() {
         start.report("waiting", "none", 1);
         waiting.push((start, Route::default(), history[at..].to_owned()));
     }
-    for pass in ["waiting for the end", "answer available", "already posted"] {
+    for pass in [
+        "waiting for the end",
+        "still waiting",
+        "answer available",
+        "already posted",
+    ] {
         if pass == "answer available" {
             for (start, _, answer) in &waiting {
                 let mut file = fs::OpenOptions::new()
@@ -40,12 +45,13 @@ async fn fifty_agents_with_long_waiting_turns() {
                 bytes += answer.len() as u64;
             }
         }
+        eprintln!("Beginning {pass}");
         let began = std::time::Instant::now();
         for (start, route, _) in &mut waiting {
             start.pass_with(route).await;
         }
         eprintln!(
-            "50 agents, {bytes} bytes, pass {pass} in {:?}",
+            "50 agents, {bytes} source bytes, pass {pass} in {:?}",
             began.elapsed()
         );
     }
@@ -112,6 +118,94 @@ async fn native(provider: &str) -> TerminalStart {
         1,
     )
     .await
+}
+
+#[tokio::test]
+async fn an_old_notice_closes_discovery_but_a_recent_one_allows_recovery() {
+    let start = native("claude").await;
+    start.report("working", "none", 0);
+    notify(&start).await;
+    let (opened, home) = personal_ops::opened(&start.state, None).await.unwrap();
+    assert_eq!(
+        personal_replies::discover(&opened, &home)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    let later = opened.with_reply_time(crate::now_ms().unwrap() + DAY);
+    assert!(
+        personal_replies::discover(&later, &home)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(start.page().await[1]["body"], "Agent notice");
+}
+
+#[tokio::test]
+async fn two_turns_appended_between_waiting_passes_arrive_once_in_order() {
+    for provider in ["claude", "codex"] {
+        let mut start = native(provider).await;
+        let wake = follow_up(&mut start).await;
+        start.turns(&[
+            ("Write release notes", Some("First")),
+            (&wake, Some("Second")),
+        ]);
+        let path = start.path();
+        let history = fs::read_to_string(&path).unwrap();
+        let at = history.find("First").unwrap();
+        let split = history[..at].rfind('\n').unwrap() + 1;
+        fs::write(&path, &history[..split]).unwrap();
+        start.report("waiting", "none", 1);
+        let mut route = Route::default();
+        assert!(start.pass_with(&mut route).await.waiting);
+        use std::io::Write;
+        fs::OpenOptions::new()
+            .append(true)
+            .open(path)
+            .unwrap()
+            .write_all(&history.as_bytes()[split..])
+            .unwrap();
+        start.report("waiting", "none", 2);
+        for _ in 0..2 {
+            start.pass_with(&mut route).await;
+        }
+        let page = start.page().await;
+        assert_eq!(page.len(), 4, "{provider}");
+        assert_eq!(page[2]["body"], "First");
+        assert_eq!(page[3]["body"], "Second");
+    }
+}
+
+#[tokio::test]
+async fn a_notify_deadline_after_storing_cannot_cancel_the_answer_alert() {
+    use crate::phone_hub::notices;
+    let start = native("claude").await;
+    start.turns(&[("Write release notes", Some("First answer"))]);
+    start.report("working", "none", 1);
+    let run = recorded(&start.state, "terminal-start").await;
+    let body =
+        json!({"schemaVersion":1,"text":"Agent notice","sender":{"agentId":run.plan.agent_id}});
+    let (subscriber, mut alerts) = start.state.phone_hub.notices.join().unwrap();
+    let sent = personal_replies::BEFORE_ALERT
+        .scope(
+            std::time::Duration::from_millis(251),
+            notices::dispatch(&start.state, notices::NOTIFY, &body),
+        )
+        .await
+        .unwrap();
+    assert_eq!(sent["kept"]["seq"], 3);
+    assert_eq!(start.page().await[1]["body"], "First answer");
+    start.pass().await;
+    let mut answers = Vec::new();
+    while let Ok(event) = alerts.try_recv() {
+        if event.text == "First answer" {
+            answers.push(event.kept.unwrap().seq);
+        }
+    }
+    assert_eq!(answers, [2]);
+    start.state.phone_hub.notices.leave(&subscriber);
 }
 
 fn pad(start: &TerminalStart, after: &str, size: usize) {

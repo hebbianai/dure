@@ -111,7 +111,7 @@ impl Opened {
     }
 
     /// A bounded recovery read, including inputs behind a later notice.
-    /// Discovery looks behind all notices. Both this read and the
+    /// Discovery looks behind recent notices. Both this read and the
     /// transaction check the next turn's start before posting.
     pub(crate) async fn reply_window(
         &self,

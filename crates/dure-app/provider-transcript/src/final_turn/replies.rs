@@ -2,7 +2,7 @@
 //! message. A message may have steered a turn that started much earlier.
 use std::collections::VecDeque;
 
-use super::{Collector, FinalTurn, ended, read_for_reply, timestamp};
+use super::{FOLLOWED, FinalTurn, ended, read_for_reply, timestamp};
 use crate::{
     MAX_TRANSCRIPT_ENTRIES, MAX_TRANSCRIPT_OUTPUT_BYTES, MAX_TRANSCRIPT_SOURCE_BYTES,
     TranscriptFile, TranscriptRoots, conversation_path, provider_parsers,
@@ -30,32 +30,106 @@ pub fn read_since(
 ) -> Result<ReplyHistory, String> {
     if !matches!(provider, "claude" | "codex") {
         // Keep branch selection and provider-specific timeline semantics.
-        return read_for_reply(roots, provider, conversation, initial).map(|turn| ReplyHistory {
+        return read_for_reply(roots, provider, conversation, initial).map(ReplyHistory::latest);
+    }
+    let path = conversation_path(roots, provider, conversation)?;
+    let (parse, _) = provider_parsers(provider)?;
+    FOLLOWED.history(&path, provider, parse, initial, Some(&earlier))
+}
+
+impl ReplyHistory {
+    pub(super) fn latest(turn: Option<FinalTurn>) -> Self {
+        Self {
             turns: turn.into_iter().collect(),
             limited: false,
             preceding: None,
-        });
+        }
     }
-    let path = conversation_path(roots, provider, conversation)?;
-    let mut file = TranscriptFile::open(&path).map_err(|_| "reply_open")?;
-    if !file.metadata().is_file() {
-        return Err("reply_open".into());
-    }
-    let window = window(&mut file, provider, earlier)?;
-    let mut history = collect(provider, initial, window.offset, &window.records)?;
-    history.limited |= window.limited;
-    history.preceding = window.preceding;
-    Ok(history)
 }
 
-struct Window {
-    offset: u64,
-    records: Vec<u8>,
+#[derive(Clone, Default)]
+pub(super) struct Finished {
+    turns: VecDeque<FinalTurn>,
+    output: usize,
     limited: bool,
     preceding: Option<String>,
 }
 
-fn window(
+impl Finished {
+    pub(super) fn new(limited: bool, preceding: Option<String>) -> Self {
+        Self {
+            limited,
+            preceding,
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn covers(&self, earlier: &dyn Fn(&str) -> bool) -> bool {
+        self.preceding.as_deref().is_none_or(earlier)
+    }
+
+    // As posts move the oldest wait forward, release older answers and
+    // any limit that only affected them. Keep the latest completion for
+    // callers checking whether the provider has finished at all.
+    pub(super) fn advance(&mut self, earlier: &dyn Fn(&str) -> bool) {
+        let Some(index) = self
+            .turns
+            .iter()
+            .rposition(|turn| turn.finished_at.as_deref().is_some_and(earlier))
+        else {
+            return;
+        };
+        self.preceding.clone_from(&self.turns[index].finished_at);
+        self.limited = false;
+        let drop = (index + 1).min(self.turns.len() - 1);
+        for turn in self.turns.drain(..drop) {
+            self.output -= turn.response.as_ref().map_or(0, String::len);
+        }
+    }
+
+    pub(super) fn heap_bytes(&self) -> usize {
+        self.turns.capacity() * size_of::<FinalTurn>()
+            + self.turns.iter().map(FinalTurn::heap_bytes).sum::<usize>()
+            + super::string_bytes(&self.preceding)
+    }
+
+    pub(super) fn push(&mut self, turn: FinalTurn) {
+        let size = |turn: &FinalTurn| turn.response.as_ref().map_or(0, String::len);
+        // Codex can finish the same turn twice, even across two reads.
+        if let Some(last) = self.turns.back()
+            && last.key == turn.key
+        {
+            self.output -= size(last);
+            self.turns.pop_back();
+        }
+        self.output += size(&turn);
+        self.turns.push_back(turn);
+        while self.output > MAX_TRANSCRIPT_OUTPUT_BYTES || self.turns.len() > MAX_TRANSCRIPT_ENTRIES
+        {
+            self.limited = true;
+            self.output -= size(&self.turns.pop_front().unwrap());
+        }
+    }
+}
+
+impl From<Finished> for ReplyHistory {
+    fn from(history: Finished) -> Self {
+        Self {
+            turns: history.turns.into(),
+            limited: history.limited,
+            preceding: history.preceding,
+        }
+    }
+}
+
+pub(super) struct Window {
+    pub(super) offset: u64,
+    pub(super) records: Vec<u8>,
+    pub(super) limited: bool,
+    pub(super) preceding: Option<String>,
+}
+
+pub(super) fn window(
     file: &mut TranscriptFile,
     provider: &str,
     earlier: impl Fn(&str) -> bool,
@@ -68,6 +142,8 @@ fn window(
             .map_err(|_| "reply_read")?
             .ok_or("reply_read")?;
         let (offset, records) = tail.whole_records();
+        #[cfg(test)]
+        super::BYTES_READ.set(super::BYTES_READ.get() + records.len());
         return Ok(Window {
             offset,
             records,
@@ -90,6 +166,8 @@ fn window(
         }
         let start = tail.start;
         let mut bytes = tail.bytes;
+        #[cfg(test)]
+        super::BYTES_READ.set(super::BYTES_READ.get() + bytes.len());
         let split = bytes.len();
         bytes.append(&mut newer);
         if start == 0 {
@@ -150,6 +228,7 @@ fn window(
     }
 }
 
+#[cfg(test)]
 fn collect(
     provider: &str,
     initial: Option<u64>,
@@ -157,56 +236,175 @@ fn collect(
     records: &[u8],
 ) -> Result<ReplyHistory, String> {
     let (parse, _) = provider_parsers(provider)?;
-    let mut collector = Collector::new(offset == 0, initial);
-    let mut turns: VecDeque<FinalTurn> = VecDeque::new();
-    let mut limited = false;
-    let mut output = 0;
-    for line in records.split_inclusive(|b| *b == b'\n') {
-        let at = offset;
-        offset += line.len() as u64;
-        if line.iter().all(u8::is_ascii_whitespace) {
-            continue;
-        }
-        let Ok(record) = serde_json::from_slice(line) else {
-            collector.unread_record();
-            continue;
-        };
-        collector.record(provider, &record, at, parse);
-        if !ended(provider, &record) {
-            continue;
-        }
-        let Some(turn) = collector.last_finished.take() else {
-            continue;
-        };
-        // A Codex final_answer and task_complete can describe one turn.
-        if turns.back().is_some_and(|last| last.key == turn.key) {
-            output -= turns
-                .pop_back()
-                .and_then(|last| last.response)
-                .map_or(0, |text| text.len());
-        }
-        output += turn.response.as_ref().map_or(0, String::len);
-        turns.push_back(turn);
-        while output > MAX_TRANSCRIPT_OUTPUT_BYTES || turns.len() > MAX_TRANSCRIPT_ENTRIES {
-            limited = true;
-            output -= turns
-                .pop_front()
-                .and_then(|old| old.response)
-                .map_or(0, |text| text.len());
-        }
-    }
-    Ok(ReplyHistory {
-        turns: turns.into(),
-        limited,
-        preceding: None,
-    })
+    let mut collector = super::Collector::new(offset == 0, initial);
+    let mut history = Finished::default();
+    collector.read_records(records, &mut offset, provider, parse, Some(&mut history))?;
+    Ok(history.into())
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::{BYTES_READ, SEAM_BYTES};
     use super::*;
     use serde_json::json;
     use std::io::Write;
+
+    #[test]
+    fn waiting_again_reads_only_the_seam_and_the_append() {
+        let root = tempfile::tempdir().unwrap();
+        let roots = TranscriptRoots::in_state_directory(root.path());
+        let project = roots.claude_projects.join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        let path = project.join("wait.jsonl");
+        let mut file = std::fs::File::create(&path).unwrap();
+        writeln!(
+            file,
+            r#"{{"type":"user","uuid":"one","message":{{"content":"Ask"}}}}"#
+        )
+        .unwrap();
+        writeln!(
+            file,
+            "{}",
+            json!({"type":"system","data":"x".repeat(100_000)})
+        )
+        .unwrap();
+        let read = || {
+            read_since(&roots, "claude", "wait", None, |_| false)
+                .unwrap()
+                .turns
+        };
+        assert!(read().is_empty());
+        let added = b"{\"type\":\"system\"}\n";
+        file.write_all(added).unwrap();
+        BYTES_READ.set(0);
+        assert!(read().is_empty());
+        assert_eq!(BYTES_READ.get(), SEAM_BYTES + added.len());
+        let finish =
+            |text| json!({"type":"assistant","message":{"content":text,"stop_reason":"end_turn"}});
+        writeln!(file, "{}", finish("First")).unwrap();
+        writeln!(
+            file,
+            r#"{{"type":"user","uuid":"two","message":{{"content":"Ask"}}}}"#
+        )
+        .unwrap();
+        writeln!(file, "{}", finish("Second")).unwrap();
+        for _ in 0..2 {
+            let turns = read();
+            assert_eq!(
+                turns
+                    .iter()
+                    .map(|t| t.response.as_deref().unwrap())
+                    .collect::<Vec<_>>(),
+                ["First", "Second"]
+            );
+        }
+        std::fs::write(
+            &path,
+            format!(
+                "{}\n{}\n",
+                json!({"type":"user","uuid":"new","message":{"content":"Ask"}}),
+                finish("Replacement")
+            ),
+        )
+        .unwrap();
+        let turns = read();
+        assert_eq!(turns.len(), 1);
+        assert_eq!(turns[0].response.as_deref(), Some("Replacement"));
+        // A rewrite with the same length must still invalidate the seam.
+        let replacement = std::fs::read_to_string(&path).unwrap();
+        std::fs::write(&path, replacement.replace("Replacement", "Same length")).unwrap();
+        assert_eq!(read()[0].response.as_deref(), Some("Same length"));
+    }
+
+    #[test]
+    fn a_full_discovery_pass_keeps_its_waiting_transcripts() {
+        let root = tempfile::tempdir().unwrap();
+        let roots = TranscriptRoots::in_state_directory(root.path());
+        let project = roots.claude_projects.join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        let row = format!("{}\n", json!({"type":"system","data":"x".repeat(4096)}));
+        for pass in 0..2 {
+            BYTES_READ.set(0);
+            for i in 0..200 {
+                let id = format!("agent-{i}");
+                if pass == 0 {
+                    std::fs::write(project.join(format!("{id}.jsonl")), &row).unwrap();
+                }
+                assert!(
+                    read_since(&roots, "claude", &id, None, |_| false)
+                        .unwrap()
+                        .turns
+                        .is_empty()
+                );
+            }
+        }
+        assert_eq!(BYTES_READ.get(), 200 * SEAM_BYTES);
+    }
+
+    #[test]
+    fn an_older_wait_searches_past_the_previous_boundary() {
+        let root = tempfile::tempdir().unwrap();
+        let roots = TranscriptRoots::in_state_directory(root.path());
+        let project = roots.claude_projects.join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        let mut file = std::fs::File::create(project.join("wait.jsonl")).unwrap();
+        writeln!(
+            file,
+            "{}",
+            json!({"type":"system","data":"x".repeat(100_000)})
+        )
+        .unwrap();
+        for at in ["01", "03", "05"] {
+            writeln!(
+                file,
+                "{}",
+                json!({"type":"user","uuid":at,"message":{"content":"Ask"}})
+            )
+            .unwrap();
+            writeln!(file, "{}", json!({"type":"assistant","timestamp":at,"message":{"content":at,"stop_reason":"end_turn"}})).unwrap();
+        }
+        let read =
+            |since: &str| read_since(&roots, "claude", "wait", None, |at| at < since).unwrap();
+        assert_eq!(read("04").turns.len(), 1);
+        assert_eq!(read("02").turns.len(), 2);
+        BYTES_READ.set(0);
+        let later = read("04");
+        assert_eq!(later.preceding.as_deref(), Some("03"));
+        assert_eq!(later.turns.len(), 1);
+        assert_eq!(BYTES_READ.get(), SEAM_BYTES);
+    }
+
+    #[test]
+    fn an_unchanged_codex_archive_does_not_decode_again_to_reach_the_seam() {
+        use ruzstd::encoding::{CompressionLevel, compress_to_vec};
+        let root = tempfile::tempdir().unwrap();
+        let roots = TranscriptRoots::in_state_directory(root.path());
+        std::fs::create_dir_all(&roots.codex_sessions).unwrap();
+        let path = roots.codex_sessions.join("rollout-archive.jsonl.zst");
+        let records = br#"{"type":"session_meta","payload":{"id":"archive"}}
+{"type":"event_msg","payload":{"type":"task_started","turn_id":"one"}}
+{"type":"event_msg","payload":{"type":"task_complete","last_agent_message":"Done"}}
+"#;
+        std::fs::write(
+            &path,
+            compress_to_vec(&records[..], CompressionLevel::Fastest),
+        )
+        .unwrap();
+        let read = || read_since(&roots, "codex", "archive", None, |_| false).unwrap();
+        assert_eq!(read().turns.len(), 1);
+        BYTES_READ.set(0);
+        assert_eq!(read().turns[0].response.as_deref(), Some("Done"));
+        assert_eq!(BYTES_READ.get(), 0);
+        let changed = std::str::from_utf8(records)
+            .unwrap()
+            .replace("Done", "Replacement");
+        std::fs::write(
+            &path,
+            compress_to_vec(changed.as_bytes(), CompressionLevel::Fastest),
+        )
+        .unwrap();
+        assert_eq!(read().turns[0].response.as_deref(), Some("Replacement"));
+    }
 
     #[test]
     fn a_compressed_archive_over_the_limit_keeps_the_newest_turn() {

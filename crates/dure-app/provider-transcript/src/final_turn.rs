@@ -65,7 +65,6 @@ pub fn read_for_reply(
     conversation: &str,
     initial_prompt_at: Option<u64>,
 ) -> Result<Option<FinalTurn>, String> {
-    static FOLLOWED: Followed = Followed(Mutex::new(VecDeque::new()));
     let (parse, _) = provider_parsers(provider)?;
     let path = conversation_path(roots, provider, conversation)?;
     if follows_branch(provider) {
@@ -88,12 +87,21 @@ pub fn read_for_reply(
     FOLLOWED.read(&path, provider, parse, initial_prompt_at)
 }
 
-/// How many transcripts are followed: those asked about last.
-const MAX_FOLLOWED: usize = 64;
+static FOLLOWED: Followed = Followed(Mutex::new(VecDeque::new()));
+
+/// Room for 200 discovered conversations plus busy and pending agents.
+/// Bound their combined heap as well, including inputs and finished turns.
+const MAX_FOLLOWED: usize = 512;
+const MAX_FOLLOWED_BYTES: usize = 64 * 1024 * 1024;
 /// A transcript with a longer last answer is read again rather than kept.
 const MAX_FOLLOWED_RESPONSE_BYTES: usize = 1024 * 1024;
 /// How much of what was read last must still be there to go on after it.
 const SEAM_BYTES: usize = 256;
+
+#[cfg(test)]
+thread_local! {
+    static BYTES_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 /// The transcripts read here, the one asked about last first.
 struct Followed(Mutex<VecDeque<Follow>>);
@@ -106,24 +114,56 @@ impl Followed {
         parse: TurnParser,
         initial_prompt_at: Option<u64>,
     ) -> Result<Option<FinalTurn>, String> {
+        Ok(self
+            .history(path, provider, parse, initial_prompt_at, None)?
+            .turns
+            .pop())
+    }
+
+    fn history(
+        &self,
+        path: &Path,
+        provider: &str,
+        parse: TurnParser,
+        initial_prompt_at: Option<u64>,
+        before: Option<&dyn Fn(&str) -> bool>,
+    ) -> Result<ReplyHistory, String> {
         let lock = || self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let same = |it: &Follow| {
+            it.path == path
+                && it.initial_prompt_at == initial_prompt_at
+                && it.finished.is_some() == before.is_some()
+        };
         // Out of the list while it is read: a second reader of the same
         // transcript starts one of its own rather than wait.
         let earlier = {
             let mut followed = lock();
             followed
                 .iter()
-                .position(|it| it.path == path && it.initial_prompt_at == initial_prompt_at)
+                .position(same)
                 .and_then(|index| followed.remove(index))
         };
-        let (follow, turn) = Follow::read(earlier, path, provider, parse, initial_prompt_at)?;
+        let (mut follow, history) =
+            Follow::read(earlier, path, provider, parse, initial_prompt_at, before)?;
+        follow.bytes = follow.heap_bytes();
         let mut followed = lock();
-        followed.retain(|it| it.path != path || it.initial_prompt_at != initial_prompt_at);
-        if follow.collector.holds_at_most(MAX_FOLLOWED_RESPONSE_BYTES) {
+        followed.retain(|it| !same(it));
+        if follow.bytes <= MAX_FOLLOWED_BYTES
+            && (follow.finished.is_some()
+                || follow.collector.holds_at_most(MAX_FOLLOWED_RESPONSE_BYTES))
+        {
             followed.push_front(follow);
             followed.truncate(MAX_FOLLOWED);
+            let mut budget = MAX_FOLLOWED_BYTES;
+            followed.retain(|it| {
+                if it.bytes > budget {
+                    return false;
+                }
+                budget -= it.bytes;
+                true
+            });
         }
-        Ok(turn)
+        Ok(history)
     }
 }
 
@@ -132,6 +172,11 @@ struct Follow {
     path: PathBuf,
     initial_prompt_at: Option<u64>,
     collector: Collector,
+    finished: Option<replies::Finished>,
+    bytes: usize,
+    /// Immutable Codex archives cannot seek to a seam. Check the file
+    /// identity, length and modification time before reusing their end.
+    archive: Option<(String, u64, std::time::SystemTime)>,
     /// Just past the last record read that has its line break.
     through: u64,
     /// The bytes before `through`.
@@ -139,6 +184,27 @@ struct Follow {
 }
 
 impl Follow {
+    fn heap_bytes(&self) -> usize {
+        let collector = &self.collector;
+        self.path.capacity()
+            + self.seam.capacity()
+            + self.archive.as_ref().map_or(0, |(id, ..)| id.capacity())
+            + string_bytes(&collector.initial_prompt)
+            + string_bytes(&collector.turn_key)
+            + string_bytes(&collector.started_at)
+            + input_bytes(&collector.inputs)
+            + collector
+                .completed
+                .iter()
+                .chain(&collector.last_finished)
+                .map(FinalTurn::heap_bytes)
+                .sum::<usize>()
+            + self
+                .finished
+                .as_ref()
+                .map_or(0, replies::Finished::heap_bytes)
+    }
+
     /// The transcript's last finished turn, read on from `earlier` when the
     /// provider only added to the file since, or from the file's bounded end.
     fn read(
@@ -147,50 +213,100 @@ impl Follow {
         provider: &str,
         parse: TurnParser,
         initial_prompt_at: Option<u64>,
-    ) -> Result<(Self, Option<FinalTurn>), String> {
+        before: Option<&dyn Fn(&str) -> bool>,
+    ) -> Result<(Self, ReplyHistory), String> {
         let read_error = |error| format!("read provider transcript: {error}");
         let mut file = TranscriptFile::open(path).map_err(read_error)?;
         if !file.metadata().is_file() {
             return Err("provider transcript is not a regular file".to_string());
         }
-        let continued = match earlier {
-            Some(follow) => follow.added(&mut file).map_err(read_error)?,
-            None => None,
+        let compressed = file.seekable_len().is_none();
+        let archive = compressed
+            .then(|| {
+                Some((
+                    crate::file_identity(path).ok()?,
+                    file.metadata().len(),
+                    file.metadata().modified().ok()?,
+                ))
+            })
+            .flatten();
+        let continued = match earlier.filter(|it| {
+            it.finished
+                .as_ref()
+                .zip(before)
+                .is_none_or(|(history, before)| history.covers(before))
+        }) {
+            Some(follow) if !compressed => follow.added(&mut file).map_err(read_error)?,
+            Some(follow) if archive.is_some() && follow.archive == archive => {
+                Some((follow, Vec::new()))
+            }
+            _ => None,
         };
         let (mut follow, bytes) = match continued {
             Some(continued) => continued,
             None => {
-                let (start, bytes) = file
-                    .tail(None, 0, MAX_TRANSCRIPT_SOURCE_BYTES, u64::MAX)
-                    .map_err(read_error)?
-                    .ok_or("provider transcript has no end")?
-                    .whole_records();
+                let (start, bytes, finished) = if let Some(before) = before {
+                    let window = replies::window(&mut file, provider, before)?;
+                    (
+                        window.offset,
+                        window.records,
+                        Some(replies::Finished::new(window.limited, window.preceding)),
+                    )
+                } else {
+                    let (start, bytes) = file
+                        .tail(None, 0, MAX_TRANSCRIPT_SOURCE_BYTES, u64::MAX)
+                        .map_err(read_error)?
+                        .ok_or("provider transcript has no end")?
+                        .whole_records();
+                    (start, bytes, None)
+                };
                 let follow = Self {
                     path: path.to_owned(),
                     initial_prompt_at,
                     collector: Collector::new(start == 0, initial_prompt_at),
+                    finished,
+                    bytes: 0,
+                    archive,
                     through: start,
                     seam: Vec::new(),
                 };
                 (follow, bytes)
             }
         };
-        let whole = bytes
-            .iter()
-            .rposition(|byte| *byte == b'\n')
-            .map_or(0, |index| index + 1);
+        let whole = if compressed {
+            bytes.len()
+        } else {
+            bytes
+                .iter()
+                .rposition(|byte| *byte == b'\n')
+                .map_or(0, |index| index + 1)
+        };
         let (records, unterminated) = bytes.split_at(whole);
         let mut offset = follow.through;
-        follow
-            .collector
-            .read_records(records, &mut offset, provider, parse)?;
+        follow.collector.read_records(
+            records,
+            &mut offset,
+            provider,
+            parse,
+            follow.finished.as_mut(),
+        )?;
+        if let Some((finished, before)) = follow.finished.as_mut().zip(before) {
+            finished.advance(before);
+        }
         // The next read begins with a record still being written, so what it
         // says already is told here and not kept.
-        let turn = if unterminated.is_empty() {
+        let mut finished = follow.finished.clone();
+        let last = if unterminated.is_empty() {
             follow.collector.last_finished.clone()
         } else {
             let mut collector = follow.collector.clone();
-            collector.read_records(unterminated, &mut offset, provider, parse)?;
+            collector.read_records(
+                unterminated,
+                &mut offset,
+                provider,
+                parse,
+                finished.as_mut(),
+            )?;
             collector.last_finished
         };
         follow.through += whole as u64;
@@ -199,7 +315,8 @@ impl Follow {
             .extend_from_slice(&records[whole.saturating_sub(SEAM_BYTES)..]);
         let extra = follow.seam.len().saturating_sub(SEAM_BYTES);
         follow.seam.drain(..extra);
-        Ok((follow, turn))
+        let history = finished.map_or_else(|| ReplyHistory::latest(last), ReplyHistory::from);
+        Ok((follow, history))
     }
 
     /// This follow with the bytes added after it, or `None` when the file is
@@ -215,11 +332,39 @@ impl Follow {
         file.records_from(from)?
             .take(limit + 1)
             .read_to_end(&mut bytes)?;
+        #[cfg(test)]
+        BYTES_READ.set(BYTES_READ.get() + bytes.len());
         if bytes.len() as u64 > limit || !bytes.starts_with(&self.seam) {
             return Ok(None);
         }
         bytes.drain(..self.seam.len());
         Ok(Some((self, bytes)))
+    }
+}
+
+fn string_bytes(text: &Option<String>) -> usize {
+    text.as_ref().map_or(0, String::capacity)
+}
+
+fn input_bytes(inputs: &Vec<InputOrigin>) -> usize {
+    inputs.capacity() * size_of::<InputOrigin>()
+        + inputs
+            .iter()
+            .map(|input| match input {
+                InputOrigin::InboxWake(wake) => wake.reference.capacity(),
+                _ => 0,
+            })
+            .sum::<usize>()
+}
+
+impl FinalTurn {
+    fn heap_bytes(&self) -> usize {
+        self.key.capacity()
+            + string_bytes(&self.started_at)
+            + string_bytes(&self.finished_at)
+            + string_bytes(&self.initial_prompt)
+            + string_bytes(&self.response)
+            + input_bytes(&self.inputs)
     }
 }
 
@@ -405,9 +550,10 @@ impl Collector {
         offset: &mut u64,
         provider: &str,
         parse: TurnParser,
+        mut finished: Option<&mut replies::Finished>,
     ) -> Result<(), String> {
         for raw in records.split_inclusive(|byte| *byte == b'\n') {
-            if self.initial_prompt_at.is_some() && self.has_initial_answer() {
+            if finished.is_none() && self.initial_prompt_at.is_some() && self.has_initial_answer() {
                 break;
             }
             let at = *offset;
@@ -418,13 +564,22 @@ impl Collector {
                 TranscriptRecord::Read { value, lossless } => {
                     if !lossless {
                         self.unread_record();
+                        if finished.is_some() {
+                            continue;
+                        }
                     }
-                    if provider_final_response(provider, &value)
-                        .is_some_and(|text| text.len() > MAX_TRANSCRIPT_OUTPUT_BYTES)
+                    if finished.is_none()
+                        && provider_final_response(provider, &value)
+                            .is_some_and(|text| text.len() > MAX_TRANSCRIPT_OUTPUT_BYTES)
                     {
                         return Err("provider final response exceeds the output limit".to_string());
                     }
                     self.record(provider, &value, at, parse);
+                    if let Some(history) = finished.as_mut()
+                        && let Some(turn) = self.last_finished.take()
+                    {
+                        history.push(turn);
+                    }
                 }
             }
         }
