@@ -1112,7 +1112,7 @@ async fn archived_agents_leave_the_probe_batches() {
     assert_eq!(hosts.archived().len(), 692);
 
     // A restart: the backend starts with no archive.
-    hosts.state.host_absences = HostAbsences::default();
+    hosts.state.host_absences = Arc::new(HostAbsences::default());
     passes(&hosts, &[every.clone(), vec![117]]).await;
 
     // A day later the pass reads every archived Host once more.

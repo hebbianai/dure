@@ -16,14 +16,15 @@ use base64::Engine as _;
 use dure_app::{
     AGENT_SPAWN_SCHEMA_VERSION_V1, AgentExecutionProfileV1, AgentNativeTurnFailureV1,
     AgentRecoveryStopV1, AgentSpawnAuthorityV1, AgentSpawnJournalEventBodyV1,
-    AgentSpawnJournalEventV1, AgentSpawnLaunchPlanV1, AgentSpawnParentAgentV1,
-    AgentSpawnPermissionModeV1, AgentSpawnPlanDraftV1, AgentSpawnPreviewRequestV1,
-    AgentSpawnRuntimePlanV1, AgentSpawnWorktreePolicyV1, AgentTurnFailureReasonV1, CapabilityIdV1,
-    ChildResultNotifyV1, ChildResultPolicyV1, ContributionIdV2, DELEGATE_ONCE_SCHEMA_VERSION_V1,
-    DelegateOnceRequestV1, DelegateOnceSessionBindingRequestV1, DelegateOnceTaskSpecV1,
-    OperationEventIdV1, OperationIdV1, ProjectIdV1, ProviderIdV1, ProviderRecoveryPolicyPutV1,
-    ProviderRecoveryStore as _, RuntimeKindIdV1, WorkflowCoordinatorBindingV1,
-    WorkflowSessionGenerationV1, WorkflowStore as _, WorkspaceIdV1, create_agent_spawn_plan_v1,
+    AgentSpawnJournalEventV1, AgentSpawnJournalStore as _, AgentSpawnLaunchPlanV1,
+    AgentSpawnParentAgentV1, AgentSpawnPermissionModeV1, AgentSpawnPlanDraftV1,
+    AgentSpawnPreviewRequestV1, AgentSpawnRuntimePlanV1, AgentSpawnWorktreePolicyV1,
+    AgentTurnFailureReasonV1, CapabilityIdV1, ChildResultNotifyV1, ChildResultPolicyV1,
+    ContributionIdV2, DELEGATE_ONCE_SCHEMA_VERSION_V1, DelegateOnceRequestV1,
+    DelegateOnceSessionBindingRequestV1, DelegateOnceTaskSpecV1, OperationEventIdV1, OperationIdV1,
+    ProjectIdV1, ProviderIdV1, ProviderRecoveryPolicyPutV1, ProviderRecoveryStore as _,
+    RuntimeKindIdV1, WorkflowCoordinatorBindingV1, WorkflowSessionGenerationV1, WorkflowStore as _,
+    WorkspaceIdV1, create_agent_spawn_plan_v1,
 };
 use dure_hub_protocol::background_work::HubAgentBackgroundWorkResult;
 use dure_hub_protocol::catalog::SessionPresentation;
@@ -1057,7 +1058,7 @@ async fn started_by(watched: &Watched, child: &str, lead: &str) {
             execution_profile: AgentExecutionProfileV1::ProviderDefault,
             agent_name: child.into(),
             worktree: AgentSpawnWorktreePolicyV1::ProjectRoot,
-            provider_conversation_ref: None,
+            provider_conversation_ref: Default::default(),
             permission_mode: AgentSpawnPermissionModeV1::Default,
             prompt_digest: None,
             setup_command: None,

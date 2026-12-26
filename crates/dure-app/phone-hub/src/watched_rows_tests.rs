@@ -1427,6 +1427,7 @@ fn chat_session(agent_id: &str) -> dure_hub_protocol::agent_chat::HubChatSession
 /// A chat agent's activity as the backend's feed tells it.
 fn chat_activity(activity: &str, attention: &str) -> row_state::ChatActivity {
     row_state::ChatActivity {
+        attention_since_ms: None,
         interaction_session_id: "conversation-1".into(),
         timeline_epoch: "epoch-1".into(),
         lifecycle: hmux_session_protocol::AgentRuntimeLifecycle::Running,
