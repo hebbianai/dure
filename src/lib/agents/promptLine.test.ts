@@ -39,6 +39,14 @@ describe("promptLine", () => {
 		expect(promptLine(direct.prompt)).toBe("Which one?");
 	});
 
+	it.each(workMessages.messages.filter((message) => message.case.startsWith("a reply")))(
+		"previews only the new words of $case",
+		({ prompt, preview }) => {
+			expect(promptLine(prompt)).toBe(preview);
+			expect(lastPrompt([{ role: "user", text: prompt }])).toEqual({ kind: "line", line: preview });
+		},
+	);
+
 	it("keeps a header the person wrote about", () => {
 		const text = "why does it say [dure send · unregistered] here?";
 		expect(promptLine(text)).toBe(text);
