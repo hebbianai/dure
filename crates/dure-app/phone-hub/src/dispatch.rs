@@ -111,7 +111,9 @@ pub(super) fn serve(
             agent_remove::present(&mut catalog, hub.agent_removals, |box_id| {
                 hub.box_route(box_id) == conversation::BoxRoute::Local
             });
-            // Offer the person a way to write first, even with no messages yet.
+            // The control plane always installs the screen link alongside the
+            // personal backend, even with no linked servers. Only the backend
+            // is needed to offer personal messages.
             catalog.personal = hub.personal.map(|_| HubPersonal {
                 secret_v1: hub.secrets.is_some(),
                 secret_until_v1: hub.secrets.is_some(),

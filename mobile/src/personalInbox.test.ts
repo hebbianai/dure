@@ -369,6 +369,35 @@ describe("personalInbox", () => {
 		expect(texts(inbox)).toEqual(["Tests pass."]);
 	});
 
+	it.each(["unavailable", "disconnected"])("keeps the read after open when a probe fails (%s)", async (failure) => {
+		inbox.dispose();
+		let now = 5_000;
+		inbox = createPersonalInbox({ query, watch, storage: localStorage, changed, now: () => now });
+		const list = () => inbox.observe([LAPTOP], { [LAPTOP.id]: hub() }, {});
+		query.mockResolvedValueOnce({ failed: "remote_unsupported" });
+		list();
+		notify("ended");
+		await settle();
+
+		now += 60_000;
+		if (failure === "unavailable") query.mockResolvedValueOnce({ failed: "unavailable" });
+		else query.mockRejectedValueOnce(new Error("connection dropped"));
+		list();
+		expect(query).toHaveBeenCalledTimes(2);
+		// Open before the probe's promise settles. Even a failed refresh must stop here.
+		query.mockResolvedValueOnce({ failed: "unavailable" });
+		await inbox.read(LAPTOP.id);
+		await settle();
+		expect(query).toHaveBeenCalledTimes(3);
+		expect(watch).toHaveBeenCalledTimes(1);
+		expect(inbox.reach()).toEqual([]);
+
+		await inbox.read(LAPTOP.id);
+		expect(query).toHaveBeenCalledTimes(4);
+		expect(watch).toHaveBeenCalledTimes(2);
+		expect(texts(inbox)).toEqual(["Tests pass."]);
+	});
+
 	it("keeps what it read of a place that says it has nothing, and shows it once it answers", async () => {
 		let now = 5_000;
 		inbox.dispose();

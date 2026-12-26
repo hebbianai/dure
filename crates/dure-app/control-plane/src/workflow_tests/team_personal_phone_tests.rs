@@ -256,7 +256,7 @@ async fn a_phone_reads_and_answers_as_the_person() {
 }
 
 /// The phone's second frame, after its greeting on the real relay.
-async fn personal_request(phone: &Phone, document: Value) -> PersonalOutcome {
+pub(super) async fn personal_request(phone: &Phone, document: Value) -> PersonalOutcome {
     use std::io::Write as _;
 
     let phone = phone.clone();

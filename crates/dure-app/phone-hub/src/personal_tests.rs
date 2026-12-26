@@ -452,7 +452,8 @@ fn offered(hub: &TestHub) -> Option<HubPersonal> {
     catalog.unwrap().personal
 }
 
-/// The same offer lets a phone write first, even without a server link.
+/// This fixture installs the personal backend without the control plane's
+/// screen link. Its catalog should make the same offer from the start.
 #[test]
 fn messages_are_offered_before_and_after_the_first_conversation() {
     let backend = Backend::saying(Ok(Value::Null));
