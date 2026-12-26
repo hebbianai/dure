@@ -938,9 +938,10 @@ fn fold(
 }
 
 impl SqliteDomainStore {
-    /// Hints for the manager feed when it opens. Read only IDs from the Run
-    /// index. An open runtime can outlive any Run outcome. Before launch,
-    /// offer a failure for one day, or a held folder until it is answered.
+    /// When the manager feed opens, scan each Run receipt once for child
+    /// IDs. No index covers this filter. An open runtime can outlive any Run
+    /// outcome. Before launch, offer a failure for one day, or a held folder
+    /// until it is answered.
     /// Clients verify the link and runtime or failure.
     pub async fn current_run_children(&self) -> Result<Vec<AgentIdV1>, DomainStoreErrorV1> {
         use crate::agent_runtime_close::EFFECTIVE_CLOSE;

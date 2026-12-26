@@ -1,5 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import type { NamedChildren } from "@/lib/agents/agentManagerLinkSync";
+import * as ipc from "@/lib/ipc";
+import * as recovery from "@/lib/ipc/dureAccountRecovery";
+import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
 import { useFailedStarts } from "@/lib/work/failedStartStore";
 import type { FailedStart } from "@/lib/work/failedStart";
 import {
@@ -59,6 +62,111 @@ const hint = (profile: string) => ({ profile, lead: "local\nlead" });
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 describe("installUnlistedManagerListing", () => {
+	it("observes a named login once per server and retires only the recovered server's rows", async () => {
+		const h = harness(async (_, scope) => {
+			scope?.child?.absent("unmanaged");
+			return false;
+		});
+		const login = { provider: "codex", referenceId: "codex-team" } as const;
+		let recovered = false;
+		const get = vi.fn(async (_provider: string, authority: FailedStart["authority"]) => ({
+			routeAuthority: authority,
+			profiles: [{ referenceId: login.referenceId, credentialGeneration: "team" }],
+			logins: new Map([["team", { signedIn: recovered && authority.profileId === "build" }]]),
+		}));
+		const client = vi.spyOn(recovery, "createAccountRecoveryClient")
+			.mockReturnValue({ get } as unknown as ReturnType<typeof recovery.createAccountRecoveryClient>);
+		const stop = installUnlistedManagerListing({
+			...h.deps,
+			start: async (profile, agentId) => ({
+				is: "failed", updatedAtMs: 1,
+				start: { agentId, login, authority: testDureBackendRouteAuthority(profile, "one", profile) } as FailedStart,
+			}),
+		}, (tell) => tell(new Map([["a", hint("build")], ["b", hint("build")], ["c", hint("other")]])));
+		try {
+			await settle();
+			expect.soft(get).toHaveBeenCalledTimes(2);
+			expect(useFailedStarts.getState().starts.size).toBe(3);
+			recovered = true;
+			h.fire();
+			await settle();
+			expect.soft(get).toHaveBeenCalledTimes(4);
+			expect([...useFailedStarts.getState().starts.keys()]).toEqual(["other\nc"]);
+		} finally {
+			stop();
+			client.mockRestore();
+		}
+	});
+
+	it("shares a local login check, backs off on unknown and clears every row on sign-in", async () => {
+		const identity = vi.spyOn(ipc, "accountLoginIdentity").mockResolvedValue({ status: "unknown", email: null, plan: null });
+		const h = harness(async (_, scope) => {
+			scope?.child?.absent("unmanaged");
+			return false;
+		});
+		const authority = testDureBackendRouteAuthority("here", "one");
+		const start = vi.fn(async (_: string, agentId: string) => ({
+			is: "failed" as const, updatedAtMs: 1,
+			start: { agentId, authority, login: { provider: "codex" } } as FailedStart,
+		}));
+		const named = new Map(Array.from({ length: 10 }, (_, i) => [`child-${i}`, hint("local")] as const));
+		h.at(100);
+		let announce!: NamedChildren;
+		const stop = installUnlistedManagerListing({ ...h.deps, start }, (tell) => { announce = tell; });
+		try {
+			announce(named);
+			await settle();
+			expect(useFailedStarts.getState().starts.size).toBe(10);
+			expect.soft(identity).toHaveBeenCalledOnce();
+			let at = 100;
+			for (const minutes of [1, 2, 4, 8, 16, 16]) {
+				at += minutes * 60_000;
+				expect.soft(h.pendingAt()).toBe(at);
+				identity.mockClear();
+				h.fire();
+				// No zero-delay timer should spin while the identity program runs.
+				expect.soft(h.pendingAt()).toBeUndefined();
+				await settle();
+				expect.soft(identity).toHaveBeenCalledOnce();
+			}
+			expect(start).toHaveBeenCalledTimes(10);
+			useFailedStarts.getState().signedIn(useFailedStarts.getState().starts.get("local\nchild-0")!);
+			expect(useFailedStarts.getState().starts.size).toBe(0);
+			expect(h.pendingAt()).toBeUndefined();
+			// A later batch must not reuse the signed-out result from before the click.
+			identity.mockResolvedValue({ status: "authenticated", email: null, plan: null });
+			announce(new Map([...named, ["late", hint("local")]]));
+			await settle();
+			expect(useFailedStarts.getState().starts.size).toBe(0);
+		} finally {
+			stop();
+			identity.mockRestore();
+			useFailedStarts.setState(useFailedStarts.getInitialState(), true);
+		}
+	});
+
+	it("rechecks an old snapshot on a later naming without polling ended children", async () => {
+		const h = harness(async (_, scope) => {
+			scope?.child?.absent("ended");
+			return false;
+		});
+		let announce!: NamedChildren;
+		const named = new Map([["child", hint("local")]]);
+		const stop = installUnlistedManagerListing(h.deps, (tell) => { announce = tell; });
+		try {
+			announce(named);
+			await settle();
+			expect(h.pendingAt()).toBeUndefined();
+			h.at(16 * 60_000);
+			announce(new Map());
+			announce(named);
+			await settle();
+			expect(h.deps.list).toHaveBeenCalledTimes(2);
+		} finally {
+			stop();
+		}
+	});
+
 	it("lists 300 children once, one at a time on each backend, even after a reconnect", async () => {
 		const named = new Map(Array.from({ length: 300 }, (_, i) => [String(i), hint(i % 2 ? "local" : "build")] as const));
 		const active = new Set<string>();
@@ -185,7 +293,7 @@ describe("installUnlistedManagerListing", () => {
 		});
 		const failed = {
 			name: "Review", agentId: "child", login: { provider: "codex", referenceId: "codex-team" }, onlyRemove: true,
-			authority: { profileId: "server", target: { source: "ssh" } },
+			authority: testDureBackendRouteAuthority("server", "one", "server"),
 		} as FailedStart;
 		const start = vi.fn().mockResolvedValue({ is: "failed", start: failed, updatedAtMs: 1 });
 		const stop = installUnlistedManagerListing({ ...h.deps, start }, (tell) => { announce = tell; });
@@ -220,7 +328,7 @@ describe("installUnlistedManagerListing", () => {
 		let answered = false;
 		const failed = {
 			name: "Team", agentId: "login", login: { provider: "codex", referenceId: "codex-team" },
-			authority: { profileId: "server", target: { source: "ssh" } },
+			authority: testDureBackendRouteAuthority("server", "one", "server"),
 		} as FailedStart;
 		const stop = installUnlistedManagerListing({
 			...h.deps,

@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { AgentChangeListener } from "@/lib/agents/agentChangeWatch";
+import { installUnlistedManagerListing } from "@/lib/agents/unlistedManagerListing";
 import {
 	type AgentManagerLinkSyncDependencies,
 	holdAgentManagerChoices,
@@ -399,6 +400,43 @@ it("resets the real manager watch before its first batch, once per opening and a
 });
 
 describe("installAgentManagerLinkSync", () => {
+	it.each(["manager", "runtime"])("lists a revived child on a new %s announcement but skips a replayed snapshot", async (feed) => {
+		const f = fixture([chatAgent("lead", "local")]);
+		answers(f, { local: { child: { runParent: { agentId: "lead" } } } });
+		let runtime!: (profile: string, ids: readonly string[]) => void;
+		let stopSync!: () => void;
+		let live = false;
+		const listed: string[] = [];
+		const stop = installUnlistedManagerListing({
+			readManagers: () => [], subscribe: () => () => {}, now: Date.now, setTimeout, clearTimeout,
+			list: async (id, scope) => {
+				listed.push(id);
+				if (!live) scope?.child?.absent("ended");
+				return live;
+			},
+		}, (children) => {
+			stopSync = installAgentManagerLinkSync({ ...f.deps, children, followRuntime: (tell) => { runtime = tell; } });
+		});
+		try {
+			await f.announce("local", ["child"]);
+			await f.announce("local");
+			await f.announce("local", ["child"]);
+			expect(listed).toEqual(["child"]);
+			f.read.mockClear();
+			runtime("other", ["child"]);
+			await settle();
+			expect(f.asked()).toEqual([]);
+			live = true;
+			if (feed === "manager") await f.announce("local", ["child"]);
+			else runtime("local", ["child"]);
+			await settle();
+			expect(listed).toEqual(["child", "child"]);
+		} finally {
+			stopSync();
+			stop();
+		}
+	});
+
 	it("rediscovers a child after reconnect only if the runtime is still offered", async () => {
 		const f = fixture([chatAgent("lead", "local")]);
 		answers(f, { local: { child: { runParent: { agentId: "lead" } } } });

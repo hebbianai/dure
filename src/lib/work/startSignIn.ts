@@ -1,4 +1,4 @@
-import { knownBackendLogins } from "@/lib/agents/backendLoginRegistry";
+import { observeBackendLogins } from "@/lib/agents/backendLoginRegistry";
 import { loginAccount } from "@/lib/agents/agentLaunchCredential";
 import { chatSignIn, chatSignInLabel, type ChatSignIn } from "@/lib/agents/chat/chatSignIn";
 import { PROVIDERS } from "@/lib/agents/providerCatalog";
@@ -64,17 +64,18 @@ export async function childNeedsSignIn(
 	const { profile } = start.unlisted;
 	if (!startSignIn(start, profile, accounts, hosts)) return false;
 	const { provider, referenceId } = start.login;
-	if (referenceId) {
-		const registry = knownBackendLogins(profile, provider, {
-			authority: start.authority, sinceMs: start.unlisted.sinceMs,
-		});
+	if (start.authority.target.source === "ssh") {
+		// The backend observes registered logins only. It cannot report
+		// the provider's default login, so wait for the row's sign-in.
+		if (!referenceId) return true;
+		const registry = await observeBackendLogins(start.authority, provider, start.unlisted.sinceMs);
 		const login = registry?.profiles.find((entry) => entry.referenceId === referenceId);
 		const reading = login && registry?.logins?.get(login.credentialGeneration);
-		if (reading?.signedIn) return false;
+		return reading?.signedIn !== true;
 	}
-	if (start.authority.target.source === "ssh") return true;
 	const account = referenceId ? loginAccount(provider, referenceId, accounts, false) : undefined;
 	const identity = await accountLoginIdentity(provider, account?.dir).catch(() => undefined);
+	// An unknown local identity cannot confirm that the sign-in worked.
 	return identity?.status !== "authenticated";
 }
 

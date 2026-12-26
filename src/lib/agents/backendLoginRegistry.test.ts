@@ -2,7 +2,6 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
-	refreshBackendLogins,
 	useBackendLoginNames,
 	useBackendLoginRegistries,
 	useBackendLogins,
@@ -10,6 +9,7 @@ import {
 
 import { childNeedsSignIn } from "@/lib/work/startSignIn";
 import type { FailedStart } from "@/lib/work/failedStart";
+import type { SshHostConfig } from "@/types";
 
 const registry = vi.hoisted(() => ({ get: vi.fn() }));
 vi.mock("@/lib/ipc/dureAccountRecovery", () => ({
@@ -55,17 +55,37 @@ describe("useBackendLogins", () => {
 		try {
 			vi.setSystemTime(5);
 			registry.get.mockResolvedValue(observed);
-			await refreshBackendLogins(profileId, "claude");
 			expect.soft(await check()).toBe(true);
+			expect.soft(registry.get).toHaveBeenCalledWith("claude", authority, { observeLogins: true });
 			vi.setSystemTime(15);
 			registry.get.mockResolvedValueOnce({ ...observed, routeAuthority: { ...authority, revision: "other" } });
-			await refreshBackendLogins(profileId, "claude");
 			expect.soft(await check()).toBe(true);
-			await refreshBackendLogins(profileId, "claude");
+			registry.get.mockResolvedValueOnce({ ...observed, logins: null });
+			expect.soft(await check()).toBe(true);
 			expect(await check()).toBe(false);
+			registry.get.mockRejectedValueOnce(new Error("offline"));
+			expect(await check()).toBe(true);
 		} finally {
 			vi.useRealTimers();
 		}
+	});
+
+	it("cannot infer the provider default on SSH from a registered login", async () => {
+		const remote = { host: "example.test", user: "dev", port: 22 };
+		const authority = {
+			profileId, revision: "one", backend: { id: "remote", generation: "here" },
+			target: { source: "ssh", hostId: profileId, remote },
+		} as FailedStart["authority"];
+		const start = {
+			authority, unlisted: { profile: profileId, sinceMs: 10 }, login: { provider: "claude" },
+		} as FailedStart;
+		registry.get.mockResolvedValue({
+			...snapshot("claude-work"), routeAuthority: authority,
+			logins: new Map([["generation-claude-work", { signedIn: true, usage: null }]]),
+		});
+		const host = { ...remote, id: profileId, name: "Build" } as SshHostConfig;
+		expect(await childNeedsSignIn(start, [], [host])).toBe(true);
+		expect(registry.get).not.toHaveBeenCalled();
 	});
 
 	it("gives every surface the logins any of them read last (#1432)", async () => {
