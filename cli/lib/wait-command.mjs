@@ -515,7 +515,7 @@ export async function collectWait(options, {
             : conversation ? "observation_unavailable" : "conversation_unobserved",
           observedAtDurationMs: Math.max(0, Math.round(now() - startedAt)),
         };
-        if (conversation?.state === "stopped") return result("unknown", 2, "wait_response_exited", "Dure stopped observing the chat before it saw a completed response. The response outcome is unknown.");
+        if (conversation?.state === "stopped") return result("unknown", 2, "wait_response_exited", "The agent's chat runtime stopped without an observed response completion; its response outcome is unknown.");
         // Between runtimes or after a failed read, look again; the last
         // observation stays and nothing is inferred from the gap.
         if (conversation?.state === "observed") {

@@ -233,11 +233,11 @@ impl CodexCloud {
                 return;
             };
             let status = match timeout(Duration::from_secs(3), running.child.wait()).await {
-                Ok(Ok(status)) => status.to_string(),
-                Ok(Err(_)) => "Codex CLI exit status unavailable".into(),
+                Ok(Ok(status)) => format!("Codex CLI ended with {status}."),
+                Ok(Err(_)) => "The exit status of Codex CLI is unavailable.".into(),
                 Err(_) => {
                     let _ = running.child.kill().await;
-                    "Codex CLI did not exit after its output ended".into()
+                    "Codex CLI did not exit after its output ended.".into()
                 }
             };
             write.abort();
@@ -253,7 +253,7 @@ impl CodexCloud {
                             "provider_protocol_invalid" | "cloud_not_resumable"
                         ) =>
                 {
-                    End::Disconnected(None)
+                    End::Unrecorded
                 }
                 Err(error) => End::Disconnected(Some(Failure {
                     reason: AgentTurnFailureReasonV1::ProviderError,
@@ -308,6 +308,8 @@ enum End {
     Completed,
     Failed(Failure),
     Disconnected(Option<Failure>),
+    /// Dure stopped reading: it could not record what a started turn said.
+    Unrecorded,
 }
 
 struct Turn {
@@ -345,8 +347,14 @@ pub(super) async fn lost_client(
     journal: &Journal,
     turn: &AgentTimelineActiveTurnV1,
     reason: &str,
+    resumable: bool,
 ) -> Result<(), CommandError> {
-    let message = format!("{CODEX_CLOUD_CONTACT_LOST} {reason} {CODEX_CLOUD_ASK_AGAIN}");
+    let next = if resumable {
+        CODEX_CLOUD_ASK_AGAIN
+    } else {
+        CODEX_CLOUD_NOT_RESUMABLE
+    };
+    let message = format!("{CODEX_CLOUD_CONTACT_LOST} {reason} {next}");
     append(
         journal,
         turn,
@@ -372,6 +380,10 @@ impl Turn {
         append(&self.journal, &self.turn, bodies).await
     }
 
+    async fn lost_client(&self, reason: &str) -> Result<(), CommandError> {
+        lost_client(&self.journal, &self.turn, reason, self.thread.is_some()).await
+    }
+
     async fn finish(
         &mut self,
         end: End,
@@ -384,18 +396,17 @@ impl Turn {
             End::Completed => return self.append([TurnBoundary::Completed.body()]).await,
             _ if interrupted => return self.append([TurnBoundary::Canceled.body()]).await,
             End::Failed(failure) => failure,
+            End::Unrecorded => {
+                let reason = "Dure could not record the output of Codex CLI.";
+                return self.lost_client(reason).await;
+            }
             End::Disconnected(error) if self.ack.is_some() => error.unwrap_or_else(diagnostic),
             End::Disconnected(error) => {
-                let reason = error
-                    .or_else(|| diagnostic().classified())
-                    .map(|f| format!("{}: {}", f.error.code, f.error.detail))
-                    .unwrap_or_else(|| format!("{status}."));
-                return lost_client(
-                    &self.journal,
-                    &self.turn,
-                    &format!("Codex CLI reported {reason}"),
-                )
-                .await;
+                let reason = error.or_else(|| diagnostic().classified()).map_or_else(
+                    || status.to_owned(),
+                    |f| format!("Codex CLI reported {}: {}", f.error.code, f.error.detail),
+                );
+                return self.lost_client(&reason).await;
             }
         };
         let boundary = TurnBoundary::Failed(failure.reason).body();
@@ -405,8 +416,9 @@ impl Turn {
             return result;
         }
         self.append([
+            // Shown with the failure, not as a row of its own.
             AgentTimelineItemBodyV1::Error {
-                code: failure.error.code,
+                code: AGENT_PROVIDER_ERROR_CODE_V1.into(),
                 message: failure.error.detail,
             },
             boundary,

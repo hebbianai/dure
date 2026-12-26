@@ -1273,14 +1273,14 @@ async fn read_chat(
         && let [.., error, failed] = page.rows.as_slice()
         && Some(&failed.item.item_id) == reading.latest_failure.as_ref()
         && error.item.turn_id == failed.item.turn_id
-        && let dure_app::AgentTimelineItemBodyV1::Error { code, message } = &error.item.body
+        && let dure_app::AgentTimelineItemBodyV1::Error { message, .. } = &error.item.body
         && state
             .store
             .agent_runs_in_cloud(&binding.agent_id)
             .await
             .map_err(|_| BackendDispatchError::from("child_result_conversation_unavailable"))?
     {
-        observed.diagnostic = Some(format!("{code}: {message}"));
+        observed.diagnostic = Some(message.clone());
     }
     let finished_turn = outcome
         .as_ref()

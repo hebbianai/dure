@@ -236,6 +236,35 @@ echo '{{"type":"turn.started"}}'
 }
 
 #[tokio::test]
+async fn a_turn_lost_before_its_thread_id_does_not_say_to_ask_again() {
+    let (_temp, provider, binding) =
+        cloud("while [ -f args ]; do sleep 0.05; done").await;
+    let first = intent(&binding, "first");
+    let turn = tokio::select! {
+        _ = provider.service.start_turn(&provider, &first, None) => {
+            panic!("the turn was confirmed without a thread")
+        }
+        turn = async {
+            loop {
+                if let Some(turn) = newest_page(&provider.service, &binding).await.active_turn {
+                    return turn;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        } => turn,
+    };
+    let journal = Journal::new(provider.service.clone(), &binding).await.unwrap();
+    lost_client(&journal, &turn, "The backend restarted during the turn.", false)
+        .await
+        .unwrap();
+    let page = newest_page(&provider.service, &binding).await;
+    assert!(page.active_turn.is_none());
+    let text = serde_json::to_string(&page.rows).unwrap();
+    assert!(text.contains("cannot resume without its cloud thread ID"), "{text}");
+    assert!(!text.contains("Ask again"), "{text}");
+}
+
+#[tokio::test]
 async fn an_error_does_not_hide_the_terminal_event() {
     for (end, expected) in [
         (r#"{"type":"turn.completed"}"#, "TurnCompleted"),
@@ -269,9 +298,9 @@ echo '{end}'
 
 #[tokio::test]
 async fn failed_cloud_turns_propagate_limit_reasons() {
-    for (message, reason) in [
-        ("Usage limit reached", "usage_limit"),
-        ("Rate limit exceeded", "rate_limit"),
+    for (message, reason, words) in [
+        ("Usage limit reached", "usage_limit", "reached its Codex usage limit"),
+        ("Rate limit exceeded", "rate_limit", "is rate limiting this account"),
     ] {
         let (_temp, provider, binding) = cloud(&format!(
             r#"
@@ -292,7 +321,8 @@ echo '{{"type":"turn.failed","error":{{"message":"{message}"}}}}'
             ["TurnStarted", &format!("TurnFailed {reason}")]
         );
         assert!(page.rows.iter().any(|row| matches!(&row.item.body,
-            AgentTimelineItemBodyV1::Error { code, message } if code == reason && !message.is_empty()
+            AgentTimelineItemBodyV1::Error { code, message }
+                if code == AGENT_PROVIDER_ERROR_CODE_V1 && message.contains(words)
         )));
     }
 }

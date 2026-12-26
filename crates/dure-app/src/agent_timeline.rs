@@ -893,6 +893,8 @@ pub struct AgentTimelineItemDraftV1 {
 pub const CODEX_CLOUD_CONTACT_LOST: &str =
     "Dure lost contact with this Codex Cloud turn. The agent may still be working in the cloud.";
 pub const CODEX_CLOUD_ASK_AGAIN: &str = "Ask again once the cloud thread is idle.";
+pub const CODEX_CLOUD_NOT_RESUMABLE: &str =
+    "This agent cannot resume without its cloud thread ID. Check the thread in Codex.";
 
 impl AgentTimelineItemDraftV1 {
     /// A provider exit can also name a prompt. Only the cloud client's

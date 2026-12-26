@@ -980,18 +980,15 @@ fn project(
         let prompt = row.item.client_message_id.as_ref().map(ToString::to_string);
         // A phone reads SessionExited as "The agent stopped." Only this
         // turn's client ended. Keep lifecycle detail on the backend.
-        if row
-            .item
-            .codex_cloud_client_exit(&binding.provider_id)
-            .is_some()
-        {
+        if let Some(reason) = row.item.codex_cloud_client_exit(&binding.provider_id) {
+            let next = if reason.ends_with(dure_app::CODEX_CLOUD_ASK_AGAIN) {
+                dure_app::CODEX_CLOUD_ASK_AGAIN
+            } else {
+                dure_app::CODEX_CLOUD_NOT_RESUMABLE
+            };
             items.push(AgentChatItem::Error {
                 sequence: at,
-                message: format!(
-                    "{} {}",
-                    dure_app::CODEX_CLOUD_CONTACT_LOST,
-                    dure_app::CODEX_CLOUD_ASK_AGAIN
-                ),
+                message: format!("{} {next}", dure_app::CODEX_CLOUD_CONTACT_LOST),
                 code: None,
                 client_message_id: prompt,
             });

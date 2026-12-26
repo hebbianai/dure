@@ -991,7 +991,18 @@ fn backend_with_page(
 
 #[test]
 fn codex_cloud_client_loss_crosses_as_an_error_even_at_a_page_boundary() {
-    let message = "Dure lost contact with this Codex Cloud turn. The agent may still be working in the cloud. Ask again once the cloud thread is idle.";
+    for next in [
+        dure_app::CODEX_CLOUD_ASK_AGAIN,
+        dure_app::CODEX_CLOUD_NOT_RESUMABLE,
+    ] {
+        client_loss_crosses(next);
+    }
+}
+
+fn client_loss_crosses(next: &str) {
+    let lost = dure_app::CODEX_CLOUD_CONTACT_LOST;
+    let detail = format!("{lost} The backend restarted during the turn. {next}");
+    let message = format!("{lost} {next}");
     let mut read = page(false);
     read["page"]["binding"]["providerId"] = json!("codex");
     read["page"]["rows"] = json!([
@@ -1003,7 +1014,7 @@ fn codex_cloud_client_loss_crosses_as_an_error_even_at_a_page_boundary() {
             10,
             "message-a",
             json!({"type":"lifecycle","state":"session_exited",
-            "detail":json!({"reason":message}).to_string()})
+            "detail":json!({"reason":detail}).to_string()})
         ),
     ]);
     let page: AgentTimelinePageV1 = serde_json::from_value(read["page"].take()).unwrap();
@@ -1013,7 +1024,7 @@ fn codex_cloud_client_loss_crosses_as_an_error_even_at_a_page_boundary() {
         matches!(timeline.items.as_slice(), [
         AgentChatItem::Status { state: AgentChatStatus::SessionExited, .. },
         AgentChatItem::Error { sequence: 10, message: shown, .. }
-    ] if shown == message),
+    ] if *shown == message),
         "{:?}",
         timeline.items
     );

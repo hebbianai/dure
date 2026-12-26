@@ -585,7 +585,7 @@ describe("dure wait <chat agent>", () => {
     const { result, observeRun } = waitOnAgent("agent-a", [{ state: "stopped" }]);
     expect(await result).toMatchObject({
       state: "unknown", exitCode: 2, durationMs: 0,
-      error: { code: "wait_response_exited", message: "Dure stopped observing the chat before it saw a completed response. The response outcome is unknown." },
+      error: { code: "wait_response_exited", message: "The agent's chat runtime stopped without an observed response completion; its response outcome is unknown." },
     });
     expect(observeRun.mock.calls.length).toBeLessThanOrEqual(2);
   });

@@ -104,10 +104,8 @@ pub(crate) fn frame_child_result(
     let said = response.is_some();
     // The wire carries one quoted paragraph for both kinds of exit. Only
     // Dure's cloud diagnostic changes the framing, never the outcome.
-    let client_exit = response.is_some_and(|text| {
-        text.starts_with(dure_app::CODEX_CLOUD_CONTACT_LOST)
-            && text.contains(dure_app::CODEX_CLOUD_ASK_AGAIN)
-    });
+    let client_exit =
+        response.is_some_and(|text| text.starts_with(dure_app::CODEX_CLOUD_CONTACT_LOST));
     let (headline, state, code) = match outcome {
         ClientOutboxChildOutcomeV1::TurnCompleted => (
             "finished a turn",

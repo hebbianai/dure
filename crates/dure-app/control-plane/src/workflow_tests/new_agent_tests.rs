@@ -1173,12 +1173,23 @@ fi
 
 #[tokio::test]
 async fn codex_cloud_recovers_one_lost_turn_on_restart() {
+    recover_codex_cloud_turn(true).await;
+}
+
+/// The launch is refused without the folder, but its lost turn must not
+/// read as working until someone resumes the agent.
+#[tokio::test]
+async fn codex_cloud_ends_a_lost_turn_even_when_its_folder_is_gone() {
+    recover_codex_cloud_turn(false).await;
+}
+
+async fn recover_codex_cloud_turn(folder: bool) {
     use super::child_result_delivery_tests::*;
     use crate::timeline_bridge_test_support::newest_page;
     use dure_app::{AgentTimelineItemBodyV1::Lifecycle, AgentTimelineLifecycleStateV1::*};
 
     let (root, mut state, _, _) = backend().await;
-    let _repo = register_child_project(&state).await;
+    let repo = register_child_project(&state).await;
     let script = r#"#!/bin/sh
 set -eu
 if [ "$1" = --version ]; then echo codex-cli 0.179.0; exit; fi
@@ -1212,10 +1223,10 @@ echo '{"type":"turn.completed"}'
             .unwrap()
             .attach_existing(&selection, &binding)
             .await
-            .unwrap();
+            .is_ok()
     };
     // A repeated attach in the original backend still has a live client.
-    attach(&state).await;
+    assert!(attach(&state).await);
     let turn = newest_page(&service, &binding).await.active_turn.unwrap();
     let mut next = reopen_goal_runtime_fixture(&state, &root.path().join("domain.sqlite")).await;
     // The old client's journal keeps the old service alive until it has
@@ -1225,12 +1236,16 @@ echo '{"type":"turn.completed"}'
     drop(state);
     let service = install_codex_chat(&root, &mut next, script);
     let next = Arc::new(next);
-    let recovery = tokio::spawn(crate::agent_runtime_recovery::run(next.clone()));
-    eventually(async || next.agent_conversation_runtimes.resolve(&binding).is_ok())
-        .await
-        .unwrap();
-    recovery.abort();
-    attach(&next).await;
+    if folder {
+        let recovery = tokio::spawn(crate::agent_runtime_recovery::run(next.clone()));
+        eventually(async || next.agent_conversation_runtimes.resolve(&binding).is_ok())
+            .await
+            .unwrap();
+        recovery.abort();
+    } else {
+        fs::remove_dir_all(repo.path()).unwrap();
+    }
+    assert_eq!(attach(&next).await, folder);
     let page = newest_page(&service, &binding).await;
     assert!(old_service.upgrade().is_some());
     fs::write(root.path().join("codex.release"), "").unwrap();
