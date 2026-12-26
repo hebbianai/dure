@@ -113,6 +113,7 @@ async fn secret_requests_leave_the_workspace_for_the_first_conversation() {
 
     let (_root, state) = backend().await;
     let state = Arc::new(state);
+    computer(&state);
     state.phone_hub.host(Arc::downgrade(&state)).await.unwrap();
     known_agent(&state, LEAD, "project-one").await;
     turn_on(&state.phone_hub, &relay()).await;
@@ -361,7 +362,7 @@ async fn a_second_phone_can_reinspect_a_card_seen_before_installation() {
     state.phone_hub.secrets.test().pause_install = Some(gate.clone());
     let request = first(&conversation, "Pending");
     let attempt = tokio::spawn(async move { call(&phone, request).await });
-    tokio::time::timeout(Duration::from_secs(8), gate.wait())
+    tokio::time::timeout(HANG_DEADLINE, gate.wait())
         .await
         .unwrap();
     let page = timeline(&state, &json!(conversation)).await;
@@ -393,7 +394,7 @@ async fn a_session_that_stops_during_preparation_cannot_accept_a_give() {
     holder.test().pause_install = Some(gate.clone());
     let request = first(&conversation, "Pending");
     let attempt = tokio::spawn(async move { call(&phone, request).await });
-    tokio::time::timeout(Duration::from_secs(8), gate.wait())
+    tokio::time::timeout(HANG_DEADLINE, gate.wait())
         .await
         .unwrap();
     holder.test().roots.remove(LEAD);
@@ -425,7 +426,7 @@ async fn a_repeat_during_installation_waits_for_the_original_receipt() {
         let original = request.clone();
         let from = phone.clone();
         let attempt = tokio::spawn(async move { call(&from, original).await });
-        tokio::time::timeout(Duration::from_secs(8), gate.wait())
+        tokio::time::timeout(HANG_DEADLINE, gate.wait())
             .await
             .unwrap();
         assert!(matches!(
@@ -499,7 +500,7 @@ async fn answering_an_asked_card_checks_permission_at_installation() {
     holder.test().pause_install = Some(gate.clone());
     let answer = submit(&conversation, "answer", Action::Answer { seq });
     let attempt = tokio::spawn(async move { call(&phone, answer).await });
-    tokio::time::timeout(Duration::from_secs(8), gate.wait())
+    tokio::time::timeout(HANG_DEADLINE, gate.wait())
         .await
         .unwrap();
     assert!(registry.decide_answers(&id, false).unwrap());
@@ -514,13 +515,9 @@ async fn answering_an_asked_card_checks_permission_at_installation() {
     state.phone_hub.shutdown().await;
 }
 
-/// Lets the deadline of the request that waits at a pause pass. The clock runs
-/// again at once: the store works on threads of its own, which a paused clock
-/// doesn't wait for.
+/// Lets the deadline of the request that waits at a pause pass.
 async fn deadline_passes() {
-    tokio::time::pause();
-    tokio::time::advance(PHONE_BUDGET).await;
-    tokio::time::resume();
+    clock_advances(PHONE_BUDGET).await;
 }
 
 // One thread, whose clock the test can move.
@@ -717,7 +714,7 @@ async fn an_answer_sees_its_own_receipt_when_a_repeat_finishes_first() {
     let original = answer.clone();
     let from = phone.clone();
     let attempt = tokio::spawn(async move { call(&from, original).await });
-    tokio::time::timeout(Duration::from_secs(8), gate.wait())
+    tokio::time::timeout(HANG_DEADLINE, gate.wait())
         .await
         .unwrap();
     let accepted = call(&phone, answer).await;
@@ -906,7 +903,7 @@ async fn a_phone_deadline_can_pass_between_reservation_and_installation() {
     state.phone_hub.secrets.test().pause_install = Some(gate.clone());
     let request = timed(first(&conversation, "npm token"), NOW_MS + 2000);
     let attempt = tokio::spawn(async move { call(&phone, request).await });
-    tokio::time::timeout(Duration::from_secs(8), gate.wait())
+    tokio::time::timeout(HANG_DEADLINE, gate.wait())
         .await
         .unwrap();
     later(&state, 2000);
@@ -1007,6 +1004,8 @@ async fn an_oversized_name_leaves_the_following_notice_readable() {
         .unwrap();
     db.close().await;
     let state = until::restart(state).await;
+    // The start made the holder anew.
+    computer(&state);
     turn_on(&state.phone_hub, &relay()).await;
     let phone = allow(&state).await;
     for seq in cards {

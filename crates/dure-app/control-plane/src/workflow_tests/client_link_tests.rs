@@ -1620,13 +1620,9 @@ async fn linked_with(
     (root, state, log)
 }
 
-/// Moves the clock to the keeper's next sweep under [`FAST`]. The clock runs
-/// again at once: the store works on threads of its own, which a paused clock
-/// doesn't wait for.
+/// Moves the clock to the keeper's next sweep under [`FAST`].
 async fn sweep() {
-    tokio::time::pause();
-    tokio::time::advance(FAST.sweep).await;
-    tokio::time::resume();
+    clock_advances(FAST.sweep).await;
 }
 
 /// Waits until `remote-a`'s link has parked with more than `opens` opens made,
@@ -1660,9 +1656,7 @@ async fn parked_after(state: &ServiceState, log: &Mutex<RemoteLog>, opens: usize
 /// machine can miss one, and never fails without one.
 async fn stays_parked(state: &ServiceState, log: &Mutex<RemoteLog>) {
     let opens = log.lock().unwrap().opens.len();
-    tokio::time::pause();
-    tokio::time::advance(FAST.sweep - Duration::from_secs(60)).await;
-    tokio::time::resume();
+    clock_advances(FAST.sweep - Duration::from_secs(60)).await;
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(
         log.lock().unwrap().opens.len(),
@@ -3076,12 +3070,9 @@ async fn relaying(
 const RELAY_REFILL: Duration = Duration::from_secs(60 * 60);
 
 /// Has each relay budget spent from give one back: moves the clock on by
-/// [`RELAY_REFILL`]. The clock runs again at once: the store works on threads
-/// of its own, which a paused clock doesn't wait for.
+/// [`RELAY_REFILL`].
 async fn relay_budgets_refill() {
-    tokio::time::pause();
-    tokio::time::advance(RELAY_REFILL).await;
-    tokio::time::resume();
+    clock_advances(RELAY_REFILL).await;
 }
 
 /// Waits until the link has decided once more on all it holds of A's 20
