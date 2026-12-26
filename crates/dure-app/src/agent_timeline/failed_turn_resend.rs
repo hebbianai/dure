@@ -380,6 +380,49 @@ mod tests {
         assert!(unread(&steered(rows, 1, "message-2")).is_empty());
     }
 
+    /// Dure's own notice, which the agent reads as input.
+    fn notice() -> AgentTimelineItemBodyV1 {
+        AgentTimelineItemBodyV1::Notice {
+            notice: crate::AgentNoticeV1::account_move(crate::AgentTurnFailureReasonV1::UsageLimit),
+            markdown: "Your conversation moved to another account. Continue.".into(),
+        }
+    }
+
+    #[test]
+    fn a_notice_of_dures_is_unread_like_a_message() {
+        // Dure's notice began the turn, and the person's message joined it
+        // while the provider was frozen (#3633).
+        let mut rows = cut_turn(vec![person("also run clippy"), provider_ended()]);
+        rows[1].item.body = notice();
+        assert_eq!(
+            unread(&steered(rows, 2, "message-2")),
+            ["message-1", "message-2"]
+        );
+        // A notice that joined the person's turn.
+        let rows = cut_turn(vec![notice(), provider_ended()]);
+        assert_eq!(
+            unread(&steered(rows, 2, "message-2")),
+            ["message-1", "message-2"]
+        );
+        // What the provider did on a notice is work, as on a message.
+        let mut rows = cut_turn(vec![
+            AgentTimelineItemBodyV1::Message {
+                role: AgentTimelineMessageRoleV1::Assistant,
+                markdown: "On it.".into(),
+            },
+            provider_ended(),
+        ]);
+        rows[1].item.body = notice();
+        assert!(unread(&rows).is_empty());
+        // A provider Dure lost has no exit status: it may have read the notice.
+        let mut rows = cut_turn(vec![lifecycle(
+            AgentTimelineLifecycleStateV1::SessionExited,
+            Some(r#"{"reason":"provider_lost"}"#),
+        )]);
+        rows[1].item.body = notice();
+        assert!(unread(&rows).is_empty());
+    }
+
     /// What the provider said of `message`, a prompt it held.
     fn held(mut row: AgentTimelineRowV1, message: &str, state: &str) -> AgentTimelineRowV1 {
         row.item.client_message_id = Some(AgentClientMessageIdV1::new(message).unwrap());
