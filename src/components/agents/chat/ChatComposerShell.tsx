@@ -121,6 +121,13 @@ export function ChatComposerShell({
 						event.preventDefault();
 						onSubmit();
 					}}
+					// From any control of the box: its microphone has the focus when
+					// it was pressed with the keyboard.
+					onKeyDown={(event) => {
+						if (event.key !== "Escape" || event.defaultPrevented || dictation.phase !== "listening") return;
+						event.preventDefault();
+						dictation.cancel();
+					}}
 				>
 					{popover && (
 						<KeptClear className="absolute inset-x-0 bottom-full z-20 mb-1.5">{popover}</KeptClear>
@@ -154,11 +161,6 @@ export function ChatComposerShell({
 								onKeyDown={(event) => {
 									onKeyDown?.(event);
 									if (event.defaultPrevented) return;
-									if (event.key === "Escape" && dictation.phase === "listening") {
-										event.preventDefault();
-										dictation.cancel();
-										return;
-									}
 									if (event.key === "Enter" && !event.shiftKey && !composingKey(event.nativeEvent)) {
 										event.preventDefault();
 										onSubmit();

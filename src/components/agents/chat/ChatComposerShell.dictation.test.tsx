@@ -97,4 +97,16 @@ describe("the composer's microphone", () => {
 		expect(draft().value).toBe("keep");
 		expect(microphone()?.getAttribute("aria-pressed")).toBe("false");
 	});
+
+	it("keeps the cursor in the draft for a mouse, and takes Escape on the microphone too", async () => {
+		Object.assign(globalThis, { __TAURI_INTERNALS__: {} });
+		render(<Composer />);
+		expect(fireEvent.mouseDown(microphone() as HTMLButtonElement)).toBe(false);
+		expect(document.activeElement).toBe(draft());
+		fireEvent.click(microphone() as HTMLButtonElement);
+		await settle();
+		fireEvent.keyDown(microphone() as HTMLButtonElement, { key: "Escape" });
+		await settle();
+		expect(ipc.calls).toEqual(["start", "cancel"]);
+	});
 });

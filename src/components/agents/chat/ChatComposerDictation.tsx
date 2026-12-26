@@ -27,6 +27,12 @@ export function ChatComposerDictationButton({
 			title={t(listening ? "agents.chat.dictation.stop" : "agents.chat.dictation.start")}
 			pressed={listening}
 			disabled={disabled || (dictation.phase !== "idle" && !listening)}
+			// The cursor stays in the draft: Escape and Enter are for it, and the
+			// words land there.
+			onMouseDown={(event) => {
+				event.preventDefault();
+				event.currentTarget.form?.querySelector("textarea")?.focus();
+			}}
 			onClick={dictation.toggle}
 			className={cn("size-7 rounded-full", listening && "text-destructive hover:text-destructive")}
 			style={
