@@ -30,7 +30,7 @@ function testHistoryActionLease(): AgentConversationHistoryActionLease {
 		get busy() {
 			return busy;
 		},
-		async run(action) {
+		async run(_target, action) {
 			if (busy) return false;
 			busy = true;
 			try {

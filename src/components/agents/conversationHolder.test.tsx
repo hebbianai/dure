@@ -75,13 +75,16 @@ import { requestConversationHistoryMenu } from "@/lib/workspace/pane/paneMenuSig
 import { useStore } from "@/store";
 import { agentFixture, managedAgentFixture, managedBindingFixture, stopFenceFixture } from "@/test/agentFixtures";
 import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
-import type { Agent, Project } from "@/types";
+import type { Agent, Project, SshHostConfig } from "@/types";
 
 const LOOKUP = "agent_runtime.conversation.resolve.v1";
 const SERVER = "server-1";
 const projects: Project[] = [
 	{ id: "project-1", name: "dure", kind: "local", path: "/repo", isRepo: true },
 	{ id: "project-ssh", name: "dure", kind: "ssh", sshHostId: "host-1", path: "/srv/repo", isRepo: true },
+];
+const sshHosts: SshHostConfig[] = [
+	{ id: "host-1", name: "Build box", host: "build.example", port: 22, user: "dure", auth: "auto" },
 ];
 const source = managedAgentFixture({ id: "mine", provider: "claude", conversationId: "now" });
 const chat = (id: string, backendProfileId = "local", patch: Partial<Agent> = {}): Agent =>
@@ -180,17 +183,17 @@ function Pane({ agent, ended }: { agent: Agent; ended: boolean }) {
 
 const surfaces = {
 	pane: {
-		async open(agent: Agent, others: readonly Agent[], ended = false) {
-			useStore.setState({ agents: [agent, ...others], projects });
+		async open(agent: Agent, others: readonly Agent[], ended = false, until = /Earlier/) {
+			useStore.setState({ agents: [agent, ...others], projects, sshHosts });
 			render(<Pane agent={agent} ended={ended} />);
 			act(() => requestConversationHistoryMenu("agent:mine"));
-			await screen.findByRole("menuitem", { name: /Earlier/ });
+			await screen.findByRole("menuitem", { name: until });
 		},
 		shown: () => mocks.reveal.mock.lastCall?.[0],
 	},
 	Work: {
-		async open(agent: Agent, others: readonly Agent[], ended = false) {
-			useStore.setState({ agents: [agent, ...others], projects });
+		async open(agent: Agent, others: readonly Agent[], ended = false, until = /Earlier/) {
+			useStore.setState({ agents: [agent, ...others], projects, sshHosts });
 			if (ended) useAgentAttention.setState({ displayStates: { [agent.id]: "exited" } });
 			const key = `local\n${agent.id}`;
 			useWorkConversationStore.setState({ columns: [key], selected: key });
@@ -205,7 +208,7 @@ const surfaces = {
 			fireEvent.click(
 				screen.getByRole("menuitem", { name: t("panels.agent.toolbar.control.conversationHistory") }),
 			);
-			await screen.findByRole("menuitem", { name: /Earlier/ });
+			await screen.findByRole("menuitem", { name: until });
 		},
 		shown: () => {
 			const [column] = useWorkConversationStore.getState().columns;
@@ -255,7 +258,7 @@ afterEach(() => {
 	vi.useRealTimers();
 	useWorkConversationStore.setState(NONE_OPEN);
 	useAgentAttention.setState({ displayStates: {} });
-	useStore.setState({ agents: [], projects: [] });
+	useStore.setState({ agents: [], projects: [], sshHosts: [] });
 });
 
 describe.each(["pane", "Work"] as const)("a held conversation chosen in the %s's history (#4193)", (name) => {
@@ -275,6 +278,33 @@ describe.each(["pane", "Work"] as const)("a held conversation chosen in the %s's
 				body: { schemaVersion: 1, providerId: "claude", providerConversationRef: "before" },
 			}),
 		]);
+	});
+
+	it("marks the chosen one until the answer comes, and a second press asks and starts nothing more", async () => {
+		let answer!: (value: unknown) => void;
+		const waiting = new Promise((resolve) => { answer = resolve; });
+		const usual = mocks.invoke.getMockImplementation();
+		mocks.invoke.mockImplementation(async (command: string, args: Record<string, unknown>) => {
+			if (args?.operation === LOOKUP) await waiting;
+			return usual?.(command, args);
+		});
+		answers.local = [held("chat")];
+		await surface.open(source, [chat("chat")]);
+		const entry = () => screen.getByRole("menuitem", { name: /Earlier/ });
+		expect(entry().getAttribute("aria-busy")).toBeNull();
+		choose();
+		await waitFor(() => expect(entry().getAttribute("aria-busy")).toBe("true"));
+		expect(entry().querySelector(".dure-loader")).not.toBeNull();
+		choose();
+		choose(new RegExp(`${t("common.newConversation")}|${t("agents.conversation.newInNewPane")}`));
+		await act(async () => {});
+		expect(lookups()).toHaveLength(1);
+		expect(surface.shown()).toBeUndefined();
+		await act(async () => answer(undefined));
+		await waitFor(() => expect(surface.shown()).toBe("chat"));
+		await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+		expect(lookups()).toHaveLength(1);
+		startedNothing();
 	});
 
 	it("shows the terminal that runs it and starts nothing", async () => {
@@ -373,8 +403,9 @@ describe.each(["pane", "Work"] as const)("an ended server agent's history in the
 		await surface.open(onServer("mine", SERVER), [], true);
 		expect([off(/Current/), off(/Earlier/), off(fresh)]).toEqual([false, true, true]);
 		const why = document.getElementById(item(/Earlier/).getAttribute("aria-describedby") ?? "");
-		expect(why?.textContent).toBe(t("agents.conversation.serverEndedOther"));
-		expect(item(fresh).textContent).toContain(t("agents.conversation.serverEndedFresh"));
+		expect(why?.textContent).toBe(t("agents.conversation.serverEnded", { server: "Build box" }));
+		expect(item(fresh).getAttribute("aria-describedby")).toBe(why?.id);
+		expect(screen.getAllByText(/Build box/)).toHaveLength(1);
 		choose(/Current/);
 		await waitFor(() => expect(mocks.resumeThere).toHaveBeenCalledExactlyOnceWith("mine", SERVER));
 		expect(lookups().map(({ route }) => route.profileId)).toEqual([SERVER]);
@@ -394,13 +425,15 @@ describe.each(["pane", "Work"] as const)("an ended server agent's history in the
 	});
 
 	it("offers a fresh start to one without a conversation", async () => {
-		await surface.open(onServer("mine", SERVER, { conversationId: undefined }), [], true);
-		expect([off(/Current/), off(/Earlier/), off(fresh)]).toEqual([true, true, false]);
+		await surface.open(onServer("mine", SERVER, { conversationId: undefined }), [], true, fresh);
+		expect(off(fresh)).toBe(false);
+		expect(screen.queryByRole("menuitem", { name: /Current|Earlier/ })).toBeNull();
 	});
 
 	it("offers one only this app keeps any conversation, and asks no backend", async () => {
 		await surface.open(onServer("mine"), [chat("chat")], true);
-		expect([off(/Earlier/), off(fresh)]).toEqual([false, true]);
+		expect(off(/Earlier/)).toBe(false);
+		expect(screen.queryByRole("menuitem", { name: fresh })).toBeNull();
 		choose();
 		await waitFor(() => expect(mocks.startThere).toHaveBeenCalledExactlyOnceWith("mine", "agent:mine", "before"));
 		expect(lookups()).toEqual([]);

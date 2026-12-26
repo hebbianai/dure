@@ -4,6 +4,7 @@ import {
 	AgentConversationMenu,
 	type AgentConversationTarget,
 } from "@/components/agents/AgentConversationControls";
+import { agentServerName } from "@/components/agents/useAgentRowFacts";
 import { managedLiveConversationHistoryAvailable } from "@/lib/agents/agentConversationHistory";
 import { revealAgent } from "@/lib/agents/nextUpNavigation";
 import { t } from "@/lib/i18n";
@@ -24,7 +25,12 @@ import type { Agent, AgentActivity, Project } from "@/types";
 
 export interface AgentConversationHistoryActionLease {
 	readonly busy: boolean;
-	run(action: () => Promise<void>): Promise<boolean>;
+	/** The choice under way. */
+	readonly choosing?: AgentConversationTarget;
+	run(
+		target: AgentConversationTarget,
+		action: () => Promise<void>,
+	): Promise<boolean>;
 }
 
 /** One history mutation lease owned by the Agent pane, above runtime-keyed
@@ -32,17 +38,17 @@ export interface AgentConversationHistoryActionLease {
  * cannot create a second launch authority. */
 export function useAgentConversationHistoryActionLease(): AgentConversationHistoryActionLease {
 	const actionInFlightRef = useRef(false);
-	const [, setBusy] = useState(false);
-	const run = useCallback(async (action: () => Promise<void>) => {
+	const [choosing, setChoosing] = useState<AgentConversationTarget>();
+	const run = useCallback(async (target: AgentConversationTarget, action: () => Promise<void>) => {
 		if (actionInFlightRef.current) return false;
 		actionInFlightRef.current = true;
-		setBusy(true);
+		setChoosing(target);
 		try {
 			await action();
 			return true;
 		} finally {
 			actionInFlightRef.current = false;
-			setBusy(false);
+			setChoosing(undefined);
 		}
 	}, []);
 	return useMemo(
@@ -50,9 +56,10 @@ export function useAgentConversationHistoryActionLease(): AgentConversationHisto
 			get busy() {
 				return actionInFlightRef.current;
 			},
+			choosing,
 			run,
 		}),
-		[run],
+		[choosing, run],
 	);
 }
 
@@ -70,6 +77,21 @@ interface AgentConversationHistoryInput {
 	onSwitchExisting(target: AgentConversationTarget): Promise<void>;
 	projectKind: Project["kind"] | undefined;
 	resuming: boolean;
+}
+
+/** Which part of its history an ended Agent on a server can use. */
+function onlyChoices(
+	agent: Agent,
+	{ own, others, fresh }: NonNullable<ReturnType<typeof endedRemoteAgentChoices>>,
+): AgentConversationList["only"] {
+	if (others) return fresh ? undefined : "conversations";
+	if (fresh) return "fresh";
+	return {
+		own: (own && managedConversationId(agent)) || "",
+		reason: t("agents.conversation.serverEnded", {
+			server: agentServerName(useStore.getState(), agent),
+		}),
+	};
 }
 
 /** What an Agent's conversation history offers, wherever it opens: beside a
@@ -114,15 +136,8 @@ export function agentConversationHistory({
 			// Where only its own can go on, that is the one to offer.
 			activeConversationId:
 				remote?.own && !remote.others ? null : activeConversationId,
-			...(remote?.others === false && {
-				othersRefused: {
-					except: (remote.own && managedConversationId(agent)) || null,
-					reason: t("agents.conversation.serverEndedOther"),
-				},
-			}),
-			...(remote?.fresh === false && {
-				freshRefused: t("agents.conversation.serverEndedFresh"),
-			}),
+			...(remote && { only: onlyChoices(agent, remote) }),
+			choosing: actionLease.choosing,
 			conversations,
 			disabled:
 				resuming ||
@@ -133,7 +148,7 @@ export function agentConversationHistory({
 			onError: (error) =>
 				onError(live ? managedConversationLaunchFailureMessage(error) : error),
 			onSwitch: async (target) => {
-				await actionLease.run(async () => {
+				await actionLease.run(target, async () => {
 					if (!mutationAllowed && (target.kind !== "id" || !exactResumeAvailable)) {
 						throw new Error(mutationDisabledTitle);
 					}
