@@ -346,22 +346,19 @@ async fn append<const N: usize>(
 pub(super) async fn lost_client(
     journal: &Journal,
     turn: &AgentTimelineActiveTurnV1,
-    reason: &str,
+    cause: &str,
     resumable: bool,
 ) -> Result<(), CommandError> {
-    let next = if resumable {
-        CODEX_CLOUD_ASK_AGAIN
-    } else {
-        CODEX_CLOUD_NOT_RESUMABLE
-    };
-    let message = format!("{CODEX_CLOUD_CONTACT_LOST} {reason} {next}");
+    let lost = CodexCloudContactLostV1::new(cause, resumable);
+    let detail = serde_json::to_string(&lost)
+        .map_err(|_| protocol_error("Could not record the lost cloud client."))?;
     append(
         journal,
         turn,
         [
             AgentTimelineItemBodyV1::Lifecycle {
                 state: AgentTimelineLifecycleStateV1::SessionExited,
-                detail: Some(json!({"reason":message}).to_string()),
+                detail: Some(detail),
             },
             AgentTimelineItemBodyV1::Lifecycle {
                 state: AgentTimelineLifecycleStateV1::SessionReady,

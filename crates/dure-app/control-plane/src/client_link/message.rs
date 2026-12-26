@@ -743,7 +743,7 @@ mod tests {
             &OperationIdV1::new("operation-child-1").unwrap(),
             ClientOutboxChildOutcomeV1::Exited,
             Some(
-                "Dure lost contact with this Codex Cloud turn. The agent may still be working in the cloud. Ask again once the cloud thread is idle.",
+                "Dure lost contact with this Codex Cloud turn. The agent may still be working in the cloud. Dure restarted while the turn was running. Check the thread in Codex before asking again.",
             ),
         );
         assert!(title.contains("session") && !body.contains("build-box` exited"));

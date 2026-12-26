@@ -1,4 +1,4 @@
-export function presentClientExit<T>(item: { body: T; turnId: string | null; clientMessageId: string | null }): T | { type: "error"; code: string; message: string };
+export function cloudContactLost(body: unknown): { reason: string; cause: string; resumable: boolean } | undefined;
 export function sessionExitReason(detail: string | null | undefined): string | null;
 export const sessionExitEnglish: Readonly<Record<string, string>>;
 export function sessionExitCopy(reason: string | null | undefined): string | undefined;

@@ -89,7 +89,10 @@ impl Failure {
     pub fn lost_thread() -> Self {
         Self {
             reason: Reason::ProviderError,
-            error: CommandError::new("cloud_not_resumable", CODEX_CLOUD_NOT_RESUMABLE),
+            error: CommandError::new(
+                "cloud_not_resumable",
+                "This agent cannot resume without its cloud thread ID. Check the thread in Codex.",
+            ),
         }
     }
 }

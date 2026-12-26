@@ -888,18 +888,60 @@ pub struct AgentTimelineItemDraftV1 {
     pub created_at_ms: i64,
 }
 
-/// The per-turn client's exit can be the last row of a page. Its companion
-/// SessionReady says the binding still takes input, even across that boundary.
+/// What every reader says first of a lost Codex Cloud client. A linked
+/// computer gets only text, so it knows the report by this sentence.
 pub const CODEX_CLOUD_CONTACT_LOST: &str =
     "Dure lost contact with this Codex Cloud turn. The agent may still be working in the cloud.";
-pub const CODEX_CLOUD_ASK_AGAIN: &str = "Ask again once the cloud thread is idle.";
-pub const CODEX_CLOUD_NOT_RESUMABLE: &str =
-    "This agent cannot resume without its cloud thread ID. Check the thread in Codex.";
+const CODEX_CLOUD_CONTACT_LOST_KIND: &str = "codex_cloud_contact_lost";
+
+/// The detail of the SessionExited row that ends one Codex Cloud turn whose
+/// local client is gone. The SessionReady beside it says that the binding
+/// still takes input, even across a page boundary. Readers know the row by
+/// its kind (cloudContactLost in cli/lib/contracts/agent-session-exit.mjs),
+/// never by its words; one that doesn't shows the whole reason.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct CodexCloudContactLostV1 {
+    kind: String,
+    pub reason: String,
+    pub cause: String,
+    /// Whether the cloud thread's ID is known, so that a message continues it.
+    pub resumable: bool,
+}
+
+impl CodexCloudContactLostV1 {
+    #[must_use]
+    pub fn new(cause: &str, resumable: bool) -> Self {
+        let next = Self::next(resumable);
+        Self {
+            kind: CODEX_CLOUD_CONTACT_LOST_KIND.into(),
+            reason: format!("{CODEX_CLOUD_CONTACT_LOST} {cause} {next}"),
+            cause: cause.into(),
+            resumable,
+        }
+    }
+
+    /// What the person can do now.
+    #[must_use]
+    pub fn next_step(&self) -> &'static str {
+        Self::next(self.resumable)
+    }
+
+    fn next(resumable: bool) -> &'static str {
+        if resumable {
+            "Check the thread in Codex before asking again."
+        } else {
+            "Dure can't continue this thread. Start a new agent to go on."
+        }
+    }
+}
 
 impl AgentTimelineItemDraftV1 {
     /// A provider exit can also name a prompt. Only the cloud client's
     /// diagnostic identifies a loss of contact with that turn.
-    pub fn codex_cloud_client_exit(&self, provider: &ProviderIdV1) -> Option<String> {
+    pub fn codex_cloud_client_exit(
+        &self,
+        provider: &ProviderIdV1,
+    ) -> Option<CodexCloudContactLostV1> {
         if provider.as_str() != "codex"
             || self.turn_id.is_none()
             || self.client_message_id.is_none()
@@ -913,11 +955,9 @@ impl AgentTimelineItemDraftV1 {
         else {
             return None;
         };
-        let status: Value = serde_json::from_str(detail).ok()?;
-        let reason = status["reason"].as_str()?;
-        reason
-            .starts_with(CODEX_CLOUD_CONTACT_LOST)
-            .then(|| reason.to_owned())
+        serde_json::from_str::<CodexCloudContactLostV1>(detail)
+            .ok()
+            .filter(|lost| lost.kind == CODEX_CLOUD_CONTACT_LOST_KIND)
     }
 
     pub fn validate(&self) -> Result<(), DomainStoreErrorV1> {

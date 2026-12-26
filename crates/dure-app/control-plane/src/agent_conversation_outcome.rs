@@ -414,8 +414,8 @@ fn client_exit(
     {
         return None;
     }
-    let reason = exit.codex_cloud_client_exit(&binding.provider_id)?;
-    Some((exit.item_id.clone(), reason))
+    let lost = exit.codex_cloud_client_exit(&binding.provider_id)?;
+    Some((exit.item_id.clone(), lost.reason))
 }
 
 /// The queue commits its dispatch and TurnStarted together. A lead polling

@@ -1063,7 +1063,7 @@ fi
         body.contains("cloud_sign_in") && body.contains("may still be working"),
         "{body}"
     );
-    assert!(body.contains("once the cloud thread is idle"));
+    assert!(body.contains("Check the thread in Codex before asking again."));
     assert!(!body.contains("Withdraw"));
     assert!(!body.contains("stopped") && !body.contains("private") && !body.contains("sk-secret"));
 

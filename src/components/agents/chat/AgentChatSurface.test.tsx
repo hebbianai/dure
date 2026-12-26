@@ -1182,44 +1182,49 @@ describe("AgentChatSurface", () => {
 		expect(notice.querySelector("[data-selectable] code")?.textContent).toBe(reason);
 	});
 
-	it("shows a lost Codex Cloud client without saying the chat ended", () => {
+	it.each([
+		[true, "check", "startNew"],
+		[false, "startNew", "check"],
+	] as const)("says calmly that contact with a cloud turn was lost, resumable %s", (resumable, next, other) => {
 		const value = session();
 		const page = value.page!;
 		page.binding.providerId = "codex";
-		const reason =
-			"Dure lost contact with this Codex Cloud turn. The agent may still be working in the cloud. Ask again once the cloud thread is idle.";
-		const item = {
-			...page.rows[0].item,
-			turnId: "turn-1",
-			clientMessageId: "prompt-1",
-		};
-		page.rows = [
-			{
-				cursor: page.rows[0].cursor,
-				item: {
-					...item,
-					body: {
-						type: "lifecycle",
-						state: "session_exited",
-						detail: JSON.stringify({ reason }),
-					},
-				},
+		const cause = "Dure restarted while the turn was running.";
+		const states = [
+			["turn_started", null],
+			[
+				"session_exited",
+				JSON.stringify({
+					kind: "codex_cloud_contact_lost",
+					reason: "The whole reason in English",
+					cause,
+					resumable,
+				}),
+			],
+			["session_ready", null],
+		] as const;
+		page.rows = states.map(([state, detail], index) => ({
+			cursor: { epoch: "timeline-1", sequence: index + 1 },
+			item: {
+				...page.rows[0].item,
+				itemId: state,
+				turnId: "turn-1",
+				clientMessageId: "prompt-1",
+				body: { type: "lifecycle", state, detail },
 			},
-			{
-				cursor: { epoch: "timeline-1", sequence: 2 },
-				item: {
-					...item,
-					itemId: "ready",
-					body: { type: "lifecycle", state: "session_ready", detail: null },
-				},
-			},
-		];
-		page.finalCursor = page.rows[1].cursor;
-		render(<AgentChatSurface session={value} />);
-		expect(screen.getByText(reason)).toBeTruthy();
-		expect(
-			screen.queryByText(t("agents.chat.lifecycle.session_exited")),
-		).toBeNull();
+		}));
+		page.activeTurn = null;
+		page.finalCursor = page.rows[2].cursor;
+		const { container } = render(<AgentChatSurface session={value} />);
+		const text = container.textContent;
+		expect(text).toContain(t("agents.chat.cloudContactLost.said"));
+		expect(screen.getByText(cause)).toBeTruthy();
+		expect(text).toContain(t(`agents.chat.cloudContactLost.${next}`));
+		expect(text).not.toContain(t(`agents.chat.cloudContactLost.${other}`));
+		expect(text).not.toContain("The whole reason in English");
+		expect(text).not.toContain(t("agents.chat.lifecycle.session_exited"));
+		expect(text).not.toContain(t("agents.chat.lifecycle.turn_interrupted"));
+		expect(screen.queryByRole("alert")).toBeNull();
 	});
 
 	it("quiets expected lifecycle rows and humanizes exit payloads", () => {

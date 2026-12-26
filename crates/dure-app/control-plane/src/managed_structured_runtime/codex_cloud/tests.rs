@@ -226,7 +226,7 @@ echo '{{"type":"turn.started"}}'
             text.contains(reason) && text.contains("may still be working"),
             "{text}"
         );
-        assert!(text.contains("once the cloud thread is idle"));
+        assert!(text.contains("Check the thread in Codex before asking again."));
         assert!(!text.contains("private") && !text.contains("sk-secret"));
         assert_eq!(
             std::fs::read_to_string(temp.path().join("prompts")).unwrap(),
@@ -258,7 +258,7 @@ async fn a_turn_lost_before_its_thread_id_does_not_say_to_ask_again() {
     lost_client(
         &journal,
         &turn,
-        "The backend restarted during the turn.",
+        "Dure restarted while the turn was running.",
         false,
     )
     .await
@@ -266,11 +266,8 @@ async fn a_turn_lost_before_its_thread_id_does_not_say_to_ask_again() {
     let page = newest_page(&provider.service, &binding).await;
     assert!(page.active_turn.is_none());
     let text = serde_json::to_string(&page.rows).unwrap();
-    assert!(
-        text.contains("cannot resume without its cloud thread ID"),
-        "{text}"
-    );
-    assert!(!text.contains("Ask again"), "{text}");
+    assert!(text.contains("Start a new agent to go on."), "{text}");
+    assert!(!text.contains("before asking again"), "{text}");
 }
 
 #[tokio::test]

@@ -472,14 +472,15 @@ describe("agent transcript policy", () => {
   });
 
   it("shows a lost Codex Cloud client without saying the chat ended", async () => {
-    const reason = "Dure lost contact with this Codex Cloud turn. The agent may still be working in the cloud. Ask again once the cloud thread is idle.";
+    const cause = "Dure restarted while the turn was running.";
+    const reason = "Dure lost contact with this Codex Cloud turn. The agent may still be working in the cloud. " + cause + " Check the thread in Codex before asking again.";
     const transcript = await collectAgentTranscript({
       agentId: "agent-1",
       providerId: "codex",
       interactionSessionId: "interaction-1",
       entryLimit: null,
       readPage: async () => page([
-        turnRow(1, "turn-1", "prompt-1", { type: "lifecycle", state: "session_exited", detail: JSON.stringify({ reason }) }),
+        turnRow(1, "turn-1", "prompt-1", { type: "lifecycle", state: "session_exited", detail: JSON.stringify({ kind: "codex_cloud_contact_lost", reason, cause, resumable: true }) }),
         turnRow(2, "turn-1", "prompt-1", { type: "lifecycle", state: "session_ready", detail: null }),
       ]),
     });

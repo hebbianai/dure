@@ -218,7 +218,7 @@ impl ManagedStructuredRuntimeManager<SqliteDomainStore> {
                 codex_cloud::lost_client(
                     &journal,
                     &turn,
-                    "The backend restarted during the turn.",
+                    "Dure restarted while the turn was running.",
                     page.binding.provider_conversation_ref.is_some(),
                 )
                 .await

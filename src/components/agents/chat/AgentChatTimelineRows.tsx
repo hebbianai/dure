@@ -1,4 +1,4 @@
-import { Copy } from "lucide-react";
+import { Copy, Info } from "lucide-react";
 import { memo, type ReactNode, useMemo } from "react";
 import {
 	AgentChatVirtualTimeline,
@@ -11,6 +11,7 @@ import { ChatInboxWake } from "@/components/agents/chat/ChatInboxWake";
 import { ChatRespondingLine } from "@/components/agents/chat/ChatRespondingLine";
 import { ChatNotice } from "@/components/agents/chat/ChatNotice";
 import { ChatSkippedHooks } from "@/components/agents/chat/ChatSkippedHooks";
+import { ChatSystemRow } from "@/components/agents/chat/ChatSystemRow";
 import { viewedPicture } from "@/components/agents/chat/ChatMessageImages";
 import {
 	UserBubble,
@@ -73,7 +74,7 @@ import {
 import { messageLang, t } from "@/lib/i18n";
 import { copyTextToClipboard } from "@/lib/platform/clipboardWrite";
 import { waitingPrompts } from "../../../../cli/lib/contracts/agent-prompt-take-up.mjs";
-import { presentClientExit } from "../../../../cli/lib/contracts/agent-session-exit.mjs";
+import { cloudContactLost } from "../../../../cli/lib/contracts/agent-session-exit.mjs";
 
 /** Every picture the conversation's bubbles show, in its order, the waiting
  * messages last as they sit (#3114). */
@@ -227,7 +228,7 @@ function TimelineRow({
 	/** A person's message its agent has not taken up yet. */
 	queued?: boolean;
 }) {
-	const body = presentClientExit(projected.timeline.item);
+	const { body } = projected.timeline.item;
 	switch (body.type) {
 		case "message": {
 			if (body.role === "assistant") {
@@ -351,6 +352,35 @@ function TimelineRow({
 					</CenteredNotice>
 				);
 			}
+			const lost = cloudContactLost(body);
+			if (lost) {
+				return (
+					<ChatSystemRow
+						icon={Info}
+						disclosureKey={`cloud-contact-lost:${projected.key}`}
+						wraps
+						line={
+							<span className="min-w-0 break-words">
+								{t("agents.chat.cloudContactLost.said")}
+								<span
+									data-selectable
+									lang={messageLang(lost.cause)}
+									className="mt-0.5 block text-[0.92em]"
+								>
+									{lost.cause}
+								</span>
+								<span className="mt-0.5 block">
+									{t(
+										lost.resumable
+											? "agents.chat.cloudContactLost.check"
+											: "agents.chat.cloudContactLost.startNew",
+									)}
+								</span>
+							</span>
+						}
+					/>
+				);
+			}
 			const lifecycle = presentLifecycleRow(body.state, body.detail);
 			if (lifecycle.kind === "hidden") return null;
 			// A shared reason token reads as words; anything else stays verbatim
@@ -417,12 +447,16 @@ function TurnFooter({
 		turn.state === "failed" ? turn.failure?.itemId : undefined,
 	);
 	if (turn.state === "active") return null;
-	const exceptional = turn.state !== "completed";
+	// The row after a turn Dure lost contact with says all there is to say.
+	const outcome =
+		turn.state === "completed" || turn.state === "contact_lost"
+			? null
+			: turn.state;
 	const worked =
 		turn.workedMs !== null && turn.workedMs >= 60_000
 			? formatWorkedDuration(turn.workedMs)
 			: null;
-	const facts = exceptional || worked !== null;
+	const facts = outcome !== null || worked !== null;
 	if (!facts && !turn.assistantMarkdown) return null;
 	const failure = turn.state === "failed" ? turn.failure : undefined;
 	return (
@@ -437,13 +471,13 @@ function TurnFooter({
 			{worked && (
 				<span>{t("agents.chat.workedFor", { duration: worked })}</span>
 			)}
-			{exceptional && (
+			{outcome && (
 				<span
 					className={turn.state === "failed" ? "text-destructive" : undefined}
 				>
 					{failure
 						? t(failure.copy)
-						: t(`agents.chat.lifecycle.turn_${turn.state}`)}
+						: t(`agents.chat.lifecycle.turn_${outcome}`)}
 				</span>
 			)}
 			{turn.assistantMarkdown && (
