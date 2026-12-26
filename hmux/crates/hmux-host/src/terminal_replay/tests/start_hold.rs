@@ -750,3 +750,121 @@ fn an_uncertain_missing_sign_in_only_names_a_long_silence() {
         .unwrap();
     assert_eq!(named(&replay), (Some(AgentStartupGate::Login), None));
 }
+
+/// Submits `text` as a person does: typed key by key and then Enter, or
+/// written with its Enter as a paste.
+fn submit_line(replay: &mut TerminalReplay, text: &str, pasted: bool) {
+    let read = ProgramStatusRead::Settled;
+    if pasted {
+        replay
+            .record_controller_submit(SubmitWrite::OrdinaryText, read)
+            .unwrap();
+        return;
+    }
+    for key in text.chars() {
+        replay
+            .record_controller_draft_edit(ControllerDraftEdit::inserted(&key.to_string()), read)
+            .unwrap();
+    }
+    replay
+        .record_controller_submit(SubmitWrite::OrdinaryEnter, read)
+        .unwrap();
+}
+
+/// A provider that never reports is not cut off from messages for good: where
+/// nothing explains its silence, a line of text the person submits shows that
+/// its prompt was up. A bare Enter or one character may answer a screen.
+#[test]
+fn a_persons_line_ends_a_silence_nothing_explains() {
+    for pasted in [false, true] {
+        let (mut replay, started, _) = reporting_provider(StartObstacle::Unnamed);
+        let at = started + UNNAMED_OBSTACLE_GRACE + Duration::from_millis(50);
+        replay.expire_agent_runtime_state(at).unwrap();
+        assert_eq!(named(&replay), (None, Some(AgentInputReason::StartHeld)));
+        for answer in ["", "1"] {
+            submit_line(&mut replay, answer, false);
+            assert!(replay.input_reserved_for_person(), "{answer:?}");
+        }
+        submit_line(&mut replay, "fix the build", pasted);
+        assert!(!replay.start_held(), "pasted: {pasted}");
+        replay
+            .expire_agent_runtime_state(at + UNNAMED_OBSTACLE_GRACE * 4)
+            .unwrap();
+        assert_eq!(named(&replay), NOTHING, "it never comes back");
+    }
+}
+
+/// A pasted sign-in code is a line of text too, so a named obstacle stays.
+#[test]
+fn a_persons_line_leaves_a_named_obstacle() {
+    for obstacle in [
+        StartObstacle::SignIn { certain: true },
+        StartObstacle::SignIn { certain: false },
+        StartObstacle::FirstRunPrompt,
+    ] {
+        for pasted in [false, true] {
+            let (mut replay, started, _) = reporting_provider(obstacle);
+            submit_line(&mut replay, "code-1234", pasted);
+            assert!(replay.input_reserved_for_person(), "{obstacle:?}");
+            replay
+                .expire_agent_runtime_state(started + UNNAMED_OBSTACLE_GRACE * 2)
+                .unwrap();
+            assert_ne!(named(&replay), NOTHING, "{obstacle:?}");
+        }
+    }
+}
+
+/// A person who pressed Enter there is signing in, so an account switch must
+/// not stop the session, however long they take.
+#[test]
+fn an_enter_before_the_sign_in_is_raised_keeps_the_session() {
+    let (mut replay, started, _) = reporting_provider(StartObstacle::SignIn { certain: true });
+    submit_line(&mut replay, "", false);
+    let at = started + NAMED_OBSTACLE_GRACE + Duration::from_millis(50);
+    for later in [Duration::ZERO, Duration::from_secs(60)] {
+        replay.expire_agent_runtime_state(at + later).unwrap();
+        assert_eq!(named(&replay), (Some(AgentStartupGate::Login), None));
+        assert!(!replay.is_stop_boundary(), "after {later:?}");
+    }
+}
+
+/// The code a person pastes at the sign-in is no prompt of theirs: the brief
+/// that waits there keeps its attempt and goes once the provider reports. Text
+/// they type after they signed in is their own prompt.
+#[test]
+fn a_sign_in_code_leaves_the_brief_its_attempt() {
+    let fresh = fresh_agent_prompt_target();
+    for pasted in [false, true] {
+        for signed_in_first in [false, true] {
+            let (mut replay, started, state) =
+                reporting_provider(StartObstacle::SignIn { certain: true });
+            replay
+                .expire_agent_runtime_state(started + NAMED_OBSTACLE_GRACE * 2)
+                .unwrap();
+            if signed_in_first {
+                *state.lock().unwrap() = StartObstacle::Unnamed;
+            }
+            submit_line(&mut replay, "code-1234", pasted);
+            assert_eq!(
+                replay.fresh_prompt_attempt_over(&fresh),
+                signed_in_first,
+                "pasted: {pasted}"
+            );
+            if signed_in_first {
+                continue;
+            }
+            *state.lock().unwrap() = StartObstacle::Unnamed;
+            submit_line(&mut replay, "", false);
+            replay
+                .apply_agent_state_report_at(idle_report(), Instant::now())
+                .unwrap();
+            replay.ingest_output(IDLE).unwrap();
+            assert!(!replay.has_pending_controller_input(), "pasted: {pasted}");
+            assert_eq!(
+                replay.agent_prompt_admission(&fresh),
+                AgentPromptAdmission::Eligible,
+                "pasted: {pasted}"
+            );
+        }
+    }
+}

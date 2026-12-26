@@ -749,9 +749,12 @@ impl TerminalReplay {
         // or, after an answer nothing took up yet, may recall a line that
         // only a later Enter, a prompt, could submit.
         // Text the person typed is a prompt of theirs even before the
-        // provider reported anything; only keys that choose are left for its
-        // first report to settle (`record_controller_write`).
-        if matches!(edit, ControllerDraftEdit::Inserted(_)) {
+        // provider reported anything; only keys that choose and what its
+        // sign-in takes are left for its first report to settle
+        // (`record_controller_write`).
+        if matches!(edit, ControllerDraftEdit::Inserted(_))
+            && !self.sign_in_takes_text(Instant::now())
+        {
             self.spend_fresh_prompt();
         } else if !(edit.is_uncounted()
             && read == ProgramStatusRead::Settled
@@ -1282,20 +1285,23 @@ impl TerminalReplay {
     ) -> Result<Option<AgentRuntimeStateProjection>, TerminalReplayError> {
         // A sender's write through an admission check, a brief among them,
         // and text submitted with its Enter use the fresh attempt up,
-        // whatever the provider reported.
-        if matches!(
-            write,
-            SubmitWrite::Admitted
-                | SubmitWrite::Brief
-                | SubmitWrite::BriefResubmit
-                | SubmitWrite::OrdinaryText
-        ) {
-            self.spend_fresh_prompt();
+        // whatever the provider reported, unless its sign-in took the text.
+        match write {
+            SubmitWrite::Admitted | SubmitWrite::Brief | SubmitWrite::BriefResubmit => {
+                self.spend_fresh_prompt();
+            }
+            SubmitWrite::OrdinaryText if !self.sign_in_takes_text(Instant::now()) => {
+                self.spend_fresh_prompt();
+            }
+            SubmitWrite::OrdinaryText | SubmitWrite::OrdinaryEnter => {}
         }
         // What the Enter answered depends on the line it submits, so read it
         // before the submit empties it.
         let submitted = self.submitted_input(write);
         let pressed_at = self.enter_reached_line(write);
+        if self.submits_a_persons_line(write) {
+            self.person_line_past_start(Instant::now());
+        }
         self.fold_controller_submit(submitted, pressed_at, Some(write), read)
     }
 
@@ -1396,6 +1402,20 @@ impl TerminalReplay {
                 with_counted_text: true,
             }
             | ControllerDraft::Counted(_) => SubmittedInput::Prompt,
+        }
+    }
+
+    /// Whether `write` submits a line of text a person wrote. A single
+    /// character may have picked an option instead.
+    fn submits_a_persons_line(&self, write: SubmitWrite) -> bool {
+        match write {
+            SubmitWrite::OrdinaryText => true,
+            SubmitWrite::OrdinaryEnter => match &self.unsubmitted_controller_draft {
+                ControllerDraft::Counted(text) => text.chars() > 1,
+                ControllerDraft::Uncounted { with_counted_text } => *with_counted_text,
+                ControllerDraft::Empty => false,
+            },
+            SubmitWrite::Admitted | SubmitWrite::Brief | SubmitWrite::BriefResubmit => false,
         }
     }
 

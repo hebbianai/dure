@@ -25,7 +25,9 @@
 //! hold as well ([`StartEnd::ProgramStatusOrReport`]), unless the launch asked
 //! for a first-run question: a start report can come before that question is
 //! drawn (#2398), and it would still take the keys. The person's keys end
-//! nothing by themselves, as they may answer one screen of several. The
+//! nothing by themselves, as they may answer one screen of several, except a
+//! line of their own text where nothing explains the silence: it shows that the
+//! prompt was up, so a provider that never reports takes messages again. The
 //! agent's exit ends it too.
 //!
 //! What stands there takes the terminal's keys from the moment it is drawn,
@@ -33,8 +35,7 @@
 //! a sender's guarded write waits (`input_reserved_for_person`), and a fresh
 //! brief waits as for a dialog (`agent_prompt_admission`): an Enter would
 //! answer for the person. An Enter the person presses there answers it, as for
-//! a dialog, and the program's rest settles it. There is no time bound: a
-//! program that never reports keeps guarded writes out until it exits, and the
+//! a dialog, and the program's rest settles it. There is no time bound, and the
 //! draft guard's refusal guidance says why.
 use super::TerminalReplay;
 use crate::local_protocol::{AgentRuntimeLifecycle, AgentRuntimeStateSource, ProgramStatusState};
@@ -206,6 +207,34 @@ impl TerminalReplay {
         if self.start_hold.report_ends() {
             self.start_hold.end();
         }
+    }
+
+    /// A person submitted a line of their own text. Where nothing explains the
+    /// silence, that shows the provider's prompt was up. A named obstacle
+    /// stays: a pasted sign-in code is such a line too, as is text typed at a
+    /// dialog the program reports open.
+    pub(super) fn person_line_past_start(&mut self, now: Instant) {
+        if !self.start_held() || self.program_reports_blocked() {
+            return;
+        }
+        self.start_hold.read(now);
+        if self.start_hold.obstacle == StartObstacle::Unnamed {
+            self.start_hold.end();
+        }
+    }
+
+    /// Whether text a person types now goes to the provider's sign-in, such as
+    /// the code its browser page shows. It is no prompt of theirs, so a held
+    /// brief keeps its attempt. Read anew: once they signed in, what they type
+    /// may stand at the prompt. A first-run question gives no such answer, as
+    /// its provider's state may still name it after the person answered it.
+    pub(super) fn sign_in_takes_text(&mut self, now: Instant) -> bool {
+        let signs_in = |hold: &StartHold| matches!(hold.obstacle, StartObstacle::SignIn { .. });
+        if !self.start_held() || !signs_in(&self.start_hold) {
+            return false;
+        }
+        self.start_hold.read(now);
+        signs_in(&self.start_hold)
     }
 
     /// Reads again what stands in the way of a start that is silent for long

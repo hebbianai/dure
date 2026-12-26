@@ -270,6 +270,27 @@ async function behindSignIn(agent) {
     screenKept: (await observe(agent)).screen === host.screen };
 }
 
+/** Signs in as `login` at Claude's own sign-in, as a person does: Enter
+ * through its screens, up to its prompt, and the code from the browser pasted. */
+async function signInAt(agent, login) {
+  const seen = [];
+  let pasted = false;
+  for (let step = 0; step < 12 && briefTurns(agent.marker).length === 0; step += 1) {
+    const { screen } = await observe(agent);
+    seen.push(screen.slice(-250));
+    if (screen.includes("Paste code here") && !pasted) {
+      const state = /state=([\w-]{43})/u.exec(screen.replaceAll(" ", ""))?.[1] ?? "state";
+      await press(agent, `${standin.signInCode(login)}#${state}`);
+      pasted = true;
+    }
+    if (screen.includes("for shortcuts")) break;
+    await press(agent, "Enter");
+    await new Promise((resolve) => setTimeout(resolve, 2_000));
+  }
+  if (!pasted) throw new Error(`Claude never asked for the code\n${seen.join("\n--\n")}`);
+  return seen;
+}
+
 /** The provider's own ID of the conversation that carried `marker`. */
 function conversationWith(configDirectory, marker) {
   const folder = path.join(configDirectory, "projects");
@@ -297,6 +318,39 @@ const SCENARIOS = {
   signed_out: async () => {
     const agent = await start("signed-out", { project: projects.trusted, account: "default" });
     return { ...agent.receipt, briefTurns: briefTurns(agent.marker).length, ...await behindSignIn(agent) };
+  },
+  // Account switching is on and `ada` could take the agent. Nothing ran yet
+  // that could move there, so the person sees the sign-in alone, and signing
+  // in still sends the brief.
+  signed_out_switching: async () => {
+    const { profiles } = await dure("recovery", "get", "claude");
+    const profileOf = (id) => profiles.find((profile) => JSON.stringify(profile).includes(id));
+    const policy = await dure("recovery", "put", "claude", "--enabled", "true", "--expected-revision", "0", "--accounts",
+      JSON.stringify([{ profile: profileOf("claude-ada"), name: "ada" }]),
+      "--groups", JSON.stringify([{ name: "QA", accounts: ["claude-ada", "default"] }]));
+    assert.equal(policy.policy?.enabled, true, JSON.stringify(policy));
+    const agent = await start("switching", { project: projects.trusted, account: "default" });
+    // What the app's row reads a switch from, through three of the backend's
+    // passes over its Hosts.
+    const switches = [];
+    const listSwitches = async () => {
+      const { signedOutSwitches } = await dure("recovery", "waits");
+      switches.push(...signedOutSwitches.filter(({ agentId }) => agentId === agent.summary.agentId));
+    };
+    await listSwitches();
+    const waiting = await behindSignIn(agent);
+    for (let pass = 0; pass < 9; pass += 1) {
+      await listSwitches();
+      await new Promise((resolve) => setTimeout(resolve, 5_000));
+    }
+    const later = { startupGate: (await observe(agent)).startupGate, briefTurns: briefTurns(agent.marker).length };
+    const signInScreens = await signInAt(agent, "newcomer");
+    await until(() => briefTurns(agent.marker).length > 0, "the held brief never reached Claude",
+      { timeoutMs: 60_000, intervalMs: 200 })
+      .catch((error) => { throw new Error(`${error.message}\n${JSON.stringify(switches)}\n${signInScreens.join("\n--\n")}`); });
+    await new Promise((resolve) => setTimeout(resolve, 3_000));
+    return { ...agent.receipt, ...waiting, switches, later, briefTurnsAfterSignIn: briefTurns(agent.marker).length,
+      signedInAs: briefTurns(agent.marker)[0].login };
   },
   signed_out_resume: async () => {
     const source = await start("source", { project: projects.trusted, account: "ada" });
@@ -347,10 +401,16 @@ function failures(name, result) {
       result.typed === 1 || `Claude recorded the brief ${result.typed} times`],
     signedOut: () => [result.startupGate === "login" || `the start's answer names ${result.startupGate}`,
       held || "the receipt allows sending the brief again", result.briefTurns === 0 || "the brief reached Claude", ...unread],
+    signedOutSwitching: () => [result.startupGate === "login" || `the start's answer names ${result.startupGate}`,
+      result.switches.length === 0 || `a switch shows beside the sign-in: ${JSON.stringify(result.switches)}`,
+      result.later.startupGate === "login" || `the wait became ${result.later.startupGate}`,
+      result.later.briefTurns === 0 || "the brief reached Claude before the sign-in",
+      result.briefTurnsAfterSignIn === 1 || `the brief reached Claude ${result.briefTurnsAfterSignIn} times`,
+      result.signedInAs === "newcomer" || `the brief ran as ${result.signedInAs}`, ...unread],
     signedOutResume: () => [result.ok === true || "the resume did not succeed",
       result.startWait?.on === "login" || `the resume says it waits on ${result.startWait?.on}`, ...unread],
   }[{ untrusted_folder: "held", bypass_warning: "held", code_mode_prompt: "held", login_gate: "login", signed_out: "signedOut",
-    signed_out_resume: "signedOutResume" }[name] ?? "taken"]();
+    signed_out_switching: "signedOutSwitching", signed_out_resume: "signedOutResume" }[name] ?? "taken"]();
   return expected.filter((check) => check !== true);
 }
 
