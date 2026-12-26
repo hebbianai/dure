@@ -1,5 +1,10 @@
 #![cfg(unix)]
 
+// The control plane's tests write their fixtures the same way.
+#[path = "../../../../crates/dure-app/control-plane/src/fixture_executable.rs"]
+mod fixture_executable;
+
+use fixture_executable::write_fixture_executable;
 use fs2::FileExt;
 use hmux_client::recovery_journal::managed_create_ledger::{self, ManagedCreateLedgerState};
 use hmux_client::{
@@ -12,7 +17,6 @@ use hmux_host::local_discovery::{
     DiscoveryGcMode, DiscoveryGcPolicy, DiscoveryGcSelection, DiscoveryKey, DiscoveryRoot,
 };
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -32,7 +36,7 @@ fn quote(path: &Path) -> String {
 
 fn isolated_runtime(state: &Path, home: &Path) -> PathBuf {
     let runtime = state.join("runtime");
-    fs::write(
+    write_fixture_executable(
         &runtime,
         format!(
             "#!/bin/sh\nexport HOME={} DURE_HOME={} ZDOTDIR={}\nexport HMUX_RUNTIME_TEST_CAPACITY_STDERR={}\nexec {} \"$@\"\n",
@@ -42,9 +46,7 @@ fn isolated_runtime(state: &Path, home: &Path) -> PathBuf {
             quote(&state.join("maintenance.log")),
             quote(Path::new(env!("CARGO_BIN_EXE_hmux-runtime"))),
         ),
-    )
-    .unwrap();
-    fs::set_permissions(&runtime, fs::Permissions::from_mode(0o700)).unwrap();
+    );
     runtime
 }
 
@@ -343,6 +345,8 @@ fn standalone_create_during_full_gc_does_not_wait_for_unrelated_admission() {
 #[cfg(feature = "terminal-state-stream")]
 #[test]
 fn standalone_create_completes_before_prepared_cold_sweep() {
+    use std::os::unix::fs::PermissionsExt;
+
     use hmux_host::local_discovery::DiscoveryGcProcessStatus;
     use std::collections::BTreeSet;
 

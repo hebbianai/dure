@@ -220,6 +220,151 @@ async fn a_message_its_provider_never_read_waits_again_ahead_of_input_queued_beh
     );
 }
 
+/// The frozen provider had taken the person's message and a second one,
+/// steered into the same turn, when it was killed: it read neither. The
+/// replacement queues both again in the order they were sent, ahead of the
+/// input queued behind them. The next runtime's first turn begins with the
+/// first, and the second joins that turn as it joined the one that was cut.
+/// A steer its provider never acknowledged is not given again: its sender
+/// was not told that it was delivered. Both copies are one write with the
+/// cut. When the next provider ends on them too, neither is given a third
+/// time, and a message that joined them since is not given without the one
+/// that began the turn.
+#[tokio::test]
+async fn messages_steered_into_a_turn_its_provider_never_read_wait_again_in_order() {
+    for acknowledged in [true, false] {
+        let root = TempDir::new().unwrap();
+        let store = provision(&root.path().join("unread-steered.sqlite")).await;
+        let message = start_turn();
+        store
+            .record_agent_turn_intent(&message, None)
+            .await
+            .unwrap();
+        let steer = AgentStartTurnIntentV1 {
+            client_message_id: id("client-message-steered"),
+            input: "and run clippy".into(),
+            requested_at_ms: 112,
+            ..start_turn()
+        };
+        store.record_agent_steer_intent(&steer, None).await.unwrap();
+        acknowledge(&store, 1, "client-message-1").await;
+        if acknowledged {
+            acknowledge(&store, 1, "client-message-steered").await;
+        }
+        host_records(&store, 1, 1, exited(KILLED)).await;
+        store.enqueue_agent_turn(&later(), None).await.unwrap();
+
+        // The second copy cannot be written: the first is not kept alone.
+        sqlx::query(
+            "CREATE TRIGGER fail_second_copy BEFORE INSERT ON agent_queued_turns \
+             WHEN NEW.client_message_id = 'client-message-steered-queued' \
+             BEGIN SELECT RAISE(ABORT, 'injected replacement failure'); END",
+        )
+        .execute(&store.pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            store
+                .replace_agent_interaction_runtime(&replacement(1, 2, 1, 160))
+                .await
+                .is_err(),
+            acknowledged
+        );
+        sqlx::query("DROP TRIGGER fail_second_copy")
+            .execute(&store.pool)
+            .await
+            .unwrap();
+        if acknowledged {
+            assert_eq!(waiting(&store).await, ["client-message-later"]);
+            assert_eq!(tail(&store).await.binding.runtime, runtime(1));
+        }
+
+        store
+            .replace_agent_interaction_runtime(&replacement(1, 2, 1, 160))
+            .await
+            .unwrap();
+
+        if !acknowledged {
+            assert_eq!(
+                waiting(&store).await,
+                ["client-message-1-queued", "client-message-later"]
+            );
+            continue;
+        }
+        let both = [
+            "client-message-1-queued",
+            "client-message-steered-queued",
+            "client-message-later",
+        ];
+        assert_eq!(waiting(&store).await, both);
+        // The same replacement asked again, as after a lost answer.
+        store
+            .replace_agent_interaction_runtime(&replacement(1, 2, 1, 160))
+            .await
+            .unwrap();
+        assert_eq!(waiting(&store).await, both);
+
+        let first = store
+            .prepare_queued_agent_turn(&session(), &runtime(2), 170)
+            .await
+            .unwrap()
+            .expect("the new runtime starts the first message");
+        assert_eq!(
+            first.intent.client_message_id,
+            id("client-message-1-queued")
+        );
+        assert_eq!(first.intent.input, message.input);
+        let second = store
+            .prepare_queued_agent_steer(&session(), &runtime(2), 171)
+            .await
+            .unwrap()
+            .expect("the second message joins that turn");
+        assert_eq!(
+            second.intent.client_message_id,
+            id("client-message-steered-queued")
+        );
+        assert_eq!(second.intent.input, steer.input);
+        assert_eq!(second.intent.turn_id, first.intent.turn_id);
+        assert_eq!(waiting(&store).await, ["client-message-later"]);
+
+        // The input behind them joins the turn too, and that provider is
+        // killed as well.
+        let third = store
+            .prepare_queued_agent_steer(&session(), &runtime(2), 172)
+            .await
+            .unwrap()
+            .expect("the input behind them joins the turn");
+        assert_eq!(third.intent.client_message_id, id("client-message-later"));
+        for message in [
+            "client-message-1-queued",
+            "client-message-steered-queued",
+            "client-message-later",
+        ] {
+            acknowledge(&store, 2, message).await;
+        }
+        host_records(&store, 2, 1, exited(KILLED)).await;
+        store
+            .replace_agent_interaction_runtime(&replacement(2, 3, 2, 180))
+            .await
+            .unwrap();
+        assert!(waiting(&store).await.is_empty());
+        for copy in [
+            "client-message-1-queued-queued",
+            "client-message-steered-queued-queued",
+            "client-message-later-queued",
+        ] {
+            assert_eq!(
+                store
+                    .inspect_agent_input(&session(), &id(copy))
+                    .await
+                    .unwrap(),
+                None,
+                "{copy}"
+            );
+        }
+    }
+}
+
 /// A message that had waited in the queue takes the place it had there, ahead
 /// of input that was queued behind it before its turn began.
 #[tokio::test]

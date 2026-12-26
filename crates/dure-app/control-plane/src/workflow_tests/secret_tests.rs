@@ -1118,6 +1118,18 @@ async fn secret_alert_names_the_card_but_its_notice_has_no_words() {
         format!("{}:{}", card["conversation"].as_str().unwrap(), card["seq"])
     );
     assert_eq!(answer, dure_hub_protocol::notice::HubNoticeAnswer::gone());
+
+    let give = until::answer(&card, NOW_MS + 1000);
+    until::request(&state, &give).await.unwrap();
+    later(&state, 1001);
+    let next = asked(&state).await;
+    assert_ne!(next["seq"], card["seq"]);
+    let (event, answer) = alert().await;
+    assert_eq!(
+        event["notice"],
+        format!("{}:{}", next["conversation"].as_str().unwrap(), next["seq"])
+    );
+    assert_eq!(answer, dure_hub_protocol::notice::HubNoticeAnswer::gone());
 }
 
 #[tokio::test(flavor = "multi_thread")]

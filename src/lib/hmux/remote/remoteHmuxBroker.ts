@@ -205,6 +205,12 @@ export interface RemoteHmuxManagedStopRequestV1 {
 		hostInstanceId: string;
 		terminalEpoch: string;
 	};
+	/** Sent, the stop ends nothing that may still run once the session's Host
+	 * process is gone. A `null` conversation says that none was recorded. */
+	expectedConversation?: {
+		providerId: string;
+		conversationId: string | null;
+	};
 }
 
 export interface RemoteHmuxManagedCreateChainStopRequestV2 {

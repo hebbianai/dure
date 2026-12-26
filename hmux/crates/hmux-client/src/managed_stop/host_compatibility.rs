@@ -1,8 +1,7 @@
 use crate::ClientError;
-use hmux_runtime_contract::ManagedStopConversationFence;
+use hmux_runtime_contract::{ManagedStopConversationFence, ManagedStopRefusalReason};
 use hmux_session_protocol::{
-    MANAGED_PROVIDER_CONVERSATION_FENCED_STOP_CAPABILITY, OperationReceiptReason,
-    PROVIDER_CONVERSATION_IDENTITY_CAPABILITY,
+    MANAGED_PROVIDER_CONVERSATION_FENCED_STOP_CAPABILITY, PROVIDER_CONVERSATION_IDENTITY_CAPABILITY,
 };
 
 /// The Host-facing stop authority selected for one already fenced broker
@@ -88,7 +87,7 @@ impl HostStopConversationAuthority {
             return Ok(());
         }
         Err(ClientError::managed_stop_refused(
-            Some(OperationReceiptReason::AgentRuntimeChanged),
+            Some(ManagedStopRefusalReason::RuntimeChanged),
             "the legacy Hmux Host conversation projection does not match the exact stop authority",
         ))
     }

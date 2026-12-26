@@ -388,6 +388,10 @@ enum Claim {
 }
 
 impl Secrets {
+    fn notice_cutoff(&self) -> i64 {
+        self.0.now_ms().saturating_sub(waiting::MAX_MS)
+    }
+
     #[cfg(test)]
     pub(crate) fn test(&self) -> std::sync::MutexGuard<'_, TestComputer> {
         lock(&self.0.test)
@@ -918,7 +922,7 @@ pub(crate) async fn dispatch(
             ..
         } if timed => {
             let (opened, _) = opened(state, None).await?;
-            let since = secrets(state).0.now_ms().saturating_sub(waiting::MAX_MS);
+            let since = secrets(state).notice_cutoff();
             let notices = opened
                 .secret_notices(since, MOST_KEPT)
                 .await

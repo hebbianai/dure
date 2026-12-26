@@ -97,10 +97,10 @@ async fn the_same_lead_goes_on(key: &str, end: End, account: Option<usize>) {
     if end == End::Exited {
         state_reporter::report_turn_failure(&hmux, &source, Some(AgentTurnFailure::RateLimit));
         record_full_window(&state, now_ms().unwrap() + 60 * 60 * 1000);
+        kill(&before.provider_process);
     } else {
-        kill(&before.host_process);
+        kill_with_its_host(&before);
     }
-    kill(&before.provider_process);
     RealHmux::assert_exited(&before).await;
     let lifecycle = match end {
         End::Exited => hmux_client::SessionLifecycle::Exited,
@@ -313,8 +313,7 @@ impl UnseenLead {
     /// Its Host and provider die at once, as in a reboot.
     async fn is_lost(&self) {
         let before = self.hmux.session(&self.session);
-        kill(&before.host_process);
-        kill(&before.provider_process);
+        kill_with_its_host(&before);
         RealHmux::assert_exited(&before).await;
     }
 
@@ -591,13 +590,26 @@ async fn someone_who_means_another_agent_gets_one_beside_a_lost_lead() {
 
 /// Ends one process this fixture's own Host recorded.
 fn kill(process: &hmux_client::ProcessDescriptor) {
-    assert_ne!(
-        hmux_client::probe_local_process_generation(process).unwrap(),
-        hmux_client::LocalProcessGenerationStatus::Absent
-    );
+    assert!(!is_gone(process));
+    assert!(sends_kill(process));
+}
+
+/// Ends a Host and its provider, which can end by itself once its Host is gone.
+fn kill_with_its_host(session: &hmux_client::SessionDescriptor) {
+    kill(&session.host_process);
+    let provider = &session.provider_process;
+    assert!(is_gone(provider) || sends_kill(provider) || is_gone(provider));
+}
+
+fn is_gone(process: &hmux_client::ProcessDescriptor) -> bool {
+    hmux_client::probe_local_process_generation(process).unwrap()
+        == hmux_client::LocalProcessGenerationStatus::Absent
+}
+
+fn sends_kill(process: &hmux_client::ProcessDescriptor) -> bool {
     let pid = libc::pid_t::try_from(process.process_id).unwrap();
     assert!(pid > 1);
-    // SAFETY: `kill` takes no pointers, and the process above is the exact
+    // SAFETY: `kill` takes no pointers, and the caller just saw the exact
     // generation the fixture started.
-    assert_eq!(unsafe { libc::kill(pid, libc::SIGKILL) }, 0);
+    unsafe { libc::kill(pid, libc::SIGKILL) == 0 }
 }
