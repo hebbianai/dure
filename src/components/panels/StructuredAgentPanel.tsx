@@ -573,6 +573,8 @@ export function StructuredAgentPanel({
 								? handoffDecision.targetName
 								: null,
 						signIn: signInLabel,
+						signInDirectory:
+							signIn?.kind === "backend" ? signIn.directory : null,
 						answered: handoffView.kind === "handled" && handoffView.answered,
 						continuesAtMs:
 							handoffView.kind === "continues" ? handoffView.atMs : null,
@@ -651,7 +653,9 @@ export function StructuredAgentPanel({
 					runtimeRepair.resume();
 					return;
 				case "sign_in": {
-					if (!signIn || !signInLabel) throw new StructuredAgentPaneRefusal();
+					// A remote backend's login signs in on the surface that asks.
+					if (!signIn || !signInLabel || signIn.kind === "backend")
+						throw new StructuredAgentPaneRefusal();
 					const title = signInLabel;
 					if (signIn.kind === "command") {
 						openCommandTerminalOn(panelProps.containerApi, {
@@ -671,6 +675,9 @@ export function StructuredAgentPanel({
 					runtimeRepair?.noteSignIn();
 					return;
 				}
+				case "signed_in":
+					runtimeRepair?.noteSignIn();
+					return;
 			}
 		},
 	};

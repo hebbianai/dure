@@ -150,9 +150,10 @@ pub fn refused_steer_original_id(client_message_id: &str) -> Option<&str> {
     client_message_id.strip_suffix(REFUSED_STEER_QUEUE_SUFFIX)
 }
 
-/// What a second ID ends in. The store's queries and the desktop chat
-/// (`showInputOnce.ts`) write it out; the rule that chat shares with the
-/// phone hub is [`crate::input_shown_once`].
+/// What a second ID ends in. The store's queries and the rule the desktop
+/// chat and `dure transcript` read
+/// (`cli/lib/contracts/agent-input-shown-once.mjs`) write it out; the rule
+/// they share with the phone hub is [`crate::input_shown_once`].
 const REFUSED_STEER_QUEUE_SUFFIX: &str = "-queued";
 
 /// The common prefix of all resends of one edited Work message.

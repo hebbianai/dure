@@ -12,6 +12,8 @@ const mocks = vi.hoisted(() => ({
   revealedLine: vi.fn(),
   /** The unsaved edits kept on disk. */
   drafts: new Map<string, FileDraft>(),
+  /** What a write of an unsaved edit waits for before it lands. */
+  draftWriteHeld: Promise.resolve(),
 }));
 
 vi.mock("@/lib/ipc", () => ({
@@ -25,7 +27,10 @@ vi.mock("@/lib/ipc", () => ({
 }));
 vi.mock("@/lib/ipc/fileDrafts", () => ({
   readFileDraft: async (key: string) => mocks.drafts.get(key) ?? null,
-  writeFileDraft: async (key: string, draft: FileDraft) => void mocks.drafts.set(key, draft),
+  writeFileDraft: async (key: string, draft: FileDraft) => {
+    await mocks.draftWriteHeld;
+    mocks.drafts.set(key, draft);
+  },
   removeFileDraft: async (key: string) => void mocks.drafts.delete(key),
 }));
 vi.mock("@/components/editor/LazyCodeEditor", async () => {
@@ -83,6 +88,7 @@ import { readFile, writeFile, findFileCandidates, type FileContent } from "@/lib
 import { t } from "@/lib/i18n";
 import { publishFileDeletion } from "@/lib/files/fileDeletionEvents";
 import { FileDocumentIOContext } from "@/components/files/fileDocumentIOContext";
+import { fileDraftsSettled } from "@/lib/files/fileDocument";
 import { fileDocumentIO } from "@/lib/files/fileDocumentIO";
 import { readFileReveal, requestFileReveal } from "@/lib/files/fileReveal";
 import { openUrl } from "@tauri-apps/plugin-opener";
@@ -117,7 +123,13 @@ beforeEach(() => {
   mocks.sshWriteFile.mockResolvedValue(5);
 });
 
-afterEach(() => { cleanup(); vi.useRealTimers(); });
+afterEach(async () => {
+  cleanup();
+  vi.useRealTimers();
+  // Closing writes the unsaved edit a little later. The next test puts its own
+  // copy in the store directly, not in turn, so nothing may still be on its way.
+  await fileDraftsSettled();
+});
 
 async function keepDraft(key: string, content: string, startedFrom: string) {
   mocks.drafts.set(key, { content, base: await sha256Hex(new TextEncoder().encode(startedFrom)), token: "earlier" });
@@ -251,6 +263,27 @@ it("changes the document when path props change and retains each path's own draf
   await waitFor(() => expect(mocks.drafts.get("local::/two.txt")?.content).toBe("draft two"));
 });
 
+it("shows an edit once when its file is opened again while the edit is still being written (#4255)", async () => {
+  vi.mocked(readFile).mockResolvedValue(textFile("/one.txt", "disk"));
+  const held = deferred<void>();
+  mocks.draftWriteHeld = held.promise;
+  try {
+    const closing = render(<FileViewerPanel {...panelProps({ path: "/one.txt", source: "local" })} />);
+    fireEvent.change(await screen.findByRole("textbox", { name: "code editor" }), { target: { value: "unsaved" } });
+    closing.unmount();
+    render(<FileViewerPanel {...panelProps({ path: "/one.txt", source: "local" })} />);
+    await settle();
+    expect(screen.queryByRole("textbox")).toBeNull();
+    expect(mocks.drafts.size).toBe(0);
+  } finally {
+    // The clean-up after a test waits for every write.
+    await act(async () => held.resolve());
+  }
+  await screen.findByRole("textbox", { name: "code editor" });
+  expect(editor().value).toBe("unsaved");
+  expect(screen.queryByText(t("panels.fileViewer.diskChanged"))).toBeNull();
+});
+
 it("says in one sentence, in place, that a file opened from a path is gone", async () => {
   vi.mocked(readFile).mockRejectedValue(new Error("No such file or directory (os error 2)"));
   render(<FileViewerPanel {...panelProps({ path: "/repo/briefs/review.md", source: "local" })} />);
@@ -265,6 +298,7 @@ it.each(["read", "candidates"])("ignores an old %s response after the execution 
   vi.mocked(readFile).mockReturnValue(pending.promise);
   vi.mocked(findFileCandidates).mockReturnValue(candidates.promise);
   const view = render(<FileViewerPanel {...panelProps({ path: "/notes.txt", source: "local" })} />);
+  await waitFor(() => expect(readFile).toHaveBeenCalled());
   if (kind === "candidates") {
     await act(async () => pending.reject(new Error("No such file")));
     expect(findFileCandidates).toHaveBeenCalledWith("/notes.txt");
@@ -312,6 +346,13 @@ it("retains text typed during a write and reverts to the confirmed saved baselin
 
 
 async function settle() { await act(async () => {}); }
+/** The editor, once the file is read. `findByRole` can't wait under fake timers. */
+function shownEditor() {
+  return vi.waitFor(async () => {
+    await settle();
+    return editor();
+  });
+}
 function autoSave(enabled: boolean, delay = 200) {
   act(() => useStore.setState((state) => ({ uiPrefs: { ...state.uiPrefs, autoSaveFiles: enabled, autoSaveDelayMs: delay } })));
 }
@@ -320,8 +361,7 @@ it("disabling autosave after StrictMode replay cancels rather than flushes the p
   vi.useFakeTimers();
   autoSave(true);
   render(<StrictMode><FileViewerPanel {...panelProps({ path: "/notes.txt", source: "ssh", hostId: "ssh-1" })} /></StrictMode>);
-  await settle();
-  fireEvent.change(editor(), { target: { value: "pending edit" } });
+  fireEvent.change(await shownEditor(), { target: { value: "pending edit" } });
   autoSave(false);
   await act(async () => vi.advanceTimersByTimeAsync(1000));
   expect(mocks.sshWriteFile).not.toHaveBeenCalled();
@@ -334,8 +374,7 @@ it("flushes the latest edit after an in-flight autosave finishes on close", asyn
   const pending = deferred<number>();
   mocks.sshWriteFile.mockReturnValueOnce(pending.promise).mockResolvedValue(20);
   const view = render(<FileViewerPanel {...panelProps({ path: "/notes.txt", source: "ssh", hostId: "ssh-1" })} />);
-  await settle();
-  fireEvent.change(editor(), { target: { value: "first" } });
+  fireEvent.change(await shownEditor(), { target: { value: "first" } });
   await act(async () => vi.advanceTimersByTimeAsync(200));
   expect(mocks.sshWriteFile).toHaveBeenCalledTimes(1);
   fireEvent.change(editor(), { target: { value: "last edit before close" } });
@@ -343,7 +382,8 @@ it("flushes the latest edit after an in-flight autosave finishes on close", asyn
   // The server has the first save now.
   mocks.sshReadFile.mockResolvedValue({ ...(await mocks.sshReadFile.mock.results[0].value), content: "first" });
   await act(async () => pending.resolve(5));
-  expect(mocks.sshWriteFile).toHaveBeenCalledTimes(2);
+  // The save line takes real time for its digests.
+  await vi.waitFor(() => expect(mocks.sshWriteFile).toHaveBeenCalledTimes(2));
   expect(mocks.sshWriteFile).toHaveBeenLastCalledWith(expect.objectContaining({ path: "/notes.txt", content: "last edit before close" }));
   await vi.waitFor(() => expect(mocks.drafts.has("ssh:ssh-1:/notes.txt")).toBe(false));
 });
@@ -367,8 +407,7 @@ it("does not queue a close-flush write after the remote file is deleted during a
   const pending = deferred<number>();
   mocks.sshWriteFile.mockReturnValueOnce(pending.promise).mockResolvedValue(20);
   const view = render(<FileViewerPanel {...panelProps({ path: "/notes.txt", source: "ssh", hostId: "ssh-1" })} />);
-  await settle();
-  fireEvent.change(editor(), { target: { value: "first" } });
+  fireEvent.change(await shownEditor(), { target: { value: "first" } });
   await act(async () => vi.advanceTimersByTimeAsync(200));
   fireEvent.change(editor(), { target: { value: "last edit" } });
   view.unmount();

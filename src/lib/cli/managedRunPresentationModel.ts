@@ -1,3 +1,4 @@
+import { keptByPlace } from "@/lib/agents/agentHostReferences";
 import {
 	type AgentCanonicalSpawnV1,
 	sameAgentCanonicalSpawn,
@@ -652,7 +653,7 @@ export function projectManagedRunPresentationAgent(
 			existing.id !== request.agentId ||
 			existing.name !== request.agentName ||
 			existing.provider !== request.providerId ||
-			existing.projectId !== project.id ||
+			(existing.projectId !== project.id && !keptByPlace(existing)) ||
 			existing.worktreePath !== worktreePath ||
 			existing.branch !== branch ||
 			(!currentIdentity &&
@@ -669,6 +670,8 @@ export function projectManagedRunPresentationAgent(
 		}
 		const agent: Agent = {
 			...existing,
+			// Its project may have been added since.
+			projectId: project.id,
 			...(canonicalSpawn ? { canonicalSpawn } : {}),
 			...presentedAgentRunParent(existing, request.parent, state.agents),
 			started: true,

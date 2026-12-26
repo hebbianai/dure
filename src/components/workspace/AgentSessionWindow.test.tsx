@@ -31,6 +31,7 @@ import {
 	agentToolbarControlOffered,
 } from "@/lib/workspace/pane/agentToolbarControls";
 import { agentTitle } from "@/lib/agents/agentTitle";
+import type { BackendSignInState } from "@/lib/agents/backendSignIn";
 import { useStore } from "@/store";
 import { useContinuedConversationNotes } from "@/lib/sessions/recovery/continuedConversationNotes";
 import { useContinuedConversations } from "@/lib/sessions/recovery/continuedConversations";
@@ -46,6 +47,7 @@ import { chooseSelectValue } from "@/test/select";
 import type { AccountProfile, Agent } from "@/types";
 
 const mocks = vi.hoisted(() => ({
+	runBackendSignIn: vi.fn(),
 	setTitle: vi.fn(async () => {}),
 	startDragging: vi.fn(async () => {}),
 	toggleMaximize: vi.fn(async () => {}),
@@ -327,6 +329,10 @@ vi.mock("@/lib/workspace/window/agentSessionWindowPaneMirrors", () => {
 vi.mock("@/lib/agents/agentInstalls", () => ({
 	useAvailableProviders: () => ["codex"],
 }));
+vi.mock("@/lib/agents/backendSignIn", async (original) => ({
+	...(await original<typeof import("@/lib/agents/backendSignIn")>()),
+	runBackendSignIn: mocks.runBackendSignIn,
+}));
 vi.mock("@/lib/agents/fork", () => ({
 	forkAgent: mocks.forkAgent,
 }));
@@ -520,6 +526,7 @@ function chatPanePresentation(patch: Record<string, unknown> = {}) {
 		recovery: {
 			switchAccountTarget: "Work",
 			signIn: "Sign in to Work again…",
+			signInDirectory: null,
 			answered: true,
 			continuesAtMs: null,
 			held: null,
@@ -1584,6 +1591,77 @@ describe("AgentSessionWindowRoot", () => {
 			"recovery_switch_account",
 			"sign_in",
 		]);
+	});
+
+	it("signs a remote backend's login in again in this window, and tells the source pane once it is", async () => {
+		let say: ((state: BackendSignInState) => void) | undefined;
+		mocks.runBackendSignIn.mockImplementation((_target, onState) => {
+			say = onState;
+			return { answer: vi.fn(), cancel: vi.fn() };
+		});
+		useStore.setState({
+			agents: [
+				{
+					...chatTarget,
+					// No project of this window says where it runs.
+					projectId: "agent-1",
+					interactionProfile: { ...chatProfile, backendProfileId: "build-box" },
+					executionProfile: {
+						kind: "credential_reference",
+						// The pane says which folder this is; this window may not know.
+						reference_id: "app-id",
+						credential_generation: "generation-work",
+					},
+				},
+			],
+		});
+		render(
+			<AgentSessionWindowRoot
+				agentId="agent-1"
+				sourceWindowLabel="win-workspace-2"
+				sourcePaneOwnerId="desktop-2:agent:agent-1"
+			/>,
+		);
+		act(() =>
+			mocks.followChatPane?.(
+				chatPanePresentation({
+					recovery: {
+						...chatPanePresentation().recovery,
+						signInDirectory: "claude-work",
+					},
+					runtimeRepair: {
+						change: "restart",
+						cause: "sign_in",
+						check: null,
+						account: null,
+						previousAccount: null,
+						steps: ["sign_in", "choose_account"],
+						resuming: false,
+						resumeFailed: false,
+						resumeReason: null,
+						details: "",
+					},
+				}),
+			),
+		);
+		const { runtimeRepair } = mocks.chatProps as {
+			runtimeRepair: { run(step: string): void };
+		};
+		act(() => runtimeRepair.run("sign_in"));
+		expect(screen.getByRole("dialog").textContent).toContain("build-box");
+		expect(mocks.runBackendSignIn.mock.calls[0]?.[0]).toEqual({
+			profileId: "build-box",
+			provider: "claude",
+			directory: "claude-work",
+			again: true,
+		});
+		const sent = () =>
+			mocks.requestAgentSessionChatPane.mock.calls.map(
+				([request]) => (request.command as { kind: string }).kind,
+			);
+		expect(sent()).toEqual([]);
+		await act(async () => say?.({ kind: "done", name: "work" }));
+		expect(sent()).toEqual(["signed_in"]);
 	});
 
 	it("shows a runtime change that did not start the source Chat pane's session, and runs its ways on there", async () => {
