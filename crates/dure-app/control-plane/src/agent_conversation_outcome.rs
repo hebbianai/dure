@@ -287,6 +287,8 @@ pub(crate) enum ChatRuntime {
         /// Since when the Agent rests (#3928). `None` for one that ended at
         /// its account's limit and waits for the next one.
         resting_since_ms: Option<i64>,
+        /// Its last turn had failed before it rested.
+        after_failure: bool,
     },
     /// A change of runtime stopped the source and parked for repair; nothing
     /// runs until a person resumes or repairs it (#2439).
@@ -304,6 +306,7 @@ pub(crate) async fn chat_runtime(
 ) -> Result<Option<ChatRuntime>, String> {
     let observed = read_from(store, agent_id).await?;
     let resting_since_ms = observed.resting_since_ms();
+    let after_failure = observed.resting_failure().is_some();
     Ok(match observed {
         AgentRuntimeObservedV1::Stable { authority, .. } => match *authority {
             AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding } => {
@@ -345,6 +348,7 @@ pub(crate) async fn chat_runtime(
                     ChatRuntime::Dormant {
                         binding,
                         resting_since_ms,
+                        after_failure,
                     }
                 } else {
                     ChatRuntime::Changing(binding)

@@ -26,7 +26,7 @@ export const usage: Record<string, string> = {
 	"usage.cleanup.commandRunning": "Un comando sigue ejecutándose en su terminal.",
 	"usage.cleanup.notWokenByMessage": "Tras un reposo, un mensaje no podría volver a activarlo.",
 	"usage.cleanup.folderGone": "Su carpeta ya no existe, así que no podría volver a iniciarse.",
-	"usage.cleanup.lastTurnFailed": "Su último turno se detuvo por un error.",
+	"usage.cleanup.recoveryContinues": "La recuperación automática va a continuar su trabajo.",
 	"usage.cleanup.waitsForAnswer": "Espera tu respuesta.",
 	"usage.cleanup.noConversation": "No se ha confirmado la conversación necesaria para reanudar.",
 	"usage.cleanup.unavailable": "No hay evidencia disponible del runtime.",

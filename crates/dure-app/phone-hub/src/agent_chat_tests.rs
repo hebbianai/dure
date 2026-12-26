@@ -363,7 +363,7 @@ fn layout() -> Arc<LayoutState> {
             backend_profile_id: "local".to_string(),
             provider_id: "claude".to_string(),
             name: None,
-            resting_since_ms: None,
+            rest: None,
         }],
         ..Default::default()
     });

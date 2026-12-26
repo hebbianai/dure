@@ -48,3 +48,18 @@
   background: var(--foreground);
   pointer-events: none;
 }
+
+/* The phone ships dark. Preview Work with the desktop light tokens for review. */
+:root.qa-light {
+  color-scheme: light;
+  --background: #fff;
+  --foreground: oklch(0.205 0 0);
+  --muted-foreground: oklch(0.523 0 0);
+  --primary: var(--foreground);
+  --primary-foreground: var(--background);
+  --glass-pane: var(--background);
+  --glass-chrome: #09090b09;
+  --glass-chip: rgb(0 0 0 / 6%);
+  --border: rgb(0 0 0 / 10%);
+  --warn-ink: #854d0e;
+}

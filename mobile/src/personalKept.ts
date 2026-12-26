@@ -167,6 +167,11 @@ function isDraft(value: unknown): value is KeptDraft {
 	);
 }
 
+/** Conversations with a send the computer has not confirmed. */
+export function unconfirmedTalks(storage: Storage): ReadonlySet<string> {
+	return new Set(keptDrafts(storage).filter((draft) => draft.answer).map((draft) => recentKey(draft.hubId, draft.conversation)));
+}
+
 /** What the person left in this conversation's field. */
 export function keptDraft(storage: Storage, hubId: string, conversation: string): Draft | undefined {
 	const kept = keptDrafts(storage).find((each) => each.hubId === hubId && each.conversation === conversation);

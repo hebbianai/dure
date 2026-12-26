@@ -325,7 +325,11 @@ test("a backend that predates add prints the commands that sign in on its host a
       "To sign codex in by hand instead, run on that host:",
       "  mkdir -p ~/.dure/accounts/codex-work",
       "  chmod 700 ~/.dure/accounts ~/.dure/accounts/codex-work",
-      "  CODEX_HOME=~/.dure/accounts/codex-work codex login --device-auth",
+      '  if dure accounts help 2>/dev/null | grep -Fq "dure accounts login codex"; then',
+      "    CODEX_HOME=~/.dure/accounts/codex-work dure accounts login codex --device-auth",
+      "  else",
+      "    CODEX_HOME=~/.dure/accounts/codex-work codex login --device-auth",
+      "  fi",
       "Then register it from this computer:",
       "  dure accounts register codex --dir codex-work --backend vm"]],
     // Only the backend knows which names are free there.
