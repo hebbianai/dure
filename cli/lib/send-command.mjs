@@ -234,8 +234,8 @@ Without --to-client, an Agent ID or its beginning that names nothing here goes t
 that Agent ID on another backend it reaches by PROFILE (names there aren't looked up). When a
 computer that doesn't relay reads, this backend settles it unsupported. Nothing is written
 to a terminal.
-The receipt of --to-client says how many messages wait in this backend for the agent as you
-named it and how old the oldest is, and gives the command that looks the message up:
+The receipt of --to-client says, when others wait too, how many messages wait in this backend
+for the agent as you named it and how old the oldest is, and gives the command that looks the message up:
 --to-client --status ENTRY_ID says whether it is waiting, was delivered, or was not. Inside
 the agent that sent it, the first 6 or more characters of the ID do. It never says why: that
 is the computer's to know. A settled message is forgotten within 7 days.

@@ -1157,6 +1157,39 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_beginning_names_only_messages_its_sender_left() {
+        let (_root, store) = store().await;
+        read(&store, LAPTOP, 0, HOUR).await;
+        send(&store, 0x10, "child-1", "claude-1", HOUR)
+            .await
+            .unwrap();
+        send(&store, 0x11, "child-1", "claude-1", HOUR)
+            .await
+            .unwrap();
+        let turn = result(
+            "operation-child-1",
+            ClientOutboxChildOutcomeV1::TurnCompleted,
+        );
+        put_result(&store, 0x20, &turn, HOUR).await.unwrap();
+        let begun = async |beginning: &str, agent: &str| {
+            store
+                .client_outbox_messages_beginning(beginning, &AgentIdV1::new(agent).unwrap())
+                .await
+                .unwrap()
+        };
+        let whole = id(0x11);
+        assert_eq!(begun(&whole, "child-1").await, vec![whole.clone()]);
+        // One character less fits both messages.
+        assert_eq!(
+            begun(&whole[..31], "child-1").await,
+            vec![id(0x10), id(0x11)]
+        );
+        assert!(begun(&whole[..31], "child-2").await.is_empty());
+        // The result of its Run is this backend's own entry, not its message.
+        assert!(begun(&id(0x20)[..31], "child-1").await.is_empty());
+    }
+
+    #[tokio::test]
     async fn a_message_reaches_only_a_linked_computer() {
         let (_root, store) = store().await;
         assert_eq!(

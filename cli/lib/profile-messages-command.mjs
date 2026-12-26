@@ -28,7 +28,7 @@ import { BackendTransportError, backendTransportErrorReport, performBackendProfi
 import { callerClaim } from "./contracts/caller-agent-environment.mjs";
 import { formatSubcommandHelp } from "./command-help.mjs";
 import { PROFILES_COMMANDS } from "./profiles-commands-help.mjs";
-import { nameOrShortId } from "./short-id.mjs";
+import { nameOrShortId, shortId } from "./short-id.mjs";
 
 export const CLIENT_LINK_CAPABILITY = "client_link.v1";
 
@@ -226,7 +226,7 @@ const MAX_NAMED = 10;
 function describeWaiting(waiting) {
   if (!Array.isArray(waiting) || waiting.length === 0) return "";
   const named = waiting.slice(0, MAX_NAMED).map(({ agentId, name, on, count: held, oldestSentAtMs }) =>
-    `${agentId ? nameOrShortId(name ?? agentId, agentId) : name}${on ? ` on ${on}` : ""} (${held}, the oldest sent ${ageText(oldestSentAtMs)} ago)`);
+    `${agentId ? nameOrShortId(name ?? agentId, agentId) : shortId(name)}${on ? ` on ${on}` : ""} (${held}, the oldest sent ${ageText(oldestSentAtMs)} ago)`);
   const more = waiting.length - named.length;
   return ` Waiting for ${named.join(", ")}${more > 0 ? ` and ${more} more` : ""}.`;
 }

@@ -553,8 +553,8 @@ agent on that backend reaches an agent on this computer only while that consent
 holds: it sends with `dure send --to-client AGENT TEXT`, to the computer whose
 agent started it, and the message arrives as untrusted text. If you run
 there, `dure send --to-client --parent TEXT` reaches the agent that started
-you. The receipt says how many messages wait there for that agent, as you
-named it, and how old the oldest is; `dure send --to-client --status ENTRY_ID` says whether yours is
+you. When others wait there too, the receipt says how many messages wait for
+that agent, as you named it, and how old the oldest is; `dure send --to-client --status ENTRY_ID` says whether yours is
 waiting, was delivered or was not. Put what it needs in your answer too: a child result quotes its first
 paragraph, and `dure runs response` prints the rest.
 `dure send --to-client --via PROFILE AGENT_ID TEXT` asks that computer to

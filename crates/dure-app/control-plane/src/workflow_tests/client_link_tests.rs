@@ -2199,9 +2199,9 @@ async fn messages_an_agent_cant_take_yet_all_wait() {
     a_flood_waits_for_its_recipient(Remote::Flooding).await;
 }
 
-/// Messages for an agent that is starting wait together, looked up once a
-/// pass, and are looked up again in the next: once it turns out not to be
-/// here, each is reported as not delivered, in order.
+/// Messages for an agent that is starting wait together, and it is looked for
+/// again in the next pass: once it turns out not to be here, each is reported
+/// as not delivered, in order.
 #[tokio::test]
 async fn messages_for_a_starting_agent_wait_until_it_is_known() {
     use super::client_link_delivery_tests::{consented, namesake};

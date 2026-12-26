@@ -99,16 +99,17 @@ describe("dure profiles messages", () => {
     const now = Date.now();
     const clock = vi.spyOn(Date, "now").mockReturnValue(now);
     const held = run(["build-box"], { consents: [{ consent, holds: true,
-      link: { phase: "reading", lastReadAtMs: Date.UTC(2026, 11, 14, 1), delivered: 0, notDelivered: 0, held: 20,
+      link: { phase: "reading", lastReadAtMs: Date.UTC(2026, 11, 14, 1), delivered: 0, notDelivered: 0, held: 21,
         failuresInARow: 0, waiting: [
           { agentId: "agent-0123456789abcdef0123456789abcdef", name: "lead", count: 17, oldestSentAtMs: now - 12 * 60_000 },
           { agentId: "claude-7", on: "gpu-box", count: 2, oldestSentAtMs: now - 90_000 },
           { name: "starting-1", count: 1, oldestSentAtMs: now },
+          { name: `agent-970661a0${"1".repeat(24)}`, count: 1, oldestSentAtMs: now },
         ] } }] });
     await held.result;
     clock.mockRestore();
-    expect(held.output.join("")).toContain("20 waiting. Waiting for lead (17, the oldest sent 12m ago), " +
-      `claude-7 on gpu-box (2, the oldest sent 1m ago), starting-1 (1, the oldest sent 0s ago). ${DELIVERED_AS}`);
+    expect(held.output.join("")).toContain("21 waiting. Waiting for lead (17, the oldest sent 12m ago), " +
+      `claude-7 on gpu-box (2, the oldest sent 1m ago), starting-1 (1, the oldest sent 0s ago), 970661a0 (1, the oldest sent 0s ago). ${DELIVERED_AS}`);
     const parked = run(["build-box"], { consents: [{ consent, holds: true,
       link: { phase: "parked", lastFailure: "stale", failuresInARow: 1, delivered: 0, notDelivered: 0, held: 0 } }] });
     await parked.result;
