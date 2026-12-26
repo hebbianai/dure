@@ -164,6 +164,22 @@ describe("messages steered into a cut turn", () => {
 		]);
 	});
 
+	it("count a notice of Dure's own that joined the turn", () => {
+		const { rows, queued } = page(
+			"a notice that joined a cut turn was queued again with the message that began it",
+		);
+		expect([...showInputOnce(rows, queued).queuedAgainRows]).toEqual([["item-6", 2]]);
+	});
+
+	it("leave a notice whose copy left the queue unsent in the turn it began", () => {
+		const { rows, queued } = page(
+			"a notice that began a cut turn stays in it once its copy left the queue unsent",
+		);
+		const once = showInputOnce(rows, queued);
+		expect(once.queuedAgainRows.size).toBe(0);
+		expect(once.rows).toEqual(rows);
+	});
+
 	it("counts the messages whose rows the page holds", () => {
 		const counted = (name: string) => {
 			const { rows, queued } = page(name);

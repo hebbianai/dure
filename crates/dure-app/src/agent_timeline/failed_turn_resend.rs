@@ -93,6 +93,10 @@ fn no_work(row: &AgentTimelineRowV1, prompt: Option<&AgentClientMessageIdV1>) ->
 /// process in that turn, after the turn's last start, and nothing else but
 /// those messages. Empty for any other turn.
 ///
+/// A notice of Dure's own is such a message: the agent reads it as it reads
+/// a person's, and one it never read is as lost. One of a kind this build
+/// does not know is left as it is, and so is its turn.
+///
 /// The provider's host tells the exit of the provider's process after what
 /// it read of the provider's output, so the provider did no work on these
 /// messages that Dure could read, and one that froze before it ended never
@@ -139,10 +143,9 @@ fn unread_messages<'a>(
     let mut dropped = BTreeSet::new();
     for row in &rows[start + 1..end] {
         match &row.item.body {
-            AgentTimelineItemBodyV1::Message {
-                role: AgentTimelineMessageRoleV1::User,
-                ..
-            } => messages.push(row.item.client_message_id.as_ref()?),
+            body if input_given_again(body) => {
+                messages.push(row.item.client_message_id.as_ref()?);
+            }
             // A turn its runtime started again did not end with a process
             // that exited before that.
             AgentTimelineItemBodyV1::Lifecycle {
@@ -174,6 +177,20 @@ fn unread_messages<'a>(
     }
     messages.retain(|message| !dropped.contains(message));
     Some(messages)
+}
+
+/// Whether `body` is input of a turn that Dure can give its agent again as
+/// it was: a person's message, or a notice of Dure's own
+/// ([`crate::AgentNoticeKindV1::given_again`]).
+pub(super) fn input_given_again(body: &AgentTimelineItemBodyV1) -> bool {
+    match body {
+        AgentTimelineItemBodyV1::Message {
+            role: AgentTimelineMessageRoleV1::User,
+            ..
+        } => true,
+        AgentTimelineItemBodyV1::Notice { notice, .. } => notice.kind.given_again(),
+        _ => false,
+    }
 }
 
 /// Whether `detail`, a `SessionExited` row's, is the exit status of the
@@ -378,6 +395,63 @@ mod tests {
         // it: what followed a message is not given without it.
         let rows = cut_turn(vec![provider_ended()]);
         assert!(unread(&steered(rows, 1, "message-2")).is_empty());
+    }
+
+    /// Dure's own notice, which the agent reads as input.
+    fn notice() -> AgentTimelineItemBodyV1 {
+        AgentTimelineItemBodyV1::Notice {
+            notice: crate::AgentNoticeV1::account_move(crate::AgentTurnFailureReasonV1::UsageLimit),
+            markdown: "Your conversation moved to another account. Continue.".into(),
+        }
+    }
+
+    #[test]
+    fn a_notice_of_dures_is_unread_like_a_message() {
+        // Dure's notice began the turn, and the person's message joined it
+        // while the provider was frozen (#3633).
+        let mut rows = cut_turn(vec![person("also run clippy"), provider_ended()]);
+        rows[1].item.body = notice();
+        assert_eq!(
+            unread(&steered(rows, 2, "message-2")),
+            ["message-1", "message-2"]
+        );
+        // A notice that joined the person's turn.
+        let rows = cut_turn(vec![notice(), provider_ended()]);
+        assert_eq!(
+            unread(&steered(rows, 2, "message-2")),
+            ["message-1", "message-2"]
+        );
+        // What the provider did on a notice is work, as on a message.
+        let mut rows = cut_turn(vec![
+            AgentTimelineItemBodyV1::Message {
+                role: AgentTimelineMessageRoleV1::Assistant,
+                markdown: "On it.".into(),
+            },
+            provider_ended(),
+        ]);
+        rows[1].item.body = notice();
+        assert!(unread(&rows).is_empty());
+        // A provider Dure lost has no exit status: it may have read the notice.
+        let mut rows = cut_turn(vec![lifecycle(
+            AgentTimelineLifecycleStateV1::SessionExited,
+            Some(r#"{"reason":"provider_lost"}"#),
+        )]);
+        rows[1].item.body = notice();
+        assert!(unread(&rows).is_empty());
+        // A notice of a kind a newer Dure wrote is left as it is, and so is
+        // its turn: this build cannot keep it the notice it was.
+        let mut rows = cut_turn(vec![provider_ended()]);
+        rows[1].item.body = AgentTimelineItemBodyV1::Notice {
+            notice: serde_json::from_value(json!({
+                "kind": "later_kind",
+                "parts": [],
+                "revision": "later",
+                "summary": "Something happened.",
+            }))
+            .unwrap(),
+            markdown: "Something happened.".into(),
+        };
+        assert!(unread(&rows).is_empty());
     }
 
     /// What the provider said of `message`, a prompt it held.

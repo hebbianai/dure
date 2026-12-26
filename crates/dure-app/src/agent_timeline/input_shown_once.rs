@@ -3,8 +3,8 @@
 //! Dure queues input again under a second ID
 //! ([`crate::refused_steer_queue_id`]): a notice whose steer its provider
 //! refused, and a message whose provider ended before reading it (#3633),
-//! with those steered into its turn. The journal keeps the first row as
-//! well. The desktop chat reads the same rule (`showInputOnce` in
+//! with those steered into its turn. A notice of Dure's own in such a turn
+//! is one of its messages. The journal keeps the first row as well. The desktop chat reads the same rule (`showInputOnce` in
 //! `src/lib/agents/chat/showInputOnce.ts`), held with this one to
 //! `testdata/input-shown-once-v1.json`.
 //!
@@ -18,15 +18,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::{
     AgentTimelineItemBodyV1, AgentTimelineItemIdV1, AgentTimelineLifecycleStateV1,
     AgentTimelineMessageRoleV1, AgentTimelineRowV1, AgentTurnFailureReasonV1,
+    failed_turn_resend::input_given_again,
 };
-use crate::{
-    AgentClientMessageIdV1, AgentNoticeKindV1, AgentQueuedTurnStateV1, refused_steer_original_id,
-};
+use crate::{AgentClientMessageIdV1, AgentQueuedTurnStateV1, refused_steer_original_id};
 
 /// What a page holds under two IDs, by which it would show that input twice.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct InputShownOnce {
-    /// First IDs of all input that waits, or waited, again.
+    /// First IDs of all input that waits, or waited, again, less the
+    /// messages of a cut turn whose copy left the queue unsent.
     copies: BTreeSet<String>,
     /// Of those, the messages of turns their runtime's replacement cut, the
     /// one that began each and those steered into it, whose copy, queued
@@ -47,7 +47,8 @@ impl InputShownOnce {
     /// Whether `row` shows what a later row or the queue shows: a notice whose
     /// steer was refused, the start and the message of a turn of
     /// [`Self::queued_again`], and a message steered into a cut turn that
-    /// Dure queued again. So does the row by which a provider that
+    /// Dure queued again. A notice of a cut turn comes back, like a message
+    /// of one, once its copy left the queue unsent. So does the row by which a provider that
     /// came back says again that the turn ended, as stopped: nobody stopped
     /// it, and its failure row already says what became of it.
     #[must_use]
@@ -57,13 +58,7 @@ impl InputShownOnce {
         };
         match &row.item.body {
             AgentTimelineItemBodyV1::Notice { notice, .. } => {
-                self.copies.contains(id.as_str())
-                    && matches!(
-                        notice.kind,
-                        AgentNoticeKindV1::RemoteMessage
-                            | AgentNoticeKindV1::ChildResults
-                            | AgentNoticeKindV1::AccountMove
-                    )
+                self.copies.contains(id.as_str()) && notice.kind.given_again()
             }
             AgentTimelineItemBodyV1::Lifecycle {
                 state:
@@ -122,10 +117,7 @@ pub fn input_shown_once<'a>(
                     failed.insert(message, &row.item.item_id);
                 }
             }
-            AgentTimelineItemBodyV1::Message {
-                role: AgentTimelineMessageRoleV1::User,
-                ..
-            } => {
+            body if input_given_again(body) => {
                 if let Some(turn) = row.item.turn_id.as_ref() {
                     messages.entry(turn.as_str()).or_default().push(id.as_str());
                 }
@@ -140,6 +132,7 @@ pub fn input_shown_once<'a>(
                 }
                 if *state == AgentQueuedTurnStateV1::Canceled {
                     given.remove(first);
+                    copies.remove(first);
                 } else {
                     given.insert(first.to_string());
                 }
