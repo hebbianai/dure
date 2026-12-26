@@ -514,6 +514,16 @@ fn received_initial(
     receipt: &dure_app::AgentSpawnJournalReceiptV1,
     turn: &turn::Completed,
 ) -> bool {
+    // A late handoff settles the Work delivery without rewriting the
+    // spawn journal. The completed first turn must still match the note.
+    if turn.chat_turn_id.is_none() {
+        return turn.initial_prompt_digest.is_some()
+            && turn.initial_prompt_digest == receipt.plan.request.prompt_digest
+            && crate::agent_spawn_apply::terminal_prompt_taken(
+                receipt,
+                turn.initial_prompt_digest.as_ref(),
+            );
+    }
     receipt.completed.iter().any(|stage| match &stage.evidence {
         AgentSpawnStageEvidenceV1::StructuredPromptDelivery {
             turn_id,
@@ -525,11 +535,6 @@ fn received_initial(
                     input.taken
                         && input.client_message_id.as_deref() == Some(client_message_id.as_str())
                 })
-        }
-        AgentSpawnStageEvidenceV1::PromptDelivery { .. } => {
-            turn.chat_turn_id.is_none()
-                && turn.initial_prompt_digest.is_some()
-                && turn.initial_prompt_digest == receipt.plan.request.prompt_digest
         }
         _ => false,
     })
