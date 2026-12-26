@@ -700,7 +700,7 @@ mod tests {
         );
         // A CLI that cannot say leaves the launch without an inbox, and
         // without its usage text on the agent's terminal.
-        std::fs::write(&dure, "#!/bin/sh\necho 'Usage: dure ...' >&2\nexit 1\n").unwrap();
+        write_fixture_executable(&dure, "#!/bin/sh\necho 'Usage: dure ...' >&2\nexit 1\n");
         assert_eq!(run(&bin), "/channel/hook.mjs|none|none|");
         assert_eq!(stderr(&bin), "");
         assert_eq!(given(2), no_inbox.repeat(2));
@@ -831,7 +831,7 @@ mod tests {
             "/home/a b/.dure/channel/managed-cursor-hook.mjs\nselected-inbox\nnone\n--plugin-dir\n/fixture/plugin with spaces\nagent\n--mode\nplan\na 'quoted' prompt\n"
         );
         // A plugin refusal removes the receipt before the provider starts.
-        std::fs::write(&node, "#!/bin/sh\nexit 1\n").unwrap();
+        write_fixture_executable(&node, "#!/bin/sh\nexit 1\n");
         assert_eq!(
             run("selected-inbox"),
             "none\nnone\nnone\nagent\n--mode\nplan\na 'quoted' prompt\n"

@@ -109,7 +109,8 @@ const HMUX_TESTED_CLI_PATHS = new Set([
 const PUSH_SERVICE_PREFIX = "mobile/push-service/";
 const BACKEND_CLIENT_VECTORS_PREFIX = "crates/dure-app/backend-client/testdata/";
 
-// Hmux's tests compile this in too, to write the programs they run.
+// Hmux's and the process crates' tests compile this in too, to write the
+// programs they run.
 const FIXTURE_EXECUTABLE_PATH = "crates/dure-app/control-plane/src/fixture_executable.rs";
 const SCRIPT_TEST_PREFIX = "scripts/";
 const SCRIPT_NATIVE_PREFIX = "scripts/native/";
