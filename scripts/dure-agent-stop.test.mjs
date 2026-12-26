@@ -7,6 +7,7 @@ import { AGENT_STOP_HELP, collectAgentStop, formatAgentStopReport, parseAgentSto
 import { BackendProfileError } from "../cli/lib/backend-profiles.mjs";
 import { BackendTransportError } from "../cli/lib/backend-transport.mjs";
 import { savedClientPresentation, savedPane } from "./lib/dure-session-test-fixture.mjs";
+import { request, succeededStructuredReceipt } from "./fixtures/agent-spawn-receipts.mjs";
 
 const STAKE = "agent_runtime.stake.inspect.v1";
 const run = { agentId: "agent-lead", operationId: "spawn-lead", name: "lead", providerId: "claude", workspaceId: "workspace-1",
@@ -21,7 +22,7 @@ const listed = (id, backend, name = "lead", binding = {}) => ({ id, name, projec
     : { source: "ssh", hostId: "host-Ab3xYz_1", backendProfileId: backend, ...binding } });
 
 function fixture({ stake = nothing, capabilities = [STAKE], stop = { schemaVersion: 1, stopped: true }, runs = [run],
-  agents = [], panes = [], registryState = "available", observation = { state: "unmanaged" } } = {}) {
+  receipt, agents = [], panes = [], registryState = "available", observation = { state: "unmanaged" } } = {}) {
   const app = [];
   const placed = [];
   const requestBackend = vi.fn(async (_profile, request) => {
@@ -30,6 +31,7 @@ function fixture({ stake = nothing, capabilities = [STAKE], stop = { schemaVersi
       return { result: { schemaVersion: 1, nextCursor: null, runs: runs.filter((one) => selector === undefined ||
         [one.name, one.agentId, one.operationId].includes(selector)) } };
     }
+    if (request.operation === "agent_spawn.status") return { result: { schemaVersion: 1, receipt } };
     const answer = { [STAKE]: stake, "agent_runtime.stop": stop,
       "agent_runtime.projection.inspect": { schemaVersion: 1, agentId: request.body.agentId, ...observation } }[request.operation];
     if (answer instanceof Error) throw answer;
@@ -66,6 +68,23 @@ describe("dure stop --keep", () => {
       "lead stopped. The Agent is kept, with its manager, children, goal and unread messages.",
       "Start it again: dure runs resume agent-lead --backend local --confirm-restart",
       "Remove it: dure remove agent-lead --backend local --yes"].join("\n"));
+  });
+
+  it.each(["codex", "claude", "antigravity"])("offers a restart only for a resumable %s cloud thread", async (providerId) => {
+    const receipt = succeededStructuredReceipt(request({ providerId, worktree: { kind: "cloud",
+      ...(providerId === "antigravity" ? { environmentId: "project_a" } : {}) } }));
+    const agent = { ...run, providerId, operationId: receipt.operationId, agentId: receipt.plan.agentId };
+    const f = fixture({ runs: [agent], receipt });
+    const report = await f.collect("lead", { keep: true });
+    const text = formatAgentStopReport(report, "lead");
+    expect(report.ok).toBe(true);
+    if (providerId === "antigravity") {
+      expect(report.next.resume).toBeUndefined();
+      expect(text).not.toContain("runs resume");
+      expect(text).toContain("You can still read its conversation.");
+    } else {
+      expect(text).toContain('Start it again: dure runs resume ' + agent.agentId + ' --backend local --confirm-restart');
+    }
   });
 
   it("goes to the backend the app's list places the Agent on", async () => {

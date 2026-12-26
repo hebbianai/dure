@@ -400,7 +400,7 @@ impl FakeHosts {
 
 /// The probe result for the Host of `name` with `status`, of the generation
 /// its checkpoint names. A session with no Host record names none.
-fn probed(name: &str, status: &str) -> Value {
+pub(crate) fn probed(name: &str, status: &str) -> Value {
     let mut result = json!({
         "sessionId": format!("{name}-session"),
         "workspaceId": format!("{name}-workspace"),
@@ -1112,7 +1112,7 @@ async fn archived_agents_leave_the_probe_batches() {
     assert_eq!(hosts.archived().len(), 692);
 
     // A restart: the backend starts with no archive.
-    hosts.state.host_absences = HostAbsences::default();
+    hosts.state.host_absences = Arc::new(HostAbsences::default());
     passes(&hosts, &[every.clone(), vec![117]]).await;
 
     // A day later the pass reads every archived Host once more.
