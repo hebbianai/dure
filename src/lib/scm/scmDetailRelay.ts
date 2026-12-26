@@ -23,10 +23,9 @@ export interface ScmDetailRequest {
 const KEY = "agent-ide-scm-detail";
 /** How long after a click the page of the window it opens may begin to load.
  *  An opening is given 10 s (`SECONDARY_WINDOW_OPEN_TIMEOUT_MS`) and a window
- *  given up on can still come after that; this is three times the 10 s. It
- *  matters only for a request that was left in storage, since the window that
- *  shows one takes it out: a window opened later than this by other means
- *  starts without it. */
+ *  given up on can still come after that; this is three times the 10 s. A
+ *  window that comes later starts without the click: the click's own window,
+ *  or one opened by other means after a click that no window took. */
 const OPENING_MS = 30_000;
 
 function publishScmDetail(request: Omit<ScmDetailRequest, "at">) {
@@ -62,7 +61,7 @@ function parse(raw: string | null): ScmDetailRequest | null {
  *  the moment this window's page began to load, so the time the page then
  *  takes does not count, and a slow window still starts with what was clicked.
  *  The request is taken out of storage, so a window opened afterwards starts
- *  without it. */
+ *  without it, and so does this one when its page loads again. */
 export function consumeFreshScmDetail(): ScmDetailRequest | null {
   const request = parse(localStorage.getItem(KEY));
   localStorage.removeItem(KEY);
