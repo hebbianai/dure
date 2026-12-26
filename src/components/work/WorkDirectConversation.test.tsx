@@ -17,6 +17,7 @@ import { t } from "@/lib/i18n";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
+import { useWorkPersonalTerminalStore } from "@/lib/work/workPersonalTerminalStore";
 import { useWorkSideStore } from "@/lib/work/workSideStore";
 import { useStore } from "@/store";
 import {
@@ -68,7 +69,7 @@ import { WorkConversationList } from "@/components/work/WorkConversationList";
 import { WorkDirectConversation } from "@/components/work/WorkDirectConversation";
 import { WorkMain } from "@/components/work/WorkMain";
 import type { WorkRow } from "@/components/work/useWorkConversations";
-import { conversationKey } from "@/lib/team/teamModel";
+import { conversationKey, type TeamMessage } from "@/lib/team/teamModel";
 
 function agent(id: string, patch: Partial<Agent> = {}) {
 	return managedAgentFixture({
@@ -200,6 +201,166 @@ function directRow(app: Agent): WorkRow {
 		},
 	};
 }
+
+/** The source of the person's one direct conversation with `app`, whose
+ * one message takes `patch`. */
+function directSource(app: Agent, convId: string, patch: Partial<TeamMessage> = {}) {
+	const orgId = "org-test";
+	const convKey = conversationKey(orgId, convId);
+	return {
+		snapshot: {
+			organizations: [
+				{
+					id: orgId,
+					name: "Personal",
+					personal: true,
+					granted: ["organization.read"],
+				},
+			],
+			organizationMembers: new Map([[orgId, ["prn-me", "prn-d"]]]),
+			viewer: "prn-me",
+			directory: new Map([
+				[
+					"prn-me",
+					{ kind: "person" as const, id: "prn-me", name: "Me", handle: "me" },
+				],
+				[
+					"prn-d",
+					{
+						kind: "agent" as const,
+						id: "prn-d",
+						owner: "prn-me",
+						name: app.displayName ?? app.name,
+						handle: app.name,
+						agentId: app.id,
+					},
+				],
+			]),
+			conversations: new Map([
+				[
+					orgId,
+					[
+						{
+							key: convKey,
+							conversation: {
+								id: convId,
+								kind: "dm" as const,
+								visibility: "private" as const,
+								name: app.displayName ?? app.name,
+								parties: ["prn-me", "prn-d"],
+								lastSeq: 1,
+							},
+							granted: ["conversation.read", "message.post"],
+							unread: 0,
+							mentions: 0,
+							lastReadSeq: 1,
+						},
+					],
+				],
+			]),
+			messages: new Map([
+				[
+					convKey,
+					[
+						{
+							id: "m-1",
+							conversation: convId,
+							seq: 1,
+							author: "prn-d",
+							createdAtMs: 1000,
+							body: "Ready",
+							...patch,
+							mentions: [],
+							clientId: "c-1",
+							replies: 0,
+							verified: "agent" as const,
+							reactions: [],
+						},
+					],
+				],
+			]),
+			milestones: new Map(),
+			members: new Map([[convKey, ["prn-me", "prn-d"]]]),
+			unsent: new Map(),
+			refused: new Map(),
+		},
+		actions: {
+			show: () => () => {},
+			markRead: vi.fn(async () => ({ taken: true as const })),
+		},
+	} as unknown as Parameters<typeof TeamChannelsProvider>[0]["source"];
+}
+
+describe("the terminal the agent runs in (#4106)", () => {
+	const openTerminal = { name: t("work.conversation.openTerminal") };
+	const openShell = { name: t("work.conversation.openShell") };
+	const titleMenu = () =>
+		fireEvent.keyDown(within(screen.getByRole("heading", { level: 1 })).getByRole("button"), { key: "Enter" });
+
+	it("shows beside the conversation, without a pane, a window or a shell", () => {
+		const app = agent("solo", { worktreePath: "/app" });
+		const row = directRow(app);
+		render(<WorkDirectConversation row={row} />);
+		fireEvent.click(screen.getByRole("button", openTerminal));
+		const aside = screen.getByRole("complementary", { name: t("work.side.label") });
+		expect(within(aside).getByTestId("terminal").textContent).toBe("s-solo");
+		expect(useWorkPersonalTerminalStore.getState().creating.size).toBe(0);
+		expect(mocks.revealAgent).not.toHaveBeenCalled();
+		expect(mocks.open).not.toHaveBeenCalled();
+		// The shell is the second choice, under its own name.
+		titleMenu();
+		expect(screen.getByRole("menuitem", openTerminal)).toBeTruthy();
+		expect(screen.getByRole("menuitem", openShell)).toBeTruthy();
+	});
+
+	it("takes the place of the agent's own work and gives it back, never drawn twice", async () => {
+		useWorkConversationStore.setState({ selected: "local\nd", all: false });
+		render(<WorkMain />);
+		expect(await screen.findByText("Fix the flaky test")).toBeTruthy();
+		fireEvent.click(screen.getByRole("button", openTerminal));
+		expect(screen.getAllByTestId("terminal").map((each) => each.textContent)).toEqual(["s-d"]);
+		expect(screen.queryByRole("complementary", { name: t("work.side.label") })).toBeNull();
+		expect(screen.queryByRole("button", openTerminal)).toBeNull();
+		fireEvent.click(screen.getByRole("button", { name: t("agents.nativeChat.conversation") }));
+		expect(screen.queryByTestId("terminal")).toBeNull();
+		expect(await screen.findByText("Fix the flaky test")).toBeTruthy();
+	});
+
+	it("is not offered for a Chat agent, whose button names the shell", () => {
+		const app = agent("chat", {
+			provider: "claude",
+			worktreePath: "/app",
+			runtimeBinding: undefined,
+			interactionProfile: {
+				schemaVersion: 1,
+				kind: "structured_protocol",
+				backendProfileId: "local",
+				interactionSessionId: "interaction-a",
+			},
+		});
+		render(<WorkDirectConversation row={directRow(app)} />);
+		expect(screen.queryByRole("button", openTerminal)).toBeNull();
+		expect(screen.getByRole("button", openShell).textContent).toBe(t("work.side.terminal.open"));
+		titleMenu();
+		expect(screen.queryByRole("menuitem", openTerminal)).toBeNull();
+	});
+
+	it("is offered beside a message the resting agent hasn't taken", async () => {
+		const app = agent("solo", { worktreePath: "/app" });
+		const source = directSource(app, "dm", {
+			author: "prn-me",
+			notDelivered: [{ agent: "prn-d", reason: "delivery.waiting" }],
+		});
+		render(
+			<TeamChannelsProvider source={source}>
+				<WorkDirectConversation row={directRow(app)} />
+			</TeamChannelsProvider>,
+		);
+		const line = (await screen.findByText(t("team.notDelivered.waiting", { agent: "Agent solo" }))).closest("li")!;
+		fireEvent.click(within(line).getByRole("button", openTerminal));
+		expect(screen.getByTestId("terminal").textContent).toBe("s-solo");
+	});
+});
 
 it("only opens a terminal-only dialog in the selected direct conversation", () => {
 	const row = directRow(agent("solo"));
@@ -435,9 +596,7 @@ describe("the Work screen, for an agent that never wrote to the person", () => {
 
 	it("gives the Work conversation box and the right side session box distinct accessible names even after typing into both", async () => {
 		const app = useStore.getState().agents.find((each) => each.id === "d")!;
-		const orgId = "org-test";
 		const convId = "dm-d";
-		const convKey = conversationKey(orgId, convId);
 		const row: WorkRow = {
 			key: `local\n${app.id}`,
 			waits: false,
@@ -469,87 +628,7 @@ describe("the Work screen, for an agent that never wrote to the person", () => {
 				notSent: false,
 			},
 		};
-		const source = {
-			snapshot: {
-				organizations: [
-					{
-						id: orgId,
-						name: "Personal",
-						personal: true,
-						granted: ["organization.read"],
-					},
-				],
-				organizationMembers: new Map([[orgId, ["prn-me", "prn-d"]]]),
-				viewer: "prn-me",
-				directory: new Map([
-					[
-						"prn-me",
-						{ kind: "person" as const, id: "prn-me", name: "Me", handle: "me" },
-					],
-					[
-						"prn-d",
-						{
-							kind: "agent" as const,
-							id: "prn-d",
-							owner: "prn-me",
-							name: app.displayName ?? app.name,
-							handle: app.name,
-							agentId: app.id,
-						},
-					],
-				]),
-				conversations: new Map([
-					[
-						orgId,
-						[
-							{
-								key: convKey,
-								conversation: {
-									id: convId,
-									kind: "dm" as const,
-									visibility: "private" as const,
-									name: app.displayName ?? app.name,
-									parties: ["prn-me", "prn-d"],
-									lastSeq: 1,
-								},
-								granted: ["conversation.read", "message.post"],
-								unread: 0,
-								mentions: 0,
-								lastReadSeq: 1,
-							},
-						],
-					],
-				]),
-				messages: new Map([
-					[
-						convKey,
-						[
-							{
-								id: "m-1",
-								conversation: convId,
-								seq: 1,
-								author: "prn-d",
-								createdAtMs: 1000,
-								body: "Ready",
-								mentions: [],
-								clientId: "c-1",
-								replies: 0,
-								verified: "agent" as const,
-								reactions: [],
-							},
-						],
-					],
-				]),
-				milestones: new Map(),
-				members: new Map([[convKey, ["prn-me", "prn-d"]]]),
-				unsent: new Map(),
-				refused: new Map(),
-			},
-			actions: {
-				show: () => () => {},
-				markRead: vi.fn(async () => ({ taken: true as const })),
-			},
-		} as unknown as Parameters<typeof TeamChannelsProvider>[0]["source"];
+		const source = directSource(app, convId);
 
 		useWorkSideStore.getState().openTab(row.key, "work");
 		render(

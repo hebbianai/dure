@@ -9,9 +9,10 @@ import {
 	SmilePlus,
 	Trash2,
 } from "lucide-react";
-import { type ReactElement, type Ref, useRef, useState } from "react";
+import { type ReactElement, type Ref, useContext, useRef, useState } from "react";
 import { useCopyFeedback } from "@/components/common/useCopyFeedback";
 import { broughtFiles } from "@/components/files/broughtFiles";
+import { OpenAgentTerminal } from "@/components/team/TeamAgentNow";
 import { TeamAvatar } from "@/components/team/TeamAvatar";
 import { useTeamChannels } from "@/components/team/TeamChannelsContext";
 import {
@@ -31,6 +32,7 @@ import { Button } from "@/components/ui/button";
 import { IconButton } from "@/components/ui/icon-button";
 import { Textarea } from "@/components/ui/textarea";
 import { t } from "@/lib/i18n";
+import { DELIVERY_WAITING } from "@/lib/team/deliveryWait";
 import type { MessageControls } from "@/lib/team/grantedControls";
 import { nameInWords, principalNames } from "@/lib/team/principalLine";
 import { type PrincipalId, principalName, type TeamMessage } from "@/lib/team/teamModel";
@@ -360,6 +362,7 @@ export function ThreadLine({
 
 export function NotDeliveredLines({ message }: { message: TeamMessage }) {
 	const { snapshot } = useTeamChannels();
+	const openTerminal = useContext(OpenAgentTerminal);
 	if (!message.notDelivered?.length) return null;
 	return (
 		<ul className="m-0 flex list-none flex-col gap-0.5 p-0">
@@ -379,6 +382,11 @@ export function NotDeliveredLines({ message }: { message: TeamMessage }) {
 						<span className="shrink-0 tabular-nums">
 							{t("team.notDelivered.until", { time: momentLabel(each.untilMs, Date.now()) })}
 						</span>
+					)}
+					{each.reason === DELIVERY_WAITING && openTerminal && (
+						<Button type="button" variant="link" size="xs" className="h-auto shrink-0 px-0" onClick={openTerminal}>
+							{t("work.conversation.openTerminal")}
+						</Button>
 					)}
 				</li>
 			))}
