@@ -18,7 +18,7 @@ use hmux_runtime_contract::{
     MANAGED_STOP_BROKER_SUBCOMMAND, MANAGED_STOP_RECONCILE_BROKER_SUBCOMMAND,
     ManagedStopBrokerResponse, ManagedStopConversationFence, ManagedStopOutcome,
     ManagedStopQuiescenceFence, ManagedStopReceipt, ManagedStopReconcileRequest,
-    ManagedStopRequest,
+    ManagedStopRefusalReason, ManagedStopRequest,
 };
 use hmux_session_protocol::{
     FrameBody, MANAGED_AUTHORIZATION_GRANT_CAPABILITY,
@@ -266,7 +266,7 @@ fn classify_broker_refusal(failure: hmux_runtime_contract::ManagedStopFailure) -
         "hmux_managed_stop_capacity_exceeded" => {
             ClientError::transport("hmux_managed_stop_capacity_exceeded", message)
         }
-        _ => ClientError::managed_stop_refused(None, message),
+        _ => ClientError::managed_stop_refused(failure.reason, message),
     }
 }
 
@@ -622,8 +622,13 @@ fn stop_outcome(
     match state {
         ManagedProviderStopReceiptState::Accepted => Ok(ManagedStopOutcome::Stopped),
         ManagedProviderStopReceiptState::Refused => Err(ClientError::managed_stop_refused(
-            reason,
-            "the exact Hmux Host refused managed provider stop",
+            Some(match reason {
+                Some(OperationReceiptReason::AgentRuntimeChanged) => {
+                    ManagedStopRefusalReason::RuntimeChanged
+                }
+                _ => ManagedStopRefusalReason::HostRefused,
+            }),
+            format!("the exact Hmux Host refused managed provider stop ({reason:?})"),
         )),
         ManagedProviderStopReceiptState::Failed => {
             if reason == Some(OperationReceiptReason::HostExiting) {
@@ -702,11 +707,17 @@ mod tests {
             stop_outcome(Failed, Some(OperationReceiptReason::HostExiting)).unwrap(),
             ManagedStopOutcome::AlreadyExited
         );
-        assert!(
-            stop_outcome(Refused, Some(OperationReceiptReason::AgentRuntimeChanged))
-                .unwrap_err()
-                .is_definitive_managed_stop_refusal()
-        );
+        for (said, reason) in [
+            (
+                Some(OperationReceiptReason::AgentRuntimeChanged),
+                ManagedStopRefusalReason::RuntimeChanged,
+            ),
+            (None, ManagedStopRefusalReason::HostRefused),
+        ] {
+            let refused = stop_outcome(Refused, said).unwrap_err();
+            assert!(refused.is_definitive_managed_stop_refusal());
+            assert_eq!(refused.managed_stop_refusal_reason(), Some(reason));
+        }
         assert!(stop_outcome(Failed, None).is_err());
     }
 
@@ -782,7 +793,38 @@ mod tests {
             .stop(exact_request())
             .unwrap_err();
 
-        assert!(error.is_definitive_managed_stop_refusal());
+        assert!(error.is_definitive_managed_stop_refusal(), "{error}");
+        assert_eq!(error.managed_stop_refusal_reason(), None);
+    }
+
+    /// The broker says it beside its code, which stays the one every reader
+    /// knows (#4040). An older broker doesn't say it, and a newer one may
+    /// name a reason this client doesn't know.
+    #[test]
+    fn a_refusal_keeps_the_reason_its_broker_names() {
+        for (said, reason) in [
+            (
+                serde_json::json!({ "reason": "still_starting" }),
+                Some(ManagedStopRefusalReason::StillStarting),
+            ),
+            (
+                serde_json::json!({ "reason": "named_later" }),
+                Some(ManagedStopRefusalReason::Other),
+            ),
+            (serde_json::json!({}), None),
+        ] {
+            let mut failure = serde_json::json!({
+                "code": "hmux_managed_stop_unavailable",
+                "message": "refused",
+            });
+            failure
+                .as_object_mut()
+                .unwrap()
+                .extend(said.as_object().unwrap().clone());
+            let error = classify_broker_refusal(serde_json::from_value(failure).unwrap());
+            assert!(error.is_definitive_managed_stop_refusal());
+            assert_eq!(error.managed_stop_refusal_reason(), reason);
+        }
     }
 
     #[test]
@@ -800,6 +842,7 @@ mod tests {
             let error = classify_broker_refusal(hmux_runtime_contract::ManagedStopFailure {
                 code: code.into(),
                 message: "not a definitive pre-effect refusal".into(),
+                reason: None,
             });
             assert_eq!(error.code(), expected);
             assert!(!error.is_definitive_managed_stop_refusal());

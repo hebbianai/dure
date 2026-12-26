@@ -1,11 +1,11 @@
-// Runs the on-demand tests of the control plane's library, those marked
+// Runs the on-demand tests of the backend's libraries, those marked
 // `#[ignore]`, on the product Hmux, in a home of their own. Through
 // scripts/run-hmux-tests.mjs:
 //
 //   hmux-control-plane-smoke.mjs <part of a test name>   the tests it matches
 //   hmux-control-plane-smoke.mjs --all                   every one the nightly
-//     can run (lib/on-demand-backend-tests.mjs). Linux only: on a Mac one of
-//     them opens the system's own prompt.
+//     can run, of each library in lib/on-demand-backend-tests.mjs. Linux only:
+//     on a Mac one of them opens the system's own prompt.
 import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, statSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
@@ -13,7 +13,7 @@ import { isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { runWithBuildStorage } from "../run-with-build-storage.mjs";
 import { hmuxTestBinaries, linuxTestRunnerVariable } from "../run-hmux-tests.mjs";
-import { listedTests, selectOnDemandTests } from "./lib/on-demand-backend-tests.mjs";
+import { LIBRARIES, listedTests, selectOnDemandTests } from "./lib/on-demand-backend-tests.mjs";
 
 const test = process.argv[2];
 if (!test || !process.env.DURE_HMUX_TEST_STATE_ROOT) {
@@ -21,6 +21,7 @@ if (!test || !process.env.DURE_HMUX_TEST_STATE_ROOT) {
 }
 const all = test === "--all";
 if (all && process.platform !== "linux") throw new Error("--all runs on Linux only");
+if (all && process.env.DURE_QA_CONTROL_PLANE_TEST_BINARY) throw new Error("--all builds the test programs itself");
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const toolchain = spawnSync("rustc", ["-vV"], { encoding: "utf8" });
 if (toolchain.status !== 0) throw new Error("Rust toolchain is unavailable");
@@ -54,7 +55,9 @@ if (!suppliedCli) {
     "--manifest-path", "hmux/Cargo.toml", "--package", "hmux-cli", "--package", "hmux-runtime"]);
 }
 const buildSlot = [process.execPath, join(root, "scripts/lib/native-build-slot.mjs"), "--"];
-const backend = ["--locked", "--manifest-path", "crates/dure-app/Cargo.toml", "--package", "dure-control-plane"];
+// All in one command, so that they share one build.
+const backend = ["--locked", "--manifest-path", "crates/dure-app/Cargo.toml",
+  ...(all ? LIBRARIES : ["dure-control-plane"]).flatMap((library) => ["--package", library])];
 const testCommand = suppliedTest
   ? [suppliedTest]
   : [...buildSlot, "cargo", "test", ...backend, "--lib"];
@@ -92,13 +95,12 @@ function runAll() {
     DURE_QA_CONTROL_PLANE_BIN: join(programs, "dure-control-plane"),
     DURE_CODEX_APP_SERVER_FIXTURE_BIN: join(programs, "examples/codex_app_server_fixture"),
   });
-  const separator = suppliedTest ? [] : ["--"];
-  if (!suppliedTest) run("cli", [...testCommand, "--no-run"], native);
-  const [program, ...args] = [...testCommand, ...separator, "--ignored", "--list", "--format", "terse"];
+  run("cli", [...testCommand, "--no-run"], native);
+  const [program, ...args] = [...testCommand, "--", "--ignored", "--list", "--format", "terse"];
   const listed = listedTests(execFileSync(program, args, {
     cwd: root, encoding: "utf8", env: native, maxBuffer: 16 * 1024 * 1024, stdio: ["ignore", "pipe", "inherit"],
   }));
   const selected = selectOnDemandTests(listed);
   console.log(`on-demand backend tests: ${selected.length} of ${listed.length}`);
-  run("cli", [...testCommand, ...separator, "--ignored", "--exact", "--test-threads=3", ...selected], native);
+  run("cli", [...testCommand, "--no-fail-fast", "--", "--ignored", "--exact", "--test-threads=3", ...selected], native);
 }

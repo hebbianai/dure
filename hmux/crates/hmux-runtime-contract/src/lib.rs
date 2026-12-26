@@ -4478,6 +4478,31 @@ impl ManagedStopReceipt {
 pub struct ManagedStopFailure {
     pub code: String,
     pub message: String,
+    /// Why nothing was stopped, beside the code every reader knows. An older
+    /// broker doesn't say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<ManagedStopRefusalReason>,
+}
+
+/// Why a managed stop was refused before anything stopped.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ManagedStopRefusalReason {
+    /// The Host says its runtime is not as the request's fences have it. It
+    /// answers the same when it could not compare them just then, as while
+    /// something else holds the session's input.
+    RuntimeChanged,
+    /// The Host refused for anything else.
+    HostRefused,
+    /// The Host doesn't have what the request's fences need.
+    HostLacksCapability,
+    /// The session's Host is still starting.
+    StillStarting,
+    /// The session runs as another generation than the request names.
+    GenerationChanged,
+    /// One that a newer broker names.
+    #[serde(other)]
+    Other,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -4630,6 +4655,7 @@ impl ManagedStopBrokerResponse {
         Self::Refused(ManagedStopFailure {
             code: code.into(),
             message: message.into(),
+            reason: None,
         })
     }
 }

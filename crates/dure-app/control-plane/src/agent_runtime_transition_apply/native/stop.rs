@@ -4,7 +4,7 @@ use hmux_client::{
     ManagedStopProviderNotGone, ManagedStopQuiescenceFence, ManagedStopRequest,
 };
 
-use super::{ExactStopFailure, ServiceState, SourceStopFailure, stop_managed_request};
+use super::{ExactStopFailure, KeptCause, ServiceState, SourceStopFailure, stop_managed_request};
 
 /// A crash can leave a stop checkpointed before retirement is final.
 /// Only that stop may finish the retirement. Its idle reading may already
@@ -55,7 +55,7 @@ pub(super) async fn retired_by(
             || receipt.host_instance_id() != authority.host_instance_id
             || receipt.terminal_epoch() != authority.terminal_epoch
         {
-            return Err(SourceStopFailure::SourceRetained(None));
+            return Err(KeptCause::AnotherSession.into());
         }
         if !finalized {
             let request = exact_request(&authority, None, receipt.stop_id().to_owned(), None)?;

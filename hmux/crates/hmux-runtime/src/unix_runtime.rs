@@ -142,9 +142,9 @@ use hmux_runtime_contract::{
     ManagedAttachBrokerResponse, ManagedAttachReceipt, ManagedCreateBrokerResponse,
     ManagedCreateGenerationFence, ManagedCreateOutcome, ManagedCreateReceipt,
     ManagedCreateReconcileRequest, ManagedCreateRequest, ManagedRehostBrokerResponse,
-    ManagedStopBrokerResponse, ManagedStopOutcome, ManagedStopReceipt, ManagedStopReconcileRequest,
-    ManagedStopRequest, PROVIDER_STATE_ENVIRONMENT_CAPABILITY,
-    PROVIDER_STATE_ENVIRONMENT_REMOVAL_CAPABILITY, ProviderConversationIdentitySeed,
+    ManagedStopBrokerResponse, ManagedStopFailure, ManagedStopOutcome, ManagedStopReceipt,
+    ManagedStopReconcileRequest, ManagedStopRefusalReason, ManagedStopRequest,
+    PROVIDER_STATE_ENVIRONMENT_CAPABILITY, PROVIDER_STATE_ENVIRONMENT_REMOVAL_CAPABILITY, ProviderConversationIdentitySeed,
     ProviderStateEnvironment, STANDALONE_CREATE_BROKER_SUBCOMMAND, StandaloneResurrectionRecipe,
     TERMINAL_INPUT_INTENT_CAPABILITY, TerminalEnvironment,
     interactive_terminal_environment_policy, launching_client_session_env_keys, read_json_frame,
@@ -1144,7 +1144,7 @@ fn managed_stop_broker() -> Result<()> {
     let response = match read_managed_stop_request(&mut io::stdin()) {
         Ok(request) => match stop_managed_provider(&request) {
             Ok(receipt) => ManagedStopBrokerResponse::Completed(Box::new(receipt)),
-            Err(error) => ManagedStopBrokerResponse::refused(error.code(), error.to_string()),
+            Err(error) => error.response(),
         },
         Err(error) => ManagedStopBrokerResponse::refused(
             "hmux_managed_stop_request_invalid",
@@ -1189,7 +1189,7 @@ fn managed_stop_reconcile_broker() -> Result<()> {
     let response = match read_managed_stop_reconcile_request(&mut io::stdin()) {
         Ok(request) => match reconcile_managed_stop(&request) {
             Ok(receipt) => ManagedStopBrokerResponse::Completed(Box::new(receipt)),
-            Err(error) => ManagedStopBrokerResponse::refused(error.code(), error.to_string()),
+            Err(error) => error.response(),
         },
         Err(error) => ManagedStopBrokerResponse::refused(
             "hmux_managed_stop_reconcile_request_invalid",
@@ -1203,6 +1203,8 @@ fn managed_stop_reconcile_broker() -> Result<()> {
 #[derive(Debug)]
 enum ManagedStopProviderError {
     Refused(String),
+    /// Refused for a reason the broker's caller is told.
+    RefusedFor(ManagedStopRefusalReason, String),
     OutcomeUnknown(String),
     IntentNotFound(String),
     Capacity(String),
@@ -1253,12 +1255,23 @@ fn managed_stop_intent_error(
 impl ManagedStopProviderError {
     /// Refused before the provider was asked to terminate.
     fn changed_nothing(&self) -> bool {
-        matches!(self, Self::Refused(_))
+        matches!(self, Self::Refused(_) | Self::RefusedFor(..))
+    }
+
+    fn response(&self) -> ManagedStopBrokerResponse {
+        ManagedStopBrokerResponse::Refused(ManagedStopFailure {
+            code: self.code().to_string(),
+            message: self.to_string(),
+            reason: match self {
+                Self::RefusedFor(reason, _) => Some(*reason),
+                _ => None,
+            },
+        })
     }
 
     fn code(&self) -> &'static str {
         match self {
-            Self::Refused(_) => "hmux_managed_stop_unavailable",
+            Self::Refused(_) | Self::RefusedFor(..) => "hmux_managed_stop_unavailable",
             Self::OutcomeUnknown(_) => "hmux_managed_stop_outcome_unknown",
             Self::IntentNotFound(_) => "hmux_managed_stop_intent_not_found",
             Self::Capacity(_) => "hmux_managed_stop_capacity_exceeded",
@@ -1270,6 +1283,7 @@ impl std::fmt::Display for ManagedStopProviderError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Refused(message)
+            | Self::RefusedFor(_, message)
             | Self::OutcomeUnknown(message)
             | Self::IntentNotFound(message)
             | Self::Capacity(message) => formatter.write_str(message),
@@ -1324,11 +1338,15 @@ fn resolve_managed_stop_discovery_root(
 fn refuse_managed_stop_intent(
     intent: &mut managed_stop_intent::ManagedStopIntentGuard,
     request: &ManagedStopRequest,
+    reason: Option<ManagedStopRefusalReason>,
     error: impl std::fmt::Display,
 ) -> ManagedStopProviderError {
     let message = error.to_string();
     match intent.refuse(request) {
-        Ok(()) => managed_stop_refused(message),
+        Ok(()) => match reason {
+            Some(reason) => ManagedStopProviderError::RefusedFor(reason, message),
+            None => managed_stop_refused(message),
+        },
         Err(journal_error) => managed_stop_outcome_unknown(format!(
             "{message}; persist managed stop refusal failed: {journal_error}"
         )),
@@ -1377,9 +1395,17 @@ fn stop_managed_provider_at(
     let initial = root
         .find_manifest_by_session(request.workspace_id(), request.session_id())
         .map_err(managed_stop_refused)?;
-    validate_managed_stop_fence(request, &initial.manifest).map_err(managed_stop_refused)?;
+    validate_managed_stop_fence(request, &initial.manifest).map_err(|error| {
+        ManagedStopProviderError::RefusedFor(
+            ManagedStopRefusalReason::GenerationChanged,
+            error.to_string(),
+        )
+    })?;
     if matches!(initial.manifest, DiscoveryManifest::Starting(_)) {
-        return Err(managed_stop_refused("managed session is still starting"));
+        return Err(ManagedStopProviderError::RefusedFor(
+            ManagedStopRefusalReason::StillStarting,
+            "managed session is still starting".to_string(),
+        ));
     }
     let intent =
         managed_stop_intent::acquire(discovery_root, request).map_err(managed_stop_intent_error)?;
@@ -1418,7 +1444,8 @@ fn continue_reserved_managed_stop(
         .map_err(managed_stop_outcome_unknown)?;
     if let Err(error) = validate_managed_stop_fence(request, &found.manifest) {
         return Err(if fresh_admission {
-            refuse_managed_stop_intent(&mut intent, request, error)
+            let reason = Some(ManagedStopRefusalReason::GenerationChanged);
+            refuse_managed_stop_intent(&mut intent, request, reason, error)
         } else {
             managed_stop_outcome_unknown(error)
         });
@@ -1448,7 +1475,13 @@ fn continue_reserved_managed_stop(
                 request.expected_quiescence().is_some() || request.expected_conversation().is_some()
             }) {
                 if error.is_definitive_managed_stop_refusal() {
-                    return Err(refuse_managed_stop_intent(&mut intent, request, error));
+                    let reason = error.managed_stop_refusal_reason();
+                    return Err(refuse_managed_stop_intent(
+                        &mut intent,
+                        request,
+                        reason,
+                        error,
+                    ));
                 }
                 // The fences keep a stop from ending a provider that is busy
                 // or on another conversation, so a Host that cannot finish
