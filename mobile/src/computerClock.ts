@@ -33,6 +33,10 @@ export function turnClock(sample: number | undefined, phone = Date.now) {
   let held: number | undefined;
   const notify = () => { for (const tick of listeners) tick(); };
   function answer(ms: number | undefined) {
+    // An answer that was longer on its way reads a little early. The running
+    // clock already knows better, and a minute never goes back for it.
+    const early = running && ms !== undefined ? running() - ms : 0;
+    if (early > 0 && early < 10_000) return;
     running = ms !== undefined && Number.isSafeInteger(ms) && ms > 0 && ms <= 8_640_000_000_000_000
       ? computerClock(phone, ms)
       : undefined;

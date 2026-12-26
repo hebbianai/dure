@@ -53,7 +53,9 @@ function showTime(node: Time): number {
 }
 
 /** One deadline across all computers in this list. The census owns pauses
- * and resumes. A newly drawn search result just reads the frozen clock. */
+ * and resumes. A newly drawn search result just reads the frozen clock.
+ * It follows the rows present when it is bound: a working row that is drawn
+ * later, such as in a group on opening, needs the list bound again. */
 export function followWorkingMinutes(root: HTMLElement): () => void {
 	const times = [...root.querySelectorAll<Time>("[data-working-since]")];
 	let timer: ReturnType<typeof setTimeout> | undefined;
