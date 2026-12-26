@@ -1,6 +1,6 @@
 import { installAgentFactSync, type NamedChildren } from "@/lib/agents/agentManagerLinkSync";
 import { installAgentWorkTimeStats } from "@/lib/agents/agentWorkTimeStats";
-import { installAgentRuntimeChangeWatch } from "@/lib/agents/agentRuntimeChangeWatch";
+import { installAgentRuntimeChangeWatch, type RuntimeChanges } from "@/lib/agents/agentRuntimeChangeWatch";
 import {
 	type AgentRuntimeProjectionReconciler,
 	installAgentRuntimeProjectionReconciliationRuntime,
@@ -45,10 +45,11 @@ interface MainWindowGlobalServices {
 	): () => void;
 	installRuntimeChangeWatch(
 		refreshRuntimeProjection: ManagedAgentRuntimeProjectionRefresh,
+		changed: RuntimeChanges,
 	): () => void;
 	installProviderConversationMetadata(): () => void;
 	installConversationContinuation(): () => void;
-	installManagerLinkSync(children: NamedChildren): () => void;
+	installManagerLinkSync(children: NamedChildren, followRuntime: (tell: RuntimeChanges) => void): () => void;
 	installUnlistedManagers(follow: (tell: NamedChildren) => void): () => void;
 	installWorkAgents(): () => void;
 	installDiscoveryStateGc(): () => void;
@@ -68,8 +69,8 @@ const defaultServices: MainWindowGlobalServices = {
 			undefined,
 			refreshRuntimeProjection,
 		),
-	installRuntimeChangeWatch: (refreshRuntimeProjection) =>
-		installAgentRuntimeChangeWatch(refreshRuntimeProjection),
+	installRuntimeChangeWatch: (refreshRuntimeProjection, changed) =>
+		installAgentRuntimeChangeWatch(refreshRuntimeProjection, undefined, changed),
 	installProviderConversationMetadata: installProviderConversationMetadataRuntime,
 	installConversationContinuation: () =>
 		installConversationContinuationRuntime(),
@@ -114,13 +115,12 @@ export function startMainWindowGlobalServices(
 				runtimeProjectionReconciler.request,
 			),
 		);
-		own(
-			services.installRuntimeChangeWatch(runtimeProjectionReconciler.request),
-		);
+		let runtime: RuntimeChanges | undefined;
+		own(services.installRuntimeChangeWatch(runtimeProjectionReconciler.request, (profile, ids) => runtime?.(profile, ids)));
 		own(services.installProviderConversationMetadata());
 		own(services.installConversationContinuation());
 		let children: NamedChildren | undefined;
-		own(services.installManagerLinkSync((named) => children?.(named)));
+		own(services.installManagerLinkSync((named) => children?.(named), (tell) => { runtime = tell; }));
 		own(services.installUnlistedManagers((tell) => { children = tell; }));
 		own(services.installWorkAgents());
 		own(services.installDiscoveryStateGc());

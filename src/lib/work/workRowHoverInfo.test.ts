@@ -45,6 +45,10 @@ describe("formatWorkRowRepository", () => {
 });
 
 describe("canShowWorkRowHoverCard", () => {
+	it("offers a card for a waiting child on a server even with a short name", () => {
+		expect(canShowWorkRowHoverCard({ child: { profile: "host-build" } }, "Review")).toBe(true);
+	});
+
 	it("shows for any agent row, any remote direct row, or a long direct-only title", () => {
 		const agent = agentFixture({ id: "a1", projectId: localProject.id });
 		expect(canShowWorkRowHoverCard({ agent: { app: agent } }, "short")).toBe(true);
@@ -70,6 +74,14 @@ describe("canShowWorkRowHoverCard", () => {
 });
 
 describe("resolveWorkRowHoverInfo", () => {
+	it("names the server of a child with no agent or conversation yet", () => {
+		const info = resolveWorkRowHoverInfo({
+			row: { child: { profile: "host-build" } }, title: "Review", projects: [],
+			sshHosts: [{ id: "host-build", name: "Build Box" }], launchPresentations: {},
+		});
+		expect(info.environment).toEqual({ kind: "server", label: "Build Box" });
+	});
+
 	it("resolves repository, branch, local environment, and humanized model for a matching backend", () => {
 		const agent = agentFixture({
 			id: "agent-1",

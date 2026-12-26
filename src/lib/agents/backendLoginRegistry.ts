@@ -54,17 +54,24 @@ function entryKey({ profileId, provider, routeAuthority }: Place): string {
 	return `${profileId}\u0000${provider}\u0000${route}`;
 }
 
-/** The picker's last read. For a failed start, an observation must come
- * from the same backend and be newer than the failure it would clear. */
-export function knownBackendLogins(
-	profileId: string,
+/** The picker's last read, for naming a start without holding up its receipt. */
+export function knownBackendLogins(profileId: string, provider: Provider) {
+	return useEntries.getState()[entryKey({ profileId, provider })]?.registry;
+}
+
+/** A failed start needs a fresh observation on its exact route. A failed
+ * refresh leaves the old picker data available, but cannot clear the row. */
+export async function observeBackendLogins(
+	authority: DureBackendRouteAuthorityV1,
 	provider: Provider,
-	after?: { authority: DureBackendRouteAuthorityV1; sinceMs: number },
+	sinceMs: number,
 ) {
-	const entry = useEntries.getState()[entryKey({ profileId, provider })];
-	if (after && (!entry?.authority || entry.readAtMs === undefined || entry.readAtMs <= after.sinceMs ||
-		!sameDureBackendRouteAuthority(entry.authority, after.authority))) return;
-	return entry?.registry;
+	const place = { profileId: authority.profileId, provider, routeAuthority: authority };
+	await readBackendLogins(place, true);
+	const entry = useEntries.getState()[entryKey(place)];
+	if (!entry?.authority || entry.failed || entry.loading || entry.readAtMs === undefined ||
+		entry.readAtMs <= sinceMs || !sameDureBackendRouteAuthority(entry.authority, authority)) return;
+	return entry.registry;
 }
 
 const EMPTY: Entry = { loading: false, failed: false, observing: false };

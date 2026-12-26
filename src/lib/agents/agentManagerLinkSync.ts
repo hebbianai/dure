@@ -15,6 +15,7 @@
 // moves it.
 import { agentManagerBackendProfileId, noticeProfiles } from "@/lib/agents/agentBackendProfile";
 import type { AgentChangeListener } from "@/lib/agents/agentChangeWatch";
+import type { RuntimeChanges } from "@/lib/agents/agentRuntimeChangeWatch";
 import { installBackendProfileFeedWatch } from "@/lib/agents/backendProfileFeedWatch";
 import {
 	type AgentNameSync,
@@ -49,11 +50,13 @@ const RETRY_TICK_MS = 60_000;
  * up to this. */
 const RETRY_MAX_MS = 16 * RETRY_TICK_MS;
 
-export type NamedChildren = (named: ReadonlyMap<string, { profile: string; lead: string }>) => void;
+export type NamedChild = { profile: string; lead: string; change?: number };
+export type NamedChildren = (named: ReadonlyMap<string, NamedChild>) => void;
 
 export interface AgentManagerLinkSyncDependencies {
 	/** Missing children of listed agents, by child ID and backend. */
 	children?: NamedChildren;
+	followRuntime?: (tell: RuntimeChanges) => void;
 	readAgents(): readonly Agent[];
 	/** Called when the Agent list changes. */
 	subscribe(listener: () => void): () => void;
@@ -170,10 +173,11 @@ export function installAgentManagerLinkSync(
 	const overtaken = new Set<string>();
 	// The manager feed also names current Run children on opening. They
 	// have no app record yet, so ask for their links in the same batches.
-	const missing = new Map<string, string>();
+	const missing = new Map<string, Omit<NamedChild, "lead">>();
+	let change = 0;
 	const targets = () => [
 		...deps.readAgents().map((agent) => ({ id: agent.id, profileId: agentManagerBackendProfileId(agent) })),
-		...[...missing].map(([id, profileId]) => ({ id, profileId })),
+		...[...missing].map(([id, { profile }]) => ({ id, profileId: profile })),
 	];
 
 	const fail = (key: string) => {
@@ -240,9 +244,9 @@ export function installAgentManagerLinkSync(
 						)
 			);
 		};
-		const children = new Map<string, { profile: string; lead: string }>();
+		const children = new Map<string, NamedChild>();
 		const candidates = [];
-		for (const [id, profile] of missing) {
+		for (const [id, { profile }] of missing) {
 			if (profiles.has(id)) {
 				missing.delete(id);
 				// Names are taken only for agents the app listed when it asked.
@@ -254,10 +258,10 @@ export function installAgentManagerLinkSync(
 		}
 		if (candidates.length) {
 			for (const [id, lead] of unlistedChildrenOf(agents, candidates)) {
-				const profile = missing.get(id);
+				const child = missing.get(id);
 				const manager = profiles.get(lead);
-				if (profile && (manager === profile || manager === "local")) {
-					children.set(id, { profile, lead: agentKey(manager, lead) });
+				if (child && (manager === child.profile || manager === "local")) {
+					children.set(id, { ...child, lead: agentKey(manager, lead) });
 				}
 			}
 		}
@@ -372,17 +376,28 @@ export function installAgentManagerLinkSync(
 	holdChoices = ownHold;
 
 	const unsubscribe = deps.subscribe(() => void sync(false));
-	const stopWatching = deps.watch((profileId, agentIds) => {
-		if (deps.children) {
+	const stopWatching = deps.watch((profile, ids) => {
+		if (deps.children && ids) {
 			const listed = new Set(deps.readAgents().map(({ id }) => id));
-			if (agentIds) {
-				for (const id of agentIds) if (!listed.has(id)) missing.set(id, profileId);
-			} else {
-				// The next snapshot only includes Runs that are still here.
-				for (const [id, profile] of missing) if (profile === profileId) missing.delete(id);
+			// A first mention may replay the opening snapshot. A second
+			// mention on this feed is new evidence for this child alone.
+			for (const id of ids) {
+				if (listed.has(id)) continue;
+				missing.set(id, missing.get(id)?.profile === profile ? { profile, change: ++change } : { profile });
 			}
+		} else if (!ids) {
+			// The next snapshot only includes Runs that are still here.
+			for (const [id, child] of missing) if (child.profile === profile) missing.delete(id);
 		}
-		askAgain(agentIds, profileId);
+		askAgain(ids, profile);
+	});
+	deps.followRuntime?.((profile, ids) => {
+		// A successor may be the first mention since a snapshot omitted
+		// the closed runtime. Verify its manager before presenting it.
+		const listed = new Set(deps.readAgents().map(({ id }) => id));
+		const unlisted = ids.filter((id) => !listed.has(id) && (!missing.has(id) || missing.get(id)?.profile === profile));
+		for (const id of unlisted) missing.set(id, { profile, change: ++change });
+		if (unlisted.length) askAgain(unlisted, profile);
 	});
 	const timer = deps.setInterval(() => void sync(true), RETRY_TICK_MS);
 	void sync(false);
@@ -399,9 +414,12 @@ export function installAgentManagerLinkSync(
 
 /** The main window's one sync of what each Agent's backend keeps of its place
  * and its name. */
-export function installAgentFactSync(children?: AgentManagerLinkSyncDependencies["children"]): () => void {
+export function installAgentFactSync(
+	children?: NamedChildren,
+	followRuntime?: AgentManagerLinkSyncDependencies["followRuntime"],
+): () => void {
 	const names = installAgentNameSync();
-	const stopLinks = installAgentManagerLinkSync({ ...storeDependencies, names, children });
+	const stopLinks = installAgentManagerLinkSync({ ...storeDependencies, names, children, followRuntime });
 	return () => {
 		stopLinks();
 		names.stop();
