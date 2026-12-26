@@ -16,7 +16,8 @@ import { recoveryText } from "./agentRowText";
 import { allowRefusals } from "./allowRefusals";
 import { sendChatAction } from "./approvalAnswers";
 import type { ApprovalGate } from "./approvalGate";
-import { CHAT_TRANSCRIPT_LIMIT, restingAgentId } from "./chat";
+import { CHAT_TRANSCRIPT_LIMIT, type CompletedTerminalTurn, restingAgentId } from "./chat";
+import { queueKey } from "./chatQueue";
 import type { CopyText } from "./chatCodeBlock";
 import { createEndedChatView } from "./endedChatView";
 import type { agentWay } from "./homeListing";
@@ -167,6 +168,7 @@ function chatOf(screen: ChatOnlyScreen, deps: ChatOnlyDeps): ChatOnlyController 
   const target = { boxId: source.boxId, workspaceId: session.workspace_id, sessionId: session.session_id };
   const restingSinceMs = sessionRestingSince(session);
   return createEndedChatView({
+    turn: (turn) => deps.turn?.(queueKey(source.id, source.boxId, session.workspace_id, session.session_id), turn),
     fetch: () => ipc.hubConversationTranscript(source.id, target, undefined, CHAT_TRANSCRIPT_LIMIT),
     readImage: (conversationId, image) => ipc.hubConversationImage(source.id, target, conversationId, image),
     copyText: deps.copyText,
@@ -178,6 +180,7 @@ function chatOf(screen: ChatOnlyScreen, deps: ChatOnlyDeps): ChatOnlyController 
 }
 
 interface ChatOnlyDeps {
+  readonly turn?: (key: string, turn: CompletedTerminalTurn | undefined) => void;
   readonly syncListing?: () => void;
   /** A paired place keeps drafts even while it can't be reached. */
   readonly place?: (id: string) => PlaceReach | undefined;

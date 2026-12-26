@@ -4,6 +4,7 @@
 // `<checkout>/mobile/qa` (this checkout by default) with the safe-area insets
 // mapped to CSS variables and shoots each scene in Playwright's WebKit, dark,
 // at 390 and 320 px, in English and Korean, into output/playwright/3089/shots.
+// Set CHROMIUM_PATH to a local Chromium executable to use it instead.
 // With no scenes named, it shoots the Work list's (`work.html`); a bare name
 // picks one of those.
 // `--pairs <before> <after>` instead lays two shots of each size and language
@@ -11,7 +12,7 @@
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { webkit } from "@playwright/test";
+import { chromium, webkit } from "@playwright/test";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repo = join(here, "../..");
@@ -30,6 +31,10 @@ const pairs = pairsAt < 0 ? undefined : args.splice(pairsAt, 3).slice(1);
 const WORK = [
 	["list", "work.html"],
 	["first", "work.html?scene=first"],
+	["finished", "work.html?scene=finished"],
+	["finished-open", "work.html?scene=finished&open"],
+	["finished-light", "work.html?scene=finished&light"],
+	["finished-light-open", "work.html?scene=finished&light&open"],
 	["search", "work.html?scene=search"],
 	["search-waiting", "work.html?scene=search&scope=waiting"],
 	["search-words", "work.html?scene=search&search=login"],
@@ -54,7 +59,9 @@ const DEVICES = {
 	320: { width: 320, height: 568, top: 20, bottom: 0 },
 };
 mkdirSync(out, { recursive: true });
-const browser = await webkit.launch();
+const browser = process.env.CHROMIUM_PATH
+	? await chromium.launch({ executablePath: process.env.CHROMIUM_PATH })
+	: await webkit.launch();
 
 /** Two shots of each size and language, side by side under their names. */
 async function pair(before, after) {
@@ -152,6 +159,14 @@ try {
 					document.body.append(bar);
 					if (bottom > 0) document.body.append(Object.assign(document.createElement("div"), { className: "qa-home" }));
 				}, device);
+				if (path.includes("scene=finished")) {
+					const group = page.locator('[data-group="finished"]');
+					await group.waitFor({ timeout: 3000 });
+					const open = path.includes("&open");
+					if ((await group.getAttribute("aria-expanded")) !== String(open)) throw new Error("Wrong Finished state");
+					await page.locator('[data-list="finished"]').waitFor({ state: open ? "visible" : "hidden" });
+					await page.locator(".home__body").evaluate((body) => { body.scrollTop = body.scrollHeight; });
+				}
 				await page.waitForTimeout(1200);
 				await page.screenshot({ path: file });
 				await page.close();

@@ -4,6 +4,7 @@
  * - `list` (default): the list as a drawer over login-fix's conversation,
  *   as the app opens on the last conversation;
  * - `first`: the list alone, as on a phone with no conversation yet;
+ * - `finished`: a quiet agent, with `&open` and `&light` for captures;
  * - `search`: Search open, with `&search=<words>` typed and
  *   `&scope=waiting|working|pinned` taken;
  * - `servers`: the list at what agents on two servers the laptop reaches
@@ -60,7 +61,10 @@ function onServer(box: string, label: string, agent: string, minutes: number, wo
 	};
 	return { id: placeId("laptop", box), label, reachable: true, readAtMs: now, rows: [row] };
 }
-const fixture = workFixture(ko, now, scene === "limited" ? LIMITED : scene === "asks" ? ASKING : scene === "resting" ? RESTING : {});
+const fixture = workFixture(ko, now,
+	scene === "finished" ? { "certificate-check": { minutes: 1440 } } :
+	scene === "limited" ? LIMITED : scene === "asks" ? ASKING : scene === "resting" ? RESTING : {});
+if (query.has("light")) document.documentElement.classList.add("qa-light");
 const servers = [
 	onServer("build", "build-01", "eval-run", 2, ko ? "평가가 끝났어요. 보류 세트에서 92.4%예요." : "The eval finished: 92.4% on the held-out set."),
 	onServer("gpu", "gpu-runner-eu-west-1.corp.example", "index-rebuild", 5, ko ? "검색 인덱스를 다시 만들었어요." : "Rebuilt the search index."),
@@ -84,6 +88,7 @@ const sheet = sheetComputers({
 const open = { talk: recentKey(OPEN_TALK.hub, OPEN_TALK.conversation) };
 let model: CensusModel = {
 	...fixture,
+	...(scene === "finished" ? { completed: (view) => view.agentId === "certificate-check" } : {}),
 	...(scene === "servers" ? { said: [...(fixture.said ?? []), ...servers] } : {}),
 	...(scene === "first" || scene === "asks" ? {} : { current: { talk: recentKey(OPEN_TALK.hub, OPEN_TALK.conversation) } }),
 	...(scene === "search"
@@ -238,6 +243,11 @@ function draw(): void {
 	root.replaceChildren(view);
 }
 draw();
+if (scene === "finished") {
+	const group = root.querySelector<HTMLButtonElement>('[data-group="finished"]');
+	if (group?.getAttribute("aria-expanded") !== String(query.has("open"))) group?.click();
+	group?.parentElement?.scrollTo(0, group.parentElement.scrollHeight);
+}
 // `row=<agent>` stands that agent's row in the middle.
 const row = query.get("row");
 if (row) root.querySelector(`[data-session-id="${CSS.escape(`s-${row}`)}"]`)?.scrollIntoView({ block: "center" });

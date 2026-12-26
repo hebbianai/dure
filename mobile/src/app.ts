@@ -822,6 +822,7 @@ export function startApp(root: HTMLElement): () => void {
   const openFromTalk = (source: UnifiedSource, intent?: "terminal") =>
     actionsOpenSession(source, intent, state.screen.kind === "talk" && !opensChatOnly(source.session) ? state.screen : undefined);
   const chatOnly = createChatOnlyScreens({ copyText, openLink: (url) => void openLink(url), holdBack: nativeBack.hold,
+    turn: (key, turn) => home.turn(key, turn),
     place: (id) => home.reach().find((place) => place.id === id), syncListing: () => sessionCensus.sync(),
     write: async (id, agentId, target) => {
       const from = state.screen, here = trackScreen(), generation = sessionOpenGeneration;
@@ -874,10 +875,10 @@ export function startApp(root: HTMLElement): () => void {
     sessionCensus.sync();
   }
 
-  /** What home lists, and what this phone remembers of it (`homeListing.ts`). */
   const home = createHomeListing(() => state, (hubId) => {
     publishHome({}, true, homeVisible()); chatOnly.told(hubId); incoming.heard();
-  }, { visible: () => homeVisible(), changed: () => !disposed && setState({}), approvalGate: homeGate, readAgain: () => void (!disposed && readHubs({ fresh: true })) });
+  }, { turnChanged: () => queueMicrotask(() => { if (!disposed && homeVisible()) publishHome({}, true, true); }),
+    visible: () => homeVisible(), changed: () => !disposed && setState({}), approvalGate: homeGate, readAgain: () => void (!disposed && readHubs({ fresh: true })) });
   const homeListing = home.current;
   /** A message from another conversation, over the one open (`incomingBanner.ts`). */
   const incoming = createIncomingBanner({ root: view, items: () => workItems(projectWork(homeListing()).list),
@@ -2368,9 +2369,7 @@ export function startApp(root: HTMLElement): () => void {
         // The computers sheet's rows, and how many of them answer.
         computers: footComputers(computers),
         unread,
-        // Not having asked and having asked and found nothing are different
-        // facts, and so is "no server answered". `census.ts` owns that
-        // distinction; this passes its answer through.
+        // The census distinguishes a first read, an empty list and no answer.
         emptyMessage:
           reports === undefined
             ? t("아직 세션 목록을 받지 않았습니다")
@@ -2394,6 +2393,7 @@ export function startApp(root: HTMLElement): () => void {
         },
         typed: (workSearch) => writeState({ workSearch }),
         refresh: () => void census(),
+        finishAt: sessionCensus.finishAt,
         hold: (row, anchor) => setState({ rowMenu: { sessionId: row.sessionId, anchor } }),
         info: (row) => setState({ rowInfo: { sessionId: row.sessionId } }),
         answerApproval: (card, choice) => void answerHomeCard(card, choice), answerQuestion: (card, option) => void answerHomeCard(card, { option }), answerChat: (card, id, answer) => void home.answerChat(card, id, answer), answerKey: asks.keys.answer, answerFolder: asks.folders.answer,
@@ -3890,7 +3890,7 @@ export function startApp(root: HTMLElement): () => void {
     if (chat && chatKey === key) return chat;
     chat?.dispose();
     const created = createChatView({
-      queueKey: key,
+      queueKey: key, turn: screenState.source.kind === "hub" ? home.turn : undefined,
       terminalEpoch: screenState.session.terminal_epoch,
       ...chatChannel(screenState, key),
       copyText,

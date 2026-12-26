@@ -2125,3 +2125,37 @@ describe("pictures with a prompt", () => {
     expect(server.container.querySelector(".chat__pictures")).toBeNull();
   });
 });
+
+describe("the last turn reported to Work", () => {
+  it("requires the complete provider result and a matching idle Host and drops it on the next turn", async () => {
+    const turn = vi.fn();
+    const fetch = vi.fn(async () => ({ ...TRANSCRIPT, final_response: "Done" }));
+    const { controller } = open({ turn, fetch, terminalEpoch: CURSOR.terminal_epoch });
+    controller.setVisible(true);
+    await flush();
+    expect(turn).not.toHaveBeenCalledWith(key, expect.anything());
+    controller.observe(runtime());
+    expect(turn).toHaveBeenLastCalledWith(key, { epoch: "terminal-2", turns: 1, provider: "claude" });
+    expect(fetch).toHaveBeenCalledTimes(1);
+    controller.observe(runtime({ activity: "working", backgroundWork: true }));
+    expect(turn).toHaveBeenLastCalledWith(key, undefined);
+    controller.observe(runtime({ activity: "working", revision: "2" }));
+    controller.observe(runtime({ revision: "3" }));
+    await flush();
+    expect(turn).toHaveBeenLastCalledWith(key, undefined);
+  });
+
+  it.each([
+    { final_response: undefined }, { history_complete: false }, { cursor: null },
+    { cursor: { ...CURSOR, turn_open: true } }, { cursor: { ...CURSOR, terminal_epoch: "older" } },
+    { cursor: { ...CURSOR, turn_completed_count: 0 } }, { conversation_id: "other" },
+  ])("rejects incomplete, open or stale turns (%j)", async (patch) => {
+    const turn = vi.fn();
+    const fetch = vi.fn(async () => ({ ...TRANSCRIPT, final_response: "Done", ...patch }));
+    const { controller } = open({ turn, fetch, terminalEpoch: CURSOR.terminal_epoch });
+    controller.observe(runtime());
+    controller.setVisible(true);
+    await flush();
+    expect(turn).toHaveBeenLastCalledWith(key, undefined);
+  });
+});

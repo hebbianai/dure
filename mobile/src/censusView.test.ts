@@ -438,6 +438,50 @@ describe("the Work list", () => {
 
   afterEach(() => localStorage.clear());
 
+  it("keeps the selected conversation in Finished, folded by default even as the only group", () => {
+    const key = recentKey("h1", "cnv-done");
+    const openTalk = vi.fn();
+    const draw = (search?: { query: string }) => renderHomeScreen(model({
+      ...onLaptop([agent("done", "waiting", 1)]),
+      current: { talk: key }, said: inbox([said("done", "Published", 1440)]), completed: () => true, search,
+    }), { ...noActions, openTalk }, NOW);
+    const screen = draw();
+    const heading = screen.querySelector<HTMLButtonElement>('[data-group="finished"]');
+    expect(heading?.getAttribute("aria-expanded")).toBe("false");
+    expect(heading?.textContent).toContain(t("work.list.finished.label"));
+    expect(heading?.textContent).toContain("1");
+    expect(screen.querySelector<HTMLElement>('[data-list="finished"]')?.hidden).toBe(true);
+    expect(opens(draw({ query: "Published" }))[0]?.getAttribute("aria-current")).toBe("true");
+    heading?.click();
+    expect(heading?.getAttribute("aria-expanded")).toBe("true");
+    expect(headings(draw())).toEqual([[t("work.list.finished.label"), "true"]]);
+    expect(openTalk).not.toHaveBeenCalled();
+    expect(opens(screen)[0].getAttribute("aria-current")).toBe("true");
+    opens(screen)[0].click();
+    expect(openTalk).toHaveBeenCalledWith(expect.objectContaining({ key }));
+  });
+
+  it("schedules just the next change for 300 rows, with no deadline for rows that cannot fold", () => {
+    const ids = Array.from({ length: 300 }, (_, i) => String(i));
+    const completed = vi.fn(() => true);
+    const finishAt = vi.fn();
+    const draw = (now: number) => renderHomeScreen(model({
+      ...onLaptop(ids.map((id) => agent(id, "waiting", 0))),
+      said: inbox(ids.map((id) => said(id, "Published", 1439))), completed,
+    }), { ...noActions, finishAt }, now);
+    const screen = draw(NOW);
+    expect(opens(screen)).toHaveLength(300);
+    expect(finishAt.mock.calls).toEqual([[NOW + MINUTE]]);
+    expect(completed).toHaveBeenCalledTimes(300);
+    const folded = draw(NOW + MINUTE);
+    expect(headings(folded)[0][0]).toContain("300");
+    expect(opens(folded)).toHaveLength(0);
+    expect(finishAt).toHaveBeenLastCalledWith(undefined);
+    completed.mockReturnValue(false);
+    draw(NOW);
+    expect(finishAt).toHaveBeenLastCalledWith(undefined);
+  });
+
   it("puts what waits on top, then the pins, each project by name and the rows of none, under their headings", () => {
     const screen = renderHomeScreen(
       model(onLaptop([

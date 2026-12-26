@@ -2,10 +2,17 @@ import { describe, expect, it, vi } from "vitest";
 import { type RecentSource, recentKey } from "@/lib/team/recentConversations";
 import type { TeamRecentConversation } from "@/lib/team/teamModel";
 import type { CensusModel } from "./censusView";
+import cases from "@/lib/work/finishedAgents.cases.json";
+import { changeRow, noChoices } from "@/lib/work/workSections";
+import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
+import type { WorkConversationRow } from "@/lib/work/conversationList";
+import { queueKey } from "./chatQueue";
+import { keepDraft } from "./personalKept";
 import type { HubSessions } from "./allSessions";
 import type { HubProbeSession } from "./ipc";
 import {
 	projectWork,
+	quietWorkRows,
 	searchWork,
 	type WorkItem,
 	type WorkList,
@@ -19,7 +26,7 @@ import {
 } from "./workList";
 import { waitingElsewhere } from "./workDrawer";
 import { heldAccounts, oneOfEachAccount } from "./hostAccounts";
-import { agentWay } from "./homeListing";
+import { agentWay, createHomeListing } from "./homeListing";
 import { type HomeRow, openRequests } from "./homeProjection";
 import { rowStateWords } from "./homeSessionRow";
 import { t } from "./i18n";
@@ -791,5 +798,145 @@ describe("an ended agent on the Work list", () => {
 		expect(grouped(list)).toEqual([["Atlas", "Agent quiet"]]);
 		expect(list.waiting).toBe(1);
 		expect(workScopes(list).waiting).toBe(1);
+	});
+});
+
+describe("Finished on the phone", () => {
+	it.each(cases)("$name", (test) => {
+		const atMs = now - (test.minutes ?? 1440) * MINUTE;
+		const row = (id: string, lead?: string): WorkConversationRow => ({
+			key: `alpha\n${id}`,
+			agent: {
+				id, profile: "alpha", session: "live", managed: !!lead, lead, leads: !lead,
+				needsPerson: !!test.needsPerson, pinned: test.pinned, activityAt: test.maintenance ? now : atMs,
+			},
+			waits: false,
+			startWaits: test.startWaits,
+			...(!test.noMessage && {
+				atMs,
+				direct: {
+					...talk(id, test.minutes ?? 1440, "Done", { ...test, mine: test.person }),
+					key: id, source: { profile: "alpha" }, notSent: test.notSent,
+				},
+			}),
+		});
+		const lead = row("lead");
+		const rows = test.worker ? [lead, row("worker", lead.key)] : [lead];
+		const choices = test.section ? changeRow(noChoices, lead, { operation: "move", section: test.section })
+			: test.marked ? changeRow(noChoices, lead, { operation: "unread" }) : noChoices;
+		const states = { lead: test.state ?? "waiting", worker: test.worker } as Record<string, AgentDisplayState>;
+		const turns = new Map(rows.map((each) => [each.key, test.completed ?? true]));
+		const { finished } = quietWorkRows(rows, choices, states, { nowMs: now, turns });
+		expect(finished).toEqual(test.finished ? rows : []);
+	});
+
+	const project = (sessions: HubProbeSession[], words: TeamRecentConversation[], completed?: (view: HomeRow) => boolean) =>
+		projectWork({ ...model([hub("alpha", "Mac", sessions)], [said("alpha", "Mac", words)]), completed }, { now }).list;
+	const idle = agent("lead", "waiting", { minutes: 0 });
+	const old = talk("lead", 1440, "The build passed.");
+	const finished = (list: WorkList) => names(list.groups.find((group) => group.key === "finished")?.items ?? []);
+
+	it("folds on the message clock and returns on a turn, either writer's message or a question", () => {
+		const build = (session = idle, message = old) => project([session], [message], () => true);
+		const list = build();
+		expect(finished(list)).toEqual(["Agent lead"]);
+		expect(names(searchWork(list, { query: "build" }))).toEqual(["Agent lead"]);
+		expect(workItemOpens(workItems(list)[0])).toEqual({ talk: workItems(list)[0].talk });
+		expect(grouped(build(agent("lead", "working")))).toEqual([["Atlas", "Agent lead"]]);
+		for (const mine of [true, false])
+			expect(grouped(build(idle, talk("lead", 0, "Again", { mine })))).toEqual([["Atlas", "Agent lead"]]);
+		expect(names(build(idle, { ...old, asking: 1 }).top)).toEqual(["Agent lead"]);
+		expect(names(build(agent("lead", "input")).top)).toEqual(["Agent lead"]);
+	});
+
+	it("keeps pins and unread rows and leaves the back count alone", () => {
+		const list = project(
+			[idle, agent("pin", "waiting", { pinned: true }), agent("new", "waiting")],
+			[old, talk("pin", 2000, "Pinned"), talk("new", 2000, "Answer", { unread: 2 })], () => true,
+		);
+		expect(finished(list)).toEqual(["Agent lead"]);
+		expect(names(list.top)).toEqual(["Agent new"]);
+		expect(list.top[0].talk?.row.unread).toBe(2);
+		expect(names(list.groups[0].items)).toEqual(["Agent pin"]);
+		expect([list.waiting, workScopes(list).waiting, waitingElsewhere(list, undefined)]).toEqual([1, 1, 1]);
+	});
+
+	it("keeps a lead for working, asking or unconfirmed workers and folds the whole quiet team together", () => {
+		const team = (state: string, confirmed = true) => project(
+			[idle, agent("worker", state, { manager: "lead", patch: { presentation: { waitsForLead: true } } })],
+			[old, talk("worker", 1440, "Done")], (view) => confirmed || view.agentId === "agent-lead",
+		);
+		expect(finished(team("working"))).toEqual([]);
+		expect(finished(team("blocked"))).toEqual([]);
+		expect(finished(team("waiting", false))).toEqual([]);
+		expect(finished(team("waiting"))).toEqual(["Agent lead", "Agent worker"]);
+	});
+
+	it("uses only a matching terminal result and forgets it when a turn starts, even if the count never advances", () => {
+		const read = { terminalEpoch: "epoch-lead", turns: 3, readThrough: 3 };
+		const session = agent("lead", "waiting", { patch: { presentation: { read } } });
+		const listing = hub("alpha", "Mac", [session]);
+		const home = createHomeListing(() => ({
+			hubs: [], servers: [], hubSessions: { alpha: listing }, hubErrors: {}, hubLayouts: {}, serverListings: {},
+		}), vi.fn());
+		const key = queueKey("alpha", "this-laptop", "qa", session.session_id);
+		const turn = { epoch: read.terminalEpoch, turns: read.turns, provider: "claude" };
+		const folded = () => finished(projectWork({ ...home.current(), said: [said("alpha", "Mac", [old])] }, { now }).list);
+		try {
+			home.turn(key, { ...turn, epoch: "before" });
+			expect(folded()).toEqual([]);
+			home.turn(key, { ...turn, turns: 2 });
+			expect(folded()).toEqual([]);
+			home.turn(key, turn);
+			expect(folded()).toEqual(["Agent lead"]);
+			session.presentation = { ...session.presentation, displayState: "working" };
+			home.landed();
+			session.presentation = { ...session.presentation, displayState: "waiting" };
+			home.landed();
+			expect(folded()).toEqual([]);
+			home.turn(key, turn);
+			keepDraft(localStorage, "alpha", "cnv-lead", { text: "Again", answer: { text: "Again", clientId: "retry" } }, () => true);
+			expect(folded()).toEqual([]);
+			keepDraft(localStorage, "alpha", "cnv-lead", { text: "" }, () => true);
+			expect(folded()).toEqual(["Agent lead"]);
+			session.presentation = { ...session.presentation, activityAt: now + MINUTE };
+			home.landed();
+			expect(folded()).toEqual([]);
+			home.turn(key, turn);
+			expect(folded()).toEqual(["Agent lead"]);
+			session.ready = false;
+			session.lifecycle = "exited";
+			session.presentation = { ...session.presentation, displayState: "exited", restingSinceMs: now };
+			home.landed();
+			expect(folded()).toEqual(["Agent lead"]);
+			session.presentation = { ...session.presentation, read: undefined };
+			expect(folded()).toEqual([]);
+			home.turn(key, { ...turn, turns: 0 });
+			expect(folded()).toEqual(["Agent lead"]);
+			session.agent_chat = true;
+			expect(folded()).toEqual([]);
+		} finally {
+			home.dispose();
+			localStorage.clear();
+		}
+	});
+
+	it("never takes a count, an old computer's missing state or a cached inbox for confirmation", () => {
+		const read = { terminalEpoch: "epoch-lead", turns: 2, readThrough: 2 };
+		for (const agent_chat of [true, false]) {
+			const session = agent("lead", "waiting", { patch: { agent_chat, presentation: { read } } });
+			expect(grouped(project([session], [old]))).toEqual([["Atlas", "Agent lead"]]);
+		}
+		for (const presentation of [
+			{ displayState: undefined }, { displayState: "input" as const, signedOut: true as const },
+			{ displayState: "error" as const, continuesAtMs: now + MINUTE }, { switchingAccount: true as const },
+			{ heldPrompts: 1 }, { terminalDialog: true as const },
+		]) {
+			const session = agent("lead", "waiting", { patch: { presentation } });
+			expect(finished(project([session], [old], () => true))).toEqual([]);
+		}
+		const stale = { ...said("alpha", "Mac", [old]), reachable: false };
+		const census = model([hub("alpha", "Mac", [idle])], [stale]);
+		expect(finished(projectWork({ ...census, completed: () => true }, { now }).list)).toEqual([]);
 	});
 });
