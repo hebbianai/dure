@@ -2,29 +2,24 @@
 //! permissions of the file it replaces, and through a link to the file the
 //! link points to.
 //!
-//! The content waits beside the file in one of its own for each save, which
-//! goes again whatever happens. A new file gets the account's normal
-//! permissions.
+//! One command does it. It reads the script and then the content from its
+//! input, so neither depends on how the account's login shell quotes. The
+//! content waits beside the file in one of its own for each save, which goes
+//! again whatever happens.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use base64::Engine;
-
 use crate::files::quote_remote;
-use crate::shell_words;
 
-/// Bytes of the file for each command: base64 makes them 56,000 characters,
-/// which leaves room for the rest of the script (`ssh::command`'s limit).
-const PART: usize = 42_000;
-
-/// A line each script prints as its last act.
+/// What the script prints as its last act.
 const DONE: &str = "__DURE_REMOTE_SAVE_OK_V1__";
 const PERMISSIONS_LOST: &str = "__DURE_REMOTE_SAVE_PERMISSIONS_V1__";
 
-/// `exec` runs one command on the server and gives what it printed.
+/// `exec` runs one command on the server, gives it the bytes to read and gives
+/// back what it printed.
 pub(crate) fn write_remote(
-    exec: impl Fn(&str) -> Result<String, String>,
+    exec: impl FnOnce(&str, &[u8]) -> Result<String, String>,
     path: &str,
     content: &str,
 ) -> Result<u64, String> {
@@ -32,10 +27,45 @@ pub(crate) fn write_remote(
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default();
-    let save = SAVES.fetch_add(1, Ordering::Relaxed);
-    // `file` is what is written: where a link leads, or the path itself.
-    let start = format!(
-        r#"file={path}
+    let unique = format!(
+        "{:x}-{:x}-{:x}",
+        now.as_nanos(),
+        std::process::id(),
+        SAVES.fetch_add(1, Ordering::Relaxed)
+    );
+    let script = script(path, &unique, content.len());
+    // A shell may read ahead on its own input; `dd` takes the script and no
+    // byte of the content. Where a login shell's startup files took some of
+    // it, or not all of it arrives, this is not the script, and nothing runs.
+    let command = format!(
+        r#"sh -c 's=$(dd bs=1 count={} 2>/dev/null); case $s in "save()"*"save {unique}") eval "$s";; esac'"#,
+        script.len()
+    );
+    let printed = exec(&command, &[script.as_bytes(), content.as_bytes()].concat())?;
+    let said = |word: &str| printed.lines().any(|line| line.trim() == word);
+    if said(DONE) {
+        Ok(content.len() as u64)
+    } else if said(PERMISSIONS_LOST) {
+        Err("The remote file was not saved: its permissions could not be kept".into())
+    } else {
+        Err("Could not save the remote file".into())
+    }
+}
+
+/// A function and, at the end, the call that shows the whole of it is there.
+///
+/// An existing file is first copied with all that `cp -p` keeps, and the copy
+/// then gets the new content, readable to the account alone until it is whole.
+/// `cp` can't read some files a person may still save, and a write clears the
+/// set-ID bits, so the mode is then set again as `ls` shows it. A set-ID bit
+/// belongs to its owner: where the owner can't be kept, neither can the bit. A
+/// drive that knows no permissions refuses to set them, so only the comparison
+/// decides. A new file gets the account's normal permissions.
+fn script(path: &str, unique: &str, size: usize) -> String {
+    format!(
+        r#"save() {{
+set -eu
+file={path}
 case $file in /*) ;; *) file=./$file ;; esac
 links=0
 while [ -L "$file" ]; do
@@ -44,86 +74,42 @@ while [ -L "$file" ]; do
   to=$(readlink "$file")
   case $to in /*) file=$to ;; *) file=${{file%/*}}/$to ;; esac
 done
-part=${{file%/*}}/.dure-save-{unique:x}-{process:x}-{save:x}
-whole=$part.whole
-"#,
-        path = quote_remote(path),
-        unique = now.as_nanos(),
-        process = std::process::id(),
-    );
-    let run = |script: String| -> Result<(), String> {
-        let script = format!("set -eu\n{start}{script}\necho {DONE}");
-        let printed = exec(&format!("sh -c {}", shell_words::quote(&script)))?;
-        let said = |word: &str| printed.lines().any(|line| line.trim() == word);
-        if said(DONE) {
-            Ok(())
-        } else if said(PERMISSIONS_LOST) {
-            Err("The remote file was not saved: its permissions could not be kept".into())
-        } else {
-            Err("Could not save the remote file".into())
-        }
-    };
-
-    let bytes = content.as_bytes();
-    let encode = |part: &[u8]| base64::engine::general_purpose::STANDARD.encode(part);
-    let (first, rest) = bytes.split_at(bytes.len().min(PART));
-    let saved = (|| {
-        run(format!(
-            r#"[ ! -d "$file" ]
-umask 077
-set -C
-printf '%s' '{}' | base64 -d > "$part""#,
-            encode(first)
-        ))?;
-        for part in rest.chunks(PART) {
-            run(format!(
-                r#"[ -f "$part" ]
-printf '%s' '{}' | base64 -d >> "$part""#,
-                encode(part)
-            ))?;
-        }
-        run(finish(bytes.len()))
-    })();
-    if saved.is_err() {
-        let _ = run(r#"rm -f "$part" "$whole""#.into());
-    }
-    saved.map(|()| bytes.len() as u64)
-}
-
-/// Gives the content its place. An existing file is first copied with all that
-/// `cp -p` keeps, and the copy then gets the new content. `cp` can't read some
-/// files a person may still save, and a write clears the set-ID bits, so the
-/// mode is then set again as `ls` shows it. A set-ID bit belongs to its owner:
-/// where the owner can't be kept, neither can the bit. A drive that knows no
-/// permissions refuses to set them, so only the comparison decides.
-fn finish(size: usize) -> String {
-    format!(
-        r#"trap 'rm -f "$part" "$whole"' EXIT
-trap 'exit 1' HUP INT TERM
-[ "$(wc -c < "$part")" -eq {size} ]
+[ ! -d "$file" ]
+part=${{file%/*}}/.dure-save-{unique}
+trap 'rm -f "$part"' EXIT
+trap 'exit 1' HUP INT PIPE TERM
+(umask 077; set -C; : > "$part")
+mode() {{ ls -ld "$1" | cut -c1-10; }}
+owner() {{ ls -ldn "$1" | awk '{{ print $3, $4 }}'; }}
+kept=
 if [ -e "$file" ]; then
-  mode() {{ ls -ld "$1" | cut -c1-10; }}
-  owner() {{ ls -ldn "$1" | awk '{{ print $3, $4 }}'; }}
   kept=$(mode "$file")
+  cp -p "$file" "$part" || :
+  # A locked file on a Mac gives its copy the lock, which nothing could remove.
+  chflags nouchg "$part" 2>/dev/null || :
+  chmod u+rw,go= "$part" || :
+fi
+cat > "$part"
+[ "$(wc -c < "$part")" -eq {size} ]
+if [ -n "$kept" ]; then
   bits() {{ echo "$kept" | cut -c"$1" | sed 's/-//g; s/s/xs/; s/S/s/; s/t/x/; s/T//'; }}
   bits=u=$(bits 2-4),g=$(bits 5-7),o=$(bits 8-10)
-  (umask 077; set -C; : > "$whole")
-  cp -p "$file" "$whole" || :
-  chmod u+rw "$whole" || :
-  cat "$part" > "$whole"
-  if [ "$(owner "$whole")" != "$(owner "$file")" ]; then
+  if [ "$(owner "$part")" != "$(owner "$file")" ]; then
     bits=$(echo "$bits" | tr -d s)
   fi
-  chmod "$bits" "$whole" || :
-  if [ "$(mode "$whole")" != "$kept" ]; then
+  chmod "$bits" "$part" || :
+  if [ "$(mode "$part")" != "$kept" ]; then
     echo {PERMISSIONS_LOST}
     exit 1
   fi
-  mv -f "$whole" "$file"
 else
   chmod =rw "$part" || :
-  mv -f "$part" "$file"
-fi"#
+fi
+mv -f "$part" "$file"
+echo {DONE}
+}}
+save {unique}"#,
+        path = quote_remote(path),
     )
 }
 
@@ -131,23 +117,40 @@ fi"#
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use std::cell::Cell;
+    use crate::shell_words;
+    use std::io::Write;
     use std::os::unix::fs::{symlink, PermissionsExt};
     use std::path::Path;
-    use std::process::Command;
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
 
-    fn sh(home: &Path, command: &str) -> Result<String, String> {
-        let output = Command::new("sh")
-            .args(["-c", &format!("umask 022\n{command}")])
+    /// Runs `command` as a server does: as the one argument of the account's
+    /// login shell, with `input` in a pipe.
+    fn login(shell: &str, home: &Path, command: &str, input: &[u8]) -> Result<String, String> {
+        let mut child = Command::new("sh")
+            .args(["-c", "umask 022; exec \"$0\" -c \"$1\"", shell, command])
             .env("HOME", home)
             .current_dir(home)
-            .output()
-            .map_err(|error| error.to_string())?;
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        let input = input.to_vec();
+        // A command may end without reading it all.
+        let feeding = std::thread::spawn(move || drop(stdin.write_all(&input)));
+        let output = child.wait_with_output().unwrap();
+        feeding.join().unwrap();
         Ok(String::from_utf8_lossy(&output.stdout).into_owned())
     }
 
+    fn sh(home: &Path, command: &str, input: &[u8]) -> Result<String, String> {
+        login("sh", home, command, input)
+    }
+
     fn save(home: &Path, path: &Path, content: &str) -> Result<u64, String> {
-        write_remote(|command| sh(home, command), path.to_str().unwrap(), content)
+        let exec = |command: &str, input: &[u8]| sh(home, command, input);
+        write_remote(exec, path.to_str().unwrap(), content)
     }
 
     fn mode(path: &Path) -> u32 {
@@ -170,7 +173,7 @@ mod tests {
         names
     }
 
-    /// More than two parts, with every kind of character a shell reads.
+    /// More than a pipe holds, with every kind of character a shell reads.
     fn long() -> String {
         "a 'quoted' \"line\" with $HOME, `date`, \\ and 두레\r\n".repeat(2_500)
     }
@@ -204,7 +207,8 @@ mod tests {
     #[test]
     fn a_new_file_gets_the_normal_permissions() {
         let root = tempfile::tempdir().unwrap();
-        write_remote(|command| sh(root.path(), command), "~/new file", "hi").unwrap();
+        let exec = |command: &str, input: &[u8]| sh(root.path(), command, input);
+        write_remote(exec, "~/new file", "hi").unwrap();
         let path = root.path().join("new file");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "hi");
         assert_eq!(mode(&path), 0o644);
@@ -240,50 +244,126 @@ mod tests {
     }
 
     #[test]
-    fn the_parts_wait_in_a_file_of_the_account_alone() {
-        let root = tempfile::tempdir().unwrap();
-        let path = existing(root.path(), "a", 0o644);
-        let seen = Cell::new(0);
-        write_remote(
-            |command| {
-                let printed = sh(root.path(), command);
-                for name in names(root.path()) {
-                    if name != "a" {
-                        assert_eq!(mode(&root.path().join(name)), 0o600);
-                        seen.set(seen.get() + 1);
-                    }
-                }
-                printed
-            },
-            path.to_str().unwrap(),
-            &long(),
-        )
-        .unwrap();
-        assert!(seen.get() >= 2);
+    fn every_login_shell_saves() {
+        let mut ran = Vec::new();
+        for shell in ["sh", "bash", "dash", "zsh", "ksh", "csh", "tcsh", "fish"] {
+            let there = Command::new(shell).args(["-c", "exit 0"]).output();
+            if there.is_err() {
+                continue;
+            }
+            let root = tempfile::tempdir().unwrap();
+            let path = existing(root.path(), "it's a $file! \\ `x`", 0o640);
+            let exec = |command: &str, input: &[u8]| login(shell, root.path(), command, input);
+            let saved = write_remote(exec, path.to_str().unwrap(), &long());
+            assert_eq!(saved, Ok(long().len() as u64), "{shell}");
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), long(), "{shell}");
+            assert_eq!(mode(&path), 0o640, "{shell}");
+            ran.push(shell);
+        }
+        println!("login shells: {ran:?}");
     }
 
     #[test]
-    fn a_failure_after_the_first_part_leaves_only_the_file_as_it_was() {
+    fn the_file_arrives_on_the_input_and_waits_beside_the_old_one() {
+        for kept in [Some(0o644), None] {
+            let root = tempfile::tempdir().unwrap();
+            let path = root.path().join("a");
+            if let Some(kept) = kept {
+                existing(root.path(), "a", kept);
+            }
+            let content = "a word of the file";
+            let exec = |command: &str, input: &[u8]| {
+                assert!(!command.contains("word"), "{command}");
+                assert!(
+                    command.len() < 200 && !command.contains(['\n', '!']),
+                    "{command}"
+                );
+                // Everything but the last byte has arrived: look, then send it.
+                let mut child = Command::new("sh")
+                    .args(["-c", &format!("umask 022; {command}")])
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .spawn()
+                    .unwrap();
+                let mut stdin = child.stdin.take().unwrap();
+                let (last, most) = input.split_last().unwrap();
+                stdin.write_all(most).unwrap();
+                let deadline = Instant::now() + Duration::from_secs(30);
+                let waiting = loop {
+                    assert!(
+                        Instant::now() < deadline,
+                        "no waiting file with the content"
+                    );
+                    let mut names = names(root.path()).into_iter();
+                    let part = names.find(|name| name.starts_with(".dure-save-"));
+                    let part = part.map(|name| root.path().join(name));
+                    match part {
+                        Some(part)
+                            if std::fs::read(&part)
+                                .is_ok_and(|had| had == most[most.len() - content.len() + 1..]) =>
+                        {
+                            break part;
+                        }
+                        _ => std::thread::sleep(Duration::from_millis(10)),
+                    }
+                };
+                assert_eq!(mode(&waiting), 0o600);
+                stdin.write_all(&[*last]).unwrap();
+                drop(stdin);
+                let output = child.wait_with_output().unwrap();
+                Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+            };
+            write_remote(exec, path.to_str().unwrap(), content).unwrap();
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), content);
+            assert_eq!(mode(&path), 0o644);
+            assert_eq!(names(root.path()), ["a"]);
+        }
+    }
+
+    #[test]
+    fn a_save_cut_off_anywhere_leaves_only_the_file_as_it_was() {
         let root = tempfile::tempdir().unwrap();
         let path = existing(root.path(), "a", 0o600);
         let before = std::fs::read_to_string(&path).unwrap();
-        // The second command never reaches the server, then its last one fails.
-        for failing in [1, 3] {
-            let count = Cell::new(0);
-            let saved = write_remote(
-                |command| {
-                    let turn = count.replace(count.get() + 1);
-                    if turn == failing {
-                        return Err("connection lost".into());
-                    }
-                    sh(root.path(), command)
-                },
-                path.to_str().unwrap(),
-                &long(),
-            );
-            assert_eq!(saved, Err("connection lost".into()));
+        let content = long();
+        let script = script(path.to_str().unwrap(), "1-2-3", content.len()).len();
+        // In the script, right before the content, and in the content.
+        for arrived in [
+            0,
+            script / 2,
+            script - 2,
+            script - 1,
+            script,
+            script + 60_000,
+        ] {
+            let exec = |command: &str, input: &[u8]| sh(root.path(), command, &input[..arrived]);
+            let saved = write_remote(exec, path.to_str().unwrap(), &content);
+            assert!(saved.is_err(), "{arrived}");
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), before, "{arrived}");
+            assert_eq!(names(root.path()), ["a"], "{arrived}");
+        }
+    }
+
+    #[test]
+    fn a_failed_connection_says_so() {
+        let saved = write_remote(|_, _| Err("connection lost".into()), "/a", "x");
+        assert_eq!(saved, Err("connection lost".into()));
+    }
+
+    #[test]
+    fn nothing_of_the_file_runs_where_a_startup_file_reads_the_input() {
+        let root = tempfile::tempdir().unwrap();
+        let path = existing(root.path(), "a", 0o600);
+        let before = std::fs::read_to_string(&path).unwrap();
+        for taken in [1, 9, 40, 5_000] {
+            let exec = |command: &str, input: &[u8]| {
+                let startup = format!("dd bs=1 count={taken} >/dev/null 2>&1; {command}");
+                sh(root.path(), &startup, input)
+            };
+            let content = "\ntouch ran\n".repeat(1_000);
+            assert!(write_remote(exec, path.to_str().unwrap(), &content).is_err());
+            assert_eq!(names(root.path()), ["a"], "{taken}");
             assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
-            assert_eq!(names(root.path()), ["a"]);
         }
     }
 
@@ -291,24 +371,44 @@ mod tests {
     fn two_saves_at_once_each_put_a_whole_file_there() {
         let root = tempfile::tempdir().unwrap();
         let path = existing(root.path(), "a", 0o600);
-        let first = Cell::new(true);
-        write_remote(
-            |command| {
-                let printed = sh(root.path(), command);
-                if first.replace(false) {
-                    save(root.path(), &path, &"other ".repeat(20_000)).unwrap();
-                    assert_eq!(
-                        std::fs::read_to_string(&path).unwrap(),
-                        "other ".repeat(20_000)
-                    );
-                }
-                printed
-            },
-            path.to_str().unwrap(),
-            &long(),
-        )
-        .unwrap();
+        let other = "other ".repeat(20_000);
+        // The other save starts and ends while this one has sent half.
+        let exec = |command: &str, input: &[u8]| {
+            let (first, rest) = input.split_at(input.len() / 2);
+            let mut child = Command::new("sh")
+                .args(["-c", command])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let mut stdin = child.stdin.take().unwrap();
+            stdin.write_all(first).unwrap();
+            save(root.path(), &path, &other).unwrap();
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), other);
+            stdin.write_all(rest).unwrap();
+            drop(stdin);
+            let output = child.wait_with_output().unwrap();
+            Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+        };
+        write_remote(exec, path.to_str().unwrap(), &long()).unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), long());
+        assert_eq!(names(root.path()), ["a"]);
+    }
+
+    /// A Mac's "Locked" file: the save is refused and leaves nothing.
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn a_locked_file_stays_as_it_was() {
+        let root = tempfile::tempdir().unwrap();
+        let path = existing(root.path(), "a", 0o644);
+        let flag = |flag: &str| {
+            let done = Command::new("chflags").arg(flag).arg(&path).status();
+            assert!(done.unwrap().success());
+        };
+        flag("uchg");
+        let saved = save(root.path(), &path, "after");
+        flag("nouchg");
+        assert!(saved.is_err());
         assert_eq!(names(root.path()), ["a"]);
     }
 
@@ -324,17 +424,12 @@ mod tests {
             std::fs::write(&tool, format!("#!/bin/sh\n{script}\n")).unwrap();
             std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
-        let saved = write_remote(
-            |command| {
-                let path = shell_words::quote(tools.path().to_str().unwrap());
-                sh(
-                    root.path(),
-                    &format!("PATH={path}:$PATH\nexport PATH\n{command}"),
-                )
-            },
-            path.to_str().unwrap(),
-            "after",
-        );
+        let exec = |command: &str, input: &[u8]| {
+            let path = shell_words::quote(tools.path().to_str().unwrap());
+            let command = format!("PATH={path}:$PATH; export PATH; {command}");
+            sh(root.path(), &command, input)
+        };
+        let saved = write_remote(exec, path.to_str().unwrap(), "after");
         assert!(saved.unwrap_err().contains("permissions"));
         assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
         assert_eq!(names(root.path()), ["a"]);

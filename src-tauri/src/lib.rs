@@ -1305,7 +1305,11 @@ fn ssh_write_file(
     content: String,
 ) -> Result<u64, String> {
     if let Some(opts) = opts {
-        remote_save::write_remote(|cmd| ssh::exec_once(&opts, cmd).map(|r| r.stdout), &path, &content)
+        remote_save::write_remote(
+            |cmd, input| ssh::exec_with_input(&opts, cmd, input).map(|r| r.stdout),
+            &path,
+            &content,
+        )
     } else {
         Err("An SSH session or connection options are required".into())
     }
