@@ -76,14 +76,13 @@ impl TerminalReplay {
     pub(crate) fn exit_snapshot(&mut self) -> Result<ScreenSnapshot, TerminalReplayError> {
         // A commit that outlived the drain can still own the store mutex.
         // The live screen doesn't need that lock or an unacknowledged prefix.
-        let snapshot = if cfg!(target_os = "linux") && self.history_transfer.commit_in_flight() {
+        let snapshot = if self.history_transfer.commit_in_flight() {
             self.capture_snapshot(ScreenSnapshotProfile::ViewportOnly, None)
         } else {
             self.snapshot(ScreenSnapshotProfile::Full)
         };
         // No further offers can be made for this epoch. Drop the request
         // channel without joining storage on the path to the exit manifest.
-        #[cfg(target_os = "linux")]
         self.history_transfer
             .abandon(self.terminal.history_transfer_source());
         snapshot

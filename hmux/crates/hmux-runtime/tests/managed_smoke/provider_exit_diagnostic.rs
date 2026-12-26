@@ -16,7 +16,12 @@ fn a_failed_providers_exit_diagnostic_stays_with_its_failure() {
 #[cfg(debug_assertions)]
 #[test]
 fn managed_exit_survives_snapshot_and_writer_failures() {
-    for fault in ["complete_provider", "conversation_writer"] {
+    for fault in [
+        "host_lock",
+        "identity_snapshot",
+        "complete_provider",
+        "conversation_writer",
+    ] {
         check_exit_diagnostic(Some(fault));
     }
 }
@@ -86,6 +91,9 @@ fn check_exit_diagnostic(fault: Option<&str>) {
         .failure
         .expect("Hmux recorded the provider's failure");
     assert_eq!(failure.exit_code, Some(69));
+    if matches!(fault, Some("host_lock" | "identity_snapshot")) {
+        assert_eq!(failure.code, "provider_exited");
+    }
     let kept = failure
         .provider_diagnostic
         .expect("the failure kept the provider's diagnostic");

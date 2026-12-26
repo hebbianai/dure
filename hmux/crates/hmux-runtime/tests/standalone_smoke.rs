@@ -613,6 +613,26 @@ fn natural_standalone_provider_exit_retains_exact_tombstone_for_reconnect() {
     // Read the checkpoint on the first Exited observation, before waiting
     // for Host shutdown. A later successful flush cannot repair this read.
     let root = DiscoveryRoot::open(&discovery_root).unwrap();
+    assert_final_checkpoint(&root, &descriptor);
+
+    assert!(wait_for_process_generation_exit_with_timeout(
+        &descriptor.provider_process,
+        STATE_WAIT,
+    ));
+    assert!(wait_for_process_generation_exit_with_timeout(
+        &descriptor.host_process,
+        STATE_WAIT,
+    ));
+
+    let found = root
+        .find_manifest_by_session(&descriptor.workspace_id, &descriptor.session_id)
+        .expect("natural provider exit must remain exactly inspectable");
+    assert!(matches!(found.manifest, DiscoveryManifest::Exited(_)));
+    assert!(found.discovery_path.join("presentation.json").is_file());
+    assert!(!std::path::Path::new(&descriptor.endpoint.address).exists());
+}
+
+fn assert_final_checkpoint(root: &DiscoveryRoot, descriptor: &SessionDescriptor) {
     let deadline = Instant::now() + STATE_WAIT;
     loop {
         let found = root
@@ -642,32 +662,117 @@ fn natural_standalone_provider_exit_retains_exact_tombstone_for_reconnect() {
                 checkpoint.sequence_through(),
                 exited.tombstone.exit.final_output_seq
             );
-            break;
+            return;
         }
         assert!(Instant::now() < deadline);
         std::thread::sleep(Duration::from_millis(5));
     }
-
-    assert!(wait_for_process_generation_exit_with_timeout(
-        &descriptor.provider_process,
-        STATE_WAIT,
-    ));
-    assert!(wait_for_process_generation_exit_with_timeout(
-        &descriptor.host_process,
-        STATE_WAIT,
-    ));
-
-    let found = root
-        .find_manifest_by_session(&descriptor.workspace_id, &descriptor.session_id)
-        .expect("natural provider exit must remain exactly inspectable");
-    assert!(matches!(found.manifest, DiscoveryManifest::Exited(_)));
-    assert!(found.discovery_path.join("presentation.json").is_file());
-    assert!(!std::path::Path::new(&descriptor.endpoint.address).exists());
 }
 
 #[cfg(debug_assertions)]
 mod provider_exit {
     use super::*;
+    use hmux_host::local_protocol::{SessionRetirementAction, SessionRetirementRequest};
+
+    fn assert_exited_with_original_policy(fixture: &IdleRetirementFixture) {
+        let descriptor = &fixture.descriptor;
+        assert!(wait_for_process_generation_exit_with_timeout(
+            &descriptor.host_process,
+            STATE_WAIT
+        ));
+        let listed = fixture
+            .catalog
+            .find(&SessionSelector::new(
+                &descriptor.session_id,
+                Some(descriptor.workspace_id.clone()),
+            ))
+            .unwrap();
+        assert_eq!(listed.lifecycle, SessionLifecycle::Exited);
+        assert_eq!(listed.exit.unwrap().exit_code, Some(23));
+        assert_eq!(listed.retirement_policy, Some(idle_retirement_policy()));
+        assert!(!std::path::Path::new(&descriptor.endpoint.address).exists());
+    }
+
+    #[test]
+    fn quarantined_policy_does_not_prevent_exit() {
+        let state = tempfile::tempdir().unwrap();
+        let (runtime, marker) = retirement_policy_recipe_publish_pause_runtime(&state);
+        let fixture = IdleRetirementFixture::create_with_runtime(
+            &state,
+            "quarantined-policy",
+            vec!["/bin/sh".into()],
+            &runtime,
+        );
+        // Fail create_new after the recipe changes but before Ready changes.
+        fs::write(marker, b"already exists").unwrap();
+        assert!(fixture.session.configure_retirement_policy(None).is_err());
+        assert_eq!(
+            read_only_resurrection_recipe(fixture.catalog.discovery_root(), "quarantined-policy")
+                .retirement_policy(),
+            None
+        );
+        fixture.session.send_input(b"exit 23\n".to_vec()).unwrap();
+        assert_exited_with_original_policy(&fixture);
+    }
+
+    #[test]
+    fn configure_is_refused_between_reap_and_exit_publication() {
+        let state = tempfile::tempdir().unwrap();
+        let (runtime, hold) = runtime_fault_wrapper(
+            &state,
+            "late-configure",
+            "HMUX_RUNTIME_TEST_PTY_OUTPUT_HOLD_MARKER",
+            "hold",
+            None,
+        );
+        let fixture = IdleRetirementFixture::create_with_runtime(
+            &state,
+            "late-configure",
+            vec!["/bin/sh".into()],
+            &runtime,
+        );
+        let mut admin = fixture
+            .session
+            .connect_with_options(
+                ConnectionOptions::new(LocalAttachRole::Observer, None).with_optional_capabilities(
+                    &[
+                        SESSION_RETIREMENT_CAPABILITY,
+                        SESSION_RETIREMENT_ADMIN_CAPABILITY,
+                    ],
+                ),
+            )
+            .unwrap();
+        fs::write(&hold, b"hold").unwrap();
+        fixture.session.send_input(b"exit 23\n".to_vec()).unwrap();
+        assert!(wait_for_process_exit(
+            fixture.descriptor.provider_process.process_id,
+            STATE_WAIT
+        ));
+        admin
+            .writer()
+            .send(FrameBody::SessionRetirementRequest(
+                SessionRetirementRequest {
+                    request_id: "late-configure".into(),
+                    expected_fence: admin.hello_ack().actual_fence.clone(),
+                    action: SessionRetirementAction::Configure { policy: None },
+                },
+            ))
+            .unwrap();
+        admin.set_read_timeout(Some(STATE_WAIT)).unwrap();
+        let receipt = loop {
+            if let FrameBody::SessionRetirementReceipt(receipt) = admin.read_body().unwrap() {
+                break receipt;
+            }
+        };
+        fs::remove_file(hold).unwrap();
+        admin.shutdown();
+        assert_eq!(receipt.state, SessionRetirementReceiptState::Refused);
+        assert_eq!(
+            receipt.reason,
+            Some(SessionRetirementReceiptReason::HostExiting)
+        );
+        assert_exited_with_original_policy(&fixture);
+    }
 
     fn check(fault: &str) {
         let state = tempfile::tempdir().unwrap();
@@ -685,7 +790,13 @@ mod provider_exit {
             vec![
                 "/bin/sh".into(),
                 "-c".into(),
-                "printf old; read -r line; printf private-output; exit 23".into(),
+                if fault == "held_terminal" {
+                    // A child in its own session keeps the terminal open past the drain.
+                    "printf old; read -r line; setsid sleep 4 & sleep 0.2; printf private-output; exit 23"
+                } else {
+                    "printf old; read -r line; printf private-output; exit 23"
+                }
+                .into(),
             ],
             &runtime,
         );
@@ -700,6 +811,11 @@ mod provider_exit {
         let source = PresentationCheckpointSource::from_ready(&ready);
         let discovery = root.open_session(found.key).unwrap();
         let old = wait_for_presentation_checkpoint(&root_path, descriptor);
+        if fault == "exit_manifest_retry" {
+            // The retry must read the durable policy, which now differs from launch.
+            let receipt = fixture.session.configure_retirement_policy(None).unwrap();
+            assert_eq!(receipt.state, SessionRetirementReceiptState::PolicyUpdated);
+        }
         let terminated = matches!(fault, "retirement_manifest" | "retire_exited");
         if terminated {
             fixture
@@ -732,10 +848,13 @@ mod provider_exit {
             assert!(!evidence.contains("private-output"));
         } else {
             assert_eq!(listed.lifecycle, SessionLifecycle::Exited, "{fault}");
+            if fault == "exit_manifest_retry" {
+                assert_eq!(listed.retirement_policy, None);
+            }
             let exit = listed.exit.unwrap();
             if terminated {
                 assert_eq!(exit.kind, "signaled");
-                assert!(exit.platform_status.is_some());
+                assert_eq!(exit.platform_status, None);
                 assert_eq!(exit.exit_code, Some(1));
             } else {
                 assert_eq!(exit.exit_code, Some(23), "{fault}");
@@ -751,11 +870,7 @@ mod provider_exit {
                 .unwrap();
             if matches!(
                 fault,
-                "output_drain"
-                    | "output_worker"
-                    | "history"
-                    | "viewport"
-                    | "host_lock"
+                "host_lock"
                     | "checkpoint_capture"
                     | "complete_provider"
                     | "output_fence"
@@ -779,10 +894,10 @@ mod provider_exit {
         );
         let diagnostics =
             fs::read_to_string(root_path.join(".diagnostics/runtime-v1/runtime.jsonl")).unwrap();
-        let code = if fault == "exit_manifest_permanent" {
-            "exit_manifest_failed"
-        } else {
-            fault
+        let code = match fault {
+            "exit_manifest_permanent" => "exit_manifest_failed",
+            "held_terminal" => "output_drain",
+            _ => fault,
         };
         assert!(
             diagnostics.lines().any(|line| {
@@ -828,6 +943,8 @@ mod provider_exit {
         identity_worker,
         discovery_worker,
     );
+    #[cfg(target_os = "linux")]
+    exit_faults!(held_terminal);
     #[cfg(feature = "terminal-state-stream")]
     exit_faults!(history, viewport, viewport_worker, publication_seal);
 }
@@ -3558,6 +3675,10 @@ fn terminal_mutation_failure_keeps_draining_provider_output() {
         })
         .count();
     assert_eq!(mutation_failures, 1);
+    assert_final_checkpoint(
+        &DiscoveryRoot::open(fixture.catalog.discovery_root()).unwrap(),
+        &fixture.descriptor,
+    );
 }
 
 #[cfg(feature = "terminal-state-stream")]
@@ -6293,32 +6414,6 @@ fn runtime_persists_redacted_structured_lifecycle_diagnostics() {
     assert!(events.contains(&"host_ready"));
     assert!(events.contains(&"attach_ready"));
     assert!(events.contains(&"provider_exit"));
-    #[cfg(all(target_os = "linux", debug_assertions))]
-    {
-        let provider = session.descriptor().provider_process.process_id;
-        for signal in ["SIGSTOP", "SIGKILL"] {
-            assert!(
-                records.iter().any(|record| {
-                    record["event"] == "provider_signal"
-                        && record["processGroup"] == provider
-                        && record["signal"] == signal
-                        && record["osError"].is_null()
-                }),
-                "missing {signal} for provider group {provider}: {events:?}"
-            );
-        }
-        let reaped = events
-            .iter()
-            .position(|event| *event == "provider_reaped")
-            .unwrap();
-        assert!(
-            reaped
-                < events
-                    .iter()
-                    .position(|event| *event == "provider_exit")
-                    .unwrap()
-        );
-    }
     assert!(records.iter().all(|record| {
         record["schemaVersion"] == 1
             && record["buildInfo"]["buildId"] == env!("HMUX_BUILD_ID")

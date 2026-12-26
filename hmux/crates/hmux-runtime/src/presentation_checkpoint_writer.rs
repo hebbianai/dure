@@ -440,6 +440,7 @@ fn run_writer(
     loop {
         match receiver.recv_timeout(wait) {
             Ok(WriterCommand::Final { checkpoint, reply }) => {
+                #[cfg(debug_assertions)]
                 if crate::provider_exit::fault_for_test("worker_unavailable") {
                     // Hold the reply until the timed-out Host detaches and
                     // drops its command sender. Never publish this snapshot.

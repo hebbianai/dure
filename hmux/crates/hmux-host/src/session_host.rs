@@ -1253,7 +1253,6 @@ mod tests {
         );
     }
 
-    #[cfg(target_os = "linux")]
     #[test]
     fn provider_exit_does_not_wait_for_a_stalled_history_commit() {
         let mut host = host();

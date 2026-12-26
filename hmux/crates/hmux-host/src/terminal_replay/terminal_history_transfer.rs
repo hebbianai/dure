@@ -463,7 +463,7 @@ impl Drop for ColdHistoryCommitWorker {
     }
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(test)]
 impl super::TerminalReplay {
     pub(crate) fn block_history_commits(&mut self) -> impl FnOnce() + use<> {
         let gate = CommitGate::closed();

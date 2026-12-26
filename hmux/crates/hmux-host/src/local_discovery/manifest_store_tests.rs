@@ -2391,7 +2391,6 @@ fn session_wide_discovery_refuses_a_parallel_runner_generation() {
     );
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn retirement_between_manifest_probe_and_open_is_not_stale_discovery() {
     let temp = TempDir::new().unwrap();

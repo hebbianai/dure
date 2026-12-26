@@ -441,8 +441,8 @@ pub(crate) fn provider_exit_status(
     }
     ProviderExitStatus {
         exit_code,
-        platform_status: status.signal().map(str::to_owned),
-        kind: if terminated || status.signal().is_some() {
+        platform_status: None,
+        kind: if terminated {
             ProviderExitKind::Signaled
         } else if status.success() && output_drained {
             ProviderExitKind::Normal
@@ -603,8 +603,8 @@ mod tests {
 
         let signaled = provider_exit_status(&ExitStatus::with_signal("SIGTERM"), false, true, 123);
         assert_eq!(signaled.created_unix_ms, 123);
-        assert_eq!(signaled.kind, ProviderExitKind::Signaled);
-        assert_eq!(signaled.platform_status.as_deref(), Some("SIGTERM"));
+        assert_eq!(signaled.kind, ProviderExitKind::ProviderError);
+        assert_eq!(signaled.platform_status, None);
     }
 
     #[test]

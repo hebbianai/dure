@@ -89,10 +89,6 @@ pub(crate) enum RuntimeDiagnosticEvent {
     AttachFailed,
     AttachDetached,
     SubscriberBackpressure,
-    #[cfg(all(target_os = "linux", debug_assertions))]
-    ProviderSignal,
-    #[cfg(all(target_os = "linux", debug_assertions))]
-    ProviderReaped,
     ProviderExit,
     ProviderExitDegraded,
     TerminalResizeFailed,
@@ -137,12 +133,6 @@ pub(crate) struct RuntimeDiagnosticFields {
     failure_code: Option<FailureCode>,
     #[serde(skip_serializing_if = "Option::is_none")]
     os_error: Option<i32>,
-    #[cfg(all(target_os = "linux", debug_assertions))]
-    #[serde(skip_serializing_if = "Option::is_none")]
-    process_group: Option<i32>,
-    #[cfg(all(target_os = "linux", debug_assertions))]
-    #[serde(skip_serializing_if = "Option::is_none")]
-    signal: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     failure_stage: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -374,37 +364,6 @@ impl RuntimeDiagnosticFields {
 }
 
 impl RuntimeDiagnostics {
-    #[cfg(all(target_os = "linux", debug_assertions))]
-    pub(crate) fn provider_signal(&self, group: i32, signal: i32, error: Option<&io::Error>) {
-        let name = match signal {
-            libc::SIGSTOP => "SIGSTOP",
-            libc::SIGKILL => "SIGKILL",
-            libc::SIGCONT => "SIGCONT",
-            _ => return,
-        };
-        self.record(
-            RuntimeDiagnosticEvent::ProviderSignal,
-            RuntimeDiagnosticFields {
-                process_group: Some(group),
-                signal: Some(name.to_owned()),
-                os_error: error.and_then(io::Error::raw_os_error),
-                ..RuntimeDiagnosticFields::default()
-            },
-        );
-    }
-
-    #[cfg(all(target_os = "linux", debug_assertions))]
-    pub(crate) fn provider_reaped(&self, status: &portable_pty::ExitStatus) {
-        self.record(
-            RuntimeDiagnosticEvent::ProviderReaped,
-            RuntimeDiagnosticFields {
-                signal: status.signal().map(str::to_owned),
-                exit_code: i32::try_from(status.exit_code()).ok(),
-                ..RuntimeDiagnosticFields::default()
-            },
-        );
-    }
-
     pub(crate) fn provider_exit_degraded(&self, code: &'static str) {
         self.record(
             RuntimeDiagnosticEvent::ProviderExitDegraded,

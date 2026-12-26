@@ -538,7 +538,7 @@ pub(super) fn read_candidate(
             // Retirement archives the tombstone before unlinking the active
             // file. An unlink between the probe and open needs the same proof
             // of retirement as a file already missing at the probe.
-            Err(error) if cfg!(target_os = "linux") && is_missing(&error) => None,
+            Err(error) if is_missing(&error) => None,
             Err(error) => {
                 return Err(stale_or_security(
                     error,
