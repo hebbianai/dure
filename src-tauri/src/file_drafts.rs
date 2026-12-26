@@ -136,9 +136,6 @@ fn private_folder(folder: &Path) -> std::io::Result<()> {
         Err(error) if error.kind() != ErrorKind::AlreadyExists => return Err(error),
         _ => {}
     }
-    if !std::fs::symlink_metadata(folder)?.is_dir() {
-        return Err(std::io::Error::other("file_draft_folder_invalid"));
-    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;

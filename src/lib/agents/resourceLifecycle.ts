@@ -55,8 +55,7 @@ import {
 	normalizePersistedState,
 	type PersistedAppState,
 } from "@/lib/persistence/persistedAppState";
-import { fileDraftKey } from "@/lib/files/fileTarget";
-import { removeFileDraftsUnder } from "@/lib/ipc/fileDrafts";
+import { dropEditsOfRemovedProject, dropEditsOfRemovedSshHost } from "@/lib/files/removedPlaceEdits";
 import { recoverCurrentDurableStoreProjection } from "@/lib/persistence/currentDurableProjectionRecovery";
 import type { GitCheckoutRemovalReceiptV1 } from "@/lib/scm/worktrees/gitCheckoutInstance";
 import { planAgentWorktreeRemoval } from "@/lib/scm/worktrees/worktreeRemoval";
@@ -676,21 +675,6 @@ function projectBatchApplies(
 	});
 }
 
-const projectDraftScope = (project: Project) =>
-	fileDraftKey({
-		source: project.kind,
-		hostId: project.sshHostId,
-		path: project.path,
-	});
-
-/** The unsaved edits kept for what is removed go with it (#4123). The removal
- * is done by then, so a copy that stays is reported, not a failed removal. */
-async function removeUnsavedEdits(scope: string, except?: string[]) {
-	await removeFileDraftsUnder(scope, except).catch((error: unknown) =>
-		console.warn("[files] unsaved copies of a removed place stayed", error),
-	);
-}
-
 export async function executeProjectRemoval(
 	plan: ProjectRemovalPlan,
 ): Promise<ProjectRemovalPlan> {
@@ -723,16 +707,7 @@ export async function executeProjectRemoval(
 	if (!applied) {
 		throw new PaneCommandError("pane_changed", "project removal scope changed");
   }
-	if (plan.project) {
-		// A project inside this one that stays keeps its own.
-		await removeUnsavedEdits(
-			projectDraftScope(plan.project),
-			useStore
-				.getState()
-				.projects.filter((project) => project.id !== plan.projectId)
-				.map(projectDraftScope),
-		);
-	}
+	if (plan.project) await dropEditsOfRemovedProject(plan.project);
 	return plan;
 }
 
@@ -910,10 +885,7 @@ export async function executeSshHostRemoval(
 			applies: (state) => sshHostBatchApplies(plan, targets, state),
 		});
 		if (!applied) {
-			throw new PaneCommandError(
-				"pane_changed",
-				"SSH host removal scope changed",
-			);
+			throw new PaneCommandError("pane_changed", "SSH host removal scope changed");
 		}
 	} catch (error) {
 		// A removal that failed leaves its Host listed: it takes keys again.
@@ -921,8 +893,6 @@ export async function executeSshHostRemoval(
 			await markSshHostRegistered(plan.hostId);
 		throw error;
 	}
-	await removeUnsavedEdits(
-		fileDraftKey({ source: "ssh", hostId: plan.hostId, path: "" }),
-	);
+	await dropEditsOfRemovedSshHost(plan.hostId);
 	return plan;
 }
