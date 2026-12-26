@@ -1,9 +1,11 @@
-import type { ReactNode } from "react";
+import { type ReactNode, useCallback } from "react";
 import { OpenAgentTerminalProvider, OpenAgentWorkProvider } from "@/components/team/TeamAgentNow";
 import { WorkSignInPanel } from "@/components/work/WorkSignInPanel";
+import { OpenWorkAccount } from "@/components/work/useWorkTurnRecovery";
 import { WorkSignInPlace } from "@/components/work/useWorkSignIn";
 import { useWorkSignInBesideSide, type WorkSideDrawn } from "@/components/work/useWorkSignInBesideSide";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
+import { useWorkSideStore } from "@/lib/work/workSideStore";
 
 /** The new Work screen's main area: the conversation, and the agent's work
  * or a sign-in beside it when asked. Clicking an attention mark routes to
@@ -21,15 +23,20 @@ export function WorkConversationArea({
 	children: ReactNode;
 }) {
 	const signIn = useWorkSignInBesideSide(drawn);
+	const { rowKey } = drawn;
+	// About holds the agent's account switch.
+	const openAccount = useCallback(() => useWorkSideStore.getState().openTab(rowKey, "about"), [rowKey]);
 	return (
 		<OpenAgentWorkProvider value={openWork}>
 			<OpenAgentTerminalProvider value={openTerminal}>
-				<WorkSignInPlace.Provider value={signIn.open}>
-					<div className="flex min-h-0 min-w-0 flex-1">
-						{children}
-						<WorkSignInPanel signIn={signIn} behind={drawn.sideOpen} />
-					</div>
-				</WorkSignInPlace.Provider>
+				<OpenWorkAccount.Provider value={openAccount}>
+					<WorkSignInPlace.Provider value={signIn.open}>
+						<div className="flex min-h-0 min-w-0 flex-1">
+							{children}
+							<WorkSignInPanel signIn={signIn} behind={drawn.sideOpen} />
+						</div>
+					</WorkSignInPlace.Provider>
+				</OpenWorkAccount.Provider>
 			</OpenAgentTerminalProvider>
 		</OpenAgentWorkProvider>
 	);

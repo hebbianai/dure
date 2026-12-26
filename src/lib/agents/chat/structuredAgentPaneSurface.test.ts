@@ -21,6 +21,7 @@ const presentation: StructuredAgentPanePresentationV1 = {
 	recovery: {
 		switchAccountTarget: "Work",
 		signIn: "Sign in to Personal on build-box again…",
+		signInDirectory: "claude-personal",
 		answered: true,
 		continuesAtMs: 1_800_000_000_000,
 		held: { reason: "other_organization", account: "Personal" },
@@ -126,6 +127,10 @@ describe("structured Agent pane presentation", () => {
 			{ ...presentation, accountFailure: "x".repeat(4_097) },
 			{ ...presentation, accountFailure: 7 },
 			{ ...presentation, recovery: { ...presentation.recovery, signIn: 1 } },
+			{
+				...presentation,
+				recovery: { ...presentation.recovery, signInDirectory: 1 },
+			},
 			{
 				...presentation,
 				recovery: { ...presentation.recovery, continuesAtMs: -1 },
@@ -324,6 +329,7 @@ describe("structured Agent pane commands", () => {
 			{ kind: "recovery_switch_account" },
 			{ kind: "recovery_move_provider" },
 			{ kind: "sign_in" },
+			{ kind: "signed_in" },
 			{ kind: "resume_runtime_repair" },
 		]) {
 			expect(parseStructuredAgentPaneCommand(command)).toEqual(command);

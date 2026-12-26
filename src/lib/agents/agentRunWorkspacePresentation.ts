@@ -1,3 +1,4 @@
+import { keptByPlace } from "@/lib/agents/agentHostReferences";
 import { defaultWorktreePath } from "@/lib/scm/worktrees/worktreePlan";
 import type { Agent, Project, Provider } from "@/types";
 
@@ -62,7 +63,7 @@ export function snapshotAgentRunPresentationWorktree(
 	);
 	if (
 		!source ||
-		source.projectId !== project.id ||
+		(source.projectId !== project.id && !keptByPlace(source)) ||
 		source.provider !== provider ||
 		source.worktreePath !== worktree.rootPath
 	) {

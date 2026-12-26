@@ -65,6 +65,16 @@ describe("parseDureAgentActivityV1", () => {
 		}
 	});
 
+	it("reads when the request began, and keeps the record without a readable time (#4149)", () => {
+		const since = wire({ attentionSinceUnixMs: 1_700_000_000_000 });
+		expect(parseDureAgentActivityV1(since)).toEqual(since);
+		for (const attentionSinceUnixMs of ["1700000000000", 1.5, null]) {
+			expect(parseDureAgentActivityV1(wire({ attentionSinceUnixMs }))).toEqual(
+				wire(),
+			);
+		}
+	});
+
 	it("reads what a prompt waiting on a person waits on (#3475)", () => {
 		const login = {
 			kind: "login",

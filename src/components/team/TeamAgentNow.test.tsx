@@ -189,16 +189,20 @@ describe("TeamAgentNow", () => {
 		expect(openWork).toHaveBeenNthCalledWith(3, "signedOut");
 	});
 
-	it("stays a non-clickable bar where there is no work to open, and uses danger tone for errors", () => {
+	it("stays a non-clickable bar where there is no work to open", () => {
 		runsHere("input", { state: "blocked", blocked_kind: "question", message: "Which branch?" });
 		shows();
 		expect(showWork()).toBeNull();
 		expect(document.querySelector("[data-slot=team-agent-now] [data-tone=attention]")).toBeTruthy();
-		cleanup();
+	});
+
+	it("says that the turn failed and leads to the agent's work, never the bare word Error (#4284)", () => {
+		const openWork = vi.fn();
 		runsHere("error");
-		shows(undefined, vi.fn());
-		expect(line()).toBe(t("agents.status.error"));
-		expect(showWork()).toBeNull();
+		shows(undefined, openWork);
+		expect(line()).toBe(`${t("agents.chat.lifecycle.turn_failed")}${t("work.conversation.showWork")}`);
+		fireEvent.click(showWork() as HTMLElement);
+		expect(openWork).toHaveBeenCalledWith("error");
 		const errorBar = document.querySelector("[data-slot=team-agent-now] [data-tone=danger]");
 		expect(errorBar).toBeTruthy();
 		expect(errorBar?.className).toContain("border-status-error");

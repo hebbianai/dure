@@ -36,12 +36,15 @@ export function agentSignIn(
 			},
 		}),
 	});
-	return action && {
+	if (!action) return undefined;
+	const { provider } = agent;
+	const account = logins.current(referenceId);
+	const server = remote?.host?.name ?? backend?.profileId;
+	return {
 		action,
-		label: chatSignInLabel(
-			agent.provider,
-			logins.current(referenceId),
-			remote?.host?.name ?? backend?.profileId,
-		),
+		label: chatSignInLabel(provider, account, server),
+		...(action.kind === "backend" && backend && server && {
+			login: { profileId: backend.profileId, provider, server, account: account?.name ?? action.directory },
+		}),
 	};
 }

@@ -1,6 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
+import { listUnlistedAgent } from "@/lib/agents/unlistedAgentListing";
 import { worktreeDirectoryName } from "@/lib/scm/worktrees/worktreePlan";
+import { agentKey } from "@/lib/work/conversationList";
+import { isFinishedWorkRow } from "@/lib/work/finishedAgents";
+import { readWorkConversationList } from "@/lib/work/workRows";
+import { useStore } from "@/store";
 import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
+import type { Project } from "@/types";
+import type { DureAgentRuntimeProjectionInspectResultV1 } from "./dureAgentRuntime";
 import { readAgentRun, readRunLaunch } from "./dureRunLaunch";
 
 const answer = vi.hoisted(() => ({ receipt: undefined as unknown, runs: [] as unknown[] }));
@@ -81,6 +89,18 @@ function receipt(interactionProfile: "native_cli" | "structured_protocol") {
 	};
 }
 
+/** The start of an agent in the provider's cloud: the backend adopts the
+ * project's own folder and makes no worktree. */
+function cloudReceipt(worktree: { kind: string; environmentId?: string }) {
+	const { checkoutRegistration: _, ...value } = receipt("structured_protocol");
+	const evidence = { stage: "worktree", workspace_id: "workspace-area", disposition: "adopted_existing" };
+	return {
+		...value,
+		plan: { ...value.plan, request: { ...value.plan.request, worktree } },
+		completed: [{ stage: "worktree", attempt: 1, evidence }, value.completed[1]],
+	};
+}
+
 const common = {
 	operationId: "spawn-area",
 	workspaceId: "workspace-area",
@@ -154,6 +174,83 @@ describe("readRunLaunch", () => {
 		await expect(readRunLaunch(authority, "agent-area", "spawn-area")).resolves.toEqual({
 			interactionProfile: "structured_protocol",
 			...common,
+		});
+	});
+
+	it("lets Work show a stopped cloud agent with its provider, in its project, under Finished", async () => {
+		const executionProfile = {
+			kind: "credential_reference" as const,
+			reference_id: "account-work",
+			credential_generation: "generation-1",
+		};
+		const value = cloudReceipt({ kind: "cloud" });
+		(value.plan.request as Record<string, unknown>).executionProfile = executionProfile;
+		(value.completed[1] as { evidence: Record<string, unknown> }).evidence.binding = {
+			schemaVersion: 1,
+			agentId: "agent-area",
+			providerId: "claude",
+			executionProfile,
+			interactionSessionId: "interaction-area",
+			providerConversationRef: null,
+			runtime: { runtimeGeneration: "runtime-gen-1", providerEpoch: "provider-epoch-1" },
+			timelineEpoch: "timeline-epoch-1",
+			bindingRevision: 1,
+			historyComplete: true,
+			createdAtMs: 1_797_000_000_000,
+			updatedAtMs: 1_797_000_000_000,
+		};
+		answer.receipt = value;
+		answer.runs = [{ agentId: "agent-area", operationId: "spawn-area" }];
+		const stopped = {
+			state: "closed",
+			agentId: "agent-area",
+			operationId: "runtime-close-1",
+			stage: "stopped",
+			closedBy: "runtime_stop",
+			providerConversationRef: "conversation-1",
+			source: {
+				selectionRevision: 1,
+				interactionProfile: "structured_protocol",
+				launchSelection: { model: null, effort: null, permissionMode: "skip_permissions" },
+				executionProfile,
+			},
+			backend: authority.backend,
+			backendProfileId: "local",
+			routeAuthority: authority,
+			projectionContext: {
+				schemaVersion: 1,
+				agent: { agentId: "agent-area", providerId: "claude", workspaceId: "workspace-area" },
+				project: { projectId: "project-1", rootPath: "/repo" },
+				workspace: { workspaceId: "workspace-area", projectId: "project-1", rootPath: "/repo" },
+			},
+		} as unknown as DureAgentRuntimeProjectionInspectResultV1;
+		const project = { id: "app-project", name: "repo", path: "/repo", kind: "local", isRepo: true } as Project;
+		const before = useStore.getState();
+		const attention = useAgentAttention.getState();
+		try {
+			useStore.setState({ agents: [], projects: [project] });
+			const work = { profile: "local", current: () => true };
+			expect(await listUnlistedAgent("agent-area", { work }, { inspect: async () => stopped })).toBe(true);
+			expect(useStore.getState().agentActivity["agent-area"]).toBe("exited");
+			useAgentAttention.setState({ displayStates: { "agent-area": "exited" } });
+			const row = readWorkConversationList([]).every.find(({ key }) => key === agentKey("local", "agent-area"));
+			expect(row?.agent?.app).toMatchObject({ provider: "claude", projectId: "app-project", worktreePath: "/repo" });
+			expect(isFinishedWorkRow(row!, { sections: {}, folded: {}, hidden: {}, unread: {} }, {}, new Set())).toBe(true);
+		} finally {
+			useStore.setState(before, true);
+			useAgentAttention.setState(attention, true);
+		}
+	});
+
+	it.each([
+		["the account's own environment", { kind: "cloud" }],
+		["a chosen environment", { kind: "cloud", environmentId: "environment-1" }],
+	])("reads the launch of an agent that runs in the provider's cloud, in %s", async (_label, worktree) => {
+		answer.receipt = cloudReceipt(worktree);
+		await expect(readRunLaunch(authority, "agent-area", "spawn-area")).resolves.toEqual({
+			interactionProfile: "structured_protocol",
+			...common,
+			worktree: { kind: "project_root" },
 		});
 	});
 
