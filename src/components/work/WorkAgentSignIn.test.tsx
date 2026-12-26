@@ -12,6 +12,7 @@ import type { AgentRuntimeRepair } from "@/lib/agents/agentRuntimeRepair";
 import type { AgentChatSessionView } from "@/lib/agents/chat/agentChatSessionView";
 import { hmuxSessionMetadataKey } from "@/lib/hmux/identity/hmuxSessionMetadata";
 import { t } from "@/lib/i18n";
+import { useWorkSideStore } from "@/lib/work/workSideStore";
 import { useStore } from "@/store";
 import { agentFixture, managedAgentFixture, managedBindingFixture } from "@/test/agentFixtures";
 import { chatComposerSessionFixture } from "@/test/chatComposerSessionFixture";
@@ -23,6 +24,7 @@ const calls = vi.hoisted(() => ({
 	end: vi.fn(),
 	signedIn: vi.fn(),
 	space: vi.fn(),
+	toast: vi.fn(),
 	port: undefined as AgentAccountPort | undefined,
 	reveal: vi.fn(),
 	session: vi.fn<() => AgentChatSessionView>(),
@@ -35,6 +37,10 @@ vi.mock("@/lib/ipc/hmux", async (original) => {
 vi.mock("@/lib/agents/nextUpNavigation", async (original) => ({
 	...(await original<typeof import("@/lib/agents/nextUpNavigation")>()),
 	revealAgent: calls.reveal,
+}));
+vi.mock("@/lib/toast", async (original) => ({
+	...(await original<typeof import("@/lib/toast")>()),
+	showErrorToast: calls.toast,
 }));
 vi.mock("@/lib/agents/providerSignIn", () => ({ noteProviderSignedIn: calls.signedIn, openProviderSignIn: calls.space }));
 vi.mock("@/components/agents/useAgentAccountSwitch", () => ({
@@ -73,12 +79,29 @@ const show = (agent: Agent, inWork = true) => {
 	return render(
 		<StrictMode>
 			<TooltipProvider>
-				{inWork ? <WorkConversationArea>{conversation}</WorkConversationArea> : conversation}
+				{inWork ? <WorkConversationArea rowKey="row">{conversation}</WorkConversationArea> : conversation}
 			</TooltipProvider>
 		</StrictMode>,
 	);
 };
 const signInButton = (name = t("agents.chat.recovery.signIn")) => screen.findByRole("button", { name });
+
+function showChatToRepair() {
+	const fixture = chatComposerSessionFixture("claude");
+	calls.session.mockReturnValue({
+		...fixture,
+		draftIdentity: { agentId: "chatty", backendProfileId: "local", interactionSessionId: "interaction-chatty" },
+	});
+	useStore.setState({
+		agentRuntimeRepair: {
+			chatty: {
+				operationId: crypto.randomUUID(), failureKind: "credential_stale", providerCode: "auth",
+				change: "settings", routeAuthority: {},
+			} as unknown as AgentRuntimeRepair,
+		},
+	});
+	show(chatty);
+}
 
 beforeEach(() => {
 	useStore.setState({
@@ -98,6 +121,7 @@ afterEach(() => {
 	cleanup();
 	useStore.setState({ projects: [], agents: [], accounts: [], hmuxSessionMetadata: {}, agentRuntimeRepair: {} });
 	useAgentAttention.setState(useAgentAttention.getInitialState(), true);
+	useWorkSideStore.setState({ byRow: new Map() });
 	vi.resetAllMocks();
 });
 
@@ -129,20 +153,7 @@ it("leaves the sign-in to the agent's pane where Work has no place for it or can
 });
 
 it("offers a Chat agent's sign-in in Work, and Resume once it has started", async () => {
-	const fixture = chatComposerSessionFixture("claude");
-	calls.session.mockReturnValue({
-		...fixture,
-		draftIdentity: { agentId: "chatty", backendProfileId: "local", interactionSessionId: "interaction-chatty" },
-	});
-	useStore.setState({
-		agentRuntimeRepair: {
-			chatty: {
-				operationId: "op-1", failureKind: "credential_stale", providerCode: "auth",
-				change: "settings", routeAuthority: {},
-			} as unknown as AgentRuntimeRepair,
-		},
-	});
-	show(chatty);
+	showChatToRepair();
 	fireEvent.click(await signInButton(t("agents.chat.recovery.signInTo", { account: "Team" })));
 	expect((await screen.findByText("login-1")).closest("aside")).not.toBeNull();
 	await waitFor(() => expect(screen.getByRole("button", { name: t("agents.chat.resumeSession") })).toBeTruthy());
@@ -151,7 +162,7 @@ it("offers a Chat agent's sign-in in Work, and Resume once it has started", asyn
 
 it("signs in the account a failed switch was moving to beside the conversation", async () => {
 	const [team] = useStore.getState().accounts;
-	render(<WorkConversationArea><section><WorkAccount agent={ended} /></section></WorkConversationArea>);
+	render(<WorkConversationArea rowKey="row"><section><WorkAccount agent={ended} /></section></WorkConversationArea>);
 	act(() => calls.port?.signIn?.(team!));
 	expect((await screen.findByText("login-1")).closest("aside")).not.toBeNull();
 	expect(JSON.stringify(calls.local.mock.calls)).toContain("/accounts/claude-team");
@@ -160,4 +171,52 @@ it("signs in the account a failed switch was moving to beside the conversation",
 	expect(calls.signedIn).toHaveBeenCalledExactlyOnceWith("claude", team);
 	expect(screen.queryByText("login-1")).toBeNull();
 	expect(calls.space).not.toHaveBeenCalled();
+});
+
+it("shows the sign-in in the side panel's place, and the panel again once it ends", async () => {
+	const side = () => useWorkSideStore.getState().byRow.get("row");
+	const aside = () => screen.getByText("login-1").closest("aside");
+	act(() => useWorkSideStore.getState().openTab("row", "about"));
+	const { rerender } = render(<WorkConversationArea rowKey="row"><WorkAccount agent={ended} /></WorkConversationArea>);
+	const [team] = useStore.getState().accounts;
+	const signIn = () => act(() => calls.port?.signIn?.(team!));
+	signIn();
+	await screen.findByText("login-1");
+	expect(side()?.open).toBe(false);
+	// What asked for it goes away with the panel; the sign-in goes on.
+	rerender(<WorkConversationArea rowKey="row"><WorkAccount agent={ended} /></WorkConversationArea>);
+	act(() => useWorkSideStore.getState().openTab("row", "work"));
+	expect(aside()?.classList.contains("hidden")).toBe(true);
+	signIn();
+	expect(aside()?.classList.contains("hidden")).toBe(false);
+	expect(calls.local).toHaveBeenCalledOnce();
+	act(() => calls.exit(0));
+	expect(side()).toEqual({ open: true, tab: "work" });
+	expect(calls.end).toHaveBeenCalledOnce();
+});
+
+it("ends a sign-in for another login's, and one that is still asked for goes on", async () => {
+	const [team] = useStore.getState().accounts;
+	const spare = { ...team!, id: "acc-spare", name: "Spare", dir: "/accounts/claude-spare" };
+	const { rerender } = render(<WorkConversationArea rowKey="row"><WorkAccount agent={ended} /></WorkConversationArea>);
+	act(() => calls.port?.signIn?.(team!));
+	await screen.findByText("login-1");
+	const { port } = calls;
+	rerender(<WorkConversationArea rowKey="row">{null}</WorkConversationArea>);
+	expect(screen.getByText("login-1")).toBeTruthy();
+	calls.local.mockResolvedValue({ ...shell, created: { sessionId: "login-2", workspaceId: "ws-login" } });
+	act(() => port?.signIn?.(spare));
+	expect(await screen.findByText("login-2")).toBeTruthy();
+	expect(calls.end).toHaveBeenCalledExactlyOnceWith("login-1", "ws-login");
+	act(() => calls.exit(0));
+	expect(calls.signedIn).toHaveBeenCalledExactlyOnceWith("claude", spare);
+});
+
+it("still offers a Chat agent's sign-in when its terminal did not open", async () => {
+	calls.local.mockRejectedValue(new Error("no shell"));
+	showChatToRepair();
+	const name = t("agents.chat.recovery.signInTo", { account: "Team" });
+	fireEvent.click(await signInButton(name));
+	await waitFor(() => expect(calls.toast).toHaveBeenCalledOnce());
+	expect(screen.getByRole("button", { name })).toBeTruthy();
 });

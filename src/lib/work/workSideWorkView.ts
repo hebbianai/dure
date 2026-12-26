@@ -146,8 +146,8 @@ export function isWorkAttentionState(display: AgentDisplayState): boolean {
 /** Where clicking an agent's attention mark (approval, input, sign-in) in Work
  * opens so the person can always act on it — never a read-only view. */
 export type WorkAttentionRoute =
-	/** Work can answer this request with its interactive card (`answeredInWork`,
-	 * `#3091` / `#3085`): open the side panel's Work tab with that card and its
+	/** Work can answer this request with its interactive card
+	 * (`#3091` / `#3085`): open the side panel's Work tab with that card and its
 	 * action buttons pinned at the top. */
 	| { readonly kind: "work_card" }
 	/** Work cannot answer this request with a card (terminal-only approval,

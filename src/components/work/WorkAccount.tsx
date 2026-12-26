@@ -1,9 +1,8 @@
-import { useMemo, useRef, useState } from "react";
+import { useContext, useMemo, useState } from "react";
 import { AgentCredentialSwitcher } from "@/components/agents/AgentCredentialSwitcher";
 import { useAgentAccountSwitch } from "@/components/agents/useAgentAccountSwitch";
 import { useAgentAccountName } from "@/components/agents/useAgentRowFacts";
-import { useWorkSignIn } from "@/components/work/useWorkSignIn";
-import { WorkSignInPanel } from "@/components/work/WorkSignInPanel";
+import { WorkSignInPlace } from "@/components/work/useWorkSignIn";
 import { agentManagerBackendProfileId } from "@/lib/agents/agentBackendProfile";
 import { agentCredentialPort } from "@/lib/agents/agentCredentialPort";
 import { providerLoginCmd } from "@/lib/agents/providers";
@@ -41,17 +40,16 @@ function AccountSwitch({ agent, suggestion }: WorkAccountProps) {
 	const moves = useMemo(() => agentCredentialPort(agent.id, profile), [agent.id, profile]);
 	// The account a failed switch was moving to signs in beside the
 	// conversation, not in a Space (#4173).
-	const signIn = useWorkSignIn();
-	const signingIn = useRef<AccountProfile>(undefined);
+	const openSignIn = useContext(WorkSignInPlace);
 	const port = {
 		...moves,
-		signIn: (account: AccountProfile) => {
-			signingIn.current = account;
-			void signIn.open({
+		...(openSignIn && {
+			signIn: (account: AccountProfile) => void openSignIn({
 				action: { kind: "command", command: providerLoginCmd(agent.provider, account) },
 				label: t("common.loginWithName", { name: account.name }),
-			});
-		},
+				onSignedIn: () => noteProviderSignedIn(agent.provider, account),
+			}),
+		}),
 	};
 	const account = useAgentAccountSwitch({
 		agent,
@@ -69,13 +67,6 @@ function AccountSwitch({ agent, suggestion }: WorkAccountProps) {
 				<AgentCredentialSwitcher {...account.switcher} variant="value" suggestion={suggestion} />
 			)}
 			{account.dialog}
-			<WorkSignInPanel
-				signIn={signIn}
-				onSignedIn={() => {
-					noteProviderSignedIn(agent.provider, signingIn.current);
-					signIn.close();
-				}}
-			/>
 		</>
 	);
 }

@@ -113,7 +113,7 @@ export function WorkDirectConversation({
 	if (!row) return reading ? <WorkConversationWait /> : <PaneEmptyState title={t("work.list.empty")} />;
 	const agent = row.agent;
 	if (row.child) return (
-		<WorkConversationArea>
+		<WorkConversationArea rowKey={row.key}>
 			<section className="flex min-w-0 flex-1 flex-col overflow-y-auto">
 				<div className="m-auto w-full max-w-lg py-4"><WorkFailedStart row={row} name={name} line={null} /></div>
 			</section>
@@ -286,7 +286,7 @@ function ConversationArea({ row, name }: { row: WorkRow; name: string }) {
 		[agent, openFilePreview, row.key],
 	);
 	return (
-		<WorkConversationArea openWork={openAttention} openTerminal={openOwnTerminal}>
+		<WorkConversationArea rowKey={row.key} openWork={openAttention} openTerminal={openOwnTerminal}>
 			{agent && <WorkConversationFollow key={agent.id} agent={agent} />}
 			<section
 				data-work-agent={agent?.id}
@@ -438,7 +438,7 @@ function AgentWork({
 		? () => void openAgentSessionWindow(agent.id, name, paneOwnerId)
 		: undefined;
 	return (
-		<WorkConversationArea>
+		<WorkConversationArea rowKey={row.key}>
 			<WorkConversationFollow key={agent.id} agent={agent} />
 			<section
 				ref={sectionRef}

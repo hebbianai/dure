@@ -26,8 +26,8 @@ export interface EndedSessionSurface {
 	readonly paneId?: string;
 	/** Shows the Agent the conversation goes on in. */
 	readonly showAgent: (agentId: string) => void;
-	/** Signing in runs in a terminal of the Agent's pane, which says the same
-	 * and has the account choice beside it. Absent when there is none. */
+	/** Signs the Agent's account in where the surface shows it. Absent when it
+	 * has no place for that. */
 	readonly signIn?: () => void;
 	readonly close: () => void;
 }

@@ -9,18 +9,17 @@ import { useWorkSideStore } from "@/lib/work/workSideStore";
 import type { Agent } from "@/types";
 
 /** The way on from an ended Agent in Work. The view shows the composer by
- * itself once it runs. Its sign-in runs beside the conversation
- * (`WorkSignInPanel` shows `signIn`), or in its pane where Work can't. */
+ * itself once it runs. Its sign-in runs beside the conversation, or in its
+ * pane where Work can't. */
 export function useWorkEndedRecovery(agent: Agent, paneId: string | undefined) {
 	const select = useWorkConversationStore((state) => state.select);
 	const closeSide = useWorkSideStore((state) => state.close);
 	const profile = agentManagerBackendProfileId(agent) ?? LOCAL_BACKEND_PROFILE;
 	const signIn = useWorkAgentSignIn(agent);
-	const ended = useEndedSessionRecovery(agent, {
+	return useEndedSessionRecovery(agent, {
 		...(paneId ? { paneId } : {}),
 		showAgent: (nextId) => select(agentKey(profile, nextId)),
-		signIn: () => void (signIn ? signIn.start() : revealAgent(agent.id)),
+		signIn: () => void (signIn ? signIn.open() : revealAgent(agent.id)),
 		close: () => closeSide(agentKey(profile, agent.id)),
 	});
-	return { ...ended, signIn };
 }

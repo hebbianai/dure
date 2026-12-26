@@ -1,36 +1,36 @@
-import { createContext, type ReactNode, type RefObject, useRef } from "react";
+import type { ReactNode } from "react";
 import { OpenAgentTerminalProvider, OpenAgentWorkProvider } from "@/components/team/TeamAgentNow";
+import { WorkSignInPanel } from "@/components/work/WorkSignInPanel";
+import { WorkSignInPlace } from "@/components/work/useWorkSignIn";
+import { useWorkSignInBesideSide } from "@/components/work/useWorkSignInBesideSide";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 
-/** Where a sign-in's terminal goes: beside the conversation, of an agent or of
- * a start that failed. An agent's side panel is out of sight meanwhile and
- * stays as it is, since what asked for the sign-in may stand in it. */
-export const WorkSignInSide = createContext<RefObject<HTMLDivElement | null> | null>(null);
-
 /** The new Work screen's main area: the conversation, and the agent's work
- * beside it when asked. Clicking an attention mark routes to where the person
- * can answer it — the interactive card at the top of the side panel or the
- * live terminal view in place (#2967, #2651). */
+ * or a sign-in beside it when asked. Clicking an attention mark routes to
+ * where the person can answer it — the interactive card at the top of the side
+ * panel or the live terminal view in place (#2967, #2651). */
 export function WorkConversationArea({
+	rowKey,
 	openWork,
 	openTerminal,
 	children,
 }: {
+	rowKey: string;
 	openWork?: (display: AgentDisplayState) => void;
 	/** Shows the agent's own terminal, which a message that waits offers. */
 	openTerminal?: () => void;
 	children: ReactNode;
 }) {
-	const side = useRef<HTMLDivElement>(null);
+	const { signIn, behind } = useWorkSignInBesideSide(rowKey);
 	return (
 		<OpenAgentWorkProvider value={openWork}>
 			<OpenAgentTerminalProvider value={openTerminal}>
-				<WorkSignInSide.Provider value={side}>
-					<div className="flex min-h-0 min-w-0 flex-1 [&:has([data-slot=work-sign-in])>[data-slot=work-side]]:hidden">
+				<WorkSignInPlace.Provider value={signIn.open}>
+					<div className="flex min-h-0 min-w-0 flex-1">
 						{children}
-						<div className="contents" ref={side} />
+						<WorkSignInPanel signIn={signIn} behind={behind} />
 					</div>
-				</WorkSignInSide.Provider>
+				</WorkSignInPlace.Provider>
 			</OpenAgentTerminalProvider>
 		</OpenAgentWorkProvider>
 	);
