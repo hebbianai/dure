@@ -8,12 +8,24 @@ pub(crate) mod statement;
 use std::cell::RefCell;
 
 use dure_team::home::{Held, HomeChange, InboxRef, MAX_HELD, Origin, Turn};
-use dure_team::id::{AgentRef, ResourceId};
+use dure_team::id::{AgentRef, ClientId, HomeId, PrincipalId, ResourceId};
 use rusqlite::{Connection, Row, params};
 
 use self::statement as sql;
 use crate::error::StoreError;
 use crate::row::{bound, decoded, json, token};
+
+/// Identities only, for matching a personal DM to its Run and automatic replies.
+pub struct StartMessage {
+    pub conversation: ResourceId,
+    pub start: ClientId,
+    pub agent: AgentRef,
+    pub principal: PrincipalId,
+    pub last_seq: u64,
+    pub seq: u64,
+    pub client_id: ClientId,
+    pub question: bool,
+}
 
 /// What the home rules read of their own records, in the request's
 /// transaction. A lookup that fails reads as nothing and fails the request
@@ -41,6 +53,25 @@ impl<'a> HomeRecords<'a> {
             self.failed.borrow_mut().get_or_insert(error);
             otherwise
         })
+    }
+
+    /// The messages of direct conversations with no personal writing
+    /// beyond their initial Run note. Read once per hosting.
+    pub fn start_messages(&self, person: &PrincipalId, home: &HomeId) -> Vec<StartMessage> {
+        let found =
+            sql::START_MESSAGES.many(self.connection, [person.as_str(), home.as_str()], |row| {
+                Ok(StartMessage {
+                    conversation: token(row, "conversation")?,
+                    start: token(row, "start")?,
+                    agent: token(row, "agent")?,
+                    principal: token(row, "principal")?,
+                    last_seq: crate::row::number(row, "last_seq")?,
+                    seq: crate::row::number(row, "seq")?,
+                    client_id: token(row, "client_id")?,
+                    question: row.get("question")?,
+                })
+            });
+        self.found(found, Vec::new())
     }
 
     /// Where the agent is between turns. One never recorded is idle, last

@@ -110,13 +110,19 @@ pub(super) async fn serve(
             let request: QueryRequest = parse(body)?;
             let (opened, home) = opened(state, given).await?;
             let who = who(state, request.agent.as_ref()).await?;
+            let personal = matches!(who, Who::Person { .. });
             let mut asked = match opened.ask(&home, who, request.query).await {
                 Ok(asked) => asked,
                 Err(error) => return Err(personal_error(error)),
             };
             if let Decided::Done(Answer::Recent(page)) = &mut asked {
                 personal_direct::name_parties(state, &opened, page).await?;
-                if request.agent.is_none() {
+            }
+            if personal && let Decided::Done(answer) = &mut asked {
+                opened
+                    .project_orders(state, &home, answer, given.is_some())
+                    .await;
+                if let Answer::Recent(page) = answer {
                     super::personal_delivery::annotate_recent(state, &opened, page).await?;
                 }
             }
@@ -189,7 +195,13 @@ pub(super) async fn serve(
                     asked
                 }
             };
-            query_answer(state, &opened, given, watched.map_err(personal_error)?).await
+            let mut watched = watched.map_err(personal_error)?;
+            if let Decided::Done(answer) = &mut watched {
+                opened
+                    .project_orders(state, &home, answer, given.is_some())
+                    .await;
+            }
+            query_answer(state, &opened, given, watched).await
         }
         AGENTS => {
             let request: AgentsRequest = parse(body)?;

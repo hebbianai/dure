@@ -952,7 +952,48 @@ fn fold(
     })
 }
 
+/// The immutable part of a Run plan needed to identify a start's author.
+/// Skip the runtime, provider defaults and stages when reading many Runs.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunParentage {
+    pub operation_id: OperationIdV1,
+    pub agent_id: AgentIdV1,
+    pub authority: dure_app::AgentSpawnAuthorityV1,
+    pub request: dure_app::AgentSpawnPreviewRequestV1,
+}
+
 impl SqliteDomainStore {
+    /// A missing receipt or one that disagrees with the planned event
+    /// cannot establish who wrote a note. Drive the read from receipts,
+    /// probing only the first event instead of scanning the event journal.
+    pub async fn parented_runs(&self) -> Result<Vec<RunParentage>, DomainStoreErrorV1> {
+        let plans: Vec<String> = sqlx::query_scalar(
+            r#"SELECT json_extract(r.receipt_json, '$.plan')
+               FROM agent_spawn_receipts r
+               WHERE json_valid(r.receipt_json)
+                 AND (json_extract(r.receipt_json, '$.plan.request.parentAgent') IS NOT NULL
+                   OR json_extract(r.receipt_json, '$.plan.request.parentClient') IS NOT NULL)
+                 AND r.operation_id = json_extract(r.receipt_json, '$.plan.operationId')
+                 AND r.idempotency_key = json_extract(r.receipt_json, '$.plan.request.idempotencyKey')
+                 AND EXISTS (
+                     SELECT 1 FROM agent_spawn_events e
+                     WHERE e.operation_id = r.operation_id AND e.sequence = 1
+                       AND e.plan_token = r.plan_token AND e.idempotency_key = r.idempotency_key
+                       AND e.agent_id = json_extract(r.receipt_json, '$.plan.agentId')
+                       AND json_valid(e.body_json)
+                       AND json_extract(e.body_json, '$.plan') = json_extract(r.receipt_json, '$.plan')
+                 )"#,
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|error| map_sqlx("read_parented_runs", error))?;
+        Ok(plans
+            .iter()
+            .filter_map(|plan| serde_json::from_str(plan).ok())
+            .collect())
+    }
+
     /// When the manager feed opens, scan each Run receipt once for child
     /// IDs. No index covers this filter. An open runtime can outlive any Run
     /// outcome. Before launch, offer a failure for one day, or a held folder

@@ -484,15 +484,44 @@ fn started_by_agent(receipt: &AgentSpawnJournalReceiptV1, source: Source, place:
         )
 }
 
+/// Before #4086 even orders had a personal note. Only the CLI generates
+/// run- plus twelve lowercase hex digits (cli/dure.mjs). Desktop New uses
+/// a UUID and phone New uses press-*. Both can set parentAgent, even with
+/// a bound session. Leave arbitrary retry keys alone.
+pub(crate) fn order_parent(run: &dure_app_sqlite::RunParentage) -> Option<&AgentIdV1> {
+    let request = &run.request;
+    if !start_identity(
+        &run.agent_id,
+        &run.authority.backend_id,
+        &request.idempotency_key,
+    ) {
+        return None;
+    }
+    if let Some(parent) = &request.parent_client {
+        return Some(&parent.agent_id);
+    }
+    let suffix = request.idempotency_key.strip_prefix("run-")?;
+    if suffix.len() != 12
+        || !suffix
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    {
+        return None;
+    }
+    Some(&request.parent_agent.as_ref()?.agent_id)
+}
+
+fn start_identity(agent: &AgentIdV1, backend: &str, key: &str) -> bool {
+    agent.as_str() == format!("agent-{}", nonce(backend, key))
+}
+
 pub(crate) fn is_start(receipt: &AgentSpawnJournalReceiptV1) -> bool {
-    receipt.plan.agent_id.as_str()
-        == format!(
-            "agent-{}",
-            nonce(
-                &receipt.plan.authority.backend_id,
-                &receipt.plan.request.idempotency_key
-            )
-        )
+    let plan = &receipt.plan;
+    start_identity(
+        &plan.agent_id,
+        &plan.authority.backend_id,
+        &plan.request.idempotency_key,
+    )
 }
 
 /// Only keep_start_note assigns the note's client ID to its delivery.
