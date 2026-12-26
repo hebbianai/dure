@@ -85,7 +85,6 @@ impl SqliteDomainStore {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sqlx::Row as _;
 
     #[tokio::test]
     async fn deferred_agents_are_read_from_the_index_of_active_changes() {
