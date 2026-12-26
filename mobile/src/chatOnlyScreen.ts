@@ -32,7 +32,7 @@ import { type TalkAskApp, talkAskCard } from "./talkAsk";
 import { seenPictures } from "./talkFiles";
 import type { QuestionDraft } from "./talkQuestion";
 import { secretPort } from "./secretCards";
-import { createTalkView } from "./talkView";
+import { createTalkView, type TalkController } from "./talkView";
 
 /** The computer's row a chat-only screen opened from. */
 interface SessionChat {
@@ -59,7 +59,7 @@ interface ChatOnlyController {
   /** What its agent asks the person may have changed. */
   asked?(): void;
   /** Whether the agent of its conversation works now. */
-  agentWorks?(works: boolean): void;
+  agentWorks?: TalkController["agentWorks"];
   /** Settles once what it sends went, or didn't. None: nothing is on its way. */
   sent?(): Promise<void> | undefined;
   dispose(): void;
@@ -112,7 +112,7 @@ function talkOf(talk: PersonalTalk, deps: ChatOnlyDeps): ChatOnlyController {
   return {
     ...view,
     listed() {
-      view.agentWorks(!!agentId && deps.agent(agentId, source.id).works === true);
+      view.agentWorks(agentId ? deps.agent(agentId, source.id).works ?? false : false);
       view.listed();
     },
   };
@@ -277,7 +277,7 @@ export function createChatOnlyScreens(deps: ChatOnlyDeps) {
       // A background listing can replace the session while the header stays mounted.
       const current = () => party?.agentId ? deps.agent(party.agentId, source.id) : undefined;
       const agent = current();
-      chat.agentWorks?.(agent?.works === true);
+      chat.agentWorks?.(agent?.works ?? false);
       return renderAgentChatScreen(
         {
           title: party?.name ?? t("talk.agent"),
