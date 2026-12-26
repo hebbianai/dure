@@ -378,14 +378,11 @@ export async function messageStatus({ entryId, backend, environment = process.en
     if (short && code === "client_outbox_request_invalid") {
       throw unread("This host's backend finds a message only by its whole entry ID, as --json prints it. Update Dure on this host.", "dure_send_to_client_unsupported");
     }
-    if (code === "client_outbox_entry_ambiguous") {
-      throw unread("Several of this agent's messages have IDs that begin so. Give more of the entry ID, as --json prints it.", code);
-    }
     if (code === "client_outbox_sender_unknown") {
       throw unread("This backend doesn't know the agent this process runs as, so --status takes the whole entry ID, as --json prints it.", code);
     }
     if (code !== "client_outbox_entry_not_found") throw error;
-    throw unread(`This backend keeps no message with that ID${short ? " from this agent" : ""}. It forgets one at most 7 days after it was delivered or not, so this doesn't say what became of it.`, "client_outbox_entry_not_found");
+    throw unread(`${short ? "No message this agent left, or more than one, has an ID that begins so" : "This backend keeps no message with that ID"}. It forgets one at most 7 days after it was delivered or not, so this doesn't say what became of it.`, "client_outbox_entry_not_found");
   }
   const state = { queued: "waiting", delivered: "delivered" }[status.state] ?? "not_delivered";
   return {

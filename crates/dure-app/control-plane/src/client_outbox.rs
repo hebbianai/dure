@@ -212,15 +212,11 @@ pub(crate) async fn invoke(
                         .client_outbox_messages_beginning(&request.entry_id, &sender.agent_id)
                         .await
                         .map_err(|error| WIRE.store_error(error))?;
-                    match begun.as_slice() {
-                        [entry_id] => entry_id.clone(),
-                        [] => return Err(not_found()),
-                        _ => {
-                            return Err(BackendDispatchError::terminal(
-                                "client_outbox_entry_ambiguous",
-                            ));
-                        }
-                    }
+                    // One that fits several names none, as one that fits none.
+                    let [entry_id] = begun.as_slice() else {
+                        return Err(not_found());
+                    };
+                    entry_id.clone()
                 }
                 _ => request.entry_id,
             };

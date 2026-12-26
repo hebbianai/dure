@@ -347,7 +347,7 @@ describe("dure send --to-client", () => {
     expect(request.mock.calls[1][1].body).toEqual({ schemaVersion: 1, entryId });
     await expect(look({ environment: {} })).rejects.toThrow(/Outside the agent that sent the message/);
     for (const [code, said] of [["client_outbox_request_invalid", /only by its whole entry ID/],
-      ["client_outbox_entry_ambiguous", /Several of this agent's messages/], ["client_outbox_entry_not_found", /from this agent/],
+      ["client_outbox_entry_not_found", /No message this agent left, or more than one,/],
       ["client_outbox_sender_unknown", /doesn't know the agent/]]) {
       await expect(look({ request: vi.fn(async () => { throw remote(code); }) }), code).rejects.toThrow(said);
     }
