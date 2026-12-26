@@ -515,7 +515,7 @@ export async function collectWait(options, {
             : conversation ? "observation_unavailable" : "conversation_unobserved",
           observedAtDurationMs: Math.max(0, Math.round(now() - startedAt)),
         };
-        if (conversation?.state === "stopped") return result("unknown", 2, "wait_response_exited", "The chat connection ended before Dure observed completion. The response outcome is unknown.");
+        if (conversation?.state === "stopped") return result("unknown", 2, "wait_response_exited", "Dure stopped observing the chat before it saw a completed response. The response outcome is unknown.");
         // Between runtimes or after a failed read, look again; the last
         // observation stays and nothing is inferred from the gap.
         if (conversation?.state === "observed") {
@@ -598,11 +598,7 @@ export async function runWaitCommand(args, { resolveContext, hmuxCommand, signal
   }
   const children = report.subject === "children" && Array.isArray(report.observation?.children) ? report.observation.children : [];
   const shown = shortIds(children.map((child) => child.agentId));
-  const childLines = children.map((child) => {
-    const note = child.state === "exited" && child.turnCompletedSequence !== undefined
-      ? " (without an observed completion, the response outcome is unknown)" : "";
-    return `  ${child.name}\t${shown(child.agentId)}\t${child.state}${note}\n`;
-  }).join("");
+  const childLines = children.map((child) => `  ${child.name}\t${shown(child.agentId)}\t${child.state}\n`).join("");
   const nextLine = report.subject === "children" && report.observation?.cursor
     ? `next: ${nextChildrenWait(options, report.observation.cursor)}\n` : "";
   output(options?.json || args.includes("--json") ? `${JSON.stringify(report)}\n`

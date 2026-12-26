@@ -1182,6 +1182,46 @@ describe("AgentChatSurface", () => {
 		expect(notice.querySelector("[data-selectable] code")?.textContent).toBe(reason);
 	});
 
+	it("shows a lost Codex Cloud client without saying the chat ended", () => {
+		const value = session();
+		const page = value.page!;
+		page.binding.providerId = "codex";
+		const reason =
+			"Dure lost contact with this Codex Cloud turn. The agent may still be working in the cloud. Ask again once the cloud thread is idle.";
+		const item = {
+			...page.rows[0].item,
+			turnId: "turn-1",
+			clientMessageId: "prompt-1",
+		};
+		page.rows = [
+			{
+				cursor: page.rows[0].cursor,
+				item: {
+					...item,
+					body: {
+						type: "lifecycle",
+						state: "session_exited",
+						detail: JSON.stringify({ reason }),
+					},
+				},
+			},
+			{
+				cursor: { epoch: "timeline-1", sequence: 2 },
+				item: {
+					...item,
+					itemId: "ready",
+					body: { type: "lifecycle", state: "session_ready", detail: null },
+				},
+			},
+		];
+		page.finalCursor = page.rows[1].cursor;
+		render(<AgentChatSurface session={value} />);
+		expect(screen.getByText(reason)).toBeTruthy();
+		expect(
+			screen.queryByText(t("agents.chat.lifecycle.session_exited")),
+		).toBeNull();
+	});
+
 	it("quiets expected lifecycle rows and humanizes exit payloads", () => {
 		const value = session();
 		if (!value.page) throw new Error("expected a timeline page");

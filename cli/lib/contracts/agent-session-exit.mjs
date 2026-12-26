@@ -1,5 +1,26 @@
 import { PROVIDERS } from "./provider-catalog.mjs";
 
+function exitStatus(detail) {
+  try {
+    return JSON.parse(detail);
+  } catch {
+    return null;
+  }
+}
+
+/** Keep the lifecycle boundary for turn tracking. Other exits can also
+ * name a prompt, so only present the cloud diagnostic as an error. */
+export function presentClientExit({ body, turnId, clientMessageId }) {
+  if (body.type === "lifecycle" && body.state === "session_exited" &&
+      turnId && clientMessageId && typeof body.detail === "string") {
+    const message = exitStatus(body.detail)?.reason;
+    if (typeof message === "string" && message.startsWith("Dure lost contact with this Codex Cloud turn.")) {
+      return { type: "error", code: "cloud_client_lost", message };
+    }
+  }
+  return body;
+}
+
 /** How a provider session ended, as its `session_exited` timeline row
  * recorded it: `exit 143`, `signal SIGKILL`, or the driver's reason (for
  * example `sdk_stream_failed:result_without_turn`). Null for a clean exit,
@@ -7,12 +28,7 @@ import { PROVIDERS } from "./provider-catalog.mjs";
  * read it from here. */
 export function sessionExitReason(detail) {
   if (detail === null || detail === undefined) return null;
-  let status;
-  try {
-    status = JSON.parse(detail);
-  } catch {
-    return detail;
-  }
+  const status = exitStatus(detail);
   if (typeof status !== "object" || status === null) return detail;
   if (status.code === 0 && !status.signal) return null;
   if (typeof status.signal === "string" && status.signal) return `signal ${status.signal}`;

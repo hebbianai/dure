@@ -895,8 +895,8 @@ pub const CODEX_CLOUD_CONTACT_LOST: &str =
 pub const CODEX_CLOUD_ASK_AGAIN: &str = "Ask again once the cloud thread is idle.";
 
 impl AgentTimelineItemDraftV1 {
-    /// Codex Cloud scopes the exec client's exit to its prompt. A provider
-    /// process exit or a close of the binding has no such scope.
+    /// A provider exit can also name a prompt. Only the cloud client's
+    /// diagnostic identifies a loss of contact with that turn.
     pub fn codex_cloud_client_exit(&self, provider: &ProviderIdV1) -> Option<String> {
         if provider.as_str() != "codex"
             || self.turn_id.is_none()
@@ -912,7 +912,10 @@ impl AgentTimelineItemDraftV1 {
             return None;
         };
         let status: Value = serde_json::from_str(detail).ok()?;
-        Some(status["reason"].as_str()?.to_owned())
+        let reason = status["reason"].as_str()?;
+        reason
+            .starts_with(CODEX_CLOUD_CONTACT_LOST)
+            .then(|| reason.to_owned())
     }
 
     pub fn validate(&self) -> Result<(), DomainStoreErrorV1> {

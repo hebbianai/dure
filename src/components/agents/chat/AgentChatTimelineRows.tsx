@@ -73,6 +73,7 @@ import {
 import { messageLang, t } from "@/lib/i18n";
 import { copyTextToClipboard } from "@/lib/platform/clipboardWrite";
 import { waitingPrompts } from "../../../../cli/lib/contracts/agent-prompt-take-up.mjs";
+import { presentClientExit } from "../../../../cli/lib/contracts/agent-session-exit.mjs";
 
 /** Every picture the conversation's bubbles show, in its order, the waiting
  * messages last as they sit (#3114). */
@@ -226,7 +227,7 @@ function TimelineRow({
 	/** A person's message its agent has not taken up yet. */
 	queued?: boolean;
 }) {
-	const { body } = projected.timeline.item;
+	const body = presentClientExit(projected.timeline.item);
 	switch (body.type) {
 		case "message": {
 			if (body.role === "assistant") {

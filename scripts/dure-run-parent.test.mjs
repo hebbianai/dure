@@ -581,11 +581,11 @@ function waitOnAgent(selector, readings, { capabilities = OBSERVES, registry: ag
 }
 
 describe("dure wait <chat agent>", () => {
-  it("ends promptly with an unknown response on a chat client exit", async () => {
+  it("ends promptly without guessing why Dure stopped observing the chat", async () => {
     const { result, observeRun } = waitOnAgent("agent-a", [{ state: "stopped" }]);
     expect(await result).toMatchObject({
       state: "unknown", exitCode: 2, durationMs: 0,
-      error: { code: "wait_response_exited", message: expect.stringContaining("response outcome is unknown") },
+      error: { code: "wait_response_exited", message: "Dure stopped observing the chat before it saw a completed response. The response outcome is unknown." },
     });
     expect(observeRun.mock.calls.length).toBeLessThanOrEqual(2);
   });
@@ -842,7 +842,7 @@ describe("dure wait --children next", () => {
   const finished = (name, sequence) => chat(name, { state: "turn_completed", turnCompletedSequence: sequence });
   const working = (name, sequence) => chat(name, { state: "working", turnCompletedSequence: sequence });
 
-  it.each(["next", "all"])("counts a chat exit once and names the unknown response for %s", async (mode) => {
+  it.each(["next", "all"])("counts a chat exit once and reports only exited for %s", async (mode) => {
     const done = finished("a", "5");
     const first = await waitOnReported("any", [[done, working("b", null)]]).result;
     const after = mode === "next" ? ["--after", first.observation.cursor] : [];
@@ -855,7 +855,8 @@ describe("dure wait --children next", () => {
     });
     expect(code).toBe(0);
     expect(readChildren).toHaveBeenCalledTimes(1);
-    expect(text).toMatch(/b\t.*\texited.*response outcome is unknown/u);
+    expect(text).toMatch(/^  b\t[^\t\n]+\texited$/mu);
+    expect(text).not.toContain("response outcome is unknown");
     const cursor = text.match(/--after (\S+)/u)[1];
     const same = waitOnReported(["next", "--after", cursor], [[done, exit]]);
     expect(await same.result).toMatchObject({ exitCode: 124 });

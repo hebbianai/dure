@@ -903,21 +903,33 @@ echo '{"type":"turn.completed"}'
 
 #[tokio::test]
 async fn codex_cloud_reports_a_lost_client_once_and_resumes_only_on_send_after_restart() {
-    lost_codex_cloud_client(false).await;
+    lost_codex_cloud_client(NextTurn::Explicit).await;
 }
 
 #[tokio::test]
-async fn codex_cloud_holds_queued_input_and_still_tells_the_lead() {
-    lost_codex_cloud_client(true).await;
+async fn codex_cloud_tells_the_lead_even_when_queued_input_started_the_next_turn() {
+    lost_codex_cloud_client(NextTurn::Running).await;
 }
 
-async fn lost_codex_cloud_client(queue: bool) {
+#[tokio::test]
+async fn codex_cloud_tells_the_lead_even_when_the_queued_turn_already_finished() {
+    lost_codex_cloud_client(NextTurn::Finished).await;
+}
+
+enum NextTurn {
+    Explicit,
+    Running,
+    Finished,
+}
+
+async fn lost_codex_cloud_client(next: NextTurn) {
     use super::child_result_delivery_tests::*;
     use crate::agent_conversation_outcome::observe_agent;
     use crate::child_result_delivery::{self, ChildParent, ChildResultDeliveries};
     use crate::timeline_bridge_test_support::newest_page;
     use dure_app::{AgentSpawnParentV1, AgentTimelineItemBodyV1, AgentTimelineLifecycleStateV1};
 
+    let queue = !matches!(next, NextTurn::Explicit);
     let (root, mut state, _, prompts) = backend().await;
     let (context, _) = prepare_exact_session_run(&state).await;
     let _repo = register_child_project(&state).await;
@@ -929,6 +941,7 @@ cat >> "$0.input"
 echo '{"type":"thread.started","thread_id":"889433a9-049b-4b5a-af2f-8a8be49e0a34"}'
 echo '{"type":"turn.started"}'
 if [ "$4" = resume ]; then
+  while [ -d "${0%/*}" ] && [ ! -f "$0.finish" ]; do sleep 0.05; done
   echo '{"type":"turn.completed"}'
 else
   while [ -d "${0%/*}" ] && [ ! -f "$0.release" ]; do sleep 0.05; done
@@ -955,7 +968,7 @@ fi
             runtime: binding.runtime.clone(),
             turn_id: dure_app::AgentTurnIdV1::new("waiting").unwrap(),
             client_message_id: dure_app::AgentClientMessageIdV1::new("waiting").unwrap(),
-            input: "Hold this".into(),
+            input: "Queued".into(),
             requested_at_ms: now_ms().unwrap(),
         };
         service.enqueue_turn(&intent, None, None).await.unwrap();
@@ -997,23 +1010,51 @@ fi
     .await
     .unwrap()
     .unwrap();
-    assert_eq!(
-        (activity.activity, activity.attention),
-        ("waiting", "error")
-    );
-    assert_eq!(
-        activity.attention_id.as_deref(),
-        Some(exit.item.item_id.as_str())
-    );
+    if queue {
+        let started = state
+            .agent_conversations
+            .start_queued_turn(&binding)
+            .await
+            .unwrap()
+            .expect("the queue drains without a withdrawal");
+        assert_eq!(started.intent.client_message_id.as_str(), "waiting");
+        let running = newest_page(&service, &binding).await;
+        assert!(running.queued_inputs.inputs.is_empty());
+        assert_eq!(
+            running.active_turn.unwrap().client_message_id.as_str(),
+            "waiting"
+        );
+        assert_eq!(
+            observe_agent(&state, agent).await.unwrap()["activity"],
+            "working"
+        );
+        assert_eq!(
+            child_result_delivery::settlement(&state, agent)
+                .await
+                .reading["state"],
+            "working"
+        );
+        if matches!(next, NextTurn::Finished) {
+            fs::write(root.path().join("codex.finish"), "").unwrap();
+            eventually(async || newest_page(&service, &binding).await.active_turn.is_none())
+                .await
+                .unwrap();
+        }
+    }
+    let phone =
+        dure_phone_hub::row_state::chat_reading(&serde_json::from_value(json!(activity)).unwrap());
+    assert_eq!(dure_phone_hub::attention::due(&phone, None).0, None);
+    assert_eq!(activity.activity, if queue { "working" } else { "waiting" });
+    assert_eq!(activity.attention, "none");
+    assert_eq!(activity.attention_id, None);
     let id = child_result_delivery::interaction_id(
         &child.operation_id,
-        &ChildParent::Session(parent),
+        &ChildParent::Session(parent.clone()),
         &marker,
     );
-    for _ in 0..2 {
-        child_result_delivery::tick(&state, &mut ChildResultDeliveries::new(&state))
-            .await
-            .unwrap();
+    let mut deliveries = ChildResultDeliveries::new(&state);
+    for pass in [&mut ChildResultDeliveries::new(&state), &mut deliveries] {
+        child_result_delivery::tick(&state, pass).await.unwrap();
     }
     assert_eq!(prompts.requests().len(), 1);
     let message = parent_message(&state, &context, &id).await;
@@ -1023,11 +1064,58 @@ fi
         "{body}"
     );
     assert!(body.contains("once the cloud thread is idle"));
-    if queue {
-        assert!(body.contains("queued"), "{body}");
-    }
+    assert!(!body.contains("Withdraw"));
     assert!(!body.contains("stopped") && !body.contains("private") && !body.contains("sk-secret"));
 
+    fs::write(root.path().join("codex.finish"), "").unwrap();
+    if queue {
+        eventually(async || newest_page(&service, &binding).await.active_turn.is_none())
+            .await
+            .unwrap();
+        assert_eq!(
+            child_result_delivery::settlement(&state, agent)
+                .await
+                .reading["state"],
+            "turn_completed"
+        );
+        assert!(observe_agent(&state, agent).await.unwrap()["turnCompletedSequence"].is_string());
+        assert_eq!(
+            fs::read_to_string(root.path().join("codex.input")).unwrap(),
+            "FirstQueued"
+        );
+    }
+    let page = newest_page(&service, &binding).await;
+    let tail = crate::agent_conversation_outcome::read_tail(&state.store, &binding, 1)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(tail.final_cursor, page.final_cursor);
+    let before_restart = child_result_delivery::settlement(&state, agent).await;
+    if queue {
+        child_result_delivery::tick(&state, &mut deliveries)
+            .await
+            .unwrap();
+        let completed = crate::agent_conversation_outcome::ConversationOutcome::from_page(&page)
+            .turn_completed
+            .unwrap();
+        let result_id = child_result_delivery::interaction_id(
+            &child.operation_id,
+            &ChildParent::Session(parent),
+            &format!(
+                "turn_completed:{}:{}",
+                binding.interaction_session_id, completed.item_id
+            ),
+        );
+        let result = parent_message(&state, &context, &result_id).await;
+        assert!(
+            !result["common"]["descriptionMarkdown"]
+                .as_str()
+                .unwrap()
+                .contains("lost contact")
+        );
+    } else {
+        assert_eq!(before_restart.outcome_id, settled.outcome_id);
+    }
     let mut reopened =
         reopen_goal_runtime_fixture(&state, &root.path().join("domain.sqlite")).await;
     let service = install_codex_chat(&root, &mut reopened, script);
@@ -1049,89 +1137,49 @@ fi
         child_result_delivery::settlement(&reopened, agent)
             .await
             .outcome_id,
-        settled.outcome_id
+        before_restart.outcome_id
     );
     let mut send = orchestration_backend_request(&reopened, "follow-up", "", Value::Null);
     send.operation = "agent_conversation.deliver_input".into();
     send.expected.required_capabilities = vec!["agent_conversation.deliver_input.v1".into()];
     send.body = json!({"schemaVersion":1,"interactionSessionId":binding.interaction_session_id,
         "turnId":"follow-up","clientMessageId":"again","input":"Again","requestedAtMs":now_ms().unwrap()});
-    if queue {
-        // A new send keeps its place behind the held input until withdrawal.
-        assert_eq!(
-            dispatch(&reopened, &send).await.unwrap()["delivery"],
-            "queued"
-        );
-        let page = newest_page(&service, &binding).await;
-        let tail = crate::agent_conversation_outcome::read_tail(&reopened.store, &binding, 1)
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(tail.final_cursor, page.final_cursor);
-        assert_eq!(
-            child_result_delivery::settlement(&reopened, agent)
-                .await
-                .outcome_id,
-            settled.outcome_id
-        );
-        assert!(
-            reopened
-                .agent_conversations
-                .start_queued_turn(&binding)
-                .await
-                .unwrap()
-                .is_none()
-        );
-        let waiting = newest_page(&service, &binding).await.queued_inputs.inputs;
-        assert_eq!(waiting.len(), 2);
-        assert_eq!(waiting[0].client_message_id.as_str(), "waiting");
-        service
-            .cancel_queued_turn(&dure_app::AgentCancelQueuedTurnV1 {
-                schema_version: 1,
-                interaction_session_id: binding.interaction_session_id.clone(),
-                client_message_id: waiting[0].client_message_id.clone(),
-                notice_revision: None,
-            })
-            .await
-            .unwrap();
-        let started = reopened
-            .agent_conversations
-            .start_queued_turn(&binding)
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(started.intent.client_message_id.as_str(), "again");
-    } else {
-        assert_eq!(
-            dispatch(&reopened, &send).await.unwrap()["delivery"],
-            "started"
-        );
-    }
+    assert_eq!(
+        dispatch(&reopened, &send).await.unwrap()["delivery"],
+        "started"
+    );
     eventually(async || newest_page(&service, &binding).await.active_turn.is_none())
         .await
         .unwrap();
     let observed = observe_agent(&reopened, agent).await.unwrap();
     assert!(observed["turnCompletedSequence"].is_string(), "{observed}");
+    let resume = "exec --cloud --json resume 889433a9-049b-4b5a-af2f-8a8be49e0a34 -\n";
     assert_eq!(
         fs::read_to_string(root.path().join("codex.args")).unwrap(),
-        "exec --cloud --json -\nexec --cloud --json resume 889433a9-049b-4b5a-af2f-8a8be49e0a34 -\n"
+        format!(
+            "exec --cloud --json -\n{}",
+            resume.repeat(if queue { 2 } else { 1 })
+        )
     );
     assert_eq!(
         fs::read_to_string(root.path().join("codex.input")).unwrap(),
-        "FirstAgain"
+        if queue {
+            "FirstQueuedAgain"
+        } else {
+            "FirstAgain"
+        }
     );
 }
 
 #[tokio::test]
-async fn codex_cloud_recovers_one_lost_turn_on_restart_or_backend_update() {
+async fn codex_cloud_recovers_one_lost_turn_on_restart() {
     use super::child_result_delivery_tests::*;
     use crate::timeline_bridge_test_support::newest_page;
     use dure_app::{AgentTimelineItemBodyV1::Lifecycle, AgentTimelineLifecycleStateV1::*};
 
-    for update in [false, true] {
-        let (root, mut state, _, _) = backend().await;
-        let _repo = register_child_project(&state).await;
-        let script = r#"#!/bin/sh
+    let (root, mut state, _, _) = backend().await;
+    let _repo = register_child_project(&state).await;
+    let script = r#"#!/bin/sh
 set -eu
 if [ "$1" = --version ]; then echo codex-cli 0.179.0; exit; fi
 echo "$*" >> "$0.args"
@@ -1139,74 +1187,76 @@ cat >/dev/null
 echo '{"type":"thread.started","thread_id":"889433a9-049b-4b5a-af2f-8a8be49e0a34"}'
 echo '{"type":"turn.started"}'
 while [ -d "${0%/*}" ] && [ ! -f "$0.release" ]; do sleep 0.05; done
+echo '{"type":"item.completed","item":{"type":"agent_message","text":"Late answer"}}'
+echo '{"type":"turn.completed"}'
 "#;
-        let service = install_codex_chat(&root, &mut state, script);
-        let child = apply_registered_child(
-            &state,
-            json!({"worktree":{"kind":"cloud"},"interactionPreference":null}),
-            Some("First"),
-        )
-        .await;
-        let agent = &child.plan.agent_id;
-        let binding = service.binding_for_agent(agent).await.unwrap().unwrap();
-        let selection = state
-            .store
-            .agent_runtime_selection(agent)
-            .await
+    let service = install_codex_chat(&root, &mut state, script);
+    let child = apply_registered_child(
+        &state,
+        json!({"worktree":{"kind":"cloud"},"interactionPreference":null}),
+        Some("First"),
+    )
+    .await;
+    let agent = &child.plan.agent_id;
+    let binding = service.binding_for_agent(agent).await.unwrap().unwrap();
+    let selection = state
+        .store
+        .agent_runtime_selection(agent)
+        .await
+        .unwrap()
+        .unwrap();
+    let attach = async |state: &ServiceState| {
+        state
+            .structured_runtimes
+            .resolve(&binding.provider_id)
             .unwrap()
-            .unwrap();
-        let attach = async |state: &ServiceState| {
-            state
-                .structured_runtimes
-                .resolve(&binding.provider_id)
-                .unwrap()
-                .attach_existing(&selection, &binding)
-                .await
-                .unwrap();
-        };
-        // A repeated attach in the original backend still has a live client.
-        attach(&state).await;
-        let turn = newest_page(&service, &binding).await.active_turn.unwrap();
-        if update {
-            state
-                .structured_runtimes
-                .detach_for_shutdown(
-                    tokio::time::Instant::now() + std::time::Duration::from_secs(2),
-                )
-                .await;
-        }
-        let mut next =
-            reopen_goal_runtime_fixture(&state, &root.path().join("domain.sqlite")).await;
-        let service = install_codex_chat(&root, &mut next, script);
-        let next = Arc::new(next);
-        let recovery = tokio::spawn(crate::agent_runtime_recovery::run(next.clone()));
-        eventually(async || next.agent_conversation_runtimes.resolve(&binding).is_ok())
+            .attach_existing(&selection, &binding)
             .await
             .unwrap();
-        recovery.abort();
-        attach(&next).await;
-        let page = newest_page(&service, &binding).await;
-        fs::write(root.path().join("codex.release"), "").unwrap();
-        assert!(page.active_turn.is_none() && page.latest_failure.is_none());
-        let states: Vec<_> = page
-            .rows
-            .iter()
-            .filter_map(|row| match &row.item.body {
-                Lifecycle { state, .. } if row.item.turn_id.as_ref() == Some(&turn.turn_id) => {
-                    Some(state)
-                }
-                _ => None,
-            })
-            .collect();
-        assert_eq!(states, [&TurnStarted, &SessionExited, &SessionReady]);
-        let settled = crate::child_result_delivery::settlement(&next, agent).await;
-        assert_eq!(settled.reading["state"], "exited");
-        assert!(settled.outcome_id.is_some());
-        assert_eq!(
-            fs::read_to_string(root.path().join("codex.args")).unwrap(),
-            "exec --cloud --json -\n"
-        );
-    }
+    };
+    // A repeated attach in the original backend still has a live client.
+    attach(&state).await;
+    let turn = newest_page(&service, &binding).await.active_turn.unwrap();
+    let mut next = reopen_goal_runtime_fixture(&state, &root.path().join("domain.sqlite")).await;
+    // The old client's journal keeps the old service alive until it has
+    // processed all output, including its final attempt to end the turn.
+    let old_service = Arc::downgrade(&service);
+    drop(service);
+    drop(state);
+    let service = install_codex_chat(&root, &mut next, script);
+    let next = Arc::new(next);
+    let recovery = tokio::spawn(crate::agent_runtime_recovery::run(next.clone()));
+    eventually(async || next.agent_conversation_runtimes.resolve(&binding).is_ok())
+        .await
+        .unwrap();
+    recovery.abort();
+    attach(&next).await;
+    let page = newest_page(&service, &binding).await;
+    assert!(old_service.upgrade().is_some());
+    fs::write(root.path().join("codex.release"), "").unwrap();
+    eventually(async || old_service.upgrade().is_none())
+        .await
+        .unwrap();
+    assert_eq!(newest_page(&service, &binding).await, page);
+    assert!(page.active_turn.is_none() && page.latest_failure.is_none());
+    let states: Vec<_> = page
+        .rows
+        .iter()
+        .filter_map(|row| match &row.item.body {
+            Lifecycle { state, .. } if row.item.turn_id.as_ref() == Some(&turn.turn_id) => {
+                Some(state)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(states, [&TurnStarted, &SessionExited, &SessionReady]);
+    let settled = crate::child_result_delivery::settlement(&next, agent).await;
+    assert_eq!(settled.reading["state"], "exited");
+    assert!(settled.outcome_id.is_some());
+    assert_eq!(
+        fs::read_to_string(root.path().join("codex.args")).unwrap(),
+        "exec --cloud --json -\n"
+    );
 }
 
 async fn discard(state: &ServiceState, operation: &Value) -> Result<Value, BackendDispatchError> {

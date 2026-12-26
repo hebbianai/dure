@@ -74,8 +74,8 @@ use crate::agent_conversation::{
     AgentConversationNotificationKindV1, AgentConversationNotificationV1,
 };
 use crate::agent_conversation_outcome::{
-    ConversationAttention, ConversationOutcome, OUTCOME_TAIL_ROWS, completed_turn_behind,
-    latest_turn_completed, read_tail,
+    ConversationAttention, ConversationOutcome, OUTCOME_TAIL_ROWS, client_exit_before_queued_turn,
+    completed_turn_behind, latest_turn_completed, read_tail,
 };
 use crate::agent_final_response::{
     AgentInterface, AnswerSource, chat_answer, cut, inspect_terminal, terminal_source,
@@ -707,10 +707,18 @@ struct ObservedOutcome {
 }
 
 impl ObservedOutcome {
-    fn client_exit(&self) -> Option<&str> {
-        self.diagnostic
-            .as_deref()
-            .filter(|_| self.outcome == ChildOutcomeV1::SessionEnded)
+    fn lost_client(
+        session: &AgentInteractionSessionIdV1,
+        (id, reason): &(dure_app::AgentTimelineItemIdV1, String),
+    ) -> Self {
+        Self {
+            outcome: ChildOutcomeV1::SessionEnded,
+            interface: AgentInterface::Chat,
+            marker: format!("exited:{session}:{id}"),
+            result: None,
+            diagnostic: Some(reason.clone()),
+            wait: None,
+        }
     }
 }
 
@@ -874,7 +882,7 @@ async fn deliver_outcome(
         }
     };
     let final_response = answer.await;
-    let (title, mut markdown) = match (&observed.wait, observed.client_exit()) {
+    let (title, mut markdown) = match (&observed.wait, &observed.diagnostic) {
         (Some(wait), _) if wait.waits_for != WaitsFor::Login => {
             resume_wait_message(&child.name, &child.agent_id, operation_id, wait)
         }
@@ -885,7 +893,7 @@ async fn deliver_outcome(
             &wait.reason_code,
             wait.check,
         ),
-        (None, Some(reason)) => (
+        (None, Some(reason)) if observed.outcome == ChildOutcomeV1::SessionEnded => (
             format!("Dure lost contact with {} on Codex Cloud", child.name),
             format!(
                 "Your child Run **{name}**\n\n{reason}\n\nRead the conversation with `dure read {name}`.\nAgent `{}` · Run `{operation_id}`.\n",
@@ -893,7 +901,7 @@ async fn deliver_outcome(
                 name = child.name,
             ),
         ),
-        (None, None) => result_message(
+        (None, _) => result_message(
             &child.name,
             &child.agent_id,
             operation_id,
@@ -1181,12 +1189,28 @@ async fn observe_chat_child(
         return Ok(reading.observation.clone());
     }
     // A turn its parent doesn't hear of needs no word on background work.
-    let Some(ChatReading { outcome, held, .. }) =
-        read_running_chat(state, binding, turns_reported).await?
+    let Some(ChatReading {
+        page,
+        outcome,
+        held,
+        ..
+    }) = read_running_chat(state, binding, turns_reported).await?
     else {
         // It moved to another runtime or can't be told yet; observe it later.
         return Ok(Observation::Unknown);
     };
+    // Dispatch can beat this pass, even finishing the next turn. Deliver
+    // the lost client's own marker first. Leave the reading uncached so
+    // the next pass can report the new result once the lead heard it.
+    if outcome.as_ref().is_none_or(|current| {
+        current.wait.is_none() && child.delivered.as_ref() != Some(&current.marker)
+    }) && let Some(exit) = client_exit_before_queued_turn(&page)
+    {
+        let lost = ObservedOutcome::lost_client(&binding.interaction_session_id, &exit);
+        if child.delivered.as_ref() != Some(&lost.marker) || child.waiting_in.is_some() {
+            return Ok(Observation::Outcome(lost));
+        }
+    }
     let observation = outcome.map_or(Observation::Working, Observation::Outcome);
     child.conversation = (!held).then(|| ConversationReading {
         interaction_session_id: binding.interaction_session_id.clone(),
@@ -1402,8 +1426,9 @@ async fn read_settlement(
 /// an active goal reports nothing. Input that waits on a person after a
 /// refusal outranks an exit before it, such as the failed restart a failed
 /// relaunch's park records: what the child needs is that person, and sending
-/// more won't run. An exit outranks a login's wait. A Chat a backend start
-/// left ended reports what it did before, which its parent may have heard.
+/// more won't run. Only a provider exit outranks a login's wait. A Chat a
+/// backend start left ended reports what it did before, which its parent
+/// may have heard.
 fn chat_outcome(
     interaction_session_id: &AgentInteractionSessionIdV1,
     reading: &ConversationOutcome,
@@ -1411,19 +1436,17 @@ fn chat_outcome(
     let attention = (reading.activity.attention, &reading.attention_id);
     let wait = reading.activity.person_wait.as_ref();
     let resume_wait = wait.is_some_and(|wait| wait.waits_for != WaitsFor::Login);
-    let exit = reading
-        .exit_to_report()
-        .filter(|_| !resume_wait)
-        .or_else(|| reading.client_exit.as_ref().map(|(id, _)| id));
+    if wait.is_none()
+        && let Some(exit) = &reading.client_exit
+    {
+        return Some(ObservedOutcome::lost_client(interaction_session_id, exit));
+    }
+    let exit = reading.exit_to_report().filter(|_| !resume_wait);
     let (outcome, id, result) = match (exit, attention) {
         (Some(exit), _) => (
             ChildOutcomeV1::SessionEnded,
             exit.as_str().to_owned(),
-            if reading.client_exit.is_some() {
-                None
-            } else {
-                chat_answer(reading)
-            },
+            chat_answer(reading),
         ),
         (None, (ConversationAttention::ApprovalRequired, Some(id))) => (
             ChildOutcomeV1::ApprovalRequired,
@@ -1460,10 +1483,7 @@ fn chat_outcome(
             interaction_session_id.as_str()
         ),
         result,
-        diagnostic: reading
-            .client_exit
-            .as_ref()
-            .map(|(_, reason)| reason.clone()),
+        diagnostic: None,
         wait: wait.filter(|_| exit.is_none()).cloned(),
     })
 }
@@ -2831,6 +2851,19 @@ mod tests {
                 Some(WaitsFor::Resume)
             )
         );
+        // The earlier cloud client only served one turn. A later prompt
+        // blocked on sign-in or Resume needs the person now.
+        for mut waiting in [login.clone(), parked.clone()] {
+            waiting.provider_exit = None;
+            waiting.client_exit = Some((
+                AgentTimelineItemIdV1::new("client-2").unwrap(),
+                "Lost contact".into(),
+            ));
+            let observed = chat_outcome(&session, &waiting).unwrap();
+            assert_eq!(observed.outcome, ChildOutcomeV1::Error);
+            assert_eq!(observed.wait, waiting.activity.person_wait);
+            assert!(observed.diagnostic.is_none());
+        }
         login.provider_exit = parked.provider_exit.clone();
         let ended = chat_outcome(&session, &login).unwrap();
         assert_eq!(

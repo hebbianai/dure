@@ -3,6 +3,7 @@ import { waitingPrompts } from "./contracts/agent-prompt-take-up.mjs";
 import { commandWithInstructions, readConversationSummary, summarizedPrompt } from "./contracts/conversation-summary.mjs";
 import {
   parkedLaunchReason,
+  presentClientExit,
   sessionExitCopy,
   sessionExitEnglish,
   sessionExitReason,
@@ -136,7 +137,7 @@ function transcriptEntry(row, epoch) {
     id: entryId(epoch, row.cursor.sequence),
     createdAtMs: row.item.createdAtMs,
   };
-  const body = row.item.body;
+  const body = presentClientExit(row.item);
   switch (body.type) {
     case "message":
       if (
