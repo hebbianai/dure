@@ -8,6 +8,17 @@ use dure_team::id::{AgentRef, ClientId, HomeId, ResourceId};
 
 use super::{Decided, Opened, PersonalError, Who};
 
+/// Only a notice issued by personal_direct after the next turn started
+/// may be ignored. Other posts retain the usual conversation cutoff.
+fn covers(message: &Message, next_start: Option<i64>) -> bool {
+    let notice = message
+        .client_id
+        .as_str()
+        .strip_prefix("n-")
+        .is_some_and(|id| id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()));
+    !notice || next_start.is_none_or(|at| message.created_at_ms <= at)
+}
+
 /// An automatic reply answers only through the last input its turn took
 /// in. An ordinary agent post answers the messages preceding the post.
 pub(crate) fn answered_through(message: &Message) -> u64 {
@@ -32,6 +43,12 @@ pub(crate) struct ReplyStatus {
 }
 
 impl Opened {
+    #[cfg(test)]
+    pub(crate) fn with_reply_time(mut self, now_ms: i64) -> Self {
+        self.clock = std::sync::Arc::new(move || now_ms);
+        self
+    }
+
     /// A personal direct conversation's agent and its latest answer cutoff.
     pub(crate) async fn reply_status(
         &self,
@@ -56,14 +73,71 @@ impl Opened {
         };
         let last = self
             .store
-            .last_message_by(conversation, principal)
+            .last_message_by(conversation.clone(), principal.clone())
             .await
             .map_err(PersonalError::Store)?;
+        let mut answered = last.as_ref().map_or(0, answered_through);
+        // An older answer appended after a notice must not move the
+        // conversation's high water mark backwards.
+        if let Some(last) = last
+            && answered + 1 < last.seq
+        {
+            answered = self
+                .look(move |facts| {
+                    facts
+                        .messages(&conversation, Among::All, Range::Before(last.seq), 200)
+                        .iter()
+                        .rev()
+                        .take_while(|m| m.seq > answered)
+                        .filter(|m| m.author == principal)
+                        .map(answered_through)
+                        .fold(answered, u64::max)
+                })
+                .await?;
+        }
         Ok(Some(ReplyStatus {
             agent,
             read,
-            answered: last.as_ref().map_or(0, answered_through),
+            answered,
         }))
+    }
+
+    /// A bounded recovery read, including inputs behind a later notice.
+    /// Discovery looks behind all notices. Both this read and the
+    /// transaction check the next turn's start before posting.
+    pub(crate) async fn reply_window(
+        &self,
+        home: HomeId,
+        agent: AgentRef,
+        next_start: Option<i64>,
+    ) -> Result<Vec<Message>, PersonalError> {
+        // Bound catch-up by Work's own clock, independent of provider
+        // clock skew. Never revive days-old unanswered conversations.
+        let since = (self.clock)().saturating_sub(6 * 60 * 60 * 1000);
+        let person = self.person.clone();
+        self.look(move |facts| {
+            let Some(principal) = facts.agent_principal(&home, &agent) else {
+                return Vec::new();
+            };
+            let Some(conversation) = facts.dm_between(&dm_parties(&person, &principal)) else {
+                return Vec::new();
+            };
+            let mut page = facts.messages(&conversation, Among::All, Range::Latest, 200);
+            let answered = page
+                .iter()
+                .filter(|m| m.author == principal && covers(m, next_start))
+                .map(answered_through)
+                .max()
+                .unwrap_or(0);
+            page.retain(|m| {
+                m.author == person
+                    && m.seq > answered
+                    && m.created_at_ms >= since
+                    && m.deleted_at_ms.is_none()
+            });
+            page
+        })
+        .await
     }
 
     /// Recent personal inputs for correlating exact provider input IDs with
@@ -127,6 +201,7 @@ impl Opened {
         received: (ResourceId, u64),
         text: String,
         client_id: ClientId,
+        next_start: Option<i64>,
     ) -> Result<Decided<Option<u64>>, PersonalError> {
         let (conversation, received_seq) = received;
         let post = Command::Post {
@@ -182,7 +257,9 @@ impl Opened {
                 for _ in 0..16 {
                     let page = host.facts.messages(&conversation, Among::All, range, 200);
                     for message in page.iter().rev() {
-                        if message.author == principal && answered_through(message) >= received_seq
+                        if message.author == principal
+                            && covers(message, next_start)
+                            && answered_through(message) >= received_seq
                         {
                             return unchanged();
                         }

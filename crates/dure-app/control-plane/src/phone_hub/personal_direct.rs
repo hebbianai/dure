@@ -192,6 +192,18 @@ pub(crate) async fn keep_notice(state: &ServiceState, sender: &Sender, said: Sai
     let Some(client_id) = notice_client_id() else {
         return unavailable;
     };
+    // A later turn can speak before the route's next pass. Give any
+    // finished answer its place first. The current turn has no end yet.
+    // If history is unavailable the route can still recover behind this
+    // notice using the next turn's start. Wake the route for retries
+    // and its once-per-turn diagnostics even if it has already slept.
+    let replies =
+        super::personal_replies::finish(state, &opened, &home, &sender.agent_id, true).await;
+    if !replies.is_ok_and(|result| !result.waiting || result.posted)
+        && let Ok(wake) = state.phone_hub.personal_route_wake().await
+    {
+        wake.notify_one();
+    }
     let secret = said.held;
     let posted = opened
         .say(&home, agent, sender.name.clone(), said, client_id)

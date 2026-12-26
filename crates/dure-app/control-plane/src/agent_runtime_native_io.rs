@@ -601,21 +601,37 @@ pub(super) async fn native_initial_prompt(
     .flatten()
 }
 
-pub(super) async fn native_final_turn(
+pub(super) async fn native_final_turns(
     state: &ServiceState,
     selection: &AgentRuntimeSelectionV1,
     conversation_id: &str,
     initial_prompt_at: Option<u64>,
-) -> Result<Option<transcript::final_turn::FinalTurn>, BackendDispatchError> {
+    since: i64,
+) -> Result<Vec<transcript::final_turn::FinalTurn>, BackendDispatchError> {
     let roots = native_transcript_roots(state, selection).await?;
     let provider = selection.provider_id.as_str().to_owned();
     let conversation = conversation_id.to_owned();
     tokio::task::spawn_blocking(move || {
-        transcript::final_turn::read_for_reply(&roots, &provider, &conversation, initial_prompt_at)
+        transcript::final_turn::read_since(
+            &roots,
+            &provider,
+            &conversation,
+            initial_prompt_at,
+            |at| {
+                chrono::DateTime::parse_from_rfc3339(at)
+                    .is_ok_and(|time| time.timestamp_millis() < since)
+            },
+        )
     })
     .await
     .map_err(|_| "agent_runtime_native_history_unavailable")?
-    .map_err(|_| "agent_runtime_native_history_unavailable".into())
+    .map_err(|error| {
+        if error == transcript::final_turn::REPLY_LIMIT {
+            "reply_history_limit".into()
+        } else {
+            "agent_runtime_native_history_unavailable".into()
+        }
+    })
 }
 
 #[cfg(test)]

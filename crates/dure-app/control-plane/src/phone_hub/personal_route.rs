@@ -54,7 +54,7 @@ use crate::team::{
 };
 use crate::{BackendDispatchError, ServiceState};
 
-use super::personal_replies::how_to_answer;
+use super::personal_replies::{Failure, how_to_answer};
 
 /// How many waiting deliveries, and agents whose turn it follows, one pass
 /// takes up besides those it reads at every pass: the next pass goes on
@@ -234,6 +234,9 @@ pub(crate) struct Route {
     /// The questions whose time came that the rules would not pass.
     passes_refused: BTreeSet<(ResourceId, u64)>,
     replying: BTreeSet<AgentRef>,
+    /// Opaque, process-local keys only. No conversation content enters
+    /// the log, and a polling pass does not repeat a turn's failure.
+    reported_replies: std::collections::VecDeque<[u8; 32]>,
     /// The last of the busy agents the last pass took up, while more follow.
     busy_after: Option<AgentRef>,
     /// The last of the waiting deliveries the last pass took up, while more
@@ -265,6 +268,42 @@ enum Count {
 }
 
 impl Route {
+    fn reply_failed(
+        &mut self,
+        agent: &AgentRef,
+        count: &Count,
+        key: Option<&str>,
+        code: &'static str,
+    ) {
+        use crate::backend_log::{
+            event::{Reason, work_step_failed},
+            record,
+        };
+        let mut hash = Sha256::new();
+        hash.update(agent.as_str());
+        hash.update([0]);
+        if let Some(key) = key {
+            hash.update(key);
+        } else if let Count::Set(epoch, finished) = count {
+            hash.update(epoch);
+            hash.update(finished.to_le_bytes());
+        }
+        let id = hash.finalize().into();
+        if self.reported_replies.contains(&id) {
+            return;
+        }
+        if self.reported_replies.len() >= 1024 {
+            self.reported_replies.pop_front();
+        }
+        self.reported_replies.push_back(id);
+        record(work_step_failed(
+            WorkStep::Route,
+            None,
+            Reason::of(code),
+            None,
+        ));
+    }
+
     /// A workspace change is a discovery trigger; timed turn checks are not.
     /// The stopped agents are read again after it.
     pub(crate) fn woken(&mut self) {
@@ -685,6 +724,12 @@ pub(crate) async fn pass(
             .await
             {
                 Ok(finished) => {
+                    if finished.missing && !matches!(count, Count::Set(_, 0)) {
+                        route.reply_failed(agent, &count, None, "reply_unreadable");
+                    }
+                    for key in &finished.skipped {
+                        route.reply_failed(agent, &count, Some(key), "reply_skipped");
+                    }
                     passed.moved |= finished.posted;
                     if finished.unanswered
                         && !finished.posted
@@ -706,7 +751,13 @@ pub(crate) async fn pass(
                         route.replying.remove(agent);
                     }
                 }
-                Err(_) => {
+                Err(failure) => {
+                    let (key, code) = match &failure {
+                        Failure::Unreadable => (None, "reply_unreadable"),
+                        Failure::Limit => (None, "reply_history_limit"),
+                        Failure::Post(key) => (Some(key.as_str()), "reply_post_failed"),
+                    };
+                    route.reply_failed(agent, &count, key, code);
                     // Retry the reply without holding new input behind
                     // a temporarily unavailable completed-turn history.
                     passed.waiting = true;

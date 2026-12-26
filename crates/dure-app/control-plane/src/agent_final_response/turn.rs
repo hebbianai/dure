@@ -9,7 +9,7 @@ use dure_app::{
 use dure_provider_profile::transcript::final_turn::InputOrigin;
 
 use crate::agent_conversation_outcome::latest_turn_completed;
-use crate::agent_runtime_native_io::native_final_turn;
+use crate::agent_runtime_native_io::native_final_turns;
 use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_from};
 use crate::{BackendDispatchError, ServiceState};
 
@@ -40,12 +40,13 @@ pub(crate) fn native_provider_supports_auto_reply(provider_id: &str) -> bool {
     dure_provider_profile::transcript::turn_parser(provider_id).is_some()
 }
 
+#[cfg(test)]
 pub(crate) async fn read(
     state: &ServiceState,
     agent: &AgentIdV1,
 ) -> Result<Option<Completed>, BackendDispatchError> {
     match source(state, agent).await? {
-        Some(source) => source.read(state, None).await,
+        Some(source) => Ok(source.read(state, None, i64::MAX).await?.pop()),
         None => Ok(None),
     }
 }
@@ -123,44 +124,45 @@ impl Source {
         self,
         state: &ServiceState,
         initial: Option<u64>,
-    ) -> Result<Option<Completed>, BackendDispatchError> {
+        since: i64,
+    ) -> Result<Vec<Completed>, BackendDispatchError> {
         match self {
-            Self::Chat(binding) => chat(state, &binding).await,
+            Self::Chat(binding) => chat(state, &binding, since).await,
             Self::Native {
                 selection,
                 conversation,
             } => {
-                let Some(turn) =
-                    native_final_turn(state, &selection, &conversation, initial).await?
-                else {
-                    return Ok(None);
-                };
-                Ok(Some(Completed {
-                    key: format!(
-                        "native:{}:{}:{}",
-                        selection.provider_id.as_str(),
-                        conversation,
-                        turn.key
-                    ),
-                    started_at_ms: millis(turn.started_at.as_deref()),
-                    finished_at_ms: millis(turn.finished_at.as_deref()),
-                    inputs_complete: turn.inputs_complete && turn.started_at.is_some(),
-                    initial_prompt_digest: turn
-                        .initial_prompt
-                        .as_ref()
-                        .map(dure_app::AgentSpawnPromptDigestV1::sha256),
-                    inputs: turn
-                        .inputs
-                        .into_iter()
-                        .map(|origin| Input {
-                            client_message_id: None,
-                            origin,
-                            taken: true,
-                        })
-                        .collect(),
-                    response: turn.response,
-                    chat_turn_id: None,
-                }))
+                let turns =
+                    native_final_turns(state, &selection, &conversation, initial, since).await?;
+                Ok(turns
+                    .into_iter()
+                    .map(|turn| Completed {
+                        key: format!(
+                            "native:{}:{}:{}",
+                            selection.provider_id.as_str(),
+                            conversation,
+                            turn.key
+                        ),
+                        started_at_ms: millis(turn.started_at.as_deref()),
+                        finished_at_ms: millis(turn.finished_at.as_deref()),
+                        inputs_complete: turn.inputs_complete && turn.started_at.is_some(),
+                        initial_prompt_digest: turn
+                            .initial_prompt
+                            .as_ref()
+                            .map(dure_app::AgentSpawnPromptDigestV1::sha256),
+                        inputs: turn
+                            .inputs
+                            .into_iter()
+                            .map(|origin| Input {
+                                client_message_id: None,
+                                origin,
+                                taken: true,
+                            })
+                            .collect(),
+                        response: turn.response,
+                        chat_turn_id: None,
+                    })
+                    .collect())
             }
         }
     }
@@ -175,16 +177,18 @@ fn millis(timestamp: Option<&str>) -> Option<i64> {
 async fn chat(
     state: &ServiceState,
     binding: &AgentInteractionBindingV1,
-) -> Result<Option<Completed>, BackendDispatchError> {
-    let unavailable = |_| BackendDispatchError::from("agent_final_response_unavailable");
+    since: i64,
+) -> Result<Vec<Completed>, BackendDispatchError> {
+    let unavailable = || BackendDispatchError::from("agent_final_response_unavailable");
     let Some(sequence) = latest_turn_completed(&state.store, binding)
         .await
-        .map_err(unavailable)?
+        .map_err(|_| unavailable())?
     else {
-        return Ok(None);
+        return Ok(Vec::new());
     };
     let mut before = sequence + 1;
-    let mut completed: Option<Completed> = None;
+    let mut current: Option<Completed> = None;
+    let mut turns = Vec::new();
     for _ in 0..32 {
         let read = state
             .store
@@ -199,47 +203,58 @@ async fn chat(
                 limit: MAX_AGENT_TIMELINE_PAGE_ITEMS_V1,
             })
             .await
-            .map_err(unavailable)?;
+            .map_err(|_| unavailable())?;
         let AgentTimelineReadV1::Page { page } = read else {
-            return Ok(None);
+            return Err(unavailable());
         };
-        if page.binding.runtime != binding.runtime {
-            return Ok(None);
+        if page.binding.runtime != binding.runtime
+            || page.binding.timeline_epoch != binding.timeline_epoch
+        {
+            return Err(unavailable());
         }
         for row in page.rows.iter().rev() {
             let item = &row.item;
-            if completed.is_none() {
-                if row.cursor.sequence != sequence {
+            if current
+                .as_ref()
+                .is_some_and(|turn| item.turn_id.is_some() && item.turn_id != turn.chat_turn_id)
+            {
+                complete_chat(&mut turns, current.take());
+            }
+            if current.is_none() {
+                if !matches!(
+                    item.body,
+                    AgentTimelineItemBodyV1::Lifecycle {
+                        state: AgentTimelineLifecycleStateV1::TurnCompleted,
+                        ..
+                    }
+                ) {
                     continue;
                 }
-                completed = Some(Completed {
+                // A steer can arrive after the turn starts. Only its
+                // completion can put it before the oldest waiting input.
+                if item.created_at_ms < since && !turns.is_empty() {
+                    turns.reverse();
+                    return Ok(turns);
+                }
+                let id = item.turn_id.as_ref().ok_or_else(unavailable)?;
+                current = Some(Completed {
                     key: format!(
                         "chat:{}:{}",
                         binding.interaction_session_id.as_str(),
-                        item.turn_id
-                            .as_ref()
-                            .ok_or_else(|| BackendDispatchError::from(
-                                "agent_final_response_unavailable"
-                            ))?
-                            .as_str()
+                        id.as_str()
                     ),
                     started_at_ms: None,
                     finished_at_ms: Some(item.created_at_ms),
                     inputs: Vec::new(),
                     inputs_complete: false,
                     response: None,
-                    chat_turn_id: item.turn_id.clone(),
+                    chat_turn_id: Some(id.clone()),
                     initial_prompt_digest: None,
                 });
                 continue;
             }
-            let turn = completed.as_mut().expect("the completion was read");
+            let turn = current.as_mut().expect("the completion was read");
             if item.turn_id != turn.chat_turn_id {
-                if item.turn_id.is_some() && turn.started_at_ms.is_some() {
-                    turn.inputs_complete = true;
-                    turn.inputs.reverse();
-                    return Ok(completed);
-                }
                 continue;
             }
             match &item.body {
@@ -290,22 +305,26 @@ async fn chat(
                 _ => {}
             }
         }
-        let Some(first) = page.rows.first() else {
-            break;
-        };
         if !page.has_more {
-            if let Some(turn) = completed.as_mut() {
-                turn.inputs_complete = turn.started_at_ms.is_some();
-                turn.inputs.reverse();
-            }
-            return Ok(completed);
+            complete_chat(&mut turns, current);
+            turns.reverse();
+            return Ok(turns);
         }
+        let first = page.rows.first().ok_or_else(unavailable)?;
         if first.cursor.sequence >= before {
-            break;
+            return Err(unavailable());
         }
         before = first.cursor.sequence;
     }
-    Ok(completed)
+    Err("reply_history_limit".into())
+}
+
+fn complete_chat(turns: &mut Vec<Completed>, current: Option<Completed>) {
+    if let Some(mut turn) = current {
+        turn.inputs_complete = turn.started_at_ms.is_some();
+        turn.inputs.reverse();
+        turns.push(turn);
+    }
 }
 
 async fn taken(
@@ -324,6 +343,10 @@ async fn taken(
     Ok(effect.is_some_and(|effect| {
         effect.state == dure_app::AgentTurnEffectStateV1::Accepted
             && Some(&effect.intent.turn_id) == item.turn_id.as_ref()
-            && effect.intent.runtime == binding.runtime
+            // A resume replaces the runtime but keeps committed rows and
+            // their effects. The page's active epoch, session, turn and
+            // client ID must all agree. A new conversation has a new epoch.
+            && effect.intent.interaction_session_id == binding.interaction_session_id
+            && &effect.intent.client_message_id == id
     }))
 }

@@ -14,6 +14,7 @@ use workflow_launch::LaunchPromptObservation;
 
 struct TerminalStart {
     root: TempDir,
+    transcript_at_ms: i64,
     state: Arc<ServiceState>,
     deliverer: FakePromptDeliverer,
     sent: Value,
@@ -103,6 +104,7 @@ async fn start_with(
     }
     TerminalStart {
         root,
+        transcript_at_ms: crate::now_ms().unwrap() - 60_000,
         state: Arc::new(state),
         deliverer,
         sent,
@@ -191,13 +193,21 @@ impl TerminalStart {
             ));
         }
         for (index, (prompt, reply)) in turns.iter().enumerate() {
+            // Stable, ordered provider times before any live notice.
+            let time = |second: i64| {
+                chrono::DateTime::from_timestamp_millis(
+                    self.transcript_at_ms + (3 * index as i64 + second) * 1_000,
+                )
+                .unwrap()
+                .to_rfc3339()
+            };
             if prompt.starts_with("<command-name>") {
                 let caveat = json!({"type":"user","isMeta":true,"message":{"role":"user",
                     "content":"<local-command-caveat>Run directly.</local-command-caveat>"}});
                 history.push_str(&format!("{caveat}\n"));
             }
             let mut record = if codex {
-                let task = json!({"timestamp":"2026-12-20T10:00:00Z","type":"event_msg",
+                let task = json!({"timestamp":time(0),"type":"event_msg",
                     "payload":{"type":"task_started","turn_id":format!("turn-{index}")}});
                 history.push_str(&format!("{task}\n"));
                 let context = json!({"type":"response_item","payload":{"type":"message",
@@ -209,14 +219,14 @@ impl TerminalStart {
                 json!({"type":"user","uuid":format!("prompt-{index}"),
                     "message":{"role":"user","content":prompt}})
             };
-            record["timestamp"] = json!("2026-12-20T10:00:01Z");
+            record["timestamp"] = json!(time(1));
             history.push_str(&format!("{record}\n"));
             if let Some(reply) = reply {
                 let end = if codex {
-                    json!({"timestamp":"2026-12-20T10:00:02Z","type":"event_msg",
+                    json!({"timestamp":time(2),"type":"event_msg",
                         "payload":{"type":"task_complete","last_agent_message":reply}})
                 } else {
-                    json!({"timestamp":"2026-12-20T10:00:02Z","type":"assistant",
+                    json!({"timestamp":time(2),"type":"assistant",
                         "message":{"content":reply,"stop_reason":"end_turn"}})
                 };
                 history.push_str(&format!("{end}\n"));
@@ -347,11 +357,12 @@ async fn a_held_answer_arrives_once_with_unread_and_alert_before_any_read() {
     assert_eq!(page[1]["body"], "First answer");
 }
 
-#[tokio::test]
-async fn two_turns_finish_between_checks_and_answer_in_order() {
+#[path = "personal_reply_recovery_tests.rs"]
+mod recovery;
+
+async fn follow_up(start: &TerminalStart) -> String {
     use team_personal_tests::{command, post};
 
-    let start = TerminalStart::held().await;
     let state = &start.state;
     start.report("working", "none", 0);
     let mut body = existing_session_run_body();
@@ -383,9 +394,16 @@ async fn two_turns_finish_between_checks_and_answer_in_order() {
     start.pass().await;
     let requests = start.deliverer.requests();
     assert_eq!(requests.len(), 2);
+    requests[1].handoff.clone()
+}
+
+#[tokio::test]
+async fn two_turns_finish_between_checks_and_answer_in_order() {
+    let start = TerminalStart::held().await;
+    let wake = follow_up(&start).await;
     start.turns(&[
         ("Write release notes", Some("First answer")),
-        (&requests[1].handoff, Some("Second answer")),
+        (&wake, Some("Second answer")),
     ]);
     start.report("waiting", "none", 2);
     for _ in 0..3 {

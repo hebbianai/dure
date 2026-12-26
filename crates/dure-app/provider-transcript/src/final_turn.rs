@@ -3,6 +3,9 @@
 //! the visible transcript's last user entry is not a turn boundary.
 use serde_json::Value;
 
+mod replies;
+pub use replies::{REPLY_LIMIT, read_since};
+
 use crate::{
     ConversationTurnRole, InboxWake, Limits, TranscriptRoots, TurnParser, conversation_path,
     provider_parsers, read_window,
