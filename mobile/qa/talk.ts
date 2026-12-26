@@ -20,6 +20,7 @@
  *   go; `sending`: they are on their way; `attach-refused`: the computer is too
  *   old to take them; `attach-lost`: the app ended before they were sent;
  * - `delivery`: messages waiting for a step, approval, question or unknown reason;
+ * - `waiting`, `waiting-two`: the agent's terminal has not taken one or two messages;
  * - `unconfirmed`: a message whose arrival is unknown, with a manual way to send again;
  * - `empty`: nothing was read yet and the computer can't be reached.
  * - `receipts`: answered, read and sent messages beside a delivery wait;
@@ -79,7 +80,8 @@ const places: Record<string, string> = {
 };
 const paired = ["secret-open", "secret-refused", "secret-unknown", "secret-held", "secret-sent", "secret-until", "secret-expired", "secret-stopped"].includes(scene);
 const computer = paired ? "Work computer" : places[scene] ?? "MacBook Pro";
-const agentName = scene === "receipts" ? "phone-layout" : "login-fix";
+const waiting = scene === "waiting" || scene === "waiting-two";
+const agentName = scene === "waiting-two" ? "login-session-renewal-integration-tests" : scene === "receipts" ? "phone-layout" : "login-fix";
 const now = Date.now();
 let seq = 0;
 const said = (author: string, minutesAgo: number, body: string, more: object = {}) => {
@@ -90,6 +92,8 @@ const said = (author: string, minutesAgo: number, body: string, more: object = {
 const agent = (minutesAgo: number, body: string, more?: object) => said("agent", minutesAgo, body, more);
 const me = (minutesAgo: number, body: string, attachments?: object[]) =>
 	said("me", minutesAgo, body, attachments ? { attachments } : {});
+const held = (minutesAgo: number, body: string) =>
+	said("me", minutesAgo, body, { notDelivered: [{ agent: "agent", limit: "delivery.waiting" }] });
 
 /** The files the computer keeps, by their id. */
 const kept = new Map<string, Uint8Array<ArrayBuffer>>();
@@ -183,6 +187,11 @@ const ASKED: Record<string, () => object[]> = {
 };
 const SCENES: Record<string, () => object[] | Promise<object[]>> = {
 	...ASKED,
+	waiting: () => [held(2, "Can you check why the login test fails on main?")],
+	"waiting-two": () => [
+		held(3, "Can you check why the login test fails on main?"),
+		held(1, "Try signing in from two windows at once."),
+	],
 	receipts: () => [
 		me(8, "Please check the phone layout."),
 		me(7, "Use the narrow screen too."),
@@ -445,6 +454,7 @@ const asks =
 
 const view = createTalkView({
 	row,
+	...(waiting ? { terminal: () => () => {} } : {}),
 	...(paired ? { secrets: {
 		available: () => true,
 		inspect: async () => {
