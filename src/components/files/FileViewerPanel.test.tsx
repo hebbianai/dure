@@ -382,7 +382,8 @@ it("flushes the latest edit after an in-flight autosave finishes on close", asyn
   // The server has the first save now.
   mocks.sshReadFile.mockResolvedValue({ ...(await mocks.sshReadFile.mock.results[0].value), content: "first" });
   await act(async () => pending.resolve(5));
-  expect(mocks.sshWriteFile).toHaveBeenCalledTimes(2);
+  // The save line takes real time for its digests.
+  await vi.waitFor(() => expect(mocks.sshWriteFile).toHaveBeenCalledTimes(2));
   expect(mocks.sshWriteFile).toHaveBeenLastCalledWith(expect.objectContaining({ path: "/notes.txt", content: "last edit before close" }));
   await vi.waitFor(() => expect(mocks.drafts.has("ssh:ssh-1:/notes.txt")).toBe(false));
 });
