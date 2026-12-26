@@ -6,6 +6,7 @@ import { backendRefusalCode, providerFailureText } from "./backend-transport-err
 import { agentInputOutcome, DELIVERED, isTurnBoundaryRefusal, settleAgentInput } from "./contracts/agent-input-delivery.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { record } from "./contracts/wire-validation.mjs";
+import { chatCommandRefusal } from "./provider-command.mjs";
 import { OUTCOME_UNKNOWN, SendFailure } from "./send-failure.mjs";
 
 // Input to a Chat agent through the backend that owns its conversation,
@@ -233,6 +234,8 @@ export async function sendChatInput({
     throw new SendFailure("chat_conversation_unavailable",
       `${agentId} has no chat conversation on this backend. Nothing was sent.`);
   }
+  const commandRefusal = chatCommandRefusal(text, binding);
+  if (commandRefusal) throw commandRefusal;
   const { interactionSessionId } = binding;
   if (expectedInteractionSessionId !== undefined && interactionSessionId !== expectedInteractionSessionId) {
     throw new SendFailure("chat_conversation_changed",

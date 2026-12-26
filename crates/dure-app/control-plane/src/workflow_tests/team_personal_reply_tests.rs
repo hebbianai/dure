@@ -1622,8 +1622,7 @@ async fn antigravity_direct_message_gets_auto_reply_guidance_and_posts_final_tra
     );
     assert_command_guidance(body);
 
-    // Antigravity holds wakes until its first provider hook report; derive the
-    // exact wake prompt from the committed delivery receipt as interaction_wake does.
+    // No Host runs here to take the wake; derive the exact wake prompt from the committed delivery receipt as interaction_wake does.
     let ids = mention_ids(&mentioned.opened().await.organization, delivery);
     let progress = mentioned
         .state
