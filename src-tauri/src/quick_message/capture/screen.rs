@@ -60,15 +60,17 @@ impl Area {
     }
 }
 
-/// A window a person can see, as the system lists them from the front to the
-/// back: neither hidden, minimized nor on another virtual desktop.
+/// A window the system shows, as it lists them from the front to the back:
+/// neither hidden, minimized nor on another virtual desktop. Others may cover
+/// it.
 #[derive(Debug, Clone, PartialEq)]
 struct Listed {
     /// Its handle.
     id: isize,
     /// The taskbar, the desktop itself, a floating palette or an overlay.
     helper: bool,
-    /// The desktop's own, with its wallpaper and icons. It is a helper too.
+    /// The desktop's own, such as the one with its wallpaper and icons. It is a
+    /// helper too.
     desktop: bool,
     /// It stays over windows the person works in, or keeps itself off the
     /// taskbar: a pinned window, or a terminal that drops down.
@@ -128,7 +130,8 @@ impl Noted {
 /// the box came, unless it is gone or another has come before it since, as
 /// when they go to one while the box's file picker is open. One that stays
 /// aside and comes by itself is none they went to. Else it is the first
-/// ordinary one that does not stay aside.
+/// ordinary one that does not stay aside. None that the shown desktop covers
+/// is in front.
 fn in_front<'a>(listed: &'a [Listed], noted: &Noted) -> Option<&'a Listed> {
     let ordinary: Vec<&Listed> = listed
         .iter()
@@ -438,11 +441,11 @@ mod tests {
     fn a_window_behind_the_shown_desktop_is_not_the_one_in_front() {
         let left = desktop(1, area(-1920, 200, 1920, 1080));
         let main = desktop(2, area(0, 0, 2560, 1440));
-        // One window on the main display, and one over both.
+        // One window on the main display, and one half on each.
         let (app, across) = (
             listed(3),
             Listed {
-                area: area(-700, 250, 1500, 700),
+                area: area(-750, 250, 1500, 700),
                 ..listed(4)
             },
         );

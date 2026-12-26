@@ -123,8 +123,8 @@ fn seen(window: HWND, screen: Area) -> Option<Listed> {
     })?;
     // SAFETY: a question, as above.
     let style = unsafe { GetWindowLongPtrW(window, GWL_EXSTYLE) } as u32;
-    // The desktop's window, and the one that takes its place in front of the
-    // apps' windows as the person has the desktop shown.
+    // The desktop's window. As the person has the desktop shown, it comes in
+    // front of the apps' windows, or a `WorkerW` does so in its place.
     let desktop = matches!(class(window).as_str(), "Progman" | "WorkerW");
     Some(Listed {
         id: window.0 as isize,
