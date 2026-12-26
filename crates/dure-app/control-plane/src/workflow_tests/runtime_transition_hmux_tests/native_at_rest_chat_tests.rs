@@ -11,10 +11,16 @@ use super::native_at_rest_tests::{
 use super::*;
 use crate::agent_runtime_transition_apply::Tried;
 
-/// A terminal Agent in the middle of a turn whose provider can run it as a
-/// Chat. With no `conversation` it has not started one yet, so its Chat
-/// starts one: the protocol fixture resumes none.
-async fn working_terminal_that_can_chat(key: &str, conversation: Option<&str>) -> Terminal {
+/// A conversation the app-server protocol fixture has saved (its
+/// `SAVED_THREAD`), so a Chat that resumes it starts. The fixture has
+/// nothing saved of any other, `CONVERSATION` included.
+const SAVED: &str = "019f0000-0000-7000-8000-000000003902";
+
+/// A terminal Agent in the middle of a turn of `conversation`, whose
+/// provider can run it as a Chat. An Agent that works has a conversation,
+/// and its Chat resumes that one.
+async fn working_terminal_that_can_chat(key: &str, conversation: &str) -> Terminal {
+    let conversation = Some(conversation);
     let (root, mut state, _, _) = fixture(Vec::new()).await;
     write_fixture_executable(root.path().join("codex-fixture"), SLEEPS);
     make_fixture_mutation_authority(&mut state);
@@ -58,7 +64,7 @@ async fn a_busy_terminal_agent_moves_into_chat_once_at_rest() {
         state,
         agent_id,
         source,
-    } = working_terminal_that_can_chat("at-rest-chat", None).await;
+    } = working_terminal_that_can_chat("at-rest-chat", SAVED).await;
     let original = hmux.session(&source);
     let body = into_chat(&agent_id);
 
@@ -116,7 +122,7 @@ async fn a_chat_that_does_not_start_sends_the_agent_back_to_its_terminal() {
         state,
         agent_id,
         source,
-    } = working_terminal_that_can_chat("at-rest-chat-back", Some(CONVERSATION)).await;
+    } = working_terminal_that_can_chat("at-rest-chat-back", CONVERSATION).await;
     let original = hmux.session(&source);
     ask(&state, "chat-back", &into_chat(&agent_id), json!({}))
         .await
@@ -164,7 +170,7 @@ async fn prompts_scheduled_for_later_hold_the_move_into_chat_and_only_the_move()
         state,
         agent_id,
         source,
-    } = working_terminal_that_can_chat("at-rest-chat-scheduled", Some(CONVERSATION)).await;
+    } = working_terminal_that_can_chat("at-rest-chat-scheduled", SAVED).await;
     let original = hmux.session(&source);
     let waits = ask(&state, "chat-scheduled", &into_chat(&agent_id), json!({}))
         .await
@@ -234,20 +240,29 @@ async fn prompts_scheduled_for_later_hold_the_move_into_chat_and_only_the_move()
     assert_eq!(hmux.requests().len(), 2);
     assert_eq!(selection(&state, &agent_id).await.revision, 2);
 
-    // Once they are gone the move is made: the terminal session ends for
-    // it. The protocol fixture resumes no conversation, so this Chat does
-    // not start, and the Agent is back in a terminal on the model it took.
-    // `a_busy_terminal_agent_moves_into_chat_once_at_rest` starts one.
-    rests(&hmux, &switched);
-    assert_eq!(look(&state, &agent_id).await, Tried::Ended);
+    // The last of them runs as a turn of its own, which ends with nothing
+    // scheduled. Its Host takes that from reports in order: once it has
+    // those, a report without an order can't say that the provider rests.
+    // The move is then made: the terminal session ends for a Chat that
+    // resumes its conversation, on the model the Agent took.
+    state_reporter::report_prompt_taken_up(&hmux, &switched, 3, "scheduled-prompt");
+    state_reporter::report_turn_ended(&hmux, &switched, 4, "scheduled-prompt");
+    assert_eq!(look(&state, &agent_id).await, Tried::Applied);
     RealHmux::assert_exited(&running).await;
     let current = projection(&state, &agent_id).await;
     assert_eq!(current["state"], "stable", "{current}");
-    assert!(current["atRest"]["cause"].is_string(), "{current}");
-    let back = selection(&state, &agent_id).await;
+    assert!(current.get("atRest").is_none(), "{current}");
+    let moved = selection(&state, &agent_id).await;
     assert_eq!(
-        (back.interaction_profile, back.model),
-        (AgentInteractionProfileV1::NativeCli, model(MODEL).model)
+        (moved.interaction_profile, moved.model, moved.revision),
+        (
+            AgentInteractionProfileV1::StructuredProtocol,
+            model(MODEL).model,
+            3
+        )
     );
+    // Once: nothing waits any more, and no terminal starts.
+    assert_eq!(look(&state, &agent_id).await, Tried::Nothing);
+    assert_eq!(hmux.requests().len(), 2);
     stop(&state, &agent_id, "chat-scheduled-close").await;
 }

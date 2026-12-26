@@ -1974,8 +1974,8 @@ pub(super) async fn commit_to_a_terminal(
 }
 
 /// Starts `admitted`'s target through the journal, without a Host: a
-/// terminal session the fake Host never started, on the provider's default
-/// login. The change is left for its commit.
+/// terminal session the fake Host never started, on the login the change
+/// names. The change is left for its commit.
 async fn start_a_terminal(
     state: &ServiceState,
     admitted: &AgentRuntimeTransitionRecordV1,
@@ -1991,8 +1991,16 @@ async fn start_a_terminal(
         .unwrap();
     authority.binding.binding_generation += 1;
     authority.binding.session_id = launch.session_id;
-    // The switch is to the provider's default login.
-    authority.binding.credential_reference_id = None;
+    // A switch is to the provider's default login. Any other change stays on
+    // the login its Agent runs on.
+    if admitted
+        .intent
+        .target_execution_profile
+        .reference_id()
+        .is_none()
+    {
+        authority.binding.credential_reference_id = None;
+    }
     authority.binding.bound_at_ms = at_ms;
     authority.host_instance_id = "switched-host".into();
     authority.terminal_epoch = "switched-terminal".into();
