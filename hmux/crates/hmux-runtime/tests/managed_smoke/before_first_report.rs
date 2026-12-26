@@ -2,8 +2,9 @@
 //! reports nothing until its first turn, as agy does (#4104). The Host knows
 //! the conversation from the launch alone and takes the prompt once the
 //! program itself says that it rests. An older Host refuses it, and the sender
-//! then writes it draft-guarded where the same holds. While the program says nothing, or that it waits at its sign-in, or the
-//! person has unsent text, nothing is written.
+//! then writes it draft-guarded where the same holds. While the program says
+//! nothing, or that it waits at its sign-in, or the person has unsent text,
+//! nothing is written.
 
 use super::*;
 use hmux_client::{TerminalAgentPromptError, TerminalAgentPromptReceipt};
@@ -175,6 +176,37 @@ fn a_message_goes_in_once_the_program_says_it_rests() {
 
     resumed.asks_the_host("the message", CONVERSATION).unwrap();
     wait_for_screen_text(resumed.fixture.created.session(), &["RECEIVED:the message"]);
+    assert_eq!(resumed.screen().matches("RECEIVED:").count(), 1);
+    resumed.fixture.stop(label);
+}
+
+/// The wake to the agent's inbox, as a backend writes it.
+#[test]
+fn an_inbox_wake_goes_in_once_the_program_says_it_rests() {
+    let label = "before-first-report-wake";
+    let resumed = Resumed::start(label);
+    let wakes = |wake: &str| {
+        let mut surface = resumed.fixture.surface();
+        let sent = surface.send_existing_agent_message_confirmed(
+            wake.into(),
+            &conversation(CONVERSATION),
+            false,
+            None,
+            None,
+            Duration::from_secs(5),
+        );
+        surface.detach().unwrap();
+        sent.map(drop)
+            .map_err(|error| (error.code().to_string(), error.delivery_state()))
+    };
+    let changed = refused("hmux_agent_prompt_runtime_changed");
+    resumed.shows("SOMETHING_THE_PROGRAM_DOES_NOT_NAME");
+    assert_eq!(wakes("while silent"), changed);
+    resumed.shows(SIGN_IN);
+    assert_eq!(wakes("at the sign-in"), changed);
+    resumed.shows(IDLE);
+    assert_eq!(wakes("the wake"), Ok(()));
+    wait_for_screen_text(resumed.fixture.created.session(), &["RECEIVED:the wake"]);
     assert_eq!(resumed.screen().matches("RECEIVED:").count(), 1);
     resumed.fixture.stop(label);
 }

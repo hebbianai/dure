@@ -7,7 +7,7 @@ import { chatInputObserver, sendTrackedChatInput } from "../cli/lib/chat-input-t
 import { DELIVER_INPUT_CAPABILITY, chatInputIds, sendChatInput } from "../cli/lib/chat-input.mjs";
 import { SendFailure } from "../cli/lib/send-failure.mjs";
 import { readMessageTracking } from "../cli/lib/tracked-message.mjs";
-import { refusal, sendBackend } from "./fixtures/send-backend.mjs";
+import { binding, refusal, sendBackend } from "./fixtures/send-backend.mjs";
 
 // `dure send` to a Chat agent whose backend decides where the input goes
 // (agent_conversation.deliver_input, #2133). The path to an older backend is
@@ -74,6 +74,21 @@ describe("chat input to a backend that delivers it", () => {
 
     expect(await send()).toEqual(input);
     expect(f.inputs.size).toBe(1);
+  });
+
+  it.each(["codex", "opencode"])("sends no provider command to a %s Chat, which would read it as a message", async (providerId) => {
+    const f = delivering({ answers: { "agent_conversation.inspect": { schemaVersion: 1, binding: { ...binding, providerId } } } });
+    await expect(sender(f).send({ text: "/model opus" })).rejects.toMatchObject({
+      code: "dure_send_target_unavailable", deliveryState: "not_sent",
+      message: `agent-chat runs in a ${providerId} Chat, which has no provider commands: the agent would read /model as a message, not run it. Nothing was sent.` });
+    expect(f.writes()).toEqual([]);
+    await sender(f).send({ text: "/tmp/model is ready" });
+    expect(f.writes()).toHaveLength(1);
+  });
+
+  it("gives a Claude Chat a provider command also during a turn, which it runs itself", async () => {
+    const f = delivering({ timeline: { rows: [], activeTurn: RUNNING } });
+    expect((await sender(f).send({ text: "/compact" })).receipt.delivery).toBe("steered");
   });
 
   it("calls input that waits for its provider's relaunch queued, and says that the provider is gone", async () => {
