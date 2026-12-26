@@ -42,7 +42,7 @@ export function useRemoteAgentCredentialActions({
 					hostId: host.id,
 					hostName: host.name,
 					commandLine,
-					title: signInTitle(account.provider, account.name),
+					title: signInTitle(account.provider, account.name, host.name),
 				});
 			} catch (error) {
 				await messageDialog(String(error), {

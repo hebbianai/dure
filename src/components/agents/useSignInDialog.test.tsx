@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 
 const { close, openStartSignIn } = vi.hoisted(() => {
@@ -120,4 +120,27 @@ it("gives the keyboard back to the button that opened it", async () => {
 	expect(document.activeElement).not.toBe(run);
 	fireEvent.click(screen.getByRole("button", { name: t("common.close") }));
 	await waitFor(() => expect(document.activeElement).toBe(run));
+});
+
+it("says a removal started when its page went away before its terminal was there", async () => {
+	const starting = async (finishesAlone: boolean) => {
+		let created = () => {};
+		openStartSignIn.mockImplementationOnce(
+			(_action) => new Promise((resolve) => {
+				created = () => resolve({ sessionId: "shell-1", ownerId: "owner-1", close });
+			}),
+		);
+		const page = render(<Page />);
+		let started: Promise<boolean> = Promise.resolve(false);
+		act(() => {
+			started = openLater({ ...another, finishesAlone });
+		});
+		page.unmount();
+		created();
+		return started;
+	};
+	expect(await starting(true)).toBe(true);
+	expect(close).not.toHaveBeenCalled();
+	expect(await starting(false)).toBe(false);
+	expect(close).toHaveBeenCalledOnce();
 });

@@ -31,8 +31,8 @@ export interface WorkSignIn {
 	readonly panel?: { readonly title: string; readonly shell?: Shell };
 	/** A named login of a remote backend signs in here instead. */
 	readonly dialog?: BackendSignInDialogTarget;
-	/** Signs `target` in; true once its terminal is there, or once its dialog
-	 * closes signed in. The same login again shows the terminal that already
+	/** Signs `target` in; true once its terminal is there, or runs on after its
+	 * surface went away, or once its dialog closes signed in. The same login again shows the terminal that already
 	 * runs, true too, and another one replaces it.
 	 * `confirm` reads the login once more first: if it is another one by then,
 	 * nothing is signed in. */
@@ -137,7 +137,9 @@ export function useWorkSignIn(
 			}
 			const shell = await openStartSignIn(action);
 			if (current.current !== attempt) {
-				if (!attempt.left) end({ target, shell });
+				// One that finishes alone did start, which a removal goes by.
+				if (attempt.left) return true;
+				end({ target, shell });
 				return false;
 			}
 			attempt.shell = shell;
