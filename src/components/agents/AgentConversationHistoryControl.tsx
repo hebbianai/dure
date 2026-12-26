@@ -37,29 +37,33 @@ export interface AgentConversationHistoryActionLease {
  * Native/Structured children. A child remount can project this lease but
  * cannot create a second launch authority. */
 export function useAgentConversationHistoryActionLease(): AgentConversationHistoryActionLease {
-	const actionInFlightRef = useRef(false);
-	const [choosing, setChoosing] = useState<AgentConversationTarget>();
+	const choosing = useRef<AgentConversationTarget>(undefined);
+	const [, setShown] = useState<AgentConversationTarget>();
 	const run = useCallback(async (target: AgentConversationTarget, action: () => Promise<void>) => {
-		if (actionInFlightRef.current) return false;
-		actionInFlightRef.current = true;
-		setChoosing(target);
+		const choose = (next: AgentConversationTarget | undefined) => {
+			choosing.current = next;
+			setShown(next);
+		};
+		if (choosing.current) return false;
+		choose(target);
 		try {
 			await action();
 			return true;
 		} finally {
-			actionInFlightRef.current = false;
-			setChoosing(undefined);
+			choose(undefined);
 		}
 	}, []);
 	return useMemo(
 		() => ({
 			get busy() {
-				return actionInFlightRef.current;
+				return choosing.current !== undefined;
 			},
-			choosing,
+			get choosing() {
+				return choosing.current;
+			},
 			run,
 		}),
-		[choosing, run],
+		[run],
 	);
 }
 
