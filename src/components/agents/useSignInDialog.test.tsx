@@ -80,3 +80,11 @@ it("lets an installer go on when the page goes away, and ends a sign-in", async 
 	signIn.unmount();
 	expect(close).toHaveBeenCalledOnce();
 });
+
+it("ends a sign-in as its window closes or reloads", async () => {
+	render(<Page />);
+	fireEvent.click(screen.getByText("run"));
+	await screen.findByText("exit 0");
+	fireEvent(window, new Event("pagehide"));
+	expect(close).toHaveBeenCalledOnce();
+});

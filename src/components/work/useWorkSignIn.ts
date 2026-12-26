@@ -71,11 +71,19 @@ export function useWorkSignIn(onShow: () => void): WorkSignIn {
 	const current = useRef<Attempt | null>(null);
 	const [panel, setPanel] = useState<WorkSignIn["panel"]>();
 	const [dialog, setDialog] = useState<BackendSignInDialogTarget>();
-	useEffect(() => () => {
-		const attempt = current.current;
-		if (attempt?.target.finishesAlone) attempt.left = true;
-		else end(attempt);
-		current.current = null;
+	useEffect(() => {
+		const leave = () => {
+			const attempt = current.current;
+			if (attempt?.target.finishesAlone) attempt.left = true;
+			else end(attempt);
+			current.current = null;
+		};
+		// A window that closes unmounts nothing.
+		window.addEventListener("pagehide", leave);
+		return () => {
+			window.removeEventListener("pagehide", leave);
+			leave();
+		};
 	}, []);
 	const close = () => {
 		const attempt = current.current;
