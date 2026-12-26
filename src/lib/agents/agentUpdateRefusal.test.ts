@@ -3,6 +3,8 @@ import { agentUpdateRefusal } from "@/lib/agents/agentUpdateRefusal";
 import { currentLang, setLang, t } from "@/lib/i18n";
 import { DureAgentRuntimeSourceActiveError } from "@/lib/ipc/dureAgentRuntime";
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
+import { useStore } from "@/store";
+import { managedAgentFixture } from "@/test/agentFixtures";
 
 const refusal = (code: string, details?: Record<string, unknown>) =>
 	new DureBackendRequestError(
@@ -31,14 +33,22 @@ describe("agentUpdateRefusal", () => {
 		expect(warn).not.toHaveBeenCalled();
 	});
 
-	it("keeps a refused cloud conversation readable", () => {
+	it("says why a cloud conversation can't go on, and what to do", () => {
 		const previous = currentLang();
 		try {
 			setLang("en");
-			expect(agentUpdateRefusal("agent-1", refusal("cloud_not_resumable"))).toBe(
-				"This cloud agent can't be restarted. You can still read its conversation.",
+			const says = (provider: "antigravity" | "codex") => {
+				useStore.setState({ agents: [managedAgentFixture({ id: "agent-1", provider })] });
+				return agentUpdateRefusal("agent-1", refusal("cloud_not_resumable"));
+			};
+			expect(says("antigravity")).toBe(
+				"Dure can't continue cloud agents from Antigravity. Start a new agent to go on.",
+			);
+			expect(says("codex")).toBe(
+				"No cloud thread was recorded for this agent, so Dure can't continue it. Start a new agent to go on.",
 			);
 		} finally {
+			useStore.setState({ agents: [] });
 			setLang(previous);
 		}
 	});

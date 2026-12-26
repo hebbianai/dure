@@ -619,7 +619,7 @@ describe("a Chat's restart", () => {
 	});
 
 	it.each([
-		["cloud_not_resumable", "agents.restart.cloudEnded"],
+		["cloud_not_resumable", "agents.restart.cloudNoThread"],
 		["cloud_runtime_unsupported", "agents.restart.cloud"],
 	] as const)("explains why a stopped cloud Chat stayed stopped (%s)", async (code, text) => {
 		mocks.inspect.mockResolvedValue(stopped);

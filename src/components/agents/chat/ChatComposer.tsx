@@ -162,6 +162,7 @@ export function ChatComposer({
 		submissionInFlight,
 		uploadingHost,
 		gate,
+		draftReadOnly,
 		submit,
 		editsWorkMessage,
 		discardWorkMessage,
@@ -208,11 +209,11 @@ export function ChatComposer({
 	];
 
 	const inputRef = useRef<HTMLTextAreaElement>(null);
-	const inputDisabled = gate.input.kind === "closed";
+	const inputDisabled = gate.input.kind === "closed" && !draftReadOnly;
 	usePaneInputFocus({ paneApi, inputRef, inputReady: !inputDisabled });
 
 	const commandQuery =
-		inputDisabled || editsWorkMessage ? null : slashCommandQuery(draft);
+		inputDisabled || draftReadOnly || editsWorkMessage ? null : slashCommandQuery(draft);
 	const paletteCommands =
 		commandQuery === null ? [] : matchSlashCommands(slashCommands, commandQuery);
 	const palette = useComposerPalette({
@@ -497,6 +498,7 @@ export function ChatComposer({
 				...palette.inputAria,
 				...attachmentInput,
 				disabled: inputDisabled,
+				readOnly: draftReadOnly,
 			}}
 			controls={
 				<>

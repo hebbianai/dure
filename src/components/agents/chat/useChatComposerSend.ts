@@ -20,7 +20,7 @@ import {
 	sameChatAttachmentTarget,
 } from "@/lib/agents/chat/chatAttachmentTarget";
 import { chatComposerGate } from "@/lib/agents/chat/chatComposerGate";
-import { cloudChatIsFinal } from "@/lib/agents/chat/conversationPresentationState";
+import { cloudChatIsFinal } from "@/lib/agents/chat/finalCloudChat";
 import { observedProviderCommands } from "@/lib/agents/chat/observedRuntimeFacts";
 import {
 	chatSlashCommands,
@@ -205,12 +205,13 @@ export function useChatComposerSend({
 		(exitedSendPending || session.sending);
 	// No start can take a message for a cloud Chat that can't go on. A send it
 	// already refused still returns to the draft.
-	const closed = disabled || (providerExit !== undefined && cloudChatIsFinal(session.page));
+	const final = providerExit !== undefined && cloudChatIsFinal(session.page);
+	const closed = disabled || final;
 	blockedRef.current = closed || replacementInFlight || draftMoving;
 	const { deferSubmit, attachments, clear: clearAttachments, remove: removeAttachment, inputProps: attachmentInput } = usePromptAttachments({
 		attachments: composed.attachments,
 		setAttachments,
-		scope: disabled || replacementInFlight || draftMoving || !authority ? null : `${authority}:${draftEpoch}`,
+		scope: closed || replacementInFlight || draftMoving || !authority ? null : `${authority}:${draftEpoch}`,
 		unavailable: attachmentTarget.kind === "unavailable" ? t("agents.chat.attachmentUnavailable") : undefined,
 		onError: (message) => setAttachmentError({ message }),
 		onAttach: () => setAttachmentError(null),
@@ -555,6 +556,8 @@ export function useChatComposerSend({
 			unconfirmedSend: session.retryTurnAvailable,
 			hasContent,
 		}),
+		/** The Chat takes no more messages: the draft can only be copied. */
+		draftReadOnly: final && !disabled,
 		submit,
 		/** Takes a queued message out of the queue, back into the draft. */
 		editQueuedMessage,

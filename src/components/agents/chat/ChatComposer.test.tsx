@@ -1035,20 +1035,27 @@ describe("ChatComposer after its provider exited", () => {
 		useStore.setState({ chatDrafts: {} });
 	});
 
-	it("keeps a cloud Chat that can't start again readable, and its draft, without a Send", async () => {
+	it.each([
+		["antigravity", "thread-1", () => t("agents.restart.cloudProvider", { provider: "Antigravity" })],
+		["codex", null, () => t("agents.restart.cloudNoThread")],
+	] as const)("says why a %s cloud Chat can't go on, and leaves its draft to copy", async (provider, thread, text) => {
 		const value = exitedSession(null);
 		value.page!.place = { kind: "cloud" };
-		value.page!.binding.providerId = "antigravity";
+		value.page!.binding.providerId = provider;
+		value.page!.binding.providerConversationRef = thread;
 		useStore.getState().updateChatDraft(value.draftIdentity!, () => ({
 			text: "still here",
 			attachments: [],
 		}));
 		render(<ChatComposer session={value} disabled={false} />);
-		expect(screen.getByText(t("agents.restart.cloudEnded"))).toBeTruthy();
+		expect(screen.getByText(text())).toBeTruthy();
 		expect(screen.queryByRole("button", { name: t("agents.chat.resumeSession") })).toBeNull();
 		const composer = screen.getByRole("textbox") as HTMLTextAreaElement;
 		expect(composer.value).toBe("still here");
-		expect(composer.disabled).toBe(true);
+		expect(composer.disabled).toBe(false);
+		expect(composer.readOnly).toBe(true);
+		composer.select();
+		expect(composer.value.slice(composer.selectionStart, composer.selectionEnd)).toBe("still here");
 		await act(async () => {
 			fireEvent.keyDown(composer, { key: "Enter" });
 		});

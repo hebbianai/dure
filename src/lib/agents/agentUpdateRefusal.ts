@@ -1,6 +1,8 @@
+import { finalCloudChatText } from "@/lib/agents/chat/finalCloudChat";
 import { t } from "@/lib/i18n";
 import { DureAgentRuntimeSourceActiveError } from "@/lib/ipc/dureAgentRuntime";
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
+import { useStore } from "@/store";
 
 /** The backend's refusals Update agents can say in a sentence of its own,
  * by code. */
@@ -10,7 +12,6 @@ const SENTENCES: Readonly<Record<string, string>> = {
 	agent_runtime_provider_conversation_unavailable:
 		"agents.update.state.conversationUnknown",
 	cloud_runtime_unsupported: "agents.restart.cloud",
-	cloud_not_resumable: "agents.restart.cloudEnded",
 };
 
 /** What a refused restart says in its row and pane: the app's sentence for
@@ -32,6 +33,10 @@ export function agentUpdateRefusal(agentId: string, error: unknown): string {
 		requestError instanceof DureBackendRequestError
 			? requestError.code
 			: undefined;
+	if (code === "cloud_not_resumable") {
+		const agent = useStore.getState().agents.find((one) => one.id === agentId);
+		return agent ? finalCloudChatText(agent.provider) : t("agents.restart.cloud");
+	}
 	const key = code === undefined ? undefined : SENTENCES[code];
 	if (key !== undefined) return t(key);
 	console.warn("[agent update] no sentence for this answer", {
