@@ -917,8 +917,9 @@ describe("UsageBadge", () => {
 		fireEvent.click(login);
 		expect(openStartSignIn).toHaveBeenCalledExactlyOnceWith({
 			kind: "command",
-			command:
-				"env CODEX_HOME='/accounts/logged-out' CODEX_SQLITE_HOME=\"$HOME/.codex\" codex login",
+			command: providerLoginCmd("codex", {
+				id: "acc-logged-out", provider: "codex", name: "logged-out", dir: "/accounts/logged-out",
+			}),
 		});
 		// The menu closes; the dialog it opened stays.
 		await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
