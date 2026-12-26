@@ -25,6 +25,11 @@ The guide also covers `dispatch.deadline.set` / `dispatch.deadline.get`
 for durable coordinator attention.
 When a new agent takes over another's work, end the old one with
 `dure stop OLD --keep`: it stays for reading and starts again only when someone asks.
+Other agents and the person's programs run as the same user as you, so a signal
+can reach them. Stop only processes you started, by the process or process group
+ID you recorded when you started them: never by name or pattern (`pkill`,
+`killall`), and never from a list parsed out of command output. Check that each
+ID is a number above 1 before you signal it; 0 is your own process group.
 To work on another server, add it yourself with `dure client host add`: it puts
 the server in the running Dure app's SSH host list and prints the host ID that
 `--host` takes (`dure backend install`, `dure profiles add`,

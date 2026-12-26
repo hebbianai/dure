@@ -511,16 +511,16 @@ function failedCommandReceipt(receipt: Record<string, unknown>) {
 		typeof diagnostic?.errorDetail === "string" && diagnostic.errorDetail
 			? diagnostic.errorDetail
 			: undefined;
-	const message = detail
-		? providerCode
-			? `${providerCode}: ${detail}`
-			: detail
-		: (providerCode ?? t("agents.chat.error.providerFailed"));
+	const prefix = providerCode?.startsWith("cloud_") ? undefined : providerCode;
+	const message = prefix && detail
+		? `${prefix}: ${detail}`
+		: (detail ?? prefix ?? t("agents.chat.error.providerFailed"));
+	const clientMessageId = record(receipt.intent)?.clientMessageId;
 	return new DureBackendRequestError(
 		"agent_conversation_provider_failed",
 		message,
 		{ kind: "operation", disposition: "terminal" },
-		{ state: "failed", ...(providerCode ? { providerCode } : {}) },
+		{ state: "failed", ...(providerCode ? { providerCode, clientMessageId } : {}) },
 	);
 }
 
