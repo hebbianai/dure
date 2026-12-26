@@ -16,6 +16,7 @@ import {
 } from "@/lib/agents/agentRuntimeLaunchSelection";
 import { agentRuntimePresentationOwnerKey } from "@/lib/agents/agentRuntimePresentationOwner";
 import {
+	agentRuntimeTransitionBackendProfileId,
 	agentRuntimeTransitionRoute,
 	withAgentRuntimeProjectionContext,
 } from "@/lib/agents/agentRuntimeProfileSwitch";
@@ -710,8 +711,16 @@ export async function observeAgentRuntimeAction(
 	const project = state.projects.find(
 		(candidate) => candidate.id === agent.projectId,
 	);
+	const namedProfileId = project
+		? undefined
+		: agentRuntimeTransitionBackendProfileId(agent, project);
 	const assertCurrentConversation = () => {
 		const current = resolveTargetAgent(agentId, backendProfileId);
+		if (
+			namedProfileId !== undefined &&
+			agentRuntimeTransitionBackendProfileId(current, project) !== namedProfileId
+		)
+			throw new Error("client_agent_runtime_transition_conflict");
 		assertConversation(
 			hmuxPaneConversationId(current.runtimeBinding) ?? current.conversationId,
 		);
@@ -728,14 +737,15 @@ export async function observeAgentRuntimeAction(
 		let observed: AgentRuntimeInspection;
 		if (selectedClient) {
 			observed = await selectedClient.inspect(agentId);
-		} else if (!projectionAuthority) {
+		} else if (!projectionAuthority && namedProfileId === undefined) {
 			observed = await inspectSelectedAgentRuntimeProjection(agentId);
-			projectionAuthority = observed.routeAuthority;
 		} else {
 			observed = await inspectSelectedAgentRuntimeProjection(agentId, {
+				backendProfileId: namedProfileId,
 				expectedRouteAuthority: projectionAuthority,
 			});
 		}
+		projectionAuthority ??= observed.routeAuthority;
 		admittedObservation =
 			observed.state === "transitioning" && observed.stage === "admitted"
 				? (observed as AdmittedAgentRuntimeInspection)
@@ -798,7 +808,7 @@ export async function observeAgentRuntimeAction(
 		initialRouteKey === undefined && projectionContext !== undefined;
 	const assertCurrentSelectedAuthority = async () => {
 		const selectedAuthority =
-			await resolveSelectedDureBackendRouteAuthority(undefined);
+			await resolveSelectedDureBackendRouteAuthority(namedProfileId);
 		if (
 			!sameDureBackendRouteAuthority(
 				selectedAuthority,
