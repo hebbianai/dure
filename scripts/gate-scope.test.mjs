@@ -218,6 +218,31 @@ describe("gate:scope advisory", () => {
     expect(onWindows).toMatch(/and 1\.85\.0: not this computer$/m);
   });
 
+  it("names the lint of hmux-client as the phone builds it for a change of its scope only, and Linux runs it (#3449)", () => {
+    // A test file of hmux-client, as in #3381: only the nightly verification compiled it for the phone.
+    const { scopes, commands } = describeScope(["hmux/crates/hmux-client/src/connection/tests.rs"]);
+    expect(scopes).toContain("hmux-mobile-compat");
+    const lint = commands.find(({ scope }) => scope === "hmux-mobile-compat");
+    expect(lint).toMatchObject({ command: "pnpm verify:push:hmux-mobile-compat", needs: { host: null, rust: ["pinned"] } });
+    const onLinux = suiteLines([lint], { platform: "linux", arch: "x64" });
+    expect(onLinux).toEqual([
+      "  hmux-mobile-compat       → pnpm verify:push:hmux-mobile-compat",
+      `${" ".repeat(29)}needs Rust from rust-toolchain.toml`,
+    ]);
+    // The suite that needs a Mac names the Linux script, which runs the same lint.
+    const core = commands.find(({ scope }) => scope === "hmux-core");
+    expect(suiteLines([core], { platform: "linux", arch: "x64" }).join("\n")).toContain(
+      "`pnpm verify:push:rust-linux` lints it here",
+    );
+
+    for (const path of ["src-tauri/src/lib.rs", "mobile/src-tauri/src/lib.rs", "src/App.tsx"]) {
+      expect(describeScope([path]).scopes, path).not.toContain("hmux-mobile-compat");
+      expect(describeScope([path]).commands.map(({ command }) => command), path).not.toContain(
+        "pnpm verify:push:hmux-mobile-compat",
+      );
+    }
+  });
+
   it("preserves the changed paths it was asked about", () => {
     const paths = ["README.md", "src/App.tsx"];
     expect(describeScope(paths).changedPaths).toEqual(paths);

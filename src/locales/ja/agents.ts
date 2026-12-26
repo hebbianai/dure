@@ -72,6 +72,7 @@ export const agents: Record<string, string> = {
 	"agents.row.terminalWait.auth": "エージェントのターミナルで {app} がサインインを待っています",
 	"agents.row.terminalWait.authUnnamed": "エージェントのターミナルでサインインを待っています",
 	"agents.row.terminalWait.codeMode": "Claude が Code Mode をオンにするかを一度だけ尋ねています。ターミナルで回答してください。",
+	"agents.row.terminalWait.start": "まだ開始していません。ターミナルを確認してください。",
 	"agents.row.programQuote": "「{message}」",
 	"agents.row.manages": "{n}件を管理",
 	"agents.row.runsOn": "{location} で",

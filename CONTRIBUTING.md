@@ -1004,8 +1004,9 @@ and the CLI link. It also lints the Windows Hmux runtime for
 the Windows SDK. CI runs every Hmux crate's tests on Linux, those that link the
 terminal core as `x86_64-unknown-linux-musl` programs; a Mac runs the tests of
 the code that differs on macOS, the test guardian's fault matrix and the lints;
-`Rust lints on Linux` formats and lints for Linux and Windows, and the desktop
-app for macOS too. `app:verify`
+`Rust lints on Linux` formats and lints for Linux and Windows, the desktop
+app for macOS too, and `hmux-client` as the phone builds it for iOS
+(`pnpm hmux:mobile`). `app:verify`
 checks the generated extension contracts and formats, lints and tests the
 `crates/dure-app` workspace and its provider driver; CI runs the lints and the
 tests, in six parts, side by side. A test that starts a real backend, or measures
@@ -1019,8 +1020,10 @@ build the Ghostty core, so they need a Mac with Apple silicon.
 with the same script as the job `Rust lints on Linux`: it formats and lints the
 Hmux workspace, with the Ghostty core's Rust code but without building the core,
 lints the desktop crate, also for macOS when the `aarch64-apple-darwin` target is
-installed, and lints the Windows Hmux runtime and file writer when the
-`x86_64-pc-windows-msvc` target is installed. It needs the libraries that
+installed, lints the Windows Hmux runtime and file writer when the
+`x86_64-pc-windows-msvc` target is installed, and lints `hmux-client` as the
+phone builds it when the `aarch64-apple-ios` target is installed. It needs the
+libraries that
 `pnpm app:linux:doctor` checks. None of these commands proves a native app or live
 provider workflow works. For Rust, terminal or process-lifecycle changes, also
 include the relevant crate checks and native smoke evidence. Runtime QA must use
@@ -1078,8 +1081,7 @@ checks of the media capture tools and of the QA shell and Python scripts. The
 Hmux checks test the terminal state protocol crates with the repository's
 toolchain, but not with the Rust 1.85.0 of
 `verify:push:terminal-state-protocol`, whose checks of the generated code and
-the schema they also leave out. They don't build Hmux for iOS, as
-`verify:push:hmux-mobile-compat` does. When `pnpm gate:scope` lists one of these
+the schema they also leave out. When `pnpm gate:scope` lists one of these
 suites, run it yourself and say so.
 
 <a id="what-runs-after-the-merge"></a>

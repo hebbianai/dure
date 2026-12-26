@@ -35,6 +35,7 @@ import { formatAgentRename, requestAgentRename } from "./agent-name.mjs";
 import { namedMessage, runCommandLine, runReference, withAgentId } from "./run-reference.mjs";
 import { restingFor } from "./resting-agents.mjs";
 import { shortIds } from "./short-id.mjs";
+import { startWaitLines, watchStart } from "./start-wait.mjs";
 
 export const RUNS_HELP = `Usage:
   dure runs list [--cursor CURSOR] [--backend ID] [--json]
@@ -136,6 +137,10 @@ operation Hmux is still applying. A resume is finished, with ok true and exit 0,
 only after the native rehost and its binding publication both complete. If Hmux
 is still applying it, resume returns ok false, state running and exit 75 with its
 finish/status/publish commands; do not act on the Agent until it is finished.
+A resume that started Claude also watches that it gets past its start, usually a few
+seconds and at most 45. If Claude waits for a person there, the resume still succeeded
+and is not repeated: text says what it waits on and how to show it to them, and
+startWait.on in --json is login, code_mode, approval or terminal (something else).
 Finish waits on that exact operation and publishes it once; it never starts
 another, so repeat it until it exits 0. While Hmux holds a restart for the
 Agent's source, resume previews and continues that operation instead.
@@ -358,7 +363,7 @@ function withTypedRunsError(subreport) {
 export async function collectRunsCommand({
   opts, resolveBackend, resolveAppBackend, resolveTarget, descriptor, command,
   requestBackend = performBackendProfileRequest, run, settle, present = presentAgentRunRuntime,
-  presentRuntime = presentAgentRuntime, register, loadRegistry = () => ({ state: "absent", agents: [] }), callerBackend,
+  presentRuntime = presentAgentRuntime, watch = watchStart, register, loadRegistry = () => ({ state: "absent", agents: [] }), callerBackend,
   currentDirectory = process.cwd, signal, environment = process.env, now, pause,
   errorOutput = (text) => process.stderr.write(`${text}\n`),
 }) {
@@ -368,8 +373,13 @@ export async function collectRunsCommand({
   const chosenBackend = opts.backendSpecified ? { backendProfileId: opts.backend } : {};
   const asked = { selector, ...chosenBackend };
   const failure = (error, details = {}) => ({ ...base, ok: false, ...details, error: typedRunsError(error) });
+  // A resume that started its Agent also says what that start waits on.
+  const withStartWait = async (report, { agentId, providerId }, backend) => {
+    const startWait = report.ok ? await watch({ agentId, providerId, backend, requestBackend, hmuxCommand: command, now, pause }) : null;
+    return startWait ? { ...report, startWait } : report;
+  };
   if (opts.conversation !== undefined) {
-    return collectConversationResume({ opts, base, chosenBackend, errorOutput, failure, resolveBackend, resolveAppBackend, descriptor,
+    return collectConversationResume({ opts, base, withStartWait, chosenBackend, errorOutput, failure, resolveBackend, resolveAppBackend, descriptor,
       requestBackend, register, currentDirectory, loadRegistry, environment, native: { command, run, settle }, wait: { now, pause, signal } });
   }
   if (action === "parent") {
@@ -491,7 +501,8 @@ export async function collectRunsCommand({
       const recovery = withTypedRunsError(await recover({ opts: { rest: ["rehost", selector], confirmRestart: opts.confirmRestart },
         agentId: selected.agentId, runtime: resolved.runtime, resolveBackend: async () => backend, requestBackend,
         command, run, settle }));
-      return { ...base, ok: recovery.ok, ...owner(), recovery, ...(!recovery.ok ? { error: recovery.error } : {}) };
+      const report = { ...base, ok: recovery.ok, ...owner(), recovery, ...(!recovery.ok ? { error: recovery.error } : {}) };
+      return opts.confirmRestart ? withStartWait(report, selected, backend) : report;
     }
     const app = action === "open" ? (typeof descriptor === "function" ? descriptor() : descriptor) : undefined;
     if (action === "open" && !selected.operationId && !appPresentsAgentRuntime(app)) {
@@ -550,7 +561,7 @@ export async function collectRunsCommand({
 /** What the Apply of a preview that found no Agent carries as --agent. */
 const NO_AGENT = "none";
 
-async function collectConversationResume({ opts, base, chosenBackend, errorOutput, failure, resolveBackend, resolveAppBackend, descriptor,
+async function collectConversationResume({ opts, base, withStartWait, chosenBackend, errorOutput, failure, resolveBackend, resolveAppBackend, descriptor,
   requestBackend, register, currentDirectory, loadRegistry, environment, native, wait }) {
   if (opts.rest.length !== 1 || opts.rest[0] !== "resume" || !isDureDomainIdV1(opts.provider) ||
       (opts.project !== undefined && (opts.path !== undefined || !SELECTOR.test(opts.project))) ||
@@ -579,8 +590,9 @@ async function collectConversationResume({ opts, base, chosenBackend, errorOutpu
     const asked = { conversationId: opts.conversation, providerId: opts.provider };
     const report = (raw) => {
       const conversationResume = withTypedRunsError(raw);
-      return { ...base, ok: conversationResume.ok, conversationResume,
+      const made = { ...base, ok: conversationResume.ok, conversationResume,
         ...(!conversationResume.ok ? { error: conversationResume.error } : {}) };
+      return conversationResume.execution === "completed" ? withStartWait(made, conversationResume, backend) : made;
     };
     // Every refusal that names Agents prints the command that continues exactly
     // that one, and that leaves it alone if it still runs.
@@ -691,6 +703,11 @@ const listedName = ({ givenName, selector, name }) => givenName === undefined ? 
   : `${givenName} (${selector && selector !== givenName ? selector : name})`;
 
 export function formatRunsCommand(report, nowMs = Date.now()) {
+  const { backendProfileId } = report.conversationResume ?? report;
+  return [runsReportText(report, nowMs), ...startWaitLines(report.startWait, backendProfileId)].join("\n");
+}
+
+function runsReportText(report, nowMs) {
   const timeout = previewTimeoutText(report.error);
   if (timeout) return timeout;
   if (report.conversationResume) return report.conversationResume.keepsAgent
