@@ -78,7 +78,7 @@ type PendingReply = oneshot::Sender<(Result<Value, JsonRpcSocketClientError>, u6
 #[derive(Debug)]
 pub(crate) struct LostRequest {
     pub error: JsonRpcSocketClientError,
-    /// It was handed to the connection and no reply came.
+    /// It was written to the connection and no reply came.
     pub unanswered: bool,
 }
 
@@ -88,7 +88,7 @@ enum ClientCommand {
         method: String,
         params: Value,
         reply: PendingReply,
-        /// Set once the request is handed to the connection.
+        /// Set once the request was written to the connection.
         handed: Arc<AtomicBool>,
     },
     Notification {
@@ -589,17 +589,20 @@ async fn run_connection(
                     fail_after_detach(command);
                     continue;
                 }
-                let (value, written) = match command {
+                let (value, written, handed) = match command {
                     ClientCommand::Request { id, method, params, reply, handed } => {
                         pending.lock().await.insert(id, reply);
-                        // From here the app server may take the request.
-                        handed.store(true, Ordering::SeqCst);
-                        (json!({ "id": id, "method": method, "params": params }), None)
+                        (
+                            json!({ "id": id, "method": method, "params": params }),
+                            None,
+                            Some(handed),
+                        )
                     }
                     ClientCommand::Notification { method, params, written } => {
                         (
                             json!({ "method": method, "params": params }),
                             Some((None, written)),
+                            None,
                         )
                     }
                     ClientCommand::Response {
@@ -616,6 +619,7 @@ async fn run_connection(
                             }),
                         },
                         Some((delivered, written)),
+                        None,
                     ),
                 };
                 let send = tokio::select! {
@@ -625,6 +629,11 @@ async fn run_connection(
                 };
                 match send {
                     Ok(()) => {
+                        // A request that was written may reach the app
+                        // server. One whose write failed never left.
+                        if let Some(handed) = handed {
+                            handed.store(true, Ordering::SeqCst);
+                        }
                         if let Some((delivered, written)) = written {
                             if let Some(delivered) = delivered {
                                 delivered.send_replace(true);
@@ -707,8 +716,8 @@ async fn run_connection(
         }
     }
     connected.store(false, Ordering::SeqCst);
-    // The requests handed to the connection get no reply: each caller sees
-    // its reply end, and knows that the app server may have taken it.
+    // The requests that wait get no reply: each caller sees its reply end,
+    // and knows whether the app server may have taken its request.
     pending.lock().await.clear();
     end.send_replace(Some(if detached {
         ConnectionEnd::Detached
@@ -1068,7 +1077,7 @@ mod tests {
         fixture.await.expect("fixture task");
     }
 
-    /// Only a request that was handed to the connection and got no reply
+    /// Only a request that was written to the connection and got no reply
     /// may have reached the app server (#4301).
     #[tokio::test]
     async fn a_request_the_app_server_never_answered_says_so() {
@@ -1119,7 +1128,7 @@ mod tests {
         assert!(!not_sent.unanswered);
     }
 
-    /// A request that timed out after it was handed to the connection may
+    /// A request that timed out after it was written to the connection may
     /// have reached the app server too.
     #[tokio::test]
     async fn a_request_that_timed_out_after_it_left_says_so() {
