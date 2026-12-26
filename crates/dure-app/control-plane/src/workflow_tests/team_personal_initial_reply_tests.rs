@@ -104,7 +104,7 @@ async fn start_with(
     }
     TerminalStart {
         root,
-        transcript_at_ms: crate::now_ms().unwrap() - 60_000,
+        transcript_at_ms: crate::now_ms().unwrap(),
         state: Arc::new(state),
         deliverer,
         sent,
@@ -177,13 +177,20 @@ impl TerminalStart {
         self.turns(&prompts.iter().map(|p| (*p, None)).collect::<Vec<_>>());
     }
 
+    fn path(&self) -> std::path::PathBuf {
+        self.root
+            .path()
+            .join("accounts")
+            .join(if self.session.provider_id.as_str() == "codex" {
+                "codex-start/sessions/rollout-first-conversation.jsonl"
+            } else {
+                "claude-start/projects/project/first-conversation.jsonl"
+            })
+    }
+
     fn turns(&self, turns: &[(&str, Option<&str>)]) {
         let codex = self.session.provider_id.as_str() == "codex";
-        let path = self.root.path().join("accounts").join(if codex {
-            "codex-start/sessions/rollout-first-conversation.jsonl"
-        } else {
-            "claude-start/projects/project/first-conversation.jsonl"
-        });
+        let path = self.path();
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         let mut history = String::new();
         if codex {
@@ -196,7 +203,7 @@ impl TerminalStart {
             // Stable, ordered provider times before any live notice.
             let time = |second: i64| {
                 chrono::DateTime::from_timestamp_millis(
-                    self.transcript_at_ms + (3 * index as i64 + second) * 1_000,
+                    self.transcript_at_ms + 3 * index as i64 + second,
                 )
                 .unwrap()
                 .to_rfc3339()
@@ -360,7 +367,7 @@ async fn a_held_answer_arrives_once_with_unread_and_alert_before_any_read() {
 #[path = "personal_reply_recovery_tests.rs"]
 mod recovery;
 
-async fn follow_up(start: &TerminalStart) -> String {
+async fn follow_up(start: &mut TerminalStart) -> String {
     use team_personal_tests::{command, post};
 
     let state = &start.state;
@@ -392,15 +399,21 @@ async fn follow_up(start: &TerminalStart) -> String {
         .unwrap()
         .push_back(DeliveryOutcome::Succeed);
     start.pass().await;
+    start.transcript_at_ms = crate::now_ms().unwrap();
     let requests = start.deliverer.requests();
+    if start.session.provider_id.as_str() == "codex" {
+        // The Codex launch supplied its prompt on the command line.
+        assert_eq!(requests.len(), 1);
+        return requests[0].handoff.clone();
+    }
     assert_eq!(requests.len(), 2);
     requests[1].handoff.clone()
 }
 
 #[tokio::test]
 async fn two_turns_finish_between_checks_and_answer_in_order() {
-    let start = TerminalStart::held().await;
-    let wake = follow_up(&start).await;
+    let mut start = TerminalStart::held().await;
+    let wake = follow_up(&mut start).await;
     start.turns(&[
         ("Write release notes", Some("First answer")),
         (&wake, Some("Second answer")),

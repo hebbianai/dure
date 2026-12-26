@@ -1,9 +1,12 @@
 //! Replies delayed beyond a later completion or a direct agent post.
 use super::*;
 
+#[path = "personal_reply_window_tests.rs"]
+mod window;
+
 async fn two_waiting_turns(restart: bool) {
     let mut start = terminal_start(DeliveryOutcome::Succeed).await;
-    let wake = follow_up(&start).await;
+    let wake = follow_up(&mut start).await;
     let mut route = Route::default();
     start.report("waiting", "none", 1);
     // The provider has finished but the history isn't readable on this pass.
@@ -60,6 +63,7 @@ async fn a_later_private_turn_cannot_replace_a_pending_answer() {
 }
 
 async fn notify(start: &TerminalStart) {
+    tokio::time::sleep(std::time::Duration::from_millis(15)).await;
     let run = recorded(&start.state, "terminal-start").await;
     let result = kept_notice_tests::notify(
         &start.state,
@@ -113,8 +117,8 @@ async fn a_notice_kept_during_a_history_outage_survives_restart_with_the_earlier
 
 #[tokio::test]
 async fn a_work_wake_during_a_running_turn_is_recovered_before_a_private_turn() {
-    let start = terminal_start(DeliveryOutcome::Succeed).await;
-    let wake = follow_up(&start).await;
+    let mut start = terminal_start(DeliveryOutcome::Succeed).await;
+    let wake = follow_up(&mut start).await;
     start.turns(&[("Write release notes", Some("First answer"))]);
     start.report("waiting", "none", 1);
     start.pass().await;
@@ -137,7 +141,7 @@ async fn a_work_wake_during_a_running_turn_is_recovered_before_a_private_turn() 
 #[tokio::test]
 async fn a_later_notice_does_not_close_the_wake_taken_mid_turn() {
     let mut start = terminal_start(DeliveryOutcome::Succeed).await;
-    let wake = follow_up(&start).await;
+    let wake = follow_up(&mut start).await;
     start.turns(&[("Write release notes", Some("First answer"))]);
     start.report("waiting", "none", 1);
     start.pass().await;
@@ -179,8 +183,8 @@ async fn a_same_turn_notice_still_suppresses_the_final_text_after_restart() {
 
 #[tokio::test]
 async fn an_earlier_answer_is_kept_before_considering_a_reminder() {
-    let start = terminal_start(DeliveryOutcome::Succeed).await;
-    let wake = follow_up(&start).await;
+    let mut start = terminal_start(DeliveryOutcome::Succeed).await;
+    let wake = follow_up(&mut start).await;
     start.turns(&[
         ("Write release notes", Some("First answer")),
         (&wake, Some("")),
@@ -203,11 +207,14 @@ async fn an_old_unanswered_message_does_not_resurface_on_restart() {
     let (opened, home) = personal_ops::opened(&start.state, None).await.unwrap();
     let run = recorded(&start.state, "terminal-start").await;
     let day_later = opened.with_reply_time(crate::now_ms().unwrap() + 86_400_000);
-    assert!(
+    // Age is decided by the provider end. Discovery must still find
+    // the message in case it only got an answer today.
+    assert_eq!(
         personal_replies::discover(&day_later, &home)
             .await
             .unwrap()
-            .is_empty()
+            .len(),
+        1
     );
     let status =
         personal_replies::finish(&start.state, &day_later, &home, &run.plan.agent_id, true)

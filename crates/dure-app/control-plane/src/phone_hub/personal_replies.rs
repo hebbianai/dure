@@ -97,7 +97,6 @@ pub(crate) async fn recent_agents(
 #[derive(Debug)]
 pub(crate) enum Failure {
     Unreadable,
-    Limit,
     Post(String),
 }
 
@@ -114,6 +113,8 @@ pub(crate) struct Finished {
     /// This completed turn took Work input but supplied no final text.
     pub unanswered: bool,
     pub(super) missing: bool,
+    pub(super) limited: bool,
+    pub(super) expired: Vec<String>,
     pub(super) skipped: Vec<String>,
 }
 
@@ -174,26 +175,63 @@ pub(crate) async fn finish(
     } else {
         return Ok(result);
     };
-    let turns = source
-        .read(state, at, first.created_at_ms)
+    let cutoff = opened.reply_cutoff();
+    let history = source
+        .read(state, at, first.created_at_ms.max(cutoff))
         .await
-        .map_err(|error| {
-            if error.code == "reply_history_limit" {
-                Failure::Limit
-            } else {
-                Failure::Unreadable
-            }
-        })?;
-    if turns.is_empty() {
-        result.missing = true;
-        return Ok(result);
+        .map_err(|_| Failure::Unreadable)?;
+    let turns = history.turns;
+    result.limited = history.limited;
+    result.missing = turns.is_empty() && history.preceding_ms.is_none() && !history.limited;
+    let latest = turns
+        .last()
+        .and_then(|turn| turn.finished_at_ms)
+        .or(history.preceding_ms);
+    if let Some(end) = history.preceding_ms
+        && end >= first.created_at_ms
+        && end < cutoff
+        && !turns.iter().any(|turn| turn.finished_at_ms == Some(end))
+    {
+        result.expired.push(end.to_string());
+    }
+    // An unchanged, exhausted history cannot improve on a timed retry.
+    // New input, a workspace wake or a running turn can reopen the search.
+    if history.limited
+        || latest
+            .is_some_and(|end| end < cutoff && candidates.iter().all(|m| m.created_at_ms <= end))
+    {
+        result.waiting = false;
     }
     // The existing transaction advances a high-water mark. A failed
     // earlier post must therefore stop this pass before any later one.
     for (index, completed) in turns.iter().enumerate() {
+        if let Some(end) = completed.finished_at_ms {
+            if end < first.created_at_ms {
+                continue;
+            }
+            if end < cutoff {
+                result.expired.push(completed.key.clone());
+                continue;
+            }
+        } else if history.limited || first.created_at_ms < cutoff {
+            // No timestamp proves that a partial or old history is recent.
+            if !history.limited {
+                result.skipped.push(completed.key.clone());
+            }
+            continue;
+        }
         let next = turns.get(index + 1).and_then(|turn| turn.started_at_ms);
         match conclude(state, opened, home, agent, completed, next).await {
-            Ok(TurnAnswer::Posted) => result.posted = true,
+            Ok(TurnAnswer::Posted) => {
+                result.posted = true;
+                if opened
+                    .reply_window(home.clone(), agent_ref.clone(), Some(i64::MIN))
+                    .await?
+                    .is_empty()
+                {
+                    break;
+                }
+            }
             Ok(TurnAnswer::NoText) => result.unanswered = true,
             Ok(TurnAnswer::Skipped) => result.skipped.push(completed.key.clone()),
             Err(_) => return Err(Failure::Post(completed.key.clone())),
@@ -202,19 +240,17 @@ pub(crate) async fn finish(
     if result.posted {
         // Recheck what still needs a reply before sending any reminder.
         result.unanswered = false;
-        result.skipped.clear();
     } else if opened
-        .reply_window(
-            home.clone(),
-            agent_ref,
-            turns.last().and_then(|turn| turn.finished_at_ms),
-        )
+        .reply_window(home.clone(), agent_ref, latest)
         .await?
         .is_empty()
     {
         // The notice preceded the last known end. Only a later notice
         // could still need another turn to disambiguate it.
-        return Ok(Finished::default());
+        return Ok(Finished {
+            limited: result.limited,
+            ..Finished::default()
+        });
     }
     Ok(result)
 }

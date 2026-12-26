@@ -197,9 +197,12 @@ pub(crate) async fn keep_notice(state: &ServiceState, sender: &Sender, said: Sai
     // If history is unavailable the route can still recover behind this
     // notice using the next turn's start. Wake the route for retries
     // and its once-per-turn diagnostics even if it has already slept.
-    let replies =
-        super::personal_replies::finish(state, &opened, &home, &sender.agent_id, true).await;
-    if !replies.is_ok_and(|result| !result.waiting || result.posted)
+    let replies = tokio::time::timeout(
+        Duration::from_millis(250),
+        super::personal_replies::finish(state, &opened, &home, &sender.agent_id, true),
+    )
+    .await;
+    if !matches!(replies, Ok(Ok(result)) if !result.waiting || result.posted)
         && let Ok(wake) = state.phone_hub.personal_route_wake().await
     {
         wake.notify_one();

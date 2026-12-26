@@ -102,6 +102,12 @@ impl Opened {
         }))
     }
 
+    /// A turn can end after an overnight wait for login or quota.
+    /// Bound the age of its answer, leaving the input eligible.
+    pub(crate) fn reply_cutoff(&self) -> i64 {
+        (self.clock)().saturating_sub(6 * 60 * 60 * 1000)
+    }
+
     /// A bounded recovery read, including inputs behind a later notice.
     /// Discovery looks behind all notices. Both this read and the
     /// transaction check the next turn's start before posting.
@@ -111,9 +117,6 @@ impl Opened {
         agent: AgentRef,
         next_start: Option<i64>,
     ) -> Result<Vec<Message>, PersonalError> {
-        // Bound catch-up by Work's own clock, independent of provider
-        // clock skew. Never revive days-old unanswered conversations.
-        let since = (self.clock)().saturating_sub(6 * 60 * 60 * 1000);
         let person = self.person.clone();
         self.look(move |facts| {
             let Some(principal) = facts.agent_principal(&home, &agent) else {
@@ -129,12 +132,7 @@ impl Opened {
                 .map(answered_through)
                 .max()
                 .unwrap_or(0);
-            page.retain(|m| {
-                m.author == person
-                    && m.seq > answered
-                    && m.created_at_ms >= since
-                    && m.deleted_at_ms.is_none()
-            });
+            page.retain(|m| m.author == person && m.seq > answered && m.deleted_at_ms.is_none());
             page
         })
         .await

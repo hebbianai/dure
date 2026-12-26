@@ -34,6 +34,13 @@ pub(crate) struct Completed {
     pub(crate) initial_prompt_digest: Option<dure_app::AgentSpawnPromptDigestV1>,
 }
 
+#[derive(Default)]
+pub(crate) struct History {
+    pub turns: Vec<Completed>,
+    pub limited: bool,
+    pub preceding_ms: Option<i64>,
+}
+
 /// Whether a native CLI provider's transcript can be read to return a
 /// completed turn's final response automatically.
 pub(crate) fn native_provider_supports_auto_reply(provider_id: &str) -> bool {
@@ -46,7 +53,7 @@ pub(crate) async fn read(
     agent: &AgentIdV1,
 ) -> Result<Option<Completed>, BackendDispatchError> {
     match source(state, agent).await? {
-        Some(source) => Ok(source.read(state, None, i64::MAX).await?.pop()),
+        Some(source) => Ok(source.read(state, None, i64::MAX).await?.turns.pop()),
         None => Ok(None),
     }
 }
@@ -125,7 +132,7 @@ impl Source {
         state: &ServiceState,
         initial: Option<u64>,
         since: i64,
-    ) -> Result<Vec<Completed>, BackendDispatchError> {
+    ) -> Result<History, BackendDispatchError> {
         match self {
             Self::Chat(binding) => chat(state, &binding, since).await,
             Self::Native {
@@ -134,35 +141,40 @@ impl Source {
             } => {
                 let turns =
                     native_final_turns(state, &selection, &conversation, initial, since).await?;
-                Ok(turns
-                    .into_iter()
-                    .map(|turn| Completed {
-                        key: format!(
-                            "native:{}:{}:{}",
-                            selection.provider_id.as_str(),
-                            conversation,
-                            turn.key
-                        ),
-                        started_at_ms: millis(turn.started_at.as_deref()),
-                        finished_at_ms: millis(turn.finished_at.as_deref()),
-                        inputs_complete: turn.inputs_complete && turn.started_at.is_some(),
-                        initial_prompt_digest: turn
-                            .initial_prompt
-                            .as_ref()
-                            .map(dure_app::AgentSpawnPromptDigestV1::sha256),
-                        inputs: turn
-                            .inputs
-                            .into_iter()
-                            .map(|origin| Input {
-                                client_message_id: None,
-                                origin,
-                                taken: true,
-                            })
-                            .collect(),
-                        response: turn.response,
-                        chat_turn_id: None,
-                    })
-                    .collect())
+                Ok(History {
+                    limited: turns.limited,
+                    preceding_ms: millis(turns.preceding.as_deref()),
+                    turns: turns
+                        .turns
+                        .into_iter()
+                        .map(|turn| Completed {
+                            key: format!(
+                                "native:{}:{}:{}",
+                                selection.provider_id.as_str(),
+                                conversation,
+                                turn.key
+                            ),
+                            started_at_ms: millis(turn.started_at.as_deref()),
+                            finished_at_ms: millis(turn.finished_at.as_deref()),
+                            inputs_complete: turn.inputs_complete && turn.started_at.is_some(),
+                            initial_prompt_digest: turn
+                                .initial_prompt
+                                .as_ref()
+                                .map(dure_app::AgentSpawnPromptDigestV1::sha256),
+                            inputs: turn
+                                .inputs
+                                .into_iter()
+                                .map(|origin| Input {
+                                    client_message_id: None,
+                                    origin,
+                                    taken: true,
+                                })
+                                .collect(),
+                            response: turn.response,
+                            chat_turn_id: None,
+                        })
+                        .collect(),
+                })
             }
         }
     }
@@ -178,13 +190,13 @@ async fn chat(
     state: &ServiceState,
     binding: &AgentInteractionBindingV1,
     since: i64,
-) -> Result<Vec<Completed>, BackendDispatchError> {
+) -> Result<History, BackendDispatchError> {
     let unavailable = || BackendDispatchError::from("agent_final_response_unavailable");
     let Some(sequence) = latest_turn_completed(&state.store, binding)
         .await
         .map_err(|_| unavailable())?
     else {
-        return Ok(Vec::new());
+        return Ok(History::default());
     };
     let mut before = sequence + 1;
     let mut current: Option<Completed> = None;
@@ -214,27 +226,30 @@ async fn chat(
         }
         for row in page.rows.iter().rev() {
             let item = &row.item;
-            if current
-                .as_ref()
-                .is_some_and(|turn| item.turn_id.is_some() && item.turn_id != turn.chat_turn_id)
-            {
-                complete_chat(&mut turns, current.take());
-            }
-            if current.is_none() {
-                if !matches!(
-                    item.body,
-                    AgentTimelineItemBodyV1::Lifecycle {
-                        state: AgentTimelineLifecycleStateV1::TurnCompleted,
-                        ..
-                    }
-                ) {
+            // A late item from a different turn may interleave the
+            // current turn. Only another completion separates turns.
+            if matches!(
+                item.body,
+                AgentTimelineItemBodyV1::Lifecycle {
+                    state: AgentTimelineLifecycleStateV1::TurnCompleted,
+                    ..
+                }
+            ) {
+                if current
+                    .as_ref()
+                    .is_some_and(|turn| item.turn_id == turn.chat_turn_id)
+                {
                     continue;
                 }
+                complete_chat(&mut turns, current.take());
                 // A steer can arrive after the turn starts. Only its
                 // completion can put it before the oldest waiting input.
                 if item.created_at_ms < since && !turns.is_empty() {
                     turns.reverse();
-                    return Ok(turns);
+                    return Ok(History {
+                        turns,
+                        ..History::default()
+                    });
                 }
                 let id = item.turn_id.as_ref().ok_or_else(unavailable)?;
                 current = Some(Completed {
@@ -253,7 +268,9 @@ async fn chat(
                 });
                 continue;
             }
-            let turn = current.as_mut().expect("the completion was read");
+            let Some(turn) = current.as_mut() else {
+                continue;
+            };
             if item.turn_id != turn.chat_turn_id {
                 continue;
             }
@@ -308,7 +325,10 @@ async fn chat(
         if !page.has_more {
             complete_chat(&mut turns, current);
             turns.reverse();
-            return Ok(turns);
+            return Ok(History {
+                turns,
+                ..History::default()
+            });
         }
         let first = page.rows.first().ok_or_else(unavailable)?;
         if first.cursor.sequence >= before {
@@ -316,7 +336,14 @@ async fn chat(
         }
         before = first.cursor.sequence;
     }
-    Err("reply_history_limit".into())
+    // The oldest turn may still have inputs on an unread page.
+    // Only the turns bracketed by two completions are safe.
+    turns.reverse();
+    Ok(History {
+        turns,
+        limited: true,
+        preceding_ms: None,
+    })
 }
 
 fn complete_chat(turns: &mut Vec<Completed>, current: Option<Completed>) {

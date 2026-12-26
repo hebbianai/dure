@@ -4,7 +4,7 @@
 use serde_json::Value;
 
 mod replies;
-pub use replies::{REPLY_LIMIT, read_since};
+pub use replies::{ReplyHistory, read_since};
 
 use crate::{
     ConversationTurnRole, InboxWake, Limits, TranscriptRoots, TurnParser, conversation_path,

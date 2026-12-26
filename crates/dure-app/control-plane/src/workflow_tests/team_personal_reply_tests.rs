@@ -575,15 +575,45 @@ async fn an_agents_conversation_read_mark_counts_as_read_but_the_persons_does_no
 
 #[tokio::test]
 async fn personal_chat_recovers_two_delayed_answers_from_accepted_turns() {
-    delayed_chat_answers(false).await;
+    delayed_chat_answers(ChatCase::Delayed).await;
 }
 
 #[tokio::test]
 async fn personal_chat_recovers_answers_after_the_same_conversation_resumes() {
-    delayed_chat_answers(true).await;
+    delayed_chat_answers(ChatCase::Resume).await;
 }
 
-async fn delayed_chat_answers(resume: bool) {
+#[tokio::test]
+async fn personal_chat_ignores_an_interleaved_late_row() {
+    delayed_chat_answers(ChatCase::LateRow).await;
+}
+
+#[tokio::test]
+async fn personal_chat_working_is_quiet() {
+    delayed_chat_answers(ChatCase::Working).await;
+}
+
+#[tokio::test]
+async fn personal_chat_working_after_a_long_history_is_quiet() {
+    delayed_chat_answers(ChatCase::LongWorking).await;
+}
+
+#[tokio::test]
+async fn personal_chat_keeps_a_complete_turn_at_the_page_limit() {
+    delayed_chat_answers(ChatCase::Limit).await;
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum ChatCase {
+    Delayed,
+    Resume,
+    LateRow,
+    Working,
+    LongWorking,
+    Limit,
+}
+
+async fn delayed_chat_answers(case: ChatCase) {
     let mut mentioned = Mentioned::start().await;
     let (mut chat, provider) = chat_coordinator(&mentioned.state).await;
     let agent = chat.binding.agent_id.clone();
@@ -591,6 +621,18 @@ async fn delayed_chat_answers(resume: bool) {
     let dm = direct(&mentioned).await;
     let opened = mentioned.opened().await;
     for (key, text) in [("one", "First answer"), ("two", "Second answer")] {
+        if key == "two" && matches!(case, ChatCase::Working | ChatCase::LongWorking) {
+            crate::phone_hub::personal_replies::finish(
+                &mentioned.state,
+                &opened,
+                &mentioned.home(),
+                &agent,
+                true,
+            )
+            .await
+            .unwrap();
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
         let seq = post(&mentioned, &dm, None, key, "Question").await;
         let delivery = opened
             .message_deliveries(dm.clone(), vec![seq])
@@ -618,6 +660,43 @@ async fn delayed_chat_answers(resume: bool) {
             .await
             .unwrap();
         assert_eq!(effect.state, dure_app::AgentTurnEffectStateV1::Accepted);
+        if key == "two" && matches!(case, ChatCase::Working | ChatCase::LongWorking) {
+            let _ = crate::backend_log::take_recorded();
+            mentioned
+                .pass(&mut Route::default(), &Turns::new(counted(1, true)))
+                .await;
+            let events = crate::backend_log::take_recorded();
+            assert!(
+                !events
+                    .iter()
+                    .any(|event| event.name() == "work_step_failed"),
+                "{events:?}"
+            );
+            return;
+        }
+        if key == "one" && matches!(case, ChatCase::LongWorking | ChatCase::Limit) {
+            let batches = if case == ChatCase::Limit { 65 } else { 2 };
+            let filler = if case == ChatCase::Limit {
+                "a".into()
+            } else {
+                "a".repeat(1024)
+            };
+            for batch in 0..batches {
+                let mut rows = Vec::new();
+                for line in 0..64 {
+                    let mut row = chat.message(
+                        &format!("earlier-{batch}-{line}"),
+                        AgentTimelineMessageRoleV1::Assistant,
+                        &filler,
+                    );
+                    if let AgentTimelineMutationV1::Append { item } = &mut row {
+                        item.turn_id = Some(intent.turn_id.clone());
+                    }
+                    rows.push(row);
+                }
+                chat.commit(&mentioned.state, rows).await;
+            }
+        }
         let mut rows = vec![
             chat.message(
                 &format!("answer-{key}"),
@@ -636,9 +715,16 @@ async fn delayed_chat_answers(resume: bool) {
                 item.client_message_id = Some(intent.client_message_id.clone());
             }
         }
+        if key == "two" && case == ChatCase::LateRow {
+            let mut late = chat.message("late", AgentTimelineMessageRoleV1::Assistant, "Late row");
+            if let AgentTimelineMutationV1::Append { item } = &mut late {
+                item.turn_id = Some(AgentTurnIdV1::new("one").unwrap());
+            }
+            rows.insert(1, late);
+        }
         chat.commit(&mentioned.state, rows).await;
     }
-    if resume {
+    if case == ChatCase::Resume {
         let source = &chat.binding;
         let resumed = mentioned
             .state
@@ -674,6 +760,10 @@ async fn delayed_chat_answers(resume: bool) {
         .unwrap();
     }
     let page = messages(&mentioned, &dm).await;
+    if case == ChatCase::Limit {
+        assert_eq!(page[2]["body"], "Second answer");
+        return;
+    }
     assert_eq!(page.as_array().unwrap().len(), 4, "{page}");
     assert_eq!(page[2]["body"], "First answer");
     assert_eq!(page[3]["body"], "Second answer");

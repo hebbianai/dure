@@ -607,7 +607,7 @@ pub(super) async fn native_final_turns(
     conversation_id: &str,
     initial_prompt_at: Option<u64>,
     since: i64,
-) -> Result<Vec<transcript::final_turn::FinalTurn>, BackendDispatchError> {
+) -> Result<transcript::final_turn::ReplyHistory, BackendDispatchError> {
     let roots = native_transcript_roots(state, selection).await?;
     let provider = selection.provider_id.as_str().to_owned();
     let conversation = conversation_id.to_owned();
@@ -625,13 +625,7 @@ pub(super) async fn native_final_turns(
     })
     .await
     .map_err(|_| "agent_runtime_native_history_unavailable")?
-    .map_err(|error| {
-        if error == transcript::final_turn::REPLY_LIMIT {
-            "reply_history_limit".into()
-        } else {
-            "agent_runtime_native_history_unavailable".into()
-        }
-    })
+    .map_err(|_| "agent_runtime_native_history_unavailable".into())
 }
 
 #[cfg(test)]

@@ -1,0 +1,295 @@
+//! Real Work receipts, simulated provider histories and workspace time.
+use super::*;
+
+const DAY: i64 = 86_400_000;
+
+/// Measure real route passes with independent Work stores and provider files.
+/// Exclude setup, transcript generation and page assertions from the timer.
+#[tokio::test]
+#[ignore = "manual 50-agent measurement writes 1.2 GiB of disposable transcripts"]
+async fn fifty_agents_with_long_waiting_turns() {
+    use std::io::Write;
+    let mut waiting = Vec::new();
+    let mut bytes = 0;
+    for index in 0..50 {
+        let start = native(if index % 2 == 0 { "claude" } else { "codex" }).await;
+        start.turns(&[("Write release notes", Some("Done"))]);
+        let path = start.path();
+        let history = fs::read_to_string(&path).unwrap();
+        let end = history.rfind('\n').unwrap();
+        let at = history[..end].rfind('\n').unwrap() + 1;
+        let mut file = std::io::BufWriter::new(fs::File::create(&path).unwrap());
+        file.write_all(&history.as_bytes()[..at]).unwrap();
+        let row = json!({"type":"system","data":"x".repeat(8192)}).to_string();
+        for _ in 0..3072 {
+            writeln!(file, "{row}").unwrap();
+        }
+        file.flush().unwrap();
+        bytes += fs::metadata(path).unwrap().len();
+        start.report("waiting", "none", 1);
+        waiting.push((start, Route::default(), history[at..].to_owned()));
+    }
+    for pass in ["waiting for the end", "answer available", "already posted"] {
+        if pass == "answer available" {
+            for (start, _, answer) in &waiting {
+                let mut file = fs::OpenOptions::new()
+                    .append(true)
+                    .open(start.path())
+                    .unwrap();
+                file.write_all(answer.as_bytes()).unwrap();
+                bytes += answer.len() as u64;
+            }
+        }
+        let began = std::time::Instant::now();
+        for (start, route, _) in &mut waiting {
+            start.pass_with(route).await;
+        }
+        eprintln!(
+            "50 agents, {bytes} bytes, pass {pass} in {:?}",
+            began.elapsed()
+        );
+    }
+    for (start, _, _) in waiting {
+        let page = start.page().await;
+        assert_eq!(page.len(), 2);
+        assert_eq!(page[1]["body"], "Done");
+    }
+}
+
+fn failures() -> Vec<String> {
+    crate::backend_log::take_recorded()
+        .into_iter()
+        .filter(|event| event.name() == "work_step_failed")
+        .filter_map(|event| event.field("reason")?.as_str().map(str::to_owned))
+        .filter(|code| code.starts_with("reply_"))
+        .collect()
+}
+
+#[tokio::test]
+async fn an_overnight_prompt_gets_its_fresh_answer() {
+    let mut start = terminal_start(DeliveryOutcome::Succeed).await;
+    start.transcript_at_ms += DAY;
+    start.turns(&[("Write release notes", Some("Fresh answer"))]);
+    start.report("waiting", "none", 1);
+    let opened = personal_ops::opened_at_home(&start.state)
+        .await
+        .with_reply_time(start.transcript_at_ms + 50);
+    let mut route = Route::default();
+    for _ in 0..2 {
+        pass(&start.state, &opened, &mut route, &Runtimes)
+            .await
+            .unwrap();
+    }
+    let page = start.page().await;
+    assert_eq!(page.len(), 2);
+    assert_eq!(page[1]["body"], "Fresh answer");
+}
+
+#[tokio::test]
+async fn an_expired_answer_is_reported_once_then_rests() {
+    let start = terminal_start(DeliveryOutcome::Succeed).await;
+    start.turns(&[("Write release notes", Some("Too late"))]);
+    start.report("waiting", "none", 1);
+    let opened = personal_ops::opened_at_home(&start.state)
+        .await
+        .with_reply_time(crate::now_ms().unwrap() + DAY);
+    let mut route = Route::default();
+    failures();
+    for _ in 0..3 {
+        pass(&start.state, &opened, &mut route, &Runtimes)
+            .await
+            .unwrap();
+    }
+    assert_eq!(failures(), ["reply_expired"]);
+    assert_eq!(start.page().await.len(), 1);
+}
+
+async fn native(provider: &str) -> TerminalStart {
+    start_with(
+        provider,
+        DeliveryOutcome::Succeed,
+        LaunchPromptObservation::TakenUp,
+        1,
+    )
+    .await
+}
+
+fn pad(start: &TerminalStart, after: &str, size: usize) {
+    let path = start.path();
+    let mut history = fs::read_to_string(&path).unwrap();
+    let insert = history.find(after).unwrap();
+    let end = insert + history[insert..].find('\n').unwrap() + 1;
+    let row = json!({"type":"system","data":"x".repeat(size)});
+    history.insert_str(end, &format!("{row}\n"));
+    fs::write(path, history).unwrap();
+}
+
+async fn quiet(provider: &str, large: bool) {
+    let mut start = native(provider).await;
+    start.transcript_at_ms -= 10_000;
+    start.turns(&[
+        ("Prior input", Some("Previous")),
+        ("Write release notes", None),
+    ]);
+    if large {
+        pad(&start, "Prior input", 90_000);
+    }
+    start.report("working", "none", 1);
+    failures();
+    start.pass().await;
+    assert_eq!(
+        failures(),
+        Vec::<String>::new(),
+        "{provider}, large={large}"
+    );
+}
+
+#[tokio::test]
+async fn claude_working_is_quiet() {
+    quiet("claude", false).await;
+}
+#[tokio::test]
+async fn claude_working_after_a_long_history_is_quiet() {
+    quiet("claude", true).await;
+}
+#[tokio::test]
+async fn codex_working_is_quiet() {
+    quiet("codex", false).await;
+}
+#[tokio::test]
+async fn codex_working_after_a_long_history_is_quiet() {
+    quiet("codex", true).await;
+}
+
+#[tokio::test]
+async fn a_blocked_turn_read_does_not_block_notify() {
+    use tokio::time::{Duration, timeout};
+    let start = terminal_start(DeliveryOutcome::Succeed).await;
+    start.report("working", "none", 1);
+    let blocked = crate::HMUX_TEST_QUERY_LOCK.lock().await;
+    timeout(Duration::from_secs(1), notify(&start))
+        .await
+        .expect("keeping a notice waited for the Host");
+    drop(blocked);
+    start.turns(&[
+        ("Write release notes", Some("Answer")),
+        ("Private", Some("Private reply")),
+    ]);
+    start.report("waiting", "none", 2);
+    start.pass().await;
+    let page = start.page().await;
+    assert_eq!(page.len(), 3);
+    assert_eq!(page[1]["body"], "Agent notice");
+    assert_eq!(page[2]["body"], "Answer");
+}
+
+async fn delayed_wake(provider: &str, over_limit: bool) {
+    let mut start = native(provider).await;
+    let wake = follow_up(&mut start).await;
+    start.turns(&[("Write release notes", Some("First"))]);
+    start.report("waiting", "none", 1);
+    start.pass().await;
+    assert_eq!(start.page().await.len(), 3);
+    // The second turn started after a long wait for the provider. An
+    // intervening tool result pushes the answer outside the newest block.
+    start.transcript_at_ms = crate::now_ms().unwrap() + if over_limit { 0 } else { DAY };
+    start.turns(&[
+        ("Prior", Some("Before")),
+        (&wake, Some("Wake answer")),
+        ("Private", Some("Private reply")),
+    ]);
+    let path = start.path();
+    let mut history = fs::read_to_string(&path).unwrap();
+    let time = |at| {
+        chrono::DateTime::from_timestamp_millis(at)
+            .unwrap()
+            .to_rfc3339()
+    };
+    let before_question = crate::now_ms().unwrap() - 60_000;
+    for offset in 0..=2 {
+        history = history.replace(
+            &time(start.transcript_at_ms + offset),
+            &time(before_question + offset),
+        );
+    }
+    fs::write(&path, history).unwrap();
+    pad(&start, "Wake answer", 75_000);
+    // The older completion is in the second block, with a long prefix
+    // before it. Recovery must cross the first block to reach the wake.
+    pad(&start, "Prior", 220_000);
+    if over_limit {
+        let history = fs::read_to_string(&path).unwrap();
+        let at = history.find("Before").unwrap();
+        let at = at + history[at..].find('\n').unwrap() + 1;
+        let mut prefix = String::new();
+        use std::fmt::Write;
+        for id in 0..10_001 {
+            writeln!(
+                prefix,
+                r#"{{"type":"user","uuid":"{id}","message":{{"content":"Private"}}}}"#
+            )
+            .unwrap();
+            writeln!(
+                prefix,
+                r#"{{"type":"assistant","message":{{"stop_reason":"end_turn","content":"Other"}}}}"#
+            )
+            .unwrap();
+        }
+        fs::write(
+            path,
+            format!("{}{}{}", &history[..at], prefix, &history[at..]),
+        )
+        .unwrap();
+    }
+    start.report("waiting", "none", 3);
+    let opened = personal_ops::opened_at_home(&start.state)
+        .await
+        .with_reply_time(start.transcript_at_ms + 100);
+    let mut route = Route::default();
+    failures();
+    for _ in 0..3 {
+        pass(&start.state, &opened, &mut route, &Runtimes)
+            .await
+            .unwrap();
+    }
+    let page = start.page().await;
+    assert_eq!(page.len(), 4, "{provider}");
+    assert_eq!(page[3]["body"], "Wake answer");
+    if over_limit {
+        assert_eq!(
+            failures()
+                .iter()
+                .filter(|code| *code == "reply_history_limit")
+                .count(),
+            1
+        );
+    }
+}
+
+#[tokio::test]
+async fn claude_finish_searches_back_across_blocks() {
+    delayed_wake("claude", false).await;
+}
+#[tokio::test]
+async fn codex_finish_searches_back_across_blocks() {
+    delayed_wake("codex", false).await;
+}
+#[tokio::test]
+async fn a_history_limit_keeps_the_newest_proven_answer() {
+    delayed_wake("claude", true).await;
+}
+
+#[tokio::test]
+async fn skips_are_returned_alongside_a_successful_post() {
+    let mut start = terminal_start(DeliveryOutcome::Succeed).await;
+    let wake = follow_up(&mut start).await;
+    start.turns(&[
+        ("Private", Some("Private reply")),
+        (&wake, Some("Work reply")),
+    ]);
+    start.report("waiting", "none", 2);
+    failures();
+    start.pass().await;
+    assert_eq!(start.page().await[2]["body"], "Work reply");
+    assert_eq!(failures(), ["reply_skipped"]);
+}
