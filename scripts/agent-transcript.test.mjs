@@ -1025,6 +1025,58 @@ describe("a message Dure gave again after its turn was cut (#3633)", () => {
     expect(readPage).toHaveBeenCalledTimes(2);
   });
 
+  it("prints a follow-up its provider refused as a steer once, where a turn took its copy", async () => {
+    // The journal keeps the steer's row in the turn that never took it.
+    const rows = rowsOf("a turn took the copy of a follow-up whose steer was refused");
+    expect(await printed(async () => page(rows))).toEqual([
+      "user: Run the tests.", "assistant: All passed.", "user: And the linter.", "assistant: Clean.",
+    ]);
+    // While its copy waits, it prints where its person sent it.
+    const waits = rowsOf("a person's follow-up whose steer was refused waits as its copy");
+    expect(await printed(async () => page(waits))).toEqual(["user: Run the tests.", "user: And the linter."]);
+  });
+
+  it("prints a cut turn's message once when its copy was refused as a steer and ran under a third ID", async () => {
+    const refused = rowsOf("a copy of a cut turn's message that was refused as a steer waits again under a third ID");
+    const ITALY = "user: And of Italy?";
+    // It waits under the third ID: it prints once, at the refused steer.
+    expect(await printed(async () => page(refused))).toEqual(["session_exited", QUESTION, ITALY, "assistant: Paris."]);
+    const at = (sequence, turnId, body) => turnRow(sequence, turnId, "m2-queued-queued", body);
+    const taken = [
+      ...refused,
+      at(16, null, { type: "queued_input", state: "dispatched" }),
+      at(17, "m2-queued-queued", { type: "lifecycle", state: "turn_started", detail: null }),
+      at(18, "m2-queued-queued", { type: "message", role: "user", markdown: "And of Italy?" }),
+      turnRow(19, "m2-queued-queued", null, { type: "message", role: "assistant", markdown: "Rome." }),
+    ];
+    expect(await printed(async () => page(taken))).toEqual([
+      "session_exited", QUESTION, "assistant: Paris.", ITALY, "assistant: Rome.",
+    ]);
+  });
+
+  it("prints input an older backend sent again both times, for its provider may have taken the first", async () => {
+    const at = (sequence, turnId, clientMessageId, body) => turnRow(sequence, turnId, clientMessageId, body);
+    const said = (markdown, role = "user") => ({ type: "message", role, markdown });
+    const start = { type: "lifecycle", state: "turn_started", detail: null };
+    // The store's read gives the queue rows of such a second ID as this evidence.
+    const unconfirmed = { type: "provider_evidence", namespace: "dure.delivery", kind: "unconfirmed",
+      value: { queuedClientMessageId: "d1-queued" } };
+    const rows = [
+      at(1, "turn-1", "m0", start),
+      at(2, "turn-1", "m0", said("Run the tests.")),
+      at(3, "turn-1", "d1", said("And the linter.")),
+      at(4, null, "d1-queued", unconfirmed),
+      at(5, "turn-1", null, said("All passed.", "assistant")),
+      at(6, null, "d1-queued", unconfirmed),
+      at(7, "d1-queued", "d1-queued", start),
+      at(8, "d1-queued", "d1-queued", said("And the linter.")),
+      at(9, "d1-queued", null, said("Clean.", "assistant")),
+    ];
+    expect(await printed(async () => page(rows))).toEqual([
+      "user: Run the tests.", "user: And the linter.", "assistant: All passed.", "user: And the linter.", "assistant: Clean.",
+    ]);
+  });
+
   it("prints a message whose ID is not a string as it did", async () => {
     const rows = [turnRow(1, "turn-1", 7, { type: "message", role: "user", markdown: "hello" })];
     expect(await printed(async () => page(rows))).toEqual(["user: hello"]);

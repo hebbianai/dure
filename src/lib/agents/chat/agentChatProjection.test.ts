@@ -1468,6 +1468,40 @@ describe("turn failure reason projection", () => {
 			expect(recoveries(body), JSON.stringify(body)).toEqual([]);
 	});
 
+	it("offers it too where what the person added was refused as a steer and waits in the queue", () => {
+		type Body = AgentTimelinePageV1["rows"][number]["item"]["body"];
+		const at = (sequence: number, clientMessageId: string | null, body: Body) => {
+			const next = row(sequence);
+			next.item.turnId = clientMessageId === "added-1-queued" ? null : "turn-9";
+			next.item.clientMessageId = clientMessageId;
+			next.item.body = body;
+			return next;
+		};
+		const failed = (copy: Body[]) =>
+			projectAgentChatTranscript([
+				at(1, "message-9", { type: "lifecycle", state: "turn_started", detail: null }),
+				at(2, "message-9", { type: "message", role: "user", markdown: "finish the report" }),
+				at(3, "added-1", { type: "message", role: "user", markdown: "and the summary" }),
+				...copy.map((body, index) => at(4 + index, "added-1-queued", body)),
+				at(8, "message-9", {
+					type: "provider_evidence",
+					namespace: "provider.claude",
+					kind: "turn_failure_cause",
+					value: { error: "server_error", status: 529 },
+				}),
+				at(9, "message-9", { type: "lifecycle", state: "turn_failed", detail: "provider_error" }),
+			]).find((block) => block.kind === "turn");
+		const recoveries = (copy: Body[]) => {
+			const turn = failed(copy);
+			return turn?.kind === "turn" ? turn.failure?.recoveries : undefined;
+		};
+		// The turn never had what was added: sent again, its message leaves
+		// nothing out, and what was added runs from the queue.
+		expect(recoveries([{ type: "queued_input", state: "queued" }])).toEqual(["retry"]);
+		// What the turn did take would be left out.
+		expect(recoveries([])).toEqual([]);
+	});
+
 	it("shows a turn Claude ran on its own that its limit stopped as a failed turn", () => {
 		// The rows a turn with no prompt writes when its limit refuses it, all
 		// under the ID the driver named it by (#2790).

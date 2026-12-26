@@ -140,6 +140,8 @@ impl Home<'_> {
                     name: None,
                     agent_id,
                     here: None,
+                    provider: None,
+                    project: None,
                 };
                 Order {
                     child: m.principal,
