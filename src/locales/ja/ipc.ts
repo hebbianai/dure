@@ -1,6 +1,6 @@
 export const ipc: Record<string, string> = {
 	"ipc.dureRun.providerNotFound":
-		"このエージェントを実行する場所に CLI がインストールされていないか、PATH にありません。インストールしてから、もう一度送信してください。",
+		"このエージェントを実行する場所に CLI がインストールされていないか、PATH にありません。インストールしてから、もう一度お試しください。",
 	"ipc.dureRun.providerNotExecutable":
 		"プロバイダーの実行ファイルを実行できません。実行ホストのパスと実行権限を確認してから、このリクエストを再試行してください。",
 	"ipc.dureRun.providerLookupFailed":

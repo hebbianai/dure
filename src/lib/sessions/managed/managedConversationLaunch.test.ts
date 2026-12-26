@@ -935,7 +935,8 @@ describe("managed conversation history launch", () => {
 		);
 		expect(missing).toContain("codex");
 		expect(missing).toMatch(/PATH/);
-		expect(missing).toContain(base.message);
+		// Said once: the native words would only say "not found" again.
+		expect(missing).not.toContain(base.message);
 		expect(missing).not.toContain("ProviderPreflightError");
 
 		const slowInteractive = managedConversationLaunchFailureMessage(
