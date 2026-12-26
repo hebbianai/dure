@@ -49,14 +49,15 @@ describe("the app's update feed (#2865)", () => {
 		const update = await checkAppUpdateFeed(true);
 		mocks.invoke.mockReset().mockResolvedValue(undefined);
 		vi.stubGlobal("window", {
-			__TAURI_INTERNALS__: { transformCallback: () => 1 },
+			// `close()` is Tauri's own, which asks the bridge itself.
+			__TAURI_INTERNALS__: { transformCallback: () => 1, invoke: mocks.invoke },
 		});
 		await update?.download(vi.fn());
 		await update?.cancelDownload();
 		await update?.install();
 		await update?.close();
 		vi.unstubAllGlobals();
-		expect(mocks.invoke.mock.calls).toEqual([
+		expect(mocks.invoke.mock.calls.map((call) => call.slice(0, 2))).toEqual([
 			["app_update_download", { rid: 7, onEvent: expect.anything() }],
 			["app_update_cancel", { rid: 7 }],
 			["app_update_install", { rid: 7 }],
