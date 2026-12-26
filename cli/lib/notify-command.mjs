@@ -120,8 +120,8 @@ kept for an agent's questions (--option or --field): a message that asks
 nothing leaves them. On a server, a question's phone part counts as any other
 message on the person's computer, which passes its servers' messages on only
 while fewer than 70 of its 100 for the day are used, its own included.
-Each server can pass on up to 35 messages per UTC day. Its agents and commands
-share the first 25. Only its agents can use the last 10. While
+It passes on at most 35 messages per UTC day from each server. That server's agents
+and commands share the first 25. Only its agents can use the last 10. While
 256 senders have each sent within the hour, a new sender waits. A
 phone takes about 100 messages a day, and 10 at once from one computer, then 1
 a minute. Settings > Notifications > Messages from agents turns them off, on the
