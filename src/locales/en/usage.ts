@@ -19,7 +19,7 @@ export const usageEnglishTranslations: Record<string, string> = {
 	"usage.cleanup.inputPending": "Unsent input is present.",
 	"usage.cleanup.notQuiescent": "The runtime has not confirmed safe inactivity.",
 	"usage.cleanup.busy": "Another agent operation is in progress.",
-	"usage.cleanup.keptAwake": "It is kept awake. Its menu can allow it to rest.",
+	"usage.cleanup.keptAwake": "It is kept awake. To let it rest, choose “Allow to rest” in its menu.",
 	"usage.cleanup.notStable": "No stable runtime is available for this observation.",
 	"usage.cleanup.noConversation": "The conversation needed to resume has not been confirmed.",
 	"usage.cleanup.unavailable": "Required runtime evidence is unavailable.",

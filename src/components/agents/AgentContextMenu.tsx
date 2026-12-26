@@ -81,7 +81,8 @@ export function AgentContextMenu({
   dropdown?: boolean;
   /** The one action the surface leads with, before Rename. */
   lead?: ReactNode;
-  /** Matching menu items after Rename, before the fork entries. */
+  /** Matching menu items after Rename, before the fork entries. They place
+   * "Keep awake" among their own toggles. */
   more?: ReactNode;
   /** Actions kept separate from the fork providers at the bottom. */
   footer?: ReactNode;
@@ -109,8 +110,7 @@ export function AgentContextMenu({
             <PencilLine /> {t("common.agentRename.menu")}
           </Item>
           <AgentRestartItem agent={agent} Item={Item} />
-          <AgentKeepAwakeItem agent={agent} Item={Item} />
-          {more}
+          {more ?? <AgentKeepAwakeItem agent={agent} Item={Item} />}
           {dropdown && availableProviders.length > 0 && <DropdownMenuSeparator />}
           {availableProviders.length > 0 && (
             <Label>{t("common.sessionForkNewWorktree")}</Label>
