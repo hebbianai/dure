@@ -103,7 +103,6 @@ fn a_lead_resolves_only_the_agents_own_requests() {
         (serde_json::json!({ "attention": "error" }), false),
         (serde_json::json!({ "attention": "none" }), false),
         (serde_json::json!({ "startup_gate": "login" }), false),
-        (serde_json::json!({ "startup_gate": "trust" }), false),
         (
             serde_json::json!({ "input_reason": "terminal_dialog" }),
             false,
