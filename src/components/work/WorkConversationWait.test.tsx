@@ -46,6 +46,18 @@ describe("WorkConversationWait", () => {
 		usePreviousBackendStore.setState({ shown: NO_PREVIOUS_BACKEND });
 	});
 
+	it("stays silent before a local wait, then clears it automatically", () => {
+		setSources([{ profile: "local", state: "waiting" }]);
+		render(<WorkConversationWait profile="local" />);
+		expect(screen.queryByRole("status")).toBeNull();
+		act(() => setSources([{ profile: "local", state: "busy" }]));
+		expect(screen.getByRole("status").textContent).toContain(t("work.conversation.busyHere"));
+		expect(screen.queryByRole("button")).toBeNull();
+		act(() => setSources([{ profile: "local", state: "ready" }]));
+		expect(screen.queryByText(t("work.conversation.busyHere"))).toBeNull();
+		expect(mocks.again).not.toHaveBeenCalled();
+	});
+
 	it("shows Updating your data for local conversations across retries and retries once done", () => {
 		const onAgain = vi.fn();
 		render(<WorkConversationWait profile="local" onAgain={onAgain} />);

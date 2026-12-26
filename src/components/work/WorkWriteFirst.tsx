@@ -1,6 +1,7 @@
 import { useChatContentTypography } from "@/components/agents/chat/useChatContentTypography";
 import { PaneEmptyState } from "@/components/common/PaneEmptyState";
 import { FileDropArea } from "@/components/files/FileDropArea";
+import { WorkConversationAway } from "@/components/work/WorkConversationWait";
 import { AgentWaitBar } from "@/components/team/TeamAgentNow";
 import { MessageComposer } from "@/components/team/TeamComposer";
 import type { AgentNow } from "@/lib/work/agentNow";
@@ -31,6 +32,7 @@ export function WorkWriteFirst({
 		<FileDropArea className="@container/chat flex min-h-0 min-w-0 flex-1 flex-col" style={{ fontSize, lineHeight }}>
 			<PaneEmptyState title={t("work.conversation.nothingYet")} />
 			{now?.kind === "waits" && <AgentWaitBar display={now.display} reported={now.reported} />}
+			<WorkConversationAway profile={profile} />
 			<MessageComposer
 				here={here}
 				placeholder={name ? t("team.composer.placeholder", { name }) : t("team.composer.placeholderUnnamed")}

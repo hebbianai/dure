@@ -10,7 +10,7 @@ import { createRoot } from "react-dom/client";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { WorkConversationList } from "@/components/work/WorkConversationList";
 import { WorkMain } from "@/components/work/WorkMain";
-import { setLang } from "@/lib/i18n";
+import { ensureLangLoaded, setLang } from "@/lib/i18n";
 import { createFakeTeamHost, type FakeOrganization } from "@/lib/team/client/fakeTeamClient";
 import { directConversations } from "@/lib/team/direct/appDirectConversations";
 import type { DirectConversationsState } from "@/lib/team/direct/directConversations";
@@ -21,7 +21,11 @@ import { useStore } from "@/store";
 import "@/index.css";
 
 const scene = new URLSearchParams(location.search).get("scene") ?? "failed";
-setLang("en");
+const lang = scene.endsWith("-ko") ? "ko" : "en";
+await ensureLangLoaded(lang);
+setLang(lang);
+document.documentElement.lang = lang;
+const connection = scene.startsWith("busy") ? "busy" : scene.startsWith("away") ? "unreachable" : undefined;
 const ORG = "org-personal";
 const ME = "prn-me";
 const NOW = Date.now();
@@ -64,7 +68,7 @@ const state: DirectConversationsState = {
 		lastReadSeq: 1,
 		notSent: false,
 	})),
-	sources: [{ profile: "local", state: "ready", notSent: [] }],
+	sources: [{ profile: "local", state: connection ?? "ready", notSent: [] }],
 	unread: 0,
 	asking: 0,
 	more: false,
@@ -89,10 +93,10 @@ const start = {
 		? {}
 		: { step: { stage: "structured_launch", errorCode: "claude_conversation_host_attach_failed", detail: "host_exited_before_ready", providerId: "claude" } }),
 } as FailedStart;
-const narrow = scene.endsWith("narrow");
+const narrow = scene.includes("narrow");
 const waits = scene.startsWith("waits");
 useFailedStarts.setState({
-	starts: new Map(waits ? [] : [[FAILED, start]]),
+	starts: new Map(waits || connection ? [] : [[FAILED, start]]),
 	waits: new Map(waits ? [[FAILED, start]] : []),
 	busy: new Set(scene === "retrying" ? [FAILED] : []),
 	confirming: scene === "remove" ? FAILED : null,

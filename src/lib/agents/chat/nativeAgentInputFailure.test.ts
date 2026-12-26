@@ -175,6 +175,14 @@ describe("a refused send", () => {
 });
 
 describe("a send the backend failed", () => {
+	it("keeps a queued send retryable without declaring the backend unreachable", () => {
+		const code = "backend_transport_queue_timeout";
+		expect(presentNativeAgentInputFailure(failed(code))).toMatchObject({
+			message: t("agents.chat.error.deadline"), detail: code, retry: true,
+		});
+		expect(nativeAgentInputFailureOver(failed(code), { answeredSince: true })).toBe(true);
+	});
+
 	it("says the backend did not answer, not that the CLI installation is at fault", () => {
 		const notice = presentNativeAgentInputFailure(STARTUP_FAILED);
 		expect(notice).toEqual({
@@ -187,7 +195,6 @@ describe("a send the backend failed", () => {
 		for (const code of [
 			"backend_reconcile_failed",
 			"backend_transport_startup_unavailable",
-			"backend_transport_queue_timeout",
 		]) {
 			expect(
 				presentNativeAgentInputFailure(failed(code, "Carried sentence.")),

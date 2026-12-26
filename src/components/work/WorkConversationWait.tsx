@@ -5,7 +5,7 @@ import { Button } from "@/components/ui/button";
 import { t } from "@/lib/i18n";
 import { usePreviousBackendStore } from "@/lib/platform/previousBackend";
 import { directConversations } from "@/lib/team/direct/appDirectConversations";
-import { type ConversationWait, conversationWait, READ_DEADLINE_MS } from "@/lib/work/conversationWait";
+import { backendWaitWords, type ConversationWait, conversationWait, READ_DEADLINE_MS } from "@/lib/work/conversationWait";
 
 /** Whether `ms` passed since this showed, or since `from` last changed. */
 function usePassed(ms: number, from: unknown): boolean {
@@ -17,12 +17,13 @@ function usePassed(ms: number, from: unknown): boolean {
 	return passed === from;
 }
 
-function words(wait: Exclude<ConversationWait, { is: "reading" }>): string {
+function words(wait: Exclude<ConversationWait, { is: "reading" | "waiting" }>): string {
 	switch (wait.is) {
+		case "storage":
+			return t(wait.server === undefined ? "team.notice.hostingStorage" : "team.notice.serverStorage");
+		case "busy":
 		case "unreachable":
-			return wait.server === undefined
-				? t("agents.quickDispatch.unreachableHere")
-				: t("work.conversation.unreachable", { server: wait.server });
+			return backendWaitWords(wait.is, wait.server);
 		case "old":
 			return t("team.notice.serverUpdate");
 		case "late":
@@ -69,12 +70,15 @@ export function WorkConversationWait({ profile, onAgain }: { profile?: string; o
 	if (
 		updatingData &&
 		(wait.is === "reading" ||
+			wait.is === "waiting" ||
 			wait.is === "late" ||
-			(wait.is === "unreachable" && wait.server === undefined))
+			((wait.is === "unreachable" || wait.is === "busy") && wait.server === undefined))
 	) {
 		return <PaneEmptyState role="status" title={t("common.backend.updatingData")} />;
 	}
+	if (wait.is === "waiting") return null;
 	if (wait.is === "reading") return <PaneEmptyState role="status" title={t("work.conversation.reading")} />;
+	if (wait.is === "busy") return <PaneEmptyState role="status" title={words(wait)} />;
 	return (
 		<PaneEmptyState
 			role="status"
@@ -92,7 +96,10 @@ export function WorkConversationWait({ profile, onAgain }: { profile?: string; o
  * now, so what shows is what was read before, with the way to try again. */
 export function WorkConversationAway({ profile, onAgain }: { profile: string; onAgain?: () => void }) {
 	const { wait, again } = useConversationWait(profile, onAgain);
-	if (wait.is !== "unreachable") return null;
+	if (wait.is === "busy") return (
+		<p role="status" className="mx-4 mb-2 text-meta text-muted-foreground [overflow-wrap:anywhere]">{words(wait)}</p>
+	);
+	if (wait.is !== "unreachable" && wait.is !== "storage") return null;
 	return (
 		<ChatAlert
 			tone="warn"

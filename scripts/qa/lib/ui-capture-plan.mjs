@@ -161,6 +161,12 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     scenes: ["offer", "kept", "left", "few", "many", "removed"],
     about: "What the person decided for a project: the line under an answered question, and the list from the count in the conversation's head",
   },
+  "work-conversation-wait": {
+    page: "scripts/qa/work-failed-start.fixture.html",
+    viewport: { width: 900, height: 520 },
+    scenes: ["busy", "busy-narrow", "away", "away-narrow", "busy-ko", "busy-narrow-ko", "away-ko", "away-narrow-ko"],
+    about: "A Work conversation while this computer is busy or unreachable, wide and narrow in English and Korean",
+  },
   "work-failed-start": {
     page: "scripts/qa/work-failed-start.fixture.html",
     viewport: { width: 900, height: 520 },

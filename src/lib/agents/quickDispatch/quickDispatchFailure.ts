@@ -2,7 +2,7 @@ import { HostBackendUnavailableError } from "@/lib/agents/hostBackendFailure";
 import { startStepFailure } from "@/lib/agents/startStepFailure";
 import { startStepSentence } from "@/lib/agents/startStepWords";
 import { t } from "@/lib/i18n";
-import { dureBackendReachFailure } from "@/lib/ipc/dureBackend";
+import { backendRequestWait, dureBackendReachFailure } from "@/lib/ipc/dureBackend";
 
 /** The most specific machine code a spawn failure carries: the backend
  *  stage's own error code (e.g. `claude_conversation_host_attach_failed`)
@@ -48,12 +48,6 @@ export function backendIsGoneHere(cause: unknown): boolean {
 	return isNoBackendHere(statusCode ?? code);
 }
 
-/** Whether the backend gave no answer: to this request, or to the start and
- *  then to the question what became of it. Trying again goes on with a start
- *  that the backend may have begun. */
-const gaveNoAnswer = (codes: readonly unknown[]): boolean =>
-	codes.some((code) => dureBackendReachFailure({ code }) === "unreachable");
-
 /** What a person reads about a start that failed on `hostName` (null for this
  *  computer). */
 export function quickDispatchFailureMessage(cause: unknown, hostName: string | null): string {
@@ -61,13 +55,17 @@ export function quickDispatchFailureMessage(cause: unknown, hostName: string | n
 	// It names the Host and the way out already (hostBackendFailure.ts).
 	if (cause instanceof HostBackendUnavailableError) return message;
 	const code = quickDispatchFailureCode(cause);
-	const codes = Object.values(startCodes(cause));
-	if (codes.some(isNoBackendHere)) return t("agents.quickDispatch.unreachableHere");
-	if (gaveNoAnswer(codes)) {
+	const { statusCode, applyCode } = startCodes(cause);
+	const last = statusCode ?? applyCode ?? code;
+	if (isNoBackendHere(last)) return t("agents.quickDispatch.unreachableHere");
+	const wait = backendRequestWait(last, statusCode !== undefined);
+	if (wait === "unreachable" || dureBackendReachFailure({ code: last }) === "unreachable") {
 		return hostName === null
 			? t("agents.quickDispatch.unreachableHere")
 			: t("agents.hostBackend.unreachable", { host: hostName });
 	}
+	// This start has ended. Nothing is waiting for another answer here.
+	if (wait && last !== "backend_transport_queue_timeout") return t("agents.startFailure.general");
 	const step = startStepFailure(cause);
 	if (step) return startStepSentence(step, hostName, t);
 	// Only a code came: it is for the details, not for the person.

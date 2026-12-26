@@ -227,6 +227,8 @@ export const workEnglishTranslations: Record<string, string> = {
 	"work.side.about.chooseComputerQuestion": "More than one computer has {name}. Which computer should this apply to?",
 	"work.side.about.duplicateTarget": "More than one entry matches this agent on the same computer. Refresh or reselect it in Work before changing it.",
 	"work.conversation.openTerminal": "Open terminal",
+	"work.conversation.busyHere": "This computer is busy. Dure is waiting for an answer.",
+	"work.conversation.busyServer": "{server} is busy. Dure is waiting for an answer.",
 	"work.side.tab.terminal": "Shell",
 	"work.side.terminal.starting": "Starting shell…",
 	"work.side.terminal.open": "Open shell",

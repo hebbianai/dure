@@ -216,7 +216,6 @@ export function dureBackendCapabilityMissing(
 const UNREACHABLE_CODES: readonly string[] = [
 	"backend_transport_unavailable",
 	"backend_transport_eof",
-	"backend_transport_timeout",
 	"backend_transport_ssh_failed",
 	"backend_transport_ssh_route_unresolved",
 	"backend_transport_ssh_route_refused",
@@ -227,13 +226,29 @@ const UNREACHABLE_CODES: readonly string[] = [
 	"backend_transport_reference_unavailable",
 ];
 
+/** One Work read deadline allows a six-second personal watch and the
+ * first retry pause to finish before showing a wait. */
+export const BACKEND_WAIT_MS = 10_000;
+export type BackendWait = "waiting" | "busy" | "unreachable";
+
+/** A deadline on an operation tells us nothing about the connection.
+ * hub_personal also folds timeouts and failed connections into one code.
+ * Only silence on the status check itself establishes that it is away. */
+export function backendRequestWait(code: unknown, status = false) {
+	if (code === "backend_request_deadline_exceeded" || code === "backend_transport_queue_timeout") return "waiting";
+	if (code === "backend_transport_timeout" || code === "team_unreachable")
+		return status ? "unreachable" : "waiting";
+	if (typeof code === "string" && UNREACHABLE_CODES.includes(code)) return "unreachable";
+	return undefined;
+}
+
 /** The transport got no answer from the backend. An answer it could not
  * read, a refusal on this computer and a capability the profile lacks are
  * not: the backend may well be there. */
-export function dureBackendUnreachable(error: unknown): boolean {
+export function dureBackendUnreachable(error: unknown, status = false): boolean {
 	return (
 		error instanceof DureBackendRequestError &&
-		UNREACHABLE_CODES.includes(error.code)
+		backendRequestWait(error.code, status) === "unreachable"
 	);
 }
 
@@ -306,7 +321,7 @@ export function dureBackendReachFailure(
 	if (typeof code !== "string") return undefined;
 	// A profile that pins no host key reaches nothing either; Settings →
 	// Backends says why.
-	if (UNREACHABLE_CODES.includes(code) || code === NOT_PINNED_CODE)
+	if (backendRequestWait(code) === "unreachable" || code === NOT_PINNED_CODE)
 		return "unreachable";
 	if (code === REPLACED_CODE) return "replaced";
 	if (code === HOST_BACKEND_MOVED_CODE) return "moved";

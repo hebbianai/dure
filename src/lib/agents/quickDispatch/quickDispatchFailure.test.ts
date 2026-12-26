@@ -12,6 +12,19 @@ const refused = (detail: unknown, errorCode = "claude_conversation_runtime_no_ro
 const ROOM = "Claude's chat runtime needs 308 MB in this host's home, and 205 MB is free.";
 
 describe("what a person reads about a start that failed", () => {
+	it("distinguishes a late start from an unanswered status on either computer", () => {
+		const late = "backend_transport_timeout";
+		const failed = (code: string, details = {}) => Object.assign(new Error("late"), { code, details });
+		for (const host of [null, "build-box"]) {
+			for (const code of [late, "backend_request_deadline_exceeded"]) {
+				expect(quickDispatchFailureMessage(failed(code), host)).toBe(t("agents.startFailure.general"));
+			}
+			const unknown = failed("agent_run_outcome_unknown", { applyCode: late, statusCode: late });
+			expect(quickDispatchFailureMessage(unknown, host)).toBe(
+				host ? t("agents.hostBackend.unreachable", { host }) : t("agents.quickDispatch.unreachableHere"),
+			);
+		}
+	});
 	it("is the numbers alone for a home without room, with the computer's name", () => {
 		expect(quickDispatchFailureMessage(refused(ROOM), null)).toBe(
 			t("agents.quickDispatch.claudeRoomHere", { needed: "308", free: "205" }),

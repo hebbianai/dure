@@ -73,6 +73,8 @@ export const work: Record<string, string> = {
 	"work.conversation.nothingYet": "Rien pour l’instant. Ce que cet agent vous dit apparaît ici.",
 	"work.conversation.reading": "Lecture…",
 	"work.conversation.unreachable": "Impossible de joindre {server}.",
+	"work.conversation.busyHere": "Cet ordinateur est occupé. Dure attend une réponse.",
+	"work.conversation.busyServer": "{server} est occupé. Dure attend une réponse.",
 	"work.conversation.notRead": "Impossible de lire cette conversation.",
 	"work.conversation.copySessionId": "Copier l’ID de la session",
 	"work.new.greeting": "Sur quoi allons-nous travailler ?",

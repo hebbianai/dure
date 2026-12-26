@@ -25,6 +25,14 @@ function answering(result: Record<string, unknown>) {
 }
 
 describe("observeDureBackendRelease", () => {
+	it("checks a late release request with the same profile's ping before marking rows unreachable", async () => {
+		const invoke = answering({ schemaVersion: 1 }).mockRejectedValueOnce({ code: "backend_transport_timeout" });
+		await expect(observeDureBackendRelease(authority, invoke)).resolves.toEqual({ state: "unknown" });
+		expect(invoke).toHaveBeenLastCalledWith("dure_backend_request", expect.objectContaining({
+			operation: "backend.ping", route: { kind: "exact", authority },
+		}));
+	});
+
 	it("asks the backend on the exact route it was given", async () => {
 		const invoke = answering({ schemaVersion: 1, version: "0.2.63" });
 

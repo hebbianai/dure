@@ -7,16 +7,7 @@ import { useDureBackendAnsweredSince } from "@/lib/ipc/dureBackendAnswers";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
 import type { BackendStatus } from "@/lib/platform/backendStatus";
 
-type BackendFailureCause = "unreachable" | "older";
-
-/** Refused before anything was sent: the app's backend start failed (every
- * `backend_reconcile_*` code is one of its steps) or its request queue to the
- * backend did not move. A code that can also follow a written request, such
- * as `backend_transport_unavailable` or a recovery timeout, is not one. */
-const UNREACHABLE: ReadonlySet<string> = new Set([
-	"backend_transport_queue_timeout",
-	"backend_transport_startup_unavailable",
-]);
+type BackendFailureCause = "unreachable" | "busy" | "older";
 
 /** The backend answers, but predates the operation. */
 const OLDER: ReadonlySet<string> = new Set([
@@ -26,11 +17,14 @@ const OLDER: ReadonlySet<string> = new Set([
 	"backend_transport_profile_capability_missing",
 ]);
 
+/** Only pre-send failures permit another send. A full queue says
+ * nothing about whether the backend is running. */
 export function backendFailureCause(
 	code: string,
 ): BackendFailureCause | undefined {
 	if (OLDER.has(code)) return "older";
-	return UNREACHABLE.has(code) || code.startsWith("backend_reconcile_")
+	if (code === "backend_transport_queue_timeout") return "busy";
+	return code === "backend_transport_startup_unavailable" || code.startsWith("backend_reconcile_")
 		? "unreachable"
 		: undefined;
 }
@@ -73,7 +67,7 @@ export function backendFailureOver(
 	cause: BackendFailureCause,
 	{ answeredSince, older }: BackendFailureContext,
 ): boolean {
-	return cause === "unreachable" && answeredSince && !older;
+	return cause !== "older" && answeredSince && !older;
 }
 
 /** The backend context of a failure at `sinceMs` on `profileId`, if any. */

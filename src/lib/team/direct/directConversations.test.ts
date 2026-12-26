@@ -39,7 +39,7 @@ function backend(name: string, rows: Row[] = []) {
 		held: 0,
 		calls: undefined as unknown as PersonalCalls & FileCalls,
 		/** The held watch tells of something new, or ends with the connection. */
-		tell: async (gap = false) => {
+		tell: async (gap = false, quiet = false) => {
 			// One that answered just now is watched again a little later.
 			if (watches.length === 0) await vi.advanceTimersByTimeAsync(1_000);
 			const waiting = watches.splice(0);
@@ -49,7 +49,7 @@ function backend(name: string, rows: Row[] = []) {
 					resolve({
 						answer: {
 							answer: "watched",
-							with: { gap, events: gap ? [] : [{ seq: 1, event: { event: "members" } }], cursor: `k${++cursor}` },
+							with: { gap, events: gap || quiet ? [] : [{ seq: 1, event: { event: "members" } }], cursor: `k${++cursor}` },
 						},
 					});
 			}
@@ -165,6 +165,53 @@ afterEach(() => {
 });
 
 describe("the conversations with the person's agents", () => {
+	it.each(["local", "build"])("retries a missed recent read on %s after the page advanced, even without more events", async (profile) => {
+		const host = backend(profile, [{ conversation: "a", atMs: 1 }]);
+		const { made } = list({ [profile]: host });
+		made.setSources(sources(profile));
+		const stop = made.watch();
+		await settle();
+		const client = made.workspaceOf(profile)!;
+		const shown = vi.fn();
+		const close = client.client.watch(client.organization, shown);
+		await settle();
+		const states: string[] = [];
+		made.subscribe(() => states.push(made.getState().sources[0].state));
+		host.calls.query = vi.fn(host.calls.query).mockRejectedValueOnce(UNREACHED);
+		await host.tell();
+		expect(states).not.toContain("unreachable");
+		expect(made.getState().rows[0].newest.seq).toBe(1);
+		host.rows[0].seq = 3;
+		await vi.advanceTimersByTimeAsync(1_000);
+		await host.tell(false, true);
+		expect(made.getState().sources[0].state).toBe("ready");
+		expect(made.getState().rows[0].newest.seq).toBe(3);
+		expect(shown).toHaveBeenLastCalledWith({ gap: true, events: [] });
+		expect(shown).toHaveBeenCalledTimes(3);
+		close();
+		stop();
+	});
+
+	it.each(["backend_transport_unavailable", "backend_transport_ssh_route_refused", "team_unreachable"])(
+		"recovers automatically after %s and an unanswered status",
+		async (code) => {
+			const host = backend("build");
+			host.calls.watch = vi.fn(host.calls.watch).mockImplementationOnce(async () => {
+				host.down = true;
+				throw { code };
+			});
+			const { made } = list({ build: host });
+			made.setSources(sources("build"));
+			const stop = made.watch();
+			await settle();
+			expect(made.getState().sources[0].state).toBe("unreachable");
+			host.down = false;
+			await vi.advanceTimersByTimeAsync(1_000);
+			expect(made.getState().sources[0].state).toBe("ready");
+			stop();
+		},
+	);
+
 	it("are one list over this computer and the servers, newest first, each with where it is", async () => {
 		const here = backend("local", [{ conversation: "a", atMs: 10, unread: 1 }, { conversation: "b", atMs: 30 }]);
 		const build = backend("build", [{ conversation: "c", atMs: 20, unread: 2, asking: 1 }]);
@@ -811,9 +858,11 @@ describe("the conversations with the person's agents", () => {
 		const asked = build.status.mock.calls.length;
 		build.down = true;
 		await build.tell();
+		// The failed watch is checked immediately, then retried after a second.
+		expect(build.status).toHaveBeenCalledTimes(asked + 1);
 		build.down = false;
 		await vi.advanceTimersByTimeAsync(1_000);
-		expect(build.status).toHaveBeenCalledTimes(asked + 1);
+		expect(build.status).toHaveBeenCalledTimes(asked + 2);
 		expect(made.getState().sources[0].state).toBe("ready");
 		stop();
 	});

@@ -119,6 +119,24 @@ afterEach(() => {
 });
 
 describe("a post that got no answer", () => {
+	it("keeps the words across a request deadline and confirms the original post once", async () => {
+		const there = server();
+		const posts = keeper();
+		const asked = client(there.calls, posts);
+		const stop = asked.watch(ORG, () => {});
+		const post = there.calls.command.getMockImplementation()!;
+		there.calls.command.mockImplementationOnce(async (request) => {
+			await post(request);
+			throw { code: "backend_transport_timeout" };
+		});
+		expect(await asked.command(ORG, POST)).toEqual({ refused: { reason: "not_sent" } });
+		expect(posts.list()).toEqual([kept({ after: 0 })]);
+		await there.answers();
+		expect(posts.list()).toEqual([]);
+		expect(there.calls.command).toHaveBeenCalledOnce();
+		stop();
+	});
+
 	it("is kept before it goes out, and no longer once the server answered", async () => {
 		const there = server();
 		const posts = keeper();

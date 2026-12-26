@@ -45,6 +45,7 @@ import {
 import { canResendFailedTurn } from "@/lib/agents/chat/failedTurnResend";
 import { t } from "@/lib/i18n";
 import { usePreviousBackendStore } from "@/lib/platform/previousBackend";
+import { backendWaitWords } from "@/lib/work/conversationWait";
 
 /** A Chat Agent's committed conversation, with the provider history older
  * than the seeded window and the gaps between its rows loading on request.
@@ -178,19 +179,20 @@ export function AgentChatTranscript({
 	) {
 		return <LoadingStatus size="sm" label={t("common.backend.updatingData")} />;
 	}
-	if (
-		!page &&
-		(session.phase === "detached" || session.phase === "connecting")
-	) {
+	const wait = session.backendWait;
+	const words = wait && wait !== "waiting" ? backendWaitWords(wait, session.backendServer) : undefined;
+	if (!page && wait === "waiting") return null;
+	if (!page && wait === "busy") return <PanelStatus role="status">{words}</PanelStatus>;
+	if (!page && !wait && (session.phase === "detached" || session.phase === "connecting")) {
 		return (
 			<PanelStatus role="status">{t("agents.chat.connecting")}</PanelStatus>
 		);
 	}
-	if (!page && session.phase === "error") {
+	if (!page && (session.phase === "error" || wait === "unreachable")) {
 		return (
 			<PanelStatus role="alert">
 				<div className="flex flex-col items-center gap-3">
-					<span>{session.error ?? t("agents.chat.loadFailed")}</span>
+					<span>{words ?? session.error ?? t("agents.chat.loadFailed")}</span>
 					<div className="flex flex-wrap items-center justify-center gap-2">
 						<Button
 							size="sm"
@@ -231,7 +233,8 @@ export function AgentChatTranscript({
 				}
 			}
 		>
-			{session.reconnecting && (
+			{words && <div role="status" className="px-3 py-1.5 text-meta text-muted-foreground">{words}</div>}
+			{!wait && session.reconnecting && (
 				<LoadingRow className="border-b border-glass-hairline px-3 py-1.5">
 					{t("agents.chat.reconnecting")}
 				</LoadingRow>

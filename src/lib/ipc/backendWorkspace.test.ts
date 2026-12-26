@@ -17,6 +17,13 @@ beforeEach(() => {
 });
 
 describe("a server's workspace", () => {
+	it("shares an in-flight status per backend and recognizes a storage refusal as an answer", async () => {
+		mocks.invoke.mockRejectedValue({ code: "team_hosting_failed", because: "server_storage" });
+		const statuses = await Promise.all([backendWorkspace("build"), backendWorkspace("build")]);
+		expect(mocks.invoke).toHaveBeenCalledOnce();
+		expect(statuses).toEqual([{ says: "storage" }, { says: "storage" }]);
+	});
+
 	it("keeps the actual destination on a failed take-back", async () => {
 		mocks.invoke.mockRejectedValueOnce({ code: "team_unreachable" });
 		const result = await createSecretActions(secretCalls, "sendFirst").takeBack(conversationKey("o", "c"), 1);
@@ -200,12 +207,12 @@ describe("a server's workspace", () => {
 		expect(await backendWorkspace("ssh-build")).toEqual({ says: "empty" });
 	});
 
-	it("can't be reached otherwise, and when the workspace there could not be opened", async () => {
+	it("distinguishes silence from a backend that reports a storage failure", async () => {
 		mocks.invoke.mockRejectedValue({ code: "team_unreachable" });
 		expect(await backendWorkspace("ssh-build")).toEqual({ says: "unreachable" });
 		for (const unavailable of [true, "the disk is full"]) {
 			says({ on: false, features: KEEPS, unavailable });
-			expect(await backendWorkspace("ssh-build")).toEqual({ says: "unreachable" });
+			expect(await backendWorkspace("ssh-build")).toEqual({ says: "storage" });
 		}
 	});
 

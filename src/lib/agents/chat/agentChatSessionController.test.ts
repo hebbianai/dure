@@ -346,6 +346,110 @@ function deltaRange(
 }
 
 describe("AgentChatSessionController", () => {
+	it("checks the server before calling a late inspection unreachable", async () => {
+		vi.useFakeTimers();
+		const fixture = client(delta(1));
+		const late = new DureBackendRequestError("backend_transport_timeout", "late", { kind: "transport" });
+		vi.mocked(fixture.transport.inspect).mockRejectedValueOnce(late).mockRejectedValueOnce(late);
+		const status = vi.fn().mockResolvedValueOnce({ says: "old" }).mockResolvedValueOnce({ says: "unreachable" });
+		const controller = new AgentChatSessionController({
+			agentId: "agent-1", interactionSessionId: "interaction-1", client: fixture.transport,
+			backend: { profile: "build", status },
+		});
+		try {
+			controller.start();
+			await vi.advanceTimersByTimeAsync(0);
+			expect(controller.getSnapshot()).toMatchObject({ backendWait: "waiting", backendServer: "build" });
+			await vi.advanceTimersByTimeAsync(250);
+			expect(controller.getSnapshot().backendWait).toBe("unreachable");
+			await vi.advanceTimersByTimeAsync(500);
+			expect(controller.getSnapshot().backendWait).toBeUndefined();
+			expect(status).toHaveBeenCalledTimes(2);
+		} finally {
+			controller.stop();
+			vi.useRealTimers();
+		}
+	});
+
+	it("defers a failed delta while hidden and catches an event during resubscription", async () => {
+		vi.useFakeTimers();
+		const fixture = client(delta(1));
+		const controller = new AgentChatSessionController({
+			agentId: "agent-1", interactionSessionId: "interaction-1", client: fixture.transport,
+		});
+		const changed = (sequence: number): AgentConversationInvalidationV1 => ({
+			kind: "changed", interactionSessionId: "interaction-1",
+			timelineCursor: { epoch: "timeline-1", sequence }, kinds: ["timeline"],
+		});
+		try {
+			controller.start();
+			await vi.advanceTimersByTimeAsync(0);
+			const subscribe = vi.mocked(fixture.transport.subscribe);
+			const next = subscribe.getMockImplementation()!;
+			subscribe.mockImplementationOnce(async (request, notify) => {
+				const opened = await next(request, notify);
+				notify(changed(3));
+				return { ...opened, initial: deltaRange(1, 2) };
+			});
+			const read = vi.mocked(fixture.transport.read);
+			read.mockRejectedValueOnce(new DureBackendRequestError("backend_transport_timeout", "late", { kind: "transport" }))
+				.mockResolvedValueOnce({ backend: ROUTE_AUTHORITY.backend, routeAuthority: ROUTE_AUTHORITY, read: delta(3) });
+			fixture.invalidation()?.(changed(2));
+			await vi.advanceTimersByTimeAsync(0);
+			const page = Object.assign(new EventTarget(), { visibilityState: "hidden" });
+			vi.stubGlobal("document", page);
+			await vi.advanceTimersByTimeAsync(20_000);
+			expect(subscribe).toHaveBeenCalledOnce();
+			page.visibilityState = "visible";
+			page.dispatchEvent(new Event("visibilitychange"));
+			await vi.advanceTimersByTimeAsync(0);
+			expect(read.mock.calls[1][0].cursor?.sequence).toBe(2);
+			expect(controller.getSnapshot().page?.rows).toEqual([messageRow(1), messageRow(2), messageRow(3)]);
+		} finally {
+			controller.stop();
+			vi.unstubAllGlobals();
+			vi.useRealTimers();
+		}
+	});
+
+	it("waits for a late subscription while inspection answers, then shows the whole tail once", async () => {
+		vi.useFakeTimers();
+		const fixture = client(deltaRange(1, 3));
+		const subscribe = vi.mocked(fixture.transport.subscribe);
+		const next = subscribe.getMockImplementation()!;
+		subscribe.mockImplementationOnce(async () => {
+			await new Promise((resolve) => setTimeout(resolve, 20_001));
+			throw new DureBackendRequestError("backend_request_deadline_exceeded", "late", {
+				kind: "operation", disposition: "retry_same",
+			});
+		});
+		subscribe.mockImplementationOnce(async (...args) => {
+			await new Promise((resolve) => setTimeout(resolve, 12_000));
+			return next(...args);
+		});
+		const controller = new AgentChatSessionController({
+			agentId: "agent-1", interactionSessionId: "interaction-1", client: fixture.transport,
+		});
+		try {
+			controller.start();
+			await vi.advanceTimersByTimeAsync(20_001);
+			expect(controller.getSnapshot().phase).toBe("connecting");
+			expect(controller.getSnapshot().error).toBeUndefined();
+			await vi.advanceTimersByTimeAsync(9_999);
+			expect(fixture.transport.inspect).toHaveBeenCalledTimes(2);
+			expect(controller.getSnapshot().backendWait).toBe("waiting");
+			await vi.advanceTimersByTimeAsync(1);
+			expect(controller.getSnapshot().backendWait).toBe("busy");
+			await vi.advanceTimersByTimeAsync(3_000);
+			expect(controller.getSnapshot().backendWait).toBeUndefined();
+			expect(controller.getSnapshot().page?.rows).toEqual([messageRow(1), messageRow(2), messageRow(3)]);
+			expect(subscribe).toHaveBeenCalledTimes(2);
+		} finally {
+			controller.stop();
+			vi.useRealTimers();
+		}
+	});
+
 	it.each([true, false])(
 		"reconciles recovery retirement without dropping an unpersisted input (stored=%s)",
 		async (persisted) => {

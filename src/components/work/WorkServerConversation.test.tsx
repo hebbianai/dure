@@ -76,8 +76,8 @@ function server() {
 		status: vi.fn(async (): Promise<WorkspaceStatus> => (there.down ? { says: "unreachable" } : OPEN)),
 		calls: undefined as unknown as PersonalCalls & FileCalls,
 		/** The connection ends: the watch it held ends with it. */
-		away() {
-			there.down = true;
+		away(down = true) {
+			there.down = down;
 			for (const end of watches.splice(0)) end(UNREACHED);
 		},
 	};
@@ -435,6 +435,32 @@ describe("a conversation with an agent on a server", () => {
 		await pass(3_000);
 		expect(messages()[0]).toContain("Deployed the install page.");
 		expect(screen.queryByText(unreachable)).toBeNull();
+		stop();
+	});
+
+	it("waits quietly for a slow server and catches up even if the new cursor skips the answer", async () => {
+		const there = server();
+		const list = listOf(there);
+		const stop = list.watch();
+		await pass(2_000);
+		show(rowOf(list));
+		await pass(2_000);
+		let answer!: (page: unknown) => void;
+		const pending = new Promise((resolve) => { answer = resolve; });
+		there.calls.watch = vi.fn().mockReturnValueOnce(pending).mockReturnValue(new Promise(() => {}));
+		await pass(20_001);
+		there.away(false);
+		await pass(READ_DEADLINE_MS - 1);
+		expect(there.status).toHaveBeenCalledTimes(2);
+		expect(screen.queryByRole("status")).toBeNull();
+		await pass(1);
+		expect(screen.getByRole("status").textContent).toBe(t("work.conversation.busyServer", { server: "Build server" }));
+		expect(screen.queryByRole("button", { name: t("common.retry") })).toBeNull();
+		there.messages.push(said(2, "prn-docs", "First part."), said(3, "prn-docs", "Final answer."));
+		answer({ answer: { answer: "watched", with: { gap: false, events: [], cursor: "k9" } } });
+		await pass(0);
+		expect(screen.queryByRole("status")).toBeNull();
+		expect(messages()).toEqual(["Deployed", "First part.", "Final answer."].map((text) => expect.stringContaining(text)));
 		stop();
 	});
 

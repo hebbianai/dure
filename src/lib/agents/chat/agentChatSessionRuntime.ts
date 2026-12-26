@@ -16,6 +16,7 @@ import type { AgentStructuredInteractionProfileV1 } from "@/lib/agents/chat/agen
 import { publishConversationPlace } from "@/lib/agents/chat/conversationPresentationState";
 import { observedConversationActivity } from "@/lib/agents/chat/observedRuntimeFacts";
 import { structuredAgentWait } from "@/lib/agents/structuredAgentRuntime";
+import { backendWorkspace } from "@/lib/ipc/backendWorkspace";
 import {
 	createDureAgentConversationClient,
 	type DureAgentConversationClient,
@@ -67,6 +68,7 @@ const registry = createAgentChatSessionRegistry({
 		const controller = new AgentChatSessionController({
 			agentId,
 			interactionSessionId,
+			backend: { profile: backendProfileId, status: backendWorkspace },
 			client: routeAuthority
 				? createDureAgentConversationClient({
 						profileId: backendProfileId,

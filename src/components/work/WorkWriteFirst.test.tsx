@@ -7,10 +7,12 @@ import { useComposerDrafts } from "@/lib/team/composerDrafts";
 import type { WriteFirstOutcome } from "@/lib/work/writeFirst";
 
 const mocks = vi.hoisted(() => ({
+	list: { subscribe: () => () => {}, getState: () => mocks.state },
+	state: { sources: [] as { profile: string; state: string; server: string }[] },
 	writeFirst: vi.fn<(...args: unknown[]) => Promise<WriteFirstOutcome>>(),
 }));
 vi.mock("@/lib/work/writeFirst", () => ({ writeFirst: mocks.writeFirst }));
-vi.mock("@/lib/team/direct/appDirectConversations", () => ({ directConversations: () => ({}) }));
+vi.mock("@/lib/team/direct/appDirectConversations", () => ({ directConversations: () => mocks.list }));
 
 import { WorkWriteFirst } from "@/components/work/WorkWriteFirst";
 
@@ -31,16 +33,29 @@ async function write(words: string) {
 afterEach(() => {
 	cleanup();
 	mocks.writeFirst.mockReset();
+	mocks.state = { sources: [] };
 	useComposerDrafts.setState(useComposerDrafts.getInitialState());
 });
 
 describe("the box of an agent that has not written to the person (#3111)", () => {
+	it("drops the server wait when it answers and keeps the first draft", () => {
+		const server = "Build";
+		mocks.state = { sources: [{ profile: "server-1", state: "busy", server }] };
+		const view = show();
+		fireEvent.change(box(), { target: { value: "Hello" } });
+		expect(screen.getByRole("status").textContent).toBe(t("work.conversation.busyServer", { server }));
+		mocks.state = { sources: [{ profile: "server-1", state: "ready", server }] };
+		view.rerender(<WorkWriteFirst profile="server-1" agentId="agent-agy" name="Atlas" />);
+		expect(screen.queryByRole("status")).toBeNull();
+		expect(box().value).toBe("Hello");
+	});
+
 	it("is there before anything was said, and its first send writes to that agent on its backend", async () => {
 		mocks.writeFirst.mockResolvedValue({ taken: true });
 		expect(await write("Hello")).toHaveProperty("value", "");
 		expect(screen.getByText(t("work.conversation.nothingYet"))).toBeTruthy();
 		expect(mocks.writeFirst).toHaveBeenCalledExactlyOnceWith(
-			{}, { profile: "server-1", agentId: "agent-agy" }, "Hello", expect.any(String), [],
+			mocks.list, { profile: "server-1", agentId: "agent-agy" }, "Hello", expect.any(String), [],
 		);
 	});
 
@@ -56,7 +71,7 @@ describe("the box of an agent that has not written to the person (#3111)", () =>
 			fireEvent.keyDown(box(), { key: "Enter" });
 		});
 		expect(mocks.writeFirst).toHaveBeenCalledExactlyOnceWith(
-			{}, { profile: "server-1", agentId: "agent-agy" }, "", expect.any(String),
+			mocks.list, { profile: "server-1", agentId: "agent-agy" }, "", expect.any(String),
 			[expect.objectContaining({ fileName: "picture.png", mediaType: "image/png", bytes: 3, dataB64: "cG5n" })],
 		);
 		expect(screen.queryByText("picture.png")).toBeNull();
