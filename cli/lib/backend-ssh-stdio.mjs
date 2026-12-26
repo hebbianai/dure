@@ -2,11 +2,13 @@ import { spawn } from "./program-launch.mjs";
 import { isReadable } from "node:stream";
 
 /** Settle only after close, so the connection can release its SSH material.
- * `input` is a Buffer or a readable stream, such as a large file range. */
+ * `input` is a Buffer or a readable stream, such as a large file range.
+ * `onStdout(chunk)` hears what the command prints as it arrives, for an input
+ * that answers it. */
 export function exchangeSshStdio(
   argv,
   input,
-  { deadlineMs, maxResponseBytes, signal, spawnProcess = spawn },
+  { deadlineMs, maxResponseBytes, signal, onStdout, spawnProcess = spawn },
 ) {
   return new Promise((resolve) => {
     if (signal?.aborted) {
@@ -52,6 +54,7 @@ export function exchangeSshStdio(
           return;
         }
         stdout.push(Buffer.from(chunk));
+        onStdout?.(chunk);
       });
       // SSH stderr is not returned: count it without retaining credential or path diagnostics.
       child.stderr.on("data", (chunk) => {

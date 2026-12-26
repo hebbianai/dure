@@ -518,14 +518,14 @@ async fn a_person_turn_drains_the_person_then_sent_input_and_leaves_the_backends
 
 /// A store from before gains the table and keeps the mark of sent input.
 #[tokio::test]
-async fn schema_ninety_nine_gains_the_sent_inputs() {
+async fn schema_one_hundred_gains_the_sent_inputs() {
     let root = TempDir::new().unwrap();
     let path = root.path().join("before-sent-inputs.sqlite");
     let store = provision(&path).await;
     for statement in [
         "DROP TABLE agent_sent_inputs",
-        "UPDATE store_metadata SET schema_version = 99, min_reader_version = 99, \
-        min_writer_version = 99",
+        "UPDATE store_metadata SET schema_version = 100, min_reader_version = 100, \
+        min_writer_version = 100",
     ] {
         sqlx::query(statement).execute(&store.pool).await.unwrap();
     }

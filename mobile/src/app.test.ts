@@ -5692,6 +5692,257 @@ describe("페어링한 컴퓨터", () => {
     }
   });
 
+  describe("writing to a resting agent (#4179)", () => {
+    const other = "SHA256:studio";
+    const opened = { result: { conversation: "cnv-menu", principal: "prn-menu" } };
+    const write = (root: HTMLElement) => pick(root, ".chat__closed button");
+
+    async function listed({ transcript = true, personal = true, agentId = "agent-menu", chat = false, rests = true,
+      two = false, host = false, inferred = false, old = "" } = {}) {
+      const [{ ipc }, { personalCommands }, { watchCommands }] = await Promise.all([
+        import("./ipc"), import("./personalCommands"), import("./watchCommands"),
+      ]);
+      hubRows = [hubRow()];
+      if (two) hubRows.push({ ...hubRow(), id: other, box_label: "Studio" });
+      const account = { user: "dev", host_key_fingerprints: ["build-key"] };
+      const build = { ...hubRow(), id: other, box_label: "Build", account };
+      if (host) hubRows.push(build);
+      // Only the second computer knows whose account the first one's session is on.
+      const namedBy = inferred ? "SHA256:mac" : HUB_ID;
+      if (inferred) hubRows.push({ ...hubRow(), id: namedBy });
+      if (old) {
+        const live = { ...hubRow(), account };
+        const away = { ...live, id: old };
+        hubRows = [away, live];
+      }
+      const probe = vi.spyOn(ipc, "hubOpen").mockImplementation(async (id) => id === old ? Promise.reject(new Error("offline")) : ({
+        ...hubProbe(), id, personal, agent_spawn: undefined,
+        boxes: host && id === namedBy ? [{ ...account, box_id: "build" }] : [],
+        sessions: host && id === other ? [] : [{
+          ...remoteSession(), session_id: id === other ? "second" : "first", session_name: "Menu",
+          box_id: host ? "build" : "this-laptop", box_label: id === other ? "Studio" : "Laptop", provider_id: "claude",
+          lifecycle: chat ? "ready" : "exited", ready: chat, agent_chat: chat, last_conversation: transcript,
+          presentation: { displayState: "exited", kind: "agent", agentId: agentId || undefined,
+            projectName: id === other ? "Studio project" : "Laptop project",
+            restingSinceMs: rests ? Date.now() - 50 * 3_600_000 : undefined },
+        }],
+      }));
+      const watch = vi.spyOn(watchCommands, "hubPersonalWatch").mockResolvedValue(() => {});
+      // A new or older conversation may be absent from recent.
+      const query = vi.spyOn(personalCommands, "hubPersonalQuery").mockImplementation(async (_id, query) => ({
+        result: { answer: query.read === "recent"
+          ? { answer: "recent", with: { organizationId: "org", items: [] } }
+          : { answer: "messages", with: { messages: [], more: false } } },
+      }));
+      const command = vi.spyOn(personalCommands, "hubPersonalCommand").mockResolvedValue(opened);
+      const root = await launch();
+      pick(root, ".work-search").click();
+      const row = pick(root, two ? '[data-session-id="second"]' : '[data-session-id="first"]');
+      return { root, row, command, query, probe, watch };
+    }
+
+    afterEach(() => vi.restoreAllMocks());
+
+    it.each(["SHA256:a-old", "SHA256:z-old"])("writes through the answering pairing after replacing %s", async (old) => {
+      const { row, command, root } = await listed({ old, transcript: false });
+      expect(row.disabled).toBe(false);
+      row.click();
+      await settle();
+      expect(command.mock.calls).toEqual([[HUB_ID, { do: "open", agentId: "agent-menu" }]]);
+      expect(root.querySelector(".talk .chat__input:enabled")).not.toBeNull();
+    });
+
+    it.each([
+      { transcript: true, inferred: false }, { transcript: false, inferred: false },
+      { transcript: true, inferred: true }, { transcript: false, inferred: true },
+    ])("writes through the paired Host when only computers list the resting session %o", async ({ transcript, inferred }) => {
+      const { root, row, command, query, watch } = await listed({ host: true, transcript, inferred });
+      row.click();
+      if (transcript) write(root).click();
+      await settle();
+      if (transcript) expect(invocations.find(({ command }) => command === "hub_conversation_transcript")?.args).toMatchObject({ id: HUB_ID });
+      expect(command.mock.calls).toEqual([[other, { do: "open", agentId: "agent-menu" }]]);
+      expect(query).toHaveBeenCalledWith(other, expect.objectContaining({ read: "timeline", conversation: "cnv-menu" }));
+      expect(root.querySelector(".talk .chat__input:enabled")).not.toBeNull();
+      expect(watch).toHaveBeenCalledWith(other, expect.any(Function));
+      const input = root.querySelector<HTMLTextAreaElement>(".talk .chat__input")!;
+      input.value = "Keep the build note";
+      input.dispatchEvent(new Event("input"));
+      const { keptDraft } = await import("./personalKept");
+      expect(keptDraft(localStorage, other, "cnv-menu")?.text).toBe(input.value);
+    });
+
+    it("asks a computer again that had no conversation until this one opened (#4199)", async () => {
+      const { personalCommands } = await import("./personalCommands");
+      const { row, query } = await listed({ transcript: false });
+      const reads = () => query.mock.calls.filter(([, asked]) => asked.read === "recent").length;
+      const before = reads();
+      row.click();
+      await settle();
+      expect(personalCommands.hubPersonalCommand).toHaveBeenCalledTimes(1);
+      expect(reads()).toBe(before + 1);
+    });
+
+    it("does not mark old messages New when recent has no read position for this conversation", async () => {
+      const { root, row, query } = await listed({ transcript: false });
+      query.mockImplementation(async (_id, query) => ({ result: { answer: query.read === "recent"
+        ? { answer: "recent", with: { organizationId: "org", items: [] } }
+        : { answer: "messages", with: { more: false, messages: [
+          { id: "old", conversation: "cnv-menu", seq: 52, author: "prn-menu", body: "Already read", createdAtMs: Date.now() },
+        ] } } } }));
+      row.click();
+      await settle();
+      expect(root.textContent).toContain("Already read");
+      expect(root.querySelector(".talk__line--new")).toBeNull();
+    });
+
+    it("updates the resting action as the computer goes away and returns without reopening the transcript", async () => {
+      const { root, row, probe } = await listed();
+      vi.useFakeTimers();
+      try {
+        row.click();
+        expect(write(root)).toBeDefined();
+        probe.mockRejectedValueOnce({ code: "hub_unreachable", message: "offline" });
+        await vi.advanceTimersByTimeAsync(2_100);
+        expect(root.querySelector(".chat__closed button")).toBeNull();
+        expect(root.textContent).toContain(t("chat.restingWake"));
+        await vi.advanceTimersByTimeAsync(2_100);
+        expect(write(root).textContent).toBe(t("chat.writeTo", { name: "Menu" }));
+        expect(invocations.filter(({ command }) => command === "hub_conversation_transcript")).toHaveLength(1);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("keeps the rest time and opens one writable conversation on the selected computer", async () => {
+      const { root, row, command, query } = await listed({ two: true });
+      const { pending, resume } = holdAnswer();
+      command.mockImplementationOnce(async () => { await pending; return opened; });
+      row.click();
+      await settle();
+      expect(root.textContent).toContain("Run the tests");
+      expect(root.querySelector(".chat__input")).toBeNull();
+      const button = write(root);
+      expect(button.textContent).toBe(t("chat.writeTo", { name: "Menu" }));
+      expect(root.querySelector(".chat__closed")?.textContent).toContain(t("home.row.restingFor", { time: "2 days" }));
+      expect(root.textContent).not.toContain(t("chat.restingWake"));
+      button.click();
+      button.click();
+      expect(button.disabled).toBe(true);
+      expect(button.querySelector(".dure-loader")).not.toBeNull();
+      expect(command.mock.calls).toEqual([[other, { do: "open", agentId: "agent-menu" }]]);
+      resume();
+      await settle();
+      expect(query).toHaveBeenCalledWith(other, expect.objectContaining({ read: "timeline", conversation: "cnv-menu" }));
+      expect(root.querySelector(".agent-chat-screen__machine")?.textContent).toBe("Studio project · Studio");
+      expect(root.querySelector(".talk .chat__input:enabled")).not.toBeNull();
+      expect(command).toHaveBeenCalledOnce();
+    });
+
+    it("opens directly from an enabled row without a transcript and allows retry after refusal", async () => {
+      const { root, row, command } = await listed({ transcript: false });
+      expect(row.disabled).toBe(false);
+      command.mockResolvedValueOnce({ failed: "unavailable" });
+      row.click();
+      row.click();
+      await settle();
+      expect(command.mock.calls).toEqual([[HUB_ID, { do: "open", agentId: "agent-menu" }]]);
+      expect(root.textContent).toContain(t("agentChat.refused.unavailable"));
+      expect(root.textContent).not.toContain(t("chat.restingWake"));
+      pick(root, '[data-session-id="first"]').click();
+      await settle();
+      expect(root.querySelector(".talk .chat__input:enabled")).not.toBeNull();
+      expect(invocations.map(({ command }) => command)).not.toContain("hub_conversation_transcript");
+      expect(invocations.map(({ command }) => command)).not.toContain("attach_hub_session");
+    });
+
+    it.each([{ agentId: "" }, { personal: false }])("keeps the computer hint when opening is unavailable %o", async (options) => {
+      const { root, row, command } = await listed(options);
+      row.click();
+      await settle();
+      expect(root.querySelector(".chat__closed")?.textContent).toContain(t("chat.restingWake"));
+      expect(root.querySelector(".chat__closed button")).toBeNull();
+      expect(command).not.toHaveBeenCalled();
+    });
+
+    it.each([{ agentId: "" }, { personal: false }, { rests: false }])("keeps a row with no way to open disabled %o", async (options) => {
+      const { row, command } = await listed({ ...options, transcript: false });
+      expect(row.disabled).toBe(true);
+      row.click();
+      expect(command).not.toHaveBeenCalled();
+    });
+
+    it("keeps the transcript and offers another try on refusal", async () => {
+      const { root, row, command } = await listed();
+      command.mockResolvedValueOnce({ failed: "unavailable" });
+      row.click();
+      write(root).click();
+      await settle();
+      expect(root.textContent).toContain("Run the tests");
+      expect(root.textContent).not.toContain(t("chat.restingWake"));
+      expect(root.textContent).toContain(t("agentChat.refused.unavailable"));
+      write(root).click();
+      await settle();
+      expect(command).toHaveBeenCalledTimes(2);
+      expect(root.querySelector(".talk .chat__input")).not.toBeNull();
+    });
+
+    it("says only that the agent is gone, with nothing left to press, and keeps it so as the list changes", async () => {
+      const { root, row, command } = await listed();
+      vi.useFakeTimers();
+      try {
+        command.mockResolvedValueOnce({ failed: "agent_unknown" });
+        row.click();
+        write(root).click();
+        await vi.advanceTimersByTimeAsync(2_100);
+        expect(root.textContent).toContain("Run the tests");
+        const closed = root.querySelector(".chat__closed");
+        expect(closed?.textContent).toBe(t("agentChat.refused.agentNotFound"));
+        expect(closed?.querySelector("button")).toBeNull();
+        expect(command).toHaveBeenCalledOnce();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("stays on Work when the transcript is left behind the drawer before open answers", async () => {
+      const { root, row, command } = await listed();
+      const { pending, resume } = holdAnswer();
+      command.mockImplementationOnce(async () => { await pending; return opened; });
+      row.click();
+      write(root).click();
+      pick(root, ".list-back").click();
+      resume();
+      await settle();
+      expect(root.querySelector(".workspace--drawer")).not.toBeNull();
+      expect(root.querySelector(".talk")).toBeNull();
+    });
+
+    it("keeps Settings open when a row without a transcript gets a late answer", async () => {
+      const { root, row, command } = await listed({ transcript: false });
+      const { pending, resume } = holdAnswer();
+      command.mockImplementationOnce(async () => { await pending; return opened; });
+      row.click();
+      expect(command).toHaveBeenCalledOnce();
+      pick(root, ".work-search__cancel").click();
+      pick(root, ".work-foot__settings").click();
+      resume();
+      await settle();
+      expect(root.querySelector(".settings__row")).not.toBeNull();
+      expect(root.querySelector(".talk")).toBeNull();
+    });
+
+    it.each([true, false])("preserves the resting Chat box and the ordinary exit line (chat %s)", async (chat) => {
+      const { root, row, command } = await listed({ chat, rests: chat });
+      row.click();
+      await settle();
+      if (chat) expect(root.querySelector(".agent-chat .chat__input")).not.toBeNull();
+      else expect(root.querySelector(".chat__closed")?.textContent).toBe(t("chat.ended"));
+      expect(root.querySelector(".chat__closed button")).toBeNull();
+      expect(command).not.toHaveBeenCalled();
+    });
+  });
+
   /** #844: an ended agent's row opens its last conversation, read only, with nothing to attach. */
   it("opens an ended agent on its last conversation without attaching a terminal", async () => {
     hubRows = [hubRow()];
@@ -6454,6 +6705,38 @@ describe("the foot's + and computers entry", () => {
 
     expect(root.querySelector(".sheet--computers")).toBeNull();
     expect(root.querySelector(".scan")).not.toBeNull();
+  });
+
+  it("moves a note from New into a lead's first conversation as an unsent draft", async () => {
+    const [{ ipc }, { personalCommands }, { watchCommands }, { keepNew }] = await Promise.all([
+      import("./ipc"), import("./personalCommands"), import("./watchCommands"), import("./newAgent"),
+    ]);
+    hubRows = [hubRow()];
+    hubNewOffered = true;
+    const note = "Check the footer";
+    keepNew(localStorage, { version: 1, draft: { hubId: HUB_ID, note, place: { kind: "project", projectId: "demo-project" } } });
+    const offer = vi.spyOn(ipc, "hubAgentSpawnOffer").mockResolvedValue(answered(newOffer));
+    const watch = vi.spyOn(watchCommands, "hubPersonalWatch").mockResolvedValue(() => {});
+    const query = vi.spyOn(personalCommands, "hubPersonalQuery").mockImplementation(async (_id, query) => ({
+      result: { answer: query.read === "recent"
+        ? { answer: "recent", with: { organizationId: "org", items: [] } }
+        : { answer: "messages", with: { messages: [], more: false } } },
+    }));
+    const command = vi.spyOn(personalCommands, "hubPersonalCommand").mockResolvedValue({
+      result: { conversation: "cnv-lead", principal: "prn-lead" },
+    });
+    try {
+      const root = await launch();
+      pick(root, ".work-foot__add").click();
+      await settle();
+      pick(root, ".new-agent__lead").click();
+      await settle();
+      expect(command.mock.calls).toEqual([[HUB_ID, { do: "open", agentId: "agent-lead" }]]);
+      expect(root.querySelector(".session__title")?.textContent).toBe("website-lead");
+      expect(root.querySelector<HTMLTextAreaElement>(".talk .chat__input")?.value).toBe(note);
+    } finally {
+      for (const mock of [offer, watch, query, command]) mock.mockRestore();
+    }
   });
 
   it.each([false, true])("starts New once and opens its named conversation unless a group tap intervenes (%s)", async (tap) => {

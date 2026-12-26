@@ -1807,6 +1807,7 @@ async fn unsupported_native_provider_gets_explicit_notify_guidance_and_nudges_on
         &opened,
         &mentioned.home(),
         &agent_id,
+        true,
     )
     .await
     .unwrap();
@@ -1822,6 +1823,7 @@ async fn unsupported_native_provider_gets_explicit_notify_guidance_and_nudges_on
         &opened,
         &mentioned.home(),
         &agent_id,
+        true,
     )
     .await
     .unwrap();
@@ -1859,6 +1861,7 @@ async fn unsupported_native_provider_gets_explicit_notify_guidance_and_nudges_on
         &opened,
         &mentioned.home(),
         &agent_id,
+        true,
     )
     .await
     .unwrap();

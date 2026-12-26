@@ -52,28 +52,67 @@ export function isShownImageFile(fileName) {
 	);
 }
 
-/** Dure's words around a message it gives an agent again, where a turn the
- * message began was cut off and nothing shows that the agent began on it
+/** Dure's words around the messages it gives an agent again, where the turn
+ * that held them was cut off and nothing shows that the agent began on them
  * (#3633): a copy of
- * `crates/dure-app/src/agent_timeline/cut_notice_message.rs`. */
-const CUT_NOTICE_BEFORE =
-	"Your last turn was cut off before it finished: Dure restarted this conversation's runtime. Nothing shows that you began on the message that started it, so here it is again:\n\n";
-const CUT_NOTICE_AFTER =
-	"\n\nIf you had begun on it, check what already happened before you repeat a step that changes something.";
+ * `crates/dure-app/src/agent_timeline/cut_notice_message.rs`. A turn that
+ * held one message has words of its own; in the others a line of Dure's
+ * stands between two messages. */
+const CUT_NOTICES = [
+	{
+		before:
+			"Your last turn was cut off before it finished: Dure restarted this conversation's runtime. Nothing shows that you began on the message that started it, so here it is again:\n\n",
+		after:
+			"\n\nIf you had begun on it, check what already happened before you repeat a step that changes something.",
+	},
+	{
+		before:
+			"Your last turn was cut off before it finished: Dure restarted this conversation's runtime. Nothing shows that you began on the messages of that turn, so here they are again:\n\n",
+		next: "\n\nThe message sent after it:\n\n",
+		after:
+			"\n\nIf you had begun on them, check what already happened before you repeat a step that changes something.",
+	},
+];
+
+/** The messages `text` gives again, each as it was first given and in the
+ * order sent, where `text` is Dure's notice of a cut turn, and `text` alone
+ * otherwise. A preview may be cut anywhere after the words before the first
+ * message.
+ *
+ * Messages that one notice gave were sent apart, each with what Dure wrote
+ * around it: what sends a failed turn's message again sends a notice's one
+ * message, and never several as one. `dure_app::cut_notice_messages` reads
+ * the same text. */
+export function cutNoticeMessages(text) {
+	const notice = CUT_NOTICES.find(({ before }) => text.startsWith(before));
+	if (!notice) return [text];
+	const given = text.slice(notice.before.length);
+	const messages = given.endsWith(notice.after)
+		? given.slice(0, -notice.after.length)
+		: given;
+	return notice.next ? messages.split(notice.next) : [messages];
+}
 
 /** What `text` says to a person: the message alone, where `text` is Dure's
  * notice of a cut turn that gives it again, for the notice's words are the
  * agent's; `text` itself otherwise. Only those words are taken away, word for
  * word, so no text can say something to the agent that its person does not
- * see. A preview may be cut anywhere after the words before the message.
+ * see.
+ *
+ * Where the notice gives more than one message, those messages in the order
+ * sent, a blank line between two. One input is one row to every view, which
+ * opens a row as one message, so each message the person wrote in Work
+ * stands here as their words: the instructions Dure wrote before the second
+ * would otherwise show.
+ *
  * `dure_app::without_cut_notice` reads the same text, and both are held to
  * `crates/dure-app/testdata/input-shown-once-v1.json`. */
 export function withoutCutNotice(text) {
-	if (!text.startsWith(CUT_NOTICE_BEFORE)) return text;
-	const message = text.slice(CUT_NOTICE_BEFORE.length);
-	return message.endsWith(CUT_NOTICE_AFTER)
-		? message.slice(0, -CUT_NOTICE_AFTER.length)
-		: message;
+	const messages = cutNoticeMessages(text);
+	if (messages.length === 1) return messages[0];
+	return messages
+		.map((message) => workMessageWords(message) ?? message)
+		.join("\n\n");
 }
 
 /** Every form of the instructions Dure has written around a message the person
@@ -188,8 +227,8 @@ function workMessageFiles(after) {
  * sentence names who wrote it. `dure_app::work_message_preview` reads the same
  * text, and both are held to `crates/dure-app/testdata/work-message-v1.json`.
  *
- * A message Dure gave its agent again is read as it was first given
- * (`withoutCutNotice`). */
+ * A message Dure gave its agent again, alone in its notice, is read as it
+ * was first given (`withoutCutNotice`). */
 export function openWorkMessage(given) {
 	const text = withoutCutNotice(given);
 	const opened = afterWorkInstructions(text);
@@ -240,13 +279,26 @@ function splitWorkMessage(text) {
 	return { body, attachments, ...(replyTo ? { replyTo } : {}) };
 }
 
+/** What a message the person wrote in Work says to them, as
+ * `dure_app::work_message_preview` reads it: their words, with what became of
+ * a file that is not on the computer, or the names of the files when they
+ * sent only files. Undefined for any other text. */
+function workMessageWords(text) {
+	const work = splitWorkMessage(text);
+	if (!work) return undefined;
+	return work.body.trim()
+		? work.body
+		: work.attachments.map(({ fileName }) => fileName).join(", ");
+}
+
 /** Recovers the user's own text and the referenced attachment paths from a
  * delivered prompt: a message the person wrote in Work without what Dure
  * wrote around it, or a prompt the builder assembled. Of the latter only the
  * trailing reference block is recognized — a lookalike line inside the body
  * stays visible text — so a message that never carried attachments
- * round-trips unchanged. A message Dure gave its agent again is read as it
- * was first given (`withoutCutNotice`). */
+ * round-trips unchanged. What Dure gave its agent again is read as
+ * `withoutCutNotice` reads it: one message as it was first given, the
+ * messages of one notice as their words. */
 export function splitPromptAttachments(given) {
 	const text = withoutCutNotice(given);
 	const work = splitWorkMessage(text);

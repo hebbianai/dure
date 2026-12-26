@@ -191,6 +191,9 @@ describe("attentionNotice", () => {
       attentionNotice(runtime({ attention: "input_required", inputReason: "first_run_prompt" })),
     ).toEqual({ kind: "code_mode" });
     expect(
+      attentionNotice(runtime({ attention: "input_required", inputReason: "start_held" })),
+    ).toEqual({ kind: "start_held" });
+    expect(
       attentionNotice(
         runtime({ attention: "input_required", inputReason: "held_prompts", heldPrompts: { count: 624 } }),
       ),

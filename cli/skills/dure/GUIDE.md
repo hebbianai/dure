@@ -749,7 +749,10 @@ the backend's recover; a running one is left as it is, so the restart is safe to
 repeat. An Agent whose runtime change, such as an account switch, did not start
 its provider (`repair_required` in `dure runtime get`) restarts as it was before
 that change, with the same account and conversation, through the app's repair.
-All work without an open app and publish the new binding. A retained
+All work without an open app and publish the new binding. A resume that started
+Claude also says when Claude waits for a person before it works: `startWait.on` is
+`login`, `code_mode`, `approval` or `terminal` (something else in its terminal). The
+resume succeeded, so don't repeat it: show the person that terminal. A retained
 Run record alone does not prove reboot recovery is possible. A `retry_required` or `failed` launch whose
 Agent never got a runtime does not make its name ambiguous.
 
@@ -1757,6 +1760,8 @@ that nothing reached the terminal. Direct input is never automatically retried.
 `hmux_input_draft_pending` is different: it is a definite non-write because the
 terminal is the person's right now. They have unsubmitted input there, or the
 agent shows a question, approval prompt or other dialog only they should answer, or
+it isn't reading yet because it has not got past its start (an account that is not
+signed in, for example), or
 it has not taken the brief it was started with yet, or they pressed Enter and what
 that opened, such as a `/model` list, may still be on screen. Only their
 Enter clears a draft; erased text does not. A prompt clears when the agent moves

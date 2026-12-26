@@ -593,7 +593,7 @@ How the packages are made:
    `linux-release-packages.mjs finish` adds it to both packages at
    `usr/lib/Dure/resources/dure-cli`. It also writes that payload alone as
    the backend payload `Dure_backend_X.Y.Z_linux_<arch>.tar.gz`, which
-   `dure backend install` and `dure backend update` send to a Linux host in
+   `dure backend install` and `dure backend update` install on a Linux host in
    place of the whole Debian package (about 90 MiB instead of 170). The smoke
    requires the app to install
    that CLI and start its backend, run a command and `dure ls` in a terminal
