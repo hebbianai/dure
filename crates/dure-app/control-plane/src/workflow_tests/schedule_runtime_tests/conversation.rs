@@ -79,14 +79,14 @@ async fn chat_agent_with(conversation: Option<&str>) -> ChatAgent {
             Arc::new(AnsweringRuntime {
                 works_on: false,
                 inner: RepairableReplacementRuntime {
-                store: Arc::clone(&state.store),
-                stop_count: Arc::clone(&stops),
-                open_count: Arc::new(AtomicUsize::new(0)),
-                first_failure_kind:
-                    structured_provider_runtime::StructuredProviderRuntimeErrorKindV1::RuntimeUnavailable,
-                second_failure_kind: None,
-                succeed_on_retry: true,
-            },
+                    store: Arc::clone(&state.store),
+                    stop_count: Arc::clone(&stops),
+                    open_count: Arc::new(AtomicUsize::new(0)),
+                    first_failure_kind:
+                        structured_provider_runtime::StructuredProviderRuntimeErrorKindV1::RuntimeUnavailable,
+                    second_failure_kind: None,
+                    succeed_on_retry: true,
+                },
             }),
         )
         .unwrap();
@@ -532,7 +532,7 @@ async fn idle_row(state: &ServiceState, agent: &AgentIdV1) -> Option<Value> {
         .cloned()
 }
 
-/// A Chat runtime whose provider reports background work after its turn,
+/// A Chat runtime whose provider says whether work goes on after its turn,
 /// as the Claude SDK Host does for a shell still running; the rest is
 /// `inner`'s.
 struct AnsweringRuntime {
