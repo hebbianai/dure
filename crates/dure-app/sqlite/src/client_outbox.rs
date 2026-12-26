@@ -1056,7 +1056,7 @@ mod tests {
     }
 
     /// An agent's waiting messages and its children's waiting results are
-    /// bounded apart: results never fill the 32 messages one agent may have
+    /// bounded apart: results never fill the 64 messages one agent may have
     /// waiting, nor wait behind them. Only the computer's bound holds both.
     #[tokio::test]
     async fn child_results_and_messages_wait_apart() {
@@ -1358,7 +1358,7 @@ mod tests {
                 .await
                 .ok();
         }
-        // The per-recipient bound is 32, so all 20 wait.
+        // The per-recipient bound is 64, so all 20 wait.
         let page = read(&store, LAPTOP, 0, 0).await;
         assert_eq!(page.entries.len(), CLIENT_OUTBOX_MAX_PAGE_ENTRIES_V1);
         assert!(page.more);
@@ -1428,7 +1428,7 @@ mod tests {
         let (_root, store) = store().await;
         read(&store, LAPTOP, 0, 0).await;
         let mut n = 0;
-        // One agent on the computer: 32.
+        // One agent on the computer: 64.
         for _ in 0..CLIENT_OUTBOX_MAX_QUEUED_PER_RECIPIENT_V1 {
             n += 1;
             send(&store, n, &format!("work-{}", n % 8), "claude-1", 0)
@@ -1439,7 +1439,7 @@ mod tests {
             send(&store, 999, "work-9", "claude-1", 0).await,
             Err(ClientOutboxSendRefusalV1::Full)
         );
-        // One sender: 64, over every recipient.
+        // One sender: 128, over every recipient.
         for k in 0..CLIENT_OUTBOX_MAX_QUEUED_PER_SENDER_V1 {
             n += 1;
             send(&store, n, "work-lone", &format!("agent-{}", k % 4), 0)
@@ -1450,7 +1450,7 @@ mod tests {
             send(&store, 998, "work-lone", "agent-new", 0).await,
             Err(ClientOutboxSendRefusalV1::Full)
         );
-        // One computer: 256.
+        // One computer: 512.
         let mut agent = 0;
         while n < CLIENT_OUTBOX_MAX_QUEUED_PER_CLIENT_V1 {
             n += 1;
