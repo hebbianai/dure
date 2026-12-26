@@ -42,6 +42,14 @@ describe("withReportedAgentManagerLinks", () => {
 		// A choice the backend said nothing of stays, and one it has not goes.
 		expect(next[2]).toEqual({ ...unreported, runParent: session });
 		expect(next[3]).not.toHaveProperty("managerChoice");
+		// So does whether its lead is told of it.
+		const notTold = new Map([["work-2", { leadNotTold: true }]]);
+		const [, untold] = withReportedAgentManagerLinks(next, notTold);
+		expect(untold).toEqual({ ...next[1], leadNotTold: true });
+		expect(withReportedAgentManagerLinks([untold], notTold)[0]).toBe(untold);
+		expect(withReportedAgentManagerLinks([untold], reported)[0]).toBe(untold);
+		const [told] = withReportedAgentManagerLinks([untold], new Map([["work-2", { leadNotTold: false }]]));
+		expect(told).toEqual(next[1]);
 		expect(withReportedAgentManagerLinks(next, reported)).toBe(next);
 		expect(withReportedAgentManagerLinks(agents, new Map())).toBe(agents);
 	});

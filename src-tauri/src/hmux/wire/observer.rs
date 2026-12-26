@@ -36,6 +36,10 @@ pub struct ObserverAgentRuntimeState {
     pub activity: &'static str,
     pub attention: &'static str,
     pub attention_id: Option<String>,
+    /// When that attention began, on the Host's clock (Unix ms). Omitted
+    /// without one and by older Hosts.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attention_since_unix_ms: Option<u64>,
     pub source: &'static str,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub progress: Option<hmux_client::AgentProgressProjection>,
@@ -310,6 +314,7 @@ pub(crate) fn project_agent_runtime_state(
             AgentRuntimeAttention::Error => "error",
         },
         attention_id: state.attention_id,
+        attention_since_unix_ms: state.attention_since_unix_ms,
         source: match state.source {
             AgentRuntimeStateSource::ProviderEvent => "provider_event",
             AgentRuntimeStateSource::OrchestrationEvent => "orchestration_event",
