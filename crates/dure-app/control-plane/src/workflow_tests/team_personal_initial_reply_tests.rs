@@ -1174,6 +1174,14 @@ async fn a_child_reports_to_its_parent_without_a_work_message_or_alert() {
             .await
             .unwrap()
     );
+    // Nor did the person type what the agent was started with (#3242).
+    let started = personal_replies::started_with_its_run;
+    assert!(started(&state, agent, &turn).await.unwrap());
+    let mut next = first_turn(&run);
+    next.initial_prompt_digest = Some(dure_app::AgentSpawnPromptDigestV1::sha256("typed"));
+    assert!(!started(&state, agent, &next).await.unwrap());
+    next.initial_prompt_digest = None;
+    assert!(!started(&state, agent, &next).await.unwrap());
     assert!(
         personal_replies::discover(&opened, &home)
             .await
@@ -1271,6 +1279,7 @@ async fn check_first_message(during_first_turn: bool) {
         taken: true,
         client_message_id: None,
         origin: InputOrigin::InboxWake(wake),
+        by_person: false,
     });
     assert!(answer(&state, &opened, &home, agent, &turn).await.unwrap());
     let kept = messages(&state, dm).await;

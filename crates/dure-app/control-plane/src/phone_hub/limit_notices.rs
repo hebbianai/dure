@@ -5,7 +5,6 @@ mod moves;
 pub(crate) use moves::LimitMoves;
 
 use std::collections::BTreeMap;
-use std::path::Path;
 
 use dure_app::{AgentExecutionProfileV1, AgentIdV1, WorkflowSessionGenerationV1};
 use dure_hub_protocol::notice::check_notice_text;
@@ -13,7 +12,6 @@ use dure_phone_hub::attention::{self, Episode, EpisodeKind};
 use dure_phone_hub::row_state::chat_count;
 use dure_team::redact::redact;
 use hmux_session_protocol::AgentRuntimeAttention;
-use sha2::{Digest, Sha256};
 
 use super::Shown;
 use crate::ServiceState;
@@ -21,10 +19,11 @@ use crate::agent_conversation_outcome::{ConversationActivity, ConversationAttent
 use crate::agent_final_response::inspect_terminal;
 use crate::agent_recovery::{account_name, shown_name};
 use crate::hmux_session_inspection::{self, AgentRuntimeState};
+use crate::interaction_wake;
 use crate::limit_stop::{LimitReading, LimitRecovery, chat_reading, terminal_reading};
+use crate::phone_hub::notice_record::opaque;
 use crate::phone_hub::notices::announce_limit;
 use crate::run_links::{ChildRuntime, child_runtime};
-use crate::{interaction_wake, private_record};
 
 struct Stop {
     agent: AgentIdV1,
@@ -160,13 +159,6 @@ pub(crate) async fn owns_limit(
         && current(state, agent, event, None, now).await.is_ok()
 }
 
-fn opaque(key: &impl serde::Serialize) -> String {
-    format!(
-        "{:x}",
-        Sha256::digest(serde_json::to_vec(key).expect("limit identity"))
-    )
-}
-
 impl Stop {
     fn unresolved_key(&self) -> String {
         opaque(&(&self.episode, self.reading.stop.resets_at_ms))
@@ -203,7 +195,6 @@ impl Stop {
 pub(super) struct LimitNotices {
     pending: BTreeMap<AgentIdV1, Stop>,
     since: BTreeMap<String, i64>,
-    sent: Option<BTreeMap<String, i64>>,
 }
 
 impl LimitNotices {
@@ -310,10 +301,7 @@ impl LimitNotices {
         if groups.is_empty() {
             return;
         }
-        let path = &state.phone_hub.notices.limits_path;
-        let sent = self.sent.get_or_insert_with(|| load(path));
-        let before = sent.clone();
-        sent.retain(|_, until| *until > now);
+        let mut sent = state.phone_hub.notices.record.open(now).await;
         let mut held = None;
         for (id, mut group) in groups {
             let reset = group[0].reading.stop.resets_at_ms;
@@ -353,16 +341,7 @@ impl LimitNotices {
                 sent.insert(stop.episode, expiry);
             }
         }
-        while sent.len() > MAX_SENT {
-            let oldest = sent.iter().min_by_key(|(_, at)| *at).unwrap().0.clone();
-            sent.remove(&oldest);
-        }
-        if *sent != before {
-            let record = sent.clone();
-            let path = path.clone();
-            let _ =
-                tokio::task::spawn_blocking(move || private_record::write(&path, &record)).await;
-        }
+        sent.save().await;
     }
 }
 
@@ -405,20 +384,6 @@ async fn deliver(
 
 const MAX_SENT: usize = 2048;
 const MARGIN: i64 = 24 * 60 * 60 * 1000;
-
-fn load(path: &Path) -> BTreeMap<String, i64> {
-    private_record::read_bounded(path, (MAX_SENT * 100) as u64)
-        .ok()
-        .flatten()
-        .and_then(|bytes| serde_json::from_slice::<BTreeMap<String, i64>>(&bytes).ok())
-        .filter(|ids| {
-            ids.len() <= MAX_SENT
-                && ids
-                    .keys()
-                    .all(|id| id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit()))
-        })
-        .unwrap_or_default()
-}
 
 /// The same facts as the English alert, for a desktop to render in
 /// the reader's language and time zone. Never sent to a team conversation.

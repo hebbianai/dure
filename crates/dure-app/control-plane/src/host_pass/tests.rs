@@ -101,6 +101,12 @@ impl FakeHosts {
         hosts
     }
 
+    /// The backend as its watches share it, and the folder it lives in. What
+    /// the Hosts show stays as it is.
+    pub(crate) fn share(self) -> (Arc<ServiceState>, TempDir) {
+        (Arc::new(self.state), self._root)
+    }
+
     /// An open native terminal Agent of `provider` on account A, whose Host
     /// shows nothing yet.
     pub(crate) async fn add(&self, name: &str, provider: &str) -> AgentIdV1 {

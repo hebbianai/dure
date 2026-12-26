@@ -901,6 +901,22 @@ pub async fn prepare_with_agent_conversation_runtimes(
         Arc::clone(&structured_runtimes) as Arc<dyn provider_extension::StructuredSessionSource>,
     ));
     let profile_dialing = crate::client_link::profile_dialing(&hmux_identity.executable_path);
+    let phone_hub = crate::phone_hub::PhoneHubService::new(
+        &options.home,
+        hmux_identity.clone(),
+        dure_agent_transcripts::TranscriptLocations::from_environment(),
+        dure_phone_hub::push::PushService::of_dure_home(&options.home),
+        backend_root.clone(),
+        &descriptor.generation,
+    );
+    let workflow_prompt_deliverer =
+        Arc::new(crate::phone_hub::notice_record::RecordedPrompts::new(
+            Arc::new(workflow_launch::HmuxWorkflowPromptDeliverer::new(
+                hmux_identity.discovery_root.clone(),
+                Arc::clone(&agent_providers),
+            )),
+            Arc::clone(&phone_hub.notices.record),
+        ));
     let state = Arc::new(ServiceState {
         scope_id: crate::backend_scope::load_or_create(backend_root.durable())?,
         // Whose own Claude login the usage check reads, and the `HOME` it
@@ -914,17 +930,10 @@ pub async fn prepare_with_agent_conversation_runtimes(
             &descriptor.generation,
             &options.home,
         ),
-        phone_hub: crate::phone_hub::PhoneHubService::new(
-            &options.home,
-            hmux_identity.clone(),
-            dure_agent_transcripts::TranscriptLocations::from_environment(),
-            dure_phone_hub::push::PushService::of_dure_home(&options.home),
-            backend_root,
-            &descriptor.generation,
-        ),
+        phone_hub,
         descriptor,
         canonical_descriptor_path: descriptor_path,
-        agent_providers: Arc::clone(&agent_providers),
+        agent_providers,
         provider_runtime_integrations: provider_extension::local_provider_runtime_integrations(
             &options.home,
             left_out,
@@ -933,10 +942,7 @@ pub async fn prepare_with_agent_conversation_runtimes(
             hmux_identity.clone(),
         )),
         credential_aware_workflow_launcher: Arc::new(launcher),
-        workflow_prompt_deliverer: Arc::new(workflow_launch::HmuxWorkflowPromptDeliverer::new(
-            hmux_identity.discovery_root.clone(),
-            agent_providers,
-        )),
+        workflow_prompt_deliverer,
         typed_messages: crate::agent_inbox::TypedMessages::default(),
         workflow_prompt_activity_observer: Arc::new(
             workflow_launch::HmuxWorkflowPromptActivityObserver::new(

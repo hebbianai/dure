@@ -679,6 +679,25 @@ describe("agent messages (dure notify)", () => {
     });
   });
 
+  it("holds back an answer in the agent's pane while the person looks at it (#3242)", async () => {
+    const answer = { eventId: "notify:t.1", inPane: true };
+    mocks.notifyPrefs.mockReturnValue({ enabled: true, agentMessage: true, suppressWhenVisible: true });
+    expect((await notifyAgentEvent("agent-a", "message", "Fixed", answer)).desktop)
+      .toEqual({ status: "not_sent", reason: "visible" });
+    expect(mocks.systemNotify).not.toHaveBeenCalled();
+    // The person asked for alerts of visible panes too.
+    mocks.notifyPrefs.mockReturnValue({ enabled: true, agentMessage: true, suppressWhenVisible: false });
+    await notifyAgentEvent("agent-a", "message", "Fixed", answer);
+    expect(mocks.systemNotify).toHaveBeenLastCalledWith("Codex · Workspace", "Fixed", {
+      eventId: "notify:t.1",
+      target: { kind: "pane", desktopId: "desktop-a", panelId: "agent:agent-a", windowLabel: "main" },
+    });
+    // Messages from agents are off.
+    mocks.notifyPrefs.mockReturnValue({ enabled: true, agentMessage: false, suppressWhenVisible: false });
+    expect((await notifyAgentEvent("agent-a", "message", "Fixed", answer)).desktop).toEqual({ status: "disabled" });
+    expect(mocks.systemNotify).toHaveBeenCalledOnce();
+  });
+
   it("names the Work conversation a message is kept in beside its pane, or alone without one (#3105)", async () => {
     mocks.notifyPrefs.mockReturnValue({ enabled: true, agentMessage: true, suppressWhenVisible: true });
     const kept = { organization: "org-1", conversation: "cnv-agent" };

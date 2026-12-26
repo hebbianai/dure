@@ -11,7 +11,15 @@ use super::{Decided, Opened, PersonalError, Who};
 /// An automatic reply answers only through the last input its turn took
 /// in. An ordinary agent post answers the messages preceding the post.
 pub(crate) fn answered_through(message: &Message) -> u64 {
-    let automatic = message
+    automatic_through(message)
+        .unwrap_or_else(|| message.seq.saturating_sub(1))
+        .min(message.seq.saturating_sub(1))
+}
+
+/// The last input an automatic reply's turn took in: none for any other
+/// message.
+fn automatic_through(message: &Message) -> Option<u64> {
+    message
         .client_id
         .as_str()
         .strip_prefix("reply-")
@@ -19,10 +27,7 @@ pub(crate) fn answered_through(message: &Message) -> u64 {
         .filter(|(digest, _)| {
             digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit())
         })
-        .and_then(|(_, seq)| seq.parse::<u64>().ok());
-    automatic
-        .unwrap_or_else(|| message.seq.saturating_sub(1))
-        .min(message.seq.saturating_sub(1))
+        .and_then(|(_, seq)| seq.parse::<u64>().ok())
 }
 
 pub(crate) struct ReplyStatus {
@@ -112,6 +117,40 @@ impl Opened {
                         && message.deleted_at_ms.is_none()
                 })
                 .collect()
+        })
+        .await
+    }
+
+    /// Whether the agent itself wrote to the person between two times, both
+    /// included. An automatic reply is Dure's, not its own word. A page that
+    /// may leave some of its messages out says it did.
+    pub(crate) async fn agent_wrote_between(
+        &self,
+        home: HomeId,
+        agent: AgentRef,
+        from_ms: i64,
+        until_ms: i64,
+    ) -> Result<bool, PersonalError> {
+        const PAGE: usize = 200;
+        let person = self.person.clone();
+        self.look(move |facts| {
+            let Some(principal) = facts.agent_principal(&home, &agent) else {
+                return false;
+            };
+            let Some(conversation) = facts.dm_between(&dm_parties(&person, &principal)) else {
+                return false;
+            };
+            let page = facts.messages(&conversation, Among::All, Range::Latest, PAGE);
+            let partial = page.len() >= PAGE
+                && page
+                    .first()
+                    .is_some_and(|oldest| oldest.created_at_ms > from_ms);
+            partial
+                || page.iter().any(|message| {
+                    message.author == principal
+                        && (from_ms..=until_ms).contains(&message.created_at_ms)
+                        && automatic_through(message).is_none()
+                })
         })
         .await
     }

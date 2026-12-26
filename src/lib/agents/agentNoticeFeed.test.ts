@@ -7,6 +7,7 @@ import {
 	profilesOfBackend,
 	showBackendNotice,
 } from "@/lib/agents/agentNoticeFeed";
+import type { notifyAgentEvent } from "@/lib/agents/agentAttentionNotifier";
 import type {
 	DureAgentNoticeEventV1,
 	DureAgentNoticeV1,
@@ -520,6 +521,28 @@ describe("showBackendNotice", () => {
 				},
 			],
 		]);
+	});
+
+	it("hands an answer to this computer's phones only when nobody looks at its agent (#3242)", async () => {
+		withAgents([{ id: "agent-there", sessionId: "session-there", server: SERVER }]);
+		const from = { agentId: "agent-there", key: "session-there", name: "x" };
+		const visible = { status: "not_sent" as const, reason: "visible" as const };
+		for (const [id, desktop, relays] of [
+			["t.1", visible, 0],
+			["t.2", { status: "shown" as const }, 1],
+			// Another notice goes to them either way.
+			["n.1", visible, 1],
+		] as const) {
+			const feed = dependencies("Build");
+			const notify = vi.fn(async (..._: Parameters<typeof notifyAgentEvent>) => ({
+				...(await shown()),
+				desktop,
+			}));
+			await showBackendNotice(SERVER, { ...notice(from), id }, { ...feed, notify });
+			expect(notify.mock.calls[0][3]?.inPane).toBe(id.startsWith("t.") || undefined);
+			expect(feed.answer).toHaveBeenCalledOnce();
+			expect(feed.relay).toHaveBeenCalledTimes(relays);
+		}
 	});
 
 	it("relays the group count from the feed, never from the sentence", async () => {

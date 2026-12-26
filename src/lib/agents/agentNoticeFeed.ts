@@ -14,7 +14,9 @@
 // is paired with the server too, and has the notice from there, is left out
 // (#2247).
 // The notifier is told where an agent's notice is kept, and sends the desktop
-// none while a window shows that conversation's newest message (#2968).
+// none while a window shows that conversation's newest message (#2968). An
+// answer to what the person typed (#3242) is in the agent's pane, which hides
+// its alert as it hides an approval's.
 
 import { refreshAgentRecovery } from "@/lib/agents/agentRecoveryWaitRuntime";
 import { limitNoticeMessage } from "@/lib/agents/accountLimitNotice";
@@ -37,6 +39,7 @@ import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
 import {
 	type DureAgentNoticeEventV1,
 	type DureAgentNoticeV1,
+	isAnswerNotice,
 	isNoticeId,
 	subscribeDureAgentNotices,
 } from "@/lib/ipc/dureAgentNotices";
@@ -309,11 +312,15 @@ export async function showBackendNotice(
 		await dependencies.profiles(profileId),
 		notice,
 	);
-	// Not awaited before the receipt: the backend waits for it 3 s at most.
-	const relayed =
+	const relay = () =>
 		server === null
 			? Promise.resolve()
 			: relayToPhones(profileId, server, agentId, notice, dependencies);
+	// Not awaited before the receipt: the backend waits for it 3 s at most.
+	// An answer goes to the phones only once the desktop said that the person
+	// does not look at its agent (#3242), as its own backend sends it.
+	const answer = isAnswerNotice(notice);
+	const relayed = answer ? undefined : relay();
 	// The app's `message` policy sends nothing to a phone
 	// (`NOTIFICATION_POLICY.message.phone`): a backend raises the phones' part.
 	const count = notice.summaryCount;
@@ -332,11 +339,13 @@ export async function showBackendNotice(
 			eventId: `notify:${notice.id}`,
 			...(server === null ? {} : { server: server.name }),
 			...(notice.kept ? { kept: notice.kept } : {}),
+			...(answer ? { inPane: true } : {}),
 		})
 		.then((receipt) => receipt.desktop)
 		.catch(() => ({ status: "failed" as const, reason: "dispatch-failed" }));
 	await answerNotice(profileId, notice, desktop, dependencies.answer);
-	await relayed;
+	const seen = desktop.status === "not_sent" && desktop.reason === "visible";
+	await (relayed ?? (seen ? undefined : relay()));
 }
 
 /** Who hears as the connection to a server's backend opens and ends. */

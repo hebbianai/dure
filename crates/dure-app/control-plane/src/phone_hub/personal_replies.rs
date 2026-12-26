@@ -196,6 +196,7 @@ async fn held_start(
     let turn::Source::Native {
         selection,
         conversation,
+        ..
     } = &source
     else {
         return Ok(None);
@@ -562,6 +563,24 @@ pub(crate) async fn answers_a_work_message(
     crate::agent_start::note_exists(state, &receipt)
         .await
         .map_err(|error| unavailable(error.code))
+}
+
+/// Whether a terminal turn took the prompt its Run started the agent with,
+/// whoever started it: nobody typed that one (#3242).
+pub(crate) async fn started_with_its_run(
+    state: &ServiceState,
+    agent: &AgentIdV1,
+    turn: &turn::Completed,
+) -> Result<bool, PersonalError> {
+    let Some(prompt) = &turn.initial_prompt_digest else {
+        return Ok(false);
+    };
+    let receipt = state
+        .store
+        .agent_spawn_receipt_by_agent_id(agent)
+        .await
+        .map_err(unavailable)?;
+    Ok(receipt.is_some_and(|run| run.plan.request.prompt_digest.as_ref() == Some(prompt)))
 }
 
 fn received_initial(

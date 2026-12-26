@@ -5,14 +5,15 @@ use super::*;
 use crate::agent_conversation_activity::ActivityLifecycle;
 use crate::phone_hub::alerts::ListedChats;
 use dure_app::{
-    AgentClientMessageIdV1, AgentExecutionProfileV1, AgentInteractionBindingV1,
-    AgentInteractionProfileV1, AgentInteractionRequestIdV1, AgentInteractionSessionIdV1,
-    AgentPendingRequestDraftV1, AgentPendingRequestKindV1, AgentProviderEventCommitV1,
-    AgentProviderEventIdentityV1, AgentProviderRuntimeFenceV1, AgentRecordV1,
-    AgentRuntimeSelectionV1, AgentRuntimeTransitionStore as _, AgentTimelineEpochV1,
-    AgentTimelineItemBodyV1, AgentTimelineItemDraftV1, AgentTimelineItemIdV1,
-    AgentTimelineLifecycleStateV1, AgentTimelineMutationV1, AgentTimelineStore as _, AgentTurnIdV1,
-    ProviderPermissionModeV1, WorkspaceIdV1,
+    AgentClientMessageIdV1, AgentCompleteTurnEffectV1, AgentExecutionProfileV1, AgentInputOriginV1,
+    AgentInteractionBindingV1, AgentInteractionProfileV1, AgentInteractionRequestIdV1,
+    AgentInteractionSessionIdV1, AgentPendingRequestDraftV1, AgentPendingRequestKindV1,
+    AgentProviderEventCommitV1, AgentProviderEventIdentityV1, AgentProviderRuntimeFenceV1,
+    AgentRecordV1, AgentRuntimeSelectionV1, AgentRuntimeTransitionStore as _,
+    AgentStartTurnIntentV1, AgentTimelineEpochV1, AgentTimelineItemBodyV1,
+    AgentTimelineItemDraftV1, AgentTimelineItemIdV1, AgentTimelineLifecycleStateV1,
+    AgentTimelineMessageRoleV1, AgentTimelineMutationV1, AgentTimelineStore as _,
+    AgentTurnEffectStateV1, AgentTurnIdV1, ProviderPermissionModeV1, WorkspaceIdV1,
 };
 use std::collections::BTreeSet;
 use std::future::Future;
@@ -36,6 +37,8 @@ enum Did {
     Finished(&'static str),
     Failed(&'static str),
     Limited(&'static str),
+    /// The agent answers with these words.
+    Says(&'static str),
 }
 
 impl Chat {
@@ -143,6 +146,19 @@ impl Chat {
                     resolved_at_ms: at,
                 },
                 Did::Started(id) => ends(id, AgentTimelineLifecycleStateV1::TurnStarted, None),
+                Did::Says(words) => AgentTimelineMutationV1::Append {
+                    item: AgentTimelineItemDraftV1 {
+                        item_id: AgentTimelineItemIdV1::new("answer").unwrap(),
+                        turn_id: turn(),
+                        client_message_id: Some(message()),
+                        provider_message_id: None,
+                        body: AgentTimelineItemBodyV1::Message {
+                            role: AgentTimelineMessageRoleV1::Assistant,
+                            markdown: (*words).into(),
+                        },
+                        created_at_ms: at,
+                    },
+                },
                 Did::Finished(id) => ends(id, AgentTimelineLifecycleStateV1::TurnCompleted, None),
                 Did::Failed(id) => ends(
                     id,
@@ -169,6 +185,41 @@ impl Chat {
         };
         let conversations = watched.hosts.state.agent_conversations.service();
         conversations.commit_provider_event(&event).await.unwrap();
+    }
+
+    /// The agent's turn starts with an input from `origin`, which its
+    /// provider takes.
+    async fn takes(&self, watched: &Watched, origin: Option<AgentInputOriginV1>) {
+        let now = i64::try_from(self.clock.load(Ordering::SeqCst)).unwrap();
+        let message = AgentClientMessageIdV1::new("message").unwrap();
+        let store = &watched.hosts.state.store;
+        store
+            .record_agent_turn_intent(
+                &AgentStartTurnIntentV1 {
+                    schema_version: 1,
+                    interaction_session_id: self.binding.interaction_session_id.clone(),
+                    runtime: self.binding.runtime.clone(),
+                    turn_id: AgentTurnIdV1::new("turn").unwrap(),
+                    client_message_id: message.clone(),
+                    input: "Fix the build".into(),
+                    requested_at_ms: now,
+                },
+                origin,
+            )
+            .await
+            .unwrap();
+        store
+            .complete_agent_turn_effect(&AgentCompleteTurnEffectV1 {
+                schema_version: 1,
+                interaction_session_id: self.binding.interaction_session_id.clone(),
+                runtime: self.binding.runtime.clone(),
+                client_message_id: message,
+                state: AgentTurnEffectStateV1::Accepted,
+                provider_receipt: Some(json!({ "turn": "turn" })),
+                updated_at_ms: now,
+            })
+            .await
+            .unwrap();
     }
 
     fn agent(&self) -> &AgentIdV1 {
@@ -1280,4 +1331,120 @@ async fn a_grouped_limit_on_chat_survives_an_unavailable_lookup_without_a_new_tu
         "It stopped. This account is at its usage limit."
     );
     assert!(events.try_recv().is_err());
+}
+
+/// What the watch told of agents on chat whose turns ended a second after its
+/// first look: the answer to what the person typed there, and not to what
+/// anybody else sent. Each agent is named by who wrote to it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_typed_chat_input_alerts_the_desktop_and_the_phone_once() {
+    use crate::phone_hub::notices::{self, Notices};
+    for (looks_at_it, listens) in [(false, true), (true, true), (false, false)] {
+        let mut watched = Watched::hosting().await;
+        let phone = watched.phone("aa", PushPreference::All);
+        watched.hosts.state.phone_hub.notices = Notices::new(watched.home.path(), true);
+        let mut person = Chat::join(&watched, "person").await;
+        let mut other = Chat::join(&watched, "other").await;
+        let mut muted = Chat::join(&watched, "muted").await;
+        let mute = dure_app::AgentMuteV1 {
+            agent_id: muted.agent().clone(),
+            muted: true,
+        };
+        let state = &watched.hosts.state;
+        state.agent_mutes.set(mute, false).await.unwrap();
+        // The first pass ran a second ago.
+        assert_eq!(
+            state.phone_hub.notices.record.answers_since(999_000).await,
+            999_000
+        );
+        let typed = Some(AgentInputOriginV1::Person);
+        for (chat, origin) in [
+            (&mut person, typed),
+            (&mut other, None),
+            (&mut muted, typed),
+        ] {
+            chat.takes(&watched, origin).await;
+            let answered = [
+                Did::Started("s"),
+                Did::Says("The build is fixed.\nThe cause was a path."),
+                Did::Finished("f"),
+            ];
+            chat.does(&watched, &answered).await;
+        }
+        let state = Arc::new(watched.hosts.state);
+        // The hub hears of the mute from its backend.
+        state.phone_hub.shutdown().await;
+        state.phone_hub.host(Arc::downgrade(&state)).await.unwrap();
+        let alerting = state.phone_hub.alerting().unwrap();
+        let rules = dure_phone_hub::alerts::AlertRules {
+            agent_messages: true,
+        };
+        alerting.owner.follow_rules(rules);
+        let mut apps = listens.then(|| state.phone_hub.notices.join().unwrap());
+
+        let mut watch = Watch::new(&state, Arc::new(|| 1_000_000), Arc::default());
+        watch.backend = Arc::downgrade(&state);
+        watch.begin(Some(alerting.clone()));
+        watch.include_opening_chats().await;
+        let mut ids = Vec::new();
+        if let Some((subscriber, events)) = &mut apps {
+            // The app holds a muted agent's back itself.
+            for _ in 0..2 {
+                let told = tokio::time::timeout(Duration::from_secs(10), events.recv());
+                let event = told.await.expect("the desktop is told").unwrap();
+                assert_eq!(event.text, "The build is fixed.");
+                let from = event.sender.unwrap().agent_id;
+                assert_ne!(&from, other.agent());
+                let visible = looks_at_it && &from == person.agent();
+                let desktop = if visible {
+                    json!({ "status": "not_sent", "reason": "visible" })
+                } else {
+                    json!({ "status": "shown" })
+                };
+                let receipt = json!({ "schemaVersion": 1, "notice": event.id,
+                    "subscriber": subscriber, "desktop": desktop });
+                notices::dispatch(&state, notices::RECEIPT, &receipt)
+                    .await
+                    .unwrap();
+                ids.push((from, event.id));
+            }
+        }
+        let mut sent = Vec::new();
+        if !looks_at_it {
+            sent = once("the push", || async {
+                let sent = watched.pushes.take_events();
+                (!sent.is_empty()).then_some(sent)
+            })
+            .await;
+        }
+        // Nothing more: from a later look, from another agent or a muted one.
+        watch.end(true).await;
+        watch.announce_answers().await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        sent.extend(watched.pushes.take_events());
+        assert_eq!(sent.len(), usize::from(!looks_at_it), "{sent:?}");
+        if let Some((_, events)) = &mut apps {
+            assert!(events.try_recv().is_err());
+        }
+        let Some((_, push)) = sent.first() else {
+            continue;
+        };
+        assert_eq!(push["kind"], "message");
+        assert!(!push.to_string().contains("build"), "{push}");
+        let id = push["eventId"]
+            .as_str()
+            .unwrap()
+            .strip_prefix("notify:")
+            .unwrap();
+        if listens {
+            assert!(ids.contains(&(person.agent().clone(), id.to_owned())));
+        }
+        let read = state
+            .phone_hub
+            .notices
+            .store
+            .answer(id, &phone, std::time::Instant::now());
+        let read = serde_json::to_value(read).unwrap();
+        assert_eq!(read["text"], "The build is fixed.");
+    }
 }

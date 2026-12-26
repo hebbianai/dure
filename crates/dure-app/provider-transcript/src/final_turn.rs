@@ -25,6 +25,8 @@ pub struct FinalTurn {
     pub started_at: Option<String>,
     pub finished_at: Option<String>,
     pub inputs: Vec<InputOrigin>,
+    /// What the `Unattributed` inputs say, in their order.
+    pub unattributed: Vec<String>,
     pub inputs_complete: bool,
     /// Exact first prompt, only when this read proves the conversation's first turn.
     pub initial_prompt: Option<String>,
@@ -74,6 +76,7 @@ pub(crate) struct Collector {
     initial_prompt_at: Option<u64>,
     turn_key: Option<String>,
     inputs: Vec<InputOrigin>,
+    unattributed: Vec<String>,
     started_at: Option<String>,
     completed: Option<FinalTurn>,
     last_finished: Option<FinalTurn>,
@@ -110,6 +113,7 @@ impl Collector {
         self.completed = None;
         self.turn_key = None;
         self.inputs.clear();
+        self.unattributed.clear();
         self.started_at = None;
         self.first_turn = false;
         self.initial_prompt = None;
@@ -149,6 +153,7 @@ impl Collector {
                 self.initial_prompt = None;
             }
             self.inputs.clear();
+            self.unattributed.clear();
             self.started_at = timestamp(value);
             self.turn_key = None;
             self.completed = None;
@@ -195,6 +200,11 @@ impl Collector {
             // Bound metadata as well as the transcript itself. Missing
             // context stays unattributed rather than granting provenance.
             if self.inputs.len() < 255 {
+                if input == InputOrigin::Unattributed
+                    && let Some((_, text)) = parsed
+                {
+                    self.unattributed.push(text);
+                }
                 self.inputs.push(input);
             } else if self.inputs.len() == 255 {
                 self.inputs.push(InputOrigin::Provider);
@@ -214,6 +224,7 @@ impl Collector {
                 started_at: self.started_at.clone(),
                 finished_at: timestamp(value),
                 inputs: self.inputs.clone(),
+                unattributed: self.unattributed.clone(),
                 inputs_complete: self.inputs_complete,
                 initial_prompt: self.initial_prompt.clone(),
                 response: provider_final_response(provider, value)
@@ -444,6 +455,7 @@ mod tests {
         assert!(
             matches!(&turn.inputs[1], InputOrigin::InboxWake(wake) if wake.reference == "abcdef012345")
         );
+        assert_eq!(turn.unattributed, ["Keep working"]);
     }
 
     #[test]

@@ -72,6 +72,7 @@ mod live_states;
 mod local_box;
 mod mutes;
 mod new_agents;
+pub(crate) mod notice_record;
 pub(crate) mod notices;
 pub(crate) mod personal_delivery;
 mod personal_direct;

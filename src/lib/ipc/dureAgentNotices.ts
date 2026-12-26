@@ -80,6 +80,12 @@ export function isNoticeId(value: unknown): value is string {
 	return typeof value === "string" && /^[A-Za-z0-9._:+-]{1,64}$/.test(value);
 }
 
+/** Whether a notice is the answer to what the person typed at its agent
+ * (#3242), by its id (`ANSWER_NOTICE_PREFIX` in `phone_hub/notices.rs`). */
+export function isAnswerNotice(notice: Pick<DureAgentNoticeV1, "id">): boolean {
+	return notice.id.startsWith("t.");
+}
+
 /** An agent's id, its phone key or a conversation's, as the backend's domain
  * ids are. */
 function isDomainId(value: unknown): value is string {

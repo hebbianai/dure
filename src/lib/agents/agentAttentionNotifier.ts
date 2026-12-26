@@ -280,6 +280,9 @@ export async function notifyAgentEvent(
     /** The conversation an agent's message is kept in (#2968), which a
      *  click on its alert opens in Work (#3105). */
     kept?: ChatMessagePlace;
+    /** The words are an answer in the agent's own pane (#3242): a visible
+     *  pane shows it, so hides the alert. */
+    inPane?: boolean;
     /** A notice for Work as a whole, with no single pane to open. */
     workTitle?: string;
   },
@@ -298,7 +301,7 @@ export async function notifyAgentEvent(
   const phone = pushToPhone(agent, policy, options?.eventId);
   if (!np.enabled || !np[policy.pref]) return { agent: sender, desktop: { status: "disabled" }, phone };
   const st = useStore.getState();
-  if (agent && policy.suppressWhenVisible && np.suppressWhenVisible) {
+  if (agent && (policy.suppressWhenVisible || options?.inPane) && np.suppressWhenVisible) {
     const api = getDockview(st.activeSpaceId);
     const panel = api && findAgentPanel(api, agent.id);
     // AgentPanel의 unread ack와 같은 술어 — 억제와 ack가 어긋나면 알림 없이

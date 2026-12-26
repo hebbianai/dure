@@ -18,6 +18,9 @@ pub(crate) struct Input {
     pub(crate) origin: InputOrigin,
     /// Provider acceptance, separate from a prepared timeline input.
     pub(crate) taken: bool,
+    /// The person typed it: in a terminal, text without a marker that Dure
+    /// did not type itself; on chat, an input marked as theirs.
+    pub(crate) by_person: bool,
 }
 
 pub(crate) struct Completed {
@@ -54,6 +57,8 @@ pub(crate) async fn read(
 /// even if the agent changes runtimes between the two reads.
 pub(crate) enum Source {
     Native {
+        /// The terminal session, whose prompts Dure may have typed.
+        session: String,
         selection: Box<dure_app::AgentRuntimeSelectionV1>,
         conversation: String,
     },
@@ -108,6 +113,7 @@ pub(crate) async fn source(
                 return Ok(None);
             };
             Ok(Some(Source::Native {
+                session: authority.binding.session_id.as_str().to_owned(),
                 selection,
                 conversation,
             }))
@@ -127,6 +133,7 @@ impl Source {
         match self {
             Self::Chat(binding) => chat(state, &binding).await,
             Self::Native {
+                session,
                 selection,
                 conversation,
             } => {
@@ -135,6 +142,7 @@ impl Source {
                 else {
                     return Ok(None);
                 };
+                let inputs = native_inputs(state, &session, turn.inputs, turn.unattributed).await;
                 Ok(Some(Completed {
                     key: format!(
                         "native:{}:{}:{}",
@@ -149,21 +157,40 @@ impl Source {
                         .initial_prompt
                         .as_ref()
                         .map(dure_app::AgentSpawnPromptDigestV1::sha256),
-                    inputs: turn
-                        .inputs
-                        .into_iter()
-                        .map(|origin| Input {
-                            client_message_id: None,
-                            origin,
-                            taken: true,
-                        })
-                        .collect(),
+                    inputs,
                     response: turn.response,
                     chat_turn_id: None,
                 }))
             }
         }
     }
+}
+
+/// A terminal turn's inputs. The transcript does not say who typed one.
+async fn native_inputs(
+    state: &ServiceState,
+    session: &str,
+    origins: Vec<InputOrigin>,
+    unattributed: Vec<String>,
+) -> Vec<Input> {
+    let record = &state.phone_hub.notices.record;
+    let now = crate::now_ms().unwrap_or(0);
+    let mut texts = unattributed.into_iter();
+    let mut inputs = Vec::with_capacity(origins.len());
+    for origin in origins {
+        let by_person = origin == InputOrigin::Unattributed
+            && match texts.next() {
+                Some(text) => !record.dure_typed(session, &text, now).await,
+                None => false,
+            };
+        inputs.push(Input {
+            client_message_id: None,
+            origin,
+            taken: true,
+            by_person,
+        });
+    }
+    inputs
 }
 
 fn millis(timestamp: Option<&str>) -> Option<i64> {
@@ -265,6 +292,7 @@ async fn chat(
                     markdown,
                 } => {
                     let taken = taken(state, binding, item).await?;
+                    let by_person = by_person(state, binding, item).await?;
                     turn.inputs.push(Input {
                         client_message_id: item
                             .client_message_id
@@ -274,6 +302,7 @@ async fn chat(
                             markdown,
                         ),
                         taken,
+                        by_person,
                     });
                 }
                 AgentTimelineItemBodyV1::Notice { .. }
@@ -285,6 +314,7 @@ async fn chat(
                             .map(|id| id.as_str().to_owned()),
                         origin: InputOrigin::Provider,
                         taken: taken(state, binding, item).await?,
+                        by_person: false,
                     });
                 }
                 _ => {}
@@ -306,6 +336,21 @@ async fn chat(
         before = first.cursor.sequence;
     }
     Ok(completed)
+}
+
+async fn by_person(
+    state: &ServiceState,
+    binding: &AgentInteractionBindingV1,
+    item: &dure_app::AgentTimelineItemDraftV1,
+) -> Result<bool, BackendDispatchError> {
+    let Some(id) = &item.client_message_id else {
+        return Ok(false);
+    };
+    state
+        .store
+        .agent_input_is_the_persons(&binding.interaction_session_id, id)
+        .await
+        .map_err(|_| BackendDispatchError::from("agent_final_response_unavailable"))
 }
 
 async fn taken(

@@ -68,6 +68,7 @@ use tokio::net::UnixStream;
 use tokio::sync::{OwnedSemaphorePermit, mpsc, watch};
 
 use super::held_pushes::{DesktopReads, PHONE_WAIT, unread_after};
+use super::notice_record::NoticeRecord;
 use super::personal_direct::{Keeping, KeptAt, keep_notice};
 use super::{Alerting, PhoneHubService};
 use crate::agent_conversation_api::{serve_subscription, write_subscription_event};
@@ -95,6 +96,9 @@ const MAX_SUBSCRIBERS: usize = 8;
 /// The notices a subscriber may fall behind; past them it is sent none and
 /// not waited for.
 const QUEUE: usize = 8;
+/// An alert of the answer to what the person typed at an agent (#3242). An
+/// app that knows it shows none while the person looks at that agent.
+const ANSWER_NOTICE_PREFIX: &str = "t.";
 /// How long a notice waits for the apps it told.
 const RECEIPT_WAIT: Duration = Duration::from_secs(3);
 /// Total backend time budget for a kept agent notice before cutting the
@@ -136,7 +140,8 @@ pub(crate) fn offered() -> bool {
 /// Everything the backend keeps of notices, in memory but for the day's count.
 pub(crate) struct Notices {
     on: bool,
-    pub(super) limits_path: PathBuf,
+    /// What the notice path keeps across restarts.
+    pub(crate) record: Arc<NoticeRecord>,
     admission: Arc<Mutex<Admission>>,
     feed: Mutex<Feed>,
     /// What a paired phone reads by the id its alert named.
@@ -539,7 +544,7 @@ impl Notices {
     pub(crate) fn new(dure_home: &Path, on: bool) -> Self {
         Self {
             on,
-            limits_path: dure_home.join("limit-notices.json"),
+            record: Arc::new(NoticeRecord::new(dure_home)),
             admission: Arc::new(Mutex::new(Admission {
                 senders: SenderBudgets::default(),
                 hub: SenderBudgets::new(HUB_PACE),
@@ -1776,6 +1781,27 @@ pub(super) async fn announce_limit(
     desktop.status != "not_sent" || phone == PhonePart::Queued
 }
 
+/// Alerts once with the beginning of an answer the person typed for, under
+/// the turn's `id`. As an answer kept in Work ([`alert_kept`]), it spends the
+/// sender's own budget alone. It is not kept: the answer is in the agent.
+pub(super) async fn alert_answer(state: &ServiceState, sender: Sender, id: &str, text: String) {
+    let notices = &state.phone_hub.notices;
+    let now = Instant::now();
+    if !notices.sender_wait(sender.agent_id.as_str(), now).is_zero() {
+        return;
+    }
+    notices.spend_sender(sender.agent_id.as_str(), now);
+    let event = FeedEvent {
+        limit: None,
+        id: format!("{ANSWER_NOTICE_PREFIX}{}", &id[..32]),
+        text,
+        sender: Some(sender),
+        kept: None,
+        summary_count: None,
+    };
+    alert_within(state, event, None, RECEIPT_WAIT).await;
+}
+
 /// Admit, tell the apps, hand the phones their part and answer.
 async fn send(
     state: &ServiceState,
@@ -1840,6 +1866,18 @@ async fn alert_within(
         Some(_) => None,
         None => notices.tell(&event),
     };
+    // The person who looks at the agent reads the answer there: no phone
+    // rings for it either. Nothing keeps it to say so later, so the apps
+    // answer first.
+    let (told, answered) = if event.id.starts_with(ANSWER_NOTICE_PREFIX) && relayed.is_none() {
+        let desktop = notices.desktop_within(told, desktop_wait).await;
+        if desktop.reason.as_deref() == Some("visible") {
+            return (desktop, PhonePart::NotSent("visible"));
+        }
+        (None, Some(desktop))
+    } else {
+        (told, None)
+    };
     let phone = state.phone_hub.notice_to_phones(PhoneNotice {
         id: &event.id,
         // The extension offers Reply only beside words it reads by this
@@ -1863,9 +1901,10 @@ async fn alert_within(
         told_by_host: relayed.map_or(&[], |origin| &origin.told_by_host),
         unless_read: event.kept.as_ref().filter(|_| told.is_some()),
     });
-    let desktop = match relayed {
-        Some(_) => DesktopReceipt::not_sent("relayed"),
-        None => notices.desktop_within(told, desktop_wait).await,
+    let desktop = match (relayed, answered) {
+        (Some(_), _) => DesktopReceipt::not_sent("relayed"),
+        (None, Some(desktop)) => desktop,
+        (None, None) => notices.desktop_within(told, desktop_wait).await,
     };
     (desktop, phone)
 }

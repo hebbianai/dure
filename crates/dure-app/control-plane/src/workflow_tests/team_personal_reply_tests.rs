@@ -68,6 +68,7 @@ async fn completed(
         .into_iter()
         .map(|delivery| Input {
             taken: true,
+            by_person: false,
             client_message_id: Some(mention_ids(&opened.organization, &delivery.id).input_id),
             origin: InputOrigin::Unattributed,
         })
@@ -1708,6 +1709,7 @@ async fn antigravity_direct_message_gets_auto_reply_guidance_and_posts_final_tra
                 client_message_id: None,
                 origin,
                 taken: true,
+                by_person: false,
             })
             .collect(),
         inputs_complete: parsed.inputs_complete,

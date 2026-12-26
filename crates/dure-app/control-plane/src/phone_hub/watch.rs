@@ -34,6 +34,8 @@
 //!
 //! A backend lists it as `alerts.v1`.
 
+#[path = "answer_alerts.rs"]
+mod answer_alerts;
 #[path = "limit_notices.rs"]
 mod limit_notices;
 
@@ -181,7 +183,8 @@ impl Shown {
 }
 
 /// What a phone is told of `episode`, or nothing: a finished turn alerts
-/// nothing by itself (#3124).
+/// nothing by itself (#3124). One that answers what the person typed raises
+/// a notice instead (`answer_alerts.rs`).
 fn occasion(episode: &Episode, shown: &Shown) -> Option<Occasion> {
     match episode.kind {
         EpisodeKind::Approval => Some(Occasion::Approval {
@@ -353,6 +356,7 @@ impl HostReader for AlertWatch {
 struct Watch {
     backend: std::sync::Weak<ServiceState>,
     limits: limit_notices::LimitNotices,
+    answers: answer_alerts::AnswerAlerts,
     store: Arc<SqliteDomainStore>,
     /// Announces each change to a conversation.
     conversations: Arc<AgentConversationApi<SqliteDomainStore>>,
@@ -384,6 +388,7 @@ impl Watch {
         Self {
             backend: Default::default(),
             limits: Default::default(),
+            answers: Default::default(),
             store: Arc::clone(&state.store),
             conversations: Arc::clone(&state.agent_conversations),
             runtimes: Arc::clone(&state.agent_conversation_runtimes),
@@ -436,6 +441,7 @@ impl Watch {
                         self.include_opening_chats().await;
                         self.limits.announce(&state, (self.now_ms)() as i64).await;
                     }
+                    self.announce_answers().await;
                     self.behind.store(false, Ordering::Release);
                     self.nudges.wake();
                 }
@@ -492,6 +498,14 @@ impl Watch {
         self.pass = WatchPass::default();
     }
 
+    /// The answers of the turns that ended since the last time, for an app or
+    /// a phone, whichever listens.
+    async fn announce_answers(&mut self) {
+        if let Some(state) = self.backend.upgrade() {
+            self.answers.announce(&state, (self.now_ms)() as i64).await;
+        }
+    }
+
     /// A pass ended, or a read between two passes, which is never complete:
     /// it drops nothing and ends no first look (`AlertOwner::end_pass`).
     async fn end(&mut self, complete: bool) {
@@ -519,9 +533,13 @@ impl Watch {
     /// What the feed of the chat agents has to say.
     async fn chat_news(&mut self, news: ChatNews) {
         match news {
-            ChatNews::Shows(activity) => self.look_at_chat(activity).await,
+            ChatNews::Shows(activity) => {
+                self.look_at_chat(activity).await;
+                self.announce_answers().await;
+            }
             ChatNews::Left(agent) => {
                 self.limits.forget(&agent);
+                self.answers.forget(&agent);
                 self.untold.remove(&agent);
                 if let Some(alerting) = &self.alerting {
                     alerting.owner.chat_left(&agent);
@@ -627,6 +645,7 @@ impl Watch {
     /// kept only once the owner dealt with it, so what did not reach the
     /// phones is raised again on the next pass. Whether it was dealt with.
     async fn look(&mut self, shown: &Shown) -> bool {
+        self.answers.observe(shown);
         let limit = if let Some(state) = self.backend.upgrade() {
             let Some(limit) = self
                 .limits
