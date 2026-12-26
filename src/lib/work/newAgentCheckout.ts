@@ -8,18 +8,12 @@ import {
 } from "@/lib/scm/worktrees/baseCommit";
 import { defaultBranchName } from "@/lib/scm/worktrees/worktreePlan";
 import type { Project } from "@/types";
-import type { NewAgentChoices, StartNewAgentRequest } from "./newAgentDraft";
-
-/** Where in its folder's repository a new agent works: a worktree of its own,
- * from the current commit or a branch's; the folder's own checkout; or a
- * worktree that is there already. */
-export type NewAgentCheckout =
-	| { kind: "new"; baseBranch?: string }
-	| { kind: "own" }
-	| { kind: "existing"; path: string; branch: string };
-
-/** Each project's or picked folder's checkout, by `checkoutKey`. */
-export type NewAgentCheckouts = Readonly<Record<string, NewAgentCheckout>>;
+import type {
+	NewAgentCheckout,
+	NewAgentCheckouts,
+	NewAgentChoices,
+	StartNewAgentRequest,
+} from "./newAgentDraft";
 
 type Place = Pick<NewAgentChoices, "projectId" | "folderPath" | "hostId" | "checkouts">;
 

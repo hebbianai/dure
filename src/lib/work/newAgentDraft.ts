@@ -2,7 +2,6 @@ import type { AccountChoice } from "../../../cli/lib/contracts/launch-account.mj
 import type { LaunchAccountNotice } from "./launchAccountNotice";
 import type { TeamDraftFile } from "@/lib/team/teamModel";
 import type { CloudPlace } from "./cloudPlace";
-import type { NewAgentCheckouts } from "./newAgentCheckout";
 import type { Provider } from "@/types";
 import type { LaunchPermissionSelection } from "@/lib/agents/providerPermissions";
 import type { ComposerDraft } from "@/lib/team/composerDrafts";
@@ -47,6 +46,17 @@ export function accountAtLimit(
 			(window.resetsAtMs === null || window.resetsAtMs > nowMs),
 	);
 }
+
+/** Where in its folder's repository a new agent works: a worktree of its own,
+ * from the current commit or a branch's; the folder's own checkout; or a
+ * worktree that is there already. */
+export type NewAgentCheckout =
+	| { kind: "new"; baseBranch?: string }
+	| { kind: "own" }
+	| { kind: "existing"; path: string; branch: string };
+
+/** Each project's or picked folder's checkout, by `checkoutKey` (newAgentCheckout.ts). */
+export type NewAgentCheckouts = Readonly<Record<string, NewAgentCheckout>>;
 
 export interface NewAgentChoices {
 	projectId: string | null;

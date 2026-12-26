@@ -8,7 +8,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import type { RepoBranchState } from "@/lib/agents/repoBranchLoad";
 import { t } from "@/lib/i18n";
-import type { NewAgentCheckout } from "@/lib/work/newAgentCheckout";
+import type { NewAgentCheckout } from "@/lib/work/newAgentDraft";
 import type { Project } from "@/types";
 import { checkoutLine, WorkNewPlaceMenu } from "./WorkNewPlaceMenu";
 
@@ -34,7 +34,7 @@ async function open(checkout: NewAgentCheckout = { kind: "new" }) {
 			<DropdownMenu defaultOpen>
 				<DropdownMenuTrigger>menu</DropdownMenuTrigger>
 				<DropdownMenuContent>
-					<WorkNewPlaceMenu folder={folder} checkout={checkout} onChange={onChange} />
+					<WorkNewPlaceMenu folder={folder} hosts={[]} checkout={checkout} onChange={onChange} />
 				</DropdownMenuContent>
 			</DropdownMenu>,
 		);

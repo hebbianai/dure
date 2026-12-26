@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
 import { readNewAgentAttempt } from "./newAgentAttempt";
+import type { NewAgentCheckout } from "./newAgentDraft";
 import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
 import {
 	startNewAgent,
@@ -122,6 +123,26 @@ beforeEach(() => {
 	});
 	fixture.listAgent.mockResolvedValue(true);
 	fixture.request.mockResolvedValue(response());
+});
+
+it("sends the place chosen for this project, and none for the usual worktree", async () => {
+	fixture.projects = [{ id: "cedar", path: "/work/cedar" }];
+	const sent = async (checkout?: NewAgentCheckout) => {
+		fixture.request.mockClear();
+		await startNewAgent(
+			request({ projectId: "cedar", ...(checkout && { checkouts: { cedar: checkout, grove: { kind: "own" } } }) }),
+		);
+		const [, body] = fixture.request.mock.calls.at(-1) as [string, { place: unknown; worktree?: unknown }];
+		expect(body.place).toEqual({ kind: "folder", path: "/work/cedar" });
+		return body.worktree;
+	};
+	expect(await sent()).toBeUndefined();
+	expect(await sent({ kind: "new" })).toBeUndefined();
+	expect(await sent({ kind: "own" })).toEqual({ kind: "project_root" });
+	expect(await sent({ kind: "existing", path: "/work/cedar-fix", branch: "fix" })).toEqual({
+		kind: "existing_checkout_path",
+		path: "/work/cedar-fix",
+	});
 });
 
 describe("New's account preview", () => {

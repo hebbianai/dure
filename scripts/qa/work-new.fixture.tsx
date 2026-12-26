@@ -5,9 +5,9 @@ import { WorkConversationList } from "@/components/work/WorkConversationList";
 import { useStore } from "@/store";
 import { useWorkNewStore } from "@/lib/work/workNewStore";
 import { useComposerDrafts } from "@/lib/team/composerDrafts";
-import { NEW_AGENT_DRAFT } from "@/lib/work/newAgentDraft";
+import { NEW_AGENT_DRAFT, type NewAgentCheckout } from "@/lib/work/newAgentDraft";
 import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
-import { withCheckout, type NewAgentCheckout } from "@/lib/work/newAgentCheckout";
+import { withCheckout } from "@/lib/work/newAgentCheckout";
 import { ensureLangLoaded, setLang, t } from "@/lib/i18n";
 import "@/index.css";
 

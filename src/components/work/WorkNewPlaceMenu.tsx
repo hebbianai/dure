@@ -15,9 +15,9 @@ import {
 	type RepoBranchState,
 } from "@/lib/agents/repoBranchLoad";
 import { t } from "@/lib/i18n";
-import { type NewAgentCheckout, worktreeName } from "@/lib/work/newAgentCheckout";
-import { useStore } from "@/store";
-import type { Project } from "@/types";
+import { worktreeName } from "@/lib/work/newAgentCheckout";
+import type { NewAgentCheckout } from "@/lib/work/newAgentDraft";
+import type { Project, SshHostConfig } from "@/types";
 
 /** From this many choices on, a list has a field that narrows it. */
 const FILTER_FROM = 8;
@@ -34,15 +34,15 @@ export function checkoutLine(checkout: NewAgentCheckout): string | undefined {
 }
 
 /** The repository's branches and worktrees, read each time the menu opens. */
-function useRepoBranches(folder: Project) {
+function useRepoBranches(folder: Project, hosts: readonly SshHostConfig[]) {
 	const [request, setRequest] = useState(0);
 	const [read, setRead] = useState<{ state?: RepoBranchState; failed?: true }>({});
-	const current = useRef(folder);
-	current.current = folder;
+	const current = useRef({ folder, hosts });
+	current.current = { folder, hosts };
 	useEffect(() => {
 		let left = false;
 		setRead({});
-		readRepoBranchState(current.current, useStore.getState().sshHosts).then(
+		readRepoBranchState(current.current.folder, current.current.hosts).then(
 			(state) => !left && setRead({ state }),
 			() => !left && setRead({ failed: true }),
 		);
@@ -57,14 +57,16 @@ function useRepoBranches(folder: Project) {
  * worktree starts from. */
 export function WorkNewPlaceMenu({
 	folder,
+	hosts,
 	checkout,
 	onChange,
 }: {
 	folder: Project;
+	hosts: readonly SshHostConfig[];
 	checkout: NewAgentCheckout;
 	onChange(checkout: NewAgentCheckout): void;
 }) {
-	const repo = useRepoBranches(folder);
+	const repo = useRepoBranches(folder, hosts);
 	const worktrees = (repo.state?.worktrees ?? []).filter(
 		({ path, isMain }) => !isMain && path !== folder.path,
 	);
@@ -200,7 +202,7 @@ function PlaceChoice({
 				<DropdownMenuRadioGroup
 					value={value}
 					onValueChange={onChange}
-					className="flex min-h-0 flex-col"
+					className="flex min-h-0 flex-col overflow-y-auto *:shrink-0"
 				>
 					{usual.map((option) => (
 						<PlaceItem key={option.value} option={option} />
@@ -235,7 +237,10 @@ function PlaceChoice({
 									/>
 								</div>
 							)}
-							<div ref={items} className="min-h-0 overflow-y-auto">
+							<div
+								ref={items}
+								className={filtered ? "min-h-24 shrink! overflow-y-auto" : undefined}
+							>
 								{matches.map((option) => (
 									<PlaceItem key={option.value} option={option} />
 								))}

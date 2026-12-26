@@ -100,7 +100,7 @@ export function WorkNewRunLine({
 					<button
 						type="button"
 						disabled={disabled}
-						className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-x-1 rounded-md px-1 py-1 text-meta text-muted-foreground hover:bg-glass-tint-hover"
+						className="ml-auto flex min-w-0 items-end gap-x-1 rounded-md px-1 py-1 text-meta text-muted-foreground hover:bg-glass-tint-hover"
 						aria-label={t("work.new.runSettings")}
 					>
 						{checking ? (
@@ -115,17 +115,19 @@ export function WorkNewRunLine({
 								)}
 							</span>
 						) : (
-							parts.map((part, index) => (
-								<span
-									key={`${index}:${part}`}
-									className="max-w-full text-right [overflow-wrap:anywhere]"
-								>
-									{index > 0 && <span aria-hidden="true">· </span>}
-									{part}
-								</span>
-							))
+							<span className="flex min-w-0 flex-wrap justify-end gap-x-1">
+								{parts.map((part, index) => (
+									<span
+										key={`${index}:${part}`}
+										className="max-w-full text-right [overflow-wrap:anywhere]"
+									>
+										{part}
+										{index < parts.length - 1 && <span aria-hidden="true"> ·</span>}
+									</span>
+								))}
+							</span>
 						)}
-						<ChevronDown aria-hidden="true" className="size-3" />
+						<ChevronDown aria-hidden="true" className="mb-0.5 size-3 shrink-0" />
 					</button>
 				</DropdownMenuTrigger>
 				<DropdownMenuContent
@@ -311,6 +313,7 @@ export function WorkNewRunLine({
 							{state.folder && state.isRepo && (
 								<WorkNewPlaceMenu
 									folder={state.folder}
+									hosts={hosts}
 									checkout={state.checkout}
 									onChange={(checkout) => change(withCheckout(choices, checkout))}
 								/>
