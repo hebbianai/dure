@@ -201,7 +201,12 @@ pub(super) async fn drive_prepared(
                                 },
                             );
                         }
-                        super::successor_prompt::tell_committed_target(state, &committed).await;
+                        super::successor_prompt::tell_committed_target(
+                            state,
+                            &committed,
+                            transition.updated_at_ms,
+                        )
+                        .await;
                         committed
                     }
                     Err(AdvanceError::Store(error))

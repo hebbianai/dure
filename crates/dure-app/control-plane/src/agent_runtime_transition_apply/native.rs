@@ -1240,7 +1240,7 @@ async fn target_launch(
     })?
     .ok_or_else(|| TargetStartFailure::retryable("agent_runtime_native_profile_unavailable"))?;
     super::session_settings::start_unwritten_conversation(
-        &transition.intent,
+        transition,
         provider_home,
         &mut provider.launch.arguments,
     )

@@ -1587,6 +1587,90 @@ async fn restart_over_schedules(state: &mut ServiceState) -> AgentRuntimeTransit
     admitted
 }
 
+/// Claude deletes old transcripts by itself. A session started again after
+/// that begins empty, and hears that instead of what carried over (#4047).
+#[tokio::test]
+async fn a_restart_that_finds_no_transcript_is_told_that_its_messages_are_gone() {
+    let (root, _destination, mut state, launcher) =
+        setup_provider(vec![LaunchOutcome::Succeed], "claude").await;
+    make_fixture_mutation_authority(&mut state);
+    let deliverer = FakePromptDeliverer::new([DeliveryOutcome::Succeed]);
+    state.workflow_prompt_deliverer = Arc::new(deliverer.clone());
+    delete_transcript(root.path());
+    write_restart_inspection(&mut state, "claude", only_scheduled(), false, None);
+    restart_over_schedules(&mut state).await;
+    let launches = launcher.requests();
+    assert_eq!(launches.len(), 1);
+    assert_starts_empty(&launches[0]);
+    let told = deliverer.requests();
+    assert_eq!(told.len(), 1);
+    assert_eq!(told[0].session.session_id, launches[0].session_id);
+    let handoff = &told[0].handoff;
+    assert!(
+        handoff.contains("the earlier conversation is gone"),
+        "{handoff}"
+    );
+    assert!(!handoff.contains("carried over"), "{handoff}");
+}
+
+/// Where the Host never heard a conversation named, nothing was said in it,
+/// so an empty start is what it always was.
+#[tokio::test]
+async fn a_start_of_a_conversation_nobody_wrote_in_is_told_nothing() {
+    let (root, _destination, mut state, launcher) =
+        setup_provider(vec![LaunchOutcome::Succeed], "claude").await;
+    make_fixture_mutation_authority(&mut state);
+    let deliverer = FakePromptDeliverer::new([]);
+    state.workflow_prompt_deliverer = Arc::new(deliverer.clone());
+    delete_transcript(root.path());
+    let (operation, _) = dure_app::agent_runtime_transition_identity("never-written").unwrap();
+    write_restart_inspection(&mut state, "claude", json!({}), false, Some(&operation));
+    fs::write(
+        state
+            .hmux_identity
+            .discovery_root
+            .join("session-coordinator-session.json"),
+        source_inspection("claude", "exited", None).to_string(),
+    )
+    .unwrap();
+    agent_runtime_transition_apply::apply(
+        &state,
+        "never-written",
+        agent_runtime_transition_apply::AgentRuntimeTransitionApplyBodyV1 {
+            target_execution_profile: None,
+            target_launch_selection: Some(dure_app::AgentRuntimeLaunchSelectionV1 {
+                model: Some(dure_app::AgentSpawnModelSelectionV1::parse("fixture-model").unwrap()),
+                effort: None,
+                permission_mode: None,
+            }),
+            ..switch_to(AgentInteractionProfileV1::NativeCli)
+        },
+    )
+    .await
+    .unwrap();
+    let launches = launcher.requests();
+    assert_eq!(launches.len(), 1);
+    assert_starts_empty(&launches[0]);
+    assert!(deliverer.requests().is_empty());
+}
+
+fn delete_transcript(root: &std::path::Path) {
+    fs::remove_file(root.join(format!(
+        ".claude/projects/original-project/{CONVERSATION}.jsonl"
+    )))
+    .unwrap();
+}
+
+fn assert_starts_empty(launch: &dure_app::WorkflowSessionLaunchRequestV1) {
+    let arguments = &launch.provider_arguments;
+    assert!(
+        arguments
+            .windows(2)
+            .any(|pair| pair == ["--session-id", CONVERSATION]),
+        "{arguments:?}"
+    );
+}
+
 async fn schedule_notice(state: &ServiceState, admitted: &AgentRuntimeTransitionRecordV1) -> Value {
     let observation = agent_runtime_transition_apply::inspect(
         state,
