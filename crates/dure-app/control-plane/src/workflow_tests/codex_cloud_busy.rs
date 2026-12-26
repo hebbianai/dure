@@ -36,6 +36,7 @@ fi
 echo "$input" >> "$0.heard"
 if [ "$4" = resume ] && [ -f "$0.reconnect" ]; then
   echo '{"type":"error","message":"Reconnecting"}'
+  if [ -f "$0.refusal" ]; then cat "$0.refusal"; exit 1; fi
   if [ -f "$0.late" ]; then
     echo '{"type":"error","error":{"message":"Could not connect"}}'
     exit 1
@@ -684,6 +685,51 @@ async fn a_later_connection_error_cannot_prove_a_probe_was_refused() {
     chat.step().await;
     chat.assert_unconfirmed().await;
     chat.lose().await;
+}
+
+/// What Codex can say after a reconnect, when the cloud may have the input.
+const REFUSALS_AFTER_RECONNECTING: [&str; 3] = [
+    r#"{"type":"error","message":"exceeded retry limit, last status: 429 Too Many Requests"}"#,
+    r#"{"type":"error","message":"remote thread already has an active turn"}"#,
+    r#"{"type":"turn.failed","error":{"message":"remote thread already has an active turn"}}"#,
+];
+
+#[tokio::test]
+async fn a_refusal_after_reconnecting_never_sends_a_direct_input_again() {
+    for refusal in REFUSALS_AFTER_RECONNECTING {
+        let chat = Cloud::new().await;
+        chat.lose().await;
+        chat.reconnect();
+        fs::write(
+            chat.root.path().join("codex.refusal"),
+            format!("{refusal}\n"),
+        )
+        .unwrap();
+        assert_eq!(
+            chat.send("note").await["delivery"],
+            "unconfirmed",
+            "{refusal}"
+        );
+        chat.assert_unconfirmed().await;
+    }
+}
+
+#[tokio::test]
+async fn a_refusal_after_reconnecting_never_sends_a_probe_again() {
+    for refusal in REFUSALS_AFTER_RECONNECTING {
+        let chat = Cloud::new().await;
+        assert_eq!(chat.send("note").await["delivery"], "queued");
+        chat.reconnect();
+        fs::write(
+            chat.root.path().join("codex.refusal"),
+            format!("{refusal}\n"),
+        )
+        .unwrap();
+        elapse(901).await;
+        chat.step().await;
+        chat.assert_unconfirmed().await;
+        chat.lose().await;
+    }
 }
 
 #[tokio::test]

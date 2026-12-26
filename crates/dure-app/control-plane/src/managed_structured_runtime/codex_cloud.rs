@@ -708,18 +708,25 @@ impl Turn {
                     let failure = Failure::from_message(message, before_start);
                     if self.ack.is_none() {
                         reported = failure.classified().or(reported);
+                    } else if reconnecting && failure.error.code != "cloud_turn_failed" {
+                        // A reason given after a reconnect, "busy" included, can be
+                        // about the reconnect, or about the turn this input started.
+                        return Err(unconfirmed());
                     } else if before_start
                         && failure.error.code == "cloud_turn_failed"
                         && !(first && events::connection_failed(message))
                     {
                         // The cloud may already have taken the input. Keep reading
-                        // for a start or a definitive refusal, even across reconnects.
+                        // for a start, even across reconnects.
                         reconnecting = true;
                     } else {
                         return Ok(End::Failed(failure));
                     }
                 }
                 Some(Event::Failed(failure)) => {
+                    if reconnecting && self.ack.is_some() {
+                        return Err(unconfirmed());
+                    }
                     return Ok(End::Failed(if failure.error.code == "cloud_turn_failed" {
                         reported.unwrap_or(failure)
                     } else {
