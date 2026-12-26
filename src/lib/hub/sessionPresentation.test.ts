@@ -62,6 +62,12 @@ it("offers the phone the settings it may change on an Agent row and none on othe
 	expect(sessionPresentation({ kind: "term" })).not.toHaveProperty("agentSettings");
 });
 
+it("says that a request is still the lead's only while it is", () => {
+	const row = { kind: "agent" as const, displayState: "blocked" as const };
+	expect(sessionPresentation({ ...row, waitsForLead: true })).toMatchObject({ displayState: "blocked", waitsForLead: true });
+	expect(sessionPresentation({ ...row, waitsForLead: undefined })).not.toHaveProperty("waitsForLead");
+});
+
 it("offers the pin only where the Agent's backend listed it, and carries it when on", () => {
 	const agent = { agentId: "agent-1" };
 	const unpinned = sessionPresentation(

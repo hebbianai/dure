@@ -1,5 +1,6 @@
 // The list of the newest conversations (the core's `recent` read), read at the
 // boundary.
+import { PROVIDER_IDS } from "@/lib/agents/providerCatalog";
 import { count, type Document, each, moment, record, text } from "@/lib/team/client/wireReaders";
 import type { ConversationId, TeamParty, TeamRecentConversation } from "@/lib/team/teamModel";
 
@@ -18,12 +19,15 @@ export interface TeamRecentPage {
 function readParty(value: unknown): TeamParty | undefined {
 	const doc = record(value);
 	if (!doc || !text(doc.principal)) return undefined;
+	const provider = PROVIDER_IDS.find((id) => id === doc.provider);
 	return {
 		principal: doc.principal,
 		kind: doc.kind === "person" || doc.kind === "agent" ? doc.kind : "unknown",
 		...(text(doc.agentId) ? { agentId: doc.agentId } : {}),
 		...(text(doc.name) ? { name: doc.name } : {}),
 		...(typeof doc.here === "boolean" ? { here: doc.here } : {}),
+		...(provider ? { provider } : {}),
+		...(text(doc.project) ? { project: doc.project } : {}),
 	};
 }
 

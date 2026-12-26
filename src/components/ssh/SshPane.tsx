@@ -57,7 +57,7 @@ import {
 import {
   forgetSshHostBackendProfile,
   messagesStoppedWithHost,
-  planSshHostRemoval,
+  readSshHostRemovalPlan,
   sshHostHasBackendProfile,
   sshHostRemovalSessionCount,
   type SshHostRemovalPlan,
@@ -75,6 +75,13 @@ import {
  *  등록 목록은 설정 파일 호스트를 받는 드롭 대상이기도 하다. */
 /** 등록 목록 구획의 접힘 키 — 설정 파일 구획은 파일 경로를 키로 쓴다. */
 const REGISTERED_GROUP = "registered";
+
+/** A removal that can't be done safely: the Host stays, and why. */
+const sayHostWasKept = (error: unknown) =>
+  messageDialog(t("ssh.removeHost.cleanupFailed", { error: String(error) }), {
+    title: t("ssh.removeHost.failedTitle"),
+    kind: "error",
+  });
 
 function GroupRow({
   className,
@@ -197,8 +204,13 @@ export function SshPane() {
     readonly hostId: string;
     readonly messagesStopFor?: readonly string[];
   } | null>(null);
-  const armRemoval = (hostId: string) => {
-    setConfirmingRemoveHost(planSshHostRemoval(hostId));
+  const armRemoval = async (hostId: string) => {
+    try {
+      setConfirmingRemoveHost(await readSshHostRemovalPlan(hostId));
+    } catch (error) {
+      await sayHostWasKept(error);
+      return;
+    }
     setRemovalBackend(null);
     void sshHostHasBackendProfile(hostId).then(async (has) => {
       if (!has) return;
@@ -469,12 +481,7 @@ export function SshPane() {
                           { title: t("ssh.removeHost.failedTitle"), kind: "warning" },
                         );
                     } catch (error) {
-                      await messageDialog(
-                        t("ssh.removeHost.cleanupFailed", {
-                          error: String(error),
-                        }),
-                        { title: t("ssh.removeHost.failedTitle"), kind: "error" },
-                      );
+                      await sayHostWasKept(error);
                     } finally {
                       setRemovingHost(false);
                       setConfirmingRemoveHost(null);
@@ -569,7 +576,7 @@ export function SshPane() {
                   <ContextMenuSeparator />
                   <ContextMenuItem
                     variant="destructive"
-                    onClick={() => armRemoval(h.id)}
+                    onClick={() => void armRemoval(h.id)}
                   >
                     <Trash2 />
                     <span className="text-xs">{t("ssh.removeHost.action")}</span>

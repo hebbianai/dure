@@ -3037,6 +3037,7 @@ describe("resource lifecycle for managed Hmux agents", () => {
 					hostId: "remote-1",
 					projects: [],
 					agents: [],
+					backendProfileIds: [],
 				},
 				projectIds: [],
 				agents: [agent],

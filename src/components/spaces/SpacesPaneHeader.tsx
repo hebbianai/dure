@@ -28,6 +28,8 @@ export function SpacesPaneHeader({
 			    panel moving under you. */}
 			<div className="shrink-0 px-3 pt-3.5 pb-2">
 				<SearchField
+					role="searchbox"
+					onClear={() => onQueryChange("")}
 					aria-label={t("spaces.pane.searchPlaceholder")}
 					inputClassName="h-8"
 					onChange={(event) => onQueryChange(event.target.value)}
