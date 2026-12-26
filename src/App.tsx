@@ -4,6 +4,7 @@ import { LazyNativeSearchDialog } from "@/components/search/LazyNativeSearchDial
 import { LazyQuickDispatchOverlay } from "@/components/agents/quickDispatch/LazyQuickDispatchOverlay";
 import { QuickMessagePromptSender } from "@/components/quickMessage/QuickMessagePromptSender";
 import { LazyFeedbackDialog } from "@/components/feedback/LazyFeedbackDialog";
+import { AgentProjectMoveDialogHost } from "@/components/agents/AgentProjectMove";
 import { AgentRemovalDialogHost } from "@/components/agents/AgentRemovalDialogHost";
 import { SshRegistrationDialog } from "@/components/ssh/SshRegistrationDialog";
 import { Sidebar } from "@/components/sidebar/Sidebar";
@@ -506,6 +507,7 @@ export default function App() {
         </div>
       </div>
       <AgentRemovalDialogHost />
+      <AgentProjectMoveDialogHost />
       <TeamFlowsDialogsHost />
       <SshRegistrationDialog />
       <LazyNativeSearchDialog />

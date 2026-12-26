@@ -98,7 +98,7 @@ export interface TeamGithubLookup {
 }
 
 /** Normalizes a worktree path across platforms and trailing separators. */
-function normalizeWorktreePath(path: string | undefined): string | undefined {
+export function normalizeWorktreePath(path: string | undefined): string | undefined {
 	if (!path) return undefined;
 	const normalized = path.trim().replace(/\\/g, "/").replace(/\/+$/, "");
 	return normalized.length > 0 ? normalized : undefined;

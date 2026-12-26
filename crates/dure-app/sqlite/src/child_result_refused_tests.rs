@@ -286,7 +286,7 @@ async fn refused_child_notice_reads_use_existing_keys() {
     .unwrap();
     let details: Vec<String> = plan.iter().map(|row| row.get("detail")).collect();
     println!("{}", details.join("\n"));
-    for alias in ["failed", "session", "history"] {
+    for alias in ["first", "session", "history"] {
         assert!(
             details
                 .iter()

@@ -31,7 +31,7 @@ use dure_app::{
     AgentIdV1, AgentSpawnJournalStateV1, AgentSpawnJournalStore as _, DomainStore as _,
 };
 use dure_team::frame::Cursor;
-use dure_team::host::{Answer, Command, PERSONAL_FEATURES, Query};
+use dure_team::host::{Answer, Command, PERSONAL_FEATURES, Query, Reply};
 use dure_team::id::{AgentRef, HomeId, PrincipalId};
 use dure_team_sqlite::StoreError;
 use serde::Deserialize;
@@ -148,10 +148,20 @@ pub(super) async fn serve(
             if let (Who::Agent(_), Command::Post { ask: Some(ask), .. }) = (&who, &mut command) {
                 ask.project = None;
             }
-            let ran = match opened.run(&home, who, command).await {
+            let posting = match &command {
+                Command::Post { conversation, .. } => Some(conversation.clone()),
+                _ => None,
+            };
+            let mut ran = match opened.run(&home, who, command).await {
                 Ok(ran) => ran,
                 Err(error) => return Err(personal_error(error)),
             };
+            if let (Some(conversation), Decided::Done(Reply::Posted { seq, not_delivered })) =
+                (posting, &mut ran)
+            {
+                super::personal_delivery::posted(state, &opened, conversation, *seq, not_delivered)
+                    .await;
+            }
             if let (Some((conversation, seq)), Decided::Done(_)) = (read_on_desktop, &ran) {
                 state.phone_hub.notices.read_on_desktop(&conversation, seq);
             }
