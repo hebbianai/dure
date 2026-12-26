@@ -708,7 +708,7 @@ async fn live_opencode_exact_session_settings_and_reconnect() {
             loop {
                 let history = client.messages(&session).await.unwrap();
                 if let Some(answer) = history.iter().find(|item| {
-                    item.pointer("/info/parentID").and_then(Value::as_str) == Some(message)
+                    item["info"]["parentID"] == message
                         && item.pointer("/info/time/completed").is_some()
                 }) {
                     assert_eq!(answer["info"]["modelID"], model);
