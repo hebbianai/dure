@@ -1073,8 +1073,6 @@ export function startApp(root: HTMLElement): () => void {
     }
     writeState(patch);
     for (const back of view.querySelectorAll<HTMLElement>(".list-back")) countListBack(back, listWaiting(state.screen.kind === "key-strip" ? state.screen.returnTo : state.screen));
-    // A census updates only the list, or the open conversation (`writeState`). Rebuilding
-    // the detail would blur its keyboard field (including an in-progress composition).
     if (!visible) return;
     // A wide-window census updates only the list. Rebuilding the detail
     // would blur its keyboard field (including an in-progress composition).
