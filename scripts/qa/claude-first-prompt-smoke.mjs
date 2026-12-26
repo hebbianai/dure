@@ -276,8 +276,8 @@ async function signInAt(agent, login) {
   const seen = [];
   let pasted = false;
   for (let step = 0; step < 12 && briefTurns(agent.marker).length === 0; step += 1) {
-    const { screen } = await observe(agent);
-    seen.push(screen.slice(-250));
+    const { screen, ...host } = await observe(agent);
+    seen.push(`${JSON.stringify(host)} ${screen.slice(-120)}`);
     if (screen.includes("Paste code here") && !pasted) {
       const state = /state=([\w-]{43})/u.exec(screen.replaceAll(" ", ""))?.[1] ?? "state";
       await press(agent, `${standin.signInCode(login)}#${state}`);
@@ -347,7 +347,8 @@ const SCENARIOS = {
     const signInScreens = await signInAt(agent, "newcomer");
     await until(() => briefTurns(agent.marker).length > 0, "the held brief never reached Claude",
       { timeoutMs: 60_000, intervalMs: 200 })
-      .catch((error) => { throw new Error(`${error.message}\n${JSON.stringify(switches)}\n${signInScreens.join("\n--\n")}`); });
+      .catch(async (error) => { throw new Error([error.message, JSON.stringify(agent.receipt),
+        JSON.stringify(await observe(agent)), ...signInScreens.slice(-6)].join("\n--\n")); });
     await new Promise((resolve) => setTimeout(resolve, 3_000));
     return { ...agent.receipt, ...waiting, switches, later, briefTurnsAfterSignIn: briefTurns(agent.marker).length,
       signedInAs: briefTurns(agent.marker)[0].login };

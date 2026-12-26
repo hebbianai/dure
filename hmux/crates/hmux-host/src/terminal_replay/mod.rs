@@ -1671,7 +1671,9 @@ impl TerminalReplay {
         if !self.agent_state_report_observation_matches(report.expected_observation.as_ref()) {
             return Ok(AgentStateReportFold::NoOp);
         }
-        self.provider_reported_past_start();
+        if !self.signs_in_before_start(&report) {
+            self.provider_reported_past_start();
+        }
         if report.names_resumed_turn() {
             return self.follow_resumed_turn(&report, now);
         }

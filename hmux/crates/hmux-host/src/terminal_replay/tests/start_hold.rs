@@ -7,7 +7,7 @@ use super::super::start_hold::{
     ExpectedStart, NAMED_OBSTACLE_GRACE, StartEnd, StartObstacle, UNNAMED_OBSTACLE_GRACE,
 };
 use super::*;
-use crate::local_protocol::{AgentInputReason, AgentStartupGate};
+use crate::local_protocol::{AgentInputReason, AgentStartupGate, AgentStateReportCausality};
 use std::sync::{Arc, Mutex};
 
 /// A start that stands behind `obstacle` for as long as it is asked.
@@ -21,12 +21,17 @@ pub(super) fn start_behind(obstacle: StartObstacle, ends: StartEnd) -> ExpectedS
 /// A Host whose runtime expects a first-run question, with its agent started
 /// as process inspection sees it, and the time it started.
 fn expecting_provider() -> (TerminalReplay, Instant) {
+    expecting(start_behind(
+        StartObstacle::FirstRunPrompt,
+        StartEnd::ProgramStatus,
+    ))
+}
+
+/// The same for the start `expected`.
+fn expecting(expected: ExpectedStart) -> (TerminalReplay, Instant) {
     let mut replay = replay_with_limits(TerminalReplayLimits::default());
     replay.observe_direct_agent_launch();
-    replay.expect_start(
-        Instant::now(),
-        start_behind(StartObstacle::FirstRunPrompt, StartEnd::ProgramStatus),
-    );
+    replay.expect_start(Instant::now(), expected);
     let started = Instant::now();
     replay
         .observe_agent_runtime_state(AgentRuntimeObservation::waiting(
@@ -584,21 +589,10 @@ fn reporting_provider(
 ) -> (TerminalReplay, Instant, Arc<Mutex<StartObstacle>>) {
     let state = Arc::new(Mutex::new(obstacle));
     let read = Arc::clone(&state);
-    let mut replay = replay_with_limits(TerminalReplayLimits::default());
-    replay.observe_direct_agent_launch();
-    replay.expect_start(
-        Instant::now(),
-        ExpectedStart {
-            ends: StartEnd::ProgramStatusOrReport,
-            obstacle: Arc::new(move || *read.lock().unwrap()),
-        },
-    );
-    let started = Instant::now();
-    replay
-        .observe_agent_runtime_state(AgentRuntimeObservation::waiting(
-            AgentRuntimeStateSource::ProcessLifecycle,
-        ))
-        .unwrap();
+    let (replay, started) = expecting(ExpectedStart {
+        ends: StartEnd::ProgramStatusOrReport,
+        obstacle: Arc::new(move || *read.lock().unwrap()),
+    });
     (replay, started, state)
 }
 
@@ -888,4 +882,97 @@ fn a_sign_in_code_leaves_the_brief_its_attempt() {
             );
         }
     }
+}
+
+/// Claude Code's onboarding, as it reports it: the sign-in comes first, with an
+/// order of its own, then more screens that take an Enter, then the start. The
+/// sign-in shows no start, so the brief keeps its attempt through the screens
+/// between, and the start that follows it counts.
+#[test]
+fn a_sign_in_before_the_start_leaves_the_brief_for_the_start() {
+    let ordered = |mut report: AgentStateReportObservation, sequence| {
+        report.causality = Some(AgentStateReportCausality {
+            sequence,
+            work_id: None,
+        });
+        report
+    };
+    let fresh = fresh_agent_prompt_target();
+    for ends in [StartEnd::ProgramStatus, StartEnd::ProgramStatusOrReport] {
+        let state = Arc::new(Mutex::new(StartObstacle::SignIn { certain: true }));
+        let read = Arc::clone(&state);
+        let (mut replay, started) = expecting(ExpectedStart {
+            ends,
+            obstacle: Arc::new(move || *read.lock().unwrap()),
+        });
+        replay
+            .expire_agent_runtime_state(started + NAMED_OBSTACLE_GRACE * 2)
+            .unwrap();
+        submit_line(&mut replay, "", false);
+        submit_line(&mut replay, "code-1234", true);
+
+        *state.lock().unwrap() = StartObstacle::Unnamed;
+        let mut signed_in = idle_report();
+        signed_in.resolved_startup_gate = Some(AgentStartupGate::Login);
+        replay
+            .apply_agent_state_report_at(ordered(signed_in, 1), Instant::now())
+            .unwrap();
+        for _screen in ["Login successful", "Security notes"] {
+            submit_line(&mut replay, "", false);
+            assert!(!replay.fresh_prompt_attempt_over(&fresh), "{ends:?}");
+            assert_eq!(
+                replay.agent_prompt_admission(&fresh),
+                AgentPromptAdmission::Pending,
+                "{ends:?}"
+            );
+            assert!(replay.input_reserved_for_person(), "{ends:?}");
+        }
+
+        replay
+            .apply_agent_state_report_at(ordered(idle_report(), 2), Instant::now())
+            .unwrap();
+        replay.ingest_output(IDLE).unwrap();
+        replay
+            .expire_agent_runtime_state(Instant::now() + Duration::from_secs(5))
+            .unwrap();
+        assert_eq!(
+            replay.agent_runtime_state().unwrap().source,
+            AgentRuntimeStateSource::ProviderEvent,
+            "{ends:?}: the start counts"
+        );
+        assert_eq!(
+            replay.agent_prompt_admission(&fresh),
+            AgentPromptAdmission::Eligible,
+            "{ends:?}"
+        );
+    }
+}
+
+/// A code typed while the browser finished the sign-in stands in the line when
+/// its confirmation takes the Enter. That line shows no prompt either.
+#[test]
+fn a_line_at_the_sign_in_confirmation_shows_no_start() {
+    let (mut replay, _, state) = reporting_provider(StartObstacle::SignIn { certain: true });
+    let read = ProgramStatusRead::Settled;
+    for key in ["c", "o"] {
+        replay
+            .record_controller_draft_edit(ControllerDraftEdit::inserted(key), read)
+            .unwrap();
+    }
+    *state.lock().unwrap() = StartObstacle::Unnamed;
+    let mut signed_in = idle_report();
+    signed_in.resolved_startup_gate = Some(AgentStartupGate::Login);
+    replay
+        .apply_agent_state_report_at(signed_in, Instant::now())
+        .unwrap();
+    replay
+        .record_controller_submit(SubmitWrite::OrdinaryEnter, read)
+        .unwrap();
+    replay
+        .expire_agent_runtime_state(Instant::now() + Duration::from_secs(5))
+        .unwrap();
+    assert!(
+        replay.start_held(),
+        "the screens after the sign-in still wait"
+    );
 }

@@ -24,7 +24,8 @@
 //! the Code Mode question without a word. The provider's first report ends the
 //! hold as well ([`StartEnd::ProgramStatusOrReport`]), unless the launch asked
 //! for a first-run question: a start report can come before that question is
-//! drawn (#2398), and it would still take the keys. The person's keys end
+//! drawn (#2398), and it would still take the keys. A report that the person
+//! signed in there is no start (`signs_in_before_start`). The person's keys end
 //! nothing by themselves, as they may answer one screen of several, except a
 //! line of their own text where nothing explains the silence: it shows that the
 //! prompt was up, so a provider that never reports takes messages again. The
@@ -212,9 +213,9 @@ impl TerminalReplay {
     /// A person submitted a line of their own text. Where nothing explains the
     /// silence, that shows the provider's prompt was up. A named obstacle
     /// stays: a pasted sign-in code is such a line too, as is text typed at a
-    /// dialog the program reports open.
+    /// dialog, the confirmation of a sign-in included.
     pub(super) fn person_line_past_start(&mut self, now: Instant) {
-        if !self.start_held() || self.program_reports_blocked() {
+        if !self.start_held() || self.terminal_dialog_open() {
             return;
         }
         self.start_hold.read(now);

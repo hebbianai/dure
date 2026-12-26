@@ -1248,6 +1248,14 @@ impl TerminalReplay {
                 .is_some_and(|state| state.lifecycle == AgentRuntimeLifecycle::Running)
     }
 
+    /// Whether a report says that the person signed in at the provider's
+    /// onboarding, ahead of its start: Claude Code reports that sign-in seconds
+    /// before its session starts, with more screens to answer in between. It
+    /// shows no start.
+    pub(super) fn signs_in_before_start(&self, report: &AgentStateReportObservation) -> bool {
+        self.provider_start == ProviderStart::Unreported && self.signs_in_at_no_gate(report)
+    }
+
     /// Folds a report that `signs_in_at_no_gate`: its confirmation opens,
     /// raised as a terminal dialog unless an approval or a question stands, and
     /// the submit nothing acknowledged yet was taken up.
@@ -1257,6 +1265,7 @@ impl TerminalReplay {
         now: Instant,
         arrival: ReportArrival,
     ) -> Result<AgentStateReportFold, TerminalReplayError> {
+        let shows_start = !self.signs_in_before_start(report);
         let previous = self.sign_in_confirmation;
         self.sign_in_confirmation = SignInConfirmation::Open;
         let projection = self
@@ -1265,8 +1274,8 @@ impl TerminalReplay {
         if arrival == ReportArrival::Delivered {
             self.remember_report_causality(report);
         }
-        let released =
-            report.expected_observation.is_none() && self.acknowledge_provider_report(false, true);
+        let released = report.expected_observation.is_none()
+            && self.acknowledge_provider_report(false, shows_start);
         let projection = if released {
             self.republish_presentation(now)?.or(projection)
         } else {
