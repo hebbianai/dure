@@ -512,6 +512,37 @@ describe("automatic managed reboot recovery service", () => {
 		expect(mocks.executeUnavailableRecovery).not.toHaveBeenCalled();
 	});
 
+	it.each([
+		{ shown: "in no pane", panes: [] },
+		{ shown: "on screen", panes: [["desktop-1", "agent:agent-reboot"]] },
+	] as { shown: string; panes: [string, string][] }[])(
+		"leaves an Agent that rested before the restart resting, shown $shown (#3928)",
+		async ({ panes }) => {
+			useStore.setState({ layouts: agentPanes(...panes) });
+			// A rest stops the program, and its Host records that before it ends.
+			mocks.inspectSessionsExact.mockResolvedValue([
+				{
+					outcome: "found",
+					session: {
+						...staleSourceSession(),
+						lifecycle: "exited",
+						manifestLifecycle: "exited",
+						health: "exited",
+					},
+				},
+			]);
+			const dispose = installAutomaticManagedRebootRecoveryService();
+			await vi.advanceTimersByTimeAsync(20_000);
+			dispose();
+			expect(mocks.inspectSessionsExact).toHaveBeenCalled();
+			expect(mocks.reconcileRehost).not.toHaveBeenCalled();
+			expect(mocks.executeUnavailableRecovery).not.toHaveBeenCalled();
+			expect(useStore.getState().agents[0].sessionId).toBe(
+				"session-before-reboot",
+			);
+		},
+	);
+
 	it("does not start an Agent whose worktree is gone, and says so at its pane", async () => {
 		mocks.worktree.mockResolvedValue("missing");
 		const dispose = installAutomaticManagedRebootRecoveryService();
