@@ -732,6 +732,12 @@ pub(super) async fn load_or_admit_with_activation(
                                             &effective_permission,
                                         ) =>
                                 {
+                                    // A host that never says that its Chat
+                                    // rests would keep the change until its
+                                    // deadline: today's refusal instead.
+                                    if !shows_structured_rest(state, binding).await {
+                                        return Err(refusal);
+                                    }
                                     kept_busy = Some(refusal);
                                 }
                                 Err(refusal) => return Err(refusal),

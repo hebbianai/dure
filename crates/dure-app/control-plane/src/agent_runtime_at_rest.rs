@@ -71,16 +71,30 @@ impl AtRestWatch {
     }
 
     /// Watches `agent_id`, whose change waits: a Chat or not, as it was
-    /// just found.
+    /// just found. No Host reading is kept of a Chat, also none from its
+    /// time as a terminal Agent: a tick settles a Chat's change, where a
+    /// reading at rest would have it tried anew each time.
     pub(crate) fn watch(&self, agent_id: &AgentIdV1, chat: bool) {
-        self.lock().agents.entry(agent_id.clone()).or_default().chat = chat;
+        let mut state = self.lock();
+        let state = &mut *state;
+        let watched = state.agents.entry(agent_id.clone()).or_default();
+        if chat {
+            *watched = Watched {
+                chat,
+                ..Watched::default()
+            };
+            state.due.remove(agent_id);
+        } else {
+            watched.chat = false;
+        }
     }
 
-    /// A look found that `agent_id`'s change no longer waits.
-    pub(crate) fn forget(&self, agent_id: &AgentIdV1) {
+    /// A look found that `agent_id`'s change no longer waits. Returns
+    /// whether it was watched until now.
+    pub(crate) fn forget(&self, agent_id: &AgentIdV1) -> bool {
         let mut state = self.lock();
-        state.agents.remove(agent_id);
         state.due.remove(agent_id);
+        state.agents.remove(agent_id).is_some()
     }
 
     /// Sets the watch to the Agents whose change still waits, and marks due
@@ -122,8 +136,8 @@ impl AtRestWatch {
         state.unread = unread;
     }
 
-    /// Says one row that could not be read, unless a tick or an earlier
-    /// read of it said so already.
+    /// Says one row, or one Agent's change, that could not be read, unless
+    /// a tick or an earlier read of it said so already.
     pub(crate) fn says_unread_row(&self, error: String) {
         let mut state = self.lock();
         if !state.unread.contains(&error) {
@@ -363,6 +377,27 @@ mod tests {
         assert!(!reader.widens(&hosts.state) && !reader.reads_working());
         watch.watch(&AgentIdV1::new("terminal-1").unwrap(), false);
         assert!(reader.widens(&hosts.state) && reader.reads_working());
+    }
+
+    #[tokio::test]
+    async fn a_chat_keeps_no_reading_from_its_time_as_a_terminal_agent() {
+        let mut hosts = FakeHosts::new().await;
+        let agent = hosts.add("a", OTHER).await;
+        hosts.show("a", state("a", 1, json!({})));
+        let watch = Arc::new(AtRestWatch::default());
+        let mut reader = watch.reader();
+        let mut pass = HostPass::default();
+        watch.watch(&agent, false);
+        read(&hosts, &mut pass, &mut reader).await;
+        let waiting = BTreeSet::from([agent.clone()]);
+        assert_eq!(watch.take_due(), waiting);
+        assert!(watch.sync(&waiting).is_empty());
+
+        // It became a Chat and keeps a change again: a tick settles it, and
+        // the old reading does not have it tried anew instead.
+        watch.watch(&agent, true);
+        assert!(watch.sync(&waiting).is_empty());
+        assert!(watch.take_due().is_empty());
     }
 
     #[tokio::test]

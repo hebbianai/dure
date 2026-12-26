@@ -287,30 +287,48 @@ async fn a_chat_that_ended_or_cannot_say_what_it_does_is_not_taken() {
 }
 
 /// A provider that leaves work running after a turn rests only when its
-/// host says that none is left: one that does not count that work can't say.
+/// host says that none is left. A host that does not count that work never
+/// says so: its Chat keeps no change and gets today's refusal.
 #[tokio::test]
-async fn a_chat_whose_host_does_not_say_what_it_left_running_is_not_taken() {
+async fn a_chat_whose_host_does_not_say_what_it_left_running_keeps_no_change() {
     let (_root, _destination, state, runtime) = chat("claude", false, working()).await;
     runtime.tells_of_work_left.store(true, Ordering::SeqCst);
+
+    let error = request(
+        &state,
+        "chat-work-untold",
+        &chat_account_switch(),
+        Some(json!({})),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.code, "agent_runtime_source_busy", "{error:?}");
+    assert_eq!(row_id(&state).await, None);
+
+    // A host that counts it keeps the change,
+    let counts = |working| AgentActivityEvidence {
+        working,
+        background_work: Some(false),
+        ..Default::default()
+    };
+    *runtime.activity.lock().unwrap() = Some(counts(true));
     request(
         &state,
-        "chat-work-left",
+        "chat-work-told",
         &chat_account_switch(),
         Some(json!({})),
     )
     .await
     .unwrap();
-
+    // a reading that leaves the count out is not rest,
     *runtime.activity.lock().unwrap() = Some(AgentActivityEvidence::default());
     step(&state).await;
     crate::agent_runtime_at_rest::round(&state, true).await;
     assert!(held(&state).await.is_some());
     assert_eq!(runtime.stops.load(Ordering::SeqCst), 0);
 
-    *runtime.activity.lock().unwrap() = Some(AgentActivityEvidence {
-        background_work: Some(false),
-        ..Default::default()
-    });
+    // and one that says none is left is.
+    *runtime.activity.lock().unwrap() = Some(counts(false));
     step(&state).await;
     assert_eq!(held(&state).await, None);
     assert_eq!(runtime.stops.load(Ordering::SeqCst), 1);
@@ -448,9 +466,22 @@ async fn a_chats_change_whose_deadline_passed_does_not_apply() {
     tokio::time::sleep(std::time::Duration::from_millis(5)).await;
 
     *runtime.activity.lock().unwrap() = Some(AgentActivityEvidence::default());
+    let mut told = state.agent_conversations.notifications();
     step(&state).await;
     crate::agent_runtime_at_rest::round(&state, true).await;
 
+    // Nothing is written when a deadline passes: the look that finds the
+    // change over tells its clients to read it again.
+    let mut runtime_changes = 0;
+    while let Ok(notification) = told.try_recv() {
+        if notification
+            .kinds
+            .contains(&crate::agent_conversation::AgentConversationNotificationKindV1::Runtime)
+        {
+            runtime_changes += 1;
+        }
+    }
+    assert!(runtime_changes > 0, "its clients are told");
     assert_eq!(
         projection(&state).await["atRest"]["cause"],
         dure_app::AGENT_RUNTIME_AT_REST_DEADLINE_PASSED

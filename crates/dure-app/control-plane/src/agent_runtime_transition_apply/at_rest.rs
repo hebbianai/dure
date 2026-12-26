@@ -481,14 +481,18 @@ pub(crate) async fn try_locked(state: &ServiceState, agent_id: &AgentIdV1, look:
     let tried = match look_locked(state, agent_id, look).await {
         Ok(tried) => tried,
         Err(error) => {
-            tracing::warn!(agent_id = %agent_id, error = %error, "an Agent's waiting change was not read");
+            // Said once between two ticks: a Chat's step comes at every
+            // notification of its conversation.
+            state
+                .at_rest
+                .says_unread_row(format!("{agent_id}: {error}"));
             Tried::Waits
         }
     };
-    if tried != Tried::Waits {
-        state.at_rest.forget(agent_id);
-    }
-    if matches!(tried, Tried::Applied | Tried::InPlace | Tried::Ended) {
+    // A change whose deadline passed ends with nothing written: the look
+    // that first finds it over tells its clients, where only a tick did.
+    let watched = tried != Tried::Waits && state.at_rest.forget(agent_id);
+    if watched || matches!(tried, Tried::Applied | Tried::InPlace | Tried::Ended) {
         crate::agent_runtime_changes::announce(state, agent_id).await;
     }
     tried
