@@ -180,6 +180,7 @@ export const work: Record<string, string> = {
 	"work.review.pickLine": "인용할 줄을 선택하세요",
 	"work.review.quote": "메시지에 {n}번째 줄 추가",
 	"work.side.tab.about": "정보",
+	"work.side.more": "더 보기",
 	"work.side.files.empty": "아직 파일이 없습니다.",
 	"work.side.files.links": "링크",
 	"work.side.files.goToMessage": "메시지로 이동",

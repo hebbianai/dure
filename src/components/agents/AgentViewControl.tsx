@@ -7,7 +7,7 @@ import {
 	X,
 	Zap,
 } from "lucide-react";
-import { useState } from "react";
+import { useContext, useState } from "react";
 import { DialogActionFooter } from "@/components/common/DialogActionFooter";
 import {
 	Dialog,
@@ -28,6 +28,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { DureLoader } from "@/components/ui/dure-loader";
 import { ErrorText } from "@/components/ui/error-text";
+import { ToolbarNotice, ToolbarNoticeLine } from "@/components/ui/toolbar-notice";
 import {
 	ToolbarControl,
 	type ToolbarControlReveal,
@@ -175,6 +176,16 @@ export function AgentViewControl({
 			? chatName
 			: viewName;
 
+	const statusWords = status && (
+		<span
+			role="status"
+			aria-live="polite"
+			className={cn("text-[10px]", pendingFailed ? "text-destructive" : "text-status-warn")}
+		>
+			{status}
+		</span>
+	);
+	const wordsBelow = useContext(ToolbarNoticeLine) !== undefined;
 	const goesTo =
 		direct && conversationAvailable && !pending && !switching
 			? view === "conversation"
@@ -225,20 +236,7 @@ export function AgentViewControl({
 											: "pending"
 										: view
 							}
-							status={
-								status && (
-									<span
-										role="status"
-										aria-live="polite"
-										className={cn(
-											"text-[10px]",
-											pendingFailed ? "text-destructive" : "text-status-warn",
-										)}
-									>
-										{status}
-									</span>
-								)
-							}
+							status={wordsBelow ? undefined : statusWords}
 							className="max-w-[180px]"
 						>
 							<span className="truncate">{display}</span>
@@ -314,13 +312,16 @@ export function AgentViewControl({
 					</DropdownMenuContent>
 				</DropdownMenu>
 				)}
+				{wordsBelow && <ToolbarNotice>{statusWords}</ToolbarNotice>}
 				{!confirmDiscard && failure && (
-					<ErrorText
-						className="max-w-40 truncate text-[10px]"
-						title={failureText(failure)}
-					>
-						{failureText(failure)}
-					</ErrorText>
+					<ToolbarNotice>
+						<ErrorText
+							className={cn("text-[10px]", !wordsBelow && "max-w-40 truncate")}
+							title={failureText(failure)}
+						>
+							{failureText(failure)}
+						</ErrorText>
+					</ToolbarNotice>
 				)}
 			</div>
 			<Dialog

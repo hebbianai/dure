@@ -351,6 +351,7 @@ function ConversationArea({ row, name }: { row: WorkRow; name: string }) {
 						setAttentionRequest(undefined);
 					}}
 					onTerminalShown={setTerminalShown}
+					onOpenShell={shell.target && shell.open}
 					onOpenFilePreview={(target) => openFilePreview(row.key, target)}
 					onClearFilePreview={() => clearFilePreview(row.key)}
 					onClose={closeSideAndFocusTrigger}
@@ -466,6 +467,7 @@ function AgentWork({
 					personalTerminalTarget={shell.target}
 					hasWork={false}
 					hasFiles={false}
+					onOpenShell={shell.target && shell.open}
 					tab={side.tab}
 					onSelectTab={(tab) => openSideTab(row.key, tab)}
 					onClose={() => closeSide(row.key)}

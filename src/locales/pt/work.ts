@@ -180,6 +180,7 @@ export const work: Record<string, string> = {
 	"work.review.pickLine": "Selecione uma linha para citar",
 	"work.review.quote": "Adicionar linha {n} à mensagem",
 	"work.side.tab.about": "Sobre",
+	"work.side.more": "Mais",
 	"work.side.files.empty": "Ainda não há arquivos.",
 	"work.side.files.links": "Links",
 	"work.side.files.goToMessage": "Ir para a mensagem",
