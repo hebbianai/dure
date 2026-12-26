@@ -298,6 +298,42 @@ describe("an SSH Agent whose session ended before a conversation", () => {
 		expect(managedAgentAwaitsFirstStart(agent)).toBe(true);
 	});
 
+	it("takes another session where the Host closed the failed one's create, and keeps a fork's command", async () => {
+		const fork = {
+			...agentWith(sshBinding),
+			pendingCmd: "claude --resume source --fork-session",
+			forkedFromConversationId: "source",
+		};
+		useStore.setState({ agents: [fork] });
+		// A refused native command throws its text, not an Error.
+		const closed =
+			"session_checkout_failed: session_checkout_closing: checkout claim admission is closed";
+		mocks.begin
+			.mockReturnValueOnce({ source: "ssh", receipt: Promise.reject(closed) })
+			.mockReturnValueOnce({ source: "ssh", receipt: Promise.resolve() });
+		await expect(startManagedAgentFirstSession(fork.id)).resolves.toBe(true);
+		const [first, second] = mocks.begin.mock.calls.map(([agent]) => agent);
+		expect(second.sessionId).not.toBe(first.sessionId);
+		expect(second.runtimeBinding.createIdempotencyKey).toBe(second.sessionId);
+		expect(second).toMatchObject({
+			pendingCmd: fork.pendingCmd,
+			forkedFromConversationId: "source",
+			worktreePath: fork.worktreePath,
+		});
+		expect(mocks.begin).toHaveBeenCalledTimes(2);
+	});
+
+	it("keeps the create of a session a backend placed, closed or not", async () => {
+		const placed = agentWith({ ...sshBinding, backendProfileId: "profile-1" });
+		useStore.setState({ agents: [placed] });
+		mocks.begin.mockReturnValue({
+			source: "ssh",
+			receipt: Promise.reject(new Error("session_checkout_closing: closed")),
+		});
+		await expect(startManagedAgentFirstSession(placed.id)).rejects.toThrow("closing");
+		expect(useStore.getState().agents).toEqual([placed]);
+	});
+
 	it("shows the newest failure in the pane, and none once the start works", async () => {
 		mocks.resolveRemoteSession.mockRejectedValue(exited);
 		const health = () => getHmuxPaneHealth(hmuxPaneHealthId("desktop-1", "agent:agent-1"));

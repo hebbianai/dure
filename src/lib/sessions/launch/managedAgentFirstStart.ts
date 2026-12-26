@@ -8,6 +8,7 @@ import { resolveRemoteHmuxStandaloneController } from "@/lib/hmux/remote/remoteH
 import { t } from "@/lib/i18n";
 import { beginManagedRuntimeEnsure } from "@/lib/sessions/launch/managedRuntimeEnsure";
 import { MANAGED_BOOTSTRAP_GEOMETRY } from "@/lib/sessions/managed/managedAgentRuntime";
+import { isClosedManagedSourceLineage } from "@/lib/sessions/managed/managedClosedLineageWake";
 import { managedConversationId } from "@/lib/sessions/managed/managedConversationIdentity";
 import { managedCreateSuccessorProjection } from "@/lib/sessions/managed/managedCreateSuccessorProjection";
 import { recoverPanesInTurn } from "@/lib/sessions/managed/recoverPanesInTurn";
@@ -67,8 +68,66 @@ export async function startManagedAgentFirstSession(
 		agent,
 		MANAGED_BOOTSTRAP_GEOMETRY,
 	);
-	await operation?.receipt;
+	try {
+		await operation?.receipt;
+	} catch (cause) {
+		// The Host closes a create for good once it has proved that nothing
+		// runs, or ever will, under its key: only another session can start.
+		if (!isClosedManagedSourceLineage(cause) || !appKeepsRemoteSession(agent)) {
+			throw cause;
+		}
+		takeNewRemoteSession(agentId, agent.sessionId, (current) => ({
+			pendingCmd: current.pendingCmd,
+		}));
+		const renewed = useStore
+			.getState()
+			.agents.find((candidate) => candidate.id === agentId);
+		if (!renewed || !managedAgentAwaitsFirstStart(renewed)) throw cause;
+		await beginManagedRuntimeEnsure(renewed, MANAGED_BOOTSTRAP_GEOMETRY)
+			?.receipt;
+	}
 	return operation !== undefined;
+}
+
+/** Points an SSH Agent at a session of its own that no create has made yet, on
+ * the same Host, folder and account. Does nothing once the Agent has another
+ * session than `sessionId`: a second press joins the first one's start. */
+function takeNewRemoteSession(
+	agentId: string,
+	sessionId: string,
+	carry: (current: Agent) => Partial<Agent>,
+): void {
+	const next = `session_${crypto.randomUUID().replace(/-/g, "")}`;
+	useStore.setState((state) => {
+		const current = state.agents.find((candidate) => candidate.id === agentId);
+		const binding = current?.runtimeBinding;
+		if (
+			!current ||
+			current.sessionId !== sessionId ||
+			binding?.runtime !== "hmux_managed_v1" ||
+			binding.source !== "ssh"
+		) {
+			return {};
+		}
+		const {
+			stopFence: _stopFence,
+			initialPromptDigest: _initialPromptDigest,
+			conversationIdentity: _conversationIdentity,
+			...kept
+		} = binding;
+		const projection = managedCreateSuccessorProjection(state, current, {
+			...kept,
+			sessionId: next,
+			createIdempotencyKey: next,
+			commandBridgeNonce: `bridge_${next}`,
+		});
+		return {
+			...projection,
+			agents: projection.agents.map((agent) =>
+				agent.id === agentId ? { ...agent, ...carry(current) } : agent,
+			),
+		};
+	});
 }
 
 /** An SSH Agent only this app keeps the session of. One a backend placed is
@@ -166,25 +225,9 @@ export async function startEndedRemoteAgent(
 			}
 		},
 	);
-	const sessionId = `session_${crypto.randomUUID().replace(/-/g, "")}`;
-	useStore.setState((state) => {
-		const current = state.agents.find((candidate) => candidate.id === agentId);
-		// A second press finds the first one's session and joins its start.
-		if (!current || current.sessionId !== binding.sessionId) return {};
-		const {
-			stopFence: _stopFence,
-			initialPromptDigest: _initialPromptDigest,
-			conversationIdentity: _conversationIdentity,
-			...kept
-		} = binding;
-		const next = conversationId ? { ...current, conversationId } : current;
-		return managedCreateSuccessorProjection(state, next, {
-			...kept,
-			sessionId,
-			createIdempotencyKey: sessionId,
-			commandBridgeNonce: `bridge_${sessionId}`,
-		});
-	});
+	takeNewRemoteSession(agentId, binding.sessionId, () =>
+		conversationId ? { conversationId } : {},
+	);
 	// The pane turns to the new session here, and drops what it said of the
 	// ended one: the start speaks through the pane's health from now on.
 	await startAgentFirstSessionInPane(agentId, panelId);
