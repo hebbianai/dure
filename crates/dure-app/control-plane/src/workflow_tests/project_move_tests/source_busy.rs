@@ -1596,11 +1596,15 @@ async fn a_restart_that_finds_no_transcript_is_told_that_its_messages_are_gone()
 }
 
 /// An agent whose session ended is told so by what the record of that end
-/// says: nothing where only its launch ever named the conversation, for then
-/// nothing was said in it.
+/// says: nothing where its Host wrote the exit and had heard of no
+/// conversation, for then nothing was said in it.
 #[tokio::test]
 async fn an_ended_session_is_told_of_gone_messages_unless_nothing_was_said() {
-    for (named_by, told) in [("launch_request", false), ("provider_event", true)] {
+    for (case, named, exit, told) in [
+        ("never written", false, "provider_exit", false),
+        ("Host found dead", false, "abandoned_ready_generation", true),
+        ("named", true, "provider_exit", true),
+    ] {
         let (root, _destination, mut state, launcher) =
             setup_provider(vec![LaunchOutcome::Succeed], "claude").await;
         make_fixture_mutation_authority(&mut state);
@@ -1609,13 +1613,13 @@ async fn an_ended_session_is_told_of_gone_messages_unless_nothing_was_said() {
         delete_transcript(root.path());
         let (operation, _) = dure_app::agent_runtime_transition_identity("ended-gone").unwrap();
         write_restart_inspection(&mut state, "claude", json!({}), false, Some(&operation));
-        let record = json!({
-            "exitReason": "provider_exit",
-            "providerConversationIdentity": {"session_id": "coordinator-session", "workspace_id": "coordinator-workspace",
+        let mut record = json!({ "exitReason": exit });
+        if named {
+            record["providerConversationIdentity"] = json!({"session_id": "coordinator-session", "workspace_id": "coordinator-workspace",
                 "runner_principal": "coordinator-runner", "runner_instance": "coordinator-instance", "channel_epoch": "1",
                 "host_instance_id": "coordinator-host", "terminal_epoch": "coordinator-terminal", "revision": "1",
-                "observed_through_output_seq": "9", "provider_id": "claude", "conversation_id": CONVERSATION, "source": named_by}
-        });
+                "observed_through_output_seq": "9", "provider_id": "claude", "conversation_id": CONVERSATION, "source": "launch_request"});
+        }
         fs::write(
             state
                 .hmux_identity
@@ -1628,10 +1632,10 @@ async fn an_ended_session_is_told_of_gone_messages_unless_nothing_was_said() {
             .await
             .unwrap();
         let launches = launcher.requests();
-        assert_eq!(launches.len(), 1, "{named_by}");
+        assert_eq!(launches.len(), 1, "{case}");
         assert_starts_empty(&launches[0]);
         let sent = deliverer.requests();
-        assert_eq!(sent.len(), usize::from(told), "{named_by}");
+        assert_eq!(sent.len(), usize::from(told), "{case}");
         if let Some(sent) = sent.first() {
             assert_told_gone(&sent.handoff);
         }

@@ -160,22 +160,15 @@ impl HmuxSessionInspection {
     }
 
     /// Whether this ended session's record shows that nothing was ever said in
-    /// its conversation, which its binding knows as `bound`. Claude's reports
-    /// name a conversation only once it has a transcript, so one that only the
-    /// launch named never had any. A record that names none shows it only when
-    /// its Host wrote the exit itself, not when that Host was found dead, and
-    /// the binding knows of none either.
-    pub(crate) fn nothing_was_said(&self, bound: Option<&str>) -> bool {
-        match &self.provider_conversation_identity {
-            Some(identity) => identity.source.as_deref() == Some("launch_request"),
-            None => {
-                bound.is_none()
-                    && self
-                        .exit_reason
-                        .as_deref()
-                        .is_some_and(|reason| !reason.starts_with("abandoned_"))
-            }
-        }
+    /// it: its Host wrote the exit itself and had heard of no conversation. A
+    /// Host found dead left no word of one. A conversation only the launch
+    /// named may have had messages before that launch.
+    pub(crate) fn nothing_was_said(&self) -> bool {
+        self.provider_conversation_identity.is_none()
+            && self
+                .exit_reason
+                .as_deref()
+                .is_some_and(|reason| !reason.starts_with("abandoned_"))
     }
 
     /// Why a restart can't start this source fresh, beyond a turn or a
@@ -805,8 +798,6 @@ pub(crate) struct ProviderConversationIdentity {
     terminal_epoch: String,
     provider_id: String,
     pub(crate) conversation_id: String,
-    #[serde(default)]
-    source: Option<String>,
 }
 
 impl ProviderConversationIdentity {
@@ -1029,27 +1020,23 @@ mod tests {
 
     #[test]
     fn only_a_record_that_can_tell_shows_that_nothing_was_said() {
-        let said = |source: Option<&str>, exit: Option<&str>, bound| {
+        let nothing_was_said = |named: bool, exit: Option<&str>| {
             let mut value = inspection();
             value["lifecycle"] = json!("exited");
             value["health"] = json!("exited");
             value["exitReason"] = json!(exit);
-            match source {
-                Some(source) => value["providerConversationIdentity"]["source"] = json!(source),
-                None => value["providerConversationIdentity"] = serde_json::Value::Null,
+            if !named {
+                value["providerConversationIdentity"] = serde_json::Value::Null;
             }
-            !serde_json::from_value::<HmuxSessionInspection>(value)
+            serde_json::from_value::<HmuxSessionInspection>(value)
                 .unwrap()
-                .nothing_was_said(bound)
+                .nothing_was_said()
         };
-        let named = Some("conversation-1");
-        assert!(!said(Some("launch_request"), Some("provider_exit"), named));
-        assert!(said(Some("provider_event"), Some("provider_exit"), named));
-        assert!(!said(None, Some("provider_exit"), None));
-        assert!(said(None, Some("provider_exit"), named));
+        assert!(nothing_was_said(false, Some("provider_exit")));
+        assert!(!nothing_was_said(true, Some("provider_exit")));
         // Its Host died without a word, or the record doesn't say how it ended.
-        assert!(said(None, Some("abandoned_ready_generation"), None));
-        assert!(said(None, None, None));
+        assert!(!nothing_was_said(false, Some("abandoned_ready_generation")));
+        assert!(!nothing_was_said(false, None));
     }
 
     #[test]

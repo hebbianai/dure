@@ -174,9 +174,7 @@ async fn conversation_is_gone(
     };
     !super::inspect_native_source(state, source, authority)
         .await
-        .is_ok_and(|record| {
-            record.nothing_was_said(authority.binding.provider_conversation_id.as_deref())
-        })
+        .is_ok_and(|record| record.nothing_was_said())
 }
 
 /// What a session is told that started without the messages of its
