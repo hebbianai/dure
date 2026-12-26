@@ -382,14 +382,17 @@ createRoot(document.getElementById("root") as HTMLElement).render(
 	workView ? <Work /> : <Pane />,
 );
 if (scene.endsWith("-menu")) {
-	const label = chatMove
-		? t("agents.runtime.viewLabel")
-		: t("agents.runtime.settingsPending");
+	const label = t("agents.runtime.viewLabel");
 	window.setTimeout(() => {
-		const trigger = [...document.querySelectorAll<HTMLElement>("button")].find(
-			(button) =>
-				button.getAttribute("aria-label") === label || button.title === label,
-		);
+		// The View control by its name; the pills' clock by its icon, since
+		// its name says what the change waits for or why it ended.
+		const trigger = chatMove
+			? [...document.querySelectorAll<HTMLElement>("button")].find(
+					(button) =>
+						button.getAttribute("aria-label") === label ||
+						button.title === label,
+				)
+			: document.querySelector<HTMLElement>("button:has(svg.lucide-clock-3)");
 		trigger?.focus();
 		trigger?.dispatchEvent(
 			new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }),
