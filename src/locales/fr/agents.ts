@@ -115,6 +115,7 @@ export const agents: Record<string, string> = {
 	"agents.nativeChat.error.changed": "Le terminal de l’agent a changé. Vérifiez la conversation et réessayez.",
 	"agents.nativeChat.error.attentionPending": "L’agent attend votre réponse à sa demande. Répondez-y, puis renvoyez le message.",
 	"agents.nativeChat.error.notIdle": "L’agent n’accepte pas de messages pour le moment. Renvoyez-le dans un instant.",
+	"agents.nativeChat.error.notReported": "Dure ne peut pas encore savoir si l’agent est prêt à recevoir des messages. Écrivez-lui dans son terminal.",
 	"agents.nativeChat.error.conversationMissing": "Cet agent n’a pas encore de conversation à poursuivre.",
 	"agents.nativeChat.error.refused": "L’agent n’a pas accepté le message. Il est peut-être occupé ou hors de son invite.",
 	"agents.nativeChat.error.terminalDraft": "Le terminal contient du texte non envoyé. Envoyez-le ou effacez-le d’abord dans le terminal.",

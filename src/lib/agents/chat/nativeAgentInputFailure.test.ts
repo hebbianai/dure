@@ -5,6 +5,7 @@ import {
 	nativeAgentInputFailure,
 	nativeAgentInputFailureOver,
 	nativeAgentInputMayHaveBeenWritten,
+	nativeAgentUnreportedSinceStart,
 	presentNativeAgentInputFailure,
 } from "@/lib/agents/chat/nativeAgentInputFailure";
 import { t } from "@/lib/i18n";
@@ -49,6 +50,37 @@ describe("an unconfirmed send", () => {
 		expect(
 			nativeAgentInputMayHaveBeenWritten(failed("hmux_agent_prompt_refused")),
 		).toBe(false);
+	});
+});
+
+describe("a send to an agent that has reported nothing since it started (#4104)", () => {
+	const RESTS = {
+		lifecycle: "running",
+		activity: "waiting",
+		source: "process_lifecycle",
+	} as const;
+
+	it("leads to the terminal only while waiting does not help", () => {
+		expect(nativeAgentUnreportedSinceStart(RESTS)).toBe(true);
+		for (const other of [
+			{ source: "provider_event" },
+			{ activity: "working", source: "controller_input" },
+			{ lifecycle: "starting" },
+			{ lifecycle: "exited" },
+		] as const) {
+			expect(nativeAgentUnreportedSinceStart({ ...RESTS, ...other })).toBe(false);
+		}
+	});
+
+	it("changes the words of that refusal and of no other", () => {
+		const message = (code: string) =>
+			presentNativeAgentInputFailure(failed(code), {}, false, true).message;
+		expect(message("agent_runtime_native_not_idle")).toBe(
+			t("agents.nativeChat.error.notReported"),
+		);
+		expect(message("hmux_input_draft_pending")).toBe(
+			t("agents.nativeChat.error.terminalDraft"),
+		);
 	});
 });
 
