@@ -6,14 +6,14 @@ use std::collections::BTreeSet;
 use agent_orchestration::domain::SenderOrigin;
 use dure_app::{AgentIdV1, AgentSpawnJournalStore, AgentSpawnStageEvidenceV1};
 use dure_provider_profile::transcript::final_turn::InputOrigin;
-use dure_team::conversation::ConversationKind;
+use dure_team::conversation::{ConversationKind, Delivery, DeliveryState};
 use dure_team::host::{Answer, Command, Query};
 use dure_team::id::{AgentRef, ClientId, HomeId};
 use sha2::{Digest, Sha256};
 
 use crate::agent_final_response::{cut, turn};
 use crate::team::{Decided, Opened, PersonalError, Who};
-use crate::{ServiceState, caller_agent_claim::CallerAgentClaimV1};
+use crate::{ServiceState, agent_start, caller_agent_claim::CallerAgentClaimV1};
 
 use super::personal_direct::KeptAt;
 use super::personal_route::mention_ids;
@@ -125,17 +125,20 @@ pub(crate) async fn finish(
             candidates.iter().map(|message| message.seq).collect(),
         )
         .await?;
-    if !deliveries.iter().any(|delivery| {
-        delivery.agent.as_str() == agent.as_str()
-            && delivery.state == dure_team::conversation::DeliveryState::Taken
+    let read = if let Some(turn) = held_start(state, agent, &deliveries).await? {
+        Ok(Some(turn))
+    } else if deliveries.iter().any(|delivery| {
+        delivery.agent.as_str() == agent.as_str() && delivery.state == DeliveryState::Taken
     }) {
+        turn::read(state, agent).await
+    } else {
         return Ok(Finished {
             waiting: true,
             untaken: true,
             ..Finished::default()
         });
-    }
-    let completed = match turn::read(state, agent).await {
+    };
+    let completed = match read {
         Ok(Some(completed)) => completed,
         Ok(None) => {
             return Ok(Finished {
@@ -158,6 +161,40 @@ pub(crate) async fn finish(
         unanswered: answer == TurnAnswer::NoText,
         untaken: false,
     })
+}
+
+/// Recover the first answer before a later one advances the reply cutoff.
+/// After a crash between settlement and posting, the unanswered note is
+/// already Taken but the spawn journal still records the uncertain handoff.
+async fn held_start(
+    state: &ServiceState,
+    agent: &AgentIdV1,
+    deliveries: &[Delivery],
+) -> Result<Option<turn::Completed>, PersonalError> {
+    let Some(note) = deliveries.iter().find(|delivery| {
+        delivery.agent.as_str() == agent.as_str()
+            && agent_start::is_note_delivery(&delivery.id)
+            && matches!(delivery.state, DeliveryState::Held | DeliveryState::Taken)
+    }) else {
+        return Ok(None);
+    };
+    let Some(receipt) = agent_start::terminal_note(state, agent, &note.id).await else {
+        return Ok(None);
+    };
+    if note.state == DeliveryState::Taken
+        && receipt.state != dure_app::AgentSpawnJournalStateV1::PromptDeliveryUncertain
+    {
+        return Ok(None);
+    }
+    let completed = turn::read_turn(state, agent, Some(&receipt))
+        .await
+        .map_err(|error| unavailable(error.code))?;
+    if completed.is_some() && note.state == DeliveryState::Held {
+        agent_start::finish_note(state, &receipt)
+            .await
+            .map_err(|error| unavailable(error.code))?;
+    }
+    Ok(completed)
 }
 
 /// Native CLI providers without a transcript reader cannot return a turn's

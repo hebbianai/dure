@@ -9,6 +9,7 @@ use dure_app::{
 use dure_provider_profile::transcript::final_turn::InputOrigin;
 
 use crate::agent_conversation_outcome::latest_turn_completed;
+use crate::agent_runtime_native_io::{native_final_turn, native_initial_prompt};
 use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_from};
 use crate::{BackendDispatchError, ServiceState};
 
@@ -43,6 +44,17 @@ pub(crate) async fn read(
     state: &ServiceState,
     agent: &AgentIdV1,
 ) -> Result<Option<Completed>, BackendDispatchError> {
+    read_turn(state, agent, None).await
+}
+
+/// When recovering a held start, require the same live terminal and proof
+/// the delivery line uses. A stopped agent's old binding or a Chat timeline
+/// cannot establish that the terminal took a held prompt.
+pub(crate) async fn read_turn(
+    state: &ServiceState,
+    agent: &AgentIdV1,
+    start: Option<&dure_app::AgentSpawnJournalReceiptV1>,
+) -> Result<Option<Completed>, BackendDispatchError> {
     let (selection, authority, running) = match read_from(&state.store, agent)
         .await
         .map_err(|_| BackendDispatchError::from("agent_final_response_unavailable"))?
@@ -51,6 +63,7 @@ pub(crate) async fn read(
             selection,
             authority,
         } => (*selection, *authority, true),
+        _ if start.is_some() => return Ok(None),
         AgentRuntimeObservedV1::Closed { close, .. } => {
             (close.intent.source, close.intent.source_authority, false)
         }
@@ -65,6 +78,9 @@ pub(crate) async fn read(
     match authority {
         dure_app::AgentRuntimeBindingAuthorityV1::NativeCli { authority } => {
             if !native_provider_supports_auto_reply(selection.provider_id.as_str()) {
+                if start.is_some() {
+                    return Ok(None);
+                }
                 return Err(BackendDispatchError::terminal(
                     "agent_runtime_native_history_unsupported",
                 ));
@@ -84,9 +100,19 @@ pub(crate) async fn read(
             else {
                 return Ok(None);
             };
-            let Some(turn) =
-                crate::agent_runtime_native_io::native_final_turn(state, &selection, &conversation)
-                    .await?
+            let initial = if let Some(receipt) = start {
+                let proof = native_initial_prompt(state, &selection, &conversation).await;
+                if !crate::agent_spawn_apply::terminal_prompt_taken(
+                    receipt,
+                    proof.as_ref().map(|(digest, _)| digest),
+                ) {
+                    return Ok(None);
+                }
+                proof.map(|(_, offset)| offset)
+            } else {
+                None
+            };
+            let Some(turn) = native_final_turn(state, &selection, &conversation, initial).await?
             else {
                 return Ok(None);
             };
@@ -116,6 +142,9 @@ pub(crate) async fn read(
                 response: turn.response,
                 chat_turn_id: None,
             }))
+        }
+        dure_app::AgentRuntimeBindingAuthorityV1::StructuredProtocol { .. } if start.is_some() => {
+            Ok(None)
         }
         dure_app::AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding } => {
             chat(state, &binding).await

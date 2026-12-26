@@ -2741,6 +2741,12 @@ async fn apply_agent_spawn_once(
             agent_start::finish_note(state, &applied).await?;
         }
         state.pull_requests.run_changed();
+    } else if has_note
+        && applied.state == dure_app::AgentSpawnJournalStateV1::PromptDeliveryUncertain
+    {
+        // Discovery may have checked the note before the terminal existed.
+        // Follow its turns even though the launch couldn't confirm delivery.
+        state.phone_hub.personal_route_wake().await?.notify_one();
     }
     Ok(json!({ "schemaVersion": 1, "receipt": applied }))
 }
