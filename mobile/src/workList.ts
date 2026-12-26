@@ -36,12 +36,13 @@ import {
 import { type RowAgentNow, rowAgentNow } from "@/lib/work/rowAgentNow";
 import { messageWaitsOn, needsPersonOnWork } from "@/lib/work/workNeedsPerson";
 import { noChoices, organizeWorkRows, type WorkRowProject } from "@/lib/work/workSections";
-import type { UnifiedSource } from "./allSessions";
-import { opensChatOnly } from "./chat";
+import { opensFromWork, type UnifiedSource } from "./allSessions";
 import type { CensusModel } from "./censusView";
 import { type FolderCard, folderCards } from "./homeFolderQuestion";
 import { type KeyAskCard, keyAskCards } from "./homeKeyAsk";
 import { homeNodeOf, managerNodeOf } from "./homeRelations";
+import { accountId, type HeldAccounts } from "./hostAccounts";
+import { agentPlace } from "./personalPlaces";
 import {
 	type HomeRow,
 	homeRowDisplayState,
@@ -131,36 +132,45 @@ function workList(
 	said: readonly RecentSource[],
 	cards: readonly NeedsYouCard[],
 	{ first }: WorkListOptions = {},
+	held?: HeldAccounts["hubs"],
 ): WorkList {
 	const cardOf = new Map(cards.map((card) => [card.view.row.key, card]));
-	// A conversation names its agent by its id alone, as home matched them
-	// (`homeTalks`): one agent is listed once among every computer.
+	// Agent IDs belong to a place. A conversation elsewhere must not take
+	// the place of this row's transcript or its own way to write.
 	const ids = new Set<string>();
 	const listed = rows.map((view) => {
+		const profile = agentPlace(view.row.source);
 		const marked = markedAgentId(view);
-		const id = marked !== undefined && !ids.has(marked) ? marked : rowKey(view);
-		ids.add(id);
-		return { view, id };
+		const id = marked !== undefined && !ids.has(agentKey(profile, marked)) ? marked : rowKey(view);
+		ids.add(agentKey(profile, id));
+		return { view, id, profile };
 	});
-	// Who manages whom, as home's forest reads it: by the Agent a computer
-	// names, else by the row.
-	const idOfNode = new Map<string, string>();
-	for (const { view, id } of listed) if (!idOfNode.has(homeNodeOf(view))) idOfNode.set(homeNodeOf(view), id);
+	// Prefer a lead in the worker's place. A lead can also manage workers on
+	// another backend, including a server the phone reaches by SSH.
+	const localLead = new Map<string, string>();
+	const anyLead = new Map<string, string>();
+	for (const { view, id, profile } of listed) {
+		const node = homeNodeOf(view);
+		const local = agentKey(profile, node);
+		const key = agentKey(profile, id);
+		if (!localLead.has(local)) localLead.set(local, key);
+		if (!anyLead.has(node)) anyLead.set(node, key);
+	}
 	const projectOfAgent = new Map<string, string>();
 	const talked = recentList(said);
 	const messageWaits = messageWaitsOn(talked.map((talk) => talk.row));
-	const agents = listed.map(({ view, id }): WorkAgent => {
+	const agents = listed.map(({ view, id, profile }): WorkAgent => {
 		const manager = managerNodeOf(view);
-		const lead = manager === undefined ? undefined : idOfNode.get(manager);
+		const lead = manager === undefined ? undefined : localLead.get(agentKey(profile, manager)) ?? anyLead.get(manager);
 		const card = cardOf.get(view.row.key);
 		if (view.projectName) projectOfAgent.set(id, view.projectName);
 		return {
 			id,
-			profile: "",
+			profile,
 			// A stable tie keeps older computers' pins in activity order.
 			...(view.pinned === true ? { pinned: view.pinOrder ?? Number.MAX_SAFE_INTEGER } : {}),
 			managed: (view.agent?.path?.length ?? 0) > 0,
-			...(lead === undefined || lead === id ? {} : { lead: agentKey("", lead) }),
+			...(lead === undefined || lead === agentKey(profile, id) ? {} : { lead }),
 			leads: view.agent?.managed !== undefined,
 			needsPerson: card !== undefined && needsPersonOnWork(card.view.need, messageWaits.has(id)),
 			session: sessionOf(view),
@@ -171,7 +181,7 @@ function workList(
 	const talks = new Map<string, RecentListRow>();
 	const directs = talked.map((talk): ListDirect => {
 		talks.set(talk.key, talk);
-		return { ...talk.row, key: talk.key, source: { profile: "" } };
+		return { ...talk.row, key: talk.key, source: { profile: accountId(talk.source.id, held) } };
 	});
 	const list = workConversationList(agents, directs);
 	const shown = new Set<string>();
@@ -322,9 +332,7 @@ export function workItemOpens(
 ): { readonly talk: RecentListRow } | { readonly source: UnifiedSource } | undefined {
 	if (item.talk) return { talk: item.talk };
 	const source = item.view?.row.source;
-	return source?.reachable && (source.session.ready || opensChatOnly(source.session))
-		? { source }
-		: undefined;
+	return source && opensFromWork(source) ? { source } : undefined;
 }
 
 /** A quick scope of Search. */
@@ -433,7 +441,7 @@ export function projectWork(
 	const { rows } = homeRows(model);
 	return {
 		rows,
-		list: workList(rows, model.said ?? [], needsYou(rows, model.chatPending), options),
+		list: workList(rows, model.said ?? [], needsYou(rows, model.chatPending), options, model.held?.hubs),
 		keys: keyAskCards(model.hubs),
 		folders: folderCards(model.hubs),
 	};

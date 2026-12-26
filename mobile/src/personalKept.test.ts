@@ -90,6 +90,15 @@ describe("personalKept", () => {
 		expect(keptDraft(localStorage, "hub-1", "cnv-2")).toEqual({ text: "Here." });
 	});
 
+	it("keeps a draft before the first list lands and stops keeping it when the pairing goes", () => {
+		const hasPlace = (id: string) => paired.has(id);
+		keepDraft(localStorage, "hub-3", "cnv-1", { text: "First note" }, hasPlace);
+		expect(keptDraft(localStorage, "hub-3", "cnv-1")?.text).toBe("First note");
+		keepLists(localStorage, new Map(), new Set());
+		keepDraft(localStorage, "hub-3", "cnv-1", { text: "Late edit" }, () => false);
+		expect(keptDraft(localStorage, "hub-3", "cnv-1")).toBeUndefined();
+	});
+
 	it("puts an answer back for a paired computer whose list this phone doesn't have yet", () => {
 		putBack(localStorage, "hub-3", "cnv-1", { text: "B, please.", clientId: "alert-1" });
 		keepLists(localStorage, new Map([["hub-1", list]]), paired);
