@@ -1211,7 +1211,9 @@ async fn a_restart_does_not_begin_a_leads_minute_again() {
 async fn a_lead_that_can_not_answer_leaves_the_request_to_the_person() {
     let mut at_sign_in = state("e1", 0, Some(("input_required", "lead-attention")));
     at_sign_in["startup_gate"] = "login".into();
-    let failed = state("e1", 0, Some(("error", "lead-attention")));
+    at_sign_in["revision"] = "2".into();
+    let mut failed = state("e1", 0, Some(("error", "lead-attention")));
+    failed["revision"] = "2".into();
     for lead in [Some(at_sign_in), Some(failed), None] {
         let mut watched = Watched::with_a_worker().await;
         watched.asks("approval_required", "attention-1");
