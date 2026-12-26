@@ -596,7 +596,9 @@ export class AgentChatSessionController {
 			}
 			// Preserve the originating backend authority even if this profile is retargeted.
 			this.submissions.mergePendingInputs(inputs);
-			await this.submissions.confirmPending(opened.routeAuthority);
+			for (const input of this.submissions.pendingSubmissions) {
+				await this.submissions.confirmSubmission(input, opened.routeAuthority);
+			}
 			if (!this.active || attempt !== this.connectionAttempt) {
 				await opened.close();
 				return;
@@ -803,7 +805,8 @@ export class AgentChatSessionController {
 					} while (this.active && moreNewerRows);
 					this.submissions.confirmationOwed = this.snapshot.sending;
 					if (!this.snapshot.sending) {
-						await this.submissions.confirmPending(this.routeAuthority);
+						for (const input of this.submissions.pendingSubmissions)
+							await this.submissions.confirmSubmission(input, this.routeAuthority);
 						if (!this.active || attempt !== this.connectionAttempt) return;
 						this.update({
 							retryTurnAvailable: !!this.retryableTurn,

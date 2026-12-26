@@ -676,12 +676,6 @@ export class AgentChatSubmissionController {
 		return true;
 	}
 
-	/** Asks about every input kept here. */
-	async confirmPending(authority: DureBackendRouteAuthorityV1): Promise<void> {
-		for (const input of this.pendingSubmissions)
-			await this.confirmSubmission(input, authority);
-	}
-
 	/** Whether the conversation took `input`, which is then no longer
 	 * retained. */
 	async confirmSubmission(
