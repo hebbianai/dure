@@ -117,6 +117,15 @@ impl Held {
         }
     }
 
+    /// What a message names its recipient here by, until that is found.
+    pub(crate) fn named_message(&self) -> Option<String> {
+        let entry = self.entry.as_deref()?;
+        (self.recipient.is_none()
+            && self.relayed_to().is_none()
+            && matches!(entry.content, ClientOutboxContentV1::Message { .. }))
+        .then(|| entry.recipient.key())
+    }
+
     /// The lane it waits in, once its recipient is found.
     pub(crate) fn lane(&self) -> Option<Lane> {
         self.recipient.as_ref().map(|agent| Lane {

@@ -157,6 +157,17 @@ export function restingMarkState(
   return restingSinceMs !== undefined && (state === "exited" || state === "unknown") ? "waiting" : state;
 }
 
+/** The state that a mark, a list or a count shows for an ended session whose
+ * agent rests after a failed turn (#3928): that failure, as before the rest.
+ * What reads whether a session runs, or tells of a change, reads the session's
+ * own state. */
+export function shownAgentState(
+  state: AgentDisplayState,
+  restsAfterFailure: boolean | undefined,
+): AgentDisplayState {
+  return restsAfterFailure && (state === "exited" || state === "unknown") ? "error" : state;
+}
+
 /** How long a sign-out recovery lists, but has not taken, still reads as
  * moving: the native scanner's interval twice, for it to see the sign-out
  * and the recovery owner to take it, and the recovery read's refresh once,

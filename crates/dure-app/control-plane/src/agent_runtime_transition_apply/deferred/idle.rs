@@ -123,6 +123,10 @@ pub(crate) struct IdleRuntime {
     /// refused (#2554). Shown with the policy's own Agents and backed off
     /// while it repeats; memory only, so a backend restart starts over.
     scheduled_refusals: std::sync::Mutex<BTreeMap<AgentIdV1, ScheduledRefusal>>,
+    /// Per terminal Agent whose Host doesn't say when its failure began, as
+    /// older ones don't: that failure and when this backend first saw it.
+    /// Memory only, so a backend restart starts over.
+    failures: std::sync::Mutex<BTreeMap<AgentIdV1, (String, Instant)>>,
 }
 
 /// A refused idle hibernation of a scheduled Chat.
@@ -260,7 +264,24 @@ impl IdleRuntime {
             admission: Mutex::new(()),
             status: Mutex::new(status),
             scheduled_refusals: std::sync::Mutex::new(BTreeMap::new()),
+            failures: std::sync::Mutex::new(BTreeMap::new()),
         }
+    }
+
+    /// How long `agent_id` has stood at `failure`, as far as this backend saw.
+    fn failed_for(&self, agent_id: &AgentIdV1, failure: String) -> Duration {
+        let now = Instant::now();
+        let mut failures = self
+            .failures
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let seen = failures
+            .entry(agent_id.clone())
+            .or_insert_with(|| (failure.clone(), now));
+        if seen.0 != failure {
+            *seen = (failure, now);
+        }
+        now.saturating_duration_since(seen.1)
     }
 
     /// Whether the schedule may try to hibernate `agent_id` now: unless its
@@ -463,8 +484,9 @@ const SCHEDULED_LIST_AGE: Duration = Duration::from_secs(10 * 60);
 /// What keeps an Agent awake that a person started in a folder that is gone.
 pub(crate) const FOLDER_GONE: &str = "runtime_idle_folder_gone";
 
-/// What keeps an Agent awake whose person has something to see or to answer.
-pub(crate) const LAST_TURN_FAILED: &str = "runtime_idle_last_turn_failed";
+/// What keeps an Agent awake whose failed turn account recovery continues.
+const RECOVERY_CONTINUES: &str = "runtime_idle_recovery_continues";
+/// What keeps an Agent awake whose person has something to answer.
 pub(crate) const WAITS_FOR_ANSWER: &str = "runtime_idle_waits_for_answer";
 
 /// What one look at an Agent came to.
@@ -835,6 +857,19 @@ pub(crate) async fn hibernate_if_host_idle(
     }
 }
 
+/// Refuses an Agent whose failed turn account recovery is going to continue
+/// (#3928). A store that can't say keeps it awake too.
+pub(crate) async fn refuse_what_recovery_continues(
+    state: &ServiceState,
+    agent_id: &AgentIdV1,
+) -> Result<(), String> {
+    match crate::agent_recovery::owns_unfinished_attempt(state, agent_id).await {
+        Ok(false) => Ok(()),
+        Ok(true) => Err(RECOVERY_CONTINUES.into()),
+        Err(_) => Err("runtime_idle_source_unavailable".into()),
+    }
+}
+
 /// Refuses an Agent that somebody keeps awake (#3928). A store that can't say
 /// keeps it awake too.
 async fn refuse_kept_awake(state: &ServiceState, agent_id: &AgentIdV1) -> Result<(), String> {
@@ -1014,22 +1049,41 @@ async fn capture(state: &ServiceState, agent_id: &AgentIdV1) -> Result<Captured,
         return Err("agent_runtime_provider_conversation_unavailable".into());
     }
     *native = converged;
-    // Its Host refuses these too, without saying which.
-    match inspection
+    let attention = inspection
         .agent_runtime_state
         .as_ref()
-        .map(|state| state.attention)
-    {
-        Some(AgentRuntimeAttention::Error) => return Err(LAST_TURN_FAILED.into()),
-        Some(AgentRuntimeAttention::InputRequired | AgentRuntimeAttention::ApprovalRequired) => {
-            return Err(WAITS_FOR_ANSWER.into());
-        }
-        Some(AgentRuntimeAttention::None) | None => {}
+        .map_or(AgentRuntimeAttention::None, |state| state.attention);
+    // Its Host refuses these too, without saying which.
+    if matches!(
+        attention,
+        AgentRuntimeAttention::InputRequired | AgentRuntimeAttention::ApprovalRequired
+    ) {
+        return Err(WAITS_FOR_ANSWER.into());
     }
     let fence = inspection
         .managed_stop_quiescence_fence()
         .map_err(str::to_owned)?;
-    let elapsed = inspection.semantic_idle_age().map_err(str::to_owned)?;
+    let elapsed = if attention == AgentRuntimeAttention::Error {
+        refuse_what_recovery_continues(state, agent_id).await?;
+        if inspection.controller_input_pending != Some(false) {
+            return Err("hmux_semantic_idle_observation_unavailable".into());
+        }
+        // A Host counts no idle time after a failed turn, but newer ones say
+        // when that failure began.
+        match inspection.attention_since_unix_ms() {
+            Some(since) => Duration::from_millis({
+                let now = crate::now_ms().map_err(|_| "runtime_idle_policy_unavailable")?;
+                now.unsigned_abs().saturating_sub(since)
+            }),
+            None => {
+                let failure = inspection.attention_id().unwrap_or_default();
+                let failure = format!("{}:{failure}", inspection.terminal_epoch);
+                state.runtime_idle.failed_for(agent_id, failure)
+            }
+        }
+    } else {
+        inspection.semantic_idle_age().map_err(str::to_owned)?
+    };
     Ok(Captured {
         body: HibernateBodyV1 {
             schema_version: 1,

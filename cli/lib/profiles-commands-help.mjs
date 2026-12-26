@@ -73,8 +73,9 @@ nothing. A Chat agent gets one only in a turn of its own, once no question or
 approval waits for an answer. That backend may deliver 20 messages at once,
 then one every 5 seconds and 500 a day; each of your agents gets at most 6 a
 minute and 120 an hour from it. What comes faster waits its turn, and is not
-lost. Withdrawing consent takes back the messages that still wait to start a
-Chat agent's turn.
+lost. dure profiles messages <ID> names the agents that messages wait for and
+how old the oldest is. Withdrawing consent takes back the messages that still
+wait to start a Chat agent's turn.
 Messages are on or off for the backend, not for one of its profiles: where two
 profiles reach it and pin the same host keys, consent on either is enough, and
 off on either turns them off.

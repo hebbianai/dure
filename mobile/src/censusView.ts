@@ -90,6 +90,7 @@ export interface CensusModel {
   readonly folderAnswers?: HomeAskAnswers;
   /** What each computer's agents said to the person (`personalInbox.ts`). */
   readonly said?: readonly RecentSource[];
+  readonly notSent?: ReadonlySet<string>;
   /** A conversation the person just started with New (`homeListing.started`):
    * it leads the Work list's unpinned rows until another New is sent. */
   readonly firstTalk?: string;
@@ -102,6 +103,7 @@ export interface CensusModel {
 }
 
 export interface CensusActions extends PhoneUpdateActions {
+  readonly finishAt?: (deadline: number | undefined) => void;
   /** Opens the conversation with an agent that said something. */
   readonly openTalk?: (talk: RecentListRow) => void;
   readonly open: (source: UnifiedSource) => void;
@@ -193,9 +195,10 @@ function pullStrip(model: CensusModel, actions: CensusActions): HTMLElement {
 
 export function renderHomeScreen(model: CensusModel, actions: CensusActions, now = Date.now()): HTMLElement {
   const screen = element("section", "home work");
-  const projected = projectWork(model, { first: model.firstTalk });
+  const projected = projectWork(model, { first: model.firstTalk, now });
   const { list } = projected;
   const search = model.search;
+  actions.finishAt?.(search ? undefined : list.nextFinish);
   const searching = {
     search: (next: WorkSearch | undefined) => actions.search?.(next),
     typed: (next: WorkSearch) => actions.typed?.(next),

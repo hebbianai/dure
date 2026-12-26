@@ -199,6 +199,12 @@ impl HmuxSessionInspection {
         self.agent_runtime_state.as_ref()?.attention_id.as_deref()
     }
 
+    /// When the pending question, approval or error began, where the Host
+    /// says it.
+    pub(crate) fn attention_since_unix_ms(&self) -> Option<u64> {
+        self.agent_runtime_state.as_ref()?.attention_since_unix_ms
+    }
+
     /// Whether the provider is stopped at its sign-in now, whatever else is
     /// pending. Senders whose prompts wait are told so.
     pub(crate) fn is_signed_out(&self) -> bool {
@@ -315,6 +321,17 @@ impl HmuxSessionInspection {
         }
         let (reason, capability) = self.agent_runtime_state.as_ref()?.settled_reason()?;
         self.supports(capability).then_some(reason)
+    }
+
+    /// The failure the provider's last turn stopped on, with its reason where
+    /// the reporter named one this build knows.
+    pub(crate) fn last_turn_failure(&self) -> Option<dure_app::AgentRestAfterFailureV1> {
+        let state = self.agent_runtime_state.as_ref()?;
+        (state.attention == AgentRuntimeAttention::Error).then(|| {
+            dure_app::AgentRestAfterFailureV1 {
+                reason: state.turn_failure(),
+            }
+        })
     }
 
     /// Whether a managed stop that preserves the conversation may end the
@@ -590,6 +607,10 @@ pub(crate) struct AgentRuntimeState {
     pub(crate) activity: AgentRuntimeActivity,
     pub(crate) attention: AgentRuntimeAttention,
     attention_id: Option<String>,
+    /// When that attention began, on its Host's clock in Unix milliseconds.
+    /// Older Hosts never say it.
+    #[serde(default)]
+    attention_since_unix_ms: Option<u64>,
     /// Projected beside `working` by Hosts that negotiate background work:
     /// the turn ended while work the provider started is still running.
     #[serde(default)]

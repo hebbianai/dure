@@ -1337,6 +1337,48 @@ async fn an_idle_hibernation_takes_no_agent_whose_records_name_pending_work() {
     }
 }
 
+/// #3928: an agent whose last turn failed rests too, and its rest keeps why.
+/// Its idle time is counted from when this backend saw the failure: a Host
+/// counts none after one, so nothing it says about that is used.
+#[tokio::test]
+async fn an_idle_hibernation_after_a_failed_turn_keeps_the_failure() {
+    use agent_runtime_transition_apply::deferred::idle::hibernate_if_host_idle;
+    use std::time::Duration;
+    for (attention, failure) in [
+        (json!({}), None),
+        (
+            json!({"attention": "error", "attention_id": "attention-3", "turn_failure": "provider_error"}),
+            Some(dure_app::AgentRestAfterFailureV1 {
+                reason: Some(dure_app::AgentTurnFailureReasonV1::ProviderError),
+            }),
+        ),
+    ] {
+        let (_root, _destination, mut state, _launcher) =
+            setup_provider(Vec::new(), "claude").await;
+        make_fixture_mutation_authority(&mut state);
+        write_restart_inspection(&mut state, "claude", attention, false, None);
+        let agent_id = AgentIdV1::new("coordinator-1").unwrap();
+        // Its Host says two minutes, which count for no failed turn.
+        let _ = hibernate_if_host_idle(&state, &agent_id, 1, Duration::from_secs(60)).await;
+        if failure.is_some() {
+            assert_eq!(active_switch(&state).await, None);
+            // A newer Host says when the failure began.
+            let error = |since: i64| {
+                json!({"attention": "error", "attention_id": "attention-3", "turn_failure": "provider_error",
+                    "attention_since_unix_ms": since})
+            };
+            let now = now_ms().unwrap();
+            write_restart_inspection(&mut state, "claude", error(now - 30_000), false, None);
+            let _ = hibernate_if_host_idle(&state, &agent_id, 1, Duration::from_secs(60)).await;
+            assert_eq!(active_switch(&state).await, None);
+            write_restart_inspection(&mut state, "claude", error(now - 90_000), false, None);
+            let _ = hibernate_if_host_idle(&state, &agent_id, 1, Duration::from_secs(60)).await;
+        }
+        let admitted = active_switch(&state).await.unwrap();
+        assert_eq!(admitted.rests_after_failure, failure);
+    }
+}
+
 /// An agent somebody keeps awake (#3928) is not even asked to rest, however
 /// long its Host has seen it idle.
 #[tokio::test]
@@ -1389,27 +1431,35 @@ async fn an_idle_hibernation_takes_no_agent_whose_records_cannot_be_read() {
     assert!(active_switch(&state).await.is_some());
 }
 
-/// No message can wake an Antigravity terminal, so one that a person started
-/// stays awake (#3928).
+/// No message can wake a Cursor terminal, so one that a person started stays
+/// awake (#3928). An Antigravity terminal rests.
 #[tokio::test]
 async fn an_idle_terminal_that_no_message_wakes_stays_awake() {
     use agent_runtime_transition_apply::deferred::idle::{IdleRule, Look, look_at_terminal};
-    let (_root, _destination, mut state, _launcher) =
-        setup_provider(Vec::new(), "antigravity").await;
-    make_fixture_mutation_authority(&mut state);
-    write_restart_inspection(&mut state, "antigravity", json!({}), false, None);
-    let agent_id = AgentIdV1::new("coordinator-1").unwrap();
-    let rule = IdleRule {
-        after: std::time::Duration::from_secs(60),
-        revision: 1,
-        scheduled: false,
-    };
-    let look = look_at_terminal(&state, &agent_id, rule).await;
-    assert!(
-        matches!(&look, Ok(Look::Held(_, reason)) if reason == "runtime_idle_not_woken_by_message"),
-        "{look:?}"
-    );
-    assert_eq!(active_switch(&state).await, None);
+    for provider in ["cursor", "antigravity"] {
+        let (_root, _destination, mut state, _launcher) =
+            setup_provider(Vec::new(), provider).await;
+        make_fixture_mutation_authority(&mut state);
+        write_restart_inspection(&mut state, provider, json!({}), false, None);
+        let agent_id = AgentIdV1::new("coordinator-1").unwrap();
+        let rule = IdleRule {
+            after: std::time::Duration::from_secs(60),
+            revision: 1,
+            scheduled: false,
+        };
+        let look = look_at_terminal(&state, &agent_id, rule).await;
+        let stopped = active_switch(&state).await;
+        if provider == "cursor" {
+            assert!(
+                matches!(&look, Ok(Look::Held(_, reason)) if reason == "runtime_idle_not_woken_by_message"),
+                "{look:?}"
+            );
+            assert_eq!(stopped, None);
+        } else {
+            // The fixture's Host never confirms the stop the rest asked for.
+            assert!(stopped.is_some(), "it goes to rest: {look:?}");
+        }
+    }
 }
 
 /// An adopted session's account can lack its generation (#3928). Its records
