@@ -196,7 +196,7 @@ function PlaceChoice({
 		<DropdownMenuSub onOpenChange={() => setQuery("")}>
 			<DropdownMenuSubTrigger>
 				<span className="flex-1 whitespace-nowrap">{label}</span>
-				<span className="ml-3 min-w-0 max-w-52 text-right text-muted-foreground [overflow-wrap:anywhere]">
+				<span className="ml-3 min-w-0 max-w-52 text-right whitespace-normal text-muted-foreground [overflow-wrap:anywhere]">
 					{display}
 				</span>
 			</DropdownMenuSubTrigger>
