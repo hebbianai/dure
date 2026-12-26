@@ -55,6 +55,9 @@ function worker(mode, failure, { transitions = [], answers = {}, account = WORK,
       ...answers,
     },
   });
+  // As a current backend: it keeps a change for its Agent's rest (#3902).
+  f.backend.profile.expected = { ...f.backend.profile.expected,
+    capabilities: [...(f.backend.profile.expected?.capabilities ?? []), "agent_runtime.transition.at_rest.v1"] };
   return { ...f, turn, switchAccount: (opts = {}, scope = {}) => collectRunsCommand({
     ...f, resolveBackend: async () => f.backend, environment: {}, errorOutput: () => {}, ...scope,
     opts: { rest: ["switch-account", "worker"], account: "default", ...opts },
