@@ -442,7 +442,10 @@ function leadRequestSighting(
   previous: LeadRequestSighting | undefined,
   nowMs: number | undefined,
 ): LeadRequestSighting | undefined {
-  if (!source.lead || nowMs === undefined || !waitsForPerson(state)) return undefined;
+  if (!source.lead || nowMs === undefined) return undefined;
+  // Out of sight for a moment, the request keeps the time it was seen at.
+  if (state === "unknown") return previous;
+  if (!waitsForPerson(state)) return undefined;
   const request = blockedSignature(source);
   if (previous?.request === request) return previous;
   return { request, beganAtMs: hostAttentionSinceMs(source.tiers, nowMs) ?? nowMs };

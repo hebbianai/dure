@@ -879,6 +879,7 @@ describe("a request of an agent that another agent started goes to its lead firs
       worker: NonNullable<AgentAttentionSource["tiers"]["hmux"]>,
       nowMs: number,
       baseline = false,
+      unseen = false,
     ) => {
       const lead = src("lead", {
         heuristic: undefined,
@@ -898,7 +899,7 @@ describe("a request of an agent that another agent started goes to its lead firs
       });
       const r = deriveAttentionResolution(
         previous,
-        [lead, { ...src("a", { hmux: worker }), lead: { agentId: "lead", resting } }],
+        [lead, { ...src("a", { heuristic: undefined, hmux: worker, ...(unseen ? { hmuxObserved: false } : {}) }), lead: { agentId: "lead", resting } }],
         {},
         { ...last, turns: undefined, baseline, nowMs },
       );
@@ -966,6 +967,19 @@ describe("a request of an agent that another agent started goes to its lead firs
       expect(read(asks("approval-1", since), T0 + 59_000).bumps).toEqual([]);
       expect(read(asks("approval-1", since), T0 + 60_000).bumps).toHaveLength(1);
     }
+  });
+
+  it("doesn't start an undated request over when its session drops out of sight", () => {
+    const { read } = watcher();
+    read(working, T0 - 1_000, true);
+    read(asks("approval-1"), T0);
+    const out = read(asks("approval-1"), T0 + 30_000, false, true);
+    expect(out.displayStates.a).toBe("unknown");
+    expect(read(asks("approval-1"), T0 + 31_000).recheckAtMs).toBe(T0 + 60_000);
+    expect(read(asks("approval-1"), T0 + 60_000).bumps).toHaveLength(1);
+    // The person was called: the next gap doesn't send it back to the lead.
+    read(asks("approval-1"), T0 + 70_000, false, true);
+    expect(read(asks("approval-1"), T0 + 71_000).waitsForLead).toEqual({});
   });
 
   it.each(["exited", "signedOut", "error"] as const)(
