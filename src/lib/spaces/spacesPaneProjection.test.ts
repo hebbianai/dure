@@ -110,6 +110,10 @@ describe("Spaces pane projection", () => {
 			{ ...live[1], params: params("two") },
 		]);
 		expect(changed[0]?.hidden).toBe(true);
+		const tabs = createSpacesPaneProjection("pane")(layouts, "one", order, [
+			{ ...live[0], isVisible: false },
+		]);
+		expect(tabs[0]?.hidden).toBeUndefined();
 		expect(changed[1]?.hmuxIdentity?.workspaceId).toBe("two");
 		expect(project(layouts, "one", order, []).length).toBe(0);
 		expect(
@@ -145,6 +149,10 @@ describe("Spaces pane projection", () => {
 				},
 			},
 		};
+		const panes = createSpacesPaneProjection("pane")(layouts, "one", order, undefined);
+		expect(panes.map(pane => [pane.key, pane.desktopId])).toEqual([
+			["term:a", "one"], ["term:b", "one"], ["term:a", "two"], ["term:c", "two"],
+		]);
 		const first = project(layouts, "one", order, undefined);
 		expect(first.map((pane) => [pane.key, pane.desktopId])).toEqual([
 			["term:a", "one"],
