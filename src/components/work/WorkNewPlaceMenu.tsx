@@ -75,6 +75,11 @@ export function WorkNewPlaceMenu({
 		<DropdownMenuItem
 			onSelect={(event) => {
 				event.preventDefault();
+				// This row goes while the lists are read; the keyboard stays in the menu.
+				(event.currentTarget as HTMLElement)
+					.closest('[role="menu"]')
+					?.querySelector<HTMLElement>('[role="menuitemradio"]')
+					?.focus();
 				repo.retry();
 			}}
 		>
@@ -190,8 +195,8 @@ function PlaceChoice({
 	return (
 		<DropdownMenuSub onOpenChange={() => setQuery("")}>
 			<DropdownMenuSubTrigger>
-				<span className="flex-1">{label}</span>
-				<span className="ml-3 max-w-40 truncate text-muted-foreground" title={display}>
+				<span className="flex-1 whitespace-nowrap">{label}</span>
+				<span className="ml-3 min-w-0 max-w-52 text-right text-muted-foreground [overflow-wrap:anywhere]">
 					{display}
 				</span>
 			</DropdownMenuSubTrigger>

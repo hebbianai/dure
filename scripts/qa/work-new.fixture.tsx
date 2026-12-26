@@ -121,7 +121,7 @@ if (scene.startsWith("places") || scene.startsWith("branches")) {
   };
   setTimeout(step, 500);
 }
-if (scene === "menu") {
+if (scene === "menu" || scene === "chosen-branch-menu") {
   const show = () => {
     const button = document.querySelector<HTMLButtonElement>(`button[aria-label="${t("work.new.runSettings")}"]`);
     if (button) button.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));

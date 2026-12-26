@@ -1,7 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { t } from "@/lib/i18n";
 import type { Project } from "@/types";
-import type { NewAgentChoices, StartNewAgentRequest } from "./newAgentDraft";
+import {
+	changeNewAgentChoices,
+	type NewAgentChoices,
+	type StartNewAgentRequest,
+} from "./newAgentDraft";
 import {
 	chosenCheckout,
 	newAgentFolder,
@@ -110,8 +114,14 @@ describe("where a new agent works", () => {
 			path: "/srv/fern", name: "fern", kind: "local", isRepo: false,
 		});
 		expect(newAgentFolder({ ...picked, hostId: "lab" }, [cedar])).toMatchObject({
-			path: "/srv/fern", kind: "ssh", sshHostId: "lab", isRepo: true,
+			path: "/srv/fern", kind: "ssh", sshHostId: "lab", isRepo: false,
 		});
+		// Another folder is not what the last picker saw.
+		const repo = changeNewAgentChoices(request({ projectId: null, hostId: "lab" }), {
+			folderPath: "/srv/fern", folderIsRepo: true,
+		});
+		expect(newAgentFolder(repo, [cedar])?.isRepo).toBe(true);
+		expect(newAgentFolder(changeNewAgentChoices(repo, { folderPath: "/srv/fern/docs" }), [])?.isRepo).toBe(false);
 		expect(newAgentFolder({ projectId: null, hostId: null }, [cedar])).toBeUndefined();
 	});
 	it("calls a worktree on no branch by its folder", () => {

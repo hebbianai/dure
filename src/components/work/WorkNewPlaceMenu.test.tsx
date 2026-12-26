@@ -106,6 +106,7 @@ it("says when the repository can't be read, keeps the usual choices, and tries a
 	});
 	expect(options()).toHaveLength(3);
 	expect(screen.queryByRole("status")).toBeNull();
+	expect(document.activeElement?.textContent).toBe(t("work.new.newWorktree"));
 });
 it("says on the run line only a place that isn't the usual one", () => {
 	expect(checkoutLine({ kind: "new" })).toBeUndefined();

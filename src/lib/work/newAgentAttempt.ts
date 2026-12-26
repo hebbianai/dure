@@ -120,6 +120,8 @@ export function readNewAgentAttempt(
 			].includes(String(request.permission)) ||
 			(request.folderPath !== undefined &&
 				typeof request.folderPath !== "string") ||
+			(request.folderIsRepo !== undefined &&
+				typeof request.folderIsRepo !== "boolean") ||
 			!validCheckouts(request.checkouts) ||
 			!Array.isArray(request.files) ||
 			!request.files.every((file) => {

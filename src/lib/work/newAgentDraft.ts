@@ -61,6 +61,8 @@ export type NewAgentCheckouts = Readonly<Record<string, NewAgentCheckout>>;
 export interface NewAgentChoices {
 	projectId: string | null;
 	folderPath?: string;
+	/** Whether the picked folder itself holds a repository, as its picker saw. */
+	folderIsRepo?: boolean;
 	checkouts?: NewAgentCheckouts;
 	hostId: string | null;
 	cloud?: CloudPlace;
@@ -110,6 +112,7 @@ export function changeNewAgentChoices(
 						("folderPath" in patch && patch.folderPath !== current.folderPath))
 				? { cloud: { kind: "cloud" as const } }
 				: {}),
+		...("folderPath" in patch ? { folderIsRepo: undefined } : {}),
 		...patch,
 		...(patch.accountId !== undefined || moved || providerChanged
 			? { accountChoice: "fixed" as const }

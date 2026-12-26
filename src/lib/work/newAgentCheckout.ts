@@ -15,7 +15,7 @@ import type {
 	StartNewAgentRequest,
 } from "./newAgentDraft";
 
-type Place = Pick<NewAgentChoices, "projectId" | "folderPath" | "hostId" | "checkouts">;
+type Place = Pick<NewAgentChoices, "projectId" | "folderPath" | "folderIsRepo" | "hostId" | "checkouts">;
 
 const NEW_WORKTREE: NewAgentCheckout = { kind: "new" };
 
@@ -35,10 +35,9 @@ export function withCheckout(
 }
 
 /** The folder a new agent starts in. One picked by hand is no registered
- * project: on this computer Git is asked what it is, and on a server the
- * reading of its worktrees tells. */
+ * project; its picker saw whether it is a repository. */
 export function newAgentFolder(
-	{ projectId, folderPath, hostId }: Place,
+	{ projectId, folderPath, folderIsRepo, hostId }: Place,
 	projects: readonly Project[],
 ): Project | undefined {
 	const project = projects.find((project) => project.id === projectId);
@@ -48,8 +47,9 @@ export function newAgentFolder(
 		name: pathBasename(folderPath),
 		path: folderPath,
 		...(hostId
-			? { kind: "ssh", sshHostId: hostId, isRepo: true }
-			: { kind: "local", isRepo: false }),
+			? { kind: "ssh" as const, sshHostId: hostId }
+			: { kind: "local" as const }),
+		isRepo: folderIsRepo === true,
 	};
 }
 

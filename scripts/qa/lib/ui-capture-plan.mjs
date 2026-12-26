@@ -46,7 +46,7 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     page: "scripts/qa/work-new.fixture.html",
     viewport: { width: 1100, height: 760 },
     scenes: ["empty", "project", "menu", "narrow", "name", "name-narrow", "limit", "failed", "waits", "waits-narrow",
-      "places-none", "places", "places-many", "branches", "branches-many", "chosen-worktree-narrow", "chosen-branch-narrow", "chosen-worktree-narrow-ko", "chosen-branch-narrow-ko", "places-narrow-ko"],
+      "places-none", "places", "places-many", "branches", "branches-many", "chosen-branch-menu", "chosen-worktree-narrow", "chosen-branch-narrow", "chosen-worktree-narrow-ko", "chosen-branch-narrow-ko", "places-narrow-ko"],
     about: "Work New with the shared composer, its run menu, the places and branches a new agent can start from, a narrow pane, the agent's name being edited, a limited account, a start that failed, and one that waits about its folder",
   },
   "agent-start-line": {

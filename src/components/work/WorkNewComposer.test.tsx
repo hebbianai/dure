@@ -25,6 +25,7 @@ const fixture = vi.hoisted(() => ({
 	lead: undefined as unknown,
 	limited: false,
 	offline: false,
+	isRepo: true,
 	opened: vi.fn(async () => ({})),
 }));
 vi.mock("./useWorkNew", async () => {
@@ -38,6 +39,7 @@ vi.mock("./useWorkNew", async () => {
 			lead: fixture.lead,
 			limited: fixture.limited,
 			offline: fixture.offline,
+			isRepo: fixture.isRepo,
 			show: vi.fn(),
 		}),
 	};
@@ -84,6 +86,7 @@ beforeEach(() => {
 	fixture.lead = undefined;
 	fixture.limited = false;
 	fixture.offline = false;
+	fixture.isRepo = true;
 	fixture.opened.mockClear();
 	useComposerDrafts.setState({ drafts: new Map() });
 	useWorkNewStore.setState({
@@ -176,6 +179,18 @@ describe("New's shared conversation box", () => {
 		expect(launch).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
 			provider: "claude", cloud: { kind: "cloud" }, folderPath: "/repo", files: [],
 		}));
+	});
+	it.each([true, false])("sends a kept place only while the folder is a repository (%s)", async (isRepo) => {
+		fixture.isRepo = isRepo;
+		const checkouts = { "\n/work/cedar": { kind: "new", baseBranch: "dev" } } as const;
+		useWorkNewStore.getState().change({ folderPath: "/work/cedar", checkouts });
+		const launch = vi.fn<StartNewAgent>(() => new Promise(() => {}));
+		render(<WorkNewComposer launch={launch} />);
+		write("Look at the cache");
+		await act(async () => {
+			fireEvent.submit(box().closest("form")!);
+		});
+		expect(launch.mock.calls[0]![0].checkouts).toEqual(isRepo ? checkouts : undefined);
 	});
 	it("puts the cursor back in the existing note when Open New is requested, without sending or replacing it", () => {
 		const launch = vi.fn(async () => result);
