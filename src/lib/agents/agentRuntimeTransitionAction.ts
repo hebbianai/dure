@@ -1,4 +1,3 @@
-import { agentManagerBackendProfileId } from "@/lib/agents/agentBackendProfile";
 import {
 	EXPLICIT_RUNTIME_INSPECTION_LIMIT,
 	observeRuntimeChange,
@@ -17,7 +16,6 @@ import {
 } from "@/lib/agents/agentRuntimeLaunchSelection";
 import { agentRuntimePresentationOwnerKey } from "@/lib/agents/agentRuntimePresentationOwner";
 import {
-	agentRuntimeTransitionBackendProfileId,
 	agentRuntimeTransitionRoute,
 	withAgentRuntimeProjectionContext,
 } from "@/lib/agents/agentRuntimeProfileSwitch";
@@ -45,6 +43,7 @@ import { consumeRuntimeReplacement } from "@/lib/agents/agentRuntimeReplacementC
 import { projectAgentRuntimeTransition } from "@/lib/agents/agentRuntimeStoreProjector";
 import { createStructuredAgentRuntimeProjectionRecovery } from "@/lib/agents/agentRuntimeStructuredProjectionRecovery";
 import {
+	backendNamedWithoutProject,
 	currentCredentialActionContext,
 	findTargetAgent,
 	getAgentRuntimeRouteKey,
@@ -717,16 +716,11 @@ export async function observeAgentRuntimeAction(
 	const project = state.projects.find(
 		(candidate) => candidate.id === agent.projectId,
 	);
-	const namedProfileId = project
-		? undefined
-		: agentRuntimeTransitionBackendProfileId(agent, project);
+	const { profileId: namedProfileId, assertStillNamed } =
+		backendNamedWithoutProject(agent);
 	const assertCurrentConversation = () => {
 		const current = resolveTargetAgent(agentId, backendProfileId);
-		if (
-			namedProfileId !== undefined &&
-			agentManagerBackendProfileId(current) !== namedProfileId
-		)
-			throw new Error("client_agent_runtime_transition_conflict");
+		assertStillNamed(current);
 		assertConversation(
 			hmuxPaneConversationId(current.runtimeBinding) ?? current.conversationId,
 		);
