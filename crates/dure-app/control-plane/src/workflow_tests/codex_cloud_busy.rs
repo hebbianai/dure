@@ -15,7 +15,7 @@ echo "$input" >> "$0.attempts"
 if [ "$4" = resume ]; then
   while [ -f "$0.hold" ]; do sleep 0.01; done
   if [ -f "$0.race" ]; then
-    (sleep 0.04; touch "$0.lost") </dev/null >/dev/null 2>&1 &
+    (sleep 0.4; touch "$0.lost") </dev/null >/dev/null 2>&1 &
   fi
   if [ -f "$0.eof" ]; then exit 1; fi
   if [ -f "$0.connect" ]; then

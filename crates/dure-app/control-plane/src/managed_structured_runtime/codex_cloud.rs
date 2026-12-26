@@ -29,6 +29,10 @@ use events::{Event, Failure};
 
 // Allow a cold resume to start without letting a silent client hold the queue indefinitely.
 const QUEUED_START_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+// How long the client of the turn before may still deliver its last answer. A
+// slow network or a busy computer needs more than a moment, and what it did not
+// deliver is missing from the conversation.
+const LAST_ANSWER_GRACE: Duration = Duration::from_secs(2);
 
 type Journal = ProviderTimelineJournal<SqliteDomainStore>;
 type Acknowledgment = oneshot::Sender<Result<Value, CommandError>>;
@@ -599,9 +603,7 @@ impl Turn {
             clients.running.as_mut().and_then(|old| old.drained.take())
         };
         if let Some(mut drained) = drained
-            && timeout(Duration::from_millis(250), &mut drained)
-                .await
-                .is_err()
+            && timeout(LAST_ANSWER_GRACE, &mut drained).await.is_err()
         {
             if let Some(old) = self.active.lock().await.running.as_mut() {
                 let _ = old.child.start_kill();
