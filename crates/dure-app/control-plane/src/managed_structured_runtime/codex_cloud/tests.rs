@@ -237,8 +237,7 @@ echo '{{"type":"turn.started"}}'
 
 #[tokio::test]
 async fn a_turn_lost_before_its_thread_id_does_not_say_to_ask_again() {
-    let (_temp, provider, binding) =
-        cloud("while [ -f args ]; do sleep 0.05; done").await;
+    let (_temp, provider, binding) = cloud("while [ -f args ]; do sleep 0.05; done").await;
     let first = intent(&binding, "first");
     let turn = tokio::select! {
         _ = provider.service.start_turn(&provider, &first, None) => {
@@ -253,14 +252,24 @@ async fn a_turn_lost_before_its_thread_id_does_not_say_to_ask_again() {
             }
         } => turn,
     };
-    let journal = Journal::new(provider.service.clone(), &binding).await.unwrap();
-    lost_client(&journal, &turn, "The backend restarted during the turn.", false)
+    let journal = Journal::new(provider.service.clone(), &binding)
         .await
         .unwrap();
+    lost_client(
+        &journal,
+        &turn,
+        "The backend restarted during the turn.",
+        false,
+    )
+    .await
+    .unwrap();
     let page = newest_page(&provider.service, &binding).await;
     assert!(page.active_turn.is_none());
     let text = serde_json::to_string(&page.rows).unwrap();
-    assert!(text.contains("cannot resume without its cloud thread ID"), "{text}");
+    assert!(
+        text.contains("cannot resume without its cloud thread ID"),
+        "{text}"
+    );
     assert!(!text.contains("Ask again"), "{text}");
 }
 
@@ -299,8 +308,16 @@ echo '{end}'
 #[tokio::test]
 async fn failed_cloud_turns_propagate_limit_reasons() {
     for (message, reason, words) in [
-        ("Usage limit reached", "usage_limit", "reached its Codex usage limit"),
-        ("Rate limit exceeded", "rate_limit", "is rate limiting this account"),
+        (
+            "Usage limit reached",
+            "usage_limit",
+            "reached its Codex usage limit",
+        ),
+        (
+            "Rate limit exceeded",
+            "rate_limit",
+            "is rate limiting this account",
+        ),
     ] {
         let (_temp, provider, binding) = cloud(&format!(
             r#"
