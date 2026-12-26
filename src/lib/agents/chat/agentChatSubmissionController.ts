@@ -242,8 +242,10 @@ export class AgentChatSubmissionController {
 			throw error;
 		} finally {
 			this.update({ sending: false, retryTurnAvailable: !!this.retryableTurn });
+			// Also when it failed: the backend may have taken the input and only
+			// its answer was lost, and no read confirms an input while it is sent.
+			void this.refresh();
 		}
-		void this.refresh();
 	}
 
 	/**
@@ -565,8 +567,8 @@ export class AgentChatSubmissionController {
 			throw error;
 		} finally {
 			this.update({ sending: false, retryTurnAvailable: !!this.retryableTurn });
+			void this.refresh();
 		}
-		void this.refresh();
 	}
 
 	/** Gives the retained send back through `restore`, which answers false to
