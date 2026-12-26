@@ -110,7 +110,7 @@ nothing written, send asks the backend for the Agent's current Session and deliv
 once; a note on stderr names both Sessions and --json reports the Session used in target.
 Without a current Session nothing is sent, and the error names the registration and the
 Session the name matched. If the backend could not be read (dure_send_target_unreadable),
-or has the Agent restarting, in a chat, or dormant where no message wakes it (dure_send_target_unavailable), it says
+or has the Agent restarting, in a chat, or resting where no message wakes it (dure_send_target_unavailable), it says
 so and what to do next, such as the send that reaches its conversation with --backend. Otherwise (dure_send_session_exited or dure_send_session_unreachable)
 it names Agents the app's list records on the same conversation and Agents with similar
 names; it does not show whether any of them runs now.

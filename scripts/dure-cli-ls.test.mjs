@@ -7,7 +7,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   hmuxSession,
   hostGeneration,
@@ -30,8 +30,9 @@ import {
 } from "../cli/lib/session-query.mjs";
 import { collectAllBackendsSessionQuery } from "../cli/lib/session-query-all-backends.mjs";
 import { attachChatRuntimes } from "../cli/lib/session-chat-runtime.mjs";
-import { withBackendProjections, withChatRuntimes, withRecoveryWaits } from "../cli/lib/session-query-collector.mjs";
+import { withBackendProjections, withChatRuntimes, withRecoveryWaits, withRestingAgents } from "../cli/lib/session-query-collector.mjs";
 import { NATIVE_SESSION_RESOLVE_CAPABILITY } from "../cli/lib/run-agent-selection.mjs";
+import { sessionTableRow } from "../cli/lib/session-table.mjs";
 import { shortId } from "../cli/lib/short-id.mjs";
 
 const temporaryRoots = [];
@@ -1568,6 +1569,47 @@ describe("dure ls recovery waits", () => {
     // A backend that could not be resolved is unknown, not this machine's.
     expect(failed.sessions[0].recoveryWaits).toBeNull();
     expect(plain.sessions[0].recoveryWaits).toHaveLength(1);
+  });
+});
+
+describe("dure ls says which exited Sessions an Agent rests from", () => {
+  const now = Date.UTC(2026, 11, 26);
+  const row = (id, state, agents = []) => ({ sessionId: id, workspaceId: `w-${id}`,
+    liveness: { state, observedAtMs: now }, clientProjection: { state: "current", agents: agents.map((agentId) => ({ id: agentId })) } });
+  const terminal = { agentId: "agent-t", name: "worker", restingSinceMs: now - 51 * 3_600_000,
+    session: { sessionId: "one", workspaceId: "w-one" } };
+  const chat = { agentId: "agent-c", restingSinceMs: now - 60_000, session: { sessionId: "two" } };
+  const profile = { id: "local", expected: { capabilities: ["agent_runtime.resting.list.v1"] } };
+  const listed = (sessions, { agents = [terminal, chat], backend = { profile } } = {}) => {
+    const requestBackend = vi.fn(async () => ({ result: { schemaVersion: 1, agents } }));
+    const collect = withRestingAgents(async () => ({ kind: "dure.sessions.list", sessions }), { localBackend: backend });
+    return collect({ requestBackend }).then((report) => ({ requestBackend, resting: report.sessions.map((entry) => entry.resting) }));
+  };
+
+  it("by the Session its backend names, a Chat's by its ID alone", async () => {
+    const { requestBackend, resting } = await listed([row("one", "exited"), row("two", "exited"),
+      { ...row("one", "exited"), workspaceId: "other" }, row("four", "exited", ["agent-t"]), row("two", "alive")]);
+    expect(resting).toEqual([{ agentId: "agent-t", name: "worker", sinceMs: terminal.restingSinceMs },
+      { agentId: "agent-c", name: null, sinceMs: chat.restingSinceMs }, null, null, null]);
+    expect(requestBackend).toHaveBeenCalledTimes(1);
+    // More rest on a machine than the default bound of an answer holds.
+    expect(requestBackend.mock.calls[0][2].maxResponseBytes).toBe(2 * 1024 * 1024);
+  });
+
+  it("asks nothing when no Session exited, and says nothing where the backend cannot", async () => {
+    expect((await listed([row("one", "alive")])).requestBackend).not.toHaveBeenCalled();
+    const older = await listed([row("one", "exited")], { backend: { profile: { id: "old", expected: { capabilities: [] } } } });
+    expect(older.requestBackend).not.toHaveBeenCalled();
+    expect(older.resting).toEqual([null]);
+    expect((await listed([row("one", "exited")], { agents: [{ agentId: "agent-t" }] })).resting).toEqual([null]);
+  });
+
+  it("shows for how long in the LIVE column and names the Agent", () => {
+    const session = { ...row("one", "exited"), provider: { id: "claude", pid: 1 }, chatRuntime: null, backendProjection: null,
+      resting: { agentId: "agent-t", name: "worker", sinceMs: terminal.restingSinceMs } };
+    const cells = sessionTableRow(session).split("\t");
+    expect(cells[4]).toBe("resting 2d 3h");
+    expect(cells[11]).toBe("worker");
   });
 });
 

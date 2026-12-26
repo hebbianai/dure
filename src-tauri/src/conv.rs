@@ -1149,6 +1149,8 @@ pub fn remote_list_command(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    use crate::fixture_executable::write_fixture_executable;
 
     /// What the app shows of a host's answer.
     #[cfg(unix)]
@@ -1449,8 +1451,6 @@ fn codex_listing_skips_subagent_threads_and_merges_resumed_files() {
         let ids: Vec<_> = merged.iter().map(|c| c.id.as_str()).collect();
         assert_eq!(ids, ["thread-user"]);
     }
-    #[cfg(unix)]
-    use std::os::unix::fs::PermissionsExt;
 
     #[test]
     fn codex_title_skips_injected_context_and_uses_the_first_user_request() {
@@ -1951,17 +1951,13 @@ fn codex_listing_skips_subagent_threads_and_merges_resumed_files() {
         fs::create_dir_all(&cwd).unwrap();
         fs::create_dir_all(&bin).unwrap();
         let executable = bin.join("opencode");
-        fs::write(
+        write_fixture_executable(
             &executable,
             concat!(
                 "#!/bin/sh\n",
                 "printf '[{\"id\":\"ses_remote\",\"title\":\"Remote OpenCode\",\"updated\":5000,\"directory\":\"%s\"}]\\n' \"$PWD\"\n"
             ),
-        )
-        .unwrap();
-        let mut permissions = fs::metadata(&executable).unwrap().permissions();
-        permissions.set_mode(0o755);
-        fs::set_permissions(&executable, permissions).unwrap();
+        );
         let path = format!("{}:/usr/bin:/bin", bin.display());
 
         let output = std::process::Command::new("/bin/sh")

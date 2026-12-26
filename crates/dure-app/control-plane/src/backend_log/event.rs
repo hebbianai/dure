@@ -1124,6 +1124,10 @@ log_events! {
     /// say which Host it has.
     host_round_skipped(agent: Option<AgentId>);
 
+    /// The list of resting Agents went on without this one: the store did not
+    /// say what its runtime is.
+    resting_agent_skipped(agent: Option<AgentId>);
+
     /// An Agent's move to another Host that nobody had finished was completed
     /// by the backend. Whoever asks for a move makes its ID, in a shape of
     /// their own, so these events have none.

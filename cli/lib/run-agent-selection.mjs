@@ -6,7 +6,7 @@ import {
   agentDisplayName, agentMayRunOn, agentNameKey, agentNamedBackend, agentSelector, agentsByBeginning, candidateDetails,
   matchingAgents, severalMeanings,
 } from "./client-registry.mjs";
-import { agentRuntimeTerminalSession, agentRuntimeWakeTarget } from "./contracts/agent-runtime.mjs";
+import { agentRuntimeRestingSinceMs, agentRuntimeTerminalSession, agentRuntimeWakeTarget } from "./contracts/agent-runtime.mjs";
 import { callerClaim } from "./contracts/caller-agent-environment.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
@@ -297,9 +297,11 @@ async function liveMatches(runs, inspect, { environment, ...scope }) {
 }
 
 /** A runtime label for choosing between candidates, not proof of liveness.
- * A runtime that hibernated reads `dormant`, as dure runtime get says. */
+ * One that its backend says rests reads `resting`, and any other that waits
+ * to be woken `dormant`, as dure runtime get says. */
 export function runtimeStateLabel(observation) {
   if (!observation?.state) return "unavailable";
+  if (agentRuntimeRestingSinceMs(observation) !== undefined) return "resting";
   if (agentRuntimeWakeTarget(observation)) return "dormant";
   return ["closed", "transitioning"].includes(observation.state) && typeof observation.stage === "string"
     ? `${observation.state}:${observation.stage}` : observation.state;

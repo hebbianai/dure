@@ -425,6 +425,8 @@ pub(crate) fn launch_command(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    use crate::fixture_executable::write_fixture_executable;
 
     struct CodexFixture {
         _root: tempfile::TempDir,
@@ -435,8 +437,6 @@ mod tests {
 
     impl CodexFixture {
         fn new(mode: &str) -> Self {
-            use std::os::unix::fs::PermissionsExt;
-
             let root = tempfile::tempdir().unwrap();
             let home = root.path().join("Dure's home");
             let bin = home.join("bin");
@@ -459,8 +459,7 @@ mod tests {
             .unwrap();
             let executable = |name: &str, contents: &str| {
                 let path = bin.join(name);
-                std::fs::write(&path, contents).unwrap();
-                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+                write_fixture_executable(&path, contents);
                 path
             };
             executable(
@@ -883,8 +882,6 @@ sys.stdout.buffer.write(len(reply).to_bytes(4, 'big') + reply)
 
     #[test]
     fn remote_hook_argv_runs_with_spaces_and_apostrophes_in_home() {
-        use std::os::unix::fs::PermissionsExt;
-
         let temporary = tempfile::tempdir().unwrap();
         let home = temporary.path().join("Dure's home");
         let runtime = crate::remote_hmux_install::RemoteHmuxRuntimeLocation::fixture(
@@ -899,9 +896,7 @@ sys.stdout.buffer.write(len(reply).to_bytes(4, 'big') + reply)
         // Materialize the remote plan in a disposable direct-exec fixture.
         let hook_path = std::path::PathBuf::from(plan.hook.exact_path.to_string());
         std::fs::create_dir_all(hook_path.parent().unwrap()).unwrap();
-        std::fs::write(&hook_path, "#!/bin/sh\nprintf '%s\\n' remote-hook-ran \"$@\"\n")
-            .unwrap();
-        std::fs::set_permissions(&hook_path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        write_fixture_executable(&hook_path, "#!/bin/sh\nprintf '%s\\n' remote-hook-ran \"$@\"\n");
         let settings: serde_json::Value = serde_json::from_str(&plan.settings.contents).unwrap();
         for event in [
             "SessionStart",
@@ -942,12 +937,7 @@ sys.stdout.buffer.write(len(reply).to_bytes(4, 'big') + reply)
         let bridge = root.path().join("GitHub's bridge");
         std::fs::create_dir(&bridge).unwrap();
         let gh = bridge.join("gh");
-        std::fs::write(&gh, "#!/bin/sh\necho desktop-issue-comment\n").unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o700)).unwrap();
-        }
+        write_fixture_executable(&gh, "#!/bin/sh\necho desktop-issue-comment\n");
         let plan = AgentProviderLaunchPlanV1 {
             executable: "/bin/sh".into(),
             arguments: vec!["-c".into(), "gh issue view 123 --comments".into()],
@@ -968,14 +958,12 @@ sys.stdout.buffer.write(len(reply).to_bytes(4, 'big') + reply)
     #[cfg(unix)]
     #[test]
     fn remote_launch_finds_standalone_provider_in_user_local_bin() {
-        use std::os::unix::fs::PermissionsExt;
         let root = tempfile::tempdir().unwrap();
         let home = root.path().join("Dure's home");
         let bin = home.join(".local/bin");
         std::fs::create_dir_all(&bin).unwrap();
         let executable = bin.join("dure-provider-fixture");
-        std::fs::write(&executable, "#!/bin/sh\nprintf '%s\\n' \"$@\"\n").unwrap();
-        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
+        write_fixture_executable(&executable, "#!/bin/sh\nprintf '%s\\n' \"$@\"\n");
         let command = launch_command(
             "codex",
             AgentProviderLaunchPlanV1 {

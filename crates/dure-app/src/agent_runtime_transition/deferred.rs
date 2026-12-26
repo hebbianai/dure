@@ -76,6 +76,14 @@ impl AgentRuntimeTransitionRecordV1 {
         self.state == AgentRuntimeTransitionStateV1::SourceStopped && self.target_is_deferred()
     }
 
+    /// It hibernated: dormant on the account it ran on. A Chat that ended at
+    /// its account's limit is dormant too once recovery prepared its next
+    /// account, but it never went to rest (#3280).
+    #[must_use]
+    pub fn is_resting(&self) -> bool {
+        self.is_dormant() && keeps_its_account(&self.intent)
+    }
+
     /// The conversation of a dormant Chat runtime, which wakes on the same
     /// conversation. Input given to it waits in its queue until then.
     #[must_use]
@@ -104,25 +112,7 @@ pub(super) fn validate(record: &AgentRuntimeTransitionRecordV1) -> Result<(), Do
         return Ok(());
     };
     let intent = &record.intent;
-    // Pinning the same legacy native account supplies a resumable target; it
-    // does not assert a credential generation for the historical source.
-    let execution_preserved = intent.source.execution_profile == intent.target_execution_profile
-        || (matches!(
-            intent.source_authority,
-            AgentRuntimeBindingAuthorityV1::NativeCli { .. }
-        ) && matches!(
-            (&intent.source.execution_profile, &intent.target_execution_profile),
-            (
-                AgentExecutionProfileV1::CredentialReference {
-                    reference_id: source,
-                    credential_generation: None,
-                },
-                AgentExecutionProfileV1::CredentialReference {
-                    reference_id: target,
-                    credential_generation: Some(_),
-                },
-            ) if source == target
-        ));
+    let execution_preserved = keeps_its_account(intent);
     // Account recovery can prepare an ended Chat's next account using the
     // same waiting journal. It grants neither a wake nor a failed-turn replay.
     let next_account = matches!(
@@ -215,6 +205,29 @@ pub(super) fn validate(record: &AgentRuntimeTransitionRecordV1) -> Result<(), Do
         }
     }
     Ok(())
+}
+
+/// The target runs on the source's own account. Pinning the same legacy native
+/// account supplies a resumable target; it does not assert a credential
+/// generation for the historical source.
+fn keeps_its_account(intent: &AgentRuntimeTransitionIntentV1) -> bool {
+    intent.source.execution_profile == intent.target_execution_profile
+        || (matches!(
+            intent.source_authority,
+            AgentRuntimeBindingAuthorityV1::NativeCli { .. }
+        ) && matches!(
+            (&intent.source.execution_profile, &intent.target_execution_profile),
+            (
+                AgentExecutionProfileV1::CredentialReference {
+                    reference_id: source,
+                    credential_generation: None,
+                },
+                AgentExecutionProfileV1::CredentialReference {
+                    reference_id: target,
+                    credential_generation: Some(_),
+                },
+            ) if source == target
+        ))
 }
 
 fn wake_after_stop_operation_id(
