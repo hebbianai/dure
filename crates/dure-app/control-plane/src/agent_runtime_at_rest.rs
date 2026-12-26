@@ -6,6 +6,11 @@
 //! reading shows such an Agent at rest at a new revision, the loop tries its
 //! change under the Agent's operation lock. A reading is only when to look:
 //! the try reads the session itself and refuses one that is busy.
+//!
+//! No Host reading shows a Chat's rest. Its continuation step
+//! ([`crate::agent_conversation::continuation`]) tries its change as its turn
+//! ends, before the input that waited for that, and each tick here tries it
+//! again.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -38,6 +43,8 @@ struct Watched {
     /// change may be something the Host's revision does not count, such as
     /// unsent text, so each tick tries it again.
     rests: bool,
+    /// A Chat, as its last look found it: the pass is not widened for it.
+    chat: bool,
 }
 
 #[derive(Default)]
@@ -63,12 +70,14 @@ impl AtRestWatch {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// Starts watching `agent_id`, whose change was just kept.
-    pub(crate) fn watch(&self, agent_id: &AgentIdV1) {
-        self.lock().agents.entry(agent_id.clone()).or_default();
+    /// Watches `agent_id`, whose change waits: a Chat or not, as it was
+    /// just found.
+    pub(crate) fn watch(&self, agent_id: &AgentIdV1, chat: bool) {
+        self.lock().agents.entry(agent_id.clone()).or_default().chat = chat;
     }
 
-    fn forget(&self, agent_id: &AgentIdV1) {
+    /// A look found that `agent_id`'s change no longer waits.
+    pub(crate) fn forget(&self, agent_id: &AgentIdV1) {
         let mut state = self.lock();
         state.agents.remove(agent_id);
         state.due.remove(agent_id);
@@ -107,18 +116,30 @@ impl AtRestWatch {
         let mut state = self.lock();
         for error in &unread {
             if !state.unread.contains(error) {
-                tracing::warn!(error = %error, "a change kept for an Agent's rest was not read and is passed over");
+                warn_unread(error);
             }
         }
         state.unread = unread;
+    }
+
+    /// Says one row that could not be read, unless a tick or an earlier
+    /// read of it said so already.
+    pub(crate) fn says_unread_row(&self, error: String) {
+        let mut state = self.lock();
+        if !state.unread.contains(&error) {
+            warn_unread(&error);
+            state.unread.push(error);
+        }
     }
 
     fn take_due(&self) -> BTreeSet<AgentIdV1> {
         std::mem::take(&mut self.lock().due)
     }
 
-    fn has_watched(&self) -> bool {
-        !self.lock().agents.is_empty()
+    /// Whether a terminal Agent keeps a change: only its rest is read from
+    /// a Host.
+    fn watches_a_terminal(&self) -> bool {
+        self.lock().agents.values().any(|watched| !watched.chat)
     }
 
     fn lists(
@@ -176,7 +197,7 @@ pub(crate) struct AtRestHostReader {
 
 impl HostReader for AtRestHostReader {
     fn widens(&mut self, _: &ServiceState) -> bool {
-        self.watch.has_watched()
+        self.watch.watches_a_terminal()
     }
 
     fn wants(
@@ -195,12 +216,16 @@ impl HostReader for AtRestHostReader {
     fn finish(&mut self, _: bool) {}
 
     fn reads_between(&mut self, _: &ServiceState, between: Between) -> bool {
-        matches!(between, Between::Quick | Between::Nudged) && self.watch.has_watched()
+        matches!(between, Between::Quick | Between::Nudged) && self.watch.watches_a_terminal()
     }
 
     fn reads_working(&self) -> bool {
-        self.watch.has_watched()
+        self.watch.watches_a_terminal()
     }
+}
+
+fn warn_unread(error: &str) {
+    tracing::warn!(error = %error, "a change kept for an Agent's rest was not read and is passed over");
 }
 
 pub(crate) async fn run_loop(state: Arc<ServiceState>) {
@@ -221,7 +246,8 @@ pub(crate) async fn run_loop(state: Arc<ServiceState>) {
 /// still wait, and every change's last try is settled, which is also how a
 /// backend that restarted finds them. An ended change is settled too: its
 /// try may have stopped its Agent, which then goes back to what it ran on.
-/// Every round tries the changes whose Agent a reading showed at rest.
+/// Every round tries the changes whose Agent a reading showed at rest, and
+/// a tick tries a Chat's, which no reading shows.
 pub(crate) async fn round(state: &ServiceState, tick: bool) {
     let mut settle = BTreeSet::new();
     if tick {
@@ -271,11 +297,7 @@ pub(crate) async fn round(state: &ServiceState, tick: bool) {
 /// now: the next tick looks again.
 async fn look(state: &ServiceState, agent_id: &AgentIdV1, look: Look) -> Option<Tried> {
     let _agent_guard = state.agent_operations.try_acquire(agent_id)?;
-    let tried = try_at_rest_locked(state, agent_id, look).await;
-    if tried != Tried::Waits {
-        state.at_rest.forget(agent_id);
-    }
-    Some(tried)
+    Some(try_at_rest_locked(state, agent_id, look).await)
 }
 
 /// A prompt held for `session` is about to be delivered. A change its Agent
@@ -332,6 +354,18 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_pass_is_widened_for_a_terminal_agents_change_only() {
+        let hosts = FakeHosts::new().await;
+        let watch = Arc::new(AtRestWatch::default());
+        let mut reader = watch.reader();
+        // No Host reading shows a Chat's rest.
+        watch.watch(&AgentIdV1::new("chat-1").unwrap(), true);
+        assert!(!reader.widens(&hosts.state) && !reader.reads_working());
+        watch.watch(&AgentIdV1::new("terminal-1").unwrap(), false);
+        assert!(reader.widens(&hosts.state) && reader.reads_working());
+    }
+
+    #[tokio::test]
     async fn a_watched_agent_is_due_when_its_host_shows_it_at_rest() {
         let mut hosts = FakeHosts::new().await;
         let agent = hosts.add("a", OTHER).await;
@@ -342,7 +376,7 @@ mod tests {
         let mut reader = watch.reader();
         // Nothing waits: the pass is not widened for this reader.
         assert!(!reader.widens(&hosts.state));
-        watch.watch(&agent);
+        watch.watch(&agent, false);
         assert!(reader.widens(&hosts.state) && reader.reads_working());
         let mut pass = HostPass::default();
 

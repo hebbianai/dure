@@ -165,9 +165,10 @@ pub(super) async fn load_or_admit_with_activation(
 ) -> Result<AdmissionOutcome, crate::BackendDispatchError> {
     let mut observed = crate::agent_runtime_projection::read_locked(state, &body.agent_id).await?;
     if activation == TargetActivation::AtRest
-        && !matches!(&observed,
-            crate::agent_runtime_projection::AgentRuntimeObservedV1::Stable { authority, .. }
-                if matches!(**authority, AgentRuntimeBindingAuthorityV1::NativeCli { .. }))
+        && !matches!(
+            &observed,
+            crate::agent_runtime_projection::AgentRuntimeObservedV1::Stable { .. }
+        )
     {
         return Err("agent_runtime_transition_conflict".into());
     }
@@ -704,10 +705,37 @@ pub(super) async fn load_or_admit_with_activation(
                         {
                             // A stop may have begun before a backend restart.
                             // Check the provider itself before replacing its intent.
-                            if replacing.is_some() {
+                            // A change that waited for rest takes only a Chat
+                            // that runs: one that ended meanwhile stays ended
+                            // (#3902).
+                            let at_rest_now = activation == TargetActivation::AtRest;
+                            if replacing.is_some() || at_rest_now {
                                 require_running_chat(state, binding).await?;
                             }
-                            refuse_busy_structured_source(state, &source, binding).await?;
+                            match refuse_busy_structured_source(state, &source, binding).await {
+                                // Nobody is there to hear that its stop found
+                                // the Chat busy after all: a change that
+                                // waited takes only a Chat whose provider
+                                // says that it rests.
+                                Ok(rests) if at_rest_now && !rests => {
+                                    return Err("agent_runtime_transition_conflict".into());
+                                }
+                                Ok(_) => {}
+                                Err(refusal)
+                                    if replacing.is_none()
+                                        && at_rest::waits_for(
+                                            at_rest,
+                                            &refusal,
+                                            &source,
+                                            body.target_interaction_profile,
+                                            target_provider.is_some(),
+                                            &effective_permission,
+                                        ) =>
+                                {
+                                    kept_busy = Some(refusal);
+                                }
+                                Err(refusal) => return Err(refusal),
+                            }
                         }
                     }
                     stopped_turn = chat_stopped_turn(state, binding).await;
