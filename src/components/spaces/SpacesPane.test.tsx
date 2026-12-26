@@ -151,6 +151,7 @@ import {
 } from "@/lib/workspace/pane/paneDragState";
 import { useStore } from "@/store";
 import { agentPinKey } from "@/lib/agents/agentPin";
+import { buttonDisabled } from "@/qa/buttonDisabled";
 
 const remoteHostIdCalls = () =>
 	vi.mocked(repositoryRemoteHostId).mock.calls.length;
@@ -1982,9 +1983,9 @@ describe("SpacesPane unopened agents by repository", () => {
         agent.id, { deleteWorktree: false, expectedIdentity: agentRemovalRegistrationIdentity(agent) },
       ]),
     );
-    expect((clear as HTMLButtonElement).disabled).toBe(true);
+    expect(clear.getAttribute("aria-disabled")).toBe("true");
     await act(async () => finish());
-    expect((clear as HTMLButtonElement).disabled).toBe(false);
+    expect(buttonDisabled(clear)).toBe(false);
   });
 
   it("skips an agent whose pane opens while removal is being prepared", async () => {

@@ -8,6 +8,7 @@ import {
 	screen,
 	waitFor,
 } from "@testing-library/react";
+import { focusByKeyboard } from "@/test/keyboardFocus";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AutomationEditor } from "@/components/automations/AutomationEditor";
 import type { AutomationSchedule } from "@/lib/automations/scheduleContract";
@@ -18,6 +19,7 @@ import { createScheduleClient } from "@/lib/ipc/dureSchedule";
 import { useStore } from "@/store";
 import { agentFixture } from "@/test/agentFixtures";
 import { chooseSelectValue } from "@/test/select";
+import { buttonDisabled } from "@/qa/buttonDisabled";
 
 const authority: DureBackendRouteAuthorityV1 = {
 	schemaVersion: 1,
@@ -329,8 +331,9 @@ describe("AutomationEditor", () => {
 				t("automations.resume"),
 			]) {
 				const button = screen.getByRole("button", { name });
-				expect(button).toHaveProperty("disabled", true);
-				expect(button.getAttribute("title")).toBe(reason);
+				expect(button.getAttribute("aria-disabled")).toBe("true");
+				focusByKeyboard(button);
+				expect(screen.getByRole("tooltip").textContent).toBe(reason);
 			}
 		};
 		const kept = useStore.getState();
@@ -394,8 +397,8 @@ describe("AutomationEditor", () => {
 			);
 			expect(screen.queryByText(step)).toBeNull();
 			expect(
-				screen.getByRole("button", { name: t("automations.testRun") }),
-			).toHaveProperty("disabled", false);
+				screen.getByRole("button", { name: t("automations.testRun") }).getAttribute("aria-disabled"),
+			).toBeNull();
 			fireEvent.click(
 				screen.getByRole("button", { name: t("automations.resume") }),
 			);
@@ -462,11 +465,8 @@ describe("AutomationEditor", () => {
 		it("keeps Run and Resume schedule offered for an agent this app doesn't list, which may still run", async () => {
 			useStore.setState({ agents: [] });
 			open(notSent("schedule_agent_not_found"));
-			for (const name of [t("automations.testRun"), t("automations.resume")])
-				expect(screen.getByRole("button", { name })).toHaveProperty(
-					"disabled",
-					false,
-				);
+			expect(buttonDisabled(screen.getByRole("button", { name: t("automations.testRun") }))).toBe(false);
+			expect(screen.getByRole("button", { name: t("automations.resume") })).toHaveProperty("disabled", false);
 			fireEvent.click(
 				screen.getByRole("radio", { name: t("automations.runs") }),
 			);
@@ -554,7 +554,7 @@ describe("AutomationEditor", () => {
 		);
 		const runButton = () =>
 			screen.getByRole("button", { name: "Run" }) as HTMLButtonElement;
-		expect(runButton().disabled).toBe(false);
+		expect(buttonDisabled(runButton())).toBe(false);
 		fireEvent.change(screen.getByLabelText("Name"), {
 			target: { value: "Morning review" },
 		});
@@ -573,7 +573,7 @@ describe("AutomationEditor", () => {
 			target: { value: "xhigh" },
 		});
 		// 저장하지 않은 변경은 실행할 수 없다 — 실행은 저장된 설정만 쓴다.
-		expect(runButton().disabled).toBe(true);
+		expect(runButton().getAttribute("aria-disabled")).toBe("true");
 		fireEvent.click(screen.getByRole("button", { name: "Save" }));
 		await waitFor(() => expect(onSaved).toHaveBeenCalledOnce());
 		const put = invokeCommand.mock.calls.find(
@@ -589,7 +589,7 @@ describe("AutomationEditor", () => {
 				effort: "xhigh",
 			},
 		});
-		expect(runButton().disabled).toBe(false);
+		expect(buttonDisabled(runButton())).toBe(false);
 		fireEvent.click(runButton());
 		await screen.findByText("Reviewed the latest changes.");
 		expect(

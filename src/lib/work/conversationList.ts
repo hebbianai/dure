@@ -5,8 +5,8 @@ import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import { AGENT_STATUS_MARK } from "@/lib/agents/agentStatusMark";
 import { agentManagerCandidateDetails } from "@/lib/agents/relations/agentManagerOptions";
 import { matchesSpacesQuery, normalizeSpacesQuery } from "@/lib/spaces/spacesSearch";
-import { waitsForPerson } from "@/lib/team/recentConversations";
-import type { TeamRecentConversation } from "@/lib/team/teamModel";
+import { recentAgent, waitsForPerson } from "@/lib/team/recentConversations";
+import type { TeamParty, TeamRecentConversation } from "@/lib/team/teamModel";
 import type { WorkOpening } from "@/lib/work/workConversationStore";
 
 /** What the list needs of one of the app's agents. */
@@ -73,14 +73,17 @@ export interface WorkConversationList<A extends ListAgent = ListAgent, D extends
 /** How many rows of one group show before "Show all". */
 export const RESTING_SHOWN = 8;
 
-/** An agent among all backends': two may have the same id. */
-/** What the list calls a row: the app's `title` for its agent, else the name
- * its conversation gives it. */
-export function workRowName(row: WorkConversationRow | undefined, title: string | undefined): string {
-	const party = row?.direct?.with.find((each) => each.kind === "agent");
-	return title ?? party?.name ?? party?.agentId ?? "";
+/** Work names an agent by the app's title, then the conversation's name,
+ * then its backend id if no name was kept. */
+export function workAgentName(party: Pick<TeamParty, "name" | "agentId"> | undefined, title?: string): string {
+	return title ?? (party?.name?.trim() ? party.name : party?.agentId ?? "");
 }
 
+export function workRowName(row: WorkConversationRow | undefined, title: string | undefined): string {
+	return workAgentName(row?.direct && recentAgent(row.direct), title);
+}
+
+/** An agent among all backends': two may have the same id. */
 export function agentKey(profile: string, agentId: string): string {
 	return `${profile}\n${agentId}`;
 }

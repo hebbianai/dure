@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { BackendTransportError } from "../cli/lib/backend-transport.mjs";
 import { projectWords, selectProject, wholeProjectId } from "../cli/lib/project-selector.mjs";
 
 const hex = (seed) => seed.repeat(8).slice(0, 64);
@@ -78,6 +79,13 @@ describe("wholeProjectId", () => {
     expect(await wholeProjectId("tools", scope)).toEqual({ projectId: "tools", word: "tools" });
     expect(await wholeProjectId(undefined, listing(["projects.list"]))).toEqual({ projectId: undefined, word: undefined });
     expect(scope.requestBackend).not.toHaveBeenCalled();
+  });
+
+  it("still falls back after 2.5 seconds outside Run previews", async () => {
+    const scope = listing(["projects.list"]);
+    scope.requestBackend.mockRejectedValue(new BackendTransportError("backend_transport_timeout"));
+    expect(await wholeProjectId("tools", scope)).toEqual({ projectId: "tools", word: "tools" });
+    expect(scope.requestBackend.mock.calls[0][2].deadlineMs).toBe(2_500);
   });
 
   it("keeps what was typed when the list can't be read", async () => {

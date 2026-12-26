@@ -85,7 +85,7 @@ describe("app update notices", () => {
 			render(<Toaster />);
 			await vi.advanceTimersByTimeAsync(30_000);
 			expect(screen.getByRole("heading", { name: "Active tool update" })).toBeTruthy();
-			expect((screen.getByRole("button", { name: "Next update" }) as HTMLButtonElement).disabled).toBe(true);
+			expect(screen.getByRole("button", { name: "Next update" }).getAttribute("aria-disabled")).toBe("true");
 			finish();
 			await action;
 			await vi.advanceTimersByTimeAsync(0);

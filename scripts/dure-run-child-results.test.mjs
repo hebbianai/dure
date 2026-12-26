@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { collectAgentRun } from "../cli/lib/agent-run.mjs";
+import { collectAgentRun, formatAgentRun } from "../cli/lib/agent-run.mjs";
 import { BackendTransportError } from "../cli/lib/backend-transport.mjs";
 import {
   CHILD_RESULT_POLICY_CAPABILITY, FINAL_RESPONSE_CAPABILITY, formatFinalResponse, runNotifyPolicy,
@@ -95,6 +95,15 @@ describe("dure run --notify", () => {
       expect(() => runNotifyPolicy(mode, undefined)).toThrow(expect.objectContaining({
         code: "run_notify_parent_missing", message: expect.stringContaining(`--notify ${mode} needs a parent`) }));
     }
+  });
+
+  it("keeps the recovery advice when recording the policy times out after preview", async () => {
+    const requestBackend = spawnBackend({ policyFailure: new BackendTransportError("backend_transport_timeout") });
+    const { report } = await collectAgentRun({ ...request(), prompt: PROMPT, notify: "none",
+      backend: capable([CHILD_RESULT_POLICY_CAPABILITY]), requestBackend });
+    expect(requestBackend.mock.calls.map(([, envelope]) => envelope.operation))
+      .toEqual(["agent_spawn.preview", "agent_spawn.child_result_policy.put"]);
+    expect(formatAgentRun(report)).toContain("did not record its notify policy");
   });
 
   it("does not start a planned Run whose policy was refused", async () => {

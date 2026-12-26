@@ -269,6 +269,43 @@ async fn a_pick_during_a_turn_is_taken_for_the_turn_after_it() {
     assert_eq!(runtime.stops.load(Ordering::SeqCst), 0);
 }
 
+/// A request that asks to wait for the Chat's rest (#3902) needs no wait
+/// where the Chat takes the pick in place: it is answered at once, and
+/// nothing is kept.
+#[tokio::test]
+async fn a_pick_that_asks_to_wait_is_taken_in_place_at_once() {
+    use dure_app::AgentRuntimeAtRestStore;
+
+    let (_root, mut state, agent_id, binding, runtime) =
+        codex_chat(Some("gpt-5.5"), true, turn_running()).await;
+    make_fixture_mutation_authority(&mut state);
+    let mut request = orchestration_backend_request(&state, "pick-at-rest", "", Value::Null);
+    request.operation = "agent_runtime.transition".into();
+    request.expected.required_capabilities.clear();
+    request.body = serde_json::to_value(pick(&agent_id, Some("gpt-5.4"), None, None)).unwrap();
+    request.body["atRest"] = json!({});
+
+    let answer = dispatch(&state, &request).await.unwrap();
+
+    assert_eq!(answer["receipt"]["model"], "gpt-5.4", "{answer}");
+    assert_eq!(
+        answer["receipt"]["authority"]["binding"],
+        serde_json::to_value(&binding).unwrap(),
+        "the same runtime runs the pick"
+    );
+    assert!(answer.get("atRest").is_none(), "{answer}");
+    assert_eq!(runtime.taken.lock().unwrap().len(), 1);
+    assert_eq!(runtime.stops.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        state
+            .store
+            .agent_runtime_at_rest_row(&agent_id)
+            .await
+            .unwrap(),
+        None
+    );
+}
+
 #[tokio::test]
 async fn auto_a_permission_or_a_runtime_that_cant_take_it_restarts_as_before() {
     for (case, model, permission, takes) in [
