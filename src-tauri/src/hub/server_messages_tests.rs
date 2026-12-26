@@ -1,6 +1,6 @@
 //! What a phone's question about a server's messages comes to on its way there.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 use super::super::backend_hub::BackendHubError;
@@ -65,6 +65,136 @@ fn sent_to(server: &Server<Scripted>) -> Vec<(&'static str, Value)> {
 
 fn list() -> Value {
     json!({ "schemaVersion": 1, "query": { "read": "recent", "kinds": ["dm"], "limit": 50 } })
+}
+
+fn open() -> Value {
+    json!({ "schemaVersion": 1, "agentId": "agent-1" })
+}
+
+#[test]
+fn a_phone_opens_the_first_conversation_and_then_reads_the_server() {
+    let opened = AtomicBool::new(false);
+    let server = server(move |operation, body| match operation {
+        "team.status" if !opened.load(Ordering::SeqCst) => Ok(status(None, &NEEDED)),
+        "team.personal_open" => {
+            assert_eq!(body, &open());
+            opened.store(true, Ordering::SeqCst);
+            Ok(json!({
+                "schemaVersion": 1, "conversation": "cnv-1", "principal": "prn-agent",
+                "extra": "server text"
+            }))
+        }
+        "team.status" => Ok(keeping()),
+        "team.personal_query" => Ok(listed()),
+        _ => panic!("unexpected {operation}"),
+    });
+    tauri::async_runtime::block_on(async {
+        let answer = server.ask(PersonalOperation::Open, open()).await.unwrap();
+        assert_eq!(
+            answer,
+            json!({ "schemaVersion": 1, "conversation": "cnv-1", "principal": "prn-agent" })
+        );
+        let recent = server.ask(PersonalOperation::Query, list()).await.unwrap();
+        assert_eq!(recent["answer"]["answer"], "recent");
+    });
+    let operations: Vec<_> = sent_to(&server).into_iter().map(|(name, _)| name).collect();
+    assert_eq!(
+        operations,
+        [
+            "team.status",
+            "team.personal_open",
+            "team.status",
+            "team.personal_query"
+        ]
+    );
+}
+
+#[test]
+fn commands_and_watches_leave_an_empty_server_alone() {
+    let server = server(|_, _| Ok(status(None, &NEEDED)));
+    let post = json!({ "schemaVersion": 1, "command": {
+        "do": "post", "conversation": "cnv-1", "body": "Hello", "clientId": "c-1"
+    } });
+    tauri::async_runtime::block_on(async {
+        let command = server.ask(PersonalOperation::Command, post).await;
+        assert_eq!(command.unwrap_err().code, not_served().code);
+        assert_eq!(
+            server.beginning().await.unwrap_err().code,
+            not_served().code
+        );
+    });
+    assert_eq!(
+        sent_to(&server),
+        vec![("team.status", json!({ "schemaVersion": 1 })); 2]
+    );
+}
+
+#[test]
+fn opening_still_requires_a_server_that_can_keep_messages() {
+    let mut unavailable = status(None, &NEEDED);
+    unavailable["personal"]["unavailable"] = json!("storage");
+    for (said, expected) in [
+        (status(None, &NEEDED[..1]), not_served()),
+        (status(None, &NEEDED[1..]), not_served()),
+        (unavailable, unreachable()),
+    ] {
+        let server = server(move |_, _| Ok(said.clone()));
+        let answer = tauri::async_runtime::block_on(server.ask(PersonalOperation::Open, open()));
+        assert_eq!(answer.unwrap_err().code, expected.code);
+        assert_eq!(
+            sent_to(&server),
+            [("team.status", json!({ "schemaVersion": 1 }))]
+        );
+    }
+}
+
+#[test]
+fn a_malformed_first_open_stops_at_the_app() {
+    let server = server(|_, _| Ok(status(None, &NEEDED)));
+    let malformed = json!({ "agentId": "agent-1", "managers": [] });
+    let answer = tauri::async_runtime::block_on(server.ask(PersonalOperation::Open, malformed));
+    assert_eq!(answer.unwrap_err().code, "team_request_invalid");
+    assert_eq!(
+        sent_to(&server),
+        [("team.status", json!({ "schemaVersion": 1 }))]
+    );
+}
+
+#[test]
+fn the_server_checks_the_agent_before_opening() {
+    let server = server(|operation, _| match operation {
+        "team.status" => Ok(status(None, &NEEDED)),
+        "team.personal_open" => Err(BackendHubError::failed("team_agent_unknown", "")),
+        _ => panic!("unexpected {operation}"),
+    });
+    let answer = tauri::async_runtime::block_on(server.ask(PersonalOperation::Open, open()));
+    assert_eq!(answer.unwrap_err().code, "team_agent_unknown");
+    assert_eq!(
+        sent_to(&server),
+        [
+            ("team.status", json!({ "schemaVersion": 1 })),
+            ("team.personal_open", open()),
+        ]
+    );
+}
+
+#[test]
+fn losing_permission_after_status_stops_the_first_open_at_the_transport() {
+    // As in ProfileBackend::permitted_by, the transport checks the same phone
+    // again just before handing each request to the server.
+    let checks = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&checks);
+    let permission = PhonePermission::told_by(move || counted.fetch_add(1, Ordering::SeqCst) == 0);
+    let server = server(move |operation, _| {
+        if !permission.holds() {
+            return Err(BackendHubError::failed("backend_transport_not_wanted", ""));
+        }
+        assert_eq!(operation, "team.status");
+        Ok(status(None, &NEEDED))
+    });
+    let answer = tauri::async_runtime::block_on(server.ask(PersonalOperation::Open, open()));
+    assert_eq!(answer.unwrap_err().code, unreachable().code);
+    assert_eq!(checks.load(Ordering::SeqCst), 2);
 }
 
 /// The server says first that it keeps what its agents say, and the phone's
