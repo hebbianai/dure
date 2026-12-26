@@ -580,7 +580,7 @@ export function AddRemoteProjectDialog({
    *  디렉토리 브라우저를 다른 흐름(워크트리 에이전트)에서 재사용하는 경로. */
   onResolved?: (project: Project) => void;
   /** Choose a folder without registering it; New registers only on Send. */
-  onChoosePath?: (path: string) => void;
+  onChoosePath?: (path: string, isRepo: boolean) => void;
 }) {
   const { ensureProjectForPath, host } = useAddRemoteProjectDialogState(hostId);
   const [path, setPath] = useState<string>(""); // 현재 로드된 디렉토리
@@ -666,7 +666,7 @@ export function AddRemoteProjectDialog({
     setBusy(true);
     setError(null);
     try {
-      if (onChoosePath) onChoosePath(path);
+      if (onChoosePath) onChoosePath(path, isRepo);
       else {
         const project = await ensureProjectForPath(path, hostId);
         onResolved?.(project);

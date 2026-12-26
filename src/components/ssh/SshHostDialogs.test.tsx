@@ -225,3 +225,13 @@ it("can retry project registration without reloading a valid listing", async () 
 	expect(mocks.ensureProjectForPath).toHaveBeenCalledTimes(2);
 	expect(onClose).toHaveBeenCalledTimes(1);
 });
+
+it("says whether the chosen folder itself holds a repository", async () => {
+	mocks.invoke.mockResolvedValue({ ...listing("/srv/cedar"), isRepo: true });
+	const onChoosePath = vi.fn();
+	render(<AddRemoteProjectDialog hostId="windows" onClose={vi.fn()} onChoosePath={onChoosePath} />);
+	await tick(300);
+	fireEvent.click(screen.getByRole("button", { name: t("ssh.projectBrowser.openFolder") }));
+	await tick();
+	expect(onChoosePath).toHaveBeenCalledExactlyOnceWith("/srv/cedar", true);
+});

@@ -3,7 +3,6 @@
 import { cleanup, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useWorkChatComposerInputs } from "@/components/work/useWorkChatComposerInputs";
-import type { AgentLaunchSelectionSurface } from "@/lib/agents/agentLaunchSelectionSurface";
 import {
 	CHAT_ATTACHMENTS_ON_THIS_COMPUTER,
 	CHAT_ATTACHMENTS_UNAVAILABLE,
@@ -11,34 +10,20 @@ import {
 import { managedAgentFixture } from "@/test/agentFixtures";
 import { chatComposerSessionFixture } from "@/test/chatComposerSessionFixture";
 
-const mocks = vi.hoisted(() => ({
-	/** The pills each pane publishes in this window, by pane. */
-	pills: new Map<string, AgentLaunchSelectionSurface>(),
-}));
+const mocks = vi.hoisted(() => ({ offered: vi.fn() }));
 
-vi.mock("@/components/workspace/useAgentSessionWindowLaunchSelection", () => ({
-	useAgentPaneLaunchSelection: (paneId: string | undefined) =>
-		paneId === undefined ? undefined : mocks.pills.get(paneId),
-}));
-
-const PANE = "agent:agent-1";
-const PILLS: AgentLaunchSelectionSurface = {
-	presentation: {
-		loaded: true,
-		hydrationError: false,
-		model: null,
-		effort: null,
-		permissionMode: "default",
-		switching: false,
-		error: null,
-		observedModel: null,
-		catalog: { offered: false, status: "idle" },
-		modelOptions: [],
-		effortOptions: [],
-		permissionOptions: [],
-	},
-	run: async () => {},
-};
+vi.mock("@/components/work/useWorkLaunchSelection", async () => {
+	const { agentLaunchSelectionFixture } = await import(
+		"@/test/agentLaunchSelectionFixture"
+	);
+	const launch = agentLaunchSelectionFixture({ loaded: true, model: "opus" });
+	return {
+		useWorkLaunchSelection: (_agent: unknown, enabled: boolean) => {
+			mocks.offered(enabled);
+			return { launch: enabled ? launch : undefined, busy: false };
+		},
+	};
+});
 
 function inputs(
 	change: (
@@ -48,19 +33,18 @@ function inputs(
 ) {
 	const session = chatComposerSessionFixture(provider);
 	change(session.page!);
-	mocks.pills.set(PANE, PILLS);
 	return renderHook(() =>
-		useWorkChatComposerInputs(managedAgentFixture({ provider }), session, PANE),
+		useWorkChatComposerInputs(managedAgentFixture({ provider }), session),
 	).result.current;
 }
 
 afterEach(() => {
 	cleanup();
-	mocks.pills.clear();
+	mocks.offered.mockReset();
 });
 
 describe("useWorkChatComposerInputs", () => {
-	it("gives a conversation on this computer its files' place and its pane's pills", () => {
+	it("gives a conversation on this computer its files' place and its agent's pills", () => {
 		const { cloud, remote, disabled, attachmentTarget, launchSelection } =
 			inputs();
 
@@ -68,7 +52,7 @@ describe("useWorkChatComposerInputs", () => {
 		expect(remote).toBeUndefined();
 		expect(disabled).toBe(false);
 		expect(attachmentTarget).toEqual(CHAT_ATTACHMENTS_ON_THIS_COMPUTER);
-		expect(launchSelection).toBe(PILLS);
+		expect(launchSelection?.presentation.model).toBe("opus");
 	});
 
 	it("gives a cloud conversation no files' place and no pills", () => {
@@ -83,6 +67,7 @@ describe("useWorkChatComposerInputs", () => {
 		expect(disabled).toBe(false);
 		expect(attachmentTarget).toBe(CHAT_ATTACHMENTS_UNAVAILABLE);
 		expect(launchSelection).toBeUndefined();
+		expect(mocks.offered).toHaveBeenLastCalledWith(false);
 	});
 
 	it("closes the composer of a cloud conversation whose thread is lost", () => {

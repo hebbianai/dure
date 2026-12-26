@@ -7,7 +7,13 @@ mod folder_questions;
 #[path = "team_personal_initial_reply_tests.rs"]
 pub(super) mod personal_replies;
 
-struct StartedLauncher(FakeLauncher);
+struct StartedLauncher(FakeLauncher, workflow_launch::LaunchPromptObservation);
+
+impl StartedLauncher {
+    fn ready(launcher: FakeLauncher) -> Self {
+        Self(launcher, workflow_launch::LaunchPromptObservation::TakenUp)
+    }
+}
 impl workflow_launch::CredentialAwareWorkflowSessionLauncher for StartedLauncher {
     fn launch_with_provider_state(
         &self,
@@ -28,7 +34,8 @@ impl workflow_launch::CredentialAwareWorkflowSessionLauncher for StartedLauncher
         _session: WorkflowSessionGenerationV1,
         _watch: workflow_launch::LaunchPromptWatch,
     ) -> workflow_launch::LaunchPromptObservationFuture<'_> {
-        Box::pin(async { Some(workflow_launch::LaunchPromptObservation::TakenUp) })
+        let observation = self.1;
+        Box::pin(async move { Some(observation) })
     }
 }
 
@@ -40,7 +47,7 @@ async fn backend_launching(
     outcomes: Vec<LaunchOutcome>,
 ) -> (TempDir, ServiceState, FakeLauncher, FakePromptDeliverer) {
     let (root, mut state, launcher, deliverer) = fixture(outcomes).await;
-    state.credential_aware_workflow_launcher = Arc::new(StartedLauncher(launcher.clone()));
+    state.credential_aware_workflow_launcher = Arc::new(StartedLauncher::ready(launcher.clone()));
     make_fixture_mutation_authority(&mut state);
     state.phone_hub.host(Weak::new()).await.unwrap();
     (root, state, launcher, deliverer)
@@ -390,7 +397,8 @@ async fn restart_after_preparation_reuses_the_plan_and_keeps_one_message() {
     state.descriptor.generation = "restarted-generation".into();
     let (mut reopened, launcher) =
         reopen_fixture_service_state(&state, &root.path().join("domain.sqlite")).await;
-    reopened.credential_aware_workflow_launcher = Arc::new(StartedLauncher(launcher.clone()));
+    reopened.credential_aware_workflow_launcher =
+        Arc::new(StartedLauncher::ready(launcher.clone()));
     make_fixture_mutation_authority(&mut reopened);
     launcher
         .outcomes
@@ -953,7 +961,8 @@ async fn restart_after_launch_before_note_delivery_resumes_one_message_without_a
         )
         .await;
     make_fixture_mutation_authority(&mut reopened);
-    reopened.credential_aware_workflow_launcher = Arc::new(StartedLauncher(next_launcher.clone()));
+    reopened.credential_aware_workflow_launcher =
+        Arc::new(StartedLauncher::ready(next_launcher.clone()));
     reopened.phone_hub.host(Weak::new()).await.unwrap();
     let sent = start(&reopened, request.clone()).await.unwrap();
     assert_eq!(sent["receipt"]["state"], "succeeded", "{sent}");
@@ -1092,6 +1101,9 @@ echo '{"type":"turn.completed"}'
     let id =
         dure_app::AgentIdV1::new(sent["receipt"]["plan"]["agentId"].as_str().unwrap()).unwrap();
     let binding = service.binding_for_agent(&id).await.unwrap().unwrap();
+    let kept = messages(&state, sent["conversation"]["conversation"].clone()).await;
+    assert_eq!(kept[0]["body"], "Hello");
+    assert!(kept[0].get("notDelivered").is_none(), "{kept:?}");
     wire.operation = crate::agent_conversation_api::READ_OPERATION.into();
     wire.expected.required_capabilities =
         vec![crate::agent_conversation_api::READ_V9_CAPABILITY.into()];
@@ -1496,6 +1508,67 @@ fn project_note(key: &str) -> Value {
     request
 }
 
+/// The three places New offers in a repository (#4174), as it asks for them.
+#[tokio::test]
+async fn new_starts_in_the_checkout_the_worktree_or_from_the_commit_it_names() {
+    let (_root, state, launcher, _) = backend_launching(vec![
+        LaunchOutcome::Succeed,
+        LaunchOutcome::Succeed,
+        LaunchOutcome::Succeed,
+    ])
+    .await;
+    let repository = super::child_result_delivery_tests::register_child_project(&state).await;
+    let root = repository.path().canonicalize().unwrap();
+    let git = |folder: &Path, arguments: &[&str]| {
+        let output = std::process::Command::new("git")
+            .arg("-C")
+            .arg(folder)
+            .args(["-c", "user.name=QA", "-c", "user.email=qa@example.invalid"])
+            .args(arguments)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    };
+    let linked = root.join("linked");
+    git(
+        &root,
+        &["worktree", "add", "-b", "release", linked.to_str().unwrap()],
+    );
+    git(&linked, &["commit", "--allow-empty", "-m", "release"]);
+    let release = git(&linked, &["rev-parse", "HEAD"]);
+    assert_ne!(release, git(&root, &["rev-parse", "HEAD"]));
+
+    for (key, worktree) in [
+        ("own", json!({"kind":"project_root"})),
+        (
+            "existing",
+            json!({"kind":"existing_checkout_path","path":linked}),
+        ),
+        (
+            "based",
+            json!({"kind":"dedicated","branch":"agent/notes-0123abcd","base_commit_sha":release}),
+        ),
+    ] {
+        let mut request = note(key, json!({"kind":"folder","path":root}));
+        request["worktree"] = worktree;
+        let started = start(&state, request).await.unwrap();
+        assert_eq!(started["receipt"]["state"], "succeeded", "{key}: {started}");
+    }
+    let folders: Vec<_> = launcher
+        .requests()
+        .into_iter()
+        .map(|request| std::path::PathBuf::from(request.working_directory))
+        .collect();
+    assert_eq!(folders[..2], [root.clone(), linked.clone()]);
+    assert!(folders[2] != root && folders[2] != linked);
+    assert_eq!(git(&folders[2], &["rev-parse", "HEAD"]), release);
+    assert_eq!(
+        git(&folders[2], &["branch", "--show-current"]),
+        "agent/notes-0123abcd"
+    );
+}
+
 async fn recorded(state: &ServiceState, key: &str) -> dure_app::AgentSpawnJournalReceiptV1 {
     use dure_app::AgentSpawnJournalStore as _;
     state
@@ -1522,6 +1595,8 @@ async fn a_start_that_never_ran_is_discarded_once_and_keeps_its_note_and_worktre
     let sent = start(&state, project_note("failed")).await.unwrap();
     assert_eq!(sent["receipt"]["state"], "retry_required", "{sent}");
     let run = recorded(&state, "failed").await;
+    let before = messages(&state, sent["conversation"]["conversation"].clone()).await;
+    assert!(before[0].get("notDelivered").is_none(), "{before:?}");
     assert!(is_here(&state, &run).await);
     let worktree = run
         .checkout_registration
@@ -1551,6 +1626,7 @@ async fn a_start_that_never_ran_is_discarded_once_and_keeps_its_note_and_worktre
     let kept = messages(&state, conversation).await;
     assert_eq!(kept.len(), 1);
     assert_eq!(kept[0]["body"], "Write release notes");
+    assert_eq!(kept, before);
 }
 
 /// Work's list tries a failed start again with only what the backend keeps:

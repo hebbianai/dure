@@ -105,6 +105,10 @@ async function fixture(paneId = "agent:channel-chat") {
 	let resultListener: ((payload: unknown) => void) | undefined;
 	const transport: AgentSessionWindowCommandBackend = {
 		currentWindowLabel: () => "main",
+		openWindows: () => ({
+			labels: async () => ["main", "win-100-2"],
+			listenChanged: async () => () => {},
+		}),
 		listenCommand: async (receive) => {
 			commandListener = receive;
 			return () => {

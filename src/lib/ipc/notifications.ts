@@ -147,6 +147,9 @@ export interface NotificationPaneTarget {
 	 * build opens instead of the pane. A build before it reads the pane alone
 	 * and opens it (#3105). */
 	work?: NotificationWorkPlace;
+	/** The agent whose request the alert tells: this build opens it where Work
+	 * answers it, and a build before it the pane (#4173). */
+	agent?: string;
 }
 
 /** The person's conversation with an agent in Work, where its backend keeps
@@ -156,10 +159,12 @@ export interface NotificationWorkPlace {
 	conversation: string;
 }
 
-/** Work itself for a group, or the conversation of an agent without a pane. */
+/** Work itself for a group, or, for an agent without a pane, its conversation
+ * or the agent whose request the alert tells. */
 export type NotificationWorkTarget = (NotificationWorkPlace | {
 	organization?: never;
 	conversation?: never;
+	agent?: string;
 }) & {
 	/** The window that sent the alert, which opens it while it is there. */
 	windowLabel?: string;

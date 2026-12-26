@@ -1,5 +1,9 @@
 #![cfg(unix)]
 
+#[cfg(feature = "terminal-state-stream")]
+#[path = "support/exit_evidence.rs"]
+mod exit_evidence;
+
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[path = "managed_smoke/private_input.rs"]
 mod private_input;
@@ -110,7 +114,7 @@ use hmux_client::{
     ManagedStopRequest, ObserverAttachOptions, PermissionMode, PresentationCheckpointPredecessor,
     ProcessDescriptor, ProviderConversationIdentity, ProviderConversationIdentitySeed,
     ProviderConversationIdentitySource, SessionClass, SessionFence, SessionLifecycle,
-    SessionSelector, TerminalEnvironment, exact_local_process_generation,
+    SessionSelector, TerminalEnvironment, exact_local_process_generation, inspect_local_session,
     inspect_local_sessions_exact_isolated, prepare_managed_attach_receipt,
     probe_local_process_generation,
 };
@@ -923,7 +927,8 @@ fn managed_create_predecessor_launches_at_the_checkpoint_geometry() {
         }
         assert!(
             Instant::now() < deadline,
-            "managed source did not publish an exited tombstone"
+            "managed source did not publish an exited tombstone\n{}",
+            exit_evidence::report(&catalog, &source)
         );
         thread::sleep(Duration::from_millis(20));
     }
@@ -979,7 +984,8 @@ fn managed_create_predecessor_launches_at_the_checkpoint_geometry() {
     {
         assert!(
             Instant::now() < deadline,
-            "managed replacement did not publish an exited tombstone"
+            "managed replacement did not publish an exited tombstone\n{}",
+            exit_evidence::report(&catalog, &replacement)
         );
         thread::sleep(Duration::from_millis(20));
     }
@@ -4547,6 +4553,16 @@ fn managed_stop_reconciles_an_exact_abandoned_ready_generation() {
         DiscoveryManifest::Exited(_)
     );
 
+    // What a reader learns of its end: that its Host never told it.
+    let catalog = LocalSessionCatalog::new(&discovery_root);
+    let ended = catalog
+        .find(&SessionSelector::new(
+            &target_descriptor.session_id,
+            Some(target_descriptor.workspace_id.clone()),
+        ))
+        .unwrap();
+    let ended = serde_json::to_value(inspect_local_session(&catalog, ended)).unwrap();
+    assert_eq!(ended["exitReason"], "abandoned_ready_generation", "{ended}");
     let sibling_lifecycle = LocalSessionCatalog::new(&discovery_root)
         .find(&SessionSelector::new(
             &sibling_descriptor.session_id,
@@ -8740,6 +8756,76 @@ fn managed_identity_only_report_establishes_a_fresh_host_snapshot() {
         ))
         .unwrap();
     assert_eq!(stopped.outcome(), ManagedStopOutcome::Stopped);
+}
+
+#[cfg(all(debug_assertions, feature = "terminal-state-stream"))]
+#[test]
+fn attached_provider_exits_during_stalled_history_sync() {
+    exit_during_stalled_history_sync(false);
+}
+
+#[cfg(all(debug_assertions, feature = "terminal-state-stream"))]
+#[test]
+fn conversation_fenced_stop_during_stalled_history_sync() {
+    exit_during_stalled_history_sync(true);
+}
+
+#[cfg(all(debug_assertions, feature = "terminal-state-stream"))]
+fn exit_during_stalled_history_sync(stop: bool) {
+    let state = tempfile::tempdir().unwrap();
+    let cwd = state.path().canonicalize().unwrap();
+    let root = cwd.join("discovery");
+    let runtime = env!("CARGO_BIN_EXE_hmux-runtime");
+    let conversation = "conversation-history";
+    let created = ManagedSessionCreator::new(runtime)
+        .with_discovery_root(&root)
+        .create(conversation_writer_request(
+            &cwd,
+            "history",
+            "workspace-history",
+            conversation,
+            vec![
+                "/bin/sh".into(),
+                "-c".into(),
+                "while [ ! -f start ]; do sleep 0.01; done; seq 5000; \
+                 while [ ! -f finish ]; do sleep 0.01; done; echo trailing"
+                    .into(),
+            ],
+        ))
+        .unwrap();
+    let session = created.session();
+    let descriptor = session.descriptor();
+    let _view = (!stop).then(|| {
+        let connection = session
+            .connect_with_options(TerminalSurfaceAttachment::connection_options(
+                TerminalSurfaceAccess::ReadOnly,
+                None,
+            ))
+            .unwrap();
+        TerminalSurfaceAttachment::from_connection(connection).unwrap()
+    });
+
+    fs::write(root.join(".test-hold-history-sync"), []).unwrap();
+    fs::write(cwd.join("start"), []).unwrap();
+    wait_for_file_content(&root.join(".test-history-sync-blocked"), b"");
+    if stop {
+        let request = exact_managed_stop_request("history-stop", descriptor)
+            .with_expected_conversation(
+                ManagedStopConversationFence::new("codex", Some(conversation.into())).unwrap(),
+            )
+            .unwrap();
+        let stopped = ManagedSessionStopper::new(runtime, &cwd)
+            .with_discovery_root(&root)
+            .stop(request)
+            .unwrap();
+        assert_eq!(stopped.outcome(), ManagedStopOutcome::Stopped);
+    } else {
+        // Force another projection after the commit has entered storage.
+        fs::write(cwd.join("finish"), []).unwrap();
+    }
+    wait_for_process_absent(&descriptor.provider_process);
+    wait_for_exited(&root, &descriptor.session_id, &descriptor.workspace_id);
+    wait_for_process_absent(&descriptor.host_process);
 }
 
 #[test]

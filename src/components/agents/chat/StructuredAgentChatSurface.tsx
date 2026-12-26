@@ -19,7 +19,6 @@ export function StructuredAgentChatSurface({
 	launchSelection,
 	replacing,
 	onSubmittingChange,
-	onOpenLaunchPane,
 	onReady,
 	recovery,
 	onNewConversation,
@@ -32,7 +31,6 @@ export function StructuredAgentChatSurface({
 	launchSelection?: AgentLaunchSelectionSurface;
 	replacing?: boolean;
 	onSubmittingChange?: (submitting: boolean) => void;
-	onOpenLaunchPane?: () => void;
 	onReady?: () => void;
 	recovery?: ChatTurnFailureRecovery;
 	onNewConversation?: () => void;
@@ -49,7 +47,6 @@ export function StructuredAgentChatSurface({
 			launchSelection={launchSelection}
 			replacing={replacing}
 			onSubmittingChange={onSubmittingChange}
-			onOpenLaunchPane={onOpenLaunchPane}
 			onReady={onReady}
 			recovery={recovery}
 			onNewConversation={onNewConversation}

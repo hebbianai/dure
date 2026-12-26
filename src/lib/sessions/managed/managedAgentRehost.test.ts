@@ -2295,6 +2295,26 @@ describe("managed Agent one-shot rehost", () => {
 		expect(mocks.executeRecovery).not.toHaveBeenCalled();
 	});
 
+	it("looks for no pane, and mounts no Space, when the caller needs none (#4090)", async () => {
+		seedDisconnectedSource("unavailable");
+		const inspection = await inspectDisconnectedManagedAgentRecovery(
+			"agent-managed",
+			conversationId,
+			null,
+		);
+		expect(inspection.sourcePaneState).toBe("absent");
+		const execution = await executeUnavailableManagedAgentRecovery(inspection);
+		await expect(
+			commitManagedAgentRehostReceipt(
+				managedAgentRehostSyncPayload(inspection, execution),
+				{ activate: false },
+			),
+		).resolves.toMatchObject({ projection: "applied", pane: null });
+		expect(useStore.getState().agents[0].sessionId).toBe("session-new");
+		expect(mocks.resolvePaneById).not.toHaveBeenCalled();
+		expect(mocks.resolvePaneReference).not.toHaveBeenCalled();
+	});
+
 	it("continues past a drifted fenced conversation instead of dying", async () => {
 		// Drift is logged, not fatal (owner decision 2026-09-01) — the backend
 		// stop-fence CAS is the real destructive guard.

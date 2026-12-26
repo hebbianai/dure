@@ -519,6 +519,8 @@ async fn a_turn_nobody_saw_run_ends_the_claim_and_lets_the_next_mention_go() {
 /// which the inbox already holds: the agent has it once and is woken once.
 #[tokio::test]
 async fn a_mention_handed_on_before_a_stop_is_had_once() {
+    use super::team_personal_tests::{latest, query};
+
     let mentioned = Mentioned::start().await;
     let turns = Turns::new(counted(3, false));
     let (_, delivery) = mentioned.mention("@coordinator look", "c-1").await;
@@ -545,6 +547,12 @@ async fn a_mention_handed_on_before_a_stop_is_had_once() {
     );
     assert_eq!(mentioned.message_of(&delivery).await["kind"], "message");
     assert_eq!(mentioned.wakes.requests().len(), 1);
+    let read = query(&mentioned.state, None, &latest(&mentioned.notes))
+        .await
+        .unwrap();
+    let message = &read["answer"]["with"]["messages"][0];
+    assert_eq!(message["body"], "@coordinator look");
+    assert!(message.get("notDelivered").is_none(), "{message}");
 }
 
 /// A mention of an agent that stopped waits for it, unread, and the route

@@ -1154,7 +1154,8 @@ fn transition_from_row(
     Ok(record)
 }
 
-fn profile_name(profile: AgentInteractionProfileV1) -> &'static str {
+/// An interaction profile as the store names it, which is its serde name.
+pub(crate) fn profile_name(profile: AgentInteractionProfileV1) -> &'static str {
     match profile {
         AgentInteractionProfileV1::NativeCli => "native_cli",
         AgentInteractionProfileV1::StructuredProtocol => "structured_protocol",

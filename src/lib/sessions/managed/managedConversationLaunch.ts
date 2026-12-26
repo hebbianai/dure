@@ -97,7 +97,8 @@ type ExitedManagedConversationRecoveryInput =
  * selected conversation must stay exact across concurrent panes. */
 export async function launchManagedConversationTargetInSibling(input: {
 	sourceAgentId: string;
-	desktopId: string;
+	desktopId: string | null;
+	existingOwner?: "reject" | "return";
 	referencePanelId?: string;
 	target: ManagedConversationMenuTarget;
 }): Promise<Agent> {
@@ -107,6 +108,7 @@ export async function launchManagedConversationTargetInSibling(input: {
 	return launchManagedConversationPane({
 		sourceAgentId: input.sourceAgentId,
 		desktopId: input.desktopId,
+		...(input.existingOwner ? { existingOwner: input.existingOwner } : {}),
 		...(input.referencePanelId
 			? { referencePanelId: input.referencePanelId }
 			: {}),
@@ -115,11 +117,12 @@ export async function launchManagedConversationTargetInSibling(input: {
 }
 
 /** Persist exact launch input before the Host side effect, but commit a pane
- * only after managed create admission succeeds. A rejected create rolls back
- * only this transaction's registration; it never stops or mutates a source. */
+ * only after managed create admission succeeds; without a desktop, none. A
+ * rejected create rolls back only this transaction's registration; it never
+ * stops or mutates a source. */
 export async function launchPreparedManagedConversationPane(
 	agent: Agent,
-	desktopId: string,
+	desktopId: string | null,
 	options: {
 		existingOwner?: "reject" | "return";
 		ownership?: ManagedConversationOwnership;
@@ -185,11 +188,13 @@ export async function launchPreparedManagedConversationPane(
 	}
 	if (admission.state === "retained") throw admission.error;
 	const launched = admission.value.agent;
-	const paneOpened = options.position
-		? openAgentPanel(desktopId, launched, options.position)
-		: openAgentPanel(desktopId, launched);
-	if (!paneOpened) {
-		throw new Error("managed conversation target desktop is not mounted");
+	if (desktopId !== null) {
+		const paneOpened = options.position
+			? openAgentPanel(desktopId, launched, options.position)
+			: openAgentPanel(desktopId, launched);
+		if (!paneOpened) {
+			throw new Error("managed conversation target desktop is not mounted");
+		}
 	}
 	useStore.setState((current) => ({
 		stats: {
@@ -282,7 +287,8 @@ function conversationRunPermissionOverride(
  */
 export async function launchManagedConversationPane(input: {
 	sourceAgentId: string;
-	desktopId: string;
+	/** The Space its pane opens in; null where it opens none, as in Work. */
+	desktopId: string | null;
 	conversationId?: string;
 	/** Recent Sessions may focus a current exact owner instead of duplicating it. */
 	existingOwner?: "reject" | "return";
@@ -316,8 +322,8 @@ export async function launchManagedConversationPane(input: {
 		initialSource,
 		initialProject,
 	);
-	const desktopId = input.desktopId.trim();
-	if (!desktopId)
+	const desktopId = input.desktopId?.trim() ?? null;
+	if (desktopId === "")
 		throw new Error("managed conversation target desktop is required");
 
 	const conversationId = input.conversationId;
@@ -451,14 +457,16 @@ export async function launchManagedConversationPane(input: {
 				routeAuthority: projection.routeAuthority,
 			},
 		},
-		{
-			spaceId: desktopId,
-			windowLabel: getCurrentWebviewWindow().label,
-			...(input.position ? { position: input.position } : {}),
-			...(!input.position && input.referencePanelId
-				? { referencePanelId: input.referencePanelId }
-				: {}),
-		},
+		desktopId === null
+			? null
+			: {
+					spaceId: desktopId,
+					windowLabel: getCurrentWebviewWindow().label,
+					...(input.position ? { position: input.position } : {}),
+					...(!input.position && input.referencePanelId
+						? { referencePanelId: input.referencePanelId }
+						: {}),
+				},
 	);
 	// A name a person gave the source is not its Run's, so neither is the one
 	// that follows it. It stands as the source's does, a person's: phones show
@@ -474,7 +482,7 @@ export async function launchManagedConversationPane(input: {
 		.agents.find((candidate) => candidate.id === presentation?.run.agentId);
 	if (!presentation || !launched)
 		throw new Error("agent_run_presentation_missing");
-	if (presentation.disposition === "background") {
+	if (desktopId !== null && presentation.disposition === "background") {
 		throw new ManagedConversationPresentedInBackgroundError(launched.id);
 	}
 	return launched;

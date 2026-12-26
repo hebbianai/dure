@@ -39,8 +39,9 @@ export function WorkAgentAsks({
 	/** The line of what the agent does now. */
 	line: ReactNode;
 	/** Opens this agent's terminal view in place when a request can only be
-	 * answered in the terminal; falls back to the agent's large window. */
-	onOpenTerminal?: () => void;
+	 * answered in the terminal; falls back to the agent's large window. Null
+	 * while that terminal shows already: the card offers no way there. */
+	onOpenTerminal?: (() => void) | null;
 }) {
 	const target = agent && agentSessionWindowTarget(agent);
 	if (!agent || !target) return line;
@@ -66,7 +67,7 @@ function TerminalAgentAsks({
 	agent: Agent;
 	title?: string;
 	line: ReactNode;
-	onOpenTerminal?: () => void;
+	onOpenTerminal?: (() => void) | null;
 }) {
 	const { runtime } = useNativeAgentResponseState(agent);
 	// This conversation's one answer, kept for the agent's terminal
@@ -85,8 +86,10 @@ function TerminalAgentAsks({
 				<NativeAgentRequestCards
 					requests={requests}
 					onContinueInTerminal={
-						onOpenTerminal ??
-						(() => void openAgentSessionWindow(agent.id, title))
+						onOpenTerminal === null
+							? undefined
+							: (onOpenTerminal ??
+								(() => void openAgentSessionWindow(agent.id, title)))
 					}
 				/>
 			</AsksPlace>

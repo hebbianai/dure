@@ -501,6 +501,21 @@ impl SqliteDomainStore {
         expire_child_result(&mut connection, parent, operation_id, now_ms).await
     }
 
+    /// Whether a result of this Run was ever left for its parent's computer,
+    /// also long after its entry was forgotten.
+    pub async fn client_outbox_child_result_was_left(
+        &self,
+        operation_id: &dure_app::OperationIdV1,
+    ) -> Result<bool, DomainStoreErrorV1> {
+        sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM client_outbox_child_runs WHERE operation_id = ?1)",
+        )
+        .bind(operation_id.as_str())
+        .fetch_one(&self.pool)
+        .await
+        .map_err(|error| map_sqlx("client_outbox_child_result_was_left", error))
+    }
+
     /// Leaves the latest result of a Run an agent of `parent`'s computer
     /// started here, from its child `sender`, for that agent. Only this
     /// backend calls it; no agent sends a result. `entry_id` names the

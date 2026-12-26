@@ -116,6 +116,19 @@ fn a_provider_that_reported_its_state_alone_names_no_conversation() {
     assert_eq!(admission(&replay), AgentPromptAdmission::Eligible);
 }
 
+/// As Cursor does at its start, which says nothing about its prompt.
+#[test]
+fn a_provider_that_reported_its_conversation_alone_waits_for_its_state() {
+    let mut replay = started_again();
+    program_says(&mut replay, IDLE);
+    names(
+        &mut replay,
+        "conversation-1",
+        ProviderConversationIdentitySource::ProviderEvent,
+    );
+    assert_eq!(admission(&replay), AgentPromptAdmission::Refused);
+}
+
 /// The person opened another conversation in the agent. Its report is refused
 /// as a whole, as before, and the launch's word on the conversation ends with
 /// it, until the provider names that conversation itself.

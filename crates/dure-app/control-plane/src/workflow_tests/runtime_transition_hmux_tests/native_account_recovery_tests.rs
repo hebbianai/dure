@@ -2559,7 +2559,7 @@ async fn native_preserve_switch_goes_ahead_over_scheduled_prompts_uses_real_hmux
 }
 
 /// The session Hmux started last.
-fn latest_session(hmux: &RealHmux) -> WorkflowSessionGenerationV1 {
+pub(super) fn latest_session(hmux: &RealHmux) -> WorkflowSessionGenerationV1 {
     let request = hmux.requests().last().unwrap().clone();
     let session = hmux_client::LocalSessionCatalog::new(&hmux.discovery)
         .find(&hmux_client::SessionSelector::new(

@@ -8,12 +8,13 @@
 //! selection would otherwise run at the defaults instead of the settings the
 //! conversation last used. Both providers record those settings on each turn.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use dure_agent_transcripts::TranscriptLocations;
 use dure_app::{
-    AgentRuntimeLaunchSelectionV1, AgentRuntimeSelectionV1, AgentRuntimeTransitionIntentV1,
-    AgentSpawnModelSelectionV1, ProviderIdV1,
+    AgentExecutionProfileV1, AgentRuntimeLaunchSelectionV1, AgentRuntimeSelectionV1,
+    AgentRuntimeTransitionIntentV1, AgentRuntimeTransitionRecordV1, AgentSpawnModelSelectionV1,
+    ProviderIdV1,
 };
 use dure_provider_profile::resume_settings::recorded_selection;
 use dure_provider_profile::transcript::{
@@ -57,57 +58,69 @@ pub(super) async fn successor_launch_selection(
     carry_session_settings(&intent.source.provider_id, inherited, observed)
 }
 
-/// Starts a Claude conversation that was never written under its own ID.
+/// Starts a Claude conversation that has no transcript under its own ID.
 /// Claude names a conversation at its start and writes it with the first
-/// message. Ended before that, `--resume` finds nothing and exits, every time
-/// (#4047). Claude refuses `--session-id` for a conversation it does find, so
-/// a file missed here can't be replaced. A move to another account keeps
-/// `--resume`: there, a missing file means the conversation didn't come along.
+/// message. Ended before that, or once Claude has deleted the old transcript,
+/// `--resume` finds nothing and exits, every time (#4047). Claude refuses
+/// `--session-id` for a conversation it does find, so a file missed here can't
+/// be replaced. The new session is told when its messages are gone
+/// ([`super::successor_prompt`]).
 pub(super) async fn start_unwritten_conversation(
-    intent: &AgentRuntimeTransitionIntentV1,
+    transition: &AgentRuntimeTransitionRecordV1,
     provider_home: Option<PathBuf>,
     arguments: &mut [String],
 ) {
-    let (Some(conversation), Some(provider_home)) =
-        (intent.provider_conversation_ref.as_option(), provider_home)
+    let Some(flag) = transition
+        .intent
+        .provider_conversation_ref
+        .as_option()
+        .and_then(|conversation| {
+            arguments
+                .windows(2)
+                .position(|pair| pair[0] == "--resume" && pair[1] == conversation)
+        })
     else {
         return;
     };
-    if intent.source.provider_id.as_str() != "claude" || intent.moves_account() {
-        return;
-    }
-    let Some(flag) = arguments
-        .windows(2)
-        .position(|pair| pair[0] == "--resume" && pair[1] == conversation)
-    else {
-        return;
-    };
-    let lookup = (conversation.to_owned(), intent.requested_at_ms);
-    let unwritten = tokio::task::spawn_blocking(move || {
-        let (conversation, requested_at_ms) = lookup;
-        unwritten_before(&provider_home, &conversation, requested_at_ms)
-    })
-    .await
-    .unwrap_or(false);
-    if unwritten {
+    // The journal's last step before the start is the source's stop, or a
+    // later wake. A later try of the same start may find what its first try
+    // wrote, and must launch the same command: Hmux takes another one for a
+    // new session.
+    if unwritten_before(&transition.intent, provider_home, transition.updated_at_ms).await {
         tracing::info!(
-            agent_id = %intent.source.agent_id,
+            agent_id = %transition.intent.source.agent_id,
             "a Claude conversation without a transcript starts under its own ID"
         );
         arguments[flag] = "--session-id".to_owned();
     }
 }
 
-/// Whether nothing of `conversation` was written before this start was asked
-/// for. A later try of the same start may find what its first try wrote, and
-/// must launch the same command: Hmux takes another one for a new session.
-fn unwritten_before(
-    provider_home: &std::path::Path,
-    conversation: &str,
-    requested_at_ms: i64,
+/// Whether `intent` starts a Claude conversation of which nothing written
+/// before `at_ms` is left. A move to another account never does: there, a
+/// missing file means the conversation didn't come along.
+pub(super) async fn unwritten_before(
+    intent: &AgentRuntimeTransitionIntentV1,
+    provider_home: Option<PathBuf>,
+    at_ms: i64,
 ) -> bool {
-    let projects = provider_home.join("projects");
-    if std::fs::read_dir(&projects).is_err_and(|error| error.kind() != std::io::ErrorKind::NotFound)
+    let (Some(conversation), Some(provider_home)) =
+        (intent.provider_conversation_ref.as_option(), provider_home)
+    else {
+        return false;
+    };
+    if intent.source.provider_id.as_str() != "claude" || intent.moves_account() {
+        return false;
+    }
+    let conversation = conversation.to_owned();
+    tokio::task::spawn_blocking(move || no_transcript_before(&provider_home, &conversation, at_ms))
+        .await
+        .unwrap_or(false)
+}
+
+fn no_transcript_before(provider_home: &Path, conversation: &str, at_ms: i64) -> bool {
+    if [provider_home, &provider_home.join("projects")]
+        .into_iter()
+        .any(unreadable)
     {
         return false;
     }
@@ -119,7 +132,16 @@ fn unwritten_before(
     [own, TranscriptLocations::from_environment()]
         .iter()
         .filter_map(|locations| locations.file("claude", conversation).ok())
-        .all(|path| first_record_at_ms(&path).is_some_and(|at| at >= requested_at_ms))
+        .all(|path| first_record_at_ms(&path).is_some_and(|at| at >= at_ms))
+}
+
+/// Whether `folder` is there but can't be listed, as one that isn't permitted
+/// or a link to nowhere, such as a disk that isn't mounted.
+fn unreadable(folder: &Path) -> bool {
+    let missing = |error: std::io::Error| error.kind() == std::io::ErrorKind::NotFound;
+    std::fs::read_dir(folder).is_err_and(|error| {
+        !(missing(error) && std::fs::symlink_metadata(folder).is_err_and(missing))
+    })
 }
 
 fn first_record_at_ms(path: &std::path::Path) -> Option<i64> {
@@ -155,6 +177,20 @@ fn carry_session_settings(
     }
 }
 
+/// The folder in which the provider keeps the state of this account.
+pub(super) async fn provider_home(
+    state: &ServiceState,
+    provider_id: &ProviderIdV1,
+    execution_profile: &AgentExecutionProfileV1,
+) -> Option<PathBuf> {
+    let resolved = state
+        .credential_profiles
+        .resolve_bound(provider_id, execution_profile)
+        .await
+        .ok()?;
+    crate::provider_credential_profile::provider_state_directory(provider_id, resolved.as_ref())
+}
+
 /// The model `conversation` runs on `source`'s account (#2662): the one
 /// Claude's limit message since its latest turn names, as that turn ran out
 /// of its window (it counts only through a window the account reports for
@@ -172,16 +208,8 @@ pub(super) async fn running_model(
     let Some(conversation) = conversation else {
         return selected;
     };
-    let resolved = state
-        .credential_profiles
-        .resolve(&source.provider_id, &source.execution_profile)
-        .await;
-    let Some(home) = resolved.ok().and_then(|resolved| {
-        crate::provider_credential_profile::provider_state_directory(
-            &source.provider_id,
-            resolved.as_ref(),
-        )
-    }) else {
+    let Some(home) = provider_home(state, &source.provider_id, &source.execution_profile).await
+    else {
         return selected;
     };
     let provider = source.provider_id.as_str().to_owned();
@@ -336,28 +364,56 @@ mod tests {
         let mut codex = account_switch("codex", selection(None, None));
         codex.target_execution_profile = AgentExecutionProfileV1::ProviderDefault;
         let moved = account_switch("claude", selection(None, None));
-        let flag = async |intent: &AgentRuntimeTransitionIntentV1| {
+        let mut stopped_at_ms = 4;
+        let flag = async |intent: &AgentRuntimeTransitionIntentV1, stopped_at_ms: i64| {
+            let mut transition = AgentRuntimeTransitionRecordV1::admitted(account_switch(
+                "claude",
+                selection(None, None),
+            ))
+            .unwrap();
+            transition.intent = intent.clone();
+            transition.updated_at_ms = stopped_at_ms;
             let mut arguments = ["--settings", "{}", "--resume", CONVERSATION].map(str::to_owned);
-            start_unwritten_conversation(intent, Some(home.path().into()), &mut arguments).await;
+            start_unwritten_conversation(&transition, Some(home.path().into()), &mut arguments)
+                .await;
             assert_eq!(arguments[3], CONVERSATION);
             arguments[2].clone()
         };
-        assert_eq!(flag(&same_account).await, "--session-id");
-        assert_eq!(flag(&moved).await, "--resume");
-        assert_eq!(flag(&codex).await, "--resume");
+        assert_eq!(flag(&same_account, stopped_at_ms).await, "--session-id");
+        assert_eq!(flag(&moved, stopped_at_ms).await, "--resume");
+        assert_eq!(flag(&codex, stopped_at_ms).await, "--resume");
         write_claude_turn(home.path(), "claude-sonnet-5-5", "low");
-        assert_eq!(flag(&same_account).await, "--resume");
+        assert_eq!(flag(&same_account, stopped_at_ms).await, "--resume");
         // What the first try of this start wrote changes nothing for its next
-        // try; for a start asked for later it is the conversation.
+        // try. What came before the source stopped, though after the start
+        // was asked for, is the conversation.
         std::fs::write(
             home.path()
                 .join(format!("projects/project/{CONVERSATION}.jsonl")),
             "{\"type\":\"mode\"}\n{\"timestamp\":\"1970-01-01T00:00:00.005Z\"}\n",
         )
         .unwrap();
-        assert_eq!(flag(&same_account).await, "--session-id");
-        same_account.requested_at_ms = 6;
-        assert_eq!(flag(&same_account).await, "--resume");
+        assert_eq!(flag(&same_account, stopped_at_ms).await, "--session-id");
+        stopped_at_ms = 6;
+        assert_eq!(flag(&same_account, stopped_at_ms).await, "--resume");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_projects_folder_that_cannot_be_read_never_reads_as_empty() {
+        use std::os::unix::fs::symlink;
+        let mut intent = account_switch("claude", selection(None, None));
+        intent.target_execution_profile = AgentExecutionProfileV1::ProviderDefault;
+        let root = tempfile::tempdir().unwrap();
+        let unwritten =
+            async |home: &str| unwritten_before(&intent, Some(root.path().join(home)), 4).await;
+        std::fs::create_dir(root.path().join("home")).unwrap();
+        assert!(unwritten("home").await);
+        assert!(unwritten("not-made-yet").await);
+        symlink(root.path().join("gone"), root.path().join("home/projects")).unwrap();
+        assert!(!unwritten("home").await);
+        symlink(root.path().join("gone"), root.path().join("linked-home")).unwrap();
+        assert!(!unwritten("linked-home").await);
     }
 
     #[tokio::test]
