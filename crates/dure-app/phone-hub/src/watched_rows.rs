@@ -38,6 +38,7 @@ use crate::agent_read::{Marks, read_of};
 use crate::attention::Reading;
 use crate::layout::{LayoutState, ScreenRows};
 use crate::row_state;
+use crate::seats::SessionKey;
 use dure_hub_protocol::agent_chat::HubChatSession;
 use dure_hub_protocol::catalog::{
     HubCatalogEntry, SessionApproval, SessionApprovalRequest, SessionPresentation,
@@ -148,9 +149,9 @@ impl Writer {
     }
 }
 
-/// What the backend's account recovery does for this box's agents, by its
-/// own records and by Agent id: what a row says beside its state
-/// (`row_state`). Empty where they were not read.
+/// What the backend's account recovery does for this box's agents, by its own
+/// records and by Agent id, and which of them rest: what a row says beside its
+/// state (`row_state`). Empty where they were not read.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Recovery {
     /// Where recovery moves an expired sign-in to another account.
@@ -158,6 +159,9 @@ pub struct Recovery {
     /// When the same account continues the Agent after its usage limit
     /// resets, in Unix milliseconds, while recovery waits for that.
     pub continues_at_ms: HashMap<String, u64>,
+    /// The terminal Sessions whose Agent rests, and since when, in Unix
+    /// milliseconds (#3928). A chat agent's own listing says it.
+    pub resting_sessions: HashMap<SessionKey, u64>,
 }
 
 /// The readings, by the agent's phone key. The pass's readers write it and
@@ -615,6 +619,17 @@ impl WatchedRows {
             if screen.holds(&row.session_id) {
                 continue;
             }
+            if states {
+                // The Session of one that rests exited, so no Host is read.
+                let key = SessionKey {
+                    session_id: row.session_id.clone(),
+                    workspace_id: row.workspace_id.clone(),
+                };
+                rests(
+                    &mut row.presentation,
+                    recovery.resting_sessions.get(&key).copied(),
+                );
+            }
             let Some(watched) = held.by_key.get(&row.session_id).filter(|watched| {
                 watched.workspace_id == row.workspace_id
                     && watched.terminal_epoch == row.terminal_epoch
@@ -662,6 +677,17 @@ impl WatchedRows {
                 .filter(|_| same_agent)
                 .map(|marks| read_of(&watched.reading, &watched.agent_id, marks));
         }
+    }
+}
+
+/// Says on a row since when its Agent rests, or that it doesn't.
+fn rests(presentation: &mut Option<SessionPresentation>, since_ms: Option<u64>) {
+    if let Some(presentation) = presentation {
+        presentation.resting_since_ms = since_ms;
+    } else if since_ms.is_some() {
+        presentation
+            .get_or_insert_with(SessionPresentation::default)
+            .resting_since_ms = since_ms;
     }
 }
 

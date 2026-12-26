@@ -38,6 +38,11 @@ const OpenAgentWork = createContext<
  * answered, where the screen has an answerable surface. */
 export const OpenAgentWorkProvider = OpenAgentWork.Provider;
 
+/** Shows the terminal of the agent the conversation is with, where the
+ * screen can and the agent has one. */
+export const OpenAgentTerminal = createContext<(() => void) | undefined>(undefined);
+export const OpenAgentTerminalProvider = OpenAgentTerminal.Provider;
+
 function Quote({ message, emphasis = false }: { message: string | undefined; emphasis?: boolean }) {
 	return message ? (
 		<span className={cn("min-w-0 truncate", emphasis ? "text-foreground/90" : "text-muted-foreground")}>

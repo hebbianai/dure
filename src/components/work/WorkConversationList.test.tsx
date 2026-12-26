@@ -359,7 +359,10 @@ describe("a Work row whose agent works (#2651)", () => {
 });
 
 describe("a Work row whose agent isn't running (#3407)", () => {
-	afterEach(() => useBackendCompatibilityStore.setState({ backends: [] }));
+	afterEach(() => {
+		useBackendCompatibilityStore.setState({ backends: [] });
+		useAgentAttention.setState({ restingSince: {} });
+	});
 	/** The row's words, under its name. */
 	const words = (key: string) => screen.getByText(key).closest("button")?.querySelector(".text-meta.flex-1")?.textContent;
 	/** The person wrote last. */
@@ -403,6 +406,18 @@ describe("a Work row whose agent isn't running (#3407)", () => {
 		render(<WorkConversationList />);
 		expect(words("asked")).toBe(t("work.conversations.notRunningMessageWaits"));
 		expect(words("quiet")).toBe(t("work.conversations.notRunning"));
+	});
+
+	it("says that one its backend put to rest rests and that the person's message waits, unless its provider exited on its own (#3928)", () => {
+		rows([
+			["rests", "exited", 0, mine],
+			["crashed", "exited", 0, mine],
+		]);
+		useAgentAttention.setState({ restingSince: { rests: 5, crashed: 5 } });
+		listed.needs.set("crashed", { reason: "unexpected_exit" });
+		render(<WorkConversationList />);
+		expect(words("rests")).toBe(t("work.conversations.restingMessageWaits"));
+		expect(words("crashed")).toBe(t("work.conversations.unexpectedExitMessageWaits"));
 	});
 
 	it("keeps authorship but drops the wait after a queue withdrawal", () => {

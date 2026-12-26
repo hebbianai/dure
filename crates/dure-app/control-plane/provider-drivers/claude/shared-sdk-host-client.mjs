@@ -206,6 +206,10 @@ class SharedClaudeSdkHostClient {
 		return this.#request("interrupt_turn", { identity, request });
 	}
 
+	takeTurnSettings(identity, settings) {
+		return this.#request("take_turn_settings", { identity, settings });
+	}
+
 	answerInteraction(identity, answer) {
 		return this.#request("answer_interaction", { answer, identity });
 	}

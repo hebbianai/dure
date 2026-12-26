@@ -91,11 +91,11 @@ function useAgentWords(
 	);
 	if (!now) return {};
 	if (now.kind !== "responding") {
-		// A message wakes one that rests, so while one waits the row says that.
-		const said =
-			resting && !now.messageWaits
-				? resting
-				: t(AWAY_WORDS[now.kind][now.messageWaits ? 1 : 0]);
+		const said = !resting
+			? t(AWAY_WORDS[now.kind][now.messageWaits ? 1 : 0])
+			: now.messageWaits
+				? t("work.conversations.restingMessageWaits")
+				: resting;
 		const ended = now.kind === "unreached" ? {} : { ended: true as const };
 		return {
 			...(now.inPlace ? { words: said } : { state: said }),
