@@ -190,7 +190,7 @@ async fn exercise_reconnection(mode: Reconnection) {
             0,
             "failed to crash the exact shared Claude SDK Host"
         );
-        wait_for_process_exit_state(crashed_host_process_id).await;
+        wait_for_child_end(crashed_host_process_id).await;
     } else {
         drop(api);
         drop(manager);

@@ -26,7 +26,8 @@ use dure_control_plane::claude_conversation_host::ClaudeConversationHost;
 use dure_control_plane::claude_sdk_host_supervisor::ClaudeSdkHostSupervisorConfiguration;
 use dure_control_plane::claude_structured_runtime::{
     ClaudeStructuredLaunchRequestV1, ClaudeStructuredOpenRequestV1,
-    ClaudeStructuredRuntimeConfiguration, ClaudeStructuredRuntimeManager,
+    ClaudeStructuredRuntimeConfiguration, ClaudeStructuredRuntimeErrorV1,
+    ClaudeStructuredRuntimeManager,
 };
 use dure_control_plane::provider_credential_profile::ProviderCredentialProfileRegistry;
 use hmux_client::{
@@ -89,15 +90,20 @@ fn process_is_live(process_id: u32) -> bool {
     (unsafe { libc::kill(process_id as libc::pid_t, 0) }) == 0
 }
 
-async fn wait_for_process_exit_state(process_id: u32) {
+/// Waits until a child of this process has ended, and leaves it to its owner to
+/// reap. Linux shows a killed program with several threads as a zombie before
+/// the last of them is gone, and its owner can't see it end until then.
+async fn wait_for_child_end(process_id: u32) {
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
-        let output = Command::new("/bin/ps")
-            .args(["-p", &process_id.to_string(), "-o", "state="])
-            .output()
-            .unwrap();
-        let state = String::from_utf8_lossy(&output.stdout);
-        if state.trim().is_empty() || state.trim_start().starts_with('Z') {
+        let mut ended: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        let options = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
+        assert_eq!(
+            unsafe { libc::waitid(libc::P_PID, process_id, &mut ended, options) },
+            0,
+            "the shared SDK Host is not a child of this test"
+        );
+        if ended.si_signo == libc::SIGCHLD {
             return;
         }
         assert!(
@@ -262,6 +268,28 @@ async fn wait_for_turn_idle(
         }
         assert!(Instant::now() < deadline, "provider turn stayed active");
         tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// What a new control plane gets from a Host whose last one just went. The Host
+/// takes one at a time, so until it sees that one gone it can't be asked, which
+/// proves nothing, and the new one asks again.
+async fn once_the_host_can_be_asked<T, F>(
+    mut ask: impl FnMut() -> F,
+) -> Result<T, ClaudeStructuredRuntimeErrorV1>
+where
+    F: Future<Output = Result<T, ClaudeStructuredRuntimeErrorV1>>,
+{
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        match ask().await {
+            Err(ClaudeStructuredRuntimeErrorV1::HostAttachUncertain)
+                if Instant::now() < deadline =>
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            answer => return answer,
+        }
     }
 }
 
@@ -600,7 +628,7 @@ async fn replacement_manager_reconciles_one_hmux_relay_and_replaces_one_credenti
         .unwrap_err();
     assert_eq!(
         selection_mismatch,
-        dure_control_plane::claude_structured_runtime::ClaudeStructuredRuntimeErrorV1::RuntimeConflict
+        ClaudeStructuredRuntimeErrorV1::RuntimeConflict
     );
 
     let api = AgentConversationApi::new(Arc::clone(&service), registry);
@@ -935,12 +963,13 @@ async fn replacement_manager_reconciles_one_hmux_relay_and_replaces_one_credenti
         Arc::clone(&host),
         Arc::clone(&store),
     );
-    let resumed_launch = manager
-        .launch(ClaudeStructuredLaunchRequestV1 {
+    let resumed_launch = once_the_host_can_be_asked(|| {
+        manager.launch(ClaudeStructuredLaunchRequestV1 {
             interaction_session_id: interaction_session_id.clone(),
         })
-        .await
-        .unwrap();
+    })
+    .await
+    .unwrap();
     // The credential runtime's Claude kept running in the SDK Host, which
     // outlives its controller. The restarted control plane adopts both
     // instead of replacing the running Claude (hebbianai/dure#777).
