@@ -448,6 +448,61 @@ describe("when one file is saved again before its last save ended (#4255)", () =
     expect(reopened.document.getSnapshot()).toMatchObject({ draft: null, diskChanged: false });
   });
 
+  it("with auto-save on, does not save the closed edit over an earlier text saved again", async () => {
+    const { closing, reopened, first, drafts, disk } = await reopenedDuringSave(true);
+    reopened.document.change("first");
+    const saving = reopened.document.save();
+    await settle();
+    first.land();
+    await Promise.all([closing, saving]);
+    await settle();
+    expect(disk.content).toBe("first");
+    expect(drafts.size).toBe(0);
+    expect(reopened.document.getSnapshot()).toMatchObject({ draft: null, diskChanged: false });
+  });
+
+  it("with auto-save on, does not save the closed edit after it was discarded", async () => {
+    const { closing, reopened, first, drafts, disk } = await reopenedDuringSave(true);
+    reopened.document.revert();
+    await settle();
+    first.land();
+    await closing;
+    await settle();
+    expect(disk.content).toBe("first");
+    expect(drafts.size).toBe(0);
+  });
+
+  it("with auto-save on, still saves the closed edit when nobody changed it since", async () => {
+    const { closing, first, drafts, disk } = await reopenedDuringSave(true);
+    first.land();
+    await closing;
+    await settle();
+    expect(disk.content).toBe("last");
+    expect(drafts.size).toBe(0);
+  });
+
+  it("shows the older save's text when the edit it belongs to was discarded", async () => {
+    const { reopened, first, disk } = await reopenedDuringSave();
+    reopened.document.revert();
+    reopened.document.change("disk and more");
+    const saving = reopened.document.save();
+    await settle();
+    first.land();
+    await saving;
+    expect(disk.content).toBe("first");
+    expect(reopened.document.getSnapshot()).toMatchObject({ draft: "disk and more", diskChanged: true, file: { content: "first" } });
+  });
+
+  it("does not take the older save for a change from outside when it ended before the next began", async () => {
+    const { reopened, first, disk } = await reopenedDuringSave();
+    first.land();
+    await settle();
+    reopened.document.change("last and more");
+    await reopened.document.save();
+    expect(disk.content).toBe("last and more");
+    expect(reopened.document.getSnapshot()).toMatchObject({ draft: null, diskChanged: false });
+  });
+
   it("holds up the saves of that file only", async () => {
     const { reopened, first } = await reopenedDuringSave();
     const saving = reopened.document.save();
