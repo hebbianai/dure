@@ -373,7 +373,12 @@ mod tests {
         let moved = account_switch("claude", selection(None, None));
         let mut stopped_at_ms = 4;
         let flag = async |intent: &AgentRuntimeTransitionIntentV1, stopped_at_ms: i64| {
-            let mut transition = AgentRuntimeTransitionRecordV1::admitted(intent.clone()).unwrap();
+            let mut transition = AgentRuntimeTransitionRecordV1::admitted(account_switch(
+                "claude",
+                selection(None, None),
+            ))
+            .unwrap();
+            transition.intent = intent.clone();
             transition.updated_at_ms = stopped_at_ms;
             let mut arguments = ["--settings", "{}", "--resume", CONVERSATION].map(str::to_owned);
             start_unwritten_conversation(&transition, Some(home.path().into()), &mut arguments)
