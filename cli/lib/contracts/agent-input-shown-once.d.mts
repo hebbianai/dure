@@ -25,5 +25,5 @@ export function showInputOnce<Row extends InputShownOnceRow>(
 ): InputShownOnce<Row>;
 
 /** The rows of `rows` that `showInputOnce` leaves out for a reader that shows
- * no queue: a copy that still waits counts for nothing there. */
+ * no queue: a copy counts there once its own row is among `rows`. */
 export function inputTakenAgain<Row extends InputShownOnceRow>(rows: readonly Row[]): ReadonlySet<Row>;
