@@ -6,7 +6,6 @@ use dure_hub_protocol::secret::{
     Action, Header, Lifetime, Outgoing, Preview, ReadError, Refusal, Reply, Source, Submission,
     read_reply,
 };
-use std::time::Duration;
 use tokio::sync::Barrier;
 
 async fn paired() -> (TempDir, Arc<ServiceState>, Phone, String) {
