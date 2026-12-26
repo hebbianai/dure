@@ -1,11 +1,5 @@
-import type { HmuxAgentRuntimeState } from "@/lib/ipc";
 import { nonEmptyString } from "@/lib/payloadGuards";
-import { isAuthoritativeIdleRuntimeState } from "@/lib/sessions/credentials/deferredCredentialSwitch";
-import type {
-	Agent,
-	NativeAgentViewV1,
-	PendingChatHandoverV1,
-} from "@/types";
+import type { NativeAgentViewV1, PendingChatHandoverV1 } from "@/types";
 
 export type { NativeAgentViewV1, PendingChatHandoverV1 } from "@/types";
 
@@ -20,18 +14,21 @@ export interface NativeAgentViewPort {
 	cancelChat(): Promise<void>;
 }
 
+/** The move into Chat as the View control shows it while it waits for the
+ * agent's rest. One with a `cause` ended without applying. */
+export interface WaitingChatMove {
+	readonly cause?: string;
+}
+
 export function normalizeNativeAgentView(
 	value: unknown,
 ): NativeAgentViewV1 | undefined {
 	return value === "terminal" || value === "conversation" ? value : undefined;
 }
 
-export type PendingChatHandoverDecision =
-	| { kind: "done" }
-	| { kind: "failed" }
-	| { kind: "waiting" }
-	| { kind: "ready" };
-
+/** A move into Chat this app kept itself before its backend did (#3902). It
+ * is read only to hand it to the agent's backend once, at the first start
+ * after the update. */
 export function normalizePendingChatHandover(
 	value: unknown,
 ): PendingChatHandoverV1 | undefined {
@@ -63,71 +60,4 @@ export function normalizePendingChatHandover(
 		baselineRuntimeRevision: intent.baselineRuntimeRevision ?? null,
 		...(intent.lastError === undefined ? {} : { lastError: intent.lastError }),
 	};
-}
-
-export function createPendingChatHandover(
-	agent: Pick<Agent, "sessionId">,
-	runtime: HmuxAgentRuntimeState | undefined,
-	requestId: string,
-	requestedAtMs: number,
-): PendingChatHandoverV1 {
-	return {
-		schemaVersion: 1,
-		requestId,
-		requestedAtMs,
-		baselineSessionId: agent.sessionId,
-		baselineTerminalEpoch: runtime?.terminalEpoch ?? null,
-		baselineRuntimeRevision: runtime?.revision ?? null,
-	};
-}
-
-/** A busy refusal moves the baseline to the observation it was refused at, so
- * the same snapshot cannot cause a retry loop. */
-export function rebaselinePendingChatHandover(
-	intent: PendingChatHandoverV1,
-	agent: Pick<Agent, "sessionId">,
-	runtime: HmuxAgentRuntimeState | undefined,
-): PendingChatHandoverV1 {
-	const { lastError: _lastError, ...pending } = intent;
-	return {
-		...pending,
-		baselineSessionId: agent.sessionId,
-		baselineTerminalEpoch: runtime?.terminalEpoch ?? null,
-		baselineRuntimeRevision: runtime?.revision ?? null,
-	};
-}
-
-function sameObservation(
-	intent: PendingChatHandoverV1,
-	agent: Pick<Agent, "sessionId">,
-	runtime: HmuxAgentRuntimeState,
-): boolean {
-	return (
-		agent.sessionId === intent.baselineSessionId &&
-		runtime.terminalEpoch === intent.baselineTerminalEpoch &&
-		runtime.revision === intent.baselineRuntimeRevision
-	);
-}
-
-/** Selects the next attempt. A preserving transition never discards work, so
- * the cost of a too-early attempt is one more busy refusal and rebaseline. */
-export function evaluatePendingChatHandover(
-	intent: PendingChatHandoverV1,
-	agent: Agent | undefined,
-	runtime: HmuxAgentRuntimeState | undefined,
-): PendingChatHandoverDecision {
-	if (!agent || agent.interactionProfile?.kind === "structured_protocol") {
-		return { kind: "done" };
-	}
-	if (intent.lastError !== undefined) return { kind: "failed" };
-	// A queued account switch owns the next idle boundary; Chat follows it.
-	if (agent.pendingCredentialSwitch) return { kind: "waiting" };
-	// Runtime projection arrives after durable store hydration on reload.
-	if (!runtime || sameObservation(intent, agent, runtime)) {
-		return { kind: "waiting" };
-	}
-	if (runtime.lifecycle === "exited") return { kind: "ready" };
-	return isAuthoritativeIdleRuntimeState(runtime)
-		? { kind: "ready" }
-		: { kind: "waiting" };
 }

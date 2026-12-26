@@ -57,7 +57,8 @@ export interface AgentRuntimeLaunchSelectionView {
 		selection: DureAgentRuntimeLaunchSelectionV1;
 		error?: string;
 	};
-	cancelPending?(): boolean;
+	/** Takes the model and effort out of the change that waits. */
+	cancelPending?(): Promise<boolean>;
 	applyPendingNow?(): Promise<void>;
 	/** `inPlace`: the change is one the running runtime takes from its next
 	 * turn, so nothing shows it restarting. The backend decides. */

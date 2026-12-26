@@ -18,7 +18,10 @@ import {
 	agentRuntimeLaunchRejected,
 } from "@/lib/agents/agentRuntimeLaunchSelection";
 import {
-	cancelPendingLaunchSelectionChange,
+	applyWaitingChangeNow,
+	removeFromWaitingChange,
+} from "@/lib/agents/agentRuntimeAtRestActions";
+import {
 	pendingLaunchSelectionChange,
 	requestAgentLaunchSelectionChange,
 } from "@/lib/agents/agentRuntimeLaunchSelectionChange";
@@ -32,7 +35,6 @@ import {
 } from "@/lib/agents/agentRuntimeTransitionAction";
 import type { DureAgentRuntimeSourceStopPolicyV1 } from "@/lib/ipc/dureAgentRuntime";
 import { sameDureBackendRouteAuthority } from "@/lib/ipc/dureBackendRoute";
-import { applyDeferredCredentialSwitchNow } from "@/lib/sessions/credentials/deferredCredentialSwitchRuntime";
 import { managedConversationId } from "@/lib/sessions/managed/managedConversationIdentity";
 import { useStore } from "@/store";
 import type { Agent, Provider } from "@/types";
@@ -230,7 +232,6 @@ export function useAgentPanelState(agentId: string, panelId: string) {
 			return requestAgentLaunchSelectionChange(
 				{
 					agentId,
-					panelId,
 					update,
 					expected,
 					isCurrent: isCurrentAction,
@@ -281,18 +282,17 @@ export function useAgentPanelState(agentId: string, panelId: string) {
 			}),
 		[],
 	);
-	const pendingLaunch = pendingLaunchSelectionChange(agent);
+	const pendingLaunch = pendingLaunchSelectionChange(agent, {
+		model: launchState.model,
+		effort: launchState.effort,
+		permissionMode: launchState.permissionMode,
+	});
 	const launchSelection: AgentRuntimeLaunchSelectionView = {
 		...(pendingLaunch
 			? {
 					pending: pendingLaunch,
-					cancelPending: () =>
-						cancelPendingLaunchSelectionChange(
-							agentId,
-							pendingLaunch.requestId,
-						),
-					applyPendingNow: () =>
-						applyDeferredCredentialSwitchNow(agentId, pendingLaunch.requestId),
+					cancelPending: () => removeFromWaitingChange({ agentId }, "settings"),
+					applyPendingNow: () => applyWaitingChangeNow({ agentId }),
 				}
 			: {}),
 		ownerKey: agent ? agentRuntimePaneActionOwnerKey(agent) : undefined,

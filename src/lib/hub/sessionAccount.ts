@@ -31,8 +31,8 @@ import { agentSshHostId } from "@/lib/agents/agentHostReferences";
 import {
 	agentCredentialReferenceId,
 	loginPlainName,
-	pendingAccountSwitch,
 } from "@/lib/agents/agentLaunchCredential";
+import { pendingAccountSwitch } from "@/lib/agents/agentRuntimeAtRest";
 import {
 	supportsAccounts,
 	supportsStructuredChat,
@@ -64,6 +64,7 @@ type AccountAgent = Pick<
 	| "executionProfile"
 	| "credentialId"
 	| "accountId"
+	| "atRest"
 	| "pendingCredentialSwitch"
 >;
 

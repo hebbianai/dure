@@ -9,6 +9,7 @@ import {
 	agentRuntimeFailureCheck,
 } from "@/lib/agents/agentRuntimeRepair";
 import { agentDisplayName } from "@/lib/agents/agentDisplayName";
+import { agentWaitingChange } from "@/lib/agents/agentRuntimeAtRest";
 import type { HmuxStateInput } from "@/lib/agents/agentStateModel";
 import {
 	hmuxManagedGeneration,
@@ -394,13 +395,18 @@ function waiting(reason: AgentUpdateWaitReason): AgentUpdateRowState {
 /** A change the person queued for when `agent` rests, which the update
  * waits for; null when there is none. */
 export function queuedChange(
-	agent:
-		| Pick<Agent, "pendingCredentialSwitch" | "pendingChatHandover">
-		| undefined,
+	agent: Pick<Agent, "atRest" | "pendingCredentialSwitch"> | undefined,
 ): AgentUpdateRowState | null {
-	if (agent?.pendingCredentialSwitch) return waiting("account_switch_pending");
-	if (agent?.pendingChatHandover) return waiting("chat_move_pending");
-	return null;
+	const change = agentWaitingChange(agent);
+	// One its backend ended without applying no longer waits.
+	if (!change || (change.owner === "backend" && change.cause !== undefined)) {
+		return null;
+	}
+	return waiting(
+		change.account || change.model || change.effort
+			? "account_switch_pending"
+			: "chat_move_pending",
+	);
 }
 
 /** What a row says before the backend has answered for it: a change queued
@@ -415,7 +421,7 @@ export function restingState(
 		  > &
 				Pick<HmuxAgentRuntimeState, "scheduledOnly">)
 		| undefined,
-	agent?: Pick<Agent, "pendingCredentialSwitch" | "pendingChatHandover">,
+	agent?: Pick<Agent, "atRest" | "pendingCredentialSwitch">,
 ): AgentUpdateRowState {
 	const queued = queuedChange(agent);
 	if (queued) return queued;

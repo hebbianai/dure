@@ -25,7 +25,9 @@ import {
 } from "@/lib/agents/agentProjectMovePort";
 import type { AgentProjectMovePort } from "@/lib/agents/agentProjectMoveTypes";
 import { agentRuntimePresentationOwnerKey } from "@/lib/agents/agentRuntimePresentationOwner";
+import { agentWaitingChange } from "@/lib/agents/agentRuntimeAtRest";
 import type { NativeAgentViewPort } from "@/lib/agents/chatHandover";
+import { waitingChatMove } from "@/lib/agents/chatHandoverRuntime";
 import { nativeConversationViewAvailability } from "@/lib/agents/nativeConversationView";
 import { supportsStructuredChat } from "@/lib/agents/providers";
 import { t } from "@/lib/i18n";
@@ -96,6 +98,7 @@ function NativeAgentToolbarControls({
 	runtime: NativeAgentToolbarRuntime;
 }) {
 	const runtimeOwnerKey = agentRuntimePresentationOwnerKey(agent);
+	const waitingChat = waitingChatMove(agent);
 	const { project, agentRuntimeState } = useNativeAgentToolbarState(agent);
 	const toolbarControls = useAgentToolbarControls();
 	const windowActionsPresentation = useAgentToolbarGroupPresentation(
@@ -154,7 +157,7 @@ function NativeAgentToolbarControls({
 					)}
 				{(structuredRuntimeActionsAvailable || conversationView.offered) &&
 					toolbarControls.visible("view-switch", {
-						mustShow: !!agent.pendingChatHandover,
+						mustShow: waitingChat !== undefined,
 					}) &&
 					toolbarControls.slot(
 						"view-switch",
@@ -162,7 +165,7 @@ function NativeAgentToolbarControls({
 							key={`runtime-profile:${runtimeOwnerKey}`}
 							agentId={agent.id}
 							view={presentedView}
-							pending={agent.pendingChatHandover}
+							pending={waitingChat}
 							conversationOffered={conversationView.offered}
 							conversationAvailable={conversationView.available}
 							chatAvailable={structuredRuntimeActionsAvailable}
@@ -172,7 +175,7 @@ function NativeAgentToolbarControls({
 								(transitioning ? t("common.loading") : undefined)
 							}
 							chatDisabledTitle={
-								agent.pendingCredentialSwitch
+								agentWaitingChange(agent)?.owner === "app"
 									? t("agents.runtime.finishCredentialSwitchFirst")
 									: undefined
 							}

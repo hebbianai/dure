@@ -36,7 +36,7 @@ import {
 import type {
 	NativeAgentViewPort,
 	NativeAgentViewV1,
-	PendingChatHandoverV1,
+	WaitingChatMove,
 } from "@/lib/agents/chatHandover";
 import { useChatHandoverInFlight } from "@/lib/agents/chatHandoverRuntime";
 import { t } from "@/lib/i18n";
@@ -81,7 +81,9 @@ export function AgentViewControl({
 	agentId: string;
 	/** The observer view currently presented. */
 	view: NativeAgentViewV1;
-	pending?: PendingChatHandoverV1;
+	/** The move into Chat that waits for the agent's rest, or the one that
+	 * ended without applying. */
+	pending?: WaitingChatMove;
 	conversationOffered: boolean;
 	conversationAvailable: boolean;
 	chatAvailable: boolean;
@@ -119,7 +121,7 @@ export function AgentViewControl({
 
 	const choose = (next: ViewChoice) => {
 		if (next === "chat") {
-			if (pending && pending.lastError === undefined) return;
+			if (pending && pending.cause === undefined) return;
 			run(() => port.requestChat());
 			return;
 		}
@@ -137,7 +139,7 @@ export function AgentViewControl({
 		view === "conversation"
 			? t("agents.nativeChat.conversation")
 			: t("common.terminal");
-	const pendingFailed = pending?.lastError !== undefined;
+	const pendingFailed = pending?.cause !== undefined;
 	const status = switching
 		? undefined
 		: pending
@@ -150,7 +152,7 @@ export function AgentViewControl({
 		: pending
 			? pendingFailed
 				? t("agents.runtime.scheduledSwitchFailed", {
-						error: pending.lastError ?? "",
+						error: pending.cause ?? "",
 					})
 				: t("agents.runtime.chatWhenIdleTitle")
 			: failure

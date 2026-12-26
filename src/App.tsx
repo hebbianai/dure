@@ -35,7 +35,7 @@ import { followQuickDispatchIntents } from "@/lib/agents/quickDispatch/quickDisp
 import { resumeInterruptedSpawnSagas } from "@/lib/sessions/launch/spawnResume";
 import { resumeInterruptedDelegateOnceIntents } from "@/lib/workflows/delegateOnceRuntime";
 import { installDeferredCredentialSwitchWatch } from "@/lib/sessions/credentials/deferredCredentialSwitchRuntime";
-import { installChatHandoverWatch } from "@/lib/agents/chatHandoverRuntime";
+import { installSavedChangeHandOver } from "@/lib/agents/agentRuntimeAtRestHandOver";
 import { installDesktopVisibilityLeasePublisher } from "@/lib/workspace/desktop/desktopVisibilityLeaseRuntime";
 import { replayDesktopCloseIntents } from "@/lib/workspace/desktop/desktopCloseIntent";
 import { replayPaneCloseIntents } from "@/lib/workspace/pane/paneCloseIntent";
@@ -349,11 +349,11 @@ export default function App() {
     if (!isMainWindow()) return;
     return installDeferredCredentialSwitchWatch();
   }, []);
-  // A Terminal → Chat move requested while the agent worked runs at its next
-  // idle turn boundary, from the same main-window owner as credential intents.
+  // A change this app saved for a backend-run agent before its backend kept
+  // such changes is handed to that backend once (#3902).
   useEffect(() => {
     if (!isMainWindow()) return;
-    return installChatHandoverWatch();
+    return installSavedChangeHandOver();
   }, []);
   // Local Agents whose Host is gone (after a reboot) are restored in the
   // visible Spaces from the one main window; the rest wait for Restore all.

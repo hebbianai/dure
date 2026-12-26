@@ -13,6 +13,7 @@ import { agentProjectMoveWaits, offersAgentProjectMove } from "@/lib/agents/agen
 import { readAgentProjectMoveRefusal } from "@/lib/agents/agentProjectMoveRefusalRead";
 import { agentRuntimePresentationOwnerKey } from "@/lib/agents/agentRuntimePresentationOwner";
 import { t } from "@/lib/i18n";
+import { agentChangeWaits } from "@/lib/agents/agentRuntimeAtRest";
 import type { Agent } from "@/types";
 
 /** The entries the title menu shares with the toolbar of the agent's pane
@@ -35,7 +36,7 @@ export function WorkTitleAgentItems({ agent, history }: { agent: Agent; history:
 				<AgentProjectMoveItem
 					agentId={agent.id}
 					disabled={agentProjectMoveWaits(agent)}
-					disabledTitle={agent.pendingCredentialSwitch ? t("agents.runtime.finishCredentialSwitchFirst") : undefined}
+					disabledTitle={agentChangeWaits(agent) ? t("agents.runtime.finishCredentialSwitchFirst") : undefined}
 					readRefusal={() => readAgentProjectMoveRefusal(agent, project)}
 				/>
 			)}

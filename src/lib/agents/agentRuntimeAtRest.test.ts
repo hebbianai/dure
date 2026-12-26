@@ -6,6 +6,7 @@ import {
 	agentWaitingChange,
 	launchSelectionWith,
 	sameAgentRuntimeAtRest,
+	waitingChangeAsks,
 	waitingChangeRequest,
 } from "./agentRuntimeAtRest";
 
@@ -99,15 +100,14 @@ describe("one request for everything that is to wait (#3902)", () => {
 		expect(request).toEqual({
 			targetInteractionProfile: "preserve",
 			account: { id: "work" },
-			accountWaited: false,
 		});
+		expect(waitingChangeAsks(request)).toBe(true);
 	});
 
 	it("sends a new pick with what already waits, and names the change it replaces", () => {
 		const request = waitingChangeRequest(waiting, { chat: true });
 		expect(request.targetInteractionProfile).toBe("structured_protocol");
 		expect(request.account).toEqual({ id: "work" });
-		expect(request.accountWaited).toBe(true);
 		expect(request.replaces).toBe("change-1");
 		expect(request.targetLaunchSelectionUpdate?.(source)).toEqual({
 			model: "sonnet",
@@ -130,7 +130,6 @@ describe("one request for everything that is to wait (#3902)", () => {
 	it("takes one part out by building the request without it", () => {
 		const request = waitingChangeRequest(waiting, { account: "drop" });
 		expect(request.account).toBeUndefined();
-		expect(request.accountWaited).toBe(false);
 		expect(request.targetLaunchSelectionUpdate?.(source).model).toBe("sonnet");
 		expect(request.replaces).toBe("change-1");
 	});
@@ -139,11 +138,13 @@ describe("one request for everything that is to wait (#3902)", () => {
 		const move = agentWaitingChange({
 			atRest: kept({ interactionProfile: "structured_protocol" }),
 		});
-		expect(waitingChangeRequest(move, { chat: "drop" })).toEqual({
+		const request = waitingChangeRequest(move, { chat: "drop" });
+		expect(request).toEqual({
 			targetInteractionProfile: "preserve",
-			accountWaited: false,
 			replaces: "change-1",
 		});
+		// It only removes the change it replaces.
+		expect(waitingChangeAsks(request)).toBe(false);
 	});
 
 	it("is the whole waiting change when nothing is edited, as Apply now sends it", () => {
@@ -171,10 +172,10 @@ describe("one request for everything that is to wait (#3902)", () => {
 			waitingChangeRequest(ended, { settings: (base) => ({ ...base, model: "haiku" }) }),
 		).toMatchObject({
 			targetInteractionProfile: "preserve",
-			accountWaited: false,
 			replaces: "change-1",
 		});
-		expect(waitingChangeRequest(ended, {}).account).toBeUndefined();
+		// Nothing of it is left to apply at once.
+		expect(waitingChangeAsks(waitingChangeRequest(ended))).toBe(false);
 	});
 
 	it("never names a change this app keeps itself: the backend holds none", () => {
@@ -186,7 +187,6 @@ describe("one request for everything that is to wait (#3902)", () => {
 		});
 		expect(waitingChangeRequest(own, { chat: true })).toEqual({
 			targetInteractionProfile: "structured_protocol",
-			accountWaited: false,
 		});
 	});
 });

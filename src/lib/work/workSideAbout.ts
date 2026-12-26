@@ -10,7 +10,6 @@ import {
 } from "@/lib/agents/agentBackendProfile";
 import { isSwitchUnderWay } from "@/lib/agents/accountSwitchFailure";
 import { agentManagerBackendProfileId } from "@/lib/agents/agentChangeWatch";
-import { agentSourcePanelId } from "@/lib/agents/agentCredentialPort";
 import { agentRuntimeLaunchFailure } from "@/lib/agents/agentRuntimeLaunchSelection";
 import {
 	pendingLaunchSelectionChange,
@@ -20,7 +19,6 @@ import {
 	type AgentRuntimeProjectionProjectV1,
 	agentRuntimeTransitionBackendProfileId,
 } from "@/lib/agents/agentRuntimeProfileSwitch";
-import { resolveTargetAgent } from "@/lib/agents/agentRuntimeTransitionTarget";
 import {
 	catalogEffortOptions,
 	catalogModelMenu,
@@ -67,8 +65,11 @@ type AboutLaunchSelection = Pick<
  * About shows it: the one the pane's pills show. A change its backend already
  * admitted is under way rather than kept: the account row says what that one
  * waits on. */
-export function aboutKeptChange(agent: Pick<Agent, "pendingCredentialSwitch">) {
-	const pending = pendingLaunchSelectionChange(agent);
+export function aboutKeptChange(
+	agent: Pick<Agent, "atRest" | "pendingCredentialSwitch"> | undefined,
+	current: DureAgentRuntimeLaunchSelectionV1,
+) {
+	const pending = pendingLaunchSelectionChange(agent, current);
 	return pending && !isSwitchUnderWay(pending.error) ? pending : undefined;
 }
 
@@ -383,11 +384,9 @@ export async function updateAgentLaunchSelection(
 	request: typeof requestAgentLaunchSelectionChange = requestAgentLaunchSelectionChange,
 ): Promise<{ readonly error?: string; readonly errorTitle?: string }> {
 	try {
-		const agent = resolveTargetAgent(agentId, options.backendProfileId);
 		await request({
 			agentId,
 			backendProfileId: options.backendProfileId,
-			panelId: agentSourcePanelId(agent),
 			...(options.expectedRouteAuthority
 				? { expectedRouteAuthority: options.expectedRouteAuthority }
 				: {}),

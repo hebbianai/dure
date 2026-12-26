@@ -13,7 +13,8 @@ import {
 	agentTargetBackendProfileId,
 } from "@/lib/agents/agentBackendProfile";
 import { agentManagerBackendProfileId } from "@/lib/agents/agentChangeWatch";
-import { cancelPendingLaunchSelectionChange } from "@/lib/agents/agentRuntimeLaunchSelectionChange";
+import { removeFromWaitingChange } from "@/lib/agents/agentRuntimeAtRestActions";
+import { agentRuntimeLaunchFailure } from "@/lib/agents/agentRuntimeLaunchSelection";
 import { agentRuntimeTransitionBackendProfileId } from "@/lib/agents/agentRuntimeProfileSwitch";
 import { agentProviderCatalogSource } from "@/lib/agents/providerModelCatalogSource";
 import { t } from "@/lib/i18n";
@@ -263,18 +264,18 @@ export function useWorkSideAboutLaunch(
 
 	const selection = storedSelection ?? inspected?.launchSelection;
 	// The store's entry, whatever copy of the agent this surface was given.
-	const pendingChange = useMemo(
+	const storedAgent = useMemo(
 		() =>
 			agents.find(
 				(each) =>
 					each.id === resolvedAgent.id &&
 					each.sessionId === resolvedAgent.sessionId,
-			)?.pendingCredentialSwitch,
+			),
 		[agents, resolvedAgent.id, resolvedAgent.sessionId],
 	);
 	const kept = useMemo(
-		() => aboutKeptChange({ pendingCredentialSwitch: pendingChange }),
-		[pendingChange],
+		() => (selection ? aboutKeptChange(storedAgent, selection) : undefined),
+		[storedAgent, selection],
 	);
 	const facts = useMemo(
 		() =>
@@ -372,8 +373,20 @@ export function useWorkSideAboutLaunch(
 	}, []);
 
 	const onCancelKept = useCallback(() => {
-		if (kept) cancelPendingLaunchSelectionChange(agent.id, kept.requestId);
-	}, [agent.id, kept]);
+		if (!kept) return;
+		void removeFromWaitingChange(
+			{
+				agentId: agent.id,
+				...(resolvedProfileId !== undefined && {
+					backendProfileId: resolvedProfileId,
+				}),
+			},
+			"settings",
+		).catch((error) => {
+			const failure = agentRuntimeLaunchFailure(error);
+			setFailure({ error: failure.message, errorTitle: failure.detail });
+		});
+	}, [agent.id, kept, resolvedProfileId]);
 
 	return {
 		facts,

@@ -8,12 +8,32 @@
 import type { AgentRuntimeLaunchSelectionUpdateV1 } from "@/lib/agents/agentRuntimeLaunchSelection";
 import type { DureAgentRuntimeLaunchSelectionV1 } from "@/lib/agents/agentRuntimeLaunchSelectionTypes";
 import type { AgentRuntimeAtRestV1 } from "@/lib/agents/agentRuntimeAtRestTypes";
+import {
+	backendProfileDeclares,
+	listDureBackendProfilesIfAny,
+} from "@/lib/ipc/dureBackendProfiles";
+import { savedForBackend } from "@/lib/sessions/credentials/deferredCredentialSwitch";
 import type { Agent } from "@/types";
 import { parseAgentRuntimeAtRest } from "../../../cli/lib/contracts/agent-runtime.mjs";
 
 /** What a backend lists when it keeps a change for the agent's rest instead
  * of refusing it while the agent is busy. */
 export const AT_REST_CAPABILITY = "agent_runtime.transition.at_rest.v1";
+
+/** Whether `profileId`'s backend keeps a change for an agent's rest, as this
+ * computer pinned that backend. One that can't be told keeps none: it gets
+ * the request it gets today, and its busy answer is shown as busy. */
+export async function backendWaitsForRest(
+	profileId: string | undefined,
+	list: typeof listDureBackendProfilesIfAny = listDureBackendProfilesIfAny,
+): Promise<boolean> {
+	if (profileId === undefined) return false;
+	try {
+		return backendProfileDeclares(profileId, await list(), AT_REST_CAPABILITY);
+	} catch {
+		return false;
+	}
+}
 
 /** A saved `atRest`, or none for anything this build can't read. */
 export const normalizeAgentRuntimeAtRest: (
@@ -77,12 +97,35 @@ export function agentWaitingChange(
 		};
 	}
 	const intent = agent?.pendingCredentialSwitch;
-	if (!intent) return undefined;
+	// One saved for a backend before the update is on its way there.
+	if (!intent || savedForBackend(intent)) return undefined;
 	return {
 		id: intent.requestId,
 		owner: "app",
 		account: { id: intent.targetCredentialId },
 		...(intent.lastError !== undefined && { cause: intent.lastError }),
+	};
+}
+
+/** The account switch that waits for an agent's rest, as its account control
+ * and the phone draw it. One with `lastError` ended without applying. */
+export interface PendingAccountSwitch {
+	readonly requestId: string;
+	readonly targetCredentialId: string | null;
+	readonly lastError?: string;
+}
+
+/** A model, an effort or a move into Chat that keeps the account is not an
+ * account switch: their own controls show those. */
+export function pendingAccountSwitch(
+	agent: WaitingSource | undefined,
+): PendingAccountSwitch | undefined {
+	const change = agentWaitingChange(agent);
+	if (!change?.account) return undefined;
+	return {
+		requestId: change.id,
+		targetCredentialId: change.account.id,
+		...(change.cause !== undefined && { lastError: change.cause }),
 	};
 }
 
@@ -114,11 +157,10 @@ export interface AgentWaitingChangeEdit {
 
 export interface AgentWaitingChangeRequest {
 	readonly targetInteractionProfile: "preserve" | "structured_protocol";
-	/** Absent when the agent stays on the login it runs on. */
+	/** Absent when the agent stays on the login it runs on. An account that
+	 * already waited keeps what its person agreed to when they asked for it:
+	 * its backend holds that, and no client sends it again. */
 	readonly account?: ChosenValue;
-	/** The account is one that already waited, not a new pick: what the
-	 * person agreed to when they asked for it still holds. */
-	readonly accountWaited: boolean;
 	/** Absent when the agent keeps the model and effort it runs on. */
 	readonly targetLaunchSelectionUpdate?: AgentRuntimeLaunchSelectionUpdateV1;
 	/** The waiting change this request was built on, which it replaces. */
@@ -148,7 +190,6 @@ export function waitingChangeRequest(
 	return {
 		targetInteractionProfile: chat ? "structured_protocol" : "preserve",
 		...(account && { account }),
-		accountWaited: account !== undefined && edit.account === undefined,
 		...((waitingSettings || update) && {
 			targetLaunchSelectionUpdate: (source) => {
 				const base = launchSelectionWith(waitingSettings, source);
@@ -157,4 +198,14 @@ export function waitingChangeRequest(
 		}),
 		...(kept && { replaces: kept.id }),
 	};
+}
+
+/** Whether `request` asks for anything: one that asks for nothing only
+ * removes the change it replaces. */
+export function waitingChangeAsks(request: AgentWaitingChangeRequest): boolean {
+	return (
+		request.account !== undefined ||
+		request.targetLaunchSelectionUpdate !== undefined ||
+		request.targetInteractionProfile === "structured_protocol"
+	);
 }

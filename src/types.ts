@@ -188,11 +188,10 @@ export interface Project {
  * of the terminal: it is the backend-owned runtime the Agent moves into. */
 export type NativeAgentViewV1 = "terminal" | "conversation";
 
-/** A native Terminal Agent's request to move into Chat at its next idle turn
- * boundary. The backend remains the only authority on idleness: a preserving
- * transition is refused while the source works, so this only records when the
- * next attempt may run. The baseline is the last runtime observation that was
- * seen busy (or refused the move); only a later idle observation retries. */
+/** A move into Chat this app kept for a busy Terminal Agent, before the
+ * Agent's backend kept it (#3902). Nothing writes one any more: a saved one
+ * is handed to the backend once and deleted (`agentRuntimeAtRestHandOver`).
+ * It goes in 0.3.72. */
 export interface PendingChatHandoverV1 {
   schemaVersion: 1;
   requestId: string;
@@ -219,12 +218,12 @@ export interface DeferredCredentialSwitchIntentV1 {
   sourceCredentialId: string | null;
   sourceCreateIdempotencyKey: string | null;
   sourceCredentialGeneration: number | null;
-  /** Backend selection to preserve when completing a revisioned account action. */
+  /** Only on an intent this app saved for a backend-run agent before its
+   * backend kept such changes (#3902), with the two fields below. Nothing
+   * writes them any more: that intent is handed to the backend once and
+   * deleted (`agentRuntimeAtRestHandOver`). They go in 0.3.72. */
   sourceSelectionRevision?: number;
-  /** Settings and account edits share the same durable replacement boundary. */
   targetLaunchSelection?: DureAgentRuntimeLaunchSelectionV1;
-  /** The person agreed that the accounts share their conversations when they
-   * asked for this switch. */
   shareConversations?: true;
   sourceTerminalEpoch: string;
   baselineRuntimeRevision: string;
@@ -341,9 +340,10 @@ export interface Agent {
    * that ended without applying, as last read from its runtime projection
    * (#3902). The backend owns it: only the runtime projector writes this. */
   atRest?: AgentRuntimeAtRestV1;
-  /** Managed-only credential replacement deferred to a Host-proven turn end. */
+  /** The account switch this app runs itself for a terminal agent with no
+   * backend switch, deferred to a Host-proven turn end. */
   pendingCredentialSwitch?: DeferredCredentialSwitchIntentV1;
-  /** Terminal → Chat move waiting for the next idle turn boundary. */
+  /** Saved before #3902 only; goes in 0.3.72 (`PendingChatHandoverV1`). */
   pendingChatHandover?: PendingChatHandoverV1;
   /** Last observer view chosen in this Agent's Terminal pane. */
   nativeView?: NativeAgentViewV1;
