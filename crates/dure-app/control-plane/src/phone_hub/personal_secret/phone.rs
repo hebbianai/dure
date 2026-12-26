@@ -325,19 +325,10 @@ pub(in crate::phone_hub) fn serve(
     let holder = secrets(state);
     // Stop waiting at the same deadline across both stages. Before a
     // write starts it is still possible to give a definite refusal.
-    let remaining = || {
-        let time = phone.remaining();
-        #[cfg(test)]
-        let time = holder
-            .test()
-            .phone_limit
-            .map_or(time, |limit| time.min(limit));
-        time
-    };
     let resolve = |conversation, agent_id| {
         phones
             .wait(
-                remaining(),
+                phone.remaining(),
                 Recipient::resolve(state, workspace, conversation, agent_id),
             )
             .ok_or(Refusal::TargetUnavailable)?
@@ -351,13 +342,13 @@ pub(in crate::phone_hub) fn serve(
         } => {
             let recipient = resolve(conversation, agent_id)?;
             let preview = phones
-                .wait(remaining(), recipient.inspect(holder, seq, until))
+                .wait(phone.remaining(), recipient.inspect(holder, seq, until))
                 .ok_or(Refusal::TargetUnavailable)??;
             phone.at_write(|_| preview)?
         }
         protocol::Request::Notice | protocol::Request::Told { .. } => {
             let reply = phones
-                .wait(remaining(), async {
+                .wait(phone.remaining(), async {
                     let (opened, _) = kept_workspace(state, workspace).await?;
                     if let protocol::Request::Told { conversation, seq } = request {
                         let conversation =
@@ -390,7 +381,10 @@ pub(in crate::phone_hub) fn serve(
         protocol::Request::Give(submission, value) => {
             let recipient = resolve(submission.conversation.clone(), submission.agent_id.clone())?;
             phones
-                .wait(remaining(), recipient.give(state, phone, submission, value))
+                .wait(
+                    phone.remaining(),
+                    recipient.give(state, phone, submission, value),
+                )
                 .ok_or(Failure::Unconfirmed)??
         }
         protocol::Request::TakeBack { conversation, seq } => {
@@ -401,7 +395,7 @@ pub(in crate::phone_hub) fn serve(
                 },
                 Some(receipt) => {
                     phones
-                        .wait(remaining(), receipt.saved())
+                        .wait(phone.remaining(), receipt.saved())
                         .and_then(Result::ok)
                         .ok_or(Failure::Unconfirmed)?;
                     Reply::TakenBack {}

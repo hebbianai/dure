@@ -35,6 +35,7 @@ import {
   supportsAccounts,
   supportsStructuredChat,
 } from "@/lib/agents/providers";
+import { noteProviderSignedIn } from "@/lib/agents/providerSignIn";
 import { openCommandTerminalOn } from "@/lib/workspace/dock/openCommandTerminal";
 import { isRemoteCredentialUnavailable } from "@/lib/agents/remoteAccountOverlay";
 import {
@@ -360,6 +361,7 @@ export function NativeAgentPanel({
                     title: t("agents.chat.recovery.signIn"),
                     command: providerLoginCmd(agent.provider, currentAccount),
                     closeOnSuccess: true,
+                    onExit: ({ exitCode }) => exitCode === 0 && noteProviderSignedIn(agent.provider, currentAccount),
                   }),
               }),
           switchAccount: () => setAccountMenuOpen(true),

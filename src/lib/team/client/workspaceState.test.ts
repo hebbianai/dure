@@ -178,6 +178,24 @@ describe("a message the host says was removed", () => {
 });
 
 describe("applyWatched", () => {
+	it("keeps reports excluded by the host when a personal notice arrives before opening", () => {
+		const personal = emptyWorkspace({ id: "o", name: "Work", personal: true, principal: "mina" });
+		const conversation = { id: "c", kind: "dm", visibility: "private", lastSeq: 2 } as const;
+		const listed = withAnswer(
+			personal,
+			{ answer: "conversations", items: [{ conversation, lastReadSeq: 1, unread: 0, mentions: 0 }] },
+			{ read: "conversations", replace: true },
+		);
+		const next = applyWatched(listed, watched([{ event: "posted", message: message(3) }]));
+		expect(next.listed.get("c")).toMatchObject({ lastReadSeq: 1, unread: 1 });
+		const replay = applyWatched(next, watched([{ event: "conversation", conversation }]));
+		expect(replay.listed.get("c")).toMatchObject({ lastReadSeq: 1, unread: 1 });
+		const opened = withReadMark(replay, "c", 3);
+		expect(opened.listed.get("c")).toMatchObject({ lastReadSeq: 3, unread: 0 });
+		const own = applyWatched(opened, watched([{ event: "posted", message: message(4, { author: "mina" }) }]));
+		expect(own.listed.get("c")).toMatchObject({ lastReadSeq: 4, unread: 0 });
+	});
+
 	it("joins a posted message to the newest window and counts it unread and mentioned", () => {
 		const state = applyWatched(workspace(), watched([{ event: "posted", message: message(3, { mentions: ["mina"] }) }]));
 		expect(seqs(state)).toEqual([1, 2, 3]);
