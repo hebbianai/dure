@@ -4,10 +4,16 @@
 use super::child_result_delivery_tests::{report_child, spawn_linked_child};
 use super::runtime_transition_deferred_tests::hibernated_native;
 use super::runtime_transition_hmux_tests::native_account_recovery_tests::record_full_window_for;
+use super::team_personal_files_tests::direct_with;
+use super::team_personal_tests::{command, latest, post, query, watch};
 use super::*;
 use crate::agent_inbox::{AgentInbox, Hearing, InboxMessage, InboxMessageIds};
 use crate::child_result_delivery::ChildParent;
+use crate::phone_hub::personal_ops::opened_at_home;
+use crate::phone_hub::personal_route::{Route, Runtimes, pass};
 use dure_app::{AgentRecoveryStore, ProviderRecoveryStore};
+use dure_team::conversation::DeliveryState;
+use dure_team::host::Command;
 
 /// What the fixture Host reports of the agent's Session, with the provider's
 /// conversation, which the Host knows once the provider reported it.
@@ -157,19 +163,20 @@ async fn a_terminal_without_an_inbox_is_given_the_message_as_typed_text_once() {
     ));
 }
 
-/// The Host sees the first typed message but holds back its receipt.
+/// The Host sees the requests but holds back the first few receipts.
 struct HeldReceipt {
     prompts: FakePromptDeliverer,
+    held: usize,
     release: Arc<Notify>,
 }
 
 impl WorkflowPromptDeliverer for HeldReceipt {
     fn deliver(&self, request: WorkflowPromptDeliveryRequestV1) -> WorkflowPromptDeliveryFutureV1 {
         let receipt = self.prompts.deliver(request);
-        let first = self.prompts.requests().len() == 1;
+        let held = self.prompts.requests().len() <= self.held;
         let release = Arc::clone(&self.release);
         Box::pin(async move {
-            if first {
+            if held {
                 release.notified().await;
             }
             receipt.await
@@ -177,35 +184,24 @@ impl WorkflowPromptDeliverer for HeldReceipt {
     }
 }
 
-enum Handover {
-    FirstDelivery,
-    TurnEnd,
-    LateReceipt,
-    Replacement,
-    Crash,
-    NoConfirmation,
-    Refused,
-}
-
-async fn handover_while_typing(when: Handover) {
-    use super::team_personal_files_tests::direct_with;
-    use super::team_personal_tests::{command, latest, post, query, switch};
-    use crate::phone_hub::personal_ops::opened_at_home;
-    use crate::phone_hub::personal_route::{Route, Runtimes, pass};
-    use dure_team::conversation::DeliveryState;
-    use dure_team::id::HomeId;
+async fn terminal(
+    outcomes: Vec<DeliveryOutcome>,
+    held: usize,
+) -> (
+    TempDir,
+    TempDir,
+    Arc<ServiceState>,
+    AgentIdV1,
+    FakePromptDeliverer,
+    Arc<Notify>,
+) {
+    use super::team_personal_tests::switch;
     use std::sync::Weak;
 
-    let mut outcomes = vec![DeliveryOutcome::Succeed; 3];
-    let refused = matches!(when, Handover::Refused);
-    if refused {
-        outcomes[0] = DeliveryOutcome::Fail("hmux_input_draft_pending", false);
-    } else if matches!(when, Handover::NoConfirmation) {
-        outcomes[0] = DeliveryOutcome::Fail("hmux_prompt_timeout", true);
-    }
-    let (_root, mut state, _, prompts) =
+    let (root, mut state, _, prompts) =
         fixture_with_delivery(vec![LaunchOutcome::Succeed], outcomes).await;
-    let (child, _repository) = spawn_linked_child(&state).await;
+    let (child, repository) = spawn_linked_child(&state).await;
+    make_fixture_mutation_authority(&mut state);
     let agent = &child.plan.agent_id;
     let authority = state
         .store
@@ -217,13 +213,280 @@ async fn handover_while_typing(when: Handover) {
     let release = Arc::new(Notify::new());
     state.workflow_prompt_deliverer = Arc::new(HeldReceipt {
         prompts: prompts.clone(),
+        held,
         release: Arc::clone(&release),
     });
     let state = Arc::new(state);
     let hub = &state.phone_hub;
-    // Both messages must be on the same page when the route starts.
     hub.host(Weak::new()).await.unwrap();
     switch(&state, true).await;
+    (root, repository, state, agent.clone(), prompts, release)
+}
+
+async fn pass_once(state: &ServiceState) {
+    let opened = opened_at_home(state).await;
+    pass(state, &opened, &mut Route::default(), &Runtimes)
+        .await
+        .unwrap();
+}
+
+async fn check_views(
+    state: &Arc<ServiceState>,
+    dm: &dure_team::id::ResourceId,
+    cursor: &Value,
+    expected: Value,
+) {
+    use dure_hub_protocol::personal::{PersonalOutcome, PersonalQuery, PersonalRange};
+    use dure_phone_hub::personal::answer_query;
+
+    let page = query(state, None, &latest(dm)).await.unwrap();
+    let message = &page["answer"]["with"]["messages"][0];
+    assert_eq!(message["notDelivered"][0]["limit"], expected, "{page}");
+    let feed = watch(state, Some(cursor)).await;
+    for kind in ["posted", "edited"] {
+        let event = feed["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|event| event["event"] == kind && event["id"] == message["id"])
+            .unwrap();
+        assert_eq!(event["notDelivered"], message["notDelivered"], "{feed}");
+    }
+    let phones = crate::phone_hub::test_support::personal_phones(state).await;
+    let query = PersonalQuery::Timeline {
+        conversation: dm.as_str().to_owned(),
+        range: PersonalRange::Latest,
+        limit: 10,
+    };
+    let phone = tokio::task::spawn_blocking(move || answer_query(Ok(&phones), Ok(query)))
+        .await
+        .unwrap();
+    let PersonalOutcome::Result(read) = phone.outcome else {
+        panic!("no phone answer")
+    };
+    assert_eq!(read["answer"]["with"]["messages"][0], *message);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn typing_and_retrying_a_refusal_show_no_notice_on_pages_events_or_phones() {
+    let outcomes = vec![
+        DeliveryOutcome::Fail("hmux_input_draft_pending", false),
+        DeliveryOutcome::Succeed,
+    ];
+    let (_root, _repository, state, agent, prompts, release) = terminal(outcomes, 2).await;
+    let dm = direct_with(&state, agent.as_str()).await;
+    let cursor = watch(&state, None).await["cursor"].clone();
+    command(&state, None, &post(&dm, "first", "first"))
+        .await
+        .unwrap();
+    for attempt in 1..=2 {
+        let mut passing = std::pin::pin!(pass_once(&state));
+        tokio::select! {
+            _ = &mut passing => panic!("expected a pending receipt"),
+            result = eventually(async || prompts.requests().len() == attempt) => result.unwrap(),
+        }
+        if attempt == 1 {
+            edit(&state, &dm).await;
+        }
+        check_views(&state, &dm, &cursor, Value::Null).await;
+        // A query can read the attempt just before its receipt arrives.
+        let (opened, home) = crate::phone_hub::personal_ops::opened(&state, None)
+            .await
+            .unwrap();
+        let from = serde_json::from_value(cursor.clone()).unwrap();
+        let crate::team::Decided::Done(mut snapshot) = opened
+            .watch(&home, Some(from), 50, Duration::ZERO, 0)
+            .await
+            .unwrap()
+        else {
+            panic!("watch refused")
+        };
+        release.notify_one();
+        passing.await;
+        crate::phone_hub::personal_delivery::annotate(
+            &state,
+            &opened,
+            &mut snapshot,
+            Duration::from_secs(1),
+        )
+        .await;
+        for event in json!(snapshot)["with"]["events"].as_array().unwrap() {
+            assert!(event.get("notDelivered").is_none(), "{event}");
+        }
+    }
+    assert_eq!(prompts.requests().len(), 2);
+    check_views(&state, &dm, &cursor, Value::Null).await;
+}
+
+async fn edit(state: &ServiceState, dm: &dure_team::id::ResourceId) {
+    let edit = Command::Edit {
+        conversation: dm.clone(),
+        seq: 1,
+        body: "edited".into(),
+        signed: None,
+    };
+    let result = command(state, None, &edit).await.unwrap();
+    assert_eq!(result["reply"]["reply"], "done", "{result}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_clears_uncertainty_on_pages_events_and_phones() {
+    let outcomes = vec![DeliveryOutcome::Fail("hmux_prompt_timeout", true)];
+    let (_root, _repository, state, agent, _, release) = terminal(outcomes, 1).await;
+    let dm = direct_with(&state, agent.as_str()).await;
+    let cursor = watch(&state, None).await["cursor"].clone();
+    command(&state, None, &post(&dm, "first", "first"))
+        .await
+        .unwrap();
+    edit(&state, &dm).await;
+    release.notify_one();
+    pass_once(&state).await;
+    check_views(&state, &dm, &cursor, json!("delivery.unconfirmed")).await;
+    let reply = command(&state, Some(agent.as_str()), &post(&dm, "got it", "reply"))
+        .await
+        .unwrap();
+    assert_eq!(reply["reply"]["reply"], "posted", "{reply}");
+    check_views(&state, &dm, &cursor, Value::Null).await;
+}
+
+/// A later message in a turn can hold up settlement. The Host's answer
+/// for the first one already distinguishes a lost receipt from acceptance.
+#[tokio::test]
+async fn a_completed_attempt_can_be_uncertain_before_the_release_settles() {
+    use crate::phone_hub::personal_route::hand_only;
+    use dure_team::id::HomeId;
+
+    let outcomes = vec![DeliveryOutcome::Fail("hmux_prompt_timeout", true)];
+    let (_root, _repository, state, agent, _, release) = terminal(outcomes, 1).await;
+    let dm = direct_with(&state, agent.as_str()).await;
+    command(&state, None, &post(&dm, "first", "first"))
+        .await
+        .unwrap();
+    let home = HomeId::new(state.scope_id.as_str()).unwrap();
+    let opened = opened_at_home(&state).await;
+    let pending = opened
+        .pending(&home, None, 1, Default::default())
+        .await
+        .unwrap();
+    let (id, agent) = &pending[0];
+    let planned = opened
+        .plan_delivery(&home, id.clone(), [agent.clone()].into())
+        .await
+        .unwrap();
+    release.notify_one();
+    hand_only(&state, &opened, &planned).await;
+    let page = query(&state, None, &latest(&dm)).await.unwrap();
+    assert_eq!(
+        page["answer"]["with"]["messages"][0]["notDelivered"][0]["limit"],
+        "delivery.unconfirmed"
+    );
+}
+
+#[tokio::test]
+async fn deleting_while_typing_keeps_the_confirmation_without_a_notice() {
+    let (_root, _repository, state, agent, prompts, release) =
+        terminal(vec![DeliveryOutcome::Succeed], 1).await;
+    let dm = direct_with(&state, agent.as_str()).await;
+    let cursor = watch(&state, None).await["cursor"].clone();
+    command(&state, None, &post(&dm, "first", "first"))
+        .await
+        .unwrap();
+    let mut passing = std::pin::pin!(pass_once(&state));
+    tokio::select! {
+        _ = &mut passing => panic!("expected a pending receipt"),
+        result = eventually(async || !prompts.requests().is_empty()) => result.unwrap(),
+    }
+    let delete = Command::Delete {
+        conversation: dm.clone(),
+        seq: 1,
+        signed: None,
+    };
+    let result = command(&state, None, &delete).await.unwrap();
+    assert_eq!(result["reply"]["reply"], "done", "{result}");
+    release.notify_one();
+    passing.await;
+    let opened = opened_at_home(&state).await;
+    let deliveries = opened
+        .message_deliveries(dm.clone(), vec![1])
+        .await
+        .unwrap();
+    assert_eq!(deliveries[0].state, DeliveryState::Taken);
+    let page = query(&state, None, &latest(&dm)).await.unwrap();
+    let message = &page["answer"]["with"]["messages"][0];
+    assert!(message["deletedAtMs"].is_number(), "{page}");
+    assert!(message.get("notDelivered").is_none(), "{page}");
+    let feed = watch(&state, Some(&cursor)).await;
+    for kind in ["posted", "deleted"] {
+        let event = feed["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|event| event["event"] == kind)
+            .unwrap();
+        assert!(event.get("notDelivered").is_none(), "{feed}");
+    }
+}
+
+#[tokio::test]
+async fn a_sending_agent_can_read_the_uncertain_recipient_of_its_post() {
+    use super::team_personal_tests::{add, notes};
+
+    let outcomes = vec![DeliveryOutcome::Fail("hmux_prompt_timeout", true)];
+    let (_root, _repository, state, agent, prompts, release) = terminal(outcomes, 1).await;
+    let channel = notes(&state).await;
+    known_agent(&state, "sender", "project-one").await;
+    add(&state, "sender", &channel).await;
+    let recipient = add(&state, agent.as_str(), &channel).await;
+    let mut send = post(&channel, "hello", "first");
+    let Command::Post { mentions, .. } = &mut send else {
+        unreachable!()
+    };
+    mentions.push(recipient.clone());
+    let posted = command(&state, Some("sender"), &send).await.unwrap();
+    assert_eq!(posted["reply"]["reply"], "posted", "{posted}");
+    release.notify_one();
+    pass_once(&state).await;
+    let page = query(&state, Some("sender"), &latest(&channel))
+        .await
+        .unwrap();
+    let notice = &page["answer"]["with"]["messages"][0]["notDelivered"][0];
+    assert_eq!(notice["agent"], json!(recipient), "{page}");
+    assert_eq!(notice["limit"], "delivery.unconfirmed");
+    let repeated = command(&state, Some("sender"), &send).await.unwrap();
+    assert_eq!(repeated["reply"]["notDelivered"][0], *notice);
+    assert_eq!(prompts.requests().len(), 1);
+}
+
+enum Handover {
+    FirstDelivery,
+    TurnEnd,
+    LaterRefusal,
+    HeldForStart,
+    LateReceipt,
+    Replacement,
+    Crash,
+    NoConfirmation,
+    Refused,
+}
+
+async fn handover_while_typing(when: Handover) {
+    use dure_team::id::HomeId;
+    use std::sync::Weak;
+
+    let mut outcomes = vec![DeliveryOutcome::Succeed; 3];
+    let refused = matches!(when, Handover::Refused);
+    if refused {
+        outcomes[0] = DeliveryOutcome::Fail("hmux_input_draft_pending", false);
+    } else if matches!(when, Handover::LaterRefusal) {
+        outcomes[1] = DeliveryOutcome::Fail("hmux_input_draft_pending", false);
+    } else if matches!(when, Handover::HeldForStart) {
+        outcomes[0] = DeliveryOutcome::Fail("workflow_prompt_held_for_start", true);
+    } else if matches!(when, Handover::NoConfirmation) {
+        outcomes[0] = DeliveryOutcome::Fail("hmux_prompt_timeout", true);
+    }
+    let (_root, _repository, state, agent, prompts, release) = terminal(outcomes, 1).await;
+    let hub = &state.phone_hub;
+    // Both messages must be on the same page when the route starts.
     let dm = direct_with(&state, agent.as_str()).await;
     for id in ["first", "second"] {
         command(&state, None, &post(&dm, id, id)).await.unwrap();
@@ -237,7 +500,8 @@ async fn handover_while_typing(when: Handover) {
     let [(first, recipient), (second, _)] = waiting.as_slice() else {
         panic!("expected two pending messages")
     };
-    let together = matches!(when, Handover::TurnEnd);
+    let later_refused = matches!(when, Handover::LaterRefusal);
+    let together = matches!(when, Handover::TurnEnd) || later_refused;
     if together {
         use crate::team::Planned;
         use dure_team::home::{Held, HomeChange, Origin, Turn};
@@ -362,7 +626,9 @@ async fn handover_while_typing(when: Handover) {
     }
     assert_eq!(
         opened.delivery(second).await.unwrap().state,
-        if together {
+        if later_refused {
+            DeliveryState::Held
+        } else if together {
             DeliveryState::Taken
         } else {
             DeliveryState::Pending
@@ -383,7 +649,11 @@ async fn handover_while_typing(when: Handover) {
         );
     }
     let requests = prompts.requests();
-    let requests = if refused {
+    let requests = if later_refused {
+        assert_eq!(requests.len(), 3, "retry only the second message");
+        assert_eq!(requests[1].handoff, requests[2].handoff);
+        &requests[..2]
+    } else if refused {
         assert_eq!(requests.len(), 3, "retry the definite refusal");
         assert_eq!(requests[0].handoff, requests[1].handoff);
         &requests[1..]
@@ -399,17 +669,20 @@ async fn handover_while_typing(when: Handover) {
     assert!(requests[1].handoff.contains("> second"));
     let read = query(&state, None, &latest(&dm)).await.unwrap();
     let messages = &read["answer"]["with"]["messages"];
-    let uncertain = crash || outlasts_grace || matches!(when, Handover::NoConfirmation);
+    // Re-hosting in the same process retains the late acceptance. Only a
+    // replacement loses that proof when the workspace closed before it arrived.
+    let uncertain = crash || matches!(when, Handover::Replacement | Handover::NoConfirmation);
     assert_eq!(
         messages[0]["notDelivered"][0]["limit"] == "delivery.unconfirmed",
         uncertain,
         "{read}"
     );
-    assert_ne!(
-        messages[1]["notDelivered"][0]["limit"],
-        "delivery.unconfirmed"
-    );
-    if uncertain {
+    assert_eq!(messages[1]["body"], "second");
+    assert!(messages[1].get("notDelivered").is_none(), "{read}");
+    if !uncertain {
+        assert!(messages[0].get("notDelivered").is_none(), "{read}");
+    }
+    if uncertain || matches!(when, Handover::LateReceipt) {
         command(&state, None, &post(&dm, "first", "resend"))
             .await
             .unwrap();
@@ -435,6 +708,16 @@ async fn handover_records_a_terminal_delivery_that_finishes_within_the_grace() {
 #[tokio::test]
 async fn handover_records_both_messages_released_when_a_turn_ends() {
     handover_while_typing(Handover::TurnEnd).await;
+}
+
+#[tokio::test]
+async fn a_later_refusal_keeps_the_first_confirmed_release_across_replacement() {
+    handover_while_typing(Handover::LaterRefusal).await;
+}
+
+#[tokio::test]
+async fn a_prompt_kept_by_the_host_for_start_is_accepted() {
+    handover_while_typing(Handover::HeldForStart).await;
 }
 
 /// The same process hosts again, retaining its `TypedMessages`.

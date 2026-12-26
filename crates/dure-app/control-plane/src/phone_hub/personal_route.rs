@@ -783,8 +783,7 @@ enum Handed {
     Kept,
     /// There was nothing to hand on or keep.
     Nothing,
-    /// It could not be handed on, or the rules refused it: nothing of it is
-    /// kept, and the next pass decides again.
+    /// A handoff or the decision failed. The next pass retries what remains.
     Not,
 }
 
@@ -812,8 +811,7 @@ async fn handed(
 }
 
 /// Hands on what goes to inboxes, then keeps the rest of the decision.
-/// If one fails, the next pass decides again. Notices for earlier typing
-/// attempts survive even when the decision as a whole could not be kept.
+/// If one fails, settle earlier releases before retrying the rest.
 async fn hand_on(
     state: &ServiceState,
     opened: &Opened,
@@ -823,7 +821,6 @@ async fn hand_on(
     if planned.is_empty() {
         return Ok(false);
     }
-    // A turn can release several messages. Only the whole decision is recorded.
     let _decision = opened.begin_work()?;
     for mention in &planned.inbox {
         if let Err(error) = give(state, opened, mention, &mut planned.at_home).await {
@@ -831,6 +828,7 @@ async fn hand_on(
                 let agent = AgentIdV1::new(mention.item.agent.as_str()).ok();
                 record_work_failed(WorkStep::HandOn, agent.as_ref(), &error);
             }
+            opened.keep(home, planned.confirmed_releases()).await?;
             return Ok(false);
         }
     }

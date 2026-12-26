@@ -12,8 +12,8 @@ use std::collections::BTreeSet;
 use dure_team::ask::{Answers, quoted};
 use dure_team::conversation::{Delivery, DeliveryState, NotDelivered};
 use dure_team::home::{
-    HomeChange, HomeFacts, InboxItem, Observed, Receipt, Released, Turn, TurnCause, observe,
-    receive,
+    HomeChange, HomeFacts, InboxItem, InboxRef, Observed, Receipt, Released, Turn, TurnCause,
+    observe, receive,
 };
 use dure_team::host::{Command, Dispatch, HostFacts, Served, Settlement, dispatch, serve_command};
 use dure_team::id::{AgentRef, DeliveryId, HomeId, LimitKind, PrincipalId, ResourceId, TurnId};
@@ -55,6 +55,7 @@ impl Mention {
             });
         }
         HomeChange::DeliveryNotices {
+            starting: unconfirmed,
             message: self.message.clone(),
             notices,
         }
@@ -120,6 +121,39 @@ impl Planned {
         }
     }
 
+    /// If a later handoff failed, keep only the confirmed terminal writes.
+    /// Each notice clear must travel with its own Release and Taken. Re-read
+    /// the turn before deciding the rest, including who claims the next turn.
+    pub(crate) fn confirmed_releases(mut self) -> Self {
+        let mut confirmed = BTreeSet::new();
+        for change in &self.at_home {
+            if let HomeChange::DeliveryNotices {
+                message,
+                starting: false,
+                ..
+            } = change
+                && let Some(sent) = self
+                    .inbox
+                    .iter()
+                    .find(|mention| mention.message == *message)
+            {
+                confirmed.insert(&sent.item.delivery);
+            }
+        }
+        self.at_home.retain(|change| match change {
+            HomeChange::Release {
+                held: InboxRef::Delivery(id),
+                ..
+            } => confirmed.contains(id),
+            HomeChange::DeliveryNotices {
+                starting: false, ..
+            } => true,
+            _ => false,
+        });
+        self.settled.retain(|(id, _)| confirmed.contains(id));
+        self
+    }
+
     /// Whether nothing is left to keep.
     pub(crate) fn is_empty(&self) -> bool {
         self.inbox.is_empty() && self.at_home.is_empty() && self.settled.is_empty()
@@ -127,6 +161,26 @@ impl Planned {
 }
 
 impl Opened {
+    /// The page or watch can have read a typing attempt just before the
+    /// Host confirmed or refused it. Check only the notices it actually saw.
+    pub(crate) async fn still_unconfirmed(
+        &self,
+        mut attempts: Vec<Delivery>,
+    ) -> Result<Vec<Delivery>, PersonalError> {
+        self.look(move |facts| {
+            attempts.retain(|delivery| {
+                facts
+                    .message(&delivery.conversation, delivery.seq)
+                    .is_some_and(|message| {
+                        message.deleted_at_ms.is_none()
+                            && unconfirmed(&message.not_delivered, delivery)
+                    })
+            });
+            attempts
+        })
+        .await
+    }
+
     /// The deliveries that wait to go to `home`'s agents, oldest first,
     /// made after `after` when it names one, at most `limit`, each with its
     /// agent. Those for the agents in `passed` are passed over: what waits
@@ -396,6 +450,12 @@ impl Opened {
     }
 }
 
+fn unconfirmed(notices: &[NotDelivered], delivery: &Delivery) -> bool {
+    notices
+        .iter()
+        .any(|notice| notice.agent == delivery.principal && notice.limit.as_str() == UNCONFIRMED)
+}
+
 /// What the host's records say of a mention besides what its agent gets:
 /// where in the channel it is, the channel's name, which agent of this
 /// backend wrote it, if one did, and the message it answers.
@@ -409,11 +469,7 @@ fn mention(
     let message = facts.message(&item.conversation, seq)?;
     // Settle the interrupted decision without giving this recipient the
     // words again, even if it has since moved to a different kind of inbox.
-    if message
-        .not_delivered
-        .iter()
-        .any(|notice| notice.agent == delivery.principal && notice.limit.as_str() == UNCONFIRMED)
-    {
+    if unconfirmed(&message.not_delivered, &delivery) {
         return None;
     }
     let channel = facts

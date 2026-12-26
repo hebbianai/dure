@@ -39,6 +39,7 @@ use crate::agent_runtime_transition_apply::deferred;
 use crate::child_result_delivery::ChildParent;
 use crate::hmux_session_inspection::HmuxSessionInspection;
 use crate::phone_hub::personal_route::Typing;
+use crate::workflow_launch::WORKFLOW_PROMPT_HELD_FOR_START;
 use crate::{
     BackendDispatchError, ExactSessionMessageOpenBody, ServiceState, SessionDispatch,
     dispatch_of_session, exact_orchestration_context, interaction_wake, now_ms,
@@ -576,22 +577,26 @@ async fn type_message(
     if let Some(typing) = &typing {
         typing.record(true).await?;
     }
-    match state.workflow_prompt_deliverer.deliver(request).await {
+    let outcome = match state.workflow_prompt_deliverer.deliver(request).await {
+        Ok(_) => TypingOutcome::Accepted,
+        // The Host owns this prompt and will type it at start. Unlike a
+        // launch note, a Work follow-up has no spawn journal to follow.
+        Err(failure) if failure.code == WORKFLOW_PROMPT_HELD_FOR_START => TypingOutcome::Accepted,
         Err(failure) if !failure.may_have_written => {
             if let Some(typing) = typing {
                 typing.record(false).await?;
             }
             return Err(failure.code.into());
         }
-        Ok(_) => {
-            if let Some(typing) = typing {
-                typing.confirmed();
-            }
-        }
         // The Host may have written it. Keep Work's notice for the person.
-        Err(_) => {}
+        Err(_) => TypingOutcome::Uncertain,
+    };
+    if matches!(outcome, TypingOutcome::Accepted)
+        && let Some(typing) = typing
+    {
+        typing.confirmed();
     }
-    claim.keep();
+    claim.keep(outcome);
     Ok(())
 }
 
@@ -621,8 +626,14 @@ pub(crate) struct TypedMessages(Mutex<Keys>);
 
 #[derive(Default)]
 struct Keys {
-    typed: VecDeque<String>,
+    typed: VecDeque<(String, TypingOutcome)>,
     typing: HashSet<String>,
+}
+
+/// Neither result allows a retry, but only acceptance rules out a lost receipt.
+enum TypingOutcome {
+    Accepted,
+    Uncertain,
 }
 
 /// What [`TypedMessages::claim`] found for one key.
@@ -636,9 +647,20 @@ enum Claim<'a> {
 }
 
 impl TypedMessages {
+    /// An unsettled Work delivery can still be waiting for the Host or for
+    /// the rest of the same release to finish before its receipt is kept.
+    pub(crate) fn typing_or_accepted(&self, key: &str) -> bool {
+        let keys = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        keys.typing.contains(key)
+            || keys
+                .typed
+                .iter()
+                .any(|(typed, result)| typed == key && matches!(result, TypingOutcome::Accepted))
+    }
+
     fn claim(&self, key: &str) -> Claim<'_> {
         let mut keys = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        if keys.typed.iter().any(|typed| typed == key) {
+        if keys.typed.iter().any(|(typed, _)| typed == key) {
             return Claim::Typed;
         }
         if !keys.typing.insert(key.to_owned()) {
@@ -647,7 +669,7 @@ impl TypedMessages {
         Claim::Held(TypedClaim {
             typed: self,
             key: key.to_owned(),
-            kept: false,
+            kept: None,
         })
     }
 }
@@ -656,13 +678,13 @@ impl TypedMessages {
 struct TypedClaim<'a> {
     typed: &'a TypedMessages,
     key: String,
-    kept: bool,
+    kept: Option<TypingOutcome>,
 }
 
 impl TypedClaim<'_> {
     /// The Message was typed, or may have been.
-    fn keep(mut self) {
-        self.kept = true;
+    fn keep(mut self, outcome: TypingOutcome) {
+        self.kept = Some(outcome);
     }
 }
 
@@ -670,11 +692,12 @@ impl Drop for TypedClaim<'_> {
     fn drop(&mut self) {
         let mut keys = self.typed.0.lock().unwrap_or_else(PoisonError::into_inner);
         keys.typing.remove(&self.key);
-        if self.kept {
+        if let Some(outcome) = self.kept.take() {
             if keys.typed.len() == TYPED_MESSAGES_KEPT {
                 keys.typed.pop_front();
             }
-            keys.typed.push_back(std::mem::take(&mut self.key));
+            keys.typed
+                .push_back((std::mem::take(&mut self.key), outcome));
         }
     }
 }
@@ -766,7 +789,7 @@ fn already_opened(error: &BackendDispatchError) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{Claim, TypedMessages};
+    use super::{Claim, TypedMessages, TypingOutcome};
 
     /// A Message being typed is busy to its other sender, never done: only
     /// one typed, or that may have been, is done. A typing that failed lets
@@ -782,7 +805,7 @@ mod tests {
         let Claim::Held(again) = typed.claim("m") else {
             panic!("a failed typing lets the next try type it");
         };
-        again.keep();
+        again.keep(TypingOutcome::Accepted);
         assert!(matches!(typed.claim("m"), Claim::Typed));
         assert!(matches!(typed.claim("n"), Claim::Held(_)));
     }
