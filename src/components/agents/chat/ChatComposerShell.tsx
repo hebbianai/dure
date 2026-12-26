@@ -100,12 +100,20 @@ export function ChatComposerShell({
 	// as it was when the recording began.
 	const draft = useRef(value);
 	draft.current = value;
+	const locked = Boolean(textarea.disabled || textarea.readOnly);
 	const dictation = useDictation({
+		onScreen: useWorkspaceRuntimeActive(),
+		locked,
 		onText: (said) => {
 			noteUserInput();
 			onValueChange(withDictation(draft.current, said));
 		},
 	});
+	const stopOnEscape = (event: KeyboardEvent<HTMLElement>) => {
+		if (event.key !== "Escape" || event.defaultPrevented || dictation.phase !== "listening") return;
+		event.preventDefault();
+		dictation.cancel();
+	};
 	return (
 		<Place>
 			{/* `w-full`: directly inside a flex column, as in the quick message box,
@@ -123,11 +131,7 @@ export function ChatComposerShell({
 					}}
 					// From any control of the box: its microphone has the focus when
 					// it was pressed with the keyboard.
-					onKeyDown={(event) => {
-						if (event.key !== "Escape" || event.defaultPrevented || dictation.phase !== "listening") return;
-						event.preventDefault();
-						dictation.cancel();
-					}}
+					onKeyDown={stopOnEscape}
 				>
 					{popover && (
 						<KeptClear className="absolute inset-x-0 bottom-full z-20 mb-1.5">{popover}</KeptClear>
@@ -159,6 +163,9 @@ export function ChatComposerShell({
 									onValueChange(event.target.value);
 								}}
 								onKeyDown={(event) => {
+									// Before the caller's own Escape, which may close the box.
+									stopOnEscape(event);
+									if (event.defaultPrevented) return;
 									onKeyDown?.(event);
 									if (event.defaultPrevented) return;
 									if (event.key === "Enter" && !event.shiftKey && !composingKey(event.nativeEvent)) {
@@ -182,7 +189,7 @@ export function ChatComposerShell({
 								{controls}
 							</div>
 							<div className="flex shrink-0 items-center gap-1 self-end pl-2">
-								<ChatComposerDictationButton dictation={dictation} disabled={textarea.disabled} />
+								<ChatComposerDictationButton dictation={dictation} disabled={locked} />
 								{action}
 							</div>
 						</div>

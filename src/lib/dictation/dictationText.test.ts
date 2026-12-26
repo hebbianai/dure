@@ -43,7 +43,7 @@ describe("dictationFailure", () => {
 	it("names the microphone, the permission, the download and the file apart", () => {
 		const { text: microphone } = dictationFailure("microphone_unavailable");
 		expect(dictationFailure("recording_failed").text).toBe(microphone);
-		const permission = dictationFailure("microphone_needs_permission");
+		const permission = dictationFailure("microphone_needs_permission", "macos");
 		const download = dictationFailure("model_download_failed");
 		const corrupt = dictationFailure("model_corrupt");
 		const reading = dictationFailure("engine_failed");
@@ -51,11 +51,19 @@ describe("dictationFailure", () => {
 	});
 
 	it("offers the system's settings for a permission, and for nothing else", () => {
-		const { text, action } = dictationFailure("microphone_needs_permission");
+		const { text, action } = dictationFailure("microphone_needs_permission", "macos");
 		// The name the system lists, which is not Dure's own.
 		expect(text).toContain("Dure Dictation");
 		expect(action).toBeDefined();
 		expect(dictationFailure("microphone_unavailable").action).toBeUndefined();
+	});
+
+	it("names no macOS setting where there is none", () => {
+		const windows = dictationFailure("microphone_needs_permission", "windows");
+		const linux = dictationFailure("microphone_needs_permission", "linux");
+		expect(windows.text).not.toContain("Dure Dictation");
+		expect(windows.text).not.toBe(linux.text);
+		expect(linux).toEqual(dictationFailure("microphone_unavailable"));
 	});
 
 	it("has words for a failure with no code", () => {

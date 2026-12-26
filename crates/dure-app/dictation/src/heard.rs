@@ -1,8 +1,8 @@
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::Duration;
 
-use crate::{Captured, DictationError};
+use crate::{Captured, DictationError, Meter};
 
 /// Nobody dictates this long in one breath; a recording left on stops
 /// growing here instead of taking the machine's memory.
@@ -30,6 +30,7 @@ pub(crate) struct Heard {
     format: Format,
     samples: Mutex<Vec<f32>>,
     level: AtomicU32,
+    ended: AtomicBool,
     failure: Mutex<Option<String>>,
 }
 
@@ -39,12 +40,9 @@ impl Heard {
             format,
             samples: Mutex::new(Vec::new()),
             level: AtomicU32::new(0),
+            ended: AtomicBool::new(false),
             failure: Mutex::new(None),
         }
-    }
-
-    pub(crate) fn level(&self) -> f32 {
-        f32::from_bits(self.level.load(Ordering::Relaxed))
     }
 
     /// Hands over everything that was heard, and leaves nothing.
@@ -67,6 +65,16 @@ impl Heard {
     }
 }
 
+impl Meter for Heard {
+    fn level(&self) -> f32 {
+        f32::from_bits(self.level.load(Ordering::Relaxed))
+    }
+
+    fn ended(&self) -> bool {
+        self.ended.load(Ordering::Relaxed)
+    }
+}
+
 impl Listener for Heard {
     fn hear(&self, data: &[f32]) {
         if data.is_empty() {
@@ -78,6 +86,9 @@ impl Listener for Heard {
         let mut samples = self.samples.lock().unwrap_or_else(|e| e.into_inner());
         let room = most.saturating_sub(samples.len()).min(data.len());
         samples.extend_from_slice(&data[..room]);
+        if samples.len() == most {
+            self.ended.store(true, Ordering::Relaxed);
+        }
         let power: f32 = data.iter().map(|sample| sample * sample).sum();
         let level = ((power / data.len() as f32).sqrt() * LEVEL_GAIN).min(1.0);
         self.level.store(level.to_bits(), Ordering::Relaxed);
@@ -88,5 +99,32 @@ impl Listener for Heard {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .get_or_insert(detail);
+        self.ended.store(true, Ordering::Relaxed);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_device_that_stops_and_a_full_recording_both_end_and_keep_what_was_heard() {
+        let format = Format {
+            channels: 1,
+            sample_rate: 10,
+        };
+        let stopped = Heard::new(format);
+        stopped.hear(&[0.5; 4]);
+        assert!(!stopped.ended());
+        stopped.fail("unplugged".into());
+        assert!(stopped.ended());
+        assert_eq!(stopped.take().unwrap().samples.len(), 4);
+
+        let full = Heard::new(format);
+        full.hear(&[0.5; 5_999]);
+        assert!(!full.ended());
+        full.hear(&[0.5; 5]);
+        assert!(full.ended());
+        assert_eq!(full.take().unwrap().samples.len(), 6_000);
     }
 }

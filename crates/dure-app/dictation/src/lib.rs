@@ -31,6 +31,6 @@ pub use heard::{Format, Listener};
 pub use microphone::Microphone;
 pub use model::{Fetch, ModelDescriptor, ModelStore};
 pub use session::Dictation;
-pub use source::{AudioSource, Captured, Recording};
+pub use source::{AudioSource, Captured, Meter, Recording};
 #[cfg(feature = "whisper")]
 pub use whisper::WhisperEngine;

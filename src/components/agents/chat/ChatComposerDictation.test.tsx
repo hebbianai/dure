@@ -20,8 +20,9 @@ function fakeProvider(initial: Partial<DictationStatus> = {}) {
 			modelBytes: MODEL_BYTES,
 			receivedBytes: 0,
 			downloadFailure: null,
-			recording: false,
+			recording: null,
 			level: 0,
+			ended: false,
 			...initial,
 		} as DictationStatus,
 		said: "안녕하세요 hello",
@@ -38,24 +39,39 @@ function fakeProvider(initial: Partial<DictationStatus> = {}) {
 		start: async () => {
 			calls.push("start");
 			if (state.refuse) throw state.refuse;
-			state.status = { ...state.status, recording: true, level: 0.6 };
+			state.status = { ...state.status, recording: 7, level: 0.6 };
+			return 7;
 		},
-		cancel: async () => {
+		cancel: async (turn) => {
+			expect(turn).toBe(7);
 			calls.push("cancel");
-			state.status = { ...state.status, recording: false };
+			state.status = { ...state.status, recording: null };
 		},
 		finish: async () => {
 			calls.push("finish");
-			state.status = { ...state.status, recording: false };
+			state.status = { ...state.status, recording: null };
 			return { text: state.said, language: "ko" };
 		},
 	};
 	return { provider, state, calls };
 }
 
-function Composer({ provider, disabled }: { provider: DictationProvider; disabled?: boolean }) {
+function Composer({
+	provider,
+	disabled,
+	onScreen,
+}: {
+	provider: DictationProvider;
+	disabled?: boolean;
+	onScreen?: boolean;
+}) {
 	const [draft, setDraft] = useState("fix this");
-	const dictation = useDictation({ provider, onText: (said) => setDraft((now) => withDictation(now, said)) });
+	const dictation = useDictation({
+		provider,
+		onScreen,
+		locked: disabled,
+		onText: (said) => setDraft((now) => withDictation(now, said)),
+	});
 	return (
 		<div>
 			<ChatComposerDictationLine dictation={dictation} />
@@ -221,6 +237,81 @@ describe("composer dictation", () => {
 			await vi.advanceTimersByTimeAsync(0);
 		});
 		expect(calls).toEqual(["start", "cancel"]);
+	});
+
+	it("closes the microphone when nobody sees the composer any more, also while it opens", async () => {
+		const { provider, calls } = fakeProvider();
+		const view = render(<Composer provider={provider} />);
+		await press();
+		view.rerender(<Composer provider={provider} onScreen={false} />);
+		await wait(0);
+		expect(calls).toEqual(["start", "cancel"]);
+		expect(button()?.getAttribute("aria-pressed")).toBe("false");
+
+		let open = () => {};
+		const slow: DictationProvider = {
+			...provider,
+			start: () => new Promise((resolve) => (open = () => void provider.start().then(resolve))),
+		};
+		view.rerender(<Composer provider={slow} />);
+		await press();
+		view.rerender(<Composer provider={slow} onScreen={false} />);
+		open();
+		await wait(0);
+		expect(calls).toEqual(["start", "cancel", "start", "cancel"]);
+	});
+
+	it("can be stopped in a composer that takes no message now, and the words wait until it does", async () => {
+		const { provider } = fakeProvider();
+		const view = render(<Composer provider={provider} />);
+		await press();
+		view.rerender(<Composer provider={provider} disabled />);
+		expect(off()).toBe(false);
+		await press();
+		expect(screen.getByTestId("draft").textContent).toBe("fix this");
+		view.rerender(<Composer provider={provider} />);
+		await wait(0);
+		expect(screen.getByTestId("draft").textContent).toBe("fix this 안녕하세요 hello");
+	});
+
+	it("hands over what was heard when the recording stops by itself, and says so", async () => {
+		const { provider, state, calls } = fakeProvider();
+		render(<Composer provider={provider} />);
+		await press();
+		state.status = { ...state.status, ended: true };
+		await wait(150);
+		expect(calls).toEqual(["start", "finish"]);
+		expect(screen.getByTestId("draft").textContent).toBe("fix this 안녕하세요 hello");
+		expect(toasts.map((toast) => toast.text)).toEqual([t("agents.chat.dictation.cut")]);
+	});
+
+	it("goes quiet when the app ended the recording itself", async () => {
+		const { provider, state, calls } = fakeProvider();
+		render(<Composer provider={provider} />);
+		await press();
+		state.status = { ...state.status, recording: 8 };
+		await wait(150);
+		expect(button()?.getAttribute("aria-pressed")).toBe("false");
+		expect(calls).toEqual(["start"]);
+		expect(toasts).toEqual([]);
+	});
+
+	it("offers the words to copy when the composer went away while they were read", async () => {
+		const { provider } = fakeProvider();
+		let read = () => {};
+		const slow: DictationProvider = {
+			...provider,
+			finish: (turn) => new Promise((resolve) => (read = () => void provider.finish(turn).then(resolve))),
+		};
+		const view = render(<Composer provider={slow} />);
+		await press();
+		await press();
+		view.unmount();
+		read();
+		await wait(0);
+		expect(toasts.map((toast) => [toast.text, toast.action?.label])).toEqual([
+			[t("agents.chat.dictation.composerGone"), t("common.copy")],
+		]);
 	});
 
 	it("stays out of another composer's recording", async () => {

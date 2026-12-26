@@ -2,10 +2,11 @@
 
 #[cfg(target_os = "macos")]
 fn main() -> std::process::ExitCode {
-    let Some(socket) = std::env::args_os().nth(1) else {
+    let mut asked = std::env::args().skip(1);
+    let (Some(service), Some(socket)) = (asked.next(), asked.next()) else {
         return 64.into();
     };
-    match dure_dictation::helper::program::serve(socket.as_ref()) {
+    match dure_dictation::helper::program::serve(&service, socket.as_ref()) {
         Ok(true) => 0,
         // The one that asked is not Dure's app.
         Ok(false) => 77,

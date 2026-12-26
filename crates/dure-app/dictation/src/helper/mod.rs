@@ -4,6 +4,8 @@
 mod caller;
 pub mod copy;
 #[cfg(target_os = "macos")]
+mod handover;
+#[cfg(target_os = "macos")]
 mod launch;
 #[cfg(all(target_os = "macos", feature = "helper-program"))]
 pub mod program;

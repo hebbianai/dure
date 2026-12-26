@@ -1,12 +1,13 @@
-use std::io::Write as _;
 use std::os::fd::AsFd;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+use dure_code_signature::AuditToken;
 use hmux_local_platform::local_peer_identity::socket_peer_audit_token;
 
+use super::handover::Counter;
 use super::wire::Key;
 use super::{copy::placed, recording::follow};
 use crate::{AudioSource, DictationError, Recording};
@@ -43,12 +44,16 @@ impl HelperMicrophone {
         let socket = meeting.path().join("helper");
         let listener = UnixListener::bind(&socket)?;
         listener.set_nonblocking(true)?;
-        open(&place, &socket)?;
-        let mut stream = accept(&listener, &hash)?;
         let mut key = Key::default();
         getrandom::fill(&mut key).map_err(std::io::Error::other)?;
-        stream.write_all(&key)?;
-        Ok((stream, key))
+        let exact = format!("cdhash H\"{hash}\"")
+            .parse()
+            .map_err(std::io::Error::other)?;
+        let is_the_copy = |token: &AuditToken| dure_code_signature::meets(token, &exact);
+        let counter = Counter::open()?;
+        open(&place, counter.name(), &socket)?;
+        counter.hand_over(&key, is_the_copy, CONNECT_TIMEOUT)?;
+        Ok((accept(&listener, is_the_copy)?, key))
     }
 }
 
@@ -64,11 +69,12 @@ impl AudioSource for HelperMicrophone {
 /// Launch Services makes the helper responsible for itself, which a child of
 /// Dure would not be. Opened by its path: another Dure on this Mac may hold a
 /// helper with the same identifier.
-fn open(place: &Path, socket: &Path) -> std::io::Result<()> {
+fn open(place: &Path, service: &str, socket: &Path) -> std::io::Result<()> {
     let opened = Command::new("/usr/bin/open")
         .args(["-g", "-n"])
         .arg(place)
         .arg("--args")
+        .arg(service)
         .arg(socket)
         .stdin(Stdio::null())
         .output()?;
@@ -79,19 +85,17 @@ fn open(place: &Path, socket: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// The first caller that runs exactly the code `hash` names. Any other is
-/// hung up on.
-fn accept(listener: &UnixListener, hash: &str) -> std::io::Result<UnixStream> {
-    let exact = format!("cdhash H\"{hash}\"")
-        .parse()
-        .map_err(std::io::Error::other)?;
+/// The first caller that `trusts` accepts. Any other is hung up on. What comes
+/// from it counts only when it is sealed under the key.
+fn accept(
+    listener: &UnixListener,
+    trusts: impl Fn(&AuditToken) -> bool,
+) -> std::io::Result<UnixStream> {
     let deadline = Instant::now() + CONNECT_TIMEOUT;
     while Instant::now() < deadline {
         match listener.accept() {
             Ok((stream, _)) => {
-                if socket_peer_audit_token(stream.as_fd())
-                    .is_ok_and(|token| dure_code_signature::meets(&token, &exact))
-                {
+                if socket_peer_audit_token(stream.as_fd()).is_ok_and(|token| trusts(&token)) {
                     stream.set_nonblocking(false)?;
                     return Ok(stream);
                 }

@@ -1,10 +1,9 @@
-//! The helper itself. Dure opens it for one recording and names a socket. It
-//! checks who gives it the recording's key there, asks the person for the microphone where the
+//! The helper itself. Dure opens it for one recording and names a service
+//! and a socket. It checks who gives it the recording's key, asks the person for the microphone where the
 //! system wants that, and hands the sound over until Dure closes its side. It
 //! writes no file and keeps nothing.
 
 use std::io::Read;
-use std::os::fd::AsFd;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::sync::Arc;
@@ -13,12 +12,12 @@ use std::sync::mpsc::{self, Sender};
 use std::time::Duration;
 
 use block2::RcBlock;
-use hmux_local_platform::local_peer_identity::socket_peer_audit_token;
 use objc2::runtime::{AnyObject, Bool};
 use objc2::{class, msg_send};
 
 use super::caller::is_dure;
-use super::wire::{self, Key, Said};
+use super::handover;
+use super::wire::{self, Said};
 use crate::{DictationError, Format, Listener, microphone};
 
 #[link(name = "AVFoundation", kind = "framework")]
@@ -26,7 +25,7 @@ unsafe extern "C" {
     static AVMediaTypeAudio: *const AnyObject;
 }
 
-/// Dure writes the key at once, and reads the sound as it comes.
+/// Dure hands over the key at once, and reads the sound as it comes.
 const DURE_TIMEOUT: Duration = Duration::from_secs(10);
 
 enum Event {
@@ -47,21 +46,16 @@ impl Listener for Teller {
     }
 }
 
-/// Serves the one recording that the app listening at `socket` opened this
-/// program for. False when the key is not from Dure's app: then no question is
+/// Serves the one recording that the app that answers at `service` opened this
+/// program for. False when what answers is not Dure's app: then no question is
 /// asked and no device is touched.
-pub fn serve(socket: &Path) -> std::io::Result<bool> {
-    let mut stream = UnixStream::connect(socket)?;
-    stream.set_read_timeout(Some(DURE_TIMEOUT))?;
-    stream.set_write_timeout(Some(DURE_TIMEOUT))?;
-    let mut key = Key::default();
-    stream.read_exact(&mut key)?;
-    // The system names the process that used the other end last, which is the
-    // one that wrote the key. Only it can read what follows.
-    if !socket_peer_audit_token(stream.as_fd()).is_ok_and(|token| is_dure(&token)) {
+pub fn serve(service: &str, socket: &Path) -> std::io::Result<bool> {
+    let Some(key) = handover::ask(service, is_dure, DURE_TIMEOUT)? else {
         return Ok(false);
-    }
-    stream.set_read_timeout(None)?;
+    };
+    // Whoever reads at the other end, only Dure has the key.
+    let stream = UnixStream::connect(socket)?;
+    stream.set_write_timeout(Some(DURE_TIMEOUT))?;
     let mut dure = wire::Teller::new(stream.try_clone()?, &key);
     let (events, happened) = mpsc::channel();
     let open = Arc::new(AtomicBool::new(false));
@@ -69,8 +63,8 @@ pub fn serve(socket: &Path) -> std::io::Result<bool> {
         let mut from = stream.try_clone()?;
         let (events, open) = (events.clone(), Arc::clone(&open));
         move || {
-            // Dure says nothing more: this returns when it closes its side. A
-            // second word would be somebody else's, and ends it as well.
+            // Dure says nothing: this returns when it closes its side. A word
+            // would be somebody else's, and ends it as well.
             let _ = from.read(&mut [0u8; 1]);
             let _ = events.send(Event::Closed);
             // Nobody waits for the person's answer any more.

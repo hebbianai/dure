@@ -7,7 +7,7 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, Sample, SampleFormat, SizedSample};
 
 use crate::heard::Heard;
-use crate::{AudioSource, Captured, DictationError, Format, Listener, Recording};
+use crate::{AudioSource, Captured, DictationError, Format, Listener, Meter, Recording};
 
 /// The system's default input device, opened by this process.
 pub struct Microphone;
@@ -49,7 +49,13 @@ impl AudioSource for Microphone {
 }
 
 fn unavailable(error: cpal::Error) -> DictationError {
-    DictationError::MicrophoneUnavailable(error.to_string())
+    /// E_ACCESSDENIED, which cpal hands on in its words only.
+    const WINDOWS_DENIED: &str = "(os error -2147024891)";
+    let detail = error.to_string();
+    if error.kind() == cpal::ErrorKind::PermissionDenied || detail.contains(WINDOWS_DENIED) {
+        return DictationError::MicrophoneNotAllowed;
+    }
+    DictationError::MicrophoneUnavailable(detail)
 }
 
 /// Opens the default input device for the listener `listener` makes for its
@@ -125,8 +131,8 @@ impl MicrophoneRecording {
 }
 
 impl Recording for MicrophoneRecording {
-    fn level(&self) -> f32 {
-        self.heard.level()
+    fn meter(&self) -> Arc<dyn Meter> {
+        self.heard.clone()
     }
 
     fn finish(mut self: Box<Self>) -> Result<Captured, DictationError> {

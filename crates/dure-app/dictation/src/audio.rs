@@ -34,8 +34,11 @@ impl Speech {
         if self.0.len() < SHORTEST_SPEECH_SAMPLES {
             return false;
         }
-        let power = self.0.iter().map(|s| s * s).sum::<f32>() / self.0.len() as f32;
-        power.sqrt() >= SILENCE_RMS
+        // By its loudest moment: one word in a long quiet is still a word.
+        self.0.chunks(SHORTEST_SPEECH_SAMPLES).any(|moment| {
+            let power = moment.iter().map(|s| s * s).sum::<f32>() / moment.len() as f32;
+            power.sqrt() >= SILENCE_RMS
+        })
     }
 }
 

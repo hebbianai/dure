@@ -1,11 +1,10 @@
 //! What the microphone's helper tells Dure over their socket: first how
 //! opening went, then the sound until Dure closes its side.
 //!
-//! Dure says one thing, the key of this one recording, and everything the
-//! helper says is sealed under it. macOS can't give Dure a socket that a
-//! program Dure starts in that same instant is sure not to inherit. Such a
-//! program could read what the helper sends. It never sees the key, which only
-//! the helper's end receives.
+//! Everything is sealed under the key of this one recording, which Dure hands
+//! over beside the socket (`handover`). A socket alone can't show who reads it:
+//! macOS can't give Dure one that a program Dure starts in that same instant is
+//! sure not to inherit.
 
 use std::io::{self, Read, Write};
 

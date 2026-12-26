@@ -2,7 +2,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::{
-    AudioSource, DictationError, Engine, ModelDescriptor, ModelStore, Recording, Speech,
+    AudioSource, DictationError, Engine, Meter, ModelDescriptor, ModelStore, Recording, Speech,
     Transcriber, Transcript,
 };
 
@@ -79,18 +79,14 @@ impl Dictation {
         self.recording.is_some()
     }
 
-    /// How loud the microphone is now, while a recording is going on.
-    pub fn level(&self) -> Option<f32> {
-        self.recording.as_ref().map(|recording| recording.level())
-    }
-
     /// Starts listening. Refused before the microphone opens when the model
     /// that would read the speech is not here, so nobody talks to no one.
+    /// The meter shows the recording without waiting for it.
     pub fn start(
         &mut self,
         engine: Option<&str>,
         model: Option<&str>,
-    ) -> Result<(), DictationError> {
+    ) -> Result<Arc<dyn Meter>, DictationError> {
         if self.recording.is_some() {
             return Err(DictationError::AlreadyRecording);
         }
@@ -98,8 +94,10 @@ impl Dictation {
         if !self.store.installed(engine.id(), model) {
             return Err(DictationError::ModelMissing);
         }
-        self.recording = Some(self.source.start()?);
-        Ok(())
+        let recording = self.source.start()?;
+        let meter = recording.meter();
+        self.recording = Some(recording);
+        Ok(meter)
     }
 
     /// Stops listening and throws away what was heard.
@@ -257,9 +255,20 @@ mod tests {
         }
     }
 
-    impl Recording for FakeRecording {
+    struct FakeMeter;
+
+    impl Meter for FakeMeter {
         fn level(&self) -> f32 {
             0.25
+        }
+        fn ended(&self) -> bool {
+            false
+        }
+    }
+
+    impl Recording for FakeRecording {
+        fn meter(&self) -> Arc<dyn Meter> {
+            Arc::new(FakeMeter)
         }
         fn finish(self: Box<Self>) -> Result<Captured, DictationError> {
             Ok(self.captured.clone())
@@ -328,14 +337,13 @@ mod tests {
     fn what_was_said_comes_back_trimmed_from_the_default_engine_and_model() {
         let mut bench = bench(voice(), false);
         put(&bench, "first", &MODELS[0]);
-        bench.dictation.start(None, None).unwrap();
+        let meter = bench.dictation.start(None, None).unwrap();
         assert!(bench.dictation.recording());
-        assert_eq!(bench.dictation.level(), Some(0.25));
+        assert_eq!(meter.level(), 0.25);
         let transcript = bench.dictation.finish(None, None).unwrap();
         assert_eq!(transcript.text, "first:small.bin heard 16000 samples");
         assert_eq!(transcript.language.as_deref(), Some("ko"));
         assert!(!bench.dictation.recording());
-        assert_eq!(bench.dictation.level(), None);
         assert_eq!(*bench.open.lock().unwrap(), 0);
     }
 
@@ -364,8 +372,8 @@ mod tests {
     fn the_microphone_stays_closed_while_the_model_is_missing() {
         let mut bench = bench(voice(), false);
         assert_eq!(
-            bench.dictation.start(None, None),
-            Err(DictationError::ModelMissing)
+            bench.dictation.start(None, None).err(),
+            Some(DictationError::ModelMissing)
         );
         assert!(!bench.dictation.recording());
         assert_eq!(*bench.open.lock().unwrap(), 0);
@@ -381,8 +389,8 @@ mod tests {
         );
         bench.dictation.start(None, None).unwrap();
         assert_eq!(
-            bench.dictation.start(None, None),
-            Err(DictationError::AlreadyRecording)
+            bench.dictation.start(None, None).err(),
+            Some(DictationError::AlreadyRecording)
         );
         assert_eq!(*bench.open.lock().unwrap(), 1);
     }
@@ -427,8 +435,8 @@ mod tests {
         let mut bench = bench(voice(), true);
         put(&bench, "first", &MODELS[0]);
         assert_eq!(
-            bench.dictation.start(None, None),
-            Err(DictationError::MicrophoneUnavailable("denied".into()))
+            bench.dictation.start(None, None).err(),
+            Some(DictationError::MicrophoneUnavailable("denied".into()))
         );
         assert!(!bench.dictation.recording());
     }

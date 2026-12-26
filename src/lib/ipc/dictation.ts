@@ -11,9 +11,13 @@ export interface DictationStatusWire {
 	receivedBytes: number;
 	/** The code of what stopped the last download. */
 	downloadFailure: string | null;
-	recording: boolean;
+	/** The recording that is going on, as `dictationStart` named it. */
+	recording: number | null;
 	/** How loud the microphone is now, 0 to 1. */
 	level: number;
+	/** Whether that recording hears nothing more, its microphone gone or its
+	 * length the longest one may be. */
+	ended: boolean;
 }
 
 export interface DictationTranscriptWire {
@@ -27,9 +31,11 @@ export const dictationStatus = () => invoke<DictationStatusWire>("dictation_stat
 /** Starts the download and returns at once; `dictationStatus` says how far it is. */
 export const dictationModelDownload = () => invoke<void>("dictation_model_download");
 
-export const dictationStart = () => invoke<void>("dictation_start");
+/** Opens the microphone and resolves with the recording's number. */
+export const dictationStart = () => invoke<number>("dictation_start");
 
-export const dictationCancel = () => invoke<void>("dictation_cancel");
+export const dictationCancel = (turn: number) => invoke<void>("dictation_cancel", { turn });
 
 /** Stops the recording and resolves with what was said. */
-export const dictationFinish = () => invoke<DictationTranscriptWire>("dictation_finish");
+export const dictationFinish = (turn: number) =>
+	invoke<DictationTranscriptWire>("dictation_finish", { turn });

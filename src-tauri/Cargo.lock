@@ -1698,6 +1698,7 @@ dependencies = [
  "dure-code-signature",
  "getrandom 0.4.3",
  "hmux-local-platform",
+ "mach2",
  "sha2 0.10.9",
  "tempfile",
  "whisper-rs",

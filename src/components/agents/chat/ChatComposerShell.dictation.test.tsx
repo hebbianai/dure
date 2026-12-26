@@ -6,7 +6,7 @@ import { ChatComposerSendButton, ChatComposerShell } from "@/components/agents/c
 import { t } from "@/lib/i18n";
 
 const ipc = vi.hoisted(() => ({
-	recording: false,
+	recording: null as number | null,
 	calls: [] as string[],
 }));
 
@@ -18,30 +18,32 @@ vi.mock("@/lib/ipc/dictation", () => ({
 		downloadFailure: null,
 		recording: ipc.recording,
 		level: 0.3,
+		ended: false,
 	}),
 	dictationModelDownload: async () => undefined,
 	dictationStart: async () => {
 		ipc.calls.push("start");
-		ipc.recording = true;
+		ipc.recording = 1;
+		return 1;
 	},
 	dictationCancel: async () => {
 		ipc.calls.push("cancel");
-		ipc.recording = false;
+		ipc.recording = null;
 	},
 	dictationFinish: async () => {
 		ipc.calls.push("finish");
-		ipc.recording = false;
+		ipc.recording = null;
 		return { text: " 테스트 돌려줘", language: "ko" };
 	},
 }));
 
-function Composer() {
+function Composer({ onKeyDown }: { onKeyDown?: () => void }) {
 	const [draft, setDraft] = useState("");
 	return (
 		<ChatComposerShell
 			floating
 			onSubmit={() => {}}
-			input={{ value: draft, onValueChange: setDraft }}
+			input={{ value: draft, onValueChange: setDraft, onKeyDown }}
 			action={<ChatComposerSendButton disabled={false} />}
 		/>
 	);
@@ -58,7 +60,7 @@ const settle = async () => {
 describe("the composer's microphone", () => {
 	beforeEach(() => {
 		vi.useFakeTimers();
-		ipc.recording = false;
+		ipc.recording = null;
 		ipc.calls = [];
 	});
 
@@ -87,13 +89,16 @@ describe("the composer's microphone", () => {
 
 	it("throws the recording away on Escape and keeps the draft", async () => {
 		Object.assign(globalThis, { __TAURI_INTERNALS__: {} });
-		render(<Composer />);
+		// The box's own Escape, which may close it, waits for the next press.
+		const own = vi.fn();
+		render(<Composer onKeyDown={own} />);
 		fireEvent.change(draft(), { target: { value: "keep" } });
 		fireEvent.click(microphone() as HTMLButtonElement);
 		await settle();
 		fireEvent.keyDown(draft(), { key: "Escape" });
 		await settle();
 		expect(ipc.calls).toEqual(["start", "cancel"]);
+		expect(own).not.toHaveBeenCalled();
 		expect(draft().value).toBe("keep");
 		expect(microphone()?.getAttribute("aria-pressed")).toBe("false");
 	});

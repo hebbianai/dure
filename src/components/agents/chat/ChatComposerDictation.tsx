@@ -26,7 +26,8 @@ export function ChatComposerDictationButton({
 			data-slot="chat-composer-dictation"
 			title={t(listening ? "agents.chat.dictation.stop" : "agents.chat.dictation.start")}
 			pressed={listening}
-			disabled={disabled || (dictation.phase !== "idle" && !listening)}
+			// Never off while it listens: this is what closes the microphone.
+			disabled={!listening && (disabled || dictation.phase !== "idle")}
 			// The cursor stays in the draft: Escape and Enter are for it, and the
 			// words land there.
 			onMouseDown={(event) => {

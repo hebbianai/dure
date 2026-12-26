@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use super::wire::{Hearer, Key, Said};
 use crate::heard::Heard;
-use crate::{Captured, DictationError, Listener, Recording};
+use crate::{Captured, DictationError, Listener, Meter, Recording};
 
 /// How long the person may take to answer the system's question.
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(2 * 60);
@@ -78,8 +78,8 @@ impl HelperRecording {
 }
 
 impl Recording for HelperRecording {
-    fn level(&self) -> f32 {
-        self.heard.level()
+    fn meter(&self) -> Arc<dyn Meter> {
+        self.heard.clone()
     }
 
     fn finish(mut self: Box<Self>) -> Result<Captured, DictationError> {

@@ -2699,6 +2699,7 @@ pub fn run() {
         if matches!(event, tauri::RunEvent::Exit) {
             app_run.end(durable_exit.exit_cause());
             hub::commands::stop_open_invites(app);
+            dictation::end(app);
             app.state::<telemetry::TelemetryRuntime>().shutdown();
             // The process ends without dropping the backend connections it
             // was still opening.

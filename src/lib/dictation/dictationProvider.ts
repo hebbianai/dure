@@ -23,9 +23,10 @@ export interface DictationProvider {
 	/** Starts fetching what `status` reports as missing and resolves at
 	 * once; `status` says how far it is. */
 	prepare(): Promise<void>;
-	start(): Promise<void>;
-	cancel(): Promise<void>;
-	finish(): Promise<DictationTranscriptWire>;
+	/** Opens the microphone; the number names this recording to the others. */
+	start(): Promise<number>;
+	cancel(turn: number): Promise<void>;
+	finish(turn: number): Promise<DictationTranscriptWire>;
 }
 
 /** Speech read by the desktop app itself. A page with no app behind it (a

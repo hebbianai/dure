@@ -34,6 +34,18 @@ impl Engine for WhisperEngine {
     }
 
     fn load(&self, model: &Path) -> Result<Box<dyn Transcriber>, DictationError> {
+        // What .cargo/config.toml builds whisper.cpp for. Without these it
+        // would end the whole app at its first instruction of the kind.
+        #[cfg(target_arch = "x86_64")]
+        if !(is_x86_feature_detected!("avx2")
+            && is_x86_feature_detected!("bmi2")
+            && is_x86_feature_detected!("f16c")
+            && is_x86_feature_detected!("fma"))
+        {
+            return Err(DictationError::EngineFailed(
+                "this processor has no AVX2".into(),
+            ));
+        }
         // whisper.cpp otherwise writes its loading report to the app's stderr.
         whisper_rs::install_logging_hooks();
         let path = model

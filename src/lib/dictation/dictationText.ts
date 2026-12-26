@@ -1,6 +1,7 @@
 import { t } from "@/lib/i18n";
 import { openPrivacyPane } from "@/lib/ipc/system";
 import type { ToastAction } from "@/lib/toast";
+import { detectDesktopPlatform } from "@/lib/workspace/desktop/desktopPlatform";
 import type { DictationStatus } from "@/lib/dictation/dictationProvider";
 
 /** The draft with what was said at its end: on the same line after a space,
@@ -26,10 +27,14 @@ export function modelSize(bytes: number): string {
 
 /** What to tell the person for a code dictation failed with, and what they can
  * do about it from here. */
-export function dictationFailure(code: unknown): { text: string; action?: ToastAction } {
+export function dictationFailure(
+	code: unknown,
+	platform = detectDesktopPlatform(),
+): { text: string; action?: ToastAction } {
 	switch (typeof code === "string" ? code : "") {
-		// Only macOS tells the app so.
-		case "microphone_needs_permission":
+		case "microphone_needs_permission": {
+			if (platform === "windows") return { text: t("agents.chat.dictation.failure.permissionWindows") };
+			if (platform !== "macos") return { text: t("agents.chat.dictation.failure.microphone") };
 			return {
 				text: t("agents.chat.dictation.failure.permission"),
 				action: {
@@ -37,6 +42,7 @@ export function dictationFailure(code: unknown): { text: string; action?: ToastA
 					run: () => void openPrivacyPane("Privacy_Microphone").catch(() => undefined),
 				},
 			};
+		}
 		case "microphone_unavailable":
 		case "recording_failed":
 			return { text: t("agents.chat.dictation.failure.microphone") };
