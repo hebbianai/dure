@@ -108,7 +108,7 @@ impl RaisedWait {
 impl From<StartObstacle> for RaisedWait {
     fn from(obstacle: StartObstacle) -> Self {
         match obstacle {
-            StartObstacle::SignIn => Self::Gate(AgentStartupGate::Login),
+            StartObstacle::SignIn { .. } => Self::Gate(AgentStartupGate::Login),
             StartObstacle::FirstRunPrompt => Self::Input(AgentInputReason::FirstRunPrompt),
             StartObstacle::Unnamed => Self::Input(AgentInputReason::StartHeld),
         }

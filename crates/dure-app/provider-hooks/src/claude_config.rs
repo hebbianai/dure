@@ -1,5 +1,6 @@
 //! Claude Code's global config (`$CLAUDE_CONFIG_DIR/.claude.json`, or
-//! `~/.claude.json` without one), where it records what a person answered and
+//! `~/.claude.json` without one; the older `.config.json` in the config
+//! folder, where it is there and not empty, goes before either), where it records what a person answered and
 //! who signed in. Read only, with a bounded read of a file its owner is
 //! checked for.
 
@@ -33,9 +34,20 @@ pub(crate) fn global_config(environment: Environment<'_>) -> Option<PathBuf> {
     #[cfg(not(windows))]
     const HOME_VARIABLES: [&str; 1] = ["HOME"];
     let directory = |name: &str| environment(name).filter(|value| !value.is_empty());
-    directory("CLAUDE_CONFIG_DIR")
-        .or_else(|| HOME_VARIABLES.iter().find_map(|name| directory(name)))
-        .map(|root| PathBuf::from(root).join(".claude.json"))
+    let (folder, beside) = match directory("CLAUDE_CONFIG_DIR").map(PathBuf::from) {
+        Some(folder) => (folder.clone(), folder),
+        None => {
+            let home = HOME_VARIABLES.iter().find_map(|name| directory(name))?;
+            (Path::new(&home).join(".claude"), PathBuf::from(home))
+        }
+    };
+    let older = folder.join(".config.json");
+    let in_use = fs::metadata(&older).is_ok_and(|metadata| metadata.len() > 0);
+    Some(if in_use {
+        older
+    } else {
+        beside.join(".claude.json")
+    })
 }
 
 /// The document at `path`, which must belong to `owner`, the user the provider

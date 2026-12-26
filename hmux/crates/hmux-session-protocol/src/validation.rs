@@ -3182,17 +3182,20 @@ mod tests {
                 .get("startup_gate")
                 .is_none()
         );
-        for source in [
-            AgentRuntimeStateSource::OrchestrationEvent,
-            AgentRuntimeStateSource::ControllerInput,
-            AgentRuntimeStateSource::ProcessLifecycle,
+        // The Host raises the gate over a start the provider said nothing of.
+        for (source, settled) in [
+            (AgentRuntimeStateSource::ProcessLifecycle, true),
+            (AgentRuntimeStateSource::OrchestrationEvent, false),
+            (AgentRuntimeStateSource::ControllerInput, false),
         ] {
-            assert!(
-                !AgentRuntimeStateProjection {
+            assert_eq!(
+                AgentRuntimeStateProjection {
                     source,
                     ..signed_out.clone()
                 }
-                .is_settled_startup_gate()
+                .is_settled_startup_gate(),
+                settled,
+                "{source:?}"
             );
         }
         for projection in [

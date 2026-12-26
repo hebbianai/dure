@@ -887,8 +887,9 @@ impl AgentRuntimeStateProjection {
                 .is_some_and(AgentTurnFailure::is_provider_limit)
     }
 
-    /// The provider is stopped at a gate its adapter reported, such as an
-    /// expired sign-in: nothing runs until a person answers it, and agent
+    /// The provider is stopped at a gate, such as an expired sign-in its
+    /// adapter reported, or a missing one the Host raised over a start that
+    /// said nothing: nothing runs until a person answers it, and agent
     /// prompts stay refused. Like a settled failure it is never idle; it only
     /// admits a fenced managed stop, which ends nothing that was running.
     #[must_use]
@@ -898,7 +899,10 @@ impl AgentRuntimeStateProjection {
             && self.attention == AgentRuntimeAttention::InputRequired
             && self.startup_gate.is_some()
             && !self.background_work
-            && self.source == AgentRuntimeStateSource::ProviderEvent
+            && matches!(
+                self.source,
+                AgentRuntimeStateSource::ProviderEvent | AgentRuntimeStateSource::ProcessLifecycle
+            )
     }
 }
 

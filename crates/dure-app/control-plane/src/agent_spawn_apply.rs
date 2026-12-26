@@ -1274,9 +1274,13 @@ async fn execute_prepared_stage(
                     let held = failure.code == WORKFLOW_PROMPT_HELD_FOR_START;
                     // No gate was known at launch, yet the Host may hold the
                     // brief behind a missing sign-in or a first-run question
-                    // the launch asked for.
+                    // the launch asked for. Only a provider that reports its
+                    // start has one raised.
+                    let raises = dure_provider_hooks::start::provider_reports_start(
+                        receipt.plan.request.provider_id.as_str(),
+                    );
                     let startup_gate = match startup_gate {
-                        None if held => {
+                        None if held && raises => {
                             gate_holding_brief(*launcher, &delivery_session, first_run_prompts)
                                 .await
                         }

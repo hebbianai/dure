@@ -48,6 +48,7 @@ pub(crate) fn expected(launch: &Launch<'_>, status_relayed: bool) -> Option<Expe
         return None;
     }
     let provider_id = launch.provider_id.to_owned();
+    let direct = dure_provider_hooks::start::runs_directly(&provider_id, launch.program);
     let prompts = launch.first_run_prompts.to_vec();
     let provider_state = launch.provider_state.clone();
     Some(ExpectedStart {
@@ -56,14 +57,16 @@ pub(crate) fn expected(launch: &Launch<'_>, status_relayed: bool) -> Option<Expe
         } else {
             StartEnd::ProgramStatusOrReport
         },
-        obstacle: Arc::new(move || obstacle(&provider_id, &prompts, &provider_state)),
+        obstacle: Arc::new(move || obstacle(&provider_id, direct, &prompts, &provider_state)),
     })
 }
 
 /// What stands in the way of the start now. The sign-in comes first, as in
-/// Claude Code's onboarding.
+/// Claude Code's onboarding. Unless the provider starts `direct`ly, the shell
+/// that starts it may give it another environment than the one read here.
 fn obstacle(
     provider_id: &str,
+    direct: bool,
     prompts: &[String],
     provider_state: &ProviderStateEnvironment,
 ) -> StartObstacle {
@@ -72,7 +75,7 @@ fn obstacle(
         &|name| provider_environment(provider_state, name),
         owner(),
     ) {
-        StartObstacle::SignIn
+        StartObstacle::SignIn { certain: direct }
     } else if unanswered(provider_id, prompts, provider_state) {
         StartObstacle::FirstRunPrompt
     } else {

@@ -51,6 +51,10 @@ pub(super) const NAMED_OBSTACLE_GRACE: Duration = Duration::from_secs(8);
 /// and took up to 25.3 s on one with six times as much work as processors.
 pub(super) const UNNAMED_OBSTACLE_GRACE: Duration = Duration::from_secs(30);
 
+/// How often the obstacle is read again while the start lasts. A reading parses
+/// the provider's config under the Host's lock.
+const OBSTACLE_READ_INTERVAL: Duration = Duration::from_secs(5);
+
 /// What tells the Host that the provider is past its start.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum StartEnd {
@@ -68,7 +72,10 @@ pub enum StartEnd {
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum StartObstacle {
     /// The account was never signed in: the provider's onboarding asks for it.
-    SignIn,
+    /// `certain` where the account read is known to be the one the provider
+    /// starts on. A shell that starts it may choose another in its profile, so
+    /// the reading then only names a silence that is long by itself.
+    SignIn { certain: bool },
     /// A first-run question the launch asked for is unanswered.
     FirstRunPrompt,
     /// Nothing Dure can read explains the silence.
@@ -79,8 +86,8 @@ pub enum StartObstacle {
 impl StartObstacle {
     fn grace(self) -> Duration {
         match self {
-            Self::SignIn | Self::FirstRunPrompt => NAMED_OBSTACLE_GRACE,
-            Self::Unnamed => UNNAMED_OBSTACLE_GRACE,
+            Self::SignIn { certain: true } | Self::FirstRunPrompt => NAMED_OBSTACLE_GRACE,
+            Self::SignIn { certain: false } | Self::Unnamed => UNNAMED_OBSTACLE_GRACE,
         }
     }
 }
@@ -110,6 +117,8 @@ pub(super) struct StartHold {
     phase: Phase,
     expected: Option<ExpectedStart>,
     obstacle: StartObstacle,
+    /// When `obstacle` was read last.
+    read_at: Option<Instant>,
 }
 
 impl StartHold {
@@ -119,6 +128,26 @@ impl StartHold {
 
     fn silent_for(&self, grace: Duration, now: Instant) -> bool {
         matches!(self.phase, Phase::Started(at) if now.saturating_duration_since(at) >= grace)
+    }
+
+    /// Takes what a new reading found. A named obstacle that is gone was a
+    /// person's to clear, so what follows gets a whole grace of its own, and
+    /// one sign-in is not told as two waits.
+    fn read(&mut self, now: Instant) {
+        let Some(expected) = &self.expected else {
+            return;
+        };
+        let obstacle = (expected.obstacle)();
+        if obstacle == StartObstacle::Unnamed && self.obstacle != StartObstacle::Unnamed {
+            self.phase = Phase::Started(now);
+        }
+        self.obstacle = obstacle;
+        self.read_at = Some(now);
+    }
+
+    fn reading_is_old(&self, now: Instant) -> bool {
+        self.read_at
+            .is_none_or(|at| now.saturating_duration_since(at) >= OBSTACLE_READ_INTERVAL)
     }
 
     fn report_ends(&self) -> bool {
@@ -143,6 +172,7 @@ impl TerminalReplay {
             obstacle: (expected.obstacle)(),
             expected: Some(expected),
             phase: Phase::Expected,
+            read_at: Some(now),
         };
         if self.past_start() {
             self.start_hold.end();
@@ -181,11 +211,11 @@ impl TerminalReplay {
     /// Reads again what stands in the way of a start that is silent for long
     /// enough to be raised for it.
     pub(super) fn refresh_start_obstacle(&mut self, now: Instant) {
-        if !self.start_held() || !self.start_hold.silent_for(NAMED_OBSTACLE_GRACE, now) {
-            return;
-        }
-        if let Some(expected) = &self.start_hold.expected {
-            self.start_hold.obstacle = (expected.obstacle)();
+        if self.start_held()
+            && self.start_hold.silent_for(NAMED_OBSTACLE_GRACE, now)
+            && self.start_hold.reading_is_old(now)
+        {
+            self.start_hold.read(now);
         }
     }
 
@@ -232,7 +262,14 @@ mod tests {
     fn a_start_is_due_only_after_the_agents_grace() {
         let started = Instant::now();
         for (obstacle, grace) in [
-            (StartObstacle::SignIn, NAMED_OBSTACLE_GRACE),
+            (
+                StartObstacle::SignIn { certain: true },
+                NAMED_OBSTACLE_GRACE,
+            ),
+            (
+                StartObstacle::SignIn { certain: false },
+                UNNAMED_OBSTACLE_GRACE,
+            ),
             (StartObstacle::FirstRunPrompt, NAMED_OBSTACLE_GRACE),
             (StartObstacle::Unnamed, UNNAMED_OBSTACLE_GRACE),
         ] {
@@ -240,6 +277,7 @@ mod tests {
                 phase,
                 expected: None,
                 obstacle,
+                read_at: None,
             };
             assert!(!hold(Phase::Over).due(started + grace));
             assert!(!hold(Phase::Expected).due(started + grace));

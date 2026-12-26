@@ -672,10 +672,14 @@ fn the_first_report_or_status_ends_a_start_that_asked_nothing() {
 /// the way is read again: after the sign-in, something else may.
 #[test]
 fn a_missing_sign_in_is_raised_as_the_sign_in_gate_until_the_person_signed_in() {
-    let (mut replay, started, state) = reporting_provider(StartObstacle::SignIn);
+    let (mut replay, started, state) = reporting_provider(StartObstacle::SignIn { certain: true });
     let at = started + NAMED_OBSTACLE_GRACE + Duration::from_millis(50);
     replay.expire_agent_runtime_state(at).unwrap();
     assert_eq!(named(&replay), (Some(AgentStartupGate::Login), None));
+    assert!(
+        replay.is_stop_boundary(),
+        "nothing runs there, so a move to a signed-in account may stop it"
+    );
     let raised = replay.agent_runtime_state().unwrap().attention_id.clone();
     replay
         .expire_agent_runtime_state(at + Duration::from_secs(5))
@@ -688,7 +692,7 @@ fn a_missing_sign_in_is_raised_as_the_sign_in_gate_until_the_person_signed_in() 
 
     *state.lock().unwrap() = StartObstacle::FirstRunPrompt;
     replay
-        .expire_agent_runtime_state(at + Duration::from_secs(6))
+        .expire_agent_runtime_state(at + Duration::from_secs(10))
         .unwrap();
     assert_eq!(
         named(&replay),
@@ -700,21 +704,49 @@ fn a_missing_sign_in_is_raised_as_the_sign_in_gate_until_the_person_signed_in() 
     assert_eq!(named(&replay), NOTHING);
 }
 
-/// Signed in within the longer grace, with nothing else known: the start gets
-/// the whole of it before its silence is raised without a name.
+/// Once the person signed in, or answered the question, however late, the start
+/// gets a whole longer grace before its silence is raised without a name: the
+/// one wait is not told as two.
 #[test]
-fn a_sign_in_done_early_leaves_the_rest_of_the_longer_grace() {
-    let (mut replay, started, state) = reporting_provider(StartObstacle::SignIn);
-    let at = started + NAMED_OBSTACLE_GRACE * 2;
-    replay.expire_agent_runtime_state(at).unwrap();
-    assert_eq!(named(&replay), (Some(AgentStartupGate::Login), None));
-    *state.lock().unwrap() = StartObstacle::Unnamed;
+fn a_cleared_obstacle_gives_the_start_a_whole_longer_grace() {
+    for obstacle in [
+        StartObstacle::SignIn { certain: true },
+        StartObstacle::FirstRunPrompt,
+    ] {
+        let (mut replay, started, state) = reporting_provider(obstacle);
+        let at = started + UNNAMED_OBSTACLE_GRACE * 4;
+        replay.expire_agent_runtime_state(at).unwrap();
+        assert_ne!(named(&replay), NOTHING);
+        *state.lock().unwrap() = StartObstacle::Unnamed;
+        let cleared = at + Duration::from_secs(5);
+        replay.expire_agent_runtime_state(cleared).unwrap();
+        assert_eq!(named(&replay), NOTHING, "{obstacle:?}");
+        assert!(
+            replay.input_reserved_for_person(),
+            "the start is still held"
+        );
+        replay
+            .expire_agent_runtime_state(cleared + UNNAMED_OBSTACLE_GRACE - Duration::from_secs(1))
+            .unwrap();
+        assert_eq!(named(&replay), NOTHING, "{obstacle:?}");
+        replay
+            .expire_agent_runtime_state(cleared + UNNAMED_OBSTACLE_GRACE)
+            .unwrap();
+        assert_eq!(named(&replay), (None, Some(AgentInputReason::StartHeld)));
+    }
+}
+
+/// Where a shell starts the provider, its profile may choose another account
+/// than the one read, so a slow start is not called signed out.
+#[test]
+fn an_uncertain_missing_sign_in_only_names_a_long_silence() {
+    let (mut replay, started, _) = reporting_provider(StartObstacle::SignIn { certain: false });
     replay
-        .expire_agent_runtime_state(at + Duration::from_secs(1))
+        .expire_agent_runtime_state(started + UNNAMED_OBSTACLE_GRACE - Duration::from_millis(50))
         .unwrap();
     assert_eq!(named(&replay), NOTHING);
-    assert!(
-        replay.input_reserved_for_person(),
-        "the start is still held"
-    );
+    replay
+        .expire_agent_runtime_state(started + UNNAMED_OBSTACLE_GRACE + Duration::from_millis(50))
+        .unwrap();
+    assert_eq!(named(&replay), (Some(AgentStartupGate::Login), None));
 }

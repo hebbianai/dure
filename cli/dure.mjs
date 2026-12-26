@@ -1738,7 +1738,8 @@ async function cmdAgentSpawn(sub, opts) {
   if (action === "apply" && report.receipt?.state === "succeeded") {
     const { watchStart } = await import("./lib/start-wait.mjs");
     const startWait = await watchStart({ agentId: report.receipt.plan.agentId,
-      providerId: report.receipt.plan.request.providerId, backend, hmuxCommand: hmuxCommand() });
+      providerId: report.receipt.plan.request.providerId, backend, hmuxCommand: hmuxCommand(),
+      ...(deadlineMs === undefined ? {} : { within: startedAt + deadlineMs - Date.now() }) });
     if (startWait) report.startWait = startWait;
   }
   writeAgentSpawnReport(report, opts, {
@@ -2088,6 +2089,12 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
     });
   } catch (error) {
     presentation = failedRunPresentation(error, { report, target: presentationTarget });
+  }
+  // A brief's delivery already says what the start waits on; without one, look.
+  if (!runPrompt && runExitCode === 0) {
+    const { watchStart } = await import("./lib/start-wait.mjs");
+    const startWait = await watchStart({ agentId: report.receipt.plan.agentId, providerId, backend, hmuxCommand: hmuxCommand() });
+    if (startWait) report.startWait = startWait;
   }
   // The summary leads the receipt so agentId/sessionId/panelId/state are the
   // first keys an agent reads; every existing key keeps its name and place.

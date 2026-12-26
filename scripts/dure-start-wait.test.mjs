@@ -17,7 +17,7 @@ const runtime = { schemaVersion: 1, state: "stable", receipt: { schemaVersion: 1
     project: { projectId: "project-1", rootPath: "/repo" } } };
 
 /** Watches a start whose Host reads as each of `states` in turn, then as the last. */
-async function watched(states, { providerId = "claude" } = {}) {
+async function watched(states, { providerId = "claude", within } = {}) {
   let time = 0;
   const collect = vi.fn(async () => {
     const state = states[Math.min(collect.mock.calls.length, states.length) - 1];
@@ -25,7 +25,7 @@ async function watched(states, { providerId = "claude" } = {}) {
   });
   const requestBackend = vi.fn(async () => ({ result: runtime }));
   const wait = await watchStart({ agentId: "agent-1", providerId, backend: { profile: { id: "local" } }, requestBackend,
-    collect, now: () => time, pause: async (ms) => { time += ms; } });
+    collect, within, now: () => time, pause: async (ms) => { time += ms; } });
   return { wait, looks: collect.mock.calls.length, time, collect };
 }
 
@@ -35,7 +35,8 @@ describe("startWait", () => {
     expect(startWait({ ...waiting, startupGate: "code_mode", inputReason: "first_run_prompt" })).toBe("code_mode");
     expect(startWait({ ...waiting, inputReason: "start_held" })).toBe("terminal");
     expect(startWait({ ...running, attention: "approval_required" })).toBe("approval");
-    expect(startWait({ ...running, source: "provider_event" })).toBeNull();
+    expect(startWait({ ...running, source: "provider_event" })).toBeUndefined();
+    expect(startWait({ ...running, source: "provider_event", programStatus: { state: "blocked" } })).toBeUndefined();
     expect(startWait({ ...running, programStatus: { state: "idle" } })).toBeNull();
     expect(startWait({ ...running, lifecycle: "exited" })).toBeNull();
     expect(startWait(running)).toBeUndefined();
@@ -44,10 +45,24 @@ describe("startWait", () => {
 });
 
 describe("watchStart", () => {
-  it("returns as soon as the agent reports its start", async () => {
-    const { wait, looks } = await watched([running, running, { ...running, source: "provider_event" }]);
+  it("returns as soon as the agent's program is at its prompt", async () => {
+    const { wait, looks } = await watched([running, running, { ...running, programStatus: { state: "idle" } }]);
     expect(wait).toBeNull();
     expect(looks).toBe(3);
+  });
+
+  it("looks past a first report and an open dialog, which a question can follow", async () => {
+    const reported = { ...running, source: "provider_event" };
+    const asked = await watched([...Array(8).fill(reported), { ...waiting, startupGate: "code_mode" }]);
+    expect(asked.wait).toMatchObject({ on: "code_mode" });
+    expect(await watched([reported])).toMatchObject({ wait: null, time: 10_000 });
+    const dialog = { ...reported, programStatus: { state: "blocked" } };
+    expect((await watched([dialog, dialog, dialog, { ...dialog, attention: "input_required" }])).wait).toMatchObject({ on: "terminal" });
+  });
+
+  it("keeps to the time its command has left", async () => {
+    expect(await watched([running], { within: 3_000 })).toMatchObject({ wait: null, time: 3_000 });
+    expect(await watched([running], { within: -1 })).toMatchObject({ wait: null, time: 0 });
   });
 
   it("waits for a Host that raises a silent start, and names its Session", async () => {

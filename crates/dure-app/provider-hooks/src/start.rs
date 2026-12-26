@@ -21,7 +21,7 @@ use crate::claude_config::{self, Document, Environment};
 /// Antigravity) are not known to.
 #[must_use]
 pub fn reports_start(provider_id: &str, program: &Path, arguments: &[String]) -> bool {
-    if provider_id != "claude" {
+    if !provider_reports_start(provider_id) {
         return false;
     }
     let program = program.to_string_lossy();
@@ -30,6 +30,19 @@ pub fn reports_start(provider_id: &str, program: &Path, arguments: &[String]) ->
         .flat_map(str::split_whitespace)
         .map(|word| word.trim_matches(['\'', '"']));
     words.any(is_claude) && words.any(|word| word == "--settings")
+}
+
+/// Whether `provider_id` is one that reports its own start at all.
+#[must_use]
+pub fn provider_reports_start(provider_id: &str) -> bool {
+    provider_id == "claude"
+}
+
+/// Whether `program` is the provider itself, which then runs in the environment
+/// it is given, and not a shell whose profile may change that first.
+#[must_use]
+pub fn runs_directly(provider_id: &str, program: &Path) -> bool {
+    provider_id == "claude" && is_claude(&program.to_string_lossy())
 }
 
 fn is_claude(word: &str) -> bool {
@@ -119,6 +132,38 @@ mod tests {
             ("openclaude", &["openclaude", "--settings", "/s.json"]),
         ] {
             assert!(!reports(provider, command), "{command:?}");
+        }
+    }
+
+    #[test]
+    fn a_shell_between_is_no_direct_start() {
+        for (program, direct) in [
+            ("/opt/bin/claude", true),
+            (r"C:\bin\claude.exe", true),
+            ("/bin/zsh", false),
+        ] {
+            assert_eq!(runs_directly("claude", Path::new(program)), direct);
+        }
+    }
+
+    /// Claude Code keeps to the older `.config.json` in its config folder
+    /// where that file is there and not empty (2.1.358).
+    #[test]
+    fn an_older_config_file_says_who_signed_in() {
+        for by_variable in [true, false] {
+            let home = tempfile::tempdir().unwrap();
+            let folder = home.path().join(".claude");
+            std::fs::create_dir(&folder).unwrap();
+            let environment = |name: &str| match name {
+                "CLAUDE_CONFIG_DIR" if by_variable => Some(folder.clone().into_os_string()),
+                "HOME" | "USERPROFILE" => Some(home.path().as_os_str().to_owned()),
+                _ => None,
+            };
+            let older = folder.join(".config.json");
+            std::fs::write(&older, "").unwrap();
+            assert!(sign_in_missing("claude", &environment, None), "empty");
+            std::fs::write(&older, r#"{"hasCompletedOnboarding":true}"#).unwrap();
+            assert!(!sign_in_missing("claude", &environment, None));
         }
     }
 
