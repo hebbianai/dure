@@ -3,14 +3,21 @@ import { readerMessageWaits } from "@/lib/team/recentConversations";
 import type { WorkConversationRow } from "@/lib/work/conversationList";
 import { rowChoices, type WorkListChoices } from "@/lib/work/workSections";
 
+/** The app lists no agent for the row, and its backend says the agent was
+ * removed: nobody is left to work or to answer there. */
+function agentRemoved(row: WorkConversationRow): boolean {
+	const agents = row.agent ? [] : (row.direct?.with.filter(({ kind }) => kind === "agent") ?? []);
+	return agents.length > 0 && agents.every(({ here }) => here === false);
+}
+
 /** Returns whether a row's direct conversation has an unanswered message or
- * pending prompt from the person. */
+ * pending prompt from the person. A removed agent leaves none to wait for. */
 function personMessageWaits(row: WorkConversationRow): boolean {
 	if (row.startWaits) return true;
 	const direct = row.direct;
 	if (!direct) return false;
 	return (
-		readerMessageWaits(direct) ||
+		(readerMessageWaits(direct) && !agentRemoved(row)) ||
 		Boolean(direct.notSent) ||
 		direct.unread > 0 ||
 		(direct.asking ?? 0) > 0
@@ -45,8 +52,8 @@ export function collectActiveLeadKeys<R extends WorkConversationRow>(
 	return activeLeads;
 }
 
-/** True when a Work row represents a cleanly finished agent that can move out
- * of active groups into the collapsible Finished band.
+/** True when a Work row represents a cleanly finished or removed agent that can
+ * move out of active groups into the collapsible Finished band.
  *
  * Pinned, urgent, unread, custom-sectioned, working, waiting-on-person,
  * unexpectedly-exited (`needsPerson`), or active-lead rows never fold into
@@ -58,12 +65,12 @@ export function isFinishedWorkRow(
 	activeLeadKeys: ReadonlySet<string>,
 ): boolean {
 	const agent = row.agent;
-	if (agent?.session !== "ended") return false;
-	if (agent.pinned !== undefined || agent.needsPerson) return false;
+	if (agent ? agent.session !== "ended" : !agentRemoved(row)) return false;
+	if (agent?.pinned !== undefined || agent?.needsPerson) return false;
 	if (row.waits || personMessageWaits(row)) return false;
 	const { section, markedUnread, hidden } = rowChoices(row, choices);
 	if (hidden || markedUnread || section) return false;
-	const state = displayStates[agent.id];
+	const state = agent && displayStates[agent.id];
 	if (state === "working" || state === "connecting") return false;
 	if (activeLeadKeys.has(row.key)) return false;
 	return true;
