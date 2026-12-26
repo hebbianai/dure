@@ -382,6 +382,7 @@ export const agentsEnglishTranslations: Record<string, string> = {
 	"agents.runtime.cancelPendingSettings": "Cancel pending changes",
 	"agents.runtime.pendingSettingsFailed": "Could not apply settings. Select again or cancel.",
 	"agents.runtime.switchFailed": "Couldn't confirm the runtime switch. Retry to recover the current session state.",
+	"agents.runtime.pickFailed": "Dure couldn't confirm that the agent took this choice. Pick it again to try once more.",
 	"agents.runtime.busyRefused": "Unchanged: agent was busy",
 	"agents.runtime.busyRefusedDetail": "The agent was busy, so this choice wasn't made. Choose again once it's free.",
 	"agents.runtime.viewLabel": "View",
