@@ -271,7 +271,6 @@ async fn check_views(
 #[tokio::test(flavor = "multi_thread")]
 async fn typing_and_retrying_a_refusal_never_read_as_uncertain() {
     use crate::phone_hub::personal_delivery::annotate;
-    use dure_team::host::{Answer, Hits};
 
     let outcomes = vec![
         DeliveryOutcome::Fail("hmux_input_draft_pending", false),
@@ -302,27 +301,6 @@ async fn typing_and_retrying_a_refusal_never_read_as_uncertain() {
         let (opened, home) = crate::phone_hub::personal_ops::opened(&state, None)
             .await
             .unwrap();
-        // Personal workspaces do not offer search. Give the annotator a
-        // search hit with the edited message as it is stored.
-        let message = opened
-            .authored_message(dm.clone(), 1)
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(
-            message.not_delivered[0].limit.as_str(),
-            "delivery.unconfirmed"
-        );
-        let mut found = Answer::Found(Hits {
-            hits: vec![message],
-            next: None,
-            complete: true,
-        });
-        annotate(&state, &opened, &mut found, Duration::from_secs(1)).await;
-        let found = json!(found);
-        let hit = &found["with"]["hits"][0];
-        assert_eq!(hit["body"], "edited", "{found}");
-        assert!(hit.get("notDelivered").is_none(), "{found}");
         // A query can read the attempt just before its receipt arrives.
         let from = serde_json::from_value(cursor.clone()).unwrap();
         let crate::team::Decided::Done(mut snapshot) = opened

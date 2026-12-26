@@ -504,13 +504,6 @@ pub(crate) async fn annotate(
                 _ => None,
             })
             .collect(),
-        Answer::Found(found) => {
-            // A hit says where a message is. Its page says how it stands.
-            for message in &mut found.hits {
-                take_attempts(&mut message.not_delivered);
-            }
-            return;
-        }
         _ => return,
     };
     // A stored notice records an attempt, not necessarily an unknown
