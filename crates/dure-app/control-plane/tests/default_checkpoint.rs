@@ -4,7 +4,8 @@ use fixture_executable::{copy_fixture_executable, write_fixture_executable};
 #[path = "default_checkpoint/recovery_output.rs"]
 mod recovery_output;
 use recovery_output::{
-    is_recovering_output, output_with_recovery, until, waits_for_an_older_backend,
+    is_recovering_output, output_past_slow_start, output_with_recovery, output_with_recovery_from,
+    until, waits_for_a_silent_owner, waits_for_an_older_backend,
 };
 
 #[path = "default_checkpoint/build_upgrade.rs"]
@@ -29,6 +30,8 @@ mod killed_backend;
 mod launch_features;
 #[path = "default_checkpoint/launch_umask.rs"]
 mod launch_umask;
+#[path = "default_checkpoint/lock_holders.rs"]
+mod lock_holders;
 #[path = "default_checkpoint/previous_backend.rs"]
 mod previous_backend;
 #[path = "default_checkpoint/provider_sign_in.rs"]
@@ -49,6 +52,9 @@ mod slow_service_start;
 #[cfg(target_os = "linux")]
 #[path = "../../backend-client/tests/support/sshd.rs"]
 mod sshd;
+#[cfg(target_os = "linux")]
+#[path = "default_checkpoint/two_hosts_ssh.rs"]
+mod two_hosts_ssh;
 #[path = "default_checkpoint/unanswered_owner.rs"]
 mod unanswered_owner;
 
@@ -529,6 +535,34 @@ fn installed_cli(root: &Path) -> PathBuf {
     cli
 }
 
+/// Only this home's installed copy uses the shorter wait. Check the original
+/// declaration so a change to the CLI's deadlines can't silently skip it.
+fn shorten_cli_wait(root: &Path, module: &str, declaration: &str, ms: u64) {
+    let path = installed_cli(root)
+        .parent()
+        .unwrap()
+        .join("lib")
+        .join(module);
+    let source = fs::read_to_string(&path).unwrap();
+    assert_eq!(source.matches(declaration).count(), 1, "{declaration}");
+    let (name, _) = declaration.split_once(" = ").unwrap();
+    fs::write(
+        path,
+        source.replace(declaration, &format!("{name} = {ms};")),
+    )
+    .unwrap();
+}
+
+fn shorten_takeover_wait(root: &Path) {
+    // Leave time for a full service answer while the successor starts waiting.
+    shorten_cli_wait(
+        root,
+        "local-backend-take-over.mjs",
+        "const TAKE_OVER_TIMEOUT_MS = 15_000;",
+        3000,
+    );
+}
+
 fn rewrite_cli_build_identity(
     cli: &Path,
     current_build_id: &str,
@@ -994,9 +1028,54 @@ fn assert_service_locks_stably_released(root: &Path) {
         }
         assert!(
             Instant::now() < deadline,
-            "service locks remained held: {locked:?}"
+            "service locks remained held: {locked:?}\n{}",
+            locked
+                .iter()
+                .map(|generation| {
+                    let lock = root.join(format!("backend/service.{generation}.lock"));
+                    lock_holders::describe_holders(&lock)
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
         );
         thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn a_service_lock_that_stays_held_names_the_process_that_holds_it() {
+    let temporary = tempfile::tempdir().unwrap();
+    let root = temporary.path();
+    fs::create_dir(root.join("backend")).unwrap();
+    let lock = fs::File::create(root.join("backend/service.held.lock")).unwrap();
+    assert_eq!(unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) }, 0);
+    // It inherits the lock as its input, and keeps it once this test's own
+    // copy is closed.
+    let mut holder = Command::new("sleep")
+        .arg("61")
+        .stdin(Stdio::from(lock))
+        .spawn()
+        .unwrap();
+
+    let failure = std::panic::catch_unwind(|| assert_service_locks_stably_released(root));
+    holder.kill().unwrap();
+    holder.wait().unwrap();
+
+    let failure = failure.unwrap_err();
+    let failure = failure.downcast_ref::<String>().unwrap();
+    assert!(
+        failure.starts_with("service locks remained held: [\"held\"]"),
+        "{failure}"
+    );
+    let named = failure
+        .lines()
+        .find(|line| line.ends_with("sleep 61"))
+        .unwrap_or_else(|| panic!("{failure}"));
+    for id in [holder.id(), std::process::id()] {
+        assert!(
+            named.split_whitespace().any(|word| word == id.to_string()),
+            "{failure}"
+        );
     }
 }
 
@@ -2665,8 +2744,11 @@ fn interrupted_activation_receipt_fixture(prefix: &str) -> InterruptedActivation
         )
         .as_bytes(),
     );
-    let interrupted =
-        command_with_control_plane(root, &hmux, &wrapper, &["backend", "activate", "--json"]);
+    let interrupted = output_past_slow_start(
+        cli_command(root, &hmux, &["backend", "activate", "--json"])
+            .env("DURE_CONTROL_PLANE_BIN", &wrapper),
+        || attempts.exists(),
+    );
     assert!(
         is_recovering_output(&interrupted),
         "stdout={} stderr={}",
@@ -4049,6 +4131,7 @@ fn interrupted_upgrade_resumes_exact_generation_for_checkpoint_and_sessions() {
         .unwrap();
     fs::set_permissions(temporary.path(), fs::Permissions::from_mode(0o700)).unwrap();
     let root = temporary.path();
+    write_provider_runtime_integration_fixture(root);
     let source_generation = "local-v1-11111111111111111111111111111111";
     let capabilities = vec![
         "agent_checkpoint.binding.ensure",
@@ -4137,11 +4220,22 @@ fn interrupted_upgrade_resumes_exact_generation_for_checkpoint_and_sessions() {
     );
     let delayed_control_plane = root.join("delayed-control-plane");
     let serve_started = root.join("delayed-serve-started");
+    let resume = root.join("resume-serve");
     write_fixture_executable(
         &delayed_control_plane,
         format!(
-            "#!/bin/sh\nif [ \"$1\" = serve ]; then : > '{}'; sleep 5; fi\nexec '{}' \"$@\"\n",
+            r#"#!/bin/sh
+if [ "$1" = serve ]; then
+    : > '{}'
+    while [ ! -f '{}' ]; do
+        [ -d "$DURE_HOME" ] || exit 1
+        sleep 0.02
+    done
+fi
+exec '{}' "$@"
+"#,
             serve_started.display(),
+            resume.display(),
             env!("CARGO_BIN_EXE_dure-control-plane")
         )
         .as_bytes(),
@@ -4169,6 +4263,7 @@ fn interrupted_upgrade_resumes_exact_generation_for_checkpoint_and_sessions() {
         .join(format!("{source_generation}.json"));
     assert!(intent_path.exists());
 
+    fs::write(resume, []).unwrap();
     let sessions = command_with_control_plane(
         root,
         &hmux,

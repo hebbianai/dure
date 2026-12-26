@@ -1,13 +1,18 @@
-//! The backend's own check of its Claude accounts' usage (#3202). A build
-//! whose capability list says [`CAPABILITY`] checks the accounts registered
-//! in its Dure home, and the person's own login, while it is the authority,
-//! as the app checks its own, and the app beside it defers to it
+//! The backend's own check of its accounts' usage, per provider (#3202). A
+//! build whose capability list says `account_usage.collect.<provider>.v1`
+//! ([`collect_capability`]) checks that provider's accounts registered in its
+//! Dure home, and the person's own login where the provider reads one, while
+//! it is the authority, as the app checks its own, and the app beside it
+//! defers to it
 //! (`src-tauri/src/account_usage_collector.rs`). The check runs
 //! in the shared engine (`dure_provider_profile::usage_check`); this module
 //! gives it the backend's home, catalog and authority. The app beside it
 //! asks it to check now with [`REFRESH_OPERATION`].
 
+mod antigravity_host;
 mod claude_host;
+mod codex_host;
+mod launch;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -16,8 +21,8 @@ use std::time::Duration;
 
 use dure_app::ProviderIdV1;
 use dure_provider_profile::usage_check::collector::{
-    AccountUsageReader, MAX_PROFILES, ProviderAccounts, Round, UsageAccount, UsageHome,
-    credential_key,
+    AccountUsageReader, MAX_PROFILES, ProviderAccounts, Round, ScheduleSignals, UsageAccount,
+    UsageHome, collect_capability, credential_key,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -29,11 +34,10 @@ use crate::backend_log::{
     event::{FileStep, OwnFile, own_file_failed},
 };
 use crate::{BackendDispatchError, ServiceState};
+use antigravity_host::AntigravityUsage;
 pub(crate) use claude_host::BackendHttp;
 use claude_host::ClaudeUsage;
-
-/// What a backend that checks its Claude accounts says.
-pub(crate) const CAPABILITY: &str = "account_usage.collect.claude.v1";
+use codex_host::CodexUsage;
 
 /// Asks the backend to check one provider's accounts now, as the app's
 /// refresh does (#3202). Every build serves it as
@@ -67,39 +71,74 @@ struct Paces {
 
 type Catalog = BTreeMap<String, UsageAccount>;
 
-/// Whether this build checks its Claude accounts: exactly when its own
-/// capability list says so.
-pub(crate) fn checks() -> bool {
-    crate::control_plane_capabilities()
-        .iter()
-        .any(|capability| capability == CAPABILITY)
+/// Whether this build checks its accounts of `R`'s provider: exactly when
+/// its own capability list says so.
+pub(crate) fn checks<R: AccountUsageReader>() -> bool {
+    crate::control_plane_capabilities().contains(&collect_capability::<R>())
 }
 
-/// The backend's check of its Claude accounts, which a refresh asks for too.
+/// The backend's check of its accounts, one schedule per provider, which a
+/// refresh asks for too. Each is `None` in a build that does not check that
+/// provider's ([`checks`]).
 pub(crate) struct AccountUsage {
-    /// `None` in a build that does not check them ([`checks`]).
     claude: Option<Arc<ProviderAccounts<ClaudeUsage>>>,
+    codex: Option<Arc<ProviderAccounts<CodexUsage>>>,
+    /// Registered accounts only: the person's own agy login is in their
+    /// keychain, which Dure never has agy use.
+    antigravity: Option<Arc<ProviderAccounts<AntigravityUsage>>>,
     /// The person's home it was started with (`ServeOptions::person_home`).
     person_home: Option<PathBuf>,
 }
 
 impl AccountUsage {
     pub(crate) fn new(home: &Path, person_home: Option<PathBuf>) -> Self {
-        let claude = checks().then(|| {
-            let accounts = ProviderAccounts::new(Arc::new(BackendHome {
-                root: home.to_path_buf(),
-                person: person_home.clone(),
-            }));
-            // It checks once it is the authority (`follow`), and no refresh
-            // runs a round before.
-            accounts.check_here(false);
-            Arc::new(accounts)
+        let home = Arc::new(BackendHome {
+            root: home.to_path_buf(),
+            person: person_home.clone(),
         });
         Self {
-            claude,
+            claude: accounts_of(&home),
+            codex: accounts_of(&home),
+            antigravity: accounts_of(&home),
             person_home,
         }
     }
+
+    /// Every provider's schedule signals, for each schedule to wake the
+    /// others when it reads again.
+    fn signals(&self) -> Vec<&ScheduleSignals> {
+        [
+            self.claude.as_deref().map(ProviderAccounts::signals),
+            self.codex.as_deref().map(ProviderAccounts::signals),
+            self.antigravity.as_deref().map(ProviderAccounts::signals),
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
+    }
+
+    /// Runs a round of `provider`'s accounts now ([`refresh_now`]).
+    async fn refresh(&self, provider: &str, deadline: Duration) -> Result<Round, &'static str> {
+        if provider == ClaudeUsage::PROVIDER {
+            refresh_now(self.claude.as_ref(), deadline).await
+        } else if provider == CodexUsage::PROVIDER {
+            refresh_now(self.codex.as_ref(), deadline).await
+        } else if provider == AntigravityUsage::PROVIDER {
+            refresh_now(self.antigravity.as_ref(), deadline).await
+        } else {
+            Err(NOT_CHECKED_HERE)
+        }
+    }
+}
+
+/// `R`'s accounts in `home`, when this build checks them. It checks once it
+/// is the authority (`follow`), and no refresh runs a round before.
+fn accounts_of<R: AccountUsageReader>(home: &Arc<BackendHome>) -> Option<Arc<ProviderAccounts<R>>> {
+    checks::<R>().then(|| {
+        let accounts = ProviderAccounts::new(Arc::clone(home) as Arc<dyn UsageHome>);
+        accounts.check_here(false);
+        Arc::new(accounts)
+    })
 }
 
 /// The backend's Dure home, where the app beside it reads the readings, and
@@ -172,32 +211,55 @@ fn catalog_of<R: AccountUsageReader>(
     catalog
 }
 
-/// The registry's Claude accounts and the login in `person_home`, or `None`
-/// when the registry can't be read: a catalog read as empty would drop every
-/// reading.
-async fn claude_catalog(state: Arc<ServiceState>, person_home: Option<&Path>) -> Option<Catalog> {
-    let provider = ProviderIdV1::new("claude").ok()?;
+/// The registry's accounts of `R`'s provider and the login in
+/// `person_home`, or `None` when the registry can't be read: a catalog read
+/// as empty would drop every reading.
+async fn read_catalog<R: AccountUsageReader>(
+    state: Arc<ServiceState>,
+    person_home: Option<&Path>,
+) -> Option<Catalog> {
+    let provider = ProviderIdV1::new(R::PROVIDER).ok()?;
     let registered = state
         .credential_profiles
         .registered_folders(&provider)
         .await
         .ok()?;
-    Some(catalog_of::<ClaudeUsage>(registered, person_home))
+    Some(catalog_of::<R>(registered, person_home))
 }
 
-/// Checks the Claude accounts, the login in the person's home among them,
-/// while this backend is the authority, until `closing` says to stop. With no
-/// person's home each account reads as the home unavailable. Not among the
-/// tasks that are cut off: it is told to close and ends once a login renewal
-/// under way has, so a renewal it began is never cut.
+/// Checks each provider's accounts this build checks, the login in the
+/// person's home among them where the provider reads one, while this backend
+/// is the authority, until
+/// `closing` says to stop. With no person's home each account reads as the
+/// home unavailable. Not among the tasks that are cut off: it is told to
+/// close and ends once every login renewal under way has, so a renewal it
+/// began is never cut.
 pub(crate) async fn check_when_active(state: Arc<ServiceState>, closing: watch::Receiver<bool>) {
-    let Some(accounts) = state.account_usage.claude.clone() else {
+    let usage = &state.account_usage;
+    let providers = usage.signals();
+    tokio::join!(
+        check_provider_when_active(&state, usage.claude.as_deref(), &providers, closing.clone()),
+        check_provider_when_active(&state, usage.codex.as_deref(), &providers, closing.clone()),
+        check_provider_when_active(&state, usage.antigravity.as_deref(), &providers, closing),
+    );
+}
+
+/// [`check_when_active`] for one provider's `accounts`, `None` when this
+/// build does not check them.
+async fn check_provider_when_active<R: AccountUsageReader>(
+    state: &Arc<ServiceState>,
+    accounts: Option<&ProviderAccounts<R>>,
+    providers: &[&ScheduleSignals],
+    closing: watch::Receiver<bool>,
+) {
+    let Some(accounts) = accounts else {
         return;
     };
-    let person_home = state.account_usage.person_home.clone();
+    let person_home = state.account_usage.person_home.as_deref();
     follow(
-        &accounts,
-        || claude_catalog(Arc::clone(&state), person_home.as_deref()),
+        accounts,
+        providers,
+        || read_catalog::<R>(Arc::clone(state), person_home),
         || state.is_mutation_authority(),
         closing,
         PACES,
@@ -207,12 +269,14 @@ pub(crate) async fn check_when_active(state: Arc<ServiceState>, closing: watch::
 
 /// Runs `accounts`' schedule, checking while `current` says this backend is
 /// the authority, from the catalog read as it starts and then each
-/// `paces.catalog` while it checks. One look that says it is not changes
+/// `paces.catalog` while it checks. `providers` holds every provider's
+/// signals, this one's included. One look that says it is not changes
 /// nothing: it lets go on the second, as the phone hub does. Once `closing`
 /// says so it stops checking, and returns once a renewal under way has
 /// ended; a read under way is dropped.
 async fn follow<R: AccountUsageReader, Read: Future<Output = Option<Catalog>>>(
     accounts: &ProviderAccounts<R>,
+    providers: &[&ScheduleSignals],
     catalog: impl Fn() -> Read,
     current: impl Fn() -> bool,
     mut closing: watch::Receiver<bool>,
@@ -221,8 +285,7 @@ async fn follow<R: AccountUsageReader, Read: Future<Output = Option<Catalog>>>(
     // A schedule starts out checking; this one checks once it is the
     // authority, from a catalog it has read.
     accounts.check_here(false);
-    let providers = [accounts.signals()];
-    let run = accounts.run(&providers);
+    let run = accounts.run(providers);
     tokio::pin!(run);
     let watching = async {
         let mut was_current = false;
@@ -289,26 +352,24 @@ pub(crate) async fn refresh(
     state: &ServiceState,
     body: &Value,
 ) -> Result<Value, BackendDispatchError> {
-    let accounts = requested(&state.account_usage, body)?;
-    Ok(answer(refresh_now(accounts, REFRESH_DEADLINE).await?))
+    let provider = requested(body)?;
+    Ok(answer(
+        state
+            .account_usage
+            .refresh(&provider, REFRESH_DEADLINE)
+            .await?,
+    ))
 }
 
-/// The accounts a refresh's body asks for, `None` when this build does not
-/// check that provider.
-fn requested<'a>(
-    usage: &'a AccountUsage,
-    body: &Value,
-) -> Result<Option<&'a Arc<ProviderAccounts<ClaudeUsage>>>, &'static str> {
-    let body = serde_json::from_value::<RefreshBodyV1>(body.clone())
+/// The provider a refresh's body asks for.
+fn requested(body: &Value) -> Result<String, &'static str> {
+    serde_json::from_value::<RefreshBodyV1>(body.clone())
         .ok()
         .filter(|body| body.schema_version == 1)
+        .map(|body| body.provider)
         // Refused as `provider_recovery.get` refuses a body it can't read:
         // the readings it serves are the ones this checks (#2877).
-        .ok_or("provider_recovery_request_invalid")?;
-    Ok(usage
-        .claude
-        .as_ref()
-        .filter(|_| body.provider == ClaudeUsage::PROVIDER))
+        .ok_or("provider_recovery_request_invalid")
 }
 
 /// The round's state, and nothing the provider said.

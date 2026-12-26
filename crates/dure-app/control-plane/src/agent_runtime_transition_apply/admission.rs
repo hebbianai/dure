@@ -3,6 +3,8 @@ use super::*;
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(super) enum TargetActivation {
     Immediate,
+    /// Automatic recovery starts now but cannot displace a pending switch.
+    Recovery,
     /// Hibernation: the target waits for a wake.
     Deferred,
     /// Account recovery prepares an ended conversation for its next start;
@@ -11,9 +13,18 @@ pub(super) enum TargetActivation {
     /// A hibernation whose recorded stop also wakes it, as one request asked.
     /// With `scheduled_work_holds`, the prompts the provider scheduled to run
     /// later hold it as running work does: the Agent waits for its person.
+    /// With `stop_background_work`, running background work left after an
+    /// ended turn does not hold it, while an active turn, open attention, and
+    /// unsent typed input still do.
     WakeAfterStop {
         scheduled_work_holds: bool,
+        stop_background_work: bool,
     },
+    /// A change that waited for its Agent's rest applies itself (#3902).
+    /// Nobody asked just then, so it takes only a stable runtime whose
+    /// provider runs: never a stopped or sleeping Agent, never one whose
+    /// terminal exited, and never a change under way.
+    AtRest,
 }
 
 impl TargetActivation {
@@ -21,7 +32,7 @@ impl TargetActivation {
     /// source must leave a conversation to wake, unless a restart that
     /// wakes after its stop starts a native Agent never given a message.
     fn defers_target(self) -> bool {
-        self != Self::Immediate
+        !matches!(self, Self::Immediate | Self::Recovery | Self::AtRest)
     }
 
     fn wakes_after_stop(self) -> bool {
@@ -33,19 +44,114 @@ impl TargetActivation {
     /// stop and was not asked to wait for them. Never an idle hibernation.
     fn may_end_scheduled_prompts(self) -> bool {
         match self {
-            Self::Immediate => true,
+            // Prompts scheduled for later hold no change that waits for rest
+            // either: an Agent that loops would never get it.
+            Self::Immediate | Self::Recovery | Self::AtRest => true,
             Self::Deferred | Self::OnNextStart => false,
             Self::WakeAfterStop {
                 scheduled_work_holds,
+                ..
             } => !scheduled_work_holds,
         }
     }
 
     fn scheduled_work_holds(self) -> bool {
-        self == Self::WakeAfterStop {
-            scheduled_work_holds: true,
+        matches!(
+            self,
+            Self::WakeAfterStop {
+                scheduled_work_holds: true,
+                ..
+            }
+        )
+    }
+
+    fn stops_background_work(self) -> bool {
+        matches!(
+            self,
+            Self::WakeAfterStop {
+                stop_background_work: true,
+                ..
+            }
+        )
+    }
+}
+
+async fn require_running_chat(
+    state: &ServiceState,
+    binding: &dure_app::AgentInteractionBindingV1,
+) -> Result<(), String> {
+    let runtime = state
+        .structured_runtimes
+        .resolve(&binding.provider_id)
+        .ok_or("agent_runtime_transition_conflict")?;
+    if !matches!(
+        runtime.source_driver(binding).await,
+        Ok(SourceDriver::Running)
+    ) {
+        return Err("agent_runtime_transition_conflict".into());
+    }
+    Ok(())
+}
+
+fn running_terminal(
+    inspected: &Result<HmuxSessionInspection, HmuxSessionInspectionFailure>,
+) -> bool {
+    matches!(inspected, Ok(inspection) if !inspection.is_exited_exact())
+}
+
+/// A request to stay can never turn into a repair or a switch back, even if
+/// the same operation has stopped the source since the person's preview.
+async fn keep_current_login(
+    state: &ServiceState,
+    body: &AgentRuntimeTransitionApplyBodyV1,
+    observed: crate::agent_runtime_projection::AgentRuntimeObservedV1,
+    activation: TargetActivation,
+    revision: i64,
+) -> Result<AdmissionOutcome, String> {
+    let crate::agent_runtime_projection::AgentRuntimeObservedV1::Transitioning {
+        transition,
+        source_close: None,
+    } = observed
+    else {
+        return Err("agent_runtime_transition_conflict".into());
+    };
+    let intent = &transition.intent;
+    if activation != TargetActivation::Immediate
+        || !transition.is_pending_login_switch()
+        || transition.journal_revision != revision
+        || body.expected_operation_id.as_ref() != Some(&intent.operation_id)
+        || body.expected_source_revision != Some(intent.source.revision)
+        || body.target_execution_profile.as_ref() != Some(&intent.source.execution_profile)
+        || body.only_if_ended
+        || body.share_conversations
+    {
+        return Err("agent_runtime_transition_conflict".into());
+    }
+    match_admitted_settings(&transition, body)?;
+    match &intent.source_authority {
+        AgentRuntimeBindingAuthorityV1::NativeCli { authority } => {
+            let inspected = inspect_native_source(state, &intent.source, authority).await;
+            if !running_terminal(&inspected) {
+                return Err("agent_runtime_transition_conflict".into());
+            }
+        }
+        AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding } => {
+            require_running_chat(state, binding).await?;
         }
     }
+    Ok(AdmissionOutcome::AlreadySelected {
+        source: Box::new((intent.source.clone(), intent.source_authority.clone())),
+        retain: Some(Box::new(AgentRuntimeTransitionAdvanceRequestV1 {
+            schema_version: AGENT_RUNTIME_TRANSITION_SCHEMA_VERSION_V1,
+            operation_id: intent.operation_id.clone(),
+            expected_journal_revision: revision,
+            advance: AgentRuntimeTransitionAdvanceV1::SourceRetained {
+                reason: None,
+                login: None,
+            },
+            advanced_at_ms: clock_at_least(transition.updated_at_ms)?,
+        })),
+    })
 }
 
 pub(super) async fn load_or_admit_with_activation(
@@ -55,8 +161,19 @@ pub(super) async fn load_or_admit_with_activation(
     idempotency_key: String,
     fingerprint: &str,
     activation: TargetActivation,
+    at_rest: &at_rest::AtRest,
 ) -> Result<AdmissionOutcome, crate::BackendDispatchError> {
     let mut observed = crate::agent_runtime_projection::read_locked(state, &body.agent_id).await?;
+    if activation == TargetActivation::AtRest
+        && !matches!(&observed,
+            crate::agent_runtime_projection::AgentRuntimeObservedV1::Stable { authority, .. }
+                if matches!(**authority, AgentRuntimeBindingAuthorityV1::NativeCli { .. }))
+    {
+        return Err("agent_runtime_transition_conflict".into());
+    }
+    if let Some(revision) = body.expected_journal_revision {
+        return Ok(keep_current_login(state, body, observed, activation, revision).await?);
+    }
     if let Some(expected) = &body.expected_operation_id {
         if !matches!(&observed,
             crate::agent_runtime_projection::AgentRuntimeObservedV1::Transitioning { transition, .. }
@@ -74,6 +191,7 @@ pub(super) async fn load_or_admit_with_activation(
     {
         return Err("agent_runtime_transition_conflict".into());
     }
+    let mut replacing = None;
     let mut expected_source_revision_checked = false;
     observed = match observed {
         crate::agent_runtime_projection::AgentRuntimeObservedV1::Transitioning {
@@ -81,7 +199,7 @@ pub(super) async fn load_or_admit_with_activation(
             source_close,
         } if transition.state == AgentRuntimeTransitionStateV1::Admitted
             && transition.deferred_target.is_none()
-            && activation == TargetActivation::Immediate =>
+            && !activation.defers_target() =>
         {
             let converged = if source_close.is_none()
                 && let AgentRuntimeBindingAuthorityV1::NativeCli { authority } =
@@ -107,31 +225,55 @@ pub(super) async fn load_or_admit_with_activation(
                     body.source_stop_policy == AgentRuntimeSourceStopPolicyV1::Preserve;
                 crate::agent_runtime_projection::read_locked(state, &body.agent_id).await?
             } else {
-                match_admitted_target(&transition, body)?;
-                let authorization = state
-                    .store
-                    .resume_agent_runtime_transition(
-                        &transition.intent.operation_id,
-                        &idempotency_key,
-                        fingerprint,
-                    )
-                    .await
-                    .map_err(store_error)?;
-                return Ok(match authorization {
-                    AgentRuntimeTransitionEffectAuthorizationV1::Authorized(record) => {
-                        AdmissionOutcome::Transition(Box::new(record), None)
-                    }
-                    AgentRuntimeTransitionEffectAuthorizationV1::Replayed(record) => {
-                        AdmissionOutcome::Replayed(Box::new(record))
-                    }
-                });
+                match_admitted_settings(&transition, body)?;
+                let intent = &transition.intent;
+                if body
+                    .target_execution_profile
+                    .as_ref()
+                    .is_none_or(|profile| profile == &intent.target_execution_profile)
+                {
+                    let authorization = state
+                        .store
+                        .resume_agent_runtime_transition(
+                            &transition.intent.operation_id,
+                            &idempotency_key,
+                            fingerprint,
+                        )
+                        .await
+                        .map_err(store_error)?;
+                    return Ok(match authorization {
+                        AgentRuntimeTransitionEffectAuthorizationV1::Authorized(record) => {
+                            AdmissionOutcome::Transition(Box::new(record), None)
+                        }
+                        AgentRuntimeTransitionEffectAuthorizationV1::Replayed(record) => {
+                            AdmissionOutcome::Replayed(Box::new(record))
+                        }
+                    });
+                }
+                if activation != TargetActivation::Immediate
+                    || source_close.is_some()
+                    || !intent.changes_only_login()
+                    || body.expected_source_revision.is_none()
+                    || body.target_execution_profile.as_ref()
+                        == Some(&intent.source.execution_profile)
+                {
+                    return Err("agent_runtime_transition_conflict".into());
+                }
+                // Recheck the source and prepare the new login through ordinary
+                // admission. Only the final write retires the pending switch.
+                let source = crate::agent_runtime_projection::AgentRuntimeObservedV1::Stable {
+                    selection: Box::new(intent.source.clone()),
+                    authority: Box::new(intent.source_authority.clone()),
+                };
+                replacing = Some(transition);
+                source
             }
         }
         crate::agent_runtime_projection::AgentRuntimeObservedV1::Transitioning {
             transition,
             source_close,
         } if transition.state == AgentRuntimeTransitionStateV1::RepairRequired
-            && activation == TargetActivation::Immediate =>
+            && !activation.defers_target() =>
         {
             let writer_conflict_with_native_source = source_close.is_none()
                 && transition.replacement_authority.is_none()
@@ -168,6 +310,7 @@ pub(super) async fn load_or_admit_with_activation(
                     &transition,
                     operation_id,
                     idempotency_key,
+                    at_rest.mark(),
                 )
                 .await;
             }
@@ -176,6 +319,9 @@ pub(super) async fn load_or_admit_with_activation(
     };
     let mut converged_stable_successor = false;
     let mut restarts_fresh = false;
+    // The busy answer of a request that asked to wait for its Agent's rest
+    // (#3902), held until its target passed every check.
+    let mut kept_busy = None;
     let (
         source,
         source_authority,
@@ -248,7 +394,7 @@ pub(super) async fn load_or_admit_with_activation(
                 provider_move::admit(
                     state,
                     body,
-                    activation == TargetActivation::Immediate,
+                    !activation.defers_target(),
                     &source,
                     target_provider,
                 )
@@ -273,15 +419,15 @@ pub(super) async fn load_or_admit_with_activation(
             || effective_launch.effort != source.effort
             || effective_permission != source.permission_mode;
         if !source_already_stopped
-            && activation == TargetActivation::Immediate
+            && !activation.defers_target()
             && source.interaction_profile == body.target_interaction_profile
             && source.execution_profile == target_execution_profile
             && !launch_selection_changed
         {
-            return Ok(AdmissionOutcome::AlreadySelected(Box::new((
-                source,
-                source_authority,
-            ))));
+            return Ok(AdmissionOutcome::AlreadySelected {
+                source: Box::new((source, source_authority)),
+                retain: None,
+            });
         }
         let kind = transition_kind(
             &source,
@@ -303,12 +449,17 @@ pub(super) async fn load_or_admit_with_activation(
         let (source_authority, provider_conversation_ref, in_place) = match source_authority {
             AgentRuntimeBindingAuthorityV1::NativeCli { authority } if !source_already_stopped => {
                 let inspected = inspect_native_source(state, &source, &authority).await;
+                if (replacing.is_some() || activation == TargetActivation::AtRest)
+                    && !running_terminal(&inspected)
+                {
+                    return Err("agent_runtime_transition_conflict".into());
+                }
                 let needs_publication = match &inspected {
                     Err(crate::HmuxSessionInspectionFailure::DescriptorUnavailable) => true,
                     Ok(inspection) => inspection.is_exited_exact(),
                     Err(_) => false,
                 };
-                if activation == TargetActivation::Immediate
+                if !activation.defers_target()
                     && !converged_stable_successor
                     && needs_publication
                     && crate::agent_runtime_native_rehost::request::publish_completed_successor_locked(
@@ -353,17 +504,48 @@ pub(super) async fn load_or_admit_with_activation(
                 // turn, and its turn continues on the new account even beside
                 // work it left or unsent input, which its stop ends. A wakeup
                 // it had set may be lost; the new session is told
-                // (`successor_prompt`). The founder's rule (#2662).
+                // (`successor_prompt`). The founder's rule (#2662). Where
+                // nothing typed the limit, the login's reading can say so.
+                // A change asked to wait for rest ends no work: one that
+                // stays on its account waits here too, whatever says the
+                // limit (#3902). The stop decides this again from the
+                // journal, by `moves_account`.
+                let stays_on_account = target_provider.is_none()
+                    && source.execution_profile.reference_id()
+                        == target_execution_profile.reference_id();
+                let goes_over_now =
+                    !activation.defers_target() && !(at_rest.never_ends_work() && stays_on_account);
                 let at_limit = super::native::limit_change_goes_over(
                     &body.source_stop_policy,
-                    activation == TargetActivation::Immediate,
+                    goes_over_now,
                     &inspection,
                 );
-                let goes_at_limit = at_limit.is_some();
+                let mut goes_at_limit = at_limit.is_some();
                 stopped_turn = inspection.settled_turn_failure().or(at_limit);
+                // A restart that explicitly accepts stopping background work
+                // still requires the foreground turn to be over with no open
+                // attention or unsent typed input.
+                if activation.stops_background_work()
+                    && !inspection.is_exited_exact()
+                    && !inspection.is_stop_boundary()
+                    && !inspection.is_settled_with_background_work()
+                {
+                    let reason = inspection.busy_reason_stopping_background_work();
+                    if reason == AgentBusyReason::InputPending {
+                        return Err(source_busy(reason, None));
+                    }
+                    return Err(source_busy_refusal(
+                        state,
+                        &source,
+                        &inspection,
+                        provider_conversation_ref.as_option(),
+                    )
+                    .await);
+                }
                 // A turn that settled on a provider error (a usage limit, or one
                 // its reporter did not name) is a stop boundary too: nothing runs
                 // and the conversation resumes.
+                let mut busy = None;
                 if body.source_stop_policy.requires_idle()
                     && !goes_at_limit
                     && !inspection.is_exited_exact()
@@ -380,16 +562,60 @@ pub(super) async fn load_or_admit_with_activation(
                     } else {
                         None
                     };
-                    let Some((_, prompts)) = scheduled else {
-                        return Err(source_busy_refusal(
-                            state,
+                    if let Some((_, prompts)) = scheduled {
+                        pending_scheduled_prompts = Some(prompts);
+                    } else if let Some(limit) = super::native::limit_read_goes_over(
+                        state,
+                        &body.source_stop_policy,
+                        goes_over_now,
+                        &source,
+                    )
+                    .await
+                    {
+                        goes_at_limit = true;
+                        stopped_turn = Some(limit);
+                    } else {
+                        busy = Some(
+                            source_busy_refusal(
+                                state,
+                                &source,
+                                &inspection,
+                                provider_conversation_ref.as_option(),
+                            )
+                            .await,
+                        );
+                    }
+                } else if at_rest.never_ends_work()
+                    && !goes_at_limit
+                    && inspection.is_settled_on_error()
+                {
+                    // A change asked to wait for rest ends no work (#3902). A
+                    // turn that settled on an error, its account's limit
+                    // included, tells the Host nothing of what it left, so the
+                    // session is a stop boundary whatever runs beside it. The
+                    // records say whether a shell or a subagent still does.
+                    busy = recorded_running_work(
+                        state,
+                        &source,
+                        &inspection,
+                        provider_conversation_ref.as_option(),
+                    )
+                    .await;
+                }
+                if let Some(refusal) = busy {
+                    if replacing.is_some()
+                        || !at_rest::waits_for(
+                            at_rest,
+                            &refusal,
                             &source,
-                            &inspection,
-                            provider_conversation_ref.as_option(),
+                            body.target_interaction_profile,
+                            target_provider.is_some(),
+                            &effective_permission,
                         )
-                        .await);
-                    };
-                    pending_scheduled_prompts = Some(prompts);
+                    {
+                        return Err(refusal);
+                    }
+                    kept_busy = Some(refusal);
                 }
                 // The Host reports what a turn left only after one that ended
                 // normally. Where it can't say, neither an idle hibernation
@@ -462,7 +688,7 @@ pub(super) async fn load_or_admit_with_activation(
                         // A Chat that takes a pick of its model and effort
                         // with its next turn keeps running through it, busy
                         // or not.
-                        in_place = activation == TargetActivation::Immediate
+                        in_place = !activation.defers_target()
                             && target_provider.is_none()
                             && body.source_stop_policy == AgentRuntimeSourceStopPolicyV1::Preserve
                             && source.changes_only_turn_settings_to(
@@ -472,7 +698,15 @@ pub(super) async fn load_or_admit_with_activation(
                                 &effective_permission,
                             )
                             && takes_turn_settings(state, &source, binding).await;
-                        if !in_place && body.source_stop_policy.requires_idle() {
+                        if !in_place
+                            && (body.source_stop_policy.requires_idle()
+                                || activation.stops_background_work())
+                        {
+                            // A stop may have begun before a backend restart.
+                            // Check the provider itself before replacing its intent.
+                            if replacing.is_some() {
+                                require_running_chat(state, binding).await?;
+                            }
                             refuse_busy_structured_source(state, &source, binding).await?;
                         }
                     }
@@ -533,45 +767,76 @@ pub(super) async fn load_or_admit_with_activation(
         Some(provider) => (provider, AgentProviderConversationPlanV1::fresh()),
         None => (&source.provider_id, provider_conversation_ref.clone()),
     };
-    preflight_transition_target(
-        state,
-        &source,
-        target_provider_id,
-        &target_execution_profile,
-        &effective_launch,
-        kind,
-        source_already_stopped,
-        &target_conversation,
-    )
-    .await?;
-    account_conversations::admit(
-        state,
-        &source,
-        &target_execution_profile,
-        &target_conversation,
-        source_already_stopped,
-        body.share_conversations,
-    )
-    .await?;
-    // As a move's apply does (#2902): the launch also prepares the account
-    // folder, and a refusal there after admission left the change admitted,
-    // for recovery to finish by itself once the login worked (#2662). The
-    // refusal names the check a start names (#2733). A change in place starts
-    // nothing.
-    let prepared = if in_place {
-        None
-    } else {
-        Some(Box::new(
-            state
-                .credential_profiles
-                .prepare_for_launch_with_detail(target_provider_id, &target_execution_profile)
-                .await
-                .map_err(crate::BackendDispatchError::from)?,
-        ))
+    let target_checks = async {
+        preflight_transition_target(
+            state,
+            &source,
+            target_provider_id,
+            &target_execution_profile,
+            AccountLookup::Registered,
+            &effective_launch,
+            kind,
+            source_already_stopped,
+            &target_conversation,
+        )
+        .await?;
+        account_conversations::admit(
+            state,
+            &source,
+            &target_execution_profile,
+            &target_conversation,
+            source_already_stopped,
+            body.share_conversations,
+        )
+        .await?;
+        // As a move's apply does (#2902): the launch also prepares the
+        // account folder, and a refusal there after admission left the change
+        // admitted, for recovery to finish by itself once the login worked
+        // (#2662). The refusal names the check a start names (#2733). A
+        // change in place starts nothing.
+        Ok::<_, crate::BackendDispatchError>(if in_place {
+            None
+        } else {
+            Some(Box::new(
+                state
+                    .credential_profiles
+                    .prepare_for_launch_with_detail(target_provider_id, &target_execution_profile)
+                    .await?,
+            ))
+        })
     };
+    let prepared = match target_checks.await {
+        Ok(prepared) => prepared,
+        // Its source rests and its target can't be used: the change ends
+        // with why instead of trying again at every rest (#3902). A check
+        // that could not be made says nothing of the target.
+        Err(refused)
+            if activation == TargetActivation::AtRest && at_rest::refuses_target(&refused) =>
+        {
+            return Ok(AdmissionOutcome::TargetRefused(Box::new(refused)));
+        }
+        Err(refused) => return Err(refused),
+    };
+    // The person must not read "when it rests" for a change that could never
+    // apply, so the busy answer waited for the checks above (#3902).
+    if let Some(refusal) = kept_busy {
+        return Ok(AdmissionOutcome::Kept(Box::new(at_rest::KeptSource {
+            choice: dure_app::AgentRuntimeAtRestChoiceV1::between(
+                &source,
+                &target_execution_profile,
+                &effective_launch,
+            ),
+            source,
+            refusal,
+        })));
+    }
 
     crate::agent_runtime_checkout::ensure(state, &source, &source_authority).await?;
-    let requested_at_ms = clock_at_least(source_boundary_ms)?;
+    let requested_at_ms = clock_at_least(
+        replacing
+            .as_ref()
+            .map_or(source_boundary_ms, |old| old.updated_at_ms),
+    )?;
     let intent = AgentRuntimeTransitionIntentV1 {
         schema_version: AGENT_RUNTIME_TRANSITION_SCHEMA_VERSION_V1,
         operation_id,
@@ -595,10 +860,25 @@ pub(super) async fn load_or_admit_with_activation(
         stopped_turn
     });
     if in_place {
-        return commit_in_place(state, &intent).await;
+        return commit_in_place(state, &intent, at_rest.mark()).await;
+    }
+    if let Some(current) = replacing {
+        return replacement::supersede(state, &current, intent, prepared, at_rest.mark()).await;
     }
     let admitted = match activation {
-        TargetActivation::Immediate => state.store.admit_agent_runtime_transition(&intent).await,
+        TargetActivation::Immediate | TargetActivation::Recovery | TargetActivation::AtRest => {
+            match at_rest.mark() {
+                Some(end) => {
+                    dure_app::AgentRuntimeAtRestStore::admit_agent_runtime_transition_ending_at_rest(
+                        &*state.store,
+                        &intent,
+                        end,
+                    )
+                    .await
+                }
+                None => state.store.admit_agent_runtime_transition(&intent).await,
+            }
+        }
         TargetActivation::Deferred | TargetActivation::OnNextStart => {
             state
                 .store
@@ -636,12 +916,25 @@ async fn takes_turn_settings(
 async fn commit_in_place(
     state: &ServiceState,
     intent: &AgentRuntimeTransitionIntentV1,
+    ends_at_rest: Option<&dure_app::AgentRuntimeAtRestEndV1>,
 ) -> Result<AdmissionOutcome, crate::BackendDispatchError> {
-    let committed = state
-        .store
-        .commit_agent_runtime_transition_in_place(intent)
-        .await
-        .map_err(store_error)?;
+    let committed = match ends_at_rest {
+        Some(end) => {
+            dure_app::AgentRuntimeAtRestStore::commit_agent_runtime_transition_in_place_ending_at_rest(
+                &*state.store,
+                intent,
+                end,
+            )
+            .await
+        }
+        None => {
+            state
+                .store
+                .commit_agent_runtime_transition_in_place(intent)
+                .await
+        }
+    }
+    .map_err(store_error)?;
     let target = committed
         .intent
         .target_selection_at(committed.updated_at_ms)
@@ -679,9 +972,8 @@ fn source_not_ended() -> crate::BackendDispatchError {
     crate::BackendDispatchError::terminal("agent_runtime_source_not_ended")
 }
 
-/// Omitted settings resume the admitted target. Explicit settings must name
-/// that same intent; a retry cannot retarget it or upgrade its stop policy.
-fn match_admitted_target(
+/// Both resume and a new login must keep the admitted mode, launch and stop policy.
+fn match_admitted_settings(
     transition: &AgentRuntimeTransitionRecordV1,
     body: &AgentRuntimeTransitionApplyBodyV1,
 ) -> Result<(), String> {
@@ -692,10 +984,6 @@ fn match_admitted_target(
             .is_some_and(|revision| revision != intent.source.revision)
         || body.target_interaction_profile != intent.target_interaction_profile
         || body.source_stop_policy != intent.source_stop_policy
-        || body
-            .target_execution_profile
-            .as_ref()
-            .is_some_and(|profile| profile != &intent.target_execution_profile)
         || !asks_admitted_launch(body, intent)
         || !names_target_provider(body, intent)
     {
@@ -742,6 +1030,7 @@ pub(super) async fn preflight_transition_target(
     source: &AgentRuntimeSelectionV1,
     target_provider: &ProviderIdV1,
     target_execution_profile: &AgentExecutionProfileV1,
+    lookup: AccountLookup,
     effective_launch: &AgentRuntimeLaunchSelectionV1,
     kind: TransitionKind,
     source_already_stopped: bool,
@@ -764,11 +1053,20 @@ pub(super) async fn preflight_transition_target(
         .permission_mode
         .as_ref()
         .unwrap_or(&source.permission_mode);
-    let _resolved_credential = state
-        .credential_profiles
-        .resolve(target_provider, target_execution_profile)
-        .await
-        .map_err(|error| crate::BackendDispatchError::from(error.code().to_string()))?;
+    let profiles = &state.credential_profiles;
+    match lookup {
+        AccountLookup::Registered => {
+            profiles
+                .resolve(target_provider, target_execution_profile)
+                .await
+        }
+        AccountLookup::Bound => {
+            profiles
+                .resolve_bound(target_provider, target_execution_profile)
+                .await
+        }
+    }
+    .map_err(|error| crate::BackendDispatchError::from(error.code().to_string()))?;
     match runtime_workspace(state, source).await.map_err(String::from) {
         Ok(_) => {}
         // A target start, terminal or chat, restores a checkout the schedule

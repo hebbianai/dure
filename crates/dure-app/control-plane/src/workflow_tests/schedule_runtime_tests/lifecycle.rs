@@ -80,6 +80,49 @@ async fn restore(state: &ServiceState, agent: &AgentIdV1, wake: &OperationIdV1) 
         .unwrap();
 }
 
+/// "Run now" of a schedule is a person's request (#3249).
+#[tokio::test]
+async fn a_schedule_run_by_hand_starts_its_agent_by_request() {
+    // The minute's own run comes due at the same tick.
+    let (root, state, _, _) = fixture(vec![LaunchOutcome::Succeed; 2]).await;
+    prepare_schedule(&root, &state).await;
+    git(root.path(), &["branch", "main"]);
+    let schedule = ScheduleIdV1::new("every-minute").unwrap();
+    let asked = state
+        .store
+        .run_schedule_once(&schedule, 1, "by-hand", 60_001);
+    asked.await.unwrap();
+    let before = now_ms().unwrap();
+    schedule_runtime::tick(&state, 60_001).await.unwrap();
+    let spawn = state
+        .store
+        .agent_spawn_receipt_by_idempotency_key("by-hand")
+        .await
+        .unwrap()
+        .unwrap();
+    let (cause, at) = last_start(&state, &spawn.plan.agent_id).await;
+    assert_eq!(cause, "request");
+    assert!((before..=now_ms().unwrap()).contains(&at), "{at}");
+}
+
+/// The start is what matters: its row can't fail it (#3249).
+#[tokio::test]
+async fn an_agent_starts_where_its_start_cant_be_kept() {
+    let (root, state, _, _) = fixture(vec![LaunchOutcome::Succeed]).await;
+    let options = sqlx::sqlite::SqliteConnectOptions::new().filename(state.store.database_path());
+    let pool = sqlx::SqlitePool::connect_with(options).await.unwrap();
+    sqlx::query("DROP TABLE agent_last_starts")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let launched = launch(&root, &state).await;
+    let spawn = state.store.agent_spawn_receipt(&launched.operation).await;
+    assert_eq!(
+        spawn.unwrap().unwrap().state,
+        dure_app::AgentSpawnJournalStateV1::Succeeded
+    );
+}
+
 #[tokio::test]
 async fn scheduled_spawns_are_paged_and_resolved_by_agent() {
     let (root, state, _, _) = fixture(vec![LaunchOutcome::Succeed]).await;
@@ -101,6 +144,7 @@ async fn scheduled_spawns_are_paged_and_resolved_by_agent() {
         None,
         "an agent no schedule started is not covered"
     );
+    assert_eq!(last_start(&state, &launched.agent).await.0, "schedule");
     assert!(
         state
             .store

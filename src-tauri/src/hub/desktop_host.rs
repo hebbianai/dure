@@ -199,7 +199,7 @@ fn paste_by_upload(
         return SessionFileResult::refused("Pictures can be PNG, JPEG, GIF or WebP");
     };
     let opts = match crate::remote_hmux::hub_remote_target(host)
-        .and_then(|target| target.checkout_options())
+        .and_then(|target| target.phone_options())
     {
         Ok(opts) => opts,
         Err(detail) => return route_refusal(&detail),
@@ -308,7 +308,7 @@ impl TransportBackend {
 
 /// Wait for `work` for `within`. Past that it goes on by itself
 /// ([`TransportBackend::wait`]).
-pub(super) fn wait_for<T: Send + 'static>(
+pub(crate) fn wait_for<T: Send + 'static>(
     within: Duration,
     work: impl Future<Output = Result<T, BackendFailure>> + Send + 'static,
 ) -> Result<T, BackendFailure> {

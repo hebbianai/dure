@@ -35,9 +35,13 @@ export const PROCESS_FIXTURE_TEST_PATHS = Object.freeze([
 // The files that take longest: together about as long as all the others of the
 // `scripts` project, so public CI runs the two projects side by side (#2866).
 export const SLOW_SCRIPT_TEST_PATHS = Object.freeze([
-  "scripts/dure-cli-backend-install-host.test.mjs",
+  "scripts/deploy-dev-app.test.mjs",
+  "scripts/dure-cli-client-pane.test.mjs",
+  "scripts/dure-cli-command-group-help.test.mjs",
+  "scripts/dure-cli-computer.test.mjs",
   "scripts/dure-cli-newer-backend.test.mjs",
-  "scripts/provider-install-command.test.mjs",
+  "scripts/dure-cli-send-session.test.mjs",
+  "scripts/public-ci.test.mjs",
   "scripts/release-public.test.mjs",
 ]);
 

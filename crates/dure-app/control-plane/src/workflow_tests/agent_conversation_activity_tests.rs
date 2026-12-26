@@ -85,6 +85,8 @@ fn reading(
         turn_completed_sequence: turn_completed_sequence.into(),
         background_work: None,
         reason_code: None,
+        reason_check: None,
+        wait_kind: None,
     }
 }
 
@@ -1017,15 +1019,12 @@ async fn a_prompt_behind_a_login_recovery_could_not_reattach_on_waits_on_that_er
         chat_runtime_row(&binding, "working")
     );
 
-    assert!(
-        state
-            .agent_conversation_runtimes
-            .keep_login_failure(&binding, "codex_app_server_credential_stale")
-    );
-    let login = format!(
-        "login:{}:message-queued",
-        binding.runtime.runtime_generation
-    );
+    assert!(state.agent_conversation_runtimes.keep_login_failure(
+        &binding,
+        "codex_app_server_credential_stale",
+        None
+    ));
+    let login = "login:codex_app_server_credential_stale:message-queued".to_owned();
     let waiting = read().await;
     assert_eq!(
         (
@@ -1084,18 +1083,57 @@ async fn a_prompt_behind_a_login_recovery_could_not_reattach_on_waits_on_that_er
     );
     // Reading the newer binding dropped the failure of the one it replaced.
     assert_eq!(
-        state.agent_conversation_runtimes.login_failure(&binding),
+        state.agent_conversation_runtimes.reattach_failure(&binding),
         None
     );
 
     // Signed in again, the next attach registers a runtime: the prompt that
     // waited is work again, still queued for it.
-    assert!(
-        state
-            .agent_conversation_runtimes
-            .keep_login_failure(&moved, "codex_app_server_credential_unavailable")
+    assert!(state.agent_conversation_runtimes.keep_login_failure(
+        &moved,
+        "codex_app_server_credential_unavailable",
+        None
+    ));
+    // Failed another way, it is a new wait, which a person is told of.
+    assert_eq!(
+        read().await.attention_id.as_deref(),
+        Some("login:codex_app_server_credential_unavailable:message-queued")
     );
-    assert_eq!(read().await.attention, "error");
+    // A login refused by a check of its account's folder is listed with that
+    // check beside the code, which the clients word; the feed names neither
+    // (#2662).
+    assert!(state.agent_conversation_runtimes.keep_login_failure(
+        &moved,
+        "managed_provider_credential_unavailable",
+        Some("provider_account_login_untrusted"),
+    ));
+    let checked = read().await;
+    assert_eq!(
+        checked.reason_check,
+        Some("provider_account_login_untrusted")
+    );
+    let fed = serde_json::to_value(&checked).unwrap();
+    assert!(fed.get("reasonCheck").is_none(), "{fed}");
+    let row = listed_chat_runtime(&state, &relay).await;
+    assert_eq!(
+        (&row["reasonCode"], &row["reasonCheck"]),
+        (
+            &json!("managed_provider_credential_unavailable"),
+            &json!("provider_account_login_untrusted")
+        ),
+        "{row}"
+    );
+    // A park is listed waiting on its error too, and its code, which isn't
+    // a login's, is no `reasonCode`: the clients would word it as one.
+    assert!(state.agent_conversation_runtimes.keep_park(
+        &moved,
+        "managed_provider_stop_failed",
+        crate::runtime_login_failures::WaitsFor::Resume,
+    ));
+    let mut listed = chat_runtime_row(&moved, "waiting");
+    listed["attention"] = json!("error");
+    listed["attentionId"] = json!("resume:managed_provider_stop_failed:message-queued");
+    assert_eq!(listed_chat_runtime(&state, &relay).await, listed);
     state
         .agent_conversation_runtimes
         .register(moved.clone(), Arc::new(UnansweredCommands))
@@ -1112,7 +1150,7 @@ async fn a_prompt_behind_a_login_recovery_could_not_reattach_on_waits_on_that_er
     assert_eq!(queued_on(&moved).await, 1);
     // Its readers are told, though nothing else they read changed.
     assert_eq!(
-        state.agent_conversation_runtimes.take_cleared_logins(),
+        state.agent_conversation_runtimes.take_cleared_waits(),
         std::slice::from_ref(&binding.agent_id)
     );
 }
@@ -1145,4 +1183,181 @@ impl crate::agent_conversation::AgentProviderCommands for UnansweredCommands {
     ) -> crate::agent_conversation::AgentProviderCommandFuture<'a> {
         Box::pin(async { unreachable!("no turn is interrupted") })
     }
+}
+
+/// The next change the feed sends of `agent`.
+async fn next_record(
+    client: &mut tokio::io::BufReader<tokio::net::UnixStream>,
+    agent: &AgentIdV1,
+) -> Value {
+    use tokio::io::AsyncBufReadExt;
+    let mut event = String::new();
+    tokio::time::timeout(Duration::from_secs(10), client.read_line(&mut event))
+        .await
+        .expect("it hears of the change")
+        .unwrap();
+    let event: Value = serde_json::from_str(&event).unwrap();
+    event["event"]["changes"]
+        .as_array()
+        .and_then(|changes| {
+            changes
+                .iter()
+                .find(|record| record["agentId"] == agent.as_str())
+        })
+        .cloned()
+        .unwrap_or_else(|| panic!("{event}"))
+}
+
+/// Opens the activity feed over the backend's socket, as the app's transport
+/// does, asking for the wait form when `wait`; with the record it opened
+/// with for `agent`.
+async fn subscribe_activity(
+    state: &Arc<ServiceState>,
+    agent: &AgentIdV1,
+    wait: bool,
+) -> (
+    tokio::io::BufReader<tokio::net::UnixStream>,
+    tokio::task::JoinHandle<std::io::Result<()>>,
+    Value,
+) {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+    let mut required = vec![
+        "agent_conversation.activity.v1",
+        "backend.connection.persistent",
+    ];
+    if wait {
+        required.push(crate::agent_conversation_activity::WAIT_CAPABILITY);
+    }
+    let request = json!({
+        "schemaVersion": 1,
+        "apiVersion": BACKEND_PROTOCOL_API,
+        "kind": BACKEND_REQUEST_KIND,
+        "requestId": "activity",
+        "operation": crate::agent_conversation_activity::SUBSCRIBE_OPERATION,
+        "expected": {
+            "backendId": state.descriptor.backend_id,
+            "generation": state.descriptor.generation,
+            "protocol": {
+                "minimum": { "major": 1, "minor": 0 },
+                "maximum": { "major": 1, "minor": 0 }
+            },
+            "requiredCapabilities": required
+        },
+        "body": { "schemaVersion": 1 },
+        "connection": { "mode": "persistent_v1" }
+    });
+    let (client, server) = tokio::net::UnixStream::pair().unwrap();
+    let served = tokio::spawn(handle_connection(Arc::clone(state), server));
+    let mut client = tokio::io::BufReader::new(client);
+    client
+        .get_mut()
+        .write_all(format!("{request}\n").as_bytes())
+        .await
+        .unwrap();
+    let mut accepted = String::new();
+    client.read_line(&mut accepted).await.unwrap();
+    let accepted: Value = serde_json::from_str(&accepted).unwrap();
+    let opened = accepted["result"]["agents"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{accepted}"))
+        .iter()
+        .find(|record| record["agentId"] == agent.as_str())
+        .cloned()
+        .unwrap_or_else(|| panic!("{accepted}"));
+    (client, served, opened)
+}
+
+/// The wait form, the whole way over the backend's socket (#3475). A
+/// subscriber that requires `agent_conversation.activity.wait.v1` is told
+/// what a prompt waiting on a person waits on, in the record it opens with
+/// and in each change, and is sent the record without it once a runtime
+/// registers. One that doesn't require it opens with no wait.
+#[tokio::test]
+async fn a_subscriber_that_asks_for_the_wait_form_hears_what_a_prompt_waits_on() {
+    let ChatAgent {
+        _root,
+        state,
+        binding,
+        ..
+    } = chat_agent().await;
+    state
+        .agent_conversations
+        .deliver_input(
+            &dure_app::AgentStartTurnIntentV1 {
+                schema_version: 1,
+                interaction_session_id: binding.interaction_session_id.clone(),
+                runtime: binding.runtime.clone(),
+                turn_id: dure_app::AgentTurnIdV1::new("turn-queued").unwrap(),
+                client_message_id: dure_app::AgentClientMessageIdV1::new("message-queued").unwrap(),
+                input: "continue the work".into(),
+                requested_at_ms: binding.updated_at_ms + 1,
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(state.agent_conversation_runtimes.keep_login_failure(
+        &binding,
+        "managed_provider_credential_unavailable",
+        Some("provider_account_login_untrusted"),
+    ));
+    let state = Arc::new(state);
+
+    let (plain, plain_served, opened) = subscribe_activity(&state, &binding.agent_id, false).await;
+    assert_eq!(opened["attention"], "error", "{opened}");
+    assert!(opened.get("wait").is_none(), "{opened}");
+    drop(plain);
+    plain_served.await.unwrap().unwrap();
+
+    let (mut client, served, opened) = subscribe_activity(&state, &binding.agent_id, true).await;
+    assert_eq!(
+        opened["wait"],
+        json!({
+            "kind": "login",
+            "code": "managed_provider_credential_unavailable",
+            "check": "provider_account_login_untrusted",
+        }),
+        "{opened}"
+    );
+
+    // Recovery parks it another way: the change says what on now.
+    assert!(state.agent_conversation_runtimes.keep_park(
+        &binding,
+        "managed_provider_stop_failed",
+        crate::runtime_login_failures::WaitsFor::Resume,
+    ));
+    state
+        .agent_conversations
+        .publish_recovery_change(&binding.agent_id)
+        .await
+        .unwrap();
+    let parked = next_record(&mut client, &binding.agent_id).await;
+    assert_eq!(
+        parked["wait"],
+        json!({ "kind": "resume", "code": "managed_provider_stop_failed" }),
+        "{parked}"
+    );
+
+    // A Resume that works: the next record waits on nobody, and says so by
+    // carrying no wait.
+    state
+        .agent_conversation_runtimes
+        .register(binding.clone(), Arc::new(UnansweredCommands))
+        .unwrap();
+    // As the continuation does for each conversation a registration
+    // cleared (`pend_registered`).
+    assert_eq!(
+        state.agent_conversation_runtimes.take_cleared_waits(),
+        std::slice::from_ref(&binding.agent_id)
+    );
+    state
+        .agent_conversations
+        .publish_recovery_change(&binding.agent_id)
+        .await
+        .unwrap();
+    let change = next_record(&mut client, &binding.agent_id).await;
+    assert_eq!(change["attention"], "none", "{change}");
+    assert!(change.get("wait").is_none(), "{change}");
+    drop(client);
+    served.await.unwrap().unwrap();
 }

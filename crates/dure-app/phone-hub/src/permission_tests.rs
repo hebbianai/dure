@@ -12,6 +12,9 @@ use crate::conversation::{
     ApprovalAnswerRequest, ConversationSink, ImageRequest, PromptRequest, QuestionAnswerRequest,
     Refusal, SessionRequest, TranscriptRequest,
 };
+use crate::folder_questions::{
+    AnsweringPhone, FolderAnswers, FolderQuestionState, FolderQuestions,
+};
 use crate::host::remote_box_tests::{RowsOnly, sessions_reaching};
 use crate::personal::PersonalBackend;
 use crate::roundtrip::Deliver;
@@ -30,10 +33,14 @@ use dure_hub_protocol::conversation::{
     ConversationRefusal, HubAgentPromptResult, HubConversationImageResult,
     HubConversationTranscriptResult,
 };
+use dure_hub_protocol::folder_question::{
+    FolderAnswer, FolderAnswerOutcome, HubFolderAnswerResult, HubFolderQuestion,
+};
 use dure_hub_protocol::hello::{HubRequest, SourceControlAction};
-use dure_hub_protocol::personal::{PersonalCommand, encode_command};
+use dure_hub_protocol::personal::{PersonalAnswers, PersonalCommand, encode_command};
 use dure_hub_protocol::prompt_image::test_pictures::png;
 use dure_hub_protocol::prompt_image::{PromptImageHeader, PromptImageType, write_image};
+use dure_hub_protocol::secret;
 use dure_hub_protocol::session_account::HubSessionAccountResult;
 use dure_hub_protocol::session_file::SessionFileResult;
 use dure_hub_protocol::ssh_key_ask::{
@@ -42,7 +49,7 @@ use dure_hub_protocol::ssh_key_ask::{
 use dure_hub_protocol::start_agent::HubStartAgentResult;
 use dure_hub_protocol::watch::Changes;
 use dure_hub_protocol::{HubFileDiffResult, HubGitStatusResult};
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::collections::HashSet;
 use std::io::{Read as _, Write as _};
 use std::sync::Mutex;
@@ -53,6 +60,9 @@ enum Does {
     Read,
     /// It needs a [`PhonePermission`], and has an example below.
     Write,
+    /// The same, and it answers for the person: only a phone they allowed may
+    /// (`may_answer.rs`).
+    Answer,
     /// A terminal, whose every frame asks: `remote_box_tests` and `attach.rs`.
     WriteFrames,
     /// It changes only the phone's own entry of the phone list, and finds it there
@@ -106,14 +116,16 @@ kinds! {
     AgentChatTimelineV1 => Read,
     AgentChatSendV1 => Write,
     AgentChatInterruptV1 => Write,
-    AgentChatAnswerV1 => Write,
+    AgentChatAnswerV1 => Answer,
     AgentChatWatchV1 => Read,
     PersonalQueryV1 => Read,
     PersonalCommandV1 => Write,
     PersonalWatchV1 => Read,
-    AgentApprovalAnswerV1 => Write,
-    AgentQuestionAnswerV1 => Write,
-    SshKeyAnswerV1 => Write,
+    SecretV1 => Answer,
+    AgentApprovalAnswerV1 => Answer,
+    AgentQuestionAnswerV1 => Answer,
+    SshKeyAnswerV1 => Answer,
+    FolderAnswerV1 => Answer,
     SetAgentSettingV1 => Write,
     RemoveAgentV1 => Write,
     MarkAgentReadV1 => Write,
@@ -140,6 +152,22 @@ impl Sides {
 
     fn written(&self) -> Vec<String> {
         std::mem::take(&mut self.0.lock().unwrap())
+    }
+}
+
+impl crate::secret::LocalSecrets for Sides {
+    fn request(
+        &self,
+        phone: &crate::secret::SecretPhone<'_>,
+        request: secret::Request,
+    ) -> crate::secret::Outcome {
+        let secret::Request::TakeBack { conversation, .. } = request else {
+            unreachable!("only the take-back example reaches the holder")
+        };
+        phone.at_write(|_| {
+            self.0.lock().unwrap().push(conversation);
+            secret::Reply::TakenBack {}
+        })
     }
 }
 
@@ -275,6 +303,18 @@ impl KeyAnswers for Sides {
     }
 }
 
+impl FolderAnswers for Sides {
+    fn answer(
+        &self,
+        answer: &FolderAnswer,
+        _: &AnsweringPhone,
+        permission: &PhonePermission,
+    ) -> HubFolderAnswerResult {
+        self.write(answer.folder.clone(), permission);
+        HubFolderAnswerResult::new(FolderAnswerOutcome::Stale)
+    }
+}
+
 impl AgentReads for Sides {
     fn mark(
         &self,
@@ -356,6 +396,16 @@ fn key_answer() -> SshKeyAnswer {
     }
 }
 
+fn folder_answer() -> FolderAnswer {
+    FolderAnswer {
+        operation_id: "start".into(),
+        folder: "/Users/dev/outside".into(),
+        provider_id: "claude".into(),
+        account: None,
+        trust: true,
+    }
+}
+
 /// One request of each kind that writes, with what follows its greeting. A kind that
 /// one of two sides writes for has an example for each.
 fn examples(home: &std::path::Path) -> Vec<(HubRequest, Vec<u8>)> {
@@ -370,8 +420,20 @@ fn examples(home: &std::path::Path) -> Vec<(HubRequest, Vec<u8>)> {
     let older = crate::session_file::older_paste("picture.png", &picture);
     let home = home.to_string_lossy().into_owned();
     let with = |request: HubRequest, body: &[u8]| (request, body.to_vec());
+    let mut take_back = Vec::new();
+    secret::Outgoing::new(
+        &secret::Header::TakeBack {
+            conversation: id("direct"),
+            seq: 1,
+        },
+        &[],
+    )
+    .unwrap()
+    .send(&mut take_back)
+    .unwrap();
     let launch = (id("kind"), id("action"));
     vec![
+        with(HubRequest::SecretV1, &take_back),
         with(
             HubRequest::StageSessionFileV1 {
                 session_id: id("standalone_abc"),
@@ -549,6 +611,12 @@ fn examples(home: &std::path::Path) -> Vec<(HubRequest, Vec<u8>)> {
             &[],
         ),
         with(
+            HubRequest::FolderAnswerV1 {
+                answer: folder_answer(),
+            },
+            &[],
+        ),
+        with(
             HubRequest::SetAgentSettingV1 {
                 agent_id: id("agent"),
                 setting: AgentSetting::NotificationsMuted { muted: true },
@@ -589,7 +657,9 @@ fn every_kind_that_writes_has_an_example() {
         .iter()
         .map(|(it, _)| kind(it))
         .collect();
-    let writes = KINDS.iter().filter(|(_, does)| *does == Does::Write);
+    let writes = KINDS
+        .iter()
+        .filter(|(_, does)| matches!(does, Does::Write | Does::Answer));
     let mut writes: Vec<_> = writes.map(|(kind, _)| *kind).collect();
     shown.sort_unstable();
     shown.dedup();
@@ -613,6 +683,20 @@ fn what_a_phone_asks_for_is_written_only_while_it_is_paired() {
         asked_by: None,
         plain: true,
     }]);
+    let folders = Arc::new(FolderQuestionState::default());
+    let folder = folder_answer();
+    folders.set(vec![HubFolderQuestion {
+        operation_id: folder.operation_id,
+        folder: folder.folder,
+        provider_id: folder.provider_id,
+        account: None,
+        provider_name: None,
+        account_name: None,
+        agent_name: "outside".into(),
+        asked_by: None,
+        schedule: None,
+        account_gone: false,
+    }]);
     let mut sessions = sessions_reaching(Arc::new(RowsOnly));
     sessions.local = Arc::new(crate::session_file::OneSession("standalone_abc"));
     let hub = TestHub::start(|services| {
@@ -623,6 +707,7 @@ fn what_a_phone_asks_for_is_written_only_while_it_is_paired() {
         };
         services
             .asking_keys(KeyAsks::new(asked, sides.clone()))
+            .asking_folders(FolderQuestions::new(folders, sides.clone()))
             .browsing_folders_in(home.path().to_path_buf())
             .saving_attachments_in(home.path().join("attachments"))
             .launching(sides.clone(), Arc::default())
@@ -635,22 +720,53 @@ fn what_a_phone_asks_for_is_written_only_while_it_is_paired() {
             .holding_mutes(sides.clone())
             .serving_agent_chats(sides.clone())
             .serving_personal(sides.clone())
+            .serving_local_secrets(sides.clone())
             .serving_agent_spawn(sides.clone())
             .saving_pastes_with(sides.clone(), Arc::default())
     });
     let made = home.path().join("made");
-    let ask = |(request, body): (HubRequest, Vec<u8>)| {
-        let mut phone = hub.ask(request);
+    let ask_as = |token: &str, (request, body): (HubRequest, Vec<u8>)| {
+        let waits_for_ready = matches!(request, HubRequest::SecretV1);
+        let mut phone = hub.ask_as(token, request);
         // One that ended may be gone before it has sent all.
-        let _ = phone.write_all(&body).and_then(|()| phone.flush());
+        if !waits_for_ready || matches!(secret::read_reply(&mut phone), Ok(secret::Reply::Ready {}))
+        {
+            let _ = phone.write_all(&body).and_then(|()| phone.flush());
+        }
         let _ = phone.read_to_end(&mut Vec::new());
         let folder = std::fs::remove_dir(&made).is_ok();
         let mut written = sides.written();
         written.extend(folder.then(|| "made".to_string()));
         written
     };
+    let ask = |example| ask_as(hub.token(), example);
+    let question = || {
+        let answers = PersonalCommand::Post {
+            conversation: "conversation".into(),
+            body: "Yes".into(),
+            client_id: "answer-1".into(),
+            read_through: None,
+            attachments: Vec::new(),
+            answers: Some(PersonalAnswers {
+                seq: 1,
+                value: serde_json::from_value(json!({ "kind": "select", "optionIds": ["yes"] }))
+                    .unwrap(),
+            }),
+        };
+        let asked = HubRequest::PersonalCommandV1 {
+            box_id: BOX_ID.into(),
+        };
+        (asked, encode_command(&answers).unwrap())
+    };
+    let other = hub.registry().register("not allowed yet".into()).unwrap();
     for example in examples(home.path()) {
         let kind = kind(&example.0);
+        let answers = KINDS.contains(&(kind, Does::Answer));
+        assert_eq!(
+            ask_as(&other.token, example.clone()).len(),
+            usize::from(!answers),
+            "{kind} of a phone the person has not allowed to answer"
+        );
         assert_eq!(ask(example).len(), 1, "{kind} of a paired phone");
     }
     // Both answers are on record, by the phone that gave them.
@@ -661,6 +777,35 @@ fn what_a_phone_asks_for_is_written_only_while_it_is_paired() {
         assert!(answer.contains(kind), "{answer}");
         assert!(!answer.contains("this one"), "{answer}");
     }
+    assert!(ask_as(&other.token, question()).is_empty());
+    // Each refusal says why, so the phone sends the person to the app.
+    let (request, body) = question();
+    let mut phone = hub.ask_as(&other.token, request);
+    phone.write_all(&body).and_then(|()| phone.flush()).unwrap();
+    let mut told = vec![Vec::new()];
+    let _ = phone.read_to_end(&mut told[0]);
+    let refused = examples(home.path()).into_iter();
+    let refused = refused.filter_map(|(request, _)| crate::may_answer::refusal(&request));
+    told.extend(refused.map(|(frame, _)| frame.unwrap()));
+    assert_eq!(told.len(), 6);
+    for frame in told {
+        let told = String::from_utf8_lossy(&frame);
+        assert!(told.contains("phone_not_allowed"), "{told}");
+    }
+    assert_eq!(ask(question()).len(), 1);
+    // Don't allow keeps the phone paired, for everything but answers.
+    hub.registry()
+        .decide_answers(&other.device_id, false)
+        .unwrap();
+    assert!(ask_as(&other.token, question()).is_empty());
+    for example in examples(home.path()) {
+        let answers = KINDS.contains(&(kind(&example.0), Does::Answer));
+        assert_eq!(ask_as(&other.token, example).len(), usize::from(!answers));
+    }
+    hub.registry()
+        .decide_answers(&other.device_id, true)
+        .unwrap();
+    assert_eq!(ask_as(&other.token, question()).len(), 1, "from then on");
     hub.connections().permit_nothing(true);
     for example in examples(home.path()) {
         let kind = kind(&example.0);

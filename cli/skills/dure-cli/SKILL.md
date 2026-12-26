@@ -106,7 +106,7 @@ or omit it for Default. Use `dure send`, `dure read` and `dure runs` as usual.
 Review changes in Codex.
 
 `--cloud --provider claude` uses Claude Code and the GitHub CLI on the backend.
-Start from a trusted, clean checkout of GitHub's main branch. Claude may upload
+Start from a clean checkout of GitHub's main branch. Claude may upload
 history across all branches. Use a clone with only published commits. The backend
 passes the initial task on the Claude Code command line even with `--prompt-file`.
 Keep secrets out of the task. Ask for a push or PR to get a result in Work.
@@ -124,8 +124,8 @@ of creating a second agent. Exit 0 succeeded, 1 the receipt is not `succeeded`,
 2 the backend or request failed before a receipt confirmed a Run (retry with the
 same key), 3 the Run succeeded but its pane did not open. On 3 the agent is
 already working headlessly (`summary.state` is `succeeded`, `summary.presentation`
-is `failed`): never start it again; `dure runs open AGENT_ID --space ID` reopens
-a pane. Exit 0 with `summary.presentation` `background` and
+is `failed`): never start it again; `presentation.error.message` gives the
+`dure runs open` command that opens its pane. Exit 0 with `summary.presentation` `background` and
 `presentation.reason` `worker_column_full` means the lead's worker column had
 no readable cell left, so the worker runs without a pane: track it like any
 other, and `dure runs open AGENT_ID --space ID` gives it one when wanted.
@@ -149,18 +149,24 @@ already exists is refused before anything starts
 names the backend and its `capabilityCount`; pass `--verbose` when you need the
 full `capabilities` list (also on `dure projects … --json`).
 
-A Claude Run into a folder the selected account has not trusted stops at Claude
-Code's folder-trust prompt before it reads anything. Dure holds the brief in
-the session's Host instead of typing it into that prompt. The receipt ends
+A Run into a folder that its provider doesn't trust yet doesn't start: Dure asks
+the person in its window, or on their paired phone. The receipt's error is
+`agent_spawn_waiting_for_folder_trust`. Once they trust the folder, the agent
+starts with its brief by itself, so don't run the command again;
+`dure runs show AGENT_ID` says where it stands. If they don't trust it, the Run
+ends with `agent_spawn_folder_not_trusted`. Only they answer: never try to.
+
+Where Dure can't ask (no app is open there, that backend is older, or Dure can't
+edit the provider's settings), a Claude Run stops at Claude Code's own folder-trust prompt before it reads
+anything. Dure holds the brief in the session's Host instead of typing it into
+that prompt. The receipt ends
 `prompt_delivery_uncertain` with
 `agent_spawn_prompt_behind_workspace_trust`, its `runtime_launch` evidence
 carries `startup_gate`, `summary.startupGate` is `workspace_trust`, and
 `dure ls` shows `folder_question` (`input_required` on a backend reached over
-SSH). Someone has to answer the prompt in the
-session: the person, or you with `dure send-keys … Enter --ignore-draft` once
-the user asks you to (`dure read` shows the choice; a guarded Enter waits while
-the prompt is open). Once the folder is trusted Dure types the held brief, so
-never send it again. Dure does not answer trust prompts for you. A Host that
+SSH). Only the person answers it, in the agent's pane in the app: never press a
+key there for them, also when asked to. Once the folder is trusted Dure types
+the held brief, so never send it again. A Host that
 cannot hold the brief (a Windows Host, or a remote Host older than the hold)
 writes nothing instead: the receipt ends `retry_required` with the same error,
 so retry the Run once the folder is trusted. A Claude Run
@@ -294,9 +300,11 @@ cron jobs still pending (id, schedule and `recurring`). Wait for that work,
 then run the same retry command; never force-stop a source to change accounts.
 Cron jobs and wakeups alone do not hold a Terminal session's switch, so do not
 delete them first. Claude Code usually brings cron jobs back when it resumes,
-but drops a pending ScheduleWakeup. The resumed conversation is told the jobs'
-ids and schedules, to check CronList and create only what is missing, and is
-given the ScheduleWakeup call that sets its wakeup again, with the time left.
+but drops a pending ScheduleWakeup. The resumed conversation is told when its
+restart was asked for and when its new session started (UTC), since a job due
+in between may not have fired, and the jobs' ids and schedules, to check
+CronList and create only what is missing, and is given the ScheduleWakeup
+call that sets its wakeup again, with the time left.
 Where a refusal lists only cron jobs (a Chat session, or an older session Host),
 delete them inside the session (CronDelete with the id) and create them again after.
 In a Terminal session, exiting Claude Code stops background tasks, and "Move to
@@ -392,7 +400,10 @@ keeps its name, folder, manager, children, inbox and goal. A session that still
 runs is refused and left running. When no Agent has it, for example after the
 Agent was removed, a new one starts. Run the returned Apply command: it names
 what the preview found and is refused if that changed. `--new-agent` starts
-another Agent although one has the conversation. Several Agents on one
+another Agent although one has the conversation; its receipt then prints the
+`dure stop AGENT --keep` that ends the earlier one (`continuation.stopEarlier` in
+`--json`), where Hmux on this computer confirms that it still has the
+conversation, or it has no terminal session, as a Chat Agent. Nothing ends it by itself. Several Agents on one
 conversation are refused and listed. So is an Agent of the same folder that
 ended without anyone recording its conversation, because it may be this one.
 Each comes with the command that continues exactly that Agent.
@@ -419,7 +430,9 @@ is needed. Native rehost returns a separate publish command. If it exits 75
 because Hmux is still applying the rehost, or its publication was lost, run the
 returned `continuation.finish` (`dure hmux rehost finish ...`): it waits on that
 exact operation and publishes it once, never starts another, and is safe to
-repeat until it exits 0. Resuming an Agent whose source Hmux already holds a
+repeat until it exits 0. Exit 75 with state `waiting` has no finish: the backend
+keeps trying the restart or switch by itself, so check its status command and do
+not send it again. Resuming an Agent whose source Hmux already holds a
 restart for continues that operation. Then use `open` to place the recovered
 Run. On an SSH backend, wake, restart and Chat recover run from the client; a
 native rehost runs on the backend's host.
@@ -575,7 +588,8 @@ Alt+Enter): send it on its own first. `dure send-keys --ignore-draft` writes
 every key as typed, so an Enter or a digit answers an open question, approval
 prompt or dialog, the person's own included. It is the one way past such a
 dialog (`dure send` and `dure enter` with `--ignore-draft` wait for it), so use
-it only when the person asked you to answer it. A session whose Host predates
+it only when the person asked you to answer it, and never for a question whether
+to trust a folder: only the person answers that. A session whose Host predates
 guarded keys gets them as typed, with a stderr warning.
 
 ## Wait rather than poll `read`
@@ -649,7 +663,10 @@ with `dure wait --message <receiptPath> --timeout 0 --json` and do not resend.
 A Chat agent, whether the app lists it or only its backend names it, has no
 inbox, so `--replaces` and a Run's inbox delivery refuse it, with or without
 `--track`. A plain send's receipt says sent, steered or queued; read the reply with
-`dure transcript AGENT_ID`. `--track` sends it the same conversation input through
+`dure transcript AGENT_ID`. A message queued for an agent that couldn't restart, or
+that waits for its account to be signed in again, says so under the receipt
+(`diagnostic` with `--json`), and one that couldn't restart names the command that
+resumes it: it stays queued, so do not resend it. `--track` sends it the same conversation input through
 the backend it runs on (for one the app lists, the backend its list names; nothing
 is sent when that backend cannot be reached or holds another conversation), and the
 receipt adds the input's `inputId` and `receiptPath`. `dure wait --message` on it
@@ -659,6 +676,9 @@ holds it. Until then `diagnostic` says it is queued behind the current turn or
 held by the provider. It fails with `wait_message_dropped` when the queue or the
 provider dropped it; a turn that ended failed first leaves it unknown
 (`wait_message_turn_ended`): read `dure transcript` before sending it again.
+While the agent waits for its account to be signed in again, it returns unknown
+(`wait_response_attention_required`) and says why: the message stays queued and
+runs once someone signs in, so do not resend it.
 
 `dure wait --message <receiptPath> --timeout 0 --json` reads the receipt once and
 returns: stored (`observation.acceptedAtMs`), wake queued or held (`diagnostic`),

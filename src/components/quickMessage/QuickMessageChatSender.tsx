@@ -76,6 +76,7 @@ export function QuickMessageChatSender({
 		lostThreadIn: disabled && cloud ? cloud.reviewIn : undefined,
 		uploadingHost: send.uploadingHost,
 		exitedSendReturning: send.exitedSendReturning,
+		exitedSendRefused: send.exitedSendRefused,
 		waitsFor: waits && pendingRequestLine(waits),
 		command: named === undefined ? undefined : { named, words: send.draft },
 		editsWorkMessage: send.editsWorkMessage,

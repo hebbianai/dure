@@ -9,10 +9,18 @@ use super::{ExactStopFailure, ServiceState, SourceStopFailure, stop_managed_requ
 /// A crash can leave a stop checkpointed before retirement is final.
 /// Only that stop may finish the retirement. Its idle reading may already
 /// be gone, so recover its identity from the permanent ledger.
-pub(super) async fn retired(
+pub(crate) async fn retired(
     state: &ServiceState,
     authority: &AgentCheckpointBindingAuthorityV1,
 ) -> Result<bool, SourceStopFailure> {
+    Ok(retired_by(state, authority).await?.is_some())
+}
+
+/// [`retired`], with the ID of the stop that retired the generation.
+pub(super) async fn retired_by(
+    state: &ServiceState,
+    authority: &AgentCheckpointBindingAuthorityV1,
+) -> Result<Option<String>, SourceStopFailure> {
     use hmux_client::recovery_journal::managed_create_ledger::{
         ManagedSessionRetirementObservation as Retirement, retiring_stop_receipt,
     };
@@ -28,13 +36,13 @@ pub(super) async fn retired(
             .read_managed_session_retirement(session, workspace)
             .map_err(|_| unknown())?;
         let (receipt, finalized) = match retirement {
-            Retirement::NoLedger => return Ok(false),
+            Retirement::NoLedger => return Ok(None),
             Retirement::Finalized { receipt } => (*receipt, true),
             Retirement::NotFinalized => {
                 let Some(owner) =
                     retiring_stop_receipt(&root, workspace, session).map_err(|_| unknown())?
                 else {
-                    return Ok(false);
+                    return Ok(None);
                 };
                 (owner, false)
             }
@@ -57,7 +65,7 @@ pub(super) async fn retired(
                 .map_err(|_| unknown())?
                 .ok_or_else(unknown)?;
         }
-        Ok(true)
+        Ok(Some(receipt.stop_id().to_owned()))
     })
     .await
     .map_err(|_| unknown())?

@@ -893,3 +893,43 @@ fn a_prompt_waits_for_the_report_of_one_a_sender_wrote_before_it() {
         AgentPromptAdmission::Eligible
     );
 }
+
+/// Codex draws a rule above its prompt and a blank row below it: an empty
+/// Enter or a local command panel there still settles once the prompt is back.
+#[test]
+fn a_turnless_enter_at_a_top_ruled_prompt_settles_once_the_prompt_is_back() {
+    let codex_screen = |line: &str| {
+        let rule = "─".repeat(100);
+        let hint = if line.is_empty() {
+            "Ask Codex to do anything"
+        } else {
+            ""
+        };
+        format!(
+            "\x1b[?25h\x1b[H\x1b[2J\x1b[27;1H{rule}\r\n› {line}\x1b[2m{hint}\x1b[0m\r\n\r\n  a-model · ~/project\x1b[28;{}H",
+            3 + line.chars().count()
+        )
+        .into_bytes()
+    };
+    let replay = TerminalReplay::new(fence(), 30, 100, TerminalReplayLimits::default()).unwrap();
+    let (mut replay, _) = provider_ready(replay);
+    draws(&mut replay, b"\x1b]7501;state=idle:app=codex\x07");
+    draws(&mut replay, &codex_screen(""));
+
+    // Empty Enter settles after TURNLESS_SUBMIT_SETTLE.
+    presses_enter(&mut replay);
+    assert!(replay.has_pending_controller_input());
+    ticks_for(&mut replay, TURNLESS_SUBMIT_SETTLE);
+    assert!(!replay.has_pending_controller_input());
+
+    // Local command opens a picker, then closes back to the prompt.
+    types(&mut replay, "/model");
+    draws(&mut replay, &codex_screen("/model"));
+    presses_enter(&mut replay);
+    draws(&mut replay, MODEL_PICKER);
+    ticks_for(&mut replay, LONG);
+    assert!(replay.has_pending_controller_input());
+    draws(&mut replay, &codex_screen(""));
+    ticks_for(&mut replay, TURNLESS_SUBMIT_SETTLE);
+    assert!(!replay.has_pending_controller_input());
+}

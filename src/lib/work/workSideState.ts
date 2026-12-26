@@ -17,15 +17,22 @@ export const WORK_SIDE_TABS: readonly WorkSideHeaderTab[] = [
 
 /** Offer only the header tabs this conversation shows. */
 export function workSideTabs({
+	hasWork = true,
 	hasTeam,
+	hasFiles = true,
 	hasTerminal = false,
 }: {
+	hasWork?: boolean;
 	hasTeam: boolean;
+	hasFiles?: boolean;
 	hasTerminal?: boolean;
 }): readonly WorkSideHeaderTab[] {
 	return WORK_SIDE_TABS.filter(
 		(tab) =>
-			(tab !== "team" || hasTeam) && (tab !== "terminal" || hasTerminal),
+			(tab !== "work" || hasWork) &&
+			(tab !== "team" || hasTeam) &&
+			(tab !== "files" || hasFiles) &&
+			(tab !== "terminal" || hasTerminal),
 	);
 }
 

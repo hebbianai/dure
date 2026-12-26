@@ -9,6 +9,29 @@
   margin-top: 10px;
 }
 
+.talk .chat__row--user > .chat__bubble:empty {
+  display: none;
+}
+
+.chat__row--user > .talk-question {
+  align-items: flex-end;
+  text-align: end;
+  overflow-wrap: anywhere;
+}
+
+.talk-secret-status {
+  padding: 8px 16px;
+  overflow-wrap: anywhere;
+}
+
+.talk-secret-receipts {
+  max-height: 30dvh;
+  overflow: auto;
+  padding-inline: 16px;
+  overflow-wrap: anywhere;
+}
+
+.talk-secret-receipts:empty,
 .talk-question:empty {
   display: none;
 }

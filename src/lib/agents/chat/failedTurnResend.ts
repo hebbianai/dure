@@ -1,8 +1,6 @@
+import { withoutCutNotice } from "@/lib/agents/attachmentPrompt";
 import { agentChatErrorMessage } from "@/lib/agents/chat/agentChatConnectionError";
-import {
-	type AgentChatSessionPort,
-	currentProviderExit,
-} from "@/lib/agents/chat/agentChatRuntimeRecovery";
+import type { AgentChatSessionPort } from "@/lib/agents/chat/agentChatRuntimeRecovery";
 import type { AgentChatSettledSnapshot } from "@/lib/agents/chat/agentChatSessionView";
 import { chatComposerGate } from "@/lib/agents/chat/chatComposerGate";
 
@@ -30,15 +28,16 @@ export function canResendFailedTurn(
 			sessionReady: session.phase === "ready",
 			sessionSending: session.sending,
 			unconfirmedSend: session.retryTurnAvailable,
-			providerExited: currentProviderExit(session) !== undefined,
 			hasContent: Boolean(failure.userInput?.trim()),
 		}).send.kind === "ready"
 	);
 }
 
-/** Sends the latest failed turn's message again as the composer's send does.
- * The session records it before it sends, for every surface of the window
- * that shows the failure, so a second press sends nothing. */
+/** Sends the latest failed turn's message again as the composer's send does:
+ * the person's own words, where Dure had given them to the agent inside its
+ * notice of a cut turn. The session records it before it sends, for every
+ * surface of the window that shows the failure, so a second press sends
+ * nothing. */
 export async function resendFailedTurn(
 	session: AgentChatSessionPort,
 ): Promise<void> {
@@ -48,7 +47,7 @@ export async function resendFailedTurn(
 	if (!page || !failure?.userInput) return;
 	if (!canResendFailedTurn(snapshot, page.liveText.length > 0)) return;
 	session.update({ resentFailureItemId: failure.itemId });
-	await session.send(failure.userInput, (_input, error) => {
+	await session.send(withoutCutNotice(failure.userInput), (_input, error) => {
 		// Nothing was sent or retained: the failure offers it again.
 		session.update({
 			resentFailureItemId: undefined,

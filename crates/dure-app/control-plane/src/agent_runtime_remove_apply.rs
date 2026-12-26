@@ -171,6 +171,11 @@ pub(super) async fn finish_locked(
     .await
     .map_err(runtime_error)?;
     state
+        .credential_profiles
+        .take_back_made_trust(&close.intent.source.agent_id)
+        .await
+        .map_err(runtime_error)?;
+    state
         .store
         .finish_agent_runtime_removal(&close.intent.operation_id, now_ms().map_err(runtime_error)?)
         .await

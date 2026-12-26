@@ -107,7 +107,7 @@ async fn transition_resumes_admitted_intent_and_replays_without_another_writer()
         target_execution_profile
     );
     assert!(matches!(
-        agent_runtime_transition_apply::drive_locked(&state, transition)
+        agent_runtime_transition_apply::drive_locked(&state, transition, None)
             .await
             .unwrap(),
         agent_runtime_transition_apply::TransitionDriveOutcome::Committed(_)

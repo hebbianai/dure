@@ -1,16 +1,16 @@
 use super::*;
 use serde_json::{Value, json};
 
-const AGY: &str = ".gemini/antigravity-cli/settings.json";
+pub(crate) const AGY: &str = ".gemini/antigravity-cli/settings.json";
 
-struct Homes {
+pub(crate) struct Homes {
     _root: tempfile::TempDir,
-    home: PathBuf,
+    pub(crate) home: PathBuf,
     folder: PathBuf,
 }
 
 impl Homes {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let root = tempfile::tempdir().unwrap();
         let home = root.path().canonicalize().unwrap().join("home");
         let folder = home.join("elsewhere/outside");
@@ -38,25 +38,35 @@ impl Homes {
         homes
     }
 
-    fn dure(&self) -> PathBuf {
+    pub(crate) fn dure(&self) -> PathBuf {
         self.home.join(".dure")
     }
 
-    fn file(&self, account: &str, path: &str) -> PathBuf {
+    pub(crate) fn file(&self, account: &str, path: &str) -> PathBuf {
         match account {
             "" => self.home.join(path),
             account => self.dure().join("accounts").join(account).join(path),
         }
     }
 
-    fn put(&self, account: &str, path: &str, document: &Value) {
+    pub(crate) fn put(&self, account: &str, path: &str, document: &Value) {
         let file = self.file(account, path);
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::fs::write(file, document.to_string()).unwrap();
     }
 
-    fn read(&self, account: &str, path: &str) -> Value {
+    pub(crate) fn read(&self, account: &str, path: &str) -> Value {
         serde_json::from_slice(&std::fs::read(self.file(account, path)).unwrap()).unwrap()
+    }
+
+    /// Codex's record in the person's home and in an account.
+    pub(crate) fn with_codex(self) -> Self {
+        for (account, path) in [("", ".codex/config.toml"), ("codex-work", "config.toml")] {
+            let file = self.file(account, path);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, "# mine\nmodel = \"x\"\n").unwrap();
+        }
+        self
     }
 
     fn answer(&self, provider: &str, account: Option<&str>) -> FolderTrustGrant {
@@ -65,12 +75,13 @@ impl Homes {
             account: account.map(str::to_string),
             folder: self.folder.to_str().unwrap().into(),
             answered_on: TrustAnsweredOn::Window,
+            phone: None,
             at_ms: 7,
         }
     }
 
     fn grant(&self, grant: &FolderTrustGrant) -> Result<bool, String> {
-        grant_folder_trust(&self.dure(), &self.home, grant)
+        grant_folder_trust(&self.dure(), &self.home, grant, || Ok(()))
     }
 
     fn grants(&self) -> Vec<FolderTrustGrant> {
@@ -255,6 +266,69 @@ fn an_answer_given_meanwhile_in_another_claude_account_stays_the_persons() {
     assert!(homes.grants().is_empty());
 }
 
+/// A phone removed while its answer waited trusts nothing. One that stands is
+/// kept with the phone it came from, and taken back as any other.
+#[test]
+fn a_phones_answer_is_asked_for_last_and_kept_with_its_phone() {
+    let homes = Homes::new();
+    let answer = FolderTrustGrant {
+        phone: Some(AnsweredPhone {
+            name: "Phone".into(),
+            device_id: "device-1".into(),
+        }),
+        ..homes.answer("claude", None)
+    };
+    let before = homes.read("", ".claude.json");
+    let removed = grant_folder_trust(&homes.dure(), &homes.home, &answer, || Err("gone".into()));
+    assert_eq!(removed, Err("gone".into()));
+    assert_eq!(homes.read("", ".claude.json"), before);
+    assert!(homes.grants().is_empty());
+
+    assert_eq!(homes.grant(&answer), Ok(true));
+    assert_eq!(homes.grants(), std::slice::from_ref(&answer));
+    let kept = serde_json::to_value(&answer).unwrap();
+    assert_eq!(
+        kept["phone"],
+        json!({"name": "Phone", "deviceId": "device-1"})
+    );
+    // All that a released version reads there.
+    assert_eq!(kept["answeredOn"], "window");
+    // Also where the provider trusts the folder already, a removed phone's
+    // answer is none.
+    let removed = grant_folder_trust(&homes.dure(), &homes.home, &answer, || Err("gone".into()));
+    assert_eq!(removed, Err("gone".into()));
+    homes.take_back(&answer).unwrap();
+    assert!(homes.grants().is_empty());
+}
+
+/// An answer a later version recorded is listed and taken back, and stays as it
+/// was written while others come and go.
+#[test]
+fn an_answer_given_where_only_a_later_version_knows_is_kept_as_written() {
+    let homes = Homes::new();
+    let theirs = homes.answer("claude", None);
+    assert_eq!(homes.grant(&theirs), Ok(true));
+    let file = ".dure/worktree-trust/antigravity.json";
+    let mut ledger = homes.read("", file);
+    ledger["grants"][0]["answeredOn"] = json!("phone");
+    ledger["grants"][0]["later"] = json!({"kept": true});
+    homes.put("", file, &ledger);
+
+    let other = homes.answer("antigravity", None);
+    assert_eq!(homes.grant(&other), Ok(true));
+    homes.take_back(&other).unwrap();
+    assert_eq!(homes.read("", file)["grants"], ledger["grants"]);
+
+    let listed = homes.grants();
+    assert_eq!(listed[0].answered_on, TrustAnsweredOn::Unknown);
+    // As the page hands it back.
+    let handed = serde_json::to_value(&listed[0]).unwrap();
+    homes
+        .take_back(&serde_json::from_value(handed).unwrap())
+        .unwrap();
+    assert!(homes.grants().is_empty());
+}
+
 #[test]
 fn an_answer_for_anything_but_the_folder_itself_is_refused() {
     let homes = Homes::new();
@@ -284,4 +358,29 @@ fn an_answer_for_anything_but_the_folder_itself_is_refused() {
     assert!(homes.grant(&nowhere).is_err());
     assert!(!homes.file("antigravity-spare", AGY).exists());
     assert!(homes.grants().is_empty());
+}
+
+#[test]
+fn a_codex_answer_is_written_in_that_home_and_taken_back() {
+    for account in [None, Some("codex-work")] {
+        let homes = Homes::new().with_codex();
+        let at = |account: Option<&str>| match account {
+            None => homes.file("", ".codex/config.toml"),
+            Some(account) => homes.file(account, "config.toml"),
+        };
+        let other = account.map_or(Some("codex-work"), |_| None);
+        let before = std::fs::read(at(other)).unwrap();
+        let root = homes.file(account.unwrap_or_default(), "");
+        assert!(crate::takes_folder_trust("codex", &root));
+        let answer = homes.answer("codex", account);
+        assert_eq!(homes.grant(&answer), Ok(true));
+        let trusted = || crate::workspace_trusted("codex", &root, &homes.folder).unwrap();
+        assert_eq!(trusted(), Ok(true));
+        assert_eq!(homes.grants(), std::slice::from_ref(&answer));
+        assert_eq!(std::fs::read(at(other)).unwrap(), before);
+        homes.take_back(&answer).unwrap();
+        assert_eq!(trusted(), Ok(false));
+        let left = std::fs::read_to_string(at(account)).unwrap();
+        assert_eq!(left.trim_end(), "# mine\nmodel = \"x\"");
+    }
 }

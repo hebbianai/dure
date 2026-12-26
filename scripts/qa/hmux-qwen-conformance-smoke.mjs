@@ -37,7 +37,7 @@ const settings = {
   $version: 4,
   ui: { enableFollowupSuggestions: false },
   memory: { enableManagedAutoMemory: false, enableManagedAutoDream: false },
-  security: { auth: { selectedType: "openai" } },
+  security: { folderTrust: { enabled: true }, auth: { selectedType: "openai" } },
   general: { enableAutoUpdate: false, enableAutoUpdateNotification: false },
   telemetry: { enabled: false },
   hooks: Object.fromEntries(["SessionStart", "UserPromptSubmit", "Stop", "Notification", "PreToolUse", "PostToolUse", "PostToolUseFailure", "PermissionDenied", "StopFailure", "SessionEnd"].map((name) => [name, [{
@@ -45,7 +45,6 @@ const settings = {
   }]])),
 };
 fs.writeFileSync(path.join(profile, "settings.json"), JSON.stringify(settings, null, 2));
-fs.writeFileSync(path.join(profile, "trustedFolders.json"), JSON.stringify({ [workspace]: "TRUST_FOLDER" }));
 const systemSettings = path.join(root, "system-settings.json");
 const environment = {
   HOME: home, QWEN_HOME: profile, DURE_HOME: path.join(home, ".dure"),
@@ -186,6 +185,16 @@ try {
     assert(session);
     const fence = Object.fromEntries(["workspace_id", "session_id", "runner_principal", "runner_instance",
       "channel_epoch", "host_instance_id", "terminal_epoch"].map((key) => [key, session[key]]));
+    // Inspect both processes the fixture owns while the provider starts.
+    const childFile = path.join(workspace, "provider-child.json");
+    const { pid, parentPid } = await waitFor(() => fs.existsSync(childFile)
+      && JSON.parse(fs.readFileSync(childFile, "utf8")), "provider child");
+    await waitFor(async () => {
+      const { stdout } = await execute("/bin/ps", ["-ww", "-p", `${pid},${parentPid}`, "-o", "pid=,command="]);
+      assert(!stdout.includes(plan.prompt.split(" ")[0]), "the brief must stay out of the launch command");
+      return stdout.trim().split("\n").some((line) => line.trim().startsWith(`${pid} `) && line.includes(qwen)
+        && !line.includes("native-provider-input-bridge.py"));
+    }, "provider executable");
     const events = () => readEvents().slice(active.eventOffset);
     const current = () => command(["session", "show", session.session_id]);
     const advanceModel = async () => {
@@ -224,6 +233,22 @@ try {
       active.shutdown = (await current()).agentRuntimeState;
       assert(active.shutdown === null || active.shutdown?.activity === "waiting", "shutdown must not leave a working lease");
     };
+    const trust = "Do you trust this folder?";
+    if (name === "initial") await waitFor(async () => (await screen()).includes(trust), "folder trust");
+    const sent = await command(["command-input", "--target", session.session_id,
+      "--expected-fence-json", JSON.stringify(fence), "--text", plan.prompt,
+      "--fresh-agent-prompt-ms", name === "initial" ? "2000" : "15000"]);
+    if (name === "initial") {
+      // Let the sender leave before the person answers. The Host alone
+      // owns the pending brief from here.
+      assert.equal(sent.receipt.state, "held");
+      assert((await screen()).includes(trust));
+      assert(!events().some((event) => event.hook_event_name === "UserPromptSubmit"));
+      assert.equal(evidence.modelRequests.length, 0);
+      await enter();
+    } else {
+      assert.equal(sent.receipt.state, "written_to_pty");
+    }
     const started = await waitFor(() => events().find((event) => event.hook_event_name === "SessionStart"), `${name}: session start`);
     active.sessionId = started.session_id;
     await advanceModel();

@@ -5,7 +5,7 @@ use dure_app::{
     AgentTimelineItemBodyV1, AgentTimelineItemIdV1, AgentTimelineLifecycleStateV1,
     AgentTimelineLiveTextV1, AgentTimelineMessageRoleV1, AgentTimelineRowV1,
     AgentTimelineStreamIdV1, AgentTimelineTextKindV1, AgentTimelineToolStateV1,
-    AgentTurnFailureReasonV1, AgentTurnIdV1,
+    AgentTurnFailureReasonV1, AgentTurnIdV1, MAX_AGENT_TIMELINE_TEXT_BYTES_V1,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -132,10 +132,14 @@ pub(super) struct AssistantTextPlan {
     pub(super) suffix: String,
     pub(super) finish: bool,
     pub(super) final_text: String,
-    /// The snapshot no longer extends the live text, as after a reattach in
-    /// the middle of the answer stored part of it twice (#2467). The live
-    /// text is kept as it was shown: the timeline cannot rewrite it.
+    /// The snapshot doesn't extend the live text: a reattach in the middle
+    /// of the answer stored part of it twice (#2467), or a backend ended
+    /// before it stored a part of it (#3664). The live text stays as it was
+    /// shown while the answer goes on, and the finished answer is Codex's.
     pub(super) diverges: bool,
+    /// The answer finishes as Codex recorded it instead of as it was shown.
+    /// One too large for the timeline can't.
+    pub(super) replaces: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -152,6 +156,10 @@ pub(super) struct CodexTimelineProjection {
     pub(super) provider_items: BTreeSet<String>,
     pub(super) client_messages: BTreeSet<String>,
     pub(super) text: BTreeMap<String, ProjectedText>,
+    /// The answer that a page's running turn ended with. Its own end may
+    /// never be told: the backend before this one can have taken that message
+    /// without storing it (#3664). [`Self::take_ended_answer`] ends it.
+    pub(super) page_end: Option<(AgentProviderMessageIdV1, String)>,
     text_provider_ids_by_turn: BTreeMap<String, Vec<AgentProviderMessageIdV1>>,
     pub(super) tools: BTreeMap<String, AgentTimelineItemBodyV1>,
     /// The files of the edits under way, by thread and item: also those of
@@ -188,6 +196,21 @@ impl CodexTimelineProjection {
             ProjectedText::Live(streams) => streams.contains_key(stream_id),
             ProjectedText::Completed { .. } => false,
         })
+    }
+
+    /// Takes [`Self::page_end`] once Codex tells of something else, or ends
+    /// the turn. More about the answer itself means that its end still comes.
+    pub(super) fn take_ended_answer(
+        &mut self,
+        method: &str,
+        params: &Value,
+    ) -> Option<(AgentProviderMessageIdV1, String)> {
+        if method == "turn/completed" {
+            return self.page_end.take();
+        }
+        let item = params.pointer("/item/id").or_else(|| params.get("itemId"));
+        let told = provider_message_id(item?.as_str()?).ok()?;
+        self.page_end.take().filter(|(answer, _)| *answer != told)
     }
 
     /// Keeps the files of an edit that starts, until it ends.
@@ -742,7 +765,8 @@ pub(super) fn assistant_text_plan(
         Some(suffix) => (suffix.to_owned(), false),
         None => (String::new(), !live_text.starts_with(snapshot_text)),
     };
-    let final_text = if suffix.is_empty() {
+    let replaces = diverges && terminal && snapshot_text.len() <= MAX_AGENT_TIMELINE_TEXT_BYTES_V1;
+    let final_text = if suffix.is_empty() && !replaces {
         live_text.to_owned()
     } else {
         snapshot_text.to_owned()
@@ -752,6 +776,7 @@ pub(super) fn assistant_text_plan(
         finish: terminal,
         final_text,
         diverges,
+        replaces,
     }
 }
 

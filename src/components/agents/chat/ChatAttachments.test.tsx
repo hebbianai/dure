@@ -38,6 +38,44 @@ describe("attached files", () => {
 		expect(onRemove).toHaveBeenCalledWith(1);
 	});
 
+	it("shows a file as its own small picture where the caller has one, called by its name, with the same way out", () => {
+		const onRemove = vi.fn();
+		render(
+			<ChatComposerAttachments
+				attachments={[
+					{ fileName: "build.log", dataB64: "Aw==" },
+					{ fileName: "screen.png", dataB64: "AQI=" },
+				]}
+				onRemove={onRemove}
+				pictureOf={(file) =>
+					file.fileName === "screen.png" ? "data:image/png;base64,AQI=" : undefined
+				}
+			/>,
+		);
+		const picture = screen.getByRole("img", { name: "screen.png" });
+		expect(picture.getAttribute("src")).toBe("data:image/png;base64,AQI=");
+		expect(screen.queryByText("screen.png")).toBeNull();
+		expect(document.querySelectorAll('[data-slot="attachment-chip"]')).toHaveLength(1);
+		fireEvent.click(
+			screen.getAllByRole("button", {
+				name: t("agents.chat.attachmentRemove"),
+			})[1] as HTMLElement,
+		);
+		expect(onRemove).toHaveBeenCalledWith(1);
+		// While the files can't be taken out, neither can the picture.
+		cleanup();
+		render(
+			<ChatComposerAttachments
+				attachments={[{ fileName: "screen.png", dataB64: "AQI=" }]}
+				pictureOf={() => "data:image/png;base64,AQI="}
+			/>,
+		);
+		expect(screen.getByRole("img", { name: "screen.png" })).toBeTruthy();
+		expect(
+			screen.queryByRole("button", { name: t("agents.chat.attachmentRemove") }),
+		).toBeNull();
+	});
+
 	it("says why a file could not be added in one line inside the composer, files or none", () => {
 		render(
 			<ChatComposerAttachments

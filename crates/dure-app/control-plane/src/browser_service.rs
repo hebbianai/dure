@@ -17,11 +17,11 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::sync::{Mutex, OwnedSemaphorePermit, RwLock, Semaphore};
 
-use crate::browser_engine::{
+use crate::{BackendDispatchError, backend_runtime_root::BackendRuntimeRoot, now_ms};
+use dure_browser_engine::{
     NativeBrowserEngineConfig,
     runtime::{BrowserProfileAction, BrowserRuntime, BrowserRuntimeError, capture::CapturedFile},
 };
-use crate::{BackendDispatchError, backend_runtime_root::BackendRuntimeRoot, now_ms};
 
 pub(crate) const OPERATION: &str = "browser.resource";
 

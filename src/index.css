@@ -915,19 +915,17 @@
 /* One DockView group is one pane. The compact header is pane chrome and the
    native drag surface; it is not a second navigation layer. */
 .dockview-theme-abyss {
-    /* dockview 내부 z-index를 이 서브트리에 가둔다.
-       dockview는 sash에 z-index:99를 준다(.dv-split-view-container
-       .dv-sash-container .dv-sash). 그 부모 .dv-split-view-container가
-       position:relative + z-index:auto라 쌓임 맥락을 만들지 않아, 99가 루트
-       쌓임 맥락까지 올라가 앱 오버레이와 직접 겨룬다 — Radix Dialog/Popover/
-       DropdownMenu/Tooltip이 전부 z-50이라 모두 진다. 증상: 설정 창을 열면
-       pane 경계의 세로 sash가 다이얼로그 위에 그려지고, 히트테스트도 같은
-       순서라 hover까지 받아 밝게 보인다(사용자 제보 2026-07-30).
-       테마 클래스는 dockview 셸(최외곽)에 붙으므로 isolate 하나가 이 창의
-       dockview DOM 전부를 덮는다. 내부 순서(sash 99, floating 999)는 그대로다.
-       앱은 floating group을 쓰지 않고 popout은 별도 문서다. 서브트리 밖으로
-       나가야 하는 드래그 고스트 2종은 dockview가 document.body에 직접 붙이므로
-       영향이 없다 — dnd/ghost.js, dnd/pointer/pointerGhost.js. */
+    /* Keeps dockview's own z-indexes inside this subtree. dockview gives a
+       sash z-index 99 (.dv-split-view-container .dv-sash-container .dv-sash),
+       and the container is position:relative with z-index auto, so without a
+       stacking context of its own the 99 competes with the app's overlays:
+       with Settings open, a pane's sash was drawn over the dialog (z-50) and
+       took its hover (user report 2026-07-30). The theme class is on the
+       outermost dockview shell, so one isolate covers all of a window's
+       dockview DOM; the order inside (sash 99, floating 999) stays. The app
+       uses no floating group and a popout is a document of its own. The two
+       drag ghosts must leave the subtree and do: dockview puts them on
+       document.body itself (dnd/ghost.js, dnd/pointer/pointerGhost.js). */
     isolation: isolate;
     /* Match Dockview's in-place drop duration before hover: adding/removing
        dv-drop-target must not change an inherited variable across every

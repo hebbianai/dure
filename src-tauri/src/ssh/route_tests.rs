@@ -1,4 +1,4 @@
-//! The desktop's libssh2 connection against a real OpenSSH server.
+//! The desktop's SSH connections against a real OpenSSH server.
 //!
 //! One private `sshd` on loopback plays the jump host and the endpoint, and
 //! its log counts logins. The client's config and known_hosts are the lab's,
@@ -6,23 +6,27 @@
 //! suggests, so these tests also hold that the command works.
 
 use super::accepted::DureKeys;
+use super::command::{config_from, converse_with, run_with, Runs};
+use super::files::{string, Files};
 use super::refusal::ssh_host_refusal;
 use super::route::{saved_alias, saved_host, Local, RouteLearned, SshConfigAliasHost};
 use super::target::SshTargetRequest;
 use super::trust::KeyQuestion;
-use super::{connect_from, exec_on, known_hosts, SshOptions};
+use super::{known_hosts, SshOptions, DEFAULT_BUDGET};
 use crate::remote_hmux::{build_config_from, hub_config_from};
 use dure_phone_hub::permission::PhonePermission;
 use hmux_client::gateway_invocation::gateway_invocation_for;
 use hmux_ssh_transport::{
     execute_bounded_over_ssh, GatewayLogin, OpenSsh, OtherHostKey, RejectedKey, SavedAlias,
-    ShownKey, SshEndpoint,
+    ShownKey, SshAuthentication, SshEndpoint,
 };
 use serde_json::json;
+use std::collections::HashSet;
 use std::net::{TcpListener, TcpStream};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 mod quiet_hop;
@@ -54,6 +58,12 @@ fn keygen(key_type: &str, path: &Path) {
     let status = Command::new("ssh-keygen")
         .args(["-q", "-t", key_type, "-N", "", "-C", "", "-f"])
         .arg(path)
+        // Every lab makes one, and the default 3072 bits take several times as long.
+        .args(if key_type == "rsa" {
+            &["-b", "2048"][..]
+        } else {
+            &[]
+        })
         .status()
         .unwrap();
     assert!(status.success(), "ssh-keygen failed for {}", path.display());
@@ -91,7 +101,9 @@ impl Lab {
                 "ListenAddress 127.0.0.1\nHostKey {d}/host_key\nHostKey {d}/host_rsa\n\
                  AuthorizedKeysFile {d}/authorized_keys\nPasswordAuthentication no\n\
                  KbdInteractiveAuthentication no\nUsePAM no\nStrictModes no\n\
-                 AllowTcpForwarding yes\nLogLevel VERBOSE\n",
+                 AllowTcpForwarding yes\nLogLevel VERBOSE\n\
+                 Subsystem sftp internal-sftp\nSubsystem said /bin/cat {d}/said; cat >/dev/null\n\
+                 Subsystem cut /bin/cat {d}/said; head -c 52 >/dev/null\n",
                 d = path.display()
             ),
         )
@@ -323,7 +335,7 @@ impl Lab {
             secret_id: None,
             password: None,
             key_path: Some(self.path("client_key").display().to_string()),
-            passphrase: None,
+            for_phone: false,
             host_key_fingerprints: Vec::new(),
             ssh_config_alias: alias.map(str::to_string),
             known_hosts_name: None,
@@ -368,36 +380,112 @@ impl Lab {
         listed.split_whitespace().nth(1).unwrap().to_string()
     }
 
+    /// A command of the app, on a connection of its own: a key named once more
+    /// than before is another login.
     fn run(&self, opts: &SshOptions) -> Result<String, String> {
-        let session = connect_from(opts, &self.local())?;
-        Ok(exec_on(&session, "printf routed")?.stdout)
+        static RUNS: AtomicUsize = AtomicUsize::new(0);
+        let mut config = config_from(opts, &self.local())?;
+        if let SshAuthentication::PrivateKey { openssh_pem, .. } = config.authentication {
+            let times = RUNS.fetch_add(1, Ordering::Relaxed) + 2;
+            config.authentication = SshAuthentication::Automatic {
+                agent: false,
+                keys: vec![openssh_pem; times],
+            };
+        }
+        run_with(config, "printf routed", &[], DEFAULT_BUDGET).map(|said| said.stdout)
+    }
+
+    /// The same on the connection there is.
+    fn run_shared(&self, opts: &SshOptions) -> Result<String, String> {
+        let config = config_from(opts, &self.local())?;
+        run_with(config, "printf routed", &[], DEFAULT_BUDGET).map(|said| said.stdout)
     }
 
     /// The logins sshd has logged. The listener hands each connection to a
     /// child of its own, which writes that connection's lines to the log, so
-    /// once the listener has no child left every finished connection is in
-    /// it. A fixed wait instead read 0 where a loaded runner wrote the line
-    /// late. A connection still open keeps its child: then this reads after
-    /// the deadline, when its login, logged before it was let in, is there.
+    /// this waits until every child left is a connection that logged in. A
+    /// fixed wait instead read 0 where a loaded runner wrote the line late.
+    /// The app keeps a connection for its next command, so waiting for the
+    /// last child to go would wait until the deadline.
     fn logins(&self) -> usize {
         let deadline = Instant::now() + Duration::from_secs(5);
-        while self.handles_a_connection() && Instant::now() < deadline {
+        loop {
+            // The children first: one that ends before the log is read is
+            // then no longer among the open ones, and this looks again.
+            let connections = self.connections();
+            let log = std::fs::read_to_string(self.path("sshd.log")).unwrap_or_default();
+            let (logins, open) = logins_in(&log);
+            if connections == open || Instant::now() >= deadline {
+                return logins;
+            }
             std::thread::sleep(Duration::from_millis(20));
         }
-        std::fs::read_to_string(self.path("sshd.log"))
-            .unwrap_or_default()
-            .matches("Accepted publickey")
-            .count()
     }
 
-    /// Whether the listener still has a child, a connection it handles.
+    /// How many children the listener has, each a connection it handles.
     /// Without pgrep this would wait for nothing, so it fails instead.
-    fn handles_a_connection(&self) -> bool {
+    fn connections(&self) -> usize {
         let listed = Command::new("pgrep")
             .args(["-P", &self.server.id().to_string()])
             .output()
             .expect("pgrep lists the sshd listener's children");
-        !listed.stdout.is_empty()
+        listed
+            .stdout
+            .split(|byte| *byte == b'\n')
+            .filter(|line| !line.is_empty())
+            .count()
+    }
+}
+
+/// The logins in an sshd log, and how many of them it doesn't say have ended.
+/// A connection's lines name it by the client's port.
+fn logins_in(log: &str) -> (usize, usize) {
+    const ENDS: [&str; 5] = [
+        "Received disconnect from",
+        "Disconnected from",
+        "Connection closed by",
+        "Connection reset by",
+        "Read error from remote host",
+    ];
+    let port = |line: &str| {
+        line.split_once(" port ")?
+            .1
+            .split([' ', ':'])
+            .next()
+            .map(String::from)
+    };
+    let (mut logins, mut open) = (0, HashSet::new());
+    for line in log.lines() {
+        if line.starts_with("Accepted publickey") {
+            logins += 1;
+            open.extend(port(line));
+        } else if ENDS.iter().any(|end| line.starts_with(end)) {
+            if let Some(port) = port(line) {
+                open.remove(&port);
+            }
+        }
+    }
+    (logins, open.len())
+}
+
+/// As OpenSSH 9.2 and 10.3 write them: two logins, one of them ended, and a
+/// connection that was refused.
+#[test]
+fn a_login_is_open_until_the_log_says_its_connection_ended() {
+    let log = "Connection from 127.0.0.1 port 501 on 127.0.0.1 port 22\n\
+        Accepted publickey for me from 127.0.0.1 port 501 ssh2: ED25519 SHA256:x\n\
+        Accepted publickey for me from 127.0.0.1 port 502 ssh2: ED25519 SHA256:x\n\
+        Failed publickey for me from 127.0.0.1 port 503 ssh2: ED25519 SHA256:y\n\
+        Connection closed by authenticating user me 127.0.0.1 port 503 [preauth]\n";
+    assert_eq!(logins_in(log), (2, 2));
+    for end in [
+        "Received disconnect from 127.0.0.1 port 501:11: disconnected by user",
+        "Disconnected from user me 127.0.0.1 port 501",
+        "Connection closed by 127.0.0.1 port 501",
+        "Connection reset by 127.0.0.1 port 501",
+        "Read error from remote host 127.0.0.1 port 501: Connection reset by peer",
+    ] {
+        assert_eq!(logins_in(&format!("{log}{end}\n")), (2, 1), "{end}");
     }
 }
 
@@ -473,7 +561,7 @@ fn a_request_without_fingerprints_is_pinned_to_known_hosts() {
     let impostor = lab.run(&lab.direct()).unwrap_err();
     assert!(
         impostor.starts_with(&format!(
-            "ssh host key rejected: 127.0.0.1:{} offered",
+            "127.0.0.1:{} offered",
             lab.port
         )) && impostor.contains(&format!(
             "-p {} -l {} -- 127.0.0.1`, and check and accept the new key",
@@ -519,14 +607,14 @@ fn an_alias_goes_where_openssh_resolves_it_and_is_pinned_under_its_name() {
 }
 
 #[test]
-fn a_host_trusted_for_remote_hmux_is_trusted_by_every_libssh2_connection() {
+fn a_host_trusted_for_remote_hmux_is_trusted_by_every_connection() {
     let lab = Lab::start();
     let local = lab.local();
     let direct = SshEndpoint {
         host: "127.0.0.1".into(),
         port: lab.port,
     };
-    // Never trusted: the remote Hmux trust command and libssh2 refuse alike.
+    // Never trusted: the remote Hmux trust command and a command refuse alike.
     let user = current_username();
     let named = SavedAlias {
         known_as: Some("db-trust"),
@@ -534,8 +622,8 @@ fn a_host_trusted_for_remote_hmux_is_trusted_by_every_libssh2_connection() {
     };
     let saved = saved_host(&direct, &user, named, None);
     let russh = local.host_fingerprints(saved, None).unwrap_err();
-    let libssh2 = lab.run(&lab.direct()).unwrap_err();
-    assert_eq!(russh, libssh2);
+    let command = lab.run(&lab.direct()).unwrap_err();
+    assert_eq!(russh, command);
 
     lab.trust(&[
         (&format!("[127.0.0.1]:{}", lab.port), "host_key"),
@@ -548,7 +636,7 @@ fn a_host_trusted_for_remote_hmux_is_trusted_by_every_libssh2_connection() {
         // What remote Hmux pins the Host to...
         let pins = local.host_fingerprints(saved, alias).unwrap();
         assert_eq!(lab.run_russh(&opts, pins.clone()).unwrap(), "routed");
-        // ...is what libssh2 checks, whether it is handed those pins or
+        // ...is what a command checks, whether it is handed those pins or
         // looks them up itself.
         assert_eq!(lab.run(&opts).unwrap(), "routed");
         let handed = SshOptions {
@@ -557,6 +645,168 @@ fn a_host_trusted_for_remote_hmux_is_trusted_by_every_libssh2_connection() {
         };
         assert_eq!(lab.run(&handed).unwrap(), "routed");
     }
+}
+
+/// Nothing signs in to a server whose key is not the one on file.
+#[test]
+fn a_command_is_refused_at_a_key_that_is_not_on_file() {
+    let lab = Lab::start();
+    let endpoint = format!("[127.0.0.1]:{}", lab.port);
+    let hosts = [lab.direct(), aliased(&lab, "db.lab")];
+    for on_file in [&[][..], &[(endpoint.as_str(), "other_key")]] {
+        lab.trust(on_file);
+        for opts in &hosts {
+            lab.run(opts).unwrap_err();
+        }
+        assert_eq!(lab.logins(), 0, "{on_file:?}: credentials were offered");
+    }
+    lab.trust(&[(&endpoint, "host_key"), ("db-trust", "host_key")]);
+    let handed = SshOptions {
+        host_key_fingerprints: vec![lab.pin("other_key")],
+        ..lab.direct()
+    };
+    let refusal = lab.run(&handed).unwrap_err();
+    assert!(
+        refusal.contains("offered an SSH host key that is not trusted for it"),
+        "{refusal}"
+    );
+}
+
+/// Folders and files are read on the connection commands and terminals share.
+#[test]
+fn folders_and_files_are_read_as_they_are() {
+    use std::os::unix::ffi::OsStrExt;
+    let lab = Lab::start();
+    lab.trust(&[(&format!("[127.0.0.1]:{}", lab.port), "host_key")]);
+    let files = || {
+        let config = config_from(&lab.direct(), &lab.local()).unwrap();
+        let open = converse_with(config, Runs::Subsystem("sftp"), Duration::from_secs(20));
+        Files::over(open.unwrap()).unwrap()
+    };
+    let sftp = files();
+    let folder = lab.path("it's \\ a 폴더");
+    std::fs::create_dir(&folder).unwrap();
+    let content = (0..300_000_u32)
+        .flat_map(u32::to_be_bytes)
+        .collect::<Vec<_>>();
+    std::fs::write(folder.join("large"), &content).unwrap();
+    std::fs::write(folder.join("empty"), "").unwrap();
+    std::os::unix::fs::symlink("large", folder.join("link")).unwrap();
+    std::os::unix::fs::symlink(&folder, lab.path("way")).unwrap();
+    // More than one answer holds.
+    for number in 0..500 {
+        std::fs::write(folder.join(format!("file-{number}")), "").unwrap();
+    }
+
+    let real = std::fs::canonicalize(&folder).unwrap();
+    assert_eq!(sftp.realpath(&lab.path("way")).unwrap(), real);
+    assert!(sftp.stat(&lab.path("way")).unwrap().is_dir());
+    let large = folder.join("large");
+    let facts = sftp.stat(&large).unwrap();
+    let written = std::fs::metadata(&large).unwrap().modified().unwrap();
+    let written = written.duration_since(std::time::UNIX_EPOCH).unwrap();
+    assert!(facts.is_file());
+    assert_eq!(facts.size, Some(content.len() as u64));
+    assert_eq!(facts.mtime, Some(written.as_secs()));
+
+    let entries = sftp.readdir(&folder).unwrap();
+    assert_eq!(entries.len(), 503);
+    let link = entries
+        .iter()
+        .find(|(path, _)| *path == folder.join("link"));
+    assert!(link.unwrap().1.is_symlink(), "a listing follows no link");
+
+    for (start, most) in [
+        (0, 65_536),
+        (0, content.len() + 9),
+        (1_100_000, 131_072),
+        (7, 40_001),
+    ] {
+        let end = content.len().min(start + most);
+        let read = sftp.read(&large, start as u64, most).unwrap();
+        assert!(read == content[start..end], "{start} {most}");
+    }
+    assert!(sftp.read(&folder.join("empty"), 0, 10).unwrap().is_empty());
+
+    let missing = sftp.stat(&folder.join("missing")).unwrap_err();
+    assert_eq!(missing.kind(), std::io::ErrorKind::NotFound);
+    std::fs::set_permissions(folder.join("empty"), PermissionsExt::from_mode(0o0)).unwrap();
+    if std::fs::File::open(folder.join("empty")).is_err() {
+        let locked = sftp.read(&folder.join("empty"), 0, 1).unwrap_err();
+        assert_eq!(locked.kind(), std::io::ErrorKind::PermissionDenied);
+    }
+    // A refusal ends nothing: the next question is answered.
+    assert!(sftp.stat(&large).is_ok());
+
+    // A Mac keeps no name that is not UTF-8.
+    let odd = folder.join(std::ffi::OsStr::from_bytes(b"\xff"));
+    if std::fs::write(&odd, "").is_ok() {
+        assert_eq!(sftp.names(&folder).unwrap().len(), 504);
+        assert_eq!(sftp.readdir(&folder).unwrap().len(), 503);
+    }
+
+    // sshd takes ten channels on a connection: each was closed again.
+    for _ in 0..25 {
+        files().stat(&large).unwrap();
+    }
+    assert_eq!(lab.run_shared(&lab.direct()).unwrap(), "routed");
+    assert_eq!(lab.logins(), 1);
+}
+
+/// Servers that answer as OpenSSH's never does. Requests are numbered from 0.
+#[test]
+fn answers_are_taken_for_what_they_are() {
+    let lab = Lab::start();
+    lab.trust(&[(&format!("[127.0.0.1]:{}", lab.port), "host_key")]);
+    let packet =
+        |kind: u8, id: u32, body: &[u8]| string(&[&[kind][..], &id.to_be_bytes(), body].concat());
+    // The version in an answer without a number, and the handle of the first.
+    let opened = [string(&[2, 0, 0, 0, 3]), packet(102, 0, &string(b"h"))].concat();
+    let ended = |id| packet(101, id, &1_u32.to_be_bytes());
+    let named = |id, name: &[u8], times: u32| {
+        let entry = [string(name), string(b""), vec![0; 4]].concat();
+        let entries = entry.repeat(times as usize);
+        packet(104, id, &[&times.to_be_bytes()[..], &entries].concat())
+    };
+    let data = |id, bytes: &[u8]| packet(103, id, &string(bytes));
+    let served_by = |server: &str, answers: &[Vec<u8>]| {
+        std::fs::write(lab.path("said"), [&opened[..], &answers.concat()].concat()).unwrap();
+        let config = config_from(&lab.direct(), &lab.local()).unwrap();
+        let open = converse_with(config, Runs::Subsystem(server), Duration::from_secs(20));
+        Files::over(open.unwrap()).unwrap()
+    };
+    let served = |answers: &[Vec<u8>]| served_by("said", answers);
+    let (path, block) = (Path::new("/x"), 32 * 1024);
+
+    // The closing is answered too, or the client waits as long as it may.
+    let listed = served(&[named(1, b"a", 1), ended(2), ended(3)]).names(path).unwrap();
+    assert_eq!(listed.len(), 1);
+    // Cut off after the second question, a listing is not a shorter one.
+    let cut = served_by("cut", &[named(1, b"a", 1)]);
+    cut.names(path).unwrap_err();
+    assert!(cut.stat(path).is_err(), "nothing more is asked");
+    // Nor is what a reader that passes over errors found until then.
+    let found = cut.find(|cut| Ok(cut.names(path).unwrap_or_default()));
+    assert!(found.unwrap_err().starts_with("Read files over SFTP: "));
+    let endless = (1..60).map(|id| named(id, b".", 2_000)).collect::<Vec<_>>();
+    let endless = served(&endless).names(path).unwrap_err();
+    assert!(endless.to_string().contains("too many"), "{endless}");
+
+    let (first, second) = (vec![1; block], vec![2; block]);
+    let swapped = served(&[data(2, &second), data(1, &first), ended(3)]);
+    assert!(swapped.read(path, 0, 2 * block).unwrap() == [first, second].concat());
+    // The rest of a short answer is asked for again, up to the end.
+    let short = served(&[data(1, b"abc"), data(2, b"de"), ended(3), ended(4)]);
+    assert_eq!(short.read(path, 0, 10).unwrap(), b"abcde");
+    for wrong in [
+        data(9, b"abc"),
+        data(0, b"abc"),
+        data(1, b"longer than asked"),
+    ] {
+        assert!(served(&[wrong, ended(2)]).read(path, 0, 3).is_err());
+    }
+    let twice = served(&[data(1, b"abc"), data(1, b"abc")]);
+    assert!(twice.read(path, 0, 2 * block).is_err());
 }
 
 /// The server has an ed25519 key as well, which a client asks for first by
@@ -748,7 +998,7 @@ fn a_rejected_key_with_nothing_on_file_is_an_unknown_host() {
         ..lab.direct()
     };
     let refused = lab.run(&opts).unwrap_err();
-    assert!(refused.starts_with("remote_hmux_host_untrusted: "), "{refused}");
+    assert!(refused.contains("has no enrolled known_hosts key"), "{refused}");
     lab.follow(&refused);
 }
 
@@ -911,7 +1161,7 @@ fn a_key_filed_without_its_port_is_the_fallback_openssh_makes_it() {
 
     lab.trust(&[(&endpoint, "other_key"), ("127.0.0.1", "host_key")]);
     let changed = lab.run(&lab.direct()).unwrap_err();
-    assert!(changed.starts_with("ssh host key rejected"), "{changed}");
+    assert!(changed.contains("offered an SSH host key"), "{changed}");
 
     for revoked in ["@revoked 127.0.0.1", &format!("@revoked {endpoint}")] {
         lab.trust(&[("127.0.0.1", "host_key"), (revoked, "host_key")]);
@@ -1266,9 +1516,13 @@ fn two_nodes_under_one_known_hosts_name_are_two_machines() {
 
         configure_named(&lab, "127.0.0.1", moved.port, "pool");
         let logins = moved.logins();
+        // Another order of the keys is another login, not the connection above:
+        // what is still open stays with the machine it reached.
+        let mut asked_anew = pool();
+        asked_anew.reverse();
         for refusal in [
             lab.run(&opts).unwrap_err(),
-            lab.run_russh(&opts, pool()).unwrap_err(),
+            lab.run_russh(&opts, asked_anew).unwrap_err(),
         ] {
             assert!(refusal.contains("now leads to"), "{refusal}");
         }
@@ -1517,7 +1771,7 @@ fn an_alias_that_leads_elsewhere_is_dialled_once_the_host_is_saved_again() {
     let again = known_as(again, "db-trust");
     // The server takes no passwords, but it is asked now.
     let tried = lab.run(&with_password(again)).unwrap_err();
-    assert!(tried.starts_with("password auth: "), "{tried}");
+    assert!(tried.starts_with("SSH authentication for "), "{tried}");
 
     // Another account is another place, whatever the login.
     lab.configure("Match originalhost db.lab\n User someone-else\nMatch all");
@@ -1833,7 +2087,7 @@ fn a_fingerprint_given_first_is_trusted_by_every_connection() {
     );
     assert_eq!(kept.lines().count(), 1, "{kept}");
 
-    // libssh2, remote Hmux and the profile's pins all take it.
+    // A command, remote Hmux and the profile's pins all take it.
     assert_eq!(lab.run(&opts).unwrap(), "routed");
     let endpoint = SshEndpoint {
         host: "127.0.0.1".into(),
@@ -2043,7 +2297,7 @@ fn a_fingerprint_printed_for_one_name_is_not_taken_for_another() {
     assert!(!lab.dure_known_hosts().exists());
 }
 
-/// A key a connection refused is kept as changed for the name, by libssh2 and
+/// A key a connection refused is kept as changed for the name, by a command and
 /// by remote Hmux, also where the connection carried its pins in the request:
 /// the fingerprint its refusal printed never stands for one a person gave.
 #[test]
@@ -2051,7 +2305,7 @@ fn a_key_a_connection_refused_is_never_taken_from_a_fingerprint() {
     let changed_for = |lab: &Lab, name: &str| {
         lab.dure_keys().lock().unwrap().record().unwrap().of(name).changed
     };
-    for client in ["libssh2", "russh"] {
+    for client in ["command", "remote Hmux"] {
         let lab = Lab::start();
         let name = format!("[127.0.0.1]:{}", lab.port);
         lab.trust(&[(&name, "other_key")]);
@@ -2061,7 +2315,7 @@ fn a_key_a_connection_refused_is_never_taken_from_a_fingerprint() {
             ..lab.direct()
         };
         let refused = match client {
-            "libssh2" => lab.run(&opts).unwrap_err(),
+            "command" => lab.run(&opts).unwrap_err(),
             _ => lab.run_russh(&opts, pins).unwrap_err(),
         };
         assert!(refused.contains(&lab.pin("host_key")), "{client}: {refused}");

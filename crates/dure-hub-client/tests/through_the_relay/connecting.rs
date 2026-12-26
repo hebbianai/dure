@@ -1,6 +1,6 @@
 //! Reaching the hub and greeting it.
 
-use super::support::{self, Hub, Identity, Served, SlowRelay, start_relay};
+use super::support::{self, BUDGET, DRIP, Hub, Identity, Served, SlowRelay, start_relay};
 use dure_hub_client::{
     HubAddress, HubClientError, HubStream, TimedStream, attach_tls, connect, dial_relay, handshake,
     read_answer,
@@ -238,13 +238,6 @@ fn the_relay_says_whether_the_hub_is_unknown_or_offline() {
     assert_eq!(offline.code(), "hub_computer_offline");
 }
 
-/// Long enough to open a connection on a busy machine, and shorter than any
-/// step takes at [`DRIP`].
-const BUDGET: Duration = Duration::from_secs(3);
-
-/// Well inside the wait of one read, so only the deadline ends a step.
-const DRIP: Duration = Duration::from_millis(250);
-
 /// `outcome` is what a step of opening came to when the relay slowed down, and
 /// `started` when the connection was dialled.
 fn assert_given_up_at_the_deadline<T>(started: Instant, outcome: Result<T, HubClientError>) {
@@ -252,7 +245,7 @@ fn assert_given_up_at_the_deadline<T>(started: Instant, outcome: Result<T, HubCl
     let error = outcome.err().map(|error| error.code());
     assert_eq!(error, Some("hub_unreachable"));
     // A system's timer may end a wait a moment early.
-    let early = BUDGET - Duration::from_millis(100);
+    let early = BUDGET - Duration::from_millis(50);
     assert!(took >= early, "given up early, after {took:?}");
     assert!(took < BUDGET * 3, "given up late, after {took:?}");
 }

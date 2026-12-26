@@ -22,14 +22,14 @@ use hmux_ssh_transport::{
     attach_terminal_surface_over_ssh,
     list_sessions_over_ssh, list_sessions_with_facts_over_ssh,
     reconcile_managed_rehost_over_ssh, reconcile_managed_stop_over_ssh, rehost_managed_over_ssh,
-    stop_managed_over_ssh, HostKeyPolicy,
+    stop_managed_over_ssh,
     RemoteCatalogSession, RemoteCommandIntercept, RemoteHostLiveness,
     RemoteManagedRehostError,
     RemoteManagedStopError, RemoteProtocolVersion, RemoteSessionClass, RemoteSessionLifecycle,
     RemoteStandaloneCreateRequest, RemoteUnpresentedCreationAbandonRequest, RemoteVersionRange,
     FileDiffDocument, SessionFence, SessionRetirementPolicy, SourceControlDocument,
     SourceControlFileDiffRequest, SourceControlStatusRequest, SourceControlWant,
-    SshAuthentication, SshEndpoint, SshExecConfig, SshRoute, file_diff_over_ssh,
+    SshEndpoint, SshExecConfig, file_diff_over_ssh,
     source_control_status_over_ssh,
 };
 use serde::{Deserialize, Serialize};
@@ -52,7 +52,7 @@ use crate::hmux_input_contract::{
 use crate::managed_create_resolution::ManagedCreateAdvanceCommandResolution;
 use crate::ssh;
 use crate::ssh::known_hosts;
-use crate::ssh::route::{saved_alias, saved_host, Local as SshLocal};
+use crate::ssh::route::{saved_alias, Local as SshLocal};
 use crate::structured_terminal_access::RequestedTerminalSurfaceAccess;
 
 const CATALOG_TIMEOUT: Duration = Duration::from_secs(15);
@@ -463,6 +463,10 @@ pub(crate) struct RemoteHmuxManagedCreateCommand {
     workspace_id: String,
     provider_id: String,
     conversation_id: Option<String>,
+    /// The conversation a fork starts from. Its own, when the provider takes
+    /// one, is `conversation_id`.
+    #[serde(default)]
+    fork_source_conversation_id: Option<String>,
     permission_mode: PermissionMode,
     bridge_nonce: String,
     cwd: String,
@@ -1094,8 +1098,13 @@ pub(crate) async fn remote_hmux_initial_agent_prompt(
     let input = tauri::async_runtime::spawn_blocking(move || {
         let mut surface = attach_agent_prompt_over_ssh(ssh, fence)
             .map_err(|error| HmuxInputFailure::not_written(error.code(), error.to_string()))?;
-        let projected =
-            send_fresh_agent_prompt(&mut surface, &provider_id, request.prompt, INPUT_TIMEOUT)?;
+        let projected = send_fresh_agent_prompt(
+            &mut surface,
+            dure_provider_adapter::NativeProviderLaunch::Direct,
+            &provider_id,
+            request.prompt,
+            INPUT_TIMEOUT,
+        )?;
         let _ = surface.detach();
         Ok::<_, HmuxInputFailure>(projected)
     })
@@ -1319,7 +1328,24 @@ fn prepare_remote_managed_create(
 ) -> Result<PreparedRemoteManagedCreate, String> {
     let account_ssh = request.target.checkout_options()?;
     let catalog_target = request.target.clone();
-    let (launch_plan, initial_prompt_accepted) = if let Some(options) = &request.launch_options {
+    let (launch_plan, initial_prompt_accepted) = if let Some(source) =
+        &request.fork_source_conversation_id
+    {
+        let plan = crate::managed_provider_launch::fork_plan(
+            &request.provider_id,
+            request.permission_mode,
+            source,
+            request.conversation_id.as_deref(),
+        )
+        .ok_or_else(|| {
+            format!(
+                "remote_hmux_fork_unsupported: {} cannot fork this conversation",
+                request.provider_id
+            )
+        })?;
+        // A first prompt is typed once the fork is ready.
+        (plan, false)
+    } else if let Some(options) = &request.launch_options {
         use dure_provider_adapter::NativeProviderConversationReference;
         let conversation = request
             .conversation_id
@@ -2056,109 +2082,14 @@ pub(crate) fn build_config_from(
     local: &SshLocal,
 ) -> Result<SshExecConfig, String> {
     request.validate()?;
-    let alias = request.ssh_config_alias.as_deref();
-    let saved = saved_alias(&request.known_hosts_name, &request.route_digest);
-    let route = SshRoute::for_config_alias(alias, saved, &local.openssh)
-        .map_err(|error| format!("remote_hmux_target_invalid: {error}"))?;
-    let authentication = resolve_authentication(request)?;
-    let endpoint = SshEndpoint {
-        host: request.host.clone(),
-        port: request.port,
-    };
-    let pins = &request.host_key_fingerprints;
-    let known_types = known_hosts::types_of(pins, || {
-        // Only to learn the types: a Host with none keeps the usual order.
-        let saved = saved_host(&endpoint, &request.user, route.saved(), Some(&request.auth));
-        let _ = local.host_fingerprints(saved, alias);
-    });
-    let host_key = HostKeyPolicy::pinned(pins.iter().cloned())
-        .of_types(known_types)
-        .enrolled_with(local.openssh.clone());
-    // This app's own connections are the person's. What its phone hub opens
-    // for a phone says so instead (`hub_config`).
-    let mut config = SshExecConfig::new(endpoint, request.user.clone(), authentication, host_key)
-        .opened_for(GatewayLogin::Person);
-    config.route = route;
-    Ok(config)
-}
-
-fn resolve_authentication(request: &RemoteHmuxTargetRequest) -> Result<SshAuthentication, String> {
-    match request.auth.as_str() {
-        "password" => {
-            let secret_id = request.secret_id.as_deref().ok_or_else(|| {
-                "remote_hmux_password_unavailable: no credential reference is configured"
-                    .to_string()
-            })?;
-            let password = crate::secrets::get_ssh_secret(secret_id)
-                .map_err(|error| format!("remote_hmux_password_unavailable: {error}"))?
-                .ok_or_else(|| {
-                    "remote_hmux_password_unavailable: the stored SSH password is missing"
-                        .to_string()
-                })?;
-            Ok(SshAuthentication::Password(password))
-        }
-        "key" => read_private_key(request.key_path.as_deref().ok_or_else(|| {
-            "remote_hmux_key_unavailable: no private key path is configured".to_string()
-        })?),
-        "auto" => {
-            let named = request.key_path.as_deref().map(read_key_file).transpose()?;
-            Ok(automatic_login(named, &default_private_keys()))
-        }
-        _ => Err("remote_hmux_auth_invalid: unsupported SSH authentication mode".into()),
-    }
-}
-
-/// The person's agent, the key `named`, then those of `usual` that are there.
-fn automatic_login(named: Option<String>, usual: &[PathBuf]) -> SshAuthentication {
-    let usual = usual
-        .iter()
-        .filter_map(|path| fs::read_to_string(path).ok());
-    SshAuthentication::Automatic {
-        agent: true,
-        keys: named.into_iter().chain(usual).collect(),
-    }
-}
-
-fn read_key_file(path: &str) -> Result<String, String> {
-    fs::read_to_string(expand_path(path)).map_err(|error| {
-        format!("remote_hmux_key_unavailable: could not read private key: {error}")
-    })
-}
-
-fn read_private_key(path: &str) -> Result<SshAuthentication, String> {
-    Ok(SshAuthentication::PrivateKey {
-        openssh_pem: read_key_file(path)?,
-        passphrase: None,
-    })
-}
-
-fn default_private_keys() -> Vec<PathBuf> {
-    let Some(home) = dirs::home_dir() else {
-        return Vec::new();
-    };
-    ["id_ed25519", "id_rsa", "id_ecdsa"]
-        .into_iter()
-        .map(|name| home.join(".ssh").join(name))
-        .collect()
-}
-
-fn expand_path(path: &str) -> PathBuf {
-    let trimmed = path.trim();
-    let Some(home) = dirs::home_dir() else {
-        return PathBuf::from(trimmed);
-    };
-    if trimmed == "~" {
-        return home;
-    }
-    trimmed
-        .strip_prefix("~/")
-        .or_else(|| trimmed.strip_prefix("$HOME/"))
-        .map_or_else(|| PathBuf::from(trimmed), |rest| home.join(rest))
+    let options = request.ssh_options();
+    ssh::command::config(&options, &options.host_key_fingerprints, local)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hmux_ssh_transport::SshRoute;
     use std::process::Command;
 
     fn project_helper_advance(
@@ -2534,6 +2465,31 @@ mod tests {
     }
 
     #[test]
+    fn an_ssh_fork_starts_from_its_source_conversation() {
+        let mut value = managed_create_json();
+        value["providerId"] = serde_json::json!("claude");
+        value["forkSourceConversationId"] = serde_json::json!("source-1");
+        let prepare = |value: serde_json::Value| {
+            prepare_remote_managed_create(serde_json::from_value(value).unwrap())
+        };
+        let prepared = prepare(value.clone()).unwrap();
+        assert_eq!(prepared.launch_plan.executable, "claude");
+        assert_eq!(
+            prepared.launch_plan.arguments,
+            ["--resume", "source-1", "--fork-session"]
+        );
+        // The provider makes the fork's own ID: the Host is told none.
+        let create = remote_managed_create_request(&prepared.request, vec!["claude".into()]);
+        assert!(create.unwrap().conversation_identity().is_none());
+
+        let mut prompted = value.clone();
+        prompted["initialPrompt"] = serde_json::json!("Go on");
+        assert!(!prepare(prompted).unwrap().expected.initial_prompt_accepted);
+        value["providerId"] = serde_json::json!("kimi");
+        assert!(prepare(value).is_err());
+    }
+
+    #[test]
     fn quick_dispatch_ssh_launch_options_reach_the_provider_adapter() {
         let mut value = managed_create_json();
         value["providerId"] = serde_json::json!("claude");
@@ -2728,26 +2684,6 @@ mod tests {
         request.host_key_fingerprints.clear();
         let error = build_config(&request).unwrap_err();
         assert!(error.starts_with("remote_hmux_host_untrusted:"));
-    }
-
-    #[test]
-    fn an_automatic_login_takes_the_agent_the_named_key_and_the_usual_ones_there() {
-        let directory = tempfile::tempdir().unwrap();
-        let usual = ["missing", "usual"].map(|name| directory.path().join(name));
-        std::fs::write(&usual[1], "usual key").unwrap();
-        match automatic_login(Some("named key".into()), &usual) {
-            SshAuthentication::Automatic { agent, keys } => {
-                assert!(agent);
-                assert_eq!(keys, ["named key", "usual key"]);
-            }
-            other => panic!("another login: {other:?}"),
-        }
-
-        let mut request = request();
-        request.auth = "auto".into();
-        request.key_path = Some(usual[0].display().to_string());
-        let error = resolve_authentication(&request).unwrap_err();
-        assert!(error.starts_with("remote_hmux_key_unavailable:"), "{error}");
     }
 
     #[test]

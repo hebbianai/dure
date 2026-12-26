@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { NeedsPerson, NeedsPersonMap } from "@/lib/agents/needsPerson";
+import { readRecentPage } from "@/lib/team/client/recentContract";
 import type { DirectConversation } from "@/lib/team/direct/directConversations";
 
 const mocks = vi.hoisted(() => ({
@@ -77,6 +78,16 @@ describe("messageWaitsOn", () => {
 });
 
 describe("workNeedsPerson", () => {
+	it("drops only exits with confirmed withdrawals when reading recent conversations", () => {
+		const { items } = readRecentPage({ items: [
+			{ ...talk("removed", "person"), messagesWithdrawn: true },
+			{ ...talk("unknown", "person"), messagesWithdrawn: "true" },
+			talk("waiting", "person"),
+		] });
+		const needs = new Map(items.map(({ with: [agent] }) => [agent.agentId!, EXIT]));
+		expect([...workNeedsPerson(needs, items).keys()]).toEqual(["unknown", "waiting"]);
+	});
+
 	it("leaves out an exit whose agent spoke last, or that the person never wrote to, and keeps the rest", () => {
 		const needs = new Map([
 			["asked", EXIT],
@@ -242,6 +253,23 @@ describe("Work's rows and the counts that lead to them (#3407)", () => {
 		});
 		expect(orangeKeys()).toEqual(["local\napproval", "local\nasked"]);
 		expect([counted(), nextUp().length, waitingCount()]).toEqual([2, 2, 2]);
+	});
+
+	it("count a start that waits for the person's answer about its folder, whether or not a message waits (#3460)", () => {
+		seed();
+		mocks.rows = [...mocks.rows, talk("held", "agent")];
+		const waits = (key?: string) =>
+			useFailedStarts.setState({ waits: new Map(key ? [[key, { agentId: "held", name: "held" }]] : []) });
+		expect(waitingCount()).toBe(2);
+		waits("local\nheld");
+		const row = readWorkConversationList().rows.find(({ key }) => key === "local\nheld");
+		expect(row).toMatchObject({ waits: true, startWaits: true });
+		expect(readWorkNeedsPerson().get("held")).toEqual({ reason: "folder_trust", sinceMs: 5_000 });
+		expect(nextUp()).toEqual(["approval", "asked", "held"]);
+		expect(waitingCount()).toBe(3);
+		waits();
+		expect(readWorkNeedsPerson().has("held")).toBe(false);
+		expect(waitingCount()).toBe(2);
 	});
 
 	it("count every exit until the list has read a backend, which can't yet say whose words came last", () => {

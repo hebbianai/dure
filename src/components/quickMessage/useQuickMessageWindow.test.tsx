@@ -8,9 +8,11 @@ import { setDesktopPlatform } from "@/test/desktopPlatform";
 import {
 	answerQuickWindow,
 	focusQuickWindow,
+	personInQuickBox,
 	quickAsks,
 	quickBoxRun,
 	quickWindow,
+	quickWindowSaysFocus,
 	settleQuickWindow,
 } from "@/test/quickMessageWindowFake";
 
@@ -27,6 +29,7 @@ vi.mock("@/lib/workspace/window/windows", async (importOriginal) => ({
 vi.mock("@/lib/quickMessage/quickMessageSettings", () => ({ readSavedSettings: async () => {} }));
 
 import { QuickMessageRoot } from "@/components/quickMessage/QuickMessageRoot";
+import { useQuickMessageWindow } from "@/components/quickMessage/useQuickMessageWindow";
 
 const lead: QuickRecipient = { id: "local\nlead", name: "lead", waits: false, kind: "message", files: true };
 const docs: QuickRecipient = { id: "local\ndocs", name: "docs", waits: false, kind: "opensInDure", files: false };
@@ -46,11 +49,19 @@ const state = (more: Partial<QuickMessageState> = {}): QuickMessageState => {
 };
 
 let visibility: DocumentVisibilityState = "visible";
-async function becomes(next: DocumentVisibilityState) {
+/** Only the page is told that it is seen or not. */
+async function isSeen(next: DocumentVisibilityState) {
 	visibility = next;
 	await act(async () => {
 		document.dispatchEvent(new Event("visibilitychange"));
 	});
+	await settleQuickWindow();
+}
+/** The box shows or hides: on macOS the native side says that it hid. */
+async function becomes(next: DocumentVisibilityState) {
+	await isSeen(next);
+	if (next === "visible") return;
+	await act(async () => quickWindow.hidden?.());
 	await settleQuickWindow();
 }
 
@@ -108,6 +119,7 @@ describe("the quick message box closes when its window loses the focus (#3098)",
 	});
 
 	it("loses nothing while the system never gave it the focus, nor while it was hidden", async () => {
+		setDesktopPlatform("windows");
 		visibility = "hidden";
 		render(<QuickMessageRoot />);
 		await settleQuickWindow();
@@ -188,6 +200,222 @@ describe("the quick message box closes when its window loses the focus (#3098)",
 		expect(quickAsks()[1]).toEqual({ kind: "newAgent" });
 		await focusQuickWindow(false);
 		expect(quickWindow.hide).not.toHaveBeenCalled();
+	});
+});
+
+describe("a Send that waits for a file or a picture is a Send on its way (#3098)", () => {
+	beforeEach(() => setDesktopPlatform("macos"));
+
+	/** The box's window alone, shown and in front, with what it gives the
+	 * box: as the box tells it, in the order a browser runs things, where
+	 * the end of a picture's taking is told before the Send it held goes. */
+	async function windowInFront() {
+		let hook: ReturnType<typeof useQuickMessageWindow> | undefined;
+		function Window() {
+			hook = useQuickMessageWindow("box-1");
+			return null;
+		}
+		render(<Window />);
+		await settleQuickWindow();
+		await answerQuickWindow(state());
+		await focusQuickWindow(true);
+		return () => hook as ReturnType<typeof useQuickMessageWindow>;
+	}
+
+	it("does not close under it when the picture is in and the focus is lost, and closes once that Send will not go", async () => {
+		const box = await windowInFront();
+		act(() => box().taking(true));
+		act(() => box().held(true));
+		await focusQuickWindow(false);
+		act(() => box().taking(false));
+		expect(quickWindow.hide).not.toHaveBeenCalled();
+		act(() => box().held(false));
+		expect(quickWindow.hide).toHaveBeenCalledTimes(1);
+	});
+
+	it("does not close once that Send went into its mirror either, and closes when the Send is over", async () => {
+		const box = await windowInFront();
+		act(() => box().session.write("See this"));
+		act(() => box().taking(true));
+		act(() => box().held(true));
+		await focusQuickWindow(false);
+		act(() => box().taking(false));
+		// The Send goes, and only then is its wait said to be over.
+		act(() => {
+			box().session.send();
+			box().held(false);
+		});
+		await settleQuickWindow();
+		expect(quickWindow.hide).not.toHaveBeenCalled();
+		const sent = quickAsks().find((ask) => ask.kind === "send");
+		const seq = sent?.kind === "send" ? sent.seq : 0;
+		expect(seq).toBeGreaterThan(0);
+		const refused = { body: "See this", files: [], sending: false, notice: { reason: "denied" as const } };
+		await answerQuickWindow(state({ draft: refused, applied: { from: quickBoxRun(), seq } }));
+		expect(quickWindow.hide).toHaveBeenCalledTimes(1);
+	});
+
+	it("hidden with it, still takes a file in and tells the main window, and says it closed once that Send will not go", async () => {
+		const box = await windowInFront();
+		act(() => box().held(true));
+		await becomes("hidden");
+		expect(kinds()).not.toContain("closed");
+		expect(box().takesIn()).toBe(true);
+		act(() => {
+			box().session.attach([{ fileName: "screen.png", mediaType: "image/png", bytes: 3, dataB64: "AQID" }]);
+		});
+		await settleQuickWindow();
+		expect(quickAsks().map((ask) => ask.kind)).toEqual(["attach"]);
+		act(() => box().held(false));
+		await settleQuickWindow();
+		expect(kinds()[kinds().length - 1]).toBe("closed");
+		expect(box().takesIn()).toBe(false);
+	});
+
+	it("hidden with none, takes nothing more in", async () => {
+		const box = await windowInFront();
+		expect(box().takesIn()).toBe(true);
+		await becomes("hidden");
+		expect(kinds()[kinds().length - 1]).toBe("closed");
+		expect(box().takesIn()).toBe(false);
+	});
+});
+
+describe("on macOS, the native side says where the person is, not the box's window (#3098)", () => {
+	beforeEach(() => setDesktopPlatform("macos"));
+
+	it("stays when its window says it lost the focus, as it does when the emoji picker takes the keys", async () => {
+		await shownInFront();
+		await quickWindowSaysFocus(false);
+		expect(quickWindow.hide).not.toHaveBeenCalled();
+	});
+
+	it("hides once the native side says the person left it", async () => {
+		await shownInFront();
+		await personInQuickBox(false);
+		expect(quickWindow.hide).toHaveBeenCalledTimes(1);
+		expect(kinds()[kinds().length - 1]).toBe("closed");
+	});
+
+	it("hides for a person who was in it before its page listened, as in a box shown as it is built", async () => {
+		quickWindow.personIn = true;
+		render(<QuickMessageRoot />);
+		await settleQuickWindow();
+		await answerQuickWindow(state());
+		await personInQuickBox(false);
+		expect(quickWindow.hide).toHaveBeenCalledTimes(1);
+	});
+
+	it("hides at once for a person who left before its page listened", async () => {
+		quickWindow.personIn = false;
+		render(<QuickMessageRoot />);
+		await settleQuickWindow();
+		expect(quickWindow.hide).toHaveBeenCalledTimes(1);
+	});
+
+	it("hides as it shows for a person who came into it and left before that", async () => {
+		visibility = "hidden";
+		render(<QuickMessageRoot />);
+		await settleQuickWindow();
+		await personInQuickBox(true);
+		await personInQuickBox(false);
+		expect(quickWindow.hide).not.toHaveBeenCalled();
+		await becomes("visible");
+		expect(quickWindow.hide).toHaveBeenCalledTimes(1);
+		// Shown again with the person in it, it stays.
+		await becomes("hidden");
+		await personInQuickBox(true);
+		await becomes("visible");
+		expect(quickWindow.hide).toHaveBeenCalledTimes(1);
+	});
+
+	it("stays while nobody has said where the person is", async () => {
+		render(<QuickMessageRoot />);
+		await settleQuickWindow();
+		await answerQuickWindow(state());
+		expect(quickWindow.hide).not.toHaveBeenCalled();
+	});
+});
+
+describe("on macOS, a box that another window covers whole is shown all the same (#3098)", () => {
+	// The page is told that it is not seen, as under the box's own file window.
+	beforeEach(() => setDesktopPlatform("macos"));
+
+	const picker = () => document.querySelector('input[type="file"]') as HTMLInputElement;
+	const openings = () => quickWindow.told.flatMap((intent) => (intent.kind === "opened" ? [intent.opening] : []));
+	const notes = { name: "notes.txt", type: "text/plain", size: 2, arrayBuffer: async () => new Uint8Array([1, 2]).buffer };
+	async function underItsFileWindow() {
+		await shownInFront();
+		fireEvent.change(field(), { target: { value: "See these" } });
+		fireEvent.click(screen.getByRole("button", { name: t("team.composer.attach") }));
+		await isSeen("hidden");
+	}
+	async function choose() {
+		await act(async () => {
+			fireEvent.change(picker(), { target: { files: [notes] } });
+		});
+		await settleQuickWindow();
+	}
+
+	it("takes the file that is chosen before its page is seen again, in the same showing", async () => {
+		await underItsFileWindow();
+		await choose();
+		await isSeen("visible");
+		expect(quickAsks().filter((ask) => ask.kind === "attach")).toEqual([
+			expect.objectContaining({ files: [expect.objectContaining({ fileName: "notes.txt" })] }),
+		]);
+		expect(screen.getByText("notes.txt")).toBeTruthy();
+		expect(new Set(openings())).toEqual(new Set([1]));
+		expect(kinds()).not.toContain("closed");
+		expect(quickWindow.hide).not.toHaveBeenCalled();
+		await becomes("hidden");
+		expect(kinds()[kinds().length - 1]).toBe("closed");
+	});
+
+	it("takes it also where a key reached the page before the file window did", async () => {
+		await shownInFront();
+		fireEvent.click(screen.getByRole("button", { name: t("team.composer.attach") }));
+		fireEvent.keyDown(field(), { key: "n" });
+		await isSeen("hidden");
+		await choose();
+		expect(quickAsks().map((ask) => ask.kind)).toEqual(["attach"]);
+	});
+
+	it("says it closed once the native side hid it under that window, its words first, and shows anew after", async () => {
+		await underItsFileWindow();
+		// The page hears no more of the hiding itself: it was not seen before.
+		fireEvent(picker(), new Event("cancel", { bubbles: true }));
+		await act(async () => quickWindow.hidden?.());
+		await settleQuickWindow();
+		expect(kinds().slice(-2)).toEqual(["write", "closed"]);
+		await choose();
+		expect(quickAsks().map((ask) => ask.kind)).toEqual(["write"]);
+		await isSeen("visible");
+		expect(Math.max(...openings())).toBe(2);
+	});
+
+	it("says it closed where the native side said that it hid before the page thought it shown", async () => {
+		await shownInFront();
+		await becomes("hidden");
+		// The page is told late that it was seen, then that it is not.
+		await isSeen("visible");
+		expect(kinds()[kinds().length - 1]).toBe("opened");
+		quickWindow.personIn = undefined;
+		await isSeen("hidden");
+		expect(kinds()[kinds().length - 1]).toBe("closed");
+	});
+
+	it("is shown when it hid and shows again before its page is told that it is not seen", async () => {
+		await shownInFront();
+		await act(async () => {
+			quickWindow.hidden?.();
+			quickWindow.shown?.();
+		});
+		await isSeen("hidden");
+		await isSeen("visible");
+		expect(Math.max(...openings())).toBe(2);
+		expect(kinds().filter((kind) => kind === "closed")).toHaveLength(1);
+		expect(kinds()[kinds().length - 1]).toBe("opened");
 	});
 });
 

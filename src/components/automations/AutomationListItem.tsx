@@ -1,5 +1,6 @@
 import { OverflowRevealText } from "@/components/ui/overflow-reveal-text";
 import { Workflow } from "lucide-react";
+import type { ReactNode } from "react";
 
 export function AutomationListItem({
 	name,
@@ -10,7 +11,7 @@ export function AutomationListItem({
 }: {
 	name: string;
 	detail: string;
-	status: string;
+	status: ReactNode;
 	disabled: boolean;
 	onOpen: () => void;
 }) {

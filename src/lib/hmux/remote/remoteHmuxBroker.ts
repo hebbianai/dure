@@ -1,4 +1,5 @@
 import { isDecimalU64 } from "@/lib/decimalString";
+import { HmuxStructuredTerminalAttachError } from "@/lib/hmux/failure/structuredTerminalAttachFailure";
 import {
 	type ManagedCreateAdvanceResolution,
 	parseManagedCreateAdvanceResolution,
@@ -105,6 +106,8 @@ export interface RemoteHmuxManagedCreateRequestV1 {
 	workspaceId: string;
 	providerId: string;
 	conversationId?: string;
+	/** The conversation a fork starts from. */
+	forkSourceConversationId?: string;
 	permissionMode: "default" | "bypass_approvals";
 	bridgeNonce: string;
 	cwd: string;
@@ -685,7 +688,16 @@ export function selectRemoteHmuxSession(
 	}
 	const session = matches[0];
 	if (session.lifecycle !== "ready") {
-		throw new Error("remote_hmux_session_exited");
+		const message = "remote_hmux_session_exited";
+		// An Agent's pane goes to its ended state by this code, as it does for a
+		// session here, and offers a new start: attaching again can't work (#4032).
+		throw session.sessionClass === "managed"
+			? new HmuxStructuredTerminalAttachError({
+					code: "hmux_session_exited",
+					message,
+					retryDirective: "never",
+				})
+			: new Error(message);
 	}
 	if (
 		expected.sessionClass !== undefined &&

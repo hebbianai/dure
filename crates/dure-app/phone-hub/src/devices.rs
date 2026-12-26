@@ -28,6 +28,10 @@ use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
+/// The phone hub's folder in the Dure home. The backend hosts it; the app
+/// writes one thing there ([`DeviceRegistry::decide_answers`]).
+pub const HOME_DIRECTORY: &str = "phone-hub";
+
 const DEVICES_FILE: &str = "hub-devices.json";
 
 /// Held, exclusively, for each load-modify-save of the device list.
@@ -178,6 +182,17 @@ pub struct PairedDevice {
     /// each before it alerts the phone too (#2247).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub held_hosts: Vec<HeldHost>,
+    /// When it was paired. Absent for one paired before Dure kept it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paired_at_ms: Option<u64>,
+    /// Whether the person allowed it to answer for them. Absent while no phone
+    /// has connected as it, and from an earlier build's full Host's hub.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answers_allowed: Option<bool>,
+    /// The person chose Don't allow, so they are asked again only when they
+    /// want to be.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub answers_declined: bool,
 }
 
 impl PairedDevice {
@@ -191,6 +206,15 @@ impl PairedDevice {
                 && now_ms.saturating_sub(redeemed.at_ms) > FIRST_CONNECTION_WITHIN_MS
         })
     }
+}
+
+/// Now, by this computer's clock.
+pub(super) fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| {
+            u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
+        })
 }
 
 /// 기기 목록 파일과 그 위의 쓰기 직렬화.
@@ -276,7 +300,16 @@ impl DeviceRegistry {
             .load()?
             .into_iter()
             .map(|device| PairedDevice {
+                answers_declined: device.answers_declined,
+                answers_allowed: match device.answers_allowed_at_ms {
+                    Some(_) => Some(true),
+                    None => device.has_connected().then_some(false),
+                },
                 alerts: device.alert_state(now, push_origin),
+                paired_at_ms: device
+                    .redeemed
+                    .map(|redeemed| redeemed.at_ms)
+                    .or(device.paired_at_ms),
                 device_id: device.device_id,
                 label: device.label,
                 redeemed: device.redeemed,
@@ -325,21 +358,46 @@ impl DeviceRegistry {
         Ok(device)
     }
 
-    /// Record that the phone that redeemed a code has connected with its
-    /// token. Nothing to do for a device that was removed meanwhile.
-    pub(super) fn record_connection(&self, device_id: &str) -> Result<(), IdentityError> {
+    /// Record that a phone has connected with this device's token. Nothing to
+    /// do for a device that was removed meanwhile.
+    pub fn record_connection(&self, device_id: &str) -> Result<(), IdentityError> {
         let _guard = self.writer()?;
         let mut list = self.snapshot()?;
         match list
             .devices
             .iter_mut()
             .find(|device| device.device_id == device_id)
-            .and_then(|device| device.redeemed.as_mut())
         {
-            Some(redeemed) if !redeemed.connected => redeemed.connected = true,
+            Some(device) if !device.has_connected() => match device.redeemed.as_mut() {
+                Some(redeemed) => redeemed.connected = true,
+                None => device.connected = true,
+            },
             _ => return Ok(()),
         }
         self.save(&list)
+    }
+
+    /// The person allowed this phone to answer for them, or didn't. It stays
+    /// paired either way. Only the app's main window decides it: it calls this
+    /// for the phones of its own computer, and signs what it tells a full Host's
+    /// hub, which calls this for that alone. No request of a phone does. False
+    /// when no phone is known by it: it was removed, or its code was never read,
+    /// and then whoever reads it is not whom the person allowed.
+    pub fn decide_answers(&self, device_id: &str, allow: bool) -> Result<bool, IdentityError> {
+        let _guard = self.writer()?;
+        let mut list = self.snapshot()?;
+        let Some(device) = list
+            .devices
+            .iter_mut()
+            .find(|device| device.device_id == device_id && device.has_connected())
+        else {
+            return Ok(false);
+        };
+        let allowed_at = device.answers_allowed_at_ms.take();
+        device.answers_allowed_at_ms = allow.then(|| allowed_at.unwrap_or_else(now_ms));
+        device.answers_declined = !allow;
+        self.save(&list)?;
+        Ok(true)
     }
 
     /// 기기 하나를 지운다. 없던 기기면 `false` — 오류가 아니다. 취소 버튼을 두
@@ -363,12 +421,18 @@ impl DeviceRegistry {
         &self,
         whom: impl Fn(&DeviceToken) -> bool,
     ) -> Result<Vec<DeviceToken>, IdentityError> {
-        self.remove_saved(&whom).or_else(|_| {
-            let removed = self.snapshot()?.remove(whom);
-            let mut unsaved = self.unsaved();
-            unsaved.extend(removed.iter().map(|device| token_digest(&device.token)));
-            Ok(removed)
-        })
+        // Keep the writer until the removal is recorded on disk or in memory.
+        let writer = self.writer();
+        let mut list = self.snapshot()?;
+        let removed = list.remove(whom);
+        if removed.is_empty() && self.is_saved() {
+            return Ok(removed);
+        }
+        if writer.is_err() || self.save(&list).is_err() {
+            self.unsaved()
+                .extend(removed.iter().map(|device| token_digest(&device.token)));
+        }
+        Ok(removed)
     }
 
     /// Whether every removal made here is on the disk too. The next host would
@@ -377,19 +441,6 @@ impl DeviceRegistry {
     #[must_use]
     pub fn is_saved(&self) -> bool {
         self.unsaved().is_empty()
-    }
-
-    fn remove_saved(
-        &self,
-        whom: impl Fn(&DeviceToken) -> bool,
-    ) -> Result<Vec<DeviceToken>, IdentityError> {
-        let _guard = self.writer()?;
-        let mut list = self.snapshot()?;
-        let removed = list.remove(whom);
-        if !removed.is_empty() || !self.unsaved().is_empty() {
-            self.save(&list)?;
-        }
-        Ok(removed)
     }
 
     /// Recheck pairing under the same writer lock as revocation. An older
@@ -623,6 +674,31 @@ impl DeviceRegistry {
     }
 
     fn lock(&self) -> Result<std::fs::File, IdentityError> {
+        let lock = self.lock_file()?;
+        lock.lock_exclusive()?;
+        Ok(lock)
+    }
+
+    /// A paired request waits on its own thread only, with time left for
+    /// removal and other writers between attempts.
+    pub(crate) fn writer_until(
+        &self,
+        until: std::time::Instant,
+    ) -> Result<Option<std::fs::File>, IdentityError> {
+        let lock = self.lock_file()?;
+        while let Some(left) = until.checked_duration_since(std::time::Instant::now()) {
+            match lock.try_lock_exclusive() {
+                Ok(()) => return Ok(Some(lock)),
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(left.min(std::time::Duration::from_millis(20)))
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
+        Ok(None)
+    }
+
+    fn lock_file(&self) -> Result<std::fs::File, IdentityError> {
         std::fs::create_dir_all(self.root())?;
         let lock = std::fs::OpenOptions::new()
             .read(true)
@@ -631,7 +707,6 @@ impl DeviceRegistry {
             .truncate(false)
             .mode(0o600)
             .open(self.root().join(WRITER_LOCK_FILE))?;
-        lock.lock_exclusive()?;
         Ok(lock)
     }
 
@@ -888,6 +963,32 @@ mod tests {
         assert!(reopened.removed(&gone.token));
     }
 
+    #[test]
+    fn a_removal_that_cannot_be_saved_counts_at_once() {
+        let root = tempfile::tempdir().unwrap();
+        let registry = DeviceRegistry::new(root.path());
+        let phone = registry.register("phone".into()).unwrap();
+        let original = root.path().join("original");
+
+        // Make the destination unavailable after the list is read.
+        let removed = registry.remove(|device| {
+            std::fs::rename(&registry.path, &original).unwrap();
+            std::fs::create_dir(&registry.path).unwrap();
+            device.device_id == phone.device_id
+        });
+        assert!(removed.is_ok_and(|devices| devices == std::slice::from_ref(&phone)));
+        assert!(!registry.is_saved());
+
+        std::fs::rename(&registry.path, root.path().join("unavailable")).unwrap();
+        std::fs::rename(original, &registry.path).unwrap();
+        assert!(registry.snapshot().unwrap().removed(&phone.token));
+        assert!(registry.load().unwrap().is_empty());
+
+        assert!(registry.revoke(&phone.device_id).unwrap().is_none());
+        assert!(registry.is_saved());
+        assert!(DeviceRegistry::new(root.path()).load().unwrap().is_empty());
+    }
+
     /// Every later write keeps what the list remembers, and the removed token
     /// itself is never written down.
     #[test]
@@ -984,8 +1085,9 @@ mod tests {
         let registry = DeviceRegistry::new(root.path());
         let phone = registry.register("내 폰".into()).unwrap();
 
-        let listed = registry.list(None).unwrap();
+        let mut listed = registry.list(None).unwrap();
 
+        assert!(listed[0].paired_at_ms.take().is_some());
         assert_eq!(
             listed,
             vec![PairedDevice {
@@ -995,10 +1097,86 @@ mod tests {
                 alerts: Some(AlertState::Off),
                 known_as: None,
                 held_hosts: Vec::new(),
+                paired_at_ms: None,
+                answers_allowed: None,
+                answers_declined: false,
             }]
         );
         let rendered = serde_json::to_string(&listed).unwrap();
         assert!(!rendered.contains(&phone.token), "{rendered}");
+    }
+
+    /// It holds for that phone alone, is kept, and goes with the pairing: the
+    /// same phone paired anew is asked about anew.
+    #[test]
+    fn only_the_phone_the_person_allowed_may_answer() {
+        let root = tempfile::tempdir().unwrap();
+        let registry = DeviceRegistry::new(root.path());
+        let phone = registry.register("Phone".into()).unwrap();
+        registry.register("Phone".into()).unwrap();
+        let allowed = || -> Vec<Option<bool>> {
+            let devices = DeviceRegistry::new(root.path()).list(None).unwrap();
+            devices.into_iter().map(|one| one.answers_allowed).collect()
+        };
+        // Its code may never have been read, so nobody is asked about it.
+        assert_eq!(allowed(), [None, None]);
+        assert!(!registry.decide_answers(&phone.device_id, true).unwrap());
+        for paired in registry.list(None).unwrap() {
+            registry.record_connection(&paired.device_id).unwrap();
+        }
+        assert_eq!(allowed(), [Some(false), Some(false)]);
+        assert!(registry.decide_answers(&phone.device_id, true).unwrap());
+        assert_eq!(allowed(), [Some(true), Some(false)]);
+        registry.revoke(&phone.device_id).unwrap();
+        assert!(!registry.decide_answers(&phone.device_id, true).unwrap());
+        assert_eq!(allowed(), [Some(false)]);
+        let again = registry.register("Phone".into()).unwrap();
+        registry.record_connection(&again.device_id).unwrap();
+        assert_eq!(allowed(), [Some(false), Some(false)]);
+    }
+
+    /// The person is asked again, whichever way they had answered: a build that
+    /// doesn't know the answer drops it, and never makes one.
+    #[test]
+    fn an_older_build_that_rewrites_the_list_drops_what_the_person_answered() {
+        let root = tempfile::tempdir().unwrap();
+        let registry = DeviceRegistry::new(root.path());
+        let phones = ["Allowed", "Declined", "Not asked"].map(|label| {
+            let phone = registry.register(label.into()).unwrap();
+            registry.record_connection(&phone.device_id).unwrap();
+            phone.device_id
+        });
+        registry.decide_answers(&phones[0], true).unwrap();
+        registry.decide_answers(&phones[1], false).unwrap();
+        let answers = || -> Vec<(Option<bool>, bool)> {
+            let phones = registry.list(None).unwrap().into_iter();
+            phones
+                .map(|phone| (phone.answers_allowed, phone.answers_declined))
+                .collect()
+        };
+        assert_eq!(
+            answers(),
+            [
+                (Some(true), false),
+                (Some(false), true),
+                (Some(false), false)
+            ]
+        );
+
+        // What the build before this one writes of the same list.
+        let file = root.path().join(DEVICES_FILE);
+        let mut list: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        for device in list["devices"].as_array_mut().unwrap() {
+            let known = ["device_id", "label", "token"];
+            let device = device.as_object_mut().unwrap();
+            device.retain(|field, _| known.contains(&field.as_str()));
+        }
+        std::fs::write(&file, serde_json::to_vec(&list).unwrap()).unwrap();
+        for phone in &phones {
+            registry.record_connection(phone).unwrap();
+        }
+        assert_eq!(answers(), [(Some(false), false); 3]);
     }
 
     /// The whole list each time, kept with the phone and gone with it.
@@ -1049,6 +1227,9 @@ mod tests {
             alerts: None,
             known_as: None,
             held_hosts: Vec::new(),
+            paired_at_ms: None,
+            answers_allowed: None,
+            answers_declined: false,
         };
         let redeemed = |ago_ms: u64, connected| {
             device(Some(Redeemed {
@@ -1065,12 +1246,13 @@ mod tests {
         assert!(!redeemed(0, false).is_abandoned(now - week * 2));
     }
 
-    /// Lists written before one-time codes still read, and gain nothing.
+    /// Lists written before one-time codes still read, and gain no code: only
+    /// that the phone has connected, once it did.
     #[test]
     fn a_list_from_before_one_time_codes_reads_as_it_was() {
         let root = tempfile::tempdir().unwrap();
         let registry = DeviceRegistry::new(root.path());
-        let written = serde_json::json!({
+        let mut written = serde_json::json!({
             "hub_devices_version": 1,
             "devices": [{ "device_id": "device_1", "label": "Phone", "token": "t" }],
         });
@@ -1082,6 +1264,7 @@ mod tests {
 
         registry.record_connection("device_1").unwrap();
         registry.record_connection("device_gone").unwrap();
+        written["devices"][0]["connected"] = true.into();
 
         assert_eq!(registry.list(None).unwrap()[0].redeemed, None);
         let kept: serde_json::Value =

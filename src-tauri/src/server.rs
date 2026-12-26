@@ -900,7 +900,9 @@ pub fn start(
                     let conversation_id = body.get("conversationId").and_then(Value::as_str);
                     let response = match (provider, conversation_id) {
                         (Some(provider), Some(conversation_id)) => {
-                            match crate::conv::transcript_global(provider, conversation_id) {
+                            match crate::conv::transcript_locations()
+                                .transcript(provider, conversation_id)
+                            {
                                 Ok(transcript) => json_response(
                                     200,
                                     serde_json::json!({ "ok": true, "transcript": transcript }),

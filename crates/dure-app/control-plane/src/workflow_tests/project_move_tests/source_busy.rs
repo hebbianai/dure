@@ -10,7 +10,7 @@ fn write_runtime_inspection(state: &mut ServiceState, runtime: Value, pending: b
 /// The fake Host shows the `provider`'s source as `runtime` says and, once
 /// `target` names the operation that starts it, that operation's Terminal
 /// session, ready on the same conversation.
-fn write_restart_inspection(
+pub(super) fn write_restart_inspection(
     state: &mut ServiceState,
     provider: &str,
     runtime: Value,
@@ -58,6 +58,7 @@ fn write_restart_inspection(
         target
     });
     write_session_inspections(state, &source, &target);
+    state.stop_patience = UNKNOWN_STOP_PATIENCE;
     state.hmux_identity = resolve_hmux_toolchain_identity(
         &state.hmux_identity.executable_path,
         &state.hmux_identity.runtime_executable_path,
@@ -117,6 +118,7 @@ fn switch_to(
         target_interaction_profile: target,
         expected_source_revision: Some(1),
         expected_operation_id: None,
+        expected_journal_revision: None,
         source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
         only_if_ended: false,
         share_conversations: false,
@@ -372,6 +374,261 @@ async fn at_the_limit_a_switch_goes_at_once_and_a_restart_waits_only_for_work_be
     }
 }
 
+/// This host's latest reading of the source's login, as the app's usage
+/// check records it: weekly `windows` that reset in an hour.
+fn read_login(state: &ServiceState, windows: &[(&str, Option<&str>, f64)]) {
+    read_login_of(state, "move-account", 3_600, windows);
+}
+
+/// A reading of `credential` whose `windows` reset `resets_in_s` from now.
+fn read_login_of(
+    state: &ServiceState,
+    credential: &str,
+    resets_in_s: i64,
+    windows: &[(&str, Option<&str>, f64)],
+) {
+    let now_s = now_ms().unwrap() / 1_000;
+    let windows = windows
+        .iter()
+        .map(|(kind, model, used)| {
+            json!({"id": "w", "kind": kind, "model": model, "usedPercent": used,
+                "resetsAt": now_s + resets_in_s})
+        })
+        .collect::<Vec<_>>();
+    fs::write(
+        state.home.join("claude-usage-snapshots.json"),
+        json!({"schemaVersion": 1, "snapshots": [{"credentialId": credential,
+            "capturedAt": now_s - 60, "attemptedAt": now_s - 60, "error": null,
+            "windows": windows}]})
+        .to_string(),
+    )
+    .unwrap();
+}
+
+/// A Host types no limit for a session at Claude's own limit dialog, nor
+/// when only a subagent's turn failed, and shells the session left keep it
+/// working. This host's reading of its login says the account is used up
+/// all the same, and then a switch goes at once: when the window that keeps
+/// the agent's model waiting is full, that model's own or the one over every
+/// model, never another model's, nor once it has reset, nor another login's.
+/// What ran stopped on the limit, so the new session goes on with it, as
+/// after a typed limit. Prompts scheduled for later carry over as at any
+/// switch, and a hibernation keeps its rule (#2662).
+#[tokio::test]
+async fn a_switch_goes_at_once_when_the_reading_says_its_model_is_used_up() {
+    let dialog = json!({"attention": "input_required", "attention_id": "dialog-1",
+        "input_reason": "terminal_dialog"});
+    let shells = json!({"activity": "working", "background_work": true});
+    let running = json!({"activity": "working"});
+    let every_model_full = [("weekly", None, 100.0)];
+    let fable_full = [
+        ("weekly", None, 72.0),
+        ("modelWeekly", Some("Fable 5.1"), 100.0),
+    ];
+    let room_left = [("weekly", None, 72.0)];
+    let busy = |runtime: &Value| match runtime["attention"].as_str() {
+        Some(_) => "agent_attention_required",
+        None if runtime["background_work"] == true => "agent_background_work",
+        None => "agent_working",
+    };
+    for (label, model, windows, runtime, goes) in [
+        (
+            "every model, dialog",
+            None,
+            &every_model_full[..],
+            &dialog,
+            true,
+        ),
+        (
+            "every model, shells",
+            None,
+            &every_model_full[..],
+            &shells,
+            true,
+        ),
+        (
+            "its model",
+            Some("claude-fable-5-2"),
+            &fable_full[..],
+            &dialog,
+            true,
+        ),
+        (
+            "its model, shells",
+            Some("fable"),
+            &fable_full[..],
+            &shells,
+            true,
+        ),
+        (
+            "its model, a running turn",
+            Some("fable"),
+            &fable_full[..],
+            &running,
+            true,
+        ),
+        (
+            "another model",
+            Some("claude-opus-5-6"),
+            &fable_full[..],
+            &dialog,
+            false,
+        ),
+        ("no model selected", None, &fable_full[..], &dialog, false),
+        ("room left", Some("fable"), &room_left[..], &dialog, false),
+    ] {
+        let (_root, _destination, mut state, launcher) = setup_provider_running(
+            Vec::new(),
+            "claude",
+            AgentInteractionProfileV1::NativeCli,
+            model,
+        )
+        .await;
+        make_fixture_mutation_authority(&mut state);
+        write_restart_inspection(&mut state, "claude", runtime.clone(), false, None);
+        read_login(&state, windows);
+        let answer = agent_runtime_transition_apply::apply(
+            &state,
+            "used-up-switch",
+            switch_to(AgentInteractionProfileV1::NativeCli),
+        )
+        .await;
+        assert!(launcher.requests().is_empty(), "{label}");
+        if !goes {
+            let error = answer.unwrap_err();
+            assert_eq!(error.code, "agent_runtime_source_busy", "{label}");
+            assert_eq!(reason(&error), Some(busy(runtime)), "{label}");
+            assert_eq!(active_switch(&state).await, None, "{label}");
+            continue;
+        }
+        // The fake Host stops nothing, so the switch goes no further.
+        let admitted = active_switch(&state)
+            .await
+            .unwrap_or_else(|| panic!("{label}: {answer:?}"));
+        assert_eq!(admitted.deferred_target, None, "{label}");
+        assert_eq!(
+            admitted.intent.continues_turn_stopped_by,
+            Some(dure_app::AgentTurnFailureReasonV1::UsageLimit),
+            "{label}"
+        );
+        assert_eq!(admitted.intent.pending_scheduled_prompts, None, "{label}");
+    }
+
+    for (label, credential, resets_in_s) in [
+        ("a window that has reset", "move-account", -60),
+        ("another login's reading", "other-account", 3_600),
+    ] {
+        let (_root, _destination, mut state, _launcher) =
+            setup_provider(Vec::new(), "claude").await;
+        make_fixture_mutation_authority(&mut state);
+        write_restart_inspection(&mut state, "claude", dialog.clone(), false, None);
+        read_login_of(&state, credential, resets_in_s, &every_model_full);
+        let error = agent_runtime_transition_apply::apply(
+            &state,
+            "used-up-switch",
+            switch_to(AgentInteractionProfileV1::NativeCli),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, "agent_runtime_source_busy", "{label}");
+        assert_eq!(reason(&error), Some("agent_attention_required"), "{label}");
+    }
+
+    // Prompts it scheduled for later carry over, as at any switch, and
+    // nothing ran to go on with.
+    let (_root, _destination, mut state, _launcher) = setup_provider(Vec::new(), "claude").await;
+    make_fixture_mutation_authority(&mut state);
+    write_restart_inspection(&mut state, "claude", only_scheduled(), false, None);
+    read_login(&state, &every_model_full);
+    let _ = agent_runtime_transition_apply::apply(
+        &state,
+        "used-up-scheduled",
+        switch_to(AgentInteractionProfileV1::NativeCli),
+    )
+    .await;
+    let admitted = active_switch(&state).await.unwrap();
+    assert_eq!(admitted.intent.pending_scheduled_prompts, Some(Vec::new()));
+    assert_eq!(admitted.intent.continues_turn_stopped_by, None);
+
+    let (_root, _destination, mut state, _launcher) = setup_provider(Vec::new(), "claude").await;
+    make_fixture_mutation_authority(&mut state);
+    write_restart_inspection(&mut state, "claude", dialog.clone(), false, None);
+    read_login(&state, &every_model_full);
+    let mut hibernate = orchestration_backend_request(&state, "used-up-rest", "", Value::Null);
+    hibernate.operation = "agent_runtime.hibernate".into();
+    hibernate.expected.required_capabilities.clear();
+    hibernate.body = json!({ "schemaVersion": 1, "agentId": "coordinator-1",
+        "expectedSourceRevision": 1, "wakeAfterStop": false });
+    let error = dispatch(&state, &hibernate).await.unwrap_err();
+    assert_eq!(error.code, "agent_runtime_source_busy");
+    assert_eq!(reason(&error), Some("agent_attention_required"));
+    assert_eq!(active_switch(&state).await, None);
+}
+
+/// A change asked to wait for rest ends no work (#3902). Another model on
+/// the account the Agent runs on is no way past that account's limit, so it
+/// waits at the dialog whatever the reading says. A change to another
+/// account goes at once, as a person's switch does (#2662).
+#[tokio::test]
+async fn a_change_that_waits_for_rest_goes_over_a_used_up_reading_only_to_another_account() {
+    use dure_app::AgentRuntimeAtRestStore;
+
+    let dialog = json!({"attention": "input_required", "attention_id": "dialog-1",
+        "input_reason": "terminal_dialog"});
+    let every_model_full: [(&str, Option<&str>, f64); 1] = [("weekly", None, 100.0)];
+    let agent = AgentIdV1::new("coordinator-1").unwrap();
+    for (label, to_another_account) in [("its own account", false), ("another account", true)] {
+        let (_root, _destination, mut state, launcher) = setup_provider(Vec::new(), "claude").await;
+        make_fixture_mutation_authority(&mut state);
+        write_restart_inspection(&mut state, "claude", dialog.clone(), false, None);
+        read_login(&state, &every_model_full);
+        let mut body = switch_to(AgentInteractionProfileV1::NativeCli);
+        if !to_another_account {
+            body.target_execution_profile = None;
+            body.target_launch_selection = Some(dure_app::AgentRuntimeLaunchSelectionV1 {
+                model: Some(
+                    dure_app::AgentSpawnModelSelectionV1::parse("claude-sonnet-5-5").unwrap(),
+                ),
+                effort: None,
+                permission_mode: None,
+            });
+        }
+        let mut request = orchestration_backend_request(&state, "used-up-at-rest", "", Value::Null);
+        request.operation = "agent_runtime.transition".into();
+        request.expected.required_capabilities.clear();
+        request.body = serde_json::to_value(&body).unwrap();
+        request.body["atRest"] = json!({});
+        let answer = dispatch(&state, &request).await;
+        assert!(launcher.requests().is_empty(), "{label}");
+        let waits = state
+            .store
+            .agent_runtime_at_rest_change(&agent)
+            .await
+            .unwrap();
+        if to_another_account {
+            // The fake Host stops nothing, so the switch goes no further.
+            let admitted = active_switch(&state)
+                .await
+                .unwrap_or_else(|| panic!("{label}: {answer:?}"));
+            assert_eq!(
+                admitted.intent.continues_turn_stopped_by,
+                Some(dure_app::AgentTurnFailureReasonV1::UsageLimit),
+                "{label}"
+            );
+            assert_eq!(waits, None, "{label}");
+            continue;
+        }
+        let answer = answer.unwrap_or_else(|error| panic!("{label}: {error:?}"));
+        assert_eq!(
+            answer["reasonCode"], "agent_attention_required",
+            "{label}: {answer}"
+        );
+        assert!(answer.get("receipt").is_none(), "{label}: {answer}");
+        assert!(waits.is_some(), "{label}");
+        assert_eq!(active_switch(&state).await, None, "{label}");
+    }
+}
+
 /// An update's restart, asked to wait for scheduled tasks or not.
 fn update_request(
     state: &ServiceState,
@@ -483,6 +740,21 @@ fn record_wakeup(root: &std::path::Path, due_in_ms: i64) {
                 "wasClamped": false, "endsTurnWhenAlone": false}}),
     ];
     append_records(root, &lines);
+}
+
+/// Claude's own record of a wakeup due 100 ms inside the three minutes a live
+/// session has to fire one before `asked_at_ms`: pending as of then, and
+/// taken as fired as of a second later.
+fn record_wakeup_pending_only_as_of(root: &std::path::Path, asked_at_ms: i64) {
+    use dure_provider_profile::background_work::read_claude_pending_wakeup;
+    record_wakeup(root, asked_at_ms - 179_900 - now_ms().unwrap());
+    // The reader's own answer, should that room ever change.
+    let records = root.join(format!(
+        ".claude/projects/original-project/{CONVERSATION}.jsonl"
+    ));
+    let asked = u64::try_from(asked_at_ms).unwrap();
+    assert!(read_claude_pending_wakeup(&records, asked).is_some());
+    assert!(read_claude_pending_wakeup(&records, asked + 1_000).is_none());
 }
 
 /// The automatic update's restart waits for an agent's scheduled tasks
@@ -680,6 +952,219 @@ async fn a_restart_asked_both_ways_under_one_attempt_is_a_conflict() {
     assert_eq!(active_switch(&state).await, None);
 }
 
+fn stop_background_update_request(state: &ServiceState, attempt: &str) -> BackendRequest {
+    let mut request = update_request(state, attempt, false);
+    request.body["stopBackgroundWork"] = json!(true);
+    request
+}
+
+/// An explicit restart over background work (`stopBackgroundWork: true`)
+/// admits a session whose foreground turn is over and only background work
+/// remains, while still refusing an active foreground turn, open attention,
+/// unsent typed text, or starting state.
+#[tokio::test]
+async fn a_restart_stopping_background_work_admits_only_when_foreground_turn_settled() {
+    let background_running = json!({
+        "activity": "working",
+        "background_work": true,
+        "scheduled_only": false
+    });
+    let foreground_turn = json!({
+        "activity": "working",
+        "background_work": false
+    });
+    let approval_open = json!({
+        "activity": "working",
+        "background_work": true,
+        "attention": "approval_required",
+        "attention_id": "approval-1"
+    });
+    let starting = json!({
+        "lifecycle": "starting",
+        "activity": "working",
+        "background_work": false
+    });
+    let cases: [(&str, Value, bool, Option<&str>); 5] = [
+        ("background-only", background_running.clone(), false, None),
+        ("idle", json!({}), false, None),
+        (
+            "foreground-turn",
+            foreground_turn,
+            false,
+            Some("agent_working"),
+        ),
+        (
+            "approval-beside-background",
+            approval_open,
+            false,
+            Some("agent_attention_required"),
+        ),
+        (
+            "unsent-text-beside-background",
+            background_running,
+            true,
+            Some("controller_input_pending"),
+        ),
+    ];
+    for (case, runtime, input_pending, expected_refusal) in cases {
+        let (_root, _destination, mut state, launcher) = setup_provider(Vec::new(), "claude").await;
+        make_fixture_mutation_authority(&mut state);
+        write_restart_inspection(&mut state, "claude", runtime, input_pending, None);
+        let answer = dispatch(&state, &stop_background_update_request(&state, case)).await;
+        match expected_refusal {
+            Some(expected) => {
+                let refused = answer.unwrap_err();
+                assert_eq!(refused.code, "agent_runtime_source_busy", "{case}");
+                assert_eq!(reason(&refused), Some(expected), "{case}: {refused:?}");
+                assert_eq!(active_switch(&state).await, None, "{case}");
+            }
+            None => {
+                let admitted = active_switch(&state)
+                    .await
+                    .unwrap_or_else(|| panic!("{case}: {answer:?}"));
+                assert_eq!(
+                    admitted.deferred_target,
+                    Some(dure_app::AgentRuntimeDeferredTargetV1::WakeAfterStop),
+                    "{case}"
+                );
+                assert_eq!(
+                    admitted.intent.source_stop_policy,
+                    dure_app::AgentRuntimeSourceStopPolicyV1::Discard,
+                    "{case}"
+                );
+                // Advancing through SourceStopped grants WakeAfterStop -> Requested.
+                let stopped = state
+                    .store
+                    .advance_agent_runtime_transition(
+                        &dure_app::AgentRuntimeTransitionAdvanceRequestV1 {
+                            schema_version: 1,
+                            operation_id: admitted.intent.operation_id.clone(),
+                            expected_journal_revision: admitted.journal_revision,
+                            advance: AgentRuntimeTransitionAdvanceV1::SourceStopped,
+                            advanced_at_ms: admitted.updated_at_ms,
+                        },
+                    )
+                    .await
+                    .unwrap();
+                assert!(
+                    matches!(
+                        stopped.deferred_target,
+                        Some(dure_app::AgentRuntimeDeferredTargetV1::Requested { .. })
+                    ),
+                    "{case}: {:?}",
+                    stopped.deferred_target
+                );
+            }
+        }
+        assert!(launcher.requests().is_empty(), "{case}");
+    }
+
+    // Starting state is still refused.
+    let (_root, _destination, mut state, _launcher) = setup_provider(Vec::new(), "claude").await;
+    make_fixture_mutation_authority(&mut state);
+    write_restart_inspection(&mut state, "claude", starting, false, None);
+    let refused = dispatch(&state, &stop_background_update_request(&state, "starting"))
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, "agent_runtime_source_busy");
+    assert_eq!(reason(&refused), Some("agent_starting"));
+    assert_eq!(active_switch(&state).await, None);
+}
+
+/// `stopBackgroundWork` is part of the request's identity and is valid only
+/// with `wakeAfterStop: true` and without `scheduledWorkHolds: true`.
+#[tokio::test]
+async fn a_restart_stopping_background_work_rejects_invalid_and_conflicting_attempts() {
+    let (_root, _destination, mut state, _launcher) = setup_provider(Vec::new(), "claude").await;
+    make_fixture_mutation_authority(&mut state);
+    write_restart_inspection(&mut state, "claude", json!({}), false, None);
+
+    let mut without_wake = stop_background_update_request(&state, "no-wake");
+    without_wake
+        .body
+        .as_object_mut()
+        .unwrap()
+        .remove("wakeAfterStop");
+    assert_eq!(
+        dispatch(&state, &without_wake).await.unwrap_err().code,
+        "agent_runtime_hibernate_request_invalid"
+    );
+
+    let mut with_scheduled_holds = stop_background_update_request(&state, "both-flags");
+    with_scheduled_holds.body["scheduledWorkHolds"] = json!(true);
+    assert_eq!(
+        dispatch(&state, &with_scheduled_holds)
+            .await
+            .unwrap_err()
+            .code,
+        "agent_runtime_hibernate_request_invalid"
+    );
+    assert_eq!(active_switch(&state).await, None);
+
+    // Same attempt ID with and without stopBackgroundWork is a conflict.
+    let _ = dispatch(
+        &state,
+        &stop_background_update_request(&state, "bg-conflict"),
+    )
+    .await;
+    let admitted = active_switch(&state).await.expect("first attempt admitted");
+    let conflict = dispatch(&state, &update_request(&state, "bg-conflict", false))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        conflict.code,
+        "agent_runtime_transition_idempotency_conflict"
+    );
+    assert_eq!(active_switch(&state).await, Some(admitted));
+}
+
+/// Even after admission with `stopBackgroundWork: true`, if a foreground turn
+/// starts before the stop runs, `admit_stop` retains the source rather than
+/// stopping an active turn.
+#[tokio::test]
+async fn a_restart_stopping_background_work_retains_source_if_turn_starts_before_stop() {
+    let (_root, _destination, mut state, launcher) = setup_provider(Vec::new(), "claude").await;
+    make_fixture_mutation_authority(&mut state);
+    write_restart_inspection(
+        &mut state,
+        "claude",
+        json!({ "activity": "working", "background_work": true, "scheduled_only": false }),
+        false,
+        None,
+    );
+    let _ = dispatch(
+        &state,
+        &stop_background_update_request(&state, "turn-started-mid-stop"),
+    )
+    .await;
+    let admitted = active_switch(&state).await.expect("admitted");
+
+    // Foreground turn starts before drive stops the session.
+    write_restart_inspection(
+        &mut state,
+        "claude",
+        json!({ "activity": "working", "background_work": false }),
+        false,
+        Some(&admitted.intent.operation_id),
+    );
+    let outcome = agent_runtime_transition_apply::drive_locked(&state, admitted, None)
+        .await
+        .unwrap();
+    assert!(
+        matches!(
+            outcome,
+            agent_runtime_transition_apply::TransitionDriveOutcome::SourceRetained(
+                crate::agent_runtime_stop_boundary::RetainedReason {
+                    code: Some(ref code),
+                    login: None,
+                }
+            ) if code == "agent_working"
+        ),
+        "unexpected outcome: {outcome:?}"
+    );
+    assert!(launcher.requests().is_empty());
+}
+
 /// The stop ends a provider that still holds exactly what the switch was
 /// admitted over: a job that fired or was deleted since is not named to the
 /// next session as scheduled.
@@ -696,7 +1181,7 @@ async fn a_switch_admitted_over_other_scheduled_prompts_stops_nothing() {
     let mut admitted = active_switch(&state).await.unwrap();
     admitted.intent.pending_scheduled_prompts = Some(vec![scheduled_prompt()]);
     assert!(matches!(
-        agent_runtime_transition_apply::drive_locked(&state, admitted)
+        agent_runtime_transition_apply::drive_locked(&state, admitted, None)
             .await
             .unwrap(),
         agent_runtime_transition_apply::TransitionDriveOutcome::SourceRetained(_)
@@ -717,7 +1202,7 @@ fn scheduled_prompt() -> dure_app::AgentRuntimeScheduledPromptV1 {
 #[tokio::test]
 async fn a_restart_is_told_what_carried_over_through_the_host_never_its_command_line() {
     for provider in ["claude", "codex"] {
-        let (_root, _destination, mut state, launcher) = setup_provider(
+        let (root, _destination, mut state, launcher) = setup_provider(
             vec![
                 LaunchOutcome::Reject("fixture_target_rejected"),
                 LaunchOutcome::Succeed,
@@ -745,6 +1230,9 @@ async fn a_restart_is_told_what_carried_over_through_the_host_never_its_command_
             agent_runtime_transition_apply::apply(&state, "scheduled-told", switch.clone()).await;
         let admitted = active_switch(&state).await.unwrap();
         assert_eq!(admitted.intent.pending_scheduled_prompts, Some(Vec::new()));
+        if provider == "claude" {
+            record_wakeup_pending_only_as_of(root.path(), admitted.intent.requested_at_ms);
+        }
         let stopped = state
             .store
             .advance_agent_runtime_transition(&dure_app::AgentRuntimeTransitionAdvanceRequestV1 {
@@ -757,7 +1245,7 @@ async fn a_restart_is_told_what_carried_over_through_the_host_never_its_command_
             .await
             .unwrap();
         assert!(matches!(
-            agent_runtime_transition_apply::drive_locked(&state, stopped)
+            agent_runtime_transition_apply::drive_locked(&state, stopped, None)
                 .await
                 .unwrap(),
             agent_runtime_transition_apply::TransitionDriveOutcome::RepairRequired
@@ -768,7 +1256,9 @@ async fn a_restart_is_told_what_carried_over_through_the_host_never_its_command_
         assert_eq!(launches[0].initial_prompt, None, "{provider}");
         assert!(deliverer.requests().is_empty(), "{provider}");
 
-        // `dure runs resume` replaces the failed change with its source.
+        // `dure runs resume` replaces the failed change with its source,
+        // here more than a second after that change stopped it.
+        tokio::time::sleep(std::time::Duration::from_millis(1_100)).await;
         let (resumed, _) = dure_app::agent_runtime_transition_identity("scheduled-resume").unwrap();
         write_restart_inspection(
             &mut state,
@@ -782,6 +1272,7 @@ async fn a_restart_is_told_what_carried_over_through_the_host_never_its_command_
             "scheduled-resume",
             agent_runtime_transition_apply::AgentRuntimeTransitionApplyBodyV1 {
                 expected_operation_id: Some(admitted.intent.operation_id.clone()),
+                expected_journal_revision: None,
                 target_launch_selection: None,
                 ..switch
             },
@@ -811,25 +1302,47 @@ async fn a_restart_is_told_what_carried_over_through_the_host_never_its_command_
             "{}",
             told[0].handoff
         );
+        // The resumed session hears how long its restart took: since the
+        // change that stopped its source was asked for, not since the
+        // Resume (#2954). The wakeup that change dropped is read as of then
+        // too, so it is handed over as due.
+        let resumed = state
+            .store
+            .agent_runtime_transition(&resumed)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            resumed.predecessor_operation_id.as_ref(),
+            Some(&admitted.intent.operation_id)
+        );
+        assert!(resumed.intent.requested_at_ms >= admitted.intent.requested_at_ms + 1_000);
+        let at = |unix_ms| {
+            chrono::DateTime::from_timestamp_millis(unix_ms)
+                .unwrap()
+                .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+        };
+        assert!(
+            told[0].handoff.contains(&format!(
+                "The restart was asked for at {} and this session started at {}, ",
+                at(admitted.intent.requested_at_ms),
+                at(resumed.updated_at_ms)
+            )),
+            "{}",
+            told[0].handoff
+        );
+        assert_eq!(
+            told[0].handoff.contains("has passed, so it is due now"),
+            provider == "claude",
+            "{}",
+            told[0].handoff
+        );
     }
 }
 
-/// A notice the Host neither wrote nor holds is left as a Message in the
-/// inbox the commit moved to the new session, which wakes it to read it.
-#[tokio::test]
-async fn a_notice_the_host_could_not_take_is_left_in_the_new_sessions_inbox() {
-    let (_root, _destination, mut state, launcher) = setup(vec![LaunchOutcome::Succeed]).await;
-    make_fixture_mutation_authority(&mut state);
-    let deliverer = FakePromptDeliverer::new([
-        DeliveryOutcome::Fail("hmux_agent_prompt_refused", false),
-        DeliveryOutcome::Succeed,
-    ]);
-    state.workflow_prompt_deliverer = Arc::new(deliverer.clone());
-    write_runtime_inspection(&mut state, only_scheduled(), false);
-    // The Agent has an inbox on its source session.
-    prepare_exact_session_run(&state).await;
+async fn restart_over_schedules(state: &mut ServiceState) -> AgentRuntimeTransitionRecordV1 {
     let _ = agent_runtime_transition_apply::apply(
-        &state,
+        state,
         "scheduled-inbox",
         agent_runtime_transition_apply::AgentRuntimeTransitionApplyBodyV1 {
             target_execution_profile: None,
@@ -842,10 +1355,10 @@ async fn a_notice_the_host_could_not_take_is_left_in_the_new_sessions_inbox() {
         },
     )
     .await;
-    let admitted = active_switch(&state).await.unwrap();
+    let admitted = active_switch(state).await.unwrap();
     write_restart_inspection(
-        &mut state,
-        "codex",
+        state,
+        admitted.intent.source.provider_id.as_str(),
         only_scheduled(),
         false,
         Some(&admitted.intent.operation_id),
@@ -862,11 +1375,162 @@ async fn a_notice_the_host_could_not_take_is_left_in_the_new_sessions_inbox() {
         .await
         .unwrap();
     assert!(matches!(
-        agent_runtime_transition_apply::drive_locked(&state, stopped)
+        agent_runtime_transition_apply::drive_locked(state, stopped, None)
             .await
             .unwrap(),
         agent_runtime_transition_apply::TransitionDriveOutcome::Committed(_)
     ));
+    admitted
+}
+
+async fn schedule_notice(state: &ServiceState, admitted: &AgentRuntimeTransitionRecordV1) -> Value {
+    let observation = agent_runtime_transition_apply::inspect(
+        state,
+        agent_runtime_transition_apply::AgentRuntimeInspectBodyV1 {
+            schema_version: 1,
+            agent_id: admitted.intent.source.agent_id.clone(),
+        },
+    )
+    .await
+    .unwrap();
+    let value = serde_json::to_value(observation).unwrap();
+    assert_eq!(value["state"], "stable");
+    assert_eq!(value["receipt"]["scheduledBeforeRestart"], json!([]));
+    value["receipt"]["scheduleNotice"].clone()
+}
+
+#[tokio::test]
+async fn only_a_missed_schedule_notice_can_be_sent_again_once_to_its_own_terminal() {
+    for (outcome, expected) in [
+        (DeliveryOutcome::Succeed, None),
+        (
+            DeliveryOutcome::Fail(workflow_launch::WORKFLOW_PROMPT_HELD_FOR_START, true),
+            None,
+        ),
+        (
+            DeliveryOutcome::Fail("hmux_agent_prompt_refused", false),
+            Some("failed"),
+        ),
+        (
+            DeliveryOutcome::Fail("hmux_agent_prompt_uncertain", true),
+            Some("uncertain"),
+        ),
+    ] {
+        let (root, _destination, mut state, launcher) =
+            setup_provider(vec![LaunchOutcome::Succeed], "claude").await;
+        make_fixture_mutation_authority(&mut state);
+        let deliverer = FakePromptDeliverer::new([
+            outcome,
+            DeliveryOutcome::Fail("hmux_agent_prompt_refused", false),
+            DeliveryOutcome::Fail("hmux_agent_prompt_uncertain", true),
+            DeliveryOutcome::Succeed,
+        ]);
+        state.workflow_prompt_deliverer = Arc::new(deliverer.clone());
+        write_restart_inspection(&mut state, "claude", only_scheduled(), false, None);
+        let admitted = restart_over_schedules(&mut state).await;
+        let mut notice = schedule_notice(&state, &admitted).await;
+        assert_eq!(deliverer.requests().len(), 1);
+        let Some(expected) = expected else {
+            assert!(notice.is_null());
+            continue;
+        };
+        assert_eq!(notice["state"], expected);
+        // A wakeup set after the move does not belong to this handoff.
+        record_wakeup(root.path(), 600_000);
+        let mut retry = orchestration_backend_request(&state, "retry-schedule", "", Value::Null);
+        retry.operation = "agent_runtime.native.input".into();
+        retry.expected.required_capabilities.clear();
+        retry.body = json!({"schemaVersion":1,"agentId": "coordinator-1", "expectedSelectionRevision":2,
+            "expectedTerminalEpoch":"wrong-terminal", "retryScheduleNoticeRevision":notice["revision"]});
+        assert_eq!(
+            dispatch(&state, &retry).await.unwrap_err().code,
+            "agent_runtime_native_changed"
+        );
+        retry.body["expectedTerminalEpoch"] = json!("worker-terminal");
+        retry.body["text"] = json!("not a schedule");
+        assert_eq!(
+            dispatch(&state, &retry).await.unwrap_err().code,
+            "agent_runtime_native_request_invalid"
+        );
+        retry.body.as_object_mut().unwrap().remove("text");
+        for next in [Some(expected), Some("uncertain"), None] {
+            retry.body["retryScheduleNoticeRevision"] = notice["revision"].clone();
+            let result = dispatch(&state, &retry).await;
+            assert_eq!(result.is_ok(), next.is_none(), "{result:?}");
+            assert_eq!(
+                dispatch(&state, &retry).await.unwrap_err().code,
+                "agent_runtime_native_changed"
+            );
+            notice = schedule_notice(&state, &admitted).await;
+            assert_eq!(notice["state"].as_str(), next);
+        }
+        assert!(notice.is_null());
+        assert_eq!(launcher.requests().len(), 1);
+        let sent = deliverer.requests();
+        assert_eq!(sent.len(), 4);
+        for retry in &sent[1..] {
+            assert_eq!(retry.session, sent[0].session);
+            assert_eq!(retry.handoff, sent[0].handoff);
+            assert_eq!(
+                retry.intent,
+                dure_app::WorkflowPromptDeliveryIntentV1::ExistingConversation {
+                    provider_conversation_id: CONVERSATION.into()
+                }
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn schedule_notice_stays_quiet_if_the_inbox_commits_before_a_wake_error() {
+    let (root, _destination, mut state, _launcher) = setup(vec![LaunchOutcome::Succeed]).await;
+    make_fixture_mutation_authority(&mut state);
+    let deliverer =
+        FakePromptDeliverer::new([DeliveryOutcome::Fail("hmux_agent_prompt_refused", false)]);
+    state.workflow_prompt_deliverer = Arc::new(deliverer.clone());
+    write_runtime_inspection(&mut state, only_scheduled(), false);
+    prepare_exact_session_run(&state).await;
+    let db = sqlx::SqlitePool::connect_with(
+        sqlx::sqlite::SqliteConnectOptions::new().filename(root.path().join("domain.sqlite")),
+    )
+    .await
+    .unwrap();
+    // The insert succeeds. Only the later wake update fails.
+    sqlx::query(
+        "CREATE TRIGGER refuse_wake BEFORE UPDATE ON workflow_interaction_deliveries
+        WHEN json_extract(NEW.delivery_json, '$.receipt.wake') IS NOT NULL
+        BEGIN SELECT RAISE(ABORT, 'wake unavailable'); END",
+    )
+    .execute(&db)
+    .await
+    .unwrap();
+    let admitted = restart_over_schedules(&mut state).await;
+    let deliveries: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM workflow_interaction_deliveries")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+    assert!(deliveries > 0);
+    assert_eq!(deliverer.requests().len(), 1);
+    assert!(schedule_notice(&state, &admitted).await.is_null());
+}
+
+/// A notice the Host neither wrote nor holds is left as a Message in the
+/// inbox the commit moved to the new session, which wakes it to read it.
+#[tokio::test]
+async fn a_notice_the_host_could_not_take_is_left_in_the_new_sessions_inbox() {
+    let (_root, _destination, mut state, launcher) = setup(vec![LaunchOutcome::Succeed]).await;
+    make_fixture_mutation_authority(&mut state);
+    let deliverer = FakePromptDeliverer::new([
+        DeliveryOutcome::Fail("hmux_agent_prompt_refused", false),
+        DeliveryOutcome::Succeed,
+    ]);
+    state.workflow_prompt_deliverer = Arc::new(deliverer.clone());
+    write_runtime_inspection(&mut state, only_scheduled(), false);
+    // The Agent has an inbox on its source session.
+    prepare_exact_session_run(&state).await;
+    let admitted = restart_over_schedules(&mut state).await;
+    assert!(schedule_notice(&state, &admitted).await.is_null());
     let target = json!({"sessionId": launcher.requests()[0].session_id, "workspaceId": "workspace-1",
         "providerId": "codex", "runnerPrincipal": "worker-runner", "runnerInstance": "worker-instance",
         "channelEpoch": "2", "hostInstanceId": "worker-host", "terminalEpoch": "worker-terminal"});
@@ -981,7 +1645,7 @@ async fn a_restart_hands_the_wakeup_it_drops_to_the_new_session() {
             .await
             .unwrap();
         assert!(matches!(
-            agent_runtime_transition_apply::drive_locked(&state, stopped)
+            agent_runtime_transition_apply::drive_locked(&state, stopped, None)
                 .await
                 .unwrap(),
             agent_runtime_transition_apply::TransitionDriveOutcome::Committed(_)
@@ -1004,6 +1668,31 @@ async fn a_restart_hands_the_wakeup_it_drops_to_the_new_session() {
             "{handoff}"
         );
         assert!(!handoff.contains("does not carry over"), "{handoff}");
+        // It also hears when the restart was asked for and when its session
+        // started, by the journal's own two times (#2954).
+        let committed = state
+            .store
+            .agent_runtime_transition(&admitted.intent.operation_id)
+            .await
+            .unwrap()
+            .unwrap();
+        let at = |unix_ms| {
+            chrono::DateTime::from_timestamp_millis(unix_ms)
+                .unwrap()
+                .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+        };
+        assert!(
+            handoff.contains(&format!(
+                "as requested. The restart was asked for at {} and this session started at {}, ",
+                at(committed.intent.requested_at_ms),
+                at(committed.updated_at_ms)
+            )),
+            "{handoff}"
+        );
+        assert!(
+            handoff.contains(" later: a cron job due in between may not have fired. These cron"),
+            "{handoff}"
+        );
     }
 }
 
@@ -1108,4 +1797,5 @@ async fn only_the_switch_that_ended_a_schedule_reports_it() {
     }
 }
 
+mod restored_session;
 mod stopped_turn;

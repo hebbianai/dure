@@ -1,9 +1,10 @@
 import { KNOWN_CONTROL_PLANE_CAPABILITIES } from "./control-plane-contract.mjs";
 import { validEnvironmentName } from "./contracts/cloud-environments.mjs";
 import { validCloudEnvironment } from "./contracts/agent-spawn-worktree.mjs";
-import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
+import { isDureDomainIdV1, isDureSlugV1 } from "./contracts/protocol-identity.mjs";
 import { exactKeysWithOptional } from "./contracts/wire-validation.mjs";
 import { validProjectPath } from "./project-contract.mjs";
+import { accountChoiceCapability, allowsLaunchAccountChange, validAccountNotice } from "./contracts/launch-account.mjs";
 
 const REMOTE_WRITER = "agent_spawn.cloud_antigravity.v1";
 // Whether this build ships the writer at all: the start may go to a backend
@@ -31,7 +32,7 @@ export function cloudRunProblem(providerId, opts) {
   }
 }
 
-export function startSupport(profile, worktree, providerId) {
+export function startSupport(profile, worktree, providerId, choice, executionProfile) {
   const required = worktree.kind === "cloud"
     ? ["agent_spawn.start.v1", "agent_spawn.cloud_reader.v1", "agent_spawn.cloud.v1"]
     : ["agent_spawn.start.v1"];
@@ -39,6 +40,10 @@ export function startSupport(profile, worktree, providerId) {
   const remote = worktree.kind === "cloud" && providerId === "antigravity";
   if (remote) required.push(REMOTE_WRITER);
   if ((!remote || supportsRemote) && required.every((capability) => profile.expected?.capabilities?.includes(capability))) {
+    const capability = accountChoiceCapability(executionProfile, worktree);
+    if (choice && profile.expected.capabilities.includes(capability)) {
+      return { required: [...required, capability], accountChoice: choice };
+    }
     return { required };
   }
   return { unsupported: {
@@ -58,19 +63,27 @@ export function startPlace({ projectId, projectPath, implicitProject }) {
       : { kind: "no_project" };
 }
 
-export function startRequest(request, { prompt, implicitProject, agentNameSupplied, prepareOnly }) {
-  const { projectId, projectPath, agentName, agentNameSupplied: _supplied,
+/** The handle a New request is checked with. New makes the real one from a
+ * name in plain words, or from the task when there is no name. */
+export const startHandle = (name) => isDureSlugV1(name) ? name : "agent";
+
+export function startRequest(request, { prompt, implicitProject, name, prepareOnly, accountChoice }) {
+  const { projectId, projectPath, agentName: _handle, agentNameSupplied: _supplied,
     promptDigest: _digest, includePresentationProject: _presentation, ...settings } = request;
   return { ...settings, note: prompt, prepareOnly,
+    ...(accountChoice ? { accountChoice } : {}),
     place: startPlace({ projectId, projectPath, implicitProject }),
-    ...(agentNameSupplied ? { name: agentName } : {}),
+    ...(name === undefined ? {} : { name }),
   };
 }
 
 /** New adds place and first-note identity around the existing Run receipt.
  * The caller's receipt parser remains the one owner of its validation. */
-export function startPayload(value, expected, nameSupplied, readReceipt) {
-  if (!exactKeysWithOptional(value, ["schemaVersion", "receipt", "place", "conversation"], ["presentationProject"]) ||
+export function startPayload(value, expected, handleSupplied, readReceipt, accountChoice) {
+  const notice = value?.accountNotice;
+  const optional = ["presentationProject"];
+  if (validAccountNotice(notice, accountChoice)) optional.push("accountNotice");
+  if (!exactKeysWithOptional(value, ["schemaVersion", "receipt", "place", "conversation"], optional) ||
       value.schemaVersion !== 1 || !validProjectPath(value.place?.path) ||
       !["project", "no_project"].includes(value.place.kind) ||
       (value.conversation !== null && (!isDureDomainIdV1(value.conversation?.conversation) ||
@@ -80,13 +93,17 @@ export function startPayload(value, expected, nameSupplied, readReceipt) {
   const actual = value.receipt?.plan?.request;
   if (!actual) return { error: "backend_agent_spawn_payload_invalid" };
   const wanted = { ...expected, agentNameSupplied: true,
-    ...(!nameSupplied ? { agentName: actual.agentName } : {}),
+    ...(!handleSupplied ? { agentName: actual.agentName } : {}),
     includePresentationProject: value.presentationProject !== undefined,
   };
+  if (allowsLaunchAccountChange(accountChoice, notice, expected.worktree,
+      expected.executionProfile, actual.executionProfile)) {
+    wanted.executionProfile = actual.executionProfile;
+  }
   if (wanted.projectId === undefined) wanted.projectId = actual.projectId;
   delete wanted.projectPath;
   const parsed = readReceipt({ schemaVersion: value.schemaVersion, receipt: value.receipt,
     ...(value.presentationProject ? { presentationProject: value.presentationProject } : {}),
   }, "preview", wanted);
-  return { ...parsed, place: value.place, conversation: value.conversation };
+  return { ...parsed, place: value.place, conversation: value.conversation, accountNotice: notice };
 }

@@ -25,7 +25,8 @@ import {
 	dureBackendCapabilityMissing,
 } from "@/lib/ipc/dureBackend";
 import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
-import { asRecord } from "@/lib/payloadGuards";
+import { displayName, type LimitNotice, validLimit } from "@/lib/ipc/dureAgentNotices";
+import { asRecord, nonNegativeInteger } from "@/lib/payloadGuards";
 import {
 	type RegisteredLoginReading,
 	registeredLoginReadings,
@@ -121,6 +122,30 @@ function providerProfiles(
 		: undefined;
 }
 
+function offerId(id: unknown): id is string {
+	return typeof id === "string" && /^[a-f0-9]{32}$/.test(id);
+}
+
+export interface LimitMove {
+	readonly profileId: string;
+	readonly authority: DureBackendRouteAuthorityV1;
+	readonly id: string;
+	readonly target: string;
+	readonly name?: string;
+	readonly limit: LimitNotice;
+}
+
+export interface LimitMoveOutcome {
+	moved: number;
+	skipped: number;
+	reason: "busy" | "changed" | "failed" | null;
+	retryOfferId?: string;
+}
+
+export interface RecoverySnapshot extends RecoveryWaits {
+	readonly limitMoves?: readonly LimitMove[];
+}
+
 export function createAccountRecoveryClient(
 	profileId: string,
 	invokeCommand?: DureBackendInvoke,
@@ -142,7 +167,25 @@ export function createAccountRecoveryClient(
 			{ kind: "contract" },
 		);
 	}
+	const readWaits = () =>
+		request(
+			"agent_recovery.waits",
+			{ schemaVersion: 1 },
+			{ kind: "complete_selected_snapshot" },
+		);
 	return {
+		/** Ask only the generation that said it delivers limit notices.
+		 * Older backends reject extra fields on the waits request. */
+		async ownsLimit(agentId: string, eventId: string): Promise<boolean> {
+			const snapshot = await readWaits();
+			if (snapshot.result.limitNotices !== true) return false;
+			const response = await request(
+				"agent_recovery.waits",
+				{ schemaVersion: 1, limitEpisode: { agentId, eventId } },
+				{ kind: "exact", authority: snapshot.routeAuthority },
+			);
+			return response.result.limit === true;
+		},
 		/** The provider's registered logins and recovery policy. With
 		 * `observeLogins` the backend also observes each login on its host,
 		 * which asks the provider about every one, so only a caller that
@@ -244,12 +287,8 @@ export function createAccountRecoveryClient(
 		 * another account, and every terminal Agent a quota group's limit
 		 * stopped that nothing continues by itself. A backend without the
 		 * list fails with its capability. */
-		async waits(): Promise<RecoveryWaits> {
-			const response = await request(
-				"agent_recovery.waits",
-				{ schemaVersion: 1 },
-				{ kind: "complete_selected_snapshot" },
-			);
+		async waits(): Promise<RecoverySnapshot> {
+			const response = await readWaits();
 			const waits = parseRecoveryWaits(response.result.waits);
 			const signedOutSwitches = parseSignedOutSwitches(
 				response.result.signedOutSwitches,
@@ -269,7 +308,17 @@ export function createAccountRecoveryClient(
 				!limitsReached
 			)
 				invalid();
+			const offers = response.result.limitMoves;
+			const limitMoves = Array.isArray(offers) ? offers.flatMap((raw): LimitMove[] => {
+				const { id, target, name, limit } = asRecord(raw) ?? {};
+				if (!offerId(id) ||
+					!displayName(target) || !validLimit(limit, { name }) ||
+					!limit.resetsAtMs || limit.resetsAtMs <= Date.now()) return [];
+				return [{ profileId, authority: response.routeAuthority, id, target, limit,
+					...(displayName(name) ? { name } : {}) }];
+			}) : [];
 			return {
+				...(limitMoves.length ? { limitMoves } : {}),
 				waits,
 				signedOutSwitches,
 				held,
@@ -277,6 +326,19 @@ export function createAccountRecoveryClient(
 				...(kept ? { kept } : {}),
 				...(limitsReached.length ? { limitsReached } : {}),
 			};
+		},
+		async move(offer: LimitMove): Promise<LimitMoveOutcome> {
+			const { result } = await request("agent_runtime.transition",
+				{ schemaVersion: 1, limitMove: offer.id },
+				{ kind: "exact", authority: offer.authority });
+			const { moved, skipped, reason, retryOfferId } = result;
+			if (!nonNegativeInteger(moved) || !nonNegativeInteger(skipped) ||
+				moved + skipped !== offer.limit.count ||
+				(reason !== null && reason !== "failed" && reason !== "busy" && reason !== "changed") ||
+				(skipped === 0) !== (reason === null)) invalid();
+			return { moved, skipped, reason,
+				...(skipped && moved && offerId(retryOfferId) && retryOfferId !== offer.id ? { retryOfferId } : {}),
+			} as const;
 		},
 		/** Why recovery keeps one Agent on its account, and every account
 		 * move it made for the Agent, oldest first. */

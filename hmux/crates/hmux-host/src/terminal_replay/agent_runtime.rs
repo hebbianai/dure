@@ -2,8 +2,8 @@ use super::line_reading::{LineAnchor, PromptFrame};
 use super::terminal_dialog::SignInConfirmation;
 use super::turnless_submit::SubmitWaitEnd;
 use super::{
-    DEFAULT_WORKING_TTL_MS, DraftText, ReportArrival, TerminalReplay, TerminalReplayError,
-    WorkingDeadline, validate_agent_runtime_observation,
+    AgentProvider, DEFAULT_WORKING_TTL_MS, DraftText, ReportArrival, TerminalReplay,
+    TerminalReplayError, WorkingDeadline, validate_agent_runtime_observation,
 };
 use std::time::{Duration, Instant};
 
@@ -12,6 +12,16 @@ use crate::local_protocol::{
     AgentRuntimeStateProjection, AgentRuntimeStateSource, AgentStartupGate,
     AgentStateReportObservationFence, AgentTurnFailure, ProgramStatusState,
 };
+
+/// A startup report can arrive while a first-run dialog still owns the
+/// keys. Until the editor appears, an Enter answers startup just as it does
+/// before the report. A person's own text still spends the brief.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum ProviderStart {
+    Unreported,
+    AwaitingEditor,
+    Ready,
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct AgentRuntimeObservation {
@@ -614,9 +624,8 @@ impl TerminalReplay {
         // provider, its process or a controller submit now says what the turn
         // did. A repeated process-inspection baseline returned above instead.
         self.interrupt_requested = false;
-        if acknowledges_input {
-            self.acknowledge_provider_report(working_observation, true);
-        }
+        let released =
+            acknowledges_input && self.acknowledge_provider_report(working_observation, true);
         // A repeated controller-submit remains a fresh acknowledgement even
         // when the projection is a no-op. Commit these related mutations only
         // after the fallible fold so revision exhaustion cannot erase pending
@@ -627,6 +636,11 @@ impl TerminalReplay {
             // provider completion even when `working` is a projection no-op.
             self.retire_pending_turn_completion();
         }
+        let projection = if released {
+            self.republish_presentation(now)?.or(projection)
+        } else {
+            projection
+        };
         // Legacy controller estimates and semantic working observations share
         // one revision-fenced deadline. Repeated observations refresh that
         // deadline; later accepted state supersedes it. Semantic sessions do
@@ -659,12 +673,12 @@ impl TerminalReplay {
     /// they take nothing from the brief. Typed text stays the person's own
     /// prompt (`apply_controller_draft_edit`).
     pub fn record_controller_write(&mut self) {
-        if self.provider_reported {
+        if self.provider_start == ProviderStart::Ready {
             if !self.first_run_prompt_may_show() {
                 self.spend_fresh_prompt();
             }
         } else {
-            self.input_before_provider_report = true;
+            self.input_before_provider_start = true;
         }
         self.program_status.key_reached_program();
     }
@@ -1235,9 +1249,13 @@ impl TerminalReplay {
         if arrival == ReportArrival::Delivered {
             self.remember_report_causality(report);
         }
-        if report.expected_observation.is_none() {
-            self.acknowledge_provider_report(false, true);
-        }
+        let released =
+            report.expected_observation.is_none() && self.acknowledge_provider_report(false, true);
+        let projection = if released {
+            self.republish_presentation(now)?.or(projection)
+        } else {
+            projection
+        };
         Ok(projection.map_or(AgentStateReportFold::NoOp, |projection| {
             AgentStateReportFold::Applied(Box::new(projection))
         }))
@@ -1428,21 +1446,25 @@ impl TerminalReplay {
     ///
     /// The provider's first report that shows it started settles the keys
     /// the person pressed before it: a report of a turn says they began the
-    /// first conversation, so the brief's attempt is used up; one at rest
-    /// says they answered what it showed before its prompt, so none of them
-    /// stands at its prompt. A report that only says it is stopped at a
-    /// startup gate shows no start.
-    pub(super) fn acknowledge_provider_report(&mut self, reports_turn: bool, shows_start: bool) {
-        if shows_start && !self.provider_reported {
-            self.provider_reported = true;
-            if self.input_before_provider_report {
-                if reports_turn {
-                    self.spend_fresh_prompt();
-                } else {
-                    self.change_controller_draft(ControllerDraft::Empty);
-                    self.pending_controller_input = PendingControllerInput::None;
-                    self.person_enter = None;
-                }
+    /// first conversation (or answered a startup screen before a launch-carried
+    /// prompt ran), so the brief's attempt is used up and no pre-prompt Enter
+    /// stands over a panel; one at rest says they answered what it showed
+    /// before its prompt, so none of them stands at its prompt. A report that
+    /// only says it is stopped at a startup gate shows no start.
+    ///
+    /// Returns whether settling this report released prompts that were held
+    /// behind the person's input so the caller can republish the projection.
+    pub(super) fn acknowledge_provider_report(
+        &mut self,
+        reports_turn: bool,
+        shows_start: bool,
+    ) -> bool {
+        let held_before = self.held_agent_prompts.holds_any();
+        if shows_start && self.provider_start != ProviderStart::Ready {
+            if !reports_turn && self.startup_editor_pending() {
+                self.provider_start = ProviderStart::AwaitingEditor;
+            } else {
+                self.finish_provider_start(reports_turn);
             }
         }
         if reports_turn {
@@ -1457,5 +1479,43 @@ impl TerminalReplay {
         }
         self.acknowledge_controller_submit(InputAcknowledgement::ProviderReport);
         self.person_enter_hears_provider();
+        self.release_unheld_prompts();
+        held_before && !self.held_agent_prompts.holds_any()
+    }
+
+    /// The hook may run before folder trust is answered or after the editor
+    /// appears. Require that editor again when the writer takes the keys.
+    pub(super) fn startup_editor_pending(&self) -> bool {
+        self.provider_conversation_identity
+            .as_ref()
+            .is_some_and(|identity| identity.provider_id == AgentProvider::QwenCode.as_str())
+            && (self.synchronized_update.is_open()
+                || !self.terminal.cursor_visible()
+                || !self
+                    .cursor_row()
+                    .is_ok_and(|row| row.at_framed_prompt_start()))
+    }
+
+    pub(super) fn follow_startup_editor(&mut self) {
+        if self.provider_start == ProviderStart::AwaitingEditor && !self.startup_editor_pending() {
+            self.finish_provider_start(false);
+        }
+    }
+
+    fn finish_provider_start(&mut self, reports_turn: bool) {
+        self.provider_start = ProviderStart::Ready;
+        if self.input_before_provider_start {
+            if reports_turn {
+                self.spend_fresh_prompt();
+            } else {
+                // Navigation during startup belongs to the dialog. Text typed
+                // after its answer has already spent the brief and stays put.
+                if !self.fresh_agent_prompt_consumed {
+                    self.change_controller_draft(ControllerDraft::Empty);
+                }
+                self.acknowledge_controller_submit(InputAcknowledgement::ProviderReport);
+            }
+            self.person_enter = None;
+        }
     }
 }

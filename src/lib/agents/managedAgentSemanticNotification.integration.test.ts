@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
 	getDockview: vi.fn(),
@@ -201,18 +201,29 @@ afterEach(() => {
 });
 
 it.each([
-	["a finished turn, which alerts nothing by itself (#3124)", { turnCompletedCount: "1" }, 0],
+	["a finished turn, which alerts nothing by itself (#3124)", { turnCompletedCount: "1" }, null],
 	[
 		"an approval, which alerts once",
 		{ attention: "approval_required", attentionId: "approval-a" },
-		1,
+		"agents.attention.approvalNeeded",
 	],
-] as const)("turns one background Host episode, %s, into one episode and its notifications", async (_name, change, notifications) => {
+	[
+		"a failed turn, which alerts once",
+		{ attention: "error", attentionId: "failure-a" },
+		"agents.chat.lifecycle.turn_failed",
+	],
+] as const)("turns one background Host episode, %s, into one episode and its notifications", async (_name, change, bodyKey) => {
+	const notifications = bodyKey ? 1 : 0;
 	let reconnectSnapshot = working;
 	const { client, connections } = fakeClient(() => reconnectSnapshot);
 	const stopWatch = installAgentAttentionWatch();
 	const stopNotifier = installAgentAttentionNotifier();
 	let stopRuntime = installManagedAgentSemanticObserverRuntime(client);
+	onTestFinished(() => {
+		stopRuntime();
+		stopNotifier();
+		stopWatch();
+	});
 	await flushMicrotasks();
 
 	expect(connections).toHaveLength(1);
@@ -226,13 +237,17 @@ it.each([
 		...change,
 	};
 	connections[0].emit(completed);
+	// A failure first asks whether the backend owns this limit notice.
+	if ("attention" in change && change.attention === "error") {
+		await vi.advanceTimersByTimeAsync(0);
+	}
 
 	expect(useAgentAttention.getState().episodes[agent.id]).toBe(1);
 	expect(mocks.systemNotify).toHaveBeenCalledTimes(notifications);
-	if (notifications > 0) {
+	if (bodyKey) {
 		expect(mocks.systemNotify).toHaveBeenCalledWith(
 			"background · Background Project",
-			expect.any(String),
+			t(bodyKey),
 			expect.objectContaining({ eventId: expect.any(String) }),
 		);
 	}
@@ -256,10 +271,6 @@ it.each([
 	expect(connections).toHaveLength(3);
 	expect(useAgentAttention.getState().episodes[agent.id]).toBe(1);
 	expect(mocks.systemNotify).toHaveBeenCalledTimes(notifications);
-
-	stopRuntime();
-	stopNotifier();
-	stopWatch();
 });
 
 /** The Host stopped at its expired sign-in. */

@@ -25,7 +25,10 @@ use serde::{Deserialize, Serialize};
 use super::cursor::CURSOR_KEY_BYTES;
 use crate::backend_log::event::{FileStep, OwnFile, own_file_failed};
 use crate::backend_log::{record, record_file_failed};
-use crate::{ControlPlaneError, assert_owner_directory, ensure_owner_subdirectory, private_record};
+use crate::{
+    ControlPlaneError, NotOwnerOnly, assert_owner_directory, ensure_owner_subdirectory,
+    private_record,
+};
 
 /// Beside an organization's store: which request of the home owner's app
 /// asked for it, and when.
@@ -383,13 +386,13 @@ impl TeamHome {
 fn owner_only(directory: &Path) -> Result<(), NotKept> {
     match assert_owner_directory(directory) {
         Ok(()) => Ok(()),
-        Err(ControlPlaneError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
+        Err(NotOwnerOnly::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
             Err(NotKept::Missing)
         }
-        Err(ControlPlaneError::Invalid(_)) => Err(NotKept::Refused(format!(
+        Err(NotOwnerOnly::Refused(_)) => Err(NotKept::Refused(format!(
             "{} is a link, not a directory, or open to others",
             directory.display()
         ))),
-        Err(error) => Err(NotKept::Refused(error.to_string())),
+        Err(NotOwnerOnly::Io(error)) => Err(NotKept::Refused(error.to_string())),
     }
 }

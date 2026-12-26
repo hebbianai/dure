@@ -42,7 +42,12 @@ function failureText(failure) {
 
 /** The reason a switch that didn't commit holds, as its record says it. */
 function reasonOf(state, record) {
-  if (state === "source_retained") return "the record holds no reason";
+  if (state === "source_retained") {
+    if (typeof record.retainedReason !== "string") return "the record holds no reason";
+    // Since store version 95 it names the login the reason is about, when not the source's own (#2662).
+    const login = record.retainedLogin === undefined ? "" : ` (the ${token(record.retainedLogin)} login's)`;
+    return `${token(record.retainedReason)}${login}`;
+  }
   if (state === "repair_required") return failureText(record.targetFailure) ?? "the record holds no failure";
   if (state === "superseded") {
     const failure = failureText(record.targetFailure) ?? "the record holds no failure";
@@ -181,7 +186,7 @@ export function switchReport({ transitions, finished, days, untilMs, unreadable 
     "- The time from request to result is the median and the longest. It includes any wait for the agent's own work (`--when-idle`).",
     "- A switch retried after it failed has two records. The first ends `superseded` and isn't timed, since it ended when someone retried it. The retry counts as a switch of its own.",
     "- A switch still in progress shows again, settled, in the table of the days it settles in.",
-    "- A `source_retained` record holds no reason: the refusal went only to whoever asked.",
+    "- A `source_retained` record a backend wrote before store version 94 holds no reason: the refusal went only to whoever asked.",
   );
   if (none.length > 0) {
     lines.push(`- No switch of ${none.join("; ")} in these days: for them the stand-in run on each release is the only evidence.`);

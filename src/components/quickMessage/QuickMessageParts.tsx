@@ -1,9 +1,13 @@
 import { ChevronDown, Reply, X } from "lucide-react";
 import type { CSSProperties, ReactNode, Ref } from "react";
 import { AgentActivityGlyph } from "@/components/agents/AgentActivityGlyph";
+import { ChatAlert } from "@/components/agents/chat/ChatAlert";
 import { TeamMessageQuote } from "@/components/team/TeamMessageQuote";
+import { Button } from "@/components/ui/button";
 import { IconButton } from "@/components/ui/icon-button";
+import { TooltipRoom } from "@/components/ui/tooltip";
 import { t } from "@/lib/i18n";
+import type { QuickPictureOf, QuickPictureRefusal } from "@/lib/quickMessage/quickMessagePicture";
 import type { QuickQuote, QuickRecipient } from "@/lib/quickMessage/quickMessageProtocol";
 import { OPAQUE_SURFACE_CLASS } from "@/lib/ui/menuSurface";
 import { cn } from "@/lib/utils";
@@ -12,10 +16,18 @@ import { rowMarkState } from "@/lib/work/conversationList";
 /** The room around the box: see `QuickMessageFrame`. The native side makes
  * the window 56 px wider than the box for it (`ROOM` in quick_message.rs). */
 const QUICK_MESSAGE_ROOM = "px-7 pt-5 pb-10";
+/** Its `px-7`, which the box's tooltips keep out of. */
+const QUICK_MESSAGE_ROOM_SIDE = 28;
 /** The opaque box draws no shadow: the window's edge would cut it, and
  * between the box and its list it would show as a grey band. The card and
  * the list take theirs from `shadow-menu`, which reads this token. */
 const QUICK_MESSAGE_NO_SHADOW = "[--glass-shadow-menu:0_0_transparent]";
+/** Nor does the box where WebKitGTK draws without the graphics card
+ * (`markMissingBackdropBlur`): it draws a see-through part again over what was
+ * there, so the shadow grew darker each time, to black. The box keeps its
+ * line. */
+const QUICK_MESSAGE_NO_SHADOW_REDRAWN =
+	"in-data-[backdrop-blur=none]:[--glass-shadow-menu:0_0_transparent]";
 
 /** The quick message box's page: the box at its whole height, which
  * `content` measures for the window, in a page that scrolls when the window
@@ -47,6 +59,7 @@ export function QuickMessageFrame({
 			data-slot="quick-message-frame"
 			className={cn(
 				"h-full overflow-y-auto overscroll-none",
+				QUICK_MESSAGE_NO_SHADOW_REDRAWN,
 				opaque && OPAQUE_SURFACE_CLASS,
 				opaque && QUICK_MESSAGE_NO_SHADOW,
 			)}
@@ -62,7 +75,7 @@ export function QuickMessageFrame({
 					if (event.button === 0 && event.target === event.currentTarget) onPressOutside?.();
 				}}
 			>
-				{children}
+				<TooltipRoom value={opaque ? 0 : QUICK_MESSAGE_ROOM_SIDE}>{children}</TooltipRoom>
 			</div>
 		</div>
 	);
@@ -140,5 +153,47 @@ export function QuickMessageQuote({
 				</IconButton>
 			)}
 		</div>
+	);
+}
+
+/** What the box's picture button says it takes: the window in front by its
+ * app's name, where the system gave one, or the screen. */
+export function quickPictureLabel(of: QuickPictureOf): string {
+	if (of.kind === "screen") return t("app.quickMessage.picture.ofScreen");
+	return of.app ? t("app.quickMessage.picture.ofApp", { app: of.app }) : t("app.quickMessage.picture.ofWindow");
+}
+
+/** Why the box took no picture, with the way on. Before the system asks the
+ * person, the line says that it will and what for, and is no warning; the
+ * press on it has the system ask. Once it was asked, the line says where
+ * the person turns it on, and the press opens the system's settings there. */
+export function QuickMessagePictureNotice({
+	notice,
+	onContinue,
+	onOpenSettings,
+	onClose,
+}: {
+	notice: QuickPictureRefusal;
+	onContinue(): void;
+	onOpenSettings(): void;
+	onClose(): void;
+}) {
+	const before = notice === "notAsked";
+	return (
+		<ChatAlert
+			tone={before ? "neutral" : "warn"}
+			role="status"
+			className="mb-2 items-center"
+			action={
+				notice !== "failed" && (
+					<Button type="button" variant="outline" size="xs" onClick={before ? onContinue : onOpenSettings}>
+						{before ? t("app.quickMessage.picture.continue") : t("app.quickMessage.picture.openSystemSettings")}
+					</Button>
+				)
+			}
+			dismiss={{ label: t("common.close"), onClick: onClose }}
+		>
+			{t(`app.quickMessage.picture.${notice}`)}
+		</ChatAlert>
 	);
 }

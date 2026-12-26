@@ -226,7 +226,7 @@ fn ssh_exec_once(
     budget: Option<crate::ssh::ExecBudgetName>,
 ) -> Result<crate::ssh::ExecResult, String> {
     let budget = budget.map_or(
-        crate::ssh::ExecBudget::DEFAULT,
+        crate::ssh::DEFAULT_BUDGET,
         crate::ssh::ExecBudgetName::budget,
     );
     crate::ssh::exec_once_within(&opts, &cmd, stdin.as_deref(), budget)
@@ -315,9 +315,12 @@ pub fn run() {
         eprintln!("[app-startup] app_channel_ownership_unavailable: {error}");
         return;
     }
+    crate::dropped_files::tidy_attachment_folders();
     // As on the other desktops: main is a full window, and the quick message
     // box is the app's own.
     let builder = crate::full_window::configure(tauri::Builder::default());
+    // And a window whose web process ended loads its page again.
+    let builder = crate::webview_recovery::configure(builder);
     let app = crate::quick_message::configure(builder)
         .manage(std::sync::Arc::new(
             crate::windows_hmux::WindowsHmuxState::default(),
@@ -328,7 +331,6 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_clipboard_manager::init())
-        .plugin(tauri_plugin_notification::init())
         .setup(|app| {
             // Tauri has built the configured windows by now.
             crate::full_window::main_opened(app.handle());
@@ -436,8 +438,16 @@ pub fn run() {
             crate::quick_message::quick_message_shortcut_state,
             crate::quick_message::quick_message_show,
             crate::quick_message::quick_message_hide,
+            crate::quick_message::quick_message_in_box,
             crate::quick_message::quick_message_resize,
+            crate::quick_message::capture::quick_message_capture,
+            crate::quick_message::capture::quick_message_capture_ask,
+            crate::quick_message::capture::quick_message_capture_settings,
+            crate::quick_message::capture::quick_message_capture_target,
             crate::dropped_files::save_temp_file,
+            crate::dropped_files::save_file_as,
+            crate::dropped_files::copy_file_as,
+            crate::dropped_files::save_received_copy,
             crate::dropped_files::save_temp_files,
             crate::dropped_files::save_received_file,
             crate::dropped_files::save_files_to_directory,

@@ -10,11 +10,15 @@
 //! protocol multiplexes for.
 
 use crate::error::SshTransportError;
+use crate::exec::{
+    Claim, CommandRequest, ExecBudget, REMOTE_COMMAND, SshExecOutput, serve_command,
+};
 use crate::forward::{ForwardRequest, ForwardTarget, Spliced, splice};
 use crate::halt::Halt;
 use crate::pump;
 use crate::session::{
-    AuthenticatedSession, OpenExecError, SshExecConfig, connect_authenticated, open_exec,
+    AuthenticatedSession, ServingSession, SshExecConfig, connect_authenticated, open_exec,
+    open_session_channel,
 };
 use crate::shared::{PumpOwner, SessionLifetime, SessionShared};
 use crate::transport::{SshFrameReader, SshFrameWriter, SshInterrupt};
@@ -33,6 +37,12 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 /// request. Long enough to span the pollers that ask a box something every
 /// few seconds; short enough that a box a person stopped using is let go.
 const CONNECTION_IDLE_GRACE: Duration = Duration::from_secs(120);
+
+/// How long a command waits for a place on the connections there are, before
+/// one more is made for it. Most commands end sooner than a login takes.
+const COMMAND_PATIENCE: Duration = Duration::from_secs(1);
+/// How often it asks meanwhile.
+const FULL_RETRY: Duration = Duration::from_millis(100);
 
 /// The three halves of a live exec channel, before they are erased behind
 /// `AttachedTransport`'s trait objects.
@@ -115,7 +125,7 @@ impl SshExecDialer {
         };
         deadline.remaining("opening the SSH transport")?;
         let (shared, finished, connection) =
-            on_shared_connection(&config, deadline, |connection| {
+            on_shared_connection(&config, deadline, Duration::ZERO, |connection| {
                 let shared = Arc::new(SessionShared::new(config.write_admission_timeout));
                 let finished =
                     connection.submit(deadline, "opening the SSH exec channel", |report| {
@@ -153,7 +163,7 @@ pub(crate) fn splice_over_shared_connection(
         at: Instant::now() + budget,
         budget,
     };
-    on_shared_connection(config, deadline, |connection| {
+    on_shared_connection(config, deadline, Duration::ZERO, |connection| {
         // Each attempt owns a handle of its own on the same socket, so one
         // that a dead connection dropped leaves the next attempt the socket.
         let stream = stream
@@ -170,39 +180,101 @@ pub(crate) fn splice_over_shared_connection(
     })
 }
 
-/// Runs `open` on the shared connection for `config`. A connection found in
-/// the slot may have died since it was last used; a channel that cannot be
-/// opened on it is answered by a fresh connection, once. A fresh
-/// connection's failure is the answer.
+/// Runs the command of `config` on a shared connection for it, connecting
+/// when there is none. Its budget starts once there is one.
+pub(crate) fn run_on_shared_connection(
+    config: &SshExecConfig,
+    input: &Arc<[u8]>,
+    budget: ExecBudget,
+) -> Result<SshExecOutput, SshTransportError> {
+    let connecting = OpenDeadline {
+        at: Instant::now() + config.connect_timeout,
+        budget: config.connect_timeout,
+    };
+    on_shared_connection(config, connecting, COMMAND_PATIENCE, |connection| {
+        let deadline = OpenDeadline {
+            at: Instant::now() + budget.timeout,
+            budget: budget.timeout,
+        };
+        let sending = Arc::new(Claim::default());
+        let ran = connection.submit(deadline, REMOTE_COMMAND, |report| {
+            ChannelKind::Command(Box::new(CommandRequest {
+                config: config.clone(),
+                input: Arc::clone(input),
+                output_limit: budget.output_limit,
+                sending: Arc::clone(&sending),
+                report,
+            }))
+        });
+        ran.map_err(|failure| match (failure, sending.take()) {
+            (OpenFailure::Refused(SshTransportError::Timeout { .. }), true) => {
+                OpenFailure::Refused(deadline.expired("opening the SSH exec channel"))
+            }
+            // The connection's thread ended without a word about it.
+            (OpenFailure::ConnectionGone(error), false) => {
+                OpenFailure::Refused(SshTransportError::CommandLost {
+                    detail: error.to_string(),
+                })
+            }
+            (failure, _) => failure,
+        })
+    })
+}
+
+/// Runs `open` on a shared connection for `config`. One found in the slot may
+/// have died since it was last used, and then the next there is gets it, or a
+/// fresh one. Where one said nothing, also until it ended, those as old as it
+/// are not asked. Where the server takes no more channels on one, the next
+/// there is gets it, and after `patience` a fresh one. A fresh connection's
+/// failure is the answer, except that others may have filled it first, once.
 fn on_shared_connection<T>(
     config: &SshExecConfig,
     deadline: OpenDeadline,
+    patience: Duration,
     mut open: impl FnMut(&Arc<SharedConnection>) -> Result<T, OpenFailure>,
 ) -> Result<T, SshTransportError> {
     let slot = registry().slot(&ConnectionKey::of(config));
-    let mut fresh = false;
-    for _ in 0..2 {
-        let connection = match slot.connection(config, deadline)? {
-            Connected::Existing(connection) => connection,
-            Connected::Fresh(connection) => {
-                fresh = true;
-                connection
-            }
+    let began = Instant::now();
+    let patient_until = began + patience;
+    let mut full: Vec<Arc<SharedConnection>> = Vec::new();
+    let mut fresh_was_full = false;
+    loop {
+        if !full.is_empty() && Instant::now() < patient_until && !slot.has_other_than(&full) {
+            thread::sleep(FULL_RETRY);
+            full.clear();
+        }
+        let (connection, fresh) = match slot.connection(config, deadline, &full)? {
+            Connected::Existing(connection) => (connection, false),
+            Connected::Fresh(connection) => (connection, true),
         };
+        let asked = Instant::now();
         match open(&connection) {
             Ok(opened) => return Ok(opened),
             Err(OpenFailure::Refused(error)) => return Err(error),
+            Err(OpenFailure::Full(error)) => {
+                if fresh && std::mem::replace(&mut fresh_was_full, true) {
+                    return Err(error);
+                }
+                full.push(connection);
+            }
+            Err(OpenFailure::Silent(error)) => {
+                if fresh {
+                    return Err(error);
+                }
+                full.push(connection);
+                full.extend(slot.made_before(began));
+            }
             Err(OpenFailure::ConnectionGone(error)) => {
                 slot.forget(&connection);
                 if fresh {
                     return Err(error);
                 }
+                if asked.elapsed() >= COMMAND_PATIENCE {
+                    full.extend(slot.made_before(began));
+                }
             }
         }
     }
-    Err(SshTransportError::runtime(io::Error::other(
-        "the shared SSH connection went away twice while opening a channel",
-    )))
 }
 
 #[derive(Clone, Copy)]
@@ -272,7 +344,8 @@ struct ConnectionSlot {
 
 #[derive(Default)]
 struct SlotState {
-    connection: Option<Arc<SharedConnection>>,
+    /// More than one only where the server took no more channels on the others.
+    connections: Vec<Arc<SharedConnection>>,
     connecting: bool,
     /// Counts handshakes attempted here, so a caller that queued behind one
     /// can tell that the failure it finds is the one it waited for.
@@ -284,16 +357,31 @@ struct SlotState {
     last_failure: Option<(u64, SshTransportError)>,
 }
 
+impl SlotState {
+    /// The newest first: an older one may have gone silent.
+    fn other_than(&self, full: &[Arc<SharedConnection>]) -> Option<Arc<SharedConnection>> {
+        self.connections
+            .iter()
+            .rev()
+            .find(|connection| {
+                connection.is_live() && !full.iter().any(|one| Arc::ptr_eq(one, connection))
+            })
+            .cloned()
+    }
+}
+
 enum Connected {
     Existing(Arc<SharedConnection>),
     Fresh(Arc<SharedConnection>),
 }
 
 impl ConnectionSlot {
+    /// A live connection other than the `full` ones, made when there is none.
     fn connection(
         &self,
         config: &SshExecConfig,
         deadline: OpenDeadline,
+        full: &[Arc<SharedConnection>],
     ) -> Result<Connected, SshTransportError> {
         let mut state = self.lock();
         let waited_for = state.connecting.then_some(state.attempts);
@@ -312,12 +400,9 @@ impl ConnectionSlot {
             }
         }
         deadline.remaining("opening the SSH connection")?;
-        if let Some(connection) = state
-            .connection
-            .as_ref()
-            .filter(|connection| connection.is_live())
-        {
-            return Ok(Connected::Existing(Arc::clone(connection)));
+        state.connections.retain(|connection| connection.is_live());
+        if let Some(connection) = state.other_than(full) {
+            return Ok(Connected::Existing(connection));
         }
         if let Some((attempt, failure)) = &state.last_failure {
             if waited_for.is_some_and(|waiting| *attempt >= waiting) {
@@ -342,7 +427,7 @@ impl ConnectionSlot {
             }
             Ok(connection) => {
                 let connection = Arc::new(connection);
-                state.connection = Some(Arc::clone(&connection));
+                state.connections.push(Arc::clone(&connection));
                 state.last_failure = None;
                 Ok(Connected::Fresh(connection))
             }
@@ -358,14 +443,19 @@ impl ConnectionSlot {
     }
 
     fn forget(&self, connection: &Arc<SharedConnection>) {
-        let mut state = self.lock();
-        if state
-            .connection
-            .as_ref()
-            .is_some_and(|current| Arc::ptr_eq(current, connection))
-        {
-            state.connection = None;
-        }
+        self.lock()
+            .connections
+            .retain(|current| !Arc::ptr_eq(current, connection));
+    }
+
+    fn made_before(&self, then: Instant) -> Vec<Arc<SharedConnection>> {
+        let state = self.lock();
+        let older = state.connections.iter().filter(|one| one.made < then);
+        older.cloned().collect()
+    }
+
+    fn has_other_than(&self, full: &[Arc<SharedConnection>]) -> bool {
+        self.lock().other_than(full).is_some()
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, SlotState> {
@@ -406,8 +496,8 @@ pub fn end_connections() {
         .collect();
     for slot in slots {
         // Its thread ends with the last sender of requests.
-        let connection = slot.lock().connection.take();
-        drop(connection);
+        let connections = std::mem::take(&mut slot.lock().connections);
+        drop(connections);
     }
 }
 
@@ -421,6 +511,10 @@ pub(crate) enum OpenFailure {
     /// installed, the exec request failed, the Host would not forward).
     /// Retrying elsewhere changes nothing.
     Refused(SshTransportError),
+    /// The connection is up and opens no more channels now: another one may.
+    Full(SshTransportError),
+    /// The connection said nothing in time. What runs on it is left alone.
+    Silent(SshTransportError),
     /// The connection itself is gone or unresponsive; a fresh one may succeed.
     ConnectionGone(SshTransportError),
 }
@@ -443,6 +537,8 @@ enum ChannelKind {
     /// An exec channel whose pump carries Hmux frames. Boxed: its
     /// configuration is most of a request's size.
     Exec(Box<ExecRequest>),
+    /// One command, run to its end on the connection's thread.
+    Command(Box<CommandRequest>),
     /// A `direct-tcpip` channel spliced to a connection accepted on this
     /// computer.
     Forward(ForwardRequest),
@@ -461,6 +557,9 @@ impl ChannelKind {
             Self::Exec(request) => {
                 let _ = request.report.send(Err(failure));
             }
+            Self::Command(request) => {
+                let _ = request.report.send(Err(failure));
+            }
             Self::Forward(request) => {
                 let _ = request.report.send(Err(failure));
             }
@@ -472,20 +571,21 @@ impl ChannelKind {
 /// goes.
 enum Live {
     Exec(Arc<SessionShared>),
-    Splice(Arc<Halt>),
+    Task(Arc<Halt>),
 }
 
 impl Live {
     fn interrupt(&self) {
         match self {
             Self::Exec(shared) => shared.interrupt(),
-            Self::Splice(halt) => halt.halt(),
+            Self::Task(halt) => halt.halt(),
         }
     }
 }
 
 /// One authenticated SSH connection and the thread that drives it.
 pub(crate) struct SharedConnection {
+    made: Instant,
     requests: UnboundedSender<ChannelRequest>,
     /// Newest facts-listing request version this SSH connection served, keyed
     /// by the exec command so distinct gateway binaries on one connection stay
@@ -508,6 +608,7 @@ impl SharedConnection {
             .map_err(SshTransportError::runtime)?;
         match outcome.recv_timeout(remaining) {
             Ok(Ok(())) => Ok(Self {
+                made: Instant::now(),
                 requests,
                 listing_versions: Mutex::new(HashMap::new()),
             }),
@@ -642,7 +743,7 @@ async fn serve_channels(
 ) {
     // Channel tasks share the handle on this thread's LocalSet; russh opens
     // channels through `&self`.
-    let session = Rc::new(session);
+    let session = Rc::new(ServingSession::new(session));
     let (events, mut event_inbox) = unbounded_channel::<ChannelEvent>();
     let mut live: HashMap<u64, Live> = HashMap::new();
     let mut next_channel = 0u64;
@@ -699,9 +800,19 @@ async fn serve_channels(
                                 events,
                             ));
                         }
+                        ChannelKind::Command(command) => {
+                            let halt = Arc::new(Halt::default());
+                            live.insert(id, Live::Task(Arc::clone(&halt)));
+                            tokio::task::spawn_local(async move {
+                                if !serve_command(&session, *command, deadline, &halt).await {
+                                    let _ = events.send(ChannelEvent::ConnectionGone);
+                                }
+                                let _ = events.send(ChannelEvent::Ended(id));
+                            });
+                        }
                         ChannelKind::Forward(forward) => {
                             let halt = Arc::new(Halt::default());
-                            live.insert(id, Live::Splice(Arc::clone(&halt)));
+                            live.insert(id, Live::Task(Arc::clone(&halt)));
                             tokio::task::spawn_local(async move {
                                 let spliced =
                                     splice(&session, forward, deadline, &halt).await;
@@ -730,33 +841,33 @@ async fn serve_channels(
 /// Opens one exec channel, reports to the caller, and pumps it to its end.
 async fn serve_channel(
     id: u64,
-    session: Rc<AuthenticatedSession>,
+    session: Rc<ServingSession>,
     request: ExecRequest,
     deadline: OpenDeadline,
     events: UnboundedSender<ChannelEvent>,
 ) {
-    let opened =
-        tokio::time::timeout_at(deadline.at.into(), open_exec(&session, &request.config)).await;
-    let channel = match opened {
-        Ok(Ok(channel)) => channel,
-        Ok(Err(OpenExecError::Exec(error))) if !session.is_closed() => {
-            let _ = request.report.send(Err(OpenFailure::Refused(error)));
-            let _ = events.send(ChannelEvent::Ended(id));
-            return;
-        }
-        Ok(Err(OpenExecError::Exec(error) | OpenExecError::ChannelOpen(error))) => {
-            let _ = request.report.send(Err(OpenFailure::ConnectionGone(error)));
-            let _ = events.send(ChannelEvent::ConnectionGone);
-            let _ = events.send(ChannelEvent::Ended(id));
-            return;
-        }
-        Err(_) => {
-            // A caller's remaining budget can be shorter than a healthy
-            // channel open. Expiry cancels only this request, not other panes
-            // already using the authenticated connection.
-            let _ = request.report.send(Err(OpenFailure::Refused(
-                deadline.expired("opening the SSH exec channel"),
-            )));
+    // A caller's remaining budget can be shorter than a healthy channel open.
+    // Expiry cancels only this request, not other panes already using the
+    // authenticated connection.
+    let opening = async {
+        let channel = open_session_channel(&session, &request.config, deadline).await?;
+        let started = open_exec(channel, &request.config, deadline).await;
+        started.map_err(|error| match error {
+            SshTransportError::Timeout { .. } => OpenFailure::Refused(error),
+            // It may have started, and is started again: what is asked of it
+            // is sent to it only afterwards.
+            error if session.is_closed() => OpenFailure::ConnectionGone(error),
+            error => OpenFailure::Refused(error),
+        })
+    };
+    let channel = match opening.await {
+        Ok(channel) => channel,
+        Err(failure) => {
+            let gone = matches!(failure, OpenFailure::ConnectionGone(_));
+            let _ = request.report.send(Err(failure));
+            if gone {
+                let _ = events.send(ChannelEvent::ConnectionGone);
+            }
             let _ = events.send(ChannelEvent::Ended(id));
             return;
         }

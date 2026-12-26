@@ -33,5 +33,8 @@ mod upload;
 
 pub use error::StoreError;
 pub use home::HomeRecords;
-pub use store::{Ports, Stored, TeamStore};
+pub use store::{
+    Ports, SecretEnd, SecretNotice, SecretOffer, SecretUse, SecretWait, Stored, TeamStore,
+    UsedSecret,
+};
 pub use upload::{Incoming, Staged};

@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
+	answerTimes,
+	localMinute,
 	askNoteKey,
 	askOtherwise,
 	askTakesAnswer,
@@ -8,11 +10,20 @@ import {
 	keptFor,
 	pastesLines,
 	secretCardView,
+	secretSourceText,
 	secretValueProblem,
+	secretLabelProblem,
 	settledAnswer,
 	withinFieldBytes,
 } from "@/lib/team/askCard";
 import type { TeamAnswerValue, TeamAsk, TeamHeldSecret } from "@/lib/team/teamModel";
+
+it("shares source wording for computer, named and unnamed phone cards", () => {
+	const words = (key: string, vars?: Record<string, string>) => vars?.phone ?? key;
+	expect(secretSourceText(undefined, words)).toBe("team.secret.fromComputer");
+	expect(secretSourceText("Phone", words)).toBe("team.secret.fromUnnamedPhone");
+	expect(secretSourceText("Study phone", words)).toBe("Study phone");
+});
 
 const choices: TeamAsk["response"] = {
 	kind: "select",
@@ -37,6 +48,15 @@ describe("the card under a question", () => {
 		expect(askTakesAnswer(open)).toBe(true);
 		expect(askTakesAnswer({ ...open, state: "passed" })).toBe(true);
 		for (const state of ["answered", "withdrawn", "unknown"] as const) expect(askTakesAnswer({ ...open, state })).toBe(false);
+	});
+
+	it("reads the phone's explicit reply only for its own answered request", () => {
+		const ask: TeamAsk = { response: { kind: "secretElsewhere" }, state: "answered" };
+		const reply = { seq: 4, answers: { seq: 3, value: { kind: "secret" as const, given: false } } };
+		expect(settledAnswer(ask, 3, [reply])).toEqual(reply.answers.value);
+		expect(settledAnswer(ask, 2, [reply])).toBeUndefined();
+		expect(settledAnswer(ask, 3, [{ ...reply, deletedAtMs: 5 }])).toBeUndefined();
+		expect(settledAnswer({ ...ask, state: "open" }, 3, [reply])).toBeUndefined();
 	});
 
 	it("knows how the question was settled once the settling message is there", () => {
@@ -119,6 +139,12 @@ describe("the card under a question", () => {
 });
 
 describe("the card of a value an agent's command asks for (#2843)", () => {
+	it("uses the trimmed visible label and counts Unicode characters", () => {
+		expect(secretLabelProblem("   ")).toBe("empty");
+		expect(secretLabelProblem(` ${"🗝".repeat(80)} `)).toBeUndefined();
+		expect(secretLabelProblem("🗝".repeat(81))).toBe("long");
+	});
+
 	const secret: TeamAsk["response"] = {
 		kind: "secret",
 		label: "npm token",
@@ -167,6 +193,10 @@ describe("the card of a value an agent's command asks for (#2843)", () => {
 		// Past its hour it is gone, though the backend has not said so yet.
 		expect(secretCardView(answered, given, held("held"), true, 3_601_000)).toEqual({ view: "timeUp" });
 		expect(secretCardView(answered, given, held("used"), true, 2_000)).toEqual({ view: "used" });
+		expect(secretCardView(answered, given, { ...held("used"), endedAtMs: 1_500 }, true, 2_000, "once")).toEqual({
+			view: "released",
+			atMs: 1_500,
+		});
 		expect(secretCardView(answered, given, held("taken_back"), true, 2_000)).toEqual({ view: "takenBack" });
 		expect(secretCardView(answered, given, held("time_up"), true, 2_000)).toEqual({ view: "timeUp" });
 		expect(secretCardView(answered, given, held("unknown"), true, 2_000)).toEqual({ view: "given" });
@@ -184,4 +214,16 @@ describe("the card of a value an agent's command asks for (#2843)", () => {
 		expect(keptFor(answered, { kind: "secret", given: true })).toBeUndefined();
 		expect(keptFor(answered, { kind: "secret", given: false })).toBeUndefined();
 	});
+});
+
+it("limits local choices to the backend's next seven days", () => {
+	const now = new Date(2026, 0, 1, 9, 30).getTime();
+	const last = now + 7 * 24 * 3_600_000;
+	const { initial, min, max } = answerTimes(now);
+	expect(initial).toBe("2026-01-01T10:30");
+	expect(min).toBe("2026-01-01T09:31");
+	expect(max).toBe(localMinute(last));
+	expect(answerTimes(now, max).deadline).toBe(last);
+	for (const choice of ["", localMinute(now), localMinute(last + 60_000), "2026-01-04T24:00"])
+		expect(answerTimes(now, choice).deadline).toBeUndefined();
 });

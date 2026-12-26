@@ -3,8 +3,9 @@ use std::fmt;
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::{
-    AgentExecutionProfileV1, AgentSpawnEffortSelectionV1, AgentSpawnInteractionPreferenceV1,
-    AgentSpawnModelSelectionV1, ProjectIdV1, ProviderIdV1, ProviderPermissionModeV1,
+    AgentExecutionProfileV1, AgentIdV1, AgentSpawnEffortSelectionV1,
+    AgentSpawnInteractionPreferenceV1, AgentSpawnModelSelectionV1, ProjectIdV1, ProviderIdV1,
+    ProviderPermissionModeV1,
 };
 
 pub const SCHEDULE_SCHEMA_VERSION_V1: u16 = 1;
@@ -141,7 +142,53 @@ impl ScheduleRunTemplateV1 {
                 code: "invalid_commit",
             });
         }
-        validate_prompt(&self.prompt)
+        validate_prompt("runTemplate.prompt", &self.prompt)
+    }
+}
+
+/// A prompt for an agent that exists already, and which agent.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ScheduleAgentPromptV1 {
+    pub agent_id: AgentIdV1,
+    pub prompt: String,
+}
+
+/// What a schedule does each time it is due. A schedule names its one target
+/// by that target's key: `runTemplate`, as while there was no other, or
+/// `agentPrompt`.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ScheduleTargetV1 {
+    /// Starts a new agent from this template.
+    RunTemplate(ScheduleRunTemplateV1),
+    /// Sends its prompt to an agent that exists.
+    AgentPrompt(ScheduleAgentPromptV1),
+}
+
+impl ScheduleTargetV1 {
+    pub fn validate(&self) -> Result<(), ScheduleMutationErrorV1> {
+        match self {
+            Self::RunTemplate(template) => template.validate(),
+            Self::AgentPrompt(agent) => validate_prompt("agentPrompt.prompt", &agent.prompt),
+        }
+    }
+
+    /// The template of the agent it starts, for a schedule that starts one.
+    pub fn run_template(&self) -> Option<&ScheduleRunTemplateV1> {
+        match self {
+            Self::RunTemplate(template) => Some(template),
+            Self::AgentPrompt(_) => None,
+        }
+    }
+
+    /// The agent and the prompt, for a schedule that sends to an agent that
+    /// exists.
+    pub fn agent_prompt(&self) -> Option<&ScheduleAgentPromptV1> {
+        match self {
+            Self::RunTemplate(_) => None,
+            Self::AgentPrompt(agent) => Some(agent),
+        }
     }
 }
 
@@ -156,7 +203,8 @@ pub struct SchedulePutRequestV1 {
     pub enabled: bool,
     pub expression: String,
     pub timezone: String,
-    pub run_template: ScheduleRunTemplateV1,
+    #[serde(flatten)]
+    pub target: ScheduleTargetV1,
 }
 
 impl SchedulePutRequestV1 {
@@ -166,7 +214,7 @@ impl SchedulePutRequestV1 {
         validate_text("expression", &self.expression, MAX_EXPRESSION_BYTES)?;
         validate_text("timezone", &self.timezone, MAX_TIMEZONE_BYTES)?;
         validate_idempotency_key(&self.idempotency_key)?;
-        self.run_template.validate()
+        self.target.validate()
     }
 }
 
@@ -202,7 +250,8 @@ pub struct ScheduleRecordV1 {
     pub enabled: bool,
     pub expression: String,
     pub timezone: String,
-    pub run_template: ScheduleRunTemplateV1,
+    #[serde(flatten)]
+    pub target: ScheduleTargetV1,
     pub created_at_ms: i64,
     pub updated_at_ms: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -233,7 +282,7 @@ impl ScheduleRecordV1 {
                 code: "not_monotonic",
             });
         }
-        self.run_template.validate()
+        self.target.validate()
     }
 }
 
@@ -300,6 +349,11 @@ pub struct ScheduleOccurrenceRecordV2 {
     pub launch_state: ScheduleLaunchStateV1,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run: Option<ScheduleRunSummaryV1>,
+    /// The agent this occurrence's prompt goes to, when its schedule sends
+    /// to one that exists. Its `operation_id` is then that prompt's ID, not
+    /// a start's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<AgentIdV1>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub operation_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -427,7 +481,7 @@ fn validate_text(
     Ok(())
 }
 
-fn validate_prompt(value: &str) -> Result<(), ScheduleMutationErrorV1> {
+fn validate_prompt(field: &'static str, value: &str) -> Result<(), ScheduleMutationErrorV1> {
     if value.is_empty()
         || value.len() > MAX_PROMPT_BYTES
         || value
@@ -435,7 +489,7 @@ fn validate_prompt(value: &str) -> Result<(), ScheduleMutationErrorV1> {
             .any(|character| character.is_control() && !matches!(character, '\n' | '\t'))
     {
         return Err(ScheduleMutationErrorV1::Invalid {
-            field: "runTemplate.prompt",
+            field,
             code: "invalid_text",
         });
     }
@@ -474,7 +528,21 @@ fn validate_timestamp(field: &'static str, value: i64) -> Result<(), ScheduleMut
 mod tests {
     use super::*;
 
-    fn request() -> SchedulePutRequestV1 {
+    fn template(prompt: &str) -> ScheduleRunTemplateV1 {
+        ScheduleRunTemplateV1 {
+            project_id: ProjectIdV1::new("dure").unwrap(),
+            provider_id: ProviderIdV1::new("codex").unwrap(),
+            prompt: prompt.into(),
+            model: None,
+            effort: None,
+            permission_mode: Some(ProviderPermissionModeV1::Default),
+            execution_profile: AgentExecutionProfileV1::ProviderDefault,
+            worktree: ScheduleWorkspacePolicyV1::default(),
+            interaction_preference: None,
+        }
+    }
+
+    fn request_for(target: ScheduleTargetV1) -> SchedulePutRequestV1 {
         SchedulePutRequestV1 {
             schema_version: 1,
             schedule_id: ScheduleIdV1::new("morning-triage").unwrap(),
@@ -484,18 +552,75 @@ mod tests {
             enabled: true,
             expression: "0 9 * * 1-5".into(),
             timezone: "Asia/Seoul".into(),
-            run_template: ScheduleRunTemplateV1 {
-                project_id: ProjectIdV1::new("dure").unwrap(),
-                provider_id: ProviderIdV1::new("codex").unwrap(),
-                prompt: "triage ready work".into(),
-                model: None,
-                effort: None,
-                permission_mode: Some(ProviderPermissionModeV1::Default),
-                execution_profile: AgentExecutionProfileV1::ProviderDefault,
-                worktree: ScheduleWorkspacePolicyV1::default(),
-                interaction_preference: None,
-            },
+            target,
         }
+    }
+
+    fn request() -> SchedulePutRequestV1 {
+        request_for(ScheduleTargetV1::RunTemplate(template("triage ready work")))
+    }
+
+    fn agent_prompt(prompt: &str) -> ScheduleTargetV1 {
+        ScheduleTargetV1::AgentPrompt(ScheduleAgentPromptV1 {
+            agent_id: AgentIdV1::new("agent-1").unwrap(),
+            prompt: prompt.into(),
+        })
+    }
+
+    /// A stored request's digest is of these bytes, and every client reads
+    /// them: a schedule that starts a new agent is written as it always was.
+    #[test]
+    fn a_new_agents_schedule_is_written_as_before_there_was_another_target() {
+        assert_eq!(
+            serde_json::to_string(&request()).unwrap(),
+            concat!(
+                r#"{"schemaVersion":1,"scheduleId":"morning-triage","expectedRevision":0,"#,
+                r#""idempotencyKey":"schedule-put-1","name":"Morning triage","enabled":true,"#,
+                r#""expression":"0 9 * * 1-5","timezone":"Asia/Seoul","runTemplate":{"#,
+                r#""projectId":"dure","providerId":"codex","prompt":"triage ready work","#,
+                r#""permissionMode":"default"}}"#
+            )
+        );
+    }
+
+    #[test]
+    fn a_schedule_names_exactly_one_target() {
+        let sends = request_for(agent_prompt("How is it going?"));
+        assert_eq!(sends.validate(), Ok(()));
+        let written = serde_json::to_value(&sends).unwrap();
+        assert_eq!(
+            written["agentPrompt"],
+            serde_json::json!({ "agentId": "agent-1", "prompt": "How is it going?" })
+        );
+        assert!(written.get("runTemplate").is_none());
+        let read: SchedulePutRequestV1 = serde_json::from_value(written.clone()).unwrap();
+        assert_eq!(read, sends);
+
+        let mut both = written.clone();
+        both["runTemplate"] = serde_json::to_value(request()).unwrap()["runTemplate"].clone();
+        assert!(serde_json::from_value::<SchedulePutRequestV1>(both).is_err());
+        let mut neither = written.clone();
+        neither.as_object_mut().unwrap().remove("agentPrompt");
+        assert!(serde_json::from_value::<SchedulePutRequestV1>(neither).is_err());
+        let mut unknown = written.clone();
+        unknown["projectId"] = serde_json::json!("dure");
+        assert!(serde_json::from_value::<SchedulePutRequestV1>(unknown).is_err());
+        let mut unknown_inside = written;
+        unknown_inside["agentPrompt"]["model"] = serde_json::json!("gpt");
+        assert!(serde_json::from_value::<SchedulePutRequestV1>(unknown_inside).is_err());
+    }
+
+    #[test]
+    fn an_agents_prompt_is_bounded_like_a_templates() {
+        assert!(matches!(
+            request_for(agent_prompt("secret\u{0}")).validate(),
+            Err(ScheduleMutationErrorV1::Invalid {
+                field: "agentPrompt.prompt",
+                ..
+            })
+        ));
+        assert!(agent_prompt("one\ntwo").validate().is_ok());
+        assert!(agent_prompt("").validate().is_err());
     }
 
     #[test]
@@ -506,7 +631,7 @@ mod tests {
         pinned["runTemplate"]["interactionPreference"] = serde_json::json!("native_cli");
         let parsed: SchedulePutRequestV1 = serde_json::from_value(pinned.clone()).unwrap();
         assert_eq!(
-            parsed.run_template.interaction_preference,
+            parsed.target.run_template().unwrap().interaction_preference,
             Some(AgentSpawnInteractionPreferenceV1::NativeCli)
         );
         assert_eq!(serde_json::to_value(&parsed).unwrap(), pinned);
@@ -520,7 +645,7 @@ mod tests {
         assert!(legacy["runTemplate"].get("worktree").is_none());
         let parsed: SchedulePutRequestV1 = serde_json::from_value(legacy.clone()).unwrap();
         assert_eq!(
-            parsed.run_template.worktree,
+            parsed.target.run_template().unwrap().worktree,
             ScheduleWorkspacePolicyV1::default()
         );
         let mut explicit = legacy;
@@ -539,8 +664,7 @@ mod tests {
 
     #[test]
     fn rejects_control_bytes_and_unbounded_prompts() {
-        let mut invalid = request();
-        invalid.run_template.prompt = "secret\u{0}".into();
+        let invalid = request_for(ScheduleTargetV1::RunTemplate(template("secret\u{0}")));
         assert!(matches!(
             invalid.validate(),
             Err(ScheduleMutationErrorV1::Invalid {

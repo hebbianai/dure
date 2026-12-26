@@ -34,8 +34,8 @@
 //! `ServerAlive*`. Each hop's log tells where a route stopped and why
 //! (`hop_log`). A `ProxyCommand` is
 //! the user's own program and runs as written. Dure cannot reach inside it,
-//! so for that route the endpoint pin is the guarantee, and a libssh2 session
-//! over it notices a link that went quiet only when the command ends.
+//! so for that route the endpoint pin is the guarantee, and only the endpoint's
+//! own connection notices a link that went quiet.
 //!
 //! Starting a proxy needs a Unix socket pair. On other platforms an alias is
 //! still resolved, and a direct one is dialled at the address OpenSSH names.
@@ -79,7 +79,9 @@ pub use presented::{LearnedRoute, Place, Presentation, tell_learned_routes_to};
 #[cfg(unix)]
 use proxy::PendingProxy;
 #[cfg(unix)]
-pub use proxy::{ProxyStream, RouteFolders, RouteProcess, end_routes};
+pub(crate) use proxy::{ProxyStream, RouteProcess};
+#[cfg(unix)]
+pub use proxy::{RouteFolders, end_routes};
 pub(crate) use rejected::keep_rejected;
 pub use rejected::{RejectedKey, RejectedKeyReport, ShownKey, report_rejected_keys_to};
 pub use resolve::{JumpHost, PrintedConfig};
@@ -92,7 +94,7 @@ pub use trusted::{
 #[cfg(not(unix))]
 use unsupported::PendingProxy;
 #[cfg(not(unix))]
-pub use unsupported::{ProxyStream, RouteProcess};
+pub(crate) use unsupported::ProxyStream;
 
 /// How a connection reaches its endpoint.
 #[derive(Clone, Debug, Default, Eq, Hash, PartialEq)]
@@ -584,7 +586,7 @@ impl Destination {
 
     /// The stream to the endpoint: the route's proxy, started, or `None` when
     /// the caller dials `endpoint` itself.
-    pub fn open(&mut self) -> Result<Option<ProxyStream>, SshTransportError> {
+    pub(crate) fn open(&mut self) -> Result<Option<ProxyStream>, SshTransportError> {
         self.proxy.take().map(PendingProxy::start).transpose()
     }
 }

@@ -10,6 +10,7 @@ import type {
 	AgentTimelinePageV1,
 	AgentTimelineSettledPageV1,
 } from "@/lib/agents/chat/agentConversationContract";
+import type { StructuredAgentWait } from "@/lib/agents/structuredAgentRuntime";
 import type { ProviderConversationActivity } from "@/lib/ipc/conversations";
 
 /** Puts retained input back into a draft. False leaves it retained. */
@@ -17,6 +18,10 @@ export type RestoreRetainedInput = (
 	input: string,
 	clientMessageId: string,
 ) => unknown;
+
+/** Puts input the session did not deliver back into a draft, with why. False
+ * says the draft did not take it. */
+export type RestoreUnsentInput = (input: string, error: unknown) => unknown;
 
 type AgentChatSessionPhase = "detached" | "connecting" | "ready" | "error";
 
@@ -27,6 +32,9 @@ export interface AgentChatRefusal {
 	/** The session's own login failure a Resume was refused for, one of
 	 * `AGENT_LOGIN_FAILURES` (#2662). */
 	readonly loginFailure?: string;
+	/** The check of the account's folder `message` names, with its fix: the
+	 * sentence says all a person needs, so the code isn't shown (#2662). */
+	readonly check?: string;
 }
 
 /** The person's Resume of the provider behind an exited conversation, for
@@ -55,6 +63,13 @@ export interface AgentChatSessionSnapshot {
 	 * A read from before that send still names the failure, and must not
 	 * invite a second one. */
 	resentFailureItemId?: string;
+	/** The runtime for which the backend last refused the composer's input, as
+	 * it does for a Chat its person stopped. A Resume starts another one. */
+	inputRefusedFor?: AgentProviderRuntimeFenceV1;
+	/** The backend said lately that it starts the conversation's provider again
+	 * for input it queued (`relaunching`). Whether it still does:
+	 * `exitResume`. */
+	startingForInput?: boolean;
 	answeringRequestId?: string;
 	interrupting: boolean;
 	loadingOlder: boolean;
@@ -158,11 +173,12 @@ interface AgentChatSessionActions {
 	/** Into the running turn while one runs, a new turn otherwise, and the
 	 * conversation's queue at a turn boundary. A send the session cannot
 	 * confirm is retained, offered as Retry or Edit; input it neither
-	 * delivered nor retained goes back through `restore` with the error.
+	 * delivered nor retained goes back through `restore` with the error, and
+	 * so does input the backend refused, retained where the draft can't take it.
 	 * `editOf` is the input ID of the Work message this one edits. */
 	send(
 		input: string,
-		restore?: (input: string, error: unknown) => void,
+		restore?: RestoreUnsentInput,
 		editOf?: string,
 	): Promise<void>;
 	/** Sends the latest failed turn's own message again, at most once for
@@ -183,7 +199,8 @@ interface AgentChatSessionActions {
 	): Promise<void>;
 	answerPending(requestId: string, answer: unknown): Promise<void>;
 	interrupt(): Promise<void>;
-	/** Restarts the exited provider on the same conversation. */
+	/** Restarts the exited provider on the same conversation, or the
+	 * runtime its queued prompt waits on (`runtimeWait`). */
 	resumeProvider(): Promise<void>;
 	dismissActionError(): void;
 }
@@ -193,4 +210,7 @@ export type AgentChatSessionView = AgentChatSettledSnapshot &
 	AgentChatSessionActions & {
 		readonly draftIdentity: AgentChatDraftIdentity;
 		readonly liveText: AgentChatLiveText;
+		/** What the conversation's queued prompt waits on, as its backend's
+		 * activity tier reads it (#3475); absent while it waits on nobody. */
+		readonly runtimeWait?: StructuredAgentWait;
 	};

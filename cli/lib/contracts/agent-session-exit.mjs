@@ -1,3 +1,5 @@
+import { PROVIDERS } from "./provider-catalog.mjs";
+
 /** How a provider session ended, as its `session_exited` timeline row
  * recorded it: `exit 143`, `signal SIGKILL`, or the driver's reason (for
  * example `sdk_stream_failed:result_without_turn`). Null for a clean exit,
@@ -31,4 +33,16 @@ export function observedProviderExit(page) {
       ? { itemId: item.itemId, reason: sessionExitReason(body.detail) } : undefined;
   }
   return undefined;
+}
+
+/** Only an exhausted restart asks for Resume. An ordinary exit may still
+ * be recovering, and a later ready session clears the exit altogether. */
+export function parkedLaunchReason(reason) {
+  if (typeof reason !== "string") return undefined;
+  // Unicode line and paragraph separators can survive the backend's control-character filter.
+  const line = reason.replace(/[\r\n\u2028\u2029]/gu, " ");
+  const match = /^managed_provider_launch_failed: ([a-z0-9_-]+)(?:: (.+))?$/u.exec(line);
+  if (!match) return undefined;
+  const [, id, detail] = match;
+  return { provider: PROVIDERS[id]?.label ?? id, detail };
 }

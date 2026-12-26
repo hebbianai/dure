@@ -10,12 +10,13 @@ use dure_app::{
     AgentQueuedTurnStateV1, AgentQueuedTurnStore, AgentTimelinePageV1, AgentTurnEffectReceiptV1,
     AgentTurnEffectStateV1,
 };
-use dure_team::conversation::{Delivery, DeliveryState, NotDelivered};
-use dure_team::host::MessagePage;
+use dure_team::conversation::{Delivery, DeliveryState, NotDelivered, Range};
+use dure_team::host::{MAX_PAGE_ITEMS, MessagePage, RecentPage};
+use dure_team::id::ResourceId;
 
 use crate::agent_conversation_outcome::{ConversationActivity, ConversationAttention, read_tail};
 use crate::agent_final_response::inspect_terminal;
-use crate::hmux_session_inspection::{AgentRuntimeActivity, AgentRuntimeAttention};
+use crate::hmux_session_inspection::{AgentRuntimeAttention, AgentRuntimeState};
 use crate::run_links::{ChildRuntime, child_runtime};
 use crate::team::Opened;
 use crate::{BackendDispatchError, ServiceState};
@@ -23,9 +24,21 @@ use crate::{BackendDispatchError, ServiceState};
 use super::personal_ops::personal_error;
 use super::personal_route::mention_ids;
 
+/// An explicit queue edit or progress update should refresh Work immediately,
+/// even when it removed the last input or arrived as a watch was ending.
+pub(crate) async fn changed(
+    state: &ServiceState,
+    updates: &mut tokio::sync::watch::Receiver<i64>,
+) -> Result<(), BackendDispatchError> {
+    tokio::select! {
+        _ = updates.changed() => Ok(()),
+        changed = queued_activity(state) => changed,
+    }
+}
+
 /// Waits only while the backend owns queued input. Streamed prose does not
 /// refresh Work; a committed input/request change coalesces for one second.
-pub(crate) async fn changed(state: &ServiceState) -> Result<(), BackendDispatchError> {
+async fn queued_activity(state: &ServiceState) -> Result<(), BackendDispatchError> {
     use crate::agent_conversation::AgentConversationNotificationKindV1 as Kind;
     use dure_app::AgentTimelineStore;
     let mut notifications = state.agent_conversations.notifications();
@@ -135,6 +148,93 @@ pub(crate) async fn read_chat_input(
     })
 }
 
+/// Keep the preview and its author intact. Only an explicit cancellation
+/// can end the wait for a message that the person wrote last.
+pub(super) async fn annotate_recent(
+    state: &ServiceState,
+    opened: &Opened,
+    page: &mut RecentPage,
+) -> Result<(), BackendDispatchError> {
+    for row in &mut page.items {
+        let Some(newest) = row.newest.as_ref().filter(|m| m.author == opened.person) else {
+            continue;
+        };
+        let Some(agent) = row.with.iter().find_map(|party| party.agent_id.as_ref()) else {
+            continue;
+        };
+        let Ok(id) = AgentIdV1::new(agent.as_str()) else {
+            continue;
+        };
+        let check = |seqs| withdrawn(state, opened, &row.conversation, &id, seqs);
+        if !check(vec![newest.seq]).await? {
+            continue;
+        }
+        // An earlier input may still need an answer, even after it left
+        // the queue. Walk back to the last reply only after a cancellation.
+        let Some(reply) = opened
+            .reply_status(row.conversation.clone())
+            .await
+            .map_err(personal_error)?
+        else {
+            continue;
+        };
+        let mut end = newest.seq;
+        let start = reply.answered.saturating_add(1);
+        while end > start {
+            let first = end.saturating_sub(MAX_PAGE_ITEMS as u64).max(start);
+            let earlier = opened
+                .reply_inputs(
+                    row.conversation.clone(),
+                    first - 1,
+                    Range::Before(end),
+                    (end - first) as usize,
+                )
+                .await
+                .map_err(personal_error)?;
+            if !check(earlier.iter().map(|message| message.seq).collect()).await? {
+                break;
+            }
+            end = first;
+        }
+        row.messages_withdrawn = end <= start;
+    }
+    Ok(())
+}
+
+/// An input without a queue receipt retains its original wait.
+async fn withdrawn(
+    state: &ServiceState,
+    opened: &Opened,
+    conversation: &ResourceId,
+    agent: &AgentIdV1,
+    seqs: Vec<u64>,
+) -> Result<bool, BackendDispatchError> {
+    let count = seqs.len();
+    let deliveries = opened
+        .message_deliveries(conversation.clone(), seqs)
+        .await
+        .map_err(personal_error)?;
+    if deliveries.len() != count {
+        return Ok(false);
+    }
+    for delivery in deliveries {
+        if delivery.agent.as_str() != agent.as_str() {
+            return Ok(false);
+        }
+        let ids = mention_ids(&opened.organization, &delivery.id);
+        let input = AgentClientMessageIdV1::new(ids.input_id).map_err(unreadable)?;
+        if !state
+            .store
+            .agent_input_withdrawn(agent, &input)
+            .await
+            .map_err(unreadable)?
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 enum Recipient {
     Chat(Box<AgentTimelinePageV1>),
     Terminal { reason: &'static str },
@@ -156,12 +256,7 @@ impl Recipient {
                 let reason = inspection
                     .as_ref()
                     .and_then(|inspection| inspection.agent_runtime_state.as_ref())
-                    .map_or("delivery.waiting", |runtime| match runtime.attention {
-                        AgentRuntimeAttention::ApprovalRequired => "agent.approval",
-                        AgentRuntimeAttention::InputRequired => "agent.question",
-                        _ if runtime.activity == AgentRuntimeActivity::Working => "agent.step",
-                        _ => "delivery.waiting",
-                    });
+                    .map_or("delivery.waiting", terminal_wait_reason);
                 Self::Terminal { reason }
             }
             _ => Self::Unavailable,
@@ -297,4 +392,63 @@ pub(super) async fn annotate(
         }
     }
     Ok(())
+}
+
+/// Why a terminal agent's inbox wake has not been accepted yet. Background work
+/// running beside a ready prompt (`background_work: true`) is not a foreground
+/// step, so it never claims the agent is mid-step (`agent.step`).
+fn terminal_wait_reason(runtime: &AgentRuntimeState) -> &'static str {
+    match runtime.attention {
+        AgentRuntimeAttention::ApprovalRequired => "agent.approval",
+        AgentRuntimeAttention::InputRequired => "agent.question",
+        _ if runtime.is_turn_running() => "agent.step",
+        _ => "delivery.waiting",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::terminal_wait_reason;
+    use crate::hmux_session_inspection::AgentRuntimeState;
+    use serde_json::json;
+
+    fn runtime(activity: &str, attention: &str, background_work: bool) -> AgentRuntimeState {
+        serde_json::from_value(json!({
+            "terminal_epoch": "terminal-epoch-1",
+            "revision": "3",
+            "observed_through_output_seq": "9",
+            "turn_completed_count": "1",
+            "source": "provider_event",
+            "lifecycle": "running",
+            "activity": activity,
+            "attention": attention,
+            "attention_id": (attention != "none").then_some("att-1"),
+            "background_work": background_work,
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn terminal_wait_reason_distinguishes_foreground_steps_from_background_work() {
+        assert_eq!(
+            terminal_wait_reason(&runtime("working", "none", false)),
+            "agent.step"
+        );
+        assert_eq!(
+            terminal_wait_reason(&runtime("working", "none", true)),
+            "delivery.waiting"
+        );
+        assert_eq!(
+            terminal_wait_reason(&runtime("waiting", "none", false)),
+            "delivery.waiting"
+        );
+        assert_eq!(
+            terminal_wait_reason(&runtime("waiting", "approval_required", false)),
+            "agent.approval"
+        );
+        assert_eq!(
+            terminal_wait_reason(&runtime("waiting", "input_required", false)),
+            "agent.question"
+        );
+    }
 }

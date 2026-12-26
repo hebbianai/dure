@@ -1050,7 +1050,12 @@ pub fn copy_account(
         std::process::id()
     );
     let upload_path = format!("{remote_directory}/{upload_name}");
-    if let Err(error) = ssh::upload_once(opts, &upload_path, credential_bytes) {
+    if let Err(error) = ssh::upload(
+        opts,
+        &upload_path,
+        &credential_bytes,
+        ssh::UploadCheck::Size,
+    ) {
         if let Ok(command) = overlay_command(
             "discard",
             provider,

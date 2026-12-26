@@ -1,4 +1,5 @@
 use super::*;
+use crate::agent_runtime_session_lookup::session_owners;
 
 /// Both client forms converge on the same native proof and binding transaction.
 #[derive(Deserialize)]
@@ -138,7 +139,7 @@ pub(crate) async fn publish_successor_of(
     {
         return Ok(false);
     }
-    publish_completed_successor_locked(state, &source.selection, &source.authority).await
+    publish_swept_successor_locked(state, &source.selection, &source.authority).await
 }
 
 /// The caller holds the Agent operation lock and has observed a retired or
@@ -146,30 +147,135 @@ pub(crate) async fn publish_successor_of(
 /// whose native source was replaced in Hmux. Publication consumes completed
 /// receipts (`managed_rehost_exact_fence_v1` and `managed_replace_current_v1`);
 /// it must never execute a native operation or retire another repair target.
+///
+/// The session it publishes is told nothing here: the change that asks for
+/// this goes on with that session, and must not find it busy with a notice
+/// of Dure's own. Where the change then leaves that session as it is, a
+/// restored one stays untold of what it may have missed (#3988).
 pub(crate) async fn publish_completed_successor_locked(
     state: &ServiceState,
     selection: &AgentRuntimeSelectionV1,
     authority: &AgentCheckpointBindingAuthorityV1,
 ) -> Result<bool, BackendDispatchError> {
+    Ok(completed_successor_locked(state, selection, authority)
+        .await?
+        .is_some())
+}
+
+/// [`publish_completed_successor_locked`] for a sweep, which has no change
+/// of its own to make to the session it publishes: one that brought back a
+/// conversation whose session before had ended is told what it may have
+/// missed (#2954).
+pub(crate) async fn publish_swept_successor_locked(
+    state: &ServiceState,
+    selection: &AgentRuntimeSelectionV1,
+    authority: &AgentCheckpointBindingAuthorityV1,
+) -> Result<bool, BackendDispatchError> {
+    let Some(published) = completed_successor_locked(state, selection, authority).await? else {
+        return Ok(false);
+    };
+    if let Some(restored) = published.restored {
+        restored.tell(state).await;
+    }
+    Ok(true)
+}
+
+/// The successor a publication made the Agent's session: a restored one
+/// when the conversation's session before had ended.
+struct PublishedSuccessor {
+    restored: Option<RestoredSession>,
+}
+
+/// Publishes the completed successor of the Agent's source, when Hmux
+/// resolves one.
+async fn completed_successor_locked(
+    state: &ServiceState,
+    selection: &AgentRuntimeSelectionV1,
+    authority: &AgentCheckpointBindingAuthorityV1,
+) -> Result<Option<PublishedSuccessor>, BackendDispatchError> {
+    let source =
+        source_projection::read(state, &selection.agent_id, &selection.provider_id).await?;
+    if source.selection != *selection || source.authority != *authority || source.source_stopped {
+        return Err(conflict());
+    }
+    ensure_no_other_target(&source)?;
+    let Some(resolution) = resolve_successor(state, authority).await? else {
+        return Ok(None);
+    };
+    publish_successor(state, source, resolution).await.map(Some)
+}
+
+/// The Agent's native source as it is recorded now, for a caller that holds
+/// the Agent's operation lock.
+pub(crate) async fn native_source(
+    state: &ServiceState,
+    agent_id: &AgentIdV1,
+    provider_id: &ProviderIdV1,
+) -> Result<source_projection::NativeSourceProjection, BackendDispatchError> {
+    source_projection::read(state, agent_id, provider_id).await
+}
+
+/// Publishes the successor that is seen running, for a stop that is about to
+/// end it, and names its session and workspace when it can't. Unlike
+/// [`publish_completed_successor_locked`] it also takes a source that was
+/// stopped before, since the Agent does not stay started. One another Agent
+/// holds is that Agent's. The caller holds the Agent operation lock.
+pub(crate) async fn publish_running_successor_locked(
+    state: &ServiceState,
+    source: source_projection::NativeSourceProjection,
+) -> Result<(), (String, String)> {
+    let Ok(Some(resolution)) = resolve_successor(state, &source.authority).await else {
+        return Ok(());
+    };
+    let current = resolution.current_generation();
+    let session_id = current.session_id().to_string();
+    let workspace_id = current.workspace_id().to_string();
+    let seen = inspect_generation(state, current).await;
+    if !seen.is_ok_and(|seen| !seen.is_exited_exact()) {
+        return Ok(());
+    }
+    let holders = session_owners(state, &session_id, Some(&workspace_id), 2).await;
+    if holders.is_some_and(|holders| {
+        holders
+            .iter()
+            .any(|holder| holder.binding.agent_id != source.selection.agent_id)
+    }) {
+        return Ok(());
+    }
+    // The stop that asked for this ends the session: it is told nothing.
+    let published = match ensure_no_other_target(&source) {
+        Ok(()) => publish_successor(state, source, resolution).await.map(drop),
+        Err(error) => Err(error),
+    };
+    published.map_err(|_| (session_id, workspace_id))
+}
+
+/// Publication takes a source with a repair only while nothing else was
+/// started for it.
+fn ensure_no_other_target(
+    source: &source_projection::NativeSourceProjection,
+) -> Result<(), BackendDispatchError> {
     use dure_app::AgentRuntimeTransitionStateV1;
+
+    if source.repair_record.as_ref().is_some_and(|transition| {
+        transition.replacement_authority.is_some()
+            || !(transition.state == AgentRuntimeTransitionStateV1::RepairRequired
+                || (transition.state == AgentRuntimeTransitionStateV1::Admitted
+                    && transition.deferred_target.is_none()))
+    }) {
+        return Err(conflict());
+    }
+    Ok(())
+}
+
+pub(super) async fn resolve_successor(
+    state: &ServiceState,
+    authority: &AgentCheckpointBindingAuthorityV1,
+) -> Result<Option<Box<ManagedRehostResolution>>, BackendDispatchError> {
     use hmux_client::recovery_journal::{
         ManagedRehostResolutionLookup, resolve_managed_rehost_current,
     };
 
-    let source =
-        source_projection::read(state, &selection.agent_id, &selection.provider_id).await?;
-    if source.selection != *selection
-        || source.authority != *authority
-        || source.source_stopped
-        || source.repair_record.as_ref().is_some_and(|transition| {
-            transition.replacement_authority.is_some()
-                || !(transition.state == AgentRuntimeTransitionStateV1::RepairRequired
-                    || (transition.state == AgentRuntimeTransitionStateV1::Admitted
-                        && transition.deferred_target.is_none()))
-        })
-    {
-        return Err(conflict());
-    }
     let root = state.hmux_identity.discovery_root.clone();
     let workspace = authority.runtime_workspace_id.clone();
     let session = authority.binding.session_id.clone();
@@ -179,16 +285,26 @@ pub(crate) async fn publish_completed_successor_locked(
     .await
     .map_err(|error| Stage::LineageResolution.unavailable(error.to_string()))?
     .map_err(|error| Stage::LineageResolution.unavailable(error))?;
-    let resolution = match lookup {
-        ManagedRehostResolutionLookup::NotFound => return Ok(false),
+    match lookup {
+        ManagedRehostResolutionLookup::NotFound => Ok(None),
         ManagedRehostResolutionLookup::RetryRequired { .. } => {
             // A pending operation that no client finishes stays pending until
             // the hub resumes or expires it; a stuck observation is the kick.
             state.managed_rehost_recovery_wake.notify_one();
-            return Err(Stage::LineageResolution.unavailable("hmux_managed_rehost_retry_required"));
+            Err(Stage::LineageResolution.unavailable("hmux_managed_rehost_retry_required"))
         }
-        ManagedRehostResolutionLookup::Resolved(resolution) => resolution,
-    };
+        ManagedRehostResolutionLookup::Resolved(resolution) => Ok(Some(resolution)),
+    }
+}
+
+/// Publishes `resolution`'s current session as the Agent's.
+async fn publish_successor(
+    state: &ServiceState,
+    source: source_projection::NativeSourceProjection,
+    resolution: Box<ManagedRehostResolution>,
+) -> Result<PublishedSuccessor, BackendDispatchError> {
+    let selection = source.selection.clone();
+    let authority = &source.authority;
     if !generation_matches_authority(resolution.source_generation(), authority)
         || resolution.provider_id() != selection.provider_id.as_str()
     {
@@ -243,6 +359,6 @@ pub(crate) async fn publish_completed_successor_locked(
         source,
         verified,
     )
-    .await?;
-    Ok(true)
+    .await
+    .map(|(_, restored)| PublishedSuccessor { restored })
 }

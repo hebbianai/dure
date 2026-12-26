@@ -2778,6 +2778,20 @@ describe("managed Agent one-shot rehost", () => {
 		expect(setActive).not.toHaveBeenCalled();
 	});
 
+	it("switches to a login that goes by its folder's name under that name", async () => {
+		seedAgentWithAccounts({}, [codexAccount("crispy")]);
+
+		const inspection = await inspectManagedAgentCredentialSwitch(
+			"agent-managed",
+			"codex-crispy",
+		);
+
+		expect(inspection).toMatchObject({
+			targetCredentialId: "codex-crispy",
+			targetAccount: codexAccount("crispy"),
+		});
+	});
+
 	it("switches credentials from the stored exact conversation without reinspection", async () => {
 		seedAgentWithAccounts(
 			{

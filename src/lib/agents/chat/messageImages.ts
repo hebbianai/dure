@@ -1,8 +1,15 @@
-import { splitPromptAttachments } from "@/lib/agents/attachmentPrompt";
+import {
+	isShownImageFile,
+	openWorkMessage,
+	splitPromptAttachments,
+} from "@/lib/agents/attachmentPrompt";
 import type { ProviderTranscriptAttachmentV1 } from "../../../../cli/lib/agent-transcript.mjs";
-import type { PromptAttachmentReference } from "../../../../cli/lib/contracts/prompt-attachments.mjs";
+import type {
+	PromptAttachmentReference,
+	WorkMessageReplyQuote,
+} from "../../../../cli/lib/contracts/prompt-attachments.mjs";
 import type { MessageImageV1 } from "./agentConversationTypes";
-import { isShownImageFile, withoutImageTokens } from "./imagePresentation";
+import { withoutImageTokens } from "./imagePresentation";
 
 /** One image a person's message shows, in the order it shows them. */
 export interface PresentedMessageImage extends MessageImageV1 {
@@ -73,8 +80,10 @@ export function presentUserMessage(
 	images: PresentedMessageImage[];
 	files: PresentedMessageFile[];
 	imagesOnHost?: { host: string; count: number };
+	replyTo?: WorkMessageReplyQuote;
 } {
 	const { body, attachments } = splitPromptAttachments(markdown);
+	const replyTo = openWorkMessage(markdown)?.replyTo;
 	const shown = new Set(
 		images.flatMap(({ pasteId }) => (pasteId === undefined ? [] : [pasteId])),
 	);
@@ -101,5 +110,6 @@ export function presentUserMessage(
 			.filter((file) => !canPreviewAttachment(file))
 			.map(({ path, fileName }) => ({ fileName, path })),
 		...(imagesOnHost ? { imagesOnHost } : {}),
+		...(replyTo ? { replyTo } : {}),
 	};
 }

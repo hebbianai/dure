@@ -93,6 +93,7 @@ fn send_local_initial_agent_prompt(
         .map_err(HmuxInputFailure::from_client)?;
     let projected = send_fresh_agent_prompt(
         &mut surface,
+        dure_provider_adapter::NativeProviderLaunch::Managed,
         &provider_id,
         request.prompt,
         Duration::from_secs(10),

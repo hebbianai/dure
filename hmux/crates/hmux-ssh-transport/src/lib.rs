@@ -31,9 +31,9 @@
 //!
 //! ## Why russh
 //!
-//! ssh2 is a C library, built with vendored OpenSSL on the desktop, which is
-//! not something a phone build can carry; and it serializes every channel on
-//! one session-wide lock, so a blocking read starves every writer. russh is
+//! libssh2 is a C library that brings OpenSSL, which is not something a phone
+//! build can carry; and it serializes every channel on one session-wide lock,
+//! so a blocking read starves every writer. russh is
 //! not quite the pure-Rust library it is often called — it refuses to build
 //! without `ring` or `aws-lc-rs`, both of which compile native code — but it
 //! builds with an ordinary cross toolchain, which is what actually matters.
@@ -86,9 +86,12 @@ pub use catalog::{conversation, session_paste, session_resolution};
 pub use channel::{ChannelEvent, ExecChannelReader, ExecChannelWriter};
 pub use dialer::{SSH_HANDSHAKE, SshExecDialer, SshTransportHalves, end_connections};
 pub use error::{FailedJumpHost, ForwardRefusal, JumpHostFailure, SshTransportError};
-pub use exec::{SshExecOutput, execute_bounded_over_ssh, execute_bounded_with_input_over_ssh};
+pub use exec::{
+    ExecBudget, REMOTE_COMMAND, SshExecOutput, execute_bounded_over_ssh,
+    execute_bounded_with_input_over_ssh,
+};
 pub use forward::{ForwardDial, ForwardFailure, ForwardTarget, LocalForward};
-pub use host_key::{ObservedHostKey, observe_server_host_key};
+pub use host_key::{ObservedHostKey, observe_server_host_key, read_server_host_key};
 pub use inbound::ChannelCompletion;
 pub use listening::{ListeningPort, ListeningProcess, list_listening_ports_over_ssh};
 pub use managed_broker::{
@@ -98,17 +101,17 @@ pub use managed_broker::{
 pub use route::{
     AcceptedKeys, AcceptedKeysLock, ConnectCommand, Destination, HostKey, JumpHost, KnownHost,
     LearnedRoute, Located, NotLocated, OnFile, OpenSsh, OtherHostKey, Place, Presentation,
-    PrintedConfig, ProxyRoute, ProxyStream, RejectedKey, RejectedKeyReport, RouteChange,
-    RouteDigest, RouteProcess, SavedAlias, SavedHost, ShownKey, SshRoute, Untrusted,
-    UntrustedJumpHost, filed_in, forget_known_host_lookups, report_rejected_keys_to,
-    tell_learned_routes_to, trusted_fingerprints, trusted_keys, types_of,
+    PrintedConfig, ProxyRoute, RejectedKey, RejectedKeyReport, RouteChange, RouteDigest,
+    SavedAlias, SavedHost, ShownKey, SshRoute, Untrusted, UntrustedJumpHost, filed_in,
+    forget_known_host_lookups, report_rejected_keys_to, tell_learned_routes_to,
+    trusted_fingerprints, trusted_keys, types_of,
 };
 #[cfg(unix)]
 pub use route::{Joined, Joint, RouteFolders, Stopper, end_routes};
 pub use session::{
     AcceptedKey, DEFAULT_GATEWAY_COMMAND, GatewayLogin, HostKeyPolicy, SshAuthentication,
-    SshEndpoint, SshExecConfig, StillWanted, ask_for_known_types_first, host_key_algorithms_for,
-    host_key_type_rank, openssh_host_key_algorithms,
+    SshEndpoint, SshExecConfig, StillWanted, host_key_algorithms, host_key_algorithms_for,
+    host_key_type_rank, key_type_of, openssh_host_key_algorithms,
 };
 pub use standalone_create::{RetainedRemoteStandaloneCreation, create_standalone_durably_over_ssh};
 pub use transport::{SshFrameReader, SshFrameWriter, SshInterrupt};

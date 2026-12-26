@@ -9,6 +9,7 @@ const SENTENCES: Readonly<Record<string, string>> = {
 	// restart could start a new one in its place (#2821).
 	agent_runtime_provider_conversation_unavailable:
 		"agents.update.state.conversationUnknown",
+	cloud_runtime_unsupported: "agents.restart.cloud",
 };
 
 /** What a refused restart says in its row and pane: the app's sentence for

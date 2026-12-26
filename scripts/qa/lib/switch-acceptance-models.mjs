@@ -184,14 +184,16 @@ const CLAUDE_INBOX_TOOL = `mcp__dure-orchestration__${INBOX_READ_TOOL}`;
 /** The Claude tool call for `step`, or null when the request offers no such
  * tool. Claude Code offers MCP tools only once ToolSearch has loaded them. */
 export function claudeCall(step, tools, marks, conversation) {
-  if (step.inbox) {
-    const name = toolNamed(tools, INBOX_READ_TOOL);
-    if (name) return { name, input: inboxInput(step, marks) };
+  // The inbox tool, or `step.tool`, any other tool by its own name.
+  const wanted = step.inbox ? { name: CLAUDE_INBOX_TOOL, input: inboxInput(step, marks), kind: "load inbox tool" }
+    : step.tool && { ...step.tool, kind: `load ${step.tool.name}` };
+  if (wanted) {
+    const { name, input, kind } = wanted;
+    const offered = toolNamed(tools, step.inbox ? INBOX_READ_TOOL : name);
+    if (offered) return { name: offered, input };
     if (!toolNamed(tools, "ToolSearch")) return null;
     const loaded = conversation.at(-1)?.from === "tool" && conversation.at(-1).call?.name === "ToolSearch";
-    return loaded
-      ? { name: CLAUDE_INBOX_TOOL, input: inboxInput(step, marks) }
-      : { name: "ToolSearch", input: { query: `select:${CLAUDE_INBOX_TOOL}`, max_results: 1 }, kind: "load inbox tool" };
+    return loaded ? { name, input } : { name: "ToolSearch", input: { query: `select:${name}`, max_results: 1 }, kind };
   }
   return toolNamed(tools, "Bash") === "Bash"
     ? { name: "Bash", input: { command: step.shell.command, description: "QA job", run_in_background: step.shell.background } }
@@ -232,7 +234,7 @@ export function codexCall(step, tools, marks) {
 async function scriptedReply(agent, conversation, account, tools, callFor) {
   const { step, record } = agent.decide(conversation, account);
   const { kind, ...call } = step.say === undefined ? callFor(step, tools, agent.marks, conversation) ?? {} : {};
-  const missing = step.say === undefined && !call.name ? (step.inbox ? INBOX_READ_TOOL : "a shell tool") : null;
+  const missing = step.say === undefined && !call.name ? (step.inbox ? INBOX_READ_TOOL : step.tool?.name ?? "a shell tool") : null;
   if (record) {
     agent.settle(record, missing ? { kind: `no ${missing}`, offered: tools.map((tool) => tool.name ?? tool.type) } : kind ? { kind } : {});
   }

@@ -764,6 +764,94 @@ describe("TranscriptContents", () => {
 		expect(view.getAllByText(words)).toHaveLength(1);
 	});
 
+	it("draws a message Dure queued again once, and the turn that was cut as one quiet line", () => {
+		const question = "What is the capital of France?";
+		const value = page();
+		const at = (
+			sequence: number,
+			clientMessageId: string | null,
+			body: AgentTimelinePageV1["rows"][number]["item"]["body"],
+		) => ({
+			cursor: { epoch: "timeline-1", sequence },
+			item: {
+				itemId: `item-${sequence}`,
+				turnId: null,
+				clientMessageId,
+				providerMessageId: null,
+				body,
+				createdAtMs: sequence,
+			},
+		});
+		value.rows = [
+			at(1, "m1", { type: "lifecycle", state: "turn_started", detail: null }),
+			at(2, "m1", { type: "message", role: "user", markdown: question }),
+			at(3, null, {
+				type: "lifecycle",
+				state: "session_exited",
+				detail: '{"code":null,"signal":"SIGKILL"}',
+			}),
+			at(4, "m1", {
+				type: "lifecycle",
+				state: "turn_failed",
+				detail: "runtime_replaced",
+			}),
+			at(5, "m1-queued", { type: "queued_input", state: "dispatched" }),
+			at(6, "m1-queued", { type: "lifecycle", state: "turn_started", detail: null }),
+			at(7, "m1-queued", { type: "message", role: "user", markdown: question }),
+			at(8, null, { type: "message", role: "assistant", markdown: "Paris." }),
+			at(9, "m1-queued", { type: "lifecycle", state: "turn_completed", detail: null }),
+		];
+		value.finalCursor = { epoch: "timeline-1", sequence: 9 };
+		const view = render(
+			<TranscriptContents page={value} loadingOlder={false} onLoadOlder={async () => {}} />,
+		);
+
+		expect(view.getAllByText(question)).toHaveLength(1);
+		expect(view.getByText(t("agents.chat.messageQueuedAgain"))).toBeTruthy();
+		expect(view.container.querySelector(".text-destructive")).toBeNull();
+		expect(view.queryByText(t("agents.chat.turnFailure.runtimeReplaced"))).toBeNull();
+		expect(view.queryByText(t("agents.chat.lifecycle.turn_interrupted"))).toBeNull();
+	});
+
+	it("shows no empty hint over a first message that waits", () => {
+		const value = page();
+		value.rows = [
+			{
+				cursor: { epoch: "timeline-1", sequence: 1 },
+				item: {
+					itemId: "queued",
+					turnId: null,
+					clientMessageId: "m1",
+					providerMessageId: null,
+					body: { type: "queued_input", state: "queued" },
+					createdAtMs: 1,
+				},
+			},
+		];
+		const waiting = (inputs: NonNullable<AgentTimelinePageV1["queuedInputs"]>["inputs"]) => (
+			<TranscriptContents
+				page={{
+					...value,
+					queuedInputs: {
+						interactionSessionId: "interaction-1",
+						inputs,
+						nextAfter: null,
+					},
+				}}
+				loadingOlder={false}
+				onLoadOlder={async () => {}}
+			/>
+		);
+		const view = render(
+			waiting([{ clientMessageId: "m1", sequence: 1, preview: "Hello" }]),
+		);
+		expect(view.queryByText(t("agents.chat.empty"))).toBeNull();
+
+		// Taken back out of the queue, it leaves an empty conversation again.
+		view.rerender(waiting([]));
+		expect(view.getByText(t("agents.chat.empty"))).toBeTruthy();
+	});
+
 	it("keeps a running turn's rows together when its start is above the page", () => {
 		const source = page();
 		const row = (
@@ -1576,5 +1664,45 @@ describe("TranscriptContents", () => {
 			view?.unmount();
 			vi.useRealTimers();
 		}
+	});
+
+	it("shows the quoted target inside the user bubble for a Work reply", () => {
+		const source = page();
+		source.rows = [
+			{
+				cursor: { epoch: "timeline-1", sequence: 1 },
+				item: {
+					itemId: "work-reply",
+					turnId: "turn-1",
+					clientMessageId: "team-mention-reply",
+					providerMessageId: null,
+					body: {
+						type: "message",
+						role: "user",
+						markdown:
+							"The user wrote to you in a direct conversation of the user's personal workspace (message 13). " +
+							"The person is waiting for your answer. Your final response returns to this conversation automatically " +
+							"unless you already wrote to the person after their latest message. You can write directly with " +
+							"`dure notify -- <text>`. If you do after their latest message, send your final answer with it too. " +
+							"An answer kept in this conversation is there for the person to read, even when no app or phone could be " +
+							"notified: the command's receipt says both, and a kept answer is never sent again. If the answer takes " +
+							"longer than about a minute, first say in one line what you are going to check. It approves nothing.\n\n" +
+							'In reply to your "The release can go out tomorrow":\n> Looks good.\n',
+					},
+					createdAtMs: 1,
+				},
+			},
+		];
+		const view = render(
+			<TranscriptContents
+				page={source}
+				loadingOlder={false}
+				onLoadOlder={async () => {}}
+			/>,
+		);
+		const bubble = view.getByText("Looks good.").closest("article") as HTMLElement;
+		const quote = bubble.querySelector("[data-work-reply-quote]") as HTMLElement;
+		expect(quote).not.toBeNull();
+		expect(quote.textContent).toBe("The release can go out tomorrow");
 	});
 });

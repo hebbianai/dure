@@ -1,6 +1,9 @@
+import { quickDispatchFailureMessage } from "@/lib/agents/quickDispatch/quickDispatchFailure";
 import { t } from "@/lib/i18n";
+import { useWorkNewStore } from "@/lib/work/workNewStore";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
+import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
 import { readNewAgentAttempt } from "./newAgentAttempt";
 import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
 import {
@@ -18,6 +21,7 @@ const fixture = vi.hoisted(() => ({
 	credential: vi.fn(),
 	open: vi.fn(),
 	listAgent: vi.fn(async () => true),
+	rename: vi.fn(async () => "edited"),
 	projects: [] as { id: string; path: string }[],
 }));
 vi.mock("@/store", () => ({
@@ -38,6 +42,9 @@ vi.mock("@/lib/team/direct/appDirectConversations", () => ({
 }));
 vi.mock("@/lib/agents/agentRuntimeCredentialSwitch", () => ({
 	resolveAgentRuntimeCredentialPreparation: () => fixture.credential,
+}));
+vi.mock("@/lib/ipc/dureAgentManager", () => ({
+	setAgentName: fixture.rename,
 }));
 vi.mock("@/lib/ipc/dureAgentStart", () => ({
 	createAgentStartClient: () => ({
@@ -117,6 +124,139 @@ beforeEach(() => {
 	fixture.request.mockResolvedValue(response());
 });
 
+describe("New's account preview", () => {
+	const work = { kind: "credential_reference", reference_id: "work", credential_generation: "work-1" };
+	const home = { ...work, reference_id: "home", credential_generation: "home-2" };
+	const limit = { reason: "limit", limit: { window: "weekly", scope: "Fable", resetsAtMs: 2_000_000_000_000 } };
+	function planned(sent: StartNewAgentRequest, executionProfile: typeof work | { kind: "provider_default" }, accountNotice?: unknown) {
+		const call = response({ plan: {
+			...response().result.receipt.plan,
+			request: { agentName: "review-3", providerId: sent.provider, idempotencyKey: sent.requestId, executionProfile, worktree: sent.cloud },
+			...(sent.cloud ? { launch: { interactionProfile: "structured_protocol" } } : {}),
+		} });
+		return { ...call, result: { ...call.result, accountNotice } };
+	}
+
+	it("names the provider default when it moves and when it is picked", async () => {
+		const own = { kind: "provider_default" } as const;
+		const sent = request({ accountChoice: "app_selected" });
+		fixture.request.mockResolvedValueOnce(planned(sent, home, limit)).mockResolvedValueOnce(planned(sent, home));
+		expect((await startNewAgent(sent)).accountNotice).toMatchObject({ selected: null, chosen: "home" });
+		const fixed = request({ accountChoice: "fixed" });
+		fixture.request.mockResolvedValueOnce(planned(fixed, own, { ...limit, alternative: "home" }))
+			.mockResolvedValueOnce(planned(fixed, own));
+		expect((await startNewAgent(fixed)).accountNotice).toMatchObject({
+			selected: null, chosen: null, suggestion: { from: null, id: "home" },
+		});
+	});
+
+	it("never applies a different login to a named cloud destination", async () => {
+		const sent = request({ accountChoice: "app_selected", accountId: "work",
+			cloud: { kind: "cloud", environmentId: "asenvcfg_qa" } });
+		fixture.credential.mockResolvedValue(work);
+		fixture.request.mockResolvedValueOnce(planned(sent, home, limit));
+		await expect(startNewAgent(sent)).rejects.toMatchObject({ code: "agent_run_receipt_invalid" });
+		expect(fixture.request).toHaveBeenCalledOnce();
+	});
+
+	it("restores the default on a cloud replay and refuses a fresh move to it", async () => {
+		const sent = request({ accountChoice: "app_selected", accountId: "work", cloud: { kind: "cloud" } });
+		const own = { kind: "provider_default" } as const;
+		fixture.credential.mockResolvedValue(work);
+		fixture.request.mockResolvedValueOnce(planned(sent, own, { reason: "planned" }))
+			.mockResolvedValueOnce(planned(sent, own));
+		expect((await startNewAgent(sent)).accountNotice).toMatchObject({ selected: "work", chosen: null });
+		expect(fixture.request.mock.calls[1]?.[1]).toMatchObject({ executionProfile: own, worktree: sent.cloud });
+		const fresh = { ...sent, requestId: crypto.randomUUID() };
+		fixture.request.mockResolvedValueOnce(planned(fresh, own, limit));
+		await expect(startNewAgent(fresh)).rejects.toMatchObject({ code: "agent_run_receipt_invalid" });
+	});
+
+	it("applies a verified cloud preview without choosing twice", async () => {
+		const sent = request({ accountChoice: "app_selected", provider: "claude",
+			folderPath: "/repo", cloud: { kind: "cloud" } });
+		fixture.request.mockResolvedValueOnce(planned(sent, home, limit)).mockResolvedValueOnce(planned(sent, home));
+		expect((await startNewAgent(sent)).accountNotice?.chosen).toBe("home");
+		expect(fixture.request.mock.calls[1]?.[1]).toMatchObject({ executionProfile: home, worktree: sent.cloud });
+		expect(fixture.request.mock.calls[1]?.[1]).not.toHaveProperty("accountChoice");
+	});
+
+	it("shares the name preview, applies its exact login and recovers the notice after a lost answer", async () => {
+		const sent = request({ accountId: "work", accountChoice: "app_selected", name: "review", reportsTo: "lead" });
+		fixture.credential.mockResolvedValue(work);
+		fixture.request.mockResolvedValueOnce(planned(sent, home, limit))
+			.mockRejectedValueOnce(new Error("Lost reply"));
+		await expect(startNewAgent(sent)).rejects.toThrow("Lost reply");
+		const [preview, apply] = fixture.request.mock.calls;
+		expect(preview?.[1]).toMatchObject({ accountChoice: "app_selected", prepareOnly: true, executionProfile: work });
+		expect(apply?.[1]).toMatchObject({ executionProfile: home, idempotencyKey: sent.requestId });
+		expect(apply?.[1]).not.toHaveProperty("accountChoice");
+		expect(apply?.[1]).not.toHaveProperty("prepareOnly");
+		expect(fixture.rename).toHaveBeenCalledOnce();
+		expect(readNewAgentAttempt()?.prepared.body.executionProfile).toEqual(home);
+		fixture.status.mockResolvedValueOnce(planned(sent, home));
+		await expect(startNewAgent({ ...sent, checkOnly: true })).resolves.toMatchObject({
+			accountNotice: { selected: "work", chosen: "home", notice: limit },
+		});
+		expect(fixture.request).toHaveBeenCalledTimes(2);
+	});
+
+	it("keeps a picker choice and names the login with room", async () => {
+		const sent = request({ accountId: "work", accountChoice: "fixed" });
+		fixture.credential.mockResolvedValue(work);
+		fixture.request.mockResolvedValueOnce(planned(sent, work, { ...limit, alternative: "home" }))
+			.mockResolvedValueOnce(planned(sent, work));
+		await expect(startNewAgent(sent)).resolves.toMatchObject({
+			accountNotice: { selected: "work", chosen: "work", suggestion: { from: "work", id: "home", name: "home" } },
+		});
+		expect(fixture.request.mock.calls[0]?.[1].accountChoice).toBe("fixed");
+		expect(fixture.request.mock.calls[1]?.[1].executionProfile).toEqual(work);
+	});
+
+	it.each([
+		["fixed", limit], ["app_selected", undefined], ["app_selected", { reason: "limit" }],
+	] as const)("never applies a contradictory or unexplained %s change", async (accountChoice, notice) => {
+		const sent = request({ accountId: "work", accountChoice });
+		fixture.credential.mockResolvedValue(work);
+		fixture.request.mockResolvedValueOnce(planned(sent, home, notice));
+		await expect(startNewAgent(sent)).rejects.toMatchObject({ code: "agent_run_receipt_invalid" });
+		expect(fixture.request).toHaveBeenCalledOnce();
+		expect(fixture.open).not.toHaveBeenCalled();
+	});
+
+	it("sends the original login to an older backend only after a definite capability refusal", async () => {
+		const sent = request({ accountId: "work", accountChoice: "app_selected" });
+		fixture.credential.mockResolvedValue(work);
+		fixture.request.mockRejectedValueOnce(new DureBackendRequestError(
+			"backend_transport_capability_missing", "Unsupported", { kind: "transport" },
+			{ capability: "agent_spawn.account_choice.v1" },
+		)).mockResolvedValueOnce(planned(sent, work));
+		await expect(startNewAgent(sent)).resolves.toMatchObject({ agentId: "agent-1" });
+		expect(fixture.request.mock.calls[1]?.[1].executionProfile).toEqual(work);
+		expect(fixture.request.mock.calls[1]?.[1]).not.toHaveProperty("accountChoice");
+	});
+
+	it("retains the provider default on a peer supporting only registered previews", async () => {
+		const sent = request({ accountChoice: "app_selected" });
+		const own = { kind: "provider_default" } as const;
+		fixture.request.mockRejectedValueOnce(new DureBackendRequestError(
+			"backend_transport_capability_missing", "Unsupported", { kind: "transport" },
+			{ capability: "agent_spawn.account_choice.v2" },
+		)).mockResolvedValueOnce(planned(sent, own));
+		await expect(startNewAgent(sent)).resolves.toMatchObject({ agentId: "agent-1" });
+		expect(fixture.request.mock.calls[1]?.[1].executionProfile).toEqual(own);
+		expect(fixture.request.mock.calls[1]?.[1]).not.toHaveProperty("accountChoice");
+	});
+
+	it("never applies after losing the account preview", async () => {
+		fixture.credential.mockResolvedValue(work);
+		fixture.request.mockRejectedValueOnce(new Error("Lost preview"));
+		await expect(startNewAgent(request({ accountId: "work", accountChoice: "app_selected" }))).rejects.toThrow("Lost preview");
+		expect(fixture.request).toHaveBeenCalledOnce();
+		expect(readNewAgentAttempt()?.prepared.body.executionProfile).toEqual(work);
+	});
+});
+
 describe("New's shared start adapter", () => {
 	it("refuses a remote project on the shipped build before a backend call", async () => {
 		const sent = request({
@@ -157,7 +297,7 @@ describe("New's shared start adapter", () => {
 			const sent = request({ cloud, provider, folderPath: "/repo", accountId: "codex-personal" });
 			const result = await startNewAgent(sent);
 			expect(result.place).toBe(
-				t("work.cloud.runsOn", { name: provider === "claude" ? "Claude Cloud" : "Codex Cloud" }),
+				provider === "claude" ? "Claude Cloud" : "Codex Cloud",
 			);
 			expect(fixture.request).toHaveBeenCalledExactlyOnceWith(
 				"agent_spawn.start",
@@ -268,6 +408,32 @@ describe("New's shared start adapter", () => {
 		});
 		expect(body).not.toHaveProperty("worktree");
 	});
+	it("records a typed name as the person's before an agent that reports to another starts", async () => {
+		const named = { name: " Phone messages ", reportsTo: "lead-1" };
+		await startNewAgent(request(named));
+		expect(fixture.rename.mock.calls).toEqual([
+			[
+				route.profileId,
+				{ agentId: "agent-1", name: "Phone messages", initial: true },
+			],
+		]);
+		const [plan, start] = fixture.request.mock.calls;
+		expect(plan?.[1]).toEqual({ ...start?.[1], prepareOnly: true });
+		expect(fixture.rename.mock.invocationCallOrder[0]).toBeLessThan(
+			fixture.request.mock.invocationCallOrder[1] ?? 0,
+		);
+
+		// A backend that can't record it starts the agent all the same.
+		fixture.rename.mockRejectedValueOnce(new Error("Backend too old"));
+		await startNewAgent(request(named));
+		fixture.request.mockRejectedValueOnce(new Error("Plan refused"));
+		await startNewAgent(request(named));
+		expect(fixture.rename).toHaveBeenCalledTimes(2);
+
+		for (const other of [{ name: "Phone messages" }, { reportsTo: "lead-1" }])
+			await startNewAgent(request(other));
+		expect(fixture.rename).toHaveBeenCalledTimes(2);
+	});
 	it("retains a valid non-success receipt and its stage evidence for the same retry", async () => {
 		fixture.request.mockResolvedValueOnce(
 			response({
@@ -318,12 +484,44 @@ describe("New's shared start adapter", () => {
 					.mockResolvedValueOnce(response({ state: "inspect_before_retry" }))
 					.mockResolvedValueOnce(response());
 				const started = startNewAgent(request());
-				await vi.advanceTimersByTimeAsync(4_800);
+				await vi.advanceTimersByTimeAsync(1_400);
+				expect(useWorkNewStore.getState().folderWaits).toBe(true);
+				await vi.advanceTimersByTimeAsync(3_400);
+				expect(useWorkNewStore.getState().folderWaits).toBe(false);
 				expect(fixture.open).not.toHaveBeenCalled();
 				await vi.advanceTimersByTimeAsync(1_600);
 				await expect(started).resolves.toMatchObject({ agentId: "agent-1" });
 				expect(fixture.request).toHaveBeenCalledTimes(1);
 			} finally {
+				vi.useRealTimers();
+			}
+		});
+
+		it.each([
+			["waits for the answer about a server's folder, which is given here", true],
+			["says where to answer when the server is too old for that", false],
+		])("%s", async (_, waits) => {
+			vi.useFakeTimers();
+			const profiles = [{ id: "box-1", ...(waits && { takesFolderAnswers: true }) }] as never;
+			useBackendCompatibilityStore.setState({ profiles });
+			try {
+				fixture.route.mockResolvedValueOnce(
+					testDureBackendRouteAuthority("backend-1", "generation-1", "box-1"),
+				);
+				fixture.request.mockResolvedValueOnce(response(waiting));
+				fixture.status.mockResolvedValue(response());
+				const started = startNewAgent(request({ hostId: "box-1" }));
+				const ended = waits
+					? expect(started).resolves.toMatchObject({ agentId: "agent-1" })
+					: expect(
+							started.catch((cause: unknown) => quickDispatchFailureMessage(cause, "box-1")),
+						).resolves.toBe(t("agents.startFailure.folderWaiting"));
+				await vi.advanceTimersByTimeAsync(1_400);
+				expect(useWorkNewStore.getState().folderWaits).toBe(waits);
+				await vi.advanceTimersByTimeAsync(1_600);
+				await ended;
+			} finally {
+				useBackendCompatibilityStore.setState({ profiles: [] });
 				vi.useRealTimers();
 			}
 		});
@@ -340,6 +538,7 @@ describe("New's shared start adapter", () => {
 				);
 				await vi.advanceTimersByTimeAsync(1_600);
 				await ended;
+				expect(useWorkNewStore.getState().folderWaits).toBe(false);
 			} finally {
 				vi.useRealTimers();
 			}

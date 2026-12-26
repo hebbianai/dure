@@ -47,7 +47,8 @@ vi.mock("@/components/ssh/SshHostDialogs", () => ({
 	AddRemoteProjectDialog: () => null,
 }));
 vi.mock("./useNewAgentName", () => ({
-	useNewAgentName: () => "suggested-name",
+	useNewAgentName: (_note: string, _hostId: string | null, edited: string | null) =>
+		edited ?? "Look at the cache",
 }));
 vi.mock("./WorkNewRunLine", () => ({
 	WorkNewRunLine: ({
@@ -148,6 +149,18 @@ describe("New's shared conversation box", () => {
 		});
 		await vi.waitFor(() => expect(screen.queryByTestId("failure")).toBeNull());
 	});
+	it("says the agent is named after the task until somebody gives it another name", () => {
+		render(<WorkNewComposer launch={vi.fn(async () => result)} />);
+		write("Look at the cache");
+		fireEvent.click(screen.getByRole("button", { name: t("work.new.namedAfterTask") }));
+		const nameBox = () => screen.getByRole<HTMLInputElement>("textbox", { name: t("work.new.name") });
+		expect(nameBox().value).toBe("Look at the cache");
+		fireEvent.keyDown(nameBox(), { key: "Enter" });
+		fireEvent.click(screen.getByRole("button", { name: t("work.new.namedAfterTask") }));
+		fireEvent.change(nameBox(), { target: { value: "Phone messages" } });
+		fireEvent.keyDown(nameBox(), { key: "Enter" });
+		expect(screen.getByRole("button", { name: t("work.new.named", { name: "Phone messages" }) })).toBeTruthy();
+	});
 	it("explains Claude’s checkout and sends only the cloud destination", async () => {
 		const choices = useWorkNewStore.getState().choices!;
 		useWorkNewStore.setState({
@@ -229,6 +242,17 @@ describe("New's shared conversation box", () => {
 			screen.getByRole("button", { name: t("work.new.noProject") }),
 		).toBeTruthy();
 	});
+	it("warns before sending a registered pick even if the backend cannot suggest another", () => {
+		fixture.limited = true;
+		useWorkNewStore.getState().change({ accountId: "work" });
+		const launch = vi.fn<StartNewAgent>(() => new Promise(() => {}));
+		render(<WorkNewComposer launch={launch} />);
+		write("Keep my account");
+		expect(screen.getByText(t("work.new.limit"))).toBeTruthy();
+		fireEvent.keyDown(box(), { key: "Enter" });
+		expect(launch.mock.calls[0]?.[0]).toMatchObject({ accountId: "work", accountChoice: "fixed" });
+	});
+
 	it.each(["limited", "offline"] as const)(
 		"keeps the draft and sends nothing when %s",
 		(reason) => {
@@ -269,6 +293,14 @@ describe("New's shared conversation box", () => {
 		);
 		expect(fixture.opened).not.toHaveBeenCalled();
 		expect(launch.mock.calls[0]?.[0].name).toBeNull();
+	});
+	it("says why nothing has started while the folder question waits (#3460)", () => {
+		render(<WorkNewComposer launch={vi.fn<StartNewAgent>()} />);
+		expect(screen.queryByText(t("work.new.folderWaits"))).toBeNull();
+		act(() => useWorkNewStore.setState({ folderWaits: true }));
+		expect(screen.getByRole("status").textContent).toBe(t("work.new.folderWaits"));
+		act(() => useWorkNewStore.setState({ folderWaits: false }));
+		expect(screen.queryByText(t("work.new.folderWaits"))).toBeNull();
 	});
 	it("does not send Shift+Enter or either form of IME confirmation", () => {
 		const launch = vi.fn<StartNewAgent>();

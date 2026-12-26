@@ -5,7 +5,7 @@ import { presentProviderExit } from "@/lib/agents/chat/providerExitPresentation"
 import { t } from "@/lib/i18n";
 
 const EXIT = { itemId: "lifecycle-2", reason: "exit 143" };
-const ENDED = { message: t("agents.chat.providerExited"), detail: "exit 143" };
+const ENDED = { message: t("sessions.recovery.ended"), detail: "exit 143" };
 const resume = t("agents.chat.resumeSession");
 const resuming = t("agents.chat.resumingSession");
 
@@ -65,6 +65,26 @@ describe("presentProviderExit", () => {
 			},
 		],
 		[
+			"a Resume refused for a check of the account's folder, without its code",
+			{
+				exitItemId: "lifecycle-2",
+				state: "failed",
+				refusal: {
+					code: "agent_conversation_runtime_unavailable",
+					message: "The account can't be used. Fix it, then try again.",
+					loginFailure: "managed_provider_credential_unavailable",
+					check: "credential_file_untrusted",
+				},
+			},
+			resume,
+			false,
+			{
+				message: t("agents.chat.resumeFailed", {
+					reason: "The account can't be used. Fix it, then try again.",
+				}),
+			},
+		],
+		[
 			"a Resume refused with a bare code",
 			{
 				exitItemId: "lifecycle-2",
@@ -103,7 +123,14 @@ describe("presentProviderExit", () => {
 		expect(
 			presentProviderExit({ itemId: "lifecycle-2", reason: null }, undefined)
 				.ended,
-		).toEqual({ message: t("agents.chat.providerExited") });
+		).toEqual({ message: t("sessions.recovery.ended") });
+	});
+
+	it("says the draft waits for a Resume once the backend refused a message", () => {
+		expect(presentProviderExit(EXIT, undefined, true).ended).toEqual({
+			message: t("agents.chat.providerExited"),
+			detail: "exit 143",
+		});
 	});
 
 	it("holds Resume until the backend starts the session again", () => {
@@ -112,14 +139,14 @@ describe("presentProviderExit", () => {
 			reason: "runtime_start_failed",
 			heldUntilMs: 2_000,
 		};
-		const held = presentProviderExit(exit, undefined, 1_999);
+		const held = presentProviderExit(exit, undefined, false, 1_999);
 		expect(held.ended).toEqual({
-			message: t("agents.chat.providerExited"),
+			message: t("sessions.recovery.ended"),
 			detail: sessionExitDetail("runtime_start_failed", 2_000),
 		});
 		expect(held.heldUntilMs).toBe(2_000);
 		expect(
-			presentProviderExit(exit, undefined, 2_000).heldUntilMs,
+			presentProviderExit(exit, undefined, false, 2_000).heldUntilMs,
 		).toBeUndefined();
 	});
 });

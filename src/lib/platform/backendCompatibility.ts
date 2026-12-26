@@ -44,6 +44,7 @@ export const BACKEND_FEATURES = {
   sshHostKeyAsks: "ssh.host-key-asks-v1",
   /** The person's answers to whether a provider may trust a folder (#3460). */
   folderTrustAnswers: "folder-trust.answers-v1",
+  serverFolderTrustAnswers: "folder-trust.server-answers-v1",
   remoteGitCheckoutHelper: "git.remote-checkout-helper-v1",
 } as const;
 

@@ -5,7 +5,7 @@ use crate::agent_conversation::{
 use crate::agent_conversation_api::{AgentConversationApi, AgentConversationRuntimeRegistry};
 use crate::limit_stop::{LimitRecovery, LimitStop, limit_stop};
 use crate::structured_provider_runtime::{
-    StructuredProviderOpenRequestV1, StructuredProviderRuntime,
+    SourceDriver, StructuredProviderOpenRequestV1, StructuredProviderRuntime,
     StructuredProviderRuntimeErrorKindV1, StructuredProviderRuntimeErrorV1,
     StructuredProviderRuntimeFuture,
 };
@@ -57,10 +57,13 @@ struct RecoveryRuntime {
     commands: Arc<RecoveryCommands>,
     stops: AtomicUsize,
     opens: AtomicUsize,
+    attaches: AtomicUsize,
     /// Every target start fails with a retryable runtime error.
     fail: bool,
     /// Accounts whose target start is refused, with the refusal.
     refusals: StdMutex<Vec<(String, StructuredProviderRuntimeErrorV1)>>,
+    /// Accounts whose switch keeps the source, with the stop's refusal.
+    kept: StdMutex<Vec<(String, StructuredProviderRuntimeErrorV1)>>,
     /// Every pick of model and effort the live runtime took from its next
     /// turn, as a Codex Chat takes one (#2718).
     taken: StdMutex<Vec<crate::provider_turn_settings::ProviderTurnSettings>>,
@@ -78,6 +81,19 @@ impl RecoveryRuntime {
 }
 
 impl StructuredProviderRuntime for RecoveryRuntime {
+    fn cloud_preflight(&self) -> StructuredProviderRuntimeFuture<'_, ()> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn confirm_login<'a>(
+        &'a self,
+        _: &'a ProviderIdV1,
+        login: &'a AgentExecutionProfileV1,
+        _: std::time::Duration,
+    ) -> StructuredProviderRuntimeFuture<'a, bool> {
+        Box::pin(async move { Ok(login.reference_id() != Some("unconfirmed")) })
+    }
+
     fn open(
         &self,
         _: StructuredProviderOpenRequestV1,
@@ -89,6 +105,7 @@ impl StructuredProviderRuntime for RecoveryRuntime {
         _: &'a AgentRuntimeSelectionV1,
         binding: &'a AgentInteractionBindingV1,
     ) -> StructuredProviderRuntimeFuture<'a, AgentInteractionBindingV1> {
+        self.attaches.fetch_add(1, Ordering::SeqCst);
         Box::pin(async move { Ok(binding.clone()) })
     }
     fn open_replacement<'a>(
@@ -147,6 +164,19 @@ impl StructuredProviderRuntime for RecoveryRuntime {
         transition: &'a AgentRuntimeTransitionRecordV1,
     ) -> StructuredProviderRuntimeFuture<'a, ()> {
         self.stops.fetch_add(1, Ordering::SeqCst);
+        let kept = self
+            .kept
+            .lock()
+            .unwrap()
+            .iter()
+            .find_map(|(account, kept)| {
+                (transition.intent.target_execution_profile.reference_id()
+                    == Some(account.as_str()))
+                .then(|| kept.clone())
+            });
+        if let Some(kept) = kept {
+            return Box::pin(async move { Err(kept) });
+        }
         if let AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding } =
             &transition.intent.source_authority
         {
@@ -167,6 +197,17 @@ impl StructuredProviderRuntime for RecoveryRuntime {
         _: &'a AgentInteractionBindingV1,
     ) -> crate::structured_provider_runtime::StructuredStopFuture<'a> {
         Box::pin(async { Ok(crate::structured_provider_runtime::StructuredStop::fixture()) })
+    }
+    fn source_driver<'a>(
+        &'a self,
+        binding: &'a AgentInteractionBindingV1,
+    ) -> StructuredProviderRuntimeFuture<'a, SourceDriver> {
+        Box::pin(async move {
+            Ok(match self.registry.resolve(binding) {
+                Ok(_) => SourceDriver::Running,
+                Err(_) => SourceDriver::Ended,
+            })
+        })
     }
     fn takes_turn_settings<'a>(
         &'a self,
@@ -335,8 +376,10 @@ async fn recovery_pool_fixture_on(
         commands: Arc::new(RecoveryCommands::default()),
         stops: AtomicUsize::new(0),
         opens: AtomicUsize::new(0),
+        attaches: AtomicUsize::new(0),
         fail,
         refusals: StdMutex::default(),
+        kept: StdMutex::default(),
         taken: StdMutex::default(),
     });
     for account in credential_unavailable {
@@ -356,6 +399,17 @@ async fn recovery_pool_fixture_on(
     state.structured_runtimes = Arc::new(runtimes);
     state.agent_conversation_runtimes = Arc::clone(&registry);
     state.agent_conversations = Arc::new(AgentConversationApi::new(service.clone(), registry));
+    fail_chat(&state, binding, reset_at_ms, failed_at_ms).await;
+    (root, Arc::new(state), runtime, agent_id)
+}
+
+async fn fail_chat(
+    state: &ServiceState,
+    binding: AgentInteractionBindingV1,
+    reset_at_ms: Option<i64>,
+    failed_at_ms: i64,
+) {
+    let service = AgentConversationService::new(Arc::clone(&state.store));
     let input = AgentStartTurnIntentV1 {
         schema_version: 1,
         interaction_session_id: binding.interaction_session_id.clone(),
@@ -414,7 +468,6 @@ async fn recovery_pool_fixture_on(
         })
         .await
         .unwrap();
-    (root, Arc::new(state), runtime, agent_id)
 }
 
 /// Waits for the recovery worker's first input to be accepted. The worker
@@ -454,6 +507,7 @@ async fn end_recovery_source(
         .unwrap();
     state
         .agent_conversations
+        .service()
         .commit_provider_event(&dure_app::AgentProviderEventCommitV1 {
             schema_version: 1,
             interaction_session_id: binding.interaction_session_id,
@@ -538,7 +592,7 @@ async fn an_ended_chat_rebinds_after_a_limit_without_starting_or_resending() {
         .await
         .unwrap();
     assert!(matches!(
-        agent_runtime_transition_apply::drive_locked(&reopened, transition.clone())
+        agent_runtime_transition_apply::drive_locked(&reopened, transition.clone(), None)
             .await
             .unwrap(),
         agent_runtime_transition_apply::TransitionDriveOutcome::Deferred
@@ -575,6 +629,8 @@ async fn an_ended_chat_rebinds_after_a_limit_without_starting_or_resending() {
             .execution_profile,
         record.target().unwrap().execution_profile()
     );
+    // Recovery chose the account, and the person's start is the cause.
+    assert_eq!(last_start(&reopened, &agent_id).await.0, "request");
 }
 
 #[tokio::test]
@@ -740,6 +796,8 @@ async fn queued_work_still_starts_an_ended_chat_on_the_recovered_account() {
             .unwrap();
     }
     assert_eq!(runtime.opens.load(Ordering::SeqCst), 1);
+    // The message let it start, and recovery started it, on another account.
+    assert_eq!(last_start(&state, &agent_id).await.0, "account_recovery");
     let inputs = runtime.commands.inputs.lock().unwrap();
     assert_eq!(inputs.len(), 1);
     assert_eq!(inputs[0].input, message.input);
@@ -783,6 +841,7 @@ async fn account_recovery_worker_starts_without_any_mounted_client() {
             .revision,
         2
     );
+    assert_eq!(last_start(&state, &agent_id).await.0, "account_recovery");
 }
 
 #[tokio::test]
@@ -804,6 +863,7 @@ async fn reopened_backend_resumes_after_committed_switch_without_launching_again
             target_interaction_profile: AgentInteractionProfileV1::StructuredProtocol,
             expected_source_revision: Some(record.source_selection_revision),
             expected_operation_id: None,
+            expected_journal_revision: None,
             source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
             only_if_ended: false,
             share_conversations: false,
@@ -891,6 +951,7 @@ async fn an_agent_on_another_account_is_past_the_limit_that_stopped_it() {
                 target_interaction_profile: AgentInteractionProfileV1::StructuredProtocol,
                 expected_source_revision: Some(1),
                 expected_operation_id: None,
+                expected_journal_revision: None,
                 source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
                 only_if_ended: false,
                 share_conversations: false,
@@ -1030,6 +1091,7 @@ async fn switch_to_first_account(
             target_interaction_profile: AgentInteractionProfileV1::StructuredProtocol,
             expected_source_revision: Some(1),
             expected_operation_id: None,
+            expected_journal_revision: None,
             source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
             only_if_ended: false,
             share_conversations: false,
@@ -1040,6 +1102,7 @@ async fn switch_to_first_account(
     )
     .await
     .unwrap();
+    assert_eq!(last_start(state, agent_id).await.0, "request");
     serde_json::to_value(&receipt).unwrap()
 }
 
@@ -2082,6 +2145,16 @@ struct SignedOutProfiles {
 }
 
 impl provider_credential_profile::ProviderCredentialProfileLaunchPreparer for SignedOutProfiles {
+    fn workspace_trusted(
+        &self,
+        provider_id: &ProviderIdV1,
+        directory: Option<&Path>,
+        workspace: &Path,
+    ) -> Result<bool, &'static str> {
+        self.delegate
+            .workspace_trusted(provider_id, directory, workspace)
+    }
+
     fn prepare(
         &self,
         provider_id: &ProviderIdV1,
@@ -2215,6 +2288,179 @@ async fn a_target_that_fails_to_start_moves_the_conversation_to_the_next_account
         .unwrap();
     assert_eq!(runtime.opens.load(Ordering::SeqCst), 2);
     assert_eq!(runtime.commands.inputs.lock().unwrap().len(), 1);
+}
+
+/// A stop that kept the source, read again before the attempt stopped (a
+/// crash between the journal's write and the attempt's stop), records why
+/// the source stayed, as its first pass does, and never starts a target
+/// (#2662). So does one whose target waited for the next start: the kept
+/// source left none to start. One kept for the login it switches to sets
+/// that account aside and takes the next, as its first pass does.
+#[tokio::test]
+async fn a_kept_source_read_again_records_why_it_was_kept() {
+    const SIGNED_OUT: &str = "codex_app_server_credential_unavailable";
+    for (deferred, reason, login, code) in [
+        (false, Some("agent_working"), None, "agent_working"),
+        (false, None, None, "agent_runtime_source_retained"),
+        (true, Some("agent_working"), None, "agent_working"),
+        (
+            false,
+            Some(SIGNED_OUT),
+            Some(dure_app::AgentRuntimeRetainedLoginV1::Target),
+            SIGNED_OUT,
+        ),
+    ] {
+        let (_root, state, runtime, agent_id) =
+            recovery_pool_fixture(&["work", "next"], &[], |_, _| false).await;
+        let record = state
+            .store
+            .prepare_agent_recovery(&agent_id, now_ms().unwrap(), None)
+            .await
+            .unwrap()
+            .unwrap();
+        // A journal at this attempt's own operation, left kept by its stop.
+        // Its target is not the one recovery would choose: the re-read reads
+        // only the journal's state, deferral and kept reason.
+        let (operation_id, idempotency_key) =
+            agent_runtime_transition_identity(&record.runtime_attempt_id()).unwrap();
+        let binding = state
+            .store
+            .agent_interaction_for_agent(&agent_id)
+            .await
+            .unwrap()
+            .unwrap();
+        let intent = AgentRuntimeTransitionIntentV1 {
+            schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
+            operation_id: operation_id.clone(),
+            idempotency_key,
+            source: state
+                .store
+                .agent_runtime_selection(&agent_id)
+                .await
+                .unwrap()
+                .unwrap(),
+            source_authority: AgentRuntimeBindingAuthorityV1::StructuredProtocol {
+                binding: binding.clone(),
+            },
+            source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
+            provider_conversation_ref: binding
+                .provider_conversation_ref
+                .as_deref()
+                .map(|id| dure_app::AgentProviderConversationPlanV1::resume(id).unwrap())
+                .unwrap_or_default(),
+            // A waiting journal keeps the Chat's runtime, as recovery's
+            // switch for the next start does.
+            target_interaction_profile: if deferred {
+                AgentInteractionProfileV1::StructuredProtocol
+            } else {
+                AgentInteractionProfileV1::NativeCli
+            },
+            target_execution_profile: binding.execution_profile.clone(),
+            target_launch_selection: None,
+            workspace_move: None,
+            requested_at_ms: now_ms().unwrap(),
+            pending_scheduled_prompts: None,
+            continues_turn_stopped_by: None,
+            target_provider_id: None,
+        };
+        let admitted = if deferred {
+            state
+                .store
+                .admit_deferred_agent_runtime_transition(&intent)
+                .await
+        } else {
+            state.store.admit_agent_runtime_transition(&intent).await
+        }
+        .unwrap();
+        state
+            .store
+            .advance_agent_runtime_transition(&AgentRuntimeTransitionAdvanceRequestV1 {
+                schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
+                operation_id,
+                expected_journal_revision: admitted.journal_revision,
+                advance: AgentRuntimeTransitionAdvanceV1::SourceRetained {
+                    reason: reason.map(str::to_owned),
+                    login,
+                },
+                advanced_at_ms: now_ms().unwrap(),
+            })
+            .await
+            .unwrap();
+
+        let advanced = crate::agent_recovery::advance(&state, &agent_id).await;
+        let record = recovery_record(&state, &agent_id).await;
+        if login.is_some() {
+            assert_eq!(
+                advanced,
+                Ok(crate::agent_recovery::AgentRecoveryHoldV1::Owned),
+                "{record:?}"
+            );
+            assert_eq!(reference_ids(&record.unusable_targets), ["work"]);
+            assert_eq!(selected_reference(&state, &agent_id).await, "next");
+            assert_eq!(runtime.opens.load(Ordering::SeqCst), 1);
+            continue;
+        }
+        assert_eq!(advanced, Err("agent_recovery_failed"));
+        assert_eq!(
+            record.stopped,
+            Some(AgentRecoveryStopV1::Failed { code: code.into() }),
+            "deferred {deferred}, {reason:?}"
+        );
+        assert_eq!(runtime.stops.load(Ordering::SeqCst), 0);
+        assert_eq!(runtime.opens.load(Ordering::SeqCst), 0);
+        assert!(runtime.commands.inputs.lock().unwrap().is_empty());
+    }
+}
+
+/// A switch kept because the account recovery chose can't be used where the
+/// Chat runs, as Codex's check of that login finds when the stop begins,
+/// sets that account aside and takes the next, as a target that failed to
+/// start does. Kept for the Chat's own login, it stops recovery with why and
+/// sets nothing aside, as before (#2662).
+#[tokio::test]
+async fn a_switch_kept_for_the_chosen_login_takes_the_next_account() {
+    for target_login in [true, false] {
+        let (_root, state, runtime, agent_id) =
+            recovery_pool_fixture(&["signed-out", "working"], &[], |_, _| false).await;
+        let kept = StructuredProviderRuntimeErrorV1::new(
+            StructuredProviderRuntimeErrorKindV1::CredentialUnavailable,
+            "codex_app_server_credential_unavailable",
+        )
+        .retaining_source();
+        runtime.kept.lock().unwrap().push((
+            "signed-out".into(),
+            if target_login {
+                kept.of_target_login()
+            } else {
+                kept
+            },
+        ));
+
+        let advanced = crate::agent_recovery::advance(&state, &agent_id).await;
+        let record = recovery_record(&state, &agent_id).await;
+        if target_login {
+            assert_eq!(
+                advanced,
+                Ok(crate::agent_recovery::AgentRecoveryHoldV1::Owned),
+                "{record:?}"
+            );
+            assert_eq!(reference_ids(&record.unusable_targets), ["signed-out"]);
+            assert_eq!(selected_reference(&state, &agent_id).await, "working");
+            assert_eq!(runtime.stops.load(Ordering::SeqCst), 2);
+            assert_eq!(runtime.opens.load(Ordering::SeqCst), 1);
+        } else {
+            assert_eq!(advanced, Err("agent_recovery_failed"));
+            assert!(record.unusable_targets.is_empty());
+            assert_eq!(
+                record.stopped,
+                Some(AgentRecoveryStopV1::Failed {
+                    code: "codex_app_server_credential_unavailable".into()
+                })
+            );
+            assert_eq!(runtime.stops.load(Ordering::SeqCst), 1);
+            assert_eq!(runtime.opens.load(Ordering::SeqCst), 0);
+        }
+    }
 }
 
 #[tokio::test]
@@ -2904,7 +3150,7 @@ async fn a_limited_turn_waits_for_its_reported_reset_without_sending() {
     // and its limit is a wait, not a limit nothing continues.
     assert_eq!(
         waits["result"],
-        json!({ "schemaVersion": 1, "waits": [wait], "signedOutSwitches": [], "held": [], "pinned": [], "kept": [], "limitsReached": [] })
+        json!({ "schemaVersion": 1, "waits": [wait], "limitNotices": false, "signedOutSwitches": [], "held": [], "pinned": [], "kept": [], "limitsReached": [] })
     );
     // A stopped wait leaves the list, and its Agent's read omits it.
     state
@@ -2950,6 +3196,58 @@ async fn a_limited_turn_waits_for_its_reported_reset_without_sending() {
         refused["error"]["details"]["disposition"], "retry_same",
         "{refused}"
     );
+}
+
+/// Ends the Chat's provider and checks that a backend start brings it back for
+/// its failed turn (#3248): with its exit recorded, nothing would resend it.
+async fn assert_backend_start_restores(
+    state: &Arc<ServiceState>,
+    runtime: &RecoveryRuntime,
+    agent_id: &AgentIdV1,
+) {
+    let binding = state
+        .store
+        .agent_interaction_for_agent(agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    runtime
+        .registry
+        .retire(&binding.interaction_session_id, &binding.runtime)
+        .unwrap();
+
+    let recovery = tokio::spawn(crate::agent_runtime_recovery::run(Arc::clone(state)));
+    eventually(async || runtime.attaches.load(Ordering::SeqCst) > 0)
+        .await
+        .expect("the backend start left the waiting Chat ended");
+    recovery.abort();
+}
+
+#[tokio::test]
+async fn a_backend_start_restores_an_ended_chat_whose_turn_waits_for_the_reset() {
+    let reset_at_ms = now_ms().unwrap() + 60 * 60 * 1000;
+    let (_root, state, runtime, agent_id) =
+        recovery_pool_fixture_with(&[], &[], |_, _| false, Some(reset_at_ms)).await;
+    crate::agent_recovery::advance(&state, &agent_id)
+        .await
+        .unwrap();
+
+    assert_backend_start_restores(&state, &runtime, &agent_id).await;
+}
+
+/// The last backend chose the other account and ended before the switch.
+#[tokio::test]
+async fn a_backend_start_restores_an_ended_chat_whose_turn_moves_to_another_account() {
+    let (_root, state, runtime, agent_id) = recovery_fixture(false).await;
+    let attempt = state
+        .store
+        .prepare_agent_recovery(&agent_id, now_ms().unwrap(), None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(attempt.target().is_some());
+
+    assert_backend_start_restores(&state, &runtime, &agent_id).await;
 }
 
 #[tokio::test]
@@ -3007,6 +3305,7 @@ async fn a_pick_taken_in_place_keeps_the_wait_and_the_runtime_that_took_it_goes_
             target_interaction_profile: AgentInteractionProfileV1::StructuredProtocol,
             expected_source_revision: Some(1),
             expected_operation_id: None,
+            expected_journal_revision: None,
             source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
             only_if_ended: false,
             share_conversations: false,
@@ -3536,4 +3835,705 @@ async fn a_pinned_agent_waits_on_its_own_account_instead_of_moving() {
     .await;
     assert_eq!(waits["result"]["pinned"], json!([]), "{waits}");
     assert_eq!(waits["result"]["kept"], json!([]), "{waits}");
+}
+
+#[tokio::test]
+async fn launch_account_uses_the_most_room_within_recovery_and_replays_the_plan() {
+    let accounts = [
+        "work",
+        "busy",
+        "home",
+        "unknown",
+        "company",
+        "expired",
+        "stale",
+        "unconfirmed",
+        "blocked",
+    ];
+    let now = now_ms().unwrap() / 1000;
+    let limit = json!({"window":"weekly", "resetsAtMs":(now+6000)*1000});
+    let (_root, state, _, _) = recovery_pool_fixture(&accounts, &[], |_, home| {
+        write_provider_login(home, "codex", Some("codex-company"), "business", "team");
+        // A populated local sessions folder prevents the shared launch link.
+        let sessions = home.join("accounts/codex-blocked/sessions");
+        fs::create_dir(&sessions).unwrap();
+        fs::write(sessions.join("retained"), b"local").unwrap();
+        let reading = |id: &str, short: f64, weekly: f64| {
+            let at = now - if id == "stale" { 1900 } else { 60 };
+            json!({"credentialId":id, "capturedAt":at, "attemptedAt":at, "error":null,
+                "rateLimits":[{"limitId":"codex", "usedPercent":short, "resetsAt":now+600,
+                    "usedPercentWeekly":weekly, "weeklyResetsAt":now+6000}]})
+        };
+        fs::write(home.join("codex-usage-snapshots.json"), json!({"schemaVersion":1, "snapshots":[
+            reading("work", 5.0, 100.0), reading("busy", 1.0, 80.0), reading("home", 40.0, 30.0),
+            reading("unconfirmed", 1.0, 1.0), reading("blocked", 1.0, 1.0), reading("company", 2.0, 2.0), reading("stale", 3.0, 3.0),
+            {"credentialId":"expired", "capturedAt":null, "attemptedAt":now-10,
+                "error":"codex_usage_not_signed_in", "rateLimits":[]}
+        ]}).to_string()).unwrap();
+        false
+    })
+    .await;
+    let _repository = super::child_result_delivery_tests::register_child_project(&state).await;
+    let policy = state
+        .store
+        .provider_recovery_policy(&ProviderIdV1::new("codex").unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    // The newer reading from home supersedes a full window on file.
+    let home = policy
+        .accounts
+        .iter()
+        .find(|account| account.profile.reference_id == "home")
+        .unwrap();
+    state
+        .store
+        .observe_provider_recovery_usage(&dure_app::ProviderRecoveryUsageV1 {
+            profile: home.profile.clone(),
+            used_percent: Some(100.0),
+            observed_at_ms: now_ms().unwrap() - 120_000,
+        })
+        .await
+        .unwrap();
+    let login = |id: &str| {
+        policy
+            .accounts
+            .iter()
+            .find(|account| account.profile.reference_id == id)
+            .unwrap()
+            .execution_profile()
+    };
+    let start = |key: &str, id: &str, choice: &str| {
+        let mut wire = orchestration_backend_request(&state, "start", "", Value::Null);
+        wire.operation = crate::agent_start::OPERATION.into();
+        wire.expected.required_capabilities = vec![
+            crate::agent_start::CAPABILITY.into(),
+            "agent_spawn.account_choice.v1".into(),
+        ];
+        wire.body = json!({"schemaVersion":1, "idempotencyKey":key, "note":"Describe the changes",
+                "providerId":"codex", "place":{"kind":"project", "projectId":"child-result-project"},
+                "worktree":{"kind":"project_root"}, "prepareOnly":true,
+                "executionProfile":login(id), "accountChoice":choice});
+        wire
+    };
+    let preview = async |key: &str, id: &str, choice: &str| {
+        let result = dispatch(&state, &start(key, id, choice)).await.unwrap();
+        (
+            result["receipt"]["plan"]["request"]["executionProfile"].clone(),
+            result["accountNotice"].clone(),
+        )
+    };
+    assert_eq!(
+        preview("fixed", "work", "fixed").await,
+        (
+            json!(login("work")),
+            json!({"reason":"limit", "limit":limit,"alternative":"home"})
+        )
+    );
+    // A retry of a prepared but unstarted Run still warns.
+    assert_eq!(
+        preview("fixed", "work", "fixed").await,
+        (
+            json!(login("work")),
+            json!({"reason":"limit", "limit":limit})
+        )
+    );
+    assert_eq!(
+        preview("room", "busy", "app_selected").await,
+        (json!(login("busy")), Value::Null)
+    );
+    assert_eq!(
+        preview("limited", "work", "app_selected").await,
+        (
+            json!(login("home")),
+            json!({"reason":"limit", "limit":limit})
+        )
+    );
+    let restrict = async |key: &str, revision, ids: &[&str]| {
+        state
+            .store
+            .put_provider_recovery_policy(
+                &ProviderRecoveryPolicyPutV1 {
+                    schema_version: 1,
+                    provider_id: policy.provider_id.clone(),
+                    expected_revision: revision,
+                    idempotency_key: key.into(),
+                    enabled: true,
+                    accounts: policy
+                        .accounts
+                        .iter()
+                        .filter(|account| ids.contains(&account.profile.reference_id.as_str()))
+                        .cloned()
+                        .collect(),
+                    continue_after_reset: false,
+                    groups: vec![],
+                },
+                now_ms().unwrap(),
+            )
+            .await
+            .unwrap()
+    };
+    // An eligible alternative must not bypass an existing refusal on work.
+    let sessions = state
+        .descriptor
+        .database_path
+        .parent()
+        .unwrap()
+        .join("accounts/codex-work/sessions");
+    fs::create_dir_all(&sessions).unwrap();
+    fs::write(sessions.join("own"), b"keep").unwrap();
+    let blocked = dispatch(&state, &start("blocked", "work", "app_selected"))
+        .await
+        .unwrap_err();
+    assert_eq!(blocked.code, "credential_overlay_wrong_type");
+    fs::remove_file(sessions.join("own")).unwrap();
+    // Home has more room, but was taken off the list.
+    let listed = restrict("reserve-home", policy.revision, &["work", "busy"]).await;
+    assert_eq!(
+        preview("reserved", "work", "app_selected").await,
+        (
+            json!(login("busy")),
+            json!({"reason":"limit", "limit":limit})
+        )
+    );
+    restrict("leave-work", listed.revision, &["work"]).await;
+    assert_eq!(
+        preview("no-room", "work", "app_selected").await,
+        (
+            json!(login("work")),
+            json!({"reason":"limit", "limit":limit})
+        )
+    );
+    assert_eq!(
+        preview("limited", "work", "app_selected").await,
+        (json!(login("home")), json!({"reason":"planned"}))
+    );
+}
+
+#[tokio::test]
+async fn limit_move_consumes_the_offer_and_only_reoffers_the_busy_agent() {
+    let now = now_ms().unwrap() / 1000;
+    let (_root, state, runtime, agent) =
+        recovery_pool_fixture(&["home", "reserved"], &[], |state, home| {
+            logins_signed_in(state, home);
+            let usage = |id: Option<&str>, used: f64| {
+                json!({
+                    "credentialId": id, "capturedAt": now-10, "attemptedAt": now-10, "error": null,
+                    "rateLimits": [{"limitId":"codex","usedPercent":used,"resetsAt":now+600}]
+                })
+            };
+            fs::write(
+                home.join("codex-usage-snapshots.json"),
+                json!({"schemaVersion":1,"snapshots":[
+                    usage(None,100.),usage(Some("home"),30.),usage(Some("reserved"),1.)
+                ]})
+                .to_string(),
+            )
+            .unwrap();
+            false
+        })
+        .await;
+    let provider_id = ProviderIdV1::new("codex").unwrap();
+    let policy = state
+        .store
+        .provider_recovery_policy(&provider_id)
+        .await
+        .unwrap()
+        .unwrap();
+    state
+        .store
+        .put_provider_recovery_policy(
+            &ProviderRecoveryPolicyPutV1 {
+                schema_version: 1,
+                provider_id: provider_id.clone(),
+                expected_revision: policy.revision,
+                idempotency_key: "reserve-one".into(),
+                enabled: true,
+                accounts: policy.accounts[..1].to_vec(),
+                continue_after_reset: false,
+                groups: vec![],
+            },
+            now_ms().unwrap(),
+        )
+        .await
+        .unwrap();
+    let busy = AgentIdV1::new("busy-agent").unwrap();
+    state
+        .store
+        .upsert_agent(&AgentRecordV1 {
+            agent_id: busy.clone(),
+            workspace_id: WorkspaceIdV1::new("workspace-1").unwrap(),
+            provider_id: provider_id.clone(),
+            display_name: "Busy".into(),
+            created_at_ms: 2,
+            updated_at_ms: 2,
+        })
+        .await
+        .unwrap();
+    let (_, binding) = initialize_structured_source_as(
+        &state,
+        busy.clone(),
+        provider_id,
+        Some("other"),
+        None,
+        AgentExecutionProfileV1::ProviderDefault,
+        "busy-conversation",
+    )
+    .await;
+    fail_chat(&state, binding, None, now_ms().unwrap()).await;
+    let agents = [agent.clone(), busy.clone()];
+    let moves = &state.limit_moves;
+    let read = async || {
+        let reply = request_over_test_connection(
+            Arc::clone(&state),
+            "agent_recovery.waits",
+            "account_recovery.waits.v1",
+            json!({"schemaVersion":1}),
+        )
+        .await;
+        assert_eq!(reply["result"]["schemaVersion"], 1);
+        reply["result"]["limitMoves"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+    };
+    moves.observe_failed_chats(&state, &agents).await;
+    assert!(read().await.is_empty(), "no automatic start");
+    for id in &agents {
+        moves.remember(id, &AgentExecutionProfileV1::ProviderDefault);
+    }
+    moves.observe_failed_chats(&state, &agents).await;
+    let offers = read().await;
+    assert_eq!(offers.len(), 1);
+    assert_eq!(offers[0]["limit"]["count"], 2);
+    assert_eq!(offers[0]["target"], "Shared account home");
+    let body = json!({"schemaVersion":1,"limitMove":offers[0]["id"]});
+    let original_deadline = now_ms().unwrap() + 15_000;
+    moves.expire_first_at(original_deadline);
+    let _busy = state.agent_operations.acquire(&busy).await;
+    let reply = request_over_test_connection(
+        Arc::clone(&state),
+        "agent_runtime.transition",
+        "agent_runtime.transition",
+        body.clone(),
+    )
+    .await;
+    let result = &reply["result"];
+    assert_eq!(
+        (result["moved"].as_i64(), result["skipped"].as_i64()),
+        (Some(1), Some(1))
+    );
+    assert_eq!(result["reason"], "busy");
+    assert_eq!(result["schemaVersion"], 1);
+    assert!(moves.apply(&state, &body).await.is_err());
+    assert_eq!(runtime.opens.load(Ordering::SeqCst), 1);
+    let remaining = read().await;
+    assert_eq!(remaining[0]["limit"]["count"], 1);
+    assert_eq!(remaining[0]["name"], "Busy");
+    assert_ne!(remaining[0]["id"], offers[0]["id"]);
+    assert_eq!(result["retryOfferId"], remaining[0]["id"]);
+    let later = moves.list(&state, original_deadline + 1).await;
+    assert_eq!(later[0]["id"], result["retryOfferId"]);
+    drop(_busy);
+    let mute = |muted| dure_app::AgentMuteV1 {
+        agent_id: busy.clone(),
+        muted,
+    };
+    state.agent_mutes.set(mute(true), false).await.unwrap();
+    assert!(
+        read().await.is_empty(),
+        "a mute takes effect before the next watch pass"
+    );
+    state.agent_mutes.set(mute(false), false).await.unwrap();
+    assert_eq!(read().await, remaining);
+    state
+        .store
+        .rename_provider_account(
+            &policy.provider_id,
+            "home",
+            &dure_app::ProviderAccountNameInputV1::new("Studio").unwrap(),
+        )
+        .await
+        .unwrap();
+    assert!(read().await.is_empty());
+    moves
+        .observe_failed_chats(&state, std::slice::from_ref(&busy))
+        .await;
+    let renamed = read().await;
+    assert_eq!(renamed[0]["target"], "Studio");
+    assert_ne!(renamed[0]["id"], result["retryOfferId"]);
+    assert!(
+        moves
+            .apply(
+                &state,
+                &json!({"schemaVersion":1,"limitMove": result["retryOfferId"]})
+            )
+            .await
+            .is_err()
+    );
+    state
+        .store
+        .put_agent_recovery_pin(&busy, true, now_ms().unwrap())
+        .await
+        .unwrap();
+    assert!(read().await.is_empty());
+    let pinned = moves
+        .apply(
+            &state,
+            &json!({"schemaVersion":1,"limitMove": renamed[0]["id"]}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(pinned["moved"], 0);
+    assert_eq!(pinned["reason"], "changed");
+    assert_eq!(runtime.opens.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn launch_account_default_requires_a_known_boundary_and_cloud_destination() {
+    let now = now_ms().unwrap() / 1000;
+    let (_root, state, _, _) = recovery_pool_fixture(&["home"], &[], |_, home| {
+        let reading = |id: Option<&str>, used: f64| {
+            json!({
+                "credentialId": id, "capturedAt": now-60, "attemptedAt": now-60, "error": null,
+                "rateLimits": [{"limitId":"codex", "usedPercent":used, "resetsAt":now+600}]
+            })
+        };
+        fs::write(
+            home.join("codex-usage-snapshots.json"),
+            json!({
+                "schemaVersion":1, "snapshots":[reading(None,100.0),reading(Some("home"),10.0)]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        false
+    })
+    .await;
+    let _repository = super::child_result_delivery_tests::register_child_project(&state).await;
+    let default = json!({"kind":"provider_default"});
+    let send = async |key: &str, choice: &str, worktree: Value, login: &Value| {
+        let mut wire = orchestration_backend_request(&state, "start", "", Value::Null);
+        wire.operation = crate::agent_start::OPERATION.into();
+        wire.expected.required_capabilities = vec![
+            crate::agent_start::CAPABILITY.into(),
+            "agent_spawn.account_choice.v2".into(),
+        ];
+        if worktree["kind"] == "cloud" {
+            wire.expected
+                .required_capabilities
+                .push("agent_spawn.cloud.v1".into());
+        }
+        wire.body = json!({"schemaVersion":1, "idempotencyKey":key, "note":"Describe the changes",
+            "providerId":"codex", "place":{"kind":"project", "projectId":"child-result-project"},
+            "worktree":worktree, "prepareOnly":true, "executionProfile":login, "accountChoice":choice});
+        let result = dispatch(&state, &wire).await.unwrap();
+        (
+            result["receipt"]["plan"]["request"]["executionProfile"].clone(),
+            result["accountNotice"].clone(),
+        )
+    };
+    let preview =
+        async |key: &str, choice: &str, place: Value| send(key, choice, place, &default).await;
+    let local = json!({"kind":"project_root"});
+    let (chosen, notice) = preview("automatic", "app_selected", local.clone()).await;
+    assert_eq!(chosen["reference_id"], "home");
+    assert_eq!(notice["limit"]["window"], "5h");
+    let (kept, fixed) = preview("picked", "fixed", local.clone()).await;
+    assert_eq!(kept, default);
+    assert_eq!(fixed["alternative"], "home");
+    // A login with room has no verified environment for this repository.
+    for (key, place) in [
+        ("no-environment", json!({"kind":"cloud"})),
+        (
+            "saved",
+            json!({"kind":"cloud", "environmentId":"asenvcfg_qa"}),
+        ),
+    ] {
+        assert_eq!(
+            preview(key, "app_selected", place).await,
+            (default.clone(), notice.clone())
+        );
+    }
+    // Another app selection after a lost answer cannot redirect a cloud retry.
+    assert_eq!(
+        send(
+            "no-environment",
+            "app_selected",
+            json!({"kind":"cloud"}),
+            &chosen
+        )
+        .await,
+        (default.clone(), json!({"reason":"planned"}))
+    );
+    let home = state.descriptor.database_path.parent().unwrap();
+    write_provider_login(home, "codex", None, "personal-source", "unrecognized");
+    assert_eq!(
+        preview("unknown-plan", "app_selected", local.clone()).await,
+        (default.clone(), notice.clone())
+    );
+    write_provider_login(home, "codex", None, "", "plus");
+    assert_eq!(
+        preview("unknown-org", "app_selected", local.clone()).await,
+        (default.clone(), notice)
+    );
+    assert_eq!(
+        preview("automatic", "app_selected", local).await,
+        (chosen, json!({"reason":"planned"}))
+    );
+}
+
+#[tokio::test]
+async fn launch_account_cloud_reads_the_candidates_own_trust_without_preparing_it() {
+    let now = now_ms().unwrap();
+    let (_root, state, _, _) = recovery_pool_fixture_on(
+        "claude",
+        None,
+        &["home"],
+        &[],
+        |state, home| {
+            logins_signed_in(state, home);
+            let snapshot = home.join("claude-usage-snapshots.json");
+            fs::write(
+                &snapshot,
+                json!({"schemaVersion":1, "snapshots":[{
+                    "credentialId":"home", "capturedAt":now/1000-10, "attemptedAt":now/1000-10,
+                    "error":null, "windows":[{"id":"window","kind":"weekly","usedPercent":20.0,
+                        "resetsAt":now/1000+600}]
+                }]})
+                .to_string(),
+            )
+            .unwrap();
+            fs::set_permissions(snapshot, fs::Permissions::from_mode(0o600)).unwrap();
+            false
+        },
+        None,
+    )
+    .await;
+    let home = state.descriptor.database_path.parent().unwrap();
+    let folder = home.join("checkout");
+    fs::create_dir(&folder).unwrap();
+    let trust = |path: &Path| {
+        let mut record: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        record["projects"] = json!({(folder.to_str().unwrap()):{"hasTrustDialogAccepted":true}});
+        fs::write(path, record.to_string()).unwrap();
+    };
+    let request = serde_json::from_value(json!({
+        "schemaVersion":1, "idempotencyKey":"cloud", "projectId":"project-a",
+        "providerId":"claude", "agentName":"cloud", "worktree":{"kind":"cloud"}
+    }))
+    .unwrap();
+    let account = home.join("accounts/claude-home");
+    fs::write(account.join(".credentials.json"), b"{}").unwrap();
+    let candidate = account.join(".claude.json");
+    let before = fs::read(&candidate).unwrap();
+    let alternative =
+        || crate::agent_spawn_preview::alternative(&state, &request, None, now, &folder);
+    trust(&home.join(".claude.json"));
+    assert_eq!(alternative().await, None);
+    assert_eq!(fs::read(&candidate).unwrap(), before);
+    trust(&candidate);
+    assert_eq!(alternative().await.unwrap().reference_id(), Some("home"));
+}
+
+async fn pending_login_switch(
+    state: &ServiceState,
+    agent_id: &AgentIdV1,
+) -> (
+    dure_app::AgentRuntimeTransitionRecordV1,
+    Vec<ProviderRecoveryAccountV1>,
+) {
+    let source = state
+        .store
+        .agent_runtime_selection(agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let binding = state
+        .store
+        .agent_interaction_for_agent(agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let accounts = state
+        .store
+        .provider_recovery_policy(&source.provider_id)
+        .await
+        .unwrap()
+        .unwrap()
+        .accounts;
+    let (operation_id, idempotency_key) = agent_runtime_transition_identity("to-home").unwrap();
+    let admitted = state
+        .store
+        .admit_agent_runtime_transition(&AgentRuntimeTransitionIntentV1 {
+            schema_version: 1,
+            operation_id: operation_id.clone(),
+            idempotency_key,
+            source,
+            source_authority: AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding },
+            source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
+            provider_conversation_ref: dure_app::AgentProviderConversationPlanV1::resume(
+                "conversation-retained",
+            )
+            .unwrap(),
+            target_interaction_profile: AgentInteractionProfileV1::StructuredProtocol,
+            target_execution_profile: accounts[0].execution_profile(),
+            target_launch_selection: None,
+            workspace_move: None,
+            requested_at_ms: now_ms().unwrap(),
+            pending_scheduled_prompts: None,
+            continues_turn_stopped_by: None,
+            target_provider_id: None,
+        })
+        .await
+        .unwrap();
+    (admitted, accounts)
+}
+
+#[tokio::test]
+async fn only_a_persons_switch_replaces_an_admitted_account_and_replays_once() {
+    use agent_runtime_transition_apply::{apply, apply_recovery_locked};
+    let (_root, mut state, runtime, agent_id) =
+        recovery_pool_fixture(&["home", "work"], &[], |_, _| false).await;
+    let (admitted, accounts) = pending_login_switch(&state, &agent_id).await;
+    let operation_id = admitted.intent.operation_id.clone();
+    let switch = |target| {
+        serde_json::from_value::<agent_runtime_transition_apply::AgentRuntimeTransitionApplyBodyV1>(
+            json!({
+                "schemaVersion": 1, "agentId": agent_id, "expectedSourceRevision": 1,
+                "targetInteractionProfile": "structured_protocol", "targetExecutionProfile": target,
+            }),
+        )
+        .unwrap()
+    };
+    // The provider still answers for the source after a backend restart,
+    // before the new backend has registered its commands.
+    Arc::get_mut(&mut state)
+        .unwrap()
+        .agent_conversation_runtimes = Arc::default();
+    let work = switch(accounts[1].execution_profile());
+    assert_eq!(
+        apply_recovery_locked(&state, "automatic", work.clone(), false)
+            .await
+            .unwrap_err()
+            .code,
+        "agent_runtime_transition_conflict"
+    );
+    let missing = switch(AgentExecutionProfileV1::CredentialReference {
+        reference_id: "missing".into(),
+        credential_generation: Some("generation".into()),
+    });
+    assert_eq!(
+        apply(&state, "missing", missing).await.unwrap_err().code,
+        "provider_credential_profile_unavailable"
+    );
+    assert_eq!(
+        state
+            .store
+            .active_agent_runtime_transition(&agent_id)
+            .await
+            .unwrap(),
+        Some(admitted)
+    );
+    assert_eq!(runtime.stops.load(Ordering::SeqCst), 0);
+
+    let receipt = apply(&state, "to-work", work.clone()).await.unwrap();
+    state.store.close().await;
+    let state = reopen_goal_runtime_fixture(&state, state.store.database_path()).await;
+    let retired = state
+        .store
+        .agent_runtime_transition(&operation_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(retired.state, AgentRuntimeTransitionStateV1::Superseded);
+    assert_eq!(retired.journal_revision, 2);
+    assert_eq!(
+        retired.superseded_by_operation_id,
+        Some(agent_runtime_transition_identity("to-work").unwrap().0)
+    );
+    assert_eq!(
+        apply(&state, "to-home", switch(accounts[0].execution_profile()))
+            .await
+            .unwrap_err()
+            .code,
+        "agent_runtime_transition_superseded"
+    );
+    assert_eq!(apply(&state, "to-work", work).await.unwrap(), receipt);
+    assert_eq!(
+        state
+            .store
+            .agent_runtime_selection(&agent_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .execution_profile,
+        accounts[1].execution_profile()
+    );
+    assert_eq!(runtime.stops.load(Ordering::SeqCst), 1);
+    assert_eq!(runtime.opens.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn keeping_the_login_replays_without_stopping_or_launching() {
+    use agent_runtime_transition_apply::{AgentRuntimeTransitionApplyBodyV1, apply};
+    let (_root, state, runtime, agent_id) =
+        recovery_pool_fixture(&["home", "work"], &[], |_, _| false).await;
+    let (admitted, _) = pending_login_switch(&state, &agent_id).await;
+    let intent = &admitted.intent;
+    let stay: AgentRuntimeTransitionApplyBodyV1 = serde_json::from_value(json!({
+        "schemaVersion": 1, "agentId": agent_id, "expectedSourceRevision": intent.source.revision,
+        "targetInteractionProfile": "structured_protocol", "targetExecutionProfile": intent.source.execution_profile,
+        "expectedOperationId": intent.operation_id, "expectedJournalRevision": admitted.journal_revision,
+    })).unwrap();
+    let mut stale = stay.clone();
+    stale.expected_journal_revision = Some(2);
+    let mut wrong = stay.clone();
+    wrong.expected_operation_id = Some(agent_runtime_transition_identity("different").unwrap().0);
+    for request in [stale, wrong] {
+        assert_eq!(
+            apply(&state, "refused", request).await.unwrap_err().code,
+            "agent_runtime_transition_conflict"
+        );
+    }
+    let receipt = apply(&state, "stay", stay.clone()).await.unwrap();
+    state.store.close().await;
+    let state = reopen_goal_runtime_fixture(&state, state.store.database_path()).await;
+    let retained = state
+        .store
+        .agent_runtime_transition(&intent.operation_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        retained.state,
+        AgentRuntimeTransitionStateV1::SourceRetained
+    );
+    assert_eq!(retained.journal_revision, 2);
+    assert_eq!(apply(&state, "stay", stay.clone()).await.unwrap(), receipt);
+    let old = AgentRuntimeTransitionApplyBodyV1 {
+        target_execution_profile: Some(intent.target_execution_profile.clone()),
+        expected_operation_id: None,
+        expected_journal_revision: None,
+        ..stay.clone()
+    };
+    assert_eq!(
+        apply(&state, "to-home", old).await.unwrap_err().code,
+        "agent_runtime_source_retained"
+    );
+    assert_eq!(
+        apply(&state, "late", stay).await.unwrap_err().code,
+        "agent_runtime_transition_conflict"
+    );
+    assert_eq!(
+        state
+            .store
+            .agent_runtime_selection(&agent_id)
+            .await
+            .unwrap()
+            .as_ref(),
+        Some(&intent.source)
+    );
+    assert_eq!(runtime.stops.load(Ordering::SeqCst), 0);
+    assert_eq!(runtime.opens.load(Ordering::SeqCst), 0);
 }

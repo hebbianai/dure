@@ -175,6 +175,7 @@ const view = createNewAgentView({
 		detail: null,
 	}),
 	opened: async () => conversation(),
+	showQuestion: () => {},
 	moveToLead: async () => {},
 	close: () => {},
 	changed: () => {

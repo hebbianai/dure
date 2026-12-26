@@ -1,6 +1,6 @@
 use dure_app::{
     DomainStoreErrorV1, SCHEDULE_SCHEMA_VERSION_V1, ScheduleDeleteRequestV1, ScheduleIdV1,
-    SchedulePutRequestV1, ScheduleRecordV1,
+    SchedulePutRequestV1, ScheduleRecordV1, ScheduleTargetV1,
 };
 use sha2::{Digest, Sha256};
 use sqlx::sqlite::SqliteRow;
@@ -69,14 +69,13 @@ pub(crate) async fn put(
             enabled: request.enabled,
             expression: request.expression.clone(),
             timezone: request.timezone.clone(),
-            run_template: request.run_template.clone(),
+            target: request.target.clone(),
             created_at_ms,
             updated_at_ms,
             deleted_at_ms: None,
         };
         record.validate().map_err(invalid_contract)?;
-        let template_json = serde_json::to_string(&record.run_template)
-            .map_err(|error| serialization("schedule run template", error))?;
+        let target_json = stored_target(&record.target)?;
         sqlx::query(
             r#"
             INSERT INTO schedules (
@@ -102,7 +101,7 @@ pub(crate) async fn put(
         .bind(record.enabled)
         .bind(&record.expression)
         .bind(&record.timezone)
-        .bind(template_json)
+        .bind(target_json)
         .bind(record.created_at_ms)
         .bind(record.updated_at_ms)
         .execute(&mut *connection)
@@ -286,8 +285,8 @@ fn schedule_from_row(row: SqliteRow) -> Result<ScheduleRecordV1, DomainStoreErro
         timezone: row
             .try_get("timezone")
             .map_err(|error| corrupt_row("schedules", error))?,
-        run_template: serde_json::from_str(&run_template_json)
-            .map_err(|error| serialization("schedule run template", error))?,
+        target: target_from_stored(&run_template_json)
+            .map_err(|error| serialization("schedule target", error))?,
         created_at_ms: row
             .try_get("created_at_ms")
             .map_err(|error| corrupt_row("schedules", error))?,
@@ -300,6 +299,28 @@ fn schedule_from_row(row: SqliteRow) -> Result<ScheduleRecordV1, DomainStoreErro
     };
     record.validate().map_err(invalid_contract)?;
     Ok(record)
+}
+
+/// The target as the `run_template_json` column holds it. A new agent's
+/// template is stored bare, as it was while a schedule had no other target,
+/// so those rows read the same to a backend from before. Any other target is
+/// stored under its name.
+pub(crate) fn stored_target(target: &ScheduleTargetV1) -> Result<String, DomainStoreErrorV1> {
+    match target.run_template() {
+        Some(template) => serde_json::to_string(template),
+        None => serde_json::to_string(target),
+    }
+    .map_err(|error| serialization("schedule target", error))
+}
+
+/// The target [`stored_target`] wrote: a template bare and never under its
+/// name. What is no other target is read as a template, so its error says
+/// what is wrong with one.
+pub(crate) fn target_from_stored(stored: &str) -> serde_json::Result<ScheduleTargetV1> {
+    match serde_json::from_str(stored) {
+        Ok(target @ ScheduleTargetV1::AgentPrompt(_)) => Ok(target),
+        _ => serde_json::from_str(stored).map(ScheduleTargetV1::RunTemplate),
+    }
 }
 
 async fn mutation_receipt(

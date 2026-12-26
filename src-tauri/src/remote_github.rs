@@ -4,17 +4,23 @@
 
 mod query;
 
+use crate::ssh::command::{converse, Conversation, Runs};
 use crate::{remote_path::RemotePosixPath, shell_words, ssh};
+use hmux_client::transport::FrameWriter as _;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, Read};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
 
 const CLIENT: &str = include_str!("remote_github/client.py");
 const SERVER: &str = include_str!("remote_github/server.py");
 const MAX_REQUEST: u64 = 16_384;
+/// How long the remote side may say nothing. It says that it is there every ten
+/// seconds.
+const SILENCE_LIMIT: Duration = Duration::from_secs(30);
 
 struct Bridge {
     directory: String,
@@ -77,7 +83,7 @@ fn ensure(
     if let Some(bridge) = bridges.get(&key) {
         return Ok(Some(bridge.directory.clone()));
     }
-    let Some((session, transport, repository)) = connect(opts, &directory, cwd, None)? else {
+    let Some((mut transport, repository)) = connect(opts, &directory, cwd, None)? else {
         return Ok(None);
     };
     let alive = Arc::new(AtomicBool::new(true));
@@ -85,29 +91,32 @@ fn ensure(
     let options = opts.clone();
     let bridge_directory = directory.clone();
     let cwd = cwd.to_owned();
-    std::thread::Builder::new().name("remote-github".into()).spawn(move || {
-        let _liveness = liveness;
-        let mut connection = (session, transport);
-        // ponytail: one worker per scope lives until the desktop exits, as did
-        // the original bridge. Add session leases if inactive scopes accumulate.
-        loop {
-            if let Err(error) = serve(&mut connection.1, &repository) {
-                eprintln!("remote_github_disconnected: {error}");
-            }
-            let _ = connection.1.get_mut().close();
-            drop(connection);
-            let mut delay = 1;
-            connection = loop {
-                std::thread::sleep(std::time::Duration::from_secs(delay));
-                match connect(&options, &bridge_directory, &cwd, Some(&repository)) {
-                    Ok(Some((session, transport, _))) => break (session, transport),
-                    Ok(None) => eprintln!("remote_github_reconnect: GitHub origin is unavailable"),
-                    Err(error) => eprintln!("remote_github_reconnect: {error}"),
+    std::thread::Builder::new()
+        .name("remote-github".into())
+        .spawn(move || {
+            let _liveness = liveness;
+            // ponytail: one worker per scope lives until the desktop exits, as did
+            // the original bridge. Add session leases if inactive scopes accumulate.
+            loop {
+                if let Err(error) = serve(&mut transport, &repository) {
+                    eprintln!("remote_github_disconnected: {error}");
                 }
-                delay = (delay * 2).min(30);
-            };
-        }
-    }).map_err(|error| error.to_string())?;
+                drop(transport);
+                let mut delay = 1;
+                transport = loop {
+                    std::thread::sleep(Duration::from_secs(delay));
+                    match connect(&options, &bridge_directory, &cwd, Some(&repository)) {
+                        Ok(Some((transport, _))) => break transport,
+                        Ok(None) => {
+                            eprintln!("remote_github_reconnect: GitHub origin is unavailable")
+                        }
+                        Err(error) => eprintln!("remote_github_reconnect: {error}"),
+                    }
+                    delay = (delay * 2).min(30);
+                };
+            }
+        })
+        .map_err(|error| error.to_string())?;
     bridges.insert(
         key,
         Bridge {
@@ -123,9 +132,7 @@ fn connect(
     directory: &str,
     cwd: &str,
     expected_repository: Option<&str>,
-) -> Result<Option<(ssh2::Session, BufReader<ssh2::Channel>, String)>, String> {
-    let session = ssh::connect(opts)?;
-    session.set_timeout(30_000);
+) -> Result<Option<(Conversation, String)>, String> {
     let script = format!(
         "CLIENT_SOURCE = {}\n{SERVER}",
         serde_json::to_string(CLIENT).map_err(|error| error.to_string())?
@@ -136,20 +143,13 @@ fn connect(
         shell_words::quote(directory),
         shell_words::quote(cwd)
     );
-    let mut transport = session
-        .channel_session()
-        .map_err(|error| error.to_string())?;
-    transport
-        .exec(&command)
-        .map_err(|error| error.to_string())?;
-    let mut transport = BufReader::new(transport);
-    let hello = read_request(&mut transport)?;
+    let mut transport = converse(opts, Runs::Command(&command), SILENCE_LIMIT)?;
+    let hello = read_request(&mut transport.reader)?;
     let Some(repository) = hello
         .get("origin")
         .and_then(Value::as_str)
         .and_then(query::repository)
     else {
-        let _ = transport.get_mut().close();
         return Ok(None);
     };
     if hello.get("directory").and_then(Value::as_str) != Some(directory) {
@@ -159,15 +159,15 @@ fn connect(
         return Err("remote GitHub origin changed from the pinned repository".into());
     }
     write_response(&mut transport, &json!({"ready": true}))?;
-    if read_request(&mut transport)? != json!({"listening": true}) {
+    if read_request(&mut transport.reader)? != json!({"listening": true}) {
         return Err("remote GitHub listener did not become ready".into());
     }
-    Ok(Some((session, transport, repository)))
+    Ok(Some((transport, repository)))
 }
 
-fn serve(transport: &mut BufReader<ssh2::Channel>, repository: &str) -> Result<(), String> {
+fn serve(transport: &mut Conversation, repository: &str) -> Result<(), String> {
     loop {
-        let request = read_request(transport)?;
+        let request = read_request(&mut transport.reader)?;
         let response = if request == json!({"heartbeat": true}) {
             json!({"ready": true})
         } else {
@@ -182,7 +182,7 @@ fn serve(transport: &mut BufReader<ssh2::Channel>, repository: &str) -> Result<(
 
 fn read_request(reader: &mut impl BufRead) -> Result<Value, String> {
     let mut bytes = Vec::new();
-    std::io::Read::take(reader, MAX_REQUEST + 1)
+    Read::take(reader, MAX_REQUEST + 1)
         .read_until(b'\n', &mut bytes)
         .map_err(|error| error.to_string())?;
     if bytes.len() as u64 > MAX_REQUEST || bytes.last() != Some(&b'\n') {
@@ -191,12 +191,12 @@ fn read_request(reader: &mut impl BufRead) -> Result<Value, String> {
     serde_json::from_slice(&bytes).map_err(|_| "remote GitHub request is invalid".into())
 }
 
-fn write_response(writer: &mut BufReader<ssh2::Channel>, value: &Value) -> Result<(), String> {
-    serde_json::to_writer(writer.get_mut(), value).map_err(|error| error.to_string())?;
-    writer
-        .get_mut()
-        .write_all(b"\n")
-        .and_then(|()| writer.get_mut().flush())
+fn write_response(transport: &mut Conversation, value: &Value) -> Result<(), String> {
+    let mut line = serde_json::to_vec(value).map_err(|error| error.to_string())?;
+    line.push(b'\n');
+    transport
+        .writer
+        .write_frame(&line)
         .map_err(|error| error.to_string())
 }
 
@@ -299,11 +299,16 @@ assert path.read_text() != before, 'desktop did not reconnect the existing bridg
         assert_eq!(result.code, 0, "{}", result.stderr);
         let result = remote("issue view 1 --json number,title,comments");
         assert_eq!(result.code, 0, "{}", result.stderr);
-        assert_eq!(serde_json::from_str::<Value>(&result.stdout).unwrap()["number"], 1);
+        assert_eq!(
+            serde_json::from_str::<Value>(&result.stdout).unwrap()["number"],
+            1
+        );
         // A reconnect must validate the original repository before publishing a
         // listener, even when another valid GitHub origin is supplied.
         assert!(connect(&options, &directory, &cwd, Some("other/repo"))
-            .err().unwrap().contains("pinned repository"));
+            .err()
+            .unwrap()
+            .contains("pinned repository"));
         let result = remote("issue list --limit 1 --json number");
         assert_eq!(result.code, 0, "{}", result.stderr);
         for arguments in [

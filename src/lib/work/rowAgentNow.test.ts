@@ -3,18 +3,18 @@ import { agentNow } from "./agentNow";
 import { rowAgentNow } from "./rowAgentNow";
 
 describe("rowAgentNow (#3407)", () => {
-	const idle = { words: true, mine: false, wordsWait: false, unreachable: false };
+	const idle = { words: true, messageWaits: false, wordsWait: false, unreachable: false };
 
 	it("says a session ended in place of the person's newest words, and that their message waits", () => {
-		expect(rowAgentNow(agentNow("exited"), { ...idle, mine: true })).toEqual({ kind: "notRunning", messageWaits: true, inPlace: true });
+		expect(rowAgentNow(agentNow("exited"), { ...idle, messageWaits: true })).toEqual({ kind: "notRunning", messageWaits: true, inPlace: true });
 		// Earlier words of the agent's unread, the person's own are the newest.
-		expect(rowAgentNow(agentNow("exited"), { ...idle, mine: true, wordsWait: true })).toEqual({
+		expect(rowAgentNow(agentNow("exited"), { ...idle, messageWaits: true, wordsWait: true })).toEqual({
 			kind: "notRunning",
 			messageWaits: true,
 			inPlace: true,
 		});
 		// An exit its Host reported stays one while its backend is away.
-		expect(rowAgentNow(agentNow("exited"), { ...idle, mine: true, unreachable: true })).toMatchObject({ kind: "notRunning" });
+		expect(rowAgentNow(agentNow("exited"), { ...idle, messageWaits: true, unreachable: true })).toMatchObject({ kind: "notRunning" });
 	});
 
 	it("keeps an ended agent's own last words, and says it in their place only where the row has none", () => {
@@ -26,17 +26,17 @@ describe("rowAgentNow (#3407)", () => {
 	it("says its computer can't be reached only where its backend is said to reach nothing, and never calls it ended", () => {
 		const away = { ...idle, unreachable: true };
 		expect(rowAgentNow(agentNow("unknown"), away)).toEqual({ kind: "unreached", messageWaits: false, inPlace: true });
-		expect(rowAgentNow(agentNow("unknown"), { ...away, mine: true })).toEqual({ kind: "unreached", messageWaits: true, inPlace: true });
+		expect(rowAgentNow(agentNow("unknown"), { ...away, messageWaits: true })).toEqual({ kind: "unreached", messageWaits: true, inPlace: true });
 		// The agent's words that wait for the person stay.
 		expect(rowAgentNow(agentNow("unknown"), { ...away, wordsWait: true })).toEqual({ kind: "unreached", messageWaits: false, inPlace: false });
 		// A session this window hasn't seen yet reads unknown too.
 		expect(rowAgentNow(agentNow("unknown"), idle)).toBeUndefined();
-		expect(rowAgentNow(agentNow("unknown"), { ...idle, mine: true })).toBeUndefined();
+		expect(rowAgentNow(agentNow("unknown"), { ...idle, messageWaits: true })).toBeUndefined();
 	});
 
 	it("says an agent whose provider exited on its own exited unexpectedly, whatever its last state read", () => {
 		const alone = { ...idle, exitedAlone: true };
-		expect(rowAgentNow(agentNow("exited"), { ...alone, mine: true })).toEqual({
+		expect(rowAgentNow(agentNow("exited"), { ...alone, messageWaits: true })).toEqual({
 			kind: "exitedUnexpectedly",
 			messageWaits: true,
 			inPlace: true,
@@ -57,6 +57,6 @@ describe("rowAgentNow (#3407)", () => {
 			expect(rowAgentNow(agentNow(display), idle)).toBeUndefined();
 		}
 		expect(rowAgentNow(null, idle)).toBeUndefined();
-		expect(rowAgentNow(undefined, { ...idle, mine: true })).toBeUndefined();
+		expect(rowAgentNow(undefined, { ...idle, messageWaits: true })).toBeUndefined();
 	});
 });

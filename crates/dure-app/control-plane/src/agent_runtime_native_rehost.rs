@@ -14,7 +14,7 @@ use hmux_client::recovery_journal::{
 };
 use hmux_client::{
     ManagedCreateReceipt, ManagedRehostGeneration, ManagedRehostReceipt,
-    ManagedRehostReconcileRequest, ManagedRehostResolution, ManagedStopReceipt,
+    ManagedRehostReconcileRequest, ManagedRehostResolution, ManagedStopOutcome, ManagedStopReceipt,
     ProviderStateEnvironment,
 };
 use serde::Deserialize;
@@ -169,6 +169,36 @@ struct VerifiedRehostLineage {
     provider_conversation_id: Option<String>,
     permission_mode: ProviderPermissionModeV1,
     target_created_unix_ms: Option<u64>,
+}
+
+impl VerifiedRehostLineage {
+    /// Whether a session this lineage replaced since `bound`, the session
+    /// the backend has published, had already ended when Hmux replaced it,
+    /// as after a reboot, rather than answering the stop its replacement
+    /// asked for: a rehost and a pane's Resume or Refresh record that stop
+    /// the same way. A session whose stop Hmux could not confirm counts as
+    /// ended too, since Hmux records one outcome for both: a Host that did
+    /// not answer in time and was ended by force, or one whose answer was
+    /// lost. What the lineage replaced before `bound` started does not
+    /// count: that was for the publication of `bound` to tell, and a
+    /// change's on its way does not (#3988). A session the backend never
+    /// published does: nothing could tell it.
+    fn restores_ended_session(&self, bound: &AgentCheckpointBindingAuthorityV1) -> bool {
+        let since_bound = self
+            .prefix_receipts
+            .iter()
+            .rposition(|edge| create_matches_authority(edge.replacement_receipt(), bound))
+            .map_or(0, |started_bound| started_bound + 1);
+        self.prefix_receipts[since_bound..]
+            .iter()
+            .chain([&self.receipt])
+            .any(|edge| {
+                matches!(
+                    edge.source_stop_receipt().outcome(),
+                    ManagedStopOutcome::AlreadyExited
+                )
+            })
+    }
 }
 
 async fn retire_failed_replacement(
@@ -586,6 +616,26 @@ async fn verify_hmux(
     verify_resolved_hmux(state, &resolution).await
 }
 
+async fn inspect_generation(
+    state: &ServiceState,
+    target: &ManagedRehostGeneration,
+) -> Result<HmuxSessionInspection, BackendDispatchError> {
+    super::query_hmux_for_runtime_transition(
+        &state.hmux_identity,
+        target.session_id(),
+        target.workspace_id(),
+        &HmuxStopFence {
+            runner_principal: target.runner_principal().into(),
+            runner_instance: target.runner_instance().into(),
+            channel_epoch: target.channel_epoch().into(),
+            host_instance_id: target.host_instance_id().into(),
+            terminal_epoch: target.terminal_epoch().into(),
+        },
+    )
+    .await
+    .map_err(|error| Stage::TargetObservation.unavailable(error.code()))
+}
+
 async fn verify_resolved_hmux(
     state: &ServiceState,
     resolution: &ManagedRehostResolution,
@@ -637,20 +687,7 @@ async fn verify_resolved_hmux(
         return Err(conflict());
     }
 
-    let target_inspection = super::query_hmux_for_runtime_transition(
-        &state.hmux_identity,
-        target.session_id(),
-        target.workspace_id(),
-        &HmuxStopFence {
-            runner_principal: target.runner_principal().into(),
-            runner_instance: target.runner_instance().into(),
-            channel_epoch: target.channel_epoch().into(),
-            host_instance_id: target.host_instance_id().into(),
-            terminal_epoch: target.terminal_epoch().into(),
-        },
-    )
-    .await
-    .map_err(|error| Stage::TargetObservation.unavailable(error.code()))?;
+    let target_inspection = inspect_generation(state, target).await?;
     if target_inspection.provider_id != resolution.provider_id() {
         return Err(conflict());
     }
@@ -750,7 +787,7 @@ pub(crate) async fn apply_resume(
         selection,
         authority,
         repair_record,
-        source_stopped: _,
+        source_stopped,
         updated_at_ms: source_updated_at_ms,
     } = source_projection::read(state, &body.agent_id, &body.provider_id).await?;
 
@@ -843,27 +880,37 @@ pub(crate) async fn apply_resume(
             retain_replacement_authority,
             retired_replacement_authority,
         });
-    publish(
-        state,
-        &AgentRuntimeNativeRehostCommitV1 {
-            schema_version: AGENT_RUNTIME_NATIVE_REHOST_SCHEMA_VERSION_V1,
-            operation_id: body.operation_id,
-            request_source: AgentRuntimeNativeRehostSourceV1::from_authority(&authority),
-            source_selection: selection,
-            source_authority: authority,
-            repair_transition,
-            target_authority,
-            target_execution_profile,
-            target_permission_mode: body.permission_mode,
-            target_launch_idempotency_key: body.launch_idempotency_key,
-            // Credential identity and the provider's opaque launch reference
-            // are separate domains. Target-first Resume does not receive the
-            // latter from Hmux, so it must remain unknown.
-            target_provider_launch_reference: None,
-            committed_at_ms,
-        },
-    )
-    .await
+    let commit = AgentRuntimeNativeRehostCommitV1 {
+        schema_version: AGENT_RUNTIME_NATIVE_REHOST_SCHEMA_VERSION_V1,
+        operation_id: body.operation_id,
+        request_source: AgentRuntimeNativeRehostSourceV1::from_authority(&authority),
+        source_selection: selection,
+        source_authority: authority,
+        repair_transition,
+        target_authority,
+        target_execution_profile,
+        target_permission_mode: body.permission_mode,
+        target_launch_idempotency_key: body.launch_idempotency_key,
+        // Credential identity and the provider's opaque launch reference
+        // are separate domains. Target-first Resume does not receive the
+        // latter from Hmux, so it must remain unknown.
+        target_provider_launch_reference: None,
+        committed_at_ms,
+    };
+    let receipt = publish(state, &commit).await?;
+    // A session whose stop is on record had ended before this Resume. With
+    // none on record, Hmux's record of the replacement says whether the
+    // session it replaced still ran.
+    if source_stopped || replaced_ended_session(state, &commit).await {
+        let started_unix_ms = target_inspection.created_unix_ms();
+        RestoredSession {
+            commit,
+            started_unix_ms,
+        }
+        .tell(state)
+        .await;
+    }
+    Ok(receipt)
 }
 
 pub(crate) async fn apply(
@@ -916,16 +963,27 @@ async fn apply_locked(
     }
 
     let verified = verify_hmux(state, &body).await?;
-    publish_verified_locked(state, body, source, verified).await
+    let (receipt, restored) = publish_verified_locked(state, body, source, verified).await?;
+    if let Some(restored) = restored {
+        restored.tell(state).await;
+    }
+    Ok(receipt)
 }
 
+/// Publishes a verified lineage, and names the session it published when
+/// that session brought back a conversation whose session before had ended:
+/// the caller tells it, unless what it published the session for goes on to
+/// stop or replace it.
 async fn publish_verified_locked(
     state: &ServiceState,
     body: AgentRuntimeNativeRehostBodyV1,
     source: source_projection::NativeSourceProjection,
     verified: VerifiedRehostLineage,
 ) -> Result<
-    super::agent_runtime_transition_apply::AgentRuntimeTransitionApplyReceiptV1,
+    (
+        super::agent_runtime_transition_apply::AgentRuntimeTransitionApplyReceiptV1,
+        Option<RestoredSession>,
+    ),
     BackendDispatchError,
 > {
     let source_projection::NativeSourceProjection {
@@ -1043,40 +1101,91 @@ async fn publish_verified_locked(
         terminal_epoch: body.target.terminal_epoch().into(),
         updated_at_ms: committed_at_ms,
     };
-    publish(
-        state,
-        &AgentRuntimeNativeRehostCommitV1 {
-            schema_version: AGENT_RUNTIME_NATIVE_REHOST_SCHEMA_VERSION_V1,
-            operation_id: body.operation_id.clone(),
-            request_source: AgentRuntimeNativeRehostSourceV1 {
-                session_id: body.source.session_id().into(),
-                workspace_id: body.source.workspace_id().into(),
-                runner_principal: body.source.runner_principal().into(),
-                runner_instance: body.source.runner_instance().into(),
-                channel_epoch: body.source.channel_epoch().into(),
-                host_instance_id: body.source.host_instance_id().into(),
-                terminal_epoch: body.source.terminal_epoch().into(),
-            },
-            source_selection: selection,
-            source_authority: authority,
-            repair_transition,
-            target_authority,
-            target_execution_profile,
-            target_permission_mode: verified.permission_mode.clone(),
-            target_launch_idempotency_key: OperationIdV1::new(
-                verified.receipt.replacement_receipt().idempotency_key(),
-            )
-            .map_err(|_| conflict())?,
-            target_provider_launch_reference: verified
-                .receipt
-                .launch_reference()
-                .map(ProviderLaunchReferenceV1::new)
-                .transpose()
-                .map_err(|error| Stage::Publication.store_error(error))?,
-            committed_at_ms,
+    let commit = AgentRuntimeNativeRehostCommitV1 {
+        schema_version: AGENT_RUNTIME_NATIVE_REHOST_SCHEMA_VERSION_V1,
+        operation_id: body.operation_id.clone(),
+        request_source: AgentRuntimeNativeRehostSourceV1 {
+            session_id: body.source.session_id().into(),
+            workspace_id: body.source.workspace_id().into(),
+            runner_principal: body.source.runner_principal().into(),
+            runner_instance: body.source.runner_instance().into(),
+            channel_epoch: body.source.channel_epoch().into(),
+            host_instance_id: body.source.host_instance_id().into(),
+            terminal_epoch: body.source.terminal_epoch().into(),
         },
-    )
-    .await
+        source_selection: selection,
+        source_authority: authority,
+        repair_transition,
+        target_authority,
+        target_execution_profile,
+        target_permission_mode: verified.permission_mode.clone(),
+        target_launch_idempotency_key: OperationIdV1::new(
+            verified.receipt.replacement_receipt().idempotency_key(),
+        )
+        .map_err(|_| conflict())?,
+        target_provider_launch_reference: verified
+            .receipt
+            .launch_reference()
+            .map(ProviderLaunchReferenceV1::new)
+            .transpose()
+            .map_err(|error| Stage::Publication.store_error(error))?,
+        committed_at_ms,
+    };
+    let receipt = publish(state, &commit).await?;
+    let restored = verified
+        .restores_ended_session(&commit.source_authority)
+        .then_some(RestoredSession {
+            commit,
+            started_unix_ms: verified.target_created_unix_ms,
+        });
+    Ok((receipt, restored))
+}
+
+/// Whether the session `commit` replaced had already ended by Hmux's own
+/// record of the replacement that started the new one. False when Hmux
+/// holds no such record, as for a session whose own records were gone
+/// before its Resume, or when the record doesn't end at the new session.
+async fn replaced_ended_session(
+    state: &ServiceState,
+    commit: &AgentRuntimeNativeRehostCommitV1,
+) -> bool {
+    let Ok(Some(resolution)) = request::resolve_successor(state, &commit.source_authority).await
+    else {
+        return false;
+    };
+    generation_matches_authority(resolution.source_generation(), &commit.source_authority)
+        && generation_matches_authority(resolution.current_generation(), &commit.target_authority)
+        && verify_resolved_hmux(state, &resolution)
+            .await
+            .is_ok_and(|verified| verified.restores_ended_session(&commit.source_authority))
+}
+
+/// The session `commit` published, which started at `started_unix_ms`, for
+/// a conversation whose session before had already ended.
+struct RestoredSession {
+    commit: AgentRuntimeNativeRehostCommitV1,
+    started_unix_ms: Option<u64>,
+}
+
+impl RestoredSession {
+    /// Tells the session what its conversation's records say it may have
+    /// missed (#2954). The publication stands whatever becomes of the notice.
+    async fn tell(self, state: &ServiceState) {
+        let Some(started_unix_ms) = self.started_unix_ms else {
+            return;
+        };
+        let restored = AgentRuntimeSelectionV1 {
+            execution_profile: self.commit.target_execution_profile.clone(),
+            ..self.commit.source_selection.clone()
+        };
+        super::agent_runtime_transition_apply::tell_restored_session(
+            state,
+            &restored,
+            &self.commit.target_authority,
+            started_unix_ms,
+        )
+        .await;
+    }
 }
 
 /// Commits one native rehost or Resume publication, announces the Agent's new

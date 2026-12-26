@@ -44,8 +44,12 @@ pub fn run_never_pinging(host: &dyn HostUnderTest) -> Report {
 
 fn pinging(host: &dyn HostUnderTest, member: &Member, report: &mut Report) {
     let clocks = host.clocks();
-    // Past the relay's cut by a quarter of it.
-    let idle = clocks.relay_idle + clocks.relay_idle / 4;
+    // The longest the host may write nothing: halfway from when it owes `quiet`
+    // to when a client gives up.
+    let late = (clocks.quiet + clocks.frame) / 2;
+    // Past the relay's cut by a quarter of it, and by at least that long, so
+    // that a frame is due after the cut however the frames before it fell.
+    let idle = clocks.relay_idle + (clocks.relay_idle / 4).max(late);
     let held = Watcher::open(host, member).map(|mut watcher| {
         let until = Instant::now() + idle;
         watcher.hold(clocks.ping, || Instant::now() < until)
@@ -65,9 +69,7 @@ fn pinging(host: &dyn HostUnderTest, member: &Member, report: &mut Report) {
     report.check(
         QUIET_IN_TIME,
         match &held {
-            // `quiet` comes once the host has written nothing for that long.
-            // Halfway from there to when a client gives up is late.
-            Ok(held) if held.longest_gap < (clocks.quiet + clocks.frame) / 2 => Ok(()),
+            Ok(held) if held.longest_gap < late => Ok(()),
             Ok(held) => Err(format!("{:?} passed without a frame", held.longest_gap)),
             Err(seen) => Err(seen.clone()),
         },

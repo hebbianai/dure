@@ -74,6 +74,8 @@ fn runtime_lifecycle_is_fully_advertised() {
         "agent_runtime.hibernate.wake_after_stop.v1",
         // That restart can wait for an Agent's scheduled tasks.
         "agent_runtime.hibernate.wake_after_stop.scheduled_holds.v1",
+        // That restart can explicitly stop background work left after an ended turn.
+        "agent_runtime.hibernate.wake_after_stop.stop_background.v1",
         "agent_runtime.idle.configure",
         "agent_runtime.idle.inspect",
         "agent_runtime.wake",
@@ -84,6 +86,12 @@ fn runtime_lifecycle_is_fully_advertised() {
         "agent_runtime.stop",
         "agent_runtime.remove",
         "agent_runtime.transition",
+        // The login an Agent still runs on, chosen while a switch to another
+        // waits, keeps it and ends that switch (#3836).
+        "agent_runtime.transition.keep_current_login.v1",
+        // The activity feed's records say what a prompt waiting on a person
+        // waits on, for a subscriber that asks (#3475).
+        "agent_conversation.activity.wait.v1",
         // `dure runs resume` relaunches a Chat Agent whose provider ended.
         "agent_conversation.recover",
         "agent_conversation.recover.provider_exit.v1",

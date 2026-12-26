@@ -15,6 +15,7 @@ import {
   formatAgentRuntimeCommand,
 } from "../cli/lib/agent-runtime-command.mjs";
 import { BackendTransportError } from "../cli/lib/backend-transport.mjs";
+import { agentRuntimeTargetCheck } from "../cli/lib/contracts/agent-runtime.mjs";
 import { createDureAgentRuntimeClient } from "../src/lib/ipc/dureAgentRuntime.ts";
 import { runOf, sendBackend } from "./fixtures/send-backend.mjs";
 import { installRemoteBackendFixture } from "./lib/dure-cli-ssh-fixture.mjs";
@@ -342,6 +343,71 @@ describe("headless runtime command", () => {
     expect(formatAgentRuntimeCommand(report)).toContain("Inspect: dure runtime get agent-1 --backend selected");
   });
 
+  const checkWords = "can't be used on this backend: its folder has its own files, folders or links where Dure " +
+    "shares the provider's, so move them out of that folder.";
+  it.each([
+    ["names what to fix in the switched-to login's folder", "credential_overlay_wrong_type", "work",
+      `The login of work ${checkWords}`],
+    ["reads as before for a check this client doesn't know", "credential_overlay_new_check", "work", undefined],
+    // Another change parked since: its target is not this switch's.
+    ["names no check of another change's target", "credential_overlay_wrong_type", "other", undefined],
+  ])("%s (#2662)", async (_, check, target, words) => {
+    const parked = {
+      schemaVersion: 1, state: "transitioning", agentId: "agent-1",
+      projectionContext: agentRuntimeProjectionContext(),
+      operationId: "switch-op", journalRevision: 4, stage: "repair_required",
+      targetInteractionProfile: "native_cli",
+      targetExecutionProfile: { kind: "credential_reference", reference_id: target, credential_generation: "generation-2" },
+      targetFailure: { kind: "credential_unavailable", providerCode: "provider_credential_profile_unavailable", check },
+    };
+    const report = await collectAgentRuntimeCommand({
+      args: ["switch", "agent-1", "terminal"], account: "work", credentialGeneration: "generation-2",
+      expectedRevision: 2, requestId: "switch-4",
+      resolveBackend: async () => ({ profile: { id: "selected", transport: { kind: "local" } } }),
+      requestBackend: async (_profile, request) => {
+        if (request.operation === "agent_runtime.projection.inspect") return { result: parked };
+        throw new BackendTransportError("backend_transport_remote_error", {
+          details: { code: "agent_runtime_repair_required" },
+        });
+      },
+    });
+    const text = formatAgentRuntimeCommand(report);
+    expect(text).toContain("Target failed: credential_unavailable (provider_credential_profile_unavailable)");
+    if (words) expect(text).toContain(words);
+    else expect(text).not.toContain("can't be used on this backend");
+    // Only a login the account registry refused names a check; a stale one
+    // is fixed by switching again, not in its folder.
+    for (const kind of ["launch_failed", "credential_stale"]) {
+      expect(agentRuntimeTargetCheck({ ...parked, targetFailure: { ...parked.targetFailure, kind } }))
+        .toBeUndefined();
+    }
+  });
+
+  it("names the session's own login when a restart on it parked for a check of its folder (#2662)", async () => {
+    const parked = {
+      schemaVersion: 1, state: "transitioning", agentId: "agent-1",
+      projectionContext: agentRuntimeProjectionContext(),
+      operationId: "update-op", journalRevision: 4, stage: "repair_required",
+      targetInteractionProfile: "native_cli",
+      targetExecutionProfile: { kind: "credential_reference", reference_id: "home", credential_generation: "generation-1" },
+      targetFailure: { kind: "credential_unavailable", providerCode: "provider_credential_profile_unavailable",
+        check: "credential_overlay_wrong_type" },
+    };
+    const report = await collectAgentRuntimeCommand({
+      args: ["hibernate", "agent-1"], expectedRevision: 2, wakeAfterStop: true, requestId: "update-5",
+      resolveBackend: async () => ({ profile: { id: "selected", transport: { kind: "local" } } }),
+      requestBackend: async (_profile, request) => {
+        if (request.operation === "agent_runtime.projection.inspect") return { result: parked };
+        throw new BackendTransportError("backend_transport_remote_error", {
+          details: { code: "agent_runtime_repair_required" },
+        });
+      },
+    });
+    const text = formatAgentRuntimeCommand(report);
+    expect(text).toContain(`The session's account ${checkWords}`);
+    expect(text).not.toContain("The login of");
+  });
+
   it("tells a restart refused at a usage limit to run again after its next turn", async () => {
     const report = await collectAgentRuntimeCommand({
       args: ["hibernate", "agent-1"], expectedRevision: 2, wakeAfterStop: true, requestId: "update-3",
@@ -354,7 +420,8 @@ describe("headless runtime command", () => {
     });
     expect(report).toMatchObject({ ok: false, error: { reasonCode: "agent_provider_limit" } });
     expect(report.error.message).toContain("stopped at its account's usage limit");
-    expect(report.error.message).toContain("Nothing was stopped or switched.");
+    expect(report.error.message).toContain("Nothing was stopped. ");
+    expect(report.error.message).not.toContain("switched");
     expect(report.error.message).toContain("so it restarts only after its next turn");
     expect(report.error.message).toContain(
       "Run the same command again after its next turn, which it takes when it continues after the limit resets " +
@@ -586,6 +653,59 @@ describe("headless runtime command", () => {
     );
   });
 
+  it("says what a switch the backend already admitted waits on, once, without sending it again (#2662)", async () => {
+    const refusedWith = async (pendingCheck) => {
+      let calls = 0;
+      const report = await collectAgentRuntimeCommand({
+        args: ["switch", "agent-1", "chat"],
+        requestId: "admitted-switch",
+        resolveBackend: async () => ({ profile: { id: "selected" } }),
+        requestBackend: async () => {
+          calls++;
+          throw new BackendTransportError("backend_transport_remote_error", {
+            details: { code: "provider_credential_profile_unavailable", pendingCheck },
+          });
+        },
+      });
+      expect(calls).toBe(1);
+      return report;
+    };
+    const report = await refusedWith("provider_account_login_exposed");
+    expect(report).toMatchObject({ ok: false, error: { pendingCheck: "provider_account_login_exposed" } });
+    expect(formatAgentRuntimeCommand(report)).toContain(
+      "provider_credential_profile_unavailable: The switch is under way. It finishes once the account is signed in again.",
+    );
+    // A check this client doesn't word reads as before.
+    const other = await refusedWith("provider_account_login_v9");
+    expect(other.error.message).not.toContain("under way");
+  });
+
+  it("names the account a switch goes to when that login kept the session, and only then (#2662)", async () => {
+    const keptWith = (more) => collectAgentRuntimeCommand({
+      args: ["switch", "agent-1", "chat"], account: "work", credentialGeneration: "generation-2",
+      expectedRevision: 2, requestId: "kept-switch",
+      resolveBackend: async () => ({ profile: { id: "selected", transport: { kind: "local" } } }),
+      requestBackend: async () => {
+        throw new BackendTransportError("backend_transport_remote_error", {
+          details: { code: "agent_runtime_source_retained", disposition: "terminal",
+            reasonCode: "codex_app_server_credential_unavailable", ...more },
+        });
+      },
+    });
+    const target = await keptWith({ reasonLogin: "target" });
+    expect(target).toMatchObject({ ok: false, error: { reasonLogin: "target" } });
+    expect(target.error.message).toBe("“work” is signed out where the session runs, so the session stays on " +
+      "its current login and nothing was stopped or changed.");
+    // A backend that doesn't say whose login it was means the session's own.
+    const own = await keptWith({});
+    expect(own.error.message).toContain("The session's provider says nobody is signed in to its account.");
+    expect(own.error.message).not.toContain("work");
+    // Another reason found on that login isn't worded as the session's own.
+    const folder = await keptWith({ reasonCode: "managed_provider_credential_unavailable", reasonLogin: "target" });
+    expect(folder.error.message).toContain("The session could not be stopped safely");
+    expect(folder.error.message).not.toContain("The session's account");
+  });
+
   it.each(["switch", "hibernate"])("names why a busy source refused runtime %s", async (action) => {
     const report = await collectAgentRuntimeCommand({
       args: action === "switch" ? ["switch", "agent-1", "chat"] : ["hibernate", "agent-1"],
@@ -602,7 +722,9 @@ describe("headless runtime command", () => {
       reasonCode: "controller_input_pending" });
     const output = formatAgentRuntimeCommand(report);
     expect(output).toContain("agent_runtime_source_busy (controller_input_pending): The session has typed input that was not submitted.");
-    expect(output).toContain("Nothing was stopped or switched.");
+    // Each change says what it didn't do (#2662).
+    expect(output).toContain(action === "switch" ? "Nothing was stopped or switched." : "Nothing was stopped. ");
+    if (action === "hibernate") expect(output).not.toContain("switched");
     expect(output).not.toContain("the backend rejected the request");
   });
 

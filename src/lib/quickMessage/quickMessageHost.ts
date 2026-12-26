@@ -62,8 +62,9 @@ interface QuickMessageHostDeps {
 	available?: () => boolean;
 	publish?: (state: QuickMessageState) => Promise<void>;
 	onIntent?: (heard: (intent: QuickMessageIntent) => void) => Promise<() => void>;
-	/** Hides the box. */
-	hide?: () => Promise<void>;
+	/** Hides the box; `handedOver` when this window came forward in its
+	 * place and keeps the front. */
+	hide?: (handedOver: boolean) => Promise<void>;
 	/** Work's rows as the box's recipients, as the app holds them now.
 	 * `chosen` is the one the box writes to: an agent whose own composer it
 	 * was offered stays so while its Host only says nothing of it. */
@@ -382,23 +383,24 @@ export function installQuickMessageHost({
 		// Shown again, the box takes the draft as it stands then.
 		known = undefined;
 	};
-	const hideBox = async () => {
+	const hideBox = async (handedOver = false) => {
 		close();
 		try {
-			await hide();
+			await hide(handedOver);
 		} catch (error) {
 			console.warn("[quick-message] could not hide the box", error);
 		}
 	};
-	/** Dure comes forward first and the box hides after: a box hidden while
-	 * it has the focus gives the front back to the app it came over. */
+	/** Dure comes forward first and the box hides after, saying so: a box the
+	 * person is still in gives the front back to the app it came over, and
+	 * Dure's window may not have been told it has the focus yet. */
 	const handOver = async (forward: () => Promise<void>, failed: string) => {
 		try {
 			await forward();
 		} catch (error) {
 			console.warn(`[quick-message] ${failed}`, error);
 		}
-		await hideBox();
+		await hideBox(true);
 	};
 
 	/** Whether the box is still as it was when Send was pressed in its showing

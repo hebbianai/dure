@@ -62,10 +62,12 @@ use crate::fixture_executable::write_fixture_executable;
 use convergence::{HANG_DEADLINE, eventually};
 
 mod account_server_tests;
+mod admitted_login_check_tests;
 mod agent_conversation_activity_tests;
 mod agent_conversation_history_tests;
 mod agent_conversation_recovery_tests;
 mod agent_goal_tests;
+mod agent_lifecycle_tests;
 mod agent_manager_tests;
 mod agent_mute_tests;
 mod agent_name_tests;
@@ -142,6 +144,53 @@ mod team_personal_tests;
 mod terminal_inbox_tests;
 mod work_claim_tests;
 mod worktree_trust;
+
+/// A start as a person's request makes it, launching also in a folder its
+/// provider doesn't trust.
+async fn apply_agent_spawn(
+    state: &ServiceState,
+    authority: &BackendRequestAuthority,
+    body: agent_spawn_apply::AgentSpawnApplyBody,
+) -> Result<Value, BackendDispatchError> {
+    let cause = dure_app::AgentStartCauseV1::Request;
+    apply_agent_spawn_in(state, authority, body, UntrustedFolder::Launch, cause).await
+}
+
+/// The process's own home, which only a QA runner's own may be written to: a
+/// test run by hand would write to the person's.
+fn disposable_home() -> PathBuf {
+    let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+    assert!(std::env::var_os("DURE_HMUX_TEST_STATE_ROOT").is_some());
+    assert!(
+        home.file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with("dure-control-plane-qa-home-"),
+        "run it through scripts/qa/hmux-control-plane-smoke.mjs"
+    );
+    home
+}
+
+/// What the backend answers for the start of the runtime the Agent is on
+/// (#3249): its cause and its time. It is written beside the start, so this
+/// waits for it.
+async fn last_start(state: &ServiceState, agent_id: &AgentIdV1) -> (String, i64) {
+    let read = async || {
+        let observed = agent_runtime_projection::read_from(&state.store, agent_id).await;
+        let Ok(agent_runtime_projection::AgentRuntimeObservedV1::Stable { authority, .. }) =
+            observed
+        else {
+            return None;
+        };
+        agent_last_start::read(&state.store, agent_id, &authority).await
+    };
+    eventually(async || read().await.is_some())
+        .await
+        .expect("nothing says what started the Agent");
+    let start = serde_json::to_value(read().await.unwrap()).unwrap();
+    let cause = start["cause"].as_str().unwrap().to_owned();
+    (cause, start["atMs"].as_i64().unwrap())
+}
 
 #[derive(Clone)]
 enum LaunchOutcome {
@@ -361,6 +410,7 @@ struct ReplacementLineageRuntime {
 /// A Chat runtime that runs one binding in exactly one Hmux Session
 /// generation, whose launch record may name its relay Session, and whose
 /// provider answers for that binding as `activity` says.
+#[derive(Clone)]
 struct HostingChatRuntime {
     session: WorkflowSessionGenerationV1,
     binding: AgentInteractionBindingV1,
@@ -472,6 +522,21 @@ impl structured_provider_runtime::StructuredProviderRuntime for HostingChatRunti
         _binding: &'a AgentInteractionBindingV1,
     ) -> crate::structured_provider_runtime::StructuredStopFuture<'a> {
         Box::pin(async { Err(CountingStructuredRuntime::unavailable()) })
+    }
+
+    fn live_generation<'a>(
+        &'a self,
+        binding: &'a AgentInteractionBindingV1,
+    ) -> structured_provider_runtime::StructuredProviderRuntimeFuture<
+        'a,
+        Option<workflow_launch::started_hosts::Generation>,
+    > {
+        Box::pin(async move {
+            Ok(self
+                .binding
+                .same_runtime_authority(binding)
+                .then(|| workflow_launch::started_hosts::Generation::of(&self.session)))
+        })
     }
 
     fn hosted_binding<'a>(
@@ -1145,6 +1210,30 @@ fn no_transcripts() -> dure_agent_transcripts::TranscriptLocations {
     }
 }
 
+/// Codex under `home` trusts `folder`, as after the person's own answer: a
+/// start there meets no question.
+fn trust_in_codex(home: &Path, folder: &Path) {
+    use std::io::Write;
+    let config = home.join(".codex/config.toml");
+    fs::create_dir_all(config.parent().unwrap()).unwrap();
+    let mut config = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(config)
+        .unwrap();
+    let folder = json!(folder.canonicalize().unwrap());
+    writeln!(config, "[projects.{folder}]\ntrust_level = \"trusted\"").unwrap();
+}
+
+/// The same for Claude, whose record under `home` this writes anew.
+fn trust_in_claude(home: &Path, folder: &Path) {
+    let folder = folder.canonicalize().unwrap();
+    let record = json!({"projects": {
+        folder.to_str().unwrap(): {"hasTrustDialogAccepted": true}
+    }});
+    fs::write(home.join(".claude.json"), record.to_string()).unwrap();
+}
+
 async fn fixture(
     outcomes: Vec<LaunchOutcome>,
 ) -> (TempDir, ServiceState, FakeLauncher, FakePromptDeliverer) {
@@ -1206,6 +1295,10 @@ async fn fixture_with_observation(
 /// The file in the fixture's discovery root that its `hmux` prints for each
 /// Host pass probe batch, while it exists.
 const PROBE_RECEIPT: &str = "probe-batch-receipt.json";
+
+/// The `stop_patience` of a backend whose fake Host never says how a stop
+/// ended: asking it again for the product's ten seconds only passes time.
+const UNKNOWN_STOP_PATIENCE: std::time::Duration = std::time::Duration::from_millis(250);
 
 async fn fixture_with_source_authority(
     outcomes: Vec<LaunchOutcome>,
@@ -1440,6 +1533,7 @@ async fn fixture_with_source_launch_authority(
     );
     let hmux_runtime = root.path().join("hmux-runtime-fixture");
     write_fixture_executable(&hmux_runtime, "#!/bin/sh\nexit 0\n");
+    trust_in_codex(root.path(), root.path());
     let provider = root.path().join("codex-fixture");
     write_fixture_executable(&provider, "#!/bin/sh\nexit 0\n");
 
@@ -1596,6 +1690,7 @@ async fn fixture_with_source_launch_authority(
         )),
         provider_runtime_integrations: provider_extension::local_provider_runtime_integrations(
             root.path(),
+            provider_extension::LeftOutProviders::new(),
         ),
         runtime_adapters: Arc::new(runtime_extension::local_hmux_runtime_registry(
             hmux_identity.clone(),
@@ -1622,6 +1717,7 @@ async fn fixture_with_source_launch_authority(
         run_links: Default::default(),
         child_hosts: Default::default(),
         wake_watch: Default::default(),
+        at_rest: Default::default(),
         agent_runtime_changes: crate::agent_runtime_changes::topic(),
         agent_manager_changes: crate::agent_manager::changes_topic(),
         agent_read_changes: crate::agent_read::changes_topic(),
@@ -1630,6 +1726,7 @@ async fn fixture_with_source_launch_authority(
         native_recovery_watches: Default::default(),
         host_absences: Default::default(),
         native_limits: Default::default(),
+        limit_moves: Default::default(),
         stable_runtime_requests: Default::default(),
         managed_rehost_recovery_wake: Notify::new(),
         goal_wakeup: Notify::new(),
@@ -1643,6 +1740,7 @@ async fn fixture_with_source_launch_authority(
         connection_slots: Arc::new(Semaphore::new(1)),
         storage_inspection: Default::default(),
         replacement: Default::default(),
+        stop_patience: crate::managed_stop::OUTCOME_TIMEOUT,
         shutdown: Notify::new(),
     };
     (
@@ -1922,6 +2020,7 @@ async fn reopen_fixture_service_state_with_prompt_observation(
         run_links: Default::default(),
         child_hosts: Default::default(),
         wake_watch: Default::default(),
+        at_rest: Default::default(),
         agent_runtime_changes: crate::agent_runtime_changes::topic(),
         agent_manager_changes: crate::agent_manager::changes_topic(),
         agent_read_changes: crate::agent_read::changes_topic(),
@@ -1930,6 +2029,7 @@ async fn reopen_fixture_service_state_with_prompt_observation(
         native_recovery_watches: Default::default(),
         host_absences: Default::default(),
         native_limits: Default::default(),
+        limit_moves: Default::default(),
         stable_runtime_requests: Default::default(),
         managed_rehost_recovery_wake: Notify::new(),
         goal_wakeup: Notify::new(),
@@ -1943,6 +2043,7 @@ async fn reopen_fixture_service_state_with_prompt_observation(
         connection_slots: Arc::new(Semaphore::new(1)),
         storage_inspection: Default::default(),
         replacement: Default::default(),
+        stop_patience: crate::managed_stop::OUTCOME_TIMEOUT,
         shutdown: Notify::new(),
     };
     (
@@ -3476,6 +3577,7 @@ async fn native_credential_replacement_persists_the_advanced_successor_and_journ
         target_interaction_profile: AgentInteractionProfileV1::NativeCli,
         expected_source_revision: None,
         expected_operation_id: None,
+        expected_journal_revision: None,
         source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
         only_if_ended: false,
         share_conversations: false,
@@ -3506,6 +3608,12 @@ async fn native_credential_replacement_persists_the_advanced_successor_and_journ
         "credential_overlay_wrong_type: the account folder has its own skills where Dure \
          links the shared ones from the provider's home; move them out of the folder and \
          try again"
+    );
+    // Beside the registry's code, the check from the closed list the
+    // clients word (#2662).
+    assert_eq!(
+        preparation_error.details,
+        Some(json!({ "reasonCheck": "credential_overlay_wrong_type" }))
     );
     // The CLI and the desktop app read the folder's entries from these words.
     let contract = include_str!("../../../../cli/lib/contracts/account-preparation-check.mjs");
@@ -4225,6 +4333,7 @@ async fn native_transition_converges_a_missing_conversation_from_exact_hmux_iden
             target_interaction_profile: AgentInteractionProfileV1::StructuredProtocol,
             expected_source_revision: None,
             expected_operation_id: None,
+            expected_journal_revision: None,
             source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
             only_if_ended: false,
             share_conversations: false,
@@ -4465,7 +4574,9 @@ async fn native_transition_refreshes_quiescence_after_an_idle_redraw_refuses_sto
         .await
         .unwrap();
 
-    let drive_error = match agent_runtime_transition_apply::drive_locked(&state, transition).await {
+    let drive_error = match agent_runtime_transition_apply::drive_locked(&state, transition, None)
+        .await
+    {
         Ok(_) => panic!("the absent structured target must leave the stopped transition pending"),
         Err(error) => error,
     };
@@ -4680,7 +4791,7 @@ async fn native_transition_same_quiescence_refusal_is_not_replayed() {
         .await
         .unwrap();
 
-    let outcome = agent_runtime_transition_apply::drive_locked(&state, transition)
+    let outcome = agent_runtime_transition_apply::drive_locked(&state, transition, None)
         .await
         .unwrap();
     assert!(matches!(
@@ -4797,7 +4908,7 @@ async fn native_transition_same_quiescence_refusal_is_not_replayed() {
         .unwrap();
     state.structured_runtimes = Arc::new(runtimes);
     let discard_result =
-        agent_runtime_transition_apply::drive_locked(&state, discard_transition).await;
+        agent_runtime_transition_apply::drive_locked(&state, discard_transition, None).await;
     assert!(
         hmux_runtime.with_extension("discard-stop-count").exists(),
         "explicit discard must reach the exact Hmux stop boundary"

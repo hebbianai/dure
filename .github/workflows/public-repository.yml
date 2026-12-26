@@ -528,6 +528,10 @@ jobs:
           persist-credentials: false
       - name: Prepare repository-pinned Rust
         run: rustup show active-toolchain
+      - name: Add the macOS target
+        # The script lints the desktop app for it. rust-toolchain.toml doesn't
+        # list it: a Mac has it, and no other Linux job needs it.
+        run: rustup target add aarch64-apple-darwin
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         # Persistent runners keep their caches; this action's post step removes
         # existing cargo/bin files, including the runner's rustup executable.
@@ -734,8 +738,6 @@ jobs:
             New-Item -ItemType File -Force -Path "src-tauri/binaries/$program-x86_64-pc-windows-msvc.exe" | Out-Null
           }
       - name: Compile the desktop app's Windows program
-        # In PowerShell, the default here: the vendored OpenSSL's build needs
-        # Strawberry Perl, and Git Bash would put its own perl first.
         run: pnpm app:windows:check
 
   # The process sampler's own formatting, tests and lints
@@ -995,12 +997,14 @@ jobs:
     if: ${{ needs.plan.outputs.run_app_tests == 'true' }}
     # The tests of `pnpm app:verify`; app-lints runs the rest. The control plane's
     # take most of the time, so they have parts of their own, cut by test program.
-    # One program, default_checkpoint, starts and replaces whole backends, one test at
+    # control-plane has its library tests, the only ones that compile it unoptimized,
+    # and control-plane-programs every program but one, the size test's included.
+    # That one, default_checkpoint, starts and replaces whole backends, one test at
     # a time: it has three parts, of which one skips the names the other two select.
     strategy:
       fail-fast: false
       matrix:
-        part: [tests, control-plane, backends, backend-replacement, backend-links]
+        part: [tests, control-plane, control-plane-programs, backends, backend-replacement, backend-links]
     # Only this part compiles the control plane's library test harness. It
     # exceeds 6 GiB before linking, even with incremental compilation off.
     runs-on: ${{ vars.QUEUE_RUNNERS == 'self' && github.repository == 'hebbianai/dure' && github.event_name == 'merge_group' && (matrix.part == 'control-plane' && 'dure-queue-large' || 'dure-queue-v3') || 'ubuntu-24.04' }}
@@ -1051,8 +1055,11 @@ jobs:
     name: Desktop checks
     needs: [plan, macos-turn]
     if: ${{ needs.plan.outputs.run_desktop_checks == 'true' && needs.macos-turn.outputs.stop == '' }}
-    # The desktop app's tests, on the Mac it ships for. Other jobs run the rest
-    # of `pnpm verify:push:desktop`: the lints and Windows lints in linux-lints,
+    # The desktop app's tests, on the Mac it ships for. They are unit tests:
+    # Cargo builds the whole app once more for an integration test, an example
+    # or the program, which took the longest here (#1598). linux-lints compiles
+    # those for macOS. Other jobs run the rest of `pnpm verify:push:desktop`:
+    # the lints and Windows lints in linux-lints,
     # the backend client's tests in app, and its two vitest files in the script
     # and frontend checks (#2866).
     runs-on: macos-15

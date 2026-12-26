@@ -64,11 +64,14 @@ export interface RuntimeTransitionIntent<ExecutionProfile = unknown> {
   readonly targetInteractionProfile: RuntimeInteractionProfile;
   readonly expectedSourceRevision?: number;
   readonly expectedOperationId?: string;
+  readonly expectedJournalRevision?: number;
   readonly sourceStopPolicy?: RuntimeSourceStopPolicy;
   /** The person agreed that the accounts share their conversations. */
   readonly shareConversations?: true;
   readonly targetExecutionProfile?: ExecutionProfile;
   readonly targetLaunchSelection?: RuntimeLaunchSelectionTarget;
+  /** Another provider the agent goes on with, as the same agent (#2857). */
+  readonly targetProviderId?: string;
 }
 
 export interface RuntimeTransitionLineageV1 {
@@ -161,12 +164,12 @@ export function agentRuntimeWakeTarget(
 ): { readonly operationId: string; readonly expectedJournalRevision: number } | undefined;
 
 export function agentRuntimeRepairTarget(
-  value: unknown,
+  value: unknown, stage?: "repair_required" | "admitted",
 ): { readonly operationId: string; readonly expectedJournalRevision: number } | undefined;
 
-export function parseAgentRuntimeRepairIntent(
+export function parseAgentRuntimeIntent(
   value: unknown,
-  required: { readonly agentId: string; readonly operationId: string; readonly expectedJournalRevision: number },
+  required: { readonly agentId: string; readonly stage: "repair_required" | "admitted"; readonly operationId: string; readonly expectedJournalRevision: number },
 ): { readonly sourceSelectionRevision: number; readonly sourceInteractionProfile: RuntimeInteractionProfile } | undefined;
 
 export type AgentRuntimeChangeOutcome = "under_way" | "repair_required" | "completed" | "not_changed" | "unknown";
@@ -176,6 +179,7 @@ export interface AgentRuntimeChange {
   done(stable: RuntimeTransitionEnvelope): boolean;
 }
 export function agentRuntimeChangeOutcome(value: unknown, change: AgentRuntimeChange): AgentRuntimeChangeOutcome;
+export function agentRuntimeRestartChange(receipt: RuntimeTransitionEnvelope["receipt"]): AgentRuntimeChange;
 export function agentRuntimeSelectionChange(change: {
   readonly sourceRevision: number;
   readonly interactionProfile: RuntimeInteractionProfile;
@@ -229,6 +233,11 @@ export interface RuntimeHibernateIntent {
    * (`agent_runtime.hibernate.wake_after_stop.scheduled_holds.v1`). Only
    * with `wakeAfterStop`. */
   readonly scheduledWorkHolds?: boolean;
+  /** That restart may end running background work left after an ended turn,
+   * while still refusing an active turn, open attention, or unsent text
+   * (`agent_runtime.hibernate.wake_after_stop.stop_background.v1`). Only
+   * with `wakeAfterStop` and never with `scheduledWorkHolds`. */
+  readonly stopBackgroundWork?: boolean;
 }
 
 export interface RuntimeWakeIntent {

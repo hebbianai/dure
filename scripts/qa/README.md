@@ -51,6 +51,54 @@ the data apart. The shared runners give every run its own roots:
 Stop only the processes you started, by the process or process-group ID you
 recorded. The runners do the same for theirs.
 
+## Native WebKit evidence on a hosted Mac
+
+For a background smoke that needs a real WebView, start on a disposable
+`macos-15` runner. The [Work card run](https://github.com/hebbianai/dure/actions/runs/51757909677)
+took **34 minutes** from dispatch to completion, including about 28 minutes
+in the smoke. The wait for a Mac and build time vary.
+
+1. In a separate checkout, start a **throwaway branch** at the app commit
+   under test. Keep the smoke, client and any home setup under `scripts/qa/`.
+   Use [the tested harness](https://github.com/hebbianai/dure/compare/d7de19dfe5d1782396359e30561152fdb702433e...200e23edf15e72ce592abd911b596af59a784f15)
+   as an example. Record the app and harness commits separately.
+2. Use the app runner above with `DURE_QA_LAYER=background` and
+   `DURE_QA_UNIQUE_APP_CHANNEL=1`. On the disposable display, set
+   `visible: true`, `focus: false` and `focusable: false` in the window plan.
+   A hidden window can stop drawing. Have the page report each stage through
+   `qaLog`. Wait for the rendered state with [waitForQaLogReceipt](lib/qa-log-receipt.mjs),
+   then [capture only the app window](lib/app-window-capture.mjs) before
+   telling the page to advance. Allow for dependency reloads on a cold start.
+3. On that branch only, adapt the [manual workflow](https://github.com/hebbianai/dure/blob/200e23edf15e72ce592abd911b596af59a784f15/.github/workflows/public-repository.yml)
+   at the same path. Keep the hosted Mac turn, read-only permissions, pinned
+   toolchain setup, runtime staging under storage admission and
+   `node scripts/stage-mobile-runtime.mjs`. For a cold app build, carry over
+   the harness change to `wait_for_app_ready` in `lib/tauri-app-runner.sh`
+   on that branch. It raises the limit from 6,000 to 18,000 waits of 0.1 s
+   (about 30 minutes). The job timeout is separate. Match the smoke path
+   check, result script and artifact name to your smoke. Commit and push
+   that branch without a PR.
+4. With dispatch access, run the following from the pushed checkout. These
+   names match the example. The workflow checks out the full `commit` input.
+
+   ```sh
+   gh workflow run public-repository.yml --ref "$(git branch --show-current)" \
+     -f commit="$(git rev-parse HEAD)" -f smoke=scripts/qa/card-smoke.sh
+   gh run list --workflow public-repository.yml --commit "$(git rev-parse HEAD)"
+   # Use the run ID from that list and an empty directory outside the checkout.
+   gh run download RUN_ID -n qa-3855 -D /path/to/empty-directory
+   ```
+
+Job logs and artifacts are public. Use synthetic input. Keep the runner's
+output private on the machine, including failure logs. Before cleanup,
+write only reviewed counts, flags and fixture PNGs to `QA_KEEP_DIR`.
+Check the marker result and look at each image. Download within one day,
+then retire the artifact and temporary branch. Never merge the harness.
+
+The run checks rendering and the interactions the client actually exercises.
+The Work fixture uses a simulated backend. It cannot prove delivery to a real
+command, behavior on a signed release, physical input or foreground focus.
+
 ## Which smoke for which change
 
 "Apple silicon" below means the command builds Hmux with the Ghostty terminal
@@ -66,8 +114,10 @@ Every smoke through the app runner builds it.
 | Terminal and Hmux runtime | `pnpm hmux:test`, `pnpm test:hmux-managed-input` | Apple silicon | |
 | | `pnpm test:hmux-client-environment` | Apple silicon, or Linux x86_64 with `CARGO_BUILD_TARGET=x86_64-unknown-linux-musl` | Rust |
 | | `pnpm test:hmux-legacy-kill`, `pnpm test:hmux-upgrade`, `pnpm test:hmux-legacy-restore` | Apple silicon | Rust; python3 for the first |
-| Sessions, managed agents, recovery | `pnpm test:hmux-resume-all`, `pnpm test:hmux-run-rehost`, `pnpm test:hmux-native-close`, `pnpm test:hmux-conversation-resume`, `pnpm test:hmux-runtime-transition`, `pnpm test:hmux-native-account-recovery`, `pnpm test:hmux-shared-conversations` | Apple silicon | nothing more: a scripted stand-in plays the provider |
+| Sessions, managed agents, recovery | `pnpm test:hmux-resume-all`, `pnpm test:hmux-run-rehost`, `pnpm test:hmux-native-close`, `pnpm test:hmux-conversation-resume`, `pnpm test:hmux-runtime-transition`, `pnpm test:hmux-native-account-recovery`, `pnpm test:hmux-at-rest`, `pnpm test:hmux-shared-conversations` | Apple silicon | nothing more: a scripted stand-in plays the provider |
+| | `pnpm test:hmux-on-demand`: every test of the control plane's library marked `#[ignore]`, new ones included, but the few that [`on-demand-backend-tests.mjs`](lib/on-demand-backend-tests.mjs) names with the reason. The nightly full verification of main runs it | Linux x86_64 | Rust; network for a Claude Code installation |
 | | `pnpm test:account-switch-acceptance <backend bundle> [case...]`: an agent with a task, a background job and an unread message is switched to another account and must finish its task, Claude and Codex, terminal and Chat; for Claude also with the old account at its usage limit when the job ends; one line per case | Linux; macOS untested | a release's `Dure_backend_*.tar.gz`; `claude` and `codex` on `PATH` (or `DURE_QA_CLAUDE_BIN`, `DURE_QA_CODEX_BIN`), and, for a run without network, the Claude chat runtime the bundle pins in `DURE_QA_CLAUDE_CHAT_RUNTIME`; stand-in models, so no sign-in. Run it in a disposable container: `scripts/qa/account-switch-acceptance-container.sh <bundle> <new folder>` needs only Docker, installs the newest providers and the runtime, then runs the cases without network. The Account switch acceptance workflow runs that for each release and comments on #2675 when a line changes |
+| | `pnpm test:chat-restart <backend bundle>`: the backend is killed, then the processes of two of three Claude Chats, and the next backend starts: the ended Chat nothing waits for stays ended and answers the next message, the one with a prompt it scheduled comes back and runs it, and the running one is kept; then every process of the home is killed, as when the computer restarts, and only the Chat with the scheduled prompt comes back by itself | Linux | as `pnpm test:account-switch-acceptance`, Claude only; `DURE_QA_RUN=chat-restart-smoke.mjs` runs it through that run's container script |
 | | `pnpm test:account-switch-records <application-state.sqlite3> [days]`: the account switches one backend ran in the last days (7 when left out), from its own records: switches by kind of agent and final state, the time from request to result, each switch that didn't commit with the reason its record holds, and whether a Chat finished a turn on its new account. The output names no agent, account, path or message text, so it can be posted as it is | macOS or Linux | Node only. It opens the store read-only (`mode=ro`), so a running backend's store works, such as `~/.dure/backend/application-state.sqlite3` on a desktop |
 | | `pnpm test:hmux-create-runtime-compatibility`, `pnpm test:hmux-managed-create-timing` | Apple silicon | |
 | | `pnpm test:hmux-retired-routing` | Apple silicon | Rust |
@@ -76,6 +126,7 @@ Every smoke through the app runner builds it.
 | | `pnpm test:hmux-claude-approval-dialogs` | Apple silicon or Linux x86_64 | python3, Rust and `claude` on `PATH`; it answers a local stand-in for the Messages API, so no sign-in |
 | | `pnpm test:codex-permission-settings` | macOS or Linux | `codex` on `PATH`; it starts the real app-server in a disposable home with a stand-in model, so no sign-in |
 | | `pnpm test:codex-turn-settings` | macOS or Linux | `codex` on `PATH`; it asks the real app-server, in a disposable home with a stand-in model, whether a Chat takes a model and effort from its next turn and confirms them |
+| | `pnpm test:hmux-claude-project-move`: a Claude Terminal conversation moves to another project, and only when Claude runs neither it nor a copy of it in its background | Linux; macOS untested | `claude` 2.1.285 or later on `PATH`, and Hmux and backend programs you built, in `DURE_QA_HMUX_BIN`, `DURE_QA_HMUX_RUNTIME` and `DURE_QA_CONTROL_PLANE_BIN`; stand-in login and model, so no sign-in |
 | | `pnpm test:hmux-managed-claude-hook` | Apple silicon, app runner | `claude` on `PATH`, or `DURE_QA_CLAUDE_BIN` |
 | | `pnpm test:hmux-pi`, `pnpm test:hmux-gemini`, `pnpm test:hmux-qwen`, `pnpm test:hmux-openclaude`, `pnpm test:hmux-opencode-activity`, `pnpm test:hmux-kilo-activity` | macOS; Linux untested | the provider CLI at a version the script accepts, in `DURE_QA_<PROVIDER>_BIN`, and Hmux programs you built, in `DURE_QA_HMUX_RUNTIME` and, where the script reads it, `DURE_QA_HMUX_BIN` |
 | | `pnpm test:hmux-session-conversion` | Apple silicon, app runner | signed-in `codex` and `claude`, and a Codex home with test-account credentials in `HEBBIAN_QA_REAL_CODEX_HOME` |

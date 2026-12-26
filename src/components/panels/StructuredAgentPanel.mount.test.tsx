@@ -11,6 +11,7 @@ import {
 } from "@testing-library/react";
 import type { ComponentProps, ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { BackendSignInActions } from "@/components/agents/useBackendSignIn";
 import type { AgentPanelDockProps } from "@/components/panels/agentPanelContract";
 import { StructuredAgentPanel as StructuredAgentPanelImpl } from "@/components/panels/StructuredAgentPanel";
 import type { AgentCredentialTransitionResult } from "@/lib/agents/agentCredentialTransition";
@@ -28,6 +29,7 @@ import {
 	paneActionSnapshot,
 } from "@/lib/workspace/pane/paneActionRegistry";
 import type { StructuredAgentPaneSurface } from "@/lib/agents/chat/structuredAgentPaneSurface";
+import { AccountSwitchFailure } from "@/lib/agents/accountSwitchFailure";
 import { DureAgentRuntimeSourceActiveError } from "@/lib/ipc/dureAgentRuntime";
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 import { agentPaneLaunchSelection } from "@/lib/workspace/window/agentSessionWindowLaunchSelection";
@@ -65,6 +67,7 @@ const mocks = vi.hoisted(() => ({
 	followApprovedPlan: vi.fn(),
 	resumeRuntimeRepair: vi.fn(async () => {}),
 	openCommand: vi.fn(),
+	openProviderSignIn: vi.fn(() => true),
 	openTerminal: vi.fn(async () => {}),
 	sshHosts: [] as SshHostConfig[],
 	/** The surface the pane publishes for its large window. */
@@ -200,6 +203,9 @@ vi.mock("@/components/agents/AgentStatusCard", () => ({
 			{children}
 		</div>
 	),
+}));
+vi.mock("@/lib/agents/providerSignIn", () => ({
+	openProviderSignIn: mocks.openProviderSignIn,
 }));
 vi.mock("@/components/agents/AgentCredentialSwitcher", () => ({
 	AgentCredentialSwitcher: (props: Record<string, unknown>) => {
@@ -1271,6 +1277,10 @@ describe("StructuredAgentPanel mount", () => {
 				hostName: "build-box",
 			}),
 		);
+		// An account is added there from here (#2298).
+		const { signIn } = mocks.accountProps as { signIn: BackendSignInActions };
+		act(() => signIn.add());
+		expect(screen.getByRole("dialog").textContent).toContain("build-box");
 		// Nothing of this computer is offered on that host.
 		expect(mocks.accountProps?.onManageAccounts).toBeUndefined();
 		expect(mocks.accountProps?.hostActions).toBeUndefined();
@@ -1428,6 +1438,82 @@ describe("StructuredAgentPanel mount", () => {
 		} finally {
 			mocks.sshHosts = [];
 		}
+	});
+
+	it("offers signing in to the account a switch found signed out, for this pane and its large window (#2662)", async () => {
+		const accountB = {
+			id: "account-b",
+			provider: "codex" as const,
+			name: "B",
+			dir: "/home/user/.dure/accounts/codex-b",
+		};
+		mocks.accounts = [
+			{
+				id: "account-a",
+				provider: "codex",
+				name: "A",
+				dir: "/home/user/.dure/accounts/codex-a",
+			},
+			accountB,
+		];
+		const signedOut = new AccountSwitchFailure(
+			"account_switch_target_signed_out",
+			t("agents.accountSwitch.targetSignedOut", { account: "B" }),
+		);
+		const underWay = new AccountSwitchFailure(
+			"account_switch_under_way",
+			t("agents.accountSwitch.underWay", {
+				account: "B",
+				pending: t("agents.accountPending.loginExposed"),
+			}),
+		);
+		const switchCredential = vi
+			.fn()
+			.mockRejectedValueOnce(signedOut)
+			.mockRejectedValueOnce(underWay);
+		render(
+			<StructuredAgentPanel
+				agent={agent}
+				profile={profile}
+				panelProps={panelProps}
+				launchSelection={launchSelection}
+				onRuntimeInvalidated={vi.fn()}
+				switchCredential={switchCredential}
+				switchToNativeTerminal={vi.fn()}
+			/>,
+		);
+		const switchToB = () =>
+			act(async () => {
+				await mocks.published?.surface
+					.run({ kind: "switch_account", accountId: "account-b" })
+					.catch(() => {});
+			});
+
+		await switchToB();
+		expect(mocks.published?.surface.presentation).toMatchObject({
+			accountFailure: signedOut.message,
+			failedAccountId: "account-b",
+		});
+		const offer = mocks.accountProps?.signInTarget as
+			| { name: string; signIn: () => void }
+			| undefined;
+		expect(offer?.name).toBe("B");
+		offer?.signIn();
+		expect(mocks.openProviderSignIn).toHaveBeenCalledWith(
+			"codex",
+			"B",
+			accountB,
+		);
+
+		// A switch under way failed nothing, so it names no account to sign in.
+		await switchToB();
+		expect(mocks.published?.surface.presentation.accountFailure).toBe(
+			underWay.message,
+		);
+		expect(mocks.published?.surface.presentation).not.toHaveProperty(
+			"failedAccountId",
+		);
+		expect(mocks.accountProps?.signInTarget).toBeUndefined();
 	});
 
 	it("keeps account and terminal switches available while chat reconnects", () => {

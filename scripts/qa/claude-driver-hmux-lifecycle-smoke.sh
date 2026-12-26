@@ -31,6 +31,7 @@ DURE_HMUX_RUNTIME_BIN="$hmux_runtime" \
 DURE_NODE_BIN="$node_bin" \
   cargo test --locked --manifest-path crates/dure-app/Cargo.toml \
     --package dure-control-plane \
+    --profile dev \
     --test claude_driver_hmux_lifecycle \
     claude_driver_is_one_detached_hmux_root_with_no_codex_app_server \
     -- --ignored --exact --nocapture

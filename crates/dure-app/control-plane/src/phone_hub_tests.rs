@@ -1211,6 +1211,34 @@ async fn starting_over_sets_a_broken_home_aside() {
     service.shutdown().await;
 }
 
+/// A saved certificate that can't serve leaves every phone out, so the home
+/// reads as broken: the person is told, and may start over. Before, the hub
+/// said that it hosted and only the log knew that no link ran.
+#[tokio::test]
+async fn a_certificate_that_cannot_serve_is_a_broken_home() {
+    let dure_home = tempfile::tempdir().unwrap();
+    let service = hosting(dure_home.path()).await;
+    turn_on(&service, &relay()).await;
+    Phone::pair(&service).await;
+    service.shutdown().await;
+
+    // Another identity's key: whole, and not this certificate's.
+    let other = tempfile::tempdir().unwrap();
+    let other = identity::load_or_create_certificate(other.path()).unwrap();
+    let key = dure_home.path().join("phone-hub/hub-certificate-key.der");
+    std::fs::write(&key, &other.private_key_der).unwrap();
+    let service = hosting(dure_home.path()).await;
+    let status = operation(&service, STATUS, json!({ "schemaVersion": 1 })).await;
+    assert_eq!(status["home"], "broken");
+    assert!(status["detail"].as_str().unwrap().contains("certificate"));
+    assert_eq!(status["relay"]["running"], false);
+
+    let begin = json!({ "schemaVersion": 1, "ownerChannel": "stable" });
+    let begun = operation(&service, START_OVER, begin).await;
+    assert_eq!(begun["home"], "hosted");
+    service.shutdown().await;
+}
+
 /// Make `directory` refuse new names while `run` runs.
 async fn read_only<T>(directory: &Path, run: impl Future<Output = T>) -> T {
     use std::os::unix::fs::PermissionsExt as _;
@@ -2148,8 +2176,9 @@ fn to_phones_but(
     let sender = notice_sender();
     service.notice_to_phones(notices::PhoneNotice {
         id,
-        text: "canary-phone-7d2e",
+        text: Some("canary-phone-7d2e"),
         summary_count: None,
+        limit_count: None,
         server: None,
         key,
         sender: key.map(|_| &sender),
@@ -2187,14 +2216,16 @@ async fn a_held_push_goes_after_its_wait_unless_a_desktop_read_it() {
         conversation: dure_team::id::ResourceId::new(conversation).unwrap(),
         seq: 1,
         answers_the_person: false,
+        secret: false,
     };
     let (read, unread) = (kept("cnv-read"), kept("cnv-unread"));
     let sender = notice_sender();
     let held = |at: &KeptAt, summary_count| {
         service.notice_to_phones(notices::PhoneNotice {
             id: &at.notice(),
-            text: "2 new messages in Work",
+            text: Some("2 new messages in Work"),
             summary_count,
+            limit_count: None,
             server: None,
             key: Some("managed_1"),
             sender: Some(&sender),
@@ -2316,6 +2347,64 @@ async fn a_notice_is_queued_for_a_phone_only_when_something_can_send_it() {
             .notices
             .store
             .answer("n.0", &phone, std::time::Instant::now()),
+        dure_hub_protocol::notice::HubNoticeAnswer::gone()
+    );
+    // A command's notice relayed from a server names no agent either. Its
+    // words are kept under that server's name for the phone it is pushed to
+    // alone, without what looks like a secret. Taking one out can lengthen
+    // them, so they are cut to what a phone's reader takes (#1297).
+    let said = format!("{}{}", "password=abcdefgh ".repeat(4), "x".repeat(208));
+    let most = dure_hub_protocol::notice::MAX_NOTICE_CODE_POINTS;
+    assert_eq!(said.chars().count(), most);
+    assert!(dure_team::redact::redact(&said).text.chars().count() > most);
+    let relayed = service.notice_to_phones(notices::PhoneNotice {
+        id: "n.3",
+        text: Some(&said),
+        summary_count: None,
+        limit_count: None,
+        server: Some("build box"),
+        key: None,
+        sender: None,
+        told_by_host: &[],
+        unless_read: None,
+    });
+    assert_eq!(relayed, Queued);
+    let command = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if let Some(sent) = push.take().into_iter().find(|sent| sent.event.is_some()) {
+                return sent;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the relayed command's message went out");
+    assert_eq!(
+        command.event,
+        Some(json!({ "kind": "message", "eventId": "notify:n.3", "notice": "n.3" }))
+    );
+    let kept =
+        |device: &str| (service.notices.store).answer("n.3", device, std::time::Instant::now());
+    let answer = kept(&phone);
+    let dure_hub_protocol::notice::NoticeStatus::Found { text, server, key } = &answer.status
+    else {
+        panic!("{answer:?}");
+    };
+    assert_eq!(
+        (server.as_deref(), key.as_deref()),
+        (Some("build box"), None)
+    );
+    assert!(
+        text.starts_with("password=[redacted] ") && !text.contains("abcdefgh"),
+        "{text}"
+    );
+    let frame = dure_hub_protocol::notice::encode(&answer).unwrap();
+    assert_eq!(
+        dure_hub_protocol::notice::read(&mut frame.as_slice()).unwrap(),
+        answer
+    );
+    assert_eq!(
+        kept(&approvals_only),
         dure_hub_protocol::notice::HubNoticeAnswer::gone()
     );
     // The person muted the agent, by its seat.
@@ -2457,5 +2546,50 @@ async fn the_status_lists_notices_only_while_they_are_on() {
             .iter()
             .any(|feature| feature == notices::FEATURE);
         assert_eq!(listed, on);
+        assert_eq!(
+            status["features"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|feature| feature == dure_hub_protocol::notice::LIMIT_COUNT_FEATURE),
+            on
+        );
+    }
+}
+
+impl PhoneHubService {
+    /// Pair a phone and read the next message push and the notice it names.
+    pub(crate) async fn message_reader(
+        &mut self,
+    ) -> impl AsyncFn() -> (Value, dure_hub_protocol::notice::HubNoticeAnswer) + use<> {
+        let (push, recorded) = RecordedPush::answering(|| Ok(202));
+        self.push = Arc::new(recorded);
+        self.host(Weak::new()).await.unwrap();
+        turn_on(self, &relay()).await;
+        messages_on(self);
+        let phone = phone_with_alerts(self, "aa", PushPreference::All).await;
+        until("registered for push", async || {
+            self.alerting()
+                .unwrap()
+                .registry
+                .load()
+                .unwrap()
+                .iter()
+                .any(|device| device.device_id == phone && device.registered)
+        })
+        .await;
+        let store = Arc::clone(&self.notices.store);
+        async move || {
+            let mut message = None;
+            until("message push", async || {
+                message = push.take().into_iter().find_map(|sent| sent.event);
+                message.is_some()
+            })
+            .await;
+            let event = message.unwrap();
+            let notice = event["notice"].as_str().unwrap();
+            let answer = store.answer(notice, &phone, std::time::Instant::now());
+            (event, answer)
+        }
     }
 }

@@ -29,12 +29,12 @@ use dure_app::AgentRuntimeTransitionStore as _;
 /// The agent on the remote that sends, and the one here that receives, whose
 /// ID `dure` text shows by its first 8 characters, `4e7e1c0d` (#2924).
 const SENDER: &str = "agent-remote-1";
-const RECIPIENT: &str = "agent-4e7e1c0d5a5a5a5a5a5a5a5a5a5a5a5a";
+pub(super) const RECIPIENT: &str = "agent-4e7e1c0d5a5a5a5a5a5a5a5a5a5a5a5a";
 /// The managed Session `write_session_query_fixture` shows, which the
 /// recipient runs in, with the generation that fixture reports.
 const SESSION: &str = "session-remote-1";
 const WORKSPACE: &str = "workspace-remote-1";
-const PROFILE: &str = "build-box";
+pub(super) const PROFILE: &str = "build-box";
 /// Send to inbox, at the 95th percentile (#1799 plan).
 const PROMPT: Duration = Duration::from_secs(3);
 
@@ -351,7 +351,7 @@ fn add_profile_at(
 
 /// Leaves a message on the remote from its agent, as `dure send --to-client`
 /// does there: its entry ID.
-fn send(remote: &Path, recipient: &str, text: &str) -> String {
+pub(super) fn send(remote: &Path, recipient: &str, text: &str) -> String {
     send_to(remote, json!({ "agentId": recipient }), text)
 }
 
@@ -374,7 +374,7 @@ fn send_to(remote: &Path, recipient: Value, text: &str) -> String {
 }
 
 /// The state of entry `entry` on the remote now.
-fn state_of(remote: &Path, entry: &str) -> String {
+pub(super) fn state_of(remote: &Path, entry: &str) -> String {
     ask(
         remote,
         "client_outbox.status",
@@ -388,7 +388,7 @@ fn state_of(remote: &Path, entry: &str) -> String {
 }
 
 /// The entry's state on the remote, once it is no longer queued.
-fn settled(remote: &Path, entry: &str, limit: Duration) -> (String, Duration) {
+pub(super) fn settled(remote: &Path, entry: &str, limit: Duration) -> (String, Duration) {
     let started = Instant::now();
     let state = until(limit, "the entry to settle", || {
         let state = state_of(remote, entry);
@@ -465,6 +465,13 @@ fn leave_result_on(
         store.close().await;
     });
     entry_id
+}
+
+/// Wakes the link's waiting read of `remote`, by a message for an agent that
+/// no computer has. A result left in the store (`leave_result_on`) wakes none
+/// by itself: the link would find it at its next read, up to 25 s later.
+pub(super) fn wake_read(remote: &Path) {
+    send(remote, "agent-nobody-has", "wakes the waiting read");
 }
 
 /// Both backends, the remote machine between them, and the computer's
@@ -589,7 +596,7 @@ impl Lab {
         self.consent_to(PROFILE, "127.0.0.1", "any").unwrap();
     }
 
-    fn consent_to(&self, profile: &str, host: &str, scope: &str) -> Result<(), String> {
+    pub(super) fn consent_to(&self, profile: &str, host: &str, scope: &str) -> Result<(), String> {
         let consented = ask(
             &self.computer,
             "client_link.consent.put",
@@ -600,11 +607,11 @@ impl Lab {
         Ok(())
     }
 
-    fn withdraw(&self) {
+    pub(super) fn withdraw(&self) {
         self.withdraw_on(PROFILE);
     }
 
-    fn withdraw_on(&self, profile: &str) {
+    pub(super) fn withdraw_on(&self, profile: &str) {
         let withdrawn = ask(
             &self.computer,
             "client_link.consent.remove",
@@ -617,7 +624,14 @@ impl Lab {
 
     /// Adds `profile`, which reaches `remote` at `host` on `machine` and pins
     /// `keys` there.
-    fn reach(&self, profile: &str, host: &str, machine: &Machine, remote: &Path, keys: &[&str]) {
+    pub(super) fn reach(
+        &self,
+        profile: &str,
+        host: &str,
+        machine: &Machine,
+        remote: &Path,
+        keys: &[&str],
+    ) {
         add_profile_at(
             &self.computer,
             self._temporary.path(),
@@ -634,7 +648,7 @@ impl Lab {
 
     /// Records that the agent here starts Run `operation` over `profile`, as
     /// `dure run --backend` does.
-    fn record_run(&self, profile: &str, operation: &str) {
+    pub(super) fn record_run(&self, profile: &str, operation: &str) {
         ask(
             &self.computer,
             "client_link.record_run",
@@ -650,7 +664,7 @@ impl Lab {
     }
 
     /// The profiles whose link is in `phase` now.
-    fn links(&self, phase: &str) -> Vec<String> {
+    pub(super) fn links(&self, phase: &str) -> Vec<String> {
         let listed = ask(
             &self.computer,
             "client_link.consents",
@@ -686,13 +700,13 @@ impl Lab {
 
     /// Waits until the remote takes messages for this computer, which it
     /// does once the computer's link read there.
-    fn linked(&self) {
+    pub(super) fn linked(&self) {
         takes_messages(&self.remote);
     }
 
     /// The Messages the computer's backend opened for messages from the
     /// remote, by interaction ID: how many, not to whom or what they say.
-    fn delivered_messages(&self) -> Vec<String> {
+    pub(super) fn delivered_messages(&self) -> Vec<String> {
         let database = self.computer.join("backend/application-state.sqlite3");
         self.runtime.block_on(async {
             let mut connection =
@@ -710,12 +724,12 @@ impl Lab {
         })
     }
 
-    fn leave_result(&self, n: u8, operation: &str) -> String {
+    pub(super) fn leave_result(&self, n: u8, operation: &str) -> String {
         leave_result_on(&self.runtime, &self.remote, n, operation)
     }
 
     /// Stops both backends (`stop_owned_service`), the computer first.
-    fn stop(self) {
+    pub(super) fn stop(self) {
         for root in [&self.computer, &self.remote] {
             let started = Instant::now();
             stop_owned_service(root, &read_descriptor(root));
@@ -827,6 +841,7 @@ fn a_child_result_from_the_remote_reaches_the_agent_here_that_started_the_run() 
     assert_eq!(delivered.len(), 1, "{delivered:?}");
     assert!(delivered[0].ends_with(".result"), "{delivered:?}");
     let forged = lab.leave_result(2, "operation-never-recorded");
+    wake_read(&lab.remote);
     assert_eq!(
         settled(&lab.remote, &forged, Duration::from_secs(40)).0,
         "not_delivered"
@@ -866,121 +881,7 @@ fn a_message_waits_on_the_remote_while_consent_is_withdrawn() {
 }
 
 /// The other Host of the lab's remote.
-const OTHER: &str = "build-box-by-name";
-
-/// One server that the person added as two Hosts, at one address or under two
-/// names, is one backend (#2498). Messages that are on through one arrive
-/// once, a Run started through the other reports back, consent on the other
-/// is refused, and turning messages off on either row turns them off.
-#[test]
-fn one_server_added_as_two_hosts_is_one_backend() {
-    let _fixture = process_fixture_lock();
-    let lab = Lab::start(true);
-    let other_key = lab.machine.host_key.clone();
-    for (n, host) in [(1, "127.0.0.1"), (2, "localhost")] {
-        let other = format!("{OTHER}-{n}");
-        lab.reach(&other, host, &lab.machine, &lab.remote, &[&other_key]);
-        let operation = format!("operation-lab-child-{n}");
-        lab.record_run(&other, &operation);
-        lab.consent();
-        lab.linked();
-        assert_eq!(
-            lab.consent_to(&other, host, "any").unwrap_err(),
-            "client_link_consent_same_backend"
-        );
-        // It says which profiles its consent is for beside its own.
-        let kept = ask(
-            &lab.computer,
-            "client_link.consents",
-            &["client_link.v1"],
-            json!({ "schemaVersion": 1 }),
-        )
-        .unwrap();
-        let hosts: Vec<String> = (1..=n).map(|n| format!("{OTHER}-{n}")).collect();
-        assert_eq!(kept["consents"][0]["alsoFor"], json!(hosts), "{kept}");
-
-        let before = lab.delivered_messages().len();
-        let message = send(&lab.remote, RECIPIENT, "the build is green");
-        assert_eq!(
-            settled(&lab.remote, &message, Duration::from_secs(40)).0,
-            "delivered"
-        );
-        let result = lab.leave_result(n, &operation);
-        assert_eq!(
-            settled(&lab.remote, &result, Duration::from_secs(40)).0,
-            "delivered",
-            "{host}"
-        );
-        assert_eq!(lab.delivered_messages().len(), before + 2);
-
-        lab.withdraw_on(&other);
-        let during = send(&lab.remote, RECIPIENT, "while off");
-        thread::sleep(Duration::from_secs(3));
-        assert_eq!(state_of(&lab.remote, &during), "queued", "{host}");
-        lab.consent();
-        assert_eq!(
-            settled(&lab.remote, &during, Duration::from_secs(40)).0,
-            "delivered"
-        );
-        assert_eq!(lab.delivered_messages().len(), before + 3);
-        lab.withdraw();
-    }
-    lab.stop();
-}
-
-/// Consent from before one backend had one: both of its Hosts have it, and
-/// both links read it until the keeper looks again. Each message arrives once
-/// all the same, and once one Host is removed the other's link goes on
-/// without giving again what was given.
-#[test]
-fn two_consents_for_one_backend_give_each_message_once() {
-    let _fixture = process_fixture_lock();
-    let lab = Lab::start(true);
-    let key = lab.machine.host_key.clone();
-    lab.reach(OTHER, "localhost", &lab.machine, &lab.remote, &[&key]);
-    // While this one is pinned to the generation from before an update, whose
-    // socket is gone, nothing says the two are one backend.
-    let now = read_descriptor(&lab.remote);
-    let mut before = read_descriptor(&lab.remote);
-    before.generation = "local-v1-before-the-update".into();
-    before.socket_path = now
-        .socket_path
-        .with_file_name(dure_app::generation_socket_name(&before.generation));
-    repin_profile(&lab.computer, OTHER, &before);
-    lab.consent();
-    lab.consent_to(OTHER, "localhost", "any").unwrap();
-    until(Duration::from_secs(20), "the other Host's link", || {
-        (lab.links("retrying") == [OTHER]).then_some(())
-    });
-    repin_profile(&lab.computer, OTHER, &now);
-    until(Duration::from_secs(40), "both links", || {
-        (lab.links("reading").len() == 2).then_some(())
-    });
-
-    let given: Vec<String> = (0..5)
-        .map(|n| send(&lab.remote, RECIPIENT, &format!("message {n}")))
-        .collect();
-    for entry in &given {
-        assert_eq!(
-            settled(&lab.remote, entry, Duration::from_secs(40)).0,
-            "delivered"
-        );
-    }
-    let delivered = lab.delivered_messages();
-    assert_eq!(delivered.len(), 5, "{delivered:?}");
-
-    remove_profile(&lab.computer, PROFILE);
-    until(Duration::from_secs(20), "the other Host's link", || {
-        (lab.links("reading") == [OTHER]).then_some(())
-    });
-    let after = send(&lab.remote, RECIPIENT, "after");
-    assert_eq!(
-        settled(&lab.remote, &after, Duration::from_secs(40)).0,
-        "delivered"
-    );
-    assert_eq!(lab.delivered_messages().len(), 6);
-    lab.stop();
-}
+pub(super) const OTHER: &str = "build-box-by-name";
 
 /// Another server with consent of its own, which shows the first one's host
 /// key beside its own, as a key scan would pin it, and claims its backend's
@@ -1025,6 +926,7 @@ fn a_server_that_shows_anothers_key_is_still_another_server() {
         "not_delivered"
     );
     let forged = leave_result_on(&lab.runtime, &impostor.root, 1, "operation-of-the-first");
+    wake_read(&impostor.root);
     assert_eq!(
         settled(&impostor.root, &forged, Duration::from_secs(40)).0,
         "not_delivered"
@@ -1110,35 +1012,13 @@ exit 1
     }
 }
 
-/// Takes `profile` out of the computer's catalog, as `dure profiles remove`
-/// does: it records the removal first.
-fn remove_profile(computer: &Path, profile: &str) {
-    let directory = computer.join("backend-profile-removals.d");
-    fs::create_dir_all(&directory).unwrap();
-    fs::set_permissions(&directory, fs::Permissions::from_mode(0o700)).unwrap();
-    let removal = directory.join(format!("{profile}-1.json"));
-    fs::write(
-        &removal,
-        json!({ "profileId": profile, "removedAtMs": 1 }).to_string(),
-    )
-    .unwrap();
-    fs::set_permissions(&removal, fs::Permissions::from_mode(0o600)).unwrap();
-    let path = computer.join("backend-profiles.json");
-    let mut catalog: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    catalog["profiles"]
-        .as_array_mut()
-        .unwrap()
-        .retain(|kept| kept["id"] != profile);
-    fs::write(&path, format!("{catalog}\n")).unwrap();
-}
-
 /// Pins `PROFILE` in the computer's catalog to the backend the remote runs
 /// now, as `dure backend repin` does.
 fn repin(computer: &Path, remote: &Descriptor) {
     repin_profile(computer, PROFILE, remote);
 }
 
-fn repin_profile(computer: &Path, pinned: &str, remote: &Descriptor) {
+pub(super) fn repin_profile(computer: &Path, pinned: &str, remote: &Descriptor) {
     let path = computer.join("backend-profiles.json");
     let mut catalog: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     let profile = catalog["profiles"]

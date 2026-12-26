@@ -29,7 +29,7 @@ use dure_team::id::{AgentRef, OrgId, ResourceId};
 use dure_team::redact::redact;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tokio::sync::Notify;
+use tokio::sync::watch;
 
 use crate::agent_conversation_outcome::{OUTCOME_TAIL_ROWS, read_tail};
 use crate::run_links::{ChildRuntime, child_runtime};
@@ -71,7 +71,7 @@ struct ProgressRecord {
 pub(crate) struct PersonalProgressStore {
     path: PathBuf,
     entries: Mutex<BTreeMap<String, StoredProgress>>,
-    wake: Notify,
+    wake: watch::Sender<i64>,
 }
 
 impl PersonalProgressStore {
@@ -81,7 +81,7 @@ impl PersonalProgressStore {
         Self {
             path,
             entries: Mutex::new(entries),
-            wake: Notify::new(),
+            wake: watch::Sender::new(0),
         }
     }
 
@@ -111,7 +111,7 @@ impl PersonalProgressStore {
             trim_entries(&mut entries);
             save_entries(&self.path, &entries);
         }
-        self.wake.notify_waiters();
+        self.invalidate();
         entry
     }
 
@@ -151,12 +151,17 @@ impl PersonalProgressStore {
             }
         };
         if removed {
-            self.wake.notify_waiters();
+            self.invalidate();
         }
     }
 
-    pub(crate) async fn notified(&self) {
-        self.wake.notified().await;
+    /// A Work annotation changed without a new workspace event.
+    pub(crate) fn invalidate(&self) {
+        self.wake.send_replace(now_ms().unwrap_or_default());
+    }
+
+    pub(crate) fn changes(&self) -> watch::Receiver<i64> {
+        self.wake.subscribe()
     }
 }
 
@@ -193,11 +198,6 @@ fn save_entries(path: &Path, entries: &BTreeMap<String, StoredProgress>) {
         entries: entries.clone(),
     };
     let _ = private_record::write(path, &record);
-}
-
-/// Wakes `team.personal_watch` when explicit interim progress changes.
-pub(crate) async fn changed(state: &ServiceState) {
-    state.phone_hub.personal_progress.notified().await;
 }
 
 /// Records an explicit quiet interim progress update from `dure notify --progress`.

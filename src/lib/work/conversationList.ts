@@ -55,8 +55,8 @@ export interface WorkConversationRow<A extends ListAgent = ListAgent, D extends 
 	/** Something waits for the person: words not read yet, a question still
 	 * open, or a question or approval in the agent's own dialog. */
 	waits: boolean;
-	/** Its agent never started, and the person's message waits for another try
-	 * (#3532). */
+	/** Its agent has not started: the person's message waits for another try
+	 * (#3532), or the start for their answer about its folder (#3460). */
 	startWaits?: boolean;
 	/** When its newest word came. */
 	atMs?: number;

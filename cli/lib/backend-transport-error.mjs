@@ -4,6 +4,7 @@
 
 import { normalizeBackgroundWork } from "./background-work-summary.mjs";
 import { accountFolderSentence } from "./contracts/account-preparation-check.mjs";
+import { moveBackgroundDetails } from "./contracts/move-background-details.mjs";
 import { sharingRefusalSentence } from "./contracts/conversation-sharing-refusal.mjs";
 
 const MAX_TOKEN_LENGTH = 128;
@@ -94,13 +95,28 @@ export function validIntegrationFile(value) {
   return typeof value === "string" && INTEGRATION_FILE.test(value);
 }
 
-/** A refused managed integration names its unmet requirement and document. */
+// The file that made the backend leave a provider out: the person's Codex
+// config, or one of Dure's own relative to the execution host's Dure home.
+const INTEGRATION_FAULT_FILE =
+  /^(?:~\/\.codex\/config\.toml|(?:channels\/[a-z0-9-]{1,64}\/)?managed-[a-z0-9.-]{1,120}(?:\/managed-[a-z0-9.-]{1,120})?)$/;
+
+/** That file and what is wrong with it, or null for anything else. */
+export function parseIntegrationFault(value) {
+  return typeof value?.file === "string" && INTEGRATION_FAULT_FILE.test(value.file) && validTransportToken(value.problem)
+    ? { file: value.file, problem: value.problem }
+    : null;
+}
+
+/** A refused managed integration names its unmet requirement and document, and
+ * the file that made the backend leave the provider out. */
 export function integrationRefusalDetails(details) {
+  const integrationFault = parseIntegrationFault(details?.integrationFault);
   return {
     ...(validTransportToken(details?.requirement) ? { requirement: details.requirement } : {}),
     ...(validIntegrationFile(details?.integrationFile)
       ? { integrationFile: details.integrationFile }
       : {}),
+    ...(integrationFault ? { integrationFault } : {}),
   };
 }
 
@@ -142,7 +158,7 @@ export function environmentRecipeRefusalDetails(details) {
 /** What the CLI keeps of the refusal `error` that the backend behind `profile`
  * answered with. The transport has checked its shape and its disposition. */
 export function remoteRefusalDetails(profile, error) {
-  const { disposition, reasonCode, throughProfileId } = error.details ?? {};
+  const { disposition, reasonCode, reasonCheck, reasonLogin, pendingCheck, throughProfileId } = error.details ?? {};
   const provider = providerFailure(error);
   // Remote text stays private but for sentences a reviewed contract reads.
   const remoteMessage = sharingRefusalSentence(error) ?? accountFolderSentence(error) ??
@@ -154,6 +170,16 @@ export function remoteRefusalDetails(profile, error) {
     ...(waits ? { waitsForPrevious: waits, nextStep: waitsForPreviousSentence(profile, waits) } : {}),
     ...(disposition ? { disposition } : {}),
     ...(validTransportToken(reasonCode) ? { reasonCode } : {}),
+    // The check of an account's folder a refused login failed, beside the
+    // code: a reader words only a check it knows (#2662).
+    ...(validTransportToken(reasonCheck) ? { reasonCheck } : {}),
+    // The login a kept source's reason is about, when it isn't the
+    // session's own: the codes are the same for both (#2662).
+    ...(validTransportToken(reasonLogin) ? { reasonLogin } : {}),
+    // The check a change the backend already admitted waits on (#2662).
+    ...(validTransportToken(pendingCheck) ? { pendingCheck } : {}),
+    // What a refused project move names for `claude stop` (#3893).
+    ...moveBackgroundDetails(error.details),
     ...(provider ? { providerCode: provider.providerCode } : {}),
     ...integrationRefusalDetails(error.details),
     ...environmentRecipeRefusalDetails(error.details),

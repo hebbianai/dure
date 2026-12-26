@@ -4,9 +4,8 @@ import { save } from "@tauri-apps/plugin-dialog";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { pictureFileName } from "@/lib/agents/chat/pictureViewer";
 import type { InlineImage } from "@/lib/ipc";
-import { readFile } from "@/lib/ipc/files";
-import { saveFileAs, saveTempFiles } from "@/lib/ipc/system";
-import { base64ToBytes, bytesToBase64 } from "@/lib/platform/base64";
+import { copyFileAs, saveFileAs, saveReceivedCopy } from "@/lib/ipc/system";
+import { base64ToBytes } from "@/lib/platform/base64";
 import { shareFileAtPointer } from "@/lib/platform/share";
 
 /** Where a picture comes from, as its actions need it. */
@@ -17,22 +16,32 @@ export interface PictureOrigin {
 	path?: string;
 }
 
-/** Asks where to save a file named `name`, and writes the bytes the message
- * carries there. False when the person cancelled. */
-export async function saveMessageFile(name: string, dataB64: string): Promise<boolean> {
-	const extension = /\.([a-z0-9]{2,5})$/i.exec(name)?.[1];
-	const path = await save({
-		defaultPath: name,
+/** A message's file by its name, and where its bytes are: a file on this
+ * computer, or a read of all of them, base64. */
+export type NamedMessageFile = { fileName: string } & (
+	| { path: string }
+	| { path?: undefined; read(): Promise<string> }
+);
+
+/** Asks where to save a message's file, and puts its bytes there. A file on
+ * this computer is copied as it is, without a read here. False when the
+ * person cancelled. */
+export async function saveMessageFile(file: NamedMessageFile): Promise<boolean> {
+	const dataB64 = file.path === undefined ? await file.read() : undefined;
+	const extension = /\.([a-z0-9]{2,5})$/i.exec(file.fileName)?.[1];
+	const picked = await save({
+		defaultPath: file.fileName,
 		...(extension ? { filters: [{ name: extension.toUpperCase(), extensions: [extension] }] } : {}),
 	});
-	if (!path) return false;
-	await saveFileAs(path, dataB64);
+	if (!picked) return false;
+	if (file.path !== undefined) await copyFileAs(file.path, picked);
+	else await saveFileAs(picked, dataB64 as string);
 	return true;
 }
 
 /** Saves a picture under its own name and format. */
 export function savePicture(picture: PictureOrigin, image: InlineImage): Promise<boolean> {
-	return saveMessageFile(pictureFileName(picture, image.mime), image.dataB64);
+	return saveMessageFile({ fileName: pictureFileName(picture, image.mime), read: async () => image.dataB64 });
 }
 
 /** The picture as PNG, the one image type every clipboard takes. */
@@ -59,30 +68,20 @@ export function copyPicture(image: Promise<InlineImage>): Promise<void> {
 
 /** Opens the platform's share sheet on a file, by its path here or, when it
  * has none, on a copy of its bytes in a private temporary folder. */
-export async function shareMessageFile(
-	file: { path?: string; fileName: string },
-	read: () => Promise<string>,
-): Promise<void> {
-	const path = file.path ?? (await saveTempFiles([{ fileName: file.fileName, dataB64: await read() }]))[0];
-	if (path) await shareFileAtPointer(path);
+export async function shareMessageFile(file: NamedMessageFile): Promise<void> {
+	await shareFileAtPointer(
+		file.path ?? (await saveReceivedCopy({ fileName: file.fileName, dataB64: await file.read() })),
+	);
 }
 
 /** Shares a picture under its own name and format. */
 export function sharePicture(picture: PictureOrigin, image: InlineImage): Promise<void> {
+	const fileName = pictureFileName(picture, image.mime);
 	return shareMessageFile(
-		{ path: picture.path, fileName: pictureFileName(picture, image.mime) },
-		async () => image.dataB64,
+		picture.path === undefined
+			? { fileName, read: async () => image.dataB64 }
+			: { fileName, path: picture.path },
 	);
-}
-
-/** A file on this computer as base64, whole: a file past the reader's cap
- * is refused rather than saved cut short. */
-export async function readLocalFileBytes(path: string): Promise<string> {
-	const file = await readFile(path);
-	if (file.truncated) throw new Error("message_file_too_large");
-	return file.kind === "text" || file.kind === "markdown"
-		? bytesToBase64(new TextEncoder().encode(file.content))
-		: file.content;
 }
 
 /** Shows a file where it sits in the platform's file manager; only for one

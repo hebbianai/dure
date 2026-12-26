@@ -911,6 +911,19 @@ describe("a row whose agent isn't running (#3407)", () => {
   /** What a screen reader hears beside its name, where its words stay. */
   const spoken = (row: Element | null | undefined) => row?.querySelector(".work-row__spoken")?.textContent;
 
+  it("drops the waiting line and the exit mark when the person withdraws the message", () => {
+    const screen = renderHomeScreen(
+      model({
+        ...onLaptop([agent("crashed", "exited", 9, exit("crashed"))]),
+        said: inbox([{ ...mine("crashed", "Ship it?", 4), messagesWithdrawn: true }]),
+      }),
+      noActions,
+    );
+    expect(words(screen, "crashed")).toBe("Ship it?");
+    expect(spoken(rowOf(screen, "crashed"))).toBe(`, ${t("home.needsYou.unexpectedExit")}`);
+    expect(rowOf(screen, "crashed")?.classList.contains("work-row--waits")).toBe(false);
+  });
+
   it("says so in place of the person's message, and how it ended, as the desktop's row does", () => {
     const screen = renderHomeScreen(
       model({

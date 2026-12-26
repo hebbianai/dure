@@ -1,33 +1,35 @@
-use std::str::FromStr;
 use std::sync::Arc;
 
-use chrono::{Datelike, TimeZone, Timelike, Utc};
-use chrono_tz::Tz;
 use dure_app::{
-    AGENT_SPAWN_SCHEMA_VERSION_V1, AgentExecutionProfileV1, AgentSpawnEffortSelectionV1,
-    AgentSpawnInteractionPreferenceV1, AgentSpawnJournalReceiptV1, AgentSpawnJournalStateV1,
-    AgentSpawnModelSelectionV1, AgentSpawnPermissionModeV1, AgentSpawnPromptDigestV1,
-    OperationIdV1, ProjectIdV1, ProviderIdV1, ProviderLaunchPermissionOverrideV1,
-    SCHEDULE_SCHEMA_VERSION_V1, ScheduleDeleteRequestV1, ScheduleIdV1, ScheduleOccurrenceRecordV2,
-    SchedulePutRequestV1, ScheduleRecordV1, ScheduleRunTemplateV1, ScheduleWorkspacePolicyV1,
+    AGENT_SPAWN_SCHEMA_VERSION_V1, AgentSpawnJournalReceiptV1, AgentSpawnJournalStateV1,
+    AgentSpawnPromptDigestV1, AgentSpawnStageV1, AgentStartCauseV1, OperationIdV1,
+    ProviderLaunchPermissionOverrideV1, SCHEDULE_SCHEMA_VERSION_V1, ScheduleDeleteRequestV1,
+    ScheduleIdV1, ScheduleOccurrenceRecordV2, SchedulePutRequestV1, ScheduleRecordV1,
+    ScheduleRunTemplateV1, ScheduleTargetV1, ScheduleTriggerV1, ScheduleWorkspacePolicyV1,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::time::{Duration, MissedTickBehavior};
 
+use crate::folder_questions::{self, FolderHold, Standing, UntrustedFolder};
 use crate::{
     BackendDispatchError, BackendRequestAuthority, ServiceState, agent_spawn_apply,
-    apply_agent_spawn, now_ms, preview_agent_spawn, projects_catalog, valid_project_id,
-    valid_project_path,
+    apply_agent_spawn_in, now_ms, preview_agent_spawn, projects_catalog,
 };
 
 const MAX_SCHEDULE_ITEMS: usize = 128;
 const MAX_OCCURRENCE_ITEMS: usize = 256;
 const SCHEDULE_TICK_INTERVAL: Duration = Duration::from_secs(30);
+mod agent_prompt;
 pub(crate) mod conversation;
+mod expression;
 pub(crate) mod lifecycle;
 pub(crate) mod observation;
+mod target;
+pub(crate) use expression::{expression_is_due, validate_expression};
+pub(crate) use target::ScheduleForm;
+use target::readable;
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -40,30 +42,8 @@ pub(crate) struct SchedulePutBody {
     enabled: bool,
     expression: String,
     timezone: String,
-    run_template: IncomingRunTemplate,
-}
-
-#[derive(Clone, Debug, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct IncomingRunTemplate {
-    #[serde(default)]
-    project_id: Option<ProjectIdV1>,
-    #[serde(default)]
-    project_path: Option<String>,
-    provider_id: ProviderIdV1,
-    prompt: String,
-    #[serde(default)]
-    model: Option<AgentSpawnModelSelectionV1>,
-    #[serde(default)]
-    effort: Option<AgentSpawnEffortSelectionV1>,
-    #[serde(default)]
-    permission_mode: Option<AgentSpawnPermissionModeV1>,
-    #[serde(default = "crate::default_agent_execution_profile")]
-    execution_profile: AgentExecutionProfileV1,
-    #[serde(default)]
-    worktree: ScheduleWorkspacePolicyV1,
-    #[serde(default)]
-    interaction_preference: Option<AgentSpawnInteractionPreferenceV1>,
+    #[serde(flatten)]
+    target: target::IncomingTarget,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -102,6 +82,7 @@ pub(crate) struct ScheduleOccurrencesBody {
 
 pub(crate) async fn invoke(
     state: &ServiceState,
+    form: ScheduleForm,
     operation: &str,
     body: &Value,
 ) -> Result<Value, BackendDispatchError> {
@@ -109,54 +90,27 @@ pub(crate) async fn invoke(
         serde_json::from_value(body.clone()).map_err(|_| "schedule_request_invalid".into())
     }
     match operation {
-        "schedule.put" => put(state, parse(body)?).await,
-        "schedule.list" => list(state, parse(body)?).await,
-        "schedule.show" => show(state, parse(body)?).await,
-        "schedule.delete" => delete(state, parse(body)?).await,
-        "schedule.occurrences" => occurrences(state, parse(body)?).await,
-        "schedule.run_once" => run_once(state, parse(body)?).await,
-        "schedule.inspect" => inspect(state, parse(body)?).await,
+        "schedule.put" => put(state, form, parse(body)?).await,
+        "schedule.list" => list(state, form, parse(body)?).await,
+        "schedule.show" => show(state, form, parse(body)?).await,
+        "schedule.delete" => delete(state, form, parse(body)?).await,
+        "schedule.occurrences" => occurrences(state, form, parse(body)?).await,
+        "schedule.run_once" => run_once(state, form, parse(body)?).await,
+        "schedule.inspect" => inspect(state, form, parse(body)?).await,
         _ => Err("schedule_request_invalid".into()),
     }
 }
 
 pub(crate) async fn put(
     state: &ServiceState,
+    form: ScheduleForm,
     body: SchedulePutBody,
 ) -> Result<Value, BackendDispatchError> {
     validate_expression(&body.expression, &body.timezone)?;
-    if body.schema_version != SCHEDULE_SCHEMA_VERSION_V1
-        || body.run_template.project_id.is_some() == body.run_template.project_path.is_some()
-        || body
-            .run_template
-            .project_id
-            .as_ref()
-            .is_some_and(|project_id| !valid_project_id(project_id.as_str()))
-        || body
-            .run_template
-            .project_path
-            .as_deref()
-            .is_some_and(|path| !valid_project_path(path))
-    {
+    if body.schema_version != SCHEDULE_SCHEMA_VERSION_V1 {
         return Err("schedule_request_invalid".into());
     }
-    let catalog = projects_catalog(state)
-        .await
-        .map_err(BackendDispatchError::from)?;
-    let project = body
-        .run_template
-        .project_path
-        .as_deref()
-        .map_or_else(
-            || {
-                body.run_template
-                    .project_id
-                    .as_ref()
-                    .and_then(|project_id| catalog.project(project_id.as_str()))
-            },
-            |path| catalog.project_for_path(path),
-        )
-        .ok_or_else(|| BackendDispatchError::from("schedule_project_not_found"))?;
+    let target = body.target.resolve(state, form, body.enabled).await?;
     let request = SchedulePutRequestV1 {
         schema_version: body.schema_version,
         schedule_id: body.schedule_id,
@@ -166,18 +120,7 @@ pub(crate) async fn put(
         enabled: body.enabled,
         expression: body.expression,
         timezone: body.timezone,
-        run_template: ScheduleRunTemplateV1 {
-            project_id: ProjectIdV1::new(project.projection().id.clone())
-                .map_err(|_| BackendDispatchError::from("schedule_request_invalid"))?,
-            provider_id: body.run_template.provider_id,
-            prompt: body.run_template.prompt,
-            model: body.run_template.model,
-            effort: body.run_template.effort,
-            permission_mode: body.run_template.permission_mode,
-            execution_profile: body.run_template.execution_profile,
-            worktree: body.run_template.worktree,
-            interaction_preference: body.run_template.interaction_preference,
-        },
+        target,
     };
     let observed_at_ms =
         now_ms().map_err(|_| BackendDispatchError::from("schedule_clock_unavailable"))?;
@@ -191,6 +134,7 @@ pub(crate) async fn put(
 
 pub(crate) async fn list(
     state: &ServiceState,
+    form: ScheduleForm,
     body: ScheduleListBody,
 ) -> Result<Value, BackendDispatchError> {
     if body.schema_version != SCHEDULE_SCHEMA_VERSION_V1
@@ -198,11 +142,12 @@ pub(crate) async fn list(
     {
         return Err("schedule_request_invalid".into());
     }
-    let (schedules, complete) = state
+    let (mut schedules, complete) = state
         .store
         .schedules(body.max_items)
         .await
         .map_err(schedule_store_error)?;
+    schedules.retain(|schedule| form.reads(&schedule.target));
     Ok(json!({
         "schemaVersion": 1,
         "complete": complete,
@@ -212,6 +157,7 @@ pub(crate) async fn list(
 
 pub(crate) async fn show(
     state: &ServiceState,
+    form: ScheduleForm,
     body: ScheduleShowBody,
 ) -> Result<Value, BackendDispatchError> {
     if body.schema_version != SCHEDULE_SCHEMA_VERSION_V1 {
@@ -223,13 +169,15 @@ pub(crate) async fn show(
         .await
         .map_err(schedule_store_error)?
         .ok_or_else(|| BackendDispatchError::from("schedule_not_found"))?;
-    Ok(json!({ "schemaVersion": 1, "schedule": schedule }))
+    Ok(json!({ "schemaVersion": 1, "schedule": form.read(schedule)? }))
 }
 
 pub(crate) async fn delete(
     state: &ServiceState,
+    form: ScheduleForm,
     body: ScheduleDeleteBody,
 ) -> Result<Value, BackendDispatchError> {
+    readable(state, form, &body.schedule_id).await?;
     let observed_at_ms =
         now_ms().map_err(|_| BackendDispatchError::from("schedule_clock_unavailable"))?;
     let schedule = state
@@ -250,6 +198,7 @@ pub(crate) async fn delete(
 
 pub(crate) async fn occurrences(
     state: &ServiceState,
+    form: ScheduleForm,
     body: ScheduleOccurrencesBody,
 ) -> Result<Value, BackendDispatchError> {
     if body.schema_version != SCHEDULE_SCHEMA_VERSION_V1
@@ -257,11 +206,12 @@ pub(crate) async fn occurrences(
     {
         return Err("schedule_request_invalid".into());
     }
-    let occurrences = state
+    let mut occurrences = state
         .store
         .schedule_occurrences(body.schedule_id.as_ref(), body.max_items)
         .await
         .map_err(schedule_store_error)?;
+    occurrences.retain(|occurrence| form.reads_occurrence(occurrence));
     let mut payload = json!({ "schemaVersion": 1, "occurrences": occurrences });
     if body.include_runtime {
         payload["occurrences"] = observation::occurrences(state, &occurrences).await;
@@ -289,11 +239,13 @@ pub(crate) struct ScheduleInspectBody {
 
 pub(crate) async fn run_once(
     state: &ServiceState,
+    form: ScheduleForm,
     body: ScheduleRunOnceBody,
 ) -> Result<Value, BackendDispatchError> {
     if body.schema_version != 1 {
         return Err("schedule_request_invalid".into());
     }
+    readable(state, form, &body.schedule_id).await?;
     let observed_at_ms =
         now_ms().map_err(|_| BackendDispatchError::from("schedule_clock_unavailable"))?;
     let occurrence = state
@@ -306,11 +258,13 @@ pub(crate) async fn run_once(
         )
         .await
         .map_err(schedule_store_error)?;
+    let occurrence = skip_if_asked(state, occurrence, observed_at_ms).await?;
     Ok(json!({ "schemaVersion": 1, "occurrence": occurrence }))
 }
 
 pub(crate) async fn inspect(
     state: &ServiceState,
+    form: ScheduleForm,
     body: ScheduleInspectBody,
 ) -> Result<Value, BackendDispatchError> {
     if body.schema_version != 1
@@ -325,6 +279,7 @@ pub(crate) async fn inspect(
         .await
         .map_err(schedule_store_error)?
         .ok_or_else(|| BackendDispatchError::from("schedule_occurrence_not_found"))?;
+    form.occurrence(&occurrence)?;
     let mut payload =
         json!({ "schemaVersion": 1, "occurrence": occurrence, "resultMarkdown": result_markdown });
     if body.include_runtime {
@@ -358,8 +313,20 @@ pub(crate) async fn tick(
         .pending_schedule_occurrences(MAX_OCCURRENCE_ITEMS)
         .await
         .map_err(schedule_store_error)?;
-    for (occurrence, template) in pending {
-        execute_occurrence(state, occurrence, template, observed_at_ms).await;
+    let mut waiting = Vec::new();
+    for (occurrence, target) in pending {
+        if occurrence.operation_id.is_none() && asked_already(&waiting, &occurrence, &target) {
+            let _ = skip(state, &occurrence, &target, observed_at_ms).await;
+            continue;
+        }
+        let run = Waiting {
+            key: occurrence.idempotency_key.clone(),
+            schedule: occurrence.schedule_id.clone(),
+            target: target.clone(),
+        };
+        if execute_occurrence(state, occurrence, target, observed_at_ms).await == Execution::Waits {
+            waiting.push(run);
+        }
     }
 
     let minute_ms = observed_at_ms - observed_at_ms.rem_euclid(60_000);
@@ -373,7 +340,7 @@ pub(crate) async fn tick(
             continue;
         }
         let idempotency_key = occurrence_idempotency_key(&schedule.schedule_id, minute_ms);
-        let Some((occurrence, template)) = state
+        let Some((occurrence, target)) = state
             .store
             .claim_schedule_occurrence(
                 &schedule.schedule_id,
@@ -387,17 +354,230 @@ pub(crate) async fn tick(
         else {
             continue;
         };
-        execute_occurrence(state, occurrence, template, observed_at_ms).await;
+        // This minute's own occurrence is claimed again while it is pending:
+        // one that waits was asked for above, and is not merged into itself.
+        if waiting
+            .iter()
+            .any(|earlier| earlier.key == occurrence.idempotency_key)
+        {
+            continue;
+        }
+        if asked_already(&waiting, &occurrence, &target) {
+            let _ = skip(state, &occurrence, &target, observed_at_ms).await;
+        } else {
+            execute_occurrence(state, occurrence, target, observed_at_ms).await;
+        }
     }
     Ok(())
 }
 
+/// Why a run never started: an earlier one of its schedule waited for the
+/// person's answer about its folder, and this one would only ask the same.
+pub(crate) const SKIPPED: &str = "schedule_skipped_folder_question";
+
+/// Whether two occurrences wait for the same thing: the person's answer
+/// about one folder, or one agent's turn. A schedule edited meanwhile may
+/// start or send elsewhere.
+fn asks_the_same(one: &ScheduleTargetV1, other: &ScheduleTargetV1) -> bool {
+    match (one, other) {
+        (ScheduleTargetV1::RunTemplate(one), ScheduleTargetV1::RunTemplate(other)) => {
+            one.project_id == other.project_id
+                && one.provider_id == other.provider_id
+                && one.execution_profile == other.execution_profile
+                && one.worktree == other.worktree
+        }
+        (ScheduleTargetV1::AgentPrompt(one), ScheduleTargetV1::AgentPrompt(other)) => {
+            one.agent_id == other.agent_id
+        }
+        _ => false,
+    }
+}
+
+/// An occurrence this tick left pending, and what it waits for.
+struct Waiting {
+    key: String,
+    schedule: ScheduleIdV1,
+    target: ScheduleTargetV1,
+}
+
+fn asked_already(
+    waiting: &[Waiting],
+    run: &ScheduleOccurrenceRecordV2,
+    target: &ScheduleTargetV1,
+) -> bool {
+    waiting.iter().any(|earlier| {
+        earlier.schedule == run.schedule_id && asks_the_same(&earlier.target, target)
+    })
+}
+
+/// Records an occurrence as skipped, so that none is left for later: a start
+/// that would only ask the same ([`SKIPPED`]), or a prompt an earlier one
+/// stands for ([`agent_prompt::MERGED`]). One that can't be recorded now is
+/// skipped by the next tick.
+async fn skip(
+    state: &ServiceState,
+    occurrence: &ScheduleOccurrenceRecordV2,
+    target: &ScheduleTargetV1,
+    observed_at_ms: i64,
+) -> Result<ScheduleOccurrenceRecordV2, dure_app::DomainStoreErrorV1> {
+    let why = match target {
+        ScheduleTargetV1::RunTemplate(_) => SKIPPED,
+        ScheduleTargetV1::AgentPrompt(_) => agent_prompt::MERGED,
+    };
+    let key = &occurrence.idempotency_key;
+    let at_ms = now_ms().unwrap_or(observed_at_ms);
+    let store = &state.store;
+    let skipped = store.finish_schedule_launch(key, None, Some(why), at_ms);
+    skipped.await
+}
+
+/// A run asked for by hand, skipped at once where an earlier one waits: the
+/// answer may come before the next tick.
+async fn skip_if_asked(
+    state: &ServiceState,
+    asked_for: ScheduleOccurrenceRecordV2,
+    observed_at_ms: i64,
+) -> Result<ScheduleOccurrenceRecordV2, BackendDispatchError> {
+    let pending = state
+        .store
+        .pending_schedule_occurrences(MAX_OCCURRENCE_ITEMS)
+        .await
+        .map_err(schedule_store_error)?;
+    let key = &asked_for.idempotency_key;
+    let unbound = pending
+        .iter()
+        .find(|(run, _)| run.idempotency_key == *key && run.operation_id.is_none());
+    let Some((_, target)) = unbound else {
+        return Ok(asked_for);
+    };
+    for (run, asked) in &pending {
+        let operation = run.operation_id.clone().map(OperationIdV1::new);
+        let Some(Ok(operation)) = operation else {
+            continue;
+        };
+        if run.schedule_id == asked_for.schedule_id
+            && asks_the_same(asked, target)
+            && folder_questions::standing(state, &operation)
+                .await
+                .is_ok_and(|(standing, _)| standing != Standing::Settled)
+        {
+            let skipped = skip(state, &asked_for, target, observed_at_ms).await;
+            return skipped.map_err(schedule_store_error);
+        }
+    }
+    Ok(asked_for)
+}
+
+/// The run that made this start, while it isn't recorded as started or ended.
+async fn pending_run(
+    state: &ServiceState,
+    operation_id: &OperationIdV1,
+) -> Result<Option<(ScheduleOccurrenceRecordV2, ScheduleTargetV1)>, String> {
+    let pending = state
+        .store
+        .pending_schedule_occurrences(MAX_OCCURRENCE_ITEMS)
+        .await
+        .map_err(|_| "schedule_store_unavailable".to_string())?;
+    Ok(pending
+        .into_iter()
+        .find(|(run, _)| run.operation_id.as_deref() == Some(operation_id.as_str())))
+}
+
+/// The schedule this start's question would come from again, which Don't trust
+/// therefore pauses.
+pub(crate) async fn asking_schedule(
+    state: &ServiceState,
+    operation_id: &OperationIdV1,
+) -> Result<Option<ScheduleRecordV1>, String> {
+    let Some((run, target)) = pending_run(state, operation_id).await? else {
+        return Ok(None);
+    };
+    let schedule = state.store.schedule(&run.schedule_id).await;
+    let schedule = schedule.map_err(|_| "schedule_store_unavailable".to_string())?;
+    Ok(schedule.filter(|schedule| asks_the_same(&schedule.target, &target)))
+}
+
+/// Records the end of a run at once whose start the person ended. The next tick
+/// does where this can't.
+pub(crate) async fn record_ended(state: &ServiceState, operation_id: &OperationIdV1) {
+    if let (Ok(Some((run, target))), Ok(at_ms)) = (pending_run(state, operation_id).await, now_ms())
+    {
+        execute_occurrence(state, run, target, at_ms).await;
+    }
+}
+
+/// Pauses the schedule of a start that ended as the person didn't trust its
+/// folder, as they can themselves: it would ask the same each time it is due.
+async fn pause(state: &ServiceState, operation_id: &OperationIdV1) -> Result<(), String> {
+    let why = format!("folder-not-trusted:{}", operation_id.as_str());
+    match asking_schedule(state, operation_id).await? {
+        Some(schedule) => turn_off(state, schedule, &why).await,
+        None => Ok(()),
+    }
+}
+
+/// Turns a schedule off, as the person can themselves, where each of its
+/// occurrences would end the same way. `why` names the request, so one made
+/// again changes nothing.
+async fn turn_off(
+    state: &ServiceState,
+    schedule: ScheduleRecordV1,
+    why: &str,
+) -> Result<(), String> {
+    if !schedule.enabled {
+        return Ok(());
+    }
+    let request = SchedulePutRequestV1 {
+        schema_version: SCHEDULE_SCHEMA_VERSION_V1,
+        schedule_id: schedule.schedule_id,
+        expected_revision: schedule.revision,
+        idempotency_key: format!("{why}:{}", schedule.revision),
+        name: schedule.name,
+        enabled: false,
+        expression: schedule.expression,
+        timezone: schedule.timezone,
+        target: schedule.target,
+    };
+    let at_ms = now_ms().map_err(|_| "schedule_clock_unavailable".to_string())?;
+    let paused = state.store.put_schedule(&request, at_ms).await;
+    paused
+        .map(drop)
+        .map_err(|_| "schedule_store_unavailable".to_string())
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Execution {
+    Finished,
+    /// It stays pending, and a later tick finishes it: the person has yet to
+    /// answer whether to trust its folder, or its agent can't take the
+    /// prompt yet.
+    Waits,
+}
+
+/// What one occurrence does: it starts its agent, or sends its prompt to the
+/// agent that exists.
 pub(super) async fn execute_occurrence(
+    state: &ServiceState,
+    occurrence: ScheduleOccurrenceRecordV2,
+    target: ScheduleTargetV1,
+    observed_at_ms: i64,
+) -> Execution {
+    match target {
+        ScheduleTargetV1::RunTemplate(template) => {
+            start_agent(state, occurrence, template, observed_at_ms).await
+        }
+        ScheduleTargetV1::AgentPrompt(prompt) => {
+            agent_prompt::send(state, occurrence, prompt, observed_at_ms).await
+        }
+    }
+}
+
+async fn start_agent(
     state: &ServiceState,
     occurrence: ScheduleOccurrenceRecordV2,
     template: ScheduleRunTemplateV1,
     observed_at_ms: i64,
-) {
+) -> Execution {
     let authority = BackendRequestAuthority {
         backend_id: state.descriptor.backend_id.clone(),
         generation: state.descriptor.generation.clone(),
@@ -441,43 +621,70 @@ pub(super) async fn execute_occurrence(
         "permissionOverride": permission_override,
         "promptDigest": AgentSpawnPromptDigestV1::sha256(&template.prompt),
     });
-    let outcome = spawn_occurrence(state, authority, preview_body, template.prompt).await;
+    let cause = match occurrence.trigger {
+        ScheduleTriggerV1::Scheduled { .. } => AgentStartCauseV1::Schedule,
+        ScheduleTriggerV1::Manual => AgentStartCauseV1::Request,
+    };
+    // Once bound, its start's own record says where it stands, also after its
+    // account or project is gone.
+    let bound = occurrence.operation_id.clone().map(OperationIdV1::new);
+    let outcome = match bound {
+        Some(Ok(operation_id)) => {
+            go_on_with_occurrence(state, authority, operation_id, template.prompt, cause).await
+        }
+        _ => spawn_occurrence(state, authority, preview_body, template.prompt, cause).await,
+    };
 
-    let completed_at_ms = now_ms().unwrap_or(observed_at_ms);
+    let completed_at_ms = || now_ms().unwrap_or(observed_at_ms);
     let completion = match outcome {
-        Ok(operation_id) => {
+        Ok(None) => return Execution::Waits,
+        Ok(Some(operation_id)) => {
             state
                 .store
                 .finish_schedule_launch(
                     &occurrence.idempotency_key,
                     Some(operation_id.as_str()),
                     None,
-                    completed_at_ms,
+                    completed_at_ms(),
                 )
                 .await
         }
         Err((operation_id, code)) => {
             let code = bounded_error_code(&code);
+            // Before the run is over, so that it stays pending where the
+            // schedule can't be paused now, and none starts in between. The
+            // run's later time is how the apps tell why it is paused.
+            if let Some(operation_id) = operation_id
+                .as_ref()
+                .filter(|_| code == folder_questions::DECLINED)
+                && pause(state, operation_id).await.is_err()
+            {
+                return Execution::Waits;
+            }
             state
                 .store
                 .finish_schedule_launch(
                     &occurrence.idempotency_key,
                     operation_id.as_ref().map(OperationIdV1::as_str),
                     Some(&code),
-                    completed_at_ms,
+                    completed_at_ms(),
                 )
                 .await
         }
     };
     let _ = completion;
+    Execution::Finished
 }
 
+/// The start of one occurrence. None while it waits for the person's answer
+/// about its folder.
 async fn spawn_occurrence(
     state: &ServiceState,
     authority: BackendRequestAuthority,
     preview_body: Value,
     prompt: String,
-) -> Result<OperationIdV1, (Option<OperationIdV1>, String)> {
+    cause: AgentStartCauseV1,
+) -> Result<Option<OperationIdV1>, (Option<OperationIdV1>, String)> {
     let preview = preview_agent_spawn(state, &authority, &preview_body)
         .await
         .map_err(|error| (None, error))?;
@@ -489,37 +696,6 @@ async fn spawn_occurrence(
     )
     .map_err(|_| (None, "schedule_run_receipt_invalid".to_string()))?;
     let operation_id = receipt.operation_id.clone();
-    // An unattended launch must not sit at an unseen folder-trust dialog.
-    // Reuse the selected profile's existing decisions; never write an approval.
-    // A replay of an already launched occurrence retains its original evidence.
-    if receipt.plan.request.provider_id.as_str() == "claude"
-        && !receipt.completed.iter().any(|stage| {
-            matches!(
-                stage.evidence,
-                dure_app::AgentSpawnStageEvidenceV1::RuntimeLaunch { .. }
-            )
-        })
-    {
-        let catalog = projects_catalog(state)
-            .await
-            .map_err(|error| (Some(operation_id.clone()), error))?;
-        let project = catalog
-            .project(receipt.plan.request.project_id.as_str())
-            .ok_or_else(|| {
-                (
-                    Some(operation_id.clone()),
-                    "schedule_project_not_found".into(),
-                )
-            })?;
-        state
-            .credential_profiles
-            .check_unattended_claude_workspace(
-                &receipt.plan.request.execution_profile,
-                project.root(),
-            )
-            .await
-            .map_err(|error| (Some(operation_id.clone()), error))?;
-    }
     state
         .store
         .bind_schedule_spawn(&receipt.plan.request.idempotency_key, operation_id.as_str())
@@ -530,7 +706,61 @@ async fn spawn_occurrence(
                 "schedule_spawn_binding_failed".into(),
             )
         })?;
-    let applied = apply_agent_spawn(
+    go_on_with_occurrence(state, authority, operation_id, prompt, cause).await
+}
+
+/// The same for one whose start is recorded.
+async fn go_on_with_occurrence(
+    state: &ServiceState,
+    authority: BackendRequestAuthority,
+    operation_id: OperationIdV1,
+    prompt: String,
+    cause: AgentStartCauseV1,
+) -> Result<Option<OperationIdV1>, (Option<OperationIdV1>, String)> {
+    let failed = |code: String| (Some(operation_id.clone()), code);
+    let (question, receipt) = folder_questions::standing(state, &operation_id)
+        .await
+        .map_err(failed)?;
+    if question == Standing::Undecided {
+        return Ok(None);
+    }
+    let hold = state
+        .folder_questions
+        .hold(state, &receipt)
+        .await
+        .map_err(failed)?;
+    // Its account is gone, or can't take an answer any more: the person ends it.
+    if hold == FolderHold::Nowhere && question == Standing::BrokeOff {
+        return Ok(None);
+    }
+    // An unattended launch must not sit at an unseen folder-trust dialog. Where
+    // no app can ask the person, reuse the selected profile's existing
+    // decisions; never write an approval.
+    // A replay of an already launched occurrence retains its original evidence.
+    if hold == FolderHold::Nowhere
+        && receipt.plan.request.provider_id.as_str() == "claude"
+        && receipt.terminal_code.is_none()
+        && !receipt.completed.iter().any(|stage| {
+            matches!(
+                stage.evidence.stage(),
+                AgentSpawnStageV1::RuntimeLaunch | AgentSpawnStageV1::StructuredLaunch
+            )
+        })
+    {
+        let catalog = projects_catalog(state).await.map_err(failed)?;
+        let project = catalog
+            .project(receipt.plan.request.project_id.as_str())
+            .ok_or_else(|| failed("schedule_project_not_found".into()))?;
+        state
+            .credential_profiles
+            .check_unattended_claude_workspace(
+                &receipt.plan.request.execution_profile,
+                project.root(),
+            )
+            .await
+            .map_err(failed)?;
+    }
+    let applied = apply_agent_spawn_in(
         state,
         &authority,
         agent_spawn_apply::AgentSpawnApplyBody {
@@ -540,9 +770,17 @@ async fn spawn_occurrence(
             expected_last_sequence: receipt.last_sequence,
             prompt: Some(prompt),
         },
+        UntrustedFolder::Decided(hold),
+        cause,
     )
-    .await
-    .map_err(|error| (Some(operation_id.clone()), error.code))?;
+    .await;
+    let applied = match applied {
+        Ok(applied) => applied,
+        // The person's answer may have moved the start on meanwhile, and its
+        // question stands until the start is over: the next tick reads it.
+        Err(_) if question == Standing::BrokeOff => return Ok(None),
+        Err(error) => return Err(failed(error.code)),
+    };
     let receipt: AgentSpawnJournalReceiptV1 =
         serde_json::from_value(applied.get("receipt").cloned().ok_or_else(|| {
             (
@@ -556,6 +794,9 @@ async fn spawn_occurrence(
                 "schedule_run_receipt_invalid".to_string(),
             )
         })?;
+    if folder_questions::waits(&receipt) {
+        return Ok(None);
+    }
     if receipt.state != AgentSpawnJournalStateV1::Succeeded {
         // A failed stage awaiting retry carries its own code, such as a
         // provider with no login on this host; that is what the user fixes.
@@ -565,7 +806,7 @@ async fn spawn_occurrence(
             .to_owned();
         return Err((Some(operation_id), code));
     }
-    Ok(operation_id)
+    Ok(Some(operation_id))
 }
 
 fn bounded_error_code(value: &str) -> String {
@@ -591,110 +832,6 @@ fn is_due(schedule: &ScheduleRecordV1, minute_ms: i64) -> Result<bool, BackendDi
     expression_is_due(&schedule.expression, &schedule.timezone, minute_ms)
 }
 
-pub(crate) fn expression_is_due(
-    expression: &str,
-    timezone: &str,
-    minute_ms: i64,
-) -> Result<bool, BackendDispatchError> {
-    let fields = parse_expression(expression)?;
-    let timezone = Tz::from_str(timezone)
-        .map_err(|_| BackendDispatchError::from("schedule_timezone_invalid"))?;
-    let instant = Utc
-        .timestamp_millis_opt(minute_ms)
-        .single()
-        .ok_or_else(|| BackendDispatchError::from("schedule_time_invalid"))?
-        .with_timezone(&timezone);
-    let day_of_week = instant.weekday().num_days_from_sunday();
-    Ok(fields[0].matches(instant.minute())
-        && fields[1].matches(instant.hour())
-        && fields[2].matches(instant.day())
-        && fields[3].matches(instant.month())
-        && (fields[4].matches(day_of_week) || (day_of_week == 0 && fields[4].matches(7))))
-}
-
-pub(crate) fn validate_expression(
-    expression: &str,
-    timezone: &str,
-) -> Result<(), BackendDispatchError> {
-    parse_expression(expression)?;
-    Tz::from_str(timezone).map_err(|_| BackendDispatchError::from("schedule_timezone_invalid"))?;
-    Ok(())
-}
-
-fn parse_expression(expression: &str) -> Result<[CronField; 5], BackendDispatchError> {
-    let parts = expression.split_whitespace().collect::<Vec<_>>();
-    if parts.len() != 5 {
-        return Err("schedule_expression_invalid".into());
-    }
-    Ok([
-        CronField::parse(parts[0], 0, 59)?,
-        CronField::parse(parts[1], 0, 23)?,
-        CronField::parse(parts[2], 1, 31)?,
-        CronField::parse(parts[3], 1, 12)?,
-        CronField::parse(parts[4], 0, 7)?,
-    ])
-}
-
-#[derive(Clone, Debug)]
-struct CronField {
-    minimum: u32,
-    values: Vec<bool>,
-}
-
-impl CronField {
-    fn parse(source: &str, minimum: u32, maximum: u32) -> Result<Self, BackendDispatchError> {
-        if source.is_empty() || source.len() > 128 {
-            return Err("schedule_expression_invalid".into());
-        }
-        let mut values = vec![false; usize::try_from(maximum - minimum + 1).unwrap_or(0)];
-        for part in source.split(',') {
-            let (range, step) = part.split_once('/').map_or((part, 1), |(range, step)| {
-                (range, step.parse::<u32>().unwrap_or(0))
-            });
-            if step == 0 {
-                return Err("schedule_expression_invalid".into());
-            }
-            let (start, end) = if range == "*" {
-                (minimum, maximum)
-            } else if let Some((start, end)) = range.split_once('-') {
-                (
-                    start
-                        .parse::<u32>()
-                        .map_err(|_| BackendDispatchError::from("schedule_expression_invalid"))?,
-                    end.parse::<u32>()
-                        .map_err(|_| BackendDispatchError::from("schedule_expression_invalid"))?,
-                )
-            } else {
-                let value = range
-                    .parse::<u32>()
-                    .map_err(|_| BackendDispatchError::from("schedule_expression_invalid"))?;
-                (value, value)
-            };
-            if start < minimum || end > maximum || start > end {
-                return Err("schedule_expression_invalid".into());
-            }
-            for value in start..=end {
-                if (value - start) % step == 0 {
-                    values[usize::try_from(value - minimum).unwrap_or(0)] = true;
-                }
-            }
-        }
-        if !values.iter().any(|value| *value) {
-            return Err("schedule_expression_invalid".into());
-        }
-        Ok(Self { minimum, values })
-    }
-
-    fn matches(&self, value: u32) -> bool {
-        value
-            .checked_sub(self.minimum)
-            .and_then(|index| usize::try_from(index).ok())
-            .and_then(|index| self.values.get(index))
-            .copied()
-            .unwrap_or(false)
-    }
-}
-
 fn schedule_store_error(error: dure_app::DomainStoreErrorV1) -> BackendDispatchError {
     let code = match error {
         dure_app::DomainStoreErrorV1::InvalidRecord { .. } => "schedule_request_invalid",
@@ -709,54 +846,4 @@ fn schedule_store_error(error: dure_app::DomainStoreErrorV1) -> BackendDispatchE
         _ => "schedule_store_unavailable",
     };
     BackendDispatchError::from(code)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn schedule(expression: &str, timezone: &str) -> ScheduleRecordV1 {
-        ScheduleRecordV1 {
-            schema_version: 1,
-            schedule_id: ScheduleIdV1::new("morning").unwrap(),
-            revision: 1,
-            name: "Morning".into(),
-            enabled: true,
-            expression: expression.into(),
-            timezone: timezone.into(),
-            run_template: ScheduleRunTemplateV1 {
-                project_id: ProjectIdV1::new("dure").unwrap(),
-                provider_id: ProviderIdV1::new("codex").unwrap(),
-                prompt: "triage".into(),
-                model: None,
-                effort: None,
-                permission_mode: Some(AgentSpawnPermissionModeV1::Default),
-                execution_profile: AgentExecutionProfileV1::ProviderDefault,
-                worktree: ScheduleWorkspacePolicyV1::default(),
-                interaction_preference: None,
-            },
-            created_at_ms: 1,
-            updated_at_ms: 1,
-            deleted_at_ms: None,
-        }
-    }
-
-    #[test]
-    fn matches_the_same_instant_in_the_selected_timezone() {
-        let instant = Utc.with_ymd_and_hms(2026, 8, 17, 0, 0, 0).unwrap();
-        assert!(
-            is_due(
-                &schedule("0 9 * * 1-5", "Asia/Seoul"),
-                instant.timestamp_millis()
-            )
-            .unwrap()
-        );
-        assert!(!is_due(&schedule("0 9 * * 1-5", "UTC"), instant.timestamp_millis()).unwrap());
-    }
-
-    #[test]
-    fn rejects_invalid_cron_fields_and_timezones() {
-        assert!(parse_expression("0 25 * * *").is_err());
-        assert!(validate_expression("0 9 * * 1-5", "local").is_err());
-    }
 }

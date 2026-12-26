@@ -173,6 +173,12 @@ async fn a_text_or_request_the_rules_refuse_is_invalid() {
         (relayed("box\u{202E}", "n.1", None), "format_character"),
         (relayed(&"s".repeat(65), "n.1", None), "too_long"),
         (relayed("box", "n 1", None), "origin"),
+        // A group count belongs to an agent's notice: a command's has none.
+        (
+            json!({ "schemaVersion": 1, "text": "2 agents stopped. Studio is at its usage limit.",
+                    "origin": { "server": "box", "notice": "n.1", "limitCount": 2 } }),
+            "origin",
+        ),
         // Only an agent's notice, which is kept, asks (#2843).
         (
             json!({ "schemaVersion": 1, "text": "hi", "origin": { "server": "box", "notice": "n.1" },
@@ -190,34 +196,42 @@ async fn a_text_or_request_the_rules_refuse_is_invalid() {
 /// does not bind, or a session no binding names, sends as a command.
 #[tokio::test]
 async fn the_sender_is_the_agent_this_backend_binds() {
-    let (_root, state) = backend().await;
-    seed_native_owner(&state, LEAD, LEAD_SESSION, WORKSPACE).await;
-    seed_native_owner(&state, "other-agent", "other-session", WORKSPACE).await;
-    seed_agent(&state, "unbound-agent").await;
     let session = |id: &str| json!({ "sessionId": id, "workspaceId": WORKSPACE });
-    for (claim, agent) in [
+    let bound = [
         (json!({ "agentId": LEAD }), Some(LEAD)),
         (json!({ "session": session(LEAD_SESSION) }), Some(LEAD)),
         (
             json!({ "agentId": LEAD, "session": session("other-session") }),
             Some(LEAD),
         ),
+    ];
+    let unbound = [
         (json!({ "agentId": "nobody-here" }), None),
         (json!({ "agentId": "unbound-agent" }), None),
         (json!({ "session": session("no-such-session") }), None),
-    ] {
-        let answer = notify(&state, claimed(claim.clone())).await;
-        let result = &answer["result"];
-        match agent {
-            Some(agent) => {
-                assert_eq!(result["agent"]["id"], agent, "{claim}");
-                assert_eq!(result["agent"]["name"], agent, "{claim}");
+    ];
+    // A backend for each half: the six together are more than a computer
+    // alerts at once for notices that ask nothing.
+    for claims in [bound, unbound] {
+        let (_root, state) = backend().await;
+        seed_native_owner(&state, LEAD, LEAD_SESSION, WORKSPACE).await;
+        seed_native_owner(&state, "other-agent", "other-session", WORKSPACE).await;
+        seed_agent(&state, "unbound-agent").await;
+        for (claim, agent) in claims {
+            let answer = notify(&state, claimed(claim.clone())).await;
+            let result = &answer["result"];
+            match agent {
+                Some(agent) => {
+                    assert_eq!(result["agent"]["id"], agent, "{claim}");
+                    assert_eq!(result["agent"]["name"], agent, "{claim}");
+                }
+                None => assert_eq!(result["agent"], Value::Null, "{claim}"),
             }
-            None => assert_eq!(result["agent"], Value::Null, "{claim}"),
+            // No hub here: no notice reaches a phone, an agent's or a command's.
+            assert_eq!(result["phone"]["reason"], "no_phone", "{claim}");
         }
-        // No hub here: no notice reaches a phone, an agent's or a command's.
-        assert_eq!(result["phone"]["reason"], "no_phone", "{claim}");
     }
+    let (_root, state) = backend().await;
     let refused = notify(
         &state,
         claimed(json!({ "session": { "sessionId": "x y" } })),
@@ -267,21 +281,27 @@ async fn a_relayed_notice_is_checked_charged_to_its_server_and_told_to_no_app() 
     )
     .await;
     assert_eq!(fourth["result"]["status"], "rate_limited");
-    // Another server has a budget of its own.
+    // Another server has a budget of its own, and its agent's notice is its
+    // own too: one with the same id is not the first server's, and is sent.
     let other = notify(
         &state,
         relayed("other box", "n.remote-1", Some("managed_r1")),
     )
     .await;
     assert_ne!(other["result"]["status"], "rate_limited");
-    // A relayed notice that names no agent of its server is not relayed to
-    // the phones, so it charges nothing, even over a spent budget.
+    assert!(other["result"]["notice"].is_string(), "{other}");
+    assert_ne!(other["result"]["notice"], first["result"]["notice"]);
+    // A command's notice names no agent of its server. It is relayed all the
+    // same, within that server's budget and told to no app (#1297).
     let command = notify(&state, relayed("build box", "n.remote-5", None)).await;
+    assert_eq!(command["result"]["status"], "rate_limited");
+    let command = notify(&state, relayed("third box", "n.remote-5", None)).await;
+    assert_ne!(command["result"]["status"], "rate_limited", "{command}");
+    assert!(command["result"]["notice"].is_string(), "{command}");
     assert_eq!(
-        command["result"]["phone"],
-        json!({ "status": "not_sent", "reason": "no_agent" })
+        command["result"]["desktop"],
+        json!({ "status": "not_sent", "reason": "relayed" })
     );
-    assert_eq!(command["result"]["status"], "not_delivered");
     assert!(
         events.try_recv().is_err(),
         "no app is told a relayed notice"
@@ -295,6 +315,216 @@ async fn a_relayed_notice_is_checked_charged_to_its_server_and_told_to_no_app() 
             "{own}"
         );
     }
+}
+
+/// A command's relayed notice is one notice under whatever names an app
+/// hands it on: a server saved under two is sent and charged once. This
+/// computer's own command's notice, handed back by an app that follows this
+/// computer as a server too, reaches no phone again (#1297).
+#[tokio::test]
+async fn a_commands_relayed_notice_is_sent_and_charged_once_under_any_name() {
+    let (root, state) = backend().await;
+    state.phone_hub.notices.let_a_phone_take_relays();
+    let day = || std::fs::read_to_string(root.path().join(notices::DAY_FILE)).unwrap();
+    let first = notify(&state, relayed("build box", "n.remote-1", None)).await;
+    assert!(first["result"]["notice"].is_string(), "{first}");
+    let copy = notify(&state, relayed("the same box", "n.remote-1", None)).await;
+    assert_eq!(copy["result"], first["result"]);
+    assert!(day().contains("\"count\":1"), "{}", day());
+
+    let own = notify(&state, text("from this computer")).await;
+    let id = own["result"]["notice"].as_str().expect("its own notice");
+    let back = notify(&state, relayed("this computer", id, None)).await;
+    assert_eq!(
+        back["result"]["phone"],
+        json!({ "status": "not_sent", "reason": "told_by_host" })
+    );
+    assert!(back["result"].get("notice").is_none(), "nothing was minted");
+    assert!(day().contains("\"count\":2"), "{}", day());
+}
+
+/// This computer's own command's notice is claimed before its alert goes
+/// out. An app that follows this computer as a server too is told it on that
+/// feed as well, and may hand it back while the notify still waits for the
+/// app's receipt: that copy reaches no phone either (#1297).
+#[tokio::test(flavor = "multi_thread")]
+async fn an_own_notice_handed_back_before_its_receipt_reaches_no_phone() {
+    let (_root, state) = backend().await;
+    state.phone_hub.notices.let_a_phone_take_relays();
+    let (subscriber, mut events) = state.phone_hub.notices.join().unwrap();
+    let own = tokio::spawn({
+        let state = Arc::clone(&state);
+        async move { notify(&state, text("from this computer")).await }
+    });
+    let event = events.recv().await.expect("the app is told the notice");
+    let back = notify(&state, relayed("this computer", &event.id, None)).await;
+    assert_eq!(
+        back["result"]["phone"],
+        json!({ "status": "not_sent", "reason": "told_by_host" })
+    );
+    assert!(back["result"].get("notice").is_none(), "nothing was minted");
+    // The notify was still waiting for this app.
+    receipt(&state, &event.id, &subscriber).await;
+    assert_eq!(
+        own.await.unwrap()["result"]["desktop"],
+        json!({ "status": "shown" })
+    );
+}
+
+/// A push service that takes every request, and keeps each alert it is sent.
+#[derive(Default)]
+struct TakingPush(std::sync::Mutex<Vec<Value>>);
+
+impl dure_phone_hub::push::PushHttp for TakingPush {
+    fn post(
+        &self,
+        _: &reqwest::Url,
+        request: &dure_phone_hub::push::SignedRequest,
+    ) -> Result<dure_phone_hub::push::Answer, dure_phone_hub::push::Unreachable> {
+        use base64::Engine as _;
+        let request = serde_json::to_value(request).unwrap();
+        let message = base64::engine::general_purpose::STANDARD
+            .decode(request["message"].as_str().unwrap())
+            .unwrap();
+        let message: Value = serde_json::from_slice(&message).unwrap();
+        if message["event"].is_null() {
+            return Ok(dure_phone_hub::push::Answer::from(200));
+        }
+        self.0.lock().unwrap().push(message["event"].clone());
+        Ok(dure_phone_hub::push::Answer::from(202))
+    }
+}
+
+/// An app's screen that answers nothing: it only says the person's choices.
+struct QuietScreen;
+
+impl dure_phone_hub::screen_link::screen::Answers for QuietScreen {
+    fn serves(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    fn answer(&self, _: &str, _: std::os::unix::net::UnixStream) {}
+
+    fn remote_rows(&self, _: &str, _: Duration) -> Result<dure_phone_hub::host::ListedBox, String> {
+        Err("it reaches nothing".into())
+    }
+
+    fn terminal_widths(&self, _: dure_phone_hub::terminal_width::Snapshot) {}
+}
+
+/// A command's relayed notice reaches a registered phone through
+/// `phone_hub.notify` and the route every notice takes, with no test's word
+/// for it: its push names the notice and no agent, and the phone that asks
+/// its computer by that id reads the words under the server's name (#1297).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_commands_relayed_notice_reaches_a_registered_phone() {
+    use crate::phone_hub::test_support::{Phone, attach_as, relay, turn_on};
+    use dure_hub_protocol::hello::HubRequest;
+    use dure_hub_protocol::notice::HubNoticeAnswer;
+    use dure_hub_protocol::push::{
+        ApnsEnvironment, PushLanguage, PushPreference, PushSubscription, PushSubscriptionResult,
+    };
+    use dure_phone_hub::push::PushService;
+
+    let (root, mut state, _, _) = fixture(Vec::new()).await;
+    make_fixture_mutation_authority(&mut state);
+    let pushes = Arc::new(TakingPush::default());
+    let endpoint = Some("https://push.invalid/".into());
+    state.phone_hub = crate::phone_hub::PhoneHubService::new(
+        root.path(),
+        state.hmux_identity.clone(),
+        no_transcripts(),
+        PushService::reached_through(endpoint, pushes.clone()),
+        ensure_backend_root(root.path()).unwrap(),
+        &state.descriptor.generation,
+    );
+    state.phone_hub.notices = Notices::new(root.path(), true);
+    state.request_slots = Arc::new(Semaphore::new(crate::MAX_ACTIVE_REQUESTS));
+    let state = Arc::new(state);
+    let hub = &state.phone_hub;
+    hub.host(Arc::downgrade(&state)).await.unwrap();
+    turn_on(hub, &relay()).await;
+    // Messages from agents is on, as the app's screen says it.
+    let screen = attach_as(hub, "stable", Arc::new(QuietScreen))
+        .await
+        .expect("the app's screen");
+    screen.publish_alert_rules(dure_phone_hub::alerts::AlertRules {
+        agent_messages: true,
+    });
+    let phone = Phone::pair(hub).await;
+    let saved: PushSubscriptionResult = phone
+        .ask(HubRequest::UpdatePushSubscriptionV1 {
+            subscription: Some(PushSubscription {
+                token: "aa".repeat(32).try_into().unwrap(),
+                environment: ApnsEnvironment::Sandbox,
+                preference: PushPreference::All,
+                language: PushLanguage::En,
+            }),
+        })
+        .await;
+    assert_eq!(saved, PushSubscriptionResult::Saved);
+
+    // Until the hub has the screen's choice and the push service has taken
+    // the phone, no phone would take the relay, and asking costs nothing.
+    // Then it is sent.
+    let soon = Duration::from_secs(20);
+    let sent = tokio::time::timeout(soon, async {
+        loop {
+            let answer = notify(&state, relayed("build box", "n.remote-1", None)).await;
+            if answer["result"]["phone"]["status"] == "queued" {
+                return answer;
+            }
+            let reason = answer["result"]["phone"]["reason"].as_str();
+            assert!(matches!(reason, Some("off" | "not_registered")), "{answer}");
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("the relay reached the phone");
+    let id = sent["result"]["notice"].as_str().expect("its id here");
+    let pushed = tokio::time::timeout(soon, async {
+        loop {
+            let pushed = std::mem::take(&mut *pushes.0.lock().unwrap());
+            if !pushed.is_empty() {
+                return pushed;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the relayed command's message went out");
+    assert_eq!(
+        pushed,
+        [json!({ "kind": "message", "eventId": format!("notify:{id}"), "notice": id })]
+    );
+    let asked = HubRequest::NoticeV1 { notice: id.into() };
+    let read = tokio::task::spawn_blocking(move || {
+        dure_hub_protocol::notice::read(&mut phone.connect(asked)).unwrap()
+    });
+    assert_eq!(
+        read.await.unwrap(),
+        HubNoticeAnswer::from_server_command(CANARY.into(), "build box".into())
+    );
+    let day = std::fs::read_to_string(root.path().join(notices::DAY_FILE)).unwrap();
+    assert!(day.contains("\"count\":1"), "{day}");
+}
+
+/// Relays from servers stop at 70 of the day's 100 notices, an agent's and
+/// a command's alike, and this computer's own command still goes (#1297).
+#[tokio::test]
+async fn relays_stop_at_their_share_of_the_day_and_this_computers_own_go_on() {
+    let (root, state) = backend().await;
+    state.phone_hub.notices.let_a_phone_take_relays();
+    let relays = notices::DAY_LIMIT - notices::Reserve::FOR_THIS_COMPUTER.day;
+    super::kept_notice_tests::put_day_count(root.path(), relays - 1);
+    let last = notify(&state, relayed("build box", "n.remote-1", None)).await;
+    assert!(last["result"]["notice"].is_string(), "{last}");
+    for (server, key) in [("build box", None), ("other box", Some("managed_r1"))] {
+        let held = notify(&state, relayed(server, "n.remote-2", key)).await;
+        assert_eq!(held["result"]["status"], "rate_limited", "{held}");
+    }
+    let own = notify(&state, text("from this computer")).await;
+    assert!(own["result"]["notice"].is_string(), "{own}");
 }
 
 /// A relay no phone would take spends nothing of this computer's: however

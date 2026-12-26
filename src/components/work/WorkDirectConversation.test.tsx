@@ -95,6 +95,16 @@ const conversationIdentity = {
 	conversationId: "conversation-d",
 };
 
+function recordedAgent(provider: Agent["provider"]) {
+	return agent("d", {
+		provider,
+		runtimeBinding: managedBindingFixture({
+			sessionId: "s-d",
+			conversationIdentity: { ...conversationIdentity, providerId: provider },
+		}),
+	});
+}
+
 const transcript = {
 	schemaVersion: 1,
 	provider: "codex",
@@ -130,15 +140,7 @@ beforeEach(() => {
 		},
 	);
 	useStore.setState({
-		agents: [
-			agent("d", {
-				runtimeBinding: managedBindingFixture({
-					sessionId: "s-d",
-					conversationIdentity,
-				}),
-			}),
-			agent("solo"),
-		],
+		agents: [recordedAgent("codex"), agent("solo")],
 		activeSpaceId: "space-a",
 		spaces: [{ id: "space-a", name: "Main" }] as Space[],
 		layouts: {},
@@ -254,7 +256,9 @@ describe("the Work screen, for an agent that never wrote to the person", () => {
 		useWorkConversationStore.setState({ selected: "local\nd", all: false });
 	});
 
-	it("shows the agent's work with its timeline and a place to write, not an empty page", async () => {
+	it.each(["codex", "antigravity"] as const)("shows the %s timeline and composer", async (provider) => {
+		useStore.setState({ agents: [recordedAgent(provider)] });
+		mocks.read.mockResolvedValue({ ...transcript, provider });
 		render(<WorkMain />);
 		const work = document.querySelector<HTMLElement>(
 			'[data-work-agent="d"]',
@@ -266,6 +270,10 @@ describe("the Work screen, for an agent that never wrote to the person", () => {
 		expect(
 			await within(conversation).findByText("Fix the flaky test"),
 		).toBeTruthy();
+		expect(mocks.read).toHaveBeenCalledWith(provider, transcript.conversationId, {
+			includeTools: true,
+			after: undefined,
+		});
 		expect(composerOf(conversation)).toBeTruthy();
 		// Its work is what shows: no second head with a way to show it.
 		expect(
@@ -334,8 +342,8 @@ describe("the Work screen, for an agent that never wrote to the person", () => {
 	});
 
 	it("opens the live dialog beside the first draft once per question without taking focus", () => {
-		const key = "local\nagy";
-		const session = "s-agy";
+		const key = "local\nother";
+		const session = "s-other";
 		const dialog: HmuxAgentRuntimeState = {
 			...idleRuntime,
 			attention: "input_required",
@@ -345,12 +353,12 @@ describe("the Work screen, for an agent that never wrote to the person", () => {
 		const publish = (runtime: HmuxAgentRuntimeState) =>
 			act(() => useStore.setState({ sessionAgentRuntimeState: { [session]: runtime } }));
 		useStore.setState({
-			agents: [agent("agy", { provider: "antigravity" })],
+			agents: [agent("other", { provider: "gemini" })],
 			sessionAgentRuntimeObservers: { [session]: { watch: dialog.terminalEpoch } },
 		});
 		useWorkConversationStore.setState({ selected: key, all: false });
 		render(<WorkMain />);
-		const input = screen.getByPlaceholderText(t("team.composer.placeholder", { name: "Agent agy" }));
+		const input = screen.getByPlaceholderText(t("team.composer.placeholder", { name: "Agent other" }));
 		input.focus();
 		fireEvent.change(input, { target: { value: "Keep this draft" } });
 		publish(dialog);
@@ -373,10 +381,10 @@ describe("the Work screen, for an agent that never wrote to the person", () => {
 	});
 
 	it("ignores an old observation and leaves the person's selected tab alone", () => {
-		const key = "local\nagy";
-		const session = "s-agy";
+		const key = "local\nother";
+		const session = "s-other";
 		useStore.setState({
-			agents: [agent("agy", { provider: "antigravity" })],
+			agents: [agent("other", { provider: "gemini" })],
 			sessionAgentRuntimeState: { [session]: {
 				...idleRuntime, attention: "input_required", inputReason: "terminal_dialog", attentionId: "folder",
 			} },
@@ -397,24 +405,24 @@ describe("the Work screen, for an agent that never wrote to the person", () => {
 		useStore.setState({
 			agents: [
 				...useStore.getState().agents,
-				agent("agy", { provider: "antigravity" }),
+				agent("other", { provider: "gemini" }),
 			],
 		});
-		useWorkConversationStore.setState({ selected: "local\nagy", all: false });
+		useWorkConversationStore.setState({ selected: "local\nother", all: false });
 		render(<WorkMain />);
 		expect(screen.getByText(t("work.conversation.nothingYet"))).toBeTruthy();
 		expect(screen.getByRole("button", { name: t("team.composer.attach") })).toBeTruthy();
 		expect(mocks.terminal).not.toHaveBeenCalled();
 		expect(
 			screen.getByPlaceholderText(
-				t("team.composer.placeholder", { name: "Agent agy" }),
+				t("team.composer.placeholder", { name: "Agent other" }),
 			),
 		).toBeTruthy();
 		// Its work is a click away, beside the conversation.
 		fireEvent.click(
 			screen.getByRole("button", { name: t("work.conversation.showWork") }),
 		);
-		expect(screen.getByTestId("terminal").textContent).toBe("s-agy");
+		expect(screen.getByTestId("terminal").textContent).toBe("s-other");
 		expect(mocks.open).not.toHaveBeenCalled();
 		const aside = screen.getByRole("complementary", {
 			name: t("work.side.label"),

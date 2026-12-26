@@ -34,6 +34,7 @@ import { type HeldAccounts, type HostAccount, type Holder, heldRowKey, type List
 import { type Arrangements, arrangementsOf } from "./hostArrangement";
 import { hostListing, type HostListing } from "./hostListing";
 import type { HubLayout, HubPlacement, HubProbeSession } from "./ipc";
+import type { HubFolderQuestion } from "./folderQuestionWire";
 import type { HubKeyAsk } from "./keyAskWire";
 import type { AgentKind, RunState } from "./sessionRows";
 import { agentKind, lifecycleState } from "./sessionRows";
@@ -267,10 +268,13 @@ export interface HubSessions extends ListedBoxes {
   readonly newerPhoneFeature?: number;
   /** Server keys that wait on the person, which the computer takes an answer to. */
   readonly keyAsks?: readonly HubKeyAsk[];
+  /** Starts that wait for the person to trust their folder, which it takes an answer to. */
+  readonly folderQuestions?: readonly HubFolderQuestion[];
   /** The computer serves what its agents say to the person (`personalCommands.ts`). */
   readonly personal?: true;
   /** It takes what the person chose or filled in for an agent's question there. */
   readonly personalAnswers?: true;
+  readonly secretV1?: true;
   /** For a full Host's own hub, the account it runs as (#2247). */
   readonly account?: HostAccount | null;
 }

@@ -37,9 +37,15 @@ export interface StructuredRuntimeTransitionProjectionV1
 	binding?: AgentInteractionBindingV1;
 }
 
+export interface ScheduleNotice {
+	readonly state: "failed" | "uncertain";
+	readonly revision: number;
+}
+
 export interface NativeRuntimeTransitionProjectionV1
 	extends RuntimeTransitionProjectionV1 {
 	interactionProfile: "native_cli";
+	scheduleNotice?: ScheduleNotice;
 	sessionId: string;
 	workspaceId: string;
 	launchIdempotencyKey: string | null;
@@ -102,6 +108,10 @@ interface DureAgentRuntimeRepairRequiredV1
 	state: "repair_required";
 	failureKind: DureAgentRuntimeTargetFailureKindV1;
 	providerCode: string;
+	/** The check of the account's folder that the target's login failed,
+	 * as a backend since #3845 names it beside a `credential_unavailable`
+	 * failure (#2662). Absent from older backends and other failures. */
+	failureCheck?: string;
 }
 
 export interface DureAgentRuntimeIntentSelectionV1 {

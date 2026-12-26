@@ -38,6 +38,7 @@ function readRecent(value: unknown): TeamRecentConversation | undefined {
 		conversation: doc.conversation,
 		kind: doc.kind,
 		with: each(doc.with, readParty),
+		...(doc.messagesWithdrawn === true ? { messagesWithdrawn: true } : {}),
 		newest: {
 			seq: newest.seq,
 			atMs: newest.atMs,

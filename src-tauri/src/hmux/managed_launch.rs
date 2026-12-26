@@ -2,6 +2,7 @@ use super::managed_create::advance_managed_create as execute_managed_create_adva
 use super::managed_create_timing::ManagedCreateTiming;
 use super::{validate_identifier, HmuxManager, ManagedCreateSummary};
 use crate::managed_create_resolution::ManagedCreateAdvanceCommandResolution;
+use dure_provider_adapter::ManagedInput;
 use hmux_client::{
     ManagedCreateRequest, ProviderConversationIdentitySeed, ProviderStateEnvironment,
     MANAGED_STOP_CONVERSATION_FENCE_REQUEST_VERSION,
@@ -20,6 +21,13 @@ pub(super) struct PreparedManagedCreateRequest {
 
 pub(super) fn prepare_managed_create_request(
     launch: super::ManagedCreateLaunch,
+) -> Result<PreparedManagedCreateRequest, String> {
+    prepare_for_runtime(launch, None)
+}
+
+fn prepare_for_runtime(
+    launch: super::ManagedCreateLaunch,
+    runtime: Option<&super::runtime::InstalledBuild>,
 ) -> Result<PreparedManagedCreateRequest, String> {
     let super::ManagedCreateLaunch {
         replace_current,
@@ -64,6 +72,29 @@ pub(super) fn prepare_managed_create_request(
     if !cwd.is_dir() {
         return Err("managed Hmux cwd must be a directory".to_string());
     }
+    if dure_provider_profile::amp_login::required(&provider_id, initial_prompt.as_deref()) {
+        use dure_provider_profile::amp_login;
+        let confirmed = crate::provider_preflight::resolve_login_command_environment(
+            "amp",
+            &cwd,
+            terminal_environment.clone(),
+        )
+        .is_ok_and(|resolved| {
+            amp_login::confirmed(
+                &resolved.executable,
+                &cwd,
+                resolved.environment,
+                &provider_state_environment,
+            )
+        });
+        if !confirmed {
+            return Err(format!(
+                "{}: {}",
+                amp_login::REFUSAL,
+                amp_login::sign_in(credential_id.as_deref())
+            ));
+        }
+    }
     let path_supplement = crate::managed_hooks::managed_launch_path_supplement(&provider_id, &cwd);
     let exec_context = crate::managed_hooks::ManagedExecContext {
         provider_state_environment: &provider_state_environment,
@@ -72,8 +103,44 @@ pub(super) fn prepare_managed_create_request(
         account_moved,
         launch_features: &launch_features,
     };
-    let launch_command =
-        crate::managed_hooks::prepare_managed_exec(&provider_id, &command, &exec_context)?;
+    let launch_prompt = initial_prompt.as_deref().filter(|prompt| {
+        crate::managed_provider_launch::reviewed_command_accepts_launch_prompt(
+            &provider_id,
+            permission_mode,
+            conversation_id.as_deref(),
+            &command,
+            prompt,
+        )
+    });
+    let route = launch_prompt.and_then(|_| ManagedInput::for_provider(&provider_id));
+    let private = match route {
+        Some(input) => {
+            let caps = runtime
+                .ok_or("Missing managed launch runtime")?
+                .capabilities()?;
+            input.negotiate(|name| caps.iter().any(|cap| cap == name))?
+        }
+        None => None,
+    };
+    if replace_current && private.is_some() {
+        return Err("Private launch input cannot be used for managed replacement".into());
+    }
+    let (command, prefix) = match (route, launch_prompt) {
+        (Some(_), Some(prompt)) => crate::managed_provider_launch::negotiated_command(
+            &provider_id,
+            permission_mode,
+            conversation_id.as_deref(),
+            prompt,
+            private,
+        )?,
+        _ => (command, &[][..]),
+    };
+    let launch_command = crate::managed_hooks::prepare_managed_exec_with_prefix(
+        &provider_id,
+        &command,
+        &exec_context,
+        prefix,
+    )?;
     let shell = std::env::var_os("SHELL")
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
@@ -99,32 +166,30 @@ pub(super) fn prepare_managed_create_request(
         )
     };
     let base_command = launch_command.clone().into_command_template(&shell);
-    let launch_prompt = initial_prompt.as_deref().filter(|prompt| {
-        crate::managed_provider_launch::reviewed_command_accepts_launch_prompt(
-            &provider_id,
-            permission_mode,
-            conversation_id.as_deref(),
-            &command,
-            prompt,
-        )
-    });
-    let prompted_request = launch_prompt.map(|prompt| {
-        create_request(
-            launch_command
-                .with_shell_argument(prompt)
-                .into_command_template(&shell),
-        )
-    });
-    let (request, initial_prompt_accepted) = match prompted_request {
-        Some(Ok(request)) => (request, true),
-        Some(Err(_)) => (
-            create_request(base_command).map_err(|error| error.to_string())?,
-            false,
+    let (request, initial_prompt_accepted) = match launch_prompt {
+        Some(prompt) if private.is_some() => (
+            create_request(base_command)
+                .and_then(|request| request.with_private_input(prompt.to_owned()))
+                .map_err(|error| error.to_string())?,
+            true,
         ),
-        None => (
+        Some(_) if route.is_some() => (
             create_request(base_command).map_err(|error| error.to_string())?,
-            false,
+            true,
         ),
+        other => match other.map(|prompt| {
+            create_request(
+                launch_command
+                    .with_shell_argument(prompt)
+                    .into_command_template(&shell),
+            )
+        }) {
+            Some(Ok(request)) => (request, true),
+            Some(Err(_)) | None => (
+                create_request(base_command).map_err(|error| error.to_string())?,
+                false,
+            ),
+        },
     };
     let request = request
         .with_required_managed_stop_request_version(MANAGED_STOP_CONVERSATION_FENCE_REQUEST_VERSION)
@@ -214,12 +279,25 @@ impl HmuxManager {
         timing: &mut ManagedCreateTiming,
     ) -> Result<ManagedCreateAdvanceCommandResolution<ManagedCreateSummary>, String> {
         timing.mark("launch.prepare");
-        let prepared = prepare_managed_create_request(launch)?;
+        // Only a launch that negotiates prompt delivery needs a build
+        // before composition. Refresh prepares its settings first.
+        let build = launch
+            .initial_prompt
+            .as_ref()
+            .and_then(|_| ManagedInput::for_provider(&launch.provider_id))
+            .map(|_| super::runtime::ensure_current_build(app))
+            .transpose()?;
+        let prepared = prepare_for_runtime(launch, build.as_ref())?;
         timing.mark("launch.prepared");
         timing.mark("operations.wait");
         let _operation = self.operations.lock().expect("Hmux operations poisoned");
         timing.mark("operations.acquired");
-        let result = execute_managed_create_advance(app, prepared, timing);
+        let runtime = match build {
+            Some(build) => build.runtime,
+            None => super::runtime::resolve_runtime(app)?,
+        };
+        timing.mark("runtime.resolved");
+        let result = execute_managed_create_advance(runtime, prepared, timing);
         timing.mark("adapter.returned");
         result
     }

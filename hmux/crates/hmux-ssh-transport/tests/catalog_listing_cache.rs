@@ -39,6 +39,8 @@ struct ServerState {
     exec_count: Arc<AtomicUsize>,
     requested_versions: Arc<Mutex<Vec<u16>>>,
     disconnect_current: Arc<Notify>,
+    /// How long the server takes to answer a request for a channel.
+    opening_takes: Arc<Mutex<Duration>>,
 }
 
 impl ServerState {
@@ -49,6 +51,7 @@ impl ServerState {
             exec_count: Arc::new(AtomicUsize::new(0)),
             requested_versions: Arc::new(Mutex::new(Vec::new())),
             disconnect_current: Arc::new(Notify::new()),
+            opening_takes: Arc::default(),
         }
     }
 
@@ -242,6 +245,8 @@ impl Handler for MultiExecGateway {
         reply: ChannelOpenHandle,
         _session: &mut Session,
     ) -> Result<(), Self::Error> {
+        let takes = *self.state.opening_takes.lock().expect("opening lock");
+        tokio::time::sleep(takes).await;
         reply.accept().await;
         Ok(())
     }
@@ -557,5 +562,17 @@ fn refusal_of_remembered_listing_resets_and_renegotiates_on_same_connection() {
     assert_eq!(fixture.state.take_requested_versions(), vec![17]);
 
     // Every single exchange above reused the one shared SSH connection.
+    assert_eq!(fixture.state.connections_accepted(), 1);
+}
+
+/// A server may still set up the login when it is first asked for a channel.
+#[test]
+fn a_new_connection_gets_the_whole_time_for_its_first_channel() {
+    let fixture = GatewayFixture::start(GatewayMode::ServeOnly(FAILURE_LISTING_REQUEST_VERSION));
+    let mut config = fixture.fresh_config("slow-login-user");
+    config.connect_timeout = Duration::from_secs(20);
+    *fixture.state.opening_takes.lock().unwrap() = Duration::from_secs(7);
+    let listed = list_sessions_with_facts_over_ssh(config, Duration::from_secs(20)).unwrap();
+    assert_eq!(listed.len(), 1);
     assert_eq!(fixture.state.connections_accepted(), 1);
 }

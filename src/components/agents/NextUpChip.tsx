@@ -18,6 +18,7 @@ import {
 import { Kbd } from "@/components/ui/kbd";
 import { Titled } from "@/components/ui/tooltip";
 import { agentRowModel } from "@/lib/agents/agentRowModel";
+import { neverStarted } from "@/lib/agents/needsPerson";
 import {
 	type NextUp,
 	type NextUpEntry,
@@ -30,7 +31,7 @@ import { useShortcutKeys } from "@/lib/settings/catalogShortcuts";
 import { MENU_GLASS_FILL_CLASS, MENU_SIDE_OFFSET } from "@/lib/ui/menuSurface";
 import { keepPointerOpenFocusOnSurface } from "@/lib/ui/pointerOpenFocus";
 import { cn } from "@/lib/utils";
-import { useFailedStarts } from "@/lib/work/failedStartStore";
+import { startingAgent, useFailedStarts } from "@/lib/work/failedStartStore";
 import { isMainWindow } from "@/lib/workspace/window/windows";
 
 const SECTIONS = [
@@ -203,11 +204,11 @@ function NextUpRow({
 		...nextUpRowPlacement(entry),
 		...(spaceName ? { spaceName } : {}),
 	});
-	const failedName = useFailedStarts((state) =>
-		entry.reason === "start_failed" ? [...state.starts.values()].find((start) => start.agentId === entry.agentId)?.name : undefined,
+	const startingName = useFailedStarts((state) =>
+		neverStarted(entry) ? (startingAgent(state, entry.agentId) ?? state.schedules.get(entry.agentId))?.name : undefined,
 	);
 	const shown =
-		facts ?? (failedName === undefined ? undefined : { agentId: entry.agentId, title: failedName, ...nextUpRowPlacement(entry) });
+		facts ?? (startingName === undefined ? undefined : { agentId: entry.agentId, title: startingName, ...nextUpRowPlacement(entry) });
 	if (!shown) return null;
 	return (
 		<li>

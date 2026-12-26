@@ -23,6 +23,7 @@ export function usePromptAttachments<Kept extends DraftFile = DroppedFilePayload
 	onError,
 	onAttach,
 	onReadyToSubmit,
+	accepts,
 	keep = (payload) => payload as Kept,
 }: {
 	attachments: Kept[];
@@ -32,6 +33,8 @@ export function usePromptAttachments<Kept extends DraftFile = DroppedFilePayload
 	onError: (error: string) => void;
 	onAttach?: () => void;
 	onReadyToSubmit?: () => void;
+	/** Whether the draft still takes a file read just now. Not said: it does. */
+	accepts?: () => boolean;
 	keep?: (payload: DroppedFilePayload, file: File) => Kept;
 }) {
 	const capture = useRef<{ pending: number; submitRequested: boolean } | null>(null);
@@ -75,7 +78,7 @@ export function usePromptAttachments<Kept extends DraftFile = DroppedFilePayload
 		);
 	}
 	function add(files: Kept[]) {
-		if (!files.length) return;
+		if (!files.length || accepts?.() === false) return;
 		let added: Kept[];
 		try {
 			added = draftFilesToAdd(latest.current, files);
@@ -97,6 +100,8 @@ export function usePromptAttachments<Kept extends DraftFile = DroppedFilePayload
 			ticket.submitRequested = true;
 			return true;
 		},
+		/** Whether a Send deferred so still waits for a file on its way. */
+		submitHeld: () => capture.current?.submitRequested === true,
 		clear() {
 			capture.current = scope === null ? null : { pending: 0, submitRequested: false };
 			setAttachments([]);
@@ -107,6 +112,25 @@ export function usePromptAttachments<Kept extends DraftFile = DroppedFilePayload
 		/** Files brought some other way than to the field: its file picker, or
 		 * a drop elsewhere on the conversation. */
 		take,
+		/** Files the caller reads itself, such as a picture it takes: on their
+		 * way while it does, so a Send asked for meanwhile waits for them as
+		 * for files read in, and they join the draft the same way. `null`:
+		 * the reading came to nothing, and that Send does not go; the caller
+		 * says why. Over once they are in the draft, or were left out. */
+		takeRead(reading: Promise<Kept[] | null>): Promise<void> {
+			if (unavailable) onError(unavailable);
+			const ticket = capture.current;
+			if (!ticket || unavailable) return Promise.resolve();
+			ticket.pending++;
+			const settled = (files: Kept[] | null) => {
+				if (capture.current !== ticket) return;
+				if (files) add(files);
+				else ticket.submitRequested = false;
+				ticket.pending--;
+				settle((current) => current + 1);
+			};
+			return reading.then(settled, () => settled(null));
+		},
 		inputProps: broughtFiles<HTMLTextAreaElement>(take),
 	};
 }

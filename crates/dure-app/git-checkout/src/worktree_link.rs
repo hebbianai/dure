@@ -27,6 +27,27 @@ pub fn linked_worktree_repository(checkout: &Path) -> Option<PathBuf> {
     common.parent().map(Path::to_path_buf)
 }
 
+/// That main folder, where it is sure to be the repository's checkout:
+/// `project` lies in it, its own `.git` is the repository itself, and it has
+/// the index every checkout has.
+///
+/// `linked_worktree_repository` names the folder that holds the repository.
+/// Nothing in there says when the files are elsewhere, as after
+/// `git init --separate-git-dir`: only the `.git` file beside them does.
+#[must_use]
+pub fn main_checkout_of_worktree(worktree: &Path, project: &Path) -> Option<PathBuf> {
+    let main = linked_worktree_repository(worktree)?;
+    let kind = |path: PathBuf| fs::symlink_metadata(path).ok().map(|it| it.file_type());
+    let project = dunce::canonicalize(project).ok()?;
+    let checkout = project
+        .ancestors()
+        .find(|folder| kind(folder.join(".git")).is_some())?;
+    (checkout == main
+        && kind(main.join(".git")).is_some_and(|it| it.is_dir())
+        && kind(main.join(".git/index")).is_some_and(|it| it.is_file()))
+    .then_some(main)
+}
+
 /// The one line of a Git pointer file; a link or another kind of file is none.
 fn read_pointer(path: &Path) -> Option<String> {
     let metadata = fs::symlink_metadata(path).ok()?;

@@ -8,6 +8,7 @@ import type {
 	TeamAskField,
 	TeamHeldSecret,
 	TeamMessage,
+	TeamSecretActions,
 } from "@/lib/team/teamModel";
 
 /** The most bytes one field's answer may be (`dure_team::ask`). */
@@ -24,7 +25,14 @@ export function settledAnswer(
 	seq: number,
 	messages: readonly Pick<TeamMessage, "seq" | "answers" | "deletedAtMs">[] | undefined,
 ): TeamAnswerValue | "words" | undefined {
-	if (ask.state !== "answered" || ask.settledBy === undefined) return undefined;
+	if (ask.state !== "answered") return undefined;
+	if (ask.settledBy === undefined) {
+		// The phone gets only the question's state. An explicit reply still names it.
+		if (ask.response?.kind !== "secretElsewhere") return undefined;
+		return messages?.find(({ answers, deletedAtMs }) =>
+			deletedAtMs === undefined && answers?.seq === seq && answers.value?.kind === "secret",
+		)?.answers?.value;
+	}
 	const settling = messages?.find((message) => message.seq === ask.settledBy);
 	if (!settling || settling.deletedAtMs !== undefined) return undefined;
 	return (settling.answers?.seq === seq && settling.answers.value) || "words";
@@ -95,15 +103,24 @@ export function keptFor(ask: TeamAsk, settled: TeamAnswerValue | "words" | undef
 	return settled.kind === "unknown" || settled.kind === "secret" ? undefined : ask.project;
 }
 
+/** Count characters as the host does for a visible card label. */
+export function secretLabelProblem(label: string): "empty" | "long" | undefined {
+	const name = label.trim();
+	if (!name) return "empty";
+	return Array.from(name).length > 80 ? "long" : undefined;
+}
+
 /** The fewest and the most bytes a value may be (`personal_secret.rs`). */
 const SECRET_VALUE_BYTES = { fewest: 4, most: 4096 } as const;
 
 /** Why a value can't be given, as this computer's backend would refuse it:
  * one line, 4 to 4,096 bytes, no control character. */
 export function secretValueProblem(value: string): "lines" | "short" | "long" | "control" | undefined {
-	if (/[\r\n]/.test(value)) return "lines";
+	if (/[\r\n\u2028\u2029]/.test(value)) return "lines";
 	if (/\p{Cc}/u.test(value)) return "control";
-	const bytes = encoder.encode(value).length;
+	const encoded = encoder.encode(value);
+	const bytes = encoded.length;
+	encoded.fill(0);
 	if (bytes < SECRET_VALUE_BYTES.fewest) return "short";
 	if (bytes > SECRET_VALUE_BYTES.most) return "long";
 	return undefined;
@@ -120,7 +137,7 @@ export function pastesLines(pasted: string): boolean {
  *   the value;
  * - `elsewhere`: that it can't be given here;
  * - `held`: given, until `untilMs`, and the button that takes it back;
- * - `used`, `takenBack`, `timeUp`, `declined`: how it ended;
+ * - `released`, `used`, `takenBack`, `timeUp`, `declined`: how it ended;
  * - `given`: given, where this client can't read what became of it;
  * - `gone`: given, and the backend that held it no longer knows it, as
  *   after it restarted;
@@ -129,7 +146,19 @@ export type SecretCardView =
 	| { view: "give" }
 	| { view: "elsewhere" }
 	| { view: "held"; untilMs: number }
-	| { view: "used" | "takenBack" | "timeUp" | "declined" | "given" | "gone" | "closed" };
+	| { view: "released"; atMs?: number }
+	| { view: "used" | "takenBack" | "timeUp" | "expired" | "stopped" | "declined" | "given" | "gone" | "closed" };
+
+/** Both clients get "Phone" from the holder for a device without a visible name. */
+export function secretSourceText(phone: string | undefined, t: (key: string, vars?: Record<string, string>) => string): string {
+	if (!phone) return t("team.secret.fromComputer");
+	if (phone === "Phone") return t("team.secret.fromUnnamedPhone");
+	return t("team.secret.givenFrom", { phone });
+}
+
+export function secretGiven(settled: TeamAnswerValue | "words" | undefined): boolean | undefined {
+	return settled !== "words" && settled?.kind === "secret" ? settled.given : undefined;
+}
 
 /** The view of a secret's card, from the question, how it was settled, and
  * what this computer's backend holds of it. `held` is undefined where no
@@ -142,18 +171,56 @@ export function secretCardView(
 	held: TeamHeldSecret | "none" | undefined,
 	here: boolean,
 	nowMs: number,
+	release?: TeamSecretActions["release"],
 ): SecretCardView {
-	if (held !== undefined && held !== "none") {
-		if (held.state === "held") return held.untilMs > nowMs ? { view: "held", untilMs: held.untilMs } : { view: "timeUp" };
-		if (held.state === "used") return { view: "used" };
-		if (held.state === "taken_back") return { view: "takenBack" };
-		if (held.state === "time_up") return { view: "timeUp" };
-		return { view: "given" };
-	}
-	if (settled !== undefined && settled !== "words" && settled.kind === "secret") {
-		if (!settled.given) return { view: "declined" };
+	const status = heldView(held, nowMs, release);
+	if (status) return status;
+	const given = secretGiven(settled);
+	if (given !== undefined) {
+		if (!given) return { view: "declined" };
 		return held === "none" ? { view: "gone" } : { view: "given" };
 	}
 	if (ask.state === "open") return here ? { view: "give" } : { view: "elsewhere" };
 	return { view: "closed" };
+}
+
+export function heldView(
+	held: TeamHeldSecret | "none" | undefined, nowMs: number, release: TeamSecretActions["release"] | undefined,
+): SecretCardView | undefined {
+	if (held !== undefined && held !== "none") {
+		if (held.state === "stopped") return { view: "stopped" };
+		if (held.state === "held" && held.timed) return { view: "held", untilMs: held.untilMs };
+		if (held.state === "held") return held.untilMs > nowMs ? { view: "held", untilMs: held.untilMs } : { view: "timeUp" };
+		if (held.state === "used")
+			return release === "once" ? { view: "released", atMs: held.endedAtMs } : { view: "used" };
+		if (held.state === "taken_back") return { view: "takenBack" };
+		if (held.state === "time_up") return { view: held.timed ? "expired" : "timeUp" };
+		return { view: "given" };
+	}
+	return undefined;
+}
+
+/** The local minute a datetime-local input shows, with the offset at that
+ * minute (the week can straddle a change of clocks). */
+export function localMinute(ms: number): string {
+	return new Date(ms - new Date(ms).getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
+}
+
+export function answerTimes(nowMs: number, choice?: string, pickedAt = nowMs) {
+	const hour = 3_600_000;
+	const last = nowMs + 7 * 24 * hour;
+	const initial = localMinute(nowMs + hour);
+	let deadline = Date.parse(choice ?? "");
+	// The clock can show the same minute twice. Use its second occurrence
+	// only if the first was already past when the person picked it.
+	if (deadline <= pickedAt) {
+		const offset = (ms: number) => new Date(ms).getTimezoneOffset();
+		const repeated = deadline + (offset(deadline + 24 * hour) - offset(deadline)) * 60_000;
+		if (repeated > deadline && localMinute(repeated) === choice) deadline = repeated;
+	}
+	return {
+		initial, min: localMinute(nowMs + 60_000), max: localMinute(last),
+		// Reject a skipped hour: Date otherwise silently moves it ahead.
+		deadline: deadline > nowMs && deadline <= last && localMinute(deadline) === choice ? deadline : undefined,
+	};
 }

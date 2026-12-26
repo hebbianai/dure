@@ -4,6 +4,8 @@ import {
 	type CensusActions,
 	type CensusModel,
 } from "../src/censusView";
+import type { HubFolderQuestion } from "../src/folderQuestionWire";
+import { folderCardKey } from "../src/homeFolderQuestion";
 import { keyAskKey } from "../src/homeKeyAsk";
 import { unreadHubs } from "../src/hubs";
 import { needsYouKey } from "../src/workWaits";
@@ -57,6 +59,8 @@ import { type TalksScenario, talksFixture } from "./talkFixture";
 // `&keys=one|twice|both|unnamed|problem` has server keys wait on the person
 // (#1787): one to accept here, one the computer checks twice, both on two
 // computers, one with no label or asker, or one whose answer was refused.
+// `&folders=one|long|own|gone|two|schedule|problem` has an agent wait to start in a
+// folder nobody trusted yet (#3460).
 // `&talks=one|few|many|old` has agents that said something to the person
 // (#2824): one, three, 40 of which 12 wait, or some of a computer that can't
 // be reached. `&search[=<words>]` opens Search with those words, and
@@ -151,6 +155,49 @@ const keyHubs: CensusModel["hubs"] = keyScene
 				: []),
 		]
 	: listing.hubs;
+const folderScene = query.get("folders");
+const folder = (patch: Partial<HubFolderQuestion> = {}): HubFolderQuestion => ({
+	operation_id: "start-1",
+	folder: "/Users/dev/clients/northwind",
+	provider_id: "antigravity",
+	provider_name: "Antigravity",
+	account: "antigravity-1f0c",
+	account_name: "Work",
+	agent_name: "report-builder",
+	asked_by: "planner",
+	...patch,
+});
+const longFolder = folder({
+	folder: "/Users/dev/clients/northwind-traders/2026 annual reporting/data-pipelines/quarterly-revenue-reconciliation",
+	provider_id: "claude",
+	provider_name: "Claude Code",
+	account: "claude-9ab2",
+	account_name: "Northwind Traders (shared billing)",
+	agent_name: "quarterly-revenue-reconciliation",
+	asked_by: "annual-reporting-coordinator",
+});
+const ownFolder = folder({
+	operation_id: "start-2",
+	folder: "/Users/dev/notes",
+	provider_id: "claude",
+	provider_name: "Claude Code",
+	account: undefined,
+	account_name: undefined,
+	agent_name: "notes",
+	asked_by: undefined,
+});
+const folderQuestions = folderScene
+	? ({
+			long: [longFolder],
+			own: [ownFolder],
+			gone: [folder({ account_gone: true })],
+			two: [folder(), ownFolder],
+			schedule: [folder({ agent_name: "scheduled-4f2a", asked_by: undefined, schedule: "Nightly review" })],
+		}[folderScene] ?? [folder()])
+	: [];
+const askingHubs = folderQuestions.length
+	? [{ ...keyHubs[0], folderQuestions }, ...keyHubs.slice(1)]
+	: keyHubs;
 const unreadable = query.get("unreadable");
 const outdated =
 	unreadable === "only"
@@ -169,7 +216,16 @@ let model: CensusModel = {
 			...(scope === "waiting" || scope === "working" || scope === "pinned" ? { scope: { kind: scope } } : {}),
 		},
 	}),
-	hubs: keyHubs,
+	hubs: askingHubs,
+	folderAnswers:
+		folderScene === "problem"
+			? {
+					[folderCardKey({ hubId: listing.hubs[0].hubId, hubLabel: "", question: folder() })]: {
+						state: "failed",
+						problem: "home.folderAsk.notTrusted",
+					},
+				}
+			: {},
 	keyAnswers:
 		keyScene === "problem"
 			? {
@@ -239,6 +295,13 @@ const actions: CensusActions = {
 		model = {
 			...model,
 			keyAnswers: { ...model.keyAnswers, [keyAskKey(card)]: { state: "sent" } },
+		};
+		preserveHomeScroll(root, draw);
+	},
+	answerFolder: (card) => {
+		model = {
+			...model,
+			folderAnswers: { ...model.folderAnswers, [folderCardKey(card)]: { state: "sent" } },
 		};
 		preserveHomeScroll(root, draw);
 	},

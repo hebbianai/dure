@@ -102,7 +102,7 @@ Until a request is proven to come from the bound key, every refusal is a bare
 | `429 rate_limited` (with `Retry-After`), `429 busy` | A limit below, or 16 deliveries in flight. |
 | `502 unavailable`, `503 unavailable`, `503 capacity` | APNs failed, the binding could not be written, or the store is full. |
 
-`GET /health` answers `{"status":"ready","api":[1,2],"kinds":["approval","done","input","message"],"messagesPerPhonePerDay":100}`,
+`GET /health` answers `{"status":"ready","api":[1,2],"kinds":["approval","done","input","message","failure"],"features":["message.notice_without_agent"],"messagesPerPhonePerDay":100}`,
 with `api` `[2]` once the allowlist is unset. Fly's check reads only the status
 code.
 
@@ -110,22 +110,28 @@ code.
 
 An alert is fixed text in the phone's language plus identifiers in its `dure`
 object: the agent a tap opens (`session`), the `kind`, and the computer that
-raised it (`hub`). Some kinds carry one more identifier, and only with an
-agent:
+raised it (`hub`). Some kinds carry one more identifier, each only with an
+agent, but for a `message`'s `notice`:
 
 | Kind | Text (en) | Also carries | Category that identifier adds |
 | --- | --- | --- | --- |
 | `approval` | An agent is waiting for your approval. | `approval` (`attentionId`, `terminalEpoch`) | `dure.request` |
 | `done` | An agent finished its turn. | `reply` (`terminalEpoch`) | `dure.reply` |
+| `failure` | An agent's turn failed. | none | none |
 | `input` | An agent is waiting for your answer. | none | none |
 | `message` | An agent sent you a message. | `notice` | none |
 
-`message` is an agent's `dure notify`. Its text stays on the computer: the
-service only sees `notice`, the opaque id the computer keeps the text under,
-for the phone to ask that computer for the text. A `notice` on another kind,
-or without an agent, is refused. A `message` without an agent is a command's
-`dure notify` and reads "A command sent you a message.", with nothing for the
-phone to look up. A phone set to approvals only gets
+`message` is a `dure notify`. Its text stays on the computer: the service
+only sees `notice`, the opaque id the computer keeps the text under, for the
+phone to ask that computer for the text. A `notice` on another kind is
+refused. A `message` without an agent is a command's `dure notify` and reads
+"A command sent you a message.". With a `notice`, its `dure` object names the
+`kind`, the `hub` and the `notice` and no `session`. A phone that reads such a
+notice asks that computer what was said and where it came from, and the
+service is told neither; a phone from before that keeps the sentence as
+delivered. Without one there is nothing for a phone to look up, and no `dure`
+object.
+A phone set to approvals only gets
 `200 filtered` for every kind but `approval`.
 
 An alert offers Allow once only when it shows the whole request. The service
@@ -238,6 +244,21 @@ adds a kind is deployed first, and the desktop change that sends it merges only
 once `/health` lists the kind. For `message`, the service (#721 N2) is deployed
 before the desktop's phone delivery of `dure notify` (#721 N3) merges.
 
+The same holds for a new shape of a kind the service already sends, which
+`/health` lists in `features`. `message.notice_without_agent` says a
+`message` may carry a `notice` without an agent (#1297). A service from
+before it answers such an alert a bare `403`, so the desktop change that sends
+one merges only once the official service lists the feature.
+
+A computer sends a message refused that way once more without its `notice`,
+so its phones still alert, with the service's own sentence in place of the
+words, and writes `phone_notice_sent_plain` to its backend log. A service
+from before the feature counts each refused first send as a failure of that
+computer's address (30 a minute, under Limits). A computer with many phones
+that sends several such messages at once can use those up, and its other
+alerts then wait some seconds for the `429` to pass. Someone who runs their
+own service updates it to get the words and to end those refusals.
+
 ## Smoke checks
 
 - `curl -fsS https://push.dureai.dev/health` returns the `/health` answer
@@ -257,7 +278,9 @@ before the desktop's phone delivery of `dure notify` (#721 N3) merges.
 `fly releases -a dure-push --image` lists the earlier images. Redeploy one
 with `fly deploy -c mobile/push-service/fly.toml . --image <image-ref>`, then
 check `fly status` and `/health`. The volume stays attached; an image from
-before v2 ignores it, and needs `DURE_PUSH_HUB_FINGERPRINTS` set.
+before v2 ignores it, and needs `DURE_PUSH_HUB_FINGERPRINTS` set. Once a
+computer sends a `message` whose `notice` has no agent (#1297), an image from
+before that change answers that message `403`.
 
 ## Ending v1
 

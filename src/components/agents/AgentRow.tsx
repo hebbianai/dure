@@ -29,6 +29,7 @@ const STATUS_LABEL: Record<
 	unexpected_exit: () => t("agents.row.unexpectedExit"),
 	sign_in_exit: () => t("agents.row.signInExit"),
 	start_failed: () => t("work.conversations.notStarted"),
+	folder_trust: () => t("work.conversations.folderWaits"),
 	result: () => t("agents.row.result"),
 };
 

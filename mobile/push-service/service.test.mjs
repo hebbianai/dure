@@ -130,7 +130,7 @@ test("the relay refuses a reply reference that is not one opaque process on a fi
   assert.equal(sends, 0);
 });
 
-test("an agent's message is an alert kind, and its notice is one opaque id on a message that names its agent", async () => {
+test("a message is an alert kind, and its notice is one opaque id on a message, with or without an agent", async () => {
   const sent = [];
   const post = await serving({ async send(message) { sent.push(message.event); return { status: "accepted" }; } });
   const notice = (change, eventId) => {
@@ -143,8 +143,9 @@ test("an agent's message is an alert kind, and its notice is one opaque id on a 
     [(event) => { event.kind = "approval"; }, "on an approval"],
     [(event) => { event.kind = "done"; }, "on a finished turn"],
     [(event) => { event.kind = "input"; }, "on a question"],
-    [(event) => { delete event.sessionId; }, "no agent"],
+    [(event) => { event.kind = "failure"; delete event.sessionId; }, "on another kind without an agent"],
     [(event) => { event.notice = "Build is green"; }, "the message's text"],
+    [(event) => { delete event.sessionId; event.notice = "Build is green"; }, "a command's text"],
     [(event) => { event.notice = "/Users/me/notes.txt"; }, "a path"],
     [(event) => { event.notice = ""; }, "empty"],
     [(event) => { event.notice = "n".repeat(257); }, "too long"],
@@ -153,7 +154,14 @@ test("an agent's message is an alert kind, and its notice is one opaque id on a 
   assert.equal(sent.length, 0);
   assert.equal((await notice(() => {}, "notify:n.1")).status, 202);
   assert.equal((await notice((event) => { delete event.notice; }, "notify:n.2")).status, 202, "a message without a notice keeps the generic text");
-  assert.deepEqual(sent.map((event) => event.notice), ["n.0123456789abcdef0123456789abcdef", undefined]);
+  // A command's message names no agent. A computer that keeps its words
+  // names them by an id all the same, so the notice needs none.
+  assert.equal((await notice((event) => { delete event.sessionId; }, "notify:n.3")).status, 202, "a command's notice");
+  assert.deepEqual(sent.map((event) => [event.sessionId, event.notice]), [
+    ["managed_1", "n.0123456789abcdef0123456789abcdef"],
+    ["managed_1", undefined],
+    [undefined, "n.0123456789abcdef0123456789abcdef"],
+  ]);
 });
 
 test("approvals-only filters completion and a provider failure remains retryable", async () => {
@@ -265,6 +273,25 @@ test("HTTP/2 APNs alert has a valid ES256 provider token and carries the agent's
       aps: { alert: { title: "Dure", body: en["notifications.push.messageBody"] }, sound: "default", "mutable-content": 1 },
       dure: { session: "managed_0123456789abcdef", kind: "message", hub: fingerprint.replace(/=+$/, ""), notice: "n.1" },
     });
+    // A command's message names no agent. Its notice still goes, with the
+    // computer to ask, under the command's own sentence: a phone that reads
+    // it asks there what was said and where, and nothing of either goes
+    // through here.
+    const commanded = baseMessage();
+    commanded.event = { kind: "message", eventId: "notify:n.2", notice: "n.2" };
+    assert.deepEqual(await sender.send(commanded, fingerprint), { status: "accepted" });
+    assert.deepEqual(bodies[6], {
+      aps: { alert: { title: "Dure", body: en["notifications.push.commandMessageBody"] }, sound: "default", "mutable-content": 1 },
+      dure: { kind: "message", hub: fingerprint.replace(/=+$/, ""), notice: "n.2" },
+    });
+    // Only a message's notice goes without an agent: an approval's or a
+    // finished turn's identifiers are dropped with nothing to answer.
+    for (const [kind, extra] of [["approval", { approval: { attentionId: "attention-3", terminalEpoch: "7" } }], ["done", { reply: { terminalEpoch: "7" } }], ["failure", { notice: "n.2" }]]) {
+      const agentless = baseMessage();
+      agentless.event = { kind, eventId: `agentless:${kind}`, ...extra };
+      assert.deepEqual(await sender.send(agentless, fingerprint), { status: "accepted" });
+      assert.deepEqual(bodies.at(-1), { aps: { alert: { title: "Dure", body: en[`notifications.push.${kind}Body`] }, sound: "default" } }, kind);
+    }
   } finally {
     sender.close();
     for (const stream of streams) stream.destroy();
@@ -332,6 +359,8 @@ function clock(start = NOW) {
 const seconds = (now) => Math.floor(now() / 1000);
 const subscriptionOf = (change = {}) => ({ token: "ab".repeat(32), environment: "sandbox", preference: "all", language: "en", ...change });
 const approval = (eventId = "hmux:pane-1:7:attention:3") => ({ kind: "approval", eventId, sessionId: "managed_1", approval: { attentionId: "attention-3", terminalEpoch: "7" } });
+
+const failure = (eventId) => ({ kind: "failure", eventId, sessionId: "managed_1" });
 
 function phoneKey() {
   const { privateKey, publicKey } = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
@@ -517,6 +546,15 @@ test("v2: the challenge and alerts reach APNs as fixed text and identifiers, nev
     assert.equal(delivered.length, 4);
     assert.deepEqual(delivered[3].body, { aps: { alert: { title: "Dure", body: ko["notifications.push.commandMessageBody"] }, sound: "default" } });
     assert.equal(en["notifications.push.commandMessageBody"], "A command sent you a message.");
+    // One whose words the computer keeps names their id and that computer
+    // under the same sentence, and still no agent.
+    const kept = { ...command, eventId: "notify:n.00112233445566778899aabbccddeeff", notice: "n.00112233445566778899aabbccddeeff" };
+    assert.equal((await post("/v2/send", v2(now, "send", grantFor(phone, now, { subscription }), { subscription, event: kept }))).status, 202);
+    assert.deepEqual(delivered.at(-1).body, {
+      aps: { alert: { title: "Dure", body: ko["notifications.push.commandMessageBody"] }, sound: "default", "mutable-content": 1 },
+      dure: { kind: "message", hub: hubA.hub, notice: kept.notice },
+    });
+    delivered.pop();
     // An agent's message keeps the agent sentence, with or without a notice.
     const named = { kind: "message", eventId: "notify:n.0011", sessionId: "managed_1" };
     assert.equal((await post("/v2/send", v2(now, "send", grantFor(phone, now, { subscription }), { subscription, event: named }))).status, 202);
@@ -525,6 +563,30 @@ test("v2: the challenge and alerts reach APNs as fixed text and identifiers, nev
     const misplaced = { ...approval("hmux:pane-1:7:attention:4"), notice: message.notice };
     assert.deepEqual(await post("/v2/send", v2(now, "send", grantFor(phone, now, { subscription }), { subscription, event: misplaced })), { status: 403, body: { status: "refused" }, retryAfter: null });
     assert.equal(delivered.length, 5);
+
+    for (const [language, body] of [["en", "An agent's turn failed."], ["ko", "에이전트의 작업이 실패했습니다."]]) {
+      const recipient = subscriptionOf({ language });
+      const event = failure(`failed-${language}`);
+      const send = v2(now, "send", grantFor(phone, now, { subscription: recipient }), { subscription: recipient, event });
+      assert.equal((await post("/v2/send", send)).status, 202);
+      assert.deepEqual(delivered.at(-1).body, {
+        aps: { alert: { title: "Dure", body }, sound: "default", "mutable-content": 1 },
+        dure: { session: "managed_1", kind: "failure", hub: hubA.hub },
+      });
+    }
+    for (const extra of [{ approval: approval().approval }, { reply: { terminalEpoch: "7" } }, { notice: message.notice }]) {
+      const event = { ...failure("misplaced"), ...extra };
+      assert.equal((await post("/v2/send", v2(now, "send", grantFor(phone, now), { event }))).status, 403);
+    }
+    // An approval's and a finished turn's identifiers need their agent here
+    // too: only a message's notice goes without one.
+    for (const event of [
+      { kind: "approval", eventId: "approval-without-agent", approval: approval().approval },
+      { kind: "done", eventId: "done-without-agent", reply: { terminalEpoch: "7" } },
+    ]) {
+      assert.equal((await post("/v2/send", v2(now, "send", grantFor(phone, now), { event }))).status, 403, event.kind);
+    }
+    assert.equal(delivered.length, 7);
   } finally {
     apnsSender.close();
     for (const session of sessions) session.destroy();
@@ -812,6 +874,7 @@ test("v2: after a burst of other alerts, a computer's approval still goes at onc
   now.advance(60_000);
   assert.equal((await send(done("d10"))).status, 202);
   assert.equal((await send(done("d11"))).status, 429);
+  assert.equal((await send(failure("failed"))).status, 429, "a failure cannot spend the approval reserve");
   // The approvals that follow are not held back by them.
   for (let index = 0; index < 5; index++) assert.equal((await send(approval(`a${index}`))).status, 202, `approval ${index}`);
   assert.deepEqual(await send(approval("a5")), { status: 429, body: { status: "rate_limited" }, retryAfter: "60" });
@@ -836,13 +899,16 @@ test("v2: messages spend a bucket of their own, 100 a day per phone, and never w
   const done = (eventId) => ({ kind: "done", eventId, sessionId: "managed_1" });
   const sentBefore = sender.sends.length;
   // A hundred a day, from every computer of the phone, an agent's or a
-  // command's alike, past any computer's burst of other alerts.
+  // command's alike, with or without the notice a command's names, past any
+  // computer's burst of other alerts.
+  const named = (index) => ({ ...command(index), notice: `n.${index}` });
   for (let index = 0; index < 100; index++) {
-    const event = index % 3 === 0 ? command(index) : notice(index);
+    const event = [command, named, notice][index % 3](index);
     assert.equal((await send(event, index % 2 ? hubB : hubA)).status, 202, `message ${index}`);
   }
   assert.deepEqual(await send(notice(100), hubB), { status: 429, body: { status: "rate_limited" }, retryAfter: "864" });
   assert.equal((await send(command(101))).status, 429);
+  assert.equal((await send(named(102))).status, 429);
   // Approvals and finished turns kept every send they had.
   assert.equal((await send(done("d0"))).status, 202);
   assert.equal((await send(done("d1"))).status, 202);
@@ -921,7 +987,7 @@ test("v2: a kind this service does not send is answered as unsupported, to the b
   assert.equal(sender.sends.length, 0);
 });
 
-test("v2: a phone that asked for approvals only is not sent agents' messages", async () => {
+test("v2: a phone that asked for approvals only is sent neither messages nor failures", async () => {
   const now = clock();
   const sender = recorder();
   const post = await service({ sender, now });
@@ -930,6 +996,11 @@ test("v2: a phone that asked for approvals only is not sent agents' messages", a
   await bind(post, sender, phone, now, { subscription });
   const message = { kind: "message", eventId: "notify:n.1", sessionId: "managed_1", notice: "n.1" };
   assert.deepEqual(await post("/v2/send", v2(now, "send", grantFor(phone, now, { subscription }), { subscription, event: message })), { status: 200, body: { status: "filtered" }, retryAfter: null });
+  // A command's notice names no agent, and is a message all the same.
+  const fromCommand = { kind: "message", eventId: "notify:n.2", notice: "n.2" };
+  assert.deepEqual(await post("/v2/send", v2(now, "send", grantFor(phone, now, { subscription }), { subscription, event: fromCommand })), { status: 200, body: { status: "filtered" }, retryAfter: null });
+  const failed = v2(now, "send", grantFor(phone, now, { subscription }), { subscription, event: failure("failed") });
+  assert.deepEqual(await post("/v2/send", failed), { status: 200, body: { status: "filtered" }, retryAfter: null });
   assert.equal(sender.sends.length, 0);
   assert.equal((await post("/v2/send", v2(now, "send", grantFor(phone, now, { subscription }), { subscription }))).status, 202, "its approvals still arrive");
   assert.equal(sender.sends.length, 1);
@@ -943,14 +1014,14 @@ test("v1 lasts while an allowlist is set, padded or not; without one only v2 is 
     const post = await service({ sender, now, allowedHubs: [entry] });
     assert.equal((await post("/v1/register", legacy("register"))).status, 200, entry);
     assert.equal((await post("/v1/send", legacy("send"))).status, 202, entry);
-    assert.deepEqual(await post.health(), { status: 200, body: { status: "ready", api: [1, 2], kinds: ["approval", "done", "input", "message"], messagesPerPhonePerDay: 100 } });
+    assert.deepEqual(await post.health(), { status: 200, body: { status: "ready", api: [1, 2], kinds: ["approval", "done", "input", "message", "failure"], features: ["message.notice_without_agent"], messagesPerPhonePerDay: 100 } });
   }
   const sender = recorder();
   const post = await service({ sender, now });
   assert.deepEqual(await post("/v1/register", legacy("register")), { status: 403, body: { status: "refused" }, retryAfter: null });
   assert.equal((await post("/v1/send", legacy("send"))).status, 403);
   assert.equal(sender.calls, 0);
-  assert.deepEqual(await post.health(), { status: 200, body: { status: "ready", api: [2], kinds: ["approval", "done", "input", "message"], messagesPerPhonePerDay: 100 } });
+  assert.deepEqual(await post.health(), { status: 200, body: { status: "ready", api: [2], kinds: ["approval", "done", "input", "message", "failure"], features: ["message.notice_without_agent"], messagesPerPhonePerDay: 100 } });
   assert.throws(() => createPushServer({ sender, audiences: [AUDIENCE], allowedHubs: ["SHA256:short"] }), /fingerprint/);
 });
 

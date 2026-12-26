@@ -13,7 +13,6 @@ const OPEN: Facts = {
 	sessionReady: true,
 	sessionSending: false,
 	unconfirmedSend: false,
-	providerExited: false,
 	hasContent: true,
 };
 
@@ -81,13 +80,6 @@ describe("chatComposerGate", () => {
 		});
 	});
 
-	it("closes only Send once the provider has exited", () => {
-		expect(chatComposerGate({ ...OPEN, providerExited: true })).toEqual({
-			input: READY,
-			send: closed("providerExited"),
-		});
-	});
-
 	it("closes only Send while nothing is written or attached", () => {
 		expect(chatComposerGate({ ...OPEN, hasContent: false })).toEqual({
 			input: READY,
@@ -106,12 +98,11 @@ describe("chatComposerGate", () => {
 				sessionReady: false,
 				sessionSending: true,
 				unconfirmedSend: true,
-				providerExited: true,
 				hasContent: false,
 			}),
 		).toEqual({ input: closed("disabled"), send: closed("disabled") });
 		expect(
-			chatComposerGate({ ...OPEN, providerExited: true, hasContent: false }).send,
-		).toEqual(closed("providerExited"));
+			chatComposerGate({ ...OPEN, unconfirmedSend: true, hasContent: false }).send,
+		).toEqual(closed("unconfirmed"));
 	});
 });

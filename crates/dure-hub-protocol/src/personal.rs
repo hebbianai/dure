@@ -74,6 +74,13 @@ pub struct HubPersonal {
     /// person answers. Phones from before read the version alone.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub answers: bool,
+    /// The paired backend serves secret cards itself. No server route.
+    #[serde(
+        default,
+        rename = "secretV1",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub secret_v1: bool,
 }
 
 impl HubPersonal {
@@ -81,6 +88,7 @@ impl HubPersonal {
     pub const SERVED: Self = Self {
         version: HUB_PERSONAL_VERSION,
         answers: true,
+        secret_v1: false,
     };
 
     /// Whether a phone of this build reads what it serves.
@@ -265,6 +273,9 @@ pub enum PersonalFailure {
     /// The upload a part or an end names is none that is coming in: it waited
     /// too long, or the backend started again. The phone begins it again.
     UploadLost,
+    /// The person has not allowed this phone to answer for them yet, which they
+    /// do in the app on the computer.
+    PhoneNotAllowed,
     #[serde(other)]
     Unknown,
 }

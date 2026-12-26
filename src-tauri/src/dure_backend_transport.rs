@@ -123,7 +123,8 @@ fn local_liveness_failure(
     matches!(&selected.profile.transport, ProfileTransport::Local { .. })
         && matches!(
             error.code.as_str(),
-            "backend_transport_timeout"
+            BACKEND_NOT_CONNECTED
+                | "backend_transport_timeout"
                 | "backend_transport_unavailable"
                 | "backend_transport_eof"
         )
@@ -178,6 +179,24 @@ fn not_wanted() -> DureBackendTransportError {
 }
 
 impl<'a> SupportedOperation<'a> {
+    fn required(
+        self,
+        selected: &SelectedProfile,
+        body: &Value,
+    ) -> Result<Vec<&'static str>, DureBackendTransportError> {
+        let mut required = required_capabilities(
+            selected,
+            declared_form(self.capability, &selected.profile.expected.capabilities),
+        )?;
+        // Account choice extends the start operation. The backend checks both.
+        if self.name == "agent_spawn.start" && body.get("accountChoice").is_some() {
+            let choice = launch_account_capability(body);
+            required_capabilities(selected, choice)?;
+            required.push(choice);
+        }
+        Ok(required)
+    }
+
     fn parse(name: &'a str, body: &Value) -> Result<Self, DureBackendTransportError> {
         let capability = operation_body_capability(name, body).ok_or_else(|| {
             DureBackendTransportError::new(
@@ -322,9 +341,17 @@ impl DureBackendTransportState {
         let route = DureBackendRouteV1::Selected {
             profile_id: Some(profile_id.to_string()),
         };
-        self.request_while(&app_root()?, &route, operation, body, input_origin, wanted)
-            .await
-            .map(|response| response.result)
+        let mut guarded = Wiped::request(operation, body);
+        self.request_while(
+            &app_root()?,
+            &route,
+            operation,
+            guarded.take(),
+            input_origin,
+            wanted,
+        )
+        .await
+        .map(|response| response.result)
     }
 
     /// One conversation subscription on a profile's selected backend for a
@@ -371,10 +398,12 @@ impl DureBackendTransportState {
         input_origin: Option<AgentInputOriginV1>,
         wanted: Option<&Wanted>,
     ) -> Result<DureBackendTransportResult, DureBackendTransportError> {
+        let guarded = Wiped::request(operation, body);
+        let body = &guarded.0;
         let operation = SupportedOperation {
             input_origin,
             wanted,
-            ..SupportedOperation::parse(operation, &body)?
+            ..SupportedOperation::parse(operation, body)?
         };
         if !body.is_object() {
             return Err(DureBackendTransportError::new(
@@ -387,7 +416,9 @@ impl DureBackendTransportState {
             .await
             .map_err(coordinator_error)?;
         let mut selected = route_authority::select(root, &self.config, route)?;
-        let mut recovered = false;
+        // A single-use submission retains its identity across local recovery.
+        let alone_id = served_alone(operation.name).then(request_id).transpose()?;
+        let mut prior_failure = None;
         let follows_selected_generation =
             operation.durable_observation && matches!(route, DureBackendRouteV1::Selected { .. });
         loop {
@@ -398,19 +429,25 @@ impl DureBackendTransportState {
                     .map_err(coordinator_error)?;
             }
             selected = route_authority::select(root, &self.config, route)?;
-            match self
-                .request_selected(
+            let answer = if let Some(id) = &alone_id {
+                self.request_alone(root, route, &selected, operation, body, id)
+                    .await
+            } else {
+                self.request_selected(
                     root,
                     route,
                     &selected,
                     operation,
-                    &body,
+                    body,
                     follows_selected_generation,
                 )
                 .await
-            {
+            };
+            match answer {
                 Ok(result) => return Ok(result),
-                Err(error) if !recovered && local_liveness_failure(&selected, &error) => {
+                Err(error)
+                    if prior_failure.is_none() && local_liveness_failure(&selected, &error) =>
+                {
                     let Some(ticket) = self.recovery.begin_recovery(&selected.profile) else {
                         return Err(error);
                     };
@@ -419,7 +456,10 @@ impl DureBackendTransportState {
                         .await
                         .map_err(coordinator_error)?;
                     selected = route_authority::select(root, &self.config, route)?;
-                    recovered = true;
+                    prior_failure = Some(error);
+                }
+                Err(error) if alone_id.is_some() => {
+                    return Err(error.isolated_failure(prior_failure));
                 }
                 Err(error) => return Err(error),
             }
@@ -435,16 +475,8 @@ impl DureBackendTransportState {
         body: &Value,
         follows_selected_generation: bool,
     ) -> Result<DureBackendTransportResult, DureBackendTransportError> {
-        if served_alone(operation.name) {
-            return self
-                .request_alone(root, route, selected, operation, body)
-                .await;
-        }
         let input_origin = declared_input_origin(selected, operation.input_origin);
-        let mut required_capabilities = required_capabilities(
-            selected,
-            declared_form(operation.capability, &selected.profile.expected.capabilities),
-        )?;
+        let mut required_capabilities = operation.required(selected, body)?;
         if input_origin.is_some() {
             required_capabilities.push(AGENT_PERSON_INPUT_CAPABILITY_V1);
         }
@@ -719,7 +751,7 @@ pub(crate) fn knows_profile(profile_id: &str) -> bool {
 pub fn dure_backend_profiles() -> Result<Value, DureBackendTransportError> {
     let root = app_root()?;
     let catalog = read_catalog(&root)?;
-    let (links, unread) = host_links::host_links_or_none(&root);
+    let (links, unread) = host_links::profile_links(&root, &catalog.profiles);
     if let Some(error) = unread {
         eprintln!(
             "[backend] Listed profiles without Host links ({}): {}",
@@ -876,6 +908,7 @@ mod tests {
             "phone_hub.alert",
             "phone_hub.alert_rules",
             "phone_hub.alert_told",
+            "phone_hub.phone_answers",
             "phone_hub.notify",
             "phone_hub.notice_receipt",
             "phone_hub.start_over",
@@ -985,7 +1018,8 @@ mod tests {
         let missing = summary["missingCapabilities"].as_array().unwrap();
         assert!(missing.contains(&json!("backend.release.v1")));
         assert!(!missing.contains(&json!(PERSISTENT_CAPABILITY)));
-        assert_eq!(summary.as_object().unwrap().len(), 6);
+        assert_eq!(summary["takesFolderAnswers"], false);
+        assert_eq!(summary.as_object().unwrap().len(), 7);
     }
 
     /// A profile pinned for an app SSH Host names that Host (#1949); one

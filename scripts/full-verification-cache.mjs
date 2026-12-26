@@ -4,14 +4,19 @@
 //
 // A Mac part restores the newest copy for its part, toolchain, workflow file
 // and week into a folder of its own, takes it into the leased Cargo target, and
-// cargo rebuilds what changed since. A part that passed keeps only the builds of
-// the dependencies from crates.io and git, since this repository's own crates
-// change every night and take most of the room, and saves them if they fit.
+// cargo rebuilds what changed since. At its end the part keeps only the builds
+// of the dependencies from crates.io and git, since this repository's own
+// crates change every night and take most of the room, and saves them if they
+// fit. A part that failed saves them too, since it goes on after a failed
+// command and so builds them, and after a restore its older copy is gone by
+// then. A copy from a part that stopped partway lacks some; cargo builds those
+// each night until the dependencies change or Sunday's clean run.
 // The cache never:
 //
 // - restores on the Sunday night run, which builds clean and starts the week's
 //   copies, so that a pass that only holds with the cache lasts a week at most;
-// - saves from a run started by hand or from a part that did not pass;
+// - saves from a run started by hand, from a part that was cancelled, ran out
+//   of time or never started, or a copy that keeps no build;
 // - saves a copy that does not fit under the repository's cache limit beside
 //   every other cache, since GitHub would evict the least recently used ones.
 //   A part later in line leaves room for app-core's copy, since app-core's gate
@@ -20,8 +25,9 @@
 //
 // The Mac jobs hold no token that can change the repository's Actions, so they
 // delete no copy. The workflow's Linux job deletes a part's older copies once
-// that part has taken in a copy, or found none to restore, and the part saves
-// about an hour later. A copy that could not be restored stays.
+// that part has taken in the week's newest copy, or found none to restore, and
+// the part saves about an hour later. A copy for tonight's exact dependencies
+// stays, and is not saved again; so does a copy that could not be restored.
 // The merge queue's cleanup (`removeReplacedCopies` in lib/main-caches.mjs)
 // also removes a copy that a newer one of the same week replaced; both keep a
 // part's newest copy. A missing or unreadable copy, or a lookup that fails,
@@ -179,6 +185,10 @@ export function moveContents(from, to) {
   }
 }
 
+/** Whether `folder` holds any file but the Cargo target's `CACHEDIR.TAG`. */
+const holdsBuild = (folder) =>
+  fs.readdirSync(folder, { withFileTypes: true }).some((entry) => (entry.isDirectory() ? holdsBuild(path.join(folder, entry.name)) : entry.name !== "CACHEDIR.TAG"));
+
 /** The bytes of the files under `folder`. */
 export function folderSize(folder) {
   let total = 0;
@@ -311,7 +321,7 @@ export function reportLine({ state, jobStatus, saved }) {
       ? saved
         ? `Saved tonight's copy, ${mib(saved.size)}; there was ${state.room}`
         : "The save of tonight's copy did not finish"
-      : (state.room ?? (jobStatus === "success" ? "No copy saved: the cache step failed" : "No copy saved: the part did not pass"));
+      : (state.room ?? (jobStatus === "success" ? "No copy saved: the cache step failed" : "No copy saved: the part did not run to its end"));
   return `**Build cache:** ${used}. ${kept}.`;
 }
 
@@ -379,10 +389,12 @@ export async function run(
     }
   } else if (command === "adopt") {
     // After the restore step: what it found, if anything, goes into the target.
-    // `done` lets the Linux job delete the part's older copies: once a copy is
-    // taken in, or there was none to restore. actions/cache answers a download
-    // that failed with a warning and no match, so a copy that the week had and
-    // that was not restored stays.
+    // `done` lets the Linux job delete the part's older copies: once the
+    // week's newest copy is taken in, or there was none to restore. A copy for
+    // tonight's exact dependencies stays, since tonight's would take its key
+    // and its room (#3630). actions/cache answers a download that failed with
+    // a warning and no match, so a copy that the week had and that was not
+    // restored stays too.
     let done = false;
     try {
       if (state.clean) {
@@ -390,10 +402,9 @@ export async function run(
         done = true;
       } else if (environment.MATCHED_KEY) {
         moveContents(staging, leasedTarget(environment));
-        record({
-          used: environment.CACHE_HIT === "true" ? "Used the copy for these exact dependencies" : "Used the week's newest copy; cargo rebuilt what changed since",
-        });
-        done = true;
+        const exact = environment.CACHE_HIT === "true";
+        record({ used: exact ? "Used the copy for these exact dependencies" : "Used the week's newest copy; cargo rebuilt what changed since" });
+        done = !exact;
       } else {
         remove(staging);
         record({
@@ -418,6 +429,8 @@ export async function run(
       prune(target, dependencyNames(trackedLockfiles(cwd).map(({ text }) => text)));
       remove(staging);
       moveContents(target, staging);
+      // A part that stopped before cargo ran leaves only the target's tag.
+      if (!holdsBuild(staging)) throw new Error("the part built none of its dependencies");
       const choice = {
         part,
         key: state.key,

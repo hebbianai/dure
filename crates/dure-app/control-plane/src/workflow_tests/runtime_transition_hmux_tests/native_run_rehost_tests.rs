@@ -26,6 +26,7 @@ async fn run_then_rehost(conversation: Option<&str>) {
     );
     let repository = crate::workspace_git::tests::repository().await;
     let project_root = repository.path().canonicalize().unwrap();
+    trust_in_codex(root.path(), &project_root);
     let setup_marker = root.path().join("setup-runs");
     let (worktree, setup) = if conversation.is_some() {
         let output = tokio::process::Command::new("git")

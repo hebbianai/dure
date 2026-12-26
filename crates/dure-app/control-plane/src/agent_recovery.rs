@@ -163,7 +163,7 @@ pub(crate) async fn agent_recovery_moves(
 const MAX_MOVED_NAME_CHARS: usize = 80;
 
 /// A name on one line, without quotes of its own, so a sentence can quote it.
-fn shown_name(name: &str) -> String {
+pub(crate) fn shown_name(name: &str) -> String {
     name.chars()
         .map(|character| match character {
             '"' => '\'',
@@ -199,19 +199,9 @@ async fn moved_account(
     login: &AgentExecutionProfileV1,
     observed_at_ms: i64,
 ) -> Result<MovedAccountV1, &'static str> {
-    let policy = state
-        .store
-        .provider_recovery_policy(provider_id)
-        .await
-        .map_err(|_| "agent_recovery_store_failed")?;
-    let name = match login {
-        AgentExecutionProfileV1::ProviderDefault => "default".to_owned(),
-        AgentExecutionProfileV1::CredentialReference { reference_id, .. } => policy
-            .iter()
-            .flat_map(|policy| &policy.accounts)
-            .find(|account| &account.profile.reference_id == reference_id)
-            .map_or_else(|| reference_id.clone(), |account| account.name.clone()),
-    };
+    let name = account_name(state, provider_id, login)
+        .await?
+        .unwrap_or_else(|| login.reference_id().unwrap_or("default").to_owned());
     Ok(MovedAccountV1 {
         name,
         organization: state
@@ -219,6 +209,41 @@ async fn moved_account(
             .observe_organization(provider_id, login, observed_at_ms)
             .await,
     })
+}
+
+pub(crate) async fn account_name(
+    state: &ServiceState,
+    provider_id: &ProviderIdV1,
+    login: &AgentExecutionProfileV1,
+) -> Result<Option<String>, &'static str> {
+    if let AgentExecutionProfileV1::CredentialReference {
+        credential_generation: Some(generation),
+        ..
+    } = login
+        && let Some(named) = state
+            .store
+            .provider_account_names(provider_id)
+            .await
+            .map_err(|_| "agent_recovery_store_failed")?
+            .into_iter()
+            .find(|entry| &entry.credential_generation == generation)
+    {
+        return Ok(Some(named.name));
+    }
+    let policy = state
+        .store
+        .provider_recovery_policy(provider_id)
+        .await
+        .map_err(|_| "agent_recovery_store_failed")?;
+    let name = match login {
+        AgentExecutionProfileV1::ProviderDefault => None,
+        AgentExecutionProfileV1::CredentialReference { reference_id, .. } => policy
+            .iter()
+            .flat_map(|policy| &policy.accounts)
+            .find(|account| &account.profile.reference_id == reference_id)
+            .map(|account| account.name.clone()),
+    };
+    Ok(name)
 }
 
 /// What a move to another account ends, so the resumed conversation neither
@@ -300,7 +325,75 @@ async fn policy_allows(
         .is_some_and(|policy| record.permitted_by(policy)))
 }
 
+/// Whether recovery would move the Agent to another account at a usage limit
+/// it stops at from `at_ms` on: its provider's policy switches accounts, and
+/// nothing keeps the Agent on its own (`AgentRecoveryHoldV1::kept`). Which
+/// account, and whether one has room, only an attempt finds out. `None` when
+/// the store cannot answer.
+pub(crate) async fn moves_at_a_limit(
+    state: &ServiceState,
+    agent_id: &AgentIdV1,
+    provider_id: &ProviderIdV1,
+    at_ms: i64,
+) -> Option<bool> {
+    let policy = state
+        .store
+        .provider_recovery_policy(provider_id)
+        .await
+        .ok()?;
+    if !policy.is_some_and(|policy| policy.enabled && policy.active_at(at_ms)) {
+        return Some(false);
+    }
+    let kept = state.store.agent_recovery_kept(agent_id).await.ok()?;
+    Some(kept.is_none())
+}
+
+pub(crate) fn switch_body(
+    agent_id: &AgentIdV1,
+    interaction: dure_app::AgentInteractionProfileV1,
+    revision: i64,
+    target: AgentExecutionProfileV1,
+) -> AgentRuntimeTransitionApplyBodyV1 {
+    AgentRuntimeTransitionApplyBodyV1 {
+        schema_version: 1,
+        agent_id: agent_id.clone(),
+        target_interaction_profile: interaction,
+        expected_source_revision: Some(revision),
+        expected_operation_id: None,
+        expected_journal_revision: None,
+        source_stop_policy: AgentRuntimeSourceStopPolicyV1::Preserve,
+        only_if_ended: false,
+        share_conversations: false,
+        target_execution_profile: Some(target),
+        target_launch_selection: None,
+        target_provider_id: None,
+    }
+}
+
 const REPAIR_REQUIRED: &str = "agent_runtime_repair_required";
+
+/// A fresh login-wide reading can supersede an earlier sign-out or
+/// limit report. Reconcile it before either launch or recovery ranks logins.
+pub(crate) async fn observe_pool(
+    state: &ServiceState,
+    policy: &dure_app::ProviderRecoveryPolicyV1,
+    source: &AgentExecutionProfileV1,
+    model: Option<&str>,
+    observed_at_ms: i64,
+) -> Result<crate::provider_credential_profile::RecoveryPoolObservationV1, &'static str> {
+    let pool = state
+        .credential_profiles
+        .observe_recovery_pool(source, model, None, policy, observed_at_ms)
+        .await;
+    for usage in &pool.usage {
+        state
+            .store
+            .observe_provider_recovery_usage(usage)
+            .await
+            .map_err(|_| "agent_recovery_store_failed")?;
+    }
+    Ok(pool)
+}
 
 /// Before a target's first apply, read what this host observes about the pool:
 /// the app's latest usage feeds the usage owner, and logins known signed out,
@@ -328,23 +421,14 @@ async fn check_target(
         .await
         .map_err(|_| "agent_recovery_store_failed")?
         .and_then(|selection| selection.model);
-    let pool = state
-        .credential_profiles
-        .observe_recovery_pool(
-            record.provider_id(),
-            &record.source_login(),
-            model.as_ref().map(|model| model.as_str()),
-            &policy,
-            observed_at_ms,
-        )
-        .await;
-    for usage in &pool.usage {
-        state
-            .store
-            .observe_provider_recovery_usage(usage)
-            .await
-            .map_err(|_| "agent_recovery_store_failed")?;
-    }
+    let pool = observe_pool(
+        state,
+        &policy,
+        &record.source_login(),
+        model.as_ref().map(|model| model.as_str()),
+        observed_at_ms,
+    )
+    .await?;
     let last_turn_finished_at_ms = native_turn_finished_at(state, &record).await?;
     let mut record = state
         .store
@@ -413,6 +497,13 @@ fn failure_every_account_meets(transition: &AgentRuntimeTransitionRecordV1) -> O
         Some(failure) => Some(&failure.provider_code),
         None => Some(REPAIR_REQUIRED),
     }
+}
+
+/// Whether a stop kept the source for the login the switch goes to, which
+/// the provider says can't be used where the conversation runs (#2662).
+fn kept_for_target_login(transition: &AgentRuntimeTransitionRecordV1) -> bool {
+    transition.state == AgentRuntimeTransitionStateV1::SourceRetained
+        && transition.retained_login == Some(dure_app::AgentRuntimeRetainedLoginV1::Target)
 }
 
 /// Whether an apply refused before admission because the target's login
@@ -678,6 +769,14 @@ pub(crate) async fn advance(
     }
     // Recovery and manual runtime changes use the same per-Agent order.
     let _agent_guard = state.agent_operations.acquire(agent_id).await;
+    // What a person chose for this Agent's rest goes before what recovery
+    // would do by itself (#3902). Recovery then reads the runtime it left.
+    crate::agent_runtime_transition_apply::try_at_rest_locked(
+        state,
+        agent_id,
+        crate::agent_runtime_transition_apply::Look::AtRest,
+    )
+    .await;
     let before = state
         .store
         .latest_agent_recovery(agent_id)
@@ -809,10 +908,12 @@ async fn advance_locked(
         // The deferred journal owns only the next explicit start. Even if
         // this process stopped before settling its attempt, recovery must
         // never wake it or resend the old failure, now or after that start.
-        if transition
-            .as_ref()
-            .is_some_and(|transition| transition.deferred_target.is_some())
-        {
+        // A stop that kept the source left no target to start: it fails
+        // below, as its first pass does.
+        if transition.as_ref().is_some_and(|transition| {
+            transition.deferred_target.is_some()
+                && transition.state != AgentRuntimeTransitionStateV1::SourceRetained
+        }) {
             return stop(state, &record, AgentRecoveryStopV1::Superseded).await;
         }
         let mut on_next_start = false;
@@ -829,15 +930,21 @@ async fn advance_locked(
                 record = set_aside_target(state, &record, REPAIR_REQUIRED).await?;
                 continue;
             }
+            // The stop kept the source, read again after its journal was
+            // written but before this attempt stopped: why, from the journal,
+            // as the first pass acts on the stop's refusal (#2662).
             Some(AgentRuntimeTransitionStateV1::SourceRetained) => {
-                return stop(
-                    state,
-                    &record,
-                    AgentRecoveryStopV1::Failed {
-                        code: REPAIR_REQUIRED.into(),
-                    },
-                )
-                .await;
+                let code = transition
+                    .as_ref()
+                    .and_then(|transition| transition.retained_reason.clone())
+                    .unwrap_or_else(|| {
+                        crate::agent_runtime_stop_boundary::SOURCE_RETAINED_CODE.to_owned()
+                    });
+                if transition.as_ref().is_some_and(kept_for_target_login) {
+                    record = set_aside_target(state, &record, &code).await?;
+                    continue;
+                }
+                return stop(state, &record, AgentRecoveryStopV1::Failed { code }).await;
             }
             Some(AgentRuntimeTransitionStateV1::Superseded) => {
                 return stop(state, &record, AgentRecoveryStopV1::Superseded).await;
@@ -887,19 +994,12 @@ async fn advance_locked(
         };
         // The conversation stays in the runtime mode it failed in. Preserve
         // stops a native source only at its exact settled failure.
-        let body = AgentRuntimeTransitionApplyBodyV1 {
-            schema_version: 1,
-            agent_id: agent_id.clone(),
-            target_interaction_profile: record.source_interaction_profile(),
-            expected_source_revision: Some(record.source_selection_revision()),
-            expected_operation_id: None,
-            source_stop_policy: AgentRuntimeSourceStopPolicyV1::Preserve,
-            only_if_ended: false,
-            share_conversations: false,
-            target_execution_profile: Some(target.execution_profile()),
-            target_launch_selection: None,
-            target_provider_id: None,
-        };
+        let body = switch_body(
+            agent_id,
+            record.source_interaction_profile(),
+            record.source_selection_revision(),
+            target.execution_profile(),
+        );
         // Keep the large transition future off the recovery caller's stack.
         let applied = Box::pin(agent_runtime_transition_apply::apply_recovery_locked(
             state,
@@ -928,12 +1028,22 @@ async fn advance_locked(
             .agent_runtime_transition(&operation_id)
             .await
             .map_err(|_| "agent_recovery_store_failed")?;
+        let target_kept = transition.as_ref().is_some_and(kept_for_target_login);
         match transition.map(|transition| transition.state) {
             // The target failed after the source stopped: the next pass
             // reads why from its journal, as a replay does.
             Some(AgentRuntimeTransitionStateV1::RepairRequired) => continue,
             None if login_refused_before_admission(&error.code) => {
                 record = set_aside_target(state, &record, &error.code).await?;
+                continue;
+            }
+            // The login it switches to kept the source, so another account
+            // may still take the conversation (#2662).
+            Some(AgentRuntimeTransitionStateV1::SourceRetained) if target_kept => {
+                let code = crate::agent_runtime_stop_boundary::retained_reason(&error)
+                    .unwrap_or(&error.code)
+                    .to_owned();
+                record = set_aside_target(state, &record, &code).await?;
                 continue;
             }
             // Any other refusal, such as the source's, is not the
@@ -1542,6 +1652,7 @@ async fn continue_native(
             }
             _ => NATIVE_RESET_CONTINUATION.to_owned(),
         },
+        start_wait: None,
     };
     match state.workflow_prompt_deliverer.deliver(request).await {
         Ok(evidence) => {

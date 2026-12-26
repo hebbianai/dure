@@ -30,6 +30,8 @@ import {
   movingPanels,
 } from "@/lib/workspace/dock/dockRegistry";
 import { requestDesktopPrewarm } from "@/lib/workspace/desktop/desktopPrewarm";
+import { thisWindowShows } from "@/lib/workspace/window/spaceWindow";
+import { tellPaneMoveFailed } from "@/lib/workspace/pane/paneMoveFailureNotice";
 import { enqueuePaneMove } from "@/lib/workspace/pane/paneMoveQueue";
 import {
   paneSplitTargetForPanel,
@@ -438,6 +440,11 @@ export function movePanelsToDesktop(
     .catch((error) => {
       console.error(`[pane move:${targetDesktopId}]`, error);
       return moveFailure("move_execution_failed", targetDesktopId);
+    })
+    .then((receipt) => {
+      // A move the person made that failed says so, at a pane that stayed.
+      if (receipt.error) tellPaneMoveFailed(items);
+      return receipt;
     });
 }
 
@@ -583,18 +590,24 @@ export function openRunAgentPanel(
   return presented && "panel" in presented ? presented.panel.id : presented;
 }
 
-/** 비활성(언마운트) 데스크탑을 대상으로 pane을 열 때: 그 데스크탑을 활성화하고
- *  DockView가 마운트되면 액션을 실행한다. "X 데스크탑에 추가"는 결과를 보여야
- *  하므로 전환이 곧 UX다 (navigateToPanel과 같은 계약). ~5초 내 마운트가 안
- *  되면 조용히 포기한다 (데스크탑 삭제 등). */
+/** Opens something in a Space that may not be mounted here: goes to the Space
+ *  and runs the action once its Dockview is mounted. Adding to a Space has to
+ *  show the result, so the switch is part of it (as in navigateToPanel). It
+ *  gives up quietly when nothing is mounted within about five seconds, as
+ *  when the Space was removed. A Space that only another window shows
+ *  (`thisWindowShows`) is not acted on here: the switch asks for its window
+ *  instead, which a window that lists Spaces answers. */
 export function withDesktopDockview(
   desktopId: string,
   action: (api: DockviewApi) => void,
 ): void {
-  // 삭제된 데스크탑이면 activeSpaceId를 유령 id로 만들지 않는다
-  // (다이얼로그가 열려 있는 사이 데스크탑이 지워질 수 있다).
-  if (!useStore.getState().spaces.some((desktop) => desktop.id === desktopId)) return;
+  // A removed Space never becomes the active one (it can be removed while a
+  // dialog is open).
+  const space = useStore.getState().spaces.find((desktop) => desktop.id === desktopId);
+  if (!space) return;
   useStore.getState().setActiveSpace(desktopId, "reveal");
+  // Not even on a copy of it that a pane lookup left mounted in this window.
+  if (!thisWindowShows(space)) return;
   const run = (attempt: number) => {
     const api = registry.get(desktopId);
     if (api) {

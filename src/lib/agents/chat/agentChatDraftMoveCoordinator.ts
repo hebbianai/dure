@@ -11,9 +11,12 @@ import {
 } from "@/lib/workspace/window/mountedPaneWindow";
 import type { MountedWorkspaceWindow } from "@/lib/workspace/window/mountedWindowIdentity";
 import {
+	LOADING_WINDOW_WAIT_MS,
 	resolveMountedWorkspaceWindow,
 	resolveReadyWorkspaceWindow,
+	revalidateMountedWorkspaceWindow,
 	waitForMountedWorkspaceWindow,
+	windowWaitLeft,
 } from "@/lib/workspace/window/mountedWorkspaceWindow";
 import { durableAppStorage, useStore } from "@/store";
 import {
@@ -53,17 +56,25 @@ export async function withAgentChatDraftMoves(
 		return agent ? [{ item, target: prepareAgentChatDraftTarget(agent) }] : [];
 	});
 	if (!targets.length) return commit([]);
+	// A window that is still loading its page answers only once it listens, and
+	// the move asks every window where the Space and the pane are shown: they
+	// get the time a loading window needs (#3635). A pane dragged in from
+	// another window keeps the half second: where it lands was read in that
+	// window before these questions.
+	const waitMs = options.destination ? 500 : LOADING_WINDOW_WAIT_MS;
+	const deadline = Date.now() + waitMs;
 	const destination = options.newWindowLabel
 		? await waitForMountedWorkspaceWindow(
 				targetDesktopId,
 				options.newWindowLabel,
+				waitMs,
 			)
 		: options.destination
 			? await resolveMountedWorkspaceWindow(
 					targetDesktopId,
 					options.destination.windowLabel,
 				)
-			: await resolveReadyWorkspaceWindow(targetDesktopId);
+			: await resolveReadyWorkspaceWindow(targetDesktopId, waitMs);
 	if (
 		options.destination &&
 		(destination.dockviewId !== options.destination.dockviewId ||
@@ -86,13 +97,21 @@ export async function withAgentChatDraftMoves(
 			throw new Error(
 				"The draft must be moved by the window containing its source pane.",
 			);
+		// The other windows may have taken long to answer.
+		revalidateMountedWorkspaceWindow(destination);
 		return commit([]);
 	}
 	const prepared: AgentChatDraftTransfer[] = [];
 	let commitAttempted = false;
 	try {
 		for (const { item, target } of targets) {
-			const source = await resolveMountedPaneWindow(item.panelId);
+			// Every window is asked this one: it gets what is left of the limit.
+			const source = await resolveMountedPaneWindow(
+				item.panelId,
+				undefined,
+				undefined,
+				windowWaitLeft(deadline),
+			);
 			if (
 				source.windowLabel !== getCurrentWebviewWindow().label ||
 				source.desktopId !== item.fromDesktopId
@@ -100,6 +119,19 @@ export async function withAgentChatDraftMoves(
 				throw new Error(
 					"The draft must be moved by the window containing its source pane.",
 				);
+			// The destination is asked again last: closed while the others were
+			// asked, it would be sent a draft that nobody answers for minutes.
+			const still = await resolveMountedWorkspaceWindow(
+				targetDesktopId,
+				destination.windowLabel,
+				undefined,
+				windowWaitLeft(deadline),
+			);
+			if (
+				still.dockviewId !== destination.dockviewId ||
+				still.windowGeneration !== destination.windowGeneration
+			)
+				throw new Error("The draft destination changed before transfer.");
 			const expected = useStore.getState().chatDrafts[target.identity.agentId];
 			const request = parseAgentChatDraftMoveRequest({
 				step: "stage",

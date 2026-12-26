@@ -60,6 +60,7 @@ pub(super) async fn register_child_project(state: &ServiceState) -> TempDir {
             .into(),
     )
     .unwrap();
+    trust_in_codex(&state.home, repository.path());
     repository
 }
 

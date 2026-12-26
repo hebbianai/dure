@@ -5,8 +5,19 @@ export interface PromptAttachmentReference {
    * the composer did not save it. */
   readonly received?: true;
 }
+/** Whether a file attached to a message shows as a thumbnail, by its name. */
+export function isShownImageFile(fileName: string): boolean;
 export function buildPromptWithAttachments(text: string, attachmentPaths: readonly string[]): string;
 export function splitPromptAttachments(text: string): { readonly body: string; readonly attachments: readonly PromptAttachmentReference[] };
+/** What `text` says to a person: the message alone, where `text` is Dure's
+ * notice of a cut turn that gives the message again. */
+export function withoutCutNotice(text: string): string;
+
+/** The quoted message a Work reply answers. */
+export interface WorkMessageReplyQuote {
+  readonly whose: "agent" | "user" | "other";
+  readonly words: string;
+}
 
 /** A message the person wrote in Work, in its parts. */
 export interface WorkMessageParts {
@@ -16,6 +27,8 @@ export interface WorkMessageParts {
   readonly attachments: readonly PromptAttachmentReference[];
   /** The lines of the files that could not be put on the agent's computer. */
   readonly missing: readonly string[];
+  /** The message this Work reply quotes, when it answers one. */
+  readonly replyTo?: WorkMessageReplyQuote;
 }
 export function openWorkMessage(text: string): WorkMessageParts | undefined;
 export function writeWorkMessage(

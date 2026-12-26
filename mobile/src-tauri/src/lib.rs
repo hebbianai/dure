@@ -31,9 +31,11 @@ mod held_hosts;
 mod hub_agent_spawn;
 pub mod hub_client;
 pub mod hub_conversation;
+pub mod hub_folder_questions;
 pub mod hub_key_asks;
 mod hub_pairing;
 pub mod hub_personal;
+mod hub_secret;
 pub mod hub_store;
 mod hub_transport;
 pub mod hub_watch;
@@ -2893,8 +2895,13 @@ fn describe(
             .map(hub_key_asks::HubProbeKeyAsk::from)
             .collect(),
         ssh_key_answer: catalog.ssh_key_answer,
+        folder_questions: catalog.folder_questions.clone(),
+        folder_answer: catalog.folder_answer,
         agent_spawn: catalog.agent_spawn.clone(),
         personal: catalog.personal.is_some_and(|served| served.readable()),
+        secret_v1: catalog
+            .personal
+            .is_some_and(|served| served.readable() && served.secret_v1),
         personal_answers: catalog
             .personal
             .is_some_and(|served| served.readable() && served.answers),
@@ -3035,6 +3042,13 @@ pub struct HubProbe {
     /// The computer takes an answer to them (`ssh_key_answer`).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub ssh_key_answer: bool,
+    /// Starts that wait for the person to trust their folder (#3460). None
+    /// from an older computer.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub folder_questions: Vec<dure_hub_protocol::folder_question::HubFolderQuestion>,
+    /// The computer takes an answer to them (`folder_answer`).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub folder_answer: bool,
     /// The computer serves what its agents say to the person, in the version
     /// this phone reads (`HubCatalog::personal`, #2824).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -3043,6 +3057,8 @@ pub struct HubProbe {
     /// (`HubPersonal::answers`): the phone offers the choices only here.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub personal_answers: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub secret_v1: bool,
     /// The account the computer reached each of its boxes as, from the
     /// catalog's `boxes` (#2247): the screen tells by it which of the
     /// computer's rows a full Host's own hub brings too. None from an older
@@ -3527,12 +3543,15 @@ pub fn run() {
             hub_agent_spawn::hub_agent_spawn_offer,
             hub_agent_spawn::hub_agent_spawn_start,
             hub_agent_spawn::hub_agent_spawn_status,
+            hub_secret::hub_secret,
+            hub_secret::hub_secret_leave,
             hub_personal::hub_personal_query,
             hub_personal::hub_personal_command,
             hub_watch::hub_unwatch,
             hub_conversation::hub_agent_approval_answer,
             hub_conversation::hub_agent_question_answer,
             hub_key_asks::hub_ssh_key_answer,
+            hub_folder_questions::hub_folder_answer,
             push::sync_push_notifications,
             push::push_activations,
             push::push_alert_actions,
@@ -3630,6 +3649,8 @@ mod tests {
             }],
             ssh_key_asks: Vec::new(),
             ssh_key_answer: false,
+            folder_questions: Vec::new(),
+            folder_answer: false,
             personal: None,
             agent_spawn: None,
         };
@@ -3668,6 +3689,8 @@ mod tests {
             chat_sessions: Vec::new(),
             ssh_key_asks: Vec::new(),
             ssh_key_answer: false,
+            folder_questions: Vec::new(),
+            folder_answer: false,
             personal: None,
             agent_spawn: None,
         };
@@ -3710,6 +3733,7 @@ mod tests {
             serde_json::from_value(vector["catalog"].clone()).unwrap();
         let later = HubPersonal {
             version: HUB_PERSONAL_VERSION + 1,
+            secret_v1: false,
             answers: true,
         };
         let before: dure_hub_protocol::catalog::HubCatalog =
@@ -3742,6 +3766,30 @@ mod tests {
         }
     }
 
+    /// So do the folders an agent waits to start in.
+    #[test]
+    fn the_folders_that_wait_on_the_person_reach_the_screen() {
+        let vector: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../crates/dure-hub-protocol/testdata/folder-question-v1.json"
+        ))
+        .unwrap();
+        let catalog: dure_hub_protocol::catalog::HubCatalog =
+            serde_json::from_value(vector["catalog"].clone()).unwrap();
+        let ack = dure_hub_protocol::hello::HubHelloAck {
+            hub_hello_version: dure_hub_protocol::hello::HUB_HELLO_VERSION,
+            device_id: "device-1".into(),
+            device_label: "phone".into(),
+            newest_phone_feature: dure_hub_protocol::hello::NEWEST_PHONE_FEATURE,
+        };
+        let value =
+            serde_json::to_value(describe("hub-1", "Laptop", false, ack, &catalog)).unwrap();
+        assert_eq!(value["folder_answer"], true);
+        assert_eq!(
+            value["folder_questions"],
+            vector["catalog"]["folder_questions"]
+        );
+    }
+
     /// The server keys that wait on the person reach the screen as the
     /// catalog carries them, and say nothing from an older computer.
     #[test]
@@ -3768,6 +3816,8 @@ mod tests {
         let older = dure_hub_protocol::catalog::HubCatalog {
             ssh_key_asks: Vec::new(),
             ssh_key_answer: false,
+            folder_questions: Vec::new(),
+            folder_answer: false,
             personal: None,
             agent_spawn: None,
             ..catalog
@@ -3845,6 +3895,8 @@ mod tests {
             }],
             ssh_key_asks: Vec::new(),
             ssh_key_answer: false,
+            folder_questions: Vec::new(),
+            folder_answer: false,
             personal: None,
             agent_spawn: None,
         };
@@ -3915,6 +3967,8 @@ mod tests {
             }],
             ssh_key_asks: Vec::new(),
             ssh_key_answer: false,
+            folder_questions: Vec::new(),
+            folder_answer: false,
             personal: None,
             agent_spawn: None,
         }

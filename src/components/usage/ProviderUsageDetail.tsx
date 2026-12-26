@@ -15,7 +15,6 @@ import { t } from "@/lib/i18n";
 import type { UsageRecentReport } from "@/lib/ipc";
 import { useLoginIdentity } from "@/lib/agents/loginIdentity";
 import { openProviderSignIn } from "@/lib/agents/providerSignIn";
-import { activeAccount, agentAccount } from "@/lib/agents/providers";
 import { withCodexCheck } from "@/lib/usage/accountUsageMeter";
 import {
 	accountCheckFreshness,
@@ -31,7 +30,7 @@ import {
 	type ProviderUsageReports,
 	useProviderCredentialListState,
 	useProviderUsageView,
-	useUsageAccountPaneAgent,
+	useUsageAccount,
 } from "@/components/usage/useProviderUsageState";
 import { PROVIDERS, type AccountProfile, type Provider } from "@/types";
 
@@ -264,14 +263,13 @@ const CREDENTIAL_SUMMARIES: Partial<
  *  The login email and plan come from the read-only account_login_identity
  *  IPC; only the settings page mounts this, never the always-on badge. */
 export function UsageAccountRow({ provider }: { provider: Provider }) {
-	const paneAgent = useUsageAccountPaneAgent(provider);
-	const account = paneAgent ? agentAccount(paneAgent) : activeAccount(provider);
+	const { account, ofPane } = useUsageAccount(provider);
 	const identity = useLoginIdentity(provider, account?.dir || undefined);
 	const detail = [identity?.email, identity?.plan].filter(Boolean).join(" · ");
 	return (
 		<>
 			<UsageRow
-				label={paneAgent ? t("usage.account.selectedPane") : t("usage.account.active")}
+				label={ofPane ? t("usage.account.selectedPane") : t("usage.account.active")}
 				value={account?.name ?? t("common.default")}
 			/>
 			{detail && (

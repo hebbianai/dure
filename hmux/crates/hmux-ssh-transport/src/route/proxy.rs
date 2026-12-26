@@ -2,9 +2,7 @@
 //!
 //! The proxy's standard input and output are the child end of a Unix socket
 //! pair, as OpenSSH gives its own `ProxyCommand` a pipe. It is a socket rather
-//! than two pipes because both SSH clients need one descriptor they can read
-//! and write: libssh2 calls `send` and `recv` on it, and russh takes any duplex
-//! stream. The proxy runs in its own process group, so whatever it starts (the
+//! than two pipes because the SSH client reads and writes one stream. The proxy runs in its own process group, so whatever it starts (the
 //! hops of a jump chain, a helper of a command) ends with it.
 //!
 //! The commands are the ones OpenSSH builds, so they are tested without a
@@ -22,7 +20,7 @@ use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::fs::{OpenOptions, Permissions};
 use std::io::{self, Write};
-use std::os::fd::{AsRawFd, OwnedFd, RawFd};
+use std::os::fd::OwnedFd;
 use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -59,9 +57,7 @@ const SYSTEM_CONFIG: &str = "/etc/ssh/ssh_config";
 /// a `ServerAlive*` the user's or the system's configuration sets for a hop
 /// still wins. A hop whose server stops answering then ends about a minute
 /// after it last did, once three keepalives 15 s apart went unanswered, and
-/// the SSH client over the socket pair fails there rather than at its
-/// deadline: libssh2 cannot tell that its own keepalives went unanswered, and
-/// the OS bounds no socket pair. A `ProxyCommand` reads no profile.
+/// its log says so. A `ProxyCommand` reads no profile.
 ///
 /// It is kept in a folder only its owner reads, with what each hop of a chain
 /// adds to it and logs (`chain`): accounts and addresses among them. The folder
@@ -351,12 +347,6 @@ impl ProxyStream {
     }
 }
 
-impl AsRawFd for ProxyStream {
-    fn as_raw_fd(&self) -> RawFd {
-        self.socket.as_raw_fd()
-    }
-}
-
 /// The running proxy behind a [`ProxyStream`].
 #[derive(Clone)]
 pub struct RouteProcess(Arc<Running>);
@@ -416,7 +406,16 @@ impl RouteProcess {
             (_, Stopped::JumpHost(jump_host)) => SshTransportError::JumpHostFailed(jump_host),
             (_, Stopped::Unclear) => SshTransportError::RouteUnclear { target },
             (Some(detail), _) => SshTransportError::Connect { target, detail },
-            (None, _) => nothing_came(target, waiting),
+            (None, _) => match (nothing_came(target, waiting), self.last_words()) {
+                // A `ProxyCommand` may be waiting for the person, and say so.
+                (SshTransportError::Connect { target, detail }, Some(said))
+                    if self.0.hops.is_empty() =>
+                {
+                    let detail = self.with_reason(detail, Some(said));
+                    SshTransportError::Connect { target, detail }
+                }
+                (error, _) => error,
+            },
         }
     }
 
@@ -438,6 +437,10 @@ impl RouteProcess {
         } else {
             self.stopped(!self.0.stderr_reader.is_finished()).why()
         };
+        self.with_reason(failure, why)
+    }
+
+    fn with_reason(&self, failure: impl fmt::Display, why: Option<String>) -> String {
         match why {
             Some(why) => format!("{failure} ({}: {why})", self.0.description),
             None => failure.to_string(),

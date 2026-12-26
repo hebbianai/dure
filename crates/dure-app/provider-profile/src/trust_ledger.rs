@@ -13,11 +13,14 @@ use serde_json::Value;
 use super::read_settings_file;
 use crate::trust_file::{LOCK_WAIT, TrustFile};
 use crate::trust_grants::FolderTrustGrant;
+use crate::trust_made::MadeFolder;
 
 const MAX_LEDGER_BYTES: u64 = 4 * 1024 * 1024;
 const CLAIMS: &str = "entries";
 /// The person's answers in Dure. Missing until the first one.
 const GRANTS: &str = "grants";
+/// The folders Dure made for agents without a project. Missing until the first.
+const MADE: &str = "made";
 
 /// Longer than for settings: whoever holds the ledger may itself be waiting for
 /// those.
@@ -147,12 +150,18 @@ impl TrustLedger {
         Ok(Self { path, _lock })
     }
 
+    fn read<T>(&self, list: fn(&Value) -> Result<Vec<T>, String>) -> Result<Vec<T>, String> {
+        read(&self.path, list)
+    }
+
+    /// The made folders as last written, without the lock: enough to see that a
+    /// folder or an agent has none, or can't be looked up.
+    pub(crate) fn peek_made(dure_home: &Path) -> Vec<MadeFolder> {
+        read(&path(dure_home), parse_made).unwrap_or_default()
+    }
+
     pub(crate) fn claims(&self) -> Result<Vec<Claim>, String> {
-        let Some((source, _)) = read_settings_file(&self.path)? else {
-            return Ok(Vec::new());
-        };
-        let document: Value = serde_json::from_slice(&source).map_err(|error| error.to_string())?;
-        parse(&document)
+        self.read(parse)
     }
 
     pub(crate) fn add(&self, claim: &Claim) -> Result<(), String> {
@@ -178,44 +187,72 @@ impl TrustLedger {
     }
 
     pub(crate) fn grants(&self) -> Result<Vec<FolderTrustGrant>, String> {
-        let Some((source, _)) = read_settings_file(&self.path)? else {
-            return Ok(Vec::new());
-        };
-        let document: Value = serde_json::from_slice(&source).map_err(|error| error.to_string())?;
-        parse_grants(&document)
+        self.read(parse_grants)
     }
 
     pub(crate) fn add_grant(&self, grant: &FolderTrustGrant) -> Result<(), String> {
-        self.change_grants(|grants| {
-            grants.retain(|other| {
-                (&other.provider, &other.account, &other.folder)
-                    != (&grant.provider, &grant.account, &grant.folder)
-            });
-            grants.push(grant.clone());
-        })
+        let others = |other: &FolderTrustGrant| {
+            (&other.provider, &other.account, &other.folder)
+                != (&grant.provider, &grant.account, &grant.folder)
+        };
+        self.change_grants(others, Some(grant))
     }
 
     pub(crate) fn remove_grant(&self, grant: &FolderTrustGrant) -> Result<(), String> {
-        self.change_grants(|grants| grants.retain(|other| other != grant))
+        self.change_grants(|other| other != grant, None)
     }
 
-    fn change_grants(&self, change: impl FnOnce(&mut Vec<FolderTrustGrant>)) -> Result<(), String> {
+    pub(crate) fn made(&self) -> Result<Vec<MadeFolder>, String> {
+        self.read(parse_made)
+    }
+
+    pub(crate) fn change_made(
+        &self,
+        change: impl FnOnce(&mut Vec<MadeFolder>),
+    ) -> Result<(), String> {
         self.write(|document| {
-            let mut grants = parse_grants(document)?;
-            change(&mut grants);
-            document[GRANTS] = serde_json::to_value(grants).map_err(|error| error.to_string())?;
+            let mut made = parse_made(document)?;
+            change(&mut made);
+            document[MADE] = serde_json::to_value(made).map_err(|error| error.to_string())?;
             Ok(())
         })
     }
 
-    /// Forgets every claim on this entry and every answer about it: the person
-    /// made it theirs everywhere.
+    /// Those that stay keep what a later version wrote in them.
+    fn change_grants(
+        &self,
+        stays: impl Fn(&FolderTrustGrant) -> bool,
+        added: Option<&FolderTrustGrant>,
+    ) -> Result<(), String> {
+        self.write(|document| {
+            let read = parse_grants(document)?;
+            let written = document.get(GRANTS).and_then(Value::as_array).cloned();
+            let mut grants: Vec<Value> = written
+                .unwrap_or_default()
+                .into_iter()
+                .zip(read)
+                .filter(|(_, grant)| stays(grant))
+                .map(|(written, _)| written)
+                .collect();
+            if let Some(grant) = added {
+                grants.push(serde_json::to_value(grant).map_err(|error| error.to_string())?);
+            }
+            document[GRANTS] = grants.into();
+            Ok(())
+        })
+    }
+
+    /// Forgets that Dure wrote this entry, for whatever reason: the person made
+    /// it theirs everywhere.
     pub(crate) fn release(&self, entry: &str) -> Result<(), String> {
         if self.claims()?.iter().any(|claim| claim.entry == entry) {
             self.change(|claims| claims.retain(|claim| claim.entry != entry))?;
         }
         if self.grants()?.iter().any(|grant| grant.folder == entry) {
-            self.change_grants(|grants| grants.retain(|grant| grant.folder != entry))?;
+            self.change_grants(|grant| grant.folder != entry, None)?;
+        }
+        if self.made()?.iter().any(|made| made.folder == entry) {
+            self.change_made(|made| made.retain(|made| made.folder != entry))?;
         }
         Ok(())
     }
@@ -238,6 +275,13 @@ impl TrustLedger {
     }
 }
 
+fn read<T>(path: &Path, list: fn(&Value) -> Result<Vec<T>, String>) -> Result<Vec<T>, String> {
+    let Some((source, _)) = read_settings_file(path)? else {
+        return Ok(Vec::new());
+    };
+    list(&serde_json::from_slice(&source).map_err(|error| error.to_string())?)
+}
+
 fn path(dure_home: &Path) -> PathBuf {
     dure_home.join("worktree-trust/antigravity.json")
 }
@@ -247,6 +291,7 @@ fn file(path: &Path) -> TrustFile<'_> {
         path,
         name: "Dure's trust ledger entries",
         max_bytes: MAX_LEDGER_BYTES,
+        takes_entries: crate::trust_file::is_json,
     }
 }
 
@@ -254,6 +299,14 @@ fn parse_grants(document: &Value) -> Result<Vec<FolderTrustGrant>, String> {
     document.get(GRANTS).map_or(Ok(Vec::new()), |grants| {
         Vec::deserialize(grants)
             .map_err(|error| format!("the trust ledger's answers are unreadable: {error}"))
+    })
+}
+
+fn parse_made(document: &Value) -> Result<Vec<MadeFolder>, String> {
+    document.get(MADE).map_or(Ok(Vec::new()), |made| {
+        Vec::deserialize(made).map_err(|error| {
+            format!("the trust ledger's list of made folders is unreadable: {error}")
+        })
     })
 }
 

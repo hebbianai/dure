@@ -1,6 +1,15 @@
 // @vitest-environment jsdom
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const current = vi.hoisted(() => ({ label: undefined as string | undefined }));
+vi.mock("@/lib/platform/windowBroadcast", async (importOriginal) => ({
+	...(await importOriginal<typeof import("@/lib/platform/windowBroadcast")>()),
+	currentWindowLabel: () => current.label,
+}));
+
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
+import { onSpaceWindowRequest } from "@/lib/workspace/window/spaceWindow";
+import { popoutWindowLabel } from "@/lib/workspace/window/windowLabel";
 import { useStore } from "@/store";
 
 describe("setActiveSpace intent", () => {
@@ -55,5 +64,93 @@ describe("setActiveSpace intent", () => {
 		const id = useStore.getState().addSpace();
 		expect(useStore.getState().activeSpaceId).toBe(id);
 		expect(useWindowSidebarStore.getState().tab).toBe("files");
+	});
+});
+
+describe("a popout Space and the window that shows it", () => {
+	const asked: string[] = [];
+	let stop = () => {};
+
+	beforeEach(() => {
+		useStore.setState((state) => ({
+			spaces: [
+				{ id: "one", name: "One" },
+				{ id: "two", name: "Two" },
+				{ id: "held", name: "chat-a", kind: "popout", originSpaceId: "one" },
+			],
+			activeSpaceId: "two",
+			spaceVisits: {},
+			uiPrefs: { ...state.uiPrefs, tabOrder: "manual" },
+		}));
+		useWindowSidebarStore.getState().setTab("work");
+		current.label = "main";
+		asked.length = 0;
+		stop = onSpaceWindowRequest((id) => asked.push(id));
+	});
+
+	afterEach(() => {
+		stop();
+		current.label = undefined;
+		useWindowSidebarStore.getState().setTab("spaces");
+	});
+
+	it.each(["manual", "recent"] as const)(
+		"takes a person to its window instead of showing it in another, with %s tab order",
+		(tabOrder) => {
+			useStore.setState((state) => ({ uiPrefs: { ...state.uiPrefs, tabOrder } }));
+			useStore.getState().setActiveSpace("held", "reveal");
+			expect(useStore.getState().activeSpaceId).toBe("two");
+			expect(useStore.getState().spaceVisits).toEqual({});
+			expect(useWindowSidebarStore.getState().tab).toBe("work");
+			expect(asked).toEqual(["held"]);
+		},
+	);
+
+	it("is not mounted by another window, and nobody is taken anywhere", () => {
+		useStore.getState().setActiveSpace("held", "mount");
+		expect(useStore.getState().activeSpaceId).toBe("two");
+		expect(asked).toEqual([]);
+	});
+
+	it("is shown by its own window", () => {
+		current.label = popoutWindowLabel("held");
+		useStore.getState().setActiveSpace("held", "reveal");
+		expect(useStore.getState().activeSpaceId).toBe("held");
+		expect(asked).toEqual([]);
+	});
+
+	it("is shown where there is no window to tell apart", () => {
+		current.label = undefined;
+		useStore.getState().setActiveSpace("held", "reveal");
+		expect(useStore.getState().activeSpaceId).toBe("held");
+		expect(asked).toEqual([]);
+	});
+
+	it("is not what a window goes to when the Space it shows is removed", () => {
+		useStore.getState().removeSpace("two");
+		expect(useStore.getState().activeSpaceId).toBe("one");
+	});
+
+	it("leaves its own window on the last Space left when it is removed", () => {
+		current.label = popoutWindowLabel("held");
+		useStore.setState({ activeSpaceId: "held" });
+		useStore.getState().removeSpace("held");
+		expect(useStore.getState().activeSpaceId).toBe("two");
+	});
+
+	it("is never the only Space left: the main window gets one to show", () => {
+		useStore.getState().removeSpace("two");
+		useStore.getState().removeSpace("one");
+		const { spaces, activeSpaceId } = useStore.getState();
+		expect(spaces.map((space) => space.kind)).toEqual(["popout", undefined]);
+		expect(spaces[1].name).toBe("Main");
+		expect(activeSpaceId).toBe(spaces[1].id);
+	});
+
+	it("is not made active by another window that adds one", () => {
+		const id = useStore.getState().addSpace({ kind: "popout", originSpaceId: "one" });
+		expect(useStore.getState().spaces.map((space) => space.id)).toContain(id);
+		expect(useStore.getState().activeSpaceId).toBe("two");
+		expect(useWindowSidebarStore.getState().tab).toBe("work");
 	});
 });

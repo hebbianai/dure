@@ -293,6 +293,7 @@ fn go_on_with_codex(login: &AgentExecutionProfileV1) -> AgentRuntimeTransitionAp
         target_interaction_profile: AgentInteractionProfileV1::StructuredProtocol,
         expected_source_revision: Some(1),
         expected_operation_id: None,
+        expected_journal_revision: None,
         source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
         only_if_ended: false,
         share_conversations: false,
@@ -435,7 +436,17 @@ async fn a_chat_agent_goes_on_with_codex_and_is_handed_its_work() {
         .read_queued_agent_turns(&after.interaction_session_id, 0)
         .await
         .unwrap();
-    let handover = &queued.inputs.first().expect("the handover waits").preview;
+    let waiting = queued.inputs.first().expect("the handover waits");
+    // The person sees one line naming the provider, never the handover as
+    // their own message.
+    assert_eq!(
+        waiting.notice,
+        Some(dure_app::AgentNoticeV1::provider_move(
+            dure_app::ProviderIdV1::new("codex").unwrap(),
+            None,
+        ))
+    );
+    let handover = &waiting.preview;
     assert!(
         handover.starts_with(
             "You are this agent, going on with its work. Until now it ran on Claude Code; \

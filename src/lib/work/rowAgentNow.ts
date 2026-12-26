@@ -30,24 +30,24 @@ export type RowAgentNow =
  * row marked unread) keep their place. One whose provider exited on its own
  * (`exitedAlone`, its Host's record of it) says so whatever its last state
  * read: that process is gone (`needsPersonOf`). `words`: the row has newest
- * words; `mine`: they are the person's. */
+ * words; `messageWaits`: the person's message still waits. */
 export function rowAgentNow(
 	now: AgentNow | null | undefined,
 	{
 		words,
-		mine,
+		messageWaits,
 		wordsWait,
 		unreachable,
 		exitedAlone = false,
-	}: { words: boolean; mine: boolean; wordsWait: boolean; unreachable: boolean; exitedAlone?: boolean },
+	}: { words: boolean; messageWaits: boolean; wordsWait: boolean; unreachable: boolean; exitedAlone?: boolean },
 ): RowAgentNow | undefined {
 	const away = (kind: Exclude<RowAgentNow["kind"], "responding">): RowAgentNow => ({
 		kind,
-		messageWaits: mine,
-		inPlace: mine || !words || (kind === "unreached" && !wordsWait),
+		messageWaits,
+		inPlace: messageWaits || !words || (kind === "unreached" && !wordsWait),
 	});
 	if (exitedAlone) return away("exitedUnexpectedly");
-	if (now?.kind === "responding") return wordsWait && !mine ? undefined : now;
+	if (now?.kind === "responding") return wordsWait && !messageWaits ? undefined : now;
 	if (now?.kind !== "away") return undefined;
 	const kind = now.display === "exited" ? "notRunning" : unreachable ? "unreached" : undefined;
 	return kind && away(kind);

@@ -13,6 +13,13 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { formatDureSendHeader } from "@/lib/agents/dureSendHeader";
+import {
+	allowProcessTestTime,
+	PROCESS_TEST_CHILD_TIMEOUT_MS,
+} from "@/test/processTests";
+
+// Every case starts the real CLI, which starts a stand-in Hmux.
+allowProcessTestTime();
 
 const cliPath = fileURLToPath(
 	new URL("../../../cli/dure.mjs", import.meta.url),
@@ -137,7 +144,7 @@ function spawnOptions(
 			HOME: root,
 			...extraEnv,
 		},
-		timeout: 10_000,
+		timeout: PROCESS_TEST_CHILD_TIMEOUT_MS,
 	};
 }
 
@@ -368,7 +375,7 @@ describe.skipIf(process.platform === "win32")(
 			);
 			// The one tool past a dialog is named with its condition.
 			expect(result.stderr).toContain(
-				"To answer a dialog for the user, when they asked you to, use dure send-keys --ignore-draft.",
+				"To answer a dialog for the user, when they asked you to, use dure send-keys --ignore-draft, but never at a question whether to trust a folder.",
 			);
 			expect(result.stderr).not.toContain("presses Enter");
 			expect(commandInputCalls(fx.hmuxLog)).toHaveLength(1);

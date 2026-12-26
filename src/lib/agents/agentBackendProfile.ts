@@ -30,10 +30,14 @@ export function agentBackendProfileId(agent: Agent): string {
 }
 
 /** The backends whose notices this window shows: this computer's own, and
- * each one an Agent of this app runs on. */
-export function noticeProfiles(state: { readonly agents: readonly Agent[] }): Set<string> {
+ * each one an Agent of this app runs on and every server Work remembers. */
+export function noticeProfiles(
+	state: { readonly agents: readonly Agent[] },
+	sources: readonly { profile: string }[] = [],
+): Set<string> {
 	const profiles = new Set(["local"]);
 	for (const agent of state.agents) profiles.add(agentBackendProfileId(agent));
+	for (const source of sources) profiles.add(source.profile);
 	return profiles;
 }
 

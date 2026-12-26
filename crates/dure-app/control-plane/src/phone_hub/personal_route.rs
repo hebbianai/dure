@@ -81,10 +81,14 @@ pub(crate) enum AgentTurns {
     Asleep,
     /// `finished` turns have finished in the count `epoch` names, and one
     /// runs now, or waits for its person's answer, when `working`.
+    /// `background_work` is true when the foreground turn ended with
+    /// background work still running so automatic Work replies can still be
+    /// checked even before the first fully idle completion count increments.
     Counted {
         epoch: String,
         finished: u64,
         working: bool,
+        background_work: bool,
     },
 }
 
@@ -151,8 +155,15 @@ async fn read_runtime(
             let finished = latest_turn_completed(&state.store, &page.binding)
                 .await
                 .map_err(unavailable)?;
+            // The timeline alone, not the login a queued prompt waits on
+            // (#2662): that prompt is the turn the home holds for whoever
+            // asked, and runs once someone signs in. Read as ended, it would
+            // hand the next teammate's mention on behind it, and the turn it
+            // runs would be counted as that teammate's. A Chat a backend start
+            // left ended rests: its conversation takes a Message, which
+            // starts it (#3248).
             let reading = ConversationOutcome::from_page(&page);
-            if reading.provider_exit.is_some() {
+            if reading.exit_to_report().is_some() {
                 return Ok(AgentTurns::Ended);
             }
             let activity = reading.activity;
@@ -170,6 +181,7 @@ async fn read_runtime(
                     ConversationAttention::Error => false,
                     ConversationAttention::None => !activity.quiescent,
                 },
+                background_work: false,
             }
         }
     })
@@ -192,6 +204,7 @@ fn terminal_turns(epoch: &str, inspection: &HmuxSessionInspection) -> AgentTurns
             AgentRuntimeAttention::Error => false,
             AgentRuntimeAttention::None => !inspection.is_agent_quiescent(),
         },
+        background_work: inspection.has_background_work(),
     }
 }
 
@@ -293,6 +306,7 @@ impl Route {
                 epoch,
                 finished,
                 working,
+                ..
             } => (epoch, finished, working),
         };
         let reading = if working {
@@ -593,6 +607,13 @@ pub(crate) async fn pass(
             continue;
         };
         let turns = reader.read(state, &agent_id).await;
+        let has_background_work = matches!(
+            turns,
+            AgentTurns::Counted {
+                background_work: true,
+                ..
+            }
+        );
         let Some((reading, count)) = route.reading(agent, turns) else {
             passed.waiting = true;
             continue;
@@ -608,6 +629,7 @@ pub(crate) async fn pass(
             passed.waiting = true;
         }
         if matches!(&count, Count::Set(_, finished) if *finished > 0)
+            || has_background_work
             || matches!(&reading, Reading::Exited | Reading::Waiting { .. })
         {
             match super::personal_replies::finish(state, opened, &home, &agent_id).await {
@@ -899,12 +921,14 @@ fn code(text: &str) -> String {
     words(text).replace('`', "'")
 }
 
+pub(crate) const WORK_INPUT_PREFIX: &str = "team-mention-";
+
 /// The IDs the Message of one delivery takes, in either kind of inbox.
 pub(crate) fn mention_ids(organization: &OrgId, delivery: &DeliveryId) -> InboxMessageIds {
     let key = digest(&[organization.as_str(), delivery.as_str()]);
     InboxMessageIds {
         interaction_id: format!("message.team-mention.{key}"),
-        input_id: format!("team-mention-{key}"),
+        input_id: format!("{WORK_INPUT_PREFIX}{key}"),
     }
 }
 

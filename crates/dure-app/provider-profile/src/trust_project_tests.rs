@@ -192,6 +192,93 @@ impl Homes {
     }
 }
 
+fn git(folder: &Path, arguments: &[&str]) {
+    let status = std::process::Command::new("git")
+        .args(["-c", "user.name=QA", "-c", "user.email=qa@example.test"])
+        .args(["-c", "commit.gpgsign=false"])
+        .args(["-c", "core.hooksPath=/dev/null"])
+        .args(arguments)
+        .current_dir(folder)
+        .status();
+    assert!(status.unwrap().success(), "git {arguments:?}");
+}
+
+fn chmod(folder: &Path, mode: u32) {
+    std::fs::set_permissions(folder, std::fs::Permissions::from_mode(mode)).unwrap();
+}
+
+#[test]
+fn a_repository_is_asked_about_only_where_its_trust_covers_the_worktree() {
+    let homes = Homes::new();
+    let inside = homes.worktree();
+    let project = homes.project.as_path();
+    let shared = homes.home.join("shared");
+    std::fs::create_dir(&shared).unwrap();
+    let outside = shared.join("task");
+    let add = ["worktree", "add", "--quiet", "--detach"];
+    git(project, &[&add[..], &[outside.to_str().unwrap()]].concat());
+    let asked =
+        |provider, worktree: &Path| repository_to_trust(provider, &homes.home, project, worktree);
+    let main = Some(homes.project.clone());
+    // Others can put a folder there, which agy's copied trust would then cover.
+    for (mode, agy) in [(0o700, &main), (0o775, &None)] {
+        chmod(&shared, mode);
+        assert_eq!(asked("antigravity", &inside), main);
+        assert_eq!(asked("antigravity", &outside), *agy);
+        assert_eq!(asked("claude", &outside), main);
+        assert_eq!(asked("codex", &outside), main);
+    }
+    assert_eq!(asked("cursor", &inside), None);
+    assert_eq!(asked("claude", project), None);
+    // A repository that is the home folder, or holds it.
+    let within = project.join("home");
+    std::fs::create_dir(&within).unwrap();
+    for home in [project, &within] {
+        assert_eq!(repository_to_trust("claude", home, project, &inside), None);
+    }
+}
+
+#[test]
+fn a_folder_that_only_holds_the_repository_is_not_asked_about() {
+    let homes = Homes::new();
+    let folder = |name: &str| {
+        let folder = homes.home.join("code").join(name);
+        std::fs::create_dir_all(&folder).unwrap();
+        folder
+    };
+    let asked = |project: &Path, worktree: &Path| {
+        repository_to_trust("claude", &homes.home, project, worktree)
+    };
+    let add = |from: &Path, name: &str| {
+        let worktree = homes.home.join("code").join(name);
+        let path = worktree.to_str().unwrap();
+        git(from, &["worktree", "add", "--quiet", "--detach", path]);
+        worktree
+    };
+    // Its files are in `files`, which has only a `.git` file.
+    let (holder, files) = (folder("holder"), folder("files"));
+    let separate = format!("--separate-git-dir={}", holder.join(".git").display());
+    git(&files, &["init", "--quiet", &separate]);
+    git(&files, &["commit", "--quiet", "--allow-empty", "-m", "one"]);
+    let worktree = add(&files, "of-separate");
+    assert_eq!(asked(&files, &worktree), None);
+
+    // A bare repository has no files at all.
+    let bare = folder("bare");
+    git(&files, &["clone", "--quiet", "--bare", ".", "../bare/.git"]);
+    let worktree = add(&bare.join(".git"), "of-bare");
+    assert_eq!(asked(&bare, &worktree), None);
+
+    // A project that is a worktree itself can't say where the main files are.
+    let first = homes.worktree();
+    let second = add(&first, "second");
+    assert_eq!(asked(&first, &second), None);
+    assert_eq!(asked(&homes.project, &second), Some(homes.project.clone()));
+    // Nor one that is gone, or in no repository.
+    assert_eq!(asked(&folder("plain"), &second), None);
+    assert_eq!(asked(&homes.home.join("gone"), &second), None);
+}
+
 fn trusted(settings: &Path) -> serde_json::Value {
     read(settings)["trustedWorkspaces"].clone()
 }

@@ -339,6 +339,7 @@ async fn exercise_no_recipe_native_source(
             target_interaction_profile: AgentInteractionProfileV1::StructuredProtocol,
             expected_source_revision: discard_requested.then_some(1),
             expected_operation_id: None,
+            expected_journal_revision: None,
             source_stop_policy,
             only_if_ended: false,
             share_conversations: false,
@@ -483,6 +484,7 @@ async fn exercise_no_recipe_native_source(
             agent_id: agent_id.clone(),
             expected_source_revision: None,
             expected_operation_id: Some(operation_id),
+            expected_journal_revision: None,
             target_interaction_profile: AgentInteractionProfileV1::StructuredProtocol,
             source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
             only_if_ended: false,
@@ -725,6 +727,7 @@ async fn exercise_fresh_restart(scenario: FreshRestartScenario) {
         expected_source_revision: 1,
         wake_after_stop: true,
         scheduled_work_holds: false,
+        stop_background_work: false,
         expected_idle: None,
     };
     let refused = hibernate(&state, "fresh-restart", body.clone())
@@ -759,13 +762,22 @@ async fn exercise_fresh_restart(scenario: FreshRestartScenario) {
                 (scenario == FreshRestartScenario::TypedAfterAdmission)
                     .then_some("controller_input_pending")
             );
-            // Its journal answers a retry the same way, and stops nothing.
+            // Its journal answers a retry the same way, with the same
+            // reason, and stops nothing (#2662).
+            let replayed = hibernate(&state, "fresh-restart", body).await.unwrap_err();
             assert_eq!(
-                hibernate(&state, "fresh-restart", body)
-                    .await
-                    .unwrap_err()
-                    .code,
-                "agent_runtime_source_retained"
+                (
+                    replayed.code.as_str(),
+                    replayed.message.as_str(),
+                    replayed.details.as_ref(),
+                    replayed.disposition,
+                ),
+                (
+                    refused.code.as_str(),
+                    refused.message.as_str(),
+                    refused.details.as_ref(),
+                    refused.disposition,
+                )
             );
         }
     }

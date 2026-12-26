@@ -662,6 +662,15 @@ pub enum HubRequest {
         #[serde(flatten)]
         answer: crate::ssh_key_ask::SshKeyAnswer,
     },
+    /// Trust the folder an agent waits to start in, or end that start
+    /// (`folder_question.rs`). Only this hub's own paired phones may send it,
+    /// and only where the catalog says `folder_answer`. Answered with a
+    /// `folder_question::HubFolderAnswerResult`. A desktop that predates it
+    /// reads it as [`Self::Unsupported`].
+    FolderAnswerV1 {
+        #[serde(flatten)]
+        answer: crate::folder_question::FolderAnswer,
+    },
     /// Change one setting of the desktop's Agent, such as muting its
     /// notifications (`agent_setting.rs`).
     ///
@@ -778,6 +787,9 @@ pub enum HubRequest {
     TeamJoinV1 {
         organization_id: String,
     },
+    /// Only on a fresh paired connection. Wait for the local holder's
+    /// ready frame before sending one padded request (see [`crate::secret`]).
+    SecretV1,
     /// Read what this computer's agents said to the person (`personal.rs`,
     /// #2824): one `PersonalQuery` follows the acknowledgement, and one
     /// `HubPersonalAnswer` answers it.
@@ -1750,6 +1762,7 @@ mod tests {
         }
 
         for request in [
+            HubRequest::SecretV1,
             HubRequest::ConversationTranscriptV1 {
                 box_id: "this-laptop".to_string(),
                 workspace_id: "workspace-1".to_string(),

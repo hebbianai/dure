@@ -32,6 +32,12 @@ fn decode_payloads(files: Vec<DroppedFilePayload>) -> Result<Vec<DecodedDroppedF
     decode_payloads_with_limits(files, MAX_DROPPED_FILES, MAX_DROPPED_BYTES)
 }
 
+fn decode_payload(file: DroppedFilePayload) -> Result<DecodedDroppedFile, String> {
+    decode_payloads(vec![file])?
+        .pop()
+        .ok_or_else(|| "dropped_files_empty: at least one file is required".to_string())
+}
+
 fn decode_payloads_with_limits(
     files: Vec<DroppedFilePayload>,
     max_files: usize,
@@ -426,11 +432,11 @@ fn route_while(
             shell_words::quote(&serde_json::to_string(&paths).map_err(|e| e.to_string())?),
         );
         go_on()?;
-        let result = super::ssh::exec_once_with_timeout(
-            &opts,
-            &command,
-            std::time::Duration::from_secs(330),
-        )?;
+        let budget = super::ssh::ExecBudget {
+            timeout: std::time::Duration::from_secs(330),
+            ..super::ssh::DEFAULT_BUDGET
+        };
+        let result = super::ssh::exec_once_within(&opts, &command, None, budget)?;
         if result.code != 0 {
             return Err(format!(
                 "session_file_remote_route_failed: {}",
@@ -482,9 +488,7 @@ pub(crate) struct ReceivedFile {
 /// in its folder rather than open it.
 #[tauri::command(async)]
 pub(crate) fn save_received_file(file: DroppedFilePayload) -> Result<ReceivedFile, String> {
-    let file = decode_payloads(vec![file])?
-        .pop()
-        .ok_or_else(|| "dropped_files_empty: at least one file is required".to_string())?;
+    let file = decode_payload(file)?;
     let kind = received_kind(&file);
     let path = if kind == "binary" {
         let downloads = dirs::download_dir().ok_or_else(|| {
@@ -495,6 +499,13 @@ pub(crate) fn save_received_file(file: DroppedFilePayload) -> Result<ReceivedFil
         save_for_viewing(&paste_root(), &file)?
     };
     Ok(ReceivedFile { path, kind })
+}
+
+/// Puts a file a conversation carries where the share sheet can hand it on,
+/// as [`save_received_file`] does one to view, whatever its kind.
+#[tauri::command(async)]
+pub(crate) fn save_received_copy(file: DroppedFilePayload) -> Result<String, String> {
+    save_for_viewing(&paste_root(), &decode_payload(file)?)
 }
 
 /// How the file window would show `file`: by its name, as it shows any file,
@@ -623,20 +634,36 @@ fn save_under_a_free_name(folder: &Path, file: DecodedDroppedFile) -> Result<Str
 
 /// Saves a file a conversation carries at the path the person picked in the
 /// save dialog (#3114), whole or not at all. The dialog has already asked
-/// before replacing a file there, so one there is replaced.
+/// before replacing a file there, so one there is replaced. It is marked as
+/// downloaded, as a file opened from a conversation is.
 #[tauri::command(async)]
 pub(crate) fn save_file_as(path: String, data_b64: String) -> Result<(), String> {
     let file_name = Path::new(&path)
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .ok_or_else(|| "dropped_files_destination_invalid: the path names no file".to_string())?;
-    let file = decode_payloads(vec![DroppedFilePayload {
+    let file = decode_payload(DroppedFilePayload {
         data_b64,
         file_name,
-    }])?
-    .pop()
-    .ok_or_else(|| "dropped_files_empty: at least one file is required".to_string())?;
-    crate::files::write_local_bytes(&path, &file.data).map(|_| ())
+    })?;
+    crate::files::write_local_from(&path, file.data.as_slice(), mark_as_downloaded).map(|_| ())
+}
+
+/// [`save_file_as`] for a file on this computer: `source` is copied as it is,
+/// so its kind, encoding and size do not matter. Saved onto itself, it stays
+/// as it is.
+#[tauri::command(async)]
+pub(crate) fn copy_file_as(source: String, path: String) -> Result<(), String> {
+    let unreadable = |error: std::io::Error| format!("{source}: {error}");
+    let from = fs::canonicalize(&source).map_err(unreadable)?;
+    if !from.is_file() {
+        return Err(format!("{source}: not a file"));
+    }
+    if fs::canonicalize(&path).is_ok_and(|there| there == from) {
+        return Ok(());
+    }
+    let from = fs::File::open(&from).map_err(unreadable)?;
+    crate::files::write_local_from(&path, from, mark_as_downloaded).map(|_| ())
 }
 
 #[tauri::command(async)]
@@ -658,8 +685,7 @@ pub(crate) fn ssh_upload_files_to_directory(
 ) -> Result<Vec<String>, String> {
     let decoded = decode_payloads(files)?;
     validate_publish_file_names(&decoded)?;
-    let session = super::ssh::acquire(&opts)?;
-    let created = super::ssh::exec_on(&session, &remote_publish_directory_command(&directory))?;
+    let created = super::ssh::exec_once(&opts, &remote_publish_directory_command(&directory))?;
     if created.code != 0 {
         return Err(format!(
             "dropped_files_remote_directory_create_failed: {}",
@@ -671,27 +697,20 @@ pub(crate) fn ssh_upload_files_to_directory(
     let (staged_paths, destination_paths) = remote_publish_paths(&staging, &parent, &decoded);
 
     for (path, file) in staged_paths.iter().zip(&decoded) {
-        match super::ssh::upload_on(&session, path, &file.data) {
-            Ok(uploaded) if uploaded == *path => {}
-            Ok(_) => {
-                let _ = super::ssh::exec_on(&session, &cleanup);
-                return Err(
-                    "dropped_files_remote_path_mismatch: upload returned another path".to_string(),
-                );
-            }
-            Err(error) => {
-                let _ = super::ssh::exec_on(&session, &cleanup);
-                return Err(error);
-            }
+        if let Err(error) =
+            super::ssh::upload(&opts, path, &file.data, super::ssh::UploadCheck::Size)
+        {
+            let _ = super::ssh::exec_once(&opts, &cleanup);
+            return Err(error);
         }
     }
 
-    let published = super::ssh::exec_on(
-        &session,
+    let published = super::ssh::exec_once(
+        &opts,
         &remote_publish_command(&staging, &staged_paths, &destination_paths),
     )?;
     if published.code != 0 {
-        let _ = super::ssh::exec_on(&session, &cleanup);
+        let _ = super::ssh::exec_once(&opts, &cleanup);
         return Err(format!(
             "dropped_files_remote_publish_failed: {}",
             published.stderr.trim()
@@ -701,7 +720,7 @@ pub(crate) fn ssh_upload_files_to_directory(
 }
 
 /// Uploads terminal-dropped files to a fresh private directory on the remote
-/// host and returns their absolute paths, over one connection.
+/// host and returns their absolute paths.
 ///
 /// This is the remote half of a terminal file drop. The retired interactive
 /// SSH session daemon used to own it; keying on connect options instead means
@@ -719,7 +738,9 @@ pub(crate) fn ssh_upload_files_to_temp_directory(
 /// terminal for that session is: uploaded to a fresh private directory on the
 /// box, then routed to the session's process for `terminal_epoch`. A box
 /// whose `hmux` cannot route files keeps it unrouted, where it was uploaded,
-/// as before. `may_write` is asked right before each of the two.
+/// as before. `may_write` is asked right before each of the two. The Windows
+/// build has no phone hub.
+#[cfg_attr(windows, allow(dead_code))]
 pub(crate) fn paste_on_remote_box(
     opts: super::ssh::SshOptions,
     file_name: &str,
@@ -757,8 +778,8 @@ pub(crate) fn paste_on_remote_box(
         .ok_or_else(|| "session_file_paths_invalid: the route gave no path".to_string())
 }
 
-/// Upload `decoded` to a fresh private directory on the remote host, over one
-/// connection, and answer their absolute paths there.
+/// Upload `decoded` to a fresh private directory on the remote host and answer
+/// their absolute paths there.
 fn upload_to_temp_directory(
     opts: &super::ssh::SshOptions,
     decoded: &[DecodedDroppedFile],
@@ -767,7 +788,7 @@ fn upload_to_temp_directory(
 }
 
 /// [`upload_to_temp_directory`], asking `go_on` before it connects and again before it
-/// writes anything there.
+/// writes each file there.
 fn upload_while(
     opts: &super::ssh::SshOptions,
     decoded: &[DecodedDroppedFile],
@@ -775,9 +796,7 @@ fn upload_while(
 ) -> Result<Vec<String>, String> {
     validate_publish_file_names(decoded)?;
     go_on()?;
-    let session = super::ssh::acquire(opts)?;
-    go_on()?;
-    let created = super::ssh::exec_on(&session, &remote_drop_directory_command())?;
+    let created = super::ssh::exec_once(opts, &remote_drop_directory_command())?;
     if created.code != 0 {
         return Err(format!(
             "dropped_files_remote_directory_create_failed: {}",
@@ -792,18 +811,12 @@ fn upload_while(
         .collect();
 
     for (path, file) in paths.iter().zip(decoded) {
-        match super::ssh::upload_on(&session, path, &file.data) {
-            Ok(uploaded) if uploaded == *path => {}
-            Ok(_) => {
-                let _ = super::ssh::exec_on(&session, &cleanup);
-                return Err(
-                    "dropped_files_remote_path_mismatch: upload returned another path".to_string(),
-                );
-            }
-            Err(error) => {
-                let _ = super::ssh::exec_on(&session, &cleanup);
-                return Err(error);
-            }
+        let uploaded = go_on().and_then(|()| {
+            super::ssh::upload(opts, path, &file.data, super::ssh::UploadCheck::Size)
+        });
+        if let Err(error) = uploaded {
+            let _ = super::ssh::exec_once(opts, &cleanup);
+            return Err(error);
         }
     }
 
@@ -885,47 +898,52 @@ fn save_attachments(folder: &Path, files: Vec<DroppedFilePayload>) -> Result<Vec
         .collect())
 }
 
-/// Keep the app's attachment folders private at each start, off the main
-/// thread: the group and other bits of each folder and file this account
-/// owns are cleared, walking by descriptor and never through a link
-/// (`dure_private_files::tighten`), and partial files a stopped writer left
-/// are removed. Says what it changed, and nothing when there was nothing to
-/// change. A folder that is a link is left to its target, and said so.
-#[cfg(unix)]
-pub(crate) fn keep_attachment_folders_private() {
+/// Checks the app's attachment folders at each start, off the main thread
+/// ([`tidy_attachment_folders_in`]).
+pub(crate) fn tidy_attachment_folders() {
     let Ok((root, _)) = crate::app_home::app_root_resolution() else {
         return;
     };
     let spawned = std::thread::Builder::new()
-        .name("attachment-modes".into())
-        .spawn(move || {
-            for folder in [CHAT_ATTACHMENTS_FOLDER, QUICK_DISPATCH_FOLDER] {
-                let path = root.join(folder);
-                if fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.is_symlink()) {
-                    eprintln!("[attachments] {folder} is a link; its target keeps its own modes");
-                    continue;
-                }
-                let tightened = dure_private_files::tighten(&path);
-                if tightened != dure_private_files::Tightened::default() {
-                    eprintln!(
-                        "[attachments] {folder}: made {} folders and {} files private; left {} files that have other links; removed {} partial files; {} could not be changed",
-                        tightened.folders,
-                        tightened.files,
-                        tightened.linked_files,
-                        tightened.reaped,
-                        tightened.failed
-                    );
-                }
-                let pruned = prune_expired_attachment_folders(&path, ATTACHMENT_RETENTION);
-                if pruned > 0 {
-                    eprintln!(
-                        "[attachments] {folder}: removed {pruned} expired attachment folders"
-                    );
-                }
-            }
-        });
+        .name("attachment-folders".into())
+        .spawn(move || tidy_attachment_folders_in(&root));
     if let Err(error) = spawned {
-        eprintln!("[attachments] could not start the attachment mode check: {error}");
+        eprintln!("[attachments] could not start the attachment folder check: {error}");
+    }
+}
+
+/// Removes the attachment folders under the app root that are past
+/// [`ATTACHMENT_RETENTION`]. Where files have modes, it first keeps the
+/// folders private: the group and other bits of each folder and file this
+/// account owns are cleared, walking by descriptor and never through a link
+/// (`dure_private_files::tighten`), and partial files a stopped writer left
+/// are removed. Says what it changed, and nothing when there was nothing to
+/// change. A folder that is a link is left to its target, and said so.
+fn tidy_attachment_folders_in(root: &Path) {
+    for folder in [CHAT_ATTACHMENTS_FOLDER, QUICK_DISPATCH_FOLDER] {
+        let path = root.join(folder);
+        if fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.is_symlink()) {
+            eprintln!("[attachments] {folder} is a link; its target is left as it is");
+            continue;
+        }
+        #[cfg(unix)]
+        {
+            let tightened = dure_private_files::tighten(&path);
+            if tightened != dure_private_files::Tightened::default() {
+                eprintln!(
+                    "[attachments] {folder}: made {} folders and {} files private; left {} files that have other links; removed {} partial files; {} could not be changed",
+                    tightened.folders,
+                    tightened.files,
+                    tightened.linked_files,
+                    tightened.reaped,
+                    tightened.failed
+                );
+            }
+        }
+        let pruned = prune_expired_attachment_folders(&path, ATTACHMENT_RETENTION);
+        if pruned > 0 {
+            eprintln!("[attachments] {folder}: removed {pruned} expired attachment folders");
+        }
     }
 }
 
@@ -1102,6 +1120,116 @@ mod tests {
         assert!(decode_payloads_with_limits(oversized, 5, 4)
             .unwrap_err()
             .starts_with("dropped_files_total_limit:"));
+    }
+
+    /// The mark a downloaded file carries on this system, if `path` has one.
+    #[cfg(any(target_os = "macos", windows))]
+    fn downloaded_mark(path: &Path) -> Option<String> {
+        #[cfg(target_os = "macos")]
+        {
+            let read = std::process::Command::new("/usr/bin/xattr")
+                .args(["-p", "com.apple.quarantine"])
+                .arg(path)
+                .output()
+                .unwrap();
+            read.status
+                .success()
+                .then(|| String::from_utf8(read.stdout).unwrap())
+        }
+        #[cfg(windows)]
+        {
+            let mut stream = path.as_os_str().to_owned();
+            stream.push(":Zone.Identifier");
+            fs::read_to_string(stream).ok()
+        }
+    }
+
+    #[cfg(any(target_os = "macos", windows))]
+    #[test]
+    fn save_file_as_marks_the_file_as_downloaded_also_when_it_replaces_one() {
+        let root = tempfile::tempdir().unwrap();
+        let expected = if cfg!(windows) { "ZoneId=3" } else { ";Dure;" };
+        let picked = root.path().join("tool.command");
+        let save = |bytes: &[u8]| {
+            let file = payload("tool.command", bytes);
+            save_file_as(picked.to_string_lossy().into_owned(), file.data_b64).unwrap();
+            assert_eq!(fs::read(&picked).unwrap(), bytes);
+            let mark = downloaded_mark(&picked).expect("a saved file has the mark");
+            assert!(mark.contains(expected), "{mark}");
+        };
+
+        save(b"new");
+        fs::remove_file(&picked).unwrap();
+        fs::write(&picked, b"the person's own").unwrap();
+        assert_eq!(downloaded_mark(&picked), None);
+        save(b"replaced");
+
+        // A replaced file's permissions stay, also ones that allow no change.
+        #[cfg(target_os = "macos")]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::remove_file(&picked).unwrap();
+            fs::write(&picked, b"read only").unwrap();
+            fs::set_permissions(&picked, fs::Permissions::from_mode(0o444)).unwrap();
+            save(b"replaced a read-only file");
+            let mode = fs::metadata(&picked).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o444);
+        }
+    }
+
+    #[cfg(any(target_os = "macos", windows))]
+    #[test]
+    fn a_received_copy_is_marked_as_downloaded_and_a_file_the_person_drops_in_is_not() {
+        let received = save_received_copy(payload("my tool.command", b"received")).unwrap();
+        assert!(received.ends_with("my tool.command"));
+        let dropped = save_temp_files(vec![payload("tool.command", b"dropped")]).unwrap();
+
+        for (path, bytes, marked) in [
+            (&received, b"received".as_slice(), true),
+            (&dropped[0], b"dropped", false),
+        ] {
+            let path = Path::new(path);
+            assert_eq!(fs::read(path).unwrap(), bytes);
+            assert_eq!(downloaded_mark(path).is_some(), marked);
+            fs::remove_file(path).unwrap();
+            fs::remove_dir(path.parent().unwrap()).unwrap();
+        }
+    }
+
+    #[test]
+    fn copy_file_as_keeps_every_byte_and_leaves_a_file_saved_onto_itself() {
+        let root = tempfile::tempdir().unwrap();
+        let at = |name: &str| root.path().join(name).to_string_lossy().into_owned();
+        // Not UTF-8, under a name the text reader takes for text.
+        let bytes = b"PK\x03\x04\xff\xfe\x80\x00report";
+        let source = at("report.xlsx");
+        fs::write(&source, bytes).unwrap();
+        fs::write(at("old.xlsx"), b"a longer file that was there before").unwrap();
+
+        for target in ["new.xlsx", "old.xlsx"] {
+            copy_file_as(source.clone(), at(target)).unwrap();
+            assert_eq!(fs::read(at(target)).unwrap(), bytes);
+            #[cfg(any(target_os = "macos", windows))]
+            assert!(downloaded_mark(Path::new(&at(target))).is_some());
+        }
+
+        fs::create_dir(at("sub")).unwrap();
+        for itself in [source.clone(), at("sub/../report.xlsx")] {
+            copy_file_as(source.clone(), itself).unwrap();
+        }
+        assert_eq!(fs::read(&source).unwrap(), bytes);
+        #[cfg(any(target_os = "macos", windows))]
+        assert_eq!(downloaded_mark(Path::new(&source)), None);
+
+        assert!(copy_file_as(at("missing.xlsx"), at("new.xlsx")).is_err());
+        assert!(copy_file_as(at("sub"), at("new.xlsx")).is_err());
+        assert_eq!(fs::read(at("new.xlsx")).unwrap(), bytes);
+        let mut names: Vec<_> = fs::read_dir(root.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        names.sort();
+        assert_eq!(names, ["new.xlsx", "old.xlsx", "report.xlsx", "sub"]);
     }
 
     #[test]
@@ -1540,6 +1668,44 @@ mod tests {
         assert!(!temporary.path().join("quick-dispatch").exists());
     }
 
+    fn set_mtime(path: &Path, time: SystemTime) {
+        let mut how = OpenOptions::new();
+        // Windows changes a time only through a handle that may write, and
+        // opens a folder only with backup semantics.
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+            how.write(true).custom_flags(FILE_FLAG_BACKUP_SEMANTICS);
+        }
+        #[cfg(not(windows))]
+        how.read(true);
+        let file = how.open(path).unwrap();
+        file.set_modified(time).unwrap();
+    }
+
+    #[test]
+    fn the_startup_check_removes_expired_folders_of_messages_and_tasks() {
+        let root = tempfile::tempdir().unwrap();
+        let expired = SystemTime::now() - ATTACHMENT_RETENTION - Duration::from_secs(60 * 60);
+        let folders = [CHAT_ATTACHMENTS_FOLDER, QUICK_DISPATCH_FOLDER].map(|kind| {
+            let kind = root.path().join(kind);
+            for name in ["old", "new"] {
+                save_attachments(&kind.join(name), vec![payload("shot.png", b"bytes")]).unwrap();
+            }
+            set_mtime(&kind.join("old/shot.png"), expired);
+            set_mtime(&kind.join("old"), expired);
+            kind
+        });
+
+        tidy_attachment_folders_in(root.path());
+
+        for kind in folders {
+            assert!(!kind.join("old").exists());
+            assert_eq!(fs::read(kind.join("new/shot.png")).unwrap(), b"bytes");
+        }
+    }
+
     #[test]
     fn prunes_only_expired_flat_attachment_folders_without_following_links() {
         let temporary = tempfile::tempdir().unwrap();
@@ -1550,11 +1716,6 @@ mod tests {
         let old_time = now - Duration::from_secs(40 * 24 * 60 * 60);
         let recent_time = now - Duration::from_secs(2 * 24 * 60 * 60);
         let retention = Duration::from_secs(30 * 24 * 60 * 60);
-
-        let set_mtime = |path: &Path, time: SystemTime| {
-            let file = OpenOptions::new().read(true).open(path).unwrap();
-            file.set_modified(time).unwrap();
-        };
 
         // Expired flat folder: removed.
         let expired = root.join("native-old-1");

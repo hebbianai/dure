@@ -397,7 +397,7 @@ pub(super) fn serve(
 /// know the phone yet, so it is a stranger's text: one line, of a length that
 /// fits a list, without characters that are not shown or that reorder what is
 /// around them. `None` when nothing is left.
-fn phone_label(text: &str) -> Option<String> {
+pub(super) fn phone_label(text: &str) -> Option<String> {
     let shown: String = text
         .chars()
         .map(|character| {

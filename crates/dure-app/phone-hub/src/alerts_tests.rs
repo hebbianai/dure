@@ -5,7 +5,7 @@ fn approval() -> Occasion {
 }
 
 fn notice() -> Occasion {
-    Occasion::Notice("n.0123456789abcdef".to_string().try_into().unwrap())
+    Occasion::Notice(Some("n.0123456789abcdef".to_string().try_into().unwrap()))
 }
 
 /// The rules, row by row, as the desktop holds a push back today
@@ -25,6 +25,7 @@ fn the_rules_hold_back_what_the_desktop_holds_back() {
     };
     let rows = [
         (approval(), [Some(Held::Muted), None]),
+        (Occasion::Failure, [Some(Held::Muted), None]),
         (
             Occasion::Question,
             [Some(Held::Muted), Some(Held::DispatchedWorker)],
@@ -53,7 +54,12 @@ fn the_rules_hold_back_what_the_desktop_holds_back() {
         held_by_rules(&notice(), AgentFacts::default(), messages_off),
         Some(Held::MessagesOff)
     );
-    for occasion in [approval(), Occasion::Question, Occasion::SignIn] {
+    for occasion in [
+        approval(),
+        Occasion::Failure,
+        Occasion::Question,
+        Occasion::SignIn,
+    ] {
         assert_eq!(
             held_by_rules(&occasion, AgentFacts::default(), messages_off),
             None
@@ -69,6 +75,7 @@ fn the_screens_event_is_sent_as_it_came() {
             "kind": "approval", "eventId": "hmux:s:7:attention:attention-3", "sessionId": "managed_1",
             "approval": { "attentionId": "attention-3", "terminalEpoch": "7" },
         }),
+        serde_json::json!({ "kind": "failure", "eventId": "hmux:s:7:attention:f-1", "sessionId": "managed_1" }),
         serde_json::json!({ "kind": "input", "eventId": "hmux:s:7:attention:attention-4", "sessionId": "managed_1" }),
         serde_json::json!({
             "kind": "done", "eventId": "hmux:s:7:turn:2", "sessionId": "managed_1",

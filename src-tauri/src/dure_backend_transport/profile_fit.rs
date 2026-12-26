@@ -8,8 +8,10 @@ use std::collections::BTreeSet;
 use serde::Serialize;
 
 use super::{
-    compare_version, operation_capability::requestable_capabilities,
-    subscription::subscription_capabilities, ExpectedBackend, ProtocolVersion,
+    compare_version,
+    operation_capability::requestable_capabilities,
+    subscription::{subscription_capabilities, FOLDER_ANSWERS},
+    ExpectedBackend, ProtocolVersion,
 };
 
 /// The backend transport protocol this app speaks.
@@ -22,6 +24,9 @@ pub(super) struct ProfileFit {
     missing_capabilities: Vec<&'static str>,
     /// Whether the backend speaks this app's protocol.
     protocol_supported: bool,
+    /// Whether a server takes the person's answers about folders from this app
+    /// (#3460). One that doesn't still lacks nothing.
+    takes_folder_answers: bool,
 }
 
 /// Every capability a request or a subscription from one of the app's
@@ -33,16 +38,18 @@ fn app_capabilities() -> BTreeSet<&'static str> {
 }
 
 pub(super) fn profile_fit(expected: &ExpectedBackend) -> ProfileFit {
+    let declares = |capability: &str| {
+        expected
+            .capabilities
+            .iter()
+            .any(|declared| declared == capability)
+    };
     ProfileFit {
         missing_capabilities: app_capabilities()
             .into_iter()
-            .filter(|capability| {
-                !expected
-                    .capabilities
-                    .iter()
-                    .any(|declared| declared == capability)
-            })
+            .filter(|capability| !declares(capability))
             .collect(),
+        takes_folder_answers: declares(FOLDER_ANSWERS),
         protocol_supported: compare_version(&expected.protocol.minimum, &APP_PROTOCOL).is_le()
             && compare_version(&expected.protocol.maximum, &APP_PROTOCOL).is_ge(),
     }
@@ -90,6 +97,7 @@ mod tests {
             ProfileFit {
                 missing_capabilities: Vec::new(),
                 protocol_supported: true,
+                takes_folder_answers: true,
             }
         );
     }
@@ -119,7 +127,12 @@ mod tests {
         let older: Vec<String> = this_release()
             .into_iter()
             .filter(|capability| {
-                capability != "client_link.v1" && capability != "agent_manager.servers.v1"
+                capability != "client_link.v1"
+                    && capability != "agent_manager.servers.v1"
+                    && capability != "agent_secret.release_once.v1"
+                    && capability != "agent_secret.send_first.v1"
+                    && capability != "agent_secret.until.v1"
+                    && capability != "agent_secret.send_first_until.v1"
             })
             .collect();
         assert_eq!(
@@ -127,6 +140,23 @@ mod tests {
             ProfileFit {
                 missing_capabilities: Vec::new(),
                 protocol_supported: true,
+                takes_folder_answers: true,
+            }
+        );
+    }
+
+    #[test]
+    fn a_backend_that_takes_no_folder_answers_says_so_and_lacks_nothing() {
+        let older: Vec<String> = this_release()
+            .into_iter()
+            .filter(|capability| capability != "folder_trust.signed.v1")
+            .collect();
+        assert_eq!(
+            profile_fit(&expected(older, (1, 0), (1, 0))),
+            ProfileFit {
+                missing_capabilities: Vec::new(),
+                protocol_supported: true,
+                takes_folder_answers: false,
             }
         );
     }

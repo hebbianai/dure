@@ -15,6 +15,8 @@ interface WorkNewState {
 	focusRequest: number;
 	attempt: StartNewAgentRequest | null;
 	started: StartedNewAgent | null;
+	/** The start on its way waits for the person's answer about its folder. */
+	folderWaits: boolean;
 	setStarted(started: StartedNewAgent): void;
 	setAttempt(attempt: StartNewAgentRequest | null): void;
 	restoreAttempt(attempt: StartNewAgentRequest): void;
@@ -36,6 +38,7 @@ export const useWorkNewStore = create<WorkNewState>((set) => ({
 	focusRequest: 0,
 	attempt: null,
 	started: null,
+	folderWaits: false,
 	setStarted: (started) => set({ started }),
 	setAttempt: (attempt) => set({ attempt }),
 	restoreAttempt: (attempt) => {

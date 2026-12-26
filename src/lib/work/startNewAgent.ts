@@ -1,9 +1,14 @@
+import { knownBackendLogins } from "@/lib/agents/backendLoginRegistry";
+import { accountChoiceCapability } from "../../../cli/lib/contracts/launch-account.mjs";
+import { describeLaunchAccount } from "./launchAccountNotice";
 import {
 	parseAgentExecutionProfileV1,
 	sameAgentExecutionProfileV1,
 } from "@/lib/agents/chat/agentConversationContract";
 import { cloudProblem, cloudProvider, cloudWriter, sameCloudPlace } from "./cloudPlace";
+import { setAgentName } from "@/lib/ipc/dureAgentManager";
 import { createAgentStartClient } from "@/lib/ipc/dureAgentStart";
+import { folderAnswersHere } from "@/lib/agents/folderAnswersHere";
 import { FOLDER_TRUST_DECLINED, waitsForFolderTrust } from "@/lib/ipc/dureFolderQuestions";
 import { createPromptAttachmentSave } from "@/lib/agents/promptAttachmentSave";
 import { resolveAgentRuntimeCredentialPreparation } from "@/lib/agents/agentRuntimeCredentialSwitch";
@@ -28,6 +33,7 @@ import {
 } from "@/lib/ipc/dureAgentRun";
 import { sameDureBackendRouteTarget } from "@/lib/ipc/dureBackendRoute";
 import {
+	acceptLaunchAccount,
 	readNewAgentAttempt,
 	keepNewAgentAttempt,
 	forgetNewAgentAttempt,
@@ -44,6 +50,7 @@ import { t } from "@/lib/i18n";
 import type { StartedNewAgent, StartNewAgentRequest } from "./newAgentDraft";
 export type { StartedNewAgent, StartNewAgentRequest } from "./newAgentDraft";
 import { directConversations } from "@/lib/team/direct/appDirectConversations";
+import { useWorkNewStore } from "./workNewStore";
 import { useStore } from "@/store";
 
 export type StartNewAgent = (
@@ -281,8 +288,7 @@ export const startNewAgent: StartNewAgent = async (request) => {
 		throw cause;
 	}
 	const retained = attempt;
-	const call = await createAgentStartClient()
-		.start(attempt.prepared.body, attempt.prepared.route)
+	const call = await sendStart(attempt)
 		.catch(async (cause: unknown) => {
 			if (
 				!previousUncertainty &&
@@ -330,28 +336,79 @@ const FOLDER_ANSWER_START_MS = 180_000;
 
 /** The start once the person has answered whether to trust its folder. This
  * computer's main window asks; the backend then starts the agent or ends the
- * start. Another computer's question is answered there, so New says so. */
+ * start. An older server's question is answered there, so New says so. */
 async function folderAnswered(
 	attempt: NewAgentAttempt,
 	call: DureBackendResponse,
 ): Promise<DureBackendResponse> {
 	let latest = call;
-	if (attempt.request.hostId || !waitsForFolderTrust(asRecord(latest.result.receipt)))
+	const { profileId } = attempt.prepared.route;
+	if (
+		(attempt.request.hostId && !folderAnswersHere(profileId)) ||
+		!waitsForFolderTrust(asRecord(latest.result.receipt))
+	)
 		return latest;
 	let started = 0;
-	for (;;) {
-		const receipt = asRecord(latest.result.receipt);
-		if (waitsForFolderTrust(receipt)) started = 0;
-		// Answered: the agent is starting, until the start says how it went.
-		else if (receipt?.state === "applying" || receipt?.state === "inspect_before_retry") {
-			started ||= Date.now();
-			if (Date.now() - started >= FOLDER_ANSWER_START_MS) return latest;
-		} else return latest;
-		await new Promise((resolve) => setTimeout(resolve, FOLDER_ANSWER_POLL_MS));
-		latest = await statusOf(attempt).catch((cause: unknown) => {
-			throw agentRunTransportError(cause);
-		});
+	const tellWaits = (folderWaits: boolean) => {
+		if (useWorkNewStore.getState().folderWaits !== folderWaits) useWorkNewStore.setState({ folderWaits });
+	};
+	try {
+		for (;;) {
+			const receipt = asRecord(latest.result.receipt);
+			const waits = waitsForFolderTrust(receipt);
+			tellWaits(waits);
+			if (waits) started = 0;
+			// Answered: the agent is starting, until the start says how it went.
+			else if (receipt?.state === "applying" || receipt?.state === "inspect_before_retry") {
+				started ||= Date.now();
+				if (Date.now() - started >= FOLDER_ANSWER_START_MS) return latest;
+			} else return latest;
+			await new Promise((resolve) => setTimeout(resolve, FOLDER_ANSWER_POLL_MS));
+			latest = await statusOf(attempt).catch((cause: unknown) => {
+				throw agentRunTransportError(cause);
+			});
+		}
+	} finally {
+		tellWaits(false);
 	}
+}
+
+/** One preview for both a person's typed name and the account decision.
+ * Only a missing capability proves that the backend never saw the preview. */
+async function sendStart(attempt: NewAgentAttempt): Promise<DureBackendResponse> {
+	const { prepared, request } = attempt;
+	const { body, route } = prepared;
+	const client = createAgentStartClient();
+	const profile = body.executionProfile;
+	const choice = !prepared.accountNotice && profile &&
+		(profile.kind === "provider_default" || profile.credential_generation)
+		? request.accountChoice ?? (!request.cloud && profile.kind === "credential_reference" ? "fixed" : undefined)
+		: undefined;
+	let preview: DureBackendResponse | undefined;
+	if (choice) {
+		try {
+			preview = await client.start({ ...body, prepareOnly: true, accountChoice: choice }, route);
+		} catch (cause) {
+			if (!dureBackendCapabilityMissing(cause, accountChoiceCapability(profile, request.cloud))) throw cause;
+		}
+		if (preview) {
+			attempt.prepared = acceptLaunchAccount(prepared, preview.result, choice, request.cloud);
+			if (attempt.prepared.accountNotice) await keepNewAgentAttempt(attempt);
+		}
+	}
+	if (body.name && body.parentClaim) {
+		// Name attribution is optional. A refused name-only preview is
+		// reported by the start itself.
+		try {
+			preview ??= await client.start({ ...body, prepareOnly: true }, route);
+			const agentId = asRecord(asRecord(preview.result.receipt)?.plan)?.agentId;
+			if (typeof agentId === "string")
+				await setAgentName(route.profileId, { agentId, name: body.name, initial: true });
+		} catch {
+			// An older backend may not record who named the agent.
+		}
+	}
+	return client.start(attempt.prepared.body, route);
 }
 
 async function completeStart(
@@ -379,13 +436,12 @@ async function completeStart(
 		(planned?.idempotencyKey !== undefined &&
 			planned.idempotencyKey !== request.requestId) ||
 		!sameCloudPlace(planned?.worktree, request.cloud) ||
-		(request.cloud &&
+		((request.accountChoice || request.cloud || start.body.executionProfile?.kind === "credential_reference") &&
 			(planned?.providerId !== request.provider ||
 				!login ||
 				!start.body.executionProfile ||
-				!sameAgentExecutionProfileV1(login, start.body.executionProfile) ||
-				asRecord(plan?.launch)?.interactionProfile !==
-					"structured_protocol")) ||
+				!sameAgentExecutionProfileV1(login, start.body.executionProfile))) ||
+		(request.cloud && asRecord(plan?.launch)?.interactionProfile !== "structured_protocol") ||
 		!isDureDomainIdV1(plan?.agentId) ||
 		typeof planned?.agentName !== "string" ||
 		!planned.agentName.trim()
@@ -436,14 +492,18 @@ async function completeStart(
 	return {
 		requestId: request.requestId,
 		agentId: plan.agentId,
+		...(start.accountNotice && login
+			? { accountNotice: describeLaunchAccount(
+				start.accountNotice, request.accountId, login.kind === "credential_reference" ? login.reference_id : null,
+				request.provider, request.hostId ? [] : useStore.getState().accounts,
+				knownBackendLogins(start.route.profileId, request.provider), request.cloud,
+			) } : {}),
 		name: planned.agentName,
 		profile: start.route.profileId,
 		conversation: conversation.conversation,
 		seq: Number(conversation.seq),
 		place: request.cloud
-			? t("work.cloud.runsOn", {
-					name: cloudProvider(request.provider)?.name ?? request.provider,
-				})
+			? cloudProvider(request.provider)?.name ?? request.provider
 			: place.path,
 	};
 }

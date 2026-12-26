@@ -4,6 +4,7 @@ import type { AgentInputDelivery } from "../../../../cli/lib/contracts/agent-inp
 import { AgentChatSubmissionController } from "./agentChatSubmissionController";
 import {
 	type AgentChatSessionPort,
+	type RuntimeWaitSource,
 	recoverConversationRuntime,
 	resumeExitedProvider,
 	runtimeUnavailable,
@@ -30,6 +31,7 @@ import { resendFailedTurn } from "@/lib/agents/chat/failedTurnResend";
 import {
 	type AgentChatSessionSnapshot,
 	type RestoreRetainedInput,
+	type RestoreUnsentInput,
 	settledAgentChatSnapshot,
 } from "@/lib/agents/chat/agentChatSessionView";
 import type {
@@ -357,7 +359,7 @@ export class AgentChatSessionController {
 
 	async send(
 		input: string,
-		restore?: (input: string, error: unknown) => void,
+		restore?: RestoreUnsentInput,
 		editOf?: string,
 	): Promise<void> {
 		await this.submissions.send(input, restore, editOf);
@@ -371,8 +373,8 @@ export class AgentChatSessionController {
 		return this.submissions.deliverFromSender(input);
 	}
 
-	resumeProvider(): Promise<void> {
-		return resumeExitedProvider(this.port);
+	resumeProvider(wait?: RuntimeWaitSource): Promise<void> {
+		return resumeExitedProvider(this.port, wait);
 	}
 
 	async queueMessage(input: string): Promise<void> {

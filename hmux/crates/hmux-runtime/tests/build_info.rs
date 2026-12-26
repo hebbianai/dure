@@ -54,6 +54,20 @@ fn build_info_exposes_the_compiled_product_profile() {
         );
     }
 
+    for capability in [
+        hmux_runtime_contract::MANAGED_CREATE_PRIVATE_INPUT_CAPABILITY,
+        hmux_runtime_contract::MANAGED_CREATE_PRIVATE_INPUT_FILE_CAPABILITY,
+    ] {
+        assert_eq!(
+            payload["capabilities"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|value| value == capability),
+            cfg!(any(target_os = "linux", target_os = "macos"))
+        );
+    }
+
     let binary = std::fs::read(runtime).expect("read runtime binary");
     let marker = format!("hmux-product-profile={expected}");
     assert!(

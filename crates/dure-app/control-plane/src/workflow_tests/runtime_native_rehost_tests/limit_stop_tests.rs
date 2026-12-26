@@ -212,7 +212,7 @@ async fn switch_source(case: &str, agent_runtime_state: Value) -> SwitchedSource
 
     let outcome = {
         let _guard = state.agent_operations.acquire(&agent_id).await;
-        agent_runtime_transition_apply::drive_locked(&state, admitted).await
+        agent_runtime_transition_apply::drive_locked(&state, admitted, None).await
     };
     let recorded = state
         .store
@@ -287,6 +287,6 @@ async fn a_switch_at_the_limit_stops_its_session_without_waiting_for_idle() {
     assert_eq!(provider_error.stop_calls, 0, "{}", provider_error.outcome);
     assert_eq!(
         provider_error.outcome,
-        r#"Ok(SourceRetained(Some("agent_attention_required")))"#
+        r#"Ok(SourceRetained(RetainedReason { code: Some("agent_attention_required"), login: None }))"#
     );
 }

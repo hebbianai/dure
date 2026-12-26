@@ -1,5 +1,5 @@
 import { agentProgress } from "./agent-progress.mjs";
-import { resumeLoginFailure } from "./contracts/agent-login-failures.mjs";
+import { preparationCheck, resumeLoginFailure } from "./contracts/agent-login-failures.mjs";
 import { boundedText, record } from "./contracts/wire-validation.mjs";
 import { sessionHostBuild } from "./session-host-build.mjs";
 import { SESSION_QUERY_SCHEMA_VERSION } from "./contracts/sessions-list.mjs";
@@ -247,6 +247,9 @@ function chatRuntime(value) {
     // The Agent's own login its backend could not start it on, while a
     // prompt waits for it: only a code a Resume names for that (#2662).
     reasonCode: failed && resumeLoginFailure(value.reasonCode) ? value.reasonCode : null,
+    // Beside it, the check of the account's folder that login failed, when
+    // it names one this client words.
+    reasonCheck: failed && resumeLoginFailure(value.reasonCode) ? preparationCheck(value.reasonCheck) ?? null : null,
     limitResetsAtMs: failed && Number.isSafeInteger(resetsAtMs) && resetsAtMs > 0 ? resetsAtMs : null,
     turnCompletedSequence: value.turnCompletedSequence,
     accountReference: account,

@@ -323,7 +323,7 @@ describe("ChatComposer attachments", () => {
 		fireEvent.keyDown(box, { key: "Enter" });
 		await vi.waitFor(() => expect(value.send).toHaveBeenCalled());
 		expect(saveChatAttachments).toHaveBeenLastCalledWith("interaction-1", [{ fileName: "report.pdf", dataB64: "AQI=" }]);
-		expect(vi.mocked(value.send).mock.calls[0]?.[0]).toBe("Read the attached image 1 before starting: /saved/report.pdf");
+		expect(vi.mocked(value.send).mock.calls[0]?.[0]).toBe("Read the attached file 1 before starting: /saved/report.pdf");
 	});
 
 	it("keeps a prepared draft when its runtime is replaced during attachment persistence", async () => {
@@ -1034,10 +1034,10 @@ describe("ChatComposer after its provider exited", () => {
 		useStore.setState({ chatDrafts: {} });
 	});
 
-	it("says the session ended and keeps what is typed as the draft", async () => {
+	it("says the session ended and sends what is typed, for the backend to start it", async () => {
 		const value = exitedSession('{"code":143,"signal":null}');
 		render(<ChatComposer session={value} disabled={false} />);
-		const ended = screen.getByText(t("agents.chat.providerExited"));
+		const ended = screen.getByText(t("sessions.recovery.ended"));
 		expect(screen.getByText("exit 143")).toBeTruthy();
 		const composer = screen.getByRole("textbox") as HTMLTextAreaElement;
 		// The notice heads the composer's own box, above the input.
@@ -1048,21 +1048,84 @@ describe("ChatComposer after its provider exited", () => {
 		await act(async () => {
 			fireEvent.keyDown(composer, { key: "Enter" });
 		});
-		expect(value.send).not.toHaveBeenCalled();
-		expect(composer.value).toBe("still here");
+		expect(value.send).toHaveBeenCalledWith("still here", expect.anything());
+		expect(composer.value).toBe("");
+		// Resume stays, for a start with nothing sent.
 		expect(
-			(
-				screen.getByRole("button", {
-					name: t("agents.chat.send"),
-				}) as HTMLButtonElement
-			).disabled,
-		).toBe(true);
+			screen.getByRole("button", { name: t("agents.chat.resumeSession") }),
+		).toBeTruthy();
+	});
+
+	it("keeps the draft and says it waits for a Resume once the backend refused to start the session for it", async () => {
+		const value = exitedSession('{"code":143,"signal":null}');
+		value.send = vi.fn(async (input, restore) => {
+			const refused = new DureBackendRequestError(
+				"agent_conversation_runtime_unavailable",
+				"agent_conversation_runtime_unavailable",
+				{ kind: "operation", disposition: "terminal" },
+			);
+			value.inputRefusedFor = value.page?.binding.runtime;
+			restore?.(input, refused);
+			throw refused;
+		});
+		render(<ChatComposer session={value} disabled={false} />);
+		const composer = screen.getByRole("textbox") as HTMLTextAreaElement;
+		fireEvent.change(composer, { target: { value: "still here" } });
+		await act(async () => {
+			fireEvent.keyDown(composer, { key: "Enter" });
+		});
+		expect(composer.value).toBe("still here");
+		// One notice says it, with Resume: no second alert.
+		expect(screen.getByText(t("agents.chat.providerExited"))).toBeTruthy();
+		expect(screen.queryByText(t("sessions.recovery.ended"))).toBeNull();
+		expect(
+			screen.queryByText(t("agents.chat.error.runtimeUnavailable")),
+		).toBeNull();
+		expect(
+			screen.getByRole("button", { name: t("agents.chat.resumeSession") }),
+		).toBeTruthy();
+	});
+
+	it("shows a start for a sent message as a running Resume, until the message leaves the queue or waits on a person", () => {
+		const value = exitedSession('{"code":143,"signal":null}');
+		value.startingForInput = true;
+		value.queuedMessages = [
+			{ clientMessageId: "message-1", sequence: 1, preview: "still here" },
+		];
+		const { rerender } = render(<ChatComposer session={value} disabled={false} />);
+		const resuming = screen.getByRole("button", {
+			name: t("agents.chat.resumingSession"),
+		}) as HTMLButtonElement;
+		expect(resuming.disabled).toBe(true);
+		fireEvent.click(resuming);
+		expect(value.resumeProvider).not.toHaveBeenCalled();
+
+		const resumable = () => {
+			const button = screen.getByRole("button", {
+				name: t("agents.chat.resumeSession"),
+			}) as HTMLButtonElement;
+			expect(button.disabled).toBe(false);
+		};
+		rerender(
+			<ChatComposer
+				session={{
+					...value,
+					runtimeWait: { kind: "resume", attentionId: "wait:resume:message-1" },
+				}}
+				disabled={false}
+			/>,
+		);
+		resumable();
+		rerender(
+			<ChatComposer session={{ ...value, queuedMessages: [] }} disabled={false} />,
+		);
+		resumable();
 	});
 
 	it("says a clean exit ended the session without a reason", () => {
 		const value = exitedSession('{"code":0,"signal":null}');
 		const { container } = render(<ChatComposer session={value} disabled={false} />);
-		expect(screen.getByText(t("agents.chat.providerExited"))).toBeTruthy();
+		expect(screen.getByText(t("sessions.recovery.ended"))).toBeTruthy();
 		expect(container.querySelector("[data-slot=alert] code")).toBeNull();
 	});
 
@@ -1102,6 +1165,84 @@ describe("ChatComposer after its provider exited", () => {
 		expect(screen.getByText("agent_conversation_provider_failed")).toBeTruthy();
 	});
 
+	it("says why a queued prompt that waits on a Resume or its own login ended the session, until a reading without the wait (#3475)", async () => {
+		const value = {
+			...session("claude"),
+			runtimeWait: { kind: "resume", attentionId: "wait:resume:message-1" },
+		};
+		const { rerender } = render(
+			<ChatComposer session={value} disabled={false} />,
+		);
+		expect(screen.getByText(t("sessions.recovery.ended"))).toBeTruthy();
+		expect(
+			screen.getByText(t("agents.chat.runtimeRepair.startCause")),
+		).toBeTruthy();
+		// Another message joins the queue behind the one that waits.
+		const composer = screen.getByRole("textbox") as HTMLTextAreaElement;
+		fireEvent.change(composer, { target: { value: "and this" } });
+		await act(async () => {
+			fireEvent.keyDown(composer, { key: "Enter" });
+		});
+		expect(value.send).toHaveBeenCalledWith("and this", expect.anything());
+		fireEvent.click(
+			screen.getByRole("button", { name: t("agents.chat.resumeSession") }),
+		);
+		expect(value.resumeProvider).toHaveBeenCalledOnce();
+
+		const login = {
+			kind: "login",
+			code: "codex_app_server_credential_unavailable",
+			attentionId: "wait:codex_app_server_credential_unavailable:message-1",
+		};
+		rerender(
+			<ChatComposer
+				session={{ ...value, runtimeWait: login }}
+				disabled={false}
+			/>,
+		);
+		expect(
+			screen.getByText(
+				t("agents.chat.resumeFailed", {
+					reason: t("agents.runtime.keptLogin.signedOut"),
+				}),
+			),
+		).toBeTruthy();
+		expect(
+			screen.queryByText(t("agents.chat.runtimeRepair.startCause")),
+		).toBeNull();
+		expect(document.body.textContent).not.toContain(login.code);
+
+		// A person's fix heads the strip, with the Resume that starts it after.
+		rerender(
+			<ChatComposer
+				session={{
+					...value,
+					runtimeWait: { kind: "person", attentionId: "wait:person:message-1" },
+				}}
+				disabled={false}
+			/>,
+		);
+		expect(screen.getByText(t("agents.chat.waitsForFix"))).toBeTruthy();
+		expect(
+			screen.getByRole("button", { name: t("agents.chat.resumeSession") }),
+		).toBeTruthy();
+
+		// A kind this app doesn't know shows nothing new, and the next reading
+		// has no wait.
+		for (const runtimeWait of [
+			{ kind: "future_kind", attentionId: "wait:future:message-1" },
+			undefined,
+		]) {
+			rerender(
+				<ChatComposer session={{ ...value, runtimeWait }} disabled={false} />,
+			);
+			expect(screen.queryByText(t("sessions.recovery.ended"))).toBeNull();
+			expect(
+				screen.queryByRole("button", { name: t("agents.chat.resumeSession") }),
+			).toBeNull();
+		}
+	});
+
 	it("still runs Dure's own commands", async () => {
 		const value = exitedSession('{"code":143,"signal":null}');
 		const onNewConversation = vi.fn();
@@ -1121,7 +1262,7 @@ describe("ChatComposer after its provider exited", () => {
 		expect(value.send).not.toHaveBeenCalled();
 	});
 
-	it("returns an unconfirmed send to the draft instead of offering a retry", async () => {
+	it("returns an unconfirmed send to the draft by itself", async () => {
 		const value = exitedSession('{"code":143,"signal":null}');
 		value.retryTurnAvailable = true;
 		value.actionError = t("ipc.agentConversation.deliveryUnconfirmed");
@@ -1134,10 +1275,10 @@ describe("ChatComposer after its provider exited", () => {
 		);
 		expect(value.retryTurn).not.toHaveBeenCalled();
 		// This session view keeps the turn parked, as a failed return would:
-		// the person can return it again, never retry it to a dead provider.
+		// the person can return it again, or ask the backend for it again.
 		expect(
-			screen.queryByRole("button", { name: t("agents.chat.retrySend") }),
-		).toBeNull();
+			screen.getByRole("button", { name: t("agents.chat.retrySend") }),
+		).toBeTruthy();
 		expect(
 			screen.getByRole("button", { name: t("agents.chat.editUncertainSend") }),
 		).toBeTruthy();
@@ -1228,18 +1369,20 @@ describe("ChatComposer after its provider exited", () => {
 				expect(controller.getSnapshot().retryTurnAvailable).toBe(false),
 			);
 			expect(stored.size).toBe(0);
-			expect(screen.getByText(t("agents.chat.providerExited"))).toBeTruthy();
+			expect(screen.getByText(t("sessions.recovery.ended"))).toBeTruthy();
 			expect(
 				screen.queryByText(t("ipc.agentConversation.deliveryUnconfirmed")),
 			).toBeNull();
 			expect(
 				screen.queryByRole("button", { name: t("agents.chat.retrySend") }),
 			).toBeNull();
+			// Sent again, it goes to the backend, which starts the session for it.
+			vi.mocked(client.startTurn).mockResolvedValueOnce("accepted");
 			await act(async () => {
 				fireEvent.keyDown(composer, { key: "Enter" });
 			});
-			expect(client.startTurn).toHaveBeenCalledTimes(1);
-			expect(composer.value).toBe("hello");
+			expect(client.startTurn).toHaveBeenCalledTimes(2);
+			expect(composer.value).toBe("");
 		} finally {
 			controller.stop();
 		}
@@ -1302,7 +1445,7 @@ describe("ChatComposer after its provider exited", () => {
 				render(<ControlledComposer controller={controller} base={base} />);
 				const composer = screen.getByRole("textbox") as HTMLTextAreaElement;
 				fireEvent.change(composer, { target: { value: "hello" } });
-				const ended = t("agents.chat.providerExited");
+				const ended = t("sessions.recovery.ended");
 				expect(screen.getByText(ended)).toBeTruthy();
 
 				await act(async () => {
@@ -1341,6 +1484,9 @@ describe("ChatComposer while a runtime change did not start the session", () => 
 	): ChatRuntimeRepairView => ({
 		change: "account",
 		cause: "sign_in",
+		check: null,
+		account: null,
+		previousAccount: null,
 		steps: ["resume"],
 		resuming: false,
 		resumeFailed: false,
@@ -1349,6 +1495,36 @@ describe("ChatComposer while a runtime change did not start the session", () => 
 		run: vi.fn(),
 		...patch,
 	});
+
+	it.each([null, "restart", "settings"] as const)(
+		"shows the last failed restart beside a single Resume (change %s)",
+		(change) => {
+			const reason = "thread/resume refused attempt 2";
+			const value = exitedSession(
+				JSON.stringify({ reason: `managed_provider_launch_failed: codex: ${reason}` }),
+			);
+			render(
+				<ChatComposer
+					session={value}
+					disabled={false}
+					runtimeRepair={
+						change ? repairView({ change, cause: "start" }) : undefined
+					}
+				/>,
+			);
+			const said = t("agents.chat.restartRefused", { provider: "Codex", reason });
+			const words =
+				change === "settings"
+					? `${said} ${t("agents.chat.runtimeRepair.restores")}`
+					: said;
+			expect(screen.getByText(words)).toBeTruthy();
+			expect(screen.queryByText(/managed_provider_launch_failed/)).toBeNull();
+			const resume = screen.getByRole("button", {
+				name: t("agents.chat.resumeSession"),
+			}) as HTMLButtonElement;
+			expect(resume.disabled).toBe(false);
+		},
+	);
 
 	it("names the change in words, offers its Resume in place of the exit's, keeps codes behind details, and says queued messages wait for the session", () => {
 		const value = exitedSession('{"code":143,"signal":null}');
@@ -1372,7 +1548,7 @@ describe("ChatComposer while a runtime change did not start the session", () => 
 			),
 		).toBeTruthy();
 		expect(screen.queryByText(/codex_app_server_credential_unavailable/)).toBeNull();
-		expect(screen.queryByText(t("agents.chat.providerExited"))).toBeNull();
+		expect(screen.queryByText(t("sessions.recovery.ended"))).toBeNull();
 		expect(screen.getByText(t("agents.chat.queuedUntilRunning"))).toBeTruthy();
 		expect(screen.queryByText(t("agents.chat.queuedHint"))).toBeNull();
 
@@ -1390,10 +1566,92 @@ describe("ChatComposer while a runtime change did not start the session", () => 
 		expect(
 			screen.queryByText(t("agents.chat.runtimeRepair.account")),
 		).toBeNull();
-		expect(screen.getByText(t("agents.chat.providerExited"))).toBeTruthy();
+		expect(screen.getByText(t("sessions.recovery.ended"))).toBeTruthy();
 		// No turn runs for them to follow (#3099).
 		expect(screen.getByText(t("agents.chat.queuedUntilRunning"))).toBeTruthy();
 		expect(screen.queryByText(t("agents.chat.queuedHint"))).toBeNull();
+	});
+
+	it("says what to fix in the account's folder when its login failed a check there (#2662)", () => {
+		render(
+			<ChatComposer
+				session={session("codex")}
+				disabled={false}
+				runtimeRepair={repairView({
+					check: "credential_overlay_wrong_type",
+					account: "Work",
+					previousAccount: "Home",
+				})}
+			/>,
+		);
+		// The account, the fix ending in switching again, and the account
+		// Resume restarts it on.
+		const check = t("agents.chat.runtimeRepair.checkCauseNamed", {
+			account: "Work",
+			check: t("agents.parkedCheck.switch.ownEntries"),
+		});
+		expect(
+			screen.getByText(
+				`${check} ${t("agents.chat.runtimeRepair.restoresOn", { account: "Home" })}`,
+			),
+		).toBeTruthy();
+		// The change's sentence keeps the strip's width: the smallest box that
+		// holds the words and the controls doesn't hold it.
+		const resume = screen.getByRole("button", {
+			name: t("agents.chat.resumeSession"),
+		});
+		let row = screen.getByText(check, { exact: false });
+		while (!row.contains(resume)) row = row.parentElement!;
+		expect(
+			row.contains(screen.getByText(t("agents.chat.runtimeRepair.account"))),
+		).toBe(false);
+		expect(
+			screen.queryByText(t("agents.chat.runtimeRepair.signInCause"), {
+				exact: false,
+			}),
+		).toBeNull();
+	});
+
+	it("keeps the check's words once a Resume failed on the same check (#2662)", () => {
+		render(
+			<ChatComposer
+				session={session("codex")}
+				disabled={false}
+				runtimeRepair={repairView({
+					change: "restart",
+					check: "credential_overlay_unwritable",
+					resumeFailed: true,
+				})}
+			/>,
+		);
+		// Not a switch: the fix ends in resuming it.
+		const check = t("agents.chat.runtimeRepair.checkCause", {
+			check: t("agents.parkedCheck.resume.unwritable"),
+		});
+		expect(
+			screen.getByText(
+				`${check} ${t("agents.chat.runtimeRepair.resumeFailed")}`,
+			),
+		).toBeTruthy();
+	});
+
+	it("says to try again for a change it can't name, which may be a switch whose Resume goes back (#2662)", () => {
+		render(
+			<ChatComposer
+				session={session("codex")}
+				disabled={false}
+				runtimeRepair={repairView({
+					change: null,
+					check: "credential_overlay_unwritable",
+					account: "Work",
+				})}
+			/>,
+		);
+		const check = t("agents.chat.runtimeRepair.checkCauseNamed", {
+			account: "Work",
+			check: t("agents.accountCheck.unwritable"),
+		});
+		expect(screen.getByText(check, { exact: false })).toBeTruthy();
 	});
 
 	it("offers signing in again or another account, not Resume, when the session's own sign-in failed", () => {

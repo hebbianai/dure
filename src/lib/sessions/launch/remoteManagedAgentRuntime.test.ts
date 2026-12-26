@@ -454,6 +454,40 @@ describe("remote managed create commit", () => {
 		);
 	});
 
+	it("starts a fork from its source conversation, and a later start from the fork's own", async () => {
+		const fork = remoteAgent({
+			conversationId: undefined,
+			pendingCmd: "codex -C . fork source-conversation",
+			forkedFromConversationId: "source-conversation",
+			skipPermissions: false,
+		});
+		useStore.setState({ agents: [fork] });
+
+		await ensureRemoteManagedAgentRuntime(fork, { columns: 100, rows: 40 });
+
+		expect(mocks.create.mock.calls[0]?.[0]).toMatchObject({
+			forkSourceConversationId: "source-conversation",
+		});
+		expect(mocks.create.mock.calls[0]?.[0]).not.toHaveProperty("conversationId");
+		expect(useStore.getState().agents[0].pendingCmd).toBeUndefined();
+
+		// A later start of the same Agent has its own conversation to go on with.
+		mocks.create.mockClear();
+		const later = {
+			...fork,
+			pendingCmd: undefined,
+			conversationId: "conversation-of-the-fork",
+		};
+		useStore.setState({ agents: [later] });
+		await ensureRemoteManagedAgentRuntime(later, { columns: 100, rows: 40 });
+		expect(mocks.create.mock.calls[0]?.[0]).toMatchObject({
+			conversationId: "conversation-of-the-fork",
+		});
+		expect(mocks.create.mock.calls[0]?.[0]).not.toHaveProperty(
+			"forkSourceConversationId",
+		);
+	});
+
 	it("passes the first prompt through the remote managed launch receipt", async () => {
 		const agent = useStore.getState().agents[0];
 		mocks.create.mockResolvedValueOnce({
@@ -800,6 +834,57 @@ describe("remote managed create commit", () => {
 			credentialId: account.id,
 			credentialProfileDirectory: ".dure/accounts/codex-work",
 		});
+	});
+
+	it("starts on the folder of a login that goes by its folder's name, keeping its reference (#3930)", async () => {
+		const account = {
+			id: "credential-work",
+			name: "work",
+			provider: "codex" as const,
+			dir: "/local/accounts/codex-work",
+		};
+		mocks.agentAccount.mockReturnValue(account);
+		const agent = remoteAgent({ credentialId: "codex-work" });
+		useStore.setState({ agents: [agent], accounts: [account] });
+
+		await ensureRemoteManagedAgentRuntime(agent, { columns: 100, rows: 40 });
+
+		expect(mocks.create).toHaveBeenCalledWith(
+			expect.objectContaining({
+				credentialId: "codex-work",
+				credentialProfileDirectory: ".dure/accounts/codex-work",
+			}),
+		);
+	});
+
+	it("never takes this computer's folder for a login the Host's backend registered under that name (#3930)", async () => {
+		const agent = remoteAgent({
+			credentialId: "codex-work",
+			runtimeBinding: {
+				...remoteAgent().runtimeBinding,
+				credentialId: "codex-work",
+				backendProfileId: "remote-1",
+			} as Agent["runtimeBinding"],
+		});
+		useStore.setState({
+			agents: [agent],
+			accounts: [
+				{
+					id: "credential-work",
+					name: "work",
+					provider: "codex",
+					dir: "/local/accounts/codex-work",
+				},
+			],
+		});
+
+		await expect(
+			ensureRemoteManagedAgentRuntime(agent, { columns: 100, rows: 40 }),
+		).rejects.toThrow(
+			"remote managed credential reference is missing its exact profile directory",
+		);
+		expect(mocks.preflight).not.toHaveBeenCalled();
+		expect(mocks.create).not.toHaveBeenCalled();
 	});
 
 	it("reuses the binding profile when the local account registry entry is gone", async () => {

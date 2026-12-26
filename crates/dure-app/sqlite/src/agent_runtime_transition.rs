@@ -255,6 +255,7 @@ pub(crate) async fn advance_on(
         workspace_move::commit(connection, &next).await?;
         update_selection(connection, &current.intent.source, &target).await?;
         crate::agent_runtime_dispatch::rebind_committed_transition_on(connection, &next).await?;
+        crate::agent_runtime_at_rest::settle_committed_on(connection, &next).await?;
     }
     if next.state == AgentRuntimeTransitionStateV1::SourceRetained {
         // The selection stays, so no `update_selection` settles the input the
@@ -401,6 +402,7 @@ async fn require_current_runtime_generation_authority_on(
 pub(crate) async fn supersede(
     pool: &SqlitePool,
     request: &AgentRuntimeTransitionSupersedeRequestV1,
+    ends_at_rest: Option<&dure_app::AgentRuntimeAtRestEndV1>,
 ) -> Result<AgentRuntimeTransitionEffectAuthorizationV1, DomainStoreErrorV1> {
     request.validate()?;
     let mut connection = pool
@@ -420,13 +422,28 @@ pub(crate) async fn supersede(
             return replay_supersede(&mut connection, &current, request).await;
         }
         let (superseded, successor) = supersede_agent_runtime_transition_v1(&current, request)?;
+        // A person's newer change ends the change their Agent keeps now, not
+        // the one the transition it replaces named (#3902).
+        let successor = match ends_at_rest {
+            Some(end) => successor.ending_at_rest(Some(end)),
+            None => successor,
+        };
         let selected = selection_on(&mut connection, &current.intent.source.agent_id).await?;
         if selected.as_ref() != Some(&current.intent.source) {
             return Err(identity_conflict(
                 "agent runtime selection",
                 current.intent.source.agent_id.as_str(),
-                "the stopped source selection changed before supersede",
+                "the source selection changed before supersede",
             ));
+        }
+        if current.state == AgentRuntimeTransitionStateV1::Admitted {
+            require_agent_provider(&mut connection, &current.intent.source).await?;
+            require_current_runtime_authority_on(
+                &mut connection,
+                &current.intent.source.agent_id,
+                &current.intent.source_authority,
+            )
+            .await?;
         }
         if transition_on(&mut connection, &successor.intent.operation_id)
             .await?

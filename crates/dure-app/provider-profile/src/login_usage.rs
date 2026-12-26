@@ -354,7 +354,7 @@ fn text(value: Option<&Value>) -> Option<String> {
 
 /// A provider's name for a model a client can show ("Fable 5.1"): a letter
 /// or digit, then letters, digits, spaces, dots, underscores or hyphens.
-fn shown_model_name(name: &str) -> bool {
+pub fn shown_model_name(name: &str) -> bool {
     let mut characters = name.chars();
     characters.next().is_some_and(char::is_alphanumeric)
         && name.chars().count() <= MAX_PROVIDER_NAME_CHARS

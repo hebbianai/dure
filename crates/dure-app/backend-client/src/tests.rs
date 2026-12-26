@@ -12,6 +12,7 @@ use tokio::io::BufReader;
 use tokio::net::UnixStream;
 use tokio::time::{Duration, Instant};
 
+use crate::pinned_keys::PinnedKey;
 use crate::test_support::*;
 use crate::*;
 #[test]
@@ -67,6 +68,55 @@ fn backend_capability_contract_accepts_current_identity_and_bounded_growth() {
         };
         assert!(validate_wire_backend(&backend, &selected, &[]).is_err());
     }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[tokio::test]
+async fn an_isolated_request_requires_a_verified_backend_before_the_first_byte() {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    let root = tempfile::tempdir_in("/tmp").unwrap();
+    let socket = root.path().join("backend.sock");
+    write_catalog(root.path(), local_profile(&socket));
+    let config = RuntimeConfig::default();
+    let selected = selected_profile(root.path(), &config, Some("local")).unwrap();
+    let listener = tokio::net::UnixListener::bind(socket).unwrap();
+    let selected = &selected;
+    let exchange = |program: peer::BackendProgram| async move {
+        exchange_alone(
+            &program,
+            selected,
+            b"\n",
+            Instant::now() + Duration::from_secs(2),
+        )
+        .await
+    };
+    let receive = move |listener: tokio::net::UnixListener| {
+        tokio::spawn(async move {
+            let (mut peer, _) = listener.accept().await.unwrap();
+            let mut byte = [0];
+            let count = peer.read(&mut byte).await.unwrap();
+            if count > 0 {
+                peer.write_all(b"\n").await.unwrap();
+            }
+            (listener, count)
+        })
+    };
+    #[cfg(target_os = "linux")]
+    let program =
+        peer::BackendProgram::installed(root.path().join("backend-profiles.json")).unwrap();
+    #[cfg(target_os = "macos")]
+    let program = peer::BackendProgram::Release;
+    let read = receive(listener);
+    let result = exchange(program).await;
+    let (listener, count) = read.await.unwrap();
+    assert_eq!(count, 0);
+    assert_eq!(result.unwrap_err().code, "backend_transport_peer_untrusted");
+
+    let read = receive(listener);
+    let result = exchange(peer::BackendProgram::this_build().unwrap()).await;
+    let (_, count) = read.await.unwrap();
+    assert_eq!(count, 1);
+    assert!(result.is_ok());
 }
 
 #[tokio::test]
@@ -377,6 +427,91 @@ fn exact_route_stays_valid_when_only_timeout_policy_changes() {
     )
     .unwrap();
     assert_eq!(route_authority::authority_for(&selected), captured);
+}
+
+#[test]
+fn folded_ssh_uses_its_own_material_route_and_host_until_withdrawal() {
+    let temporary = tempfile::tempdir().unwrap();
+    let root = temporary.path();
+    let paths = write_ssh_reference_fixture(root);
+    let mut profile = remote_profile("remote-a", true);
+    let mut ssh: Value =
+        serde_json::from_str(include_str!("../testdata/profile-ssh.json")).unwrap();
+    ssh["knownHostsFile"] = json!(paths["__KNOWN_HOSTS_B__"]);
+    ssh["identityFile"] = json!(paths["__IDENTITY_B__"]);
+    profile["ssh"] = ssh;
+    write_catalog_profiles(
+        root,
+        vec![profile.clone(), remote_profile("remote-b", false)],
+    );
+    let select = || selected_profile(root, &RuntimeConfig::default(), Some("remote-a"));
+    let selected = select().unwrap();
+    let references = selected.ssh_references.unwrap();
+    assert_eq!(references.known_hosts_file.path, paths["__KNOWN_HOSTS_B__"]);
+    assert_eq!(
+        references.identity_file.unwrap().path,
+        paths["__IDENTITY_B__"]
+    );
+    assert_eq!(references.ssh_config_alias.as_deref(), Some("build-box"));
+    assert_eq!(selected.app_host_id.as_deref(), Some("ssh-build"));
+    let catalog = read_catalog(root).unwrap();
+    let (links, _) = host_links::profile_links(root, &catalog.profiles);
+    assert_eq!(
+        links[0]
+            .automatic_repin_of("generation-remote-a")
+            .unwrap()
+            .to_release,
+        "0.3.34"
+    );
+    assert!(links[0].automatic_repin_of("later").is_none());
+    assert!(selected_profile(root, &RuntimeConfig::default(), Some("remote-b")).is_ok());
+
+    // Omitted fields stay absent even when the old files are unreadable.
+    write_owner_file(&root.join(ssh_route::ROUTES_FILE), b"invalid", false);
+    write_owner_file(&root.join(host_links::HOST_LINKS_FILE), b"invalid", false);
+    profile["auth"] = json!({"kind": "ssh_agent"});
+    profile["ssh"] = json!({"knownHostsFile": paths["__KNOWN_HOSTS_B__"]});
+    replace_catalog(root, profile);
+    let agent = select().unwrap();
+    assert_eq!(agent.app_host_id, None);
+    let references = agent.ssh_references.unwrap();
+    assert_eq!(references.ssh_config_alias, None);
+    assert_eq!(references.identity_file, None);
+    std::fs::write(&paths["__KNOWN_HOSTS_B__"], b"# withdrawn\n").unwrap();
+    assert_eq!(
+        select().unwrap_err().code,
+        "backend_transport_host_key_not_pinned"
+    );
+}
+
+#[test]
+fn folded_ssh_refuses_incomplete_or_invalid_records_before_selection() {
+    let temporary = tempfile::tempdir().unwrap();
+    let root = temporary.path();
+    let mut profile = remote_profile("remote-a", true);
+    let ssh = json!({"knownHostsFile": root.join("pins"), "identityFile": root.join("key"), "hostId": "ssh-a"});
+    for invalid in [
+        Value::Null,
+        json!({"knownHostsFile": root.join("pins")}),
+        json!({"knownHostsFile": "relative", "identityFile": root.join("key")}),
+        json!({"sshConfigAlias": "-bad", "knownHostsFile": root.join("pins"), "identityFile": root.join("key")}),
+    ] {
+        profile["ssh"] = invalid;
+        replace_catalog(root, profile.clone());
+        assert_eq!(
+            read_catalog(root).unwrap_err().code,
+            "backend_transport_profile_invalid"
+        );
+    }
+    profile["ssh"] = ssh.clone();
+    let mut other = remote_profile("remote-b", false);
+    other["ssh"] = ssh.clone();
+    replace_catalog_profiles(root, vec![profile, other]);
+    assert!(read_catalog(root).is_err());
+    let mut local = local_profile(&root.join("backend.sock"));
+    local["ssh"] = ssh;
+    replace_catalog(root, local);
+    assert!(read_catalog(root).is_err());
 }
 
 /// A route names the app SSH Host its profile is linked to, so the app can
@@ -859,6 +994,7 @@ async fn ssh_child_failure_is_typed_as_auth_or_transport_failure() {
     write_owner_file(&known_hosts, b"fixture-host key\n", false);
     let selected = SelectedProfile {
         profile: BackendProfile {
+            ssh: None,
             id: "remote".into(),
             default: true,
             transport: ProfileTransport::Ssh {
@@ -940,6 +1076,62 @@ async fn ended_ssh(endpoint: ProfileEndpoint, status: &str) -> DureBackendTransp
     let error = connection.exchange(b"{}\n", deadline).await.unwrap_err();
     connection.close().await;
     error
+}
+
+/// `script` run over an `ssh` that runs its command here: what it printed, and
+/// the host keys that `ssh` was given.
+async fn ran_script(script: &str) -> (Result<String, String>, String) {
+    let temporary = tempfile::Builder::new()
+        .prefix("dure-ssh-script-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let root = temporary.path();
+    std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let (fake_ssh, pinned) = (root.join("ssh-here"), root.join("pinned"));
+    let run_here = format!(
+        r#"#!/bin/sh
+for each; do
+  case "$each" in UserKnownHostsFile=*) cat "${{each#*=}}" > '{}';; esac
+done
+[ "$each" = 'exec sh -s' ] || exit 9
+exec sh -c "$each"
+"#,
+        pinned.display()
+    );
+    write_owner_file(&fake_ssh, run_here.as_bytes(), true);
+    let known_hosts = root.join("known-hosts");
+    write_owner_file(&known_hosts, b"fixture-host key\n", false);
+    let mut selected = ssh_selected(ProfileEndpoint::UnixSocket {
+        path: "/srv/dure/backend/control-plane.sock".into(),
+    });
+    selected.ssh_references.as_mut().unwrap().known_hosts_file =
+        ssh_references::material_identity_with_hook(known_hosts, || {}).unwrap();
+    let config = RuntimeConfig {
+        ssh_command: fake_ssh,
+        ..RuntimeConfig::default()
+    };
+    let key = PinnedKey {
+        key_type: "ssh-ed25519".into(),
+        blob: "cGlubmVk".into(),
+    };
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let ran = run_script_pinned_to(&selected, &config, deadline, &key, script).await;
+    let pinned = std::fs::read_to_string(pinned).unwrap_or_default();
+    (ran.map_err(|error| error.code), pinned)
+}
+
+#[tokio::test]
+async fn a_script_runs_on_the_machine_with_the_pinned_key_alone() {
+    let (printed, pinned) = ran_script("read -r line <<'END'\nsaid\nEND\necho \"$line\"\n").await;
+    assert_eq!(printed.unwrap(), "said\n");
+    assert!(pinned.contains("ssh-ed25519 cGlubmVk"), "{pinned}");
+    assert!(!pinned.contains("fixture-host key"), "{pinned}");
+    for (script, code) in [
+        ("echo said; exit 1\n", "backend_transport_ssh_failed"),
+        ("exec sleep 30\n", "backend_transport_timeout"),
+    ] {
+        assert_eq!(ran_script(script).await.0.unwrap_err(), code);
+    }
 }
 
 async fn ended_ssh_code(endpoint: ProfileEndpoint, status: &str) -> String {
@@ -1283,4 +1475,25 @@ async fn bounded_line_rejects_eof_without_a_frame() {
     let mut reader = BufReader::new(&b"{}"[..]);
     let error = read_bounded_line(&mut reader).await.unwrap_err();
     assert_eq!(error.code, "backend_transport_eof");
+}
+
+#[test]
+fn a_single_request_has_the_same_envelope_without_persistence_and_never_grows_past_the_bound() {
+    let selected = ssh_selected(ProfileEndpoint::Tcp {
+        host: "127.0.0.1".into(),
+        port: 4681,
+    });
+    let operation = SERVED_ALONE[0];
+    let body = json!({"schemaVersion":1,"preview":{"agentId":"worker","conversation":"dm"}});
+    let request = serialize_request_alone(&selected, "one", operation, &body, &[]).unwrap();
+    assert!(request.0.ends_with(b"\n"));
+    let mut regular: Value = serde_json::from_slice(
+        &serialize_request(&selected, "one", operation, &body, &[], None).unwrap(),
+    )
+    .unwrap();
+    regular.as_object_mut().unwrap().remove("connection");
+    assert!(serde_json::from_slice::<Value>(&request.0).unwrap() == regular);
+    assert!(regular["body"] == body);
+    let large = json!({"value":"x".repeat(MAX_REQUEST_BYTES)});
+    assert!(serialize_request_alone(&selected, "two", operation, &large, &[]).is_err());
 }

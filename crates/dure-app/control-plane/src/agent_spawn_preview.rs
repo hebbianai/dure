@@ -1,9 +1,14 @@
+mod account;
+#[cfg(test)]
+pub(crate) use account::alternative;
+pub(crate) use account::candidate;
+
 use super::*;
 use crate::agent_spawn_parent_claim::{self, AgentSpawnParentClaimV1, ParentFields};
 use crate::agent_spawn_worktree::{AgentSpawnPreviewWorktree, normalize_agent_spawn_worktree};
 use dure_app::AgentSpawnJournalStore;
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct AgentSpawnPreviewBody {
     schema_version: u16,
@@ -17,6 +22,7 @@ struct AgentSpawnPreviewBody {
     provider_id: ProviderIdV1,
     #[serde(default = "default_agent_execution_profile")]
     execution_profile: AgentExecutionProfileV1,
+    account_choice: Option<account::Choice>,
     agent_name: String,
     worktree: AgentSpawnPreviewWorktree,
     #[serde(default)]
@@ -109,6 +115,19 @@ pub(crate) async fn preview_agent_spawn_at(
         claim.validate()?;
     }
     let cloud = matches!(incoming.worktree, AgentSpawnPreviewWorktree::Cloud { .. });
+    if incoming.account_choice.is_some()
+        && (resolved.is_none()
+            || !matches!(
+                incoming.execution_profile,
+                AgentExecutionProfileV1::ProviderDefault
+                    | AgentExecutionProfileV1::CredentialReference {
+                        credential_generation: Some(_),
+                        ..
+                    }
+            ))
+    {
+        return Err("agent_spawn_request_invalid".into());
+    }
     if let AgentSpawnPreviewWorktree::Cloud { environment_id } = &incoming.worktree {
         if incoming.provider_conversation_ref.as_option().is_some()
             || incoming.setup_command.is_some()
@@ -214,7 +233,7 @@ pub(crate) async fn preview_agent_spawn_at(
             parent_agent: incoming.parent_agent,
         },
     };
-    let request = AgentSpawnPreviewIntentV1 {
+    let mut request = AgentSpawnPreviewIntentV1 {
         schema_version: incoming.schema_version,
         idempotency_key: incoming.idempotency_key,
         project_id: ProjectIdV1::new(project.projection().id.clone())
@@ -250,12 +269,16 @@ pub(crate) async fn preview_agent_spawn_at(
             .await
             .map_err(|e| e.code)?;
         if request.provider_id.as_str() == "claude" {
-            crate::claude_structured_runtime::cloud::checkout(
-                project.root(),
-                credential.as_ref().map(|profile| profile.directory()),
-            )
-            .await
-            .map_err(|error| error.code)?;
+            use crate::claude_structured_runtime::cloud;
+            if !state.folder_questions.asks(state, &request).await {
+                let directory = credential.as_ref().map(|profile| profile.directory());
+                cloud::trusted(project.root(), directory)
+                    .await
+                    .map_err(|error| error.code)?;
+            }
+            cloud::checkout(project.root())
+                .await
+                .map_err(|error| error.code)?;
         }
     }
     if !cloud
@@ -270,6 +293,19 @@ pub(crate) async fn preview_agent_spawn_at(
     if !cloud && existing.is_none() {
         refuse_unusable_account(state, &request).await?;
     }
+    let account_notice = match incoming.account_choice {
+        Some(choice) => {
+            account::choose(
+                state,
+                &mut request,
+                choice,
+                existing.as_ref(),
+                project.root(),
+            )
+            .await
+        }
+        None => None,
+    };
     let recorded_at_ms = now_ms().map_err(|_| "agent_spawn_clock_unavailable".to_string())?;
     let receipt = if let Some((_, nonce, _)) = resolved {
         agent_spawn_api::preview_for_start(
@@ -305,7 +341,22 @@ pub(crate) async fn preview_agent_spawn_at(
         )
         .await?
     };
+    // A replay cannot change how the original account was chosen.
+    if !cloud
+        && incoming.account_choice == Some(account::Choice::AppSelected)
+        && existing.is_none()
+        && receipt.created_at_ms == recorded_at_ms
+        && !receipt.plan.request.resumes_on_chosen_account()
+    {
+        state.limit_moves.remember(
+            &receipt.plan.agent_id,
+            &receipt.plan.request.execution_profile,
+        );
+    }
     let mut response = json!({ "schemaVersion": 1, "receipt": receipt });
+    if let Some(notice) = account_notice {
+        response["accountNotice"] = json!(notice);
+    }
     if let Some(project) = presentation_project {
         response["presentationProject"] = project;
     }
@@ -345,6 +396,7 @@ async fn refuse_unusable_account(
             LOGIN_PROBE,
         )
         .await
+        .map(|_| ())
         .map_err(|error| match error.detail {
             Some(detail) => format!("{}: {detail}", error.code),
             None => error.code,

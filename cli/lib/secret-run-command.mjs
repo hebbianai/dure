@@ -4,8 +4,8 @@
 //
 // The first run asks and ends: nothing waits for the person. Once the person
 // gave it, the same command in the same folder runs with it, and what it
-// prints comes back without it. "Once" ends when the command succeeds, when
-// the person takes it back, or an hour after the give.
+// prints comes back without it. The backend advertises when it spends
+// the approval at release instead of waiting for a success receipt.
 
 import { constants } from "node:os";
 import { requestPastAdmission } from "./backend-admission.mjs";
@@ -18,6 +18,9 @@ import { secretFilter } from "./secret-filter.mjs";
 
 const OPERATION = "team.personal_secret";
 const CAPABILITY = "team.personal_secret.v1";
+const SEND_FIRST = "agent_secret.send_first.v1";
+const SEND_FIRST_UNTIL = "agent_secret.send_first_until.v1";
+const RELEASE_ONCE = "agent_secret.release_once.v1";
 /** The exit of a run that asked, or waits for the person: run it again. */
 export const ASKED_EXIT = 75;
 const BACKEND_DEADLINE_MS = 10_000;
@@ -28,13 +31,18 @@ export const SECRET_HELP = `dure secret run NAME=LABEL [--] <command> [arguments
 Runs a command with a password, key or code the person gives it, in the
 environment variable NAME. Only the command gets it.
 
-  The first run asks: the person sees LABEL, the command and the folder in
+  If the person already sent a value, use its exact LABEL. The agent can
+  choose the command. Otherwise the first run asks for a value.
+  The person sees LABEL, the command and the folder in
   Dure's Work screen on this computer, and the run ends at once. Run the
   same command in the same folder again when their answer comes.
 
-  The value is used once: it goes when the command succeeds, when the
-  person takes it back, an hour after they gave it, or when Dure's backend
-  stops. A command that fails may run again with it within that hour.
+  Answers are for one release. When the person sends first, they can
+  choose Once or allow repeated use in any command until a chosen time.
+  Running again can execute the command again. Check its result first.
+  The default time limit is one hour. A take-back, removal of the agent
+  or a backend restart ends it sooner. Older backends allow retries
+  until success.
 
   What the command prints comes back with the value as [NAME]. Only the
   value as it is: encoded, or printed in pieces, it passes.
@@ -44,7 +52,9 @@ environment variable NAME. Only the command gets it.
   or PGPASSWORD, or a script that reads it. Never write the value, or
   "$NAME", in its arguments: your own shell expands "$NAME" first.
 
-Only an agent in a terminal pane runs it, from its own shell.`;
+Run it from the agent's own shell: its terminal pane, or the shell a Chat
+agent runs its commands in (macOS and Linux). A process that has left the
+agent's process tree can't use it.`;
 
 /** What a refusal of the card's question means, by the host's reason. */
 const NOT_ASKED = {
@@ -61,9 +71,10 @@ const NOT_ASKED = {
 
 /** What the backend refusing the run means, by its reason. */
 const REFUSED = {
-  not_the_agent: "Only the agent's own shell, or a command it starts, runs dure secret run as that agent.",
-  not_in_a_terminal: "dure secret run works for an agent in a terminal pane only, for now.",
-  started_before: "This agent's terminal must be restarted to use held passwords.",
+  settled: "This approval is no longer available. Running this again asks the person, so do that only if you still need it.",
+  dure_cli_too_old_update_dure: "This dure command is too old for timed sends. Update Dure on this computer, then run it again.",
+  not_the_agent: "Only the agent's own shell or a process still in its tree can run this command. A detached process that left the tree cannot use it.",
+  started_before: "Dure couldn't confirm this agent's session. Restart the agent (Resume in Dure, or restart its terminal), then try again.",
   not_an_agent: "This process runs as no agent of this host's Dure backend.",
   processes_unreadable: "Dure could not read this computer's processes to tell whose shell this is: try again.",
 };
@@ -91,6 +102,7 @@ function named(word) {
 
 export async function runSecretCommand(args, {
   environment = process.env,
+  platform = process.platform,
   loadBackend = recordedLocalBackend,
   requestBackend: requestOnce = performBackendProfileRequest,
   run = runWith,
@@ -118,7 +130,7 @@ export async function runSecretCommand(args, {
   }
   const agent = callerClaim(environment);
   if (!agent) {
-    stderr("dure secret run asks the person for an agent: run it from an agent's pane.\n");
+    stderr("dure secret run asks the person for an agent: run it from an agent's pane or the shell a Chat agent runs its commands in (macOS and Linux).\n");
     return 1;
   }
   const backend = await loadBackend();
@@ -126,24 +138,43 @@ export async function runSecretCommand(args, {
     stderr("This host's Dure backend can't hold a secret: update Dure on this host. Nothing was asked.\n");
     return 1;
   }
+  const once = backend.profile.expected.capabilities.includes(RELEASE_ONCE);
+  const requiredCapabilities = once ? [CAPABILITY, RELEASE_ONCE] : [CAPABILITY];
+  if (once && backend.profile.expected.capabilities.includes(SEND_FIRST)) {
+    requiredCapabilities.push(SEND_FIRST);
+    if (backend.profile.expected.capabilities.includes(SEND_FIRST_UNTIL)) requiredCapabilities.push(SEND_FIRST_UNTIL);
+  }
   const request = (body) => requestPastAdmission(() => requestOnce(backend.profile, {
-    operation: OPERATION, body: { schemaVersion: 1, ...body }, requiredCapabilities: [CAPABILITY],
-  }, { ...backend.transportOptions, deadlineMs: BACKEND_DEADLINE_MS }), { pause });
+    operation: OPERATION, body: { schemaVersion: 1, ...body }, requiredCapabilities,
+  }, {
+    ...backend.transportOptions,
+    deadlineMs: BACKEND_DEADLINE_MS,
+    clearResponse: body.run !== undefined,
+  }), { pause });
   const { name, label } = asked;
   const line = commandLine(command);
   let answer;
   try {
     answer = (await request({ run: { agent, name, label, command: line, folder: cwd } })).result;
   } catch (error) {
-    stderr(`${refusedWords(error)}\n`);
+    stderr(`${refusedWords(error, platform)}\n`);
     return 1;
   }
   if (typeof answer?.value === "string") {
     const value = Buffer.from(answer.value);
     answer.value = "";
-    const exit = await run(command, { cwd, environment, name, value, stdout, stderr });
-    value.fill(0);
-    if (exit === 0) {
+    let exit;
+    try {
+      exit = await run(command, { cwd, environment, name, value, stdout, stderr });
+    } finally {
+      value.fill(0);
+    }
+    const until = answer.card?.untilMs;
+    if (requiredCapabilities.includes(SEND_FIRST_UNTIL) && Number.isSafeInteger(until) && until > 0 && until <= 8.64e15) {
+      stderr(`dure secret run: The person allowed repeated use of ${name} until ${new Date(until).toISOString()}, and it can end sooner.\n`);
+    } else if (once) {
+      stderr(`dure secret run: ${name} was released once. Run again to ask for a new approval.\n`);
+    } else if (exit === 0) {
       try {
         await request({ used: { agent, ...answer.card } });
         stderr(`dure secret run: ${name} was used once and is gone.\n`);
@@ -181,12 +212,17 @@ function notAskedWords(receipt) {
   return NOT_ASKED[why] ?? `Dure did not ask the person (${why ?? receipt?.notKept ?? "unknown"}).`;
 }
 
-/** What the backend refusing means, in one sentence. */
-function refusedWords(error) {
+/** What the backend refusing means on this computer. */
+function refusedWords(error, platform) {
   const code = backendRefusalCode(error);
   const reason = error?.details?.reasonCode;
   if (code === "backend_operation_unsupported") {
     return "This host's Dure backend can't hold a secret: update Dure on this host. Nothing was asked.";
+  }
+  if (code === "team_refused" && reason === "not_in_a_terminal") {
+    return platform === "win32"
+      ? "On Windows, only an agent in a terminal pane can run it, for now."
+      : "This computer's Dure is older than this command. Update it to use the command from a Chat agent.";
   }
   if (code === "team_refused" && REFUSED[reason]) return REFUSED[reason];
   return `Dure's backend did not answer the run (${reason ?? code ?? error?.code ?? "unknown"}). Nothing was asked.`;

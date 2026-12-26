@@ -1,14 +1,13 @@
+import { Clock3 } from "lucide-react";
 import { type ReactNode, useEffect, useMemo, useState } from "react";
-import { AgentCredentialSwitcher } from "@/components/agents/AgentCredentialSwitcher";
+import { WorkAccount } from "@/components/work/WorkAccount";
 import { AgentRenameDialog } from "@/components/agents/AgentRenameDialog";
 import {
 	CHECK_FOR_UPDATES_VALUE,
 	ModelRuntimeFooter,
 } from "@/components/agents/ModelRuntimeFooter";
-import { useAgentAccountSwitch } from "@/components/agents/useAgentAccountSwitch";
 import { useAgentRelations } from "@/components/agents/useAgentRelations";
 import {
-	useAgentAccountName,
 	useAgentRowTitles,
 } from "@/components/agents/useAgentRowFacts";
 import { useAgentTitle } from "@/components/agents/useAgentTitle";
@@ -27,18 +26,19 @@ import {
 	useWorkSideStop,
 } from "@/components/work/useWorkSideAbout";
 import {
-	agentManagerBackendProfileId,
 	AmbiguousAgentRuntimeTargetError,
 } from "@/lib/agents/agentBackendProfile";
-import { agentCredentialPort } from "@/lib/agents/agentCredentialPort";
 import { openAgentUpdate } from "@/lib/agents/agentUpdateRun";
 import { revealAgent } from "@/lib/agents/nextUpNavigation";
 import { t } from "@/lib/i18n";
-import { isHmuxPaneBinding } from "@/lib/terminal/terminalBinding";
 import type {
 	AboutComputerChoice,
 	AboutLaunchField,
 } from "@/lib/work/workSideAbout";
+import {
+	sessionStartFailureReason,
+	terminalRecoveryFailure,
+} from "@/lib/terminal/terminalRecoveryFailure";
 import { isMainWindow } from "@/lib/workspace/window/windows";
 import { type Agent, PROVIDERS } from "@/types";
 
@@ -209,9 +209,9 @@ export function WorkSideAbout({ agent }: { agent: Agent }) {
 			setStoppedLocally(false);
 		} catch (error) {
 			setActionError(
-				error instanceof Error && error.message.trim()
-					? error.message
-					: t("work.side.about.resumeFailed"),
+				// A refused native command throws its text, not an Error.
+				sessionStartFailureReason(terminalRecoveryFailure("resume", error).detail.trim()) ||
+					t("work.side.about.resumeFailed"),
 			);
 		} finally {
 			setResuming(false);
@@ -267,8 +267,14 @@ export function WorkSideAbout({ agent }: { agent: Agent }) {
 						</Fact>
 					)}
 					<Fact label={t("work.side.about.account")}>
-						<Account agent={agent} />
+						<WorkAccount agent={agent} />
 					</Fact>
+					{launch.kept && (
+						<KeptChange
+							failure={launch.kept.error}
+							onCancel={launch.onCancelKept}
+						/>
+					)}
 					<div aria-hidden="true" className="my-2.5 h-px bg-glass-hairline" />
 					<Fact label={t("work.side.about.runsOn")}>{runsOn}</Fact>
 					{agent.branch && (
@@ -424,7 +430,12 @@ function LaunchFactValue({
 		<SelectField
 			variant="value"
 			aria-label={label}
-			title={`${label}: ${field.display}`}
+			title={
+				field.kept
+					? t("agents.runtime.settingsPending")
+					: `${label}: ${field.display}`
+			}
+			className={field.kept ? "text-status-warn" : undefined}
 			value={field.checkedValue ?? ""}
 			display={field.display}
 			disabled={field.busy}
@@ -465,6 +476,50 @@ function LaunchFactValue({
 	);
 }
 
+/** The change kept for a working agent, under the rows it changes: when it
+ * applies, or that it could not be, and the one Cancel for all of it. The
+ * words are the pane's for the same change. */
+function KeptChange({
+	failure,
+	onCancel,
+}: {
+	failure?: string;
+	onCancel: () => void;
+}) {
+	return (
+		<div
+			data-slot="work-side-about-kept"
+			className="flex min-h-8 flex-wrap items-center justify-end gap-x-2 py-1 text-right"
+		>
+			{failure ? (
+				<ErrorText title={failure}>
+					{t("agents.runtime.pendingSettingsFailed")}
+				</ErrorText>
+			) : (
+				<p
+					role="status"
+					className="m-0 flex items-center gap-1 text-xs text-muted-foreground"
+				>
+					<Clock3
+						aria-hidden="true"
+						className="size-3 shrink-0 text-status-warn"
+					/>
+					{t("agents.runtime.settingsPending")}
+				</p>
+			)}
+			<Button
+				type="button"
+				variant="outline"
+				size="xs"
+				aria-label={t("agents.runtime.cancelPendingSettings")}
+				onClick={onCancel}
+			>
+				{t("common.cancel")}
+			</Button>
+		</div>
+	);
+}
+
 /** One fact: its name, and what it is at the row's end. A long one, such as
  * a branch, wraps whole and is never cut. */
 function Fact({ label, children }: { label: string; children: ReactNode }) {
@@ -486,52 +541,4 @@ function useWorksFor(agentId: string): string | undefined {
 		[manager],
 	);
 	return useAgentRowTitles(keys)[0];
-}
-
-/** Only a host without a backend needs its pane's sign-in terminal. */
-function Account({ agent }: { agent: Agent }) {
-	const signsInOnItsHost =
-		isHmuxPaneBinding(agent.runtimeBinding) &&
-		agent.runtimeBinding.source === "ssh" &&
-		!agentManagerBackendProfileId(agent);
-	return signsInOnItsHost ? (
-		<AccountName agent={agent} />
-	) : (
-		<AccountSwitch agent={agent} />
-	);
-}
-
-function AccountName({ agent }: { agent: Agent }) {
-	return useAgentAccountName(agent) ?? t("common.default");
-}
-
-function AccountSwitch({ agent }: { agent: Agent }) {
-	const profile = agentManagerBackendProfileId(agent);
-	const [transitioning, setTransitioning] = useState(false);
-	const [menuOpen, setMenuOpen] = useState(false);
-	const port = useMemo(
-		() => ({
-			...agentCredentialPort(agent.id, profile),
-			menu: { open: menuOpen, onOpenChange: setMenuOpen },
-		}),
-		[agent.id, profile, menuOpen],
-	);
-	const account = useAgentAccountSwitch({
-		agent,
-		binding: isHmuxPaneBinding(agent.runtimeBinding)
-			? agent.runtimeBinding
-			: undefined,
-		port,
-		transitioning,
-		setTransitioning,
-	});
-	if (!account.switcher) return <AccountName agent={agent} />;
-	return (
-		<>
-			{account.confirmation ?? (
-				<AgentCredentialSwitcher {...account.switcher} variant="value" />
-			)}
-			{account.dialog}
-		</>
-	);
 }

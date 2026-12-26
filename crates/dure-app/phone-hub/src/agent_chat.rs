@@ -33,11 +33,11 @@ use dure_app::{
     AgentClientMessageIdV1, AgentCompactionTriggerV1, AgentConversationSummaryV1,
     AgentInputOriginV1, AgentInputReceiptV1, AgentInteractionBindingV1, AgentNoticeKindV1,
     AgentNoticeV1, AgentPendingAnswerReceiptV1, AgentPendingAnswerStateV1,
-    AgentPendingRequestKindV1, AgentPendingRequestV1, AgentSkippedHooksV1, AgentTimelineItemBodyV1,
-    AgentTimelineLifecycleStateV1, AgentTimelineMessageRoleV1, AgentTimelinePageV1,
-    AgentTimelineReadV1, AgentTimelineTextKindV1, AgentTimelineToolStateV1,
+    AgentPendingRequestKindV1, AgentPendingRequestV1, AgentQueuedTurnStateV1, AgentSkippedHooksV1,
+    AgentTimelineItemBodyV1, AgentTimelineLifecycleStateV1, AgentTimelineMessageRoleV1,
+    AgentTimelinePageV1, AgentTimelineReadV1, AgentTimelineTextKindV1, AgentTimelineToolStateV1,
     AgentTurnFailureCauseV1, AgentTurnFailureReasonV1, failed_turn_holds_only_its_message,
-    waiting_prompts,
+    waiting_prompts, without_cut_notice,
 };
 use dure_hub_protocol::agent_chat::{
     AgentChatAnswer, AgentChatDelivery, AgentChatItem, AgentChatItemNotice, AgentChatLatestFailure,
@@ -908,52 +908,69 @@ fn project(
         .has_more
         .then(|| page.rows.first().map(|row| sequence(row.cursor.sequence)))
         .flatten();
-    // The store's latest failure, by the row the phone shows it as. A phone
-    // offers to send the message again whenever it is given one, so it gets
-    // the message only while that would repeat nothing the agent did.
+    // Input the journal holds under two IDs crosses once. The phone has no
+    // line for a turn whose message Dure queued again (#3633), so that turn's
+    // failure stays here with its message: the phone shows the message among
+    // the queued ones, then in the turn that runs it. A copy that left the
+    // queue unsent shows nowhere else, and both cross again. Where the copy
+    // is Dure's notice of the cut with the message inside it, the notice's
+    // words are the agent's: the message crosses alone.
+    //
+    // A page of older rows may end before the row that says what became of a
+    // copy, so a row that only says it was queued proves nothing here: the
+    // queue, which every page carries, says what waits.
+    let once = dure_app::input_shown_once(
+        page.rows.iter().filter(|row| {
+            !matches!(
+                row.item.body,
+                AgentTimelineItemBodyV1::QueuedInput {
+                    state: AgentQueuedTurnStateV1::Queued
+                }
+            )
+        }),
+        page.queued_inputs
+            .inputs
+            .iter()
+            .map(|input| &input.client_message_id),
+    );
+    // The store's latest failure, by the row the phone shows it as: none
+    // while that row stays here. A phone offers to send the message again
+    // whenever it is given one, so it gets the message only while that would
+    // repeat nothing the agent did, and never while a copy of it waits in the
+    // queue, whatever failed: sent again, the agent would be given it twice.
     let latest_failure = page.latest_failure.as_ref().and_then(|failure| {
         page.rows
             .iter()
             .find(|row| row.item.item_id == failure.item_id)
-            .map(|row| AgentChatLatestFailure {
-                sequence: sequence(row.cursor.sequence),
-                user_input: failure.user_input.clone().filter(|_| {
-                    failed_turn_holds_only_its_message(
-                        &page.rows,
-                        &page.live_text,
-                        &failure.item_id,
-                    )
-                }),
+            .filter(|row| !once.queued_again.contains(&row.item.item_id))
+            .map(|row| {
+                let waits_again = row.item.client_message_id.as_ref().is_some_and(|message| {
+                    let again = dure_app::refused_steer_queue_id(message.as_str());
+                    page.queued_inputs
+                        .inputs
+                        .iter()
+                        .any(|input| input.client_message_id.as_str() == again)
+                });
+                let user_input = failure.user_input.as_deref().filter(|_| {
+                    !waits_again
+                        && failed_turn_holds_only_its_message(
+                            &page.rows,
+                            &page.live_text,
+                            &failure.item_id,
+                        )
+                });
+                AgentChatLatestFailure {
+                    sequence: sequence(row.cursor.sequence),
+                    user_input: user_input.map(|input| without_cut_notice(input).to_string()),
+                }
             })
     });
-    // A refused notice stays in the journal. Its queued fallback is
-    // the one visible input, including after that fallback was dispatched.
-    let requeued: BTreeSet<String> = page
-        .rows
-        .iter()
-        .filter(|row| matches!(row.item.body, AgentTimelineItemBodyV1::QueuedInput { .. }))
-        .filter_map(|row| row.item.client_message_id.as_ref())
-        .chain(
-            page.queued_inputs
-                .inputs
-                .iter()
-                .map(|input| &input.client_message_id),
-        )
-        .filter_map(|id| id.as_str().strip_suffix("-queued").map(str::to_string))
-        .collect();
     let mut items: Vec<AgentChatItem> = Vec::new();
     // A tool call's later rows report its later state; the phone shows one row
     // per call, where it started.
     let mut tools: HashMap<String, usize> = HashMap::new();
     for row in page.rows {
-        if matches!(&row.item.body, AgentTimelineItemBodyV1::Notice { notice, .. }
-            if matches!(notice.kind, AgentNoticeKindV1::RemoteMessage | AgentNoticeKindV1::ChildResults | AgentNoticeKindV1::AccountMove))
-            && row
-                .item
-                .client_message_id
-                .as_ref()
-                .is_some_and(|id| requeued.contains(id.as_str()))
-        {
+        if once.leaves_out(&row) || once.queued_again.contains(&row.item.item_id) {
             continue;
         }
         let at = sequence(row.cursor.sequence);
@@ -1011,9 +1028,12 @@ fn project(
                 if markdown.trim().is_empty() {
                     continue;
                 }
-                let role = match role {
-                    AgentTimelineMessageRoleV1::User => AgentChatRole::User,
-                    AgentTimelineMessageRoleV1::Assistant => AgentChatRole::Agent,
+                let (role, text) = match role {
+                    AgentTimelineMessageRoleV1::User => (
+                        AgentChatRole::User,
+                        without_cut_notice(&markdown).to_string(),
+                    ),
+                    AgentTimelineMessageRoleV1::Assistant => (AgentChatRole::Agent, markdown),
                 };
                 items.push(AgentChatItem::Message {
                     sequence: at,
@@ -1025,7 +1045,7 @@ fn project(
                             .is_some_and(|id| held.contains(id)),
                     client_message_id: prompt.filter(|_| role == AgentChatRole::User),
                     role,
-                    text: markdown,
+                    text,
                     truncated: false,
                     notice: None,
                 });
@@ -1409,6 +1429,12 @@ fn chat_notice(notice: &AgentNoticeV1) -> Option<AgentChatItemNotice> {
                 },
             }
         }
+        // A move to another provider reads by its own sentence, which names
+        // the provider: the phone's account-move line says "another account"
+        // (#2857).
+        AgentNoticeKindV1::AccountMove if notice.provider.is_some() => AgentChatItemNotice::Other {
+            summary: notice.summary.clone()?,
+        },
         AgentNoticeKindV1::AccountMove => AgentChatItemNotice::AccountMove {
             stopped_by: notice.stopped_by.map(|reason| reason.as_token().to_owned()),
             summary: notice.summary.clone()?,

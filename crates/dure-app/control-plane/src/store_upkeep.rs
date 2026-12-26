@@ -1,5 +1,6 @@
 //! What a running backend clears from its store: the upgrade backup once it is
-//! spent, and the write receipts nothing asks for again.
+//! spent, the names of starts that will register no Agent, and the write
+//! receipts nothing asks for again.
 //!
 //! The storage loop calls this at each of its readings
 //! ([`crate::storage_warning`]). Receipts go a batch at a time with a rest in
@@ -28,6 +29,7 @@ impl StoreUpkeep {
     pub(crate) async fn pass(&mut self, state: &ServiceState) {
         // What fails is left to the next pass.
         let _ = state.store.remove_spent_migration_backups().await;
+        let _ = state.store.forget_abandoned_start_names().await;
         if self
             .trimmed_at
             .is_some_and(|trimmed_at| trimmed_at.elapsed() < TRIM_AGAIN_AFTER)

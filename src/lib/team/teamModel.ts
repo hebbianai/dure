@@ -312,27 +312,56 @@ export type TeamAnswerGiven =
 	| { kind: "secret"; given: false };
 
 /** Where a value the person gave stands, as this computer's backend holds
- * it (#2843): in its memory alone, so after it restarts there is none.
+ * it (#2843). Timed answers keep their end across a restart.
  * `unknown`: a state this build has no word for. */
 export interface TeamHeldSecret {
+	phoneName?: string;
 	seq: number;
 	givenAtMs: number;
 	untilMs: number;
-	state: "held" | "used" | "taken_back" | "time_up" | "unknown";
+	timed?: true;
+	state: "held" | "stopped" | "used" | "taken_back" | "time_up" | "unknown";
 	endedAtMs?: number;
+}
+
+/** The resolved recipient and the action for this recipient alone. */
+export interface SecretOffer {
+	agent: string;
+	clock?: { nowMs: number; received: number };
+	give(label: string, value: string, deadlineMs?: number): Promise<TeamOutcome>;
+}
+
+export type SecretSupport = TeamSecretActions["release"] | "sendFirst" | "until" | "sendFirstUntil";
+
+export function supportsSecretUntil(support?: SecretSupport) {
+	return support === "until" || support === "sendFirstUntil";
+}
+
+export interface SentSecret {
+	phoneName?: string;
+	label: string;
+	command?: string;
+	history?: { uses: readonly { atMs: number; command: string }[]; earlier: number };
+	held: TeamHeldSecret | "none";
 }
 
 /** The person's part in a value an agent's command asks for (#2843), on
  * this computer's backend, which holds it. */
 export interface TeamSecretActions {
+	release: "once" | "onSuccess";
+	/** Check the exact direct conversation before showing either input. */
+	offer?(conversation: ConversationKey, agentId: string): Promise<TeamOutcome<SecretOffer>>;
+	check?(conversation: ConversationKey, seq: number): Promise<TeamOutcome<{ nowMs?: number }>>;
+	told?(conversation: ConversationKey, seq: number): void;
+	sent?(conversation: ConversationKey, seq: number): Promise<SentSecret | undefined>;
 	/** Gives the value once: the backend holds it, and it says on the card
 	 * that it was given, never the value. */
-	give(conversation: ConversationKey, seq: number, value: string): Promise<TeamOutcome>;
+	give(conversation: ConversationKey, seq: number, value: string, deadlineMs?: number): Promise<TeamOutcome>;
 	/** Drops a value the command has not used. */
 	takeBack(conversation: ConversationKey, seq: number): Promise<TeamOutcome>;
 	/** What the backend holds of the conversation's cards; undefined when it
 	 * could not say. */
-	held(conversation: ConversationKey): Promise<readonly TeamHeldSecret[] | undefined>;
+	held(conversation: ConversationKey, seq: number): Promise<readonly TeamHeldSecret[] | undefined>;
 }
 
 /** What an agent's message asks the person, and where that stands. The host
@@ -364,6 +393,11 @@ export interface TeamAnswers {
 	/** What was chosen or filled in for a question; absent for an answer in
 	 * words alone. */
 	value?: TeamAnswerValue;
+}
+
+/** Only a hint to inspect the private card. The holder decides whether it exists. */
+export function isSentSecret(message: TeamMessage): boolean {
+	return !message.answers?.value && !message.ask && /^offer-[0-9a-f]{32}$/.test(message.clientId);
 }
 
 export interface TeamMessage {
@@ -420,6 +454,8 @@ export interface TeamRecentConversation {
 	conversation: ConversationId;
 	kind: TeamConversation["kind"];
 	with: readonly TeamParty[];
+	/** The person took back their queued messages in this conversation. */
+	messagesWithdrawn?: true;
 	newest: {
 		seq: number;
 		atMs: number;
@@ -555,6 +591,10 @@ interface TeamDraft {
  * notice table says each in words. */
 export interface TeamNotice {
 	reason: string;
+	/** The backend profile the app tried to reach for a workspace request. */
+	profile?: string;
+	/** Where to check the original post when its submission is unconfirmed. */
+	card?: { conversation: ConversationKey; seq: number };
 	untilMs?: number;
 	/** For a host too busy: how long it asked to be left before the next
 	 * try. The device client's own "busy" says none. */

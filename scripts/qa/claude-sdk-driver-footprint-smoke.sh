@@ -46,6 +46,7 @@ run_footprint_test() {
   DURE_NODE_BIN="$node_bin" \
     cargo test --locked --manifest-path crates/dure-app/Cargo.toml \
       --package dure-control-plane \
+      --profile dev \
       --test claude_sdk_import_hmux \
       "$test_name" \
       -- --ignored --exact --nocapture

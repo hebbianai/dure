@@ -52,6 +52,9 @@ mod went_back;
 pub use client::{Answered, ClientError, DeviceClient};
 pub use command::Attested;
 pub use join_record::AnsweredJoin;
+#[cfg(test)]
+pub(crate) use keys::verify;
+pub(crate) use keys::AppKey;
 pub use keys::{KeysError, OrganizationKeys};
 pub use keystore::{Class, Keystore, KeystoreError};
 pub use management::{Management, ModeratedMessage, NotManaged, SealedState};

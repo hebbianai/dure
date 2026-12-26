@@ -10,14 +10,13 @@ use dure_provider_profile::usage_check::claude::{
     Unreachable, UsageHttp, UsageHttpAnswer, UsageHttpBody,
 };
 use dure_provider_profile::usage_check::claude_reader::{
-    self, ClaudeUsageHost, LoginShellCommand, LoginShellError, LoginStoreError, RunningProgram,
-    REQUEST_TIMEOUT,
+    self, ClaudeUsageHost, LoginStoreError, RunningProgram, REQUEST_TIMEOUT,
 };
-use hmux_client::TerminalEnvironment;
 
 use crate::login_identity::{
     credential_file_stamp, read_claude_stored_login, StoredLoginStamp, StoredLoginUnreadable,
 };
+use crate::usage_launch::DesktopLaunch;
 
 /// Claude's usage reader as the desktop runs it.
 pub(crate) type ClaudeUsage = claude_reader::ClaudeUsage<DesktopClaude>;
@@ -69,30 +68,7 @@ impl ClaudeUsageHost for DesktopClaude {
             .flatten()
     }
 
-    async fn login_shell_command(home: &Path) -> Result<LoginShellCommand, LoginShellError> {
-        let shell_home = home.to_path_buf();
-        let resolved = tauri::async_runtime::spawn_blocking(move || {
-            crate::provider_preflight::resolve_login_command_environment(
-                "claude",
-                &shell_home,
-                TerminalEnvironment::default(),
-            )
-        })
-        .await
-        .map_err(|_| LoginShellError::Failed)?
-        .map_err(|error| match error {
-            crate::provider_preflight::LoginCommandEnvironmentError::Unavailable(_) => {
-                LoginShellError::Unavailable
-            }
-            crate::provider_preflight::LoginCommandEnvironmentError::Failed(_) => {
-                LoginShellError::Failed
-            }
-        })?;
-        Ok(LoginShellCommand {
-            executable: resolved.executable,
-            environment: resolved.environment,
-        })
-    }
+    type Launch = DesktopLaunch;
 }
 
 /// The desktop's HTTP client for the usage request.

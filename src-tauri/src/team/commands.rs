@@ -2849,13 +2849,6 @@ async fn watch_stop<R: Runtime>(
 
 /// A page ended on its own: its web content process stopped. Its watches
 /// end as when it loads again.
-#[cfg_attr(
-    not(target_os = "macos"),
-    expect(
-        dead_code,
-        reason = "only macOS tells of a web content process that ended"
-    )
-)]
 pub(crate) fn end_page<R: Runtime>(app: &AppHandle<R>, page: &str) {
     if let Some(state) = app.try_state::<TeamState>() {
         state.stop_page(page);

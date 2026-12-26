@@ -29,6 +29,11 @@ export interface AgentRuntimeProjectionContextOptionsV1 {
 	readonly projectionContext: DureAgentRuntimeProjectionContextV1;
 	readonly routeAuthority: DureBackendRouteAuthorityV1;
 	readonly sshHosts: readonly SshHostConfig[];
+	/** Set by a caller that takes the backend's state into the store: a Chat
+	 * agent may then read under the provider the backend moved it to (#2857).
+	 * Without it the agent's own provider is required, so nothing starts from
+	 * a store that has not yet heard of the move. */
+	readonly followsProviderMove?: true;
 }
 
 /** Action-local project route parsed from a registered backend projection.
@@ -156,6 +161,18 @@ export function resolveAgentRuntimeProjectionProject(
 			};
 }
 
+/** Whether `providerId`, the backend's provider of `agent`, may stand for
+ * its own: the same one, or the provider a Chat agent went on with, which
+ * stays the same agent (#2857). Only the backend moves an agent to another
+ * provider, and only a Chat agent; its projection then takes the backend's.
+ * A Terminal agent never changes provider. */
+function backendProviderOf(agent: Agent, providerId: string): boolean {
+	return (
+		providerId === agent.provider ||
+		agent.interactionProfile?.kind === "structured_protocol"
+	);
+}
+
 /** Authorizes one backend projection against the pane's Agent and exact
  * action-local project route. The control plane owns whether an identity is
  * registered or a checkpoint bootstrap; the frontend only binds that typed
@@ -167,12 +184,16 @@ export function assertAgentRuntimeProjectionContext(
 	project: AgentRuntimeProjectionProjectV1,
 	contextOptions: AgentRuntimeProjectionContextOptionsV1,
 ): void {
-	const { projectionContext, routeAuthority, sshHosts } = contextOptions;
+	const { projectionContext, routeAuthority, sshHosts, followsProviderMove } =
+		contextOptions;
 	const worktreePath = agent.worktreePath;
+	const providerId = projectionContext.agent.providerId;
 	const commonIdentityMatches =
 		supportsBackendRuntime(agent.provider) &&
 		projectionContext.agent.agentId === agent.id &&
-		projectionContext.agent.providerId === agent.provider &&
+		(followsProviderMove
+			? backendProviderOf(agent, providerId)
+			: providerId === agent.provider) &&
 		(agent.projectId === undefined ||
 			agent.projectId === project.id ||
 			matchesCommittedWorkspaceMove(agent, projectionContext));
@@ -273,7 +294,7 @@ export function projectStructuredChatTransition(
 	const nativeBackendProfileId = managedBackendProfileId(agent);
 	if (
 		agent.id !== transition.agentId ||
-		agent.provider !== transition.providerId ||
+		!backendProviderOf(agent, transition.providerId) ||
 		(existingProfile !== undefined && binding !== undefined) ||
 		(existingProfile === undefined &&
 			nativeBackendProfileId !== backendProfileId) ||
@@ -296,6 +317,7 @@ function applyStructuredChatProjection(
 			: undefined;
 	return {
 		...agent,
+		provider: transition.providerId,
 		// The backend has stopped this exact native source. Keeping its Hmux
 		// binding would make persistence correctly reject the simultaneous Chat
 		// profile and route the next app launch back to a dead Terminal.
@@ -465,10 +487,15 @@ export function projectRuntimeTransition(
 	}
 
 	const { projectionContext, routeAuthority } = contextOptions;
-	assertAgentRuntimeProjectionContext(agent, project, contextOptions);
+	assertAgentRuntimeProjectionContext(agent, project, {
+		...contextOptions,
+		followsProviderMove: true,
+	});
 	if (
 		transition.agentId !== agent.id ||
-		transition.providerId !== agent.provider ||
+		(transition.interactionProfile === "structured_protocol"
+			? !backendProviderOf(agent, transition.providerId)
+			: transition.providerId !== agent.provider) ||
 		routeAuthority.profileId !== backendProfileId
 	) {
 		throw new Error("client_agent_runtime_transition_conflict");

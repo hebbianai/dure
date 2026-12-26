@@ -413,12 +413,15 @@ async fn exact_resume_adopts_the_source_workspace_through_the_shared_acquirer() 
     let workspace = RecordingWorkspace::default();
     let launcher = FixtureStructuredLauncher::for_provider("claude");
     let execution = AgentSpawnExecution {
+        start_cause: Some(dure_app::AgentStartCauseV1::Request),
         project_root: PathBuf::from("/fixture/project"),
         project_display_name: "Dure".into(),
         workspace_acquirer: &workspace,
-        hold_untrusted_folder: false,
+        hold_untrusted_folder: FolderHold::Nowhere,
+        keep_folder: &|_, _| Ok(()),
         launch: AgentSpawnLaunchExecution::StructuredProtocol {
             launcher: &launcher,
+            provider_state_preparer: &FIXTURE_PROVIDER_STATE_PREPARER,
         },
     };
 
@@ -499,12 +502,15 @@ async fn structured_spawn_uses_one_chat_runtime_and_typed_prompt_effect() {
     let body = apply_body(&planned, "private prompt");
     let launcher = FixtureStructuredLauncher::for_provider("claude");
     let execution = AgentSpawnExecution {
+        start_cause: Some(dure_app::AgentStartCauseV1::Request),
         project_root: PathBuf::from("/fixture/project"),
         project_display_name: "Dure".into(),
         workspace_acquirer: &FIXTURE_WORKSPACE,
-        hold_untrusted_folder: false,
+        hold_untrusted_folder: FolderHold::Nowhere,
+        keep_folder: &|_, _| Ok(()),
         launch: AgentSpawnLaunchExecution::StructuredProtocol {
             launcher: &launcher,
+            provider_state_preparer: &FIXTURE_PROVIDER_STATE_PREPARER,
         },
     };
 
@@ -778,12 +784,15 @@ async fn apply_codex(
     let body = apply_body(&planned, "private prompt");
     let launcher = FixtureStructuredLauncher::for_provider("codex");
     let execution = AgentSpawnExecution {
+        start_cause: Some(dure_app::AgentStartCauseV1::Request),
         project_root: PathBuf::from("/fixture/project"),
         project_display_name: "Dure".into(),
         workspace_acquirer: &FIXTURE_WORKSPACE,
-        hold_untrusted_folder: false,
+        hold_untrusted_folder: FolderHold::Nowhere,
+        keep_folder: &|_, _| Ok(()),
         launch: AgentSpawnLaunchExecution::StructuredProtocol {
             launcher: &launcher,
+            provider_state_preparer: &FIXTURE_PROVIDER_STATE_PREPARER,
         },
     };
 
@@ -1363,10 +1372,12 @@ async fn dedicated_worktree_is_acquired_once_and_drives_the_runtime_directory() 
         uncertain: false,
     };
     let execution = AgentSpawnExecution {
+        start_cause: Some(dure_app::AgentStartCauseV1::Request),
         project_root: PathBuf::from("/fixture/project"),
         project_display_name: "Dure".into(),
         workspace_acquirer: &workspace,
-        hold_untrusted_folder: false,
+        hold_untrusted_folder: FolderHold::Nowhere,
+        keep_folder: &|_, _| Ok(()),
         launch: AgentSpawnLaunchExecution::NativeCli {
             provider_executable: "/fixture/codex".into(),
             provider_arguments: Vec::new(),
@@ -1560,10 +1571,12 @@ fn execution_with_prompt_target<'a>(
     prompt_target: dure_app::AgentProviderPromptTargetV1,
 ) -> AgentSpawnExecution<'a> {
     AgentSpawnExecution {
+        start_cause: Some(dure_app::AgentStartCauseV1::Request),
         project_root: PathBuf::from("/fixture/project"),
         project_display_name: "Dure".into(),
         workspace_acquirer: &FIXTURE_WORKSPACE,
-        hold_untrusted_folder: false,
+        hold_untrusted_folder: FolderHold::Nowhere,
+        keep_folder: &|_, _| Ok(()),
         launch: AgentSpawnLaunchExecution::NativeCli {
             provider_executable: "/fixture/codex".into(),
             provider_arguments: Vec::new(),
@@ -1675,6 +1688,101 @@ async fn apply_journals_runtime_launch_and_persists_reasoning_effort() {
     assert_eq!(replayed, succeeded);
     assert_eq!(launch_calls.load(Ordering::SeqCst), 1);
     assert_eq!(prompt_calls.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn brief_waits_for_sign_in() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = tempfile::tempdir().unwrap();
+    let store = SqliteDomainStore::open(root.path().join("application-state.sqlite3"))
+        .await
+        .unwrap();
+    register_project(&store).await;
+    let prompt = "yesterday's first turn";
+    let mut request = request();
+    request.provider_id = ProviderIdV1::new("amp").unwrap();
+    request.prompt_digest = Some(AgentSpawnPromptDigestV1::sha256(prompt));
+    let planned = agent_spawn_api::preview(
+        &store,
+        &crate::provider_extension::test_local_agent_provider_registry(),
+        "dure-local",
+        "generation-1",
+        project(),
+        request,
+        1,
+    )
+    .await
+    .unwrap();
+    let body = apply_body(&planned, prompt);
+    let executable = root.path().join("amp");
+    std::fs::write(
+        &executable,
+        r#"#!/bin/sh
+printf '%s' "$*" > checked
+/bin/cat > received
+exit 1
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let launcher = RecordingLauncher::default();
+    let deliverer = FixturePromptDeliverer {
+        calls: Arc::default(),
+        uncertain: false,
+    };
+    let observer = FixturePromptActivityObserver::observed();
+    let mut execution = execution_with_prompt_target(
+        &launcher,
+        &deliverer,
+        &FIXTURE_PROVIDER_STATE_PREPARER,
+        &observer,
+        dure_app::AgentProviderPromptTargetV1::LaunchArgument,
+    );
+    execution.project_root = root.path().into();
+    let AgentSpawnLaunchExecution::NativeCli {
+        provider_executable,
+        provider_arguments,
+        ..
+    } = &mut execution.launch
+    else {
+        unreachable!()
+    };
+    let mut command =
+        dure_provider_adapter::managed_environment::unix_managed_launch_prefix("stable", None);
+    command.push(executable.to_str().unwrap().into());
+    *provider_executable = command.remove(0);
+    *provider_arguments = command;
+    let result = apply(
+        &store,
+        authorize(&store, "dure-local", &body).await.unwrap(),
+        &body,
+        Some(execution),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        std::fs::read(root.path().join("checked")).unwrap(),
+        b"usage"
+    );
+    assert!(
+        std::fs::read(root.path().join("received"))
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(launcher.calls.load(Ordering::SeqCst), 0);
+    assert_eq!(deliverer.calls.load(Ordering::SeqCst), 0);
+    let AgentSpawnRecoveryDirectiveV1::RetryRequired {
+        stage: AgentSpawnStageV1::RuntimeLaunch,
+        error_code,
+        error_detail: Some(detail),
+        ..
+    } = result.recovery
+    else {
+        panic!("expected sign-in refusal")
+    };
+    assert_eq!(error_code, "managed_provider_credential_unavailable");
+    assert!(detail.contains("default amp account") && detail.contains("amp login"));
 }
 
 #[tokio::test]
@@ -2143,6 +2251,14 @@ async fn a_binding_lost_after_launch_names_the_running_session_and_binds_it_on_r
         session_id
     );
     assert_eq!(prompt_calls.load(Ordering::SeqCst), 0);
+    // The provider runs since the first try, and the retry doesn't say that it
+    // started the Agent, or when (#3249).
+    let runtime = dure_app::native_runtime_ref(&session.session_id, &session.terminal_epoch);
+    for _ in 0..20 {
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        let start = store.agent_last_start(&bound.plan.agent_id, &runtime).await;
+        assert_eq!(start.unwrap(), None);
+    }
 }
 
 /// A single transient `Busy` on the checkpoint binding read after the provider
@@ -3718,6 +3834,7 @@ fn each_provider_names_its_own_folder_trust_question() {
             "claude",
             "Claude Code is asking whether to trust this folder",
         ),
+        ("codex", "Codex is asking whether to trust this folder"),
     ] {
         for (prompt, sent_again) in [
             (GatedPrompt::Carried, false),

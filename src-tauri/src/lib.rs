@@ -19,7 +19,7 @@ mod account_usage_collector;
 mod antigravity_usage_reader;
 mod claude_collector;
 mod claude_usage_reader;
-mod codex_usage_collector;
+mod codex_usage_reader;
 mod codex_trust;
 mod conv;
 mod conversation_commands;
@@ -60,12 +60,11 @@ mod hardware_profile;
 mod hmux;
 mod hmux_exact_termination;
 mod hmux_input_contract;
-// 통합 시험이 진짜 TLS 소켓 위에서 붙는 과정을 검사한다. 가짜 스트림으로는
-// 인증서가 rustls 가 받는 모양인지, 프레임이 TLS 레코드 경계를 넘는지 알 수 없다.
-pub mod hub;
+mod hub;
 mod hmux_diagnostics;
 mod pane_recovery_diagnostics;
 mod webview_diagnostics;
+mod webview_recovery;
 mod conversation_account;
 mod launch_answers;
 mod launch_features;
@@ -152,6 +151,7 @@ mod structured_terminal_access;
 mod usage;
 mod usage_cache;
 mod usage_cache_runtime;
+mod usage_launch;
 mod usage_recent_runtime;
 mod volume_identity;
 mod working_directory;
@@ -217,6 +217,7 @@ const APP_FEATURES: &[&str] = &[
     // accepts or declines it (#1787).
     "ssh.host-key-asks-v1",
     "folder-trust.answers-v1",
+    "folder-trust.server-answers-v1",
     "git.remote-checkout-helper-v1",
     "git.existing-worktree-v1",
     // A Host's own listening ports, and loopback forwards to them (#1944).
@@ -1004,7 +1005,7 @@ fn ssh_exec_once(
     stdin: Option<String>,
     budget: Option<ssh::ExecBudgetName>,
 ) -> Result<ssh::ExecResult, String> {
-    let budget = budget.map_or(ssh::ExecBudget::DEFAULT, ssh::ExecBudgetName::budget);
+    let budget = budget.map_or(ssh::DEFAULT_BUDGET, ssh::ExecBudgetName::budget);
     ssh::exec_once_within(&opts, &cmd, stdin.as_deref(), budget)
 }
 
@@ -1352,13 +1353,26 @@ fn ssh_find_file_candidates(
 /// 최근 N시간 Claude/Codex 토큰 사용량 (로컬 세션 로그 집계).
 #[tauri::command]
 async fn usage_recent_snapshot(
+    app: tauri::AppHandle,
     runtime: tauri::State<'_, usage_recent_runtime::UsageRecentRuntime>,
     collector: tauri::State<'_, account_usage_collector::AccountUsageCollector>,
     refresh: Option<usage_recent_runtime::UsageRefreshProvider>,
 ) -> Result<usage::UsageRecentSnapshot, String> {
-    if let Some(provider) = refresh {
-        collector.refresh(provider).await;
-    }
+    let refreshed = match refresh {
+        Some(provider) => {
+            collector
+                .refresh(provider, |body| {
+                    launch_answers::ask_local_within(
+                        app,
+                        account_usage_collector::REFRESH_OPERATION,
+                        body,
+                        account_usage_collector::REFRESH_WITHIN,
+                    )
+                })
+                .await
+        }
+        None => None,
+    };
     let runtime = runtime.inner().clone();
     let mut snapshot = tauri::async_runtime::spawn_blocking(move || {
         if refresh.is_some() {
@@ -1372,6 +1386,7 @@ async fn usage_recent_snapshot(
     collector
         .attach_logins(&mut [&mut snapshot.five_hours, &mut snapshot.twenty_four_hours])
         .await;
+    snapshot.refresh = refreshed;
     Ok(snapshot)
 }
 
@@ -2122,8 +2137,8 @@ pub fn run() {
     // Room for the phone hub's links beside everything else this app opens.
     // macOS starts an app with 256, which the hub alone can use up.
     dure_phone_hub::open_files::raise_at_startup();
-    // A key a remote Hmux connection refused is kept before the refusal prints
-    // it, as libssh2's are, so it never stands for one a person gave.
+    // A key a connection refused is kept before the refusal prints it, so it
+    // never stands for one a person gave.
     hmux_ssh_transport::report_rejected_keys_to(ssh::accepted::keep_rejected_key);
     // Before a window can register a Host: the SSH Hosts an earlier release
     // left start seen, so no fingerprint it printed is taken.
@@ -2140,6 +2155,10 @@ pub fn run() {
     }
     let mut context = tauri::generate_context!();
     worktree_release::apply(&mut context).expect("invalid worktree release profile");
+    // Linux: the name a desktop shows for the app where no window says it, as
+    // under the pointer on the tray icon. Unset, it is the program file's name.
+    #[cfg(target_os = "linux")]
+    gtk::glib::set_application_name(context.config().product_name.as_deref().unwrap_or("Dure"));
     #[cfg(target_os = "macos")]
     macos_dev_bundle::reexec_if_needed(
         context.config().product_name.as_deref().unwrap_or("Dure"),
@@ -2169,7 +2188,7 @@ pub fn run() {
         }
     };
     let mut app_run = app_run_record::AppRunRecord::begin(&app_instance.channel().control_dir);
-    dropped_files::keep_attachment_folders_private();
+    dropped_files::tidy_attachment_folders();
     dure_backend_transport::remove_left_ssh_folders_in_background();
     #[cfg(target_os = "macos")]
     migrate_legacy_app_identity_data();
@@ -2204,7 +2223,6 @@ pub fn run() {
     let builder = builder
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_clipboard_manager::init())
-        .plugin(tauri_plugin_notification::init())
         .manage(telemetry_runtime)
         .manage(AppState::default())
         .manage(backend_transport)
@@ -2240,36 +2258,7 @@ pub fn run() {
     let builder = full_window::configure(builder);
     let builder = quick_message::configure(builder);
     let builder = server::launch_queries::configure(builder);
-    #[cfg(target_os = "macos")]
-    let builder = builder.on_web_content_process_terminate(|webview| {
-        mobile_simulator::live::close_window(webview.label());
-        dure_agent_transcripts::follow::end_page(webview.label(), true);
-        team::commands::end_page(webview.app_handle(), webview.label());
-        let retired_plugin_subscribers = webview
-            .app_handle()
-            .state::<plugin_issue_tracker::DureIssueTrackerState>()
-            .retire_window(webview.label());
-        let retired_hmux_observers = webview
-            .app_handle()
-            .state::<AppState>()
-            .hmux
-            .forget_observer_webview(webview.label())
-            .unwrap_or_default();
-        let retired_backend_subscriptions = webview
-            .app_handle()
-            .state::<dure_backend_transport::DureBackendTransportState>()
-            .cancel_window_subscriptions(webview.label());
-        eprintln!(
-            "[webview-recovery] WebContent terminated: label={} retired_plugin_subscribers={retired_plugin_subscribers} retired_hmux_observers={retired_hmux_observers} retired_backend_subscriptions={retired_backend_subscriptions}",
-            webview.label()
-        );
-        if let Err(error) = webview.reload() {
-            eprintln!(
-                "[webview-recovery] reload failed: label={} error={error}",
-                webview.label()
-            );
-        }
-    });
+    let builder = webview_recovery::configure(builder);
     webview_storage::apply_dev(&mut context).expect("invalid dev WebView data-store identity");
     let app = builder
         .setup(move |app| {
@@ -2325,12 +2314,21 @@ pub fn run() {
             quick_message::quick_message_shortcut_state,
             quick_message::quick_message_show,
             quick_message::quick_message_hide,
+            quick_message::quick_message_in_box,
             quick_message::quick_message_resize,
+            quick_message::capture::quick_message_capture,
+            quick_message::capture::quick_message_capture_ask,
+            quick_message::capture::quick_message_capture_settings,
+            quick_message::capture::quick_message_capture_target,
             mobile_pairing::mobile_pairing_networks,
             mobile_pairing::mobile_pairing_qr,
             hub::commands::hub_resume,
             hub::commands::hub_terminal_widths,
             hub::commands::hub_devices,
+            hub::phone_answers::hub_phone_answers,
+            hub::phone_answers::hub_host_phone_answers,
+            hub::server_ids::hub_server_id_notices,
+            hub::server_ids::hub_server_id_confirm,
             hub::commands::hub_team_space,
             hub::team_switch::hub_team_link,
             hub::personal::hub_personal,
@@ -2534,6 +2532,8 @@ pub fn run() {
             save_temp_image,
             dropped_files::save_temp_file,
             dropped_files::save_file_as,
+            dropped_files::copy_file_as,
+            dropped_files::save_received_copy,
             dropped_files::save_temp_files,
             dropped_files::save_received_file,
             dropped_files::save_files_to_directory,
@@ -2583,6 +2583,10 @@ pub fn run() {
             folder_trust::folder_trust_give,
             folder_trust::folder_trust_given,
             folder_trust::folder_trust_take_back,
+            folder_trust::phone::folder_question_names,
+            folder_trust::server::server_folder_trust_give,
+            folder_trust::server::server_folder_trust_given,
+            folder_trust::server::server_folder_trust_take_back,
             design_mode::design_mode_open_browser,
             design_mode::design_mode_screenshot,
             design_mode::design_mode_close_browser,

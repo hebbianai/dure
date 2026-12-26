@@ -13,6 +13,7 @@ fn an_owner_that_does_not_answer_keeps_its_place_against_another_installation() 
         .unwrap();
     fs::set_permissions(temporary.path(), fs::Permissions::from_mode(0o700)).unwrap();
     let root = temporary.path();
+    write_provider_runtime_integration_fixture(root);
     let hmux = root.join("hmux");
     write_fixture_executable(&hmux, b"#!/bin/sh\nexit 1\n");
     let boot = output_with_recovery(&mut cli_command(
@@ -38,6 +39,12 @@ fn an_owner_that_does_not_answer_keeps_its_place_against_another_installation() 
     let hidden_socket = owner.socket_path.with_extension("hidden");
     fs::rename(&owner.socket_path, &hidden_socket).unwrap();
 
+    shorten_cli_wait(
+        root,
+        "local-backend-service-wait.mjs",
+        "const SERVICE_READY_MS = 15_000;",
+        1500,
+    );
     let refused = command_with_control_plane(
         root,
         &hmux,
@@ -51,8 +58,7 @@ fn an_owner_that_does_not_answer_keeps_its_place_against_another_installation() 
         String::from_utf8_lossy(&refused.stdout),
         String::from_utf8_lossy(&refused.stderr)
     );
-    let receipt: Value = serde_json::from_slice(&refused.stdout).unwrap();
-    assert_eq!(receipt["error"]["code"], "recovering");
+    assert!(waits_for_a_silent_owner(&refused), "{refused:?}");
     assert_eq!(
         fs::read(root.join("backend/control-plane.json")).unwrap(),
         recorded
@@ -134,11 +140,10 @@ fn an_activation_waits_until_an_owner_that_does_not_answer_is_gone() {
     let hidden_socket = owner.socket_path.with_extension("hidden");
     fs::rename(&owner.socket_path, &hidden_socket).unwrap();
 
-    let refused = command_with_control_plane(
-        root,
-        &hmux,
-        &other_control_plane,
-        &["backend", "activate", "--json"],
+    let refused = output_past_slow_start(
+        cli_command(root, &hmux, &["backend", "activate", "--json"])
+            .env("DURE_CONTROL_PLANE_BIN", &other_control_plane),
+        || false,
     );
     assert!(
         waits_for_an_older_backend(&refused),
@@ -220,9 +225,10 @@ fn an_upgrade_replaces_a_source_that_does_not_answer_only_once_its_lock_is_free(
         0
     );
 
-    let refused = cli_command(root, &hmux, &["profiles", "list", "--json"])
-        .output()
-        .unwrap();
+    let refused = output_past_slow_start(
+        &mut cli_command(root, &hmux, &["profiles", "list", "--json"]),
+        || false,
+    );
     assert!(
         waits_for_an_older_backend(&refused),
         "stdout={} stderr={}",
@@ -271,6 +277,7 @@ fn a_successor_takes_authority_only_once_a_source_that_acknowledged_its_stop_is_
         .unwrap();
     fs::set_permissions(temporary.path(), fs::Permissions::from_mode(0o700)).unwrap();
     let root = temporary.path();
+    write_provider_runtime_integration_fixture(root);
     let generation = "local-v1-11111111111111111111111111111111";
     let capabilities = [
         "agent_checkpoint.binding.ensure",
@@ -311,9 +318,11 @@ fn a_successor_takes_authority_only_once_a_source_that_acknowledged_its_stop_is_
             .to_string()
     };
 
-    let refused = cli_command(root, &hmux, &["profiles", "list", "--json"])
-        .output()
-        .unwrap();
+    shorten_takeover_wait(root);
+    let refused = output_past_slow_start(
+        &mut cli_command(root, &hmux, &["profiles", "list", "--json"]),
+        || read_descriptor(root).generation != generation,
+    );
     let successor = read_descriptor(root);
     if successor.generation == generation {
         // Never switched, so the source was never told to stop: stop it here
@@ -351,6 +360,7 @@ fn a_successor_takes_authority_only_once_a_source_that_acknowledged_its_stop_is_
     );
     assert_eq!(refused["error"]["code"], "recovering", "{refused}");
     let previous = cli_command(root, &hmux, &["backend", "previous", "--json"])
+        .env("DURE_TEST_REPLACEMENT_WAIT_MS", "250")
         .output()
         .unwrap();
     let previous: Value = serde_json::from_slice(&previous.stdout).unwrap();

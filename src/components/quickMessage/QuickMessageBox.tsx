@@ -1,5 +1,5 @@
-import { Paperclip } from "lucide-react";
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { MonitorUp, Paperclip } from "lucide-react";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { ActionErrorText } from "@/components/agents/chat/ActionErrorText";
 import { ChatComposerAttachments } from "@/components/agents/chat/ChatAttachments";
 import { ChatAlert } from "@/components/agents/chat/ChatAlert";
@@ -10,9 +10,15 @@ import {
 } from "@/components/agents/chat/ChatComposerShell";
 import { usePromptAttachments } from "@/components/agents/usePromptAttachments";
 import { useAreaFileDrops } from "@/components/files/FileDropArea";
-import { QuickMessageQuote, QuickMessageTo } from "@/components/quickMessage/QuickMessageParts";
+import {
+	QuickMessagePictureNotice,
+	QuickMessageQuote,
+	QuickMessageTo,
+	quickPictureLabel,
+} from "@/components/quickMessage/QuickMessageParts";
 import { QuickMessagePicker } from "@/components/quickMessage/QuickMessagePicker";
 import type { QuickMessageSession } from "@/components/quickMessage/useQuickMessageMirror";
+import { useQuickMessagePicture } from "@/components/quickMessage/useQuickMessagePicture";
 import { TeamNoticeText } from "@/components/team/TeamNotice";
 import { Button } from "@/components/ui/button";
 import { IconButton } from "@/components/ui/icon-button";
@@ -24,6 +30,7 @@ import {
 	mirrorUnanswered,
 	mirrorWaits,
 } from "@/lib/quickMessage/quickMessageMirror";
+import { boxPictures, type QuickPicturePort, smallPicture } from "@/lib/quickMessage/quickMessagePicture";
 import type { QuickRecipient } from "@/lib/quickMessage/quickMessageProtocol";
 import { composingKey } from "@/lib/ui/imeComposition";
 
@@ -46,21 +53,39 @@ interface QuickChip {
  * What only Dure can do for that agent (an approval it waits for, a session
  * that ended) is the same one line, with a button that opens Dure on it.
  * As it comes up it shows what its last showing left and takes keys at
- * once; what they changed goes once the main window has answered. */
+ * once; what they changed goes once the main window has answered. One press
+ * of its picture button puts a picture of what the person was looking at in
+ * the draft, as a file (useQuickMessagePicture.ts); the image files it took
+ * in show in its file row as themselves, small. */
 export function QuickMessageBox({
 	session,
 	shown = 0,
 	opening = false,
+	picture,
+	onTaking,
+	takesIn,
+	onSendHeld,
 }: {
 	session: QuickMessageSession;
 	/** Counts the times the box was shown: each takes the focus. */
 	shown?: number;
 	/** The main window has not answered for a while. */
 	opening?: boolean;
+	/** The system's part of the box's picture; absent, the box takes none. */
+	picture?: QuickPicturePort;
+	/** A picture is being taken for the draft, or that ended. */
+	onTaking?(on: boolean): void;
+	/** Whether the box's draft still takes what was read or taken for it:
+	 * a box the person closed takes nothing more. Not said: it does. */
+	takesIn?(): boolean;
+	/** A Send waits for a file or a picture on its way to the draft, or
+	 * that wait is over: the Send went, or will not go. */
+	onSendHeld?(on: boolean): void;
 }) {
 	const { mirror, state } = session;
 	const [picking, setPicking] = useState(false);
 	const [attachError, setAttachError] = useState<string>();
+	useSyncExternalStore(boxPictures.subscribe, boxPictures.version);
 	const field = useRef<HTMLTextAreaElement>(null);
 	/** The words the field holds: those drawn last, or typed since. */
 	const fieldHolds = useRef(mirror.body);
@@ -119,13 +144,18 @@ export function QuickMessageBox({
 		attachments: chips,
 		setAttachments: (next) => {
 			const now = typeof next === "function" ? next(chips) : next;
-			session.attach(
-				now.flatMap(({ dataB64, fileName, mediaType, bytes }, at) =>
-					dataB64 === undefined || chips.includes(now[at] as QuickChip) ? [] : [{ fileName, mediaType, bytes, dataB64 }],
-				),
+			const added = now.flatMap(({ dataB64, fileName, mediaType, bytes }, at) =>
+				dataB64 === undefined || chips.includes(now[at] as QuickChip) ? [] : [{ fileName, mediaType, bytes, dataB64 }],
 			);
+			// An image shows as itself, small, once the page has drawn it so.
+			session.attach(added).forEach((id, at) => {
+				const { dataB64, mediaType } = added[at] as (typeof added)[number];
+				void smallPicture(dataB64, mediaType).then((small) => small && boxPictures.keep(id, small));
+			});
 			for (const chip of chips) {
-				if (chip.id !== undefined && !now.includes(chip)) session.detach(chip.id);
+				if (chip.id === undefined || now.includes(chip)) continue;
+				session.detach(chip.id);
+				boxPictures.drop(chip.id);
 			}
 		},
 		scope: recipient?.files && !fixed ? recipient.id : null,
@@ -133,8 +163,30 @@ export function QuickMessageBox({
 		onError: setAttachError,
 		onAttach: () => setAttachError(undefined),
 		onReadyToSubmit: () => send(),
+		// What was still being read or taken when the person closed the box
+		// is not for its draft: the main window hears nothing from a closed
+		// box, and the file would show at the next showing only to go.
+		accepts: takesIn,
 		keep: (payload, file) => ({ ...payload, mediaType: file.type, bytes: file.size }),
 	});
+	// A Send that waits for a file is on its way as far as the person sees:
+	// the box's window is told while it waits, and once it went or will not.
+	const sendHeld = useRef(false);
+	useEffect(() => {
+		if (!sendHeld.current || attachments.submitHeld()) return;
+		sendHeld.current = false;
+		onSendHeld?.(false);
+	});
+	// Drawn again, as for a language that loads, it reads no file any more
+	// and holds no Send for one: its window outlives it, and is told.
+	const tellHeld = useRef(onSendHeld);
+	tellHeld.current = onSendHeld;
+	useEffect(
+		() => () => {
+			if (sendHeld.current) tellHeld.current?.(false);
+		},
+		[],
+	);
 	useAreaFileDrops(
 		recipient?.files && !fixed
 			? (dropped) => {
@@ -143,6 +195,15 @@ export function QuickMessageBox({
 				}
 			: undefined,
 	);
+
+	const pictures = useQuickMessagePicture({
+		port: picture,
+		shown,
+		offered: recipient?.files === true,
+		to: () => session.latest().to,
+		attach: attachments.takeRead,
+		onTaking,
+	});
 
 	const send = () => {
 		const now = session.latest();
@@ -155,7 +216,11 @@ export function QuickMessageBox({
 		// by now, they go to it with the Send, and it answers for them.
 		if (held !== undefined && (draft?.heldForWords === undefined || draft.heldForWords === now.body)) return;
 		// A file still being read goes with it: this comes back once it is in.
-		if (attachments.deferSubmit()) return;
+		if (attachments.deferSubmit()) {
+			sendHeld.current = true;
+			onSendHeld?.(true);
+			return;
+		}
 		// Files the box shows count, the main window's and its own on their way.
 		if (!now.body.trim() && (draft?.files.length ?? 0) + now.files.length === 0) return;
 		setPicking(false);
@@ -165,6 +230,7 @@ export function QuickMessageBox({
 		if (chosen.kind === "opensInDure") return session.tell({ kind: "openInDure", id: chosen.id });
 		setPicking(false);
 		setAttachError(undefined);
+		pictures.dismiss();
 		if (chosen.id !== session.latest().to) session.choose(chosen.id);
 		field.current?.focus();
 	};
@@ -249,6 +315,14 @@ export function QuickMessageBox({
 								{attachError}
 							</ChatAlert>
 						)}
+						{pictures.notice && (
+							<QuickMessagePictureNotice
+								notice={pictures.notice}
+								onContinue={() => void pictures.ask().then(() => field.current?.focus())}
+								onOpenSettings={pictures.openSettings}
+								onClose={pictures.dismiss}
+							/>
+						)}
 						{draft?.notice && to !== null && (
 							<ChatAlert
 								tone="warn"
@@ -288,7 +362,11 @@ export function QuickMessageBox({
 								onDrop={fixed ? undefined : () => session.tell({ kind: "unquote", to })}
 							/>
 						)}
-						<ChatComposerAttachments attachments={chips} onRemove={fixed ? undefined : attachments.remove} />
+						<ChatComposerAttachments
+							attachments={chips}
+							onRemove={fixed ? undefined : attachments.remove}
+							pictureOf={(chip) => (chip.id === undefined ? undefined : boxPictures.of(chip.id))}
+						/>
 					</>
 				}
 				input={{
@@ -334,6 +412,21 @@ export function QuickMessageBox({
 								onClick={() => fileInput.current?.click()}
 							>
 								<Paperclip aria-hidden="true" />
+							</IconButton>
+						)}
+						{pictures.of && (
+							<IconButton
+								title={quickPictureLabel(pictures.of)}
+								disabled={fixed || pictures.taking}
+								onPointerEnter={pictures.askOf}
+								onFocus={pictures.askOf}
+								onClick={() => {
+									setAttachError(undefined);
+									// The press left the keys on the button.
+									void pictures.take().then(() => field.current?.focus());
+								}}
+							>
+								<MonitorUp aria-hidden="true" />
 							</IconButton>
 						)}
 						{line && (

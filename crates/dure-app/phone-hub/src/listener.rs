@@ -173,14 +173,14 @@ pub fn write_ack<S: Write>(stream: &mut S, device: &DeviceToken) -> std::io::Res
     stream.flush()
 }
 
+pub use rustls::ServerConfig;
+
 /// rustls 서버 설정. 이 기계의 인증서를 내민다.
 ///
 /// 클라이언트 인증서를 요구하지 않는다. 기기 증명은 TLS 안에서 토큰으로 하고,
 /// 그편이 폰에 인증서를 발급하고 갱신하는 것보다 단순하다 — TLS 는 여기서
 /// **기계의 신원과 도청 방지**를 맡고, 누가 붙었는지는 토큰이 맡는다.
-pub fn server_config(
-    certificate: &HubCertificate,
-) -> Result<Arc<rustls::ServerConfig>, rustls::Error> {
+pub fn server_config(certificate: &HubCertificate) -> Result<Arc<ServerConfig>, rustls::Error> {
     let chain = vec![rustls::pki_types::CertificateDer::from(
         certificate.der.clone(),
     )];
@@ -190,12 +190,14 @@ pub fn server_config(
     // The provider is named rather than taken from the process: a host decides
     // its other TLS clients' provider for itself, and this config must not
     // depend on that choice, or on two providers being compiled into it.
-    let config = rustls::ServerConfig::builder_with_provider(Arc::new(
-        rustls::crypto::ring::default_provider(),
-    ))
-    .with_safe_default_protocol_versions()?
-    .with_no_client_auth()
-    .with_single_cert(chain, key)?;
+    let config =
+        ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+            .with_safe_default_protocol_versions()?
+            .with_no_client_auth()
+            .with_single_cert(chain, key)?;
+    // Even a resumed connection must finish TLS before a phone may write.
+    // In particular a give must never be accepted as replayable early data.
+    assert_eq!(config.max_early_data_size, 0);
     Ok(Arc::new(config))
 }
 

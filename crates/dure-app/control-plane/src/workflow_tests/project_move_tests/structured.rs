@@ -17,6 +17,8 @@ struct WorkspaceRuntime {
     gone_once_started: AtomicBool,
     /// What the fake host reports the live source doing.
     activity: Mutex<Option<AgentActivityEvidence>>,
+    /// How the stop fails, when not for a busy source.
+    stop_error: Mutex<Option<StructuredProviderRuntimeErrorV1>>,
 }
 
 impl WorkspaceRuntime {
@@ -127,8 +129,11 @@ impl StructuredProviderRuntime for WorkspaceRuntime {
         _: &'a AgentRuntimeTransitionRecordV1,
     ) -> StructuredProviderRuntimeFuture<'a, ()> {
         self.stops.fetch_add(1, Ordering::SeqCst);
+        let stop_error = self.stop_error.lock().unwrap().clone();
         Box::pin(async move {
-            if self.busy {
+            if let Some(error) = stop_error {
+                Err(error)
+            } else if self.busy {
                 Err(StructuredProviderRuntimeErrorV1::new(
                     StructuredProviderRuntimeErrorKindV1::SourceBusy,
                     "fixture_source_busy",
@@ -189,6 +194,7 @@ async fn fixture(
         stops: AtomicUsize::new(0),
         gone_once_started: AtomicBool::new(false),
         activity: Mutex::new(None),
+        stop_error: Mutex::new(None),
     });
     let mut runtimes = StructuredProviderRuntimeRegistry::default();
     runtimes
@@ -370,6 +376,14 @@ async fn a_move_whose_login_its_launch_refuses_moves_nothing_until_it_works() {
             error.code, "provider_credential_profile_unavailable",
             "{provider}: {error:?}"
         );
+        // Beside it, the check the clients word: the sign-in is a link.
+        if !admitted {
+            assert_eq!(
+                error.details,
+                Some(serde_json::json!({ "reasonCheck": "credential_file_untrusted" })),
+                "{provider}: {error:?}"
+            );
+        }
         assert_eq!(runtime.stops.load(Ordering::SeqCst), 0, "{provider}");
         assert!(runtime.opens.lock().unwrap().is_empty(), "{provider}");
         let journaled = state
@@ -465,6 +479,7 @@ fn chat_account_switch() -> agent_runtime_transition_apply::AgentRuntimeTransiti
         target_interaction_profile: AgentInteractionProfileV1::StructuredProtocol,
         expected_source_revision: Some(1),
         expected_operation_id: None,
+        expected_journal_revision: None,
         source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
         only_if_ended: false,
         share_conversations: false,
@@ -618,6 +633,29 @@ async fn a_chat_switch_whose_stop_finds_the_source_busy_says_why() {
         "agent_state_unavailable"
     );
     assert_eq!(error.disposition, BackendFailureDispositionV1::Terminal);
+    // A retry after a lost answer reads the journal: the same answer, with
+    // the same reason, and nothing stopped again (#2662).
+    let replayed = agent_runtime_transition_apply::apply(
+        &state,
+        "chat-busy-stop-switch",
+        chat_account_switch(),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(
+        (
+            replayed.code.as_str(),
+            replayed.message.as_str(),
+            replayed.details.as_ref(),
+            replayed.disposition,
+        ),
+        (
+            error.code.as_str(),
+            error.message.as_str(),
+            error.details.as_ref(),
+            error.disposition,
+        )
+    );
     assert_eq!(runtime.stops.load(Ordering::SeqCst), 1);
     assert!(runtime.opens.lock().unwrap().is_empty());
     let selection = state
@@ -627,6 +665,62 @@ async fn a_chat_switch_whose_stop_finds_the_source_busy_says_why() {
         .unwrap()
         .unwrap();
     assert_eq!(selection.revision, 1, "the account is unchanged");
+}
+
+/// A Chat switch kept because the login it goes to failed its check says
+/// so beside Codex's code, which the Chat's own login fails with too, and a
+/// retry after a lost answer reads the same from the journal (#2662). The
+/// same code for the Chat's own login names no other one.
+#[tokio::test]
+async fn a_chat_switch_kept_for_the_login_it_goes_to_names_that_login() {
+    for (key, target, login) in [
+        ("chat-target-signed-out", true, Some("target")),
+        ("chat-own-signed-out", false, None),
+    ] {
+        let (_root, _destination, state, runtime) = fixture("codex", false, false).await;
+        let signed_out = crate::codex_structured_connection::signed_out().retaining_source();
+        *runtime.stop_error.lock().unwrap() = Some(if target {
+            signed_out.of_target_login()
+        } else {
+            signed_out
+        });
+
+        let error = agent_runtime_transition_apply::apply(&state, key, chat_account_switch())
+            .await
+            .unwrap_err();
+
+        assert_eq!(error.code, "agent_runtime_source_retained", "{error:?}");
+        let details = error.details.as_ref().unwrap();
+        assert_eq!(
+            details["reasonCode"], "codex_app_server_credential_unavailable",
+            "{key}"
+        );
+        assert_eq!(
+            details.get("reasonLogin").and_then(|login| login.as_str()),
+            login,
+            "{key}"
+        );
+        let replayed = agent_runtime_transition_apply::apply(&state, key, chat_account_switch())
+            .await
+            .unwrap_err();
+        assert_eq!(
+            (
+                replayed.code.as_str(),
+                replayed.message.as_str(),
+                replayed.details.as_ref(),
+                replayed.disposition,
+            ),
+            (
+                error.code.as_str(),
+                error.message.as_str(),
+                error.details.as_ref(),
+                error.disposition,
+            ),
+            "{key}"
+        );
+        assert_eq!(runtime.stops.load(Ordering::SeqCst), 1, "{key}");
+        assert!(runtime.opens.lock().unwrap().is_empty(), "{key}");
+    }
 }
 
 #[tokio::test]

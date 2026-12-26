@@ -72,3 +72,9 @@ export function recentAgent(row: TeamRecentConversation): TeamParty | undefined 
 export function newestIsReaders(row: TeamRecentConversation): boolean {
 	return recentAgent(row) !== undefined && !row.with.some((party) => party.principal === row.newest.author);
 }
+
+/** A queue withdrawal ends the wait without changing who wrote the preview.
+ * Older backends only report authorship. */
+export function readerMessageWaits(row: TeamRecentConversation): boolean {
+	return newestIsReaders(row) && !row.messagesWithdrawn;
+}

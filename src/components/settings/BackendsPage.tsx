@@ -12,6 +12,7 @@ import {
 import { BackendRelays } from "@/components/settings/BackendRelays";
 import { BackendSetupDialog } from "@/components/settings/BackendSetupDialog";
 import { PageTitle } from "@/components/settings/PageTitle";
+import { ServerIdLine, useServerIds } from "@/components/settings/ServerIds";
 import {
 	SettingRow,
 	SettingsSection,
@@ -66,7 +67,9 @@ import { LINGERING_FIX_COMMAND } from "../../../cli/lib/host-lingering.mjs";
  * reached, or pin no host key (#2232). It sets one up on a Host, updates one
  * on an older release to this app's, pins one another generation replaced
  * again (#1932), and pins one that pins no host key again, once the person
- * accepts its Host's key on the card (#2232); one another computer updated
+ * accepts its Host's key on the card (#2232); one that reports an ID this app
+ * hasn't pinned gets none of the person's answers until they confirm it
+ * (#3460); one another computer updated
  * was pinned again by itself and says so, or says which check kept it from
  * that (#1995). Each says
  * whether its agents may message this computer's agents, and turns that on
@@ -98,6 +101,7 @@ export function BackendsPage({
 		// So the keyboard goes on from there.
 		row?.focus({ preventScroll: true });
 	}, [sentTo, shown]);
+	const serverIds = useServerIds(backends);
 	const consents = useClientLinkConsents();
 	const { reload } = consents;
 	// While an older backend is in this computer's way, nothing here can read
@@ -125,10 +129,12 @@ export function BackendsPage({
 			setSettingUp({ host: row.host, profileId: row.setup.profileId });
 		useBackendSetupRequestStore.setState({ hostId: null });
 	}, [asked, rows, settled]);
-	/** The title of a backend's row. */
+	/** The title of a backend's row, or of its Host's that offers to set it up again. */
 	const nameOf = (profileId: string) =>
-		rows.find(
-			(row) => row.kind === "backend" && row.backend.profileId === profileId,
+		rows.find((row) =>
+			row.kind === "backend"
+				? row.backend.profileId === profileId
+				: row.setup.kind === "offer" && row.setup.profileId === profileId,
 		)?.host?.name ?? profileId;
 	return (
 		<>
@@ -152,6 +158,17 @@ export function BackendsPage({
 								appVersion={appVersion}
 								onKeyCard={onClose}
 							>
+								{serverIds.notices
+									.filter(({ profileId }) => profileId === row.backend.profileId)
+									.map((notice) => (
+										<ServerIdLine
+											key={notice.profileId}
+											notice={notice}
+											server={nameOf(notice.profileId)}
+											nameOf={nameOf}
+											onAnswered={serverIds.readAgain}
+										/>
+									))}
 								{/* Its agents can't be reached while its profile must
 								    be pinned again, and one that is gone has none:
 								    nothing to let them message. */}

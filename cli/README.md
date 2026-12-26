@@ -232,18 +232,35 @@ A schedule saved in the app while Default agent pane is Terminal records
 Recording it needs `schedule.interaction_preference_v1`; on an older backend the
 app saves the schedule without it. `dure schedule set` keeps the recorded value.
 
+`dure schedule create --agent AGENT --cron "M H D M W" <prompt>` sends the prompt
+to an agent that exists instead of starting one. The prompt takes a turn of its
+own: while the agent works, has a question or an approval open, or its last turn
+stopped at a usage limit or its sign-in, the occurrence waits, and a later one of
+the same schedule is merged into it. A prompt that still waits when its schedule
+is turned off or deleted, or comes to send another prompt or to another agent, is
+not sent. A hibernated chat-runtime agent
+wakes for it; a hibernated terminal agent is not woken yet, and its prompt waits
+until it runs again. Once the agent was ended or removed, the schedule turns
+itself off, and `dure schedule runs` says why.
+It needs `schedule.agent_target_v1` on the backend.
+
 Pause a schedule in place with `dure schedule set ID --disabled --expected-revision N`
 and resume it with `--enabled`. The same command can change `--cron`, `--timezone`,
 `--name`, `--prompt`, `--model` or `--effort`. It keeps the schedule's other fields,
 its ID and its revision history, and the backend refuses a stale revision.
 
-Scheduled Claude runs require an existing trust decision for the registered
-project folder in the selected Claude account: for that folder, for its
-repository's main folder or, outside any repository, for a parent. Review the folder
-and complete Claude's interactive startup in that account first. An untrusted
-folder fails visibly with `schedule_claude_project_trust_required`; Dure does not
-accept trust dialogs or turn bypass approvals into folder trust. After resolving
-startup prompts, use a new run-once key or wait for the next occurrence.
+A scheduled run whose provider doesn't trust its folder waits for the person's
+answer in Dure while the app is open on the backend's computer. `dure schedule
+runs` names the folder, and only the person can answer. Runs of the schedule that
+come due meanwhile are recorded as skipped (`schedule_skipped_folder_question`) and
+never start later. After Trust the waiting run starts. After Don't trust it ends with
+`agent_spawn_folder_not_trusted` and the schedule is paused, as with
+`dure schedule set --disabled`; enabling it asks again at the next due run. Where no app can ask, a Claude run needs an
+existing trust decision in the selected account: for that folder, for its
+repository's main folder or, outside any repository, for a parent. Without one it
+fails with `schedule_claude_project_trust_required`; Dure does not accept trust
+dialogs or turn bypass approvals into folder trust. While the app is open there,
+Dure asks at the next run: use a new run-once key or wait for the next occurrence.
 
 `dure schedule runs` and `inspect` distinguish launch acceptance, current provider
 attention, and the retained completion report. Backends advertising

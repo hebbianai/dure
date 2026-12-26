@@ -41,6 +41,13 @@ use crate::structured_provider_runtime::{ProviderWork, StructuredProviderRuntime
 use crate::{BackendDispatchError, BackendRequest, ServiceState};
 
 pub const SUBSCRIBE_OPERATION: &str = "agent_conversation.activity.subscribe";
+/// The feed's form whose records say what a prompt waiting on a person
+/// waits on (`wait`), which a subscriber asks for among its required
+/// capabilities (#3475). Other subscribers get today's records.
+pub const WAIT_CAPABILITY: &str = "agent_conversation.activity.wait.v1";
+/// The longest code a `wait` carries; a longer one is no code the clients
+/// word.
+const WAIT_CODE_BYTES: usize = 128;
 const TOPIC: &str = "agent_conversation.activity";
 const SNAPSHOT_PAGE: usize = 256;
 /// Bounds the snapshot frame. An Agent past it still appears with its next
@@ -90,14 +97,25 @@ pub(crate) struct AgentActivityV1 {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) background_work: Option<bool>,
     /// The runtime's code for the own login its runtime could not be
-    /// reattached on, beside the error that is (#2662;
-    /// `ConversationActivity::waiting_on_login`). The app's feed leaves it
-    /// out: the app's reader of this record, in every release so far,
-    /// refuses a record with a field it doesn't know
-    /// (`parseDureAgentActivityV1`). A Session listing names it beside the
-    /// row's state (`session_chat_runtime`).
+    /// reattached on, or for the refusal only a person can start it again
+    /// after, beside the error that is (#2662;
+    /// `ConversationActivity::waiting_on_person`). The feed sends it only in
+    /// its wait form ([`record`]): the app's reader of this record, in every
+    /// release before that form, refuses a record with a field it doesn't
+    /// know (`parseDureAgentActivityV1`). A Session listing names a login's
+    /// beside the row's state (`session_chat_runtime`).
     #[serde(skip)]
     pub(crate) reason_code: Option<String>,
+    /// The check of the account's folder that login failed, if one did,
+    /// which a Session listing names beside its code. The feed sends it as
+    /// it does the code.
+    #[serde(skip)]
+    pub(crate) reason_check: Option<&'static str>,
+    /// What the person `reason_code` waits on must do, by its name
+    /// ([`crate::runtime_login_failures::WaitsFor::as_str`]): only what a reader is told, so a wait that
+    /// changes nothing else announces nothing.
+    #[serde(skip)]
+    pub(crate) wait_kind: Option<&'static str>,
 }
 
 impl AgentActivityV1 {
@@ -152,7 +170,8 @@ pub(crate) enum ActivityEvent {
 /// changes nothing it shows sends nothing.
 pub(crate) struct ActivityFeed {
     notifications: broadcast::Receiver<AgentConversationNotificationV1>,
-    /// What runtime recovery keeps of each conversation's own login.
+    /// What runtime recovery keeps of each conversation's own login, or of
+    /// a runtime only a person can start again.
     runtimes: Arc<AgentConversationRuntimeRegistry>,
     agents: BTreeMap<AgentInteractionSessionIdV1, AgentIdV1>,
     sent: BTreeMap<AgentIdV1, AgentActivityV1>,
@@ -362,8 +381,9 @@ fn absorb(
 /// runtime runs, is changing or was stopped; the conversation says what it
 /// is doing. Observation takes no Agent lock, so it never waits behind a
 /// long operation: every runtime commit announces itself, and the next read
-/// sees it. What runtime recovery keeps of the conversation's own login
-/// (`runtimes`) is announced the same way.
+/// sees it. What runtime recovery keeps of the conversation's own login, or
+/// of a runtime only a person can start again (`runtimes`), is announced
+/// the same way.
 pub(crate) async fn observe(
     store: &SqliteDomainStore,
     runtimes: &AgentConversationRuntimeRegistry,
@@ -391,15 +411,13 @@ async fn activity(
     binding: AgentInteractionBindingV1,
 ) -> Result<AgentActivityV1, String> {
     let unavailable = |_| "agent_activity_unavailable".to_string();
-    let (working, attention, attention_id, reason_code) = if lifecycle == ActivityLifecycle::Running
-    {
+    let (working, attention, attention_id, wait) = if lifecycle == ActivityLifecycle::Running {
         let page = read_tail(store, &binding, 1)
             .await
             .map_err(unavailable)?
             .ok_or_else(|| "agent_activity_binding_changed".to_string())?;
-        let login = runtimes.login_failure(&page.binding);
-        let outcome = ConversationOutcome::from_page(&page).waiting_on_login(&page, login);
-        let attention_id = match (outcome.activity.attention, &outcome.activity.login_wait) {
+        let outcome = ConversationOutcome::read(&page, runtimes);
+        let attention_id = match (outcome.activity.attention, &outcome.activity.person_wait) {
             (ConversationAttention::Error, Some(wait)) => Some(wait.attention_id.clone()),
             (ConversationAttention::Error, None) => outcome
                 .latest_failure
@@ -410,11 +428,13 @@ async fn activity(
             outcome.activity.working,
             outcome.activity.attention,
             attention_id,
-            outcome.activity.login_wait.map(|wait| wait.reason_code),
+            outcome.activity.person_wait,
         )
     } else {
         (false, ConversationAttention::None, None, None)
     };
+    let reason_check = wait.as_ref().and_then(|wait| wait.check);
+    let wait_kind = wait.as_ref().map(|wait| wait.waits_for.as_str());
     // `0` before the first finished turn, as a Host's count starts.
     let completed = latest_turn_completed(store, &binding)
         .await
@@ -435,7 +455,9 @@ async fn activity(
         timeline_epoch: binding.timeline_epoch,
         turn_completed_sequence: completed.to_string(),
         background_work: None,
-        reason_code,
+        reason_code: wait.map(|wait| wait.reason_code),
+        reason_check,
+        wait_kind,
     })
 }
 
@@ -450,6 +472,11 @@ pub(super) async fn handle_subscription(
     reader: BufReader<UnixStream>,
     request: BackendRequest,
 ) -> io::Result<()> {
+    let wait = request
+        .expected
+        .required_capabilities
+        .iter()
+        .any(|capability| capability == WAIT_CAPABILITY);
     serve_subscription(
         state,
         reader,
@@ -464,9 +491,14 @@ pub(super) async fn handle_subscription(
                 }
             }
             let (feed, snapshot) = ActivityFeed::open(&state).await?;
-            Ok((json!({ "schemaVersion": 1, "agents": snapshot }), feed))
+            Ok((
+                json!({ "schemaVersion": 1, "agents": records(&snapshot, wait) }),
+                feed,
+            ))
         },
-        stream,
+        move |state, stream_to, request_id, feed, permit| {
+            stream(state, stream_to, request_id, feed, wait, permit)
+        },
     )
     .await
 }
@@ -476,6 +508,7 @@ async fn stream(
     stream: UnixStream,
     request_id: String,
     mut feed: ActivityFeed,
+    wait: bool,
     _subscription_permit: OwnedSemaphorePermit,
 ) -> io::Result<()> {
     let (mut reader, mut writer) = stream.into_split();
@@ -491,24 +524,56 @@ async fn stream(
         let Ok(event) = event else {
             return Ok(());
         };
-        write_subscription_event(&mut writer, &state, event_body(&request_id, event)).await?;
+        write_subscription_event(&mut writer, &state, event_body(&request_id, event, wait)).await?;
     }
 }
 
-fn event_body(request_id: &str, event: ActivityEvent) -> Value {
+fn event_body(request_id: &str, event: ActivityEvent, wait: bool) -> Value {
     let mut body = json!({
         "schemaVersion": 1,
         "topic": TOPIC,
         "subscriptionRequestId": request_id,
     });
     match event {
-        ActivityEvent::Snapshot(agents) => body["agents"] = json!(agents),
+        ActivityEvent::Snapshot(agents) => body["agents"] = records(&agents, wait),
         ActivityEvent::Changes { changes, removed } => {
-            body["changes"] = json!(changes);
+            body["changes"] = records(&changes, wait);
             body["removed"] = json!(removed);
         }
     }
     body
+}
+
+fn records(agents: &[AgentActivityV1], wait: bool) -> Value {
+    Value::Array(agents.iter().map(|agent| record(agent, wait)).collect())
+}
+
+/// One Agent's record. In the wait form (`wait`), a prompt that waits on a
+/// person also says what on (#3475): its kind (`login`, `resume` or
+/// `person`), the runtime's code and the check of the account's folder that
+/// failed, if one did. A record without it waits on nobody, so a reader
+/// drops the wait it had. A code that isn't a plain token is left out, and
+/// the kind still says the prompt waits.
+fn record(agent: &AgentActivityV1, wait: bool) -> Value {
+    let mut record = json!(agent);
+    if wait && let Some(kind) = agent.wait_kind {
+        let mut waiting = json!({ "kind": kind });
+        if let Some(code) = agent.reason_code.as_deref().filter(|code| wait_code(code)) {
+            waiting["code"] = json!(code);
+        }
+        if let Some(check) = agent.reason_check {
+            waiting["check"] = json!(check);
+        }
+        record["wait"] = waiting;
+    }
+    record
+}
+
+fn wait_code(code: &str) -> bool {
+    (1..=WAIT_CODE_BYTES).contains(&code.len())
+        && code
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
 }
 
 #[cfg(test)]
@@ -528,9 +593,15 @@ mod tests {
             turn_completed_sequence: "0".into(),
             background_work: None,
             reason_code: None,
+            reason_check: None,
+            wait_kind: None,
         };
         assert_eq!(
-            event_body("request-1", ActivityEvent::Snapshot(vec![activity.clone()])),
+            event_body(
+                "request-1",
+                ActivityEvent::Snapshot(vec![activity.clone()]),
+                false
+            ),
             json!({
                 "schemaVersion": 1,
                 "topic": "agent_conversation.activity",
@@ -553,6 +624,7 @@ mod tests {
                 changes: Vec::new(),
                 removed: vec![AgentIdV1::new("agent-2").unwrap()],
             },
+            false,
         );
         assert_eq!(changes["changes"], json!([]));
         assert_eq!(changes["removed"], json!(["agent-2"]));
@@ -561,8 +633,9 @@ mod tests {
 
     /// The app's reader of the feed, in every release so far, refuses a
     /// record with a field it doesn't know (`parseDureAgentActivityV1`), so
-    /// the feed leaves out the code of a login that failed (#2662). The Chat
-    /// still reads as waiting on an error, which every app shows.
+    /// the feed leaves out the code of a login that failed (#2662) unless
+    /// its subscriber asked for the wait form. The Chat still reads as
+    /// waiting on an error, which every app shows.
     #[test]
     fn the_feed_sends_only_fields_every_app_reads() {
         let activity = AgentActivityV1 {
@@ -571,11 +644,13 @@ mod tests {
             lifecycle: ActivityLifecycle::Running,
             activity: "waiting",
             attention: "error",
-            attention_id: Some("login:runtime-1:message-1".into()),
+            attention_id: Some("login:managed_provider_credential_stale:message-1".into()),
             timeline_epoch: AgentTimelineEpochV1::new("timeline-1").unwrap(),
             turn_completed_sequence: "3".into(),
             background_work: None,
             reason_code: Some("managed_provider_credential_stale".into()),
+            reason_check: None,
+            wait_kind: Some("login"),
         };
         let body = event_body(
             "request-1",
@@ -583,6 +658,7 @@ mod tests {
                 changes: vec![activity],
                 removed: Vec::new(),
             },
+            false,
         );
         let record = body["changes"][0].as_object().unwrap();
         let read = BTreeSet::from([
@@ -601,6 +677,103 @@ mod tests {
         );
         assert_eq!(record["activity"], "waiting");
         assert_eq!(record["attention"], "error");
+    }
+
+    /// A subscriber that asked for the wait form is told what a prompt
+    /// waiting on a person waits on, in closed, token-checked values only
+    /// (#3475).
+    #[test]
+    fn the_wait_form_names_what_a_prompt_waits_on() {
+        let waiting = |code: &str, check, wait_kind| AgentActivityV1 {
+            agent_id: AgentIdV1::new("agent-1").unwrap(),
+            interaction_session_id: AgentInteractionSessionIdV1::new("interaction-1").unwrap(),
+            lifecycle: ActivityLifecycle::Running,
+            activity: "waiting",
+            attention: "error",
+            attention_id: Some(format!("wait:{code}:message-1")),
+            timeline_epoch: AgentTimelineEpochV1::new("timeline-1").unwrap(),
+            turn_completed_sequence: "3".into(),
+            background_work: None,
+            reason_code: Some(code.into()),
+            reason_check: check,
+            wait_kind,
+        };
+        let sent = |agent: AgentActivityV1| {
+            event_body("request-1", ActivityEvent::Snapshot(vec![agent]), true)["agents"][0]
+                .get("wait")
+                .cloned()
+        };
+        assert_eq!(
+            sent(waiting(
+                "managed_provider_credential_unavailable",
+                Some("provider_account_login_untrusted"),
+                Some("login"),
+            )),
+            Some(json!({
+                "kind": "login",
+                "code": "managed_provider_credential_unavailable",
+                "check": "provider_account_login_untrusted",
+            }))
+        );
+        assert_eq!(
+            sent(waiting(
+                "managed_provider_stop_failed",
+                None,
+                Some("resume")
+            )),
+            Some(json!({ "kind": "resume", "code": "managed_provider_stop_failed" }))
+        );
+        assert_eq!(
+            sent(waiting(
+                "claude_conversation_host_attach_failed",
+                None,
+                Some("person"),
+            )),
+            Some(json!({ "kind": "person", "code": "claude_conversation_host_attach_failed" }))
+        );
+        // A code that isn't a plain token is left out: the prompt still
+        // waits. An error that waits on nobody, such as a failed turn, sends
+        // no wait.
+        for code in [
+            "Bad Code",
+            "code:with:colons",
+            &"x".repeat(WAIT_CODE_BYTES + 1),
+        ] {
+            assert_eq!(
+                sent(waiting(code, None, Some("resume"))),
+                Some(json!({ "kind": "resume" })),
+                "{code}"
+            );
+        }
+        assert_eq!(sent(waiting("turn_failed", None, None)), None);
+        // Without the form, nothing of it is sent.
+        let plain = event_body(
+            "request-1",
+            ActivityEvent::Snapshot(vec![waiting(
+                "managed_provider_stop_failed",
+                None,
+                Some("resume"),
+            )]),
+            false,
+        );
+        assert!(plain["agents"][0].get("wait").is_none(), "{plain}");
+        // Changes carry it as a snapshot does.
+        let changed = event_body(
+            "request-1",
+            ActivityEvent::Changes {
+                changes: vec![waiting(
+                    "managed_provider_stop_failed",
+                    None,
+                    Some("resume"),
+                )],
+                removed: Vec::new(),
+            },
+            true,
+        );
+        assert_eq!(
+            changed["changes"][0]["wait"],
+            json!({ "kind": "resume", "code": "managed_provider_stop_failed" })
+        );
     }
 
     #[test]

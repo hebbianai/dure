@@ -83,6 +83,10 @@ async fn finish(
 ) -> Result<(), BackendDispatchError> {
     crate::folder_questions::settle_held(state, receipt).await?;
     release_checkout(receipt).await?;
+    state
+        .credential_profiles
+        .take_back_made_trust(&receipt.plan.agent_id)
+        .await?;
     agent_start::drop_note(state, receipt).await
 }
 
@@ -122,8 +126,24 @@ async fn nothing_runs(
     }
 }
 
+/// Whether this start's launch surely started no provider. A Chat's
+/// conversation is recorded before its provider starts.
+pub(crate) async fn left_nothing(
+    state: &ServiceState,
+    receipt: &AgentSpawnJournalReceiptV1,
+) -> bool {
+    match terminal_left(state, receipt).await {
+        Some(left) => left == LaunchLeft::Nothing,
+        None => {
+            let agent_id = &receipt.plan.agent_id;
+            let chat = state.store.agent_interaction_for_agent(agent_id).await;
+            matches!(chat, Ok(None))
+        }
+    }
+}
+
 /// What this start's launch left in Hmux's ledger; `None` for a Chat.
-pub(crate) async fn terminal_left(
+async fn terminal_left(
     state: &ServiceState,
     receipt: &AgentSpawnJournalReceiptV1,
 ) -> Option<LaunchLeft> {
@@ -164,7 +184,7 @@ async fn stop_unrecorded_chat(
         .map_err(structured_provider_runtime_error)
 }
 
-fn unreadable() -> BackendDispatchError {
+pub(crate) fn unreadable() -> BackendDispatchError {
     BackendDispatchError::from("agent_spawn_discard_runtime_unreadable")
         .with_message("Dure can't tell yet whether this agent's session is running. Try again. If that doesn't help, start the agent again, then remove it.")
         .with_disposition(BackendFailureDispositionV1::RetrySame)

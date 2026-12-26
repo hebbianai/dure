@@ -59,6 +59,7 @@ export function useWorkNew(observe = true) {
 		projectId: initialProject?.id ?? null,
 		hostId: initialProject?.sshHostId ?? null,
 		provider,
+		accountChoice: "app_selected",
 		accountId: initialProject?.sshHostId
 			? null
 			: initialAgentLaunchAccountId(

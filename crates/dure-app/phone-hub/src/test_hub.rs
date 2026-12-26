@@ -37,6 +37,8 @@ impl CatalogSource for NoSessions {
             unreachable: Vec::new(),
             ssh_key_asks: Vec::new(),
             ssh_key_answer: false,
+            folder_questions: Vec::new(),
+            folder_answer: false,
             personal: None,
             agent_spawn: None,
         }
@@ -70,6 +72,8 @@ impl TestHub {
         let server_id = identity::load_or_create_server_id(root.path()).unwrap();
         let registry = Arc::new(DeviceRegistry::new(root.path()));
         let phone = registry.register("test phone".into()).unwrap();
+        registry.record_connection(&phone.device_id).unwrap();
+        registry.decide_answers(&phone.device_id, true).unwrap();
         let codes = Arc::new(PairingCodes::default());
         let services = serve(
             HubServices::with_gateway(

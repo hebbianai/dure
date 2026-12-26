@@ -98,7 +98,10 @@ async fn a_backend_releases_only_the_handoffs_it_wrote() {
             schema_version: 1,
             operation_id: transition.intent.operation_id.clone(),
             expected_journal_revision: transition.journal_revision,
-            advance: AgentRuntimeTransitionAdvanceV1::SourceRetained,
+            advance: AgentRuntimeTransitionAdvanceV1::SourceRetained {
+                reason: None,
+                login: None,
+            },
             advanced_at_ms: transition.updated_at_ms + 1,
         })
         .await
@@ -131,7 +134,10 @@ async fn a_backend_start_releases_the_handoff_of_a_switch_that_ended() {
             schema_version: 1,
             operation_id: transition.intent.operation_id.clone(),
             expected_journal_revision: transition.journal_revision,
-            advance: AgentRuntimeTransitionAdvanceV1::SourceRetained,
+            advance: AgentRuntimeTransitionAdvanceV1::SourceRetained {
+                reason: None,
+                login: None,
+            },
             advanced_at_ms: transition.updated_at_ms + 1,
         })
         .await
@@ -239,7 +245,7 @@ async fn a_project_move_hands_its_conversation_to_its_target_in_another_workspac
         destination_root.to_str().unwrap().into(),
     )
     .unwrap();
-    let sessions = PathBuf::from(std::env::var_os("HOME").unwrap()).join(".codex/sessions");
+    let sessions = disposable_home().join(".codex/sessions");
     fs::create_dir_all(&sessions).unwrap();
     fs::write(
         sessions.join(format!("rollout-{CONVERSATION}.jsonl")),

@@ -20,6 +20,7 @@ import type { DirectConversation } from "@/lib/team/direct/directConversations";
 import { useTeamUnread } from "@/lib/team/teamUnreadStore";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import { t } from "@/lib/i18n";
+import { useFailedStarts } from "@/lib/work/failedStartStore";
 import { useStore } from "@/store";
 import {
 	agentFixture,
@@ -706,6 +707,18 @@ describe("ActivityRail", () => {
 			expect(useStore.getState().uiPrefs.railViews).toMatchObject({
 				automations: "shown",
 			});
+		});
+
+		it("counts on Automations the schedules that wait for an answer about their folder (#3460)", () => {
+			render(<ActivityRail onOpenSettings={vi.fn()} />);
+			const waiting = { scheduleId: "nightly", name: "Nightly", provider: "codex", sinceMs: 1 };
+			act(() => useFailedStarts.getState().questionsChanged(new Map([["run", waiting]])));
+			expect(
+				screen.getByRole("button", {
+					name: `${t("automations.title")} · ${t("spaces.rail.needsAttention", { n: 1 })}`,
+				}),
+			).toBeTruthy();
+			act(() => useFailedStarts.getState().questionsChanged(new Map()));
 		});
 
 		it("asks again for a first schedule each time the window comes back", async () => {

@@ -1,4 +1,4 @@
-//! One entry added to a provider's own JSON settings, and nothing else changed.
+//! One entry added to a provider's own settings, and nothing else changed.
 
 use std::fs::{File, Permissions};
 use std::io::Write;
@@ -23,6 +23,12 @@ pub(crate) struct TrustFile<'a> {
     pub(crate) path: &'a Path,
     pub(crate) name: &'static str,
     pub(crate) max_bytes: u64,
+    /// Whether an entry can be added to these contents.
+    pub(crate) takes_entries: fn(&[u8]) -> bool,
+}
+
+pub(crate) fn is_json(source: &[u8]) -> bool {
+    serde_json::from_slice::<Value>(source).is_ok()
 }
 
 impl TrustFile<'_> {
@@ -34,7 +40,26 @@ impl TrustFile<'_> {
             && matches!(read_settings_file(self.path), Ok(Some((source, generation)))
                 if source.len() as u64 <= self.max_bytes
                     && generation.link_count == 1
-                    && serde_json::from_slice::<Value>(&source).is_ok())
+                    && (self.takes_entries)(&source))
+    }
+
+    /// `edit` for settings that aren't JSON: `change` makes the next text of the
+    /// one it is given, or none to leave the file as it is.
+    pub(crate) fn edit_text(
+        self,
+        change: impl FnOnce(&str) -> Result<Option<String>, String>,
+    ) -> Result<bool, String> {
+        if !self.path.try_exists().map_err(|error| error.to_string())? {
+            return Ok(false);
+        }
+        let _lock = self.lock(LOCK_WAIT)?;
+        self.replace_locked(
+            || {},
+            |source| {
+                let source = std::str::from_utf8(source).map_err(|error| error.to_string())?;
+                Ok(change(source)?.map(String::into_bytes))
+            },
+        )
     }
 
     /// Writes what `change` made of the document when it says it changed it,
@@ -84,10 +109,31 @@ impl TrustFile<'_> {
         before_publish: impl FnOnce(),
         change: impl FnOnce(&mut Value) -> Result<bool, String>,
     ) -> Result<bool, String> {
+        self.replace_locked(before_publish, |source| {
+            let mut document: Value =
+                serde_json::from_slice(source).map_err(|error| error.to_string())?;
+            if !change(&mut document)? {
+                return Ok(None);
+            }
+            let mut next =
+                serde_json::to_vec_pretty(&document).map_err(|error| error.to_string())?;
+            if source.ends_with(b"\n") {
+                next.push(b'\n');
+            }
+            Ok(Some(next))
+        })
+    }
+
+    fn replace_locked(
+        self,
+        before_publish: impl FnOnce(),
+        change: impl FnOnce(&[u8]) -> Result<Option<Vec<u8>>, String>,
+    ) -> Result<bool, String> {
         let Self {
             path,
             name,
             max_bytes,
+            takes_entries: _,
         } = self;
         let Some(before) = read_settings_file(path)? else {
             return Ok(false);
@@ -101,15 +147,9 @@ impl TrustFile<'_> {
                 "{name} have another hard link, which a new file would leave behind"
             ));
         }
-        let mut document: Value =
-            serde_json::from_slice(source).map_err(|error| error.to_string())?;
-        if !change(&mut document)? {
+        let Some(next) = change(source)? else {
             return Ok(false);
-        }
-        let mut next = serde_json::to_vec_pretty(&document).map_err(|error| error.to_string())?;
-        if source.ends_with(b"\n") {
-            next.push(b'\n');
-        }
+        };
         let mut transaction = OverlayTransaction::default();
         atomic_replace_regular_file(
             path,

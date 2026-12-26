@@ -20,6 +20,7 @@ import {
 	WorkSideWork,
 	WorkSideWorkActions,
 } from "@/components/work/WorkSideWork";
+import { useTeamUnmanagedServerAgents } from "@/components/work/useWorkSideTeam";
 import { useWorkHasPersonalTerminal } from "@/components/work/useWorkSideTerminal";
 import type { NativeAgentViewV1 } from "@/lib/agents/chatHandover";
 import { setNativeAgentView } from "@/lib/agents/chatHandoverRuntime";
@@ -53,13 +54,16 @@ export interface WorkSideAttentionRequest {
 
 /** The right side of a Work conversation (#2651): one header aligned with the
  * conversation's head, one close button, and the tabs for this agent's work,
- * team (when it manages others), files, and details, replacing the old
- * WorkDetail card beside the conversation. */
+ * team (when it manages others, or could take a server's agents that have no
+ * manager), files, and details, replacing the old WorkDetail card beside the
+ * conversation. */
 export function WorkSide({
 	rowKey,
 	agent,
 	conversation,
 	personalTerminalTarget,
+	hasWork = true,
+	hasFiles = true,
 	review,
 	tab: remembered,
 	previewFile = null,
@@ -74,6 +78,10 @@ export function WorkSide({
 	agent: Agent;
 	conversation?: ConversationKey;
 	personalTerminalTarget?: WorkPersonalTerminalTarget;
+	/** Hide the Work tab when the main column already renders the agent's native session. */
+	hasWork?: boolean;
+	/** Hide the Files tab when there is no Work conversation to extract files from. */
+	hasFiles?: boolean;
 	review?: ReactNode;
 	tab: WorkSideTab;
 	previewFile?: WorkSidePreviewTarget | null;
@@ -88,12 +96,13 @@ export function WorkSide({
 	onClose: () => void;
 }) {
 	const teamCount = useAgentRelations().managedBy(agent.id).length;
-	const hasTeam = teamCount > 0;
+	const unmanagedOnServers = useTeamUnmanagedServerAgents(agent.id).length;
+	const hasTeam = teamCount > 0 || unmanagedOnServers > 0;
 	const hasPersonalTerminal = useWorkHasPersonalTerminal(rowKey);
 	const hasTerminal = Boolean(
 		rowKey && (hasPersonalTerminal || remembered === "terminal"),
 	);
-	const available = workSideTabs({ hasTeam, hasTerminal });
+	const available = workSideTabs({ hasWork, hasTeam, hasFiles, hasTerminal });
 	const showingReview = remembered === "review" && Boolean(review);
 	const active = resolveWorkSideTab(remembered, available);
 	const baseId = useId();

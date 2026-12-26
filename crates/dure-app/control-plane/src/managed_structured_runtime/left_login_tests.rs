@@ -35,6 +35,9 @@ pub(super) enum FailedLogin {
     /// Codex says nobody is signed in there, as for a revoked or expired
     /// token.
     SignedOut,
+    /// The Chat runs on Codex's own login, which has no folder of Dure's,
+    /// and Codex says nobody is signed in to it.
+    DefaultSignedOut,
 }
 
 pub(super) struct Fixture {
@@ -82,8 +85,24 @@ impl Fixture {
         }
     }
 
+    /// The fixture's own folder: its account home is `home`, its Codex
+    /// `codex`.
+    pub(super) fn base(&self) -> PathBuf {
+        self._root.path().canonicalize().unwrap()
+    }
+
     pub(super) fn hmux_calls(&self) -> String {
         fs::read_to_string(self.hmux_runtime.with_extension("calls")).unwrap_or_default()
+    }
+
+    /// Makes the driver gone, so that the next attach creates a new runtime,
+    /// and answers that create with `advance`.
+    pub(super) fn answer_creates(&self, advance: &hmux_client::ManagedCreateAdvanceBrokerResponse) {
+        frame(
+            &self.hmux_runtime.with_extension("create-reconcile"),
+            &ManagedCreateReconcileBrokerResponse::NotFound,
+        );
+        frame(&self.hmux_runtime.with_extension("advance"), advance);
     }
 
     /// Whether the driver's Hmux session was asked to stop.
@@ -221,7 +240,9 @@ pub(super) async fn fixture(
             "#!/bin/sh\ncat >/dev/null\nprintf '%s\\n' \"$2\" >> \"$0.calls\"\ncase \"$2\" in\n  \
              {MANAGED_CREATE_RECONCILE_BROKER_SUBCOMMAND}) exec cat \"$0.create-reconcile\" ;;\n  \
              {MANAGED_STOP_RECONCILE_BROKER_SUBCOMMAND}) exec cat \"$0.stop-reconcile\" ;;\n  \
-             {MANAGED_STOP_BROKER_SUBCOMMAND}) exec cat \"$0.stop\" ;;\n  *) exit 64 ;;\nesac\n"
+             {MANAGED_STOP_BROKER_SUBCOMMAND}) exec cat \"$0.stop\" ;;\n  \
+             {MANAGED_CREATE_ADVANCE_BROKER_SUBCOMMAND}) [ -f \"$0.advance\" ] || exit 64; \
+             exec cat \"$0.advance\" ;;\n  *) exit 64 ;;\nesac\n"
         ),
     );
 
@@ -245,8 +266,9 @@ pub(super) async fn fixture(
         generation,
         reference_id: "codex-a".into(),
     };
-    let login =
-        execution_profile(&store, &credential_home, Some(&registered(generation('1')))).await;
+    let own = registered(generation('1'));
+    let own = (failed != Some(FailedLogin::DefaultSignedOut)).then_some(&own);
+    let login = execution_profile(&store, &credential_home, own).await;
     match failed {
         Some(FailedLogin::Replaced) => {
             let marker = account.join(".dure-profile-generation-v1");
@@ -256,7 +278,7 @@ pub(super) async fn fixture(
         Some(FailedLogin::FolderGone) => {
             fs::rename(&account, base.join("codex-a-moved")).unwrap();
         }
-        Some(FailedLogin::SignedOut) | None => {}
+        Some(FailedLogin::SignedOut | FailedLogin::DefaultSignedOut) | None => {}
     }
 
     let request = StructuredProviderOpenRequestV1 {
@@ -444,7 +466,12 @@ fn app_server(
                             json!({ "id": id, "error": { "code": -32600, "message": "refused" } })
                         }
                         "initialize" => json!({ "id": id, "result": { "codexHome": home } }),
-                        "account/read" if failed == Some(FailedLogin::SignedOut) => {
+                        "account/read"
+                            if matches!(
+                                failed,
+                                Some(FailedLogin::SignedOut | FailedLogin::DefaultSignedOut)
+                            ) =>
+                        {
                             json!({ "id": id, "result": {
                                 "account": null, "requiresOpenaiAuth": true,
                             }})
@@ -501,6 +528,37 @@ fn turn(status: &str) -> Value {
         "completedAt": (status == "completed").then_some(2),
         "items": [{ "type": "userMessage", "id": "user-1", "content": [{ "text": "Prompt 1" }] }],
     })
+}
+
+#[tokio::test]
+async fn a_login_preview_leaves_the_account_files_alone() {
+    let fixture = fixture(None, "idle").await;
+    let home = fixture._root.path().join("home");
+    let account = home.join("accounts/codex-a");
+    let marker = account.join(".dure-profile-generation-v1");
+    fs::write(&marker, format!("{}\n", generation('1'))).unwrap();
+    fs::set_permissions(marker, fs::Permissions::from_mode(0o600)).unwrap();
+    owner_directory(&home.join(".codex"));
+    fs::write(home.join(".codex/config.toml"), "# shared").unwrap();
+    let files = || {
+        fs::read_dir(&account)
+            .unwrap()
+            .map(|f| f.unwrap().file_name())
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    let before = files();
+    let binding = &fixture.binding;
+    let confirmed = fixture
+        .manager
+        .confirm_login(
+            &binding.provider_id,
+            &binding.execution_profile,
+            crate::codex_structured_connection::SWITCH_LOGIN_PROBE,
+        )
+        .await
+        .unwrap();
+    assert!(!confirmed, "the fixture executable gives no answer");
+    assert_eq!(files(), before);
 }
 
 /// A switch to another login stops the driver of a Chat whose own login

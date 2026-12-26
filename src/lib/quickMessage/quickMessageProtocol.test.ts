@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
+	QUICK_MESSAGE_HIDDEN_EVENT,
+	QUICK_MESSAGE_IN_BOX_EVENT,
 	type QuickMessageIntent,
 	type QuickMessageState,
+	readQuickMessageInBox,
 	readQuickMessageIntent,
 	readQuickMessageState,
 } from "@/lib/quickMessage/quickMessageProtocol";
@@ -132,6 +135,25 @@ describe("readQuickMessageState", () => {
 		]) {
 			expect(readQuickMessageState(bad)).toBeUndefined();
 		}
+	});
+});
+
+describe("QUICK_MESSAGE_HIDDEN_EVENT", () => {
+	it("is the name the native side says it by", () => {
+		expect(QUICK_MESSAGE_HIDDEN_EVENT).toBe("quick-message:hidden");
+	});
+});
+
+describe("readQuickMessageInBox", () => {
+	it("reads where the person is by the names the native side sends", () => {
+		expect(QUICK_MESSAGE_IN_BOX_EVENT).toBe("quick-message:in-box");
+		expect(readQuickMessageInBox({ inBox: true })).toBe(true);
+		expect(readQuickMessageInBox({ inBox: false })).toBe(false);
+	});
+
+	it("drops what says neither", () => {
+		for (const said of [undefined, null, {}, { inBox: "yes" }, { in_box: true }, true])
+			expect(readQuickMessageInBox(said)).toBeUndefined();
 	});
 });
 

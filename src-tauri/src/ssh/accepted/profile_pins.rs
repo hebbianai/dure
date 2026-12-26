@@ -466,6 +466,8 @@ mod tests {
     fn the_app_is_told_each_profile_that_lost_a_key() {
         let root = tempfile::tempdir().unwrap();
         let told = || told_under(root.path());
+        // Listens before a key is taken out.
+        assert!(told().is_empty());
         let (taken, taken_fingerprint) = ed25519(9);
         let (other, _) = ed25519(10);
         write_copy(

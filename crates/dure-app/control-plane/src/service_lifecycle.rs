@@ -404,9 +404,11 @@ impl PreparedControlPlane {
         let mut background_tasks = JoinSet::new();
         background_tasks.spawn(crate::dispatch_deadlines::run_loop(Arc::clone(&state)));
         background_tasks.spawn(crate::interaction_wake::retry_loop(Arc::clone(&state)));
+        background_tasks.spawn(crate::agent_runtime_at_rest::run_loop(Arc::clone(&state)));
         background_tasks.spawn(crate::child_result_delivery::run_loop(Arc::clone(&state)));
         background_tasks.spawn(crate::storage_warning::run_loop(Arc::clone(&state)));
         background_tasks.spawn(crate::pull_requests::run_loop(Arc::clone(&state)));
+        background_tasks.spawn(crate::agent_lifecycle::run_loop(Arc::clone(&state)));
         background_tasks.spawn(schedule_runtime::run_loop(Arc::clone(&state)));
         background_tasks.spawn(schedule_runtime::lifecycle::run_loop(Arc::clone(&state)));
         background_tasks.spawn(crate::workflow_graph::runtime::run_loop(Arc::clone(&state)));
@@ -515,19 +517,15 @@ impl PreparedControlPlane {
     }
 }
 
-/// The one thing the backend's log can't say. It is heard where somebody
-/// started the backend by hand.
-#[allow(clippy::print_stderr)]
-fn say_that_the_log_is_off(error: &ControlPlaneError) {
-    eprintln!("Dure backend log is off: {error}");
-}
-
 /// Serves this process as the hub and keeps its durable run record.
 pub async fn serve(options: ServeOptions, launch: HubLaunch) -> Result<(), ControlPlaneError> {
     let backend_root = options.home.join("backend");
     // Before anything else, so that a crash while preparing leaves its line.
     // The very first start has no folder for it yet.
-    let logging = crate::backend_log::install(&backend_root);
+    let has_folder = backend_root.is_dir();
+    if has_folder {
+        let _ = crate::backend_log::install(&backend_root);
+    }
     let _flush_at_end = crate::backend_log::FlushAtEnd;
     crate::phone_hub::record_library_troubles();
     crate::account_sharing_log::record_left_undone();
@@ -548,8 +546,8 @@ pub async fn serve(options: ServeOptions, launch: HubLaunch) -> Result<(), Contr
             error.system_code(),
         ));
     }
-    if let Err(error) = logging.or_else(|_| crate::backend_log::install(&backend_root)) {
-        say_that_the_log_is_off(&error);
+    if !has_folder {
+        let _ = crate::backend_log::install(&backend_root);
     }
     crate::backend_log::runs_as(&prepared.runtime.state.descriptor.generation);
     // What a Dure process that ended left of its backend connections.
@@ -585,6 +583,27 @@ pub async fn serve(options: ServeOptions, launch: HubLaunch) -> Result<(), Contr
     let result = prepared.serve().await;
     run.finish(&result, replacement::ended_unused(&state));
     result
+}
+
+/// Holds the start gate and `generation` for this process, which decided to
+/// start while the backend `current` was in place. Before it has the lock,
+/// another process of this generation may take that place and end, which frees
+/// the lock for a start that nothing needs any more. Refused here, that start
+/// lets go of it at once (#3831).
+fn take_generation(
+    root: &Path,
+    generation: &str,
+    current: Option<&str>,
+) -> Result<(File, File), ControlPlaneError> {
+    let starting = start_gate::start(root)?;
+    let lock = generation_lock::acquire(root, generation)?;
+    let now = read_descriptor(&root.join("control-plane.json"))?;
+    if now.map(|descriptor| descriptor.generation).as_deref() != current {
+        return Err(ControlPlaneError::Invalid(
+            "control-plane descriptor generation conflicts",
+        ));
+    }
+    Ok((starting, lock))
 }
 
 pub async fn prepare_with_agent_conversation_runtimes(
@@ -666,8 +685,13 @@ pub async fn prepare_with_agent_conversation_runtimes(
         assert_owner_regular_file(&intent_directory.join(format!("{source}.json")))?;
     }
 
-    let starting = start_gate::start(&root)?;
-    let generation_lock = generation_lock::acquire(&root, &generation)?;
+    let (starting, generation_lock) = take_generation(
+        &root,
+        &generation,
+        current_descriptor
+            .as_ref()
+            .map(|current| current.generation.as_str()),
+    )?;
     // It serves again, so how an earlier process of it was ended is no longer
     // what makes way for the next backend.
     previous_backend::forget_ended(&root, &generation);
@@ -751,6 +775,10 @@ pub async fn prepare_with_agent_conversation_runtimes(
             Arc::clone(&store),
         ),
     );
+    let launcher = workflow_launch::HmuxWorkflowSessionLauncher::new(
+        hmux_identity.runtime_executable_path.clone(),
+        hmux_identity.discovery_root.clone(),
+    );
     let claude_runtime = match options.claude_structured_runtime.as_ref() {
         Some(runtime) => Some(
             structured_provider_composition::prepare_claude_structured_runtime(
@@ -759,6 +787,7 @@ pub async fn prepare_with_agent_conversation_runtimes(
                     backend_root: &backend_root,
                     descriptor: &descriptor,
                     hmux_identity: &hmux_identity,
+                    started_hosts: Arc::clone(launcher.started_hosts()),
                     credential_profiles: Arc::clone(&credential_profiles),
                     store: Arc::clone(&store),
                     conversation_service: Arc::clone(&agent_conversation_service),
@@ -783,6 +812,7 @@ pub async fn prepare_with_agent_conversation_runtimes(
                     descriptor: &descriptor,
                     provider_launcher_executable: &launch_executable,
                     hmux_identity: &hmux_identity,
+                    started_hosts: Arc::clone(launcher.started_hosts()),
                     credential_profiles: Arc::clone(&credential_profiles),
                     store: Arc::clone(&store),
                     conversation_service: Arc::clone(&agent_conversation_service),
@@ -821,12 +851,14 @@ pub async fn prepare_with_agent_conversation_runtimes(
     // On a host without a Dure app, the backend publishes the providers'
     // terminal integrations itself. Chat Runs and every route work without
     // them; `dure doctor` names the check a failed publication leaves unmet
-    // for Claude and Codex, and the backend's log names a provider it left
-    // out.
+    // for Claude and Codex, the backend's log names a provider it left out,
+    // and that provider's refused start names the file.
+    let mut left_out = provider_extension::LeftOutProviders::new();
     match provider_extension::publish_backend_integrations(
         &options.home,
         &control_plane_executable,
         &hmux_identity.runtime_executable_path,
+        &mut left_out,
     ) {
         Ok(provider_extension::BackendIntegration::Unavailable(requirement)) => {
             crate::backend_log::record_once_open(crate::backend_log::event::integrations_kept(
@@ -873,16 +905,12 @@ pub async fn prepare_with_agent_conversation_runtimes(
         agent_providers: Arc::clone(&agent_providers),
         provider_runtime_integrations: provider_extension::local_provider_runtime_integrations(
             &options.home,
+            left_out,
         ),
         runtime_adapters: Arc::new(runtime_extension::local_hmux_runtime_registry(
             hmux_identity.clone(),
         )),
-        credential_aware_workflow_launcher: Arc::new(
-            workflow_launch::HmuxWorkflowSessionLauncher::new(
-                hmux_identity.runtime_executable_path.clone(),
-                hmux_identity.discovery_root.clone(),
-            ),
-        ),
+        credential_aware_workflow_launcher: Arc::new(launcher),
         workflow_prompt_deliverer: Arc::new(workflow_launch::HmuxWorkflowPromptDeliverer::new(
             hmux_identity.discovery_root.clone(),
             agent_providers,
@@ -932,6 +960,7 @@ pub async fn prepare_with_agent_conversation_runtimes(
         run_links: Default::default(),
         child_hosts: Default::default(),
         wake_watch: Default::default(),
+        at_rest: Default::default(),
         agent_runtime_changes: crate::agent_runtime_changes::topic(),
         agent_manager_changes: crate::agent_manager::changes_topic(),
         agent_read_changes: crate::agent_read::changes_topic(),
@@ -940,6 +969,7 @@ pub async fn prepare_with_agent_conversation_runtimes(
         native_recovery_watches: Default::default(),
         host_absences: Default::default(),
         native_limits: Default::default(),
+        limit_moves: Default::default(),
         stable_runtime_requests: Default::default(),
         managed_rehost_recovery_wake: Notify::new(),
         goal_wakeup: Notify::new(),
@@ -955,6 +985,7 @@ pub async fn prepare_with_agent_conversation_runtimes(
         connection_slots: Arc::new(Semaphore::new(MAX_ACTIVE_CONNECTIONS)),
         storage_inspection: Default::default(),
         replacement: replacement::Replacement::of(replaced),
+        stop_patience: crate::managed_stop::OUTCOME_TIMEOUT,
         shutdown: Notify::new(),
     });
 
@@ -1217,7 +1248,7 @@ mod tests {
         let candidate = candidate_descriptor_path(&root, own);
         write_descriptor(&canonical_path, &a).unwrap();
         let staged = || write_descriptor(&candidate, &b).unwrap();
-        let ends = |late| replacement::ends_unused(&root, source, own, late);
+        let ends = |late| replacement::ends_unused(&root, source, &b, late);
 
         staged();
         write_replacement_intent(&root, &a, &b);
@@ -1241,6 +1272,11 @@ mod tests {
         // In its place it stays, however late, until another one is there.
         write_descriptor(&canonical_path, &b).unwrap();
         assert_eq!(ends(true), None);
+        // Not when what is there is an earlier process of its generation, which
+        // ended just before the switch to it (#3831).
+        write_descriptor(&canonical_path, &descriptor(&root, own, Some(source), 4)).unwrap();
+        let switched = "an earlier process of it was switched to".to_owned();
+        assert_eq!(ends(false), Some(switched));
         write_descriptor(&canonical_path, &c).unwrap();
         assert_eq!(ends(false), Some(overtaken));
     }
@@ -1341,6 +1377,44 @@ mod tests {
         activate_staged(options).unwrap();
         assert_eq!(read_descriptor(&canonical_path).unwrap(), Some(target));
         assert!(generation_lock::released(&root, source_generation));
+    }
+
+    // A second start of a staged backend is still on its way when the first
+    // one takes the place of its source and ends (#3831).
+    #[test]
+    fn a_start_decided_before_its_generation_was_switched_to_lets_go_of_the_lock() {
+        let home = tempfile::tempdir().unwrap();
+        let backend_root = ensure_backend_root(home.path()).unwrap();
+        let root = backend_root.durable().to_path_buf();
+        let canonical_path = root.join("control-plane.json");
+        let generations = ["a", "b"].map(|name| format!("local-v1-{}", name.repeat(32)));
+        let [source, target] = generations.each_ref().map(String::as_str);
+        write_descriptor(&canonical_path, &descriptor(&root, source, None, 1)).unwrap();
+        let (_starting, first) = take_generation(&root, target, Some(source)).unwrap();
+        assert!(matches!(
+            take_generation(&root, target, Some(source)),
+            Err(ControlPlaneError::GenerationRunning)
+        ));
+
+        let switched = descriptor(&root, target, Some(source), 2);
+        write_descriptor(&canonical_path, &switched).unwrap();
+        drop(first);
+        // A process that another test starts may hold the freed lock on for a
+        // moment, so only that answer is asked again.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let late = loop {
+            match take_generation(&root, target, Some(source)) {
+                Err(ControlPlaneError::GenerationRunning) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                late => break late,
+            }
+        };
+        assert!(matches!(late, Err(ControlPlaneError::Invalid(_))));
+        while !generation_lock::released(&root, target) {
+            assert!(Instant::now() < deadline, "the late start keeps the lock");
+            std::thread::sleep(Duration::from_millis(1));
+        }
     }
 
     #[test]

@@ -64,17 +64,18 @@ describe("dure secret run takes the value out of what the command prints (#2843)
 /** `dure secret run` with this host's backend: `answer` is the backend's
  * to each request, and `run` stands in for the command unless it is given
  * as null, when the command really runs, in this test's own folder. */
-function secretRun({ answer, capabilities = ["team.personal_secret.v1"], run } = {}) {
+function secretRun({ answer, capabilities = ["team.personal_secret.v1"], run, platform } = {}) {
   const requests = [];
   const runs = [];
   const output = { stdout: "", stderr: "" };
   const call = (args, environment = { DURE_AGENT_ID: "agent-1" }) => runSecretCommand(args, {
     environment,
+    platform,
     cwd: run === null ? process.cwd() : "/work/site",
     loadBackend: async () => ({ profile: { id: "local", expected: { capabilities } }, transportOptions: {} }),
-    requestBackend: async (_profile, request) => {
+    requestBackend: async (_profile, request, options) => {
       requests.push(request);
-      return answer(request);
+      return answer(request, options);
     },
     ...(run === null ? {} : {
       run: async (command, options) => {
@@ -119,7 +120,61 @@ describe("dure secret run (#2843)", () => {
     expect(output.stderr).not.toContain("tok-3141-marker");
   });
 
-  it("keeps the value for another try when the command fails", async () => {
+  it("requests receive cleanup only for the operation that can return a value", async () => {
+    const clear = [];
+    const { call } = secretRun({ answer: (request, options) => {
+      clear.push(options.clearResponse);
+      return { result: request.body.run ? { value: VALUE.toString(), card: CARD } : { used: true } };
+    } });
+    expect(await call(["run", "KEY=publish", "./publish"])).toBe(0);
+    expect(clear).toEqual([true, false]);
+  });
+
+  it("uses a value sent first only with the negotiated capability and exact label", async () => {
+    const capabilities = ["team.personal_secret.v1", "agent_secret.release_once.v1", "agent_secret.send_first.v1"];
+    const { call, requests } = secretRun({ capabilities, answer: () => ({ result: { value: VALUE.toString(), card: CARD } }) });
+    expect(await call(["run", "KEY=deploy key", "./deploy.sh"])).toBe(0);
+    expect(requests).toHaveLength(1);
+    expect(requests[0].requiredCapabilities).toEqual(capabilities);
+    expect(requests[0].body.run.label).toBe("deploy key");
+  });
+
+  it("distinguishes repeated use from Once on the same backend", async () => {
+    const capabilities = ["team.personal_secret.v1", "agent_secret.release_once.v1", "agent_secret.send_first.v1", "agent_secret.send_first_until.v1"];
+    const untilMs = Date.UTC(2027, 0, 1);
+    for (const timed of [true, false]) {
+      const card = timed ? { ...CARD, untilMs } : CARD;
+      const { call, requests, output } = secretRun({ capabilities, answer: () => ({ result: { value: VALUE.toString(), card } }) });
+      expect(await call(["run", "KEY=deploy key", "./deploy.sh"])).toBe(0);
+      expect(requests).toHaveLength(1);
+      expect(requests[0].requiredCapabilities).toEqual(capabilities);
+      expect(output.stderr.includes("new approval")).toBe(!timed);
+      expect(output.stderr.includes(`until ${new Date(untilMs).toISOString()}, and it can end sooner`)).toBe(timed);
+    }
+    const older = secretRun({ answer: refusal("team_refused", "dure_cli_too_old_update_dure") });
+    expect(await older.call(["run", "KEY=deploy key", "./deploy.sh"])).toBe(1);
+    expect(older.output.stderr).toContain("Update Dure");
+    expect(older.runs).toHaveLength(0);
+  });
+
+  it.each([0, 3, 127])("uses one release without a success receipt on exit %i", async (exit) => {
+    const capabilities = ["team.personal_secret.v1", "agent_secret.release_once.v1"];
+    let bytes;
+    const { call, requests, output } = secretRun({
+      capabilities,
+      answer: () => ({ result: { value: "tok-3141-marker", card: CARD } }),
+      run: ({ value }) => { bytes = value; return exit; },
+    });
+    expect(await call(["run", "KEY=deploy key", "./deploy.sh"])).toBe(exit);
+    expect(bytes.every((byte) => byte === 0)).toBe(true);
+    expect(requests).toHaveLength(1);
+    expect(requests[0].requiredCapabilities).toEqual(capabilities);
+    expect(output.stderr).toContain("released once");
+    expect(output.stderr).toContain("new approval");
+    expect(output.stderr.includes("tok-3141-marker")).toBe(false);
+  });
+
+  it("keeps the value for another try on an older backend when the command fails", async () => {
     const { call, requests } = secretRun({
       answer: () => ({ result: { value: "tok-3141-marker", card: CARD } }),
       run: () => 3,
@@ -160,13 +215,25 @@ describe("dure secret run (#2843)", () => {
     const { call, output, runs } = secretRun({ answer: refusal("team_refused", "not_the_agent") });
     expect(await call(["run", "NPM_TOKEN=npm token", "npm", "publish"])).toBe(1);
     expect(output.stderr).toContain("Only the agent's own shell");
+    expect(output.stderr).toContain("A detached process that left the tree cannot use it.");
     expect(runs).toEqual([]);
   });
 
-  it("an agent whose terminal this backend did not start is told to restart it", async () => {
+  it.each([
+    ["win32", "On Windows, only an agent in a terminal pane can run it, for now."],
+    ["darwin", "This computer's Dure is older than this command. Update it to use the command from a Chat agent."],
+    ["linux", "This computer's Dure is older than this command. Update it to use the command from a Chat agent."],
+  ])("explains a terminal-only backend on %s", async (platform, words) => {
+    const { call, output, runs } = secretRun({ platform, answer: refusal("team_refused", "not_in_a_terminal") });
+    expect(await call(["run", "KEY=deploy key", "./deploy.sh"])).toBe(1);
+    expect(output.stderr.trim()).toBe(words);
+    expect(runs).toEqual([]);
+  });
+
+  it("an agent without a verified session is told how to restart it", async () => {
     const { call, output, runs } = secretRun({ answer: refusal("team_refused", "started_before") });
     expect(await call(["run", "NPM_TOKEN=npm token", "npm", "publish"])).toBe(1);
-    expect(output.stderr).toContain("This agent's terminal must be restarted to use held passwords.");
+    expect(output.stderr).toContain("Dure couldn't confirm this agent's session. Restart the agent (Resume in Dure, or restart its terminal), then try again.");
     expect(runs).toEqual([]);
   });
 

@@ -380,13 +380,10 @@ impl Previous {
             Some(found(&owner, |owner| owner.effective_user.to_string())),
         );
 
-        let recorded = descriptor.control_plane_identity.as_ref();
-        let recorded_file = recorded.and_then(|identity| {
-            Some(LocalFileIdentity {
-                device: identity.executable_device.parse().ok()?,
-                inode: identity.executable_inode.parse().ok()?,
-            })
-        });
+        let recorded_file = descriptor
+            .control_plane_identity
+            .as_ref()
+            .and_then(crate::LocalExecutableIdentity::file_identity);
         let file = |file: &LocalFileIdentity| format!("{}:{}", file.device, file.inode);
         let executable = held.executable();
         checks.add(
@@ -608,7 +605,9 @@ pub async fn previous_backend(
     };
     let (checks, verified) = previous.verify();
     let process = verified.as_ref().map(|verified| &verified.process);
-    let answer = previous.ask(process, SHOWN_ANSWER_TIMEOUT).await;
+    let answer = previous
+        .ask(process, replacement::wait_limit(SHOWN_ANSWER_TIMEOUT))
+        .await;
     // It was stopping, and is gone now.
     if previous.is_gone() {
         return Ok(none);
@@ -671,18 +670,25 @@ pub async fn end_previous_backend(
     let mut ended = false;
     on_stage(EndStage::Asking);
     for (signal, name, answer_timeout, wait) in [
-        (libc::SIGTERM, "SIGTERM", ANSWER_TIMEOUT, TERMINATE_TIMEOUT),
+        (
+            libc::SIGTERM,
+            "SIGTERM",
+            ANSWER_TIMEOUT,
+            replacement::wait_limit(TERMINATE_TIMEOUT),
+        ),
         (libc::SIGKILL, "SIGKILL", LAST_ANSWER_TIMEOUT, KILL_TIMEOUT),
     ] {
         let verified = match previous
-            .ready_to_end(&options.process, answer_timeout)
+            .ready_to_end(&options.process, replacement::wait_limit(answer_timeout))
             .await
         {
             Ok(verified) => verified,
             Err(reason) => {
                 // It may have ended while it was looked at, or be about to: a
                 // process that is ending can't be looked at any more.
-                ended = previous.gone_within(EXIT_TIMEOUT).await;
+                ended = previous
+                    .gone_within(replacement::wait_limit(EXIT_TIMEOUT))
+                    .await;
                 if ended {
                     break;
                 }

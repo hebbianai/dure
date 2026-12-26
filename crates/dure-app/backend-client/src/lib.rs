@@ -15,6 +15,7 @@
 mod connection;
 mod error;
 pub mod host_links;
+pub mod peer;
 pub mod pinned_keys;
 mod profile;
 pub mod profile_removals;
@@ -26,12 +27,15 @@ pub mod ssh_route;
 pub mod test_support;
 #[cfg(test)]
 mod tests;
+mod transient;
 mod wire;
+pub use transient::{Wiped, WipedBytes, wipe_bytes};
 
 pub use connection::*;
 pub use error::*;
 pub use profile::*;
 pub use route_authority::{DureBackendRouteAuthorityV1, DureBackendRouteV1};
+use ssh::ssh_script_arguments;
 pub use ssh::*;
 pub use ssh_references::{
     every_pinned_key_of, pinned_keys_of, remove_held_ssh_folders, remove_left_ssh_folders,

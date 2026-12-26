@@ -1849,6 +1849,7 @@ describe("dure ls shows what a Chat runtime's Agent is doing (#1791)", () => {
       attentionId: null,
       turnFailure: null,
       reasonCode: null,
+      reasonCheck: null,
       limitResetsAtMs: null,
       turnCompletedSequence: "4",
       accountReference: "acc-chat",
@@ -1973,6 +1974,11 @@ describe("dure ls shows what a Chat runtime's Agent is doing (#1791)", () => {
       // A code beside no error.
       waiting(5, { activity: "working", attention: "none", attentionId: undefined,
         reasonCode: "codex_app_server_credential_stale" }),
+      // A login that can't be used for a check of its account's folder, and
+      // a check this client doesn't word.
+      waiting(6, { reasonCode: "managed_provider_credential_unavailable",
+        reasonCheck: "provider_account_login_untrusted" }),
+      waiting(7, { reasonCode: "managed_provider_credential_unavailable", reasonCheck: "provider_account_login_v9" }),
     ]);
     const env = remoteEnvironment(root, remote);
 
@@ -1980,8 +1986,8 @@ describe("dure ls shows what a Chat runtime's Agent is doing (#1791)", () => {
     const json = runSessionCli(root, hmux, ["ls", "--backend", "remote-build", "--json"], env);
 
     expect(table.status, `${table.stdout}\n${table.stderr}`).toBe(0);
-    expect([1, 2, 3, 4, 5].map((index) => rowOf(table.stdout, `session-${index}`)[ACTIVITY]))
-      .toEqual(["signed_out", "signed_out", "error", "error", "working"]);
+    expect([1, 2, 3, 4, 5, 6, 7].map((index) => rowOf(table.stdout, `session-${index}`)[ACTIVITY]))
+      .toEqual(["signed_out", "signed_out", "error", "error", "working", "signed_out", "signed_out"]);
     const notices = table.stdout.split("\n").filter((line) => line.includes("signed in again"));
     expect(notices).toEqual([
       "chat-1 is waiting for its account to be signed in again, and a message sent to it waits behind the prompt " +
@@ -1989,10 +1995,17 @@ describe("dure ls shows what a Chat runtime's Agent is doing (#1791)", () => {
         "accounts in this backend's Dure home, or the account isn't registered here.",
       "chat-2 is waiting for its account to be signed in again, and a message sent to it waits behind the prompt " +
         "it has queued. The session's provider runs on another account folder than the one the session names.",
+      "chat-6 is waiting for its account to be signed in again, and a message sent to it waits behind the prompt " +
+        "it has queued. The session's account can't be used on this backend: its sign-in is not a private file of " +
+        "this user, a link for example, so remove the account and add it again.",
+      "chat-7 is waiting for its account to be signed in again, and a message sent to it waits behind the prompt " +
+        "it has queued. The session's account can't be used on this backend: its folder is missing from the " +
+        "accounts in this backend's Dure home, or the account isn't registered here.",
     ]);
     // The table never prints a code.
     expect(table.stdout).not.toContain("credential_");
     expect(table.stdout).not.toContain("provider_login_v9");
+    expect(table.stdout).not.toContain("provider_account_login");
     const chats = JSON.parse(json.stdout).sessions.map(({ chatRuntime: chat }) => chat);
     expect(chats.map((chat) => [chat.activity, chat.attention, chat.attentionId, chat.reasonCode])).toEqual([
       ["waiting", "error", "login:runtime-1:message-1", "claude_conversation_credential_unavailable"],
@@ -2000,7 +2013,11 @@ describe("dure ls shows what a Chat runtime's Agent is doing (#1791)", () => {
       ["waiting", "error", "login:runtime-3:message-3", null],
       ["waiting", "error", "login:runtime-4:message-4", null],
       ["working", "none", null, null],
+      ["waiting", "error", "login:runtime-6:message-6", "managed_provider_credential_unavailable"],
+      ["waiting", "error", "login:runtime-7:message-7", "managed_provider_credential_unavailable"],
     ]);
+    expect(chats.map((chat) => chat.reasonCheck))
+      .toEqual([null, null, null, null, null, "provider_account_login_untrusted", null]);
   });
 
   it("shows a Chat agent's background work after its turn as a terminal agent's (#2723)", () => {

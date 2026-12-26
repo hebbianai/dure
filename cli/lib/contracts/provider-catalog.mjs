@@ -73,6 +73,9 @@ export const PROVIDERS = {
     // App Server reports the refusing limit's windows before the turn fails,
     // and the Chat runtime keeps that reset for backend recovery.
     limitResetContinuation: true,
+    // Its Chat runtime starts a thread of its own for an agent moved from
+    // another provider's Chat, which the backend hands its work (#2857).
+    takesMovedChat: true,
     modelFlag: "--model",
     headlessFlag: "exec",
     configFile: "~/.codex/config.toml",

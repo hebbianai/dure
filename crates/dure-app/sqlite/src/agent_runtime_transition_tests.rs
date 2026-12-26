@@ -20,6 +20,7 @@ use tokio::sync::Barrier;
 use super::SqliteDomainStore;
 use super::schema::downgrade_workflow_launch_fixture_to_v31;
 
+mod at_rest;
 mod checkout_handoff;
 mod deferred;
 mod idle_candidates;
@@ -731,7 +732,10 @@ async fn retained_source_releases_the_active_slot_without_discarding_history() {
         .advance_agent_runtime_transition(&advance(
             &first.operation_id,
             1,
-            AgentRuntimeTransitionAdvanceV1::SourceRetained,
+            AgentRuntimeTransitionAdvanceV1::SourceRetained {
+                reason: None,
+                login: None,
+            },
             120,
         ))
         .await
@@ -1051,7 +1055,10 @@ async fn schema_twenty_eight_migration_preserves_an_admitted_transition() {
         .advance_agent_runtime_transition(&advance(
             &plan.operation_id,
             1,
-            AgentRuntimeTransitionAdvanceV1::SourceRetained,
+            AgentRuntimeTransitionAdvanceV1::SourceRetained {
+                reason: None,
+                login: None,
+            },
             120,
         ))
         .await
@@ -1347,5 +1354,159 @@ async fn non_workspace_post_start_rejection_persists_and_rehost_advances_past_re
     assert_eq!(
         superseded.superseded_by_operation_id.as_ref(),
         Some(&rehost_op)
+    );
+}
+
+#[tokio::test]
+async fn replacing_an_admitted_account_switch_is_atomic_and_stops_at_restart() {
+    let temp_dir = TempDir::new().unwrap();
+    let store = initialized_store(&database_path(&temp_dir)).await;
+    let source = store
+        .initialize_agent_runtime_selection(&native_selection())
+        .await
+        .unwrap();
+    let (plan, admitted) = admit_login_switch(&store, &source).await;
+    let mut request = AgentRuntimeTransitionSupersedeRequestV1 {
+        schema_version: 1,
+        operation_id: plan.operation_id.clone(),
+        expected_journal_revision: 1,
+        successor_intent: AgentRuntimeTransitionIntentV1 {
+            operation_id: OperationIdV1::new("to-default").unwrap(),
+            idempotency_key: "switch-default".into(),
+            target_execution_profile: AgentExecutionProfileV1::ProviderDefault,
+            requested_at_ms: 140,
+            ..plan.clone()
+        },
+        superseded_at_ms: 140,
+    };
+    sqlx::query("CREATE TRIGGER fail_new_switch BEFORE INSERT ON agent_runtime_transitions BEGIN SELECT RAISE(ABORT, 'injected switch failure'); END")
+        .execute(&store.pool).await.unwrap();
+    assert!(matches!(
+        store.supersede_agent_runtime_transition(&request).await,
+        Err(DomainStoreErrorV1::Storage { .. })
+    ));
+    assert_eq!(
+        store
+            .active_agent_runtime_transition(&source.agent_id)
+            .await
+            .unwrap(),
+        Some(admitted)
+    );
+    sqlx::query("DROP TRIGGER fail_new_switch")
+        .execute(&store.pool)
+        .await
+        .unwrap();
+
+    let stopped = store
+        .advance_agent_runtime_transition(&advance(
+            &plan.operation_id,
+            1,
+            AgentRuntimeTransitionAdvanceV1::SourceStopped,
+            120,
+        ))
+        .await
+        .unwrap();
+    assert!(matches!(
+        store.supersede_agent_runtime_transition(&request).await,
+        Err(DomainStoreErrorV1::RevisionConflict { .. })
+    ));
+    request.expected_journal_revision = stopped.journal_revision;
+    assert!(matches!(
+        store.supersede_agent_runtime_transition(&request).await,
+        Err(DomainStoreErrorV1::InvalidEventStream { .. })
+    ));
+    assert_eq!(
+        store
+            .active_agent_runtime_transition(&source.agent_id)
+            .await
+            .unwrap(),
+        Some(stopped)
+    );
+}
+
+async fn admit_login_switch(
+    store: &SqliteDomainStore,
+    source: &AgentRuntimeSelectionV1,
+) -> (
+    AgentRuntimeTransitionIntentV1,
+    dure_app::AgentRuntimeTransitionRecordV1,
+) {
+    let mut plan = intent("to-home", "switch-home");
+    plan.target_interaction_profile = source.interaction_profile;
+    plan.target_execution_profile = AgentExecutionProfileV1::CredentialReference {
+        reference_id: "home".into(),
+        credential_generation: Some("generation-home".into()),
+    };
+    let admitted = store.admit_agent_runtime_transition(&plan).await.unwrap();
+    (plan, admitted)
+}
+
+#[tokio::test]
+async fn keeping_the_login_rolls_back_with_the_receipt_and_refuses_after_stop() {
+    let root = TempDir::new().unwrap();
+    let store = initialized_store(&database_path(&root)).await;
+    let source = store
+        .initialize_agent_runtime_selection(&native_selection())
+        .await
+        .unwrap();
+    let (plan, admitted) = admit_login_switch(&store, &source).await;
+    let keep = advance(
+        &plan.operation_id,
+        1,
+        AgentRuntimeTransitionAdvanceV1::SourceRetained {
+            reason: None,
+            login: None,
+        },
+        120,
+    );
+    let stay = || {
+        store.record_agent_runtime_unchanged_request(
+            "stay",
+            "fingerprint",
+            &source,
+            &plan.source_authority,
+            Some(&keep),
+        )
+    };
+    sqlx::query("CREATE TRIGGER fail_stay BEFORE INSERT ON agent_runtime_transition_requests BEGIN SELECT RAISE(ABORT, 'receipt failure'); END")
+        .execute(&store.pool).await.unwrap();
+    assert!(matches!(
+        stay().await,
+        Err(DomainStoreErrorV1::Storage { .. })
+    ));
+    assert_eq!(
+        store
+            .active_agent_runtime_transition(&source.agent_id)
+            .await
+            .unwrap(),
+        Some(admitted)
+    );
+    sqlx::query("DROP TRIGGER fail_stay")
+        .execute(&store.pool)
+        .await
+        .unwrap();
+    let stopped = store
+        .advance_agent_runtime_transition(&advance(
+            &plan.operation_id,
+            1,
+            AgentRuntimeTransitionAdvanceV1::SourceStopped,
+            120,
+        ))
+        .await
+        .unwrap();
+    assert!(stay().await.is_err());
+    assert_eq!(
+        store
+            .active_agent_runtime_transition(&source.agent_id)
+            .await
+            .unwrap(),
+        Some(stopped)
+    );
+    assert!(
+        store
+            .agent_runtime_request_receipt("stay")
+            .await
+            .unwrap()
+            .is_none()
     );
 }

@@ -70,7 +70,12 @@ impl NativeNotificationSettings {
         presentation: NotificationPresentation::Unknown,
     };
 
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    /// A desktop with no notification permission to ask for: its notification
+    /// server shows what any program sends it, so Dure may notify. macOS has
+    /// one, and compiles this only so its test runs there too.
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
+    const NOTHING_TO_ASK: Self = Self::with_authorization(NotificationAuthorization::Authorized);
+
     const fn with_authorization(authorization: NotificationAuthorization) -> Self {
         Self {
             authorization,
@@ -139,16 +144,15 @@ pub(crate) struct NotificationConversationTarget {
     pub(crate) thread: Option<u64>,
 }
 
-/// The Work conversation of an agent's message, for an agent with no pane to
-/// name beside it: such an alert carried no route before (#3105).
+/// Work itself for a group, or the conversation of an agent without a pane.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct NotificationWorkTarget {
     /// The window that sent the alert, which opens it while it is there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) window_label: Option<String>,
-    pub(crate) organization: String,
-    pub(crate) conversation: String,
+    #[serde(flatten)]
+    pub(crate) place: Option<NotificationWorkPlace>,
 }
 
 /// Where a click on a notification takes the person.
@@ -196,7 +200,9 @@ impl NotificationTarget {
             Self::Conversation(target) => {
                 vec![target.organization.as_str(), target.conversation.as_str()]
             }
-            Self::Work(target) => vec![target.organization.as_str(), target.conversation.as_str()],
+            Self::Work(target) => target.place.as_ref().map_or_else(Vec::new, |place| {
+                vec![place.organization.as_str(), place.conversation.as_str()]
+            }),
         }
     }
 }
@@ -456,7 +462,7 @@ pub async fn notification_status(app: tauri::AppHandle) -> NotificationStatus {
     #[cfg(not(target_os = "macos"))]
     {
         let _ = app;
-        status(NativeNotificationSettings::UNKNOWN, sender, None)
+        status(NativeNotificationSettings::NOTHING_TO_ASK, sender, None)
     }
 }
 
@@ -493,7 +499,7 @@ pub async fn notification_request_authorization(app: tauri::AppHandle) -> Notifi
     #[cfg(not(target_os = "macos"))]
     {
         let _ = app;
-        status(NativeNotificationSettings::UNKNOWN, sender, None)
+        status(NativeNotificationSettings::NOTHING_TO_ASK, sender, None)
     }
 }
 
@@ -680,6 +686,26 @@ mod tests {
         assert_eq!(receipt.reason, Some("permission-denied"));
     }
 
+    /// What the page reads off macOS, where it asks nothing else (#3549).
+    #[test]
+    fn a_desktop_with_no_permission_to_ask_says_dure_may_notify() {
+        let current = status(
+            NativeNotificationSettings::NOTHING_TO_ASK,
+            NotificationSender::DureApp,
+            None,
+        );
+        assert_eq!(
+            serde_json::to_value(current).expect("json"),
+            serde_json::json!({
+                "authorization": "authorized",
+                "sender": "dure-app",
+                "bundleIdentifier": DURE_BUNDLE_IDENTIFIER,
+                "presentation": "unknown",
+                "detail": null,
+            })
+        );
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     fn macos_alert_style_maps_to_user_visible_persistence() {
@@ -742,6 +768,11 @@ mod tests {
             "kind": "work", "windowLabel": "main", "organization": "org-1", "conversation": "cnv-1",
         }))
         .expect("work");
+        let list = serde_json::json!({"kind": "work", "windowLabel": "main"});
+        let group: NotificationTarget = serde_json::from_value(list.clone()).expect("Work list");
+        assert!(group.route_words().is_empty());
+        assert!(group.any_window_opens());
+        assert_eq!(serde_json::to_value(group).unwrap(), list);
         assert_eq!(work.window_label(), Some("main"));
         assert_eq!(work.route_words(), ["org-1", "cnv-1"]);
         assert!(work.any_window_opens());
@@ -816,8 +847,10 @@ mod tests {
         // older build reads none in it now, so it opens nothing, as then.
         let work = NotificationTarget::Work(NotificationWorkTarget {
             window_label: None,
-            organization: "org-1".to_string(),
-            conversation: "cnv-1".to_string(),
+            place: Some(NotificationWorkPlace {
+                organization: "org-1".to_string(),
+                conversation: "cnv-1".to_string(),
+            }),
         });
         assert_eq!(read_by_an_older_build(&work), None);
     }

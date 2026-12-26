@@ -252,6 +252,11 @@ export interface DureAgentConversationClient {
 	): Promise<void>;
 }
 
+/** The ID under which `deliver_input` queues input whose turn did not take
+ * it, such as a refused steer. */
+export const requeuedInputId = (clientMessageId: string) =>
+	`${clientMessageId}-queued`;
+
 interface ConversationChannel {
 	onmessage: (message: unknown) => void;
 }
@@ -914,7 +919,7 @@ export function createDureAgentConversationClient(options?: {
 			const receipt = record(record(response.result.input)?.receipt);
 			const kept = record(receipt?.intent);
 			// Kept under its own ID, or under a second one after a refused steer.
-			const ids = [input.clientMessageId, `${input.clientMessageId}-queued`];
+			const ids = [input.clientMessageId, requeuedInputId(input.clientMessageId)];
 			if (
 				!receipt ||
 				kept?.interactionSessionId !== input.interactionSessionId ||

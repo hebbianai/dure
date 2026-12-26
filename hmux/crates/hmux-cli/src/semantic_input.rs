@@ -3,8 +3,8 @@ use crate::terminal_mutation::managed_mutation_failure;
 use crate::{CliError, semantic_keys};
 use clap::Args;
 use hmux_client::{
-    ClientError, LocalSessionCatalog, SessionClass, SessionSelector, TerminalCommandInputReceipt,
-    TerminalSurfaceAccess, TerminalSurfaceAttachment,
+    ClientError, FreshAgentPromptDelivery, LocalSessionCatalog, SessionClass, SessionSelector,
+    TerminalCommandInputReceipt, TerminalSurfaceAccess, TerminalSurfaceAttachment,
 };
 use std::time::Duration;
 
@@ -71,8 +71,8 @@ pub(super) struct CommandInputArgs {
     pub(super) keys: Vec<String>,
 
     /// QA: send `--text` as a fresh agent's one-shot brief through the
-    /// Host's agent-prompt admission instead, as the app's spawn does, within
-    /// MS (the Host waits all but the receipt margin of it for the agent).
+    /// Host's agent-prompt admission as the app's spawn does. After MS
+    /// less the receipt margin the Host may hold it until startup finishes.
     #[arg(
         long,
         value_name = "MS",
@@ -264,21 +264,27 @@ fn send_fresh_agent_prompt(
             return managed_mutation_failure(json, code, error.to_string(), "not_written");
         }
     };
-    let sent = surface
-        .send_fresh_agent_prompt_confirmed(args.text, Duration::from_millis(u64::from(timeout_ms)));
+    let sent = surface.send_or_hold_fresh_agent_prompt_confirmed(
+        args.text,
+        Duration::from_millis(u64::from(timeout_ms)),
+    );
     let _ = surface.detach();
     match sent {
-        Ok(receipt) => {
+        Ok(delivery) => {
             if json {
+                let receipt = match delivery {
+                    FreshAgentPromptDelivery::Written(receipt) => serde_json::json!({
+                        "state": "written_to_pty",
+                        "agentRuntimeRevision": receipt.admitted_agent_runtime_revision(),
+                    }),
+                    FreshAgentPromptDelivery::Held(_) => serde_json::json!({ "state": "held" }),
+                };
                 cli_println!(
                     "{}",
                     serde_json::to_string_pretty(&serde_json::json!({
                         "schemaVersion": 1,
                         "ok": true,
-                        "receipt": {
-                            "state": "written_to_pty",
-                            "agentRuntimeRevision": receipt.admitted_agent_runtime_revision(),
-                        },
+                        "receipt": receipt,
                     }))?
                 )?;
             }

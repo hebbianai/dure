@@ -17,7 +17,11 @@ import {
 	agentRuntimeLaunchFailure,
 	agentRuntimeLaunchRejected,
 } from "@/lib/agents/agentRuntimeLaunchSelection";
-import { requestAgentLaunchSelectionChange } from "@/lib/agents/agentRuntimeLaunchSelectionChange";
+import {
+	cancelPendingLaunchSelectionChange,
+	pendingLaunchSelectionChange,
+	requestAgentLaunchSelectionChange,
+} from "@/lib/agents/agentRuntimeLaunchSelectionChange";
 import { agentRuntimePaneActionOwnerKey } from "@/lib/agents/agentRuntimePaneAction";
 import { agentRuntimePresentationOwnerKey } from "@/lib/agents/agentRuntimePresentationOwner";
 import {
@@ -28,14 +32,10 @@ import {
 } from "@/lib/agents/agentRuntimeTransitionAction";
 import type { DureAgentRuntimeSourceStopPolicyV1 } from "@/lib/ipc/dureAgentRuntime";
 import { sameDureBackendRouteAuthority } from "@/lib/ipc/dureBackendRoute";
-import {
-	applyDeferredCredentialSwitchNow,
-	cancelDeferredCredentialSwitch,
-} from "@/lib/sessions/credentials/deferredCredentialSwitchRuntime";
+import { applyDeferredCredentialSwitchNow } from "@/lib/sessions/credentials/deferredCredentialSwitchRuntime";
 import { managedConversationId } from "@/lib/sessions/managed/managedConversationIdentity";
-import { getManagedCredentialSwitchTransition } from "@/lib/sessions/managed/managedCredentialSwitchTransition";
 import { useStore } from "@/store";
-import type { Agent } from "@/types";
+import type { Agent, Provider } from "@/types";
 
 type PanelRuntimeTransitionRequest = Omit<
 	AgentRuntimeTransitionRequest,
@@ -152,7 +152,11 @@ export function useAgentPanelState(agentId: string, panelId: string) {
 			requestedAgentId: string,
 			targetCredentialId: string | null,
 			sourcePanelId: string,
-			options?: { shareConversations?: true },
+			options?: {
+				shareConversations?: true;
+				targetProviderId?: Provider;
+				keepCurrentLogin?: true;
+			},
 		) => {
 			if (requestedAgentId !== agentId) {
 				throw new Error("client_agent_runtime_transition_conflict");
@@ -277,25 +281,18 @@ export function useAgentPanelState(agentId: string, panelId: string) {
 			}),
 		[],
 	);
+	const pendingLaunch = pendingLaunchSelectionChange(agent);
 	const launchSelection: AgentRuntimeLaunchSelectionView = {
-		...(agent?.pendingCredentialSwitch?.targetLaunchSelection
+		...(pendingLaunch
 			? {
-					pending: {
-						requestId: agent.pendingCredentialSwitch.requestId,
-						selection: agent.pendingCredentialSwitch.targetLaunchSelection,
-						error: agent.pendingCredentialSwitch.lastError,
-					},
+					pending: pendingLaunch,
 					cancelPending: () =>
-						!getManagedCredentialSwitchTransition(agentId) &&
-						cancelDeferredCredentialSwitch(
+						cancelPendingLaunchSelectionChange(
 							agentId,
-							agent.pendingCredentialSwitch?.requestId,
+							pendingLaunch.requestId,
 						),
 					applyPendingNow: () =>
-						applyDeferredCredentialSwitchNow(
-							agentId,
-							agent.pendingCredentialSwitch?.requestId,
-						),
+						applyDeferredCredentialSwitchNow(agentId, pendingLaunch.requestId),
 				}
 			: {}),
 		ownerKey: agent ? agentRuntimePaneActionOwnerKey(agent) : undefined,

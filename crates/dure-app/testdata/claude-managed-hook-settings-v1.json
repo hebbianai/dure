@@ -59,7 +59,7 @@
               "--managed-direct",
               "--terminal-events"
             ],
-            "timeout": 3
+            "timeout": 30
           }
         ]
       }

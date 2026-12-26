@@ -37,6 +37,7 @@ fn computer(state: &ServiceState) {
             (600, 500),
             (500, 1),
         ])),
+        ..Default::default()
     };
 }
 
@@ -52,13 +53,32 @@ fn made_up(process: u32) -> Peer {
     })
 }
 
+async fn dispatch_secret(
+    state: &ServiceState,
+    peer: Option<&Peer>,
+    body: &Value,
+) -> Result<Value, BackendDispatchError> {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let id = NEXT
+        .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        .to_string();
+    personal_secret::dispatch(
+        state,
+        peer,
+        body,
+        &id,
+        &[personal_secret::RELEASE_ONCE.to_owned()],
+    )
+    .await
+}
+
 async fn secret(
     state: &ServiceState,
     process: Option<u32>,
     body: Value,
 ) -> Result<Value, BackendDispatchError> {
     let peer = process.map(made_up);
-    personal_secret::dispatch(state, peer.as_ref(), &body).await
+    dispatch_secret(state, peer.as_ref(), &body).await
 }
 
 fn run(agent: &str, name: &str, command: &str, folder: &str) -> Value {
@@ -135,7 +155,7 @@ async fn the_value_goes_to_the_cards_command_in_the_agents_own_session_once() {
     for again in [MARKER, "another-value"] {
         let resent = secret(&state, None, give(&card, again)).await;
         let refused = ("team_refused".to_owned(), "given_already".to_owned());
-        assert_eq!(reason(resent), refused, "{again}");
+        assert_eq!(reason(resent), refused);
     }
     let asked = json!({ "schemaVersion": 1, "held": { "conversation": card["conversation"] } });
     let held = secret(&state, None, asked).await.unwrap();
@@ -179,14 +199,12 @@ async fn the_value_goes_to_the_cards_command_in_the_agents_own_session_once() {
     assert_eq!(reason(secret(&state, Some(600), lead_run()).await), refused);
     assert_eq!(reason(secret(&state, None, lead_run()).await), refused);
 
-    // The lead's own shell and the command it started are served.
-    for process in [100, 300] {
-        let served = secret(&state, Some(process), lead_run()).await.unwrap();
-        assert_eq!(served["value"], MARKER, "{process}");
-        assert_eq!(served["card"]["seq"], card["seq"]);
-    }
+    let served = secret(&state, Some(100), lead_run()).await.unwrap();
+    assert!(served["value"] == MARKER);
+    assert_eq!(served["card"]["seq"], card["seq"]);
+    assert_eq!(held_in(&state, &card).await[0]["state"], "used");
 
-    // Used once: gone, and the card says so. Only the lead says it.
+    // An older client's receipt only confirms this agent's release.
     let mut used = json!({ "schemaVersion": 1, "used": {
         "agent": { "agentId": LEAD }, "conversation": card["conversation"], "seq": card["seq"],
     }});
@@ -213,6 +231,155 @@ async fn the_value_goes_to_the_cards_command_in_the_agents_own_session_once() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_submission_can_be_acknowledged_again_and_a_late_second_answer_is_refused() {
+    let (_root, state) = setup().await;
+    let card = asked(&state).await;
+    let pause = Arc::new(tokio::sync::Barrier::new(2));
+    state.phone_hub.secrets.test().pause_give = Some(pause.clone());
+    let late = tokio::spawn({
+        let state = Arc::clone(&state);
+        let body = give(&card, "second-submission");
+        async move { secret(&state, None, body).await }
+    });
+    pause.wait().await;
+    let body = give(&card, MARKER);
+    let submit = || personal_secret::dispatch(&state, None, &body, "same-request", &[]);
+    let first = submit().await.unwrap();
+    assert_eq!(first["given"]["state"], "held");
+    assert_eq!(submit().await.unwrap()["given"], first["given"]);
+    assert!(secret(&state, Some(300), lead_run()).await.unwrap()["value"] == MARKER);
+    pause.wait().await;
+    let reply = late.await.unwrap().unwrap();
+    assert!(reply.get("refused").is_some() && reply.get("given").is_none());
+    assert_eq!(submit().await.unwrap()["given"]["state"], "used");
+    assert!(!state.phone_hub.secrets.holds(
+        &serde_json::from_value(card["conversation"].clone()).unwrap(),
+        card["seq"].as_u64().unwrap()
+    ));
+    assert!(secret(&state, Some(300), lead_run()).await.unwrap()["asked"].is_object());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_single_card_read_requires_the_capability_and_its_own_conversation() {
+    let (_root, state) = setup().await;
+    let card = asked(&state).await;
+    let read = json!({"schemaVersion": 1, "held": card});
+    let old = personal_secret::dispatch(&state, None, &read, "old", &[]).await;
+    assert_eq!(reason(old).0, "team_request_invalid");
+    secret(&state, None, give(&card, MARKER)).await.unwrap();
+    assert_eq!(
+        secret(&state, None, read.clone()).await.unwrap()["cards"][0]["state"],
+        "held"
+    );
+    let served = secret(&state, Some(300), lead_run()).await.unwrap();
+    assert!(served["value"] == MARKER);
+    let next = asked(&state).await;
+    secret(&state, None, give(&next, MARKER)).await.unwrap();
+    let released = secret(&state, None, read).await.unwrap();
+    assert_eq!(released["cards"].as_array().unwrap().len(), 1);
+    assert_eq!(released["cards"][0]["endedAtMs"], NOW_MS);
+    assert_eq!(held_in(&state, &card).await.as_array().unwrap().len(), 2);
+    let other = secret(&state, Some(600), run(OTHER, "KEY", "deploy", "/work"))
+        .await
+        .unwrap();
+    let outside = json!({"schemaVersion": 1, "held": {"conversation": other["asked"]["conversation"], "seq": next["seq"]}});
+    let refused = secret(&state, None, outside).await;
+    assert_eq!(
+        reason(refused),
+        ("team_refused".into(), "not_a_card".into())
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn simultaneous_runs_have_one_winner_even_without_a_receipt() {
+    let (_root, state) = setup().await;
+    let card = asked(&state).await;
+    secret(&state, None, give(&card, MARKER)).await.unwrap();
+    later(&state, 42);
+    let (one, two) = tokio::join!(
+        secret(&state, Some(300), lead_run()),
+        secret(&state, Some(100), lead_run()),
+    );
+    let mut winners = 0;
+    for reply in [one, two] {
+        match reply {
+            Ok(answer) if answer.get("value").is_some() => {
+                assert!(answer["value"] == MARKER);
+                assert_eq!(answer["card"]["seq"], card["seq"]);
+                winners += 1;
+            }
+            Ok(answer) => assert!(answer["asked"].is_object()),
+            Err(error) => assert_eq!(reason(Err(error)).1, "settled"),
+        }
+    }
+    assert_eq!(winners, 1);
+    let record = held_in(&state, &card).await;
+    assert_eq!(record.as_array().unwrap().len(), 1);
+    assert_eq!(record[0]["endedAtMs"], NOW_MS + 42);
+    assert!(!record.to_string().contains(MARKER));
+    assert!(
+        !timeline(&state, &card["conversation"])
+            .await
+            .iter()
+            .any(|it| it.to_string().contains(MARKER))
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lost_reply_still_spends_the_approval_and_a_fresh_holder_reads_the_time() {
+    let (_root, state) = setup().await;
+    let card = asked(&state).await;
+    secret(&state, None, give(&card, MARKER)).await.unwrap();
+    later(&state, 3_600_000 - 1);
+    let served = secret(&state, Some(300), lead_run()).await.unwrap();
+    assert!(served["value"] == MARKER);
+    assert_eq!(served["card"]["seq"], card["seq"]);
+    drop(served);
+    let next = secret(&state, Some(300), lead_run()).await.unwrap();
+    assert!(next["asked"].is_object() && next.get("value").is_none());
+    let mut state = Arc::try_unwrap(state).ok().unwrap();
+    state.phone_hub.secrets = Default::default();
+    let cards = held_in(&state, &card).await;
+    assert_eq!(cards[0]["state"], "used");
+    assert_eq!(cards[0]["endedAtMs"], NOW_MS + 3_600_000 - 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_record_write_delivers_nothing_and_drops_the_claim() {
+    let (_root, state) = setup().await;
+    let card = asked(&state).await;
+    secret(&state, None, give(&card, MARKER)).await.unwrap();
+    let (opened, home) = crate::phone_hub::personal_ops::opened(&state, None)
+        .await
+        .unwrap();
+    let request = opened
+        .secret_card(
+            &home,
+            serde_json::from_value(card["conversation"].clone()).unwrap(),
+            card["seq"].as_u64().unwrap(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    // A prior commit makes the conditional write fail.
+    opened
+        .use_secret(request.message, NOW_MS, None)
+        .await
+        .unwrap();
+    later(&state, 1);
+    let failed = secret(&state, Some(300), lead_run()).await;
+    assert!(failed.is_err());
+    assert!(
+        !backend_error_body(failed.unwrap_err())
+            .to_string()
+            .contains(MARKER)
+    );
+    let next = secret(&state, Some(300), lead_run()).await.unwrap();
+    assert!(next["asked"].is_object() && next.get("value").is_none());
+    assert_eq!(held_in(&state, &card).await[0]["endedAtMs"], NOW_MS);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_value_goes_when_taken_back_and_when_its_hour_is_up() {
     let (_root, state) = setup().await;
     let card = asked(&state).await;
@@ -233,8 +400,7 @@ async fn a_value_goes_when_taken_back_and_when_its_hour_is_up() {
     let card = after["asked"].clone();
     secret(&state, None, give(&card, MARKER)).await.unwrap();
     later(&state, 3_600_000 - 1);
-    let still = secret(&state, Some(300), lead_run()).await.unwrap();
-    assert_eq!(still["value"], MARKER);
+    assert_eq!(held_in(&state, &card).await[1]["state"], "held");
     later(&state, 3_600_000);
     let gone = secret(&state, Some(300), lead_run()).await.unwrap();
     assert!(gone.get("value").is_none(), "{gone}");
@@ -261,7 +427,7 @@ async fn the_person_gives_one_line_to_an_open_card_of_their_agents() {
         ("tab\there", "value"),
     ] {
         let given = secret(&state, None, give(&card, value)).await;
-        assert_eq!(reason(given), invalid(why), "{value:?}");
+        assert_eq!(reason(given), invalid(why));
     }
     let not_a_card = json!({ "conversation": card["conversation"], "seq": 999_999 });
     let refused = reason(secret(&state, None, give(&not_a_card, MARKER)).await);
@@ -389,7 +555,7 @@ async fn the_caller_is_the_process_that_connected_and_its_session_root_a_parent(
     let refused = ("team_refused".to_string(), "not_the_agent".to_string());
     let ask = |peer: Peer| {
         let state = Arc::clone(&state);
-        async move { personal_secret::dispatch(&state, Some(&peer), &lead_run()).await }
+        async move { dispatch_secret(&state, Some(&peer), &lead_run()).await }
     };
 
     state.phone_hub.secrets.test().roots.insert(
@@ -447,15 +613,88 @@ async fn a_command_under_the_host_started_for_the_agents_session_is_the_agents()
         .unwrap();
     let command = Peer(exact_local_process_generation(child.id()).unwrap());
 
-    let asked = personal_secret::dispatch(&state, Some(&command), &lead_run()).await;
+    let asked = dispatch_secret(&state, Some(&command), &lead_run()).await;
     let other = run(OTHER, "NPM_TOKEN", "npm publish", "/work/site");
-    let others = personal_secret::dispatch(&state, Some(&command), &other).await;
+    let others = dispatch_secret(&state, Some(&command), &other).await;
     child.kill().unwrap();
     child.wait().unwrap();
     let asked = asked.unwrap();
     assert!(asked["asked"]["seq"].is_u64(), "{asked}");
     let none = ("team_refused".to_string(), "started_before".to_string());
     assert_eq!(reason(others), none);
+}
+
+/// The Chat names its agent. Its tool must still run under the Host of
+/// the exact live relay, including after a verified backend handover.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_chat_tool_needs_its_own_live_generation_and_started_host() {
+    use super::agent_conversation_activity_tests::{host_chat_runtime, relay_of};
+    use crate::workflow_launch::{HmuxWorkflowSessionLauncher, started_hosts::Generation};
+    let (_root, mut state) = backend().await;
+    state.phone_hub.host(std::sync::Weak::new()).await.unwrap();
+    let (chat, _) = super::child_result_delivery_tests::chat_agent(
+        &state,
+        LEAD,
+        "Chat",
+        "chat-conversation",
+        "chat-interaction",
+    )
+    .await;
+    let relay = relay_of(&chat.binding);
+    let unavailable = ("team_refused".to_string(), "started_before".to_string());
+    let host = exact_local_process_generation(std::process::id()).unwrap();
+    let tool = Peer(host.clone());
+    let launcher =
+        || HmuxWorkflowSessionLauncher::new("/nowhere/runtime".into(), "/nowhere".into());
+    let before = launcher();
+    let generation = Generation::of(&relay);
+    before.started_hosts().started(generation.clone(), host);
+    before.started_hosts().give(LEAD, &generation);
+    state.credential_aware_workflow_launcher = Arc::new(before.clone());
+    let mut runtime = HostingChatRuntime {
+        session: relay.clone(),
+        binding: chat.binding,
+        recorded_relay: Some(relay.session_id.clone()),
+        activity: ProviderActivity::Unreported,
+    };
+    let request = lead_run();
+
+    runtime.session.terminal_epoch.push_str("-next");
+    host_chat_runtime(&mut state, runtime.clone());
+    assert_eq!(
+        reason(dispatch_secret(&state, Some(&tool), &request).await),
+        unavailable
+    );
+    runtime.session = relay;
+    host_chat_runtime(&mut state, runtime.clone());
+    let card = dispatch_secret(&state, Some(&tool), &request)
+        .await
+        .unwrap()["asked"]
+        .clone();
+    assert!(card["seq"].is_u64());
+    let after = launcher();
+    state.credential_aware_workflow_launcher = Arc::new(after.clone());
+    assert_eq!(
+        reason(dispatch_secret(&state, Some(&tool), &request).await),
+        unavailable
+    );
+    assert_eq!(
+        after
+            .started_hosts()
+            .take_carried(before.started_hosts().to_carry()),
+        1
+    );
+    secret(&state, None, give(&card, MARKER)).await.unwrap();
+    let fetched = dispatch_secret(&state, Some(&tool), &request)
+        .await
+        .unwrap();
+    assert!(fetched["value"] == MARKER);
+    runtime.binding.runtime.provider_epoch.push_str("-next");
+    host_chat_runtime(&mut state, runtime);
+    assert_eq!(
+        reason(dispatch_secret(&state, Some(&tool), &request).await),
+        unavailable
+    );
 }
 
 /// After an update, the new backend has the Host the old one started for
@@ -506,14 +745,14 @@ async fn a_value_given_after_an_update_reaches_the_agent_without_a_terminal_rest
         .unwrap();
     let command = Peer(exact_local_process_generation(child.id()).unwrap());
 
-    let asked = personal_secret::dispatch(&state, Some(&command), &lead_run()).await;
+    let asked = dispatch_secret(&state, Some(&command), &lead_run()).await;
     let card = asked.unwrap()["asked"].clone();
-    let given = personal_secret::dispatch(&state, None, &give(&card, MARKER)).await;
-    let served = personal_secret::dispatch(&state, Some(&command), &lead_run()).await;
+    let given = dispatch_secret(&state, None, &give(&card, MARKER)).await;
+    let served = dispatch_secret(&state, Some(&command), &lead_run()).await;
     child.kill().unwrap();
     child.wait().unwrap();
     assert_eq!(given.unwrap()["given"]["state"], "held");
-    assert_eq!(served.unwrap()["value"], MARKER);
+    assert!(served.unwrap()["value"] == MARKER);
 }
 
 /// Dure's Work screen draws the card (#2843 PR 2b), so this build
@@ -534,6 +773,11 @@ async fn this_build_serves_secrets_and_to_an_agents_own_command_alone() {
             .iter()
             .any(|capability| capability == personal_secret::CAPABILITY),
         "{answer}"
+    );
+    assert!(
+        listed
+            .iter()
+            .any(|cap| cap == personal_secret::RELEASE_ONCE)
     );
     assert_eq!(answer["error"]["code"], "team_refused", "{answer}");
     assert_eq!(
@@ -858,3 +1102,115 @@ async fn a_replaced_backend_holds_its_answer_with_hosts_until_it_is_read() {
         .await
         .unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn secret_alert_names_the_card_but_its_notice_has_no_words() {
+    let (_root, mut state) = backend().await;
+    let alert = state.phone_hub.message_reader().await;
+    seed_native_owner(&state, LEAD, "lead-session", "lead-workspace").await;
+    computer(&state);
+    let card = asked(&state).await;
+    let (event, answer) = alert().await;
+    assert_eq!(event["kind"], "message");
+    assert_eq!(event["sessionId"], "lead-session");
+    assert_eq!(
+        event["notice"],
+        format!("{}:{}", card["conversation"].as_str().unwrap(), card["seq"])
+    );
+    assert_eq!(answer, dure_hub_protocol::notice::HubNoticeAnswer::gone());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn secret_alert_reply_is_refused_without_writing_its_words() {
+    use dure_app::AgentQueuedTurnStore as _;
+    use dure_hub_protocol::personal::{PersonalCommand, PersonalFailure, PersonalOutcome};
+    use dure_phone_hub::permission::PhonePermission;
+    use dure_phone_hub::personal::answer_command;
+
+    fn check_files(path: &Path, marker: &[u8]) {
+        for entry in fs::read_dir(path).unwrap() {
+            let entry = entry.unwrap();
+            let kind = entry.file_type().unwrap();
+            if kind.is_dir() {
+                check_files(&entry.path(), marker);
+            } else if kind.is_file() {
+                let bytes = fs::read(entry.path()).unwrap();
+                assert!(!bytes.windows(marker.len()).any(|part| part == marker));
+            }
+        }
+    }
+
+    let (root, state) = setup().await;
+    let card = asked(&state).await;
+    let seq = card["seq"].as_u64().unwrap();
+    let mut random = [0; 8];
+    getrandom::fill(&mut random).unwrap();
+    let marker = format!("marker-{}", u64::from_ne_bytes(random));
+    let send = async |target: u64, read_through: u64, body: String| {
+        let post = PersonalCommand::Post {
+            conversation: card["conversation"].as_str().unwrap().to_string(),
+            body,
+            client_id: format!("alert-{target}-123"),
+            read_through: Some(read_through),
+            attachments: vec![],
+            answers: None,
+        };
+        let phones = personal_phones(&state).await;
+        let (answer, logs) = tokio::task::spawn_blocking(move || {
+            let _ = crate::backend_log::take_recorded();
+            let answer = answer_command(Ok(&phones), Ok(post), &PhonePermission::always());
+            (answer.outcome, crate::backend_log::take_recorded())
+        })
+        .await
+        .unwrap();
+        assert!(!format!("{logs:?}").contains(&marker));
+        answer
+    };
+    let refused = async |through| {
+        let before = timeline(&state, &card["conversation"]).await;
+        let answer = send(seq, through, marker.clone()).await;
+        assert!(timeline(&state, &card["conversation"]).await == before);
+        assert!(
+            state
+                .store
+                .agents_with_queued_turns()
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        check_files(root.path(), marker.as_bytes());
+        assert!(matches!(
+            answer,
+            PersonalOutcome::Failed(PersonalFailure::InvalidRequest)
+        ));
+    };
+    refused(seq).await;
+
+    // A retry still names the card after it is settled and the read cursor has moved.
+    let decline = json!({ "schemaVersion": 1, "command": {
+        "do": "post", "conversation": card["conversation"], "body": "", "clientId": "c-decline",
+        "answers": { "seq": seq, "value": { "kind": "secret", "given": false }},
+    }});
+    let declined = personal(&state, "team.personal_command", decline)
+        .await
+        .unwrap();
+    refused(declined["reply"]["seq"].as_u64().unwrap()).await;
+
+    // The same phone can still answer another alert in the same conversation.
+    let ordinary = json!({ "schemaVersion": 1, "agent": { "agentId": LEAD }, "command": {
+        "do": "post", "conversation": card["conversation"], "body": "Which day?", "clientId": "c-day",
+    }});
+    let posted = personal(&state, "team.personal_command", ordinary)
+        .await
+        .unwrap();
+    let day = posted["reply"]["seq"].as_u64().unwrap();
+    let reply = send(day, day, "Monday".into()).await;
+    assert!(
+        matches!(reply, PersonalOutcome::Result(result) if result["reply"]["reply"] == "posted")
+    );
+}
+
+mod offers;
+mod phones;
+mod timed_offers;
+mod until;

@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use dure_app::AgentInteractionBindingV1;
 use hmux_client::{
-    MANAGED_STOP_CONVERSATION_FENCE_REQUEST_VERSION, MANAGED_STOP_OUTCOME_UNKNOWN_CODE,
+    LocalProcessGenerationStatus, MANAGED_STOP_CONVERSATION_FENCE_REQUEST_VERSION,
     ManagedCreateAdvanceResolution, ManagedCreateChainResolution, ManagedCreateFailureDisposition,
     ManagedCreateIdentityResolution, ManagedCreateReconcileRequest, ManagedCreateRequest,
     ManagedSessionCreator, ManagedSessionStopper, ManagedStopOutcome, ManagedStopRequest,
@@ -14,9 +14,11 @@ use hmux_client::{
 use tokio::time::{Duration, Instant};
 
 use crate::managed_launch_left::{LaunchLeft, left_by};
+use crate::managed_stop::stop_until_known;
 use crate::provider_turn_settings::ProviderTurnSettings;
 use crate::structured_provider_runtime::{
-    StructuredProviderRuntimeErrorKindV1 as ErrorKind, StructuredProviderRuntimeErrorV1 as Error,
+    SourceDriver, StructuredProviderRuntimeErrorKindV1 as ErrorKind,
+    StructuredProviderRuntimeErrorV1 as Error,
 };
 
 use super::managed_create_checkpoint::{
@@ -32,7 +34,6 @@ use super::{
 
 const SOCKET_READY_TIMEOUT: Duration = Duration::from_secs(5);
 const SOCKET_READY_INTERVAL: Duration = Duration::from_millis(25);
-const EXACT_STOP_TIMEOUT: Duration = Duration::from_secs(5);
 #[derive(Clone, Debug)]
 pub(super) struct RuntimeFiles {
     pub(super) directory: PathBuf,
@@ -45,7 +46,10 @@ pub(super) struct RuntimeFiles {
 
 #[derive(Debug)]
 pub(super) enum ManagedConnectionDriverCreateOutcome {
-    Live(Box<SessionDescriptor>),
+    Live(
+        Box<SessionDescriptor>,
+        Option<hmux_client::ProcessDescriptor>,
+    ),
 }
 
 #[derive(Debug)]
@@ -55,6 +59,28 @@ pub(super) enum ManagedConnectionDriverExistingOutcome {
     NotFound,
     Terminal,
     RetrySame,
+}
+
+impl ManagedConnectionDriverExistingOutcome {
+    pub(super) fn source_driver(&self) -> SourceDriver {
+        let descriptor = match self {
+            Self::Existing(descriptor) => descriptor,
+            Self::NotFound | Self::Terminal => return SourceDriver::Ended,
+            Self::ReplayPrepared | Self::RetrySame => return SourceDriver::Unknown,
+        };
+        // A crash can leave a Ready manifest behind.
+        let [host, provider] = [&descriptor.host_process, &descriptor.provider_process]
+            .map(|process| hmux_client::probe_local_process_generation(process).ok());
+        if provider == Some(LocalProcessGenerationStatus::Absent) {
+            SourceDriver::Ended
+        } else if descriptor.lifecycle == hmux_client::SessionLifecycle::Ready
+            && [host, provider] == [Some(LocalProcessGenerationStatus::Live); 2]
+        {
+            SourceDriver::Running
+        } else {
+            SourceDriver::Unknown
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -219,10 +245,9 @@ pub(super) async fn create_managed_connection_driver(
             | Err(_) => return Err(super::recovery_pending()),
             Ok(Err(create_error)) => {
                 return Err(match create_error.disposition() {
-                    ManagedCreateFailureDisposition::Rejected => error(
-                        ErrorKind::ExplicitRecoveryRequired,
-                        "managed_provider_managed_create_rejected",
-                    ),
+                    ManagedCreateFailureDisposition::Rejected => {
+                        error(ErrorKind::ExplicitRecoveryRequired, super::CREATE_REJECTED)
+                    }
                     ManagedCreateFailureDisposition::Retryable => launch_failed(),
                 });
             }
@@ -242,9 +267,10 @@ pub(super) async fn create_managed_connection_driver(
         created.receipt().idempotency_key(),
     )
     .map_err(|_| recovery_pending())?;
-    Ok(ManagedConnectionDriverCreateOutcome::Live(Box::new(
-        descriptor,
-    )))
+    Ok(ManagedConnectionDriverCreateOutcome::Live(
+        Box::new(descriptor),
+        created.spawned_host().cloned(),
+    ))
 }
 
 pub(super) async fn wait_for_socket(path: &Path) -> Result<(), Error> {
@@ -310,23 +336,12 @@ async fn request_exact_stop(
     let stopper =
         ManagedSessionStopper::new(&configuration.hmux_runtime, &configuration.state_root)
             .with_discovery_root(&configuration.discovery_root);
-    let deadline = Instant::now() + EXACT_STOP_TIMEOUT;
-    loop {
-        let stopper = stopper.clone();
-        let request = request.clone();
-        match tokio::task::spawn_blocking(move || stopper.stop(request)).await {
-            Ok(Ok(receipt)) => return Ok(ExactStopDisposition::Retired(receipt.outcome())),
-            Ok(Err(error))
-                if error.code() == MANAGED_STOP_OUTCOME_UNKNOWN_CODE
-                    && Instant::now() < deadline =>
-            {
-                tokio::time::sleep(SOCKET_READY_INTERVAL).await;
-            }
-            Ok(Err(error)) if error.is_definitive_managed_stop_refusal() => {
-                return Ok(ExactStopDisposition::DefinitivePreEffectRefusal);
-            }
-            _ => return Err(stop_failed()),
+    match stop_until_known(stopper, request).await {
+        Ok(Ok(receipt)) => Ok(ExactStopDisposition::Retired(receipt.outcome())),
+        Ok(Err(error)) if error.is_definitive_managed_stop_refusal() => {
+            Ok(ExactStopDisposition::DefinitivePreEffectRefusal)
         }
+        _ => Err(stop_failed()),
     }
 }
 

@@ -6,7 +6,7 @@
 //! whatever else the output carries: never another user's ports.
 
 use crate::error::SshTransportError;
-use crate::exec::execute_bounded_with_input_over_ssh;
+use crate::exec::{ExecBudget, execute_bounded_with_input_over_ssh};
 use crate::session::SshExecConfig;
 use std::collections::{BTreeMap, HashMap};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
@@ -64,7 +64,12 @@ pub fn list_listening_ports_over_ssh(
     timeout: Duration,
 ) -> Result<Vec<ListeningPort>, SshTransportError> {
     config.command = LISTING_COMMAND.to_string();
-    let output = execute_bounded_with_input_over_ssh(config, LISTING_SCRIPT.as_bytes(), timeout)?;
+    config.connect_timeout = config.connect_timeout.min(timeout);
+    let output = execute_bounded_with_input_over_ssh(
+        config,
+        LISTING_SCRIPT.as_bytes(),
+        ExecBudget::lasting(timeout),
+    )?;
     if output.exit_status != 0 {
         return Err(SshTransportError::PortsUnlisted {
             detail: format!(
@@ -569,16 +574,12 @@ mod tests {
         }
     }
 
-    /// The script itself, run here: a port this test listens on is listed
-    /// with this process, through `/proc` on Linux and `lsof` on macOS.
+    /// The script itself, run here.
     #[cfg(unix)]
-    #[test]
-    fn the_script_lists_a_port_this_process_listens_on() {
+    fn listed_by_the_script() -> Vec<ListeningPort> {
         use std::io::Write;
         use std::process::{Command, Stdio};
 
-        let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-        let port = listener.local_addr().unwrap().port();
         let mut shell = Command::new("sh")
             .arg("-s")
             .stdin(Stdio::piped())
@@ -593,12 +594,57 @@ mod tests {
             .unwrap();
         let output = shell.wait_with_output().unwrap();
         assert!(output.status.success());
-        let ports = parse_listening_ports(&String::from_utf8_lossy(&output.stdout)).unwrap();
+        parse_listening_ports(&String::from_utf8_lossy(&output.stdout)).unwrap()
+    }
+
+    /// A port this test listens on is listed with this process, through
+    /// `/proc` on Linux and `lsof` on macOS.
+    #[cfg(unix)]
+    #[test]
+    fn the_script_lists_a_port_this_process_listens_on() {
+        let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let ports = listed_by_the_script();
         let listed = ports
             .iter()
             .find(|listed| listed.port == port)
             .unwrap_or_else(|| panic!("port {port} is not in {ports:?}"));
         assert_eq!(listed.addresses, vec![v4("127.0.0.1")]);
+        assert_eq!(
+            listed.process.as_ref().map(|process| process.pid),
+            Some(std::process::id())
+        );
+    }
+
+    /// The name of an open file is text in a listing of open files. Here
+    /// two names hold a line that shows this test's listening socket as an
+    /// open file of process 1: one for a listing of each process's folder,
+    /// one for a listing of each link.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_name_of_an_open_file_does_not_change_which_process_holds_a_port() {
+        use std::os::fd::AsRawFd;
+
+        let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let socket = std::fs::read_link(format!("/proc/self/fd/{}", listener.as_raw_fd())).unwrap();
+        let socket = socket.to_str().unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let names = [
+            format!("a\n/proc/1/fd:\nb -> {socket}"),
+            format!("c\nlrwx------ 1 u g 64 Dec 25 10:00 /proc/1/fd/0 -> {socket}"),
+        ];
+        let _open: Vec<std::fs::File> = names
+            .iter()
+            .map(|name| {
+                let file = folder.path().join(name);
+                std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+                std::fs::File::create(file).unwrap()
+            })
+            .collect();
+
+        let ports = listed_by_the_script();
+        let listed = ports.iter().find(|listed| listed.port == port).unwrap();
         assert_eq!(
             listed.process.as_ref().map(|process| process.pid),
             Some(std::process::id())

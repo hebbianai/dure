@@ -16,8 +16,10 @@ use dure_phone_hub::personal::PersonalBackend;
 use serde_json::Value;
 
 use super::chats::{BackendChats, failure};
-use super::personal_ops;
+use super::{personal_ops, personal_secret};
 use crate::team::PersonalWorkspace;
+use dure_hub_protocol::secret::{Refusal, Request};
+use dure_phone_hub::secret::{LocalSecrets, Outcome, SecretPhone};
 
 /// What a backend offers that keeps what its agents say to the person, and
 /// lists it (#2651), by the names in `team.status`.
@@ -41,6 +43,16 @@ pub(crate) struct PersonalPhones {
 impl PersonalPhones {
     pub(super) fn new(phones: Arc<BackendChats>, workspace: Arc<PersonalWorkspace>) -> Self {
         Self { phones, workspace }
+    }
+}
+
+impl LocalSecrets for PersonalPhones {
+    fn request(&self, phone: &SecretPhone<'_>, request: Request) -> Outcome {
+        let (state, _permit) = self
+            .phones
+            .admit(personal_secret::OPERATION)
+            .map_err(|_| Refusal::TargetUnavailable)?;
+        personal_secret::phone::serve(&self.phones, &state, &self.workspace, phone, request)
     }
 }
 
@@ -74,6 +86,7 @@ impl PersonalBackend for PersonalPhones {
         let state = self.phones.backend()?;
         // Read before the phone is told that it is watching.
         let mut seen = opened.changed();
+        let mut updates = state.phone_hub.personal_progress.changes();
         Ok(self.phones.told(|tell| async move {
             loop {
                 let delivery_changed = tokio::select! {
@@ -81,7 +94,7 @@ impl PersonalBackend for PersonalPhones {
                         if changed.is_err() { return; }
                         false
                     }
-                    changed = super::personal_delivery::changed(&state) => {
+                    changed = super::personal_delivery::changed(&state, &mut updates) => {
                         if changed.is_err() { return; }
                         true
                     }

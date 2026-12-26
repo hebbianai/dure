@@ -3,13 +3,14 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
-  PROMPT_HOLD_SETTLE_MS, chatInputObserver, sendTrackedChatInput,
+  LOGIN_CHECK_MS, PROMPT_HOLD_SETTLE_MS, chatInputObserver, sendTrackedChatInput,
 } from "../cli/lib/chat-input-tracking.mjs";
 import { readMessageTracking } from "../cli/lib/tracked-message.mjs";
 import { collectWait, parseWaitArguments } from "../cli/lib/wait-command.mjs";
 import {
   STEER_REFUSED, appendTimelineRow as append, promptState, refusal, sendBackend, turnEnded,
 } from "./fixtures/send-backend.mjs";
+import { hmuxSession } from "./lib/dure-session-test-fixture.mjs";
 
 const homes = [];
 afterEach(() => {
@@ -17,10 +18,10 @@ afterEach(() => {
 });
 
 /** A Chat agent's conversation on a backend without the app, and a clock. */
-function conversation({ answers, running } = {}) {
+function conversation({ running, ...backend } = {}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "dure-chat-track-"));
   homes.push(home);
-  const f = sendBackend({ answers, timeline: { rows: [], activeTurn: running ?? null } });
+  const f = sendBackend({ ...backend, timeline: { rows: [], activeTurn: running ?? null } });
   const clock = { now: 1_000 };
   return { f, clock, environment: { DURE_HOME: home }, now: () => clock.now };
 }
@@ -33,8 +34,9 @@ async function trackedSend(c) {
 }
 
 /** `dure wait --message` on the tracking, observing once (--timeout 0) with one reader. */
-function waiter(c, tracking, args = []) {
-  const queryMessage = chatInputObserver(tracking, { requestBackend: c.f.requestBackend, now: c.now });
+function waiter(c, tracking, args = [], listSessions = undefined) {
+  const queryMessage = chatInputObserver(tracking, { requestBackend: c.f.requestBackend, now: c.now,
+    ...(listSessions ? { listSessions } : {}) });
   const options = parseWaitArguments(["--message", "/private/receipt.json", "--timeout", "0", ...args]);
   return () => collectWait(options, { backend: c.f.backend, tracking, queryMessage });
 }
@@ -88,6 +90,60 @@ describe("dure wait --message on a tracked Chat input", () => {
     expect(await wait()).toMatchObject({ observation: { state: "taken_up" } });
   });
 
+  async function queuedSteer() {
+    const c = conversation({ delivers: true, queues: "" });
+    const { input, tracking } = await trackedSend(c);
+    const id = input.receipt.inputId;
+    const earlier = { turnId: "turn-earlier", clientMessageId: "prompt-earlier" };
+    c.f.timeline.activeTurn = earlier;
+    append(c.f, { ...earlier, body: { type: "lifecycle", state: "turn_started" } });
+    const { receipt } = c.f.inputs.get(id);
+    receipt.state = "dispatched";
+    append(c.f, { turnId: earlier.turnId, clientMessageId: id, body: { type: "message", role: "user", markdown: "hello" } });
+    return { c, tracking, earlier, receipt, id };
+  }
+
+  it.each([true, false])("tracks a queued steer in the earlier input's turn (held: %s)", async (held) => {
+    const { c, tracking, earlier, receipt, id } = await queuedSteer();
+    const wait = waiter(c, tracking);
+    c.clock.now += PROMPT_HOLD_SETTLE_MS;
+    expect(await wait()).toMatchObject({ observation: { state: "reaching" } });
+    c.clock.now += PROMPT_HOLD_SETTLE_MS;
+    expect(await wait()).toMatchObject({ observation: { state: "reaching" } });
+    receipt.intent.turnId = earlier.turnId;
+    if (held) append(c.f, promptState(id, earlier.turnId, "waiting"));
+    expect(await wait()).toMatchObject({ exitCode: 124,
+      observation: { state: held ? "held" : "reached", turnId: earlier.turnId } });
+    c.clock.now += PROMPT_HOLD_SETTLE_MS;
+    expect(await wait()).toMatchObject({ observation: { state: held ? "held" : "taken_up", turnId: earlier.turnId } });
+    append(c.f, turnEnded(earlier.clientMessageId, "turn_completed"));
+    c.f.timeline.activeTurn = null;
+    expect(await waiter(c, tracking)()).toMatchObject({ observation: held
+      ? { state: "turn_ended", turnEnd: "turn_completed" } : { state: "taken_up" } });
+  });
+
+  it.each(["queued", "dispatched"])("follows a fallback already %s during inspection of a refused steer", async (state) => {
+    const { c, tracking, earlier } = await queuedSteer();
+    append(c.f, turnEnded(earlier.clientMessageId, "turn_completed"));
+    c.f.timeline.activeTurn = null;
+    const request = c.f.requestBackend;
+    c.f.requestBackend = async (...args) => {
+      const answer = await request(...args);
+      const clientMessageId = tracking.messageIds.queued;
+      if (!c.f.inputs.has(clientMessageId)) {
+        c.f.inputs.set(clientMessageId, { kind: "queued", receipt: {
+          state, intent: { turnId: "fallback", clientMessageId },
+        } });
+        if (state === "dispatched") append(c.f, turnEnded(clientMessageId, "turn_completed"));
+      }
+      return answer;
+    };
+    const wait = waiter(c, tracking);
+    expect(await wait()).toMatchObject({ exitCode: 124, observation: { state: "reaching" } });
+    expect(await wait()).toMatchObject({ observation: { state: state === "queued" ? "queued" : "taken_up",
+      inputId: tracking.messageIds.queued } });
+  });
+
   it("follows a queued message into the turn the queue starts for it", async () => {
     const c = conversation({ running: { turnId: "turn-9", clientMessageId: "prompt-9" },
       answers: { "agent_conversation.steer_turn": STEER_REFUSED } });
@@ -105,6 +161,131 @@ describe("dure wait --message on a tracked Chat input", () => {
     append(c.f, turnEnded(tracking.messageIds.queued, "turn_completed"));
     c.f.timeline.activeTurn = null;
     expect(await wait()).toMatchObject({ state: "completed", observation: { state: "taken_up" } });
+  });
+
+  it("tells the queued sender why restarting stopped and how to resume without resending", async () => {
+    const c = conversation({ answers: { "agent_conversation.start_turn": refusal("agent_conversation_conflict") } });
+    const { tracking } = await trackedSend(c);
+    const request = c.f.requestBackend;
+    const queryMessage = chatInputObserver(tracking, { now: c.now, listSessions: async () => null,
+      requestBackend: async (profile, message, options) => {
+        if (message.operation === "agent_conversation.read" && message.body.limit > 1) {
+          throw Object.assign(new Error("large history"), { code: "backend_transport_output_limit" });
+        }
+        return request(profile, message, options);
+      } });
+    const exit = (reason) => append(c.f, { body: { type: "lifecycle", state: "session_exited",
+      detail: JSON.stringify({ reason }) } });
+    exit("exit 143");
+    const options = parseWaitArguments(["--message", "/private/receipt.json", "--timeout", "30"]);
+    const parked = await collectWait(options, { backend: c.f.backend, tracking, queryMessage, now: c.now,
+      pause: async () => {
+        c.clock.now += LOGIN_CHECK_MS;
+        exit("managed_provider_launch_failed: codex: thread/resume refused attempt 2");
+      } });
+    expect(parked.diagnostic).toBeUndefined();
+    expect(parked).toMatchObject({ exitCode: 2, observation: { state: "queued" },
+      error: { code: "wait_response_attention_required" } });
+    expect(parked.error.message).toContain("agent-chat couldn't restart. Codex said: “thread/resume refused attempt 2”. " +
+      "The message stays queued; don't send it again. Resume it with: dure runs resume agent-chat --confirm-restart");
+    append(c.f, { body: { type: "lifecycle", state: "session_ready" } });
+    c.clock.now += LOGIN_CHECK_MS;
+    expect(await waiter(c, tracking)()).toMatchObject({ exitCode: 124, observation: { state: "queued" } });
+  });
+
+  describe("a queued message whose agent waits on its own login (#2662)", () => {
+    /** A message queued behind a running turn, and the backend's listing of
+     * its Sessions, whose Chat rows `rows` gives for the tracking. */
+    async function queuedBehindLogin(rows) {
+      const c = conversation({ running: { turnId: "turn-9", clientMessageId: "prompt-9" },
+        answers: { "agent_conversation.steer_turn": STEER_REFUSED } });
+      const { tracking } = await trackedSend(c);
+      const listings = [];
+      const listSessions = async (query) => {
+        listings.push(query);
+        const listed = rows(tracking);
+        if (listed instanceof Error) throw listed;
+        return { kind: "dure.sessions.list", sessions: listed.map((chatRuntime) => ({ chatRuntime })) };
+      };
+      return { c, tracking, listings, wait: waiter(c, tracking, [], listSessions) };
+    }
+
+    it("stops waiting and says the message stays queued until the account is signed in again", async () => {
+      const { c, listings, wait } = await queuedBehindLogin((tracking) => [
+        { agentId: "agent-chat", interactionSessionId: tracking.interactionSessionId, name: "fix-12",
+          reasonCode: "codex_app_server_credential_unavailable" },
+      ]);
+      const sent = c.f.writes().length;
+      const waited = await wait();
+      expect(waited).toMatchObject({ state: "unknown", exitCode: 2, observation: { state: "queued",
+        login: "codex_app_server_credential_unavailable" }, error: { code: "wait_response_attention_required" } });
+      expect(waited.error.message).toBe("fix-12 is waiting for its account to be signed in again, so the message " +
+        "stays queued until it is. The session's provider says nobody is signed in to its account. Do not resend " +
+        "it: it runs once the agent can.");
+      expect(listings).toEqual([expect.objectContaining({ action: "list", backend: c.f.backend, prioritized: [] })]);
+      expect(c.f.writes()).toHaveLength(sent);
+    });
+
+    it.each([
+      ["another conversation of the agent", (tracking) => [{ agentId: "agent-chat",
+        interactionSessionId: `${tracking.interactionSessionId}-old`, reasonCode: "managed_provider_credential_stale" }]],
+      ["another agent", (tracking) => [{ agentId: "agent-other", interactionSessionId: tracking.interactionSessionId,
+        reasonCode: "managed_provider_credential_stale" }]],
+      ["no reason", (tracking) => [{ agentId: "agent-chat", interactionSessionId: tracking.interactionSessionId,
+        reasonCode: null }]],
+      ["a listing that failed", () => new Error("backend_transport_timeout")],
+    ])("keeps waiting on a queued message when the listing names %s", async (_case, rows) => {
+      const { wait } = await queuedBehindLogin(rows);
+      expect(await wait()).toMatchObject({ exitCode: 124, observation: { state: "queued" },
+        diagnostic: { message: "Queued in agent-chat's conversation until its current turn ends." } });
+    });
+
+    it("reads the backend's own listing, Claude's code included, and a code only beside an error", async () => {
+      const listed = (chatRuntime) => ({ schemaVersion: 1, complete: true, sessions: [hmuxSession(1, {
+        provider_id: "claude", chatRuntime: { agentId: "agent-chat", name: "fix-12",
+          interactionSessionId: "claude-chat-conversation", lifecycle: "running", activity: "waiting",
+          attention: "error", attentionId: "login:claude_conversation_credential_stale:message-1",
+          timelineEpoch: "timeline-1", turnCompletedSequence: "1", executionProfile: { kind: "provider_default" },
+          reasonCode: "claude_conversation_credential_stale", ...chatRuntime } })] });
+      const queued = async (chatRuntime) => {
+        const c = conversation({ running: { turnId: "turn-9", clientMessageId: "prompt-9" },
+          answers: { "agent_conversation.steer_turn": STEER_REFUSED, "sessions.list": listed(chatRuntime) } });
+        const { tracking } = await trackedSend(c);
+        return waiter(c, tracking)();
+      };
+      const waited = await queued({});
+      expect(waited).toMatchObject({ state: "unknown", exitCode: 2,
+        observation: { state: "queued", login: "managed_provider_credential_stale", name: "fix-12" },
+        error: { code: "wait_response_attention_required" } });
+      expect(waited.error.message).toContain("The session's account was registered again since the session started");
+      // A login that can't be used for a check of its account's folder says
+      // that check and what fixes it (#2662).
+      const checked = await queued({ reasonCode: "managed_provider_credential_unavailable",
+        reasonCheck: "credential_overlay_unwritable" });
+      expect(checked).toMatchObject({ observation: { state: "queued", login: "managed_provider_credential_unavailable",
+        check: "credential_overlay_unwritable" } });
+      expect(checked.error.message).toContain("The session's account can't be used on this backend: Dure couldn't " +
+        "write its settings files, so free some disk space or let the backend's user write in the account's folder. " +
+        "Do not resend it");
+      expect(await queued({ activity: "working", attention: "none", attentionId: undefined }))
+        .toMatchObject({ exitCode: 124, observation: { state: "queued" } });
+    });
+
+    it("reads the listing again only after a while, and stops once it names the login", async () => {
+      let reason = null;
+      const { c, listings, wait } = await queuedBehindLogin((tracking) => [
+        { agentId: "agent-chat", interactionSessionId: tracking.interactionSessionId, reasonCode: reason },
+      ]);
+      expect(await wait()).toMatchObject({ exitCode: 124, observation: { state: "queued" } });
+      reason = "managed_provider_credential_stale";
+      c.clock.now += LOGIN_CHECK_MS - 1;
+      expect(await wait()).toMatchObject({ exitCode: 124, observation: { state: "queued" } });
+      expect(listings).toHaveLength(1);
+      c.clock.now += 1;
+      expect(await wait()).toMatchObject({ state: "unknown", error: { code: "wait_response_attention_required",
+        message: expect.stringContaining("agent-chat is waiting for its account to be signed in again") } });
+      expect(listings).toHaveLength(2);
+    });
   });
 
   it.each([

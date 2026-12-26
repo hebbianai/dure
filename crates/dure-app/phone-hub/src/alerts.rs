@@ -34,18 +34,25 @@ pub struct Subject {
 /// Why the person is told.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Occasion {
-    /// The agent waits for an approval, or its turn failed. `answer` is the
+    /// The agent waits for an approval. `answer` is the
     /// request Allow once and Deny on the alert answer, when the phone can.
-    Approval { answer: Option<PushApproval> },
+    Approval {
+        answer: Option<PushApproval>,
+    },
+    Failure,
     /// A question, a dialog or held prompts.
     Question,
     /// The provider's sign-in.
     SignIn,
     /// The turn finished. `reply` is where a text reply on the alert goes.
-    TurnFinished { reply: Option<PushReply> },
-    /// The agent sent a notice (`dure notify`), by its id. Only the hub's own
-    /// notices raise one, apart from every other alert.
-    Notice(PushId),
+    TurnFinished {
+        reply: Option<PushReply>,
+    },
+    /// A notice (`dure notify`), with the id its phones read it by: an
+    /// agent's, whose id is also the place a tap opens, or that of a command
+    /// relayed from a server, whose words this computer keeps. Only the
+    /// hub's own notices raise one, apart from every other alert.
+    Notice(Option<PushId>),
 }
 
 impl Occasion {
@@ -54,6 +61,7 @@ impl Occasion {
     pub fn kind(&self) -> PushKind {
         match self {
             Self::Approval { .. } => PushKind::Approval,
+            Self::Failure => PushKind::Failure,
             Self::Question | Self::SignIn => PushKind::Input,
             Self::TurnFinished { .. } => PushKind::Done,
             Self::Notice(_) => PushKind::Message,
@@ -151,6 +159,7 @@ impl Alert {
             PushKind::Approval => Occasion::Approval {
                 answer: event.approval().cloned(),
             },
+            PushKind::Failure => Occasion::Failure,
             PushKind::Input => Occasion::Question,
             PushKind::Done => Occasion::TurnFinished {
                 reply: event.reply().cloned(),
@@ -173,10 +182,8 @@ impl Alert {
         let (approval, reply, notice) = match &self.occasion {
             Occasion::Approval { answer } => (answer.clone(), None, None),
             Occasion::TurnFinished { reply } => (None, reply.clone(), None),
-            // Only an agent's notice is kept for its phones to read: a
-            // command's has nothing to look up.
-            Occasion::Notice(notice) => (None, None, self.about.as_ref().map(|_| notice.clone())),
-            Occasion::Question | Occasion::SignIn => (None, None, None),
+            Occasion::Notice(notice) => (None, None, notice.clone()),
+            Occasion::Failure | Occasion::Question | Occasion::SignIn => (None, None, None),
         };
         PushEvent::new(
             self.occasion.kind(),

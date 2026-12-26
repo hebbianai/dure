@@ -212,6 +212,7 @@ async fn automatic_idle_coordinator(passive_output: bool) {
         "completed"
     );
     assert_eq!(hmux.requests().len(), 2);
+    let awake = answer_to_replay(&state, &agent_id, awake).await;
     assert_eq!(
         call(&state, "wake", "wake-automatic-once", wake)
             .await
@@ -427,6 +428,7 @@ async fn deferred_uses_real_hmux(observed_idle: bool) {
         hmux.requests()[1].provider_conversation_ref.as_deref(),
         Some(CONVERSATION)
     );
+    let awake = answer_to_replay(&state, &agent_id, awake).await;
     assert_eq!(
         call(&state, "wake", "wake-once", wake.clone())
             .await

@@ -89,8 +89,8 @@ pub(super) fn text(
         "You are this agent, going on with its work. Until now it ran on {}; the person moved \
          it to {}. To the person you are the same agent: don't introduce yourself and don't \
          start over.",
-        provider_name(source_provider),
-        provider_name(target_provider),
+        dure_app::provider_display_name(source_provider),
+        dure_app::provider_display_name(target_provider),
     )];
     let messages: Vec<&str> = rows
         .iter()
@@ -379,15 +379,6 @@ fn cut(text: &str, chars: usize, at: CutAt) -> String {
     match at {
         CutAt::End => format!("{}…", text.chars().take(chars).collect::<String>()),
         CutAt::Start => format!("…{}", text.chars().skip(count - chars).collect::<String>()),
-    }
-}
-
-/// The name the person knows the provider by.
-fn provider_name(provider_id: &str) -> &str {
-    match provider_id {
-        "claude" => "Claude Code",
-        "codex" => "Codex",
-        other => other,
     }
 }
 

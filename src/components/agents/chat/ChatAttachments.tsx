@@ -11,9 +11,9 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { IconButton } from "@/components/ui/icon-button";
 import { TextShimmer } from "@/components/ui/text-shimmer";
-import { isShownImageFile } from "@/lib/agents/chat/imagePresentation";
+import { isShownImageFile } from "@/lib/agents/attachmentPrompt";
 import {
-	readLocalFileBytes,
+	type NamedMessageFile,
 	revealMessageFile,
 	saveMessageFile,
 	shareMessageFile,
@@ -84,17 +84,48 @@ function AttachmentChip({
 	);
 }
 
-/** A file a message carries, to save, show where it sits and share. */
-export interface MessageFile {
+/** One attached picture, small, in place of its name, which it is still
+ * called by, with a way to take it out where it can be taken out. */
+function AttachmentPicture({
+	fileName,
+	src,
+	onRemove,
+}: {
 	fileName: string;
+	src: string;
+	onRemove?: () => void;
+}) {
+	return (
+		<span
+			data-slot="attachment-picture"
+			className="relative flex h-14 max-w-40 shrink-0"
+		>
+			<img
+				src={src}
+				alt={fileName}
+				title={fileName}
+				draggable={false}
+				className="block h-full w-auto max-w-full rounded-md border border-glass-hairline bg-glass-tint-hover object-cover"
+			/>
+			{onRemove && (
+				<IconButton
+					title={t("agents.chat.attachmentRemove")}
+					className="absolute top-0.5 right-0.5 size-4 rounded-full border border-border bg-secondary text-foreground shadow-sm hover:bg-accent"
+					onClick={onRemove}
+				>
+					<X aria-hidden="true" />
+				</IconButton>
+			)}
+		</span>
+	);
+}
+
+/** A file a message carries, to save, show where it sits and share. */
+export type MessageFile = NamedMessageFile & {
 	/** A short fact beside the name, such as its kind and size. */
 	detail?: string;
-	/** Its file on this computer, when it is one. */
-	path?: string;
-	/** All of its bytes, base64. */
-	read(): Promise<string>;
 	onOpen?: () => void;
-}
+};
 
 interface MessageFileItem {
 	key: string;
@@ -108,16 +139,13 @@ interface MessageFileItem {
 function messageFileItems(file: MessageFile): MessageFileItem[] {
 	const { path } = file;
 	const save = () => {
-		file
-			.read()
-			.then((dataB64) => saveMessageFile(file.fileName, dataB64))
-			.catch(() => showErrorToast(t("files.message.saveFailed")));
+		saveMessageFile(file).catch(() => showErrorToast(t("files.message.saveFailed")));
 	};
 	return [
 		{ key: "save", label: t("common.save"), run: save },
 		...(path ? [{ key: "reveal", label: revealLabel(), run: () => void revealMessageFile(path) }] : []),
 		...(isMacPlatform()
-			? [{ key: "share", label: t("common.share"), run: () => void shareMessageFile(file, file.read) }]
+			? [{ key: "share", label: t("common.share"), run: () => void shareMessageFile(file) }]
 			: []),
 	];
 }
@@ -185,23 +213,28 @@ export function MessageFileChip({ file }: { file: MessageFile }) {
 }
 
 /** The files a chat draft carries, as one row inside the composer box, each
- * by name with a way to take it out while it can be. Why the last file could
- * not be added stands above them as one quiet line, until the draft changes;
- * what is happening to them, such as an upload, moves at the end of the row.
- * Nothing while there is neither. */
+ * by name with a way to take it out while it can be, or as its own small
+ * picture where the caller has one. Why the last file could not be added
+ * stands above them as one quiet line, until the draft changes; what is
+ * happening to them, such as an upload, moves at the end of the row. Nothing
+ * while there is neither. */
 export function ChatComposerAttachments<T extends Pick<DroppedFilePayload, "fileName">>({
 	attachments,
 	error,
 	status,
 	onRemove,
+	pictureOf,
 }: {
 	attachments: readonly T[];
 	error?: string;
 	status?: string;
 	/** Absent while the files can't be taken out, such as during their send. */
 	onRemove?(index: number): void;
+	/** A small picture of the file, as an image's address, where there is one. */
+	pictureOf?(file: T): string | undefined;
 }) {
 	if (attachments.length === 0 && !error) return null;
+	const pictures = attachments.map((file) => pictureOf?.(file));
 	return (
 		<div
 			data-slot="chat-composer-attachments"
@@ -217,14 +250,29 @@ export function ChatComposerAttachments<T extends Pick<DroppedFilePayload, "file
 				</p>
 			)}
 			{attachments.length > 0 && (
-				<div className="flex flex-wrap items-center gap-1">
-					{attachments.map((file, index) => (
-						<AttachmentChip
-							key={`${index}:${file.fileName}`}
-							fileName={file.fileName}
-							onRemove={onRemove && (() => onRemove(index))}
-						/>
-					))}
+				// Names beside pictures stand on the pictures' foot.
+				<div
+					className={`flex flex-wrap gap-1 ${pictures.some(Boolean) ? "items-end" : "items-center"}`}
+				>
+					{attachments.map((file, index) => {
+						const key = `${index}:${file.fileName}`;
+						const picture = pictures[index];
+						const remove = onRemove && (() => onRemove(index));
+						return picture ? (
+							<AttachmentPicture
+								key={key}
+								fileName={file.fileName}
+								src={picture}
+								onRemove={remove}
+							/>
+						) : (
+							<AttachmentChip
+								key={key}
+								fileName={file.fileName}
+								onRemove={remove}
+							/>
+						);
+					})}
 					{status && (
 						<TextShimmer
 							role="status"
@@ -276,7 +324,7 @@ export function ChatMessageFiles({
 				return local ? (
 					<MessageFileChip
 						key={file.path}
-						file={{ fileName: file.fileName, path: file.path, read: () => readLocalFileBytes(file.path), onOpen }}
+						file={{ fileName: file.fileName, path: file.path, onOpen }}
 					/>
 				) : (
 					<AttachmentChip key={file.path} fileName={file.fileName} onOpen={onOpen} />

@@ -58,6 +58,12 @@ describe("notice tables", () => {
 		}
 	});
 
+	it("names this computer only for a request to its own backend", () => {
+		expect(noticeKey("unavailable", "local")).toBe("team.notice.localUnavailable");
+		expect(noticeKey("unavailable", "ssh-office")).toBe("team.notice.unavailable");
+		expect(noticeKey("unavailable")).toBe("team.notice.unavailable");
+	});
+
 	it("names the server, not this computer, for what a server could not do", () => {
 		for (const reason of ["hosting.server_storage", "hosting.server_update"]) {
 			expect(noticeKey(reason)).not.toBe("team.notice.notDone");

@@ -215,6 +215,7 @@ pub fn response_for(request: &Value, backend_id: &str, generation: &str) -> Vec<
 pub fn ssh_selected(endpoint: ProfileEndpoint) -> SelectedProfile {
     SelectedProfile {
         profile: BackendProfile {
+            ssh: None,
             id: "remote-build".into(),
             default: true,
             transport: ProfileTransport::Ssh {
@@ -259,4 +260,34 @@ pub fn ssh_selected(endpoint: ProfileEndpoint) -> SelectedProfile {
         app_host_id: None,
         catalog_profile_ids: BTreeSet::from(["remote-build".into()]),
     }
+}
+
+/// Whether this kernel names a socket's peer exactly. A Linux kernel
+/// before 6.5 gives no pidfd of it, so there a backend proves nothing.
+pub fn exact_peers() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::fd::AsRawFd as _;
+        let (left, _right) = std::os::unix::net::UnixStream::pair().unwrap();
+        let mut pidfd: libc::c_int = -1;
+        let mut length = libc::socklen_t::try_from(std::mem::size_of_val(&pidfd)).unwrap();
+        // SAFETY: pidfd is writable storage of the advertised size, and
+        // left is a live socket.
+        let result = unsafe {
+            libc::getsockopt(
+                left.as_raw_fd(),
+                libc::SOL_SOCKET,
+                libc::SO_PEERPIDFD,
+                std::ptr::addr_of_mut!(pidfd).cast(),
+                &mut length,
+            )
+        };
+        if result == 0 {
+            // SAFETY: the kernel created this descriptor for this call.
+            unsafe { libc::close(pidfd) };
+        }
+        result == 0
+    }
+    #[cfg(not(target_os = "linux"))]
+    true
 }

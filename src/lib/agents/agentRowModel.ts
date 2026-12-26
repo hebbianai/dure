@@ -34,6 +34,7 @@ type NamedRowStatus =
 	| "unexpected_exit"
 	| "sign_in_exit"
 	| "start_failed"
+	| "folder_trust"
 	| "result";
 
 /** The agents a row's agent manages, summed over its whole subtree, as the
@@ -214,9 +215,14 @@ export function agentRowModel(facts: AgentRowFacts): AgentRowModel {
 		facts.spaceName,
 	].filter((value): value is string => Boolean(value));
 	const activity = agentRowActivity(facts, status);
-	const dotState = facts.state
-		? recoveryAdjustedDisplayState(facts.state, facts.continuesAtMs)
-		: undefined;
+	// A start that waits for the person's answer about its folder has no
+	// running agent to report a state; the row's words say what it waits for.
+	const folderWaits = status?.kind === "folder_trust";
+	const dotState = folderWaits
+		? "input"
+		: facts.state
+			? recoveryAdjustedDisplayState(facts.state, facts.continuesAtMs)
+			: undefined;
 	return {
 		agentId: facts.agentId,
 		title: facts.title,
@@ -224,7 +230,7 @@ export function agentRowModel(facts: AgentRowFacts): AgentRowModel {
 		dot: {
 			state: dotState,
 			unread: status?.kind === "result" && facts.unread !== false,
-			...(facts.stateUnreported ? { unnamed: true as const } : {}),
+			...(facts.stateUnreported || folderWaits ? { unnamed: true as const } : {}),
 		},
 		...(status ? { status } : {}),
 		...(facts.sinceMs === undefined ? {} : { sinceMs: facts.sinceMs }),

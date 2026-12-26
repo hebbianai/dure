@@ -10,6 +10,8 @@ const DEFAULT_LOGIN_SHELL: &str = "bash.exe";
 // Apply after login startup: a GUI PATH or shell profile may omit the standard
 // standalone CLI directory. Expansion happens in the child shell, preserving
 // literal HOME characters and its platform path spelling (including Git Bash).
+// The commands that take it are the managed hooks', which Windows does not build.
+#[cfg_attr(windows, allow(dead_code))]
 pub(crate) const USER_COMMAND_PATH: &str = r#""${HOME:+$HOME/.local/bin:}${PATH:-}""#;
 
 /// Resolve the user's login shell without assuming that zsh is installed.
@@ -29,7 +31,7 @@ pub fn run(command: &str) -> std::io::Result<Output> {
     if let Some(path) = login_command_path(dirs::home_dir(), std::env::var_os("PATH")) {
         process.env("PATH", path);
     }
-    process.output()
+    hebbian_bounded_process::without_console_window(&mut process).output()
 }
 
 pub(crate) fn login_command_path(

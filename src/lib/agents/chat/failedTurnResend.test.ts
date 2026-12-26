@@ -1,7 +1,15 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import {
+	type AgentChatSessionPort,
+	currentProviderExit,
+} from "@/lib/agents/chat/agentChatRuntimeRecovery";
 import type { AgentChatSessionView } from "@/lib/agents/chat/agentChatSessionView";
-import { canResendFailedTurn } from "@/lib/agents/chat/failedTurnResend";
+import {
+	canResendFailedTurn,
+	resendFailedTurn,
+} from "@/lib/agents/chat/failedTurnResend";
 import { chatComposerSessionFixture } from "@/test/chatComposerSessionFixture";
+import { cutNoticeWith } from "@/test/cutNoticeFixture";
 
 function failed(
 	patch: Partial<AgentChatSessionView> = {},
@@ -46,6 +54,25 @@ describe("canResendFailedTurn", () => {
 		expect(canResendFailedTurn(failed({}, "  "))).toBe(false);
 	});
 
+	it("allows it once the provider exited, for the backend to start it again", () => {
+		const ended = failed();
+		ended.page!.rows = [
+			{
+				cursor: { epoch: "timeline-1", sequence: 9 },
+				item: {
+					itemId: "exit-1",
+					turnId: null,
+					clientMessageId: null,
+					providerMessageId: null,
+					createdAtMs: 9,
+					body: { type: "lifecycle", state: "session_exited", detail: null },
+				},
+			},
+		];
+		expect(currentProviderExit(ended)?.itemId).toBe("exit-1");
+		expect(canResendFailedTurn(ended)).toBe(true);
+	});
+
 	it("waits for whatever else the conversation is doing", () => {
 		const busy: Partial<AgentChatSessionView>[] = [
 			{ activeTurn: { turnId: "turn-2", clientMessageId: "message-2" } },
@@ -60,5 +87,29 @@ describe("canResendFailedTurn", () => {
 				false,
 			);
 		expect(canResendFailedTurn(failed(), true)).toBe(false);
+	});
+});
+
+describe("resendFailedTurn", () => {
+	const sentBy = async (userInput: string) => {
+		const send = vi.fn(async () => {});
+		const settled = failed({}, userInput);
+		const snapshot = { ...settled, page: { ...settled.page!, liveText: [] } };
+		await resendFailedTurn({
+			snapshot: () => snapshot,
+			update: () => {},
+			send,
+		} as unknown as AgentChatSessionPort);
+		return send.mock.calls.map(([input]: unknown[]) => input);
+	};
+
+	it("sends the message the store kept", async () => {
+		expect(await sentBy("finish the report")).toEqual(["finish the report"]);
+	});
+
+	it("sends the person's own words where Dure had given them again inside its notice of a cut turn", async () => {
+		expect(await sentBy(cutNoticeWith("finish the report"))).toEqual([
+			"finish the report",
+		]);
 	});
 });

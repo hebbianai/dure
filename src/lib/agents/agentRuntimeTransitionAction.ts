@@ -1,4 +1,5 @@
 import {
+	EXPLICIT_RUNTIME_INSPECTION_LIMIT,
 	observeRuntimeChange,
 	observeRuntimeConvergence,
 	sendOnceMoreForANewLogin,
@@ -8,6 +9,7 @@ import {
 	resolveAgentRuntimeCredentialPreparation,
 } from "@/lib/agents/agentRuntimeCredentialSwitch";
 import type { AgentRuntimeLaunchPresentation } from "@/lib/agents/agentRuntimeLaunchPresentation";
+import type { Provider } from "@/types";
 import {
 	type AgentRuntimeLaunchSelectionUpdateV1,
 	resolveAgentRuntimeLaunchSelectionUpdate,
@@ -24,16 +26,20 @@ import {
 import {
 	type AgentRuntimeRepair,
 	agentRuntimeRepair,
-	agentRuntimeRepairChange,
+	agentRuntimeRepairIntent,
 } from "@/lib/agents/agentRuntimeRepair";
 import { createAgentRuntimeRepairCredentialPreparation } from "@/lib/agents/agentRuntimeRepairCredentialPreparation";
 import {
 	type AgentRuntimeRepairExecutionTargetV1,
 	agentRuntimeRepairExecutionTarget,
-	agentRuntimeReplacementResultMatches,
 	type PreparedAgentRuntimeReplacementTargetV1,
 	resolveAgentRuntimeReplacementTarget,
 } from "@/lib/agents/agentRuntimeReplacementTarget";
+import {
+	keepLogin,
+	keepLoginRequest,
+} from "@/lib/agents/agentRuntimeKeepLogin";
+import { consumeRuntimeReplacement } from "@/lib/agents/agentRuntimeReplacementConsumption";
 import { projectAgentRuntimeTransition } from "@/lib/agents/agentRuntimeStoreProjector";
 import { createStructuredAgentRuntimeProjectionRecovery } from "@/lib/agents/agentRuntimeStructuredProjectionRecovery";
 import {
@@ -85,8 +91,15 @@ export interface AgentRuntimeTransitionRequest {
 	targetLaunchSelection?: DureAgentRuntimeLaunchSelectionTargetV1;
 	targetLaunchSelectionUpdate?: AgentRuntimeLaunchSelectionUpdateV1;
 	credentialAction?: AgentRuntimeCredentialAction;
+	/** Another provider a Chat agent goes on with, as the same agent: the
+	 * login `credentialAction` names is that provider's (#2857). */
+	targetProviderId?: Provider;
 	/** The person agreed that the accounts share their conversations. */
 	shareConversations?: true;
+	/** End the switch that waits by keeping the login the agent still runs
+	 * on, `credentialAction`'s (#3836). Refused, never sent as a switch, once
+	 * that switch is gone or the login is another. */
+	keepCurrentLogin?: true;
 	/** Recheck a queued UI request after preparation, immediately before dispatch. */
 	beforeTransition?(): void;
 }
@@ -121,7 +134,9 @@ async function transitionOnce(
 		targetLaunchSelection,
 		targetLaunchSelectionUpdate,
 		credentialAction,
+		targetProviderId,
 		shareConversations,
+		keepCurrentLogin,
 		beforeTransition,
 	}: AgentRuntimeTransitionRequest,
 	observer?: AgentRuntimeTransitionObserver,
@@ -188,10 +203,31 @@ async function transitionOnce(
 			// Presentation observers cannot participate in runtime authority.
 		}
 	}
+	// A move to another provider goes on in that provider's own conversation, so
+	// only its receipt may name a new one (#2857). Every other change keeps the
+	// conversation it was asked from.
+	const movesProvider =
+		targetProviderId !== undefined &&
+		targetProviderId !== initialAgent.provider;
+	// The Chat page can take the move into the store before its receipt comes
+	// back: the store then already shows what the receipt names.
+	const storeShowsMove = (result: DureAgentRuntimeTransitionResultV1) => {
+		if (!movesProvider) return false;
+		const current = resolveTargetAgent(agentId, backendProfileId);
+		return (
+			current.provider === result.providerId &&
+			current.conversationId === (result.providerConversationRef ?? undefined)
+		);
+	};
 	const commit = async (result: DureAgentRuntimeTransitionResultV1) => {
-		if (assertSelectedAuthority) await assertSelectedAuthority();
-		checkpoint();
-		assertConversation(result.providerConversationRef);
+		try {
+			if (assertSelectedAuthority) await assertSelectedAuthority();
+			checkpoint();
+		} catch (error) {
+			if (storeShowsMove(result)) return result;
+			throw error;
+		}
+		if (!movesProvider) assertConversation(result.providerConversationRef);
 		const projected = withAgentRuntimeProjectionContext(
 			result,
 			observation.routeAuthority,
@@ -251,16 +287,22 @@ async function transitionOnce(
 		observation.executionProfile.credential_generation === null
 			? { targetCredentialId: observation.executionProfile.reference_id }
 			: undefined);
-	const targetCredentialPreparation = targetCredentialAction
-		? resolveAgentRuntimeCredentialPreparation({
-				backendProfileId: observation.backendProfileId,
-				routeAuthority: observation.routeAuthority,
-				action: targetCredentialAction,
-				projectionContext,
-				agent: credentialContext.agent,
-				accounts: credentialContext.accounts,
-			})
-		: undefined;
+	// Staying on the login the agent still runs on prepares nothing: its
+	// request names the source's own profile (`keepLoginRequest`). So no
+	// account is looked up for it, and a login this computer lists under
+	// another ID, one registered under its folder's name, can be kept (#3901).
+	const targetCredentialPreparation =
+		targetCredentialAction && !keepCurrentLogin
+			? resolveAgentRuntimeCredentialPreparation({
+					...(targetProviderId ? { provider: targetProviderId } : {}),
+					backendProfileId: observation.backendProfileId,
+					routeAuthority: observation.routeAuthority,
+					action: targetCredentialAction,
+					projectionContext,
+					agent: credentialContext.agent,
+					accounts: credentialContext.accounts,
+				})
+			: undefined;
 	const repairCredentialPreparation = repairIntent
 		? createAgentRuntimeRepairCredentialPreparation({
 				required: repairIntent,
@@ -332,6 +374,24 @@ async function transitionOnce(
 		}
 		return plan;
 	};
+	if (keepCurrentLogin) {
+		checkpoint();
+		const keep =
+			transitionIntent &&
+			keepLoginRequest({
+				agentId,
+				routeAuthority: observation.routeAuthority,
+				waiting: transitionIntent,
+				targetCredentialId: credentialAction?.targetCredentialId,
+			});
+		if (!keep || keep.expectedSourceRevision !== sourceRevision)
+			throw new Error("client_agent_runtime_transition_conflict");
+		if (assertSelectedAuthority) await assertSelectedAuthority();
+		beforeTransition?.();
+		const kept = await keepLogin(client, keep);
+		validateAgentRuntimeProjection(agentId, kept, backendProfileId);
+		return commit(kept);
+	}
 	let executionProfile = targetExecutionProfile;
 	if (!repairIntent && targetCredentialPreparation) {
 		executionProfile = await prepareCredential();
@@ -371,6 +431,7 @@ async function transitionOnce(
 			expectedSourceRevision: sourceRevision,
 			targetExecutionProfile: executionProfile,
 			targetLaunchSelection: resolvedTargetLaunchSelection,
+			targetProviderId,
 			sourceStopPolicy,
 			shareConversations,
 			routeAuthority: observation.routeAuthority,
@@ -411,6 +472,8 @@ export function switchAgentRuntimeCredential(
 		sourceStopPolicy?: DureAgentRuntimeSourceStopPolicyV1;
 		expectedSourceRevision?: number;
 		shareConversations?: true;
+		targetProviderId?: Provider;
+		keepCurrentLogin?: true;
 		beforeTransition?(): void;
 	},
 ) {
@@ -503,23 +566,24 @@ function beginRepairObservation(agentId: string) {
 			recordAgentRuntimeRepair(agentId, undefined);
 			return;
 		}
-		// The same change read again keeps the name its intent gave it.
+		// The same change read again keeps what its intent said of it.
 		const known = useStore.getState().agentRuntimeRepair[agentId];
 		if (
 			known?.operationId === repair.operationId &&
 			known.change !== undefined &&
 			known.change !== "unknown"
 		) {
-			recordAgentRuntimeRepair(agentId, { ...repair, change: known.change });
+			const { change, from } = known;
+			recordAgentRuntimeRepair(agentId, { ...repair, change, from });
 			return;
 		}
 		void createDureAgentRuntimeClient({
 			profileId: observation.backendProfileId,
 		})
 			.inspectTransitionIntent(observation)
-			.then(agentRuntimeRepairChange, () => "unknown" as const)
-			.then((change) => {
-				if (newest()) recordAgentRuntimeRepair(agentId, { ...repair, change });
+			.then(agentRuntimeRepairIntent, () => ({ change: "unknown" as const }))
+			.then((intent) => {
+				if (newest()) recordAgentRuntimeRepair(agentId, { ...repair, ...intent });
 			});
 	};
 }
@@ -560,8 +624,6 @@ type RestartableClosedAgentRuntimeInspection = ClosedAgentRuntimeInspection & {
 	source: NonNullable<ClosedAgentRuntimeInspection["source"]>;
 };
 
-const EXPLICIT_RUNTIME_INSPECTION_LIMIT = 4;
-
 export const recoverStructuredAgentRuntimeProjection =
 	createStructuredAgentRuntimeProjectionRecovery({
 		inspect: (source, expectedGeneration) =>
@@ -594,12 +656,16 @@ function getAgentById(agentId: string) {
 		.agents.find((candidate) => candidate.id === agentId);
 }
 
-function isRestartableClosedObservation(
+/** A stopped close that names its source is the source of an explicit
+ * successor, unless Agent removal owns the close: the backend keeps that one
+ * as a permanent fence (`agentRuntimeRestartableClosedSource`). */
+export function isRestartableClosedObservation(
 	observation: AgentRuntimeInspection,
 ): observation is RestartableClosedAgentRuntimeInspection {
 	return (
 		observation.state === "closed" &&
 		observation.stage === "stopped" &&
+		observation.closedBy !== "agent_removal" &&
 		observation.source !== undefined
 	);
 }
@@ -820,48 +886,4 @@ export async function observeAgentRuntimeAction(
 		...(projectionContext ? { projectionContext } : {}),
 		...(sourcePresentation ? { sourcePresentation } : {}),
 	};
-}
-
-async function consumeRuntimeReplacement(
-	client: ReturnType<typeof createDureAgentRuntimeClient>,
-	required: DureAgentRuntimeRepairIntentV1,
-	plan: PreparedAgentRuntimeReplacementTargetV1,
-	request: () => Promise<DureAgentRuntimeTransitionResultV1>,
-	checkpoint: () => void,
-	assertSelectedAuthority?: () => Promise<void>,
-): Promise<DureAgentRuntimeTransitionResultV1> {
-	if (assertSelectedAuthority) await assertSelectedAuthority();
-	checkpoint();
-	try {
-		const receipt = await request();
-		// Workspace repair needs both the durable replacement lineage and the
-		// authoritative workspace relation before projecting success.
-		const result = required.workspaceMovePlan
-			? await client.inspectExact(required.agentId, required.routeAuthority)
-			: receipt;
-		checkpoint();
-		if (!("selectionRevision" in result))
-			throw new Error("client_agent_runtime_transition_conflict");
-		if (!agentRuntimeReplacementResultMatches(required, plan, result)) {
-			throw new Error("client_agent_runtime_transition_conflict");
-		}
-		return result;
-	} catch (error) {
-		const converged = await observeRuntimeConvergence(
-			{
-				inspect: () =>
-					client.inspectExact(required.agentId, required.routeAuthority),
-			},
-			required.agentId,
-			{ maxInspections: EXPLICIT_RUNTIME_INSPECTION_LIMIT },
-		).catch(() => undefined);
-		if (
-			converged?.state === "stable" &&
-			agentRuntimeReplacementResultMatches(required, plan, converged)
-		) {
-			checkpoint();
-			return converged;
-		}
-		throw error;
-	}
 }

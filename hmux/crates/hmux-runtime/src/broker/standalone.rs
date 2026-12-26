@@ -250,6 +250,7 @@ fn launch(request: StandaloneCreateRequest) -> Result<StandaloneCreateReceipt> {
         presentation_handoff: None,
         conversation_identity: None,
         first_run_prompts: Vec::new(),
+        private_input: None,
     };
 
     // The Host may publish Ready as soon as it starts, and Ready is an external

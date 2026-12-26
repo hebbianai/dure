@@ -456,10 +456,8 @@ describe("agent spawn query contract", () => {
 
     it("says how to show the person the waiting terminal, and that the task goes on by itself", async () => {
       const value = trustGatedNativeReceipt();
-      const { sessionId, workspaceId } = value.completed[1].evidence.session;
       expect(guidance(await stopped(value), headless)).toEqual([
-        "The agent is asking whether to trust this folder, and only a person decides that. Show it to them with " +
-          `dure attach ${sessionId} --workspace ${workspaceId} --backend remote-a in a terminal, or ` +
+        "Dure didn't ask the person about this folder, so the agent asks in its own terminal, and only they decide that. Show it to them with " +
           `dure runs open ${value.plan.agentId} --space SPACE --backend remote-a in the app.`,
         "Once they're past it, the agent starts on the task by itself: do not send the task again.",
       ]);
@@ -523,7 +521,7 @@ describe("agent spawn query contract", () => {
         error_detail: "waiting for the person to answer in Dure whether to trust /work/cedar" };
       const { message, detail } = runReceiptSummary(applied(value), headless).error;
       expect(detail).toContain("/work/cedar");
-      expect(message).toMatch(/only they can answer\. Once they trust it, the agent starts by itself: do not run the command again\./u);
+      expect(message).toMatch(/only they can answer\. Once they trust it, the agent starts by itself\. .*Do not run the command again\./u);
       expect(message).toContain(`runs show ${value.plan.agentId}`);
       expect(formatAgentRun(applied(value), { presentation: headless })).toContain(message);
     });
@@ -956,6 +954,42 @@ describe("agent spawn query contract", () => {
         .toBe("agent_spawn_request_invalid");
     }
     expect(calls).toHaveLength(1);
+  });
+
+  it("sends New a name in plain words, and takes the handle its backend made of it", async () => {
+    const calls = [];
+    const starting = profile();
+    starting.expected.capabilities.push("agent_spawn.start.v1");
+    const ask = (agentName, handle) => collectAgentSpawnQuery({
+      action: "preview",
+      newAgent: true,
+      projectId: "dure",
+      providerId: "codex",
+      agentName,
+      agentNameSupplied: true,
+      worktree: worktree(),
+      idempotencyKey: "spawn-request-1",
+      prompt,
+      backend: { profile: starting },
+      requestBackend: async (_profile, { body }) => {
+        calls.push(body);
+        const { note: _note, place, name: _name, prepareOnly: _prepareOnly, ...settings } = body;
+        return backendResult({
+          schemaVersion: 1,
+          receipt: receipt({ ...settings, projectId: place.projectId, agentName: handle, agentNameSupplied: true,
+            promptDigest: `sha256:${createHash("sha256").update(prompt).digest("hex")}` }),
+          place: { kind: "project", projectId: "dure", path: "/repo/dure" },
+          conversation: null,
+        });
+      },
+    });
+    const report = await ask("Phone messages", "phone-messages");
+    expect(report.error).toBeUndefined();
+    expect(calls[0].name).toBe("Phone messages");
+    expect(report.receipt.plan.request.agentName).toBe("phone-messages");
+    // A handle is the caller's own: no backend may answer with another.
+    expect((await ask("lead-auth", "lead-auth")).error).toBeUndefined();
+    expect((await ask("lead-auth", "other")).error.code).toBe("backend_agent_spawn_identity_mismatch");
   });
 
   it("records that the caller gave the Run's name only on a backend that records it", async () => {
@@ -3663,9 +3697,8 @@ describe("dure run and spawn CLI", () => {
     const { summary } = JSON.parse(json.stdout);
     expect(summary).toMatchObject({ state: "prompt_delivery_uncertain", startupGate: "workspace_trust",
       presentation: "headless" });
-    const advice = "The agent is asking whether to trust this folder, and only a person decides that. Show it to " +
-      `them with dure attach ${summary.sessionId} --workspace ${summary.workspaceId} --backend remote-a in a ` +
-      `terminal, or dure runs open ${summary.agentId} --space SPACE --backend remote-a in the app.\n` +
+    const advice = "Dure didn't ask the person about this folder, so the agent asks in its own terminal, and only they decide that. " +
+      `Show it to them with dure runs open ${summary.agentId} --space SPACE --backend remote-a in the app.\n` +
       "Once they're past it, the agent starts on the task by itself: do not send the task again.";
     expect(summary.error.message).toBe(advice);
 
@@ -3749,7 +3782,11 @@ describe("dure run and spawn CLI", () => {
         receipt: { state: "succeeded" },
         presentation: {
           state: "failed",
-          error: { code: "client_space_changed" },
+          error: {
+            code: "client_space_changed",
+            message: "Open its pane with dure runs open agent-0123456789abcdef0123456789abcdef " +
+              "--space space-source --backend remote-a in the app.",
+          },
         },
       });
       expect(

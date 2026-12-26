@@ -187,8 +187,7 @@ impl HmuxWorkflowSessionLauncher {
         }
     }
 
-    #[cfg(test)]
-    pub(crate) fn started_hosts(&self) -> &started_hosts::StartedHosts {
+    pub(crate) fn started_hosts(&self) -> &Arc<started_hosts::StartedHosts> {
         &self.started
     }
 
@@ -208,11 +207,20 @@ impl HmuxWorkflowSessionLauncher {
             if request.runtime_kind_id.as_str() != "runtime.hmux" {
                 return Err(rejected_failure("workflow_runtime_unsupported"));
             }
+            let runtime = if request.initial_prompt.is_some()
+                && dure_provider_adapter::ManagedInput::for_provider(request.provider_id.as_str())
+                    .is_some()
+            {
+                crate::hmux_build_info::read(&runtime_executable).await
+            } else {
+                None
+            };
             tokio::task::spawn_blocking(move || {
-                let managed = managed_create_request(
+                let managed = managed_create::prepare(
                     &request,
                     provider_state_environment,
                     presentation_predecessor,
+                    runtime.as_ref(),
                 )?;
                 let resolution = ManagedSessionCreator::new(&runtime_executable)
                     .with_discovery_root(&discovery_root)
@@ -1159,8 +1167,11 @@ mod permission_tests {
     #[test]
     fn setup_runs_before_the_provider_in_the_same_managed_session() {
         assert_eq!(
-            managed_launch_command(&launch_request(Some("pnpm install && printf '%s' done")))
-                .unwrap(),
+            managed_launch_command(
+                &launch_request(Some("pnpm install && printf '%s' done")),
+                None
+            )
+            .unwrap(),
             vec![
                 "/bin/sh",
                 "-c",
@@ -1175,7 +1186,7 @@ mod permission_tests {
     #[test]
     fn a_launch_without_setup_executes_the_provider_directly() {
         assert_eq!(
-            managed_launch_command(&launch_request(None)).unwrap(),
+            managed_launch_command(&launch_request(None), None).unwrap(),
             vec!["/opt/dure/bin/codex"]
         );
     }
@@ -1186,7 +1197,7 @@ mod permission_tests {
             let mut request = launch_request(setup);
             request.provider_arguments = vec!["resume".into(), "conversation-1".into()];
             request.initial_prompt = Some("continue here".into());
-            let command = managed_launch_command(&request).unwrap();
+            let command = managed_launch_command(&request, None).unwrap();
             assert_eq!(
                 &command[command.len() - 5..],
                 [
@@ -1200,6 +1211,146 @@ mod permission_tests {
         }
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn managed_input_and_provider_launch_accept_the_same_prompt_bounds() {
+        let request = managed_create_request(
+            &launch_request(None),
+            ProviderStateEnvironment::default(),
+            None,
+        )
+        .unwrap();
+        for text in [
+            String::new(),
+            "a\0b".into(),
+            "é".repeat(8192),
+            "x".repeat(16385),
+        ] {
+            assert_eq!(
+                dure_app::agent_provider_launch_prompt_is_valid(&text),
+                request.clone().with_private_input(text).is_ok(),
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn private_stdin_is_negotiated_before_fresh_or_resumed_create() {
+        let marker = "first line\n--literal $HOME";
+        let old = serde_json::from_str(r#"{"capabilities":["managed_create_v6"]}"#).unwrap();
+        let unknown = serde_json::from_str(r#"{"error":"unavailable"}"#).unwrap();
+        let capable = serde_json::from_value(serde_json::json!({"capabilities": [
+            hmux_runtime_contract::MANAGED_CREATE_CAPABILITY,
+            hmux_runtime_contract::MANAGED_CREATE_PRIVATE_INPUT_CAPABILITY
+        ]}))
+        .unwrap();
+        for setup in [None, Some("true")] {
+            let mut request = launch_request(setup);
+            request.provider_id = dure_app::ProviderIdV1::new("openclaude").unwrap();
+            request.provider_executable = "/fixture/launcher".into();
+            request.provider_arguments = vec!["/fixture/provider".into()];
+            request.initial_prompt = Some(marker.into());
+            for conversation in [None, Some("exact")] {
+                if let Some(id) = conversation {
+                    request.provider_conversation_ref = Some(id.into());
+                    request
+                        .provider_arguments
+                        .extend(["--resume".into(), id.into()]);
+                }
+                let prepare = |info| {
+                    managed_create::prepare(
+                        &request,
+                        ProviderStateEnvironment::default(),
+                        None,
+                        info,
+                    )
+                };
+                assert!(prepare(None).is_err());
+                assert!(prepare(Some(&unknown)).is_err());
+                let legacy = prepare(Some(&old)).unwrap();
+                assert!(legacy.private_input().is_none());
+                assert_eq!(legacy.command().last().unwrap(), &format!("\n{marker}"));
+                let negotiated = prepare(Some(&capable)).unwrap();
+                assert_eq!(
+                    negotiated.private_input().unwrap().as_bytes(),
+                    marker.as_bytes()
+                );
+                assert!(negotiated.command().ends_with(&request.provider_arguments));
+                assert!(negotiated.command().iter().all(|arg| !arg.contains(marker)));
+                assert!(negotiated.command().iter().any(|arg| arg.contains("<&3")));
+                if setup.is_some() {
+                    assert!(negotiated.command()[2].contains("3<&-"));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn file_input_requires_a_reopenable_descriptor_for_fresh_and_exact_launches() {
+        use hmux_runtime_contract::{
+            MANAGED_CREATE_CAPABILITY, MANAGED_CREATE_PRIVATE_INPUT_CAPABILITY,
+            MANAGED_CREATE_PRIVATE_INPUT_FILE_CAPABILITY,
+        };
+        let prompt = "--literal $HOME\nsecond line";
+        for setup in [None, Some("true")] {
+            let mut request = launch_request(setup);
+            request.provider_id = dure_app::ProviderIdV1::new("goose").unwrap();
+            request.provider_executable = "/fixture/goose".into();
+            request.provider_arguments = ["run", "--interactive", "--text=", "--model", "fixture"]
+                .map(String::from)
+                .into();
+            request.initial_prompt = Some(prompt.into());
+            for conversation in [None, Some("exact")] {
+                if let Some(id) = conversation {
+                    request.provider_conversation_ref = Some(id.into());
+                    request.provider_arguments.extend([
+                        "--resume".into(),
+                        "--session-id".into(),
+                        id.into(),
+                    ]);
+                }
+                let prepare = |capability| {
+                    let info = serde_json::from_value(serde_json::json!({"capabilities": [
+                        MANAGED_CREATE_CAPABILITY, capability
+                    ]}))
+                    .unwrap();
+                    managed_create::prepare(
+                        &request,
+                        ProviderStateEnvironment::default(),
+                        None,
+                        Some(&info),
+                    )
+                    .unwrap()
+                };
+                let legacy = prepare(MANAGED_CREATE_PRIVATE_INPUT_CAPABILITY);
+                assert!(legacy.private_input().is_none());
+                assert!(legacy.command().contains(&format!("--text={prompt}")));
+                let file = prepare(MANAGED_CREATE_PRIVATE_INPUT_FILE_CAPABILITY);
+                assert_eq!(file.private_input().unwrap().as_bytes(), prompt.as_bytes());
+                let mut expected = vec![
+                    "/fixture/goose",
+                    "run",
+                    "--interactive",
+                    "--instructions",
+                    "/dev/fd/3",
+                    "--model",
+                    "fixture",
+                ];
+                if let Some(id) = conversation {
+                    expected.extend(["--resume", "--session-id", id]);
+                }
+                assert_eq!(
+                    &file.command()[file.command().len() - expected.len()..],
+                    expected
+                );
+                assert!(file.command().iter().all(|arg| !arg.contains(prompt)));
+                if setup.is_some() {
+                    assert!(file.command()[2].contains("3<&-"));
+                }
+            }
+        }
+    }
+
     #[test]
     fn opencode_launch_uses_the_named_prompt_without_replacing_prepared_settings() {
         let mut request = launch_request(None);
@@ -1209,7 +1360,7 @@ mod permission_tests {
             vec!["--model".into(), "fixture/model".into(), "--auto".into()];
         request.initial_prompt = Some("한글 입력\ncontinue here".into());
         assert_eq!(
-            managed_launch_command(&request).unwrap(),
+            managed_launch_command(&request, None).unwrap(),
             vec![
                 "/opt/dure/bin/opencode",
                 "--model",
@@ -1220,7 +1371,7 @@ mod permission_tests {
             ]
         );
         request.provider_conversation_ref = Some("ses_exact_fixture".into());
-        assert!(managed_launch_command(&request).is_err());
+        assert!(managed_launch_command(&request, None).is_err());
     }
 
     #[test]
@@ -1251,7 +1402,7 @@ mod permission_tests {
                 .unwrap()
                 .arguments;
         request.provider_executable = provider.to_string_lossy().into_owned();
-        let command = managed_launch_command(&request).unwrap();
+        let command = managed_launch_command(&request, None).unwrap();
         let status = Command::new(&command[0])
             .args(&command[1..])
             .env("DURE_PROVIDER_ARGV_CAPTURE", &capture)
@@ -1273,7 +1424,7 @@ mod permission_tests {
     fn setup_failure_prevents_provider_launch_and_success_preserves_output_order() {
         let mut successful = launch_request(Some("printf 'setup\\n'"));
         successful.provider_executable = "/bin/echo".into();
-        let command = managed_launch_command(&successful).unwrap();
+        let command = managed_launch_command(&successful, None).unwrap();
         let output = std::process::Command::new(&command[0])
             .args(&command[1..])
             .output()
@@ -1283,7 +1434,7 @@ mod permission_tests {
 
         let mut failed = launch_request(Some("printf 'setup failed\\n'; exit 7"));
         failed.provider_executable = "/bin/echo".into();
-        let command = managed_launch_command(&failed).unwrap();
+        let command = managed_launch_command(&failed, None).unwrap();
         let output = std::process::Command::new(&command[0])
             .args(&command[1..])
             .output()
@@ -1459,10 +1610,17 @@ fn deliver_agent_prompt(
             .unwrap_or_default()
         {
             AgentProviderPromptTargetV1::ProviderEvent => {
-                let delivered = surface.send_or_hold_fresh_agent_prompt_confirmed(
-                    request.handoff.clone(),
-                    PROMPT_DELIVERY_TIMEOUT,
-                );
+                let delivered = match request.start_wait {
+                    Some(start_wait) => surface.send_or_hold_fresh_agent_prompt_within(
+                        request.handoff.clone(),
+                        start_wait,
+                        PROMPT_DELIVERY_TIMEOUT,
+                    ),
+                    None => surface.send_or_hold_fresh_agent_prompt_confirmed(
+                        request.handoff.clone(),
+                        PROMPT_DELIVERY_TIMEOUT,
+                    ),
+                };
                 let _ = surface.detach();
                 return match delivered {
                     Ok(FreshAgentPromptDelivery::Written(receipt)) => Ok(prompt_evidence(&receipt)),
@@ -2026,6 +2184,7 @@ mod prompt_delivery_integration_tests {
                     session,
                     intent: WorkflowPromptDeliveryIntentV1::FreshAgent,
                     handoff: "dure workflow prompt".into(),
+                    start_wait: None,
                 })
                 .await
         });
