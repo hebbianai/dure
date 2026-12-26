@@ -151,14 +151,15 @@ fn ordinary(window: &Listed) -> bool {
 
 /// Whether more than a sliver of the window lies on one of the `displays`.
 /// While the person has the desktop shown, macOS keeps every window past an
-/// edge, with 12 to 42 points of it in sight, and lists it as it always does.
-/// No display known says nothing of the window.
+/// edge and lists it as it always does: on a single display, macOS 26 left 12
+/// points of it in sight below the menu bar or at the side, and 27 at the
+/// bottom or at the side. With no display known, nothing is ruled out.
 #[cfg(any(target_os = "macos", test))]
 fn in_sight(window: &Listed, displays: &[Display]) -> bool {
     let shows = |display: &Display| {
-        let width = (window.x + window.width).min(display.x + display.width);
-        let height = (window.y + window.height).min(display.y + display.height);
-        width - window.x.max(display.x) >= SLIVER && height - window.y.max(display.y) >= SLIVER
+        let right = (window.x + window.width).min(display.x + display.width);
+        let bottom = (window.y + window.height).min(display.y + display.height);
+        right - window.x.max(display.x) >= SLIVER && bottom - window.y.max(display.y) >= SLIVER
     };
     displays.is_empty() || displays.iter().any(shows)
 }
@@ -434,13 +435,21 @@ mod tests {
         // past the top, and past the bottom.
         let (up, down) = (at(1, 60.0, -915.0), at(2, 60.0, 1068.0));
         assert_eq!(in_front(&[up.clone(), down.clone()], &[MAIN]), None);
+        // And a smaller one: past the left edge.
+        let left = Listed {
+            x: -615.0,
+            y: 42.0,
+            ..listed(5, 0, 627.0, 677.0)
+        };
+        assert_eq!(in_front(std::slice::from_ref(&left), &[MAIN]), None);
         // One the person opened since is, and so is one that they have moved
         // half off the display themselves.
         let new = at(3, 60.0, 44.0);
         assert_eq!(in_front(&[new.clone(), up.clone()], &[MAIN]), Some(&new));
         let half = at(4, 60.0, 600.0);
         assert_eq!(in_front(&[half.clone(), up.clone()], &[MAIN]), Some(&half));
-        // A display above the main one holds it, and so may any not known.
+        // A display above the main one holds it. With none known, nothing is
+        // ruled out.
         let above = Display { y: -1080.0, ..MAIN };
         let both = [MAIN, above];
         assert_eq!(in_front(&[down, up.clone()], &both), Some(&up));
