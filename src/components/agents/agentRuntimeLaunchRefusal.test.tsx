@@ -214,8 +214,9 @@ describe("runtime setting refusal through the mounted controls", () => {
 	// able to leave itself a wider permission for its next rest (#3902).
 	it.each([
 		{
+			// Nothing waits, so it says to pick again once the turn ends.
 			code: "agent_runtime_source_busy",
-			words: "agents.runtime.sourceActive",
+			words: "agents.runtime.permissionsBusyRefused",
 		},
 		{
 			code: "agent_runtime_source_retained",
@@ -329,6 +330,64 @@ describe("runtime setting refusal through the mounted controls", () => {
 		expect(useStore.getState().agents[0].conversationId).toBe(
 			originalConversation,
 		);
+	});
+
+	// A change that ended no longer waits: "Interrupt and apply now" on it
+	// interrupts and applies, and starts no other wait (#3902).
+	it("interrupts a working agent to apply a change that ended, and keeps nothing waiting", async () => {
+		const openPendingMenu = await pendModelPick();
+		const ended = { ...KEPT, cause: "deadline_passed" };
+		mocks.inspect.mockResolvedValue({ ...source, atRest: ended });
+		act(() =>
+			useStore.setState((state) => ({
+				agents: state.agents.map((agent) => ({ ...agent, atRest: ended })),
+			})),
+		);
+		await screen.findByRole("button", {
+			name: t("agents.runtime.pendingSettingsFailed", {
+				error: t("agents.runtime.waitRanOut"),
+			}),
+		});
+		mocks.transition
+			.mockRejectedValueOnce(refusal("agent_runtime_source_busy"))
+			.mockImplementationOnce(async (request) => ({
+				...source,
+				selectionRevision: 3,
+				sessionId: "session-next",
+				launchSelection: request.targetLaunchSelection,
+			}));
+		openPendingMenu();
+		// Nothing is pending any more: the second act keeps what the agent has.
+		expect(
+			await screen.findByRole("menuitem", {
+				name: t("agents.runtime.keepCurrentSettings"),
+			}),
+		).toBeTruthy();
+		expect(
+			screen.queryByRole("menuitem", {
+				name: t("agents.runtime.cancelPendingSettings"),
+			}),
+		).toBeNull();
+		fireEvent.click(
+			screen.getByRole("menuitem", {
+				name: t("agents.runtime.applySettingsNow"),
+			}),
+		);
+		await waitFor(() =>
+			expect(useStore.getState().agents[0].sessionId).toBe("session-next"),
+		);
+		expect(
+			mocks.transition.mock.calls.map(([request]) => [
+				request.sourceStopPolicy,
+				request.targetLaunchSelection,
+			]),
+		).toEqual([
+			["preserve", sol],
+			["discard", sol],
+		]);
+		// Only the pick itself ever asked to wait.
+		expect(mocks.transitionAtRest).toHaveBeenCalledOnce();
+		expect(useStore.getState().agents[0].atRest).toBeUndefined();
 	});
 
 	it("applies a waiting change once: Cancel that comes while it applies asks its backend for nothing (#2718)", async () => {

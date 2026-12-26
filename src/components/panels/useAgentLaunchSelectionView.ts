@@ -11,6 +11,7 @@ import type {
 	AgentRuntimeLaunchExpectation,
 	AgentRuntimeLaunchSelectionUpdateV1,
 	AgentRuntimeLaunchSelectionView,
+	AgentRuntimeLaunchSwitchOptions,
 } from "@/lib/agents/agentRuntimeLaunchSelection";
 import {
 	applyWaitingChangeNow,
@@ -104,7 +105,7 @@ export function useAgentLaunchSelectionView(
 		(
 			update: AgentRuntimeLaunchSelectionUpdateV1,
 			expected?: AgentRuntimeLaunchExpectation,
-			options?: { readonly inPlace?: boolean },
+			options?: AgentRuntimeLaunchSwitchOptions,
 		) => {
 			return switchAgentLaunchSelection(
 				{ agentId, backendProfileId, getAgent },

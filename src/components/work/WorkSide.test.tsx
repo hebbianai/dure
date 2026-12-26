@@ -1344,6 +1344,7 @@ describe("WorkSide right panel", () => {
 		expect(model().getAttribute("title")).toBe(
 			t("agents.runtime.settingsPending"),
 		);
+		expect(model().className).toContain("text-status-warn");
 		const effortLabel = t("agents.chat.effortLabel");
 		expect(
 			within(aside)
@@ -1358,15 +1359,62 @@ describe("WorkSide right panel", () => {
 		// The row stays open to a newer choice.
 		expect((model() as HTMLButtonElement).disabled).toBe(false);
 
-		// One that could not be applied says so, and can still be cancelled.
-		keep({ ...kept, cause: "deadline_passed" });
+		// One that could not be applied says why under the rows, and offers
+		// the pane's two acts for it in the pane's words.
+		const endedChange = { ...kept, cause: "deadline_passed" };
+		const keptLine = () =>
+			aside.querySelector('[data-slot="work-side-about-kept"]') as HTMLElement;
+		keep(endedChange);
 		expect(
 			(await within(aside).findByRole("alert")).textContent,
 		).toBe(
 			t("agents.runtime.pendingSettingsFailed", {
-				error: t("agents.runtime.restDeadlinePassed"),
+				error: t("agents.runtime.waitRanOut"),
 			}),
 		);
+		// The row still names the choice, and no longer says that it waits.
+		expect(model().textContent).toContain(keptModel);
+		expect(model().getAttribute("title")).toBe(`${modelLabel}: ${keptModel}`);
+		expect(model().className).not.toContain("text-status-warn");
+		expect(
+			within(keptLine()).queryByRole("button", {
+				name: t("agents.runtime.cancelPendingSettings"),
+			}),
+		).toBeNull();
+		// Applying it now is the request that interrupts: it asks for no wait.
+		fireEvent.click(
+			within(keptLine()).getByRole("button", {
+				name: t("agents.runtime.applySettingsNow"),
+			}),
+		);
+		await waitFor(() => {
+			expect(
+				mocks.transitionAgentRuntimeAtRest,
+			).toHaveBeenCalledExactlyOnceWith({
+				agentId: agentA.id,
+				backendProfileId: "local",
+				edit: {},
+				now: true,
+			});
+		});
+		mocks.transitionAgentRuntimeAtRest.mockClear();
+		// Keeping the current settings removes what is left of the change.
+		keep(endedChange);
+		fireEvent.click(
+			await within(aside).findByRole("button", {
+				name: t("agents.runtime.keepCurrentSettings"),
+			}),
+		);
+		await waitFor(() => {
+			expect(
+				mocks.transitionAgentRuntimeAtRest,
+			).toHaveBeenCalledExactlyOnceWith({
+				agentId: agentA.id,
+				backendProfileId: "local",
+				edit: { settings: "drop" },
+			});
+		});
+		mocks.transitionAgentRuntimeAtRest.mockClear();
 		// An account switch that waits alone is the account row's to show.
 		keep({ ...kept, choice: { account: { id: "account-b" } } });
 		await waitFor(() => {

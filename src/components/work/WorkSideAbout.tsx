@@ -29,7 +29,7 @@ import {
 	AmbiguousAgentRuntimeTargetError,
 } from "@/lib/agents/agentBackendProfile";
 import { openAgentUpdate } from "@/lib/agents/agentUpdateRun";
-import { credentialSwitchFailureDescription } from "@/lib/agents/credentialSwitchFailureDescription";
+import { credentialSwitchFailureClause } from "@/lib/agents/credentialSwitchFailureDescription";
 import { revealAgent } from "@/lib/agents/nextUpNavigation";
 import { t } from "@/lib/i18n";
 import type {
@@ -238,6 +238,7 @@ export function WorkSideAbout({ agent }: { agent: Agent }) {
 							<LaunchFactValue
 								label={t("agents.chat.modelLabel")}
 								field={launch.facts.model}
+								ended={launch.kept?.error !== undefined}
 								promptInsteadOfMenu={
 									Boolean(launch.computerChoices) || launch.duplicateTarget
 								}
@@ -257,6 +258,7 @@ export function WorkSideAbout({ agent }: { agent: Agent }) {
 							<LaunchFactValue
 								label={t("agents.chat.effortLabel")}
 								field={launch.facts.effort}
+								ended={launch.kept?.error !== undefined}
 								promptInsteadOfMenu={
 									Boolean(launch.computerChoices) || launch.duplicateTarget
 								}
@@ -273,6 +275,7 @@ export function WorkSideAbout({ agent }: { agent: Agent }) {
 					{launch.kept && (
 						<KeptChange
 							failure={launch.kept.error}
+							onApplyNow={launch.onApplyKept}
 							onCancel={launch.onCancelKept}
 						/>
 					)}
@@ -413,12 +416,16 @@ export function WorkSideAbout({ agent }: { agent: Agent }) {
 function LaunchFactValue({
 	label,
 	field,
+	ended = false,
 	promptInsteadOfMenu = false,
 	onOpenCatalog,
 	onSelect,
 }: {
 	label: string;
 	field: AboutLaunchField;
+	/** The kept choice the row shows ended without applying: it still names
+	 * the choice, and no longer says that it waits. */
+	ended?: boolean;
 	promptInsteadOfMenu?: boolean;
 	onOpenCatalog: () => void;
 	onSelect: (value: string | null) => void;
@@ -427,16 +434,17 @@ function LaunchFactValue({
 	if (!field.editable) {
 		return <span>{field.display}</span>;
 	}
+	const waits = field.kept && !ended;
 	return (
 		<SelectField
 			variant="value"
 			aria-label={label}
 			title={
-				field.kept
+				waits
 					? t("agents.runtime.settingsPending")
 					: `${label}: ${field.display}`
 			}
-			className={field.kept ? "text-status-warn" : undefined}
+			className={waits ? "text-status-warn" : undefined}
 			value={field.checkedValue ?? ""}
 			display={field.display}
 			disabled={field.busy}
@@ -477,39 +485,56 @@ function LaunchFactValue({
 	);
 }
 
-/** The change kept for a working agent, under the rows it changes: when it
- * applies, or that it could not be, and the one Cancel for all of it. The
- * words are the pane's for the same change. */
+/** The change kept for a working agent, under the rows it changes. While it
+ * waits: when it applies, and the one Cancel for all of it. Once it ended
+ * without applying: why, and the pane's two acts for it. The words are the
+ * pane's for the same change. */
 function KeptChange({
 	failure,
+	onApplyNow,
 	onCancel,
 }: {
 	failure?: string;
+	onApplyNow: () => void;
 	onCancel: () => void;
 }) {
+	if (failure) {
+		return (
+			<div
+				data-slot="work-side-about-kept"
+				className="flex flex-col items-start gap-1.5 py-1"
+			>
+				<ErrorText title={failure}>
+					{t("agents.runtime.pendingSettingsFailed", {
+						error: credentialSwitchFailureClause(failure),
+					})}
+				</ErrorText>
+				<div className="flex flex-wrap gap-1.5">
+					<Button type="button" variant="outline" size="xs" onClick={onApplyNow}>
+						{t("agents.runtime.applySettingsNow")}
+					</Button>
+					<Button type="button" variant="outline" size="xs" onClick={onCancel}>
+						{t("agents.runtime.keepCurrentSettings")}
+					</Button>
+				</div>
+			</div>
+		);
+	}
 	return (
 		<div
 			data-slot="work-side-about-kept"
 			className="flex min-h-8 flex-wrap items-center justify-end gap-x-2 py-1 text-right"
 		>
-			{failure ? (
-				<ErrorText title={failure}>
-					{t("agents.runtime.pendingSettingsFailed", {
-						error: credentialSwitchFailureDescription(failure) ?? "",
-					})}
-				</ErrorText>
-			) : (
-				<p
-					role="status"
-					className="m-0 flex items-center gap-1 text-xs text-muted-foreground"
-				>
-					<Clock3
-						aria-hidden="true"
-						className="size-3 shrink-0 text-status-warn"
-					/>
-					{t("agents.runtime.settingsPending")}
-				</p>
-			)}
+			<p
+				role="status"
+				className="m-0 flex items-center gap-1 text-xs text-muted-foreground"
+			>
+				<Clock3
+					aria-hidden="true"
+					className="size-3 shrink-0 text-status-warn"
+				/>
+				{t("agents.runtime.settingsPending")}
+			</p>
 			<Button
 				type="button"
 				variant="outline"

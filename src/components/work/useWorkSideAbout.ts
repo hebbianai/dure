@@ -14,7 +14,11 @@ import {
 	agentTargetBackendProfileId,
 } from "@/lib/agents/agentBackendProfile";
 import { agentManagerBackendProfileId } from "@/lib/agents/agentChangeWatch";
-import { removeFromWaitingChange } from "@/lib/agents/agentRuntimeAtRestActions";
+import {
+	applyWaitingChangeNow,
+	removeFromWaitingChange,
+	type WaitingChangeTarget,
+} from "@/lib/agents/agentRuntimeAtRestActions";
 import { pendingLaunchSelectionChange } from "@/lib/agents/agentRuntimeLaunchSelectionChange";
 import { agentRuntimeLaunchFailure } from "@/lib/agents/agentRuntimeLaunchSelection";
 import { agentRuntimeTransitionBackendProfileId } from "@/lib/agents/agentRuntimeProfileSwitch";
@@ -138,7 +142,8 @@ export type AboutLaunchSelectResult =
 /** Model and Effort rows for About, driven by the launch selection change the
  * pane's pills share and the owning backend's provider catalog — works whether
  * or not the agent has an open pane in Spaces. A working agent's change is
- * kept until it rests: `kept` is that change, and `onCancelKept` drops it. */
+ * kept until it rests: `kept` is that change, `onCancelKept` drops it and
+ * `onApplyKept` applies it at once, as the pane's two acts for it do. */
 export function useWorkSideAboutLaunch(
 	agent: Agent,
 	selectedBackendProfileId?: string,
@@ -147,6 +152,7 @@ export function useWorkSideAboutLaunch(
 	readonly computerChoices?: readonly AboutComputerChoice[];
 	readonly duplicateTarget: boolean;
 	readonly kept?: ReturnType<typeof pendingLaunchSelectionChange>;
+	readonly onApplyKept: () => void;
 	readonly onCancelKept: () => void;
 	readonly error?: string;
 	readonly errorTitle?: string;
@@ -375,21 +381,29 @@ export function useWorkSideAboutLaunch(
 		void checkForAppUpdatesInSettings();
 	}, []);
 
-	const onCancelKept = useCallback(() => {
-		if (!kept) return;
-		void removeFromWaitingChange(
-			{
+	const actOnKept = useCallback(
+		(act: (target: WaitingChangeTarget) => Promise<unknown>) => {
+			if (!kept) return;
+			void act({
 				agentId: agent.id,
 				...(resolvedProfileId !== undefined && {
 					backendProfileId: resolvedProfileId,
 				}),
-			},
-			"settings",
-		).catch((error) => {
-			const failure = agentRuntimeLaunchFailure(error);
-			setFailure({ error: failure.message, errorTitle: failure.detail });
-		});
-	}, [agent.id, kept, resolvedProfileId]);
+			}).catch((error) => {
+				const failure = agentRuntimeLaunchFailure(error);
+				setFailure({ error: failure.message, errorTitle: failure.detail });
+			});
+		},
+		[agent.id, kept, resolvedProfileId],
+	);
+	const onCancelKept = useCallback(
+		() => actOnKept((target) => removeFromWaitingChange(target, "settings")),
+		[actOnKept],
+	);
+	const onApplyKept = useCallback(
+		() => actOnKept((target) => applyWaitingChangeNow(target)),
+		[actOnKept],
+	);
 
 	return {
 		facts,
@@ -400,6 +414,7 @@ export function useWorkSideAboutLaunch(
 		duplicateTarget:
 			profileId !== undefined && launchTarget.kind === "duplicate_target",
 		...(kept ? { kept } : {}),
+		onApplyKept,
 		onCancelKept,
 		error: failure.error,
 		errorTitle: failure.errorTitle,

@@ -193,7 +193,7 @@ describe("shared runtime setting actions", () => {
 		await actions["settings.permission"]({ value: "skip_permissions" });
 		expect(
 			vi.mocked(launch.switchSelection).mock.calls.map((call) => call[2]),
-		).toEqual([{ inPlace: true }, undefined, undefined]);
+		).toEqual([{ inPlace: true }, undefined, { permission: true }]);
 	});
 
 	it("between turns, marks a model whose pick restarts a runtime that takes the others from its next turn", () => {

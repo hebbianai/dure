@@ -1256,6 +1256,30 @@ describe("a change that may wait for the agent's rest (#3902)", () => {
 		expect(shownLast()).toBeUndefined();
 	});
 
+	// "Interrupt and apply now" on a change that ended does what it says: a
+	// working agent is stopped for it, and nothing is asked to wait again.
+	it("interrupts a working agent to apply a change that ended, and asks for no other wait", async () => {
+		mocks.inspect.mockResolvedValue({
+			...resting,
+			atRest: waiting({ effort: { id: "low" } }, "deadline_passed"),
+		});
+		mocks.transition.mockRejectedValueOnce(busy()).mockResolvedValue(result);
+		await expect(
+			transitionAgentRuntimeAtRest({ agentId: "agent-1", edit: {}, now: true }),
+		).resolves.toEqual({ kind: "applied", result });
+		expect(
+			mocks.transition.mock.calls.map(([request]) => [
+				request.sourceStopPolicy,
+				request.targetLaunchSelection,
+			]),
+		).toEqual([
+			["preserve", { ...source, effort: "low" }],
+			["discard", { ...source, effort: "low" }],
+		]);
+		expect(mocks.transitionAtRest).not.toHaveBeenCalled();
+		expect(shownLast()).toBeUndefined();
+	});
+
 	it("is not applied at once when nothing waits", async () => {
 		await expect(
 			transitionAgentRuntimeAtRest({ agentId: "agent-1", edit: {}, now: true }),

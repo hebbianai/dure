@@ -432,10 +432,14 @@ describe("launch selection commands", () => {
 		for (const command of [
 			{ kind: "select", field: "model", value: "gpt-5.6-sol" },
 			{ kind: "select", field: "effort", value: null },
-			{ kind: "select", field: "permissionMode", value: "default" },
 		] satisfies AgentLaunchSelectionCommand[]) {
 			expect(await busy(command)).toEqual(refusal);
 		}
+		// A permission mode never waits (#3902): its refusal says to pick again.
+		const permissions = t("agents.runtime.permissionsBusyRefused");
+		expect(
+			await busy({ kind: "select", field: "permissionMode", value: "default" }),
+		).toEqual({ detail: permissions, message: permissions });
 		expect(launch.switchSelection).not.toHaveBeenCalled();
 		// The pending change is what it waits for: applying or cancelling it
 		// is never held (#2718).

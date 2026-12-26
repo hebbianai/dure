@@ -8,6 +8,7 @@ import {
 	type AgentRuntimeLaunchExpectation,
 	type AgentRuntimeLaunchFailure,
 	type AgentRuntimeLaunchSelectionUpdateV1,
+	type AgentRuntimeLaunchSwitchOptions,
 	agentRuntimeLaunchFailure,
 	agentRuntimeLaunchRejected,
 } from "@/lib/agents/agentRuntimeLaunchSelection";
@@ -81,7 +82,7 @@ export async function switchAgentLaunchSelection(
 	},
 	update: AgentRuntimeLaunchSelectionUpdateV1,
 	expected?: AgentRuntimeLaunchExpectation,
-	options?: { readonly inPlace?: boolean },
+	options?: AgentRuntimeLaunchSwitchOptions,
 ): Promise<PaneActionExecution> {
 	const { agentId, backendProfileId, getAgent } = target;
 	const committed = () =>
@@ -148,7 +149,7 @@ export async function switchAgentLaunchSelection(
 					? {
 							...action,
 							switching: false,
-							error: agentRuntimeLaunchFailure(error),
+							error: agentRuntimeLaunchFailure(error, options?.permission),
 						}
 					: undefined,
 			);

@@ -44,7 +44,8 @@ import "@/index.css";
 // follows it. In a `refused` scene a pick was made while the pane was busy:
 // the pane ran it, refused it and publishes what it says, in its
 // Conversation once the pane is free again (`refused`, `refused-narrow`),
-// and while it is still busy (`terminal-refused-busy`, `work-refused-busy`).
+// and while it is still busy (`terminal-refused-busy`, `work-refused-busy`),
+// where the pick was a permission mode, which never waits.
 // `menu` opens the model menu, which says a pick restarts the agent and
 // the conversation continues.
 // In `background` its last turn ended with a shell it started still running,
@@ -317,7 +318,11 @@ const refusal = refused
 				busy: true,
 			}),
 			launch,
-		)({ kind: "select", field: "effort", value: "max" })
+		)(
+			busy
+				? { kind: "select", field: "permissionMode", value: "plan" }
+				: { kind: "select", field: "effort", value: "max" },
+		)
 	: undefined;
 const launchSelection: AgentLaunchSelectionSurface = {
 	presentation: agentLaunchSelectionPresentation({

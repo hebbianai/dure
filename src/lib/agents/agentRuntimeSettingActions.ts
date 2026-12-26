@@ -317,6 +317,7 @@ export function agentRuntimeSettingActions({
 						permissionMode: permissionMode as typeof source.permissionMode,
 					}),
 					expected,
+					{ permission: true },
 				),
 		),
 	};

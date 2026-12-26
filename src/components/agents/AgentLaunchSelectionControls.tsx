@@ -51,7 +51,7 @@ import type {
 } from "@/lib/agents/agentRuntimeLaunchSelection";
 import { agentRuntimeSettingActions } from "@/lib/agents/agentRuntimeSettingActions";
 import type { ObservedTurnSettings } from "@/lib/agents/chat/observedRuntimeFacts";
-import { credentialSwitchFailureDescription } from "@/lib/agents/credentialSwitchFailureDescription";
+import { credentialSwitchFailureClause } from "@/lib/agents/credentialSwitchFailureDescription";
 import type { ProviderCatalogSource } from "@/lib/agents/providerModelCatalogSource";
 import {
 	type LaunchRuntime,
@@ -422,8 +422,7 @@ export function AgentLaunchSelectionSurfaceControls({
 	const pendingWords = launch.pending
 		? launch.pending.error
 			? t("agents.runtime.pendingSettingsFailed", {
-					error:
-						credentialSwitchFailureDescription(launch.pending.error) ?? "",
+					error: credentialSwitchFailureClause(launch.pending.error),
 				})
 			: t("agents.runtime.settingsPending")
 		: undefined;
@@ -599,7 +598,13 @@ export function AgentLaunchSelectionSurfaceControls({
 									void run({ kind: "cancel_pending" });
 								}}
 							>
-								{t("agents.runtime.cancelPendingSettings")}
+								{/* Nothing is pending once the change ended: the act
+								    says what it leaves. */}
+								{t(
+									launch.pending.error
+										? "agents.runtime.keepCurrentSettings"
+										: "agents.runtime.cancelPendingSettings",
+								)}
 							</DropdownMenuItem>
 						</DropdownMenuContent>
 					</DropdownMenu>
