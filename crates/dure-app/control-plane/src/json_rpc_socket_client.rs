@@ -89,7 +89,7 @@ enum ClientCommand {
         params: Value,
         reply: PendingReply,
         /// Set once the request was written to the connection.
-        handed: Arc<AtomicBool>,
+        sent: Arc<AtomicBool>,
     },
     Notification {
         method: String,
@@ -340,7 +340,7 @@ impl JsonRpcSocketClient {
             method: method.into(),
             params,
             reply,
-            handed: Arc::default(),
+            sent: Arc::default(),
         };
         timeout(deadline, async {
             self.commands.send(request).await.ok()?;
@@ -384,7 +384,7 @@ impl JsonRpcSocketClient {
     ) -> Result<OrderedReply, LostRequest> {
         let id = self.next_request_id.fetch_add(1, Ordering::Relaxed);
         let (reply, response) = oneshot::channel();
-        let handed = Arc::new(AtomicBool::new(false));
+        let sent = Arc::new(AtomicBool::new(false));
         let closed =
             || JsonRpcSocketClientError::new("connection_closed", "app-server disconnected");
         let mut guard = ConnectionGuard::new(&self.close, &self.connected);
@@ -395,7 +395,7 @@ impl JsonRpcSocketClient {
                     method,
                     params,
                     reply,
-                    handed: Arc::clone(&handed),
+                    sent: Arc::clone(&sent),
                 })
                 .await
                 .map_err(|_| LostRequest {
@@ -404,7 +404,7 @@ impl JsonRpcSocketClient {
                 })?;
             let (result, incoming_before) = response.await.map_err(|_| LostRequest {
                 error: closed(),
-                unanswered: handed.load(Ordering::SeqCst),
+                unanswered: sent.load(Ordering::SeqCst),
             })?;
             // An error that comes as the reply is the app server's answer,
             // or says that the request never left.
@@ -425,7 +425,7 @@ impl JsonRpcSocketClient {
             }
             Err(_) => Err(LostRequest {
                 error: JsonRpcSocketClientError::new("request_timeout", "request timed out"),
-                unanswered: handed.load(Ordering::SeqCst),
+                unanswered: sent.load(Ordering::SeqCst),
             }),
         }
     }
@@ -589,13 +589,13 @@ async fn run_connection(
                     fail_after_detach(command);
                     continue;
                 }
-                let (value, written, handed) = match command {
-                    ClientCommand::Request { id, method, params, reply, handed } => {
+                let (value, written, sent) = match command {
+                    ClientCommand::Request { id, method, params, reply, sent } => {
                         pending.lock().await.insert(id, reply);
                         (
                             json!({ "id": id, "method": method, "params": params }),
                             None,
-                            Some(handed),
+                            Some(sent),
                         )
                     }
                     ClientCommand::Notification { method, params, written } => {
@@ -630,9 +630,10 @@ async fn run_connection(
                 match send {
                     Ok(()) => {
                         // A request that was written may reach the app
-                        // server. One whose write failed never left.
-                        if let Some(handed) = handed {
-                            handed.store(true, Ordering::SeqCst);
+                        // server. One whose write failed did not arrive
+                        // whole, so the app server cannot have taken it.
+                        if let Some(sent) = sent {
+                            sent.store(true, Ordering::SeqCst);
                         }
                         if let Some((delivered, written)) = written {
                             if let Some(delivered) = delivered {
@@ -716,8 +717,9 @@ async fn run_connection(
         }
     }
     connected.store(false, Ordering::SeqCst);
-    // The requests that wait get no reply: each caller sees its reply end,
-    // and knows whether the app server may have taken its request.
+    // The requests that wait get no reply: each caller sees its reply end.
+    // Whether its request was written then says whether the app server may
+    // have taken it.
     pending.lock().await.clear();
     end.send_replace(Some(if detached {
         ConnectionEnd::Detached
@@ -902,6 +904,12 @@ mod tests {
             .await
             .expect_err("nothing follows the Close");
         assert_eq!(refused.code, "connection_detached");
+        // Such a request never left (#4301).
+        let lost = client
+            .request_once("fixture/read", json!({}))
+            .await
+            .expect_err("nothing follows the Close");
+        assert!(!lost.unanswered, "{lost:?}");
         let mut deltas = vec![first.params["delta"].clone()];
         while let Some(event) = incoming.recv().await {
             deltas.push(event.params["delta"].clone());

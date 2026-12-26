@@ -39,6 +39,9 @@ struct Provider {
     refusal: StdMutex<Option<&'static str>>,
     /// It takes the words, but the caller loses the acknowledgement.
     lost_acknowledgement: AtomicBool,
+    /// It takes the words, and the steer that carried them gets no answer,
+    /// as the bridge of a local provider names it.
+    unanswered: AtomicBool,
     /// It confirms an input it took only once it may.
     confirms: StdMutex<Option<Arc<Semaphore>>>,
     /// Runs when a steer first asks whether it can take one.
@@ -62,6 +65,11 @@ impl Provider {
                     "agent_conversation_turn_unconfirmed",
                     "the acknowledgement was lost after delivery",
                 ))
+            });
+        }
+        if self.unanswered.load(Ordering::SeqCst) {
+            return Box::pin(async {
+                Err(crate::agent_conversation::steer_unanswered("The provider"))
             });
         }
         let confirms = self.confirms.lock().unwrap().clone();

@@ -1779,8 +1779,8 @@ fn provider_error(error: ClaudeTimelineBridgeError) -> AgentProviderCommandError
     AgentProviderCommandErrorV1::new("claude_dch1", error.to_string())
 }
 
-/// A steer the host never answered may have reached Claude: it is
-/// unconfirmed ([`steer_unanswered`]).
+/// A steer the host never answered may have reached Claude
+/// ([`steer_unanswered`]).
 fn steer_error(error: ClaudeTimelineBridgeError) -> AgentProviderCommandErrorV1 {
     if error.unanswered {
         steer_unanswered("Claude")

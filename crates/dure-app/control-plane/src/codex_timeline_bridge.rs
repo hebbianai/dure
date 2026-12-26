@@ -2942,11 +2942,11 @@ mod tests {
         server.abort();
     }
 
-    /// A steer Codex read and never answered may have reached it, so it is
-    /// unconfirmed: nothing sends it again by itself. One that Codex refused,
-    /// or that never left, is a refusal (#4301).
+    /// A steer Codex read and never answered may have reached it, and the
+    /// bridge says so. One that Codex refused, or that never left, is a
+    /// refusal (#4301).
     #[tokio::test]
-    async fn a_steer_codex_never_answered_is_unconfirmed() {
+    async fn a_steer_codex_never_answered_says_so() {
         let (temporary, service, binding) = conversation_fixture("codex", "thread-history").await;
         let socket_path = temporary.path().join("app.sock");
         let listener = UnixListener::bind(&socket_path).unwrap();
@@ -3006,16 +3006,15 @@ mod tests {
         let unanswered = bridge.steer_turn(&binding, &steer).await.unwrap_err();
         assert_eq!(
             unanswered.code,
-            dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE,
+            crate::agent_conversation::STEER_UNANSWERED,
             "{unanswered:?}"
         );
         server.await.unwrap();
 
         // The connection is gone: this one never left.
         let not_sent = bridge.steer_turn(&binding, &steer).await.unwrap_err();
-        assert_ne!(
-            not_sent.code,
-            dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE,
+        assert_eq!(
+            not_sent.code, "codex_app_server_connection_closed",
             "{not_sent:?}"
         );
         drop(bridge);

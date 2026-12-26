@@ -3100,11 +3100,10 @@ async fn an_event_pushed_again_after_its_receipt_is_gone_is_acknowledged_and_the
     assert_eq!(cursor.committed_through_sequence, last + 1);
 }
 
-/// A steer the host read and never answered may have reached Claude, so it
-/// is unconfirmed: nothing sends it again by itself. One that never left is
-/// a refusal (#4301).
+/// A steer the host read and never answered may have reached Claude, and
+/// the bridge says so. One that never left is a refusal (#4301).
 #[tokio::test]
-async fn a_steer_the_host_never_answered_is_unconfirmed() {
+async fn a_steer_the_host_never_answered_says_so() {
     use tokio::io::AsyncReadExt;
 
     let temp_dir = TempDir::new().unwrap();
@@ -3146,7 +3145,7 @@ async fn a_steer_the_host_never_answered_is_unconfirmed() {
     host_ends.await.unwrap();
     assert_eq!(
         unanswered.code,
-        dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE,
+        crate::agent_conversation::STEER_UNANSWERED,
         "{unanswered:?}"
     );
 

@@ -29,8 +29,8 @@ pub struct ClaudeDch1Error {
 enum ClaudeDch1FailureBoundary {
     LocalOrTransport,
     RemoteResponse,
-    /// The request was written and no response came: the host may have
-    /// taken it.
+    /// The request was written and no response that can be read came: the
+    /// host may have taken it.
     Unanswered,
 }
 
@@ -86,8 +86,8 @@ impl ClaudeDch1Error {
         self.boundary == ClaudeDch1FailureBoundary::RemoteResponse
     }
 
-    /// The request was written and no response came: the host may have
-    /// taken it.
+    /// The request was written and no response that can be read came: the
+    /// host may have taken it.
     pub fn is_unanswered(&self) -> bool {
         self.boundary == ClaudeDch1FailureBoundary::Unanswered
     }
