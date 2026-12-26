@@ -204,7 +204,7 @@ export const work: Record<string, string> = {
 	"work.side.about.runsOn": "실행 위치",
 	"work.side.about.worksFor": "담당",
 	"work.side.about.stop": "중지",
-	"work.side.about.stopWorkingQuestion": "{name} 에이전트를 중지할까요? 진행 중인 작업이 멈춥니다. 대화와 폴더는 그대로 남고 나중에 다시 시작할 수 있습니다.",
+	"work.side.about.stopWorkingQuestion": "{name} 에이전트를 중지할까요? 진행 중인 작업이 멈춥니다. 대화와 폴더는 그대로 남고 나중에 재개할 수 있습니다.",
 	"work.side.about.stopFailed": "이 에이전트를 중지하지 못했습니다.",
 	"work.side.about.resumeFailed": "이 에이전트를 재개하지 못했습니다.",
 	"work.side.about.chooseComputerQuestion": "둘 이상의 컴퓨터에 {name} 에이전트가 있습니다. 어느 컴퓨터에 적용할까요?",
