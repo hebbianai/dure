@@ -296,6 +296,31 @@ describe("WorkConversation", () => {
 			expect(recover).toHaveBeenCalledOnce();
 		});
 
+		const withWorktree = (inspect: () => Promise<"missing">, resume = vi.fn()) =>
+			vi.spyOn(ended, "useWorkEndedRecovery").mockReturnValue({
+				signInRequired: false,
+				recovery: {
+					ownerKey: "agent", context: "session", intent: "resume", resume, restingSinceMs: 5,
+					worktree: { path: "/repo/work", branch: "work", inspect, recreate: async () => {} },
+				},
+			});
+
+		it("shows the box at once, not Resume while the worktree is looked up", async () => {
+			withWorktree(() => new Promise(() => {}));
+			show();
+			expect(await screen.findByPlaceholderText(placeholder)).toBeTruthy();
+			expect(screen.queryByRole("button", { name: t("terminal.recovery.resume") })).toBeNull();
+		});
+
+		it("says so when the agent doesn't start after its worktree was made again", async () => {
+			withWorktree(async () => "missing", vi.fn().mockRejectedValue(new Error("no start")));
+			show();
+			const again = await screen.findByRole("button", { name: t("terminal.recovery.recreateWorktree") });
+			await act(async () => fireEvent.click(again));
+			expect(screen.queryByPlaceholderText(placeholder)).toBeNull();
+			expect(screen.getByRole("button", { name: t("terminal.recovery.resume") })).toBeTruthy();
+		});
+
 		it("moves unfinished words and files once into the live composer on wake", async () => {
 			show();
 			const first = await screen.findByPlaceholderText(placeholder);

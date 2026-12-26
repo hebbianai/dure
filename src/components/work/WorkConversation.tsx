@@ -44,6 +44,7 @@ import {
 } from "@/lib/agents/nativeConversationView";
 import { t } from "@/lib/i18n";
 import { TERMINAL_INPUT_ATTRIBUTE } from "@/lib/terminal/interaction/terminalInputMarker";
+import { momentLabel } from "@/lib/ui/moment";
 import { workPromptRecord, workPromptShown } from "@/lib/work/workRowBox";
 import { agentSessionWindowTarget } from "@/lib/workspace/window/agentSessionWindowTarget";
 import type { Agent } from "@/types";
@@ -543,12 +544,16 @@ function WorkEndedSession({ agent, paneId, firstMessage, belowTranscript }: {
 }) {
 	const { recovery, signInRequired } = useWorkEndedRecovery(agent, paneId);
 	const fileContext = useWorkAgentFileContext(agent);
+	const { restingSinceMs } = recovery;
+	const line =
+		restingSinceMs !== undefined &&
+		t("work.conversation.resting", { time: momentLabel(restingSinceMs, Date.now()) });
 	return (
 		<StructuredTerminalRecoveryStatus
 			error="session_exited"
 			attachRecovery={recovery}
 			signInRequired={signInRequired}
-			renderResting={firstMessage && ((line) => (
+			renderResting={firstMessage && (() => (
 				<div className="mt-auto">
 					{belowTranscript ? (
 						<p

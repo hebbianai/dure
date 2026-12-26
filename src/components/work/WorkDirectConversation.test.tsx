@@ -759,7 +759,7 @@ describe("the Work screen, for an agent that never wrote to the person", () => {
 		} as unknown as ReturnType<typeof list.workspaceOf>);
 		const { rerender } = render(<WorkDirectConversation row={{ ...row, direct: undefined }} />);
 		expect(await screen.findByText("Fix the flaky test")).toBeTruthy();
-		const line = screen.getByText(t("sessions.recovery.resting", { time: momentLabel(since, Date.now()) }));
+		const line = screen.getByText(t("work.conversation.resting", { time: momentLabel(since, Date.now()) }));
 		const box = screen.getByPlaceholderText(t("team.composer.placeholder", { name: "Agent d" }));
 		expect(line.compareDocumentPosition(box) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 		expect(screen.queryByText(t("work.conversation.nothingYet"))).toBeNull();
