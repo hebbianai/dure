@@ -7,7 +7,7 @@ import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { readNextUp } from "@/lib/agents/nextUpNavigation";
 import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
 import { directConversations, watchDirectConversations } from "@/lib/team/direct/appDirectConversations";
-import { needYouOnly, type TeamUnread } from "@/lib/team/teamUnread";
+import { needYouOnly, sameTeamUnread, type TeamUnread } from "@/lib/team/teamUnread";
 import { useTeamUnread } from "@/lib/team/teamUnreadStore";
 import { agentKey, partyAgentId } from "@/lib/work/conversationList";
 import { useFailedStarts } from "@/lib/work/failedStartStore";
@@ -22,32 +22,52 @@ let last: { inputs: readonly unknown[]; counted: TeamUnread } | undefined;
  * ids to the needs-person count. Keep the snapshot across terminal output. */
 export function readWorkUnread(): TeamUnread {
 	const team = useTeamUnread.getState();
-	const { rows } = directConversations().getState();
+	const list = directConversations();
+	const { rows, sources } = list.getState();
 	const { agents } = useStore.getState();
 	const { starts, waits } = useFailedStarts.getState();
-	const inputs = [team, rows, agents, starts, waits];
+	const inputs = [team, rows, sources, agents, starts, waits];
 	if (last && inputs.every((input, index) => input === last?.inputs[index])) return last.counted;
 	const told = new Set(team.unreadFrom.map((id) => agentKey(LOCAL_BACKEND_PROFILE, id)));
+	const toldByServers = new Set<string>();
+	// Two entries with different addresses can reach one backend, this
+	// computer's too. The workspace says so, and each counts once.
+	const counted = new Set<string>();
 	let unread = team.agents;
 	for (const row of rows) {
-		if (row.source.profile === LOCAL_BACKEND_PROFILE || row.unread === 0) continue;
+		const { profile } = row.source;
+		if (profile === LOCAL_BACKEND_PROFILE || row.unread === 0) continue;
+		const workspace = list.workspaceOf(profile)?.organization;
+		if (workspace !== undefined && workspace === list.workspaceOf(LOCAL_BACKEND_PROFILE)?.organization) continue;
+		const conversation = `${workspace ?? profile}\n${row.conversation}`;
+		if (counted.has(conversation)) continue;
+		counted.add(conversation);
 		unread += row.unread;
 		const id = partyAgentId(row);
-		if (id) told.add(agentKey(row.source.profile, id));
+		if (id) {
+			told.add(agentKey(profile, id));
+			toldByServers.add(id);
+		}
 	}
+	const listed = new Set(sources.map(({ profile }) => profile));
 	const unreadFrom: string[] = [];
 	if (told.size) {
 		for (const agent of agents) {
-			if (told.has(agentKey(agentBackendProfileId(agent), agent.id))) unreadFrom.push(agent.id);
+			const profile = agentBackendProfileId(agent);
+			// The list asks a server through one entry. An agent that runs through
+			// another entry to it is known by its id.
+			if (told.has(agentKey(profile, agent.id)) || (!listed.has(profile) && toldByServers.has(agent.id)))
+				unreadFrom.push(agent.id);
 		}
 		// A start waiting on the person has a Work row before it has an app agent.
 		for (const [key, { agentId }] of waitingStarts({ starts, waits }, rows, agents)) {
 			if (told.has(key)) unreadFrom.push(agentId);
 		}
 	}
-	const counted = { channels: team.channels, agents: unread, unreadFrom };
-	last = { inputs, counted };
-	return counted;
+	const now = { channels: team.channels, agents: unread, unreadFrom };
+	// The list changes with every delivery; a count that stays keeps its object.
+	last = { inputs, counted: last && sameTeamUnread(last.counted, now) ? last.counted : now };
+	return last.counted;
 }
 
 /** The number as the stores hold it now. Results stay off it, as they stay

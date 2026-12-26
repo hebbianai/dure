@@ -8,6 +8,8 @@ const mocks = vi.hoisted(() => ({
 	rows: [] as DirectConversation[],
 	/** The backends the list was told of, by what it read of each. */
 	sources: [{ profile: "local", state: "ready" }] as { profile: string; state: string }[],
+	/** The workspace each backend says it has, by profile. */
+	workspaces: {} as Record<string, string>,
 }));
 
 vi.mock("@/lib/ipc", async (original) => ({
@@ -24,7 +26,8 @@ vi.mock("@/lib/team/direct/appDirectConversations", () => {
 		directConversations: () => ({
 			getState: state,
 			subscribe: () => () => undefined,
-			workspaceOf: () => undefined,
+			workspaceOf: (profile: string) =>
+				mocks.workspaces[profile] ? { organization: mocks.workspaces[profile] } : undefined,
 		}),
 		watchDirectConversations: () => () => undefined,
 		useDirectConversations: state,
@@ -35,7 +38,7 @@ import { installUnlistedManagerListing } from "@/lib/agents/unlistedManagerListi
 import { accountLoginIdentity } from "@/lib/ipc";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { readNextUp } from "@/lib/agents/nextUpNavigation";
-import { waitingCount } from "@/lib/agents/waitingCount";
+import { readWorkUnread, waitingCount } from "@/lib/agents/waitingCount";
 import { needYouOnly } from "@/lib/team/teamUnread";
 import { useTeamUnread } from "@/lib/team/teamUnreadStore";
 import { messageWaitsOn, needsPersonOnWork, workNeedsPerson } from "@/lib/work/workNeedsPerson";
@@ -44,7 +47,7 @@ import { useFailedStarts } from "@/lib/work/failedStartStore";
 import { readWorkConversationList, readWorkNeedsPerson } from "@/lib/work/workRows";
 import { changeRow, noChoices, rowChoices } from "@/lib/work/workSections";
 import { useStore } from "@/store";
-import { agentFixture } from "@/test/agentFixtures";
+import { agentFixture, managedBindingFixture } from "@/test/agentFixtures";
 
 const EXIT: NeedsPerson = { reason: "unexpected_exit", sinceMs: 1_000 };
 const APPROVAL: NeedsPerson = { reason: "approval" };
@@ -131,6 +134,7 @@ describe("Work's rows and the counts that lead to them (#3407)", () => {
 		mocks.needs = new Map();
 		mocks.rows = [];
 		mocks.sources = [{ profile: "local", state: "ready" }];
+		mocks.workspaces = {};
 		useFailedStarts.setState(useFailedStarts.getInitialState(), true);
 	});
 
@@ -338,6 +342,41 @@ describe("Work's rows and the counts that lead to them (#3407)", () => {
 		waits();
 		expect(readWorkNeedsPerson().has("held")).toBe(false);
 		expect(waitingCount()).toBe(2);
+	});
+
+	const told = (agentId: string, profile: string): DirectConversation => ({
+		...talk(agentId, "agent"), source: { profile }, key: `${profile} dm-${agentId}`, unread: 1, lastReadSeq: 3,
+	});
+
+	it("counts an agent once that runs through another entry to its server", () => {
+		const runtimeBinding = {
+			...managedBindingFixture(), source: "ssh" as const, hostId: "alias", backendProfileId: "alias",
+			createIdempotencyKey: "create", commandBridgeNonce: "nonce",
+		};
+		useStore.setState({ agents: [agentFixture({ id: "worker", runtimeBinding })] });
+		useAgentAttention.setState({ displayStates: { worker: "blocked" } });
+		mocks.needs = new Map([["worker", APPROVAL]]);
+		mocks.sources = [{ profile: "local", state: "ready" }, { profile: "build", state: "ready" }];
+		mocks.rows = [told("worker", "build")];
+		expect(waitingCount()).toBe(1);
+	});
+
+	it("counts a backend's words once when two addresses reach it, this computer's too", () => {
+		mocks.workspaces = { local: "here", build: "there", other: "there", back: "here" };
+		mocks.rows = [told("lead", "build"), told("lead", "other"), told("mine", "back")];
+		expect(waitingCount()).toBe(1);
+		mocks.workspaces = {};
+		mocks.rows = [...mocks.rows];
+		expect(waitingCount()).toBe(3);
+	});
+
+	it("keeps the count's object while the list changes and the count doesn't", () => {
+		mocks.rows = [told("lead", "build")];
+		const before = readWorkUnread();
+		mocks.rows = [told("lead", "build")];
+		expect(readWorkUnread()).toBe(before);
+		mocks.rows = [];
+		expect(readWorkUnread()).not.toBe(before);
 	});
 
 	it("counts a server conversation waiting for a folder decision only once, as unread", () => {

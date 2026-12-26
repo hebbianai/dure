@@ -63,6 +63,15 @@ export function teamUnreadCount(state: TeamClientState, nowMs: number): TeamUnre
 	return { channels, agents, unreadFrom: [...unreadFrom].sort() };
 }
 
+/** Whether two counts say the same, for whoever keeps the older object. */
+export function sameTeamUnread(one: TeamUnread, other: TeamUnread): boolean {
+	return (
+		one.channels === other.channels &&
+		one.agents === other.agents &&
+		one.unreadFrom.join("\n") === other.unreadFrom.join("\n")
+	);
+}
+
 /** How many of the agents in `needsYou` wait for the person with nothing
  * unread from them: one whose words wait unread counts once, as unread
  * (#2970). */
