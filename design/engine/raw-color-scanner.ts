@@ -11,8 +11,9 @@
 
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join, relative } from "node:path";
-import ts from "typescript";
+import * as ts from "typescript/ast";
 import type { CoverageError } from "./types.ts";
+import { forEachChild, parseSource } from "../../scripts/lib/typescript-source.mjs";
 
 const SCAN_ROOT = "src";
 const ALLOWLIST_FILE = "design/raw-color-allowlist.json";
@@ -39,7 +40,7 @@ const COLOR_FUNCTION = /\b(?:rgba?|hsla?|oklch|oklab)\(/g;
  * live inside such literals (style values, arbitrary Tailwind classes).
  */
 function countTsRawColors(text: string): number {
-  const source = ts.createSourceFile("scan.tsx", text, ts.ScriptTarget.ES2022, false, ts.ScriptKind.TSX);
+  const source = parseSource("scan.tsx", text, ts.ScriptKind.TSX);
   let count = 0;
   const countIn = (value: string) => {
     count += [...value.matchAll(HEX_COLOR)].length;
@@ -67,7 +68,7 @@ function countTsRawColors(text: string): number {
     ) {
       countIn(node.text);
     }
-    ts.forEachChild(node, visit);
+    forEachChild(node, visit);
   };
   visit(source);
   return count;
