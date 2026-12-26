@@ -309,8 +309,6 @@ impl IdleRuntime {
         );
     }
 
-    /// Forgets a scheduled Chat's refusal once it hibernated or left the
-    /// schedule's care.
     /// What the last try to hibernate `agent_id` was refused with.
     pub(crate) fn last_refusal(&self, agent_id: &AgentIdV1) -> Option<String> {
         self.scheduled_refusals
@@ -320,6 +318,7 @@ impl IdleRuntime {
             .map(|refusal| refusal.reason_code.clone())
     }
 
+    /// Forgets a Chat's refusal once it hibernated or works again.
     pub(crate) fn clear_scheduled_refusal(&self, agent_id: &AgentIdV1) {
         self.scheduled_refusals
             .lock()
@@ -644,7 +643,8 @@ async fn look_at(
             }
             look(state, &agent_id, rule).await
         };
-        rests += usize::from(matches!(look, Look::Rests(_)));
+        let asked_to_rest = matches!(look, Look::Rests(_));
+        rests += usize::from(asked_to_rest);
         let pause = (after / 6).min(LONGEST_PAUSE);
         let pause = match &look {
             Look::Idle(idle) => after.saturating_sub(*idle).min(pause),
@@ -652,8 +652,14 @@ async fn look_at(
         };
         let seen = AgentIdleObservation::of(agent_id.clone(), look, clock);
         status.agents.push(seen.clone());
-        scan.looks
-            .insert(agent_id.clone(), (Instant::now() + pause, seen));
+        // One that rests is no candidate until a message wakes it, and then
+        // what this look saw is over.
+        if asked_to_rest {
+            scan.looks.remove(&agent_id);
+        } else {
+            scan.looks
+                .insert(agent_id.clone(), (Instant::now() + pause, seen));
+        }
         done = Some(agent_id);
     }
     if ended_early || full {
@@ -717,14 +723,12 @@ pub(crate) async fn look_at_terminal(
         ) {
             return Ok(Look::Held(Some(idle), FOLDER_GONE.into()));
         }
-    }
-    if let Some(process) = process
-        && command_runs_under(process).await?
-    {
-        return Ok(Look::Held(
-            Some(idle),
-            "runtime_idle_command_running".into(),
-        ));
+        if let Some(process) = process
+            && command_runs_under(process).await?
+        {
+            let reason = "runtime_idle_command_running".to_owned();
+            return Ok(Look::Held(Some(idle), reason));
+        }
     }
     if !state.is_mutation_authority() {
         return Err("runtime_idle_authority_unavailable".into());
@@ -747,7 +751,7 @@ const HELPERS_START_WITHIN_MS: u64 = 2 * 60 * 1_000;
 async fn command_runs_under(process: u32) -> Result<bool, String> {
     tokio::task::spawn_blocking(move || {
         let table = hebbian_process_sampler::SharedProcessSampler::host_default()?
-            .complete_process_snapshot_containing(process, Duration::from_secs(10))?;
+            .complete_process_snapshot_containing(process, Duration::from_millis(500))?;
         let started = |pid| {
             hebbian_process_sampler::process_start_time(pid)
                 .and_then(hebbian_process_sampler::process_start_unix_ms)
@@ -757,17 +761,17 @@ async fn command_runs_under(process: u32) -> Result<bool, String> {
     .await
     .ok()
     .and_then(Result::ok)
+    .flatten()
     .ok_or_else(|| "runtime_idle_source_unavailable".to_owned())
 }
 
+/// `None` when nothing says since when `root` runs.
 fn late_shell_under(
     table: &[hebbian_process_sampler::ProcessRecord],
     root: u32,
     started: impl Fn(u32) -> Option<u64>,
-) -> bool {
-    let Some(since) = started(root) else {
-        return false;
-    };
+) -> Option<bool> {
+    let since = started(root)?;
     let is_shell = |command: &str| {
         let program = command.split_whitespace().next().unwrap_or_default();
         let name = program.rsplit('/').next().unwrap_or_default();
@@ -789,12 +793,12 @@ fn late_shell_under(
                 && started(one.pid)
                     .is_some_and(|at| at > since.saturating_add(HELPERS_START_WITHIN_MS))
             {
-                return true;
+                return Some(true);
             }
             under.push(one.pid);
         }
     }
-    false
+    Some(false)
 }
 
 /// [`look_at_terminal`] for an Agent that a schedule started, with what held
@@ -1063,11 +1067,26 @@ mod tests {
                 _ => None,
             })
         };
+        let holds = |parent, command, started| holds(parent, command, started).unwrap();
         assert!(holds(10, "/bin/zsh -c sleep 600", LATER));
         assert!(holds(20, "-bash", LATER));
         assert!(!holds(10, "/bin/sh /opt/mcp.sh", STARTED + 5_000));
         assert!(!holds(10, "node watcher.js", LATER));
         assert!(!holds(1, "/bin/zsh", LATER), "somebody else's shell");
+        assert_eq!(late_shell_under(&[], 10, |_| None), None);
+    }
+
+    /// The real process table answers for a process that runs.
+    #[tokio::test]
+    async fn a_running_provider_without_a_command_is_read() {
+        let mut provider = std::process::Command::new("sleep")
+            .arg("60")
+            .spawn()
+            .unwrap();
+        let runs = command_runs_under(provider.id()).await;
+        provider.kill().unwrap();
+        provider.wait().unwrap();
+        assert_eq!(runs, Ok(false));
     }
 
     /// A refusal that repeats is asked again after 30 minutes, 1 hour,
@@ -1212,10 +1231,9 @@ mod tests {
 
     #[tokio::test]
     async fn policy_requires_explicit_bounded_configuration() {
-        assert_eq!(
-            IdleRuntime::default().inspect().await.configuration,
-            "disabled"
-        );
+        let unset = IdleRuntime::default().inspect().await;
+        assert_eq!(unset.configuration, "enabled");
+        assert_eq!(unset.after_ms, Some(86_400_000));
         for value in [
             "",
             "0",

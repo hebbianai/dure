@@ -103,7 +103,10 @@ impl AgentRuntimeTransitionRecordV1 {
             return None;
         }
         match self.deferred_target.as_ref()? {
-            AgentRuntimeDeferredTargetV1::Waiting if self.state == Stage::SourceStopped => {
+            // Superseded, it was resumed or ended by something else.
+            AgentRuntimeDeferredTargetV1::Waiting
+                if matches!(self.state, Stage::SourceStopped | Stage::Superseded) =>
+            {
                 Some(AgentRestOutcomeV1::Rests)
             }
             AgentRuntimeDeferredTargetV1::Requested { operation_id, .. }
@@ -112,7 +115,8 @@ impl AgentRuntimeTransitionRecordV1 {
             {
                 Some(
                     if self.last_repair_operation_id.is_some()
-                        || self.state == Stage::RepairRequired
+                        // Only a failed start is superseded once it was asked for.
+                        || matches!(self.state, Stage::RepairRequired | Stage::Superseded)
                     {
                         AgentRestOutcomeV1::WakeFailed
                     } else if self.state == Stage::Committed {

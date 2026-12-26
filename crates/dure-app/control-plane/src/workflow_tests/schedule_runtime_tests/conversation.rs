@@ -414,6 +414,41 @@ async fn a_chat_that_nobody_scheduled_rests_by_default() {
     }
 }
 
+/// #3928: after an update everybody nobody used for a day is due at once. A
+/// few rest in one pass, the others in the next.
+#[tokio::test]
+async fn a_few_agents_rest_in_one_pass_and_none_is_left_out() {
+    let chat = chat_agent().await;
+    for index in 0..5 {
+        let agent = AgentIdV1::new(format!("idle-chat-{index}")).unwrap();
+        let provider = ProviderIdV1::new("codex").unwrap();
+        let record = AgentRecordV1 {
+            agent_id: agent.clone(),
+            provider_id: provider.clone(),
+            workspace_id: WorkspaceIdV1::new("workspace-1").unwrap(),
+            display_name: agent.as_str().to_owned(),
+            created_at_ms: 1,
+            updated_at_ms: 1,
+        };
+        chat.state.store.upsert_agent(&record).await.unwrap();
+        initialize_structured_source_as(
+            &chat.state,
+            agent,
+            provider,
+            Some(&format!("conversation-{index}")),
+            None,
+            AgentExecutionProfileV1::ProviderDefault,
+            &format!("interaction-{index}"),
+        )
+        .await;
+    }
+    let mut scan = IdleScan::default();
+    for rested in [4, 6, 6] {
+        pass(&chat.state, &mut scan, IDLE_AFTER).await;
+        assert_eq!(chat.stops.load(Ordering::SeqCst), rested);
+    }
+}
+
 /// #3928: as set and read back over the wire, for that agent alone.
 #[tokio::test]
 async fn an_agent_kept_awake_never_sleeps_until_that_is_lifted() {
@@ -933,6 +968,29 @@ async fn a_scheduled_chat_whose_worktree_is_gone_is_stopped_not_hibernated() {
             .is_none(),
         "it was not hibernated"
     );
+}
+
+/// One that a person started is neither stopped nor put to rest (#3928).
+#[tokio::test]
+async fn a_persons_chat_whose_worktree_is_gone_stays_as_it_is() {
+    let chat = chat_agent().await;
+    lose_worktree(&chat).await;
+    let rule = IdleRule {
+        after: IDLE_AFTER,
+        revision: 0,
+        scheduled: false,
+    };
+    let look = conversation::look(&chat.state, &chat.agent, rule).await;
+    assert!(
+        matches!(&look, Ok(Look::Held(_, reason)) if reason == "runtime_idle_folder_gone"),
+        "{look:?}"
+    );
+    assert!(matches!(
+        crate::agent_runtime_projection::read_from(&chat.state.store, &chat.agent)
+            .await
+            .unwrap(),
+        crate::agent_runtime_projection::AgentRuntimeObservedV1::Stable { .. }
+    ));
 }
 
 /// Its folder gone, a Chat still keeps the background work it runs: the
