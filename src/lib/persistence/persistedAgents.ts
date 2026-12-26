@@ -3,6 +3,7 @@ import { normalizeAgentDisplayName } from "@/lib/agents/agentDisplayName";
 import { parseAgentRunParentV1 } from "@/lib/agents/agentRunParent";
 import { parseAgentManagerChoiceV1 } from "@/lib/agents/relations/agentManagerChoice";
 import { initialAgentRuntimeBinding } from "@/lib/agents/agentLaunchCredential";
+import { normalizeAgentRuntimeAtRest } from "@/lib/agents/agentRuntimeAtRest";
 import { parseAgentExecutionProfileV1 } from "@/lib/agents/chat/agentConversationContract";
 import { normalizeAgentInteractionProfileV1 } from "@/lib/agents/chat/agentInteractionProfile";
 import {
@@ -131,6 +132,9 @@ export function normalizePersistedAgents(
 			agent.pendingChatHandover,
 		);
 		const nativeView = normalizeNativeAgentView(agent.nativeView);
+		// The backend's waiting change as last read. Its backend is read
+		// again when its change feed opens.
+		const atRest = normalizeAgentRuntimeAtRest(agent.atRest);
 		const bindinglessLegacyNative =
 			rawBinding === undefined &&
 			rawInteractionProfile == null &&
@@ -187,6 +191,7 @@ export function normalizePersistedAgents(
 				hasPersistedProvenance && !coherentProvenance
 					? undefined
 					: conversationId,
+			atRest,
 			pendingCredentialSwitch,
 			pendingChatHandover,
 			nativeView,

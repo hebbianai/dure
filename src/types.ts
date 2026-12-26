@@ -15,6 +15,7 @@ import type {
 } from "@/lib/agents/providerContracts";
 import type { HmuxManagedGenerationV1 } from "@/lib/hmux/identity/hmuxManagedGeneration";
 import type { DureAgentRuntimeLaunchSelectionV1 } from "@/lib/agents/agentRuntimeLaunchSelectionTypes";
+import type { AgentRuntimeAtRestV1 } from "@/lib/agents/agentRuntimeAtRestTypes";
 
 /** provider 매니페스트는 데이터라 자기 모듈에 산다(god-file 라쳇).
  *  기존 임포터(`import { PROVIDERS } from "@/types"`)를 위해 여기서 재-export한다. */
@@ -336,6 +337,10 @@ export interface Agent {
   /** 마지막 신원 관측의 결과. 확정 실패를 삼키지 않고 남겨, 계정 전환이 왜
    * 막혔는지 UI가 설명할 수 있게 한다 (hebbian-frontend-qgwg). */
   conversationIdentity?: import("@/lib/sessions/managed/conversationIdentityReadiness").ConversationIdentityReadiness;
+  /** The change this agent's backend keeps for the agent's rest, or the one
+   * that ended without applying, as last read from its runtime projection
+   * (#3902). The backend owns it: only the runtime projector writes this. */
+  atRest?: AgentRuntimeAtRestV1;
   /** Managed-only credential replacement deferred to a Host-proven turn end. */
   pendingCredentialSwitch?: DeferredCredentialSwitchIntentV1;
   /** Terminal → Chat move waiting for the next idle turn boundary. */

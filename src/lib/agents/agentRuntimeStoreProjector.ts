@@ -2,6 +2,7 @@ import {
 	AmbiguousAgentRuntimeTargetError,
 	resolveBackendAgentTarget,
 } from "@/lib/agents/agentBackendProfile";
+import { sameAgentRuntimeAtRest } from "@/lib/agents/agentRuntimeAtRest";
 import type { AgentRuntimeLaunchPresentation } from "@/lib/agents/agentRuntimeLaunchPresentation";
 import { agentRuntimePresentationOwnerKey } from "@/lib/agents/agentRuntimePresentationOwner";
 import {
@@ -10,6 +11,7 @@ import {
 	resolveAgentRuntimeProjectionProject,
 } from "@/lib/agents/agentRuntimeProfileSwitch";
 import { agentRuntimeTransitionStatePatch } from "@/lib/agents/agentRuntimeStoreProjection";
+import type { AgentRuntimeAtRestV1 } from "@/lib/ipc/dureAgentRuntime";
 import { useStore } from "@/store";
 
 function resolveProjectedAgent(
@@ -116,4 +118,32 @@ export function projectAgentRuntimeTransition(
 		selectionRevision: transition.selectionRevision,
 		launchSelection: transition.launchSelection,
 	};
+}
+
+/** Writes the change an agent's backend keeps for the agent's rest (#3902),
+ * or that it keeps none, where nothing else of the runtime changed: from the
+ * answer to a request that asked to wait, and from a read of the projection
+ * that names the runtime this window already shows. An agent this window
+ * does not show, or shows on another backend, is left alone. */
+export function projectAgentRuntimeAtRest(
+	agentId: string,
+	atRest: AgentRuntimeAtRestV1 | undefined,
+	backendProfileId?: string,
+): void {
+	useStore.setState((state) => {
+		const resolved = resolveBackendAgentTarget(
+			state.agents,
+			state.projects,
+			agentId,
+			backendProfileId,
+		);
+		if (resolved.kind !== "match") return {};
+		const current = resolved.agent;
+		if (sameAgentRuntimeAtRest(current.atRest, atRest)) return {};
+		return {
+			agents: state.agents.map((agent) =>
+				agent === current ? { ...agent, atRest } : agent,
+			),
+		};
+	});
 }

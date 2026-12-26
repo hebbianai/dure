@@ -101,6 +101,53 @@ export function parseAgentRuntimeTransitionEnvelope(value, agentId) {
     : undefined;
 }
 
+/** The change an Agent keeps for its rest (#3902), as its backend shows it:
+ * in a projection's `atRest`, and in the answer to a request that asked to
+ * wait. `choice` holds only what the person changed, and a null `id` is the
+ * provider's own default. `cause` says why it ended without applying; one
+ * without a cause waits. Anything else reads as no change, so no client
+ * shows one it can't read. */
+export function parseAgentRuntimeAtRest(value) {
+  const time = (at) => Number.isSafeInteger(at) && at >= 0;
+  const text = (word) => typeof word === "string" && word.length > 0 && word.length <= 160;
+  const choice = record(value) ? value.choice : undefined;
+  if (!record(choice) || !text(value.changeId) ||
+      !Number.isSafeInteger(value.askedRevision) || value.askedRevision < 1 ||
+      !time(value.askedAtMs) || !time(value.deadlineMs) ||
+      !(value.cause === undefined || text(value.cause)) ||
+      !(choice.interactionProfile === undefined ||
+        ["native_cli", "structured_protocol"].includes(choice.interactionProfile))) {
+    return undefined;
+  }
+  const picked = {};
+  for (const part of ["account", "model", "effort"]) {
+    const pick = choice[part];
+    if (pick === undefined) continue;
+    if (!record(pick) || !(pick.id === null || text(pick.id))) return undefined;
+    picked[part] = { id: pick.id };
+  }
+  if (choice.interactionProfile !== undefined) picked.interactionProfile = choice.interactionProfile;
+  if (Object.keys(picked).length === 0) return undefined;
+  return {
+    changeId: value.changeId,
+    askedRevision: value.askedRevision,
+    choice: picked,
+    askedAtMs: value.askedAtMs,
+    deadlineMs: value.deadlineMs,
+    ...(value.cause === undefined ? {} : { cause: value.cause }),
+  };
+}
+
+/** The answer to a request that carried `atRest` and whose change waits. It
+ * has no receipt: nothing changed yet. `reasonCode` is the busy reason the
+ * same request would have been refused for. */
+export function parseAgentRuntimeWaitingEnvelope(value) {
+  if (!record(value) || value.schemaVersion !== 1 || Object.hasOwn(value, "receipt") ||
+      typeof value.reasonCode !== "string") return undefined;
+  const atRest = parseAgentRuntimeAtRest(value.atRest);
+  return atRest ? { atRest, reasonCode: value.reasonCode } : undefined;
+}
+
 export function parseAgentRuntimeInspectionEnvelope(value, agentId) {
   if (!record(value) || value.schemaVersion !== 1) return undefined;
   const context = value.projectionContext;
@@ -489,11 +536,20 @@ export function agentRuntimeTransitionBody({
   targetExecutionProfile,
   targetLaunchSelection,
   targetProviderId,
+  atRest,
 }) {
   return {
     schemaVersion: 1,
     agentId,
     targetInteractionProfile,
+    // Present only when asked for: a backend takes the field once it declares
+    // `agent_runtime.transition.at_rest.v1`.
+    ...(atRest === undefined ? {} : {
+      atRest: {
+        ...(atRest.replaces === undefined ? {} : { replaces: atRest.replaces }),
+        ...(atRest.withinMs === undefined ? {} : { withinMs: atRest.withinMs }),
+      },
+    }),
     ...(expectedSourceRevision === undefined ? {} : { expectedSourceRevision }),
     ...(expectedOperationId === undefined ? {} : { expectedOperationId }),
     ...(expectedJournalRevision === undefined ? {} : { expectedJournalRevision }),

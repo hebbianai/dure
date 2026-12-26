@@ -11,7 +11,10 @@ import {
 	type AgentRuntimeProjectionInspectionSourceV1,
 	inspectAgentRuntimeProjection,
 } from "@/lib/agents/agentRuntimeProjectionInspection";
-import { projectAgentRuntimeTransition } from "@/lib/agents/agentRuntimeStoreProjector";
+import {
+	projectAgentRuntimeAtRest,
+	projectAgentRuntimeTransition,
+} from "@/lib/agents/agentRuntimeStoreProjector";
 import { convergeUnmanagedAgentSuccessor } from "@/lib/agents/agentRuntimeUnmanagedSuccessor";
 import { subscribeHmuxControlPlaneCensus } from "@/lib/hmux/identity/hmuxControlPlaneCensusFeed";
 import {
@@ -19,7 +22,10 @@ import {
 	sameHmuxManagedGeneration,
 } from "@/lib/hmux/identity/hmuxManagedGeneration";
 import type { HmuxControlPlaneCensus, HmuxSessionSummary } from "@/lib/ipc";
-import type { DureAgentRuntimeInspectResultV1 } from "@/lib/ipc/dureAgentRuntime";
+import type {
+	AgentRuntimeAtRestV1,
+	DureAgentRuntimeInspectResultV1,
+} from "@/lib/ipc/dureAgentRuntime";
 import { assertExactDureBackendProjectTarget, sameDureBackendRouteAuthority } from "@/lib/ipc/dureBackendRoute";
 import { createKeyedConcurrencyLimit } from "@/lib/scheduling/keyedConcurrencyLimit";
 import { useStore } from "@/store";
@@ -86,6 +92,13 @@ interface AgentRuntimeProjectionReconciliationDependencies {
 		source: AgentRuntimeProjectionInspectionSourceV1,
 	): Promise<DureAgentRuntimeInspectResultV1>;
 	project(agentId: string, projection: StableRuntimeProjection): void;
+	/** The change the backend keeps for the agent's rest, where the read
+	 * changes nothing else this window shows (#3902). */
+	projectAtRest(
+		agentId: string,
+		atRest: AgentRuntimeAtRestV1 | undefined,
+		backendProfileId: string,
+	): void;
 	convergeUnmanaged: typeof convergeUnmanagedAgentSuccessor;
 	warn(error: unknown): void;
 }
@@ -95,6 +108,7 @@ const defaultDependencies: AgentRuntimeProjectionReconciliationDependencies = {
 	snapshot: () => useStore.getState(),
 	inspect: inspectAgentRuntimeProjection,
 	project: projectAgentRuntimeTransition,
+	projectAtRest: projectAgentRuntimeAtRest,
 	convergeUnmanaged: convergeUnmanagedAgentSuccessor,
 	warn: (error) =>
 		console.warn("[agent runtime projection reconciliation]", error),
@@ -346,10 +360,26 @@ export function installAgentRuntimeProjectionReconciliationRuntime(
 				? "settled"
 				: "pending";
 		}
-		if (observation.state !== "stable") return "settled";
+		if (observation.state !== "stable") {
+			// A stop and a removal delete the change that waited.
+			if (observation.state === "closed") {
+				dependencies.projectAtRest(
+					source.agentId,
+					undefined,
+					source.backendProfileId,
+				);
+			}
+			return "settled";
+		}
 		const snapshot = dependencies.snapshot();
 		assertCurrentProjectionTarget(snapshot, source, observation);
 		if (isCurrentNativeProjection(snapshot, source, observation)) {
+			// The same runtime, and what it keeps for its rest may have changed.
+			dependencies.projectAtRest(
+				source.agentId,
+				observation.atRest,
+				source.backendProfileId,
+			);
 			return "unchanged";
 		}
 		dependencies.project(source.agentId, observation);

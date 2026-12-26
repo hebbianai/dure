@@ -1,0 +1,160 @@
+// The change that waits for an agent's rest (#3902), as this app reads it
+// and asks for it. Its owner is the agent's backend, which keeps at most one
+// per agent, applies it itself and shows it in the runtime projection
+// (`Agent.atRest`). A terminal agent with no backend switch has this app's
+// own intent instead (`Agent.pendingCredentialSwitch`). Everything that shows
+// a waiting change, or orders work around one, reads it here.
+
+import type { AgentRuntimeLaunchSelectionUpdateV1 } from "@/lib/agents/agentRuntimeLaunchSelection";
+import type { DureAgentRuntimeLaunchSelectionV1 } from "@/lib/agents/agentRuntimeLaunchSelectionTypes";
+import type { AgentRuntimeAtRestV1 } from "@/lib/agents/agentRuntimeAtRestTypes";
+import type { Agent } from "@/types";
+import { parseAgentRuntimeAtRest } from "../../../cli/lib/contracts/agent-runtime.mjs";
+
+/** What a backend lists when it keeps a change for the agent's rest instead
+ * of refusing it while the agent is busy. */
+export const AT_REST_CAPABILITY = "agent_runtime.transition.at_rest.v1";
+
+/** A saved `atRest`, or none for anything this build can't read. */
+export const normalizeAgentRuntimeAtRest: (
+	value: unknown,
+) => AgentRuntimeAtRestV1 | undefined = parseAgentRuntimeAtRest;
+
+/** Both come from the one reader, so equal changes are written alike. */
+export function sameAgentRuntimeAtRest(
+	left: AgentRuntimeAtRestV1 | undefined,
+	right: AgentRuntimeAtRestV1 | undefined,
+): boolean {
+	return (
+		left === right ||
+		(left !== undefined &&
+			right !== undefined &&
+			JSON.stringify(left) === JSON.stringify(right))
+	);
+}
+
+/** One chosen value. A null `id` is the provider's own default. */
+interface ChosenValue {
+	readonly id: string | null;
+}
+
+export interface AgentWaitingChange {
+	/** Names this exact change. A request built on it names it, so two
+	 * clients can't overwrite each other unseen. */
+	readonly id: string;
+	/** Who keeps and applies it. */
+	readonly owner: "backend" | "app";
+	/** Only the parts the person changed. */
+	readonly account?: ChosenValue;
+	readonly model?: ChosenValue;
+	readonly effort?: ChosenValue;
+	/** It moves a terminal agent into Chat. */
+	readonly chat?: true;
+	/** Why it ended without applying. One without a cause waits. */
+	readonly cause?: string;
+}
+
+type WaitingSource = Partial<Pick<Agent, "atRest" | "pendingCredentialSwitch">>;
+
+/** The change kept for `agent`'s rest, or the one that ended without
+ * applying and still shows why. */
+export function agentWaitingChange(
+	agent: WaitingSource | undefined,
+): AgentWaitingChange | undefined {
+	const kept = agent?.atRest;
+	if (kept) {
+		const { account, model, effort, interactionProfile } = kept.choice;
+		return {
+			id: kept.changeId,
+			owner: "backend",
+			...(account && { account }),
+			...(model && { model }),
+			...(effort && { effort }),
+			...(interactionProfile === "structured_protocol" && {
+				chat: true as const,
+			}),
+			...(kept.cause !== undefined && { cause: kept.cause }),
+		};
+	}
+	const intent = agent?.pendingCredentialSwitch;
+	if (!intent) return undefined;
+	return {
+		id: intent.requestId,
+		owner: "app",
+		account: { id: intent.targetCredentialId },
+		...(intent.lastError !== undefined && { cause: intent.lastError }),
+	};
+}
+
+/** A change that still waits: one that ended only shows why. */
+export function agentChangeWaits(agent: WaitingSource | undefined): boolean {
+	const change = agentWaitingChange(agent);
+	return change !== undefined && change.cause === undefined;
+}
+
+/** The model and effort `source` runs with a waiting choice over them. */
+export function launchSelectionWith(
+	change: Pick<AgentWaitingChange, "model" | "effort"> | undefined,
+	source: DureAgentRuntimeLaunchSelectionV1,
+): DureAgentRuntimeLaunchSelectionV1 {
+	return {
+		...source,
+		...(change?.model && { model: change.model.id }),
+		...(change?.effort && { effort: change.effort.id }),
+	};
+}
+
+/** What the person does to the change that waits. A part left out stays as
+ * it waits; `"drop"` takes it out. */
+export interface AgentWaitingChangeEdit {
+	readonly account?: ChosenValue | "drop";
+	readonly settings?: AgentRuntimeLaunchSelectionUpdateV1 | "drop";
+	readonly chat?: true | "drop";
+}
+
+export interface AgentWaitingChangeRequest {
+	readonly targetInteractionProfile: "preserve" | "structured_protocol";
+	/** Absent when the agent stays on the login it runs on. */
+	readonly account?: ChosenValue;
+	/** The account is one that already waited, not a new pick: what the
+	 * person agreed to when they asked for it still holds. */
+	readonly accountWaited: boolean;
+	/** Absent when the agent keeps the model and effort it runs on. */
+	readonly targetLaunchSelectionUpdate?: AgentRuntimeLaunchSelectionUpdateV1;
+	/** The waiting change this request was built on, which it replaces. */
+	readonly replaces?: string;
+}
+
+/** One request for everything that is to wait: what already waits at the
+ * agent's backend, with the person's edit over it. The backend keeps one
+ * change per agent, so a new pick is sent with the rest, and taking a part
+ * out is the same request built without it. A change that ended is not
+ * carried on: the new request replaces it. Built with no edit, it is the
+ * whole waiting change, as **Apply now** sends it. */
+export function waitingChangeRequest(
+	change: AgentWaitingChange | undefined,
+	edit: AgentWaitingChangeEdit = {},
+): AgentWaitingChangeRequest {
+	const kept = change?.owner === "backend" ? change : undefined;
+	const waits = kept?.cause === undefined ? kept : undefined;
+	const account =
+		edit.account === "drop" ? undefined : (edit.account ?? waits?.account);
+	const chat = edit.chat === "drop" ? false : (edit.chat ?? waits?.chat === true);
+	const waitingSettings =
+		edit.settings !== "drop" && (waits?.model || waits?.effort)
+			? waits
+			: undefined;
+	const update = edit.settings === "drop" ? undefined : edit.settings;
+	return {
+		targetInteractionProfile: chat ? "structured_protocol" : "preserve",
+		...(account && { account }),
+		accountWaited: account !== undefined && edit.account === undefined,
+		...((waitingSettings || update) && {
+			targetLaunchSelectionUpdate: (source) => {
+				const base = launchSelectionWith(waitingSettings, source);
+				return update ? update(base) : base;
+			},
+		}),
+		...(kept && { replaces: kept.id }),
+	};
+}
