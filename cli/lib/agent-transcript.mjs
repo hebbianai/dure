@@ -112,8 +112,8 @@ function markHeldPrompts(entries, rows, turn, epoch) {
 }
 
 /** `entries` without the prompts another entry stands for: those a
- * compaction's summary does (`summarizedPrompt`), and the messages of a cut
- * turn once a turn took their copy (`inputTakenAgain`), each of which prints
+ * compaction's summary does (`summarizedPrompt`), and input Dure queued
+ * again once a turn took its copy (`inputTakenAgain`), each of which prints
  * once, where it ran. `rows` are every row read. */
 function withoutReplacedPrompts(entries, rows, epoch) {
   const summarized = summarizedPrompt(rows);

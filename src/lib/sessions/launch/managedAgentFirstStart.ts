@@ -173,6 +173,29 @@ export function remoteAgentStartsFreshHere(agent: Agent): boolean {
 	);
 }
 
+/** What the history of an ended SSH Agent can do, by who brings its session
+ * back (`resumeEndedRemoteAgent`, `recoverExitedManagedConversationPane`): a
+ * backend that placed it only goes on with the conversation it has, and one
+ * with a conversation starts no new one. Undefined for any other Agent. */
+export function endedRemoteAgentChoices(
+	agent: Agent,
+): { own: boolean; others: boolean; fresh: boolean } | undefined {
+	const binding = agent.runtimeBinding;
+	if (binding?.runtime !== "hmux_managed_v1" || binding.source !== "ssh") {
+		return undefined;
+	}
+	const placed = binding.backendProfileId !== undefined;
+	const others = appKeepsRemoteSession(agent);
+	return {
+		own: placed || others,
+		others,
+		fresh:
+			managedAgentAwaitsFirstStart(agent) ||
+			remoteAgentStartsFreshHere(agent) ||
+			(placed && !managedConversationId(agent)),
+	};
+}
+
 /** Runs a start while its pane shows it, and leaves a failure's cause there. */
 async function startShownInPane(
 	desktopId: string,

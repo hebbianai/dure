@@ -77,6 +77,13 @@ pub struct Party {
     /// Whether an agent's home still runs it. The home fills it in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub here: Option<bool>,
+    /// The provider an agent runs on, by its id, and the name of the project
+    /// it works in (#3622). The home fills them in, also for an agent it
+    /// removed, while it has its record.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
 }
 
 /// The newest message of a conversation, as a row shows it.
@@ -181,6 +188,8 @@ impl Host<'_> {
             agent_id,
             name: None,
             here: None,
+            provider: None,
+            project: None,
         })
     }
 }
