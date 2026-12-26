@@ -103,7 +103,7 @@ export async function chooseLiveAgent({ selector, registry, callerSessionId, ret
   const left = listed.length ? agents.filter((agent) => listed.some(({ entry }) => entry.listed === agent)) : agents;
   if (strict && unseen && placed.length > 1 && left.length === 1) return { error: uncheckedName(left[0], word ?? selector, retry) };
   if (left.length === 1) return { agent: left[0] };
-  return { error: await listedAgentsAmbiguity({ selector, registry, agents: left, retry, backendOf, requestBackend }) };
+  return { error: await listedAgentsAmbiguity({ selector, registry, agents: left, placed, retry, backendOf, requestBackend }) };
 }
 
 /** The registered Agent that a word this process gives to `dure <command>`

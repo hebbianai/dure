@@ -7,7 +7,7 @@ import {
 	waitingRestart,
 } from "@/lib/agents/chat/agentChatRuntimeRecovery";
 import type { AgentChatProviderResume } from "@/lib/agents/chat/agentChatSessionView";
-import { sessionExitDetail } from "@/lib/agents/chat/lifecycleRowPresentation";
+import { sessionExitNotice } from "@/lib/agents/chat/lifecycleRowPresentation";
 import { t } from "@/lib/i18n";
 import { momentLabel } from "@/lib/ui/moment";
 
@@ -96,9 +96,7 @@ export function presentProviderExit(
 				: resting
 					? t("sessions.recovery.resting", { time: momentLabel(restingSinceMs, nowMs) })
 					: t("sessions.recovery.ended"),
-			...(exit.reason && {
-				detail: sessionExitDetail(exit.reason, exit.heldUntilMs),
-			}),
+			...(exit.reason && sessionExitNotice(exit.reason, exit.heldUntilMs)),
 		},
 		...(resting ? { resting } : {}),
 		action: t(presentation.action),

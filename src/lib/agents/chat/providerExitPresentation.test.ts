@@ -143,7 +143,8 @@ describe("presentProviderExit", () => {
 		const held = presentProviderExit(exit, undefined, false, 1_999);
 		expect(held.ended).toEqual({
 			message: t("sessions.recovery.ended"),
-			detail: sessionExitDetail("runtime_start_failed", 2_000),
+			detail: "runtime_start_failed",
+			cause: sessionExitDetail("runtime_start_failed", 2_000),
 		});
 		expect(held.heldUntilMs).toBe(2_000);
 		expect(

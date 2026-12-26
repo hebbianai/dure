@@ -21,6 +21,32 @@ export function sessionExitReason(detail) {
   return detail;
 }
 
+/** English shared by the desktop catalog and the standalone CLI. */
+export const sessionExitEnglish = Object.freeze({
+  backendDown: "It ended while Dure's backend was down.",
+  moveFailed: "Dure tried to restart the chat after a Dure update, but it didn't start.",
+  moveInterrupted: "Restarting the chat after a Dure update was interrupted.",
+  streamFailed: "Dure lost track of Claude.",
+  invalidExit: "Claude stopped without saying why.",
+  relayError: "Dure lost contact with Claude.",
+  unknown: "Dure couldn't tell why the chat ended.",
+});
+
+/** The sessionExit catalog entry for a backend reason. Process statuses,
+ * timed holds and provider diagnoses already have their own presentation.
+ * Only the move and stream failures carry a variable diagnostic suffix. */
+export function sessionExitCopy(reason) {
+  if (!reason || /^exit -?\d+$|^signal \S+$/u.test(reason) ||
+      reason === "runtime_start_failed" || parkedLaunchReason(reason)) return undefined;
+  if (reason === "ended_while_backend_was_down") return "backendDown";
+  if (reason.startsWith("chat_move_failed:")) return "moveFailed";
+  if (reason === "chat_move_interrupted") return "moveInterrupted";
+  if (reason.startsWith("sdk_stream_failed:")) return "streamFailed";
+  if (reason === "process_exit_invalid") return "invalidExit";
+  if (reason === "relay_transport_error") return "relayError";
+  return "unknown";
+}
+
 /** The newest observed session lifecycle is an exit. Missing rows say
  * nothing about a process, and a later session_ready ends that episode. */
 export function observedProviderExit(page) {
