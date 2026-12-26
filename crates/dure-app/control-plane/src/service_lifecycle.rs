@@ -397,6 +397,7 @@ impl PreparedControlPlane {
             starting,
         } = self;
         let mut staged_publication = descriptor_target.publish(&runtime.state.descriptor)?;
+        let_go_of_start_report();
         drop(starting);
         on_published(ControlPlaneEndpoint::from(&runtime.state.descriptor));
 
@@ -519,7 +520,7 @@ impl PreparedControlPlane {
 
 /// The CLI that starts a backend reads why it could not start from its stderr,
 /// a file it has already unlinked (`local-backend-service-wait.mjs`). Nobody
-/// reads that file once the backend has started, so nothing more may go there.
+/// reads that file once the backend is published, so nothing more may go there.
 /// Any other stderr stays.
 fn let_go_of_start_report() {
     use std::os::fd::{AsFd, AsRawFd};
@@ -570,7 +571,6 @@ pub async fn serve(options: ServeOptions, launch: HubLaunch) -> Result<(), Contr
     if !has_folder {
         let _ = crate::backend_log::install(&backend_root);
     }
-    let_go_of_start_report();
     crate::backend_log::runs_as(&prepared.runtime.state.descriptor.generation);
     // What a Dure process that ended left of its backend connections.
     let _ = std::thread::Builder::new()

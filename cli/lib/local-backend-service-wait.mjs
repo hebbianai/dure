@@ -68,7 +68,7 @@ function takeStartFailure(report) {
 /** `{ running, exitStatus, startFailure }` for a spawned `child`: whether its
  * process still runs, the status it exited with (null while it runs or if it
  * never started), and why it says in its `report` (from `openStartReport`)
- * that it could not start. One that left the start to another process has no
+ * that it could not start. One whose generation another process runs has no
  * failure. */
 export function startedProcess(child, report = null) {
   let running = true;

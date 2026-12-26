@@ -55,6 +55,52 @@ fn a_backend_starts_on_a_store_file_others_could_read() {
     assert_eq!(mode & 0o777, 0o600);
 }
 
+/// Two activations of one update: the other one's backend took the place of
+/// the source first, so this one's refuses to start. That is no failure.
+#[test]
+fn a_start_that_lost_to_another_is_not_called_a_failure() {
+    let _fixture = process_fixture_lock();
+    let temporary = home_before_the_backend();
+    let root = temporary.path();
+    assert!(activate(root).status.success());
+    let descriptor = read_descriptor(root);
+    stop_owned_service(root, &descriptor);
+    let published = root.join("backend/control-plane.json");
+    let taken = root.join("taken.json");
+    let mut other: Value = serde_json::from_slice(&fs::read(&published).unwrap()).unwrap();
+    other["generation"] = json!("local-v1-22222222222222222222222222222222");
+    other["socketPath"] = json!(other["socketPath"].as_str().unwrap().replace(
+        &descriptor.generation,
+        "local-v1-22222222222222222222222222222222"
+    ));
+    fs::write(&taken, serde_json::to_vec(&other).unwrap()).unwrap();
+    fs::set_permissions(&taken, fs::Permissions::from_mode(0o600)).unwrap();
+    let control_plane = root.join("overtaken-control-plane");
+    write_fixture_executable(
+        &control_plane,
+        format!(
+            "#!/bin/sh\nif [ \"$1\" = serve ]; then mv '{}' '{}'; fi\nexec '{}' \"$@\"\n",
+            taken.display(),
+            published.display(),
+            env!("CARGO_BIN_EXE_dure-control-plane")
+        )
+        .as_bytes(),
+    );
+
+    let refused = command_with_control_plane(
+        root,
+        &root.join("hmux"),
+        &control_plane,
+        &["backend", "activate", "--json"],
+    );
+    let answer = String::from_utf8_lossy(&[refused.stdout, refused.stderr].concat()).into_owned();
+    assert!(!taken.exists(), "the backend was not started: {answer}");
+    let receipt: Value = serde_json::from_str(answer.trim()).expect(&answer);
+    assert_eq!(receipt["error"]["code"], "recovering", "{answer}");
+    let message = receipt["error"]["message"].as_str().unwrap();
+    assert!(!message.contains("could not start"), "{message}");
+}
+
 #[test]
 fn an_activation_says_why_the_backend_could_not_start() {
     let _fixture = process_fixture_lock();

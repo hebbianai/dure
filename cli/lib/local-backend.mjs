@@ -760,6 +760,13 @@ function startService({
   return startedProcess(child, report);
 }
 
+// Why the service that `started` could not start. Nothing is said to have
+// failed once another start changed the `found` descriptor this one set out
+// from: that one is what runs, and the next command joins it.
+function startFailure(started, root, found) {
+  return isDeepStrictEqual(readDescriptor(root), found) ? started.startFailure() : null;
+}
+
 // The exact service that `read` describes (at `generation`, when given), once
 // it answers with a descriptor that did not change during its handshake.
 function waitForCurrentService(
@@ -834,7 +841,7 @@ async function recoverRecordedService(descriptor, root, options) {
   if (!restarted) {
     fail("recovering", {
       ownerRunning: readDescriptor(root)?.generation === descriptor.generation && holdsItsLock(),
-      startFailure: started.startFailure(),
+      startFailure: startFailure(started, root, descriptor),
     });
   }
   return restarted;
@@ -1104,7 +1111,7 @@ async function ensureService(options) {
       replacementIntent.target.controlPlaneIdentity,
       replacementIntent.target.hmuxIdentity,
     );
-    if (!staged) fail("recovering", { startFailure: started.startFailure() });
+    if (!staged) fail("recovering", { startFailure: startFailure(started, root, existingDescriptor) });
     const activated = await activateStagedService(
       root, existingDescriptor, staged, replacementIntent, options.environment);
     const profile = profileForDescriptor(activated);
@@ -1128,7 +1135,7 @@ async function ensureService(options) {
     hmuxIdentity,
   );
   if (descriptor) return profileForDescriptor(descriptor);
-  fail("recovering", { startFailure: started.startFailure() });
+  fail("recovering", { startFailure: startFailure(started, root, existingDescriptor) });
 }
 
 function isCanonicalManagedLocalProfile(profile, environment = process.env) {
