@@ -956,7 +956,9 @@ or a hibernated Antigravity or Cursor terminal. Input queued in a hibernated cha
 such as a `dure send` through the app, wakes it where it stopped on a current
 backend, and the input starts there. `dure runs resume --confirm-restart` wakes a
 hibernated agent of either runtime. `dure runtime idle disable` does
-not cover scheduled agents. Once a scheduled agent has stopped, its `automation-*`
+not cover scheduled agents. `dure runs keep-awake NAME on` keeps one agent, scheduled
+or not, awake however long it is idle; use it for an agent whose own program has to
+keep running, and set it `off` when that is over. Once a scheduled agent has stopped, its `automation-*`
 worktree is removed only when it has no uncommitted or untracked changes and every
 commit on it is on the default branch; ignored files go with it. Otherwise it is
 kept. The branch always stays, and a wake restores a removed worktree at its path.

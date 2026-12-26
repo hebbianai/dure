@@ -1,4 +1,4 @@
-import { programCandidates, spawn, spawnSync } from "./program-launch.mjs";
+import { programCandidates, spawnSync } from "./program-launch.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import {
   accessSync,
@@ -68,7 +68,8 @@ import { readOwnerFile } from "./owner-file-read.mjs";
 import {
   ALREADY_RUNNING,
   SERVICE_ANSWER_MS,
-  startedProcess,
+  spawnService,
+  startFailure,
   untilServiceReady,
 } from "./local-backend-service-wait.mjs";
 import {
@@ -750,12 +751,9 @@ function startService({
   // The hub keeps this reason in its run record (`dure diagnostics` shows it)
   // and removes it from its own environment. An older hub ignores it.
   serviceEnvironment[HUB_LAUNCH_REASON_ENVIRONMENT] = launchReason ?? "unspecified";
-  const child = spawn(executable, argv, {
-    cwd: localBackendServiceWorkingDirectory(environment), detached: true,
-    env: serviceEnvironment, stdio: "ignore", windowsHide: true,
+  return spawnService(executable, argv, {
+    cwd: localBackendServiceWorkingDirectory(environment), env: serviceEnvironment,
   });
-  child.unref();
-  return startedProcess(child);
 }
 
 // The exact service that `read` describes (at `generation`, when given), once
@@ -832,6 +830,7 @@ async function recoverRecordedService(descriptor, root, options) {
   if (!restarted) {
     fail("recovering", {
       ownerRunning: readDescriptor(root)?.generation === descriptor.generation && holdsItsLock(),
+      startFailure: startFailure(started, descriptor, readDescriptor(root)),
     });
   }
   return restarted;
@@ -1101,7 +1100,7 @@ async function ensureService(options) {
       replacementIntent.target.controlPlaneIdentity,
       replacementIntent.target.hmuxIdentity,
     );
-    if (!staged) fail("recovering");
+    if (!staged) fail("recovering", { startFailure: startFailure(started, existingDescriptor, readDescriptor(root)) });
     const activated = await activateStagedService(
       root, existingDescriptor, staged, replacementIntent, options.environment);
     const profile = profileForDescriptor(activated);
@@ -1125,7 +1124,7 @@ async function ensureService(options) {
     hmuxIdentity,
   );
   if (descriptor) return profileForDescriptor(descriptor);
-  fail("recovering");
+  fail("recovering", { startFailure: startFailure(started, existingDescriptor, readDescriptor(root)) });
 }
 
 function isCanonicalManagedLocalProfile(profile, environment = process.env) {

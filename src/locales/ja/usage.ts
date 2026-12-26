@@ -19,6 +19,7 @@ export const usage: Record<string, string> = {
 	"usage.cleanup.inputPending": "未送信の入力があります。",
 	"usage.cleanup.notQuiescent": "ランタイムが安全な非アクティブ状態を確認できていません。",
 	"usage.cleanup.busy": "別のエージェント操作が進行中です。",
+	"usage.cleanup.keptAwake": "休止させない設定です。休止させるには、メニューで「休止を許可」を選択してください。",
 	"usage.cleanup.notStable": "観測可能な安定したランタイムがありません。",
 	"usage.cleanup.noConversation": "再開に必要な会話が確認されていません。",
 	"usage.cleanup.unavailable": "必要なランタイムの情報を取得できません。",

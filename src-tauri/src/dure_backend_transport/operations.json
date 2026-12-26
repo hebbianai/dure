@@ -29,6 +29,8 @@
 		"agent_recovery.waits": "account_recovery.waits.v1",
 		"agent_runtime.hibernate": "agent_runtime.hibernate",
 		"agent_runtime.idle.inspect": "agent_runtime.idle.inspect",
+		"agent_runtime.keep_awake.get": "agent_runtime.keep_awake.v1",
+		"agent_runtime.keep_awake.set": "agent_runtime.keep_awake.v1",
 		"agent_runtime.native.answer": "agent_runtime.native.answer",
 		"agent_runtime.native.answer_question": "agent_runtime.native.answer_question.v1",
 		"agent_runtime.native.input": "agent_runtime.native.input",

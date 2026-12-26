@@ -19,6 +19,9 @@ it("does not promote a request or unknown state to completed hibernation", () =>
 		t("usage.cleanup.requested"),
 	);
 	expect(idleObservationState("new_state")).toBe(t("common.unknown"));
+	expect(idleObservationReason("runtime_idle_kept_awake")).toBe(
+		t("usage.cleanup.keptAwake"),
+	);
 	expect(idleObservationReason("new_reason")).toBe(
 		t("usage.cleanup.otherReason"),
 	);
