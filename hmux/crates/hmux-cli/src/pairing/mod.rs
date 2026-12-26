@@ -474,7 +474,7 @@ fn serve<I: AuthorizedKeyInstaller>(
                     terms,
                     installer,
                     registry_path,
-                    Instant::now() + PAIRING_EXCHANGE_BUDGET,
+                    &(Instant::now() + PAIRING_EXCHANGE_BUDGET),
                 ) {
                     Ok(Some(answer)) => return Ok(Some(answer)),
                     Ok(None) => {}
@@ -509,7 +509,8 @@ pub(crate) fn handle_request<I: AuthorizedKeyInstaller>(
     raw: &[u8],
     now: SystemTime,
 ) -> PairingResponse {
-    match verify_request(session, raw, now, Instant::now() + PAIRING_EXCHANGE_BUDGET) {
+    let deadline = Instant::now() + PAIRING_EXCHANGE_BUDGET;
+    match verify_request(session, raw, now, &deadline) {
         Ok(verified) => {
             complete_after_lease(session, hosts, terms, installer, registry, verified, now)
         }
@@ -517,20 +518,36 @@ pub(crate) fn handle_request<I: AuthorizedKeyInstaller>(
     }
 }
 
-struct VerifiedPairingRequest {
+/// The exchange shares one absolute deadline across the lease and every host.
+/// Read it again at each guard, including after recording the endpoint identity.
+pub(crate) trait PairingDeadline {
+    fn instant(&self) -> Instant;
+
+    fn remaining(&self) -> Result<Duration, &'static str> {
+        pairing_time_remaining(self.instant())
+    }
+}
+
+impl PairingDeadline for Instant {
+    fn instant(&self) -> Instant {
+        *self
+    }
+}
+
+struct VerifiedPairingRequest<'a> {
     device_name: String,
     nonce: Vec<u8>,
     key: PhonePublicKey,
     accepted_at: SystemTime,
-    deadline: Instant,
+    deadline: &'a dyn PairingDeadline,
 }
 
-fn verify_request(
+fn verify_request<'a>(
     session: &mut PairingSession,
     raw: &[u8],
     now: SystemTime,
-    deadline: Instant,
-) -> Result<VerifiedPairingRequest, PairingResponse> {
+    deadline: &'a dyn PairingDeadline,
+) -> Result<VerifiedPairingRequest<'a>, PairingResponse> {
     // First, before any parsing: a private key must not reach a parser, a log
     // line, or the device registry, no matter which field it arrived in.
     if let Err(refusal) = entry::refuse_private_key_material(raw) {
@@ -612,7 +629,7 @@ fn complete_after_lease<I: AuthorizedKeyInstaller>(
     terms: PairingTerms<'_>,
     installer: &I,
     registry: &mut DeviceRegistryLease,
-    verified: VerifiedPairingRequest,
+    verified: VerifiedPairingRequest<'_>,
     now: SystemTime,
 ) -> PairingResponse {
     if now >= session.expires_at() {
@@ -621,7 +638,7 @@ fn complete_after_lease<I: AuthorizedKeyInstaller>(
             "this pairing QR expired while waiting to begin; show a new one",
         );
     }
-    if pairing_time_remaining(verified.deadline).is_err() {
+    if verified.deadline.remaining().is_err() {
         return PairingResponse::refused(
             PAIRING_DEADLINE_ELAPSED,
             "the pairing exchange expired before installation; nothing was installed",
@@ -636,7 +653,7 @@ fn complete_pairing<I: AuthorizedKeyInstaller>(
     terms: PairingTerms<'_>,
     installer: &I,
     registry: &mut DeviceRegistryLease,
-    verified: VerifiedPairingRequest,
+    verified: VerifiedPairingRequest<'_>,
 ) -> PairingResponse {
     let VerifiedPairingRequest {
         device_name,
@@ -725,7 +742,7 @@ fn complete_pairing<I: AuthorizedKeyInstaller>(
         });
     }
 
-    if pairing_time_remaining(deadline).is_err() {
+    if deadline.remaining().is_err() {
         return PairingResponse::refused(
             PAIRING_DEADLINE_ELAPSED,
             format!(
@@ -774,7 +791,7 @@ fn install_host<I: AuthorizedKeyInstaller>(
     host: &InventoryHost,
     entry: &str,
     installer: &I,
-    deadline: Option<Instant>,
+    deadline: Option<&dyn PairingDeadline>,
 ) -> HostInstallResult {
     let mut record_identity = |fingerprint: &str| {
         device.hosts[host_index].host_key_fingerprint = Some(fingerprint.to_owned());
@@ -785,15 +802,22 @@ fn install_host<I: AuthorizedKeyInstaller>(
             )
         })?;
         if let Some(deadline) = deadline {
-            pairing_time_remaining(deadline).map_err(str::to_owned)?;
+            deadline.remaining().map_err(str::to_owned)?;
         }
         Ok(())
     };
     let installation = deadline
-        .map(pairing_time_remaining)
+        .map(PairingDeadline::remaining)
         .transpose()
         .map_err(str::to_owned)
-        .and_then(|_| installer.install(host, entry, deadline, &mut record_identity));
+        .and_then(|_| {
+            installer.install(
+                host,
+                entry,
+                deadline.map(PairingDeadline::instant),
+                &mut record_identity,
+            )
+        });
     let result = match installation {
         Ok(true) => HostInstallResult::Installed,
         Ok(_) => HostInstallResult::Failed(format!(
@@ -982,7 +1006,7 @@ pub(crate) fn revoke(args: PairRevokeArgs, json: bool) -> CommandResult {
     })?;
     let mut registry = match DeviceRegistry::acquire(
         DeviceRegistry::default_path()?,
-        Some(Instant::now() + REMOVAL_WAIT),
+        Some(&(Instant::now() + REMOVAL_WAIT)),
     ) {
         Ok(registry) => registry,
         Err(error) if json && error.0 == PAIRING_DEADLINE_ELAPSED => {

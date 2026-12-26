@@ -286,6 +286,7 @@ async fn restart_locked(
             wake_after_stop: true,
             scheduled_work_holds: false,
             stop_background_work: false,
+            ended_conversation: None,
         },
         dure_app::AgentStartCauseV1::Update,
     )

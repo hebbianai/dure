@@ -47,6 +47,8 @@ export const agentsEnglishTranslations: Record<string, string> = {
 	"agents.nextUp.results": "Has a result",
 	"agents.row.result": "Has a result",
 	"agents.row.continuesAt": "Continues at {time}",
+	"agents.row.resting": "Resting",
+	"agents.row.restingFor": "Resting · {time}",
 	"agents.row.heldOtherOrganization": "Waiting until {time} on {account} (no other account in its organization)",
 	"agents.row.heldPinned": "Waiting until {time} on {account} (kept on this account)",
 	"agents.row.heldUnlisted": "Waiting until {time} on {account} (this account isn't on your recovery list)",

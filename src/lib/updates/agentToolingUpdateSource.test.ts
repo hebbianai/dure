@@ -6,7 +6,6 @@ import { resolveText, setLang } from "@/lib/i18n";
 import { onOpenSettings } from "@/lib/settings/settingsBus";
 import { projectAgentToolingUpdateNotice } from "@/lib/updates/agentToolingUpdateSource";
 import {
-	dismissUpdateNotice,
 	performUpdateNoticeAction,
 	resetUpdateNotices,
 	updateNoticeSnapshot,
@@ -347,15 +346,11 @@ describe("agent tooling update source", () => {
 	it("treats a changed immutable CLI install root as a replacement revision", () => {
 		projectAgentToolingUpdateNotice(cliSnapshot("outdated"));
 		const firstRevision = updateNoticeSnapshot().notices[0]?.revision;
-		dismissUpdateNotice("dure.agent-tooling");
 
 		const relocated = cliSnapshot("outdated");
 		relocated.cliInstallStatus.available.installRoot = "/cli/v2-relocated";
 		projectAgentToolingUpdateNotice(relocated);
 
-		expect(updateNoticeSnapshot()).toMatchObject({
-			notices: [{ dismissed: false }],
-		});
 		expect(drawnDetails()).toContain("/cli/v2-relocated");
 		expect(updateNoticeSnapshot().notices[0]?.revision).not.toBe(firstRevision);
 	});

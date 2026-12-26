@@ -187,6 +187,28 @@ describe("an agent's restart", () => {
 		).toBeUndefined();
 	});
 
+	it("says how an ended session goes on only by itself, and never leaves out that there is no conversation", () => {
+		const ended = {
+			agentId: AGENT,
+			expectedSourceRevision: 4,
+			wakeAfterStop: true,
+			endedConversation: { id: null },
+		};
+		expect(agentRuntimeHibernateBody(ended)).toEqual({
+			schemaVersion: 1,
+			...ended,
+		});
+		for (const invalid of [
+			{ wakeAfterStop: false },
+			{ scheduledWorkHolds: true },
+			{ stopBackgroundWork: true },
+			{ endedConversation: {} as never },
+			{ endedConversation: { id: " " } },
+		]) {
+			expect(agentRuntimeHibernateBody({ ...ended, ...invalid })).toBeUndefined();
+		}
+	});
+
 	it("waits on an agent the backend reads as busy, with its reason, and asks nothing more", async () => {
 		mocks.inspect.mockResolvedValueOnce(stable(4));
 		mocks.hibernate.mockRejectedValueOnce(busy("agent_provider_limit"));
