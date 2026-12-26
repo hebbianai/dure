@@ -184,7 +184,7 @@ async fn operations_restoring_their_own_rows_match_the_whole_history() {
         .transition_delivery_wake(wake(
             &context,
             &delivery,
-            DeliveryWakeTransition::Request,
+            DeliveryWakeTransition::Claim,
             5_010,
         ))
         .await
@@ -195,7 +195,33 @@ async fn operations_restoring_their_own_rows_match_the_whole_history() {
         worker_delivery(&context, &replayed.deliveries)
             .wake
             .map(|wake| wake.state),
-        Some(DeliveryWakeState::Pending)
+        Some(DeliveryWakeState::Uncertain)
+    );
+
+    // A newer status from the same sender replaces the held one.
+    let status = |id: &str, at_ms: i64| {
+        let mut from = sender("agent-lead").unwrap();
+        from.replace_key = Some("status".into());
+        message(&context, revision, id, Some(from), at_ms)
+    };
+    let older = open(&store, &context, status("message.status-1", 5_011))
+        .await
+        .unwrap();
+    hold_wake(
+        &store,
+        &context,
+        &worker_delivery(&context, &older.deliveries),
+        5_012,
+    )
+    .await;
+    let newer = open(&store, &context, status("message.status-2", 5_016))
+        .await
+        .unwrap();
+    assert_eq!(
+        worker_delivery(&context, &newer.deliveries)
+            .wake
+            .map(|wake| wake.state),
+        Some(DeliveryWakeState::QueuedUntilNextTurn)
     );
 
     // Refusals: another request under a used key, a used ID, an old revision
