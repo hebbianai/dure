@@ -180,10 +180,16 @@ fn a_silent_provider_on_an_unanswered_account_waits_on_the_person_until_it_speak
 fn a_silent_start_on_an_account_never_signed_in_waits_for_the_sign_in() {
     let signed_out = tempfile::tempdir().unwrap();
     let signed_in = signed_in_account();
+    let launched = Instant::now();
     let waiting = hooked_launch("start-signed-out", signed_out.path());
     let slow = hooked_launch("start-signed-in", signed_in.path());
     wait_for_screen_text(waiting.created.session(), &["TURN_ON_FEATURE?"]);
-    assert_eq!(sign_in_of(&waiting), None, "not before the grace");
+    // A loaded computer may take longer than the grace to come here.
+    let early = sign_in_of(&waiting);
+    assert!(
+        early.is_none() || launched.elapsed() >= GRACE,
+        "not before the grace"
+    );
 
     let deadline = Instant::now() + GRACE + Duration::from_secs(8);
     while sign_in_of(&waiting) != Some(hmux_client::AgentStartupGate::Login) {
