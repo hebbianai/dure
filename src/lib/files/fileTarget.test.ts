@@ -37,5 +37,7 @@ describe("file target boundary", () => {
     const target = { path: "/repo/draft", source: "ssh" as const, hostId: "host", sessionId: "before" };
     expect(fileDraftKey(target)).toBe("ssh:host:/repo/draft");
     expect(fileDraftKey({ ...target, sessionId: "after" })).toBe(fileDraftKey(target));
+    // This computer has one name, however a pane refers to it.
+    expect(fileDraftKey({ path: "/a", source: "local", hostId: "local" })).toBe("local::/a");
   });
 });
