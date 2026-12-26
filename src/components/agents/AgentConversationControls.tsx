@@ -1,4 +1,5 @@
 import { Check, History, Plus } from "lucide-react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { Titled } from "@/components/ui/tooltip";
 import {
 	DropdownMenu,
@@ -10,7 +11,9 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { t } from "@/lib/i18n";
 import type { Conversation } from "@/lib/ipc";
+import { lastInputMovedFocus } from "@/lib/ui/inputModality";
 import { formatRelativeAge } from "@/lib/ui/relativeAge";
+import { cn } from "@/lib/utils";
 
 export type AgentConversationTarget =
 	| { kind: "id"; id: string }
@@ -28,6 +31,60 @@ export interface AgentConversationList {
 	onError(error: unknown): void;
 	onSwitch(target: AgentConversationTarget): Promise<void>;
 	resumeLabel?: string;
+}
+
+/** One conversation of the list. Its title takes up to two lines, and all it
+ * needs while the keyboard is on it: a hover title can't be reached with keys,
+ * and a tooltip closes as the list scrolls to the entry. */
+function ConversationItem({
+	active,
+	conversation,
+	disabled,
+	disabledTitle,
+	onChoose,
+	resumeLabel,
+}: {
+	active: boolean;
+	conversation: Conversation;
+	disabled: boolean;
+	disabledTitle: string;
+	onChoose(): void;
+	resumeLabel: string;
+}) {
+	const item = useRef<HTMLDivElement>(null);
+	const [whole, setWhole] = useState(false);
+	// The list scrolled to the entry before its title grew.
+	useLayoutEffect(() => {
+		if (whole) item.current?.scrollIntoView?.({ block: "nearest" });
+	}, [whole]);
+	return (
+		<DropdownMenuItem
+			ref={item}
+			className="flex items-start gap-2"
+			disabled={disabled || active}
+			title={disabled ? disabledTitle : conversation.title}
+			onBlur={() => setWhole(false)}
+			onClick={onChoose}
+			onFocus={(event) => setWhole(lastInputMovedFocus(event.currentTarget.ownerDocument))}
+		>
+			<span className="mt-0.5 w-3 shrink-0">
+				{active && <Check className="text-status-run" />}
+			</span>
+			<span className="min-w-0 flex-1">
+				<span className={cn("text-xs wrap-anywhere", whole ? "block" : "line-clamp-2")}>
+					{conversation.title}
+				</span>
+				<span className="block font-mono text-[10px] text-muted-foreground">
+					{formatRelativeAge(conversation.mtime * 1000)}
+				</span>
+			</span>
+			{!active && (
+				<span className="shrink-0 self-center rounded bg-accent/70 px-1 py-0.5 text-[9px] leading-none text-muted-foreground">
+					{resumeLabel}
+				</span>
+			)}
+		</DropdownMenuItem>
+	);
 }
 
 /** An Agent's conversations as the entries of a menu: the pane's own, and the
@@ -67,38 +124,19 @@ export function AgentConversationItems({
 				</div>
 			)}
 			{conversations?.map((conversation) => (
-				<DropdownMenuItem
+				<ConversationItem
 					key={conversation.id}
-					className="flex items-start gap-2"
-					disabled={disabled || activeConversationId === conversation.id}
-					title={disabled ? disabledTitle : conversation.title}
-					onClick={() =>
-						void onSwitch({
-							kind: "id",
-							id: conversation.id,
-						}).catch(onError)
+					active={activeConversationId === conversation.id}
+					conversation={conversation}
+					disabled={disabled}
+					disabledTitle={disabledTitle}
+					onChoose={() =>
+						void onSwitch({ kind: "id", id: conversation.id }).catch(onError)
 					}
-				>
-					<span className="mt-0.5 w-3 shrink-0">
-						{activeConversationId === conversation.id && (
-							<Check className="text-status-run" />
-						)}
-					</span>
-					<span className="min-w-0 flex-1">
-						<span className="block truncate text-xs">
-							{conversation.title}
-						</span>
-						<span className="block font-mono text-[10px] text-muted-foreground">
-							{formatRelativeAge(conversation.mtime * 1000)}
-						</span>
-					</span>
-					{activeConversationId !== conversation.id && (
-						<span className="shrink-0 self-center rounded bg-accent/70 px-1 py-0.5 text-[9px] leading-none text-muted-foreground">
-							{resumeLabel}
-						</span>
-					)}
-				</DropdownMenuItem>
+					resumeLabel={resumeLabel}
+				/>
 			))}
+
 		</>
 	);
 }

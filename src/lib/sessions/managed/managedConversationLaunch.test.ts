@@ -908,9 +908,9 @@ describe("managed conversation history launch", () => {
 			),
 		);
 		expect(message).toContain("exact discovery was unprobed");
-		expect(message).toMatch(/그대로|unchanged/);
-		// Work, which has no panes, says it too.
-		expect(message).not.toMatch(/pane/);
+		expect(message).toMatch(/그대로|Nothing changed/);
+		// Work, which has no panes, says it too, and in plain words.
+		expect(message).not.toMatch(/pane|generation/);
 	});
 
 	it("explains every provider preflight refusal in the app's language with the native diagnostic beneath", () => {
