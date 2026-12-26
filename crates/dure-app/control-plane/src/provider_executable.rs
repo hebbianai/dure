@@ -99,27 +99,10 @@ pub(crate) fn recorded_program_unavailable(program: &Path) -> bool {
     )
 }
 
-/// Where the providers' own installers put their program, below the home
-/// folder.
-const INSTALLER_FOLDERS: [&str; 2] = [".local/bin", ".kimi-code/bin"];
-
 pub(super) fn resolve_provider_executable(
     executable: &str,
 ) -> Result<PathBuf, BackendDispatchError> {
-    let path = std::env::var_os("PATH")
-        .map(|path| with_installer_folders(path, std::env::var_os("HOME").map(PathBuf::from)));
-    resolve_on_path(executable, path.as_deref())
-}
-
-/// `path`, then the installers' folders. An installer adds its folder to a
-/// shell profile, and this backend read its PATH before that: without them a
-/// provider installed since then stays missing until the backend restarts.
-fn with_installer_folders(path: OsString, home: Option<PathBuf>) -> OsString {
-    let Some(home) = home.filter(|home| home.is_absolute()) else {
-        return path;
-    };
-    let folders = INSTALLER_FOLDERS.map(|folder| home.join(folder));
-    std::env::join_paths(std::env::split_paths(&path).chain(folders)).unwrap_or(path)
+    resolve_on_path(executable, std::env::var_os("PATH").as_deref())
 }
 
 fn resolve_on_path(
@@ -497,35 +480,6 @@ mod tests {
             stable,
             "the recorded program must still resolve after the upgrade"
         );
-    }
-
-    #[test]
-    fn a_provider_installed_after_the_backend_started_is_found_where_its_installer_put_it() {
-        let home = tempfile::tempdir().unwrap();
-        let on_path = home.path().join("on-path");
-        let add = |folder: &Path| {
-            fs::create_dir_all(folder).unwrap();
-            let program = folder.join("provider");
-            fs::write(&program, "not executed").unwrap();
-            fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
-            program
-        };
-        let find = |home: Option<PathBuf>| {
-            let path = with_installer_folders(on_path.clone().into_os_string(), home);
-            resolve_on_path("provider", Some(&path))
-        };
-        let home_path = Some(home.path().to_path_buf());
-
-        assert!(provider_executable_missing(
-            &find(home_path.clone()).unwrap_err()
-        ));
-        let installed = add(&home.path().join(".kimi-code/bin"));
-        assert_eq!(find(home_path.clone()).unwrap(), installed);
-        assert!(find(None).is_err());
-        assert!(find(Some("relative".into())).is_err());
-        // One on PATH is the person's choice and comes first.
-        let chosen = add(&on_path);
-        assert_eq!(find(home_path).unwrap(), chosen);
     }
 
     #[test]

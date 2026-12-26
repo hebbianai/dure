@@ -16,6 +16,8 @@ import { useQuickDispatchIntents } from "@/lib/agents/quickDispatch/useQuickDisp
 import { t } from "@/lib/i18n";
 import type { useWorkNew } from "./useWorkNew";
 
+const missingOn = (provider: string, hostId = "") => `${provider}@${hostId}`;
+
 /** Existing install/login help and unfinished starts remain reachable in New. */
 export function WorkNewRecovery({
 	state,
@@ -39,9 +41,9 @@ export function WorkNewRecovery({
 		source: host ? "ssh" : "local",
 	});
 	// A start tried again meanwhile can have failed for another reason.
-	const missing = useRef(guide);
+	const missing = useRef<string>(undefined);
 	useEffect(() => {
-		missing.current = guide;
+		missing.current = guide && missingOn(guide.provider, host?.id);
 	});
 	const install = (entry: ProviderInstallCommand) => {
 		if (!place) {
@@ -54,7 +56,7 @@ export function WorkNewRecovery({
 			finishesAlone: !host,
 			onSignedIn: () => {
 				if (!host) void refreshInstalledProviders();
-				if (missing.current?.provider === entry.provider) onInstalled();
+				if (missing.current === missingOn(entry.provider, host?.id)) onInstalled();
 			},
 		});
 	};

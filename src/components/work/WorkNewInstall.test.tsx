@@ -116,11 +116,14 @@ it("lets an installer whose terminal is still opening go on when Work goes away"
 	expect(calls.end).not.toHaveBeenCalled();
 });
 
-it("keeps what a later start failed with when the installer ends", async () => {
-	const view = render(<New />);
+it.each([
+	["another reason", <New key="new" cause={new Error("The folder is gone")} />],
+	["the CLI missing on a server", <New key="new" hostId="host-1" />],
+])("keeps what a later start failed with when the installer ends: %s", async (_name, cause) => {
+	const view = render(<New key="new" />);
 	install();
 	await screen.findByText("install-1");
-	view.rerender(<New cause={new Error("The folder is gone")} />);
+	view.rerender(cause);
 	act(() => calls.exit(0));
 	expect(calls.refresh).toHaveBeenCalledOnce();
 	expect(installed).not.toHaveBeenCalled();
