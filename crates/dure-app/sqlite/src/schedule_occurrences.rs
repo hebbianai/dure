@@ -216,22 +216,23 @@ impl SqliteDomainStore {
             .collect()
     }
 
-    /// Every agent a schedule started.
+    /// Every agent a schedule started. A receipt that names none readably is
+    /// left out, so it can't hide the others.
     pub async fn scheduled_agents(&self) -> Result<BTreeSet<AgentIdV1>, DomainStoreErrorV1> {
-        let agents: Vec<String> = sqlx::query_scalar(
-            r#"SELECT json_extract(receipt.receipt_json, '$.plan.agentId')
+        let agents: Vec<Option<String>> = sqlx::query_scalar(
+            r#"SELECT CASE WHEN json_valid(receipt.receipt_json)
+                THEN CAST(json_extract(receipt.receipt_json, '$.plan.agentId') AS TEXT) END
             FROM schedule_occurrences AS occurrence
             JOIN agent_spawn_receipts AS receipt ON receipt.operation_id = occurrence.operation_id"#,
         )
         .fetch_all(&self.pool)
         .await
         .map_err(|e| map_sqlx("scheduled_agents", e))?;
-        agents
+        Ok(agents
             .into_iter()
-            .map(|agent| {
-                AgentIdV1::new(agent).map_err(|e| storage("corrupt_scheduled_spawn", e.to_string()))
-            })
-            .collect()
+            .flatten()
+            .filter_map(|agent| AgentIdV1::new(agent).ok())
+            .collect())
     }
 
     /// The schedule spawn that started this agent, if a schedule did.

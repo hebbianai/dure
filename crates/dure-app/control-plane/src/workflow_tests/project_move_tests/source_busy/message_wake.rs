@@ -477,8 +477,19 @@ async fn a_resting_agent_that_a_schedule_started_is_marked() {
     .execute(&pool)
     .await
     .unwrap();
-    pool.close().await;
     assert_eq!(list().await["agents"][0]["startedBySchedule"], true);
+    // A receipt that names no agent readably costs only its own mark.
+    for receipt in ["{}", r#"{"plan":{"agentId":""}}"#, "not json"] {
+        sqlx::query("UPDATE agent_spawn_receipts SET receipt_json = ?1 WHERE operation_id = 'scheduled-run'")
+            .bind(receipt)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let listed = list().await;
+        assert_eq!(listed["agents"][0]["restingSinceMs"], 21, "{receipt}");
+        assert_eq!(listed["agents"][0].get("startedBySchedule"), None);
+    }
+    pool.close().await;
 }
 
 #[tokio::test]
