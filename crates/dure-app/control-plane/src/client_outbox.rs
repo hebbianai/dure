@@ -363,7 +363,7 @@ pub(crate) async fn leave_child_result(
             state.client_outbox.changes.notify_waiters();
             Ok(())
         }
-        Err(ClientOutboxSendRefusalV1::Full) => Err(refused(ClientOutboxSendRefusalV1::Full)),
+        Err(full @ ClientOutboxSendRefusalV1::Full(_)) => Err(refused(full)),
         Err(_) => Ok(()),
     }
 }
@@ -447,7 +447,8 @@ fn refused(refusal: ClientOutboxSendRefusalV1) -> BackendDispatchError {
         ClientOutboxSendRefusalV1::ClientUnknown => {
             error.with_message("no linked computer has that ID")
         }
-        ClientOutboxSendRefusalV1::Full => error
+        ClientOutboxSendRefusalV1::Full(full) => error
+            .with_details(json!({ "outboxFull": full }))
             .with_message(
                 "as many messages as may wait already wait: for that agent, for that computer, or from this agent",
             )

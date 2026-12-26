@@ -304,13 +304,29 @@ export async function sendToClient({
       case "client_outbox_no_parent_client":
         throw refusal("--parent sends to the agent of a computer that started this one, and no computer's agent started it.", "client_outbox_no_parent_client");
       case "client_outbox_full":
-        throw refusal("As many messages as may wait already wait: for that agent, for that computer, or from this agent. They leave the outbox as that computer reads them, or after 7 days.", "client_outbox_full");
+        throw refusal(describeFull(error.details?.outboxFull), "client_outbox_full");
       case "client_outbox_sender_unknown":
         throw refusal("This backend doesn't know the agent this process runs as, which the message comes from.", "client_outbox_sender_unknown");
       default:
         throw error;
     }
   }
+}
+
+/** Why no more messages may wait, as `full` (parseOutboxFull) says; an older
+ * backend doesn't say which limit it was. */
+function describeFull(full, nowMs = Date.now()) {
+  if (!full) {
+    return "As many messages as may wait already wait: for that agent, for that computer, or from this agent. They leave the outbox as that computer reads them, or after 7 days.";
+  }
+  const wait = {
+    recipient: "already wait for that agent", computer: "already wait for that computer",
+    sender: "from this agent already wait, whoever they are for",
+  }[full.limit];
+  const read = full.computerLastReadAtMs === undefined ? ""
+    : ` That computer last read this backend ${ageText(full.computerLastReadAtMs, nowMs)} ago.`;
+  return `${full.count} messages ${wait}, as many as may. The oldest has waited ` +
+    `${ageText(full.oldestCreatedAtMs, nowMs)}.${read} Send this one again once some have gone.`;
 }
 
 /** The stdout report of a message left for a computer, for `to`. */

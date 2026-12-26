@@ -76,6 +76,19 @@ export function parseWaitsForPrevious(value) {
   };
 }
 
+/** What waits at the bound that made a backend refuse a message for a computer:
+ * which `limit`, how many, since when, and when that computer last read that
+ * backend, if it says; null for anything else (#4288). */
+export function parseOutboxFull(value) {
+  const time = (at) => Number.isSafeInteger(at) && at >= 0;
+  if (!["recipient", "computer", "sender"].includes(value?.limit) || !Number.isSafeInteger(value.count) ||
+      value.count < 1 || !time(value.oldestCreatedAtMs)) return null;
+  return {
+    limit: value.limit, count: value.count, oldestCreatedAtMs: value.oldestCreatedAtMs,
+    ...(time(value.computerLastReadAtMs) ? { computerLastReadAtMs: value.computerLastReadAtMs } : {}),
+  };
+}
+
 /** Why the backend behind `profile` can't change anything, and what shows it. */
 export function waitsForPreviousSentence({ transport }, { waitedMs, release }) {
   const server = transport?.kind === "ssh" ? transport.alias ?? transport.host : null;
@@ -165,6 +178,7 @@ export function remoteRefusalDetails(profile, error) {
     provider?.remoteMessage;
   const backgroundWork = normalizeBackgroundWork(error.details?.backgroundWork);
   const waits = parseWaitsForPrevious(error.details?.waitsForPrevious);
+  const outboxFull = parseOutboxFull(error.details?.outboxFull);
   return {
     code: error.code,
     ...(waits ? { waitsForPrevious: waits, nextStep: waitsForPreviousSentence(profile, waits) } : {}),
@@ -190,6 +204,7 @@ export function remoteRefusalDetails(profile, error) {
     ...(backgroundWork ? { backgroundWork } : {}),
     // When the usage limit a resting agent waits for resets (#3928).
     ...(Number.isSafeInteger(error.details?.limitResetsAtMs) ? { limitResetsAtMs: error.details.limitResetsAtMs } : {}),
+    ...(outboxFull ? { outboxFull } : {}),
     // The profile a consent refused for another of its backend's is on through.
     ...(validTransportToken(throughProfileId) ? { throughProfileId } : {}),
   };

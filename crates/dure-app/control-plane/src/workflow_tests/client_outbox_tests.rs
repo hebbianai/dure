@@ -175,6 +175,45 @@ async fn a_message_is_left_read_and_settled() {
     assert_eq!(clients["clients"][0]["clientId"], COMPUTER);
 }
 
+/// A send past a bound says which one, how many wait there and since when, and
+/// when that computer last read this backend.
+#[tokio::test]
+async fn a_full_outbox_says_what_fills_it() {
+    let (_root, state, _, _) = fixture(Vec::new()).await;
+    known_agent(&state, "agent-work", "project-one").await;
+    outbox_request(&state, "client_outbox.read", read_body(0))
+        .await
+        .unwrap();
+    let send = async || {
+        let body = send_body(json!({ "agentId": "agent-work" }), "hi");
+        outbox_request(&state, "client_outbox.send", body).await
+    };
+    let first = send().await.unwrap();
+    for _ in 1..dure_app::CLIENT_OUTBOX_MAX_QUEUED_PER_RECIPIENT_V1 {
+        send().await.unwrap();
+    }
+    let error = backend_error_body(send().await.unwrap_err());
+    assert_eq!(error["code"], "client_outbox_full");
+    let full = &error["details"]["outboxFull"];
+    assert_eq!(full["limit"], "recipient");
+    assert_eq!(
+        full["count"],
+        dure_app::CLIENT_OUTBOX_MAX_QUEUED_PER_RECIPIENT_V1
+    );
+    assert_eq!(full["oldestCreatedAtMs"], first["createdAtMs"]);
+    let clients = outbox_request(
+        &state,
+        "client_outbox.clients",
+        json!({ "schemaVersion": 1 }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        full["computerLastReadAtMs"],
+        clients["clients"][0]["lastSeenAtMs"]
+    );
+}
+
 /// Only an agent this backend has can leave a message, and the request
 /// can't name a sender of its own.
 #[tokio::test]

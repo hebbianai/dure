@@ -238,7 +238,8 @@ The receipt of --to-client says, when others wait too, how many messages wait in
 for the agent as you named it and how old the oldest is, and gives the command that looks the message up:
 --to-client --status ENTRY_ID says whether it is waiting, was delivered, or was not. Inside
 the agent that sent it, the first 6 or more characters of the ID do. It never says why: that
-is the computer's to know. A settled message is forgotten within 7 days.
+is the computer's to know. A settled message is forgotten within 7 days. A send refused
+because too many wait says which limit that is, what waits there and when that computer last read.
 A target whose dure ls ACTIVITY shows error:usage_limit or error:rate_limit
 stopped at its provider's limit: a message sent before the limit resets starts a
 turn that stops the same way. On current Hosts a tracked message waits instead

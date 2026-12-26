@@ -19,11 +19,11 @@ use dure_app::{
     CLIENT_OUTBOX_MAX_QUEUED_PER_RECIPIENT_V1, CLIENT_OUTBOX_MAX_QUEUED_PER_SENDER_V1,
     CLIENT_OUTBOX_MAX_ROWS_PER_CLIENT_V1, CLIENT_OUTBOX_MAX_ROWS_PER_SENDER_V1,
     CLIENT_OUTBOX_SCHEMA_VERSION_V1, ClientOutboxContentV1, ClientOutboxEntryV1,
-    ClientOutboxLinkedClientV1, ClientOutboxPageV1, ClientOutboxReadRefusalV1,
-    ClientOutboxReadRequestV1, ClientOutboxRecipientV1, ClientOutboxSendRefusalV1,
-    ClientOutboxSendRequestV1, ClientOutboxSenderV1, ClientOutboxSettleRequestV1,
-    ClientOutboxSettleResultKindV1, ClientOutboxSettleResultV1, ClientOutboxStateV1,
-    ClientOutboxStatusV1, ClientOutboxWaitingV1, DomainStoreErrorV1,
+    ClientOutboxFullV1, ClientOutboxLimitV1, ClientOutboxLinkedClientV1, ClientOutboxPageV1,
+    ClientOutboxReadRefusalV1, ClientOutboxReadRequestV1, ClientOutboxRecipientV1,
+    ClientOutboxSendRefusalV1, ClientOutboxSendRequestV1, ClientOutboxSenderV1,
+    ClientOutboxSettleRequestV1, ClientOutboxSettleResultKindV1, ClientOutboxSettleResultV1,
+    ClientOutboxStateV1, ClientOutboxStatusV1, ClientOutboxWaitingV1, DomainStoreErrorV1,
 };
 use sqlx::SqliteConnection;
 
@@ -118,6 +118,10 @@ const WAITING_FOR_CLIENT: &str =
     "SELECT COUNT(*) FROM client_outbox_entries WHERE client_id = ?1 AND state = 'queued'";
 const WAITING_FOR_RECIPIENT: &str = "SELECT COUNT(*) FROM client_outbox_entries \
     WHERE client_id = ?1 AND recipient_key = ?2 AND state = 'queued'";
+const OLDEST_FOR_CLIENT: &str = "SELECT COUNT(*), MIN(created_at_ms) \
+    FROM client_outbox_entries WHERE client_id = ?1 AND state = 'queued'";
+const OLDEST_FROM_SENDER: &str = "SELECT COUNT(*), MIN(created_at_ms) \
+    FROM client_outbox_entries WHERE sender_agent_id = ?1 AND state = 'queued'";
 const OLDEST_FOR_RECIPIENT: &str = "SELECT COUNT(*), MIN(created_at_ms) \
     FROM client_outbox_entries WHERE client_id = ?1 AND recipient_key = ?2 AND state = 'queued'";
 const WAITING_FROM_SENDER: &str =
@@ -316,8 +320,8 @@ const OLDEST_SETTLED_FROM_SENDER: &str = "DELETE FROM client_outbox_entries WHER
     (SELECT entry_id FROM client_outbox_entries WHERE sender_agent_id = ?1 AND state != 'queued' \
     ORDER BY settled_at_ms, sequence LIMIT ?2)";
 
-/// Whether one more entry from `sender` for `recipient` on `client_id` would
-/// pass a waiting bound, after making room among settled rows. A child's
+/// The waiting bound one more entry from `sender` for `recipient` on
+/// `client_id` would pass, if any, after making room among settled rows. A child's
 /// result has at most one waiting per Run, so only the computer's bound
 /// holds it; the bounds per agent and per sender are for messages, which
 /// results neither spend nor wait behind.
@@ -327,7 +331,7 @@ async fn full(
     recipient: &str,
     sender: &str,
     result: bool,
-) -> Result<bool, DomainStoreErrorV1> {
+) -> Result<Option<ClientOutboxFullV1>, DomainStoreErrorV1> {
     make_room(
         connection,
         Column::Client,
@@ -345,28 +349,39 @@ async fn full(
     if count(connection, WAITING_FOR_CLIENT, &[client_id]).await?
         >= CLIENT_OUTBOX_MAX_QUEUED_PER_CLIENT_V1
     {
-        return Ok(true);
+        let at = (OLDEST_FOR_CLIENT, &[client_id][..]);
+        return full_at(connection, ClientOutboxLimitV1::Computer, client_id, at).await;
     }
     if result {
-        return Ok(false);
+        return Ok(None);
     }
-    Ok(
-        count(connection, WAITING_FOR_RECIPIENT, &[client_id, recipient]).await?
-            >= CLIENT_OUTBOX_MAX_QUEUED_PER_RECIPIENT_V1
-            || count(connection, WAITING_FROM_SENDER, &[sender]).await?
-                >= CLIENT_OUTBOX_MAX_QUEUED_PER_SENDER_V1,
-    )
+    if count(connection, WAITING_FOR_RECIPIENT, &[client_id, recipient]).await?
+        >= CLIENT_OUTBOX_MAX_QUEUED_PER_RECIPIENT_V1
+    {
+        let at = (OLDEST_FOR_RECIPIENT, &[client_id, recipient][..]);
+        return full_at(connection, ClientOutboxLimitV1::Recipient, client_id, at).await;
+    }
+    if count(connection, WAITING_FROM_SENDER, &[sender]).await?
+        >= CLIENT_OUTBOX_MAX_QUEUED_PER_SENDER_V1
+    {
+        let at = (OLDEST_FROM_SENDER, &[sender][..]);
+        return full_at(connection, ClientOutboxLimitV1::Sender, client_id, at).await;
+    }
+    Ok(None)
 }
 
-/// What waits for one recipient of one computer, or `None` when nothing does.
-async fn waiting_for(
+/// What waits under `sql`, one of the `OLDEST_` queries, or `None` when
+/// nothing does.
+async fn waiting(
     connection: &mut SqliteConnection,
-    client_id: &str,
-    recipient: &str,
+    sql: &'static str,
+    values: &[&str],
 ) -> Result<Option<ClientOutboxWaitingV1>, DomainStoreErrorV1> {
-    let (count, oldest) = sqlx::query_as::<_, (i64, Option<i64>)>(OLDEST_FOR_RECIPIENT)
-        .bind(client_id)
-        .bind(recipient)
+    let mut query = sqlx::query_as::<_, (i64, Option<i64>)>(sql);
+    for value in values {
+        query = query.bind(*value);
+    }
+    let (count, oldest) = query
         .fetch_one(connection)
         .await
         .map_err(|error| map_sqlx("client_outbox_waiting", error))?;
@@ -374,6 +389,30 @@ async fn waiting_for(
         count: u32::try_from(count).unwrap_or(u32::MAX),
         oldest_created_at_ms,
     }))
+}
+
+/// What waits at `limit`, which an entry for `client_id` would pass.
+async fn full_at(
+    connection: &mut SqliteConnection,
+    limit: ClientOutboxLimitV1,
+    client_id: &str,
+    (sql, values): (&'static str, &[&str]),
+) -> Result<Option<ClientOutboxFullV1>, DomainStoreErrorV1> {
+    let last_read: Option<i64> = sqlx::query_scalar(
+        "SELECT last_seen_at_ms FROM client_outbox_clients WHERE client_id = ?1",
+    )
+    .bind(client_id)
+    .fetch_optional(&mut *connection)
+    .await
+    .map_err(|error| map_sqlx("client_outbox_waiting", error))?;
+    Ok(waiting(connection, sql, values)
+        .await?
+        .map(|waiting| ClientOutboxFullV1 {
+            limit,
+            count: waiting.count,
+            oldest_created_at_ms: waiting.oldest_created_at_ms,
+            computer_last_read_at_ms: last_read,
+        }))
 }
 
 /// Gives `entry` the outbox's next place and keeps it waiting, unless one
@@ -385,7 +424,7 @@ async fn queue(
 ) -> Result<Result<ClientOutboxStatusV1, ClientOutboxSendRefusalV1>, DomainStoreErrorV1> {
     let recipient = recipient_key(&entry);
     let result = matches!(entry.content, ClientOutboxContentV1::ChildResult { .. });
-    if full(
+    if let Some(full) = full(
         connection,
         &entry.client_id,
         &recipient,
@@ -394,7 +433,7 @@ async fn queue(
     )
     .await?
     {
-        return Ok(Err(ClientOutboxSendRefusalV1::Full));
+        return Ok(Err(ClientOutboxSendRefusalV1::Full(full)));
     }
     let (_, sequence) = meta(connection, epoch_candidate).await?;
     entry.sequence = u64::try_from(sequence).unwrap_or_default();
@@ -422,7 +461,12 @@ async fn queue(
         .execute(&mut *connection)
         .await
         .map_err(|error| map_sqlx("queue_client_outbox", error))?;
-    let waiting = waiting_for(connection, &entry.client_id, &recipient).await?;
+    let waiting = waiting(
+        connection,
+        OLDEST_FOR_RECIPIENT,
+        &[&entry.client_id, &recipient],
+    )
+    .await?;
     Ok(Ok(ClientOutboxStatusV1 {
         schema_version: CLIENT_OUTBOX_SCHEMA_VERSION_V1,
         entry_id: entry.entry_id,
@@ -818,7 +862,12 @@ impl SqliteDomainStore {
             Some((client_id, recipient, state, ..))
                 if state == ClientOutboxStateV1::Queued.as_str() =>
             {
-                waiting_for(&mut transaction, client_id, recipient).await?
+                waiting(
+                    &mut transaction,
+                    OLDEST_FOR_RECIPIENT,
+                    &[client_id, recipient],
+                )
+                .await?
             }
             _ => None,
         };
@@ -980,6 +1029,17 @@ mod tests {
             .await
             .unwrap()
             .map(|status| status.state)
+    }
+
+    /// The refusal at `limit`, where `count` entries left at `at_ms` wait and
+    /// the computer last read then.
+    fn full_with(limit: ClientOutboxLimitV1, count: u32, at_ms: i64) -> ClientOutboxSendRefusalV1 {
+        ClientOutboxSendRefusalV1::Full(ClientOutboxFullV1 {
+            limit,
+            count,
+            oldest_created_at_ms: at_ms,
+            computer_last_read_at_ms: Some(at_ms),
+        })
     }
 
     fn result(operation: &str, outcome: ClientOutboxChildOutcomeV1) -> ClientOutboxContentV1 {
@@ -1150,7 +1210,11 @@ mod tests {
                 )
                 .await
                 .unwrap(),
-            Err(ClientOutboxSendRefusalV1::Full)
+            Err(full_with(
+                ClientOutboxLimitV1::Recipient,
+                CLIENT_OUTBOX_MAX_QUEUED_PER_RECIPIENT_V1,
+                HOUR
+            ))
         );
         let late = result("operation-child-late", ClientOutboxChildOutcomeV1::Exited);
         put_result(&store, 300, &late, HOUR).await.unwrap();
@@ -1521,7 +1585,11 @@ mod tests {
         }
         assert_eq!(
             send(&store, 999, "work-9", "claude-1", 0).await,
-            Err(ClientOutboxSendRefusalV1::Full)
+            Err(full_with(
+                ClientOutboxLimitV1::Recipient,
+                CLIENT_OUTBOX_MAX_QUEUED_PER_RECIPIENT_V1,
+                0
+            ))
         );
         // One sender: 128, over every recipient.
         for k in 0..CLIENT_OUTBOX_MAX_QUEUED_PER_SENDER_V1 {
@@ -1532,7 +1600,11 @@ mod tests {
         }
         assert_eq!(
             send(&store, 998, "work-lone", "agent-new", 0).await,
-            Err(ClientOutboxSendRefusalV1::Full)
+            Err(full_with(
+                ClientOutboxLimitV1::Sender,
+                CLIENT_OUTBOX_MAX_QUEUED_PER_SENDER_V1,
+                0
+            ))
         );
         // One computer: 512.
         let mut agent = 0;
@@ -1551,7 +1623,11 @@ mod tests {
         }
         assert_eq!(
             send(&store, 997, "work-other", "agent-other", 0).await,
-            Err(ClientOutboxSendRefusalV1::Full)
+            Err(full_with(
+                ClientOutboxLimitV1::Computer,
+                CLIENT_OUTBOX_MAX_QUEUED_PER_CLIENT_V1,
+                0
+            ))
         );
     }
 

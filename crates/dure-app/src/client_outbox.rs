@@ -578,9 +578,33 @@ pub enum ClientOutboxSendRefusalV1 {
     ClientAmbiguous,
     /// The named computer isn't linked.
     ClientUnknown,
-    /// As many entries as may wait already wait: for that agent, for that
-    /// computer, or from this sender.
-    Full,
+    /// As many entries as may wait already wait.
+    Full(ClientOutboxFullV1),
+}
+
+/// Which bound on what waits a refused entry would pass.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClientOutboxLimitV1 {
+    /// For the agent it names on that computer.
+    Recipient,
+    /// For that computer.
+    Computer,
+    /// From its sender, whoever they are for.
+    Sender,
+}
+
+/// What waits at the bound a refused entry would pass, as this backend tells
+/// its own sender.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClientOutboxFullV1 {
+    pub limit: ClientOutboxLimitV1,
+    pub count: u32,
+    pub oldest_created_at_ms: i64,
+    /// When the computer the entry is for last read this backend.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub computer_last_read_at_ms: Option<i64>,
 }
 
 impl ClientOutboxSendRefusalV1 {
@@ -590,7 +614,7 @@ impl ClientOutboxSendRefusalV1 {
             Self::NoLinkedClient => "client_outbox_no_linked_client",
             Self::ClientAmbiguous => "client_outbox_client_ambiguous",
             Self::ClientUnknown => "client_outbox_client_unknown",
-            Self::Full => "client_outbox_full",
+            Self::Full(_) => "client_outbox_full",
         }
     }
 }

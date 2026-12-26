@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { BackendTransportError } from "../cli/lib/backend-transport.mjs";
+import { remoteRefusalDetails } from "../cli/lib/backend-transport-error.mjs";
 import { CLIENT_OUTBOX_CAPABILITY, extractToClient, messageStatus, sendToClient } from "../cli/lib/client-outbox-send.mjs";
 import { parseOpts } from "../cli/lib/cli-options.mjs";
 import { runSendCommand } from "../cli/lib/send-command.mjs";
@@ -150,6 +151,23 @@ describe("sendToClient", () => {
       { clientId: "711e9f4d".repeat(4), label: "desk", lastSeenAtMs: 2 },
     ]))).rejects.toThrow("4cce086b (\"work laptop\"), 711e9f4d (\"desk\"). Name one with --client ID");
     await expect(send(refusedWith("client_outbox_full"))).rejects.toMatchObject({ code: "client_outbox_full" });
+    // An older backend doesn't say which limit it was.
+    await expect(send(refusedWith("client_outbox_full"))).rejects.toThrow(/for that agent, for that computer, or from this agent/);
+    const now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    for (const [limit, whose] of [["recipient", "already wait for that agent"], ["computer", "already wait for that computer"],
+      ["sender", "from this agent already wait, whoever they are for"]]) {
+      // As the transport reads the backend's answer.
+      const details = remoteRefusalDetails({}, { code: "client_outbox_full", message: "full", details: { outboxFull: {
+        limit, count: 64, oldestCreatedAtMs: now - 32 * 60_000, computerLastReadAtMs: now - 5_000 } } });
+      const request = vi.fn(async () => { throw new BackendTransportError("backend_transport_remote_error", { details }); });
+      await expect(send(request), limit).rejects.toMatchObject({ code: "client_outbox_full",
+        message: `64 messages ${whose}, as many as may. The oldest has waited 32m. That computer last read this backend ` +
+          "5s ago. Send this one again once some have gone. Nothing was sent." });
+    }
+    clock.mockRestore();
+    expect(remoteRefusalDetails({}, { code: "client_outbox_full", message: "full",
+      details: { outboxFull: { limit: "\u001b[2J", count: 1, oldestCreatedAtMs: 1 } } })).toEqual({ code: "client_outbox_full" });
     // Without --client, the computer was the one whose agent started this one.
     await expect(send(refusedWith("client_outbox_client_unknown"))).rejects.toThrow(/whose agent started this one doesn't read messages/);
     await expect(sendToClient({ to: { agent: "claude-1" }, text: "hi", clientId: "computer-0123456789", backend: backend(),
