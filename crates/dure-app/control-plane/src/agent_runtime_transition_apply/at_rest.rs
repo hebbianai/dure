@@ -851,14 +851,27 @@ async fn journal_of_try(
 /// The request the change makes of `source`, what its Agent runs on now:
 /// only what the person chose changes, so a pick made meanwhile is not
 /// undone. An account is taken with the login it has now, and an Agent that
-/// became a Chat meanwhile stays one.
+/// became a Chat meanwhile stays one. An account that can't be named any
+/// more is the error: the change ends with it.
 async fn body_over(
     state: &ServiceState,
     source: &AgentRuntimeSelectionV1,
     change: &AgentRuntimeAtRestChangeV1,
 ) -> Result<AgentRuntimeTransitionApplyBodyV1, String> {
     let target_execution_profile = match &change.choice.account {
-        None => None,
+        // The request names no login and runs on the one its Agent has. One
+        // known by its ID alone must still be registered to start again:
+        // forgotten meanwhile, the change can never apply, so it ends with
+        // that cause, as a chosen account's does, instead of waiting out
+        // its day.
+        None => {
+            state
+                .credential_profiles
+                .with_generation(&source.provider_id, &source.execution_profile)
+                .await
+                .map_err(|error| error.code().to_string())?;
+            None
+        }
         Some(pick) => Some(match &pick.id {
             None => AgentExecutionProfileV1::ProviderDefault,
             Some(reference_id) => {
