@@ -244,7 +244,7 @@ const dormantProjection = () => ({
   schemaVersion: 1, state: "transitioning", agentId: "agent-1",
   operationId: "sleep-operation", stage: "source_stopped", journalRevision: 3,
   targetInteractionProfile: "native_cli", targetExecutionProfile: { kind: "provider_default" },
-  deferredTarget: { state: "waiting" }, projectionContext: agentRuntimeProjectionContext(),
+  deferredTarget: { state: "waiting" }, restingSinceMs: 1, projectionContext: agentRuntimeProjectionContext(),
 });
 
 it.each([false, true])("prints named dormant recovery without a native executable (confirmed: %s)", async (confirmed) => {
@@ -255,7 +255,7 @@ it.each([false, true])("prints named dormant recovery without a native executabl
   const output = await runCommand([...previewArgs.filter((arg) => arg !== "--json"),
     ...(confirmed ? ["--confirm-restart"] : [])]);
   expect(output.code, output.stderr).toBe(0);
-  expect(output.stdout).toContain(confirmed ? "wake completed" : "dormant runtime");
+  expect(output.stdout).toContain(confirmed ? "wake completed" : "resting runtime");
   expect(output.stdout).toContain("Wake: dure runtime wake agent-1");
   expect(output.stdout).toContain("--expected-revision 3");
   expect(output.stdout).toContain("--idempotency-key");

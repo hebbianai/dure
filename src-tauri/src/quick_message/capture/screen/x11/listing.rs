@@ -139,21 +139,19 @@ fn seen(said: &Said, atoms: &Atoms, desktop: Option<u32>, screen: Area) -> Optio
     Some(Listed {
         id: said.id as isize,
         helper: helper(&said.kinds, atoms),
+        desktop: kind(&said.kinds, atoms) == Some(atoms._NET_WM_WINDOW_TYPE_DESKTOP),
         aside: off_the_taskbar || said.state.contains(&atoms._NET_WM_STATE_ABOVE),
         area: framed(said.inside, &said.drawn, &said.shadow).clipped(screen)?,
     })
 }
 
-/// Whether a window is no app's own: a bar, a menu, a palette. `kinds`: what
-/// it says it is, the best word first. Toolkits put words of their own before
-/// the common ones: the first common one counts, and a window that says none
-/// is an app's.
-fn helper(kinds: &[Atom], atoms: &Atoms) -> bool {
-    let apps = [
+/// What a window is, by the first common one of the words, `kinds`, that it
+/// says of itself, the best first. Toolkits put words of their own before the
+/// common ones.
+fn kind(kinds: &[Atom], atoms: &Atoms) -> Option<Atom> {
+    let common = [
         atoms._NET_WM_WINDOW_TYPE_NORMAL,
         atoms._NET_WM_WINDOW_TYPE_DIALOG,
-    ];
-    let helpers = [
         atoms._NET_WM_WINDOW_TYPE_COMBO,
         atoms._NET_WM_WINDOW_TYPE_DESKTOP,
         atoms._NET_WM_WINDOW_TYPE_DND,
@@ -167,10 +165,17 @@ fn helper(kinds: &[Atom], atoms: &Atoms) -> bool {
         atoms._NET_WM_WINDOW_TYPE_TOOLTIP,
         atoms._NET_WM_WINDOW_TYPE_UTILITY,
     ];
-    kinds
-        .iter()
-        .find(|kind| apps.contains(kind) || helpers.contains(kind))
-        .is_some_and(|kind| helpers.contains(kind))
+    kinds.iter().copied().find(|kind| common.contains(kind))
+}
+
+/// Whether a window is no app's own: a bar, a menu, a palette. One that says
+/// no common word is an app's.
+fn helper(kinds: &[Atom], atoms: &Atoms) -> bool {
+    let apps = [
+        atoms._NET_WM_WINDOW_TYPE_NORMAL,
+        atoms._NET_WM_WINDOW_TYPE_DIALOG,
+    ];
+    kind(kinds, atoms).is_some_and(|kind| !apps.contains(&kind))
 }
 
 /// A window's frame as the person sees it. `inside`: the app's own part.
@@ -350,6 +355,25 @@ mod tests {
         let palette = atoms._NET_WM_WINDOW_TYPE_UTILITY;
         assert!(helper(&[toolkits_own, palette, normal], &atoms));
         assert!(!helper(&[toolkits_own], &atoms));
+    }
+
+    #[test]
+    fn the_desktops_own_window_is_known_by_the_same_word() {
+        let atoms = atoms();
+        let told = |kinds: &[Atom]| {
+            let said = Said {
+                kinds: kinds.to_vec(),
+                ..said(3)
+            };
+            let listed = seen(&said, &atoms, Some(1), SCREEN).unwrap();
+            (listed.desktop, listed.helper)
+        };
+        let desktop = atoms._NET_WM_WINDOW_TYPE_DESKTOP;
+        assert_eq!(told(&[desktop]), (true, true));
+        assert_eq!(told(&[99, desktop]), (true, true));
+        assert_eq!(told(&[]), (false, false));
+        let dock = atoms._NET_WM_WINDOW_TYPE_DOCK;
+        assert_eq!(told(&[dock, desktop]), (false, true));
     }
 
     #[test]

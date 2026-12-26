@@ -2,7 +2,7 @@ import { spawn } from "./program-launch.mjs";
 import { attachManagedSession, formatSessionAttachError } from "./session-attach.mjs";
 import { collectFilteredSessionQuery } from "./session-census.mjs";
 import { collectAllBackendsSessionQuery } from "./session-query-all-backends.mjs";
-import { withChatRuntimes } from "./session-query-collector.mjs";
+import { withChatRuntimes, withRestingAgents } from "./session-query-collector.mjs";
 import {
   applySessionReport,
   applyTuiKey,
@@ -69,7 +69,7 @@ const isManaged = (session) => session.runtime.sessionClass === "managed";
 /** The census behind the list: managed sessions, the only ones `dure attach`
  * can open. Across backends it is the `dure ls --all-backends` listing. Like
  * `dure ls`, a Hmux listing of this machine reads the Chat runtimes its rows
- * run from `localBackend`, this machine's backend as its catalog records it. */
+ * run, and which Agents rest, from `localBackend`, this machine's backend as its catalog records it. */
 export function collectManagedAgents({
   allBackends = false,
   backend,
@@ -81,8 +81,11 @@ export function collectManagedAgents({
   requestBackend,
   resolveBackend,
 }) {
-  const collectManaged = withChatRuntimes(
-    (query) => collectFilteredSessionQuery(query, isManaged),
+  const collectManaged = withRestingAgents(
+    withChatRuntimes(
+      (query) => collectFilteredSessionQuery(query, isManaged),
+      { localBackend },
+    ),
     { localBackend },
   );
   return (signal) => {

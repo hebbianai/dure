@@ -50,6 +50,9 @@ pub(super) async fn dispatch(
             )
             .map_err(|_| "runtime_idle_inspect_response_invalid".into())
         }
+        agent_runtime_resting::OPERATION => {
+            Ok(boxed_operation(|| agent_runtime_resting::list(state, &request.body)).await?)
+        }
         "agent_runtime.idle.configure" => {
             let body = serde_json::from_value(request.body.clone())
                 .map_err(|_| "runtime_idle_configure_request_invalid".to_string())?;
