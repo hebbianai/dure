@@ -472,7 +472,7 @@ describe("automatic managed reboot recovery service", () => {
 			]) {
 				await vi.advanceTimersByTimeAsync(6_000);
 				expect(started).toEqual(expected);
-				finish.at(-1)?.();
+				finish[finish.length - 1]();
 			}
 		} finally {
 			await vi.advanceTimersByTimeAsync(0);
