@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { ActivityRail } from "@/components/sidebar/ActivityRail";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { installAppIconBadge } from "@/lib/agents/appIconBadge";
+import { readWorkUnread } from "@/lib/agents/waitingCount";
 import { t } from "@/lib/i18n";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import {
@@ -14,6 +15,7 @@ import {
 	rememberServer,
 	useDirectMemory,
 } from "@/lib/team/direct/directMemory";
+import { conversationKey } from "@/lib/team/teamModel";
 import { useTeamUnread } from "@/lib/team/teamUnreadStore";
 import {
 	followWorkListedRows,
@@ -239,16 +241,41 @@ describe("Work unread messages outside Work", () => {
 		counts(3);
 	});
 
-	it("counts a hidden conversation's unread words the same, here and on a server", async () => {
-		useTeamUnread.setState({ agents: 1, unreadFrom: ["local-agent"] });
-		const { counts } = await spaces(2);
+	it("leaves out a hidden conversation's unread words here and on a server until restored or updated", async () => {
+		useTeamUnread.setState({
+			agents: 1, unreadFrom: ["local-agent"],
+			personal: new Map([[conversationKey("here", "dm"), { unread: 1, agentId: "local-agent" }]]),
+		});
+		const { counts, report } = await spaces(2);
 		counts(3);
 		act(() => {
 			for (const row of readWorkConversationList().rows)
 				useWorkListChoices.setState((choices) => changeRow(choices, row, { operation: "hide" }));
 		});
 		expect(Object.keys(useWorkListChoices.getState().hidden)).toHaveLength(2);
+		counts(0);
+		expect(readWorkUnread().unreadFrom).toEqual([]);
+		expect(readWorkListedRows().waiting).toBe(0);
+		await report(3);
+		expect(readWorkListedRows().waiting).toBe(1);
+		expect(readWorkUnread().unreadFrom).toEqual(["lead"]);
 		counts(3);
+		const local = readWorkConversationList().rows.find((row) => row.direct?.source.profile === "local")!;
+		act(() => useWorkListChoices.setState((choices) => changeRow(choices, local, { operation: "restore" })));
+		counts(4);
+		expect(readWorkListedRows().waiting).toBe(2);
+	});
+
+	it("counts an approval once while the hide choice is still saved", async () => {
+		const { counts } = await spaces(1);
+		const lead = readWorkConversationList().rows.find((row) => row.agent?.id === "lead")!;
+		act(() => useWorkListChoices.setState((choices) => changeRow(choices, lead, { operation: "hide" })));
+		counts(0);
+		act(() => useAgentAttention.setState({ displayStates: { lead: "blocked" } }));
+		expect(readWorkUnread().unreadFrom).toEqual(["lead"]);
+		counts(1);
+		act(() => useAgentAttention.setState({ displayStates: {} }));
+		counts(0);
 	});
 
 	it("works without a menu bar item and applies only the other window's matching read mark", async () => {

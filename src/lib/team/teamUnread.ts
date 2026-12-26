@@ -10,7 +10,7 @@
 // chosen there.
 import { alertsByChoice } from "@/lib/team/chatAlerts";
 import type { TeamClientState } from "@/lib/team/client/teamClientStore";
-import type { TeamListedConversation } from "@/lib/team/teamModel";
+import { conversationKey, type ConversationKey, type TeamListedConversation } from "@/lib/team/teamModel";
 
 type Counted = Pick<
 	TeamListedConversation,
@@ -37,6 +37,9 @@ export interface TeamUnread {
 	/** Agent ids for the needs-person count. The team store names local
 	 * agents only. Work matches senders to app agents by backend first. */
 	unreadFrom: readonly string[];
+	/** The local contributions before Work applies row visibility. The same
+	 * total can move between two conversations when their read marks change. */
+	personal?: ReadonlyMap<ConversationKey, { unread: number; agentId?: string }>;
 }
 
 /** What every joined workspace holds for the person, each message counted
@@ -45,6 +48,7 @@ export function teamUnreadCount(state: TeamClientState, nowMs: number): TeamUnre
 	let channels = 0;
 	let agents = 0;
 	const unreadFrom = new Set<string>();
+	const personal = new Map<ConversationKey, { unread: number; agentId?: string }>();
 	for (const { workspace, listed: conversations, people } of state.workspaces.values()) {
 		for (const listed of conversations.values()) {
 			const unread = unreadForPerson(listed, nowMs);
@@ -54,17 +58,27 @@ export function teamUnreadCount(state: TeamClientState, nowMs: number): TeamUnre
 			}
 			agents += unread;
 			if (unread === 0) continue;
+			let agentId: string | undefined;
 			for (const party of listed.conversation.parties ?? []) {
 				const principal = people.get(party);
-				if (principal?.kind === "agent" && principal.agentId !== undefined) unreadFrom.add(principal.agentId);
+				if (principal?.kind === "agent" && principal.agentId !== undefined) {
+					agentId = principal.agentId;
+					unreadFrom.add(agentId);
+				}
 			}
+			personal.set(conversationKey(workspace.id, listed.conversation.id), { unread, agentId });
 		}
 	}
-	return { channels, agents, unreadFrom: [...unreadFrom].sort() };
+	return { channels, agents, unreadFrom: [...unreadFrom].sort(), ...(personal.size && { personal }) };
 }
 
 /** Whether two counts say the same, for whoever keeps the older object. */
 export function sameTeamUnread(one: TeamUnread, other: TeamUnread): boolean {
+	if (one.personal?.size !== other.personal?.size) return false;
+	for (const [key, entry] of one.personal ?? []) {
+		const next = other.personal?.get(key);
+		if (entry.unread !== next?.unread || entry.agentId !== next.agentId) return false;
+	}
 	return (
 		one.channels === other.channels &&
 		one.agents === other.agents &&

@@ -7,7 +7,7 @@ import {
 	teamUnreadCount,
 	unreadForPerson,
 } from "@/lib/team/teamUnread";
-import type { TeamListedConversation } from "@/lib/team/teamModel";
+import { conversationKey, type TeamListedConversation } from "@/lib/team/teamModel";
 
 type Listed = Omit<TeamListedConversation, "granted" | "key">;
 
@@ -120,7 +120,10 @@ describe("teamUnreadCount", () => {
 			]),
 			read: true,
 		};
-		expect(teamUnreadCount(state, 0)).toEqual({ channels: 3, agents: 3, unreadFrom: [] });
+		expect(teamUnreadCount(state, 0)).toEqual({
+			channels: 3, agents: 3, unreadFrom: [],
+			personal: new Map([[conversationKey("mine", "dm"), { unread: 3 }]]),
+		});
 	});
 
 	it("names the agents whose words wait unread, and counts one that also waits for the person once (#2970)", () => {
@@ -143,7 +146,10 @@ describe("teamUnreadCount", () => {
 			);
 		};
 		const counted = teamUnreadCount({ workspaces: new Map([["mine", read(1)]]), read: true }, 0);
-		expect(counted).toEqual({ channels: 0, agents: 1, unreadFrom: ["agent-ray"] });
+		expect(counted).toEqual({
+			channels: 0, agents: 1, unreadFrom: ["agent-ray"],
+			personal: new Map([[conversationKey("mine", "dm"), { unread: 1, agentId: "agent-ray" }]]),
+		});
 		expect(needYouOnly(["agent-ray", "agent-theo"], counted)).toBe(1);
 		const none = teamUnreadCount({ workspaces: new Map([["mine", read(0)]]), read: true }, 0);
 		expect(none.unreadFrom).toEqual([]);

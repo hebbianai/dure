@@ -17,10 +17,14 @@ import { pluginSidebarContainerKey } from "@/lib/plugins/pluginSidebarSelection"
 import { normalizeRailViewMarks } from "@/lib/sidebar/railViews";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import type { DirectConversation } from "@/lib/team/direct/directConversations";
+import { conversationKey } from "@/lib/team/teamModel";
 import { useTeamUnread } from "@/lib/team/teamUnreadStore";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import { t } from "@/lib/i18n";
 import { useFailedStarts } from "@/lib/work/failedStartStore";
+import { useWorkListChoices } from "@/lib/work/workListStore";
+import { readWorkConversationList } from "@/lib/work/workRows";
+import { changeRow, noChoices } from "@/lib/work/workSections";
 import { useStore } from "@/store";
 import {
 	agentFixture,
@@ -338,6 +342,36 @@ describe("ActivityRail", () => {
 		} finally {
 			teamSpace.shown = false;
 			useTeamUnread.setState({ channels: 0, agents: 0, unreadFrom: [] });
+		}
+	});
+
+	it("leaves hidden local words off Channels in a window without Work", () => {
+		windows.isMainWindow.mockReturnValue(false);
+		teamSpace.shown = true;
+		try {
+			direct.rows = [{
+				conversation: "dm", kind: "dm", with: [{ principal: "p", kind: "agent", agentId: "worker" }],
+				newest: { seq: 2, atMs: 1, author: "p", text: "Done", files: 0 },
+				unread: 2, lastReadSeq: 0, key: "local dm", source: { profile: "local" }, notSent: false,
+			}];
+			useTeamUnread.setState({
+				channels: 1, agents: 2, unreadFrom: ["worker"],
+				personal: new Map([[conversationKey("local", "dm"), { unread: 2, agentId: "worker" }]]),
+			});
+			const row = readWorkConversationList().rows.find((row) => row.direct)!;
+			render(<ActivityRail onOpenSettings={vi.fn()} />);
+			const channels = screen.getByRole("button", { name: new RegExp(`^${t("team.title")}`) });
+			expect(channels.textContent).toBe("3");
+			act(() => useWorkListChoices.setState(changeRow(noChoices, row, { operation: "hide" })));
+			expect(channels.textContent).toBe("1");
+			act(() => useWorkListChoices.setState(noChoices));
+			expect(channels.textContent).toBe("3");
+		} finally {
+			cleanup();
+			teamSpace.shown = false;
+			direct.rows = [];
+			useWorkListChoices.setState(noChoices);
+			useTeamUnread.setState(useTeamUnread.getInitialState(), true);
 		}
 	});
 
