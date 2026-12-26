@@ -95,6 +95,52 @@ describe("finishedAgents", () => {
 		expect(isFinishedWorkRow(withdrawn, noChoices, {}, new Set())).toBe(true);
 	});
 
+	describe("a conversation whose agent was removed (#3622)", () => {
+		/** The app lists no agent for it; `here` is what its backend says. */
+		function unlisted(id: string, here: boolean | undefined, options: Parameters<typeof makeRow>[1] = {}) {
+			const { agent: _agent, ...row } = makeRow(id, { withDirect: true, ...options });
+			const [party] = row.direct!.with;
+			return { ...row, direct: { ...row.direct!, with: [{ ...party, ...(here === undefined ? {} : { here }) }] } };
+		}
+
+		it("folds, and has nothing left to clean up", () => {
+			const removed = unlisted("removed", false);
+			expect(isFinishedWorkRow(removed, noChoices, {}, new Set())).toBe(true);
+			expect(removableFinishedAgentIds([removed])).toEqual([]);
+		});
+
+		it("stays where it is when its backend doesn't say the agent is gone", () => {
+			for (const here of [true, undefined]) {
+				expect(isFinishedWorkRow(unlisted("unlisted", here), noChoices, {}, new Set())).toBe(false);
+			}
+			const { direct: _direct, ...startWaits } = unlisted("never-started", false);
+			expect(isFinishedWorkRow(startWaits, noChoices, {}, new Set())).toBe(false);
+		});
+
+		it("stays while the person has the last word, which its agent's start may still carry", () => {
+			const lastWord = unlisted("last-word", false, { newestAuthor: "person-me" });
+			expect(isFinishedWorkRow(lastWord, noChoices, {}, new Set())).toBe(false);
+			const withdrawn = { ...lastWord, direct: { ...lastWord.direct, messagesWithdrawn: true as const } };
+			expect(isFinishedWorkRow(withdrawn, noChoices, {}, new Set())).toBe(true);
+		});
+
+		it("stays while something in it is for the person, or they gave it a place", () => {
+			const removed = unlisted("removed", false);
+			for (const row of [
+				unlisted("unread", false, { unread: 1 }),
+				unlisted("asks", false, { asking: 1 }),
+				unlisted("not-sent", false, { notSent: true }),
+				{ ...removed, startWaits: true },
+			]) {
+				expect(isFinishedWorkRow(row, noChoices, {}, new Set()), row.key).toBe(false);
+			}
+			for (const change of [{ operation: "move", section: "Release" }, { operation: "unread" }] as const) {
+				expect(isFinishedWorkRow(removed, changeRow(noChoices, removed, change), {}, new Set())).toBe(false);
+			}
+			expect(isFinishedWorkRow(removed, noChoices, {}, new Set([removed.key]))).toBe(false);
+		});
+	});
+
 	it("never classifies pinned, urgent, unread, sectioned, waiting-on-person, or active-lead agents as finished", () => {
 		const pinned = makeRow("pinned", { pinned: 0 });
 		const waits = makeRow("waits", { waits: true });
