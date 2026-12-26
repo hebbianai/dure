@@ -59,7 +59,6 @@ run cargo fmt --manifest-path hmux/Cargo.toml --all --check
 # `pnpm hmux:clippy`.
 run cargo clippy --locked --manifest-path hmux/Cargo.toml -p hmux-host -- -D warnings
 run cargo clippy --locked --manifest-path hmux/Cargo.toml --workspace --all-targets -- -D warnings
-run cargo clippy --locked --manifest-path hmux/Cargo.toml -p hmux-runtime --all-targets -- -D warnings
 
 windows=x86_64-pc-windows-msvc
 if [ -d "$(rustc --print target-libdir --target "$windows")" ]; then

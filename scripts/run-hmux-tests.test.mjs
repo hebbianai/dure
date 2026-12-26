@@ -671,7 +671,7 @@ describe("Hmux test guardian", () => {
       "node scripts/run-hmux-tests.mjs -- cargo test --locked --manifest-path hmux/Cargo.toml -p hmux-runtime -p hmux-host -p hmux-cli -p terminal-core-ghostty --bin hmux-runtime --bin hmux --test runtime_broker_fd --test build_info -- process_session:: runtime_diagnostics::file_tests:: managed_abandonment:: runtime_status:: key_removal::connection:: concurrent_managed_hosts_do_not_retain_foreign_broker_pipes && node scripts/run-hmux-tests.mjs -- cargo test --locked --manifest-path hmux/Cargo.toml -p hmux-local-platform --lib && node scripts/run-hmux-tests.mjs -- cargo test --locked --manifest-path hmux/Cargo.toml -p hmux-client --lib -- legacy_terminate held_process host_socket_owner shell_bridge session_files && node scripts/qa/hmux-test-guardian-fault-matrix.mjs",
     );
     expect(scripts["hmux:clippy"]).toBe(
-      "cargo clippy --locked --manifest-path hmux/Cargo.toml -p hmux-host -- -D warnings && cargo clippy --locked --manifest-path hmux/Cargo.toml --workspace --all-targets -- -D warnings && node scripts/run-hmux-tests.mjs -- cargo clippy --locked --manifest-path hmux/Cargo.toml -p hmux-runtime --all-targets -- -D warnings",
+      "cargo clippy --locked --manifest-path hmux/Cargo.toml -p hmux-host -- -D warnings && cargo clippy --locked --manifest-path hmux/Cargo.toml --workspace --all-targets -- -D warnings",
     );
   });
 
