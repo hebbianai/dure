@@ -2,7 +2,7 @@ export const platform: Record<string, string> = {
 	"platform.updater.versionReady": "O Dure {version} está pronto.",
 	"platform.externalOpen.failed": "Não foi possível abrir o link: {error}",
 	"platform.updater.updateAvailable": "Atualização disponível",
-	"platform.updater.restartImpact": "Reinicie quando for melhor para você. Os rascunhos do editor são preservados; as mensagens não enviadas, não. Rascunhos em conflito impedem a reinicialização.",
+	"platform.updater.restartImpact": "Reinicie quando for melhor para você. Os rascunhos do editor são preservados; as mensagens não enviadas são perdidas.",
 	"platform.updater.draftConflict": "Há rascunhos diferentes do mesmo arquivo em várias janelas. Resolva-os antes de reiniciar.",
 	"platform.updater.documentsChanged": "Os documentos abertos mudaram durante a preparação. Tente novamente.",
 	"platform.updater.windowUnresponsive": "Uma janela do Dure não respondeu. Verifique suas janelas e tente novamente.",

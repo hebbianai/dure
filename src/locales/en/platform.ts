@@ -2,7 +2,7 @@ export const platformEnglishTranslations: Record<string, string> = {
 	"platform.updater.versionReady": "Dure {version} is ready.",
 	"platform.externalOpen.failed": "Could not open the link: {error}",
 	"platform.updater.updateAvailable": "Update available",
-	"platform.updater.restartImpact": "Restart when it suits you. Open editor drafts are kept; messages you have not sent are not. Conflicting drafts stop the restart.",
+	"platform.updater.restartImpact": "Restart when it suits you. Editor drafts are kept; messages you have not sent are lost.",
 	"platform.updater.draftConflict": "The same file has different drafts in multiple windows. Resolve them before restarting.",
 	"platform.updater.documentsChanged": "Open documents changed while preparing. Try again.",
 	"platform.updater.windowUnresponsive": "A Dure window did not respond. Check your windows and try again.",

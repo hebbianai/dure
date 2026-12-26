@@ -2,7 +2,7 @@ export const platform: Record<string, string> = {
 	"platform.updater.versionReady": "Dure {version} を利用できます。",
 	"platform.externalOpen.failed": "リンクを開けませんでした: {error}",
 	"platform.updater.updateAvailable": "アップデートがあります",
-	"platform.updater.restartImpact": "都合のよいときに再起動してください。エディターの下書きは保持されますが、未送信のメッセージは保持されません。下書きが競合している場合は再起動しません。",
+	"platform.updater.restartImpact": "都合のよいときに再起動してください。エディターの下書きは保持されますが、未送信のメッセージは失われます。",
 	"platform.updater.draftConflict": "複数のウィンドウに同じファイルの異なる下書きがあります。競合を解決してから再起動してください。",
 	"platform.updater.documentsChanged": "準備中に開いている文書が変更されました。もう一度お試しください。",
 	"platform.updater.windowUnresponsive": "Dure のウィンドウが応答しませんでした。各ウィンドウを確認して再試行してください。",

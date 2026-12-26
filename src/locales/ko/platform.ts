@@ -2,7 +2,7 @@ export const platform: Record<string, string> = {
 	"platform.updater.versionReady": "Dure {version}을 사용할 수 있습니다.",
 	"platform.externalOpen.failed": "링크를 열지 못했습니다: {error}",
 	"platform.updater.updateAvailable": "업데이트 가능",
-	"platform.updater.restartImpact": "원할 때 다시 시작하세요. 열린 편집기의 초안은 보존되지만 보내지 않은 메시지는 보존되지 않습니다. 초안이 충돌하면 다시 시작하지 않습니다.",
+	"platform.updater.restartImpact": "원할 때 다시 시작하세요. 편집기의 초안은 보존되지만 보내지 않은 메시지는 사라집니다.",
 	"platform.updater.draftConflict": "여러 창에서 같은 파일을 다르게 편집했습니다. 초안 충돌을 해결한 뒤 재시작하세요.",
 	"platform.updater.documentsChanged": "준비 중 열린 문서가 변경되었습니다. 다시 시도하세요.",
 	"platform.updater.windowUnresponsive": "Dure 창이 응답하지 않았습니다. 열린 창을 확인한 뒤 다시 시도하세요.",

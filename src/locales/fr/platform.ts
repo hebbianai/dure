@@ -2,7 +2,7 @@ export const platform: Record<string, string> = {
 	"platform.updater.versionReady": "Dure {version} est prêt.",
 	"platform.externalOpen.failed": "Impossible d'ouvrir le lien : {error}",
 	"platform.updater.updateAvailable": "Mise à jour disponible",
-	"platform.updater.restartImpact": "Redémarrez quand cela vous convient. Les brouillons de l’éditeur sont conservés, pas les messages non envoyés. Un conflit entre brouillons empêche le redémarrage.",
+	"platform.updater.restartImpact": "Redémarrez quand cela vous convient. Les brouillons de l’éditeur sont conservés ; les messages non envoyés sont perdus.",
 	"platform.updater.draftConflict": "Plusieurs fenêtres ont des brouillons différents du même fichier. Résolvez le conflit avant de redémarrer.",
 	"platform.updater.documentsChanged": "Les documents ouverts ont changé pendant la préparation. Réessayez.",
 	"platform.updater.windowUnresponsive": "Une fenêtre Dure n’a pas répondu. Vérifiez vos fenêtres et réessayez.",

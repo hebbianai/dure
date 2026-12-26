@@ -2,7 +2,7 @@ export const platform: Record<string, string> = {
 	"platform.updater.versionReady": "Dure {version} 已就绪。",
 	"platform.externalOpen.failed": "无法打开链接：{error}",
 	"platform.updater.updateAvailable": "有可用更新",
-	"platform.updater.restartImpact": "请在方便时重启。编辑器草稿会保留，未发送的消息不会保留。草稿冲突时不会重启。",
+	"platform.updater.restartImpact": "请在方便时重启。编辑器草稿会保留，未发送的消息会丢失。",
 	"platform.updater.draftConflict": "多个窗口中存在同一文件的不同草稿。请先解决冲突再重启。",
 	"platform.updater.documentsChanged": "准备期间打开的文档发生了变化。请重试。",
 	"platform.updater.windowUnresponsive": "某个 Dure 窗口未响应。请检查窗口后重试。",
