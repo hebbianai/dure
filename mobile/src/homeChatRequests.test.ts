@@ -108,7 +108,7 @@ const flush = async () => {
 };
 
 describe("createHomeChatRequests", () => {
-	it("reads timelines with limit 1 only for waiting chat-owned agents and forgets them once they move on", async () => {
+	it("reads timelines only for chat-owned agents that wait or are in error and forgets them once they move on", async () => {
 		const read = vi.fn(async () => timeline([permission]));
 		const changed = vi.fn();
 		const requests = requestsWith({
@@ -133,21 +133,24 @@ describe("createHomeChatRequests", () => {
 		expect(read.mock.calls).toEqual([
 			["qa-hub", { boxId: "this-laptop", agentId: "chat-approval" }, undefined, 1],
 			["qa-hub", { boxId: "this-laptop", agentId: "chat-question" }, undefined, 1],
+			["qa-hub", { boxId: "this-laptop", agentId: "chat-error" }, undefined, AGENT_CHAT_PAGE],
 		]);
-		expect(changed).toHaveBeenCalledTimes(2);
+		expect(changed).toHaveBeenCalledTimes(3);
 		expect(Object.keys(requests.pending())).toHaveLength(2);
+		// This one's timeline holds no failed turn.
+		expect(Object.values(requests.failures())).toEqual([null]);
 
 		// Unchanged catalog snapshot does not re-read.
 		requests.observe(cardsFor(sessions));
 		await flush();
-		expect(read).toHaveBeenCalledTimes(2);
+		expect(read).toHaveBeenCalledTimes(3);
 
 		// Activity moving triggers a fresh read.
 		requests.observe(
 			cardsFor([session("chat-approval", "blocked", { presentation: { activityAt: now + 1000 } })]),
 		);
 		await flush();
-		expect(read).toHaveBeenCalledTimes(3);
+		expect(read).toHaveBeenCalledTimes(4);
 		expect(Object.keys(requests.pending())).toHaveLength(1);
 
 		// Leaving Needs you forgets the entry so a future wait reads fresh.
