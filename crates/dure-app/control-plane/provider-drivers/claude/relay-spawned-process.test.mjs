@@ -886,6 +886,45 @@ test(
 );
 
 test(
+	"native relay reports its child's exit while a process the child started keeps its output open",
+	{ skip: !relayBinary, timeout: 10_000 },
+	async () => {
+		for (const mode of ["leave-stdout", "leave-stderr"]) {
+			await withNativeRelay(async ({ endpoint, launchCapability, root }) => {
+				const stateDirectory = path.join(root, "child-state");
+				fs.mkdirSync(stateDirectory, { mode: 0o700 });
+				const { child } = nativeSpawn(endpoint, launchCapability, stateDirectory, {
+					mode,
+					exitCode: 23,
+				});
+				const output = [];
+				child.stdout.on("data", (chunk) => output.push(chunk));
+				const exited = once(child, "exit");
+				const markerPath = path.join(stateDirectory, "leftover.json");
+				await waitForPath(markerPath, "leftover_marker");
+				const leftover = JSON.parse(fs.readFileSync(markerPath, "utf8")).pid;
+				// An exit held back comes only once this ended the leftover.
+				let heldBack = false;
+				const guard = setTimeout(() => {
+					heldBack = true;
+					process.kill(leftover, "SIGKILL");
+				}, 4_000);
+				try {
+					assert.deepEqual(await exited, [23, null], mode);
+					assert.equal(heldBack, false, mode);
+					assert.equal(Buffer.concat(output).toString("utf8"), "last words", mode);
+					// Throws if the relay ended it.
+					process.kill(leftover, 0);
+				} finally {
+					clearTimeout(guard);
+					if (!heldBack) process.kill(leftover, "SIGKILL");
+				}
+			}, 23);
+		}
+	},
+);
+
+test(
 	"native relay exits with the host failure status when its host ends the child on a failure",
 	{ skip: !relayBinary, timeout: 10_000 },
 	async () => {

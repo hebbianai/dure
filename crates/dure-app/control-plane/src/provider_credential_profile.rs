@@ -2642,6 +2642,29 @@ where
         .map(|folder| folder.canonical_path)
     }
 
+    /// `profile` with the generation its account is registered with now, where
+    /// it names none: an adopted session knows only its account, not the
+    /// generation its process started on. For what starts next, never as the
+    /// running process's own.
+    pub(crate) async fn with_generation(
+        &self,
+        provider_id: &ProviderIdV1,
+        profile: &AgentExecutionProfileV1,
+    ) -> Result<AgentExecutionProfileV1, ProviderCredentialProfileErrorV1> {
+        let AgentExecutionProfileV1::CredentialReference {
+            reference_id,
+            credential_generation: None,
+        } = profile
+        else {
+            return Ok(profile.clone());
+        };
+        let registered = self.registered_reference(provider_id, reference_id).await?;
+        Ok(AgentExecutionProfileV1::CredentialReference {
+            reference_id: reference_id.clone(),
+            credential_generation: Some(registered.profile().credential_generation.clone()),
+        })
+    }
+
     /// Read one public execution-profile reference without accepting private
     /// legacy directory aliases from an external request.
     pub(crate) async fn registered_reference(
