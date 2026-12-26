@@ -110,6 +110,33 @@ it("shows a long page by its host and path, and copies and opens all of it", () 
 	expect(mocks.openUrl).toHaveBeenCalledExactlyOnceWith(url);
 });
 
+it("sends nothing to the form it was opened from", () => {
+	const submit = vi.fn();
+	render(
+		<form onSubmit={submit}>
+			<BackendSignInDialog
+				target={{ profileId: "build-box", server, provider: "codex", accounts: [] }}
+				onClose={vi.fn()}
+			/>
+		</form>,
+	);
+	fireEvent.click(button(t("common.login")));
+	act(() => say({ kind: "waiting", url: PAGE, asksForCode: true }));
+	fireEvent.change(screen.getByLabelText(t("agents.signIn.pasteCode")), {
+		target: { value: "ABCD-12345" },
+	});
+	fireEvent.click(button(t("agents.signIn.sendCode")));
+	expect(answer).toHaveBeenCalledExactlyOnceWith("ABCD-12345");
+	expect(submit).not.toHaveBeenCalled();
+});
+
+it("cancels the sign-in when its window closes", () => {
+	open(again);
+	expect(cancel).not.toHaveBeenCalled();
+	window.dispatchEvent(new Event("pagehide"));
+	expect(cancel).toHaveBeenCalledOnce();
+});
+
 it("needs no name for a new account", () => {
 	open();
 	fireEvent.click(button(t("common.login")));
