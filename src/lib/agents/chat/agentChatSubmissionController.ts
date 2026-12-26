@@ -104,7 +104,7 @@ export class AgentChatSubmissionController {
 	private listedInputs: AgentChatSubmission[] = [];
 	/** A read ended while an input was being sent, so it confirmed none. The
 	 * backend may have taken that input with only its answer lost, and no
-	 * later event has to say so: the send asks once more when it fails. */
+	 * later event has to say so: a failed send asks once more for its own. */
 	confirmationOwed = false;
 	private readonly pendingInputs = new Map<
 		string,
@@ -223,6 +223,7 @@ export class AgentChatSubmissionController {
 			inputRefusedFor: undefined,
 		});
 		const retention: AgentChatRetention = {};
+		let confirm = false;
 		try {
 			await this.deliver(first(parseAgentChatInput(input)), retention);
 		} catch (error) {
@@ -241,12 +242,14 @@ export class AgentChatSubmissionController {
 			else if (refused && restore && restore(input, error) !== false) {
 				this.returnedRefused = agentChatSubmissionKey(turn);
 				await this.release(turn);
-			} else if (this.pendingInputs.has(agentChatSubmissionKey(turn)))
+			} else if (this.pendingInputs.has(agentChatSubmissionKey(turn))) {
+				confirm = this.confirmationOwed;
 				this.update({ actionError: agentChatErrorMessage(error) });
+			}
 			throw error;
 		} finally {
 			this.update({ sending: false, retryTurnAvailable: !!this.retryableTurn });
-			if (this.confirmationOwed) void this.refresh();
+			if (confirm) void this.refresh();
 		}
 		void this.refresh();
 	}
@@ -570,7 +573,6 @@ export class AgentChatSubmissionController {
 			throw error;
 		} finally {
 			this.update({ sending: false, retryTurnAvailable: !!this.retryableTurn });
-			if (this.confirmationOwed) void this.refresh();
 		}
 		void this.refresh();
 	}
