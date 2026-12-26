@@ -264,7 +264,7 @@ mod tests {
     }
 
     #[test]
-    fn the_command_carries_no_content_and_the_waiting_file_is_the_accounts_alone() {
+    fn the_file_arrives_on_the_input_and_waits_beside_the_old_one() {
         for kept in [Some(0o644), None] {
             let root = tempfile::tempdir().unwrap();
             let path = root.path().join("a");
