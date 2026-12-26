@@ -49,23 +49,12 @@ export function keptByPlace(agent: Pick<Agent, "id" | "projectId">): boolean {
 	return agent.projectId === agent.id;
 }
 
-/** Typed SSH Host registrations required by one Agent runtime. A Chat agent
- * kept by its place has no binding and no project to name the Host: it is the
- * one its backend profile is of. */
+/** Typed SSH Host registrations required by one Agent runtime. */
 export function agentHostReferenceIds(agent: Agent): ReadonlySet<string> {
 	const binding = agent.runtimeBinding;
-	if (binding)
-		return new Set(
-			binding.source === "ssh" && binding.hostId.length > 0
-				? [binding.hostId]
-				: [],
-		);
-	const profile = agent.interactionProfile;
 	return new Set(
-		keptByPlace(agent) &&
-			profile?.kind === "structured_protocol" &&
-			profile.backendProfileId !== "local"
-			? [profile.backendProfileId]
+		binding?.source === "ssh" && binding.hostId.length > 0
+			? [binding.hostId]
 			: [],
 	);
 }
