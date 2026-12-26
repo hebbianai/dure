@@ -89,6 +89,10 @@ pub fn serve(service: &str, socket: &Path) -> std::io::Result<bool> {
     };
     let device = match microphone::open(teller) {
         Ok((device, _)) => device,
+        Err(DictationError::MicrophoneMissing) => {
+            dure.tell(&Said::NoMicrophone)?;
+            return Ok(true);
+        }
         Err(DictationError::MicrophoneUnavailable(detail)) => {
             dure.tell(&Said::Failed(detail))?;
             return Ok(true);

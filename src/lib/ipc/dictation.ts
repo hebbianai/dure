@@ -15,9 +15,9 @@ export interface DictationStatusWire {
 	recording: number | null;
 	/** How loud the microphone is now, 0 to 1. */
 	level: number;
-	/** Whether that recording hears nothing more, its microphone gone or its
-	 * length the longest one may be. */
-	ended: boolean;
+	/** Why that recording hears nothing more: it is as long as one may be, or
+	 * its microphone is gone. */
+	ended: "full" | "gone" | null;
 }
 
 export interface DictationTranscriptWire {

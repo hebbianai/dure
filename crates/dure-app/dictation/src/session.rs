@@ -172,8 +172,8 @@ mod tests {
         fn level(&self) -> f32 {
             0.25
         }
-        fn ended(&self) -> bool {
-            false
+        fn ended(&self) -> Option<crate::Ended> {
+            None
         }
     }
 

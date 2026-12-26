@@ -52,10 +52,12 @@ fn unavailable(error: cpal::Error) -> DictationError {
     /// E_ACCESSDENIED, which cpal hands on in its words only.
     const WINDOWS_DENIED: &str = "(os error -2147024891)";
     let detail = error.to_string();
-    if error.kind() == cpal::ErrorKind::PermissionDenied || detail.contains(WINDOWS_DENIED) {
-        return DictationError::MicrophoneNotAllowed;
+    match error.kind() {
+        cpal::ErrorKind::PermissionDenied => DictationError::MicrophoneNotAllowed,
+        _ if detail.contains(WINDOWS_DENIED) => DictationError::MicrophoneNotAllowed,
+        cpal::ErrorKind::DeviceNotAvailable => DictationError::MicrophoneMissing,
+        _ => DictationError::MicrophoneUnavailable(detail),
     }
-    DictationError::MicrophoneUnavailable(detail)
 }
 
 /// Opens the default input device for the listener `listener` makes for its
@@ -65,7 +67,7 @@ pub fn open<L: Listener>(
 ) -> Result<(cpal::Stream, Arc<L>), DictationError> {
     let device = cpal::default_host()
         .default_input_device()
-        .ok_or_else(|| DictationError::MicrophoneUnavailable("no input device".into()))?;
+        .ok_or(DictationError::MicrophoneMissing)?;
     let supported = device.default_input_config().map_err(unavailable)?;
     let listener = listener(Format {
         channels: supported.channels(),

@@ -57,6 +57,8 @@ pub enum Said {
     Opened(Format),
     /// The person has not allowed the microphone.
     NotAllowed,
+    /// The system has no microphone.
+    NoMicrophone,
     /// The device could not be opened, or stopped.
     Failed(String),
     Sound(Vec<f32>),
@@ -128,6 +130,7 @@ impl Said {
                 bytes
             }
             Self::NotAllowed => vec![1],
+            Self::NoMicrophone => vec![4],
             Self::Failed(detail) => [&[2u8], detail.as_bytes()].concat(),
             Self::Sound(samples) => std::iter::once(3u8)
                 .chain(samples.iter().flat_map(|sample| sample.to_le_bytes()))
@@ -145,6 +148,7 @@ impl Said {
                 (format.sample_rate != 0 && format.channels != 0).then_some(Self::Opened(format))
             }
             [1] => Some(Self::NotAllowed),
+            [4] => Some(Self::NoMicrophone),
             [2, detail @ ..] => Some(Self::Failed(String::from_utf8_lossy(detail).into_owned())),
             [3, sound @ ..] if sound.len() % 4 == 0 => Some(Self::Sound(
                 sound
@@ -184,6 +188,7 @@ mod tests {
             Said::Sound(vec![0.5, -0.25]),
             Said::NotAllowed,
             Said::Failed("gone".into()),
+            Said::NoMicrophone,
         ];
         let wire = wire(&said);
         let mut hearer = Hearer::new(wire.as_slice(), &KEY);

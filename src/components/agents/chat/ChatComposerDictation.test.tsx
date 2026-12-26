@@ -22,7 +22,7 @@ function fakeProvider(initial: Partial<DictationStatus> = {}) {
 			downloadFailure: null,
 			recording: null,
 			level: 0,
-			ended: false,
+			ended: null,
 			...initial,
 		} as DictationStatus,
 		said: "안녕하세요 hello",
@@ -39,7 +39,7 @@ function fakeProvider(initial: Partial<DictationStatus> = {}) {
 		start: async (turn) => {
 			calls.push("start");
 			if (state.refuse) throw state.refuse;
-			state.status = { ...state.status, recording: turn, level: 0.6 };
+			state.status = { ...state.status, recording: turn, level: 0.6, ended: null };
 		},
 		cancel: async (turn) => {
 			calls.push("cancel");
@@ -310,11 +310,22 @@ describe("composer dictation", () => {
 		const { provider, state, calls } = fakeProvider();
 		render(<Composer provider={provider} />);
 		await press();
-		state.status = { ...state.status, ended: true };
+		state.status = { ...state.status, ended: "gone" };
 		await wait(150);
 		expect(calls).toEqual(["start", "finish"]);
 		expect(screen.getByTestId("draft").textContent).toBe("fix this 안녕하세요 hello");
-		expect(toasts.map((toast) => toast.text)).toEqual([t("agents.chat.dictation.cut")]);
+		expect(toasts.map((toast) => [toast.severity, toast.text])).toEqual([
+			["error", t("agents.chat.dictation.microphoneStopped")],
+		]);
+
+		// The longest one may be is no failure.
+		await press();
+		state.status = { ...state.status, ended: "full" };
+		await wait(150);
+		expect(toasts.map((toast) => [toast.severity, toast.text])).toContainEqual([
+			"info",
+			t("agents.chat.dictation.full"),
+		]);
 	});
 
 	it("goes quiet when the app ended the recording itself", async () => {

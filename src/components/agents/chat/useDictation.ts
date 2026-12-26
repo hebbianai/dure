@@ -18,6 +18,8 @@ type DictationPhase = "idle" | "asking" | "downloading" | "opening" | "listening
 /** How often the meter reads the microphone, and the download its progress. */
 const LEVEL_POLL_MS = 120;
 const DOWNLOAD_POLL_MS = 500;
+/** Two sentences for somebody who was talking a moment ago. */
+const FULL_NOTICE_MS = 8_000;
 
 export interface Dictation {
 	available: boolean;
@@ -102,20 +104,21 @@ export function useDictation({
 	);
 
 	const finish = useCallback(
-		async (cut: boolean) => {
+		async (cut: DictationStatus["ended"]) => {
 			const said = turn.current;
 			turn.current = 0;
 			setPhase("reading");
 			const { text } = await provider.finish(said);
 			setPhase("idle");
 			if (!text.trim()) {
-				if (cut) failed("recording_failed");
+				if (cut === "gone") failed("recording_failed");
 				else showToast(t("agents.chat.dictation.heardNothing"));
 				return;
 			}
 			if (gone.current) offerCopy(text);
 			else setHeld((now) => withDictation(now, text));
-			if (cut) showErrorToast(t("agents.chat.dictation.cut"));
+			if (cut === "full") showToast(t("agents.chat.dictation.full"), FULL_NOTICE_MS);
+			else if (cut) showErrorToast(t("agents.chat.dictation.microphoneStopped"));
 		},
 		[provider, failed],
 	);
@@ -123,7 +126,7 @@ export function useDictation({
 	const toggle = useCallback(() => {
 		if (current.current === "opening") return release();
 		run(async () => {
-			if (current.current === "listening") return finish(false);
+			if (current.current === "listening") return finish(null);
 			if (current.current !== "idle") return;
 			const read = await provider.status();
 			setStatus(read);
@@ -174,8 +177,8 @@ export function useDictation({
 					turn.current = 0;
 					setPhase("idle");
 				} else if (next.ended) {
-					// The microphone stopped, or the recording is as long as one may be.
-					run(() => finish(true));
+					const why = next.ended;
+					run(() => finish(why));
 				}
 			} else if (next.model === "ready") {
 				setPhase("idle");

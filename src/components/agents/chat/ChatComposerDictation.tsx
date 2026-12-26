@@ -36,10 +36,10 @@ export function ChatComposerDictationButton({
 				event.currentTarget.form?.querySelector("textarea")?.focus();
 			}}
 			onClick={dictation.toggle}
-			className={cn("size-7 rounded-full", open && "text-destructive hover:text-destructive")}
+			className={cn("size-7 rounded-full", open && "text-foreground")}
 			style={
 				listening
-					? { boxShadow: `0 0 0 ${1 + Math.round(level * 5)}px color-mix(in oklab, var(--destructive) 28%, transparent)` }
+					? { boxShadow: `0 0 0 ${1 + Math.round(level * 5)}px color-mix(in oklab, var(--foreground) 24%, transparent)` }
 					: undefined
 			}
 		>

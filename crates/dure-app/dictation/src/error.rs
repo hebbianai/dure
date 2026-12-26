@@ -4,7 +4,9 @@ use std::fmt;
 /// the detail is for a log.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DictationError {
-    /// No microphone, or it did not open.
+    /// The system has no microphone to give.
+    MicrophoneMissing,
+    /// The microphone did not open.
     MicrophoneUnavailable(String),
     /// The person has not allowed the microphone in the system's settings.
     MicrophoneNotAllowed,
@@ -29,6 +31,7 @@ pub enum DictationError {
 impl DictationError {
     pub fn code(&self) -> &'static str {
         match self {
+            Self::MicrophoneMissing => "microphone_missing",
             // The system's report that no device opened, not a stop of ours.
             // Not a refusal: microphone_unavailable
             Self::MicrophoneUnavailable(_) => "microphone_unavailable",

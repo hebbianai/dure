@@ -1,8 +1,8 @@
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
-use crate::{Captured, DictationError, Meter};
+use crate::{Captured, DictationError, Ended, Meter};
 
 /// Nobody dictates this long in one breath; a recording left on stops
 /// growing here instead of taking the machine's memory.
@@ -30,7 +30,7 @@ pub(crate) struct Heard {
     format: Format,
     samples: Mutex<Vec<f32>>,
     level: AtomicU32,
-    ended: AtomicBool,
+    ended: OnceLock<Ended>,
     failure: Mutex<Option<String>>,
 }
 
@@ -40,7 +40,7 @@ impl Heard {
             format,
             samples: Mutex::new(Vec::new()),
             level: AtomicU32::new(0),
-            ended: AtomicBool::new(false),
+            ended: OnceLock::new(),
             failure: Mutex::new(None),
         }
     }
@@ -70,8 +70,8 @@ impl Meter for Heard {
         f32::from_bits(self.level.load(Ordering::Relaxed))
     }
 
-    fn ended(&self) -> bool {
-        self.ended.load(Ordering::Relaxed)
+    fn ended(&self) -> Option<Ended> {
+        self.ended.get().copied()
     }
 }
 
@@ -87,7 +87,7 @@ impl Listener for Heard {
         let room = most.saturating_sub(samples.len()).min(data.len());
         samples.extend_from_slice(&data[..room]);
         if samples.len() == most {
-            self.ended.store(true, Ordering::Relaxed);
+            let _ = self.ended.set(Ended::Full);
         }
         let power: f32 = data.iter().map(|sample| sample * sample).sum();
         let level = ((power / data.len() as f32).sqrt() * LEVEL_GAIN).min(1.0);
@@ -99,7 +99,7 @@ impl Listener for Heard {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .get_or_insert(detail);
-        self.ended.store(true, Ordering::Relaxed);
+        let _ = self.ended.set(Ended::Gone);
     }
 }
 
@@ -115,16 +115,16 @@ mod tests {
         };
         let stopped = Heard::new(format);
         stopped.hear(&[0.5; 4]);
-        assert!(!stopped.ended());
+        assert_eq!(stopped.ended(), None);
         stopped.fail("unplugged".into());
-        assert!(stopped.ended());
+        assert_eq!(stopped.ended(), Some(Ended::Gone));
         assert_eq!(stopped.take().unwrap().samples.len(), 4);
 
         let full = Heard::new(format);
         full.hear(&[0.5; 5_999]);
-        assert!(!full.ended());
+        assert_eq!(full.ended(), None);
         full.hear(&[0.5; 5]);
-        assert!(full.ended());
+        assert_eq!(full.ended(), Some(Ended::Full));
         assert_eq!(full.take().unwrap().samples.len(), 6_000);
     }
 }

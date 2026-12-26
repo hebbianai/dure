@@ -43,6 +43,8 @@ export function dictationFailure(
 				},
 			};
 		}
+		case "microphone_missing":
+			return { text: t("agents.chat.dictation.failure.missing") };
 		case "microphone_unavailable":
 		case "recording_failed":
 			return { text: t("agents.chat.dictation.failure.microphone") };

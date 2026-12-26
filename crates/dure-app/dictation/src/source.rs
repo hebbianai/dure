@@ -59,9 +59,16 @@ pub trait AudioSource: Send {
 pub trait Meter: Send + Sync {
     /// How loud the last moment was, 0 to 1.
     fn level(&self) -> f32;
-    /// Whether nothing more is heard: the device stopped, or the recording is
-    /// as long as one may be.
-    fn ended(&self) -> bool;
+    /// Why nothing more is heard, once that is so.
+    fn ended(&self) -> Option<Ended>;
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ended {
+    /// The recording is as long as one may be.
+    Full,
+    /// The device stopped.
+    Gone,
 }
 
 /// One recording that is going on. Dropping it stops the device and throws

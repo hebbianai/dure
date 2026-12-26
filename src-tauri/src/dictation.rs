@@ -11,7 +11,8 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, TryLockError};
 use std::time::{Duration, Instant};
 
 use dure_dictation::{
-    AudioSource, Dictation, DictationError, Engine, Fetch, Meter, ModelStore, Stop, WhisperEngine,
+    AudioSource, Dictation, DictationError, Ended, Engine, Fetch, Meter, ModelStore, Stop,
+    WhisperEngine,
 };
 use tauri::{AppHandle, Manager, Runtime};
 
@@ -295,8 +296,8 @@ pub(crate) struct DictationStatus {
     recording: Option<u64>,
     /// How loud the microphone is now, 0 to 1.
     level: f32,
-    /// Whether the open recording hears nothing more.
-    ended: bool,
+    /// Why the open recording hears nothing more: `full` or `gone`.
+    ended: Option<&'static str>,
 }
 
 #[tauri::command]
@@ -329,7 +330,12 @@ pub(crate) async fn dictation_status<R: Runtime>(
         download_failure,
         recording: open.as_ref().map(|(id, _)| *id),
         level: open.as_ref().map_or(0.0, |(_, meter)| meter.level()),
-        ended: open.is_some_and(|(_, meter)| meter.ended()),
+        ended: open
+            .and_then(|(_, meter)| meter.ended())
+            .map(|ended| match ended {
+                Ended::Full => "full",
+                Ended::Gone => "gone",
+            }),
     })
 }
 
@@ -521,8 +527,8 @@ mod tests {
         fn level(&self) -> f32 {
             0.5
         }
-        fn ended(&self) -> bool {
-            false
+        fn ended(&self) -> Option<Ended> {
+            None
         }
     }
 

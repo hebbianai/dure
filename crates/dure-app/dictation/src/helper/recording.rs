@@ -36,6 +36,7 @@ pub fn follow(stream: UnixStream, key: &Key) -> Result<Box<dyn Recording>, Dicta
     let format = match from.hear().map_err(stopped)? {
         Some(Said::Opened(format)) => format,
         Some(Said::NotAllowed) => return Err(DictationError::MicrophoneNotAllowed),
+        Some(Said::NoMicrophone) => return Err(DictationError::MicrophoneMissing),
         Some(Said::Failed(detail)) => return Err(DictationError::MicrophoneUnavailable(detail)),
         Some(Said::Sound(_)) | None => {
             return Err(stopped(io::ErrorKind::UnexpectedEof.into()));
@@ -138,12 +139,20 @@ mod tests {
     }
 
     #[test]
-    fn a_no_from_the_person_and_an_ended_helper_are_told_apart() {
+    fn a_no_from_the_person_a_missing_microphone_and_an_ended_helper_are_told_apart() {
         let (dure, helper) = UnixStream::pair().unwrap();
         Teller::new(&helper, &KEY).tell(&Said::NotAllowed).unwrap();
         assert_eq!(
             follow(dure, &KEY).err(),
             Some(DictationError::MicrophoneNotAllowed)
+        );
+        let (dure, helper) = UnixStream::pair().unwrap();
+        Teller::new(&helper, &KEY)
+            .tell(&Said::NoMicrophone)
+            .unwrap();
+        assert_eq!(
+            follow(dure, &KEY).err(),
+            Some(DictationError::MicrophoneMissing)
         );
         let (dure, helper) = UnixStream::pair().unwrap();
         drop(helper);
