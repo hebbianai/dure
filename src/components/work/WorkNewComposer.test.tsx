@@ -146,18 +146,19 @@ describe("New's shared conversation box", () => {
 		const launch = vi.fn<StartNewAgent>().mockRejectedValueOnce(refused).mockReturnValueOnce(new Promise(() => {}));
 		render(<WorkNewComposer launch={launch} />);
 		const { provider } = useWorkNewStore.getState().choices!;
-		const next = () => screen.queryByText(t("work.new.installerFinished", { provider: PROVIDERS[provider].label }));
+		const next = () => screen.queryAllByRole("status").map((line) => line.textContent);
+		const line = t("work.new.installerFinished", { provider: PROVIDERS[provider].label });
 		const send = () => act(async () => {
 			fireEvent.submit(box().closest("form")!);
 		});
 		write("Look at the cache");
 		await send();
-		expect(next()).toBeNull();
+		expect(next()).not.toContain(line);
 		expect(useWorkNewStore.getState()).toMatchObject({ attempt: null, started: null });
 		fireEvent.click(screen.getByTestId("installed"));
-		expect(next()).not.toBeNull();
+		expect(next()).toContain(line);
 		await send();
-		expect(next()).toBeNull();
+		expect(next()).not.toContain(line);
 		const [first, second] = launch.mock.calls.map(([request]) => request);
 		expect(second).toEqual({ ...first, requestId: expect.any(String) });
 		expect(second.requestId).not.toBe(first.requestId);
