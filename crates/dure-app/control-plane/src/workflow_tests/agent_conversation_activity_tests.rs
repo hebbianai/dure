@@ -10,7 +10,7 @@ use crate::agent_conversation_activity::{
 };
 use dure_app::{
     AgentPendingRequestKindV1, AgentTimelineItemBodyV1, AgentTimelineLifecycleStateV1,
-    AgentTimelineMessageRoleV1,
+    AgentTimelineMessageRoleV1, AgentTimelineMutationV1,
 };
 use tokio::sync::broadcast;
 use tokio::time::Duration;
