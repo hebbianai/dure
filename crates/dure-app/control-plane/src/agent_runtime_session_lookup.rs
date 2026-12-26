@@ -84,7 +84,7 @@ pub(super) async fn list(
         .filter(|body: &NativeSessionListBodyV1| {
             body.schema_version == 1 && body.session_ids.len() <= MAX_LISTED_SESSIONS
         })
-        .ok_or("agent_runtime_native_session_list_request_invalid")?;
+        .ok_or("agent_runtime_native_session_resolve_request_invalid")?;
     let sessions: Vec<_> = stream::iter(body.session_ids)
         .map(|session_id| listed_session(state, session_id))
         .buffered(8)

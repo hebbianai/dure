@@ -67,6 +67,6 @@ async fn a_listing_of_too_many_sessions_is_refused() {
     let error = listed(&state, json!(vec!["session-1"; 257])).await;
     assert_eq!(
         error.unwrap_err().code,
-        "agent_runtime_native_session_list_request_invalid"
+        "agent_runtime_native_session_resolve_request_invalid"
     );
 }
