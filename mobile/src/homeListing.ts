@@ -6,7 +6,7 @@
  */
 
 import { type RecentSource, recentAgent, recentKey, recentList } from "@/lib/team/recentConversations";
-import { type HubSessions, type UnifiedRow, heldAgentKey, mergeLayouts, sourceOpenable, type UnifiedSource } from "./allSessions";
+import { type HubSessions, heldAgentKey, mergeLayouts, sourceOpenable, type UnifiedSource } from "./allSessions";
 import type { ApprovalGate } from "./approvalGate";
 import { mergeSessions } from "./census";
 import { createHomeChatRequests } from "./homeChatRequests";
@@ -16,12 +16,9 @@ import { arrangementsOf, createHostArrangements } from "./hostArrangement";
 import { hubTitle } from "./hubs";
 import { type HubLayout, type HubRow, type ServerRow, ipc } from "./ipc";
 import { type LastConversation, sameConversation } from "./lastConversation";
-import { personalCommands, readPersonal } from "./personalCommands";
-import iconMessage from "./assets/icon-message-square.svg";
-import { t } from "./i18n";
-import type { RowMenuItem } from "./sessionRowMenu";
+import { personalCommands } from "./personalCommands";
 import { createPersonalInbox } from "./personalInbox";
-import { ownAgent, type PersonalTalk, personalPlaces } from "./personalPlaces";
+import { personalPlaces } from "./personalPlaces";
 import { createSecretEnds } from "./secretEnds";
 import { attachPullToRefresh } from "./pullToRefresh";
 import { watchCommands } from "./watchCommands";
@@ -154,48 +151,8 @@ export function createHomeListing(
 			...(chatRequests ? { chatPending: chatRequests.pending() } : {}),
 		};
 	};
-	/** A conversation its computer lists. One just opened may still have no messages. */
-	async function talk(hubId: string, conversation: string) {
-		const key = recentKey(hubId, conversation);
-		const listed = () => recentList(inbox.sources()).find((each) => each.key === key);
-		return listed() ?? inbox.read(hubId).then(listed);
-	}
-
-	async function openWith(hubId: string, agentId: string, name: string): Promise<PersonalTalk> {
-		const hub = state().hubSessions[hubId];
-		if (!hub?.personal) throw new Error("Messages are not offered");
-		const outcome = await personalCommands.hubPersonalCommand(hubId, { do: "open", agentId });
-		const opened = readPersonal<{ conversation: string; principal: string }>(outcome, ({ conversation, principal }) =>
-			typeof conversation === "string" && conversation && typeof principal === "string" && principal
-				? { conversation, principal }
-				: { refused: { reason: "unreadable" } },
-		);
-		if ("refused" in opened) throw new Error(opened.refused.reason);
-		const { conversation, principal } = opened;
-		// Refresh even a place set aside before open, so its watch resumes.
-		return (await talk(hubId, conversation)) ?? {
-			key: recentKey(hubId, conversation),
-			source: { id: hubId, label: hub.hubLabel },
-			row: { conversation, kind: "dm", with: [{ kind: "agent", principal, agentId, name }], lastReadSeq: 0 },
-		};
-	}
-
 	return {
 		current,
-		talk,
-		openWith,
-		/** A listed conversation already opens on a tap of its Work row. */
-		messageMenu(row: UnifiedRow, write: (hubId: string, agentId: string) => void): RowMenuItem[] {
-			const agent = ownAgent(row);
-			if (!agent || !state().hubSessions[agent.hubId]?.personal) return [];
-			const listed = recentList(inbox.sources()).some(({ source, row }) =>
-				source.id === agent.hubId && recentAgent(row)?.agentId === agent.agentId,
-			);
-			return listed ? [] : [{
-				id: "message", label: t("chat.composer.placeholder"), icon: iconMessage,
-				run: () => write(agent.hubId, agent.agentId),
-			}];
-		},
 		/** A newly started conversation leads Work for as long as `leadingTalk`
 		 * says, or until another New is sent. */
 		started: (hubId: string, conversation: string) => {
@@ -235,6 +192,15 @@ export function createHomeListing(
 			const paired = hubs.map((hub) => ({ id: hub.id, label: hubTitle(hub) }));
 			inbox.observe(personalPlaces(paired, hubSessions, now.held.boxes), hubSessions, hubErrors);
 			chatRequests?.observe(needsYou(homeRows(now).rows, now.chatPending));
+		},
+		/** A conversation as this computer lists it. One that isn't listed yet, such
+		 * as one whose alert just came, is looked for in a fresh read. */
+		talk: async (hubId: string, conversation: string) => {
+			const listed = () =>
+				recentList(inbox.sources()).find(
+					({ source, row }) => source.id === hubId && row.conversation === conversation,
+				);
+			return listed() ?? inbox.read(hubId).then(listed);
 		},
 		/** A conversation of this computer is open, or none. */
 		showTalk: inbox.show,

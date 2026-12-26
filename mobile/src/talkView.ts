@@ -23,9 +23,9 @@ import "./talkView.css";
 import { secretGiven } from "@/lib/team/askCard";
 import { readHostAnswer, readHostReply, type TeamMessagePage, type TeamRange } from "@/lib/team/client/contract";
 import { MAX_FILE_BYTES } from "@/lib/team/client/workspaceFiles";
-import { isSentSecret, type TeamMessage } from "@/lib/team/teamModel";
+import { isSentSecret, type TeamMessage, type TeamRecentConversation } from "@/lib/team/teamModel";
 import { type MessageWindow, withNewest, withPage } from "@/lib/team/client/workspaceState";
-import { type PersonalTalk, talkAgent } from "./personalPlaces";
+import { recentAgent } from "@/lib/team/recentConversations";
 import { type TimelineRow, timelineRows } from "@/lib/team/timelineRows";
 import { CLOCK, dayLabelIn, formatMomentIn, momentLabelIn } from "@/lib/ui/clockMoment";
 import type { CopyText } from "./chatCodeBlock";
@@ -53,8 +53,8 @@ const PAGE = 50;
 const MOST_FILES = 10;
 
 export interface TalkViewOptions {
-	/** The conversation as listed or just opened. */
-	readonly row: PersonalTalk["row"];
+	/** The conversation, as the list had it when it was opened. */
+	readonly row: TeamRecentConversation;
 	/** What the person calls the computer that keeps it. */
 	readonly computer: string;
 	/** Whether files go with an answer, and open from a message: not yet on a
@@ -159,7 +159,7 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 	const { row, computer } = options;
 	const now = options.now ?? Date.now;
 	const answerId = options.answerId ?? newActionId;
-	const agent = talkAgent(row);
+	const agent = recentAgent(row);
 	const agentName = agent?.name ?? t("talk.agent");
 	const others = new Set(row.with.map((party) => party.principal));
 	const readPage = (answer: unknown): TeamMessagePage | undefined => {

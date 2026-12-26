@@ -6,11 +6,12 @@ import { type RecentListRow, type RecentSource, recentAgent, recentList } from "
 import type { HubSessions, UnifiedRow } from "./allSessions";
 import iconKey from "./assets/icon-key.svg";
 import { element } from "./dom";
+import { OWN_BOX } from "./hostListing";
 import { currentLanguage, t } from "./i18n";
 import { invoke } from "./invokeCommand";
 import { acknowledgeEnd, foreground } from "./secretEnds";
 import { sheetWords } from "./secretWords";
-import { isServer, ownAgent, type PersonalTalk, talkAgent } from "./personalPlaces";
+import { isServer } from "./personalPlaces";
 import type { RowMenuItem } from "./sessionRowMenu";
 
 const reasons = {
@@ -41,9 +42,9 @@ export interface SecretPort {
 	takeBack(seq: number): Promise<SecretResult>;
 }
 
-export function secretPort(talk: PersonalTalk, hubs: () => readonly HubSessions[]): SecretPort | undefined {
+export function secretPort(talk: RecentListRow, hubs: () => readonly HubSessions[]): SecretPort | undefined {
 	const { source, row } = talk;
-	const party = talkAgent(row);
+	const party = recentAgent(row);
 	const agentId = party?.agentId;
 	if (!agentId || party.here === false || row.kind !== "dm" || isServer(source.id)) return undefined;
 	const id = source.id;
@@ -72,11 +73,12 @@ export function secretMenu(
 	list: { hubs: readonly HubSessions[]; said: readonly RecentSource[] },
 	open: (talk: RecentListRow) => void,
 ): RowMenuItem[] {
-	const agent = ownAgent(row);
-	if (!agent) return [];
-	const talks = recentList(list.said).filter((talk) => talk.source.id === agent.hubId && recentAgent(talk.row)?.agentId === agent.agentId);
+	const { source } = row;
+	if (source.kind !== "hub" || !source.reachable || source.session.box_id !== OWN_BOX) return [];
+	const id = source.session.presentation?.agentId ?? (source.session.agent_chat ? source.session.session_id : undefined);
+	const talks = recentList(list.said).filter((talk) => talk.source.id === source.hubId && recentAgent(talk.row)?.agentId === id);
 	const talk = talks[0];
-	if (!talk || talks.length !== 1 || !secretPort(talk, () => list.hubs)?.available()) return [];
+	if (!id || !talk || talks.length !== 1 || !secretPort(talk, () => list.hubs)?.available()) return [];
 	return [{ id: "give", label: t("talk.secret.title"), icon: iconKey, run: () => open(talk) }];
 }
 
