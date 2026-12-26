@@ -300,7 +300,7 @@ function currentFailure(session: RemoteSession): NeedsPersonFailure | undefined 
 }
 
 /** The agent rests, and its last turn had failed (#3928): it needs its person
- * as it did before the rest, and opening it wakes it. */
+ * as it did before the rest, and writing to it wakes it. */
 export function restsAfterFailure(view: Pick<HomeRow, "displayState" | "restingSinceMs">): boolean {
 	return view.restingSinceMs !== undefined && view.displayState === "error";
 }
