@@ -529,7 +529,6 @@ export const agentsEnglishTranslations: Record<string, string> = {
 	"agents.account.keepOnAccountHint": "At a usage limit, wait instead of moving",
 	"agents.account.keepOnAccountFailed": "Couldn't change this. Try again.",
 	"agents.account.interruptAndSwitchNow": "Interrupt and switch now",
-	"agents.account.addHostLogin": "Add a login on {host} with:",
 	"agents.account.hostLoginsFailed": "Couldn't read the accounts on {host}.",
 	"agents.account.loginOnHost": "Log in on this host",
 	"agents.account.unnamedLogin": "Unnamed login",

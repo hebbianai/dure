@@ -528,7 +528,6 @@ export const agents: Record<string, string> = {
 	"agents.account.keepOnAccountHint": "使用上限に達したら移動せずに待機します",
 	"agents.account.keepOnAccountFailed": "変更できませんでした。もう一度お試しください。",
 	"agents.account.interruptAndSwitchNow": "現在の作業を中断して今すぐ切り替え",
-	"agents.account.addHostLogin": "{host} にログインを追加するには:",
 	"agents.account.hostLoginsFailed": "{host} のアカウントを読み込めませんでした。",
 	"agents.account.loginOnHost": "このホストでログイン",
 	"agents.account.unnamedLogin": "名前のないログイン",

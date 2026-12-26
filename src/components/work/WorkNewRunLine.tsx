@@ -3,6 +3,7 @@ import { cloudWriter } from "@/lib/work/cloudPlace";
 import { useState } from "react";
 import { AccountsDialog } from "@/components/agents/AccountsDialog";
 import { CredentialAccountMenu } from "@/components/agents/CredentialAccountMenu";
+import { useBackendSignIn } from "@/components/agents/useBackendSignIn";
 import { AgentLaunchSelectionPicker } from "@/components/agents/AgentLaunchSelectionControls";
 import { Cpu, Gauge } from "lucide-react";
 import { ProjectRepositoryNotice } from "@/components/agents/ProjectRepositoryNotice";
@@ -25,10 +26,8 @@ import {
 	providerLaunchPermissionOverrides,
 	type LaunchPermissionSelection,
 } from "@/lib/agents/providerPermissions";
-import {
-	accountChoiceLabel,
-	backendAddLoginCommand,
-} from "@/lib/agents/agentAccountChoices";
+import { accountChoiceLabel } from "@/lib/agents/agentAccountChoices";
+import { loginDirectoryAmong } from "@/lib/agents/registeredLoginAccounts";
 import { t } from "@/lib/i18n";
 import { PROVIDERS, type Provider } from "@/types";
 import { agentsWorkingIn, withCheckout } from "@/lib/work/newAgentCheckout";
@@ -66,6 +65,23 @@ export function WorkNewRunLine({
 	const host =
 		hosts.find((host) => host.id === choices.hostId)?.name ??
 		t("common.backend.thisComputer");
+	const signIn = useBackendSignIn({
+		provider: choices.provider,
+		backend:
+			choices.hostId && state.profile
+				? {
+						profileId: state.profile,
+						loginDirectory: (id) =>
+							loginDirectoryAmong(
+								choices.provider,
+								id,
+								state.logins.registry?.profiles ?? [],
+							),
+					}
+				: undefined,
+		server: host,
+		accounts: accountChoices,
+	});
 	const weekly = state.weeklyPercent;
 	const accountName = account
 		? accountChoiceLabel(account)
@@ -211,13 +227,9 @@ export function WorkNewRunLine({
 							if (open) state.logins.retry();
 						}}
 						onManageAccounts={
-							choices.hostId ? undefined : () => setManageOpen(true)
+							choices.hostId ? signIn.actions?.add : () => setManageOpen(true)
 						}
-						addLogin={
-							choices.hostId && state.profile
-								? backendAddLoginCommand(choices.provider, state.profile)
-								: undefined
-						}
+						signInAgain={signIn.actions?.again}
 						loadFailure={
 							state.logins.failed
 								? {
@@ -353,6 +365,7 @@ export function WorkNewRunLine({
 				</DropdownMenuContent>
 			</DropdownMenu>
 			{manageOpen && <AccountsDialog onClose={() => setManageOpen(false)} />}
+			{signIn.dialog}
 		</>
 	);
 }

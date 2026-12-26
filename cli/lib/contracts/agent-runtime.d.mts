@@ -195,6 +195,11 @@ export function agentRuntimeRestartableClosedSource(
   readonly executionProfile?: { readonly kind: string; readonly reference_id?: string;
     readonly credential_generation?: string | null } } | undefined;
 
+export function agentRuntimeLaunchSource(
+  value: unknown,
+): { readonly selectionRevision: number; readonly interactionProfile: RuntimeInteractionProfile;
+  readonly launchSelection: { readonly model: string | null; readonly effort: string | null; readonly permissionMode: string } } | undefined;
+
 export interface AgentRuntimeFence {
   readonly runtimeGeneration: string;
   readonly providerEpoch: string;

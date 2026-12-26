@@ -198,8 +198,8 @@ async function installCaptureInit(page, scenario, buildInfo) {
       localStorage.clear();
       localStorage.setItem("agent-ide-main-window-sidebar", ${JSON.stringify(
         JSON.stringify({
-          state: { open: true, width: 340, tab: "spaces" },
-          version: 1,
+          state: { open: true, width: 340, tab: "spaces", spacesTab: "spaces", pluginSelection: null },
+          version: 2,
         }),
       )});
       sessionStorage.setItem("dure-media-capture-initialized-v1", ${JSON.stringify(

@@ -528,7 +528,6 @@ export const agents: Record<string, string> = {
 	"agents.account.keepOnAccountHint": "达到使用上限时等待，而不是转移",
 	"agents.account.keepOnAccountFailed": "无法更改。请重试。",
 	"agents.account.interruptAndSwitchNow": "中断当前任务并立即切换",
-	"agents.account.addHostLogin": "在 {host} 上添加登录：",
 	"agents.account.hostLoginsFailed": "无法读取 {host} 上的账户。",
 	"agents.account.loginOnHost": "在此主机上登录",
 	"agents.account.unnamedLogin": "未命名的登录",
