@@ -1441,6 +1441,43 @@ impl Rows {
     }
 }
 
+/// An agent that rests has no provider, so nothing is read of it (#3928): its
+/// row still says since when, unless the screen holds the row, and a build
+/// without live states says nothing.
+#[test]
+fn a_row_says_since_when_its_agent_rests_with_no_reading_of_it() {
+    let rows = Rows::new();
+    let resting = Recovery {
+        resting_sessions: [(
+            crate::seats::SessionKey {
+                session_id: "a".into(),
+                workspace_id: WORKSPACE.into(),
+            },
+            T0,
+        )]
+        .into(),
+        ..Recovery::default()
+    };
+    let terminal = |recovery: &Recovery, states| {
+        let mut rows_served = vec![row("a")];
+        rows.rows.serve(
+            &mut rows_served,
+            &rows.layout.get_with_screen().1,
+            T0,
+            states,
+            recovery,
+            None,
+        );
+        rows_served.remove(0).presentation?.resting_since_ms
+    };
+    assert_eq!(terminal(&resting, true), Some(T0));
+    assert_eq!(terminal(&resting, false), None);
+    assert_eq!(terminal(&Recovery::default(), true), None);
+
+    rows.layout.publish(seating(&["a"]));
+    assert_eq!(terminal(&resting, true), None);
+}
+
 /// A chat agent's row shows what its feed told: the state by the rule a
 /// Host's reading goes by, the time its timeline was last active, and when
 /// recovery continues it. It carries no approval, as on the desktop.

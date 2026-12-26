@@ -440,10 +440,25 @@ async fn a_resting_agent_reads_as_resting_since_it_stopped_until_it_wakes() {
         })
     );
     assert_eq!(inspected().await["restingSinceMs"], 21);
+    // The phone's rows say it from the same reading.
+    let rows = async || crate::phone_hub::recovery::resting_sessions(&state.store).await;
+    let (session_id, workspace_id) = (
+        &authority.binding.session_id,
+        &authority.runtime_workspace_id,
+    );
+    let session = dure_phone_hub::seats::SessionKey {
+        session_id: session_id.clone(),
+        workspace_id: workspace_id.clone(),
+    };
+    assert_eq!(rows().await, [(session, 21)].into());
+    // With no screen, the hub finds whose Session it is.
+    let owner = crate::agent_runtime_session_lookup::session_agent(state, session_id, workspace_id);
+    assert_eq!(owner.await.as_ref(), Some(&rested.agent));
 
     wake(state, "sender-1", rested.body("hello")).await.unwrap();
     assert_eq!(list().await["agents"], json!([]));
     assert_eq!(inspected().await.get("restingSinceMs"), None);
+    assert!(rows().await.is_empty());
 }
 
 /// A list of agents leaves out a scheduled one that rests (#3595), so the
@@ -478,6 +493,8 @@ async fn a_resting_agent_that_a_schedule_started_is_marked() {
     .await
     .unwrap();
     assert_eq!(list().await["agents"][0]["startedBySchedule"], true);
+    let rows = crate::phone_hub::recovery::resting_sessions(&rested.state.store).await;
+    assert!(rows.is_empty(), "the phone reads it as ended");
     // A receipt that names no agent readably costs only its own mark.
     for receipt in ["{}", r#"{"plan":{"agentId":""}}"#, "not json"] {
         sqlx::query("UPDATE agent_spawn_receipts SET receipt_json = ?1 WHERE operation_id = 'scheduled-run'")

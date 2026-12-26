@@ -17,6 +17,7 @@ import { t } from "@/lib/i18n";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
+import { useWorkPersonalTerminalStore } from "@/lib/work/workPersonalTerminalStore";
 import { useWorkSideStore } from "@/lib/work/workSideStore";
 import { useStore } from "@/store";
 import {
@@ -48,7 +49,12 @@ vi.mock("@/lib/ipc/conversations", () => ({
 vi.mock("@/components/terminal/TerminalView", () => ({
 	TerminalView: (props: { sessionId: string }) => {
 		mocks.terminal(props);
-		return <div data-testid="terminal">{props.sessionId}</div>;
+		return (
+			<div data-testid="terminal">
+				{props.sessionId}
+				<textarea data-terminal-input="" aria-label="terminal input" />
+			</div>
+		);
 	},
 }));
 vi.mock("@/components/agents/chat/ChatMarkdown", () => ({
@@ -68,7 +74,7 @@ import { WorkConversationList } from "@/components/work/WorkConversationList";
 import { WorkDirectConversation } from "@/components/work/WorkDirectConversation";
 import { WorkMain } from "@/components/work/WorkMain";
 import type { WorkRow } from "@/components/work/useWorkConversations";
-import { conversationKey } from "@/lib/team/teamModel";
+import { conversationKey, type TeamMessage } from "@/lib/team/teamModel";
 
 function agent(id: string, patch: Partial<Agent> = {}) {
 	return managedAgentFixture({
@@ -159,7 +165,7 @@ beforeEach(() => {
 	});
 	useWindowSidebarStore.getState().setTab("work");
 	useWorkConversationStore.setState({ selected: null, opening: null, all: false });
-	useWorkSideStore.setState({ byRow: new Map() });
+	useWorkSideStore.setState({ byRow: new Map(), columnTerminals: new Map() });
 	mocks.read.mockReset().mockResolvedValue(transcript);
 	mocks.follow.mockReset().mockResolvedValue(() => {});
 	mocks.terminal.mockReset();
@@ -200,6 +206,364 @@ function directRow(app: Agent): WorkRow {
 		},
 	};
 }
+
+/** The source of the person's one direct conversation with `app`, whose
+ * one message takes `patch`. */
+function directSource(app: Agent, convId: string, patch: Partial<TeamMessage> = {}) {
+	const orgId = "org-test";
+	const convKey = conversationKey(orgId, convId);
+	return {
+		snapshot: {
+			organizations: [
+				{
+					id: orgId,
+					name: "Personal",
+					personal: true,
+					granted: ["organization.read"],
+				},
+			],
+			organizationMembers: new Map([[orgId, ["prn-me", "prn-d"]]]),
+			viewer: "prn-me",
+			directory: new Map([
+				[
+					"prn-me",
+					{ kind: "person" as const, id: "prn-me", name: "Me", handle: "me" },
+				],
+				[
+					"prn-d",
+					{
+						kind: "agent" as const,
+						id: "prn-d",
+						owner: "prn-me",
+						name: app.displayName ?? app.name,
+						handle: app.name,
+						agentId: app.id,
+					},
+				],
+			]),
+			conversations: new Map([
+				[
+					orgId,
+					[
+						{
+							key: convKey,
+							conversation: {
+								id: convId,
+								kind: "dm" as const,
+								visibility: "private" as const,
+								name: app.displayName ?? app.name,
+								parties: ["prn-me", "prn-d"],
+								lastSeq: 1,
+							},
+							granted: ["conversation.read", "message.post"],
+							unread: 0,
+							mentions: 0,
+							lastReadSeq: 1,
+						},
+					],
+				],
+			]),
+			messages: new Map([
+				[
+					convKey,
+					[
+						{
+							id: "m-1",
+							conversation: convId,
+							seq: 1,
+							author: "prn-d",
+							createdAtMs: 1000,
+							body: "Ready",
+							...patch,
+							mentions: [],
+							clientId: "c-1",
+							replies: 0,
+							verified: "agent" as const,
+							reactions: [],
+						},
+					],
+				],
+			]),
+			milestones: new Map(),
+			members: new Map([[convKey, ["prn-me", "prn-d"]]]),
+			unsent: new Map(),
+			refused: new Map(),
+		},
+		actions: {
+			show: () => () => {},
+			markRead: vi.fn(async () => ({ taken: true as const })),
+		},
+	} as unknown as Parameters<typeof TeamChannelsProvider>[0]["source"];
+}
+
+describe("the terminal the agent runs in (#4106)", () => {
+	const openTerminal = { name: t("work.conversation.openTerminal") };
+	const openShell = { name: t("work.side.terminal.open") };
+	const titleMenu = () =>
+		fireEvent.keyDown(within(screen.getByRole("heading", { level: 1 })).getByRole("button"), { key: "Enter" });
+
+	it("shows beside the conversation, without a pane, a window or a shell", () => {
+		const app = agent("solo", { worktreePath: "/app" });
+		const row = directRow(app);
+		render(<WorkDirectConversation row={row} />);
+		fireEvent.click(screen.getByRole("button", openTerminal));
+		const aside = screen.getByRole("complementary", { name: t("work.side.label") });
+		expect(within(aside).getByTestId("terminal").textContent).toBe("s-solo");
+		expect(useWorkPersonalTerminalStore.getState().creating.size).toBe(0);
+		expect(mocks.revealAgent).not.toHaveBeenCalled();
+		expect(mocks.open).not.toHaveBeenCalled();
+		// The shell is the second choice, under its own name.
+		titleMenu();
+		expect(screen.getByRole("menuitem", openTerminal)).toBeTruthy();
+		expect(screen.getByRole("menuitem", openShell)).toBeTruthy();
+	});
+
+	it("is a pressed button while it shows, and a second press puts the side back as it was", () => {
+		const app = agent("solo", { worktreePath: "/app" });
+		const row = directRow(app);
+		render(<WorkDirectConversation row={row} />);
+		const button = screen.getByRole("button", openTerminal);
+		const side = () => screen.queryByRole("complementary", { name: t("work.side.label") });
+		const about = () => within(side()!).getByRole("tab", { name: t("work.side.tab.about") });
+		expect(button.getAttribute("aria-pressed")).toBe("false");
+		fireEvent.click(button);
+		expect(button.getAttribute("aria-pressed")).toBe("true");
+		fireEvent.click(button);
+		expect(side()).toBeNull();
+		expect(button.getAttribute("aria-pressed")).toBe("false");
+
+		act(() => useWorkSideStore.getState().openTab(row.key, "about"));
+		fireEvent.click(button);
+		expect(screen.getByTestId("terminal")).toBeTruthy();
+		// Behind another tab it doesn't show, so the button opens it again.
+		fireEvent.click(about());
+		expect(button.getAttribute("aria-pressed")).toBe("false");
+		fireEvent.click(button);
+		expect(button.getAttribute("aria-pressed")).toBe("true");
+		fireEvent.click(button);
+		expect(about().getAttribute("aria-selected")).toBe("true");
+		expect(screen.queryByTestId("terminal")).toBeNull();
+	});
+
+	it("takes the place of the agent's own work and gives it back, never drawn twice", async () => {
+		useWorkConversationStore.setState({ selected: "local\nd", all: false });
+		render(<WorkMain />);
+		expect(await screen.findByText("Fix the flaky test")).toBeTruthy();
+		fireEvent.click(screen.getByRole("button", openTerminal));
+		expect(screen.getAllByTestId("terminal").map((each) => each.textContent)).toEqual(["s-d"]);
+		expect(screen.queryByRole("complementary", { name: t("work.side.label") })).toBeNull();
+		expect(screen.queryByRole("button", openTerminal)).toBeNull();
+		fireEvent.click(screen.getByRole("button", { name: t("agents.nativeChat.conversation") }));
+		expect(screen.queryByTestId("terminal")).toBeNull();
+		expect(await screen.findByText("Fix the flaky test")).toBeTruthy();
+	});
+
+	it("is not offered for a Chat agent, whose button names the shell", () => {
+		const app = agent("chat", {
+			provider: "claude",
+			worktreePath: "/app",
+			runtimeBinding: undefined,
+			interactionProfile: {
+				schemaVersion: 1,
+				kind: "structured_protocol",
+				backendProfileId: "local",
+				interactionSessionId: "interaction-a",
+			},
+		});
+		render(<WorkDirectConversation row={directRow(app)} />);
+		expect(screen.queryByRole("button", openTerminal)).toBeNull();
+		expect(screen.getByRole("button", openShell).textContent).toBe(t("work.side.terminal.open"));
+		titleMenu();
+		expect(screen.queryByRole("menuitem", openTerminal)).toBeNull();
+	});
+
+	it("is offered beside a message the resting agent hasn't taken", async () => {
+		const app = agent("solo", { worktreePath: "/app" });
+		const source = directSource(app, "dm", {
+			author: "prn-me",
+			notDelivered: [{ agent: "prn-d", reason: "delivery.waiting" }],
+		});
+		render(
+			<TeamChannelsProvider source={source}>
+				<WorkDirectConversation row={directRow(app)} />
+			</TeamChannelsProvider>,
+		);
+		const line = (await screen.findByText(t("team.notDelivered.waiting", { agent: "Agent solo" }))).closest("li")!;
+		fireEvent.click(within(line).getByRole("button", openTerminal));
+		expect(screen.getByTestId("terminal").textContent).toBe("s-solo");
+	});
+
+	it("takes the keyboard once, and leaves the agent's pane on the view it had", () => {
+		const app = agent("solo", { worktreePath: "/app", nativeView: "conversation" });
+		useStore.setState({ agents: [app] });
+		render(<WorkDirectConversation row={directRow(app)} />);
+		fireEvent.click(screen.getByRole("button", openTerminal));
+		const input = () => screen.getByRole("textbox", { name: "terminal input" });
+		expect(document.activeElement).toBe(input());
+		const about = screen.getByRole("tab", { name: t("work.side.tab.about") });
+		about.focus();
+		fireEvent.click(about);
+		const work = screen.getByRole("tab", { name: t("work.side.tab.work") });
+		work.focus();
+		fireEvent.click(work);
+		expect(input()).toBeTruthy();
+		expect(document.activeElement).toBe(work);
+		expect(useStore.getState().agents[0].nativeView).toBe("conversation");
+		// Put away and asked for again, it takes the keyboard again.
+		fireEvent.click(screen.getByRole("button", openTerminal));
+		expect(screen.queryByTestId("terminal")).toBeNull();
+		fireEvent.click(screen.getByRole("button", openTerminal));
+		expect(document.activeElement).toBe(input());
+	});
+
+	it("leaves an approval's one card in the side panel once that is back on its conversation", async () => {
+		const [app] = useStore.getState().agents;
+		render(
+			<TeamChannelsProvider source={directSource(app, "dm")}>
+				<WorkDirectConversation row={directRow(app)} />
+			</TeamChannelsProvider>,
+		);
+		fireEvent.click(screen.getByRole("button", openTerminal));
+		fireEvent.keyDown(screen.getByRole("button", { name: t("agents.runtime.viewLabel") }), { key: "Enter" });
+		fireEvent.click(await screen.findByRole("menuitemradio", { name: t("agents.nativeChat.conversation") }));
+		await waitFor(() => expect(screen.queryByTestId("terminal")).toBeNull());
+		act(() =>
+			useStore.setState({
+				sessionAgentRuntimeState: {
+					"s-d": {
+						...idleRuntime,
+						attention: "approval_required",
+						attentionId: "att-1",
+						approvalRequest: {
+							toolName: "Bash",
+							summary: "pnpm test",
+							choices: ["approve", "deny"],
+							dialogName: "approve Bash",
+						},
+					},
+				},
+			}),
+		);
+		act(() => useAgentAttention.setState({ displayStates: { d: "blocked" } }));
+		expect(await screen.findAllByRole("button", { name: t("agents.chat.allow") })).toHaveLength(1);
+	});
+
+	it("only takes the keyboard where the column shows the terminal already", async () => {
+		mocks.read.mockResolvedValue({ ...transcript, finalResponse: null, entries: [] });
+		useWorkConversationStore.setState({ selected: "local\nd", all: false });
+		render(<WorkMain />);
+		const terminal = await screen.findByTestId("terminal");
+		fireEvent.click(screen.getByRole("button", openTerminal));
+		expect(screen.getByTestId("terminal")).toBe(terminal);
+		expect(document.activeElement).toBe(within(terminal).getByRole("textbox"));
+		expect(screen.queryByRole("button", { name: t("agents.nativeChat.conversation") })).toBeNull();
+	});
+
+	it("goes on beside the conversation once the agent writes its first message", async () => {
+		const [app] = useStore.getState().agents;
+		const row = directRow(app);
+		// The backend that keeps a conversation has a column of its own, so the
+		// first message mounts the row anew.
+		const { rerender } = render(<WorkDirectConversation key="" row={{ ...row, direct: undefined }} />);
+		expect(await screen.findByText("Fix the flaky test")).toBeTruthy();
+		fireEvent.click(screen.getByRole("button", openTerminal));
+		rerender(<WorkDirectConversation key="local" row={row} />);
+		const aside = screen.getByRole("complementary", { name: t("work.side.label") });
+		expect(screen.getAllByTestId("terminal")).toHaveLength(1);
+		expect(document.activeElement).toBe(
+			within(aside).getByRole("textbox", { name: "terminal input" }),
+		);
+	});
+
+	it("leaves the keyboard where the person types when the first message moves the terminal", async () => {
+		const [app, solo] = useStore.getState().agents;
+		const row = directRow(app);
+		const screenWith = (direct: boolean) => (
+			<>
+				<WorkDirectConversation key={String(direct)} row={direct ? row : { ...row, direct: undefined }} />
+				<WorkDirectConversation row={directRow(solo)} />
+				<input aria-label="elsewhere" />
+			</>
+		);
+		const { rerender } = render(screenWith(false));
+		expect(await screen.findByText("Fix the flaky test")).toBeTruthy();
+		const column = document.querySelector<HTMLElement>('[data-work-agent="d"]')!;
+		fireEvent.click(within(column).getByRole("button", openTerminal));
+		const elsewhere = screen.getByRole("textbox", { name: "elsewhere" });
+		elsewhere.focus();
+		rerender(screenWith(true));
+		// Another conversation open beside it doesn't cost it its terminal.
+		expect(screen.getAllByTestId("terminal").map((each) => each.textContent)).toEqual(["s-d"]);
+		expect(document.activeElement).toBe(elsewhere);
+	});
+
+	it("waits behind the side tab the person has open, and takes no keyboard after a time away", async () => {
+		const [app] = useStore.getState().agents;
+		const row = directRow(app);
+		const unwritten = <WorkDirectConversation key="" row={{ ...row, direct: undefined }} />;
+		const { rerender } = render(unwritten);
+		expect(await screen.findByText("Fix the flaky test")).toBeTruthy();
+		fireEvent.click(screen.getByRole("button", openTerminal));
+		expect(document.activeElement).toBe(screen.getByRole("textbox", { name: "terminal input" }));
+		act(() => useWorkSideStore.getState().openTab(row.key, "about"));
+		// Work is left with the keyboard still in the terminal, and the agent
+		// writes meanwhile.
+		rerender(<div />);
+		await act(async () => {});
+		rerender(<WorkDirectConversation key="local" row={row} />);
+		const about = screen.getByRole("tab", { name: t("work.side.tab.about") });
+		expect(about.getAttribute("aria-selected")).toBe("true");
+		expect(document.activeElement).toBe(document.body);
+		fireEvent.click(screen.getByRole("tab", { name: t("work.side.tab.work") }));
+		expect(screen.getByTestId("terminal").textContent).toBe("s-d");
+	});
+
+	it("stays while the person uses it, also once there is a conversation to read", async () => {
+		mocks.read.mockResolvedValue({ ...transcript, finalResponse: null, entries: [] });
+		useWorkConversationStore.setState({ selected: "local\nd", all: false });
+		render(<WorkMain />);
+		const terminal = await screen.findByTestId("terminal");
+		fireEvent.click(screen.getByRole("button", openTerminal));
+		mocks.read.mockResolvedValue(transcript);
+		act(() =>
+			useStore.setState({
+				sessionAgentRuntimeState: { "s-d": { ...idleRuntime, revision: "2", turnCompletedCount: "2" } },
+			}),
+		);
+		const conversation = { name: t("agents.nativeChat.conversation") };
+		expect(await screen.findByRole("button", conversation)).toBeTruthy();
+		expect(screen.getByTestId("terminal")).toBe(terminal);
+		expect(document.activeElement).toBe(within(terminal).getByRole("textbox"));
+		fireEvent.click(screen.getByRole("button", conversation));
+		expect(await screen.findByText("Fix the flaky test")).toBeTruthy();
+	});
+
+	it("leaves the shell to an agent in conversation whose session has ended", () => {
+		const app = agent("solo", { worktreePath: "/app" });
+		// As after a restart of the app: no Host reports on the session.
+		useAgentAttention.setState({ displayStates: { solo: "exited" } });
+		render(<WorkDirectConversation row={directRow(app)} />);
+		expect(screen.queryByRole("button", openTerminal)).toBeNull();
+		expect(screen.getByRole("button", openShell)).toBeTruthy();
+	});
+
+	it("is not offered in the place of work that has ended", async () => {
+		useWorkConversationStore.setState({ selected: "local\nd", all: false });
+		render(<WorkMain />);
+		expect(await screen.findByText("Fix the flaky test")).toBeTruthy();
+		fireEvent.click(screen.getByRole("button", openTerminal));
+		const runtime = (patch: Partial<HmuxAgentRuntimeState>) =>
+			act(() => {
+				useStore.setState({ sessionAgentRuntimeState: { "s-d": { ...idleRuntime, ...patch } } });
+				useAgentAttention.setState({ displayStates: { d: patch.lifecycle ? "exited" : "waiting" } });
+			});
+		runtime({ lifecycle: "exited" });
+		expect(screen.queryByRole("button", openTerminal)).toBeNull();
+		runtime({});
+		expect(screen.queryByTestId("terminal")).toBeNull();
+		expect(screen.getByRole("button", openTerminal)).toBeTruthy();
+	});
+});
 
 it("only opens a terminal-only dialog in the selected direct conversation", () => {
 	const row = directRow(agent("solo"));
@@ -435,9 +799,7 @@ describe("the Work screen, for an agent that never wrote to the person", () => {
 
 	it("gives the Work conversation box and the right side session box distinct accessible names even after typing into both", async () => {
 		const app = useStore.getState().agents.find((each) => each.id === "d")!;
-		const orgId = "org-test";
 		const convId = "dm-d";
-		const convKey = conversationKey(orgId, convId);
 		const row: WorkRow = {
 			key: `local\n${app.id}`,
 			waits: false,
@@ -469,87 +831,7 @@ describe("the Work screen, for an agent that never wrote to the person", () => {
 				notSent: false,
 			},
 		};
-		const source = {
-			snapshot: {
-				organizations: [
-					{
-						id: orgId,
-						name: "Personal",
-						personal: true,
-						granted: ["organization.read"],
-					},
-				],
-				organizationMembers: new Map([[orgId, ["prn-me", "prn-d"]]]),
-				viewer: "prn-me",
-				directory: new Map([
-					[
-						"prn-me",
-						{ kind: "person" as const, id: "prn-me", name: "Me", handle: "me" },
-					],
-					[
-						"prn-d",
-						{
-							kind: "agent" as const,
-							id: "prn-d",
-							owner: "prn-me",
-							name: app.displayName ?? app.name,
-							handle: app.name,
-							agentId: app.id,
-						},
-					],
-				]),
-				conversations: new Map([
-					[
-						orgId,
-						[
-							{
-								key: convKey,
-								conversation: {
-									id: convId,
-									kind: "dm" as const,
-									visibility: "private" as const,
-									name: app.displayName ?? app.name,
-									parties: ["prn-me", "prn-d"],
-									lastSeq: 1,
-								},
-								granted: ["conversation.read", "message.post"],
-								unread: 0,
-								mentions: 0,
-								lastReadSeq: 1,
-							},
-						],
-					],
-				]),
-				messages: new Map([
-					[
-						convKey,
-						[
-							{
-								id: "m-1",
-								conversation: convId,
-								seq: 1,
-								author: "prn-d",
-								createdAtMs: 1000,
-								body: "Ready",
-								mentions: [],
-								clientId: "c-1",
-								replies: 0,
-								verified: "agent" as const,
-								reactions: [],
-							},
-						],
-					],
-				]),
-				milestones: new Map(),
-				members: new Map([[convKey, ["prn-me", "prn-d"]]]),
-				unsent: new Map(),
-				refused: new Map(),
-			},
-			actions: {
-				show: () => () => {},
-				markRead: vi.fn(async () => ({ taken: true as const })),
-			},
-		} as unknown as Parameters<typeof TeamChannelsProvider>[0]["source"];
+		const source = directSource(app, convId);
 
 		useWorkSideStore.getState().openTab(row.key, "work");
 		render(

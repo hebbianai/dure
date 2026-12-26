@@ -1,4 +1,5 @@
 import { X } from "lucide-react";
+import type { MouseEvent } from "react";
 import { FLOATING_CARD } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Disclosure } from "@/components/ui/disclosure";
@@ -17,6 +18,11 @@ export function UpdateNoticeCard({
 	notice: UpdateNoticeSnapshot["notices"][number];
 	onDismiss?: () => void;
 }) {
+	// Start and Cancel take each other's place: the second click of a
+	// double-click on one must not press the other.
+	const onPress = (run: () => void) => (event: MouseEvent) => {
+		if (event.detail < 2) run();
+	};
 	return (
 		// The floating card's chrome (FLOATING_CARD): the menu material and
 		// shadow on the pane radius, the same material the brief toasts wear.
@@ -39,7 +45,6 @@ export function UpdateNoticeCard({
 						title={t("common.close")}
 						showTooltip={false}
 						className="-my-1 -mr-1"
-						disabled={notice.phase === "running"}
 						onClick={onDismiss}
 					>
 						<X />
@@ -74,19 +79,31 @@ export function UpdateNoticeCard({
 					) : null}
 				</div>
 			) : null}
-			<Button
-				type="button"
-				size="lg"
-				className="mt-4 w-full"
-				disabled={notice.phase === "running" || notice.primaryAction.disabled}
-				onClick={() => void performUpdateNoticeAction(notice.sourceRef)}
-			>
-				{resolveText(
-					notice.phase === "running"
-						? notice.primaryAction.progressLabel
-						: notice.primaryAction.label,
-				)}
-			</Button>
+			{notice.phase === "running" && notice.cancel ? (
+				<Button
+					type="button"
+					size="lg"
+					variant="outline"
+					className="mt-4 w-full"
+					onClick={onPress(notice.cancel)}
+				>
+					{t("common.cancel")}
+				</Button>
+			) : (
+				<Button
+					type="button"
+					size="lg"
+					className="mt-4 w-full"
+					disabled={notice.phase === "running" || notice.primaryAction.disabled}
+					onClick={onPress(() => void performUpdateNoticeAction(notice.sourceRef))}
+				>
+					{resolveText(
+						notice.phase === "running"
+							? notice.primaryAction.progressLabel
+							: notice.primaryAction.label,
+					)}
+				</Button>
+			)}
 		</section>
 	);
 }

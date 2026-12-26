@@ -245,7 +245,10 @@ describe("chat handover", () => {
 		expect(current()?.pendingChatHandover).toBeUndefined();
 	});
 
-	it("remembers the observer view on the agent record", () => {
+	it("remembers the observer view on the agent record, including explicit terminal from unset", () => {
+		expect(current()?.nativeView).toBeUndefined();
+		setNativeAgentView(AGENT_ID, "terminal");
+		expect(current()?.nativeView).toBe("terminal");
 		setNativeAgentView(AGENT_ID, "conversation");
 		expect(current()?.nativeView).toBe("conversation");
 		setNativeAgentView(AGENT_ID, "terminal");

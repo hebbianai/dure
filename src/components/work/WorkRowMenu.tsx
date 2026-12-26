@@ -1,4 +1,4 @@
-import { Bell, BellOff, ChevronDown, Columns2, Copy, Eye, EyeOff, Info, LayoutGrid, type LucideIcon, Mail, MailOpen, Pin, PinOff, Play, RotateCw, SquareArrowOutUpRight, SquareTerminal, Trash2 } from "lucide-react";
+import { Bell, BellOff, ChevronDown, Columns2, Copy, Eye, EyeOff, Info, LayoutGrid, type LucideIcon, Mail, MailOpen, Pin, PinOff, Play, RotateCw, SquareArrowOutUpRight, SquareChevronRight, SquareTerminal, Trash2 } from "lucide-react";
 import { Fragment, type ReactNode, useState } from "react";
 import { ProviderGlyph } from "@/components/agents/ProviderLogo";
 import { AgentContextMenu } from "@/components/agents/AgentContextMenu";
@@ -58,12 +58,14 @@ export function WorkConversationTitle({
 	onOpenAbout,
 	onOpenPane,
 	onOpenTerminal,
+	onOpenShell,
 }: {
 	row: WorkRow;
 	name: string;
 	onOpenAbout?: () => void;
 	onOpenPane?: () => void;
 	onOpenTerminal?: () => void;
+	onOpenShell?: () => void;
 }) {
 	return (
 		<h1 className="m-0 min-w-0 truncate text-xs font-medium text-foreground">
@@ -74,6 +76,7 @@ export function WorkConversationTitle({
 					onOpenAbout={onOpenAbout}
 					onOpenPane={onOpenPane}
 					onOpenTerminal={onOpenTerminal}
+					onOpenShell={onOpenShell}
 				>
 					<button
 						type="button"
@@ -90,7 +93,13 @@ export function WorkConversationTitle({
 }
 
 type WorkRowMenuProps = { row: WorkRow; children: ReactNode } & (
-	| { title: string; onOpenAbout?: () => void; onOpenPane?: () => void; onOpenTerminal?: () => void }
+	| {
+			title: string;
+			onOpenAbout?: () => void;
+			onOpenPane?: () => void;
+			onOpenTerminal?: () => void;
+			onOpenShell?: () => void;
+	  }
 	| {
 			choices: WorkListChoices;
 			names: readonly string[];
@@ -212,6 +221,11 @@ export function WorkRowMenu({ row, children, ...place }: WorkRowMenuProps) {
 					{place.onOpenTerminal && (
 						<DropdownMenuItem onSelect={place.onOpenTerminal}>
 							<SquareTerminal /> {t("work.conversation.openTerminal")}
+						</DropdownMenuItem>
+					)}
+					{place.onOpenShell && (
+						<DropdownMenuItem onSelect={place.onOpenShell}>
+							<SquareChevronRight /> {t("work.side.terminal.open")}
 						</DropdownMenuItem>
 					)}
 				</>

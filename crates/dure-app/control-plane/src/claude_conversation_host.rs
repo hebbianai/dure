@@ -327,10 +327,17 @@ where
     bridge: Arc<ClaudeTimelineBridge<S, ClaudeDch1Client>>,
     interaction_session_id: AgentInteractionSessionIdV1,
     permission_mode: ProviderPermissionModeV1,
-    model: Option<AgentSpawnModelSelectionV1>,
-    effort: Option<AgentSpawnEffortSelectionV1>,
+    /// The model and effort its Query's selection names: what it started
+    /// with, or the pick committed since (#3902).
+    turn_settings: Mutex<TurnSettings>,
     reconcile_lock: AsyncMutex<()>,
 }
+
+/// A Query's model and effort.
+type TurnSettings = (
+    Option<AgentSpawnModelSelectionV1>,
+    Option<AgentSpawnEffortSelectionV1>,
+);
 
 impl<S> ConversationRoute<S>
 where
@@ -348,6 +355,66 @@ where
         let _guard = self.reconcile_lock.lock().await;
         self.bridge.ingest_pushed(frame).await.map(|_| ())
     }
+
+    fn turn_settings(&self) -> std::sync::MutexGuard<'_, TurnSettings> {
+        self.turn_settings
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Whether `asked` is what its Query's selection names.
+    fn is_selected(&self, asked: &TurnSettings) -> bool {
+        *self.turn_settings() == *asked
+    }
+
+    /// Makes `asked` its Query's selection and has the Query run it without
+    /// a restart. `false` when its host refused or did not answer. A session
+    /// that did not take it is told again by its host when its next turn
+    /// starts.
+    async fn take_turn_settings(
+        &self,
+        identity: &ClaudeDch1QueryIdentity,
+        asked: &TurnSettings,
+    ) -> bool {
+        *self.turn_settings() = asked.clone();
+        request_turn_settings(&self.host.client, identity, asked).await
+    }
+}
+
+/// Asks the host to have `identity`'s Query run `asked` from Claude's next
+/// call to its model. A pick the Query runs already costs its session
+/// nothing.
+async fn request_turn_settings(
+    client: &ClaudeDch1Client,
+    identity: &ClaudeDch1QueryIdentity,
+    asked: &TurnSettings,
+) -> bool {
+    let mut settings = Map::new();
+    if let Some(model) = asked.0.as_ref() {
+        settings.insert("model".into(), Value::String(model.as_str().into()));
+    }
+    if let Some(effort) = asked.1.as_ref() {
+        settings.insert("effort".into(), Value::String(effort.as_str().into()));
+    }
+    client
+        .request(
+            "take_turn_settings",
+            json!({ "identity": identity, "settings": settings }),
+        )
+        .await
+        .is_ok()
+}
+
+/// Whether a host's `snapshot` lists `identity` as a live Query that takes a
+/// pick of its model and effort. A host that predates the pick lists none.
+fn lists_query_that_takes_turn_settings(
+    snapshot: Value,
+    identity: &ClaudeDch1QueryIdentity,
+) -> bool {
+    listed_query(snapshot, identity)
+        .ok()
+        .flatten()
+        .is_some_and(|query| query.is_live() && query.takes_turn_settings)
 }
 
 type RouteMap<S> = BTreeMap<ClaudeDch1QueryIdentity, Arc<ConversationRoute<S>>>;
@@ -487,6 +554,39 @@ where
         Ok(listed_query(snapshot, identity)?.is_some_and(|query| query.is_live()))
     }
 
+    /// Whether the live Query this backend attached takes a pick of its
+    /// model and effort without a restart (#3902), as its host says. The
+    /// host refuses a pick that leaves either for the provider's default,
+    /// which admission takes for no pick in place.
+    pub(crate) async fn takes_turn_settings(&self, identity: &ClaudeDch1QueryIdentity) -> bool {
+        let Some(route) = self.routes.read().await.get(identity).cloned() else {
+            return false;
+        };
+        route
+            .host
+            .client
+            .request("snapshot", json!({}))
+            .await
+            .is_ok_and(|snapshot| lists_query_that_takes_turn_settings(snapshot, identity))
+    }
+
+    /// Makes `model` and `effort` the selection of the live Query this
+    /// backend attached and has it run them from Claude's next call to its
+    /// model. `false` when it no longer runs here, or did not take them.
+    pub(crate) async fn take_turn_settings(
+        &self,
+        identity: &ClaudeDch1QueryIdentity,
+        model: &Option<AgentSpawnModelSelectionV1>,
+        effort: &Option<AgentSpawnEffortSelectionV1>,
+    ) -> bool {
+        let Some(route) = self.routes.read().await.get(identity).cloned() else {
+            return false;
+        };
+        route
+            .take_turn_settings(identity, &(model.clone(), effort.clone()))
+            .await
+    }
+
     /// What a connected host reports one live Query doing, read without
     /// starting a host. `None` when no connected host lists the Query, or the
     /// Query is neither running nor waiting for input.
@@ -560,8 +660,7 @@ where
             let client = route.host.client.clone();
             if route.interaction_session_id != attachment.binding.interaction_session_id
                 || route.permission_mode != attachment.permission_mode
-                || route.model != attachment.model
-                || route.effort != attachment.effort
+                || !route.is_selected(&(attachment.model.clone(), attachment.effort.clone()))
             {
                 return Err(ClaudeConversationHostErrorV1::new("identity_conflict"));
             }
@@ -627,8 +726,7 @@ where
             bridge: Arc::clone(&bridge),
             interaction_session_id: attachment.binding.interaction_session_id.clone(),
             permission_mode: attachment.permission_mode.clone(),
-            model: attachment.model.clone(),
-            effort: attachment.effort.clone(),
+            turn_settings: Mutex::new((attachment.model.clone(), attachment.effort.clone())),
             reconcile_lock: AsyncMutex::new(()),
         });
         let bound_host_identity = match self
@@ -785,6 +883,17 @@ where
             && query.provider_session_id != attachment.binding.provider_conversation_ref
         {
             return Err(ClaudeConversationHostErrorV1::new("identity_conflict"));
+        }
+        // A pick of its model or effort that was committed when no controller
+        // could give it is given now. Its host tells a session that does not
+        // take it again when its next turn starts. A Query that takes none is
+        // adopted as it runs, as before.
+        let asked = (attachment.model.clone(), attachment.effort.clone());
+        if query.takes_turn_settings && !request_turn_settings(client, identity, &asked).await {
+            tracing::warn!(
+                runtime_generation = %identity.runtime_generation,
+                "an adopted Claude Query did not take its selection's model and effort"
+            );
         }
         host_identity_from_snapshot(snapshot).map(Some)
     }
@@ -1698,6 +1807,10 @@ struct ListedQuery {
     /// `None` until Claude reports its session.
     #[serde(default)]
     provider_session_id: Option<String>,
+    /// Whether it takes a pick of its model and effort without a restart.
+    /// A host that predates the pick doesn't say, and takes none.
+    #[serde(default)]
+    takes_turn_settings: bool,
 }
 
 impl ListedQuery {
@@ -2020,5 +2133,28 @@ mod tests {
             None
         );
         assert!(query_activity_from_snapshot(json!({}), &identity).is_err());
+    }
+
+    #[test]
+    fn a_host_that_predates_the_pick_lists_no_query_that_takes_one() {
+        let identity = ClaudeDch1QueryIdentity {
+            runtime_generation: "runtime-1".into(),
+            query_epoch: "query-1".into(),
+            relay_id: "relay-1".into(),
+        };
+        let takes = |state: &str, said: Option<bool>| {
+            let mut query = json!({"identity": identity, "state": state,
+                "pendingInteractionCount": 0, "providerSessionId": null});
+            if let Some(said) = said {
+                query["takesTurnSettings"] = json!(said);
+            }
+            lists_query_that_takes_turn_settings(json!({"queries": [query]}), &identity)
+        };
+
+        assert!(takes("waiting_for_input", Some(true)));
+        assert!(takes("running", Some(true)));
+        assert!(!takes("waiting_for_input", Some(false)));
+        assert!(!takes("waiting_for_input", None));
+        assert!(!takes("exited", Some(true)));
     }
 }

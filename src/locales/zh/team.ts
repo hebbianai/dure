@@ -55,6 +55,7 @@ export const team: Record<string, string> = {
 	"team.notDelivered.refused": "{agent} 没有收到: 其所有者的设置不允许它接收这条消息。",
 	"team.notDelivered.expired": "{agent} 没有收到: 它 24 小时内没有运行。",
 	"team.notDelivered.unconfirmed": "这条消息可能尚未送达 {agent}。如有需要，你可以重新发送。",
+	"team.notDelivered.waiting": "{agent} 尚未接收这条消息。",
 	"team.notDelivered.other": "{agent} 没有收到。",
 	"team.notDelivered.until": "直到 {time}",
 	"team.milestone.started": "已开始",
