@@ -5,7 +5,8 @@ import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { supportsAccounts } from "@/lib/agents/providers";
 import type { Agent } from "@/types";
 
-/** Opens where Work changes the account of the agent a conversation is with. */
+/** Opens where Work changes the account and the model of the agent a
+ * conversation is with. */
 export const OpenWorkAccount = createContext<(() => void) | undefined>(undefined);
 
 /** What Work can do about `agent`'s failed turn, in the pane's own terms: sign

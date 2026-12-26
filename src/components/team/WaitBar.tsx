@@ -22,7 +22,8 @@ export function WaitBar({
 	slot: string;
 	tone?: keyof typeof TONE;
 	action?: { readonly label: string; run(): void };
-	/** Several lines: the sign stands beside the first. */
+	/** Several lines: the sign stands beside the first, and the caller marks
+	 * which of them is the status. */
 	stacked?: boolean;
 	children: ReactNode;
 }) {
@@ -49,7 +50,7 @@ export function WaitBar({
 					{body}
 				</button>
 			) : (
-				<div role="status" data-tone={tone} className={cn(bar, TONE[tone])}>
+				<div role={stacked ? undefined : "status"} data-tone={tone} className={cn(bar, TONE[tone])}>
 					{body}
 				</div>
 			)}

@@ -69,13 +69,22 @@ const Dot = () => (
 /** Over the box: the agent's last turn failed. It says why and offers what the
  * agent's Chat pane does, where the reason is known (`failure`), and always
  * the way to its work, where the screen has one (#4284). */
-export function FailedTurnBar({ failure, reported }: { failure?: TurnFailurePresentation; reported?: string }) {
+export function FailedTurnBar({
+	failure,
+	reported,
+	children,
+}: {
+	failure?: TurnFailurePresentation;
+	reported?: string;
+	/** What came of the last way on, under the reason. */
+	children?: ReactNode;
+}) {
 	const openWork = useContext(OpenAgentWork);
 	const terminal = useContext(OpenAgentTerminal);
 	return (
 		<WaitBar slot="team-agent-now" tone="danger" stacked>
 			<div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-1.5 [&_button]:text-foreground">
-				<span className="min-w-0 font-semibold text-status-error">
+				<span role="status" className="min-w-0 font-semibold text-status-error">
 					{t(failure?.copy ?? "agents.chat.lifecycle.turn_failed")}
 				</span>
 				<Quote message={reported} emphasis />
@@ -84,6 +93,7 @@ export function FailedTurnBar({ failure, reported }: { failure?: TurnFailurePres
 						{resolveText(failure.detail)}
 					</span>
 				)}
+				{children}
 				<ChatTurnFailureActions failure={failure}>
 					{openWork && (
 						<Button

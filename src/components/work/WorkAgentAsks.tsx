@@ -5,7 +5,9 @@
 // request, or one its backend does not say, the line of what the agent does
 // now stays (TeamAgentNow).
 import type { ReactNode } from "react";
+import { ActionErrorText } from "@/components/agents/chat/ActionErrorText";
 import { AgentChatPendingAnswer } from "@/components/agents/chat/AgentChatPendingAnswer";
+import { ChatProviderExitNotice } from "@/components/agents/chat/ChatProviderExitNotice";
 import { ChatTurnFailureSurfaceProvider } from "@/components/agents/chat/ChatTurnFailureActions";
 import { useAgentChatSession } from "@/components/agents/chat/useAgentChatSession";
 import {
@@ -18,8 +20,11 @@ import {
 } from "@/components/agents/useAgentDisplayState";
 import { useRuntimeOwnedValue } from "@/components/agents/useRuntimeOwnedValue";
 import { FailedTurnBar } from "@/components/team/TeamAgentNow";
+import { useWorkChatComposerInputs } from "@/components/work/useWorkChatComposerInputs";
 import { useWorkTurnRecovery } from "@/components/work/useWorkTurnRecovery";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
+import { presentActionError } from "@/lib/agents/chat/actionErrorPresentation";
+import { currentProviderExit } from "@/lib/agents/chat/agentChatRuntimeRecovery";
 import type { AgentStructuredInteractionProfileV1 } from "@/lib/agents/chat/agentInteractionProfile";
 import { canResendFailedTurn } from "@/lib/agents/chat/failedTurnResend";
 import { nativeAgentChatOwnerKey } from "@/lib/agents/chat/nativeAgentChat";
@@ -147,17 +152,42 @@ function ChatAgentFailedTurn({
 }) {
 	const session = useAgentChatSession(agent.id, profile);
 	const recovery = useWorkTurnRecovery(agent);
+	const { disabled, launchSelection } = useWorkChatComposerInputs(agent, session);
+	// No turn failed: the agent's runtime ended, or a message waits for it.
+	const exit = currentProviderExit(session);
+	if (exit)
+		return (
+			<AsksPlace>
+				<ChatProviderExitNotice
+					exit={exit}
+					session={session}
+					sendRefused={false}
+					disabled={disabled || session.phase !== "ready" || session.reconnecting}
+				/>
+			</AsksPlace>
+		);
 	const failure = session.activeTurn
 		? undefined
 		: latestTurnFailure(session.page?.latestFailure, session.page?.rows);
 	if (!failure) return line;
-	const resends = canResendFailedTurn(session, session.liveText.read().length > 0);
+	const closed = disabled || launchSelection?.presentation.switching === true;
+	const resends = canResendFailedTurn(session, closed || session.liveText.read().length > 0);
 	return (
 		<ChatTurnFailureSurfaceProvider
 			recovery={recovery}
-			resend={resends ? () => void session.resendFailedTurn() : undefined}
+			// About holds the agent's model, as it does its account.
+			openModelPicker={launchSelection && recovery.chooseAccount}
+			// Why a send did not go is said under the failure.
+			resend={resends ? () => void session.resendFailedTurn().catch(() => {}) : undefined}
 		>
-			<FailedTurnBar failure={presentTurnFailure(failure.reason, failure.cause)} />
+			<FailedTurnBar failure={presentTurnFailure(failure.reason, failure.cause)}>
+				{session.actionError && (
+					<ActionErrorText
+						className="mt-0.5 basis-full"
+						presentation={presentActionError(session.actionError)}
+					/>
+				)}
+			</FailedTurnBar>
 		</ChatTurnFailureSurfaceProvider>
 	);
 }

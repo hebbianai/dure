@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { WorkAgentAsks } from "@/components/work/WorkAgentAsks";
 import { WorkConversationArea } from "@/components/work/WorkConversationArea";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
+import { presentActionError } from "@/lib/agents/chat/actionErrorPresentation";
 import type { AgentChatSessionView } from "@/lib/agents/chat/agentChatSessionView";
 import { chatSignInLabel } from "@/lib/agents/chat/chatSignIn";
 import { presentTurnFailure, type TurnFailureReason } from "@/lib/agents/chat/turnFailureReason";
@@ -54,6 +55,23 @@ function failed(reason?: TurnFailureReason, session: Partial<AgentChatSessionVie
 			<WorkAgentAsks agent={shown} line={<p>the line</p>} />
 		</WorkConversationArea>,
 	);
+}
+/** The session after the provider lost the connection in the failed turn. */
+function lostConnection(fixture: AgentChatSessionView) {
+	const row = fixture.page?.rows[0];
+	if (!fixture.page || !row) throw new Error("the fixture has a row");
+	const item = { ...row.item, clientMessageId: "message-1" };
+	const cause = { type: "provider_evidence" as const, namespace: "dure", kind: "turn_failure_cause", value: { error: "server_error", status: null } };
+	return {
+		page: {
+			...fixture.page,
+			latestFailure: { itemId: "failed-1", createdAtMs: 5, reason: "provider_error" as const, userInput: "Review the login" },
+			rows: [
+				{ ...row, item: { ...item, itemId: "cause", body: cause } },
+				{ ...row, item: { ...item, itemId: "failed-1" } },
+			],
+		},
+	};
 }
 const press = (name: string) => act(async () => void fireEvent.click(screen.getByRole("button", { name })));
 
@@ -112,22 +130,29 @@ it("opens the account switch in About for a login at its limit", async () => {
 });
 
 it("sends the message again after a lost connection, as the pane does", async () => {
-	const fixture = chatComposerSessionFixture("claude");
-	const row = fixture.page?.rows[0];
-	if (!fixture.page || !row) throw new Error("the fixture has a row");
-	const item = { ...row.item, clientMessageId: "message-1" };
-	const page = {
-		...fixture.page,
-		latestFailure: { itemId: "failed-1", createdAtMs: 5, reason: "provider_error" as const, userInput: "Review the login" },
-		rows: [
-			{ ...row, item: { ...item, itemId: "cause", body: { type: "provider_evidence" as const, namespace: "dure", kind: "turn_failure_cause", value: { error: "server_error", status: null } } } },
-			{ ...row, item: { ...item, itemId: "failed-1" } },
-		],
-	};
-	failed("provider_error", { page });
+	failed("provider_error", lostConnection(chatComposerSessionFixture("claude")));
 	expect(screen.getByRole("status").textContent).toContain(t("agents.chat.turnFailure.connectionLost"));
 	await press(t("common.retry"));
 	expect(resend).toHaveBeenCalledOnce();
+});
+
+it("says why a message was not sent again, and offers no second try while its composer is closed", async () => {
+	resend.mockRejectedValueOnce(new Error("refused"));
+	const fixture = chatComposerSessionFixture("claude");
+	const actionError = "agent_conversation_store_failed";
+	failed("provider_error", { ...lostConnection(fixture), actionError });
+	await press(t("common.retry"));
+	expect(screen.getByText(presentActionError(actionError).message)).toBeTruthy();
+	cleanup();
+	failed("provider_error", { ...lostConnection(fixture), phase: "connecting" });
+	expect(screen.queryByRole("button", { name: t("common.retry") })).toBeNull();
+});
+
+it("shows the pane's own notice, not an older failure, while a message waits for the agent to start", () => {
+	const wait = { attentionId: "wait-1", kind: "resume" } as never;
+	failed("usage_limit", { runtimeWait: wait });
+	expect(screen.queryByText(t("agents.chat.turnFailure.usageLimit"))).toBeNull();
+	expect(screen.getByRole("button", { name: t("agents.chat.resumeSession") })).toBeTruthy();
 });
 
 it("keeps the line while the session holds no reason, or works again", () => {
