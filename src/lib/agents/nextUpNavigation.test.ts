@@ -89,14 +89,21 @@ describe("openWaitingAgent (#3113)", () => {
 		mocks.storeState.agents = [terminal as { id: string; name: string }];
 		mocks.storeState.sessionAgentRuntimeState = { [terminal.sessionId]: asking(["approve", "deny"]) };
 		expect(openWaitingAgent("a")).toBe(true);
-		expect(mocks.openAgentInWork).toHaveBeenCalledWith(terminal);
+		expect(mocks.openAgentInWork).toHaveBeenCalledWith(terminal, "conversation");
 		expect(mocks.navigateToPanel).not.toHaveBeenCalled();
 		expect(mocks.openAgentPanelOnDesktop).not.toHaveBeenCalled();
 	});
 
-	it("brings its pane forward for what only the terminal answers", () => {
+	it("opens its own terminal in Work, and no Space, for what only that answers (#4173)", () => {
 		mocks.storeState.agents = [terminal as { id: string; name: string }];
 		mocks.storeState.sessionAgentRuntimeState = { [terminal.sessionId]: asking([]) };
+		expect(openWaitingAgent("a")).toBe(true);
+		expect(mocks.openAgentInWork).toHaveBeenCalledExactlyOnceWith(terminal, "terminal");
+		expect(mocks.navigateToPanel).not.toHaveBeenCalled();
+		expect(mocks.openAgentPanelOnDesktop).not.toHaveBeenCalled();
+	});
+
+	it("brings forward the pane of an agent that names no runtime of its own", () => {
 		expect(openWaitingAgent("a")).toBe(true);
 		expect(mocks.openAgentInWork).not.toHaveBeenCalled();
 		expect(mocks.openAgentPanelOnDesktop).toHaveBeenCalledTimes(1);

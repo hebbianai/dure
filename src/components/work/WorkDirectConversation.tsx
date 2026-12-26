@@ -232,8 +232,9 @@ function ConversationArea({ row, name }: { row: WorkRow; name: string }) {
 		() => requestInSide({ kind: "terminal", turnsPane: true }),
 		[requestInSide],
 	);
-	const openOwnTerminal =
-		agent && runsInTerminal(agent) && !ended ? () => requestInSide({ kind: "terminal" }) : undefined;
+	const ownTerminal = agent !== undefined && runsInTerminal(agent) && !ended;
+	const openOwnTerminal = ownTerminal ? () => requestInSide({ kind: "terminal" }) : undefined;
+	useTerminalAsked(row.key, ownTerminal ? answerInTerminal : undefined);
 	const hideOwnTerminal = () => {
 		const { open, tab } = beforeTerminal.current ?? { open: true, tab: "work" };
 		beforeTerminal.current = undefined;
@@ -371,6 +372,17 @@ function ConversationArea({ row, name }: { row: WorkRow; name: string }) {
 /** Whether the agent has a terminal of its own; a Chat agent has none. */
 const runsInTerminal = (agent: Agent) => agentSessionWindowTarget(agent)?.kind === "terminal";
 
+/** Shows the agent's own terminal once, when what waits on it was opened from
+ * outside Work (#4173). Nothing without one, as after its session ended. */
+function useTerminalAsked(key: string, show: (() => void) | undefined) {
+	const asked = useWorkConversationStore((state) => state.terminalAsked === key);
+	useLayoutEffect(() => {
+		if (!asked) return;
+		useWorkConversationStore.getState().terminalTaken(key);
+		show?.();
+	}, [asked, key, show]);
+}
+
 /** An agent whose native conversation shows directly in Work before it has
  * written to the person: its head, its editable session, and the right side
  * when asked (About or Team). Its terminal shows in the session's place, not
@@ -422,6 +434,7 @@ function AgentWork({
 					setFocusToken((token) => token + 1);
 				}
 			: undefined;
+	useTerminalAsked(row.key, showTerminal);
 	// With nothing to read yet, the terminal is what the column shows anyway.
 	const showConversation =
 		showTerminal && terminalOpen && readable

@@ -43,6 +43,11 @@ interface WorkConversationSelection extends OpenConversations {
 	query: string | null;
 	/** Only an explicit reply action asks the newly mounted composer for focus. */
 	compose: WorkConversationPlace | null;
+	/** The row whose agent waits on what only its own terminal answers, asked
+	 * for from outside Work (#4173): its column shows that terminal once. */
+	terminalAsked: string | null;
+	/** The column of `key` took what was asked. */
+	terminalTaken(key: string): void;
 	requestComposer(place: WorkConversationPlace): void;
 	composerFocused(place: WorkConversationPlace): void;
 	/** The row dragged out of this window's list; null while none is. */
@@ -50,7 +55,7 @@ interface WorkConversationSelection extends OpenConversations {
 	/** How many conversations the main area has room for side by side
 	 * (`roomFor`); no limit until it is laid out. */
 	room: number;
-	select(key: string): void;
+	select(key: string, options?: { terminal?: boolean }): void;
 	open(place: WorkConversationPlace): void;
 	/** Opens `key` beside the open ones: before the one at `at`, at the
 	 * right end without it. Nothing opens where there is no room for one
@@ -72,6 +77,10 @@ export const useWorkConversationStore = create<WorkConversationSelection>()((set
 	all: false,
 	query: null,
 	compose: null,
+	terminalAsked: null,
+	terminalTaken: (key) => {
+		if (get().terminalAsked === key) set({ terminalAsked: null });
+	},
 	requestComposer: (compose) => set({ compose }),
 	composerFocused: (place) => {
 		const current = get().compose;
@@ -80,10 +89,15 @@ export const useWorkConversationStore = create<WorkConversationSelection>()((set
 	dragged: null,
 	room: Number.POSITIVE_INFINITY,
 	// What the person picks comes before what an alert asked for.
-	select: (key) => set((state) => ({ ...withShown(pickOpen(state), key), opening: null })),
+	select: (key, { terminal = false } = {}) =>
+		set((state) => ({
+			...withShown(pickOpen(state), key),
+			opening: null,
+			terminalAsked: terminal || state.terminalAsked === key ? key : null,
+		})),
 	open: ({ organization, conversation }) => {
 		const opening = { organization, conversation, fresh: true };
-		set({ opening });
+		set({ opening, terminalAsked: null });
 		setTimeout(() => {
 			if (get().opening === opening) set({ opening: { ...opening, fresh: false } });
 		}, OPENING_FRESH_MS);

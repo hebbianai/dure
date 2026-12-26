@@ -1,4 +1,5 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { openWaitingAgent } from "@/lib/agents/nextUpNavigation";
 import {
 	NOTIFICATION_ACTIVATION_AVAILABLE_EVENT,
 	type NotificationActivation,
@@ -20,6 +21,14 @@ import { useStore } from "@/store";
 
 type CurrentWindow = ReturnType<typeof getCurrentWindow>;
 
+/** The agent whose request the alert tells, where that is answered now: its
+ * card or its own terminal in Work. False for one this window doesn't list. */
+async function openAsking(agentId: string | undefined, window: CurrentWindow): Promise<boolean> {
+	if (agentId === undefined || !openWaitingAgent(agentId)) return false;
+	await bringWindowForward(window);
+	return true;
+}
+
 /** The pane's window brings forward the agent's Work conversation that the
  * alert's message is kept in, while its Work shows conversations (#3105);
  * otherwise the pane, once its current owner is checked again. */
@@ -28,6 +37,7 @@ async function openPane(
 	window: CurrentWindow,
 ): Promise<boolean> {
 	if (target.windowLabel && target.windowLabel !== window.label) return false;
+	if (await openAsking(target.agent, window)) return true;
 	if (target.work) {
 		await openWorkConversation(target.work);
 		return true;
@@ -58,6 +68,7 @@ async function openConversation(
 /** A group opens Work without picking one of its agents. */
 async function openWork(target: NotificationWorkTarget, window: CurrentWindow): Promise<boolean> {
 	if (target.conversation === undefined) {
+		if (await openAsking(target.agent, window)) return true;
 		await bringWindowForward(window);
 		useWindowSidebarStore.getState().showTab("work");
 	} else {
@@ -77,21 +88,22 @@ const OPENERS: {
 
 /**
  * What a click on an agent's alert opens, the one rule for every agent
- * alert (#3105): the agent's pane, as before, and the person's conversation
- * with the agent in Work while Work shows conversations (`workShown`), where
- * the alert names one (`work`): the one its message is kept in, or the one
- * that shows its request with the card that answers it (#3113). The
- * conversation rides beside the pane, so a build before this reads the pane
- * alone and opens it; an agent with no pane names the conversation alone,
- * where its alert named nothing before.
+ * alert (#3105): the conversation in Work its message is kept in (`work`),
+ * the agent whose request it tells (`asking`), opened where that is answered
+ * at the click (#3113, #4173), or else the agent's pane. Either rides beside
+ * the pane, so a build before it reads the pane alone and opens it; an agent
+ * with no pane is named without one.
  */
 export function agentAlertTarget({
 	pane,
 	work: place,
+	asking,
 	windowLabel,
 }: {
 	pane?: Pick<NotificationPaneTarget, "desktopId" | "panelId">;
 	work?: "list" | { organization: string; conversation: string };
+	/** The agent, by its id, when the alert tells its request. */
+	asking?: string;
 	/** The window that sends the alert. */
 	windowLabel: string;
 }): NotificationTarget | undefined {
@@ -106,9 +118,11 @@ export function agentAlertTarget({
 			panelId: pane.panelId,
 			windowLabel,
 			...(work ? { work } : {}),
+			...(asking ? { agent: asking } : {}),
 		};
 	}
-	return work ? { kind: "work", ...work, windowLabel } : undefined;
+	if (work) return { kind: "work", ...work, windowLabel };
+	return asking ? { kind: "work", agent: asking, windowLabel } : undefined;
 }
 
 /** Opens what a clicked notification names, in this window. */

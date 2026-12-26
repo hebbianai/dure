@@ -664,85 +664,25 @@ describe("an agent the person muted", () => {
   });
 });
 
-describe("a request Work answers (#3113)", () => {
-  const terminalAgent = {
-    id: "agent-a",
-    name: "Codex",
-    projectId: "project-a",
-    sessionId: "session-1",
-    sessionKind: "pty",
-    started: true,
-    runtimeBinding: {
-      schemaVersion: 1,
-      runtime: "hmux_managed_v1",
-      source: "local",
-      hostId: "local",
-      sessionId: "session-1",
-      workspaceId: "workspace-1",
-      createIdempotencyKey: "create-1",
-    },
-  };
-  const waiting = (choices: string[]) => ({
-    terminalEpoch: "epoch-1",
-    revision: "1",
-    observedThroughOutputSeq: "1",
-    lifecycle: "running",
-    activity: "waiting",
-    attention: "approval_required",
-    attentionId: "attention-1",
-    source: "provider_event",
-    approvalRequest: { toolName: "Bash", summary: "cargo test", choices, dialogName: "approve Bash: cargo test" },
-  });
-  const conversation = {
-    key: "local\ncnv-agent",
-    conversation: "cnv-agent",
-    source: { profile: "local" },
-    with: [{ kind: "agent", agentId: "agent-a", name: "Codex" }],
-  };
+describe("a request the person answers in Work (#3113, #4173)", () => {
   const pane = { kind: "pane", desktopId: "desktop-a", panelId: "agent:agent-a", windowLabel: "main" };
-  const work = { organization: "org-personal", conversation: "cnv-agent" };
 
-  beforeEach(() => {
-    mocks.storeState.agents = [terminalAgent];
-    mocks.storeState.sessionAgentRuntimeState = { "session-1": waiting(["approve", "deny"]) };
-    mocks.direct.rows = [conversation];
-  });
-
-  it("names the agent's Work conversation beside its pane, or alone without one", async () => {
+  it("names the agent beside its pane, or alone without one", async () => {
     await notifyAgentEvent("agent-a", "approval", "Approval", { eventId: "event-1" });
     expect(mocks.systemNotify).toHaveBeenLastCalledWith("Codex · Workspace", "Approval", {
       eventId: "event-1",
-      target: { ...pane, work },
+      target: { ...pane, agent: "agent-a" },
     });
     mocks.mountedDockviewEntries.mockReturnValue([]);
     mocks.getDockview.mockReturnValue(undefined);
-    await notifyAgentEvent("agent-a", "approval", "Approval", { eventId: "event-2" });
-    expect(mocks.systemNotify).toHaveBeenLastCalledWith("Codex · Workspace", "Approval", {
+    await notifyAgentEvent("agent-a", "input", "Question", { eventId: "event-2" });
+    expect(mocks.systemNotify).toHaveBeenLastCalledWith("Codex · Workspace", "Question", {
       eventId: "event-2",
-      target: { kind: "work", ...work, windowLabel: "main" },
-    });
-  });
-
-  it("keeps the pane for a request only the terminal answers", async () => {
-    mocks.storeState.sessionAgentRuntimeState = { "session-1": waiting([]) };
-    await notifyAgentEvent("agent-a", "approval", "Approval", { eventId: "event-3" });
-    expect(mocks.systemNotify).toHaveBeenLastCalledWith("Codex · Workspace", "Approval", {
-      eventId: "event-3",
-      target: pane,
-    });
-  });
-
-  it("keeps the pane of an agent Work read no conversation with", async () => {
-    mocks.direct.rows = [];
-    await notifyAgentEvent("agent-a", "approval", "Approval", { eventId: "event-4" });
-    expect(mocks.systemNotify).toHaveBeenLastCalledWith("Codex · Workspace", "Approval", {
-      eventId: "event-4",
-      target: pane,
+      target: { kind: "work", agent: "agent-a", windowLabel: "main" },
     });
   });
 
   it("keeps the pane of an agent's sign-in and its exit", async () => {
-    mocks.storeState.sessionAgentRuntimeState = {};
     await notifyAgentEvent("agent-a", "signIn", "Signed out", { eventId: "event-6" });
     expect(mocks.systemNotify).toHaveBeenLastCalledWith("Codex · Workspace", "Signed out", {
       eventId: "event-6",

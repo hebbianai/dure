@@ -1,8 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { AgentApprovalChoice } from "@/lib/agents/approvalRequest";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
-import type { DirectConversation } from "@/lib/team/direct/directConversations";
-import { agentWorkPlace, workOpensAgent, workRowKeyOf } from "@/lib/work/agentInWork";
+import { workOpeningOf, workRowKeyOf } from "@/lib/work/agentInWork";
 import { agentFixture, managedAgentFixture } from "@/test/agentFixtures";
 
 const runtime = (overrides: Partial<HmuxAgentRuntimeState> = {}): HmuxAgentRuntimeState => ({
@@ -45,69 +44,44 @@ const chat = agentFixture({
 	sessionKind: "pty",
 });
 
-describe("whether Work opens an agent (#3113)", () => {
-	it("opens a terminal agent whose request Work's card answers", () => {
-		expect(workOpensAgent(terminal, approval(["approve", "deny"]))).toBe(true);
-		expect(workOpensAgent(terminal, question("question dialog"))).toBe(true);
+describe("what of an agent Work opens (#3113, #4173)", () => {
+	it("opens the conversation whose card answers the request", () => {
+		expect(workOpeningOf(terminal, approval(["approve", "deny"]))).toBe("conversation");
+		expect(workOpeningOf(terminal, question("question dialog"))).toBe("conversation");
 	});
 
-	it("opens the pane of a terminal agent whose request only its terminal answers", () => {
-		expect(workOpensAgent(terminal, approval([]))).toBe(false);
+	it("opens the terminal for a request only that answers", () => {
+		expect(workOpeningOf(terminal, approval([]))).toBe("terminal");
 		// A question whose dialog the Host doesn't name: its card leads there.
-		expect(workOpensAgent(terminal, question())).toBe(false);
+		expect(workOpeningOf(terminal, question())).toBe("terminal");
 	});
 
-	it("opens the pane of a terminal agent waiting on what no card shows", () => {
+	it("opens the terminal for a wait no card shows", () => {
 		// A trust prompt or a sign-in: the Host names the wait, not a request.
-		expect(workOpensAgent(terminal, runtime({ attention: "input_required", attentionId: "trust-1" }))).toBe(false);
-		expect(workOpensAgent(terminal, runtime({ attention: "error", attentionId: "sign-in-1" }))).toBe(false);
+		expect(workOpeningOf(terminal, runtime({ attention: "input_required", attentionId: "trust-1" }))).toBe("terminal");
+		expect(workOpeningOf(terminal, runtime({ attention: "error", attentionId: "sign-in-1" }))).toBe("terminal");
 	});
 
-	it("opens a terminal agent that asks nothing, and one whose state is not read yet", () => {
-		expect(workOpensAgent(terminal, runtime())).toBe(true);
-		expect(workOpensAgent(terminal, undefined)).toBe(true);
+	it("opens the conversation of one whose session ended, which has no terminal to answer in", () => {
+		expect(workOpeningOf(terminal, { ...approval([]), lifecycle: "exited" })).toBe("conversation");
 	});
 
-	it("opens a Chat agent, whose cards answer in Work as in its Chat", () => {
-		expect(workOpensAgent(chat, undefined)).toBe(true);
+	it("opens the conversation of a terminal agent that asks nothing, and of one whose state is not read yet", () => {
+		expect(workOpeningOf(terminal, runtime())).toBe("conversation");
+		expect(workOpeningOf(terminal, undefined)).toBe("conversation");
 	});
 
-	it("opens the pane of an agent that names no runtime of its own", () => {
-		expect(workOpensAgent(agentFixture({ id: "legacy" }), question("question dialog"))).toBe(false);
+	it("opens the conversation of a Chat agent, whose cards answer there as in its Chat", () => {
+		expect(workOpeningOf(chat, undefined)).toBe("conversation");
+	});
+
+	it("opens nothing of an agent that names no runtime of its own", () => {
+		expect(workOpeningOf(agentFixture({ id: "legacy" }), question("question dialog"))).toBe(undefined);
 	});
 });
 
-describe("the place of an agent's conversation in Work", () => {
-	const direct = (key: string, conversation: string, agentId: string, profile = "local") =>
-		({
-			key,
-			conversation,
-			source: { profile },
-			with: [{ kind: "agent", agentId, name: agentId }],
-		}) as unknown as DirectConversation;
-	const organizationOf = (profile: string) => (profile === "local" ? "org-local" : undefined);
-
-	it("is the newest conversation with the agent on its backend", () => {
-		const rows = [direct("k1", "cnv-new", "agent-a"), direct("k2", "cnv-old", "agent-a"), direct("k3", "cnv-b", "agent-b")];
-		expect(agentWorkPlace(terminal, { rows, organizationOf })).toEqual({
-			organization: "org-local",
-			conversation: "cnv-new",
-		});
-	});
-
-	it("is none before the list read a conversation with it, or its backend's workspace", () => {
-		expect(agentWorkPlace(terminal, { rows: [direct("k3", "cnv-b", "agent-b")], organizationOf })).toBeUndefined();
-		expect(
-			agentWorkPlace(terminal, { rows: [direct("k1", "cnv-a", "agent-a")], organizationOf: () => undefined }),
-		).toBeUndefined();
-	});
-
-	it("is not a conversation another backend keeps with an agent of the same id", () => {
-		const rows = [direct("k1", "cnv-elsewhere", "agent-a", "server-1")];
-		expect(agentWorkPlace(terminal, { rows, organizationOf })).toBeUndefined();
-	});
-
-	it("matches the agent's row in the list", () => {
+describe("the row of an agent in Work", () => {
+	it("is keyed by its backend and its id", () => {
 		expect(workRowKeyOf(terminal)).toBe("local\nagent-a");
 	});
 });

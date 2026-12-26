@@ -33,12 +33,10 @@ import { selectNotificationPaneTarget } from "@/lib/settings/notificationPaneTar
 import { notifyPrefs, systemNotify } from "@/lib/settings/notify";
 import type { ChatMessagePlace } from "@/lib/team/chatAlerts";
 import { windowChatViews } from "@/lib/team/chatViews";
-import { directConversations } from "@/lib/team/direct/appDirectConversations";
 import {
   agentPaneLocations,
   isAgentPaneSeen,
 } from "@/lib/workspace/layout/agentPaneLocations";
-import { agentWorkPlace, workOpensAgent } from "@/lib/work/agentInWork";
 import { findAgentPanel } from "@/lib/workspace/dock/dockPanelParameters";
 import { getDockview, mountedDockviewEntries } from "@/lib/workspace/dock/dockRegistry";
 import { isAlertingWindow } from "@/lib/workspace/window/alertingWindow";
@@ -68,9 +66,8 @@ interface AgentNotificationPolicy {
   readonly dispatchedWorkers: boolean;
   /** The phone push kind the event rides, or none. */
   readonly phone: PhonePushKind | null;
-  /** A click opens the person's conversation with the agent in Work, with
-   *  the request and the card that answers it, while Work answers it
-   *  (#3113); otherwise the pane. */
+  /** A click opens the agent in Work where its request is answered: the card
+   *  (#3113) or its own terminal (#4173); otherwise the pane. */
   readonly answeredInWork: boolean;
 }
 
@@ -338,23 +335,12 @@ export async function notifyAgentEvent(
     eventId: options?.eventId,
     target: agentAlertTarget({
       pane: agent ? agentPaneTarget(st, agent.id) : undefined,
-      work: options?.workTitle ? "list" : options?.kept ?? (agent && policy.answeredInWork ? requestPlace(st, agent) : undefined),
+      work: options?.workTitle ? "list" : options?.kept,
+      asking: policy.answeredInWork ? agent?.id : undefined,
       windowLabel: getCurrentWebviewWindow().label,
     }),
   });
   return { agent: sender, desktop: desktopReceipt(receipt), phone };
-}
-
-/** The person's conversation with the agent, which shows its request with
- *  the card that answers it, while Work answers that request (#3113). An
- *  agent the list read no conversation with opens its pane. */
-function requestPlace(st: ReturnType<typeof useStore.getState>, agent: StoreAgent) {
-  if (!workOpensAgent(agent, st.sessionAgentRuntimeState[agent.sessionId])) return undefined;
-  const list = directConversations();
-  return agentWorkPlace(agent, {
-    rows: list.getState().rows,
-    organizationOf: (profile) => list.workspaceOf(profile)?.organization,
-  });
 }
 
 /** The pane a click on the agent's notification opens. */

@@ -1,12 +1,9 @@
-// One of the app's agents in Work: its row, its conversation with the
-// person, and whether Work answers what it asks, so an alert about it and the
-// in-app list open the same place (#3113).
+// One of the app's agents in Work: its row, and where Work answers what it
+// asks, so its alert and the in-app list open the same place (#3113, #4173).
 import { agentBackendProfileId } from "@/lib/agents/agentBackendProfile";
 import { nativeAgentRequests } from "@/lib/agents/chat/nativeAgentRequests";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
-import type { DirectConversation } from "@/lib/team/direct/directConversations";
-import { agentKey, directOfAgent } from "@/lib/work/conversationList";
-import type { WorkConversationPlace } from "@/lib/work/workConversationStore";
+import { agentKey } from "@/lib/work/conversationList";
 import { agentSessionWindowTarget } from "@/lib/workspace/window/agentSessionWindowTarget";
 import type { Agent } from "@/types";
 
@@ -15,37 +12,27 @@ export function workRowKeyOf(agent: Agent): string {
 	return agentKey(agentBackendProfileId(agent), agent.id);
 }
 
-/**
- * Whether Work opens the agent, rather than its pane: what it asks shows in
- * Work with a card that takes the answer, or it asks nothing. A Chat
- * Agent's cards answer there as in its Chat. A terminal agent opens its pane
- * while it waits on what only its terminal answers: a request whose card
- * leads to the terminal, or a wait no card shows, such as a trust prompt or
- * a sign-in.
- */
-export function workOpensAgent(agent: Agent, runtime: HmuxAgentRuntimeState | undefined): boolean {
-	const target = agentSessionWindowTarget(agent);
-	if (target?.kind === "chat") return true;
-	if (!target) return false;
-	const requests = nativeAgentRequests(runtime, undefined);
-	if (requests.answersHere) return true;
-	return !requests.answersInTerminal && (runtime?.attention ?? "none") === "none";
-}
+/** What of an agent Work opens: its conversation, with its own terminal beside
+ * it or without. */
+export type AgentOpening = "conversation" | "terminal";
 
-/** Where the person's conversation with the agent is kept, once the list
- * read it and its backend's workspace: none before. */
-export function agentWorkPlace(
+/**
+ * What of the agent Work opens. Its conversation, where what it asks shows
+ * with a card that takes the answer, or where it asks nothing; a Chat Agent's
+ * cards answer there as in its Chat. Its own terminal beside the
+ * conversation, while it waits on what only that answers: a request whose
+ * card leads to the terminal, or a wait no card shows, such as a trust prompt
+ * or a sign-in. Neither for an agent that names no runtime of its own, which
+ * has only its pane.
+ */
+export function workOpeningOf(
 	agent: Agent,
-	{
-		rows,
-		organizationOf,
-	}: {
-		rows: readonly DirectConversation[];
-		organizationOf: (profile: string) => string | undefined;
-	},
-): WorkConversationPlace | undefined {
-	const profile = agentBackendProfileId(agent);
-	const direct = directOfAgent(rows, profile, agent.id);
-	const organization = organizationOf(profile);
-	return direct && organization ? { organization, conversation: direct.conversation } : undefined;
+	runtime: HmuxAgentRuntimeState | undefined,
+): AgentOpening | undefined {
+	const target = agentSessionWindowTarget(agent);
+	if (!target) return undefined;
+	if (target.kind === "chat" || runtime?.lifecycle === "exited") return "conversation";
+	const requests = nativeAgentRequests(runtime, undefined);
+	if (requests.answersHere) return "conversation";
+	return requests.answersInTerminal || (runtime?.attention ?? "none") !== "none" ? "terminal" : "conversation";
 }

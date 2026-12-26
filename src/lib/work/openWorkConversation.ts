@@ -1,7 +1,7 @@
 // Opens the person's conversation with an agent in this window's Work view.
 // A click on the agent's alert (#3105) and the menu bar (#3098) open it so.
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
-import { workRowKeyOf } from "@/lib/work/agentInWork";
+import { type AgentOpening, workRowKeyOf } from "@/lib/work/agentInWork";
 import {
 	useWorkConversationStore,
 	type WorkConversationPlace,
@@ -24,11 +24,11 @@ export async function openWorkConversation({
 }
 
 /** Opens one of the app's agents in Work in this window, whether or not it
- * wrote to the person yet, as the in-app list of what waits does (#3113).
- * Its caller knows that Work shows conversations. */
-export async function openAgentInWork(agent: Agent): Promise<void> {
+ * wrote to the person yet, as the in-app list of what waits does (#3113):
+ * its conversation, or its own terminal beside that (#4173). */
+export async function openAgentInWork(agent: Agent, opening: AgentOpening = "conversation"): Promise<void> {
 	await bringWindowForward();
 	useWorkNewStore.getState().close();
-	useWorkConversationStore.getState().select(workRowKeyOf(agent));
+	useWorkConversationStore.getState().select(workRowKeyOf(agent), { terminal: opening === "terminal" });
 	useWindowSidebarStore.getState().setTab("work");
 }
