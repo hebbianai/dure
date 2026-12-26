@@ -92,8 +92,8 @@ export function AgentViewControl({
 	port: NativeAgentViewPort;
 	onSwitchingChange?(switching: boolean): void;
 	reveal?: ToolbarControlReveal;
-	/** One press goes to the other of terminal and conversation, and the button
-	 * is named for it; the menu stands beside it for the move into Chat. */
+	/** One press goes to the other of terminal and conversation, and the icon is
+	 * named for where it goes; the menu stands beside it for the move into Chat. */
 	direct?: boolean;
 }) {
 	const inFlight = useChatHandoverInFlight(agentId);
@@ -190,8 +190,8 @@ export function AgentViewControl({
 	const goesTo =
 		direct && conversationAvailable && !pending && !switching
 			? view === "conversation"
-				? ({ view: "terminal", name: t("common.terminal"), Icon: SquareTerminal } as const)
-				: ({ view: "conversation", name: t("agents.nativeChat.conversation"), Icon: ScrollText } as const)
+				? ({ view: "terminal", name: t("agents.runtime.showTerminal"), Icon: SquareTerminal } as const)
+				: ({ view: "conversation", name: t("agents.runtime.showConversation"), Icon: ScrollText } as const)
 			: undefined;
 
 	return (
@@ -203,12 +203,9 @@ export function AgentViewControl({
 						label={goesTo.name}
 						title={disabledTitle}
 						icon={<goesTo.Icon className="size-3.5 shrink-0" />}
-						reveal={reveal}
 						disabled={disabled}
 						onClick={() => choose(goesTo.view)}
-					>
-						{goesTo.name}
-					</ToolbarControl>
+					/>
 				)}
 				{(!goesTo || chatAvailable) && (
 				<DropdownMenu>

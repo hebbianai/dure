@@ -52,7 +52,7 @@ export function WorkSideMore({
 						currentName && (
 							<>
 								{currentName}
-								<ChevronDown aria-hidden="true" className="size-3 opacity-60 @max-xs/chat:hidden" />
+								<ChevronDown aria-hidden="true" className="size-3 opacity-60" />
 							</>
 						)
 					}

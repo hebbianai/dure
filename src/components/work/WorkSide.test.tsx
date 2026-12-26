@@ -559,11 +559,12 @@ describe("WorkSide right panel", () => {
 		// One press on the switch goes where its name says, and back.
 		const shown = () => within(returnedAside).getByTestId("work-session").getAttribute("data-force-terminal");
 		const goTo = (name: string) => fireEvent.click(within(returnedAside).getByRole("button", { name }));
-		goTo(t("common.terminal"));
+		goTo(t("agents.runtime.showTerminal"));
 		await waitFor(() => expect(shown()).toBe("true"));
-		expect(within(returnedAside).queryByRole("button", { name: t("common.terminal") })).toBeNull();
-		goTo(t("agents.nativeChat.conversation"));
+		expect(within(returnedAside).queryByRole("button", { name: t("agents.runtime.showTerminal") })).toBeNull();
+		goTo(t("agents.runtime.showConversation"));
 		await waitFor(() => expect(shown()).toBe("false"));
+		expect(within(returnedAside).queryByRole("button", { name: t("agents.runtime.showConversation") })).toBeNull();
 
 		// So does the button above the conversation, pressed while it shows.
 		const own = screen.getByRole("button", { name: t("work.conversation.openTerminal") });
@@ -588,7 +589,7 @@ describe("WorkSide right panel", () => {
 		expect([shown(), own.getAttribute("aria-pressed")]).toEqual(["false", "false"]);
 		reads(false);
 		expect(own.getAttribute("aria-pressed")).toBe("true");
-		expect(within(returnedAside).queryByRole("button", { name: t("common.terminal") })).toBeNull();
+		expect(within(returnedAside).queryByRole("button", { name: t("agents.runtime.showTerminal") })).toBeNull();
 		fireEvent.click(own);
 		expect(screen.queryByRole("complementary", { name: t("work.side.label") })).toBeNull();
 	});
