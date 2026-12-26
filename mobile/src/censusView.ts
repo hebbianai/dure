@@ -21,6 +21,7 @@ import { type PhoneUpdateActions, renderPhoneUpdateLine } from "./phoneUpdateVie
 import type { HomeAskAnswers } from "./homeAsk";
 import type { FolderCard } from "./homeFolderQuestion";
 import type { KeyAskCard } from "./homeKeyAsk";
+import type { AgentChatLastFailure } from "./agentChat";
 import type { ChatRequestAnswer } from "./agentChatPending";
 import type { AgentChatAnswer, AgentChatPending } from "./agentChatPendingWire";
 import type { ApprovalAnswer } from "./chat";
@@ -79,6 +80,8 @@ export interface CensusModel {
   readonly approvalAnswers?: Readonly<Record<string, ApprovalAnswer>>;
   /** Pending requests read for waiting chat-owned agents, by `HomeRow.row.key`. */
   readonly chatPending?: Readonly<Record<string, readonly AgentChatPending[]>>;
+  /** What chat-owned agents in error stopped on, by `HomeRow.row.key`. */
+  readonly chatFailures?: Readonly<Record<string, AgentChatLastFailure | null>>;
   /** This phone's answers to chat-owned agent requests, by `needsYouKey`. */
   readonly chatAnswers?: Readonly<Record<string, ChatRequestAnswer>>;
   /** Home's answers to server keys, each under its card (`keyAskKey`). */
