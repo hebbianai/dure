@@ -4,6 +4,7 @@ import type {
 	TeamClientStore,
 } from "@/lib/team/client/teamClientStore";
 import { emptyWorkspace, withAnswer } from "@/lib/team/client/workspaceState";
+import { conversationKey } from "@/lib/team/teamModel";
 import { publishTeamUnread, useTeamUnread } from "@/lib/team/teamUnreadStore";
 
 /** A team client store that holds `state` and tells its listeners. */
@@ -65,6 +66,33 @@ afterEach(() => {
 });
 
 describe("publishTeamUnread", () => {
+	it("publishes a move between local conversations even when the total stays the same", () => {
+		const personal = (id: string, unread: number, lastSeq = 2): TeamClientState => ({
+			workspaces: new Map([["here", withAnswer(
+				emptyWorkspace({ id: "here", principal: "me", personal: true }),
+				{ answer: "conversations", items: [{
+					conversation: { id, kind: "dm", visibility: "private", lastSeq },
+					unread, mentions: 0, lastReadSeq: lastSeq - unread,
+				}] },
+				{ read: "conversations", replace: true },
+			)]]),
+			read: true,
+		});
+		const held = storeHolding(personal("first", 2));
+		const stop = publishTeamUnread(held.store);
+		const before = useTeamUnread.getState();
+		held.set(personal("first", 2));
+		expect(useTeamUnread.getState()).toBe(before);
+		held.set(personal("second", 2));
+		const key = conversationKey("here", "second");
+		expect(useTeamUnread.getState().personal).toEqual(new Map([[key, { unread: 2, lastSeq: 2 }]]));
+		held.set(personal("second", 2, 3));
+		expect(useTeamUnread.getState().personal?.get(key)).toEqual({ unread: 2, lastSeq: 3 });
+		held.set(personal("second", 0, 3));
+		expect(useTeamUnread.getState()).toEqual(useTeamUnread.getInitialState());
+		stop();
+	});
+
 	it("keeps the count on what the store holds, and leaves nothing counted once stopped", () => {
 		const held = storeHolding(holding(2));
 		const stop = publishTeamUnread(held.store);

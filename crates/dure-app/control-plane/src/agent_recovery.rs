@@ -1308,6 +1308,14 @@ async fn observe_native_failure(
         }
         None => return Ok(NativeObservationV1::Nothing),
     };
+    // An agent still at its first sign-in has no conversation to move, so a
+    // person's sign-in is its only way on: an attempt would only fail (#4102).
+    if reason.account_recovery_cause() == Some(AccountRecoveryCauseV1::SignedOut)
+        && agent_runtime_transition_apply::native_source_conversation(&authority, &inspection)
+            .is_none()
+    {
+        return Ok(NativeObservationV1::Nothing);
+    }
     let Some(policy) = policy else {
         // Recovery is off: nothing continues the agent, so its limit is
         // shown until the group runs again, or a newer reading says when.

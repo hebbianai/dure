@@ -39,6 +39,18 @@ pub fn read(
     provider: &str,
     conversation: &str,
 ) -> Result<Option<FinalTurn>, String> {
+    read_for_reply(roots, provider, conversation, None)
+}
+
+/// Prefer the first prompt's answer when the caller still needs it and
+/// identified its record in the decoded prefix. Otherwise return the latest
+/// completion with its own inputs, in the same bounded read.
+pub fn read_for_reply(
+    roots: &TranscriptRoots,
+    provider: &str,
+    conversation: &str,
+    initial_prompt_at: Option<u64>,
+) -> Result<Option<FinalTurn>, String> {
     let (parse, _) = provider_parsers(provider)?;
     let path = conversation_path(roots, provider, conversation)?;
     read_window(
@@ -47,7 +59,10 @@ pub fn read(
         conversation,
         parse,
         None,
-        Limits::DEFAULT,
+        Limits {
+            initial_prompt_at,
+            ..Limits::DEFAULT
+        },
         None,
         0,
     )
@@ -56,6 +71,7 @@ pub fn read(
 
 #[derive(Default)]
 pub(crate) struct Collector {
+    initial_prompt_at: Option<u64>,
     turn_key: Option<String>,
     inputs: Vec<InputOrigin>,
     started_at: Option<String>,
@@ -69,8 +85,19 @@ pub(crate) struct Collector {
 }
 
 impl Collector {
-    pub(crate) fn new(from_start: bool) -> Self {
+    pub(crate) fn has_initial_answer(&self) -> bool {
+        !self.first_turn
+            && self.last_finished.as_ref().is_some_and(|turn| {
+                turn.initial_prompt.is_some()
+                    && turn.inputs_complete
+                    && turn.started_at.is_some()
+                    && turn.response.is_some()
+            })
+    }
+
+    pub(crate) fn new(from_start: bool, initial_prompt_at: Option<u64>) -> Self {
         Self {
+            initial_prompt_at,
             inputs_complete: from_start,
             first_turn: from_start,
             ..Self::default()
@@ -88,16 +115,15 @@ impl Collector {
         self.initial_prompt = None;
     }
 
-    pub(crate) fn record(
-        &mut self,
-        provider: &str,
-        value: &Value,
-        _offset: u64,
-        parse: TurnParser,
-    ) {
+    pub(crate) fn record(&mut self, provider: &str, value: &Value, offset: u64, parse: TurnParser) {
         let parsed = parse(value);
         let payload = value.get("payload").unwrap_or(value);
         let started = payload.get("type").and_then(Value::as_str) == Some("task_started");
+        // Preserve Codex's task ID and start time before the prompt, but
+        // don't take a local command's UUID for the turn's identity.
+        if !started && self.initial_prompt_at.is_some_and(|at| offset < at) {
+            return;
+        }
         let input = match parsed.as_ref() {
             Some((ConversationTurnRole::User, text)) => Some(input_origin(text)),
             // Even input the visible transcript leaves out separates turns.
@@ -116,6 +142,7 @@ impl Collector {
             }
             _ => None,
         };
+        // A Claude command or retry can add user records within one turn.
         if started || (input.is_some() && self.after_completion) {
             if self.turn_key.is_some() || self.after_completion || self.saw_input {
                 self.first_turn = false;
@@ -155,6 +182,7 @@ impl Collector {
         if let Some(input) = input {
             if self.first_turn
                 && !self.saw_input
+                && self.initial_prompt_at.is_none_or(|at| at == offset)
                 && let Some((ConversationTurnRole::User, text)) = parsed.as_ref()
                 && text.len() <= 16 * 1024
             {
@@ -285,7 +313,7 @@ mod tests {
     use serde_json::json;
 
     fn collect(records: Vec<Value>) -> Option<FinalTurn> {
-        let mut collector = Collector::new(true);
+        let mut collector = Collector::new(true, None);
         for (index, value) in records.iter().enumerate() {
             collector.record("claude", value, index as u64, crate::claude_turn);
         }
@@ -298,6 +326,50 @@ mod tests {
 
     fn done(id: &str, text: &str) -> Value {
         json!({"type":"assistant", "uuid":id, "timestamp":"2026-12-21T01:00:05Z", "message":{"content":text,"stop_reason":"end_turn"}})
+    }
+
+    fn claude_reply(between: &str, next: &str, answer: &str) -> FinalTurn {
+        let root = tempfile::tempdir().unwrap();
+        let roots = TranscriptRoots::in_state_directory(root.path());
+        let project = roots.claude_projects.join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        let history = format!(
+            "{}\n{between}\n{}\n{}\n",
+            input("First"),
+            input(next),
+            done("two", answer)
+        );
+        std::fs::write(project.join("test.jsonl"), history).unwrap();
+        let held = read_for_reply(&roots, "claude", "test", Some(0))
+            .unwrap()
+            .unwrap();
+        assert_eq!(held, read(&roots, "claude", "test").unwrap().unwrap());
+        held
+    }
+
+    #[test]
+    fn a_retry_before_claudes_first_end_has_the_same_inputs_for_both_reads() {
+        let error = json!({"type":"assistant", "isApiErrorMessage":true,
+                "message":{"content":"API error", "stop_reason":null}})
+        .to_string();
+        // Neither a blank line nor an API error marks a turn boundary.
+        for (between, next) in [("", "Second"), (error.as_str(), "continue")] {
+            let turn = claude_reply(between, next, "First answer");
+            assert_eq!(turn.key, "prompt-First");
+            assert_eq!(turn.initial_prompt.as_deref(), Some("First"));
+            assert_eq!(turn.response.as_deref(), Some("First answer"));
+        }
+    }
+
+    #[test]
+    fn a_missing_or_empty_first_answer_leaves_the_next_turn_its_own_inputs() {
+        // An unreadable record breaks the chain of inputs.
+        for end in ["{".to_string(), done("one", "").to_string()] {
+            let turn = claude_reply(&end, "Second", "Second answer");
+            assert_eq!(turn.key, "prompt-Second");
+            assert_eq!(turn.initial_prompt, None);
+            assert_eq!(turn.response.as_deref(), Some("Second answer"));
+        }
     }
 
     #[test]
@@ -316,7 +388,7 @@ mod tests {
 
     #[test]
     fn a_partial_window_needs_a_turn_boundary_before_its_inputs_are_complete() {
-        let mut collector = Collector::new(false);
+        let mut collector = Collector::new(false, None);
         collector.record(
             "claude",
             &input("steered into an earlier turn"),

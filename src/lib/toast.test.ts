@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
 	claimPaneToasts,
 	dismissToast,
+	paneShowsOwnToasts,
 	showErrorToast,
 	showToast,
 	subscribeToast,
@@ -35,6 +36,12 @@ describe("toast channel", () => {
 		]);
 		vi.advanceTimersByTime(150);
 		expect(live().map((t) => t.text)).toEqual(["plain", "in a pane"]);
+	});
+
+	it("gives a pane a column of its own only where a toast shows whole", () => {
+		expect([179, 180, 640].map(paneShowsOwnToasts)).toEqual([false, true, true]);
+		// A pane that is not laid out yet has no width to go by.
+		expect([0, Number.NaN].map(paneShowsOwnToasts)).toEqual([true, true]);
 	});
 
 	it("routes a pane's report to its column while one is mounted, else to the workspace", () => {

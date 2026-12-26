@@ -62,9 +62,9 @@ function ToastText({ text, path }: ToastItem) {
  * centre, not the window's — with the sidebar open a window-centred toast
  * sat half a sidebar to the left; owner call 2026-09-13); a secondary window
  * has no sidebar and lets Toaster fix it to the window. With `paneId` it is
- * a pane's own column: every pane mounts one at its bottom edge, and a
- * report made in that pane lands there (owner call 2026-09-13), above the
- * pane's composer where it has one. */
+ * a pane's own column: a pane that is seen, and wide enough to show a report
+ * whole, mounts one at its bottom edge, and a report made in that pane lands
+ * there (owner call 2026-09-13), above the pane's composer where it has one. */
 export function BriefToasts({
   className,
   paneId,

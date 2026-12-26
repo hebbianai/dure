@@ -104,6 +104,10 @@ const TERMINAL_WAIT_TEXT: Readonly<
 		named: "agents.row.terminalWait.codeMode",
 		unnamed: "agents.row.terminalWait.codeMode",
 	},
+	start: {
+		named: "agents.row.terminalWait.start",
+		unnamed: "agents.row.terminalWait.start",
+	},
 };
 
 /** The activity in words, with a program's own words as a quiet second

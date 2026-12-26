@@ -3185,7 +3185,7 @@ async fn claude_leaves_its_brief_with_the_host_behind_the_code_mode_question() {
         *launcher.launch_prompt_watches.lock().unwrap(),
         vec![(
             session_id.to_string(),
-            LaunchPromptWatch::FirstRunPromptWithin(super::FIRST_RUN_PROMPT_RAISE_WINDOW)
+            LaunchPromptWatch::StartWaitWithin(super::START_WAIT_RAISE_WINDOW)
         )]
     );
     assert_eq!(prompt_deliverer.calls.load(Ordering::SeqCst), 1);
@@ -3217,6 +3217,62 @@ async fn claude_leaves_its_brief_with_the_host_behind_the_code_mode_question() {
         error_detail.as_deref().is_some_and(|detail| detail
             .contains("Dure holds the prompt and types it once the question is answered")),
         "{error_detail:?}"
+    );
+}
+
+/// Behind Claude's own sign-in, which it shows before it reads anything on an
+/// account never signed in, a typed brief is held the same way: the receipt
+/// names the sign-in, and Claude never read the brief, so Dure types it later.
+#[tokio::test]
+async fn claude_leaves_its_brief_with_the_host_behind_a_sign_in() {
+    let root = tempfile::tempdir().unwrap();
+    let store = SqliteDomainStore::open(root.path().join("application-state.sqlite3"))
+        .await
+        .unwrap();
+    let planned = planned_native_claude_prompt_spawn(&store).await;
+    let body = apply_body(&planned, "private prompt");
+    let launcher = RecordingLauncher::showing(LaunchPromptObservation::InputRequired(Some(
+        hmux_client::AgentStartupGate::Login,
+    )));
+    let prompt_deliverer = HoldingPromptDeliverer::default();
+    let held = apply(
+        &store,
+        authorize(&store, "dure-local", &body).await.unwrap(),
+        &body,
+        Some(execution_with_prompt_target(
+            &launcher,
+            &prompt_deliverer,
+            &TRUSTED_CLAUDE_WORKSPACE_PREPARER,
+            &FixturePromptActivityObserver::observed(),
+            dure_app::AgentProviderPromptTargetV1::ProviderEvent,
+        )),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(prompt_deliverer.calls.load(Ordering::SeqCst), 1);
+    let AgentSpawnRecoveryDirectiveV1::DoNotReplayPrompt {
+        error_code,
+        error_detail,
+        ..
+    } = &held.recovery
+    else {
+        panic!("a brief the Host holds must never be sent again, got {held:?}");
+    };
+    // The code of a turn that failed at sign-in asks for the prompt again.
+    assert_eq!(error_code.as_deref(), Some("agent_spawn_prompt_held"));
+    assert!(
+        error_detail.as_deref().is_some_and(|detail| {
+            detail.contains("Claude Code is asking for a sign-in")
+                && detail.contains("Dure holds the prompt and types it once someone signs in")
+                && !detail.contains("first turn")
+        }),
+        "{error_detail:?}"
+    );
+    assert!(!terminal_prompt_taken(&held, None));
+    assert!(
+        terminal_prompt_taken(&held, held.plan.request.prompt_digest.as_ref()),
+        "typed after the sign-in, it is the conversation's first prompt"
     );
 }
 
@@ -3320,7 +3376,7 @@ async fn a_brief_the_host_holds_without_a_known_gate_is_never_sent_again() {
             .is_some_and(|detail| detail.contains("Dure holds the prompt")),
         "{error_detail:?}"
     );
-    assert!(launcher.launch_prompt_watches.lock().unwrap().is_empty());
+    assert_eq!(launcher.launch_prompt_watches.lock().unwrap().len(), 1);
 }
 
 /// A trusted folder has no gate before launch, so the brief is typed once

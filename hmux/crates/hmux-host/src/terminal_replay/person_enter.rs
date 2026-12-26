@@ -99,9 +99,8 @@ impl TerminalReplay {
             .as_ref()
             .is_some_and(|state| state.lifecycle == AgentRuntimeLifecycle::Running);
         let sees_turns = provider_reports_turns || self.program_state().is_some();
-        let answers_dialog = self.terminal_dialog_open()
-            || self.has_open_provider_prompt()
-            || self.first_run_prompt_may_show();
+        let answers_dialog =
+            self.terminal_dialog_open() || self.has_open_provider_prompt() || self.start_held();
         if !(of_a_person && in_an_agent && sees_turns) || answers_dialog {
             return;
         }

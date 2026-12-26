@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { activityLabel } from "@/components/agents/StatusBits";
 import { AgentLargeViewSourceProxy } from "@/components/workspace/AgentLargeViewSourceProxy";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
+import { PROVIDERS } from "@/lib/agents/providerCatalog";
 import { ensureLangLoaded, setLang, t } from "@/lib/i18n";
 import { useStore } from "@/store";
 import {
@@ -121,6 +122,19 @@ describe("AgentStatusCard", () => {
 		expect(
 			screen.getByRole("button", { name: /Fix the build/ }).textContent,
 		).toContain(t("agents.row.signInExit"));
+	});
+
+	it("says where a signed-out provider waits for its sign-in", () => {
+		seedAttention({
+			displayStates: { "agent-1": "signedOut" },
+			episodeKinds: { "agent-1": "signIn" },
+		});
+		card();
+		const row = screen.getByRole("button", { name: /Fix the build/ });
+		expect(row.textContent).toContain(activityLabel("signedOut"));
+		expect(row.textContent).toContain(
+			t("agents.row.terminalWait.auth", { app: PROVIDERS[agent.provider].label }),
+		);
 	});
 
 	it("shows a result nobody has looked at, and only that", () => {

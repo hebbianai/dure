@@ -1,16 +1,37 @@
-//! The Host's own wait for a first-run question the runtime expects from
-//! provider state, such as Claude Code's one-time Code Mode question.
+//! The Host's own wait for a start its provider has not got past: behind a
+//! first-run question the launch asked for, such as Claude Code's one-time
+//! Code Mode question, behind a missing sign-in, or behind something nobody
+//! can name.
 use super::super::brief_submit::BRIEF_ENTER_HOLD;
-use super::super::first_run_prompt::{FIRST_RUN_PROMPT_GRACE, FirstRunPromptEnd};
+use super::super::start_hold::{
+    ExpectedStart, NAMED_OBSTACLE_GRACE, StartEnd, StartObstacle, UNNAMED_OBSTACLE_GRACE,
+};
 use super::*;
-use crate::local_protocol::AgentInputReason;
+use crate::local_protocol::{AgentInputReason, AgentStartupGate, AgentStateReportCausality};
+use std::sync::{Arc, Mutex};
+
+/// A start that stands behind `obstacle` for as long as it is asked.
+pub(super) fn start_behind(obstacle: StartObstacle, ends: StartEnd) -> ExpectedStart {
+    ExpectedStart {
+        ends,
+        obstacle: Arc::new(move || obstacle),
+    }
+}
 
 /// A Host whose runtime expects a first-run question, with its agent started
 /// as process inspection sees it, and the time it started.
 fn expecting_provider() -> (TerminalReplay, Instant) {
+    expecting(start_behind(
+        StartObstacle::FirstRunPrompt,
+        StartEnd::ProgramStatus,
+    ))
+}
+
+/// The same for the start `expected`.
+fn expecting(expected: ExpectedStart) -> (TerminalReplay, Instant) {
     let mut replay = replay_with_limits(TerminalReplayLimits::default());
     replay.observe_direct_agent_launch();
-    replay.expect_first_run_prompt(Instant::now(), FirstRunPromptEnd::ProgramStatus);
+    replay.expect_start(Instant::now(), expected);
     let started = Instant::now();
     replay
         .observe_agent_runtime_state(AgentRuntimeObservation::waiting(
@@ -47,11 +68,11 @@ const IDLE: &[u8] = b"\x1b]7501;state=idle:app=claude-code\x07";
 fn a_silent_provider_is_raised_after_its_grace_and_a_late_status_ends_it() {
     let (mut replay, started) = expecting_provider();
     replay
-        .expire_agent_runtime_state(started + FIRST_RUN_PROMPT_GRACE - Duration::from_millis(50))
+        .expire_agent_runtime_state(started + NAMED_OBSTACLE_GRACE - Duration::from_millis(50))
         .unwrap();
     assert_eq!(published(&replay), PLAIN, "not before the grace");
     replay
-        .expire_agent_runtime_state(started + FIRST_RUN_PROMPT_GRACE + Duration::from_millis(50))
+        .expire_agent_runtime_state(started + NAMED_OBSTACLE_GRACE + Duration::from_millis(50))
         .unwrap();
     assert_eq!(published(&replay), RAISED);
     assert_eq!(
@@ -94,9 +115,7 @@ fn a_provider_report_alone_never_ends_the_questions_hold() {
             "{ends}: the brief waits"
         );
         replay
-            .expire_agent_runtime_state(
-                started + FIRST_RUN_PROMPT_GRACE + Duration::from_millis(50),
-            )
+            .expire_agent_runtime_state(started + NAMED_OBSTACLE_GRACE + Duration::from_millis(50))
             .unwrap();
         assert_eq!(published(&replay), RAISED, "{ends}: raised after the grace");
         replay
@@ -135,7 +154,7 @@ fn a_provider_report_alone_never_ends_the_questions_hold() {
 fn the_programs_status_at_rest_ends_the_wait() {
     let (mut replay, started) = expecting_provider();
     replay
-        .expire_agent_runtime_state(started + FIRST_RUN_PROMPT_GRACE + Duration::from_millis(50))
+        .expire_agent_runtime_state(started + NAMED_OBSTACLE_GRACE + Duration::from_millis(50))
         .unwrap();
     assert_eq!(published(&replay), RAISED);
     replay.ingest_output(IDLE).unwrap();
@@ -155,7 +174,7 @@ fn a_dialog_the_program_reports_first_sets_the_wait_aside_until_it_closes() {
         )
         .unwrap();
     replay
-        .expire_agent_runtime_state(started + FIRST_RUN_PROMPT_GRACE + Duration::from_millis(50))
+        .expire_agent_runtime_state(started + NAMED_OBSTACLE_GRACE + Duration::from_millis(50))
         .unwrap();
     assert_eq!(
         published(&replay),
@@ -172,7 +191,7 @@ fn a_dialog_the_program_reports_first_sets_the_wait_aside_until_it_closes() {
         .unwrap();
     replay.ingest_output(b"\x1b]7501;state=clear\x07").unwrap();
     replay
-        .expire_agent_runtime_state(started + FIRST_RUN_PROMPT_GRACE * 2)
+        .expire_agent_runtime_state(started + NAMED_OBSTACLE_GRACE * 2)
         .unwrap();
     assert_eq!(published(&replay), RAISED, "now the Code Mode question");
 }
@@ -184,7 +203,7 @@ fn a_program_that_reports_first_is_never_raised() {
     let (mut replay, started) = expecting_provider();
     replay.ingest_output(IDLE).unwrap();
     replay
-        .expire_agent_runtime_state(started + FIRST_RUN_PROMPT_GRACE * 3)
+        .expire_agent_runtime_state(started + NAMED_OBSTACLE_GRACE * 3)
         .unwrap();
     assert_eq!(published(&replay), PLAIN);
 
@@ -193,7 +212,10 @@ fn a_program_that_reports_first_is_never_raised() {
     let mut replay = replay_with_limits(TerminalReplayLimits::default());
     replay.observe_direct_agent_launch();
     replay.ingest_output(IDLE).unwrap();
-    replay.expect_first_run_prompt(Instant::now(), FirstRunPromptEnd::ProgramStatus);
+    replay.expect_start(
+        Instant::now(),
+        start_behind(StartObstacle::FirstRunPrompt, StartEnd::ProgramStatus),
+    );
     let started = Instant::now();
     replay
         .observe_agent_runtime_state(AgentRuntimeObservation::waiting(
@@ -202,7 +224,7 @@ fn a_program_that_reports_first_is_never_raised() {
         .unwrap();
     assert!(!replay.input_reserved_for_person());
     replay
-        .expire_agent_runtime_state(started + FIRST_RUN_PROMPT_GRACE * 3)
+        .expire_agent_runtime_state(started + NAMED_OBSTACLE_GRACE * 3)
         .unwrap();
     assert_eq!(published(&replay), PLAIN);
 }
@@ -216,7 +238,7 @@ fn a_program_that_reports_first_is_never_raised() {
 fn the_programs_rest_after_the_persons_answer_ends_the_wait() {
     let (mut replay, started) = expecting_provider();
     replay
-        .expire_agent_runtime_state(started + FIRST_RUN_PROMPT_GRACE + Duration::from_millis(50))
+        .expire_agent_runtime_state(started + NAMED_OBSTACLE_GRACE + Duration::from_millis(50))
         .unwrap();
     assert_eq!(published(&replay), RAISED);
     replay
@@ -269,7 +291,7 @@ fn a_fresh_brief_waits_through_the_question_until_the_program_comes_to_its_promp
     let fresh = fresh_agent_prompt_target();
     let (mut replay, started) = expecting_provider();
     replay
-        .expire_agent_runtime_state(started + FIRST_RUN_PROMPT_GRACE + Duration::from_millis(50))
+        .expire_agent_runtime_state(started + NAMED_OBSTACLE_GRACE + Duration::from_millis(50))
         .unwrap();
     assert_eq!(published(&replay), RAISED);
     assert_eq!(
@@ -316,7 +338,10 @@ fn a_fresh_brief_waits_through_the_question_until_the_program_comes_to_its_promp
 fn the_expected_question_reserves_the_terminal_until_the_program_reports() {
     let mut replay = replay_with_limits(TerminalReplayLimits::default());
     replay.observe_direct_agent_launch();
-    replay.expect_first_run_prompt(Instant::now(), FirstRunPromptEnd::ProgramStatus);
+    replay.expect_start(
+        Instant::now(),
+        start_behind(StartObstacle::FirstRunPrompt, StartEnd::ProgramStatus),
+    );
     assert!(
         replay.input_reserved_for_person(),
         "before the agent starts"
@@ -332,7 +357,7 @@ fn the_expected_question_reserves_the_terminal_until_the_program_reports() {
         "within the grace, the question may already show"
     );
     replay
-        .expire_agent_runtime_state(started + FIRST_RUN_PROMPT_GRACE + Duration::from_millis(50))
+        .expire_agent_runtime_state(started + NAMED_OBSTACLE_GRACE + Duration::from_millis(50))
         .unwrap();
     assert_eq!(published(&replay), RAISED);
     assert!(replay.input_reserved_for_person(), "once raised");
@@ -431,7 +456,13 @@ fn an_answer_after_an_early_report_is_settled_by_the_programs_rest() {
 fn where_a_report_ends_the_question_the_first_report_ends_it() {
     let mut replay = replay_with_limits(TerminalReplayLimits::default());
     replay.observe_direct_agent_launch();
-    replay.expect_first_run_prompt(Instant::now(), FirstRunPromptEnd::ProgramStatusOrReport);
+    replay.expect_start(
+        Instant::now(),
+        start_behind(
+            StartObstacle::FirstRunPrompt,
+            StartEnd::ProgramStatusOrReport,
+        ),
+    );
     replay
         .observe_agent_runtime_state(AgentRuntimeObservation::waiting(
             AgentRuntimeStateSource::ProcessLifecycle,
@@ -447,7 +478,7 @@ fn where_a_report_ends_the_question_the_first_report_ends_it() {
 /// A provider that reports no program status and asks no first-run question
 /// (Codex, Antigravity) never enters the question's hold: the runtime arms it
 /// only for a provider whose launch declares a question it has not answered
-/// (`first_run_prompt::unanswered`). Its first report admits a guarded send,
+/// (`provider_start::expected`). Its first report admits a guarded send,
 /// and a brief it took holds senders only until its turn report, 10 s at
 /// most (`brief_submit`).
 #[test]
@@ -549,4 +580,399 @@ fn keys_before_any_report_that_dismiss_the_question_leave_nothing_pending() {
             "{read:?}"
         );
     }
+}
+
+/// A Host whose runtime launched a provider that reports its start, on an
+/// account whose state names `obstacle`, and a handle that changes it.
+fn reporting_provider(
+    obstacle: StartObstacle,
+) -> (TerminalReplay, Instant, Arc<Mutex<StartObstacle>>) {
+    let state = Arc::new(Mutex::new(obstacle));
+    let read = Arc::clone(&state);
+    let (replay, started) = expecting(ExpectedStart {
+        ends: StartEnd::ProgramStatusOrReport,
+        obstacle: Arc::new(move || *read.lock().unwrap()),
+    });
+    (replay, started, state)
+}
+
+fn named(replay: &TerminalReplay) -> (Option<AgentStartupGate>, Option<AgentInputReason>) {
+    let state = replay.agent_runtime_state().unwrap();
+    assert_eq!(
+        state.attention == AgentRuntimeAttention::InputRequired,
+        state.startup_gate.is_some() || state.input_reason.is_some()
+    );
+    (state.startup_gate, state.input_reason)
+}
+
+const NOTHING: (Option<AgentStartupGate>, Option<AgentInputReason>) = (None, None);
+
+/// A silent start nothing explains is raised too, after a longer grace, as a
+/// slow computer explains a short silence (#4102).
+#[test]
+fn a_silent_start_nothing_explains_waits_on_the_person() {
+    let (mut replay, started, _) = reporting_provider(StartObstacle::Unnamed);
+    assert!(
+        replay.input_reserved_for_person(),
+        "something may take the keys from the start"
+    );
+    replay
+        .expire_agent_runtime_state(started + UNNAMED_OBSTACLE_GRACE - Duration::from_millis(50))
+        .unwrap();
+    assert_eq!(named(&replay), NOTHING, "not before the grace");
+    replay
+        .expire_agent_runtime_state(started + UNNAMED_OBSTACLE_GRACE + Duration::from_millis(50))
+        .unwrap();
+    assert_eq!(named(&replay), (None, Some(AgentInputReason::StartHeld)));
+    assert_eq!(
+        replay.agent_prompt_admission(&fresh_agent_prompt_target()),
+        AgentPromptAdmission::Pending,
+        "the brief waits for the start"
+    );
+}
+
+/// The provider's first report ends such a start, before its grace or long
+/// after, whether or not the program reports a status; so does that status.
+#[test]
+fn the_first_report_or_status_ends_a_start_that_asked_nothing() {
+    for raised_first in [false, true] {
+        for by_status in [false, true] {
+            let (mut replay, started, _) = reporting_provider(StartObstacle::Unnamed);
+            let at = if raised_first {
+                started + UNNAMED_OBSTACLE_GRACE * 2
+            } else {
+                started + Duration::from_secs(1)
+            };
+            replay.expire_agent_runtime_state(at).unwrap();
+            assert_eq!(named(&replay) != NOTHING, raised_first);
+            if by_status {
+                replay.ingest_output(IDLE).unwrap();
+            } else {
+                replay
+                    .apply_agent_state_report_at(idle_report(), at)
+                    .unwrap();
+            }
+            replay
+                .expire_agent_runtime_state(at + UNNAMED_OBSTACLE_GRACE * 2)
+                .unwrap();
+            assert_eq!(named(&replay), NOTHING, "{raised_first} {by_status}");
+            assert!(!replay.input_reserved_for_person());
+        }
+    }
+}
+
+/// An account that was never signed in is named by the gate a provider's own
+/// sign-in report has, so every reader of that gate knows it. What stands in
+/// the way is read again: after the sign-in, something else may.
+#[test]
+fn a_missing_sign_in_is_raised_as_the_sign_in_gate_until_the_person_signed_in() {
+    let (mut replay, started, state) = reporting_provider(StartObstacle::SignIn { certain: true });
+    let at = started + NAMED_OBSTACLE_GRACE + Duration::from_millis(50);
+    replay.expire_agent_runtime_state(at).unwrap();
+    assert_eq!(named(&replay), (Some(AgentStartupGate::Login), None));
+    assert!(
+        replay.is_stop_boundary(),
+        "nothing runs there, so a move to a signed-in account may stop it"
+    );
+    let raised = replay.agent_runtime_state().unwrap().attention_id.clone();
+    replay
+        .expire_agent_runtime_state(at + Duration::from_secs(5))
+        .unwrap();
+    assert_eq!(
+        replay.agent_runtime_state().unwrap().attention_id,
+        raised,
+        "one wait, told once"
+    );
+
+    *state.lock().unwrap() = StartObstacle::FirstRunPrompt;
+    replay
+        .expire_agent_runtime_state(at + Duration::from_secs(10))
+        .unwrap();
+    assert_eq!(
+        named(&replay),
+        (None, Some(AgentInputReason::FirstRunPrompt))
+    );
+    assert_ne!(replay.agent_runtime_state().unwrap().attention_id, raised);
+
+    replay.ingest_output(IDLE).unwrap();
+    assert_eq!(named(&replay), NOTHING);
+}
+
+/// Once the person signed in, or answered the question, however late, the start
+/// gets a whole longer grace before its silence is raised without a name: the
+/// one wait is not told as two.
+#[test]
+fn a_cleared_obstacle_gives_the_start_a_whole_longer_grace() {
+    for obstacle in [
+        StartObstacle::SignIn { certain: true },
+        StartObstacle::FirstRunPrompt,
+    ] {
+        let (mut replay, started, state) = reporting_provider(obstacle);
+        let at = started + UNNAMED_OBSTACLE_GRACE * 4;
+        replay.expire_agent_runtime_state(at).unwrap();
+        assert_ne!(named(&replay), NOTHING);
+        *state.lock().unwrap() = StartObstacle::Unnamed;
+        let cleared = at + Duration::from_secs(5);
+        replay.expire_agent_runtime_state(cleared).unwrap();
+        assert_eq!(named(&replay), NOTHING, "{obstacle:?}");
+        assert!(
+            replay.input_reserved_for_person(),
+            "the start is still held"
+        );
+        replay
+            .expire_agent_runtime_state(cleared + UNNAMED_OBSTACLE_GRACE - Duration::from_secs(1))
+            .unwrap();
+        assert_eq!(named(&replay), NOTHING, "{obstacle:?}");
+        replay
+            .expire_agent_runtime_state(cleared + UNNAMED_OBSTACLE_GRACE)
+            .unwrap();
+        assert_eq!(named(&replay), (None, Some(AgentInputReason::StartHeld)));
+    }
+}
+
+/// Where a shell starts the provider, its profile may choose another account
+/// than the one read, so a slow start is not called signed out.
+#[test]
+fn an_uncertain_missing_sign_in_only_names_a_long_silence() {
+    let (mut replay, started, _) = reporting_provider(StartObstacle::SignIn { certain: false });
+    replay
+        .expire_agent_runtime_state(started + UNNAMED_OBSTACLE_GRACE - Duration::from_millis(50))
+        .unwrap();
+    assert_eq!(named(&replay), NOTHING);
+    replay
+        .expire_agent_runtime_state(started + UNNAMED_OBSTACLE_GRACE + Duration::from_millis(50))
+        .unwrap();
+    assert_eq!(named(&replay), (Some(AgentStartupGate::Login), None));
+}
+
+/// Submits `text` as a person does: typed key by key and then Enter, or
+/// written with its Enter as a paste.
+fn submit_line(replay: &mut TerminalReplay, text: &str, pasted: bool) {
+    let read = ProgramStatusRead::Settled;
+    if pasted {
+        replay
+            .record_controller_submit(SubmitWrite::OrdinaryText, read)
+            .unwrap();
+        return;
+    }
+    for key in text.chars() {
+        replay
+            .record_controller_draft_edit(ControllerDraftEdit::inserted(&key.to_string()), read)
+            .unwrap();
+    }
+    replay
+        .record_controller_submit(SubmitWrite::OrdinaryEnter, read)
+        .unwrap();
+}
+
+/// A provider that never reports is not cut off from messages for good: where
+/// nothing explains its silence, a line of text the person submits shows that
+/// its prompt was up. A bare Enter or one character may answer a screen.
+#[test]
+fn a_persons_line_ends_a_silence_nothing_explains() {
+    for pasted in [false, true] {
+        let (mut replay, started, _) = reporting_provider(StartObstacle::Unnamed);
+        let at = started + UNNAMED_OBSTACLE_GRACE + Duration::from_millis(50);
+        replay.expire_agent_runtime_state(at).unwrap();
+        assert_eq!(named(&replay), (None, Some(AgentInputReason::StartHeld)));
+        for answer in ["", "1", "12"] {
+            submit_line(&mut replay, answer, false);
+            assert!(replay.input_reserved_for_person(), "{answer:?}");
+        }
+        submit_line(&mut replay, "fix the build", pasted);
+        assert!(!replay.start_held(), "pasted: {pasted}");
+        replay
+            .expire_agent_runtime_state(at + UNNAMED_OBSTACLE_GRACE * 4)
+            .unwrap();
+        assert_eq!(named(&replay), NOTHING, "it never comes back");
+    }
+}
+
+/// Text still unsent when the provider first reports stands at its prompt, even
+/// where the account read as signed out, as a shell's profile may choose
+/// another one: it stays the person's, and no brief is typed over it.
+#[test]
+fn text_unsent_at_the_first_report_is_the_persons() {
+    let fresh = fresh_agent_prompt_target();
+    let (mut replay, started, _) = reporting_provider(StartObstacle::SignIn { certain: false });
+    replay
+        .record_controller_draft_edit(
+            ControllerDraftEdit::inserted("fix the build"),
+            ProgramStatusRead::Settled,
+        )
+        .unwrap();
+    replay
+        .apply_agent_state_report_at(idle_report(), started)
+        .unwrap();
+    replay.ingest_output(IDLE).unwrap();
+    assert!(replay.has_unsubmitted_controller_draft());
+    assert!(replay.fresh_prompt_attempt_over(&fresh));
+}
+
+/// A pasted sign-in code is a line of text too, so a named obstacle stays.
+#[test]
+fn a_persons_line_leaves_a_named_obstacle() {
+    for obstacle in [
+        StartObstacle::SignIn { certain: true },
+        StartObstacle::SignIn { certain: false },
+        StartObstacle::FirstRunPrompt,
+    ] {
+        for pasted in [false, true] {
+            let (mut replay, started, _) = reporting_provider(obstacle);
+            submit_line(&mut replay, "code-1234", pasted);
+            assert!(replay.input_reserved_for_person(), "{obstacle:?}");
+            replay
+                .expire_agent_runtime_state(started + UNNAMED_OBSTACLE_GRACE * 2)
+                .unwrap();
+            assert_ne!(named(&replay), NOTHING, "{obstacle:?}");
+        }
+    }
+}
+
+/// A person who pressed Enter there is signing in, so an account switch must
+/// not stop the session, however long they take.
+#[test]
+fn an_enter_before_the_sign_in_is_raised_keeps_the_session() {
+    let (mut replay, started, _) = reporting_provider(StartObstacle::SignIn { certain: true });
+    submit_line(&mut replay, "", false);
+    let at = started + NAMED_OBSTACLE_GRACE + Duration::from_millis(50);
+    for later in [Duration::ZERO, Duration::from_secs(60)] {
+        replay.expire_agent_runtime_state(at + later).unwrap();
+        assert_eq!(named(&replay), (Some(AgentStartupGate::Login), None));
+        assert!(!replay.is_stop_boundary(), "after {later:?}");
+    }
+}
+
+/// The code a person pastes at the sign-in is no prompt of theirs: the brief
+/// that waits there keeps its attempt and goes once the provider reports. Text
+/// they type after they signed in is their own prompt.
+#[test]
+fn a_sign_in_code_leaves_the_brief_its_attempt() {
+    let fresh = fresh_agent_prompt_target();
+    for pasted in [false, true] {
+        for signed_in_first in [false, true] {
+            let (mut replay, started, state) =
+                reporting_provider(StartObstacle::SignIn { certain: true });
+            replay
+                .expire_agent_runtime_state(started + NAMED_OBSTACLE_GRACE * 2)
+                .unwrap();
+            if signed_in_first {
+                *state.lock().unwrap() = StartObstacle::Unnamed;
+            }
+            submit_line(&mut replay, "code-1234", pasted);
+            assert_eq!(
+                replay.fresh_prompt_attempt_over(&fresh),
+                signed_in_first,
+                "pasted: {pasted}"
+            );
+            if signed_in_first {
+                continue;
+            }
+            *state.lock().unwrap() = StartObstacle::Unnamed;
+            submit_line(&mut replay, "", false);
+            replay
+                .apply_agent_state_report_at(idle_report(), Instant::now())
+                .unwrap();
+            replay.ingest_output(IDLE).unwrap();
+            assert!(!replay.has_pending_controller_input(), "pasted: {pasted}");
+            assert_eq!(
+                replay.agent_prompt_admission(&fresh),
+                AgentPromptAdmission::Eligible,
+                "pasted: {pasted}"
+            );
+        }
+    }
+}
+
+/// Claude Code's onboarding, as it reports it: the sign-in comes first, with an
+/// order of its own, then more screens that take an Enter, then the start. The
+/// sign-in shows no start, so the brief keeps its attempt through the screens
+/// between, and the start that follows it counts.
+#[test]
+fn a_sign_in_before_the_start_leaves_the_brief_for_the_start() {
+    let ordered = |mut report: AgentStateReportObservation, sequence| {
+        report.causality = Some(AgentStateReportCausality {
+            sequence,
+            work_id: None,
+        });
+        report
+    };
+    let fresh = fresh_agent_prompt_target();
+    for ends in [StartEnd::ProgramStatus, StartEnd::ProgramStatusOrReport] {
+        let state = Arc::new(Mutex::new(StartObstacle::SignIn { certain: true }));
+        let read = Arc::clone(&state);
+        let (mut replay, started) = expecting(ExpectedStart {
+            ends,
+            obstacle: Arc::new(move || *read.lock().unwrap()),
+        });
+        replay
+            .expire_agent_runtime_state(started + NAMED_OBSTACLE_GRACE * 2)
+            .unwrap();
+        submit_line(&mut replay, "", false);
+        submit_line(&mut replay, "code-1234", true);
+
+        *state.lock().unwrap() = StartObstacle::Unnamed;
+        let mut signed_in = idle_report();
+        signed_in.resolved_startup_gate = Some(AgentStartupGate::Login);
+        replay
+            .apply_agent_state_report_at(ordered(signed_in, 1), Instant::now())
+            .unwrap();
+        for _screen in ["Login successful", "Security notes"] {
+            submit_line(&mut replay, "", false);
+            assert!(!replay.fresh_prompt_attempt_over(&fresh), "{ends:?}");
+            assert_eq!(
+                replay.agent_prompt_admission(&fresh),
+                AgentPromptAdmission::Pending,
+                "{ends:?}"
+            );
+            assert!(replay.input_reserved_for_person(), "{ends:?}");
+        }
+
+        replay
+            .apply_agent_state_report_at(ordered(idle_report(), 2), Instant::now())
+            .unwrap();
+        replay.ingest_output(IDLE).unwrap();
+        replay
+            .expire_agent_runtime_state(Instant::now() + Duration::from_secs(5))
+            .unwrap();
+        assert_eq!(
+            replay.agent_runtime_state().unwrap().source,
+            AgentRuntimeStateSource::ProviderEvent,
+            "{ends:?}: the start counts"
+        );
+        assert_eq!(
+            replay.agent_prompt_admission(&fresh),
+            AgentPromptAdmission::Eligible,
+            "{ends:?}"
+        );
+    }
+}
+
+/// A code typed while the browser finished the sign-in stands in the line when
+/// its confirmation takes the Enter. That line shows no prompt either.
+#[test]
+fn a_line_at_the_sign_in_confirmation_shows_no_start() {
+    let (mut replay, _, state) = reporting_provider(StartObstacle::SignIn { certain: true });
+    let read = ProgramStatusRead::Settled;
+    for key in ["c", "o"] {
+        replay
+            .record_controller_draft_edit(ControllerDraftEdit::inserted(key), read)
+            .unwrap();
+    }
+    *state.lock().unwrap() = StartObstacle::Unnamed;
+    let mut signed_in = idle_report();
+    signed_in.resolved_startup_gate = Some(AgentStartupGate::Login);
+    replay
+        .apply_agent_state_report_at(signed_in, Instant::now())
+        .unwrap();
+    replay
+        .record_controller_submit(SubmitWrite::OrdinaryEnter, read)
+        .unwrap();
+    replay
+        .expire_agent_runtime_state(Instant::now() + Duration::from_secs(5))
+        .unwrap();
+    assert!(
+        replay.start_held(),
+        "the screens after the sign-in still wait"
+    );
 }

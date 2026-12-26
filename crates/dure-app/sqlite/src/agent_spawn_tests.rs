@@ -1304,3 +1304,68 @@ async fn the_upgrade_records_a_runs_planned_launch_session_for_its_agent() {
             .is_empty()
     );
 }
+
+/// A lookup by a Run's ID, Agent or name reads the Runs it names through
+/// their indexes, however many others the store keeps.
+#[tokio::test]
+async fn a_selected_run_is_found_without_reading_the_others() {
+    let root = tempfile::tempdir().unwrap();
+    let store = SqliteDomainStore::open(database_path(&root)).await.unwrap();
+    let plan: Vec<(i64, i64, i64, String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "EXPLAIN QUERY PLAN {}",
+        super::agent_spawn::SELECTED_RECEIPTS
+    )))
+    .bind(None::<&str>)
+    .bind("name")
+    .bind("[\"name\"]")
+    .bind("name")
+    .fetch_all(&store.pool)
+    .await
+    .unwrap();
+    let plan: Vec<&str> = plan.iter().map(|row| row.3.as_str()).collect();
+    assert!(
+        !plan.iter().any(|step| step.starts_with("SCAN agent_spawn")),
+        "{plan:?}"
+    );
+    for index in ["planned_agent_id", "planned_agent_name"] {
+        let index = format!("agent_spawn_receipts_{index}");
+        assert!(plan.iter().any(|step| step.contains(&index)), "{plan:?}");
+    }
+}
+
+/// A store from the step before gains the columns and their indexes, and its
+/// Runs are found through them.
+#[tokio::test]
+async fn schema_ninety_nine_indexes_the_agent_and_name_of_its_runs() {
+    let root = tempfile::tempdir().unwrap();
+    let path = database_path(&root);
+    let store = SqliteDomainStore::open(&path).await.unwrap();
+    let plan = spawn_plan("kept", "kept", false);
+    for event in successful_events(&plan) {
+        store.append_agent_spawn_event(&event).await.unwrap();
+    }
+    for statement in [
+        "DROP INDEX agent_spawn_receipts_planned_agent_id",
+        "DROP INDEX agent_spawn_receipts_planned_agent_name",
+        "ALTER TABLE agent_spawn_receipts DROP COLUMN planned_agent_id",
+        "ALTER TABLE agent_spawn_receipts DROP COLUMN planned_agent_name",
+        "UPDATE store_metadata SET schema_version = 99, min_reader_version = 99, \
+         min_writer_version = 99",
+    ] {
+        sqlx::query(statement).execute(&store.pool).await.unwrap();
+    }
+    store.close().await;
+
+    let migrated = SqliteDomainStore::open(&path).await.unwrap();
+    assert_eq!(
+        migrated.schema_info.schema_version,
+        CURRENT_STORE_SCHEMA_VERSION
+    );
+    for selector in ["kept", plan.agent_id.as_str(), "codex-agent"] {
+        let found = migrated
+            .list_agent_spawn_receipts(None, AgentSpawnListing::Selected(selector))
+            .await
+            .unwrap();
+        assert_eq!(found.len(), 1, "{selector}");
+    }
+}

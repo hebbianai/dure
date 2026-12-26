@@ -246,6 +246,24 @@ impl FakeHosts {
         self.write();
     }
 
+    /// The checkpoint of `name` names the conversation `name-conversation`,
+    /// which recovery needs to move its agent to another account.
+    pub(crate) async fn converse(&self, name: &str) {
+        let store = &self.state.store;
+        let current = store
+            .agent_checkpoint_binding_authority(&AgentIdV1::new(name).unwrap())
+            .await
+            .unwrap()
+            .unwrap();
+        store
+            .converge_agent_checkpoint_provider_conversation(
+                &current,
+                &format!("{name}-conversation"),
+            )
+            .await
+            .unwrap();
+    }
+
     /// `name` resumes: a new Host generation replaces the one its checkpoint
     /// named, as Resume and rehost publish it.
     async fn resume(&self, name: &str) {

@@ -320,7 +320,7 @@ fn record_background_shell(provider: &str) {
 /// Record a turn that ran after an in-session model and effort change in the
 /// canonical history every account profile links. Returns the model and the
 /// effort arguments a successor must launch with.
-fn record_in_session_settings(
+pub(in super::super) fn record_in_session_settings(
     home: &std::path::Path,
     provider: &str,
 ) -> (&'static str, [&'static str; 2]) {

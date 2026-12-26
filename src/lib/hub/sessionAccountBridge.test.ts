@@ -293,6 +293,28 @@ describe("createHubSessionAccountAnswerer", () => {
 		]);
 	});
 
+	it("uses only the SSH backend's logins and usage for a folderless Terminal", async () => {
+		const usage = vi.fn(async () => {
+			throw new Error("not this computer's");
+		});
+		const registry = vi.fn(async () => registryOf(null, [ranOn("claude-work")]));
+		const { answer, replies } = harness({
+			usage,
+			registry,
+			agentForSession: () => ({
+				...remoteAgent("ssh-dev"),
+				projectId: "agent-remote",
+			}),
+		});
+		await answer(read);
+		expect(usage).not.toHaveBeenCalled();
+		expect(registry).toHaveBeenCalledExactlyOnceWith("ssh-dev", "claude", true);
+		expect(replies[0].accounts?.map(({ accountId }) => accountId)).toEqual([
+			null,
+			"claude-work",
+		]);
+	});
+
 	it("switches a remote backend's session only to a login that backend registered", async () => {
 		const registry = vi.fn(async () => registryOf(null, [ranOn("claude-work")]));
 		const switchAccount = vi.fn(

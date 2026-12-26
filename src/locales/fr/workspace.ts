@@ -130,6 +130,7 @@ export const workspace: Record<string, string> = {
 	"workspace.popout.returnAction": "Revenir",
 	"workspace.popout.returnToOrigin": "Revenir à la position d'origine",
 	"workspace.paneMove.failed": "Impossible de déplacer le volet, il reste donc là où il est. Réessayez.",
+	"workspace.paneMove.failedMany": "Impossible de déplacer les volets, ils restent donc là où ils sont. Réessayez.",
 	"workspace.paneDrop.splitUp": "Diviser en haut",
 	"workspace.health.notResponding": "Ne répond pas",
 	"workspace.paneRename.description": "Cela s’applique uniquement à ce volet. La session, le dossier de travail et le nom de l’agent restent inchangés.",

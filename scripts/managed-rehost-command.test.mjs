@@ -288,6 +288,8 @@ describe("recorded provider program preflight", () => {
       expect(argv.slice(argv.indexOf("--replacement-json"), argv.indexOf("--replacement-json") + 2))
         .toEqual(["--replacement-json", JSON.stringify(replacement)]);
       expect(argv).toContain("--expected-conversation");
+      // The control plane reads that conversation's model and effort.
+      expect(run.mock.calls[0][0].slice(-2)).toEqual(["--conversation", "conversation"]);
     });
 
     it("replays the recorded launch when Hmux cannot start with a replacement", async () => {

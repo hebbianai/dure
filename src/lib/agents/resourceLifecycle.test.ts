@@ -998,6 +998,17 @@ describe("resource lifecycle for managed Hmux agents", () => {
     expect(useStore.getState().agents).toEqual([]);
   });
 
+	it("stops a Terminal without a project here on its exact Hmux path, as before (#4225)", async () => {
+		const folderless = { ...managedAgent(), projectId: "agent-without-project" };
+		useStore.setState({ agents: [folderless] });
+
+		await removeAgentWithResources(folderless.id);
+
+		expect(mocks.inspectRuntime).not.toHaveBeenCalled();
+		expect(mocks.stopManaged).toHaveBeenCalledOnce();
+		expect(useStore.getState().agents).toEqual([]);
+	});
+
   it("preserves a structured Agent when its exact runtime cannot stop", async () => {
     const structured = structuredAgent();
     useStore.setState({ agents: [structured] });

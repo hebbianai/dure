@@ -833,6 +833,15 @@ describe("the chat view", () => {
       }),
     );
     expect(attention?.textContent).toContain(t("chat.attention.codeMode"));
+    controller?.observe(
+      runtime({
+        revision: "5",
+        attention: "input_required",
+        attentionId: "attention-10",
+        inputReason: "start_held",
+      }),
+    );
+    expect(attention?.textContent).toContain(t("chat.attention.startHeld"));
   });
 
   it("sends after a turn that ended on a provider error, and still says the agent reported it", async () => {

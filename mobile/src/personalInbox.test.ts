@@ -330,6 +330,74 @@ describe("personalInbox", () => {
 		expect([...texts(inbox)].sort()).toEqual(["Ready on the server.", "Tests pass."]);
 	});
 
+	it("leaves an empty computer out of Work and Computers and stops its refused watch", async () => {
+		inbox.dispose();
+		inbox = createPersonalInbox({ query, watch, storage: localStorage, changed, now: Date.now });
+		query.mockResolvedValue({ failed: "remote_unsupported" });
+		inbox.observe([LAPTOP], { [LAPTOP.id]: hub() }, {});
+		notify("ended");
+		await settle();
+		await listFor([LAPTOP], 60_000);
+		expect(watch).toHaveBeenCalledTimes(1);
+		expect(query).toHaveBeenCalledTimes(1);
+		expect(inbox.sources()).toEqual([]);
+		expect(inbox.reach()).toEqual([]);
+		await listFor([LAPTOP], 2_000);
+		expect(query).toHaveBeenCalledTimes(2);
+		expect(watch).toHaveBeenCalledTimes(1);
+
+		// Opening a conversation explicitly refreshes even before the next poll.
+		query.mockResolvedValue(said());
+		await inbox.read(LAPTOP.id);
+		expect(watch).toHaveBeenCalledTimes(2);
+		query.mockResolvedValue(said("First message"));
+		notify("changed");
+		await settle();
+		expect(texts(inbox)).toEqual(["First message"]);
+	});
+
+	it("refreshes after open even if an earlier empty poll lands late", async () => {
+		let finish: (outcome: unknown) => void = () => {};
+		query.mockReturnValueOnce(new Promise((resolve) => (finish = resolve)));
+		inbox.observe([LAPTOP], { [LAPTOP.id]: hub() }, {});
+		notify("ended");
+		const refreshed = inbox.read(LAPTOP.id);
+		finish({ failed: "remote_unsupported" });
+		await refreshed;
+		expect(watch).toHaveBeenCalledTimes(2);
+		expect(query).toHaveBeenCalledTimes(2);
+		expect(texts(inbox)).toEqual(["Tests pass."]);
+	});
+
+	it.each(["unavailable", "disconnected"])("keeps the read after open when a probe fails (%s)", async (failure) => {
+		inbox.dispose();
+		let now = 5_000;
+		inbox = createPersonalInbox({ query, watch, storage: localStorage, changed, now: () => now });
+		const list = () => inbox.observe([LAPTOP], { [LAPTOP.id]: hub() }, {});
+		query.mockResolvedValueOnce({ failed: "remote_unsupported" });
+		list();
+		notify("ended");
+		await settle();
+
+		now += 60_000;
+		if (failure === "unavailable") query.mockResolvedValueOnce({ failed: "unavailable" });
+		else query.mockRejectedValueOnce(new Error("connection dropped"));
+		list();
+		expect(query).toHaveBeenCalledTimes(2);
+		// Open before the probe's promise settles. Even a failed refresh must stop here.
+		query.mockResolvedValueOnce({ failed: "unavailable" });
+		await inbox.read(LAPTOP.id);
+		await settle();
+		expect(query).toHaveBeenCalledTimes(3);
+		expect(watch).toHaveBeenCalledTimes(1);
+		expect(inbox.reach()).toEqual([]);
+
+		await inbox.read(LAPTOP.id);
+		expect(query).toHaveBeenCalledTimes(4);
+		expect(watch).toHaveBeenCalledTimes(2);
+		expect(texts(inbox)).toEqual(["Tests pass."]);
+	});
+
 	it("keeps what it read of a place that says it has nothing, and shows it once it answers", async () => {
 		let now = 5_000;
 		inbox.dispose();

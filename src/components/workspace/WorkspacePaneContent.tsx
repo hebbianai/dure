@@ -1,19 +1,37 @@
 import type { IDockviewPanelProps } from "dockview-react";
+import { useEffect, useState } from "react";
 import { BriefToasts } from "@/components/Toaster";
 import { ShimmerMoves } from "@/components/ui/text-shimmer";
+import { paneShowsOwnToasts } from "@/lib/toast";
 import { useDockviewGroupActive } from "./useDockviewGroupActive";
 import { usePaneVisible } from "./usePaneVisible";
 import { useWorkspaceRuntimeActive } from "./WorkspaceRuntimeContext";
 
+/** Whether the pane is wide enough for a column of its own, as it is resized. */
+function usePaneShowsOwnToasts(api: IDockviewPanelProps["api"]): boolean {
+	const [shows, setShows] = useState(() => paneShowsOwnToasts(api.width));
+	useEffect(() => {
+		setShows(paneShowsOwnToasts(api.width));
+		const subscription = api.onDidDimensionsChange(({ width }) =>
+			setShows(paneShowsOwnToasts(width)),
+		);
+		return () => subscription.dispose();
+	}, [api]);
+	return shows;
+}
+
 /** The pane's own toast column, mounted only while the pane can be seen: a
  * background tab in a group and a pane on a warm or frozen desktop stay
  * mounted while hidden, and a column there would claim the pane's toasts
- * into a place nobody is looking (landing review 2026-09-13). Unmounted, the
- * claim is released and those toasts fall back to the workspace column. */
+ * into a place nobody is looking (landing review 2026-09-13). Nor does a pane
+ * too narrow to show a toast whole mount one: its words came apart letter by
+ * letter (#3635). Unmounted, the claim is released and those toasts fall back
+ * to the workspace column. */
 function PaneToastColumn({ api }: { api: IDockviewPanelProps["api"] }) {
 	const visible = usePaneVisible(api);
 	const desktopActive = useWorkspaceRuntimeActive();
-	if (!visible || !desktopActive) return null;
+	const wide = usePaneShowsOwnToasts(api);
+	if (!visible || !desktopActive || !wide) return null;
 	return (
 		<BriefToasts paneId={api.id} className="absolute inset-x-0 bottom-4" />
 	);

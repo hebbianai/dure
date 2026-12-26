@@ -137,7 +137,7 @@ describe("push-gate-scope", () => {
     // the phone links hmux-client.
     expect(
       classifyChangedPaths(["crates/dure-app/control-plane/src/fixture_executable.rs"]),
-    ).toEqual(["app-core", "desktop", "frontend", "hmux-core", "mobile-rust", "process", "sampler"]);
+    ).toEqual(["app-core", "desktop", "frontend", "hmux-core", "hmux-mobile-compat", "mobile-rust", "process", "sampler"]);
     // `hmux mobile-gateway` and the runtime's state-report broker read with
     // these, so Hmux is a consumer too.
     for (const path of [
@@ -460,10 +460,19 @@ describe("push-gate-scope", () => {
 
   it("keeps private Hmux test modules on the Hmux core gate", () => {
     for (const path of [
-      "hmux/crates/hmux-client/src/recovery_journal/tests.rs",
+      "hmux/crates/hmux-host/src/session_host/tests.rs",
       "hmux/crates/hmux-runtime-contract/src/wire/tests/compatibility.rs",
     ]) {
       expect(classifyChangedPaths([path]), path).toEqual(["hmux-core"]);
+    }
+    // The phone's lint compiles hmux-client with its tests, so one that uses
+    // what only a computer's build has breaks it (#3381, #3449). No other
+    // consumer compiles them.
+    for (const path of [
+      "hmux/crates/hmux-client/src/recovery_journal/tests.rs",
+      "hmux/crates/hmux-client/src/recovery_journal/managed_create_ledger/tests/older_runtimes.rs",
+    ]) {
+      expect(classifyChangedPaths([path]), path).toEqual(["hmux-core", "hmux-mobile-compat"]);
     }
 
     expect(

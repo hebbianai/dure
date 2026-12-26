@@ -186,6 +186,7 @@ describe("movePanelToDesktopDrop", () => {
   it("keeps the source layout when the target window is unavailable", async () => {
     const sourceLayout = layout("term:moved", "moved-session");
     useStore.setState({
+      spaces: [...spacesAtStart, { id: "source", name: "Source" }],
       layouts: { source: sourceLayout },
     });
 
@@ -201,6 +202,8 @@ describe("movePanelToDesktopDrop", () => {
     });
     expect(useStore.getState().layouts.source).toBe(sourceLayout);
     expect(useStore.getState().layouts["closed-target"]).toBeUndefined();
+    // The person who dropped it is told that the pane stayed.
+    expect(toldAt()).toEqual(["term:moved"]);
   });
 
   it("projects the target position before committing source removal", async () => {

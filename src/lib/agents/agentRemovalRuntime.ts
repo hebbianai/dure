@@ -229,7 +229,9 @@ async function backendRuntimeTargets(
 		const profileId =
 			agent.interactionProfile?.kind === "structured_protocol"
 				? agent.interactionProfile.backendProfileId
-				: agentRuntimeTransitionBackendProfileId(agent, project);
+				: // A Terminal without a project here is stopped through its exact
+					// Hmux binding: the backend's removal needs the project's target.
+					project && agentRuntimeTransitionBackendProfileId(agent, project);
 		return profileId
 			? [
 					{

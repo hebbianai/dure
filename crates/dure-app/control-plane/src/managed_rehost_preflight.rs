@@ -5,13 +5,16 @@
 //! would retire a live source for a successor that cannot start. Nor can it
 //! tell which argument puts `dure` on the provider's PATH, so a recipe recorded
 //! under an older launch rule is refreshed here and handed to Hmux as the
-//! operation's explicit replacement.
+//! operation's explicit replacement. So is one that names another model or
+//! effort than the conversation last ran on (#4180).
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use dure_provider_adapter::cli_channel::current_managed_launch;
 use dure_provider_adapter::managed_environment::unix_managed_launch_program;
+use dure_provider_profile::resume_settings::resume_command_with_session_settings;
 use hmux_client::recovery_journal::managed_create_ledger::managed_rehost_recipe;
+use hmux_client::{LocalSessionCatalog, SessionSelector, inspect_local_session};
 use hmux_runtime_contract::ManagedRehostSourceRecipe;
 use serde_json::{Value, json};
 
@@ -23,26 +26,59 @@ pub const MANAGED_REHOST_PROVIDER_UNAVAILABLE: &str = "managed_rehost_provider_u
 /// is proven gone, and `unknown` when no recipe could be read; only `refused`
 /// should stop a caller before it asks Hmux to rehost. A `ready` report carries
 /// a `replacement` when the recorded launch is outdated: the caller starts the
-/// rehost with it instead of the recorded one.
+/// rehost with it instead of the recorded one. `conversation` is the one the
+/// caller continues, when it knows; otherwise Hmux says which one it was.
 pub fn managed_rehost_preflight(
     discovery_root: &Path,
     workspace_id: &str,
     session_id: &str,
+    conversation: Option<String>,
 ) -> Value {
     match managed_rehost_recipe(discovery_root, workspace_id, session_id) {
-        Ok(Some(source)) => source_preflight(&source),
+        Ok(Some(source)) => {
+            let home = std::env::var_os("HOME").map(PathBuf::from);
+            let conversation = conversation
+                .or_else(|| session_conversation(discovery_root, workspace_id, session_id));
+            source_preflight(&source, home.as_deref().zip(conversation.as_deref()))
+        }
         Ok(None) | Err(_) => json!({ "schemaVersion": 1, "state": "unknown" }),
     }
 }
 
-fn source_preflight(source: &ManagedRehostSourceRecipe) -> Value {
+/// The conversation Hmux says the session runs, or ran last.
+fn session_conversation(
+    discovery_root: &Path,
+    workspace_id: &str,
+    session_id: &str,
+) -> Option<String> {
+    let catalog = LocalSessionCatalog::new(discovery_root);
+    let selector = SessionSelector::new(session_id, Some(workspace_id.to_owned()));
+    let session = catalog.find(&selector).ok()?;
+    inspect_local_session(&catalog, session)
+        .provider_conversation_identity
+        .map(|identity| identity.conversation_id)
+}
+
+/// `history` is the person's home and the conversation the rehost resumes.
+fn source_preflight(source: &ManagedRehostSourceRecipe, history: Option<(&Path, &str)>) -> Value {
     let command = source.rehost().command_template();
     if let Some(error) = provider_unavailable(command) {
         return json!({ "schemaVersion": 1, "state": "refused", "error": error });
     }
     // A launch recorded before the channel command rule keeps its version's
     // `dure`; its successor resumes the same conversation with the channel's.
-    let replacement = current_managed_launch(command)
+    let refreshed = current_managed_launch(command);
+    let selected = history.and_then(|(home, conversation)| {
+        resume_command_with_session_settings(
+            source.provider_id(),
+            refreshed.as_deref().unwrap_or(command),
+            source.provider_state_environment(),
+            home,
+            conversation,
+        )
+    });
+    let replacement = selected
+        .or(refreshed)
         .and_then(|template| source.exact_resume_replacement(template).ok())
         .and_then(|replacement| serde_json::to_value(replacement).ok());
     match replacement {
@@ -77,7 +113,6 @@ mod tests {
         ManagedCreateRequest, ManagedRehostRecipe, ManagedRehostReplacement, PermissionMode,
     };
     use std::os::unix::fs::symlink;
-    use std::path::PathBuf;
 
     /// The source recipe a control-plane launch records: Dure's launch
     /// wrapper with `command_directory` on PATH, then the provider program
@@ -147,10 +182,10 @@ mod tests {
             "/bin/sh",
             "the recipe starts with the wrapper"
         );
-        assert_eq!(source_preflight(&source)["state"], "ready");
+        assert_eq!(source_preflight(&source, None)["state"], "ready");
 
         std::fs::remove_dir_all(&install).unwrap();
-        let refused = source_preflight(&source);
+        let refused = source_preflight(&source, None);
         assert_eq!(refused["state"], "refused");
         assert_eq!(
             refused["error"]["code"],
@@ -184,7 +219,7 @@ mod tests {
         executable(&program);
         let source = recorded_source(&program, &commands);
 
-        let report = source_preflight(&source);
+        let report = source_preflight(&source, None);
         assert_eq!(report["state"], "ready");
         let replacement: ManagedRehostReplacement =
             serde_json::from_value(report["replacement"].clone()).unwrap();
@@ -201,22 +236,55 @@ mod tests {
 
         // A recipe already on the channel command is replayed as recorded.
         assert_eq!(
-            source_preflight(&refreshed),
+            source_preflight(&refreshed, None),
             json!({ "schemaVersion": 1, "state": "ready" })
         );
         // So is one whose install has no launcher-served command.
         std::fs::remove_file(root.join("bin/dure")).unwrap();
         assert_eq!(
-            source_preflight(&source),
+            source_preflight(&source, None),
             json!({ "schemaVersion": 1, "state": "ready" })
         );
+    }
+
+    #[test]
+    fn a_recipe_resumes_on_the_model_and_effort_its_conversation_last_ran() {
+        let home = tempfile::tempdir().unwrap();
+        let program = home.path().join("provider");
+        executable(&program);
+        let source = recorded_source(&program, Path::new("/cli/bin"));
+        let history = Some((home.path(), "conversation-1"));
+        let ready = json!({ "schemaVersion": 1, "state": "ready" });
+        assert_eq!(source_preflight(&source, history), ready, "no turn yet");
+
+        let project = home.path().join(".claude/projects/project");
+        std::fs::create_dir_all(&project).unwrap();
+        let turn = json!({ "type": "assistant", "requestedModel": "claude-fable-5-2",
+            "effort": "xhigh", "message": { "model": "claude-fable-5-2", "content": "ok" } });
+        std::fs::write(project.join("conversation-1.jsonl"), format!("{turn}\n")).unwrap();
+
+        let report = source_preflight(&source, history);
+        let replacement: ManagedRehostReplacement =
+            serde_json::from_value(report["replacement"].clone()).unwrap();
+        replacement.validate().unwrap();
+        let command = replacement.rehost().command_template();
+        let resume = [
+            "--model",
+            "claude-fable-5-2",
+            "--effort",
+            "xhigh",
+            "--resume",
+            MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER,
+        ];
+        assert!(command.ends_with(&resume.map(String::from)), "{command:?}");
+        assert_eq!(source_preflight(&source, None), ready);
     }
 
     #[test]
     fn a_session_without_a_readable_recipe_is_unknown() {
         let root = tempfile::tempdir().unwrap();
         assert_eq!(
-            managed_rehost_preflight(root.path(), "workspace", "session")["state"],
+            managed_rehost_preflight(root.path(), "workspace", "session", None)["state"],
             "unknown"
         );
     }

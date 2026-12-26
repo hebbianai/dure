@@ -12,8 +12,8 @@
 // terminal is answered in that terminal, not in the middle of the workspace
 // (owner call 2026-09-13). A pane column claims its id while its pane is on
 // screen; a pane-scoped toast whose pane has no column (a hidden tab, a pane
-// on another desktop, a window without pane columns) falls back to the
-// workspace column.
+// on another desktop, a pane too narrow to show it whole, a window without
+// pane columns) falls back to the workspace column.
 
 import { createBroadcast } from "@/lib/state/broadcast";
 
@@ -141,6 +141,16 @@ export function claimPaneToasts(paneId: string): () => void {
 function republish() {
   toasts = [...toasts];
   publish();
+}
+
+/** The narrowest pane, in pixels, that shows a toast whole. Beside the glyph
+ *  and the close control a narrower one has room for a letter or two a line. */
+const PANE_TOAST_MIN_WIDTH_PX = 180;
+
+/** Whether a pane this wide mounts a column of its own. One that is not laid
+ *  out yet has no width to go by, and mounts it. */
+export function paneShowsOwnToasts(width: number): boolean {
+  return !(width > 0) || width >= PANE_TOAST_MIN_WIDTH_PX;
 }
 
 /** The toasts a column shows: a pane column, its own pane's; the workspace

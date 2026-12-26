@@ -64,7 +64,7 @@ dure runs list --json           # 화면 없는 워커를 포함한 영구 Run �
 
 `dure run`이 `agent_spawn_waiting_for_folder_trust`를 보고한 워커는 아직 시작하지 않았습니다. Dure가 폴더를 신뢰할지 묻고 있으며, 신뢰하면 스스로 시작합니다. 신뢰하지 않으면 그 실행은 끝납니다.
 
-시작 직후 ACTIVITY가 `folder_question`(SSH로 연결한 백엔드에서는 `input_required`)이나 `signed_out`인 워커는 첫 실행 프롬프트에서 기다리는 중입니다. Dure 앱이 물을 수 없었던 곳에서만 나타나는 제공자 자체의 폴더 질문이거나, 워커의 Codex 계정 로그인이 더 이상 유효하지 않을 때 나타나는 Codex 로그인 화면입니다. 그 `dure run` 영수증은 `startup_gate`(`workspace_trust` 또는 `login`)와 함께 `prompt_delivery_uncertain`으로 끝납니다. 브리프는 에이전트 안에 대기 중이므로 다시 보내면 안 됩니다. 그 워커의 pane에서 프롬프트에 답하거나 로그인하면 워커가 스스로 이어갑니다. 리드는 워커가 시작했다고 가정하지 않고 두 경우 모두 보고합니다.
+시작 직후 ACTIVITY가 `folder_question`(SSH로 연결한 백엔드에서는 `input_required`)이나 `signed_out`인 워커는 첫 실행 프롬프트에서 기다리는 중입니다. Dure 앱이 물을 수 없었던 곳에서만 나타나는 제공자 자체의 폴더 질문이거나, 워커의 계정이 로그인되어 있지 않을 때 나타나는 제공자의 로그인 화면입니다. 그 `dure run` 영수증은 `startup_gate`(`workspace_trust` 또는 `login`)와 함께 `prompt_delivery_uncertain`으로 끝납니다. 브리프는 에이전트 안에 대기 중이므로 다시 보내면 안 됩니다. 그 워커의 pane에서 프롬프트에 답하거나 로그인하면 워커가 스스로 이어갑니다. 아무 일도 하기 전에 `input_required`로 보이는 워커는 터미널의 다른 무언가를 기다리는 것일 수도 있습니다. Claude가 시작한 뒤 30초 동안 아무것도 알리지 않으면 Dure가 그렇게 표시합니다. 리드는 워커가 시작했다고 가정하지 않고 이런 경우를 모두 보고합니다.
 
 ## 보고서 읽기
 

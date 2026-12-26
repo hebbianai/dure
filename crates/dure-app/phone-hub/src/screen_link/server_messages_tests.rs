@@ -269,6 +269,32 @@ fn a_phone_tells_a_server_out_of_reach_from_one_with_nothing_to_show() {
     }
 }
 
+/// The app checks the server's status even for open. Without a person
+/// there it answers not_served, and the local backend is never asked.
+#[test]
+fn opening_on_a_server_that_keeps_nothing_still_goes_through_the_app() {
+    let hub = Hub::hosting();
+    let server = Arc::new(Server {
+        keeps_none: true,
+        ..Server::default()
+    });
+    let (_screen, _) = hub.attach(Arc::new(Desktop(Arc::clone(&server), true)));
+    let phones = phones(&hub);
+    let open = json!({ "do": "open", "agentId": "agent-login" });
+    assert_eq!(
+        answered(&phones, command(), &open),
+        failed(PersonalFailure::RemoteUnsupported)
+    );
+    assert_eq!(
+        server.asked(),
+        [(
+            REMOTE_BOX.into(),
+            "team.personal_open".into(),
+            json!({ "schemaVersion": 1, "agentId": "agent-login" })
+        )]
+    );
+}
+
 /// A hub with this beside an app from before it: the app is sent neither new
 /// kind, and a phone's read and watch of a server both hear at once that it
 /// keeps nothing. The phone then shows what it showed before servers, with no

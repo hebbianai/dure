@@ -35,6 +35,7 @@ enum Command {
         discovery_root: Option<PathBuf>,
         workspace_id: String,
         session_id: String,
+        conversation_id: Option<String>,
     },
     ReleaseUse,
     Preflight(ServeOptions),
@@ -43,7 +44,7 @@ enum Command {
 
 fn usage() -> ! {
     eprintln!(
-        "usage: dure-control-plane identity\n       dure-control-plane provider-integration-status --home <DURE_HOME> --provider <ID> [--provider <ID>...]\n       dure-control-plane managed-rehost-preflight --session <SESSION_ID> --workspace <WORKSPACE_ID> [--hmux-discovery-root <PATH>]\n       dure-control-plane release-use < <REQUEST_JSON>\n       dure-control-plane preflight --home <DURE_HOME> --hmux-bin <PATH> --hmux-runtime-bin <PATH> --hmux-discovery-root <PATH> [--claude-node-bin <PATH> --claude-host-entrypoint <PATH> --claude-relay-bin <PATH> --claude-runtime-root <PATH>]\n       dure-control-plane serve --home <DURE_HOME> [--launch-executable <PATH>] --hmux-bin <PATH> --hmux-runtime-bin <PATH> --hmux-discovery-root <PATH> [--claude-node-bin <PATH> --claude-host-entrypoint <PATH> --claude-relay-bin <PATH> --claude-runtime-root <PATH>] [--expected-generation <GENERATION>] [--activation-source-generation <GENERATION>] [--staged]\n       dure-control-plane activate-staged --home <DURE_HOME> --source-generation <GENERATION> --target-generation <GENERATION> [--require-source-stopped]\n       dure-control-plane await-generation-stopped --home <DURE_HOME> --generation <GENERATION> --timeout-ms <MS>\n       dure-control-plane previous-backend --home <DURE_HOME>\n       dure-control-plane end-previous-backend --home <DURE_HOME> --process <PROCESS>\n       dure-control-plane gateway --socket-hex <HEX> --expected-generation <GENERATION>\n       dure-control-plane codex-connection-driver --endpoint <PATH> --upstream <PATH> -- <CODEX> app-server --listen unix://<PATH>\n       dure-control-plane codex-native-driver --runtime <PATH> -- <CODEX> [ARGS...]\n       dure-control-plane opencode-connection-driver --endpoint <PATH> --session <SESSION_ID> --permission-mode <MODE> -- <OPENCODE>\n       dure-control-plane pi-connection-driver --endpoint <PATH> -- <PI> --mode rpc\n       dure-control-plane acp-connection-driver [--account <PROVIDER>] --endpoint <PATH> -- <AGENT> [ARGS...]"
+        "usage: dure-control-plane identity\n       dure-control-plane provider-integration-status --home <DURE_HOME> --provider <ID> [--provider <ID>...]\n       dure-control-plane managed-rehost-preflight --session <SESSION_ID> --workspace <WORKSPACE_ID> [--conversation <ID>] [--hmux-discovery-root <PATH>]\n       dure-control-plane release-use < <REQUEST_JSON>\n       dure-control-plane preflight --home <DURE_HOME> --hmux-bin <PATH> --hmux-runtime-bin <PATH> --hmux-discovery-root <PATH> [--claude-node-bin <PATH> --claude-host-entrypoint <PATH> --claude-relay-bin <PATH> --claude-runtime-root <PATH>]\n       dure-control-plane serve --home <DURE_HOME> [--launch-executable <PATH>] --hmux-bin <PATH> --hmux-runtime-bin <PATH> --hmux-discovery-root <PATH> [--claude-node-bin <PATH> --claude-host-entrypoint <PATH> --claude-relay-bin <PATH> --claude-runtime-root <PATH>] [--expected-generation <GENERATION>] [--activation-source-generation <GENERATION>] [--staged]\n       dure-control-plane activate-staged --home <DURE_HOME> --source-generation <GENERATION> --target-generation <GENERATION> [--require-source-stopped]\n       dure-control-plane await-generation-stopped --home <DURE_HOME> --generation <GENERATION> --timeout-ms <MS>\n       dure-control-plane previous-backend --home <DURE_HOME>\n       dure-control-plane end-previous-backend --home <DURE_HOME> --process <PROCESS>\n       dure-control-plane gateway --socket-hex <HEX> --expected-generation <GENERATION>\n       dure-control-plane codex-connection-driver --endpoint <PATH> --upstream <PATH> -- <CODEX> app-server --listen unix://<PATH>\n       dure-control-plane codex-native-driver --runtime <PATH> -- <CODEX> [ARGS...]\n       dure-control-plane opencode-connection-driver --endpoint <PATH> --session <SESSION_ID> --permission-mode <MODE> -- <OPENCODE>\n       dure-control-plane pi-connection-driver --endpoint <PATH> -- <PI> --mode rpc\n       dure-control-plane acp-connection-driver [--account <PROVIDER>] --endpoint <PATH> -- <AGENT> [ARGS...]"
     );
     eprintln!(
         "       dure-control-plane mcp-stdio-relay --node <PATH> --worker <PATH> --catalogue <PATH> --receipt-json <JSON> [--idle-ms <MS>]"
@@ -95,9 +96,11 @@ fn parse_args() -> Command {
     }
     if command == "managed-rehost-preflight" {
         let (mut discovery_root, mut workspace_id, mut session_id) = (None, None, None);
+        let mut conversation_id = None;
         while let Some(argument) = arguments.next() {
             let value = arguments.next().unwrap_or_else(|| usage());
             match argument.as_str() {
+                "--conversation" => conversation_id = Some(value),
                 "--hmux-discovery-root" => discovery_root = Some(PathBuf::from(value)),
                 "--workspace" => workspace_id = Some(value),
                 "--session" => session_id = Some(value),
@@ -108,6 +111,7 @@ fn parse_args() -> Command {
             discovery_root,
             workspace_id: workspace_id.unwrap_or_else(|| usage()),
             session_id: session_id.unwrap_or_else(|| usage()),
+            conversation_id,
         };
     }
     if command == "mcp-stdio-relay" {
@@ -400,12 +404,15 @@ async fn execute(command: Command) -> Result<(), dure_control_plane::ControlPlan
             discovery_root,
             workspace_id,
             session_id,
+            conversation_id,
         } => {
             // The same root the native rehost resolves from this environment.
             let report = match discovery_root
                 .map_or_else(|| hmux_client::default_discovery_root().ok(), Some)
             {
-                Some(root) => managed_rehost_preflight(&root, &workspace_id, &session_id),
+                Some(root) => {
+                    managed_rehost_preflight(&root, &workspace_id, &session_id, conversation_id)
+                }
                 None => serde_json::json!({ "schemaVersion": 1, "state": "unknown" }),
             };
             println!("{report}");

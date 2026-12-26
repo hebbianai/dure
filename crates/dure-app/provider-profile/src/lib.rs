@@ -31,6 +31,7 @@ mod fixture_executable;
 pub mod left_undone;
 pub mod login_usage;
 pub mod regenerated_copy;
+pub mod resume_settings;
 mod trust_file;
 mod trust_grants;
 mod trust_ledger;

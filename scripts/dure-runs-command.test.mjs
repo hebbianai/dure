@@ -46,7 +46,8 @@ function fixture() {
     request.operation === "agent_spawn.list" ? page :
     request.operation === "agent_spawn.status" ? { schemaVersion: 1, receipt } : runtime }));
   const backend = { profile: { id: "local", transport: { kind: "local" } } };
-  return { receipt, entry, runtime, page, requestBackend, backend,
+  // A start is watched only where a test says what the watch sees.
+  return { receipt, entry, runtime, page, requestBackend, backend, watch: async () => null,
     resolveBackend: async () => backend, opts: { rest: ["show", entry.name] } };
 }
 
@@ -165,6 +166,19 @@ describe("durable Run commands", () => {
         agentId: f.entry.agentId, operationId: "sleep-operation", expectedJournalRevision: 3 } });
     expect(f.run).not.toHaveBeenCalled();
     expect(formatRunsCommand(report)).toContain("backend completed");
+  });
+
+  it("says what a start it made waits on, and watches none it did not make (#4102)", async () => {
+    const f = dormantFixture();
+    const watch = vi.fn(async () => ({ on: "login", agentId: f.entry.agentId, sessionId: "session-2", workspaceId: "workspace-1" }));
+    const preview = await collectRunsCommand({ ...f, watch });
+    expect(preview).not.toHaveProperty("startWait");
+    expect(watch).not.toHaveBeenCalled();
+    const report = await collectRunsCommand({ ...f, watch, opts: { ...f.opts, confirmRestart: true } });
+    expect(watch).toHaveBeenCalledWith(expect.objectContaining({ agentId: f.entry.agentId, providerId: f.entry.providerId }));
+    expect(report).toMatchObject({ ok: true, recovery: { state: "completed" }, startWait: { on: "login" } });
+    expect(runsCommandExitCode(report)).toBe(0);
+    expect(formatRunsCommand(report)).toContain("It runs, but it is not working yet. The agent's account is not signed in");
   });
 
   it.each(["lost_response", "pending", "closed"])("retains exact wake commands after %s without replay or success", async (outcome) => {
@@ -4699,7 +4713,8 @@ describe("Resume from a provider conversation ID", () => {
       expected: { capabilities: ["agent_spawn.presentation_project.v1"] } } };
     const opts = { rest: ["resume"], conversation: CONVERSATION, provider: "claude", project: "dure",
       name: "claude-resume", idempotencyKey: "resume-key-1" };
-    return { planned, requestBackend, backend, resolveBackend: async () => backend, opts, currentDirectory: () => "/work/dure" };
+    return { planned, requestBackend, backend, watch: async () => null, resolveBackend: async () => backend, opts,
+      currentDirectory: () => "/work/dure" };
   }
 
   it.each([false, true])("announces a slow conversation preview just once across its retry (json %s)", async (json) => {
@@ -5013,6 +5028,17 @@ describe("Resume from a provider conversation ID", () => {
     expect(f.planned.plan.agentId).toBe("agent-0123456789abcdef0123456789abcdef");
     expect(text).toContain("Session: 01234567\nOpen: dure runs open 01234567 --space <space-id>");
     expect(text).not.toMatch(/0123456789abcdef/u);
+    expect(runsCommandExitCode(report)).toBe(0);
+  });
+
+  it("says that the new Agent it started waits on a person (#4102)", async () => {
+    const f = conversationFixture();
+    const { agentId } = f.planned.plan;
+    const watch = vi.fn(async () => ({ on: "terminal", agentId, sessionId: "session-2", workspaceId: "workspace-1" }));
+    const report = await collectRunsCommand({ ...f, watch, opts: { ...f.opts, confirmRestart: true } });
+    expect(watch).toHaveBeenCalledWith(expect.objectContaining({ agentId, providerId: "claude" }));
+    expect(report).toMatchObject({ ok: true, conversationResume: { state: "completed" }, startWait: { on: "terminal" } });
+    expect(formatRunsCommand(report)).toContain("Something in the agent's terminal needs a person.");
     expect(runsCommandExitCode(report)).toBe(0);
   });
 

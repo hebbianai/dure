@@ -472,6 +472,8 @@ struct NativeRecoveryScope {
     /// The person's choice for the Agent.
     pin: Option<AgentRecoveryPinV1>,
     terminal_epoch: String,
+    /// Its checkpoint names a conversation, so there is something to move.
+    has_conversation: bool,
 }
 
 /// The scope of `agent_id`, or of every Agent that has one, in one statement:
@@ -507,7 +509,7 @@ async fn native_scopes_on(
         let pin = row
             .get::<Option<bool>, _>("pinned")
             .map(|_| crate::agent_recovery_pin::choice(&row));
-        let terminal_epoch = authority_from_row(&row)?.terminal_epoch;
+        let authority = authority_from_row(&row)?;
         let selection = selection_from_row(row)?;
         if let Some(policy) = pools.policy_on(connection, &selection.provider_id).await? {
             scopes.push(NativeRecoveryScope {
@@ -515,7 +517,8 @@ async fn native_scopes_on(
                 selection,
                 policy,
                 pin,
-                terminal_epoch,
+                terminal_epoch: authority.terminal_epoch,
+                has_conversation: authority.binding.provider_conversation_id.is_some(),
             });
         }
     }
@@ -554,6 +557,7 @@ async fn prepare_native_on(
         policy,
         pin,
         terminal_epoch,
+        ..
     }) = native_scopes_on(connection, &mut scope_pools, Some(agent_id))
         .await?
         .pop()
@@ -1087,8 +1091,9 @@ async fn latest_native_attempts_on(
 
 /// The Agents whose expired sign-in the owner would move now, or is moving,
 /// in Agent order. It would move one within its native scope, with switching
-/// accounts on, the Agent not kept on its account, and a login in the pool the
-/// store does not know to be unusable.
+/// accounts on, the Agent not kept on its account, a login in the pool the
+/// store does not know to be unusable, and a conversation to move: an Agent
+/// still at its first sign-in has none (#4102).
 async fn signed_out_switches_on(
     connection: &mut SqliteConnection,
     at_ms: i64,
@@ -1096,6 +1101,9 @@ async fn signed_out_switches_on(
     let mut pools = RecoveryPools::at(at_ms);
     let mut switches = BTreeMap::new();
     for scope in native_scopes_on(connection, &mut pools, None).await? {
+        if !scope.has_conversation {
+            continue;
+        }
         let (targets, _) = first_targets_on(
             connection,
             &mut pools,

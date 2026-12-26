@@ -285,6 +285,9 @@ const DURE_APP_HMUX_PREFIXES = [
 // The desktop and the phone link the same ones.
 const HMUX_DESKTOP_AND_MOBILE_PREFIXES = DURE_APP_HMUX_PREFIXES;
 
+// The crate `pnpm hmux:mobile` lints with `--all-targets`.
+const HMUX_MOBILE_LINTED_CRATE_PREFIX = "hmux/crates/hmux-client/";
+
 // The phone's pairing tests start the real `hmux pair start`, built from this
 // workspace, and hold the bytes it exchanges to the phone's own.
 const HMUX_PAIRING_HOST_PREFIX = "hmux/crates/hmux-cli/src/pairing/";
@@ -485,8 +488,8 @@ function scopesForKnownPath(path) {
       scopes.push("hmux-core");
     }
     // The process crates' tests compile it in, and the phone links hmux-client,
-    // which names the file.
-    if (path === FIXTURE_EXECUTABLE_PATH) scopes.push("hmux-core", "mobile-rust", "process", "sampler");
+    // which names the file and compiles it in the phone's own lint.
+    if (path === FIXTURE_EXECUTABLE_PATH) scopes.push("hmux-core", "hmux-mobile-compat", "mobile-rust", "process", "sampler");
     return scopes;
   }
   // The sampler lists processes itself since #2235 and links it no more.
@@ -575,6 +578,10 @@ function scopesForKnownPath(path) {
   if (path.startsWith("hmux/")) {
     const scopes = ["hmux-core"];
     if (isHmuxTestOnlyPath(path)) {
+      // The phone's lint (`pnpm hmux:mobile`) compiles this one crate with its
+      // tests, without the features of a computer: a test there that uses what
+      // only a computer's build has breaks it (#3381, #3449).
+      if (path.startsWith(HMUX_MOBILE_LINTED_CRATE_PREFIX)) scopes.push("hmux-mobile-compat");
       return scopes;
     }
     if (DURE_APP_HMUX_PREFIXES.some((prefix) => path.startsWith(prefix))) {

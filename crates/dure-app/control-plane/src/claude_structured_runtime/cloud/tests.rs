@@ -212,9 +212,17 @@ async fn launch_queue_reattach_and_confirm_only_a_new_github_result() {
         "gh",
         r#"
 case "$*" in *"owner=sample"*"repo=repo"*"head=refs/heads/claude/dure-"*) ;; *) exit 2;; esac
+if [ -r /proc/$$/stat ]; then cut -d ' ' -f 19 /proc/$$/stat; else ps -o nice= -p $$; fi >> ../nice
 cat ../snapshot
 "#,
     ));
+    let priorities = || -> Vec<i32> {
+        fs::read_to_string(dir.path().join("nice"))
+            .unwrap()
+            .lines()
+            .map(|line| line.trim().parse().unwrap())
+            .collect()
+    };
     let program = fixture(
         dir.path(),
         "claude",
@@ -312,6 +320,9 @@ fi
         fs::read_to_string(dir.path().join("followups")).unwrap(),
         steer.input
     );
+    // Someone waits on a start and on a message: both ask GitHub undelayed.
+    let waited_on = priorities();
+    assert!(waited_on.len() >= 2 && waited_on.iter().all(|nice| *nice < 19));
     let journal = Journal::new(service.clone(), &page.binding).await.unwrap();
     let mut monitor = Monitor::new(journal, cwd, forge, &page.binding);
     monitor.interval = Duration::from_millis(20);
@@ -323,7 +334,7 @@ fi
         ["TurnStarted"]
     );
     snapshot(dir.path(), &head, &branch, Some(7), false);
-    let page = timeout(Duration::from_secs(8), async {
+    let page = timeout(Duration::from_secs(60), async {
         loop {
             let page = newest_page(&service, &binding).await;
             if page.active_turn.is_none() {
@@ -335,6 +346,8 @@ fi
     .await
     .unwrap();
     assert_eq!(turn_boundaries(&page), ["TurnStarted", "TurnCompleted"]);
+    let watched = priorities().split_off(waited_on.len());
+    assert!(!watched.is_empty() && watched.iter().all(|nice| *nice == 19));
     assert!(page.rows.iter().any(|row| matches!(
         &row.item.body,
         AgentTimelineItemBodyV1::Message {role: AgentTimelineMessageRoleV1::Assistant, markdown}

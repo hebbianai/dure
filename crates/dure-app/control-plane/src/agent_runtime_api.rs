@@ -53,6 +53,9 @@ pub(super) async fn dispatch(
         agent_runtime_resting::OPERATION => {
             Ok(boxed_operation(|| agent_runtime_resting::list(state, &request.body)).await?)
         }
+        agent_turn_model::OPERATION => {
+            Ok(boxed_operation(|| agent_turn_model::list(state, &request.body)).await?)
+        }
         agent_keep_awake::GET_OPERATION => {
             boxed_operation(|| agent_keep_awake::get(state, &request.body)).await
         }

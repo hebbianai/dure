@@ -105,6 +105,72 @@ async fn call(phone: &Phone, header: Header) -> Reply {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn secret_requests_leave_the_workspace_for_the_first_conversation() {
+    use super::super::team_personal_phone_tests::personal_request;
+    use dure_hub_protocol::personal::PersonalOutcome;
+
+    let (_root, state) = backend().await;
+    let state = Arc::new(state);
+    state.phone_hub.host(Arc::downgrade(&state)).await.unwrap();
+    known_agent(&state, LEAD, "project-one").await;
+    turn_on(&state.phone_hub, &relay()).await;
+    let phone = allow(&state).await;
+    let phones = personal_phones(&state).await;
+    let empty = || {
+        assert!(!phones.has_any());
+        assert!(!state.home.join("team").join("personal").exists());
+    };
+    empty();
+    assert!(matches!(
+        call(&phone, Header::Notice {}).await,
+        Reply::Notice { notice: None }
+    ));
+    empty();
+
+    let missing = "cnv-missing";
+    for request in [
+        Header::Told {
+            conversation: missing.into(),
+            seq: 1,
+        },
+        inspect(missing, None),
+        first(missing, "Publishing"),
+        submit(missing, "answer", Action::Answer { seq: 1 }),
+    ] {
+        assert!(matches!(
+            call(&phone, request).await,
+            Reply::Refused {
+                reason: Refusal::TargetUnavailable
+            }
+        ));
+        empty();
+    }
+    let take = Header::TakeBack {
+        conversation: missing.into(),
+        seq: 1,
+    };
+    assert!(matches!(
+        call(&phone, take).await,
+        Reply::Refused {
+            reason: Refusal::SettledCard
+        }
+    ));
+    empty();
+
+    let send = async |command| match personal_request(&phone, command).await {
+        PersonalOutcome::Result(value) => value,
+        why => panic!("{why:?}"),
+    };
+    let opened = send(json!({ "do": "open", "agentId": LEAD })).await;
+    assert!(phones.has_any());
+    let posted = send(json!({
+        "do": "post", "conversation": opened["conversation"], "body": "Hello", "clientId": "c-first",
+    })).await;
+    assert_eq!(posted["reply"]["reply"], "posted", "{posted}");
+    state.phone_hub.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_phone_previews_and_answers_only_its_holders_direct_card() {
     let (_root, state, phone, conversation) = paired().await;
     assert!(phone.catalog().await.personal.unwrap().secret_v1);

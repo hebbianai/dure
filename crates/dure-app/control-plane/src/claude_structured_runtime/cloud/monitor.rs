@@ -150,7 +150,9 @@ impl Monitor {
         }
         let (journal, forge, cwd, branch, gate) = (
             self.journal.clone(),
-            self.forge.clone(),
+            // Only the watch is a read nobody waits on. A start and a message ask
+            // at normal priority: macOS can hold a background gh past the budget.
+            self.forge.clone().in_background(),
             self.cwd.clone(),
             self.branch.clone(),
             self.gate.clone(),

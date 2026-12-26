@@ -2,7 +2,7 @@ import { useCallback, useMemo } from "react";
 import { useNativeAgentResponseState } from "@/components/agents/useAgentDisplayState";
 import { useAgentTitle } from "@/components/agents/useAgentTitle";
 import { useAgentRevealTargets } from "@/components/agents/useNextUp";
-import { hostWaitOf } from "@/lib/agents/inputReason";
+import { hostWaitOf, waitsInTerminal } from "@/lib/agents/inputReason";
 import { hasSessionAgentRuntimeObservation } from "@/lib/sessions/runtime/sessionRuntimeStoreSlice";
 import { agentNow } from "@/lib/work/agentNow";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
@@ -48,7 +48,7 @@ export function useWorkAttentionRouting(agent: Agent | undefined) {
 		store.sessionAgentRuntimeState[agent.sessionId], store.sessionAgentRuntimeObservers[agent.sessionId],
 	));
 	const wait = observed && runtime?.attention === "input_required" ? hostWaitOf(runtime) : undefined;
-	const inTerminal = wait?.reason === "terminal_dialog" || wait?.reason === "first_run_prompt";
+	const inTerminal = waitsInTerminal(wait);
 	const display = inTerminal ? "input" : presentedAgentDisplayState(resolved, activity);
 	const routeFor = useCallback(
 		(candidateDisplay: AgentDisplayState): WorkAttentionRoute =>

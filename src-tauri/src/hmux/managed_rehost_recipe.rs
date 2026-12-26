@@ -27,3 +27,30 @@ pub(crate) fn local_create_time_recipe(
     .map(Some)
     .map_err(|error| error.to_string())
 }
+
+/// `recipe` on the model and effort `conversation_id` last ran on, which the
+/// app's own launch command never names (#4180).
+#[cfg(unix)]
+pub(crate) fn with_session_settings(
+    recipe: ManagedRehostRecipe,
+    provider_id: &str,
+    provider_state_environment: &hmux_client::ProviderStateEnvironment,
+    conversation_id: &str,
+) -> Result<ManagedRehostRecipe, String> {
+    let selected = dirs::home_dir().and_then(|home| {
+        dure_provider_profile::resume_settings::resume_command_with_session_settings(
+            provider_id,
+            recipe.command_template(),
+            provider_state_environment,
+            &home,
+            conversation_id,
+        )
+    });
+    match selected {
+        Some(command) => {
+            ManagedRehostRecipe::new(command, recipe.launch_reference().map(str::to_string))
+                .map_err(|error| error.to_string())
+        }
+        None => Ok(recipe),
+    }
+}

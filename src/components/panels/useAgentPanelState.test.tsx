@@ -2909,7 +2909,11 @@ describe("useAgentPanelState", () => {
 		});
 
 		expect(mocks.inspect).not.toHaveBeenCalled();
-		expect(mocks.inspectSelectedProjection).toHaveBeenCalledWith(id);
+		// Its binding records the backend, so that one is read (#4225).
+		expect(mocks.inspectSelectedProjection).toHaveBeenCalledWith(id, {
+			backendProfileId: "local",
+			expectedRouteAuthority: undefined,
+		});
 		expect(mocks.transition).toHaveBeenCalledWith(
 			expect.objectContaining({
 				agentId: id,

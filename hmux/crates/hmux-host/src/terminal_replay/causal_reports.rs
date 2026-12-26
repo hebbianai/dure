@@ -1,6 +1,6 @@
 use std::collections::VecDeque;
 
-use super::agent_runtime::SubmittedInput;
+use super::agent_runtime::{ProviderStart, SubmittedInput};
 use super::{
     AgentRuntimeActivity, AgentRuntimeAttention, AgentRuntimeStateSource,
     AgentStateReportObservation, TerminalReplay, TerminalReplayError,
@@ -121,17 +121,20 @@ impl TerminalReplay {
             return Ok(true);
         }
         // Bootstrap has no work identity to acknowledge input or contradict
-        // semantic work that an older reporter already established.
-        Ok(self.report_causality.is_none()
-            && !self.has_pending_controller_input()
-            && !self.agent_runtime_state.as_ref().is_some_and(|current| {
-                current.activity == AgentRuntimeActivity::Working
-                    && matches!(
-                        current.source,
-                        AgentRuntimeStateSource::ProviderEvent
-                            | AgentRuntimeStateSource::OrchestrationEvent
-                    )
-            }))
+        // semantic work that an older reporter already established. A sign-in
+        // before the start is no such work (`signs_in_before_start`).
+        Ok(
+            (self.report_causality.is_none() || self.provider_start == ProviderStart::Unreported)
+                && !self.has_pending_controller_input()
+                && !self.agent_runtime_state.as_ref().is_some_and(|current| {
+                    current.activity == AgentRuntimeActivity::Working
+                        && matches!(
+                            current.source,
+                            AgentRuntimeStateSource::ProviderEvent
+                                | AgentRuntimeStateSource::OrchestrationEvent
+                        )
+                }),
+        )
     }
 
     /// Whether an idle report whose activity cannot supersede ordered turn

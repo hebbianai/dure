@@ -1,5 +1,7 @@
 import { backendReleaseCurrency, observeBackendRelease } from "./backend-release.mjs";
 import { runBoundedCommand } from "./bounded-command.mjs";
+import { readTurnModels } from "./agent-turn-model.mjs";
+import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { readRecoveryWaits } from "./recovery-waits.mjs";
 import { readRestingAgents, restingAgentOf } from "./resting-agents.mjs";
 import { asksBackendForAgents, readBackendProjection } from "./session-backend-projection.mjs";
@@ -28,11 +30,14 @@ export function sessionQueryCollector({ alive = false, localBackend = null, clie
   return withBackendRelease(
     withInstalledHostBuild(
       withRecoveryWaits(
-        withRestingAgents(
-          withFolderQuestions(
-            withBackendProjections(
-              withChatRuntimes(
-                alive ? collectAliveSessionQuery : collectLiveFirstSessionQuery,
+        withTurnModels(
+          withRestingAgents(
+            withFolderQuestions(
+              withBackendProjections(
+                withChatRuntimes(
+                  alive ? collectAliveSessionQuery : collectLiveFirstSessionQuery,
+                  { localBackend },
+                ),
                 { localBackend },
               ),
               { localBackend },
@@ -108,6 +113,42 @@ export function withRestingAgents(collect, {
     return mapReportSessions(report, (sessions) => sessions.map((session) => ({
       ...session, resting: resting ? restingAgentOf(session, resting) : null,
     })));
+  };
+}
+
+/** Each live row also says what the latest turn of its Agents ran on
+ * (`turnModels`), read once for the whole listing after the Agents are named,
+ * within its deadline. The census has asked each row's Host which conversation
+ * it runs, so the request says it. It is empty for a row without such an
+ * Agent, and null when the backend that owns the listing cannot say. */
+export function withTurnModels(collect, {
+  localBackend = null,
+  readModels = readTurnModels,
+} = {}) {
+  const agentIds = (session) => session.liveness.state === "alive"
+    ? namingProjection(session).agents.map(({ id }) => id).filter(isDureDomainIdV1) : [];
+  return async (query) => {
+    const report = await collect(query);
+    const rows = report.sessions ?? (report.session ? [report.session] : []);
+    const asked = new Map();
+    for (const session of rows) {
+      const conversationId = session.runtime?.conversationIdentity?.conversationId;
+      for (const agentId of agentIds(session)) {
+        // Two Sessions can name one Agent; only the backend knows which it runs in.
+        const known = conversationId && !asked.has(agentId);
+        asked.set(agentId, { agentId, ...(known ? { running: { sessionId: session.sessionId, conversationId } } : {}) });
+      }
+    }
+    const models = asked.size === 0 ? [] : await readModels(query.backend ?? localBackend, [...asked.values()], {
+      requestBackend: query.requestBackend,
+      deadlineMs: query.deadlineMs ?? DEFAULT_SESSION_QUERY_DEADLINE_MS,
+      signal: query.signal,
+    });
+    return mapReportSessions(report, (sessions) => sessions.map((session) => {
+      const own = agentIds(session);
+      return { ...session, turnModels: own.length === 0 ? []
+        : models && models.filter(({ agentId }) => own.includes(agentId)) };
+    }));
   };
 }
 

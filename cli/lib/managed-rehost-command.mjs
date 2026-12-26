@@ -56,15 +56,17 @@ function installedControlPlane() {
  * cannot see which arguments are Dure's: the provider behind its launch
  * wrapper, or the directory that puts `dure` on the provider's PATH. Ask the
  * control plane first whether that recorded provider program still exists,
- * and which replacement launch to journal when the recorded one is outdated.
+ * and which replacement launch to journal when the recorded one is outdated,
+ * or names another model or effort than the conversation last ran on.
  * Only a definite refusal stops the start: a control plane that is absent,
  * older than the check, or unable to read the recipe leaves it to Hmux, and
  * a Hmux that cannot start with a replacement replays the recipe as recorded.
  */
-async function managedRehostPreflight(source, { controlPlane, command, run }) {
+async function managedRehostPreflight(source, { conversationId, controlPlane, command, run }) {
   if (!controlPlane || !existsSync(controlPlane)) return {};
   const response = await run(
-    [controlPlane, "managed-rehost-preflight", "--session", source.sessionId, "--workspace", source.workspaceId],
+    [controlPlane, "managed-rehost-preflight", "--session", source.sessionId, "--workspace", source.workspaceId,
+      ...(conversationId ? ["--conversation", conversationId] : [])],
     { timeoutMs: PREFLIGHT_TIMEOUT_MS, maxCaptureBytes: 64 * 1024 },
   );
   let report;
@@ -129,7 +131,7 @@ export async function collectManagedRehostCommand({
     return failure(`rehost_${action}_request_invalid`, help(action));
   }
   const { refusal, replacement } = action === "start"
-    ? await managedRehostPreflight(identity.source, { controlPlane, command, run })
+    ? await managedRehostPreflight(identity.source, { conversationId: expectedConversationId, controlPlane, command, run })
     : {};
   if (refusal) return failure(refusal.code, refusal.message);
   const execute = (subcommand) => run(

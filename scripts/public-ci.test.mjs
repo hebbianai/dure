@@ -19,6 +19,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { withoutLocalGitOverrides } from "./lib/git-environment.mjs";
 import { REPLACED_ENTRY_STEP } from "./lib/main-merge-queue.mjs";
+import { PUSH_GATE_SCRIPTS } from "./lib/push-gate-contract.mjs";
 import { MACOS_LABEL } from "./lib/pull-request-macos-checks.mjs";
 import { classifyChangedPaths, onSensitiveGround, PUSH_GATE_SCOPES, SENSITIVE_GROUND, suiteOwnsPath } from "./lib/push-gate-scope.mjs";
 import {
@@ -1491,7 +1492,7 @@ describe("public CI workflow wiring", () => {
 
   // Runs the Linux lint script in a fixture whose cargo and rustc only record
   // what they were asked, and whose cargo checks the stand-ins are in place.
-  function runLinuxLints({ targets = ["x86_64-pc-windows-msvc", "aarch64-apple-darwin"], existing = {}, failOn = "" } = {}) {
+  function runLinuxLints({ targets = ["x86_64-pc-windows-msvc", "aarch64-apple-ios", "aarch64-apple-darwin"], existing = {}, failOn = "" } = {}) {
     const { cwd } = repositoryFixture();
     const bin = join(cwd, ".stub-bin");
     const log = join(cwd, "commands.log");
@@ -1541,9 +1542,10 @@ describe("public CI workflow wiring", () => {
     ]);
     expect(packageScripts["verify:push:rust-linux"]).toBe(LINUX_LINTS);
     expect(LINUX_LINTED_JOBS).toEqual(["runHmuxChecks", "runDesktopChecks"]);
-    // The commands of the Hmux and desktop gates. On a Mac the test runner only
-    // adds its Ghostty proof to one, and another drops the proof again.
-    const gate = ["hmux:fmt", "hmux:clippy", "hmux:windows", "desktop:windows"]
+    // The commands of the Hmux and desktop gates, and the phone's build of
+    // hmux-client (#3449). On a Mac the test runner only adds its Ghostty proof
+    // to one, and another drops the proof again.
+    const gate = ["hmux:fmt", "hmux:clippy", "hmux:windows", "desktop:windows", "hmux:mobile"]
       .flatMap((name) => packageScripts[name].split(" && "))
       .map((command) => command.replace(/^(?:node scripts\/run-hmux-tests\.mjs --|env -u HMUX_GHOSTTY_VT_PROOF_PREFIX) /, ""));
     // The core that ships is linted for Linux and for Windows, the Windows one
@@ -1567,6 +1569,40 @@ describe("public CI workflow wiring", () => {
     expect(cache.with["save-if"]).toBe("${{ github.ref == 'refs/heads/main' }}");
   });
 
+  it("lints hmux-client as the phone builds it in the Linux lints, which every job of its scope selects (#3449)", () => {
+    // The suite `pnpm gate:scope` lists for the scope is this one lint: without
+    // the features of a computer, for iOS, tests and examples included.
+    expect(packageScripts[PUSH_GATE_SCRIPTS["hmux-mobile-compat"]]).toBe("pnpm hmux:mobile");
+    const lint = packageScripts["hmux:mobile"];
+    expect(lint).toBe(
+      "cargo clippy --locked --manifest-path hmux/Cargo.toml -p hmux-client --no-default-features --target aarch64-apple-ios --all-targets -- -D warnings",
+    );
+    const { run, commands } = runLinuxLints();
+    expect(run.status, run.stderr).toBe(0);
+    expect(commands.filter((line) => line.includes("--target aarch64-apple-ios"))).toEqual([lint]);
+    // A failure of it fails the job.
+    const failed = runLinuxLints({ failOn: "--target aarch64-apple-ios" });
+    expect(failed.run.status).toBe(3);
+    expect(failed.commands.at(-1)).toBe(lint);
+
+    // Every job that the scope selects has its code linted on Linux, so a change
+    // of the scope always starts this job, and no job is added for it.
+    const selected = Object.keys(RUST_JOB_SCOPES).filter((job) => RUST_JOB_SCOPES[job].includes("hmux-mobile-compat"));
+    expect(selected).toEqual(["runHmuxChecks"]);
+    for (const job of selected) expect(LINUX_LINTED_JOBS).toContain(job);
+    const lintJobs = Object.entries(workflow.jobs).filter(([, { steps = [] }]) => steps.some((step) => step.run === LINUX_LINTS));
+    expect(lintJobs.map(([name]) => name)).toEqual(["linux-lints"]);
+    expect(lintJobs[0][1].if).toBe("${{ needs.plan.outputs.run_linux_lints == 'true' }}");
+    // It runs on Linux for a pull request, and no other job runs the lint.
+    expect(evaluateExpression(lintJobs[0][1]["runs-on"], {
+      vars: { QUEUE_RUNNERS: "self" },
+      github: { repository: "hebbianai/dure", event_name: "pull_request" },
+    })).toBe("ubuntu-24.04");
+    for (const [name, { steps = [] }] of Object.entries(workflow.jobs)) {
+      expect(steps.filter((step) => /hmux:mobile|hmux:verify(?![:\w])|-p hmux-client --no-default-features/.test(step.run ?? "")), name).toEqual([]);
+    }
+  });
+
   it("stands in for what tauri-build looks for, and leaves the checkout as it found it", () => {
     const { cwd, run, commands } = runLinuxLints({ existing: { "dist/index.html": "<main>built</main>\n" } });
     expect(run.status, run.stderr).toBe(0);
@@ -1582,7 +1618,7 @@ describe("public CI workflow wiring", () => {
   });
 
   it("skips the Windows lints with a note only where the Windows target is missing", () => {
-    const { run, commands } = runLinuxLints({ targets: ["aarch64-apple-darwin"] });
+    const { run, commands } = runLinuxLints({ targets: ["aarch64-apple-ios", "aarch64-apple-darwin"] });
     expect(run.status, run.stderr).toBe(0);
     expect(commands.filter((line) => line.includes("--target x86_64-pc-windows-msvc"))).toEqual([]);
     expect(commands.at(-1)).toContain("--package dure");
@@ -1594,8 +1630,28 @@ describe("public CI workflow wiring", () => {
     expect(toolchain.targets).toContain("x86_64-pc-windows-msvc");
   });
 
+  it("skips the iOS lint with a note only where the iOS target is missing", () => {
+    const { run, commands } = runLinuxLints({ targets: ["x86_64-pc-windows-msvc", "aarch64-apple-darwin"] });
+    expect(run.status, run.stderr).toBe(0);
+    expect(commands.filter((line) => line.includes("--target aarch64-apple-ios"))).toEqual([]);
+    expect(commands.filter((line) => line.includes("--target x86_64-pc-windows-msvc"))).toHaveLength(2);
+    expect(commands.at(-1)).toContain("--target aarch64-apple-darwin");
+    expect(run.stdout).toContain(
+      "Skipped the iOS lint: the aarch64-apple-ios target is not installed (rustup target add aarch64-apple-ios).",
+    );
+    for (const targets of [undefined, ["aarch64-apple-ios"]]) {
+      expect(runLinuxLints({ targets }).run.stdout).not.toContain("Skipped the iOS lint");
+    }
+    // rustup installs every target the toolchain file lists, so CI never skips
+    // it, and the job adds no target for it.
+    const { toolchain } = parseToml(readFileSync(resolve(repositoryRoot, "rust-toolchain.toml"), "utf8"));
+    expect(toolchain.targets).toContain("aarch64-apple-ios");
+    const added = workflow.jobs["linux-lints"].steps.map((step) => step.run ?? "").filter((run) => run.includes("rustup target add"));
+    expect(added).toEqual(["rustup target add aarch64-apple-darwin"]);
+  });
+
   it("skips the macOS lint with a note only where the macOS target is missing", () => {
-    const { run, commands } = runLinuxLints({ targets: ["x86_64-pc-windows-msvc"] });
+    const { run, commands } = runLinuxLints({ targets: ["x86_64-pc-windows-msvc", "aarch64-apple-ios"] });
     expect(run.status, run.stderr).toBe(0);
     expect(commands.filter((line) => line.includes("--target aarch64-apple-darwin"))).toEqual([]);
     expect(commands.at(-1)).toContain("--package dure");
@@ -2430,6 +2486,37 @@ describe("public CI change planning", () => {
       }
       // Rust that neither Hmux nor the desktop builds is linted by its own job.
       for (const path of ["mobile/src-tauri/src/lib.rs", "src/app.ts", "README.md"]) expect(lints(path), path).toBe(false);
+    });
+
+    it("have the phone's build of hmux-client linted on Linux for a change of its scope, and for no other (#3449)", () => {
+      const events = ["pull_request", "merge_group", "push", "workflow_dispatch"];
+      // A test of hmux-client as in #3381, the lockfile of the workspace, and the
+      // provider identity that every client of the Hmux protocol links.
+      for (const path of [
+        "hmux/crates/hmux-client/src/lib.rs",
+        "hmux/crates/hmux-client/src/connection/tests.rs",
+        "hmux/Cargo.lock",
+        "crates/hebbian-process-sampler/agent-provider/src/lib.rs",
+      ]) {
+        expect(classifyChangedPaths([path]), path).toContain("hmux-mobile-compat");
+        for (const eventName of events) {
+          expect(plan([path], { eventName }).runLinuxLints, `${path}: ${eventName}`).toBe(true);
+        }
+      }
+      // A change outside the scope that selects neither Hmux nor the desktop
+      // starts no job for it. (A dispatch runs every check, whatever changed.)
+      for (const path of [
+        "mobile/src-tauri/src/lib.rs",
+        "mobile/src/App.tsx",
+        "crates/dure-feedback-intake/src/main.rs",
+        "src/app.ts",
+        "README.md",
+      ]) {
+        expect(classifyChangedPaths([path]), path).not.toContain("hmux-mobile-compat");
+        for (const eventName of events.filter((name) => name !== "workflow_dispatch")) {
+          expect(plan([path], { eventName }), `${path}: ${eventName}`).toMatchObject({ runLinuxLints: false, runHmuxChecks: false });
+        }
+      }
     });
 
     it("all run when the change can't be compared", () => {

@@ -682,6 +682,7 @@ export const en: Record<string, string> = {
   "chat.attention.asking": "The agent is asking something in the terminal.",
   "chat.attention.dialog": "A dialog is open in the terminal.",
   "chat.attention.codeMode": "Claude is asking once whether to turn on Code Mode. Answer it in the terminal.",
+  "chat.attention.startHeld": "The agent has not started yet. Something in the terminal needs you.",
   "chat.attention.error": "The agent reported a problem in the terminal.",
   "chat.attention.heldPrompts.one": "Unsent text in the terminal is holding 1 message.",
   "chat.attention.heldPrompts.other": "Unsent text in the terminal is holding {n} messages.",

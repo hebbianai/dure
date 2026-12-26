@@ -188,8 +188,10 @@ export function followWorkListedRows(changed: () => void): () => void {
 		useWorkNewStore.subscribe((state, previous) => {
 			if (state.started !== previous.started) changed();
 		}),
-		// The rows the person hid, marked unread or put in a section.
-		useWorkListChoices.subscribe(changed),
+		// followWaitingCount already reports changes to hidden rows.
+		useWorkListChoices.subscribe((state, previous) => {
+			if (state.hidden === previous.hidden) changed();
+		}),
 		subscribeConversationPresentation(changed),
 	];
 	return () => {

@@ -34,7 +34,7 @@ use super::session_account;
 use super::start_agent;
 use super::terminal_width::TerminalWidths;
 use dure_hub_protocol::hello::HubRequest;
-use dure_hub_protocol::personal::PersonalFailure;
+use dure_hub_protocol::personal::{PersonalCommand, PersonalFailure};
 use dure_hub_protocol::watch::{self, Changes, Ender, WatchPace, WatchSignal};
 use hmux_client::{SessionDescriptor, SessionLifecycle};
 use std::collections::HashMap;
@@ -182,18 +182,23 @@ impl ServedHub<'_> {
     }
 
     /// Who keeps what the agents of `box_id` say to the person (#2824): this
-    /// box's own backend, given as `own`, or a server's. One of its own that
-    /// keeps nothing yet is not asked, since a question would make it a place to
-    /// keep it in. Any other box goes to the app, which alone knows which
-    /// servers have a backend: the layout names some only by their sessions.
+    /// box's own backend or a server's. Only opening a conversation may
+    /// found this box's workspace. The backend checks the agent first.
+    /// Any other box goes to the app, which alone knows its servers.
     pub(super) fn messages_of(
         &self,
         own: &Arc<dyn super::personal::PersonalBackend>,
         box_id: &str,
+        command: Option<&PersonalCommand>,
     ) -> Result<Arc<dyn super::personal::PersonalBackend>, PersonalFailure> {
         match self.box_route(box_id) {
-            conversation::BoxRoute::Local if own.has_any() => Ok(Arc::clone(own)),
-            conversation::BoxRoute::Local => Err(PersonalFailure::RemoteUnsupported),
+            conversation::BoxRoute::Local => {
+                if matches!(command, Some(PersonalCommand::Open { .. })) || own.has_any() {
+                    Ok(Arc::clone(own))
+                } else {
+                    Err(PersonalFailure::RemoteUnsupported)
+                }
+            }
             conversation::BoxRoute::Remote | conversation::BoxRoute::Unknown => {
                 let servers = self
                     .server_messages
@@ -206,14 +211,6 @@ impl ServedHub<'_> {
                 ))
             }
         }
-    }
-
-    /// Whether a phone may ask for messages here: this box's own, or those of
-    /// servers, which the open app asks. Said also while the app is closed, so
-    /// a phone keeps what it read of a server and says it can't be reached.
-    pub(super) fn has_messages(&self) -> bool {
-        self.personal
-            .is_some_and(|own| own.has_any() || self.server_messages.is_some())
     }
 }
 
