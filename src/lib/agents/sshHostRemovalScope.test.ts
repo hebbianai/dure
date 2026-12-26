@@ -33,6 +33,22 @@ describe("SSH host removal scope", () => {
 		expect(matchesSshHostRemovalScope(scope, state)).toBe(true);
 	});
 
+	it("covers a Chat agent kept by its place, which only its backend profile places on the host", () => {
+		const chat = agentFixture({
+			id: "agent-place",
+			projectId: "agent-place",
+			interactionProfile: {
+				schemaVersion: 1,
+				kind: "structured_protocol",
+				backendProfileId: host.id,
+				interactionSessionId: "interaction-place",
+			},
+		});
+		const elsewhere = { ...chat, id: "agent-local", projectId: "agent-local", interactionProfile: { ...chat.interactionProfile!, backendProfileId: "local" } };
+		const state = { sshHosts: [host], projects: [project], agents: [chat, elsewhere] };
+		expect(captureSshHostRemovalScope(host.id, state).agents.map(({ id }) => id)).toEqual(["agent-place"]);
+	});
+
 	it("rejects a project added to the host after preparation", () => {
 		const state = { sshHosts: [host], projects: [project], agents: [agent] };
 		const scope = captureSshHostRemovalScope(host.id, state);

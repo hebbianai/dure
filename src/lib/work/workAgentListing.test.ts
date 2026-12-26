@@ -109,22 +109,38 @@ it.each([
 	expect(readRunLaunch).toHaveBeenCalledOnce();
 });
 
-it("reads a row again once New has its answer about a chosen folder (#3622)", async () => {
+it("adds the folder New started in, also when the feed listed its agent first (#3622)", async () => {
 	const direct = feed(row);
-	const list = vi.fn<typeof listUnlistedAgent>(async (_id, scope) => !scope?.work?.newFolderComes?.());
-	const { setAttempt } = useWorkNewStore.getState();
-	const attempt = { requestId: "request", body: "Review", files: [], provider: "codex" };
-	setAttempt({ ...attempt, folderPath: "/elsewhere" } as never);
+	const placeOnly = agentFixture({ id: "agent-a", projectId: "agent-a" });
+	const list = vi.fn<typeof listUnlistedAgent>(async (_id, scope) => {
+		const added = scope?.work?.startedHere?.("/repo") === true;
+		useStore.setState({ agents: [{ ...placeOnly, ...(added ? { projectId: project.id } : {}) }] });
+		return true;
+	});
 	stop = installWorkAgentListing(direct, list);
-	await vi.waitFor(() => expect(list).toHaveBeenCalledOnce());
-	await expect(list.mock.results[0].value).resolves.toBe(false);
-	setAttempt(null);
+	await vi.waitFor(() => expect(useStore.getState().agents[0]?.projectId).toBe("agent-a"));
+	// Another agent's start says nothing about this one.
+	useWorkNewStore.getState().setStarted({ ...started, agentId: "agent-b", conversation: "dm-b" });
+	expect(list.mock.calls.filter(([id]) => id === "agent-a")).toHaveLength(1);
+	useWorkNewStore.getState().setStarted(started);
+	await vi.waitFor(() => expect(useStore.getState().agents[0]?.projectId).toBe(project.id));
+	direct.change({ rows: [{ ...row, newest: { ...row.newest, seq: 2 } }] });
+	expect(list.mock.calls.filter(([id]) => id === "agent-a")).toHaveLength(2);
+});
+
+it("reads an agent in a folder of its own once more at most for New's answer", async () => {
+	const direct = feed(row);
+	const list = vi.fn<typeof listUnlistedAgent>(async () => {
+		useStore.setState({ agents: [agentFixture({ id: "agent-a", projectId: "agent-a" })] });
+		return true;
+	});
+	stop = installWorkAgentListing(direct, list);
+	await vi.waitFor(() => expect(useStore.getState().agents).toHaveLength(1));
+	useWorkNewStore.getState().setStarted({ ...started, place: "/owned/review" });
 	await vi.waitFor(() => expect(list).toHaveBeenCalledTimes(2));
-	await expect(list.mock.results[1].value).resolves.toBe(true);
-	// A start in a project of the app holds nothing up.
-	setAttempt({ ...attempt, projectId: project.id } as never);
-	expect(list.mock.lastCall?.[1]?.work?.newFolderComes?.()).toBe(false);
-	setAttempt(null);
+	await list.mock.results[1].value;
+	await Promise.resolve();
+	for (const seq of [2, 3]) direct.change({ rows: [{ ...row, newest: { ...row.newest, seq } }] });
 	expect(list).toHaveBeenCalledTimes(2);
 });
 

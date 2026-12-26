@@ -71,9 +71,6 @@ export interface UnlistedAgentScope {
 		current(): boolean;
 		/** Only New can add a folder that the person just chose. */
 		startedHere?(path: string): boolean;
-		/** New waits for the answer to a start in a folder of the person's
-		 * choice. This may be its agent, and New adds that folder. */
-		newFolderComes?(): boolean;
 	};
 	/** Whether this is the runtime the caller is after. */
 	readonly accepts?: (runtime: ListedAgentRuntime) => boolean;
@@ -235,7 +232,6 @@ export async function listUnlistedAgent(
 	const known = projectAtPath(projects, context.project.rootPath, host);
 	const chosen = scope.work?.startedHere?.(context.project.rootPath) === true;
 	const ownFolder = context.project.projectId === agentId;
-	if (!ownFolder && !known && !chosen && scope.work?.newFolderComes?.()) return false;
 	// Work also lists an agent in a project this app hasn't added (for example
 	// on a server, #3622). Keep just its location in that case too.
 	const placeOnly = work && (ownFolder || (!known && !chosen));

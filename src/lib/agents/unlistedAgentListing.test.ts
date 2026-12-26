@@ -343,7 +343,7 @@ describe("listUnlistedAgent", () => {
 		const using = make();
 		for (const work of [
 			{ profile: "local", current: () => true },
-			{ profile: "local", current: () => true, startedHere: () => false, newFolderComes: () => false },
+			{ profile: "local", current: () => true, startedHere: () => false },
 		]) {
 			expect(await listUnlistedAgent("agent-area", { work }, using as never)).toBe(true);
 			expect(vi.mocked(using[present]).mock.lastCall?.[1]).toEqual({
@@ -351,15 +351,6 @@ describe("listUnlistedAgent", () => {
 			});
 		}
 		expect((using as unknown as { ensureProject: ReturnType<typeof vi.fn> }).ensureProject).not.toHaveBeenCalled();
-	});
-
-	it("leaves an agent of an unknown project to New while New waits for a start in a chosen folder", async () => {
-		const work = { profile: "local", current: () => true, startedHere: () => false, newFolderComes: () => true };
-		const using = chatDeps({ readProjects: () => [] });
-		expect(await listUnlistedAgent("agent-area", { work }, using as never)).toBe(false);
-		expect(using.presentChat).not.toHaveBeenCalled();
-		// One in a project the app has needs no such wait.
-		expect(await listUnlistedAgent("agent-area", { work }, chatDeps() as never)).toBe(true);
 	});
 
 	it("does not adopt a response from a namesake on another backend", async () => {

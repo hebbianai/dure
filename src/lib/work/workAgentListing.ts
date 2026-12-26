@@ -1,3 +1,4 @@
+import { keptByPlace } from "@/lib/agents/agentHostReferences";
 import { listUnlistedAgent } from "@/lib/agents/unlistedAgentListing";
 import { createKeyedConcurrencyLimit } from "@/lib/scheduling/keyedConcurrencyLimit";
 import { directConversations } from "@/lib/team/direct/appDirectConversations";
@@ -44,8 +45,8 @@ export function installWorkAgentListing(
 	const attempts = new Map<string, Attempt>();
 	let pending = useWorkNewStore.getState().started;
 	let stopped = false;
-	/** Rows read again once New has its answer. */
-	const newFolderComes = new Set<string>();
+	/** Agents of New whose folder is settled. */
+	const placed = new Set<string>();
 	const timers = new Set<ReturnType<typeof setTimeout>>();
 
 	const sync = (picked?: string) => {
@@ -53,15 +54,25 @@ export function installWorkAgentListing(
 		const ready = new Set(sources.filter((item) => item.state === "ready").map((item) => item.profile));
 		// Presentation cannot insert a second owner of the same bare id.
 		// In particular, never overwrite an agent on a different backend.
-		const listed = new Set(useStore.getState().agents.map((agent) => agent.id));
+		const { agents } = useStore.getState();
+		const listed = new Set(agents.map((agent) => agent.id));
 		const wanted = new Set<string>();
 		// Rows of a backend that is away. What was read of them stands.
 		const away = new Set<string>();
 		// `gone`: this backend runs it no more. Only a start that the person ended
 		// at its folder's question still says why (#3460).
 		const consider = (profile: string, agentId: string, conversation: string, seq: number, gone = false) => {
-			if (listed.has(agentId)) return;
 			const key = agentKey(profile, agentId);
+			const startedByNew = () => {
+				const latest = useWorkNewStore.getState().started;
+				return latest?.profile === profile && latest.agentId === agentId &&
+					latest.conversation === conversation ? latest : undefined;
+			};
+			// The feed may list New's agent first, by its place alone. New's
+			// answer then says whether the person chose that folder.
+			const placeAgain = listed.has(agentId);
+			if (placeAgain && (placed.has(key) || !startedByNew()?.place ||
+				!agents.some((agent) => agent.id === agentId && keptByPlace(agent)))) return;
 			if (wanted.has(key)) return;
 			wanted.add(key);
 			const previous = attempts.get(key);
@@ -76,17 +87,8 @@ export function installWorkAgentListing(
 			const attempt: Attempt = { conversation, seq, gone, busy: true, retry: false, underWay: false, missed: previous?.missed ?? 0 };
 			attempts.set(key, attempt);
 			const current = () => !stopped && attempts.get(key) === attempt &&
-				!useStore.getState().agents.some((agent) => agent.id === agentId);
-			const startedHere = (path: string) => {
-				const latest = useWorkNewStore.getState().started;
-				return latest?.profile === profile && latest.agentId === agentId &&
-					latest.conversation === conversation && latest.place === path;
-			};
-			const waitForNew = () => {
-				if (!useWorkNewStore.getState().attempt?.folderPath) return false;
-				newFolderComes.add(key);
-				return true;
-			};
+				!useStore.getState().agents.some((agent) => agent.id === agentId && !(placeAgain && keptByPlace(agent)));
+			const startedHere = (path: string) => startedByNew()?.place === path;
 			const readLater = () => {
 				const timer = setTimeout(() => {
 					timers.delete(timer);
@@ -100,11 +102,12 @@ export function installWorkAgentListing(
 				attempt.underWay = true;
 				try {
 					const { keep } = useFailedStarts.getState();
-					if (await list(agentId, { work: { profile, current, startedHere, newFolderComes: waitForNew } })) {
+					if (await list(agentId, { work: { profile, current, startedHere } })) {
 						attempt.underWay = false;
+						if (startedByNew()) placed.add(key);
 						return keep(key, undefined);
 					}
-					if (!current()) return;
+					if (placeAgain || !current()) return;
 					const read = await start(profile, agentId);
 					if (!current()) return;
 					const failed = read.is === "failed" && (!gone || read.start.folderDeclined) ? read.start : undefined;
@@ -155,15 +158,10 @@ export function installWorkAgentListing(
 
 	const stops = [
 		direct.subscribe(() => sync()),
-		useWorkNewStore.subscribe(({ started, attempt }, before) => {
+		useWorkNewStore.subscribe(({ started }, before) => {
 			if (started !== before.started) {
 				pending = started;
 				sync(started ? agentKey(started.profile, started.agentId) : undefined);
-			}
-			if (!attempt?.folderPath && newFolderComes.size > 0) {
-				const keys = [...newFolderComes];
-				newFolderComes.clear();
-				for (const key of keys) sync(key);
 			}
 		}),
 		useWorkConversationStore.subscribe(({ selected }, before) => {
