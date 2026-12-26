@@ -116,16 +116,10 @@ export interface AppState
   fileTreeSelected: Record<string, string>;
   // runtime (not persisted) — 세션 런타임 캐시·액션은 SessionRuntimeStoreSlice
   // (lib/sessions/runtime/sessionRuntimeStoreSlice)가 소유한다.
-  /** 저장하지 않은 파일 편집 내용. 키는 `source:hostId:path`.
-   *  dockview에 탭 닫기를 막는 훅이 없어서, 닫아도 초안을 여기 남겨두고
-   *  같은 파일을 다시 열면 복구한다. persist 제외(앱 재시작하면 사라짐). */
-  fileDrafts: Record<string, string>;
 
   setFocusCtx: (c: AppState["focusCtx"]) => void;
   /** 파일 트리에서 연 파일 기억 — 트리 키별. */
   setFileTreeSelected: (rootKey: string, path: string) => void;
-  /** null이면 초안을 버린다(저장 완료·되돌리기). */
-  setFileDraft: (key: string, content: string | null) => void;
 }
 
 // 4: tabOrder 기본값 recent -> manual. 기존 설치는 uiPrefs를 통째로 저장하고
@@ -211,7 +205,6 @@ export const useStore = create<AppState>()(
       ...createSessionRuntimeStoreSlice(set),
       ...createScmReviewStoreSlice(set),
       ...createSshHostsStoreSlice(set, get),
-      fileDrafts: {},
 
       setFocusCtx: (c) =>
         set((state) =>
@@ -347,18 +340,6 @@ export const useStore = create<AppState>()(
       reorderDesktop: (sourceId, targetId, position) =>
         get().reorderSpace(sourceId, targetId, position),
       setActiveDesktop: (id, intent) => get().setActiveSpace(id, intent),
-
-      setFileDraft: (key, content) =>
-        set((st) => {
-          if (content === null) {
-            if (!(key in st.fileDrafts)) return st;
-            const next = { ...st.fileDrafts };
-            delete next[key];
-            return { fileDrafts: next };
-          }
-          if (st.fileDrafts[key] === content) return st;
-          return { fileDrafts: { ...st.fileDrafts, [key]: content } };
-        }),
     }),
     {
       name: DURABLE_APP_STORE_NAME,

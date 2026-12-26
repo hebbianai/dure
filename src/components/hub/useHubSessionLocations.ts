@@ -26,18 +26,21 @@
 
 import { useMemo, useRef } from "react";
 import type { RefObject } from "react";
-import { useSpaces } from "@/components/spaces/useSpaces";
+import { agentIndexOf } from "@/components/agents/useAgentIndex";
+import type { useSpaces } from "@/components/spaces/useSpaces";
 import type { SessionLocation } from "@/lib/hub/gitStatusBridge";
 import { paneHmuxSessionId } from "@/lib/spaces/hmuxSessionIdentity";
 import { useStore } from "@/store";
 
 export type HubSessionLocations = RefObject<ReadonlyMap<string, SessionLocation>>;
 
-export function useHubSessionLocations(): HubSessionLocations {
+export function useHubSessionLocations(
+	spaces: ReturnType<typeof useSpaces>,
+): HubSessionLocations {
 	const agents = useStore((state) => state.agents);
-	const spaces = useSpaces();
 
 	const locations = useMemo(() => {
+		const byAgentId = agentIndexOf(agents);
 		const table = new Map<string, SessionLocation>();
 		for (const space of spaces) {
 			// 줄이 이미 들고 있는 값을 쓴다. 여기서 다시 만들면 안 된다 —
@@ -60,8 +63,8 @@ export function useHubSessionLocations(): HubSessionLocations {
 			// the host from exactly that list.
 			if (space.hostId !== undefined) {
 				const binding =
-					space.kind === "agent"
-						? agents.find((agent) => agent.id === space.agentId)?.runtimeBinding
+					space.kind === "agent" && space.agentId !== undefined
+						? byAgentId.get(space.agentId)?.runtimeBinding
 						: undefined;
 				const workspaceId =
 					binding?.runtime === "hmux_managed_v1" && binding.source === "ssh"
@@ -75,8 +78,8 @@ export function useHubSessionLocations(): HubSessionLocations {
 				continue;
 			}
 			const worktreePath =
-				space.kind === "agent"
-					? agents.find((agent) => agent.id === space.agentId)?.worktreePath
+				space.kind === "agent" && space.agentId !== undefined
+					? byAgentId.get(space.agentId)?.worktreePath
 					: space.cwd;
 			if (worktreePath) table.set(sessionId, { kind: "local", worktreePath });
 		}

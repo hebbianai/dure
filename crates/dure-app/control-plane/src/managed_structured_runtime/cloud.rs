@@ -198,19 +198,40 @@ impl ManagedStructuredRuntimeManager<SqliteDomainStore> {
             return Ok(binding);
         }
         let provider = &self.configuration.provider;
-        let codex_cwd = match provider.kind {
-            ManagedProviderKind::Codex => Some(self.runtime_place(&binding, false, None).await?.1),
-            _ => None,
-        };
-        let (_, first_message) =
-            structured_prompt_identity(&plan.operation_id).ok_or_else(invalid)?;
         let journal = crate::provider_timeline_journal::ProviderTimelineJournal::new(
             self.conversation_service.clone(),
             &binding,
         )
         .await
         .map_err(|_| unavailable())?;
-        if journal.sequence().await == 0 {
+        let started = journal.sequence().await != 0;
+        if started && provider.kind == ManagedProviderKind::Codex {
+            // The slot and registry check above exclude a live client here.
+            // A replacement backend cannot inherit the old exec process. Say
+            // so before a missing folder can refuse the launch below, or the
+            // turn would read as working until someone resumes the agent.
+            let page = crate::agent_conversation_outcome::read_tail(&self.store, &binding, 1)
+                .await
+                .map_err(|_| unavailable())?
+                .ok_or_else(conflict)?;
+            if let Some(turn) = page.active_turn {
+                codex_cloud::lost_client(
+                    &journal,
+                    &turn,
+                    "Dure restarted while the turn was running.",
+                    page.binding.provider_conversation_ref.is_some(),
+                )
+                .await
+                .map_err(|_| unavailable())?;
+            }
+        }
+        let codex_cwd = match provider.kind {
+            ManagedProviderKind::Codex => Some(self.runtime_place(&binding, false, None).await?.1),
+            _ => None,
+        };
+        let (_, first_message) =
+            structured_prompt_identity(&plan.operation_id).ok_or_else(invalid)?;
+        if !started {
             journal.start_session().await.map_err(|_| unavailable())?;
         }
         let commands: Arc<dyn crate::agent_conversation::AgentProviderCommands> =

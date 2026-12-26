@@ -280,6 +280,18 @@ impl ColdHistoryStorage {
             file.write_all(bytes).map_err(|error| {
                 DiscoveryError::io("write cold history temporary file", &temporary, error)
             })?;
+            // Pause inside a real chunk write, before either the chunk or its
+            // root can be published. Only the fixture's discovery root opts in.
+            #[cfg(any(test, debug_assertions))]
+            if temporary_prefix == ".chunk.tmp" {
+                let hold = self.root_path.join(".test-hold-history-sync");
+                if hold.exists() {
+                    let _ = File::create_new(self.root_path.join(".test-history-sync-blocked"));
+                    while hold.exists() {
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                    }
+                }
+            }
             file.sync_all().map_err(|error| {
                 DiscoveryError::io("sync cold history temporary file", &temporary, error)
             })?;

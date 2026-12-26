@@ -393,6 +393,7 @@ async fn a_chat_agent_goes_on_with_codex_and_is_handed_its_work() {
     let fixture = fixture(personal("user-claude"), personal("user-codex")).await;
     let state = &fixture.state;
     the_person_asked(state, "Export as CSV with semicolons and a decimal comma.").await;
+    state.store.keep_agent_awake(&agent(), true).await.unwrap();
     let before = state
         .store
         .agent_interaction_for_agent(&agent())
@@ -415,6 +416,8 @@ async fn a_chat_agent_goes_on_with_codex_and_is_handed_its_work() {
     assert_eq!(selected_provider(state).await, "codex");
     let record = state.store.agent(&agent()).await.unwrap().unwrap();
     assert_eq!(record.provider_id.as_str(), "codex");
+    // Kept awake is the Agent's, not its provider's (#3928).
+    assert!(state.store.agent_kept_awake(&agent()).await.unwrap());
     assert_eq!(fixture.claude.stops.load(Ordering::SeqCst), 1);
     let opens = fixture.codex.opens.lock().unwrap().clone();
     assert_eq!(opens.len(), 1);

@@ -471,6 +471,40 @@ describe("agent transcript policy", () => {
     expect(printed).not.toContain("## Assistant");
   });
 
+  it("shows a lost Codex Cloud client without saying the chat ended", async () => {
+    const cause = "Dure restarted while the turn was running.";
+    const reason = "Dure lost contact with this Codex Cloud turn. The agent may still be working in the cloud. " + cause + " Check the thread in Codex before asking again.";
+    const transcript = await collectAgentTranscript({
+      agentId: "agent-1",
+      providerId: "codex",
+      interactionSessionId: "interaction-1",
+      entryLimit: null,
+      readPage: async () => page([
+        turnRow(1, "turn-1", "prompt-1", { type: "lifecycle", state: "session_exited", detail: JSON.stringify({ kind: "codex_cloud_contact_lost", reason, cause, resumable: true }) }),
+        turnRow(2, "turn-1", "prompt-1", { type: "lifecycle", state: "session_ready", detail: null }),
+      ]),
+    });
+    expect(transcript.entries).toMatchObject([{ kind: "error", text: reason }]);
+    expect(formatAgentTranscript(transcript)).not.toContain("Session ended");
+  });
+
+  it("keeps a process exit status even when the row names a prompt", async () => {
+    const transcript = await collectAgentTranscript({
+      agentId: "agent-1",
+      providerId: "codex",
+      interactionSessionId: "interaction-1",
+      entryLimit: null,
+      readPage: async () => page([
+        turnRow(1, "turn-1", "prompt-1", { type: "lifecycle", state: "session_exited", detail: '{"code":143}' }),
+        turnRow(2, "turn-2", "prompt-2", { type: "lifecycle", state: "session_exited", detail: '{"reason":"sdk_stream_failed:initialize_cwd_mismatch"}' }),
+      ]),
+    });
+    expect(transcript.entries).toMatchObject([
+      { kind: "session_exited", text: "exit 143" },
+      { kind: "session_exited", text: "sdk_stream_failed:initialize_cwd_mismatch" },
+    ]);
+  });
+
   it("prints a session that did not end cleanly with its reason, as the desktop chat does", async () => {
     const exited = (sequence, detail) =>
       row(sequence, { type: "lifecycle", state: "session_exited", detail });

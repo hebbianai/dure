@@ -2341,4 +2341,81 @@ describe("reading the messages before the first one held", () => {
 		expect(query).toHaveBeenCalledTimes(reads);
 		store.stop();
 	});
+
+	it("keeps an on-screen conversation and thread retained and refreshed while 30 others open and close", async () => {
+		const base = seed()[0];
+		const conversations = [
+			{
+				conversation: { id: "cnv-pinned", kind: "channel" as const, visibility: "open" as const, name: "pinned", lastSeq: 31 },
+				members: ["prn-mina", "prn-ray"],
+				messages: Array.from({ length: 31 }, (_, i) => ({
+					...message(i + 1, "prn-ray", { conversation: "cnv-pinned", id: `pin-${i + 1}`, body: `root ${i + 1}`, replies: 1 }),
+				})),
+				lastReadSeq: 31,
+				granted: POST,
+			},
+			...Array.from({ length: 30 }, (_, i) => ({
+				conversation: { id: `cnv-extra-${i}`, kind: "channel" as const, visibility: "open" as const, name: `extra-${i}`, lastSeq: 1 },
+				members: ["prn-mina", "prn-ray"],
+				messages: [{ ...message(1, "prn-ray", { conversation: `cnv-extra-${i}`, id: `ex-${i}-1`, body: `hello ${i}` }) }],
+				lastReadSeq: 1,
+				granted: POST,
+			})),
+		];
+		const host = createFakeTeamHost([{ ...base, conversations }]);
+		const store = createTeamClientStore(host.client, { visibility: windowShown().visibility });
+		await store.start();
+		const held = () => store.getState().workspaces.get("org-studio");
+
+		// Keep cnv-pinned and its thread root 1 on screen (not released).
+		const releasePinned = await store.show("org-studio", "cnv-pinned");
+		const releasePinnedThread = await store.show("org-studio", "cnv-pinned", 1);
+
+		// Open and close 30 other conversations and 30 other threads.
+		for (let i = 0; i < 30; i += 1) {
+			const releaseConv = await store.show("org-studio", `cnv-extra-${i}`);
+			releaseConv();
+			const releaseThread = await store.show("org-studio", "cnv-pinned", i + 2);
+			releaseThread();
+		}
+
+		// The on-screen conversation and thread were never evicted; only the
+		// oldest 6 released items past the 24 cap were dropped.
+		expect(held()?.timelines.has("cnv-pinned")).toBe(true);
+		expect(held()?.timelines.has("cnv-extra-0")).toBe(false);
+		expect(held()?.timelines.has("cnv-extra-5")).toBe(false);
+		expect(held()?.timelines.has("cnv-extra-6")).toBe(true);
+		expect(held()?.timelines.has("cnv-extra-29")).toBe(true);
+
+		expect(held()?.threads.has("cnv-pinned\u00001")).toBe(true);
+		expect(held()?.threads.has("cnv-pinned\u00002")).toBe(false);
+		expect(held()?.threads.has("cnv-pinned\u00007")).toBe(false);
+		expect(held()?.threads.has("cnv-pinned\u00008")).toBe(true);
+		expect(held()?.threads.has("cnv-pinned\u000031")).toBe(true);
+
+		// After a watch gap, the still-shown conversation and thread are refreshed.
+		host.act("org-studio", "prn-ray", {
+			do: "post",
+			conversation: "cnv-pinned",
+			body: "fresh on pinned",
+			mentions: [],
+			clientId: "fresh-pin",
+		});
+		host.act("org-studio", "prn-ray", {
+			do: "post",
+			conversation: "cnv-pinned",
+			thread: 1,
+			body: "fresh on thread 1",
+			mentions: [],
+			clientId: "fresh-thread-1",
+		});
+		host.restartLog("org-studio");
+		await vi.waitFor(() => expect(held()?.stale).toBe(false));
+		expect(held()?.timelines.get("cnv-pinned")?.messages.map((m) => m.body)).toContain("fresh on pinned");
+		expect(held()?.threads.get("cnv-pinned\u00001")?.messages.map((m) => m.body)).toContain("fresh on thread 1");
+
+		releasePinnedThread();
+		releasePinned();
+		store.stop();
+	});
 });

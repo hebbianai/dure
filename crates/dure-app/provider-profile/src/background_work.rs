@@ -225,6 +225,12 @@ pub(crate) fn read_claude_pending_wakeup_at(
         .filter(|wakeup| wakeup.due_unix_ms.saturating_add(EARLY_FIRE_ROOM_MS) >= as_of_unix_ms)
 }
 
+/// Whether the records of `conversation_file` can be read. The readers above
+/// answer an unreadable file as one that names nothing.
+pub fn claude_records_readable(conversation_file: &Path) -> bool {
+    with_scan(conversation_file, &Limits::default(), |_| ()).is_some()
+}
+
 /// Whether prompts the conversation scheduled for itself, a cron job's or a
 /// wakeup's, started every turn in `conversation_file` after
 /// `since_unix_ms`, and at least one did. Claude Code (2.1.346 to 2.1.354)

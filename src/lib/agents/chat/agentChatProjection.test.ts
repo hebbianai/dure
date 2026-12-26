@@ -1147,6 +1147,20 @@ describe("agent chat projection", () => {
 		).toMatchObject({ state: "interrupted" });
 	});
 
+	it("claims no outcome for a cloud turn Dure lost contact with", () => {
+		const ids = { turnId: "turn-1", clientMessageId: "message-1" };
+		const lost = { kind: "codex_cloud_contact_lost", reason: "Lost", cause: "Restarted", resumable: true };
+		const state = (detail: object) =>
+			projectAgentChatTranscript([
+				lifecycleRow(1, "session_ready"),
+				lifecycleRow(2, "turn_started", ids),
+				lifecycleRow(3, "session_exited", ids, JSON.stringify(detail)),
+				lifecycleRow(4, "session_ready", ids),
+			]).find((block) => block.kind === "turn");
+		expect(state(lost)).toMatchObject({ state: "contact_lost" });
+		expect(state({ ...lost, kind: "other" })).toMatchObject({ state: "interrupted" });
+	});
+
 	// Its person pressed Stop and the provider ended without acting on it:
 	// Dure ends the turn as stopped when it replaces the runtime (#3633).
 	it("shows a turn as stopped when the row that ends it after its session says so", () => {
