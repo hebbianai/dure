@@ -39,15 +39,11 @@ vi.mock("@/lib/agents/agentRuntimeTransitionAction", async (original) => ({
 	refreshAgentRuntimeRepair: backend.refreshRepair,
 }));
 
-import {
-	startEndedAgentRuntime,
-	startStoppedAgentRuntime,
-} from "@/lib/agents/agentRuntimeStart";
+import { startStoppedAgentRuntime } from "@/lib/agents/agentRuntimeStart";
 import type {
 	DureAgentRuntimeProjectionInspectResultV1,
 	DureAgentRuntimeTransitionResultV1,
 } from "@/lib/ipc/dureAgentRuntime";
-import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 import { useStore } from "@/store";
 import { agentFixture } from "@/test/agentFixtures";
 import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
@@ -272,74 +268,5 @@ describe("startStoppedAgentRuntime", () => {
 		expect(backend.transition).not.toHaveBeenCalled();
 		expect(backend.project).not.toHaveBeenCalled();
 		expect(backend.refreshRepair).toHaveBeenCalledExactlyOnceWith("agent-1");
-	});
-});
-
-describe("startEndedAgentRuntime", () => {
-	const TERMINAL = {
-		...observed,
-		state: "stable",
-		interactionProfile: "native_cli",
-		sessionId: "session-1",
-		executionProfile: { kind: "provider_default" },
-		providerConversationRef: "conversation-1",
-		selectionRevision: 4,
-	} as unknown as Observed;
-	const start = () =>
-		startEndedAgentRuntime("agent-1", "local", "session-1", "conversation-1");
-
-	it("asks the backend to start it again only if it ended", async () => {
-		backend.inspect.mockResolvedValue(TERMINAL);
-		backend.transition.mockResolvedValue({
-			...RESTARTED,
-			interactionProfile: "native_cli",
-		});
-		await start();
-		expect(backend.transition).toHaveBeenCalledExactlyOnceWith(
-			expect.objectContaining({
-				targetInteractionProfile: "native_cli",
-				sourceStopPolicy: "preserve",
-				onlyIfEnded: true,
-				expectedSourceRevision: 4,
-			}),
-		);
-		expect(backend.project).toHaveBeenCalledOnce();
-	});
-
-	it("shows the session the backend already runs in its place", async () => {
-		const other = { ...TERMINAL, sessionId: "session-2" } as Observed;
-		backend.inspect.mockResolvedValue(other);
-		await start();
-		expect(backend.transition).not.toHaveBeenCalled();
-		expect(backend.project).toHaveBeenCalledExactlyOnceWith("agent-1", other, "local");
-	});
-
-	it("wakes one the backend hibernated", async () => {
-		backend.inspect.mockResolvedValue(DORMANT);
-		backend.wake.mockResolvedValue(RUNNING);
-		await start();
-		expect(backend.wake).toHaveBeenCalledOnce();
-		expect(backend.transition).not.toHaveBeenCalled();
-	});
-
-	it("says that the end isn't confirmed when the backend finds it running", async () => {
-		backend.inspect.mockResolvedValue(TERMINAL);
-		backend.transition.mockRejectedValue(
-			new DureBackendRequestError(
-				"agent_runtime_source_not_ended",
-				"refused",
-				{} as never,
-			),
-		);
-		await expect(start()).rejects.toThrow(
-			"managed_exited_conversation_recovery_required",
-		);
-		expect(backend.project).not.toHaveBeenCalled();
-	});
-
-	it("rejects with why the backend can't be read", async () => {
-		backend.inspect.mockRejectedValue(new Error("unreachable"));
-		await expect(start()).rejects.toThrow("unreachable");
-		expect(backend.transition).not.toHaveBeenCalled();
 	});
 });

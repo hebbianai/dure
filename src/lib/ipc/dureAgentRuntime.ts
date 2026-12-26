@@ -1122,7 +1122,6 @@ export function createDureAgentRuntimeClient(options?: {
 			targetLaunchSelection,
 			targetProviderId,
 			sourceStopPolicy = "preserve",
-			onlyIfEnded,
 			shareConversations,
 			routeAuthority,
 		}) {
@@ -1167,7 +1166,6 @@ export function createDureAgentRuntimeClient(options?: {
 					expectedOperationId,
 					expectedJournalRevision,
 					sourceStopPolicy,
-					onlyIfEnded,
 					shareConversations,
 					targetExecutionProfile,
 					targetLaunchSelection,

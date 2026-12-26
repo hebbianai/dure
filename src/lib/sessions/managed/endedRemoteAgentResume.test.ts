@@ -1,20 +1,34 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Agent } from "@/types";
 
-const mocks = vi.hoisted(() => ({ backend: vi.fn(), here: vi.fn() }));
+const mocks = vi.hoisted(() => ({
+	ended: vi.fn(),
+	here: vi.fn(),
+	stopped: vi.fn(),
+	wake: vi.fn(),
+}));
 vi.mock("@/lib/agents/agentRuntimeStart", () => ({
-	startEndedAgentRuntime: mocks.backend,
+	startStoppedAgentRuntime: mocks.stopped,
+}));
+vi.mock("@/lib/sessions/managed/managedClosedLineageWake", () => ({
+	wakeClosedManagedLineage: mocks.wake,
+	isClosedManagedSourceLineage: () => false,
 }));
 vi.mock("@/lib/sessions/launch/managedAgentFirstStart", async (original) => ({
 	...(await original<object>()),
+	requireRemoteSessionEnded: mocks.ended,
 	startEndedRemoteAgent: mocks.here,
 }));
 
 import { resumeEndedRemoteAgent } from "@/lib/sessions/managed/endedRemoteAgentResume";
 import { useStore } from "@/store";
-import { agentFixture, managedAgentFixture, stopFenceFixture } from "@/test/agentFixtures";
+import {
+	agentFixture,
+	managedAgentFixture,
+	stopFenceFixture,
+} from "@/test/agentFixtures";
 
-function sshAgent(backendProfileId?: string, patch?: Partial<Agent>): Agent {
+function sshAgent(backendProfileId?: string): Agent {
 	return agentFixture({
 		id: "agent-1",
 		sessionId: "session-1",
@@ -31,48 +45,58 @@ function sshAgent(backendProfileId?: string, patch?: Partial<Agent>): Agent {
 			stopFence: stopFenceFixture(),
 			...(backendProfileId ? { backendProfileId } : {}),
 		},
-		...patch,
 	});
 }
-const run = (agent: Agent, conversationId?: string) => {
+const resume = (agent: Agent, conversationId = "conversation-1") => {
 	useStore.setState({ agents: [agent] });
 	return resumeEndedRemoteAgent(agent.id, "agent:agent-1", conversationId);
 };
 
-describe("an ended Agent on an SSH Host", () => {
+describe("resumeEndedRemoteAgent", () => {
 	beforeEach(() => vi.resetAllMocks());
 
-	it.each([
-		["resumes its conversation", " conversation-1 ", "conversation-1"],
-		["starts fresh", undefined, undefined],
-	])("%s through the backend that placed it", async (_name, asked, sent) => {
-		await expect(run(sshAgent("profile-1"), asked)).resolves.toBe(true);
-		expect(mocks.backend).toHaveBeenCalledExactlyOnceWith(
+	it("has the backend that placed the Agent wake its conversation", async () => {
+		mocks.stopped.mockResolvedValue(false);
+		mocks.wake.mockResolvedValue({ state: "stable" });
+		await expect(resume(sshAgent("profile-1"))).resolves.toBe(true);
+		expect(mocks.wake).toHaveBeenCalledExactlyOnceWith(
 			"agent-1",
-			"profile-1",
+			"conversation-1",
 			"session-1",
-			sent,
 		);
 		expect(mocks.here).not.toHaveBeenCalled();
 	});
 
-	it.each([
-		["resumes its conversation", "conversation-1"],
-		["starts fresh", undefined],
-	])("%s here when only this app keeps its session", async (_name, asked) => {
-		await expect(run(sshAgent(), asked)).resolves.toBe(true);
-		expect(mocks.here).toHaveBeenCalledExactlyOnceWith("agent-1", "agent:agent-1", asked);
-		expect(mocks.backend).not.toHaveBeenCalled();
+	it("starts one the backend had already put to rest, stopped or parked, once", async () => {
+		mocks.stopped.mockResolvedValue(true);
+		await expect(resume(sshAgent("profile-1"))).resolves.toBe(true);
+		expect(mocks.stopped).toHaveBeenCalledExactlyOnceWith("agent-1", "profile-1");
+		expect(mocks.wake).not.toHaveBeenCalled();
 	});
 
-	it.each<[string, Agent, string | undefined]>([
+	it("asks the backend for nothing unless the Host says the session ended", async () => {
+		mocks.ended.mockRejectedValue(new Error("still ready"));
+		await expect(resume(sshAgent("profile-1"))).rejects.toThrow("still ready");
+		expect(mocks.stopped).not.toHaveBeenCalled();
+		expect(mocks.wake).not.toHaveBeenCalled();
+	});
+
+	it("starts a session here when only this app keeps the Agent's", async () => {
+		await expect(resume(sshAgent())).resolves.toBe(true);
+		expect(mocks.here).toHaveBeenCalledExactlyOnceWith(
+			"agent-1",
+			"agent:agent-1",
+			"conversation-1",
+		);
+		expect(mocks.wake).not.toHaveBeenCalled();
+	});
+
+	it.each([
 		["on this computer", managedAgentFixture({ id: "agent-1" }), "conversation-1"],
 		["whose conversation is not known", sshAgent("profile-1"), " "],
-		["that would lose its conversation", sshAgent("profile-1", { conversationId: "conversation-1" }), undefined],
-		["that would lose its conversation here", sshAgent(undefined, { conversationId: "conversation-1" }), undefined],
-	])("leaves an Agent %s alone", async (_name, agent, asked) => {
-		await expect(run(agent, asked)).resolves.toBe(false);
-		expect(mocks.backend).not.toHaveBeenCalled();
+	])("leaves an Agent %s alone", async (_name, agent, conversationId) => {
+		await expect(resume(agent, conversationId)).resolves.toBe(false);
+		expect(mocks.stopped).not.toHaveBeenCalled();
 		expect(mocks.here).not.toHaveBeenCalled();
 	});
 });

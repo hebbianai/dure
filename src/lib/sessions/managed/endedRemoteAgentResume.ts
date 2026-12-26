@@ -1,46 +1,45 @@
-import { managedConversationId } from "@/lib/sessions/managed/managedConversationIdentity";
+import { startStoppedAgentRuntime } from "@/lib/agents/agentRuntimeStart";
+import { wakeClosedManagedLineage } from "@/lib/sessions/managed/managedClosedLineageWake";
 import { useStore } from "@/store";
 
-/** Starts the ended session of an SSH Agent again, on the same Host, folder and
- * account (#4047): `conversationId`, or a new conversation for an Agent that
- * has none. A backend that placed the Agent starts it, so that its records and
- * the pane name one session; any other gets a session of its own from here.
- * Resolves false, and does nothing, for any other Agent. */
+/** Resumes `conversationId` for an SSH Agent whose session ended, on the same
+ * Host, folder and account (#4047). A backend that placed the Agent brings it
+ * back, so that its records and the pane name one session; any other gets a
+ * session of its own from here. Resolves false, and does nothing, for any
+ * other Agent. */
 export async function resumeEndedRemoteAgent(
 	agentId: string,
 	panelId: string,
-	conversationId?: string,
+	conversationId: string,
 ): Promise<boolean> {
 	const agent = useStore
 		.getState()
 		.agents.find((candidate) => candidate.id === agentId);
 	const binding = agent?.runtimeBinding;
+	const exact = conversationId.trim();
 	if (
 		!agent ||
+		!exact ||
 		binding?.runtime !== "hmux_managed_v1" ||
 		binding.source !== "ssh"
 	) {
 		return false;
 	}
-	const exact = conversationId?.trim();
-	// Start fresh names none, and an Agent that has one resumes it instead.
-	const known = managedConversationId(agent) || agent.conversationId?.trim();
-	if (conversationId === undefined ? known : !exact) return false;
+	const {
+		appKeepsRemoteSession,
+		requireRemoteSessionEnded,
+		startEndedRemoteAgent,
+	} = await import("@/lib/sessions/launch/managedAgentFirstStart");
 	if (binding.backendProfileId) {
-		const { startEndedAgentRuntime } = await import(
-			"@/lib/agents/agentRuntimeStart"
+		// Hibernate, which ends what a wake replaces, never asks whether the
+		// session still runs, so the Host is asked first.
+		await requireRemoteSessionEnded(binding);
+		return (
+			(await startStoppedAgentRuntime(agentId, binding.backendProfileId)) ||
+			(await wakeClosedManagedLineage(agentId, exact, binding.sessionId)) !==
+				undefined
 		);
-		await startEndedAgentRuntime(
-			agentId,
-			binding.backendProfileId,
-			binding.sessionId,
-			exact,
-		);
-		return true;
 	}
-	const { appKeepsRemoteSession, startEndedRemoteAgent } = await import(
-		"@/lib/sessions/launch/managedAgentFirstStart"
-	);
 	if (!appKeepsRemoteSession(agent)) return false;
 	await startEndedRemoteAgent(agentId, panelId, exact);
 	return true;

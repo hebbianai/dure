@@ -493,6 +493,8 @@ export async function recoverExitedManagedConversationPane(
 		);
 		const {
 			managedAgentAwaitsFirstStart,
+			remoteAgentStartsFreshHere,
+			startEndedRemoteAgent,
 			startAgentFirstSessionInPane,
 		} = await import("@/lib/sessions/launch/managedAgentFirstStart");
 		if (agent && managedAgentAwaitsFirstStart(agent)) {
@@ -503,8 +505,11 @@ export async function recoverExitedManagedConversationPane(
 			return null;
 		}
 		// The journaled replacement below is for this computer's sessions.
-		lease?.checkpoint();
-		if (await resumeEndedRemoteAgent(input.agentId, input.panelId)) return null;
+		if (agent && remoteAgentStartsFreshHere(agent)) {
+			lease?.checkpoint();
+			await startEndedRemoteAgent(agent.id, input.panelId);
+			return null;
+		}
 		const { startFreshManagedAgentPane } = await import(
 			"@/lib/sessions/managed/managedAgentFreshStart"
 		);

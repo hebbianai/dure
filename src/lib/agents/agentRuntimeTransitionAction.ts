@@ -83,9 +83,6 @@ export interface AgentRuntimeTransitionRequest {
 	targetInteractionProfile: "preserve" | "native_cli" | "structured_protocol";
 	targetExecutionProfile?: AgentExecutionProfileV1;
 	sourceStopPolicy?: DureAgentRuntimeSourceStopPolicyV1;
-	/** Start the Agent again only if its session ended: the backend refuses
-	 * one that still runs, idle or not. */
-	onlyIfEnded?: true;
 	expectedSourceRevision?: number;
 	expectedConversationId?: string;
 	/** Restrict recovery to the exact operation the user reviewed. */
@@ -130,7 +127,6 @@ async function transitionOnce(
 		targetInteractionProfile,
 		targetExecutionProfile,
 		sourceStopPolicy = "preserve",
-		onlyIfEnded,
 		expectedSourceRevision,
 		expectedConversationId,
 		expectedOperationId,
@@ -437,7 +433,6 @@ async function transitionOnce(
 			targetLaunchSelection: resolvedTargetLaunchSelection,
 			targetProviderId,
 			sourceStopPolicy,
-			onlyIfEnded,
 			shareConversations,
 			routeAuthority: observation.routeAuthority,
 		});

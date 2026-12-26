@@ -53,6 +53,7 @@ vi.mock("@/lib/agents/remoteAccountOverlay", async (importOriginal) => {
 import { HmuxStructuredTerminalAttachError } from "@/lib/hmux/failure/structuredTerminalAttachFailure";
 import {
 	managedAgentAwaitsFirstStart,
+	remoteAgentStartsFreshHere,
 	resumeAgentPanel,
 	startEndedRemoteAgent,
 	startAgentFirstSessionInPane,
@@ -467,6 +468,19 @@ describe("an SSH Agent whose session ended before a conversation", () => {
 			state: "error",
 			reason: "claude is not installed on the Host",
 		});
+	});
+
+	it.each([
+		["one only this app keeps", true, ended],
+		[
+			"one a backend placed",
+			false,
+			agentWith({ ...sshBinding, backendProfileId: "profile-1" }),
+		],
+		["one with a conversation", false, { ...ended, conversationId: "c-1" }],
+		["a local one", false, agentWith(managedBindingFixture())],
+	])("starts fresh here: %s, %s", (_name, here, agent) => {
+		expect(remoteAgentStartsFreshHere(agent)).toBe(here);
 	});
 });
 

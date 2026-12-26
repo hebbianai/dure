@@ -17,6 +17,7 @@ import { isClosedManagedSourceLineage } from "@/lib/sessions/managed/managedClos
 import { managedConversationId } from "@/lib/sessions/managed/managedConversationIdentity";
 import { managedCreateSuccessorProjection } from "@/lib/sessions/managed/managedCreateSuccessorProjection";
 import { recoverPanesInTurn } from "@/lib/sessions/managed/recoverPanesInTurn";
+import type { RemoteHmuxManagedPaneBindingV1 } from "@/lib/terminal/terminalBinding";
 import { openAgentPanel, resolvePaneById } from "@/lib/workspace/dock";
 import { getDockview } from "@/lib/workspace/dock/dockRegistry";
 import { openTerminal } from "@/lib/workspace/dock/terminalOpen";
@@ -157,6 +158,16 @@ export function appKeepsRemoteSession(agent: Agent): boolean {
 	);
 }
 
+/** Whether Start fresh of an ended SSH Agent is this app's to do. One with a
+ * conversation resumes it instead. */
+export function remoteAgentStartsFreshHere(agent: Agent): boolean {
+	return (
+		appKeepsRemoteSession(agent) &&
+		!managedConversationId(agent) &&
+		!agent.conversationId?.trim()
+	);
+}
+
 /** Runs a start while its pane shows it, and leaves a failure's cause there. */
 async function startShownInPane(
 	desktopId: string,
@@ -207,15 +218,27 @@ export async function startEndedRemoteAgent(
 	panelId: string,
 	conversationId?: string,
 ): Promise<void> {
-	const { agents, sshHosts } = useStore.getState();
-	const binding = agents.find(
-		(candidate) => candidate.id === agentId,
-	)?.runtimeBinding;
+	const binding = useStore
+		.getState()
+		.agents.find((candidate) => candidate.id === agentId)?.runtimeBinding;
 	if (binding?.runtime !== "hmux_managed_v1" || binding.source !== "ssh") {
 		throw new Error("agent is not bound to a remote managed Hmux runtime");
 	}
+	await requireRemoteSessionEnded(binding);
+	await takeNewRemoteSession(agentId, binding.sessionId, () =>
+		conversationId ? { conversationId } : {},
+	);
+	// The pane turns to the new session here, and drops what it said of the
+	// ended one: the start speaks through the pane's health from now on.
+	await startAgentFirstSessionInPane(agentId, panelId);
+}
+
+/** Resolves once the Host itself says that this session ended. */
+export async function requireRemoteSessionEnded(
+	binding: RemoteHmuxManagedPaneBindingV1,
+): Promise<void> {
 	await resolveRemoteHmuxStandaloneController(
-		sshHosts,
+		useStore.getState().sshHosts,
 		binding,
 	).then(
 		() => {
@@ -229,12 +252,6 @@ export async function startEndedRemoteAgent(
 			}
 		},
 	);
-	await takeNewRemoteSession(agentId, binding.sessionId, () =>
-		conversationId ? { conversationId } : {},
-	);
-	// The pane turns to the new session here, and drops what it said of the
-	// ended one: the start speaks through the pane's health from now on.
-	await startAgentFirstSessionInPane(agentId, panelId);
 }
 
 async function openRemoteSignInForAgent(
