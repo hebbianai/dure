@@ -15,8 +15,7 @@ export function WorkSignInPanel({ signIn: { panel, dialog, signedIn, exited, clo
 }) {
 	if (dialog) return <BackendSignInDialog target={dialog} onSignedIn={signedIn} onClose={close} />;
 	if (!panel) return null;
-	// The words of the button that opened it, whose "…" says it opens more.
-	const title = panel.label.replace(/…$/, "");
+	const { title } = panel;
 	return (
 		<aside data-slot="work-sign-in" aria-label={title} className={cn("flex min-h-0 w-[clamp(19rem,45%,28rem)] shrink-0 flex-col border-l border-glass-hairline", behind && "hidden")}>
 			<div className="flex items-center gap-2 border-b border-glass-hairline px-3 py-2">

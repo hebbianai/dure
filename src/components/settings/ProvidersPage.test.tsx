@@ -167,21 +167,21 @@ describe("ProvidersPage install", () => {
 	// #2022: the row showed only the native side's English sentence, in every
 	// language. The app's sentence leads; the native words stay beneath it.
 	it("explains a CLI that is not ready in the app's language, the native words beneath", async () => {
-		const native = "kimi was not found in the login or interactive shell PATH";
+		const native = "kimi --version exited with exit status: 1";
 		const notFound = new Set<Provider>(["kimi"]);
 		vi.mocked(providerPreflight).mockImplementation(async ({ provider, command }) => {
 			if (!notFound.has(provider)) throw new Error("no backend in test");
-			return { provider, command, ready: false, executable: false, status: "not_found", message: native } as never;
+			return { provider, command, ready: false, executable: false, status: "version_failed", message: native } as never;
 		});
 		render(<ProvidersPage />);
 		const kimi = screen.getByText(PROVIDERS.kimi.label).closest("section") as HTMLElement;
 		await waitFor(() =>
-			expect(within(kimi).getByText(t("settings.providers.cli.notFound", { command: "kimi" }))).toBeTruthy(),
+			expect(within(kimi).getByText(t("settings.providers.cli.versionFailed", { command: "kimi" }))).toBeTruthy(),
 		);
-		expect(within(kimi).getByText(t("common.notInstalled"))).toBeTruthy();
+		expect(within(kimi).getByText(t("common.unverified"))).toBeTruthy();
 		const words = within(kimi).getByText(native);
 		expect(words.hasAttribute("data-selectable")).toBe(true);
-		const sentence = within(kimi).getByText(t("settings.providers.cli.notFound", { command: "kimi" }));
+		const sentence = within(kimi).getByText(t("settings.providers.cli.versionFailed", { command: "kimi" }));
 		expect(sentence.compareDocumentPosition(words) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 	});
 

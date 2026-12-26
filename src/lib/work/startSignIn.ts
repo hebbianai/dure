@@ -1,6 +1,6 @@
 import { observeBackendLogins } from "@/lib/agents/backendLoginRegistry";
 import { loginAccount } from "@/lib/agents/agentLaunchCredential";
-import { chatSignIn, chatSignInLabel, type ChatSignIn } from "@/lib/agents/chat/chatSignIn";
+import { chatSignIn, chatSignInLabel, signInTitle, type ChatSignIn } from "@/lib/agents/chat/chatSignIn";
 import { PROVIDERS } from "@/lib/agents/providerCatalog";
 import { registeredLoginChoice, registeredLoginDirectory } from "@/lib/agents/registeredLoginAccounts";
 import { createRemoteHmuxShellSession } from "@/lib/hmux/remote/remoteHmuxTerminalSession";
@@ -54,6 +54,7 @@ export function startSignIn(
 	return {
 		action,
 		label: chatSignInLabel(provider, named, remote ? server : undefined),
+		title: signInTitle(provider, referenceId ? named.name : undefined, remote ? server : undefined),
 		login: { profileId: profile, provider, server, account: named.name },
 	};
 }

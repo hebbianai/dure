@@ -15,6 +15,7 @@ import {
 	type AccountMenuLimit,
 	accountMenuLimitDescription,
 } from "@/components/usage/AccountMenuLabel";
+import { signInTitle } from "@/lib/agents/chat/chatSignIn";
 import { useLoginIdentity } from "@/lib/agents/loginIdentity";
 import { providerSignIn } from "@/lib/agents/providerSignIn";
 import { t } from "@/lib/i18n";
@@ -62,7 +63,7 @@ function AccountItem({
 	if (loggedOut)
 		return (
 			<DropdownMenuItem
-				aria-label={t("common.loginWithName", { name: profile.name })}
+				aria-label={signInTitle(provider, profile.name)}
 				data-slot={`${provider}-subscription-usage`}
 				onSelect={onLogin}
 				className="pl-6"

@@ -47,7 +47,7 @@ export function useSignInDialog(): {
 					}}
 				>
 					<DialogHeader>
-						<DialogTitle className="pr-6 leading-snug">{panel.label}</DialogTitle>
+						<DialogTitle className="pr-6 leading-snug">{panel.title}</DialogTitle>
 					</DialogHeader>
 					<div ref={terminal} className="flex h-[min(24rem,60vh)] flex-col overflow-hidden rounded-md">
 						<SignInTerminal shell={panel.shell} exited={exited} onFirstPaint={giveKeyboard} />

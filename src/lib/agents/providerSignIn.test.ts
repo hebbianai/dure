@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import { useStore } from "@/store";
-import type { AccountProfile } from "@/types";
+import { type AccountProfile, PROVIDERS } from "@/types";
 
 const mocks = vi.hoisted(() => ({
 	getDockview: vi.fn(),
@@ -71,7 +71,7 @@ describe("openProviderSignIn", () => {
 
 		expect(useWindowSidebarStore.getState().tab).toBe("spaces");
 		expect(mocks.openCommandTerminalOn).toHaveBeenCalledWith(api, {
-			title: t("common.loginWithName", { name: "agy-work" }),
+			title: t("common.loginWithName", { provider: PROVIDERS.antigravity.label, name: "agy-work" }),
 			command: providerLoginCmd("antigravity", account),
 			closeOnSuccess: true,
 			onExit: expect.any(Function),
@@ -149,7 +149,7 @@ describe("providerAccountRemoval", () => {
 		const command = providerAccountRemoveCmd(account);
 		expect(command).toBeTruthy();
 		expect(providerAccountRemoval(account)).toEqual({
-			label: t("common.removeWithName", { name: "agy-work" }),
+			label: t("common.removeWithName", { provider: PROVIDERS.antigravity.label, name: "agy-work" }),
 			action: { kind: "command", command },
 			// The app forgets the account as it starts, so it goes on alone.
 			finishesAlone: true,

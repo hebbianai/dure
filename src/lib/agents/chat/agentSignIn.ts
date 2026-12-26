@@ -1,5 +1,5 @@
 import { agentCredentialReferenceId } from "@/lib/agents/agentLaunchCredential";
-import { chatSignIn, chatSignInLabel } from "@/lib/agents/chat/chatSignIn";
+import { chatSignIn, chatSignInLabel, signInTitle } from "@/lib/agents/chat/chatSignIn";
 import type { AccountChoice } from "@/lib/agents/registeredLoginAccounts";
 import type { AccountProfile, Agent, SshHostConfig } from "@/types";
 
@@ -43,6 +43,7 @@ export function agentSignIn(
 	return {
 		action,
 		label: chatSignInLabel(provider, account, server),
+		title: signInTitle(provider, account?.name, server),
 		...(action.kind === "backend" && backend && server && {
 			login: { profileId: backend.profileId, provider, server, account: account?.name ?? action.directory },
 		}),

@@ -1,3 +1,4 @@
+import { signInTitle } from "@/lib/agents/chat/chatSignIn";
 import { clearLoginIdentityCache } from "@/lib/agents/loginIdentity";
 import {
 	providerAccountRemoveCmd,
@@ -13,7 +14,7 @@ import {
 	openCommandTerminalPanel,
 } from "@/lib/workspace/dock/openCommandTerminal";
 import { useStore } from "@/store";
-import type { AccountProfile, Provider } from "@/types";
+import { type AccountProfile, PROVIDERS, type Provider } from "@/types";
 
 /** Opens a command pane in the active Space and reveals Spaces in front of
  * Work so the pane is immediately visible to the person who asked for it. */
@@ -56,7 +57,7 @@ export function providerSignIn(
 	account?: AccountProfile,
 ) {
 	return {
-		label: t("common.loginWithName", { name }),
+		label: signInTitle(provider, name),
 		action: {
 			kind: "command" as const,
 			command: providerLoginCmd(provider, account),
@@ -96,7 +97,10 @@ export function providerAccountRemoval(account: AccountProfile) {
 	return command === undefined
 		? undefined
 		: {
-				label: t("common.removeWithName", { name: account.name }),
+				label: t("common.removeWithName", {
+					provider: PROVIDERS[account.provider].label,
+					name: account.name,
+				}),
 				action: { kind: "command" as const, command },
 				// The app no longer lists the account by then.
 				finishesAlone: true,

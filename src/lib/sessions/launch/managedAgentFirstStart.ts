@@ -1,4 +1,5 @@
 import { agentLoginAccount } from "@/lib/agents/agentAccountChoices";
+import { signInTitle } from "@/lib/agents/chat/chatSignIn";
 import { computeTextDigest } from "@/lib/agents/promptIdentity";
 import {
 	isRemoteCredentialUnavailable,
@@ -10,7 +11,6 @@ import {
 	sameHmuxManagedGeneration,
 } from "@/lib/hmux/identity/hmuxManagedGeneration";
 import { resolveRemoteHmuxStandaloneController } from "@/lib/hmux/remote/remoteHmuxControllerResolution";
-import { t } from "@/lib/i18n";
 import { beginManagedRuntimeEnsure } from "@/lib/sessions/launch/managedRuntimeEnsure";
 import { MANAGED_BOOTSTRAP_GEOMETRY } from "@/lib/sessions/managed/managedAgentRuntime";
 import {
@@ -332,7 +332,7 @@ async function openRemoteSignInForAgent(
 		hostId: host.id,
 		hostName: host.name,
 		commandLine,
-		title: t("common.loginWithName", { name: account.name }),
+		title: signInTitle(account.provider, account.name),
 	});
 }
 

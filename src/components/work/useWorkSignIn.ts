@@ -9,10 +9,12 @@ import { openStartSignIn } from "@/lib/work/startSignIn";
 
 type Shell = Awaited<ReturnType<typeof openStartSignIn>>;
 
-/** Which login to sign in, and the words on its button. */
+/** Which login to sign in, the words on its button, and what its terminal is
+ * called when that is not the same. */
 interface WorkSignInTarget {
 	readonly action: ChatSignIn;
 	readonly label: string;
+	readonly title?: string;
 	/** Whose login a `backend` action signs in, as its dialog names it. */
 	readonly login?: Pick<BackendSignInDialogTarget, "profileId" | "provider" | "server"> & { readonly account: string };
 	/** Runs once that sign-in worked. */
@@ -26,7 +28,7 @@ interface WorkSignInTarget {
 
 export interface WorkSignIn {
 	/** The sign-in under way; its terminal once that is there. */
-	readonly panel?: { readonly label: string; readonly shell?: Shell };
+	readonly panel?: { readonly title: string; readonly shell?: Shell };
 	/** A named login of a remote backend signs in here instead. */
 	readonly dialog?: BackendSignInDialogTarget;
 	/** Signs `target` in; true once its terminal is there, or once its dialog
@@ -115,8 +117,8 @@ export function useWorkSignIn(
 		end(running);
 		const attempt: Attempt = { target };
 		current.current = attempt;
-		const { label } = target;
-		setPanel(inTerminal ? { label } : undefined);
+		const { label, title = label } = target;
+		setPanel(inTerminal ? { title } : undefined);
 		setDialog(undefined);
 		try {
 			const checked = confirm ? await confirm() : target;
@@ -139,7 +141,7 @@ export function useWorkSignIn(
 				return false;
 			}
 			attempt.shell = shell;
-			setPanel({ label, shell });
+			setPanel({ title, shell });
 			return true;
 		} catch (cause) {
 			if (current.current !== attempt) return false;

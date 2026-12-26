@@ -49,6 +49,7 @@ import { accountInRecovery, removeAccountFromApp } from "@/lib/agents/accountRem
 import { accountNameRefusal, accountNameTaken } from "@/lib/agents/accountRename";
 import { useAvailableProviders } from "@/lib/agents/agentInstalls";
 import { useBackendLoginRegistries } from "@/lib/agents/backendLoginRegistry";
+import { signInTitle } from "@/lib/agents/chat/chatSignIn";
 import type { CredentialProfileRecovery } from "@/lib/agents/credentialSwitchRecovery";
 import { useLoginIdentity } from "@/lib/agents/loginIdentity";
 import { providerSignIn } from "@/lib/agents/providerSignIn";
@@ -245,7 +246,7 @@ function useAccountLoginParts(
 				size="xs"
 				variant={active ? "default" : "outline"}
 				className="shrink-0"
-				aria-label={t("common.loginWithName", { name })}
+				aria-label={signInTitle(provider, name)}
 				onClick={(event) => {
 					// The row itself selects the account.
 					event.stopPropagation();

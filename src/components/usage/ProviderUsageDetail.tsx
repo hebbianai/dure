@@ -14,6 +14,7 @@ import {
 } from "@/components/usage/ProviderUsageReadout";
 import { t } from "@/lib/i18n";
 import type { UsageRecentReport } from "@/lib/ipc";
+import { signInTitle } from "@/lib/agents/chat/chatSignIn";
 import { useLoginIdentity } from "@/lib/agents/loginIdentity";
 import { providerSignIn } from "@/lib/agents/providerSignIn";
 import { withCodexCheck } from "@/lib/usage/accountUsageMeter";
@@ -198,7 +199,7 @@ function CredentialRow({
 					variant="outline"
 					className="mt-0.5 shrink-0"
 					onClick={onLogin}
-					aria-label={t("common.loginWithName", { name })}
+					aria-label={signInTitle(provider, name)}
 				>
 					{t("common.login")}
 				</Button>

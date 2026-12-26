@@ -302,7 +302,7 @@ it("offers the sign-in until one to the login worked, and then the Resume alone"
 	show(ended);
 	fireEvent.click(await signInButton());
 	const aside = (await screen.findByText("login-1")).closest("aside")!;
-	expect(aside.getAttribute("aria-label")).toBe(t("agents.chat.recovery.signInTo", { account: "Team" }).replace("…", ""));
+	expect(aside.getAttribute("aria-label")).toBe(t("common.loginWithName", { provider: "Claude Code", name: "Team" }));
 	act(() => calls.exit(0));
 	const resume = () => screen.findByRole("button", { name: t("terminal.recovery.resume") });
 	expect(await resume()).toBeTruthy();

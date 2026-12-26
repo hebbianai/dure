@@ -20,7 +20,7 @@ import {
 	codexLogin,
 	servedLogin,
 } from "@/test/loginUsageFixture";
-import type { AccountProfile } from "@/types";
+import { type AccountProfile, PROVIDERS } from "@/types";
 
 const usageRecentMock = vi.fn();
 const usageRefreshMock = vi.fn();
@@ -238,7 +238,7 @@ describe("UsageBadge", () => {
 			);
 			// Its sign-in runs over the accounts, which stay to show the login.
 			const signIn = await screen.findByRole("dialog", {
-				name: t("common.loginWithName", { name: "new-work" }),
+				name: t("common.loginWithName", { provider: PROVIDERS[providerId].label, name: "new-work" }),
 			});
 			const close = { name: t("common.close") };
 			fireEvent.click(within(signIn).getByRole("button", close));
@@ -912,7 +912,7 @@ describe("UsageBadge", () => {
 		await openAccountMenu("Codex");
 
 		const login = await screen.findByRole("menuitem", {
-			name: "로그인 · logged-out",
+			name: "Codex 로그인 · logged-out",
 		});
 		login.focus();
 		fireEvent.click(login);
@@ -924,7 +924,7 @@ describe("UsageBadge", () => {
 		});
 		// The menu closes; the dialog it opened stays.
 		await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
-		const signIn = screen.getByRole("dialog", { name: "로그인 · logged-out" });
+		const signIn = screen.getByRole("dialog", { name: "Codex 로그인 · logged-out" });
 		// The item went with its menu, so the keyboard goes back to the menu's button.
 		fireEvent.click(within(signIn).getByRole("button", { name: t("common.close") }));
 		await waitFor(() =>
@@ -959,13 +959,13 @@ describe("UsageBadge", () => {
 			/>,
 		);
 		fireEvent.click(
-			await screen.findByRole("button", { name: "로그인 · detail-login" }),
+			await screen.findByRole("button", { name: "Claude Code 로그인 · detail-login" }),
 		);
 		expect(openStartSignIn).toHaveBeenCalledExactlyOnceWith({
 			kind: "command",
 			command: "env CLAUDE_CONFIG_DIR='/accounts/detail-login' claude auth login",
 		});
-		expect(screen.getByRole("dialog", { name: "로그인 · detail-login" })).toBeTruthy();
+		expect(screen.getByRole("dialog", { name: "Claude Code 로그인 · detail-login" })).toBeTruthy();
 	});
 
 	it("lists the active Claude account's model weekly window in the usage detail", async () => {

@@ -105,6 +105,7 @@ vi.mock("@tauri-apps/plugin-opener", () => ({
 
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { AccountsPage } from "@/components/settings/AccountsPage";
+import { signInTitle } from "@/lib/agents/chat/chatSignIn";
 import { availableProviders } from "@/lib/agents/agentInstalls";
 import { preflightAccountProfileCreation } from "@/lib/agents/accountProfilePreflight";
 import { accountProviders, providerLoginCmd } from "@/lib/agents/providers";
@@ -210,7 +211,7 @@ describe("AccountsPage", () => {
 			}),
 		);
 		expect(useStore.getState().accounts).toHaveLength(1);
-		const title = t("common.loginWithName", { name: "login-close" });
+		const title = signInTitle(accountProviders()[0], "login-close");
 		const dialog = await screen.findByRole("dialog", { name: title });
 		accountLoginIdentityMock.mockClear();
 
@@ -633,13 +634,13 @@ describe("AccountsPage sign-in state", () => {
 		signOut(`claude|${lapsed.dir}`);
 		render(<AccountsPage />);
 		const signIn = await screen.findByRole("button", {
-			name: t("common.loginWithName", { name: "lapsed" }),
+			name: signInTitle("claude", "lapsed"),
 		});
 		expect(screen.getAllByText(t("agents.status.signedOut"))).toHaveLength(1);
 		expect(screen.queryByText(t("settings.accounts.activeSignedOut"))).toBeNull();
 		expect(
 			screen.queryByRole("button", {
-				name: t("common.loginWithName", { name: "current" }),
+				name: signInTitle("claude", "current"),
 			}),
 		).toBeNull();
 		fireEvent.click(signIn);
@@ -647,7 +648,7 @@ describe("AccountsPage sign-in state", () => {
 			kind: "command",
 			command: providerLoginCmd("claude", lapsed),
 		});
-		expect(screen.getByRole("dialog", { name: t("common.loginWithName", { name: "lapsed" }) })).toBeTruthy();
+		expect(screen.getByRole("dialog", { name: signInTitle("claude", "lapsed") })).toBeTruthy();
 		// The sign-in is not a click on the row, which would switch accounts.
 		expect(useStore.getState().activeAccounts.claude).toBeUndefined();
 	});
@@ -702,7 +703,7 @@ describe("AccountsPage sign-in state", () => {
 			{ open: true, observe: true },
 		);
 		const signIn = await screen.findByRole("button", {
-			name: t("common.loginWithName", { name: "refused" }),
+			name: signInTitle("codex", "refused"),
 		});
 		expect(signIn).toBeTruthy();
 		// It is the active login, so the row says what that costs.
@@ -711,7 +712,7 @@ describe("AccountsPage sign-in state", () => {
 		expect(await within(unchecked).findByText("me@example.com · pro")).toBeTruthy();
 		expect(
 			screen.queryByRole("button", {
-				name: t("common.loginWithName", { name: "unchecked" }),
+				name: signInTitle("codex", "unchecked"),
 			}),
 		).toBeNull();
 	});
@@ -721,7 +722,7 @@ describe("AccountsPage sign-in state", () => {
 		render(<AccountsPage />);
 		const name = t("common.systemDefault");
 		const signIn = await screen.findByRole("button", {
-			name: t("common.loginWithName", { name }),
+			name: signInTitle("codex", name),
 		});
 		// Before any account is added, the default login is the active one.
 		expect(screen.getByText(t("settings.accounts.activeSignedOut"))).toBeTruthy();
