@@ -395,7 +395,7 @@ pub(crate) async fn observe(
         Some(
             ChatRuntime::RepairRequired(binding)
             | ChatRuntime::Stopped(binding)
-            | ChatRuntime::Dormant(binding),
+            | ChatRuntime::Dormant { binding, .. },
         ) => (ActivityLifecycle::Exited, binding),
         None => return Ok(None),
     };

@@ -11,6 +11,7 @@
  */
 
 import "./chatView.css";
+import { recoveryText } from "./agentRowText";
 import type { ChatTranscript } from "./chat";
 import type { CopyText } from "./chatCodeBlock";
 import { createChatFrame } from "./chatFrame";
@@ -33,6 +34,8 @@ export interface EndedChatOptions {
   readonly holdBack?: (close: () => void) => () => void;
   /** When the agent was last active, as its row dates it. */
   readonly activityAt?: number;
+  /** Since when the agent rests, for one whose computer put it to rest. */
+  readonly restingSinceMs?: number;
   readonly now?: () => number;
 }
 
@@ -55,7 +58,7 @@ export function createEndedChatView(options: EndedChatOptions): EndedChatControl
   const frame = createChatFrame({
     className: "ended-chat",
     top: older,
-    closed: closedLine(options.activityAt, (options.now ?? Date.now)()),
+    closed: closedLine(options, (options.now ?? Date.now)()),
     refresh: () => void ask(),
   });
   const log = createTranscriptLog(frame, older, options);
@@ -122,14 +125,20 @@ export function createEndedChatView(options: EndedChatOptions): EndedChatControl
 }
 
 /** Where the composer stands: the session ended, and when the agent was last
- * active. */
-function closedLine(activityAt: number | undefined, now: number): HTMLElement {
+ * active; or that the agent rests, and for how long (#3928). */
+function closedLine(
+  { activityAt, restingSinceMs }: Pick<EndedChatOptions, "activityAt" | "restingSinceMs">,
+  now: number,
+): HTMLElement {
   const line = element("p", "chat__closed");
-  line.append(element("span", undefined, t("chat.ended")));
-  if (activityAt !== undefined) {
+  const resting = recoveryText({ restingSinceMs }, now);
+  line.append(element("span", undefined, resting ?? t("chat.ended")));
+  // Nothing here wakes it, so the line says where that is done.
+  const then = resting ? t("chat.restingWake") : activityAt !== undefined && relativeTime(activityAt, now);
+  if (then) {
     const dot = element("span", undefined, "·");
     dot.setAttribute("aria-hidden", "true");
-    line.append(dot, element("span", undefined, relativeTime(activityAt, now)));
+    line.append(dot, element("span", undefined, then));
   }
   return line;
 }

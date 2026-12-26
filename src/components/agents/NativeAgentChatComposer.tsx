@@ -170,8 +170,15 @@ export function NativeAgentChatComposer({
 							tone={current.started || error.over ? "neutral" : "destructive"}
 							role="alert"
 							action={
-								error.retry &&
-								(current.app ? (
+								// What the backend could not take is sent again; for the
+								// rest the terminal shows what holds it and takes the words.
+								!error.retry ? (
+									onContinueInTerminal && !answersInTerminal && (
+										<Button type="button" size="xs" variant="outline" onClick={onContinueInTerminal}>
+											{t("agents.nativeChat.answer.openTerminal")}
+										</Button>
+									)
+								) : (current.app ? (
 									<StartCurrentBackend
 										app={current.app}
 										starting={current.starting}
