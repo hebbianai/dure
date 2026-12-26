@@ -1,10 +1,17 @@
-import { Suspense } from "react";
+import { Suspense, useMemo } from "react";
 import { LazyCodeEditor } from "@/components/editor/LazyCodeEditor";
 import { Button } from "@/components/ui/button";
 import { t } from "@/lib/i18n";
 
+function firstDifferentLine(one: string, other: string) {
+	let line = 1;
+	for (let at = 0; at < one.length && one[at] === other[at]; at++) if (one[at] === "\n") line++;
+	return line;
+}
+
 /** The file changed on disk while an unsaved edit of it was kept: both
- * versions, side by side where there is room, and the choice between them. */
+ * versions, side by side where there is room and open at the first line that
+ * differs, and the choice between them. */
 export function FileVersionChoice({
 	fileName,
 	disk,
@@ -18,6 +25,7 @@ export function FileVersionChoice({
 	onUseDisk: () => void;
 	onKeepEdit: () => void;
 }) {
+	const reveal = useMemo(() => ({ id: 1, line: firstDifferentLine(disk, edit), focus: false }), [disk, edit]);
 	const versions = [
 		{
 			title: t("panels.fileViewer.diskVersion"),
@@ -48,7 +56,7 @@ export function FileVersionChoice({
 						</div>
 						<div className="min-h-0 flex-1 overflow-hidden">
 							<Suspense fallback={null}>
-								<LazyCodeEditor value={text} fileName={fileName} minimap={false} readOnly />
+								<LazyCodeEditor value={text} fileName={fileName} minimap={false} readOnly reveal={reveal} />
 							</Suspense>
 						</div>
 					</section>

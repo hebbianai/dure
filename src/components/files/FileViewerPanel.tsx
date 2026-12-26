@@ -98,7 +98,7 @@ export function FileViewerPanel(
             {t("panels.fileViewer.tooLargeToEdit")}
           </span>
         )}
-        {showEditor && (
+        {showEditor && !diskChanged && (
           <span className="text-[10px] text-muted-foreground/70">
             {t("{line}:{col}", { line: cursor.line, col: cursor.col })}
           </span>
@@ -138,10 +138,10 @@ export function FileViewerPanel(
             </IconButton>
           )}
           <RefreshButton
-            title={dirty ? t("panels.fileViewer.reloadDiscardEdits") : t("common.refresh")}
+            title={dirty && !diskChanged ? t("panels.fileViewer.reloadDiscardEdits") : t("common.refresh")}
             aria-label={t("common.refresh")}
             busy={loading}
-            onClick={() => void document.load(activePath, true)}
+            onClick={() => void document.load(activePath, !diskChanged)}
           />
         </div>
       </div>

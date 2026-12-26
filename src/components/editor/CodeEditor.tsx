@@ -93,7 +93,13 @@ export interface CodeEditorProps {
    * A one-time request to put the cursor on a 1-based line (and column) and
    * scroll it to the middle of the view. A new `id` asks again.
    */
-  reveal?: { readonly id: number; readonly line: number; readonly column?: number };
+  reveal?: {
+    readonly id: number;
+    readonly line: number;
+    readonly column?: number;
+    /** false: shown without taking the keyboard from where it is. */
+    readonly focus?: boolean;
+  };
   /** Called with the request's `id` once it has been shown. */
   onRevealed?: (id: number) => void;
 }
@@ -351,7 +357,7 @@ export function CodeEditor({
       selection: { anchor },
       effects: EditorView.scrollIntoView(anchor, { y: "center" }),
     });
-    view.focus();
+    if (reveal.focus !== false) view.focus();
     onRevealedRef.current?.(reveal.id);
   }, [reveal]);
 

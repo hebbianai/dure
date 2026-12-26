@@ -143,6 +143,15 @@ describe("an unsaved edit of a file that changed on disk meanwhile (#4123)", () 
     expect(screen.getByRole("button", { name: t("common.save") })).toBeTruthy();
   });
 
+  it("keeps the edit when the file is read again before the choice", async () => {
+    await open();
+    vi.mocked(readFile).mockResolvedValue(textFile("/repo/a.ts", "theirs, later"));
+    fireEvent.click(screen.getByRole("button", { name: t("common.refresh") }));
+    expect(await screen.findByDisplayValue("theirs, later")).toBeTruthy();
+    expect(screen.getByDisplayValue("mine")).toBeTruthy();
+    expect(mocks.drafts.get("local::/repo/a.ts")?.content).toBe("mine");
+  });
+
   it("uses the file on disk and lets go of the edit", async () => {
     await open();
     fireEvent.click(screen.getByRole("button", { name: t("panels.fileViewer.useDiskVersion") }));
