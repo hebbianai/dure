@@ -194,7 +194,7 @@ fn crashed_prepacket_create(
         } => host_process,
         _ => panic!("the current prepacket cut must retain an exact release guard"),
     };
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + STATE_WAIT;
     while probe_local_process_generation(&host_process).unwrap()
         != LocalProcessGenerationStatus::Absent
     {
@@ -677,7 +677,7 @@ fn wait_for_unfinished_launch_to_exit(
     else {
         panic!("the cut launch must stay released in the create ledger")
     };
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + STATE_WAIT;
     while probe_local_process_generation(&host_process).unwrap()
         != LocalProcessGenerationStatus::Absent
     {
@@ -694,7 +694,7 @@ fn wait_for_conversation_writer_release(
     workspace_id: &str,
     session_id: &str,
 ) {
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + STATE_WAIT;
     loop {
         let released = fs::read_dir(discovery_root.join(".managed-create-v2"))
             .unwrap()
@@ -1236,7 +1236,7 @@ fn same_create_retry_replays_exact_archived_starting_retirement_after_crash() {
         .create_with_disposition(fixture.request.clone())
         .expect("the exact archived retirement must reopen the same create on retry");
     assert_eq!(created.receipt().outcome(), ManagedCreateOutcome::Created);
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + STATE_WAIT;
     loop {
         let spawn_count = fs::read_to_string(&fixture.provider_pids)
             .unwrap()
@@ -1320,7 +1320,7 @@ fn lose_terminal_reconcile_response(
     cwd: &std::path::Path,
     request: &ManagedCreateRequest,
 ) {
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + STATE_WAIT;
     loop {
         let mut child = Command::new(env!("CARGO_BIN_EXE_hmux-runtime"))
             .arg("--no-autostart")
@@ -1744,7 +1744,7 @@ fn chain_stop_converges_every_precheckpoint_host_cut_without_releasing_provider(
         // SAFETY: the exact start identity was observed immediately above and
         // this fixture owns the isolated managed Host generation.
         assert_eq!(unsafe { libc::kill(host_pid, libc::SIGKILL) }, 0);
-        let absence_deadline = Instant::now() + Duration::from_secs(3);
+        let absence_deadline = Instant::now() + STATE_WAIT;
         while probe_local_process_generation(&host).unwrap() != LocalProcessGenerationStatus::Absent
         {
             assert!(
@@ -1785,7 +1785,7 @@ fn chain_stop_converges_every_precheckpoint_host_cut_without_releasing_provider(
             "reconciliation must never release the checkpoint-gated provider"
         );
 
-        let broker_deadline = Instant::now() + Duration::from_secs(3);
+        let broker_deadline = Instant::now() + STATE_WAIT;
         loop {
             if broker.try_wait().unwrap().is_some() {
                 break;
@@ -2778,7 +2778,7 @@ fn reserved_successor_rejects_root_takeover_and_one_advance_allocates_one_edge()
     .unwrap();
     drop(broker.stdin.take());
 
-    let pause_deadline = Instant::now() + Duration::from_secs(3);
+    let pause_deadline = Instant::now() + STATE_WAIT;
     while !pause_marker.exists() {
         assert!(
             Instant::now() < pause_deadline,
@@ -2806,7 +2806,7 @@ fn reserved_successor_rejects_root_takeover_and_one_advance_allocates_one_edge()
     );
 
     fs::write(&resume_marker, b"resume").unwrap();
-    let completion_deadline = Instant::now() + Duration::from_secs(3);
+    let completion_deadline = Instant::now() + STATE_WAIT;
     let status = loop {
         if let Some(status) = broker.try_wait().unwrap() {
             break status;
@@ -3187,7 +3187,7 @@ fn crash_after_unverified_reservation_converges_on_exact_retry() {
         .create(request)
         .expect("the exact retry must recheck absence and checkpoint durably");
     assert_eq!(created.receipt().session_id(), "unverified-session");
-    let deadline = Instant::now() + Duration::from_secs(2);
+    let deadline = Instant::now() + STATE_WAIT;
     while !provider_spawns.exists() && Instant::now() < deadline {
         thread::sleep(Duration::from_millis(10));
     }
@@ -3541,7 +3541,7 @@ fn prepared_failure_reconcile_terminalizes_only_the_old_logical_identity() {
         .create(replacement)
         .unwrap();
     assert_eq!(created.receipt().session_id(), "replacement-session");
-    let deadline = Instant::now() + Duration::from_secs(2);
+    let deadline = Instant::now() + STATE_WAIT;
     while !provider_spawns.exists() && Instant::now() < deadline {
         thread::sleep(Duration::from_millis(10));
     }
