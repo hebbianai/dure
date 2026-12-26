@@ -22,6 +22,7 @@ mod agent_conversation_outcome;
 mod agent_conversation_recover;
 mod agent_dispatch_stop_apply;
 mod agent_final_response;
+mod agent_keep_awake;
 mod agent_last_start;
 mod agent_manager;
 mod agent_mute;
@@ -4748,6 +4749,8 @@ async fn dispatch_authorized(
         | "agent_runtime.hibernate"
         | "agent_runtime.idle.inspect"
         | agent_runtime_resting::OPERATION
+        | agent_keep_awake::GET_OPERATION
+        | agent_keep_awake::SET_OPERATION
         | "agent_runtime.idle.configure"
         | "agent_runtime.wake" => {
             boxed_operation(|| agent_runtime_api::dispatch(state, request)).await
