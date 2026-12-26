@@ -3966,7 +3966,7 @@ describe("Closed Agents", () => {
     const receipt = succeededStructuredReceipt(spawnRequest({ providerId: "codex", worktree: { kind: "cloud" } }));
     const requestBackend = vi.fn(async () => ({ result: { schemaVersion: 1, receipt } }));
     const asked = { run: { operationId: receipt.operationId, agentId: receipt.plan.agentId, providerId: "codex" },
-      backend: { profile: { id: "local" } }, requestBackend };
+      backend: { profile: { id: "local", transport: { kind: "local" } } }, requestBackend };
     const running = { state: "stable", receipt: { authority: { interactionProfile: "structured_protocol",
       binding: { providerConversationRef: null } } } };
     expect(await cloudResumeRefusal(asked, running)).toBeUndefined();
