@@ -383,10 +383,10 @@ function localDureLogin(provider: Provider, login: string, account?: AccountProf
 		// the .cmd launchers on machines with restricted script execution.
 		const [program, ...options] = fallback.split(" ");
 		const script = setup +
-			"$cli = Get-Command dure -CommandType Application -ErrorAction SilentlyContinue; " +
+			"$cli = Get-Command dure -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1; " +
 			`if ($cli -and ((& $cli accounts help 2>$null) -match '${login}')) { & $cli ${args} } ` +
 			`else { [Console]::Error.WriteLine('${warning}'); $LASTEXITCODE = 2; ` +
-			`& (Get-Command ${program} -CommandType Application) ${options.join(" ")} }; exit $LASTEXITCODE`;
+			`& (Get-Command ${program} -CommandType Application | Select-Object -First 1) ${options.join(" ")} }; exit $LASTEXITCODE`;
 		return `powershell.exe -NoProfile -EncodedCommand ${utf16LeBase64(script)}`;
 	}
 	const script = 'trap "exit 2" INT TERM HUP; for cli in dure "$HOME/.local/bin/dure"; do ' +

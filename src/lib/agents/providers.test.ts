@@ -467,7 +467,7 @@ exit 2
 	it("keeps cmd expansion out of Windows Codex paths and returns the selected command's status", () => {
 		setDesktopPlatform("windows");
 		const dir = "C:\\Dev's Work\\%TEMP% & x";
-		const script = "$cli = Get-Command dure -CommandType Application -ErrorAction SilentlyContinue; if ($cli -and ((& $cli accounts help 2>$null) -match 'dure accounts login codex')) { & $cli accounts login codex } else { [Console]::Error.WriteLine('Update Dure to protect the previous login on cancel.'); $LASTEXITCODE = 2; & (Get-Command codex -CommandType Application) login }; exit $LASTEXITCODE";
+		const script = "$cli = Get-Command dure -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1; if ($cli -and ((& $cli accounts help 2>$null) -match 'dure accounts login codex')) { & $cli accounts login codex } else { [Console]::Error.WriteLine('Update Dure to protect the previous login on cancel.'); $LASTEXITCODE = 2; & (Get-Command codex -CommandType Application | Select-Object -First 1) login }; exit $LASTEXITCODE";
 		const decoded = (line: string) => {
 			expect(line).toMatch(/^powershell\.exe -NoProfile -EncodedCommand [A-Za-z0-9+/=]+$/);
 			return Buffer.from(line.split(" ")[3], "base64").toString("utf16le");

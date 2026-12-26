@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
 import fs from "node:fs";
-import { dirname, join, relative, resolve, sep, win32 } from "node:path";
+import { basename, dirname, join, resolve, sep, win32 } from "node:path";
 import { createPrivateFolder, ownsFolder } from "./app-control-location.mjs";
 import { ownerAbsent } from "./dure-cli-mutation-lock.mjs";
 import { programCandidates, spawn } from "./program-launch.mjs";
@@ -38,7 +38,8 @@ function reap(home) {
 }
 
 // A Windows short name can survive path normalization. Compare file
-// identities too, before reading or sharing any settings.
+// identities too, before reading or sharing any settings. Both must be
+// bigint stats: Windows file IDs exceed JavaScript's exact integers.
 function isLogin(stat, login) {
   return login && stat.dev === login.dev && stat.ino === login.ino;
 }
@@ -52,7 +53,7 @@ function fileSettings(home, existing) {
   const path = join(home, "config.toml");
   let config;
   try {
-    const stat = fs.statSync(path, { throwIfNoEntry: false });
+    const stat = fs.statSync(path, { throwIfNoEntry: false, bigint: true });
     if (stat) {
       if (!stat.isFile() || isLogin(stat, existing)) return;
       config = fs.readFileSync(path);
@@ -67,7 +68,8 @@ function fileSettings(home, existing) {
 }
 
 // A string anywhere in the config may name an input. Never expose a
-// directory, a login (including aliases), or files outside the real home.
+// directory or a login (including aliases). The name must be inside the real
+// home, but the file may be a link out of it, as dotfile managers make them.
 function linkInput(home, folder, input, existing) {
   const parts = input.split(/[\\/]/u);
   if (parts[0] === ".") parts.shift();
@@ -76,11 +78,9 @@ function linkInput(home, folder, input, existing) {
     (process.platform === "win32" && /:|[. ]$/u.test(part)))) return;
   try {
     const source = fs.realpathSync.native(join(home, ...parts));
-    const resolved = relative(home, source);
-    if (!resolved || resolved.split(sep).some(part =>
-      part === ".." || STAGE.test(part) || part.toLowerCase() === "auth.json") || win32.isAbsolute(resolved)) return;
-    const stat = fs.statSync(source);
-    if (!stat.isFile() || stat.nlink !== 1 || isLogin(stat, existing)) return;
+    if (basename(source).toLowerCase() === "auth.json" || source.split(sep).some(part => STAGE.test(part))) return;
+    const stat = fs.statSync(source, { bigint: true });
+    if (!stat.isFile() || isLogin(stat, existing)) return;
     const target = join(folder, ...parts);
     fs.mkdirSync(dirname(target), { recursive: true, mode: 0o700 });
     if (process.platform === "win32") fs.copyFileSync(source, target, fs.constants.COPYFILE_EXCL);
@@ -175,7 +175,7 @@ export async function loginCodex({ deviceAuth }, { environment, homeDirectory, e
   try {
     fs.mkdirSync(home, { recursive: true, mode: 0o700 });
     reap(home);
-    const existing = fs.lstatSync(auth, { throwIfNoEntry: false });
+    const existing = fs.lstatSync(auth, { throwIfNoEntry: false, bigint: true });
     const settings = fileSettings(home, existing);
     if (settings) {
       const stage = join(home, `.dure-codex-login-${process.pid}-${randomBytes(12).toString("hex")}`);

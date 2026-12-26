@@ -255,16 +255,21 @@ posix("links only individual relative settings files, including nested values an
   fs.symlinkSync("auth.json", join(f.home, "alias"));
   fs.linkSync(f.auth, join(f.home, "hard"));
   fs.writeFileSync(join(f.root, "external"), "");
-  fs.symlinkSync(join(f.root, "external"), join(f.home, "escape"));
+  // A dotfile manager keeps the file elsewhere and links it here.
+  fs.symlinkSync(join(f.root, "external"), join(f.home, "dotfile"));
+  inputs.push("dotfile");
+  fs.mkdirSync(join(f.root, "other"));
+  fs.writeFileSync(join(f.root, "other/auth.json"), "");
+  fs.symlinkSync(join(f.root, "other/auth.json"), join(f.home, "other-login"));
   fs.writeFileSync(join(f.home, "sub/private"), "");
   fs.writeFileSync(join(f.home, "config.toml"), `
 model_instructions_file = "./instructions"
 model_catalog_json = "sub/catalog.json"
 [network]
-tls = { files = ["sub/cert.pem", "via-link"] }
-omit = ["auth.json", "alias", "hard", "escape", "sub", "../external", "sub/../hard", "auth.json/input"]
+tls = { files = ["sub/cert.pem", "via-link", "dotfile"] }
+omit = ["auth.json", "alias", "hard", "other-login", "sub", "../external", "sub/../hard", "auth.json/input"]
 `);
-  Object.assign(f.env, { INPUTS: inputs.join("|"), SOURCE: f.home, EXCLUDE: "alias|hard|escape|sub/private|external" });
+  Object.assign(f.env, { INPUTS: inputs.join("|"), SOURCE: f.home, EXCLUDE: "alias|hard|other-login|sub/private|external" });
   assert.equal(f.run("fail").status, 2);
   assert.deepEqual(f.call().linked, inputs);
   assert.deepEqual(f.call().exposed, []);
