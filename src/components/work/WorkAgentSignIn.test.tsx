@@ -1,0 +1,131 @@
+// @vitest-environment jsdom
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { StrictMode } from "react";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import { WorkConversation } from "@/components/work/WorkConversation";
+import { WorkConversationArea } from "@/components/work/WorkConversationArea";
+import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
+import type { AgentRuntimeRepair } from "@/lib/agents/agentRuntimeRepair";
+import type { AgentChatSessionView } from "@/lib/agents/chat/agentChatSessionView";
+import { hmuxSessionMetadataKey } from "@/lib/hmux/identity/hmuxSessionMetadata";
+import { t } from "@/lib/i18n";
+import { useStore } from "@/store";
+import { agentFixture, managedAgentFixture, managedBindingFixture } from "@/test/agentFixtures";
+import { chatComposerSessionFixture } from "@/test/chatComposerSessionFixture";
+import type { Agent } from "@/types";
+
+const calls = vi.hoisted(() => ({
+	exit: (_code: number) => {},
+	local: vi.fn(),
+	depart: vi.fn(),
+	reveal: vi.fn(),
+	session: vi.fn<() => AgentChatSessionView>(),
+}));
+vi.mock("@/lib/workspace/dock/standaloneShellTerminal", () => ({ createHmuxStandaloneShellSession: calls.local }));
+vi.mock("@/lib/agents/nextUpNavigation", async (original) => ({
+	...(await original<typeof import("@/lib/agents/nextUpNavigation")>()),
+	revealAgent: calls.reveal,
+}));
+vi.mock("@/components/agents/chat/useAgentChatSession", () => ({ useAgentChatSession: () => calls.session() }));
+vi.mock("@/components/terminal/TerminalView", () => ({
+	TerminalView: ({ sessionId, onHmuxSessionExit }: {
+		sessionId: string; onHmuxSessionExit?: (receipt: { exitCode: number }) => void;
+	}) => {
+		calls.exit = (exitCode) => onHmuxSessionExit?.({ exitCode });
+		return <div>{sessionId}</div>;
+	},
+}));
+
+const ended = managedAgentFixture({
+	id: "ended", name: "ended", provider: "claude", projectId: "p-api", sessionId: "s-ended",
+	credentialId: "acc-team",
+	runtimeBinding: managedBindingFixture({ sessionId: "s-ended", workspaceId: "ws-ended" }),
+});
+const chatty = agentFixture({
+	id: "chatty", name: "chatty", provider: "claude", projectId: "p-api", sessionId: "s-chatty",
+	credentialId: "acc-team",
+	interactionProfile: {
+		schemaVersion: 1, kind: "structured_protocol", backendProfileId: "local", interactionSessionId: "interaction-chatty",
+	},
+});
+const shell = { session: { sessionId: "login-1" }, binding: {}, depart: calls.depart };
+const show = (agent: Agent, inWork = true) => {
+	const conversation = <section><WorkConversation agent={agent} /></section>;
+	return render(
+		<StrictMode>
+			<TooltipProvider>
+				{inWork ? <WorkConversationArea>{conversation}</WorkConversationArea> : conversation}
+			</TooltipProvider>
+		</StrictMode>,
+	);
+};
+const signInButton = () => screen.findByRole("button", { name: new RegExp(`^${t("agents.chat.recovery.signIn")}`) });
+
+beforeEach(() => {
+	useStore.setState({
+		agents: [ended, chatty],
+		accounts: [{ id: "acc-team", provider: "claude", name: "Team", dir: "/accounts/claude-team" }],
+		hmuxSessionMetadata: {
+			[hmuxSessionMetadataKey("ws-ended", "s-ended")]: { failure: { code: "provider_exited_at_sign_in" } },
+		} as never,
+		agentRuntimeRepair: {},
+	});
+	useAgentAttention.setState({ displayStates: { ended: "exited" } });
+	calls.local.mockResolvedValue(shell);
+	calls.depart.mockResolvedValue(undefined);
+});
+afterEach(() => {
+	cleanup();
+	useStore.setState(useStore.getInitialState(), true);
+	useAgentAttention.setState(useAgentAttention.getInitialState(), true);
+	vi.resetAllMocks();
+});
+
+it("signs an ended agent's own login in beside its conversation, and opens no Space (#4173)", async () => {
+	show(ended);
+	fireEvent.click(await signInButton());
+	const terminal = await screen.findByText("login-1");
+	expect(terminal.closest("aside")).not.toBeNull();
+	expect(terminal.closest("section")).toBeNull();
+	expect(JSON.stringify(calls.local.mock.calls)).toContain("/accounts/claude-team");
+	expect(calls.reveal).not.toHaveBeenCalled();
+	act(() => calls.exit(1));
+	expect(screen.getByText("login-1")).toBeTruthy();
+	act(() => calls.exit(0));
+	expect(screen.queryByText("login-1")).toBeNull();
+	expect(calls.depart).toHaveBeenCalledOnce();
+});
+
+it("leaves the sign-in to the agent's pane where Work has no place for it or can't tell the login", async () => {
+	const view = show(ended, false);
+	fireEvent.click(await signInButton());
+	expect(calls.reveal).toHaveBeenCalledExactlyOnceWith("ended");
+	view.unmount();
+	useStore.setState({ accounts: [] });
+	show(ended);
+	fireEvent.click(await signInButton());
+	expect(calls.reveal).toHaveBeenCalledTimes(2);
+	expect(calls.local).not.toHaveBeenCalled();
+});
+
+it("offers a Chat agent's sign-in in Work, and Resume once it has started", async () => {
+	const fixture = chatComposerSessionFixture("claude");
+	calls.session.mockReturnValue({
+		...fixture,
+		draftIdentity: { agentId: "chatty", backendProfileId: "local", interactionSessionId: "interaction-chatty" },
+	});
+	useStore.setState({
+		agentRuntimeRepair: {
+			chatty: {
+				operationId: "op-1", failureKind: "credential_stale", providerCode: "auth",
+				change: "settings", routeAuthority: {},
+			} as unknown as AgentRuntimeRepair,
+		},
+	});
+	show(chatty);
+	fireEvent.click(await signInButton());
+	expect((await screen.findByText("login-1")).closest("aside")).not.toBeNull();
+	await waitFor(() => expect(screen.getByRole("button", { name: t("agents.chat.resumeSession") })).toBeTruthy());
+	expect(calls.reveal).not.toHaveBeenCalled();
+});

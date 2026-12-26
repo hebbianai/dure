@@ -649,11 +649,11 @@ describe("a request the person answers in Work (#3113, #4173)", () => {
     });
   });
 
-  it("keeps the pane of an agent's sign-in and its exit", async () => {
+  it("names the agent of a sign-in too, and keeps the pane of an exit", async () => {
     await notifyAgentEvent("agent-a", "signIn", "Signed out", { eventId: "event-6" });
     expect(mocks.systemNotify).toHaveBeenLastCalledWith("Codex · Workspace", "Signed out", {
       eventId: "event-6",
-      target: pane,
+      target: { ...pane, agent: "agent-a" },
     });
     await notifyAgentEvent("agent-a", "exited", "Session ended", { eventId: "event-7" });
     expect(mocks.systemNotify).toHaveBeenLastCalledWith("Codex · Workspace", "Session ended", {

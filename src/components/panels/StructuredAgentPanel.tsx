@@ -68,7 +68,7 @@ import {
 import { agentRuntimePresentationOwnerKey } from "@/lib/agents/agentRuntimePresentationOwner";
 import type { StructuredAgentRuntimeProjectionGenerationV1 } from "@/lib/agents/agentRuntimeProjectionRecovery";
 import type { AgentStructuredInteractionProfileV1 } from "@/lib/agents/chat/agentInteractionProfile";
-import { chatSignIn, chatSignInLabel } from "@/lib/agents/chat/chatSignIn";
+import { agentSignIn } from "@/lib/agents/chat/agentSignIn";
 import { latestTurnFailure } from "@/lib/agents/chat/turnFailureCause";
 import { credentialSwitchFailureDescription } from "@/lib/agents/credentialSwitchFailureDescription";
 import { providerMoveTarget } from "@/lib/agents/providerMove";
@@ -528,29 +528,13 @@ export function StructuredAgentPanel({
 	);
 
 	const newConversationOffered = newConversationAvailable && !accountMovesLocked;
-	const signIn = chatSignIn({
-		provider: agent.provider,
-		referenceId: credentialReferenceId,
-		localAccount: accountChoices.localAccount(credentialReferenceId),
-		...(project?.kind === "ssh"
-			? {
-					remote: {
-						host: remoteHost,
-						backendProfileId: accountChoices.backend?.profileId,
-						loginDirectory: accountChoices.backend?.loginDirectory(
-							credentialReferenceId,
-						),
-					},
-				}
-			: {}),
-	});
-	const signInLabel = signIn
-		? chatSignInLabel(
-				agent.provider,
-				currentAccount,
-				remoteHost?.name ?? accountChoices.backend?.profileId,
-			)
-		: null;
+	const signInTarget = agentSignIn(
+		agent,
+		accountChoices,
+		project?.kind === "ssh" ? { host: remoteHost } : undefined,
+	);
+	const signIn = signInTarget?.action;
+	const signInLabel = signInTarget?.label ?? null;
 	const runtimeRepair = useAgentRuntimeRepair(agent.id, {
 		canSignIn: signIn !== undefined,
 		canChooseAccount: supportsAccounts(agent.provider),

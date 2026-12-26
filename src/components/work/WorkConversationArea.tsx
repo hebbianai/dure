@@ -2,7 +2,9 @@ import { createContext, type ReactNode, type RefObject, useRef } from "react";
 import { OpenAgentTerminalProvider, OpenAgentWorkProvider } from "@/components/team/TeamAgentNow";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 
-/** A failed start has a conversation but no agent to own a Work side tab. */
+/** Where a sign-in's terminal goes: beside the conversation, of an agent or of
+ * a start that failed. An agent's side panel is out of sight meanwhile and
+ * stays as it is, since what asked for the sign-in may stand in it. */
 export const WorkSignInSide = createContext<RefObject<HTMLDivElement | null> | null>(null);
 
 /** The new Work screen's main area: the conversation, and the agent's work
@@ -24,7 +26,7 @@ export function WorkConversationArea({
 		<OpenAgentWorkProvider value={openWork}>
 			<OpenAgentTerminalProvider value={openTerminal}>
 				<WorkSignInSide.Provider value={side}>
-					<div className="flex min-h-0 min-w-0 flex-1">
+					<div className="flex min-h-0 min-w-0 flex-1 [&:has([data-slot=work-sign-in])>[data-slot=work-side]]:hidden">
 						{children}
 						<div className="contents" ref={side} />
 					</div>

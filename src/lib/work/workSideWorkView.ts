@@ -186,8 +186,8 @@ export function resolveWorkAttentionRoute({
 	if (!target) {
 		return { kind: "none" };
 	}
-	// Sign-in is never answered by Work's approval/question card
-	// (`answeredInWork: false`). Open the live terminal in place when this
+	// Sign-in is never answered by Work's approval/question card. Open the
+	// live terminal in place when this
 	// agent runs one; otherwise reveal its pane where sign-in controls live.
 	if (display === "signedOut") {
 		if (target.kind === "terminal" && runtime?.lifecycle !== "exited") {

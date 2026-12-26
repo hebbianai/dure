@@ -28,7 +28,9 @@ import { useContinuedConversationNote } from "@/components/sessions/useContinued
 import { StructuredTerminalRecoveryStatus } from "@/components/terminal/structured/StructuredTerminalRecoveryStatus";
 import { TerminalView } from "@/components/terminal/TerminalView";
 import { useWorkChatComposerInputs } from "@/components/work/useWorkChatComposerInputs";
+import { useWorkAgentSignIn } from "@/components/work/useWorkAgentSignIn";
 import { useWorkEndedRecovery } from "@/components/work/useWorkEndedRecovery";
+import { WorkSignInPanel } from "@/components/work/WorkSignInPanel";
 import { useAgentPaneLaunchSelection } from "@/components/workspace/useAgentSessionWindowLaunchSelection";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import type { AgentStructuredInteractionProfileV1 } from "@/lib/agents/chat/agentInteractionProfile";
@@ -168,16 +170,22 @@ function WorkChatConversation({
 	const { fontSize, lineHeight } = useChatContentTypography();
 	const identity = session.draftIdentity;
 	// A runtime change that did not start the Agent stops every surface's
-	// input alike, so the column offers its Resume too. Signing in and the
-	// account menu belong to the Agent's pane.
+	// input alike, so the column offers its Resume and sign-in too. The
+	// account menu belongs to the Agent's pane.
+	const signIn = useWorkAgentSignIn(agent);
 	const repair = useAgentRuntimeRepair(agent.id, {
-		canSignIn: false,
+		canSignIn: signIn !== undefined,
 		canChooseAccount: false,
 	});
 	const runtimeRepair = repair && {
 		...repair.presentation,
+		signInLabel: signIn?.label,
 		run: (step: AgentRuntimeRepairStep) => {
 			if (step === "resume") repair.resume();
+			else if (step === "sign_in" && signIn) {
+				repair.noteSignIn();
+				void signIn.open();
+			}
 		},
 	};
 	return (
@@ -243,6 +251,7 @@ function WorkChatConversation({
 				placeholder={composerPlaceholder}
 				ariaLabel={composerLabel}
 			/>
+			{signIn && <WorkSignInPanel signIn={signIn} onSignedIn={signIn.close} />}
 		</AgentChatTranscript>
 	);
 }
@@ -518,13 +527,16 @@ function WorkContinuedNote({ agent }: { agent: Agent }) {
 /** In the composer's place once the session has ended: the end bar its pane
  * shows, so the two never disagree. */
 function WorkEndedSession({ agent, paneId }: { agent: Agent; paneId?: string }) {
-	const { recovery, signInRequired } = useWorkEndedRecovery(agent, paneId);
+	const { recovery, signInRequired, signIn } = useWorkEndedRecovery(agent, paneId);
 	return (
-		<StructuredTerminalRecoveryStatus
-			error="session_exited"
-			attachRecovery={recovery}
-			signInRequired={signInRequired}
-		/>
+		<>
+			<StructuredTerminalRecoveryStatus
+				error="session_exited"
+				attachRecovery={recovery}
+				signInRequired={signInRequired}
+			/>
+			{signIn && <WorkSignInPanel signIn={signIn} onSignedIn={signIn.close} />}
+		</>
 	);
 }
 
@@ -544,7 +556,7 @@ function WorkTerminal({
 	/** The request this column last answered; it outlives a terminal mounted anew. */
 	focusedToken: RefObject<number | undefined>;
 }) {
-	const { recovery } = useWorkEndedRecovery(agent, paneId);
+	const { recovery, signIn } = useWorkEndedRecovery(agent, paneId);
 	const target = agentSessionWindowTarget(agent);
 	const containerRef = useRef<HTMLDivElement>(null);
 	// Do not attach and resize a live terminal for a fast first read. A slow
@@ -593,6 +605,7 @@ function WorkTerminal({
 				attachRecovery={recovery}
 				onFirstPaint={focusTerminalInput}
 			/>
+			{signIn && <WorkSignInPanel signIn={signIn} onSignedIn={signIn.close} />}
 		</div>
 	);
 }
