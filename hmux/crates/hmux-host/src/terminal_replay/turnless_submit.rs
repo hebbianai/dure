@@ -95,8 +95,9 @@ pub(super) enum Standing {
         pressed_at: Option<PromptFrame>,
         brief_at: Option<Instant>,
     },
-    /// It had reported no rest yet, and the Enter was a fresh brief's, which
-    /// it may never have read (`brief_submit`).
+    /// It had reported no rest yet, and the Enter was a fresh brief's, or a
+    /// sender's while the program still started, which it may never have read
+    /// (`brief_submit`).
     BeforeItsPrompt(UnreadBrief),
     /// It reported a dialog open, which the Enter answered, and since when
     /// it reports it left that dialog, if it does.
@@ -226,12 +227,13 @@ impl TerminalReplay {
         now: Instant,
     ) -> Option<SubmitNote> {
         let brief = write == Some(SubmitWrite::Brief);
+        let unread = brief || (write == Some(SubmitWrite::Admitted) && self.program_still_starts());
         let standing = if self.program_rests() {
             Some(Standing::Rested {
                 pressed_at,
                 brief_at: brief.then_some(now),
             })
-        } else if brief {
+        } else if unread {
             Some(Standing::BeforeItsPrompt(UnreadBrief::noted(now)))
         } else if self.rests_beside_its_work() {
             self.report_causality
