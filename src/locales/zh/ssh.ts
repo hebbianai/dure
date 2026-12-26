@@ -148,7 +148,7 @@ export const ssh: Record<string, string> = {
 	"ssh.removeHost.messagesStop": "那里的智能体发给你的智能体的消息会停止。",
 	"ssh.removeHost.messagesStopAlso": "那里的智能体发给你的智能体的消息会停止，{hosts} 也一样。",
 	"ssh.removeHost.profileLeft": "已移除主机，但这台计算机上仍有它的后端配置（{error}）。请用 dure profiles remove 将其删除。",
-	"ssh.removeHost.unreachedOne": "Dure 无法连接到“{name}”，因此未能停止那里的智能体。如果只从此应用中移除，它可能仍在那里运行。",
+	"ssh.removeHost.unreachedOne": "Dure 无法连接到“{name}”，因此未能停止那里的智能体。如果只从此应用中移除，该智能体可能仍在那里运行。",
 	"ssh.removeHost.unreachedMany": "Dure 无法连接到“{name}”，因此未能停止那里的 {count} 个智能体。如果只从此应用中移除，它们可能仍在那里运行。",
 	"ssh.removeHost.fromAppOnly": "仅从此应用中移除",
 	"ssh.removeHost.keep": "保留主机",
