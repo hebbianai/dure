@@ -1,12 +1,13 @@
 //! Optional session-idle admission inside the existing backend lifetime.
 //! This observes policy eligibility; Hmux remains the destructive authority.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use dure_app::{
-    AgentIdV1, AgentRuntimeBindingAuthorityV1, AgentRuntimeSelectionV1, AgentStartCauseV1,
+    AgentIdV1, AgentInteractionProfileV1, AgentRuntimeBindingAuthorityV1, AgentRuntimeSelectionV1,
+    AgentRuntimeTransitionStore as _, AgentStartCauseV1,
 };
 use serde::Serialize;
 use tokio::sync::{Mutex, OwnedMutexGuard};
@@ -16,12 +17,27 @@ use crate::ServiceState;
 use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_locked};
 use crate::agent_runtime_transition_apply::source_background_work::work_records_readable;
 use crate::agent_runtime_transition_apply::{
-    AgentRuntimeProjectionInspectObservationV1, converge_native_provider_conversation,
-    inspect_native_source, refusal_reason, runtime_operation_identity,
+    AgentRuntimeProjectionInspectObservationV1, RuntimeWorkspaceError,
+    converge_native_provider_conversation, inspect_native_source, refusal_reason,
+    runtime_operation_identity, runtime_workspace,
 };
+use crate::hmux_session_inspection::AgentRuntimeAttention;
 
 const POLICY_ENV: &str = "DURE_SESSION_IDLE_AFTER_MS";
 const SCAN_INTERVAL: Duration = Duration::from_secs(15);
+
+/// Which attempt an Agent idle for `elapsed` is at, or `None` before the first
+/// is due. A refused attempt is not repeated, so with a long `after` a Host
+/// that missed one question would hold the Agent for that long again; the next
+/// attempt comes after [`LONGEST_PAUSE`] at the latest.
+pub(crate) fn attempt_interval(after: Duration, elapsed: Duration) -> Option<u128> {
+    if elapsed < after {
+        return None;
+    }
+    elapsed
+        .as_millis()
+        .checked_div(after.min(LONGEST_PAUSE).as_millis())
+}
 
 pub(crate) fn native_idle_attempt(
     body: &HibernateBodyV1,
@@ -29,13 +45,12 @@ pub(crate) fn native_idle_attempt(
     after: Duration,
     elapsed: Duration,
 ) -> Result<Option<String>, String> {
-    let interval = elapsed
-        .as_millis()
-        .checked_div(after.as_millis())
-        .ok_or_else(|| "runtime_idle_policy_unavailable".to_owned())?;
-    if interval == 0 {
-        return Ok(None);
+    if after.is_zero() {
+        return Err("runtime_idle_policy_unavailable".into());
     }
+    let Some(interval) = attempt_interval(after, elapsed) else {
+        return Ok(None);
+    };
     let revision = policy_revision.ok_or_else(|| "runtime_idle_policy_unavailable".to_owned())?;
     body.expected_idle
         .as_ref()
@@ -79,6 +94,24 @@ struct AgentIdleObservation {
     observed_idle_ms: Option<u64>,
     reason_code: Option<String>,
     clock_source: Option<&'static str>,
+}
+
+impl AgentIdleObservation {
+    fn of(agent_id: AgentIdV1, look: Look, clock: &'static str) -> Self {
+        let (state, idle, reason_code) = match look {
+            Look::Active => ("observing", None, None),
+            Look::Idle(idle) => ("observing", Some(idle), None),
+            Look::Held(idle, reason) => ("protected", idle, Some(reason)),
+            Look::Rests(idle) => ("hibernate_requested", Some(idle), None),
+        };
+        Self {
+            agent_id,
+            state,
+            observed_idle_ms: idle.and_then(|idle| u64::try_from(idle.as_millis()).ok()),
+            reason_code,
+            clock_source: idle.map(|_| clock),
+        }
+    }
 }
 
 pub(crate) struct IdleRuntime {
@@ -152,10 +185,12 @@ pub(crate) fn scheduled_backoff_ms(refusals: u32) -> i64 {
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct IdleInspection {
     #[serde(flatten)]
     status: IdleStatus,
     reclamation: super::reclamation::ReclamationObservation,
+    last_week: Option<super::reclamation::WeekOfRests>,
 }
 
 impl Default for IdleRuntime {
@@ -286,8 +321,16 @@ impl IdleRuntime {
         );
     }
 
-    /// Forgets a scheduled Chat's refusal once it hibernated or left the
-    /// schedule's care.
+    /// What the last try to hibernate `agent_id` was refused with.
+    pub(crate) fn last_refusal(&self, agent_id: &AgentIdV1) -> Option<String> {
+        self.scheduled_refusals
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(agent_id)
+            .map(|refusal| refusal.reason_code.clone())
+    }
+
+    /// Forgets a Chat's refusal once it hibernated or works again.
     pub(crate) fn clear_scheduled_refusal(&self, agent_id: &AgentIdV1) {
         self.scheduled_refusals
             .lock()
@@ -374,6 +417,7 @@ impl IdleRuntime {
         IdleInspection {
             status: self.observe(state).await,
             reclamation: super::reclamation::observe(state).await,
+            last_week: super::reclamation::last_week(state).await,
         }
     }
 
@@ -404,126 +448,391 @@ impl IdleRuntime {
     }
 }
 
+/// How long an Agent that a schedule started is idle before it rests.
+/// Nobody watches it, so this holds whatever the policy says, unless that is
+/// shorter.
+const SCHEDULED_AFTER: Duration = Duration::from_secs(30 * 60);
+/// The most Agents one pass stops: after an update, every Agent that nobody
+/// used for a day is due at once.
+const RESTS_PER_PASS: usize = 4;
+/// The longest an Agent isn't looked at again.
+const LONGEST_PAUSE: Duration = Duration::from_secs(30 * 60);
+/// How long the list of the Agents that schedules started is good for.
+const SCHEDULED_LIST_AGE: Duration = Duration::from_secs(10 * 60);
+
+/// What keeps an Agent awake that a person started in a folder that is gone.
+pub(crate) const FOLDER_GONE: &str = "runtime_idle_folder_gone";
+
+/// What keeps an Agent awake whose person has something to see or to answer.
+pub(crate) const LAST_TURN_FAILED: &str = "runtime_idle_last_turn_failed";
+pub(crate) const WAITS_FOR_ANSWER: &str = "runtime_idle_waits_for_answer";
+
+/// What one look at an Agent came to.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) enum Look {
+    /// It works or waits for somebody.
+    Active,
+    /// Idle for this long, not yet long enough.
+    Idle(Duration),
+    /// Long enough, but this keeps it awake.
+    Held(Option<Duration>, String),
+    /// It was asked to rest.
+    Rests(Duration),
+}
+
+/// The rule one Agent is held to.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct IdleRule {
+    pub(crate) after: Duration,
+    /// The policy's revision, part of an attempt's identity.
+    pub(crate) revision: u64,
+    /// A schedule started the Agent.
+    pub(crate) scheduled: bool,
+}
+
+/// Where the worker stands between two passes.
+#[derive(Default)]
+pub(crate) struct IdleScan {
+    policy: Option<IdleStatus>,
+    cursor: Option<AgentIdV1>,
+    /// What the last look at each Agent showed, and when the next is due.
+    looks: BTreeMap<AgentIdV1, (Instant, AgentIdleObservation)>,
+    scheduled: Option<ScheduledAgents>,
+}
+
+/// The Agents that schedules started, as last read.
+struct ScheduledAgents {
+    read: Instant,
+    agents: BTreeSet<AgentIdV1>,
+    /// Every Agent this answers for, whoever started it.
+    asked: BTreeSet<AgentIdV1>,
+}
+
+impl IdleScan {
+    /// Whether a schedule started each of `agents`. The list is read again
+    /// once it is old, or an Agent this scan never looked at came.
+    async fn learn_scheduled(
+        &mut self,
+        state: &ServiceState,
+        agents: &[AgentIdV1],
+    ) -> Result<(), dure_app::DomainStoreErrorV1> {
+        let kept = self
+            .scheduled
+            .take()
+            .filter(|last| last.read.elapsed() < SCHEDULED_LIST_AGE);
+        if let Some(last) = &kept
+            && agents.iter().all(|agent| last.asked.contains(agent))
+        {
+            self.scheduled = kept;
+            return Ok(());
+        }
+        let mut asked = kept.map(|last| last.asked).unwrap_or_default();
+        asked.extend(agents.iter().cloned());
+        self.scheduled = Some(ScheduledAgents {
+            read: Instant::now(),
+            agents: state.store.scheduled_agents().await?,
+            asked,
+        });
+        Ok(())
+    }
+
+    fn is_scheduled(&self, agent: &AgentIdV1) -> bool {
+        self.scheduled
+            .as_ref()
+            .is_some_and(|last| last.agents.contains(agent))
+    }
+}
+
 pub(crate) async fn run(state: Arc<ServiceState>) {
-    let mut policy_revision = None;
-    let mut cursor = None;
+    let mut scan = IdleScan::default();
     let mut timer = tokio::time::interval(SCAN_INTERVAL);
     timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         timer.tick().await;
-        let mut status = state.runtime_idle.observe_policy(&state).await;
-        if policy_revision != status.policy_revision || status.after_ms.is_none() {
-            cursor = None;
-            policy_revision = status.policy_revision;
-        }
-        let Some(after) = status.after_ms.map(Duration::from_millis) else {
-            continue;
-        };
-        status.agents.clear();
-        status.observed_at_ms = crate::now_ms().ok();
-        status.reason_code = None;
-        status.partial = false;
-        if !state.is_mutation_authority() {
-            cursor = None;
-            status.reason_code = Some("runtime_idle_authority_unavailable".into());
-            state.runtime_idle.publish(&state, status).await;
-            continue;
-        }
-        let candidates = match state
-            .store
-            .agent_runtime_native_candidates(cursor.as_ref())
-            .await
-        {
-            Ok(candidates) => candidates,
-            Err(_) => {
-                cursor = None;
-                status.reason_code = Some("runtime_idle_candidates_unavailable".into());
-                state.runtime_idle.publish(&state, status).await;
-                continue;
-            }
-        };
-        status.partial = cursor.is_some() || candidates.len() == 64;
-        cursor = if candidates.len() == 64 {
-            candidates.last().cloned()
-        } else {
-            None
-        };
-        for agent_id in candidates {
-            let (body, elapsed) = match capture(&state, &agent_id).await {
-                Ok(captured) => captured,
-                Err(reason) => {
-                    status.agents.push(AgentIdleObservation {
-                        agent_id,
-                        state: "protected",
-                        observed_idle_ms: None,
-                        reason_code: Some(reason),
-                        clock_source: None,
-                    });
-                    continue;
-                }
-            };
-            let mut observation = AgentIdleObservation {
-                agent_id,
-                state: "observing",
-                observed_idle_ms: u64::try_from(elapsed.as_millis()).ok(),
-                reason_code: None,
-                clock_source: Some("host"),
-            };
-            let attempt = match native_idle_attempt(&body, status.policy_revision, after, elapsed) {
-                Ok(attempt) => attempt,
-                Err(reason) => {
-                    observation.state = "protected";
-                    observation.observed_idle_ms = None;
-                    observation.reason_code = Some(reason);
-                    None
-                }
-            };
-            if let Some(attempt) = attempt {
-                observation.state = "protected";
-                let _admission = state.runtime_idle.admission.lock().await;
-                let current = state.runtime_idle.observe_policy(&state).await;
-                if !status.same_policy(&current) {
-                    cursor = None;
-                    break;
-                }
-                // Each interval reuses the journal's exact attempt.
-                let result = if state.is_mutation_authority() {
-                    rest(&state, &attempt, body).await
-                } else {
-                    Err("runtime_idle_authority_unavailable".into())
-                };
-                match result {
-                    Ok(_) => observation.state = "hibernate_requested",
-                    Err(error) => {
-                        observation.reason_code = Some(refusal_reason(&error).to_owned());
-                    }
-                }
-            }
-            status.agents.push(observation);
-        }
-        state.runtime_idle.publish(&state, status).await;
+        pass(&state, &mut scan, SCHEDULED_AFTER).await;
     }
 }
 
-/// Apply one fixed idle rule outside the user-facing policy. The Host keeps
-/// the idle clock, so a caller keeps no observation state of its own.
-pub(crate) async fn hibernate_if_host_idle(
+/// One pass of the one idle rule, over a page of the Agents that run, in a
+/// terminal or as a Chat. Being idle only grows, so an Agent is looked at
+/// again when it could be due, and at least every [`LONGEST_PAUSE`].
+pub(crate) async fn pass(state: &ServiceState, scan: &mut IdleScan, scheduled_after: Duration) {
+    let mut status = state.runtime_idle.observe_policy(state).await;
+    let same = |policy: &IdleStatus| policy.same_policy(&status);
+    if !scan.policy.as_ref().is_some_and(same) {
+        *scan = IdleScan {
+            policy: Some(status.clone()),
+            ..IdleScan::default()
+        };
+    }
+    let policy_after = status.after_ms.map(Duration::from_millis);
+    status.agents.clear();
+    status.partial = false;
+    let mut unavailable = None;
+    if !state.is_mutation_authority() {
+        *scan = IdleScan::default();
+        unavailable = Some("runtime_idle_authority_unavailable");
+    } else {
+        match page(state, scan).await {
+            Ok(candidates) => look_at(state, scan, candidates, scheduled_after, &mut status).await,
+            Err(_) => {
+                scan.cursor = None;
+                unavailable = Some("runtime_idle_candidates_unavailable");
+            }
+        }
+    }
+    // Without a policy only the Agents of schedules rest, and the status is
+    // the policy's.
+    if policy_after.is_some() {
+        status.observed_at_ms = crate::now_ms().ok();
+        status.reason_code = unavailable.map(str::to_owned);
+        state.runtime_idle.publish(state, status).await;
+    }
+}
+
+/// The next Agents to look at: those that rest already are left out.
+async fn page(
+    state: &ServiceState,
+    scan: &mut IdleScan,
+) -> Result<Vec<AgentIdV1>, dure_app::DomainStoreErrorV1> {
+    let candidates = state
+        .store
+        .agent_runtime_idle_candidates(scan.cursor.as_ref())
+        .await?;
+    scan.learn_scheduled(state, &candidates).await?;
+    Ok(candidates)
+}
+
+async fn look_at(
+    state: &ServiceState,
+    scan: &mut IdleScan,
+    candidates: Vec<AgentIdV1>,
+    scheduled_after: Duration,
+    status: &mut IdleStatus,
+) {
+    let started = Instant::now();
+    let policy_after = status.after_ms.map(Duration::from_millis);
+    let full = candidates.len() == 64;
+    status.partial = scan.cursor.is_some() || full;
+    let last = scan.cursor.take();
+    let mut done = last;
+    let mut rests = 0;
+    let mut ended_early = false;
+    for agent_id in candidates {
+        let scheduled = scan.is_scheduled(&agent_id);
+        let after = match policy_after {
+            Some(after) if scheduled => after.min(scheduled_after),
+            None if scheduled => scheduled_after,
+            Some(after) => after,
+            None => {
+                done = Some(agent_id);
+                continue;
+            }
+        };
+        if let Some((next, seen)) = scan.looks.get(&agent_id)
+            && *next > started
+        {
+            status.agents.push(seen.clone());
+            done = Some(agent_id);
+            continue;
+        }
+        if rests == RESTS_PER_PASS {
+            ended_early = true;
+            break;
+        }
+        let rule = IdleRule {
+            after,
+            revision: status.policy_revision.unwrap_or_default(),
+            scheduled,
+        };
+        let (look, clock) = {
+            // A disable receipt waits for this one look, and no more follow.
+            let _admission = state.runtime_idle.admission.lock().await;
+            let current = state.runtime_idle.observe_policy(state).await;
+            if !status.same_policy(&current) || !state.is_mutation_authority() {
+                scan.cursor = None;
+                return;
+            }
+            look(state, &agent_id, rule).await
+        };
+        let asked_to_rest = matches!(look, Look::Rests(_));
+        rests += usize::from(asked_to_rest);
+        let pause = (after / 6).min(LONGEST_PAUSE);
+        let pause = match &look {
+            Look::Idle(idle) => after.saturating_sub(*idle).min(pause),
+            _ => pause,
+        };
+        let seen = AgentIdleObservation::of(agent_id.clone(), look, clock);
+        status.agents.push(seen.clone());
+        // One that rests is no candidate until a message wakes it, and then
+        // what this look saw is over.
+        if asked_to_rest {
+            scan.looks.remove(&agent_id);
+        } else {
+            scan.looks
+                .insert(agent_id.clone(), (Instant::now() + pause, seen));
+        }
+        done = Some(agent_id);
+    }
+    if ended_early || full {
+        status.partial = true;
+        scan.cursor = done;
+    }
+    // An Agent that is gone, or rests, is not looked at again.
+    scan.looks
+        .retain(|_, (next, _)| *next + LONGEST_PAUSE > started);
+}
+
+/// Looks at one Agent, and lets it rest where the rule says so. A terminal
+/// Agent is idle by its Host's clock. A Chat has no Host, so its conversation
+/// is the clock. Each reads the source again under the Agent's lock; this
+/// only picks which, and names the clock.
+async fn look(state: &ServiceState, agent_id: &AgentIdV1, rule: IdleRule) -> (Look, &'static str) {
+    let selection = state.store.agent_runtime_selection(agent_id).await;
+    let (looked, clock) = match selection {
+        Ok(Some(selection))
+            if selection.interaction_profile == AgentInteractionProfileV1::StructuredProtocol =>
+        {
+            let looked = crate::schedule_runtime::conversation::look(state, agent_id, rule).await;
+            (looked, "conversation")
+        }
+        Ok(_) => (look_at_terminal(state, agent_id, rule).await, "host"),
+        Err(_) => (Err("runtime_idle_source_unavailable".to_owned()), "host"),
+    };
+    let look = looked.unwrap_or_else(|reason| Look::Held(None, reason));
+    (look, clock)
+}
+
+/// Holds a terminal Agent to `rule`. The Host keeps the idle clock, so
+/// nothing is kept here.
+pub(crate) async fn look_at_terminal(
     state: &ServiceState,
     agent_id: &AgentIdV1,
-    policy_revision: u64,
-    after: Duration,
-) -> Result<(), String> {
-    let (body, elapsed) = capture(state, agent_id).await?;
-    let Some(attempt) = native_idle_attempt(&body, Some(policy_revision), after, elapsed)? else {
-        return Ok(());
+    rule: IdleRule,
+) -> Result<Look, String> {
+    let Captured {
+        body,
+        idle,
+        source,
+        process,
+    } = capture(state, agent_id).await?;
+    let attempt = native_idle_attempt(&body, Some(rule.revision), rule.after, idle)?;
+    let Some(attempt) = attempt else {
+        return Ok(Look::Idle(idle));
     };
+    // Nobody asked for this rest, so a message has to end it. A schedule
+    // wakes its own Agent by a new Run.
+    if !rule.scheduled {
+        let provider = source.provider_id.as_str();
+        if !crate::interaction_wake::reaches_a_fresh_process(provider) {
+            let reason = "runtime_idle_not_woken_by_message".to_owned();
+            return Ok(Look::Held(Some(idle), reason));
+        }
+        // It couldn't start there again.
+        if matches!(
+            runtime_workspace(state, &source).await,
+            Err(RuntimeWorkspaceError::FolderRemoved(_))
+        ) {
+            return Ok(Look::Held(Some(idle), FOLDER_GONE.into()));
+        }
+        if let Some(process) = process
+            && command_runs_under(process).await?
+        {
+            let reason = "runtime_idle_command_running".to_owned();
+            return Ok(Look::Held(Some(idle), reason));
+        }
+    }
     if !state.is_mutation_authority() {
         return Err("runtime_idle_authority_unavailable".into());
     }
-    rest(state, &attempt, body)
-        .await
-        .map(|_| ())
-        .map_err(|error| refusal_reason(&error).to_owned())
+    Ok(match rest(state, &attempt, body).await {
+        Ok(_) => Look::Rests(idle),
+        Err(error) => Look::Held(Some(idle), refusal_reason(&error).to_owned()),
+    })
+}
+
+/// How much later than its provider a shell starts at the earliest to be a
+/// command's, not that of a helper the provider starts with itself.
+const HELPERS_START_WITHIN_MS: u64 = 2 * 60 * 1_000;
+
+/// Whether a command that the provider in `process` started still runs under
+/// it, whether or not the provider says so. Providers start a command in a
+/// session of its own and keep helpers, such as an MCP server, in theirs. For
+/// one that doesn't, a shell that started after its helpers is a command too.
+/// A process table that can't be read, or is incomplete, holds the Agent.
+async fn command_runs_under(process: u32) -> Result<bool, String> {
+    tokio::task::spawn_blocking(move || {
+        let table = hebbian_process_sampler::SharedProcessSampler::host_default()?
+            .complete_process_snapshot_containing(process, Duration::from_millis(500))?;
+        let started = |pid| {
+            hebbian_process_sampler::process_start_time(pid)
+                .and_then(hebbian_process_sampler::process_start_unix_ms)
+        };
+        Ok::<_, std::io::Error>(command_under(&table.processes, process, started))
+    })
+    .await
+    .ok()
+    .and_then(Result::ok)
+    .flatten()
+    .ok_or_else(|| "runtime_idle_source_unavailable".to_owned())
+}
+
+/// `None` when nothing says since when `root` runs, or in which session.
+fn command_under(
+    table: &[hebbian_process_sampler::ProcessRecord],
+    root: u32,
+    started: impl Fn(u32) -> Option<u64>,
+) -> Option<bool> {
+    let since = started(root)?;
+    let session = table.iter().find(|one| one.pid == root)?.session_id;
+    let is_shell = |command: &str| {
+        let program = command.split_whitespace().next().unwrap_or_default();
+        let name = program.rsplit('/').next().unwrap_or_default();
+        matches!(
+            name.trim_start_matches('-'),
+            "sh" | "bash" | "zsh" | "dash" | "fish" | "ksh"
+        )
+    };
+    let mut under = vec![root];
+    let mut at = 0;
+    while let Some(&parent) = under.get(at) {
+        at += 1;
+        for one in table {
+            if one.parent_pid != parent || under.contains(&one.pid) {
+                continue;
+            }
+            // One that ended since runs nothing any more.
+            if started(one.pid).is_some_and(|at| {
+                one.session_id != session
+                    || (is_shell(&one.command)
+                        && at > since.saturating_add(HELPERS_START_WITHIN_MS))
+            }) {
+                return Some(true);
+            }
+            under.push(one.pid);
+        }
+    }
+    Some(false)
+}
+
+/// [`look_at_terminal`] for an Agent that a schedule started, with what held
+/// it as the error.
+#[cfg(test)]
+pub(crate) async fn hibernate_if_host_idle(
+    state: &ServiceState,
+    agent_id: &AgentIdV1,
+    revision: u64,
+    after: Duration,
+) -> Result<(), String> {
+    let rule = IdleRule {
+        after,
+        revision,
+        scheduled: true,
+    };
+    match look_at_terminal(state, agent_id, rule).await? {
+        Look::Held(_, reason) => Err(reason),
+        _ => Ok(()),
+    }
 }
 
 /// Refuses an Agent that somebody keeps awake (#3928). A store that can't say
@@ -635,12 +944,18 @@ pub(crate) async fn lock_stable_source(
     Ok((guard, selection, authority))
 }
 
-/// The fenced hibernation of an Agent's stable native source, with how long
-/// its Host has seen that source idle.
-async fn capture(
-    state: &ServiceState,
-    agent_id: &AgentIdV1,
-) -> Result<(HibernateBodyV1, Duration), String> {
+/// An Agent's stable native source as an idle rule reads it.
+struct Captured {
+    /// Its fenced hibernation.
+    body: HibernateBodyV1,
+    /// How long its Host has seen it idle.
+    idle: Duration,
+    source: AgentRuntimeSelectionV1,
+    /// The process its Host runs the provider in.
+    process: Option<u32>,
+}
+
+async fn capture(state: &ServiceState, agent_id: &AgentIdV1) -> Result<Captured, String> {
     let (_guard, mut selection, mut authority) = lock_restable_source(state, agent_id).await?;
     let AgentRuntimeBindingAuthorityV1::NativeCli { authority: native } = authority.as_mut() else {
         return Err("runtime_idle_source_unsupported".into());
@@ -699,12 +1014,24 @@ async fn capture(
         return Err("agent_runtime_provider_conversation_unavailable".into());
     }
     *native = converged;
+    // Its Host refuses these too, without saying which.
+    match inspection
+        .agent_runtime_state
+        .as_ref()
+        .map(|state| state.attention)
+    {
+        Some(AgentRuntimeAttention::Error) => return Err(LAST_TURN_FAILED.into()),
+        Some(AgentRuntimeAttention::InputRequired | AgentRuntimeAttention::ApprovalRequired) => {
+            return Err(WAITS_FOR_ANSWER.into());
+        }
+        Some(AgentRuntimeAttention::None) | None => {}
+    }
     let fence = inspection
         .managed_stop_quiescence_fence()
         .map_err(str::to_owned)?;
     let elapsed = inspection.semantic_idle_age().map_err(str::to_owned)?;
-    Ok((
-        HibernateBodyV1 {
+    Ok(Captured {
+        body: HibernateBodyV1 {
             schema_version: 1,
             agent_id: agent_id.clone(),
             expected_source_revision: selection.revision,
@@ -718,13 +1045,93 @@ async fn capture(
                 observed_through_output_seq: fence.observed_through_output_seq(),
             }),
         },
-        elapsed,
-    ))
+        idle: elapsed,
+        source: *selection,
+        process: inspection.live_provider_process(),
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #3928: a command the provider runs keeps the Agent awake, though the
+    /// provider doesn't report it; what the provider started with doesn't.
+    #[test]
+    fn a_command_has_its_own_session_or_is_a_shell_that_started_late() {
+        const STARTED: u64 = 1_000_000;
+        const LATER: u64 = STARTED + 60 * 60 * 1_000;
+        // The provider is 10, started by the Host's 1. 20 and 30 are below it.
+        const ITS_OWN: u32 = 30;
+        let holds = |parent: u32, session: u32, command: &str, started: u64| {
+            let row = |pid, parent_pid, session_id, command: &str| {
+                hebbian_process_sampler::ProcessRecord {
+                    pid,
+                    parent_pid,
+                    session_id,
+                    command: command.into(),
+                }
+            };
+            let table = [
+                row(30, parent, session, command),
+                row(20, 10, 1, "node /opt/mcp-server.js"),
+                row(10, 1, 1, "claude"),
+            ];
+            command_under(&table, 10, |pid| match pid {
+                10 => Some(STARTED),
+                20 => Some(LATER),
+                30 => Some(started),
+                _ => None,
+            })
+        };
+        let holds =
+            |parent, session, command, started| holds(parent, session, command, started).unwrap();
+        assert!(holds(10, 1, "/bin/zsh -c sleep 600", LATER));
+        assert!(holds(20, 1, "-bash", LATER));
+        assert!(!holds(10, 1, "/bin/sh /opt/mcp.sh", STARTED + 5_000));
+        assert!(!holds(10, 1, "node watcher.js", LATER), "a late helper");
+        // Whatever its name, and also when it started with the provider.
+        assert!(holds(10, ITS_OWN, "python3 -m http.server", STARTED));
+        assert!(holds(20, ITS_OWN, "/bin/sh server.sh", STARTED + 5_000));
+        assert!(!holds(1, ITS_OWN, "/bin/zsh", LATER), "somebody else's");
+        assert_eq!(command_under(&[], 10, |_| None), None);
+    }
+
+    /// The real process table answers for a process that runs.
+    #[tokio::test]
+    async fn a_running_provider_without_a_command_is_read() {
+        let mut provider = std::process::Command::new("sleep")
+            .arg("60")
+            .spawn()
+            .unwrap();
+        let runs = command_runs_under(provider.id()).await;
+        provider.kill().unwrap();
+        provider.wait().unwrap();
+        assert_eq!(runs, Ok(false));
+    }
+
+    /// The real process table shows a server the provider left running, though
+    /// no shell runs it and it started with the provider.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_real_command_without_a_shell_is_seen() {
+        // `setsid` becomes the program, as a provider's own start of one does.
+        let mut provider = std::process::Command::new("sh")
+            .args(["-c", "setsid sleep 20 & wait"])
+            .spawn()
+            .unwrap();
+        let mut runs = Ok(false);
+        for _ in 0..50 {
+            runs = command_runs_under(provider.id()).await;
+            if runs == Ok(true) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        provider.kill().unwrap();
+        provider.wait().unwrap();
+        assert_eq!(runs, Ok(true));
+    }
 
     /// A refusal that repeats is asked again after 30 minutes, 1 hour,
     /// 2 hours, then every 4 hours (#2554). New activity, other work or a
@@ -769,6 +1176,17 @@ mod tests {
 
         idle.clear_scheduled_refusal(&agent);
         assert!(idle.scheduled_try_due(&agent, "epoch:5", at + 1));
+    }
+
+    #[test]
+    fn a_refused_rest_is_tried_again_after_half_an_hour_at_the_latest() {
+        let minutes = |minutes: u64| Duration::from_secs(minutes * 60);
+        let day = minutes(24 * 60);
+        assert_eq!(attempt_interval(day, day - Duration::from_millis(1)), None);
+        let first = attempt_interval(day, day).unwrap();
+        assert_eq!(attempt_interval(day, day + minutes(29)), Some(first));
+        assert_eq!(attempt_interval(day, day + minutes(30)), Some(first + 1));
+        assert_eq!(attempt_interval(minutes(1), minutes(2)), Some(2));
     }
 
     #[test]
@@ -868,10 +1286,9 @@ mod tests {
 
     #[tokio::test]
     async fn policy_requires_explicit_bounded_configuration() {
-        assert_eq!(
-            IdleRuntime::default().inspect().await.configuration,
-            "disabled"
-        );
+        let unset = IdleRuntime::default().inspect().await;
+        assert_eq!(unset.configuration, "enabled");
+        assert_eq!(unset.after_ms, Some(86_400_000));
         for value in [
             "",
             "0",
