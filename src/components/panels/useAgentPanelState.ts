@@ -362,7 +362,6 @@ export function useNativeAgentPanelState(agent: Agent) {
 		sshHosts,
 		project,
 		getActiveSpaceId,
-		getProjectSshHost,
 	};
 }
 
@@ -418,12 +417,4 @@ function isCurrentStructuredLaunchSelectionSource(
 		profile.backendProfileId === backendProfileId &&
 		profile.interactionSessionId === interactionSessionId
 	);
-}
-
-function getProjectSshHost(projectId: string | undefined) {
-	const state = useStore.getState();
-	const project = state.projects.find(
-		(candidate) => candidate.id === projectId,
-	);
-	return state.sshHosts.find((host) => host.id === project?.sshHostId);
 }

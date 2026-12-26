@@ -10,7 +10,7 @@ import { CLIENT_OUTBOX_CAPABILITY } from "../cli/lib/client-outbox-send.mjs";
 import { runSendCommand } from "../cli/lib/send-command.mjs";
 import { findUnlistedTarget, sendThroughBackend } from "../cli/lib/send-unlisted-target.mjs";
 import {
-  SHOW, SLEEP, appendTimelineRow, refusal, runOf, runtimeOf, sendBackend, sessionRow,
+  SHOW, SLEEP, appendTimelineRow, binding, refusal, runOf, runtimeOf, sendBackend, sessionRow,
 } from "./fixtures/send-backend.mjs";
 
 const homes = [];
@@ -43,14 +43,14 @@ function headless({ agents = {}, runs = [], ...rest } = {}) {
 /** findUnlistedTarget, then sendThroughBackend, as dure send runs them,
  * with a recording exact-Session writer. A refusal is its sentence, and
  * `failure` the SendFailure that states it. */
-async function unlisted(target, args = [], f = headless(), environment = {}) {
+async function unlisted(target, args = [], f = headless(), environment = {}, text = "hello") {
   const sendExactSession = vi.fn(async (sessionId, _text, opts) =>
     ({ sessionId, workspaceId: opts.workspace, receipt: { atomic: true } }));
   const opts = parseOpts([...args, "hello"]);
   const scope = { backend: f.backend, requestBackend: f.requestBackend };
   const found = await findUnlistedTarget(target, opts, { ...scope, environment });
   if (found.refusal) return { refusal: found.refusal.message, failure: found.refusal, sendExactSession, f };
-  const sent = await sendThroughBackend(found.agent, "hello", opts, { ...scope, sendExactSession });
+  const sent = await sendThroughBackend(found.agent, text, opts, { ...scope, sendExactSession });
   return { ...sent, refusal: sent.refusal?.message, failure: sent.refusal, sendExactSession, f };
 }
 
@@ -157,6 +157,16 @@ describe("dure send to a Chat agent whose runtime is dormant", () => {
       expect(f.writes()).toMatchObject([{ operation: "agent_conversation.start_turn", body: { input: "hello" } }]);
       expect(sendExactSession).not.toHaveBeenCalled();
     });
+
+  it("wakes nothing for a provider command that its Chat would not run", async () => {
+    const f = headless({ agents: { "agent-chat": dormantChat() }, answers: {
+      "agent_conversation.inspect": { schemaVersion: 1, binding: { ...binding, providerId: "codex" } } } });
+    const { refusal: refused, failure } = await unlisted("chatty", [], f, {}, "/compact");
+    expect(failure).toMatchObject({ code: "dure_send_target_unavailable", deliveryState: "not_sent" });
+    expect(refused).toContain("agent-chat runs in a codex Chat, which has no provider commands");
+    expect(f.operations()).not.toContain(WAKE);
+    expect(f.writes()).toEqual([]);
+  });
 
   it("wakes nothing again and delivers nothing twice for a repeated send with the same key", async () => {
     const f = headless({ agents: { "agent-chat": dormantChat() } });
