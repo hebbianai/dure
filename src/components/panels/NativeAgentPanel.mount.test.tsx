@@ -10,6 +10,7 @@ import {
 } from "@testing-library/react";
 import { createDockview } from "dockview-react";
 import type { ComponentProps, ReactNode } from "react";
+import type { AgentConversationTarget } from "@/components/agents/AgentConversationControls";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useStore } from "@/store";
 import type { ManagedRecoveryRequest } from "@/components/agents/useManagedRecoveryRequest";
@@ -363,7 +364,7 @@ function launchSelection(): AgentRuntimeLaunchSelectionView {
 
 const historyActionLease = {
 	busy: false,
-	async run(action: () => Promise<void>) {
+	async run(_target: AgentConversationTarget, action: () => Promise<void>) {
 		await action();
 		return true;
 	},

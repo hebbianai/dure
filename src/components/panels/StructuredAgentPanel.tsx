@@ -242,13 +242,14 @@ export function StructuredAgentPanel({
 		provider: agent.provider,
 	});
 	const launchNewConversation = async () => {
+		const target = { kind: "fresh" } as const;
 		const ran = await historyActionLease
-			.run(async () => {
+			.run(target, async () => {
 				await launchManagedConversationTargetInSibling({
 					sourceAgentId: agent.id,
 					desktopId: paneDesktopId ?? getActiveSpaceId(),
 					referencePanelId: paneId,
-					target: { kind: "fresh" },
+					target,
 				});
 			})
 			.catch((error: unknown) => {

@@ -9,6 +9,18 @@ const mocks = vi.hoisted(() => ({
 	resolveSuccessor: vi.fn(),
 	inspectSession: vi.fn(),
 	inspectWriter: vi.fn(),
+	invoke: vi.fn(),
+	remoteSession: vi.fn(),
+	inspectRuntime: vi.fn(),
+}));
+
+vi.mock("@/lib/ipc/dureAgentRuntime", async (original) => ({
+	...(await original<object>()),
+	createDureAgentRuntimeClient: () => ({ inspectExact: mocks.inspectRuntime }),
+}));
+vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
+vi.mock("@/lib/hmux/remote/remoteHmuxControllerResolution", () => ({
+	resolveRemoteHmuxStandaloneController: mocks.remoteSession,
 }));
 
 vi.mock("@/lib/ipc", () => ({
@@ -23,11 +35,14 @@ vi.mock("@/lib/hmux/identity/exactHmuxSessionInspection", () => ({
 
 import {
 	ManagedConversationOwnershipUnavailableError,
+	otherConversationHolder,
 	resolveManagedConversationOwnership,
 	revalidateManagedConversationLaunchPermit,
 } from "@/lib/sessions/managed/managedConversationOwnership";
 import { useStore } from "@/store";
+import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
 import {
+	agentFixture,
 	managedAgentFixture,
 	managedBindingFixture,
 } from "@/test/agentFixtures";
@@ -448,5 +463,150 @@ describe("managed conversation ownership", () => {
 		await expect(resolveManagedConversationOwnership(request)).rejects.toThrow(
 			"changed generation",
 		);
+	});
+});
+
+describe("the holder a backend names (#4193)", () => {
+	const elsewhere = { sessionId: "session-t", workspaceId: "workspace-t" };
+	const choice = { ...request, backendProfileId: "local" };
+	const answer = (agents: unknown) =>
+		mocks.invoke.mockImplementation(async (_command, { route }) => {
+			const { profileId } = route as { profileId: string };
+			return {
+				schemaVersion: 1,
+				backendId: "backend",
+				backendGeneration: "generation-1",
+				routeAuthority: testDureBackendRouteAuthority("backend", "generation-1", profileId),
+				result: { schemaVersion: 1, agents, complete: true },
+			};
+		});
+	const terminal = designLabsAgent({
+		id: "terminal",
+		conversationId: undefined,
+		runtimeBinding: managedBindingFixture(elsewhere),
+	});
+	const onServer = agentFixture({
+		id: "there",
+		provider: "claude",
+		projectId: "project-ssh",
+		sessionId: "session-t",
+		sessionKind: "ssh",
+		runtimeBinding: {
+			schemaVersion: 1,
+			runtime: "hmux_managed_v1",
+			source: "ssh",
+			hostId: "host-1",
+			...elsewhere,
+			createIdempotencyKey: "create-t",
+			commandBridgeNonce: "bridge-t",
+			backendProfileId: "server-1",
+		},
+	});
+
+	beforeEach(() => {
+		mocks.invoke.mockReset();
+		mocks.remoteSession.mockReset();
+		mocks.inspectRuntime.mockReset();
+	});
+
+	it("owns the conversation while its terminal runs, or can't be read", async () => {
+		useStore.setState({ agents: [terminal] });
+		answer([{ agentId: "terminal", session: elsewhere, ended: false }]);
+		mocks.inspectSession.mockResolvedValueOnce(readySession());
+		const owned = { state: "active", agent: terminal };
+		await expect(resolveManagedConversationOwnership(choice)).resolves.toEqual(owned);
+		expect(mocks.inspectSession).toHaveBeenCalledExactlyOnceWith(elsewhere);
+		mocks.inspectSession.mockRejectedValueOnce(new Error("lookup failed"));
+		await expect(resolveManagedConversationOwnership(choice)).resolves.toEqual(owned);
+	});
+
+	it.each([
+		["whose session is gone", terminal, elsewhere, false],
+		["the backend stopped", terminal, null, true],
+		["that went on in another conversation", { ...terminal, conversationId: "later" }, elsewhere, false],
+	])("doesn't own it as a terminal %s", async (_name, agent, session, ended) => {
+		useStore.setState({ agents: [agent] });
+		answer([{ agentId: "terminal", session, ended }]);
+		if (agent.conversationId) mocks.inspectSession.mockResolvedValue(readySession());
+		await expect(resolveManagedConversationOwnership(choice)).resolves.toMatchObject({ state: "vacant" });
+	});
+
+	// A terminal recorded here whose session has ended, or one nobody lists.
+	const between = designLabsAgent({ id: "terminal" });
+	it.each([
+		["here", [between]],
+		["elsewhere", []],
+	])("without a session owns it only while its backend manages it, listed %s", async (_name, agents) => {
+		useStore.setState({ agents });
+		mocks.inspectSession.mockResolvedValue({ ...readySession(), lifecycle: "exited" });
+		mocks.resolveSuccessor.mockResolvedValue({
+			state: "not_found",
+			source: { sessionId: "agent-import", workspaceId: "workspace-design-labs" },
+		});
+		answer([{ agentId: "terminal", session: null, ended: false }]);
+		const choose = () => resolveManagedConversationOwnership(choice);
+		// The backend's record of an agent it doesn't manage outlives the agent.
+		mocks.inspectRuntime.mockResolvedValue({ state: "unmanaged" });
+		await expect(choose()).resolves.toMatchObject({ state: "vacant" });
+		expect(mocks.inspectRuntime).toHaveBeenCalledExactlyOnceWith("terminal", expect.objectContaining({ profileId: "local" }));
+		// Between two sessions, or not known.
+		for (const told of [() => Promise.resolve({ state: "transitioning" }), () => Promise.reject(new Error("no answer"))]) {
+			mocks.inspectRuntime.mockImplementation(told);
+			if (agents.length) await expect(choose()).resolves.toEqual({ state: "active", agent: between });
+			else await expect(choose()).rejects.toMatchObject({ agentId: "terminal" });
+		}
+	});
+
+	it("is asked for only by a choice whose backend is known, and once with the check before a start", async () => {
+		useStore.setState({ agents: [] });
+		answer([]);
+		await resolveManagedConversationOwnership(request);
+		expect(mocks.invoke).not.toHaveBeenCalled();
+		const vacant = await resolveManagedConversationOwnership(choice);
+		if (vacant.state !== "vacant") throw new Error("expected no owner");
+		await revalidateManagedConversationLaunchPermit(vacant.permit, "started");
+		expect(mocks.invoke).toHaveBeenCalledOnce();
+	});
+
+	it("is nobody where the answer can't be read", async () => {
+		useStore.setState({ agents: [terminal] });
+		for (const agents of [undefined, [{ agentId: "terminal", ended: false }]]) {
+			answer(agents);
+			await expect(resolveManagedConversationOwnership(choice)).resolves.toMatchObject({ state: "vacant" });
+		}
+	});
+
+	it("is told of when this window doesn't list it, unless its terminal here ended", async () => {
+		useStore.setState({ agents: [] });
+		answer([{ agentId: "unknown", session: elsewhere, ended: false }]);
+		await expect(resolveManagedConversationOwnership(choice)).resolves.toMatchObject({ state: "vacant" });
+		mocks.inspectSession.mockResolvedValue(readySession());
+		await expect(resolveManagedConversationOwnership(choice)).rejects.toMatchObject({
+			code: "conversation_held_by_unlisted_agent",
+			agentId: "unknown",
+			backendProfileId: "local",
+		});
+	});
+
+	it("goes on for an ended server agent unless its Host says that it ended too", async () => {
+		const ended = {
+			...onServer,
+			id: "ended",
+			conversationId: request.conversationId,
+		};
+		useStore.setState({ agents: [ended, onServer, designLabsAgent()] });
+		answer([{ agentId: "there", session: elsewhere, ended: false }]);
+		const holder = () => otherConversationHolder(ended, request.conversationId);
+		mocks.remoteSession.mockResolvedValueOnce({ session: { hostLiveness: "live" } });
+		await expect(holder()).resolves.toBe(onServer);
+		mocks.remoteSession.mockResolvedValueOnce({ session: { hostLiveness: "absent" } });
+		await expect(holder()).resolves.toBeUndefined();
+		mocks.remoteSession.mockRejectedValueOnce(new Error("host unreachable"));
+		await expect(holder()).resolves.toBe(onServer);
+		expect(mocks.invoke.mock.calls.map(([, { route }]) => route.profileId)).toEqual(
+			Array(3).fill("server-1"),
+		);
+		// This computer's own terminal on a conversation of that name is no holder there.
+		expect(mocks.inspectSession).not.toHaveBeenCalled();
 	});
 });

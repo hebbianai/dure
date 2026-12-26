@@ -678,6 +678,7 @@ export const agents: Record<string, string> = {
 	"agents.conversation.sessionEnded": "セッションが終了しました。会話履歴は保存されています。",
 	"agents.conversation.sshFailed": "SSH 接続に失敗しました",
 	"agents.conversation.startFresh": "最初からやり直す",
+	"agents.conversation.serverEnded": "このエージェントは{server}で終了したため、自分の会話だけを続けられます。別の会話には、{server}で新しいエージェントを開始してください。",
 	"agents.delegate.assignExisting": "既存のエージェントに割り当て",
 	"agents.delegate.assignExistingDescription": "既存のエージェントペインの永続受信トレイにタスクを割り当てます。",
 	"agents.delegate.createWorker": "新しいワーカーを作成",

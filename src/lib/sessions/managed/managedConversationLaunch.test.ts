@@ -53,6 +53,8 @@ vi.mock("@/lib/sessions/managed/managedConversationOwnership", () => ({
 			super(reason);
 		}
 	},
+	ManagedConversationUnlistedHolderError: class extends Error {},
+	otherConversationHolder: async () => undefined,
 	resolveManagedConversationOwnership: mocks.resolveOwnership,
 	assertManagedConversationLaunchPermit: mocks.assertPermit,
 	revalidateManagedConversationLaunchPermit: mocks.revalidatePermit,

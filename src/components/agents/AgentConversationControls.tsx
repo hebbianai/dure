@@ -1,5 +1,6 @@
 import { Check, History, Plus } from "lucide-react";
-import { useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { DureLoader } from "@/components/ui/dure-loader";
 import { Titled } from "@/components/ui/tooltip";
 import {
 	DropdownMenu,
@@ -28,6 +29,12 @@ export interface AgentConversationList {
 	disabledTitle: string;
 	freshDisabled?: boolean;
 	freshLabel?: string;
+	/** Where not all of it can work: only the Agent's own conversation, which
+	 * `reason` says above the list, or only a fresh one or only the others,
+	 * and then the rest isn't there. */
+	only?: { own: string; reason: string } | "fresh" | "conversations";
+	/** The choice under way: its entry shows that, and no other starts. */
+	choosing?: AgentConversationTarget;
 	onError(error: unknown): void;
 	onSwitch(target: AgentConversationTarget): Promise<void>;
 	resumeLabel?: string;
@@ -38,17 +45,23 @@ export interface AgentConversationList {
  * and a tooltip closes as the list scrolls to the entry. */
 function ConversationItem({
 	active,
+	busy,
 	conversation,
 	disabled,
 	disabledTitle,
 	onChoose,
+	reasonId,
 	resumeLabel,
 }: {
 	active: boolean;
+	/** It was chosen, and what follows isn't known yet. */
+	busy: boolean;
 	conversation: Conversation;
 	disabled: boolean;
 	disabledTitle: string;
-	onChoose(): void;
+	onChoose(event: Event): void;
+	/** The text that says why it can't be chosen. */
+	reasonId?: string;
 	resumeLabel: string;
 }) {
 	const item = useRef<HTMLDivElement>(null);
@@ -62,9 +75,11 @@ function ConversationItem({
 			ref={item}
 			className="flex items-start gap-2"
 			disabled={disabled || active}
+			aria-busy={busy || undefined}
+			aria-describedby={reasonId}
 			title={disabled ? disabledTitle : conversation.title}
 			onBlur={() => setWhole(false)}
-			onClick={onChoose}
+			onSelect={onChoose}
 			onFocus={(event) => setWhole(lastInputMovedFocus(event.currentTarget.ownerDocument))}
 		>
 			<span className="mt-0.5 w-3 shrink-0">
@@ -78,7 +93,8 @@ function ConversationItem({
 					{formatRelativeAge(conversation.mtime * 1000)}
 				</span>
 			</span>
-			{!active && (
+			{busy && <DureLoader decorative className="shrink-0 self-center" />}
+			{!active && !busy && !reasonId && (
 				<span className="shrink-0 self-center rounded bg-accent/70 px-1 py-0.5 text-[9px] leading-none text-muted-foreground">
 					{resumeLabel}
 				</span>
@@ -91,52 +107,91 @@ function ConversationItem({
  * submenu in the title menu of a Work conversation. */
 export function AgentConversationItems({
 	activeConversationId,
+	choosing,
 	conversations,
 	disabled,
 	disabledTitle,
 	freshDisabled = disabled,
 	freshLabel = t("common.newConversation"),
+	only,
 	onError,
 	onSwitch,
 	resumeLabel = t("agents.conversation.resume"),
 }: AgentConversationList) {
+	const reasonId = useId();
+	const own = typeof only === "object" ? only : undefined;
+	const freshBusy = choosing?.kind === "fresh";
+	const choose = (event: Event, target: AgentConversationTarget) => {
+		event.preventDefault();
+		if (!choosing) void onSwitch(target).catch(onError);
+	};
+	// The menu stays while a choice is under way, and closes with its end.
+	const closes = useRef<HTMLDivElement>(null);
+	const chosen = useRef(false);
+	useEffect(() => {
+		if (chosen.current && !choosing) closes.current?.click();
+		chosen.current = choosing !== undefined;
+	}, [choosing]);
 	return (
 		<>
-			<DropdownMenuItem
-				disabled={disabled || freshDisabled}
-				title={disabled || freshDisabled ? disabledTitle : undefined}
-				onClick={() => void onSwitch({ kind: "fresh" }).catch(onError)}
-			>
-				<Plus className="size-4" /> {freshLabel}
-			</DropdownMenuItem>
-			<DropdownMenuSeparator />
-			<DropdownMenuLabel className="text-[10px] text-muted-foreground">
-				{t("agents.conversation.recent")} {conversations ? `(${conversations.length})` : "…"}
-			</DropdownMenuLabel>
-			{conversations === null && (
-				<div className="px-2 py-2 text-xs text-muted-foreground">
-					{t("common.loading")}
+			{/* A press on an entry is what closes the whole menu, wherever these
+			 * entries are in it. */}
+			<DropdownMenuItem ref={closes} hidden />
+			{own && (
+				<div id={reasonId} className="px-2 py-1.5 text-xs text-muted-foreground">
+					{own.reason}
 				</div>
 			)}
-			{conversations?.length === 0 && (
-				<div className="px-2 py-2 text-xs text-muted-foreground">
-					{t("agents.conversation.noPrevious")}
-				</div>
+			{only !== "conversations" && (
+				<DropdownMenuItem
+					disabled={!freshBusy && (disabled || freshDisabled || own !== undefined)}
+					aria-busy={freshBusy || undefined}
+					aria-describedby={own && reasonId}
+					title={disabled || freshDisabled ? disabledTitle : undefined}
+					onSelect={(event) => choose(event, { kind: "fresh" })}
+				>
+					{freshBusy ? <DureLoader decorative /> : <Plus className="size-4" />}
+					{freshLabel}
+				</DropdownMenuItem>
 			)}
-			{conversations?.map((conversation) => (
-				<ConversationItem
-					key={conversation.id}
-					active={activeConversationId === conversation.id}
-					conversation={conversation}
-					disabled={disabled}
-					disabledTitle={disabledTitle}
-					onChoose={() =>
-						void onSwitch({ kind: "id", id: conversation.id }).catch(onError)
-					}
-					resumeLabel={resumeLabel}
-				/>
-			))}
-
+			{only === undefined || own ? <DropdownMenuSeparator /> : null}
+			{only !== "fresh" && (
+				<>
+					<DropdownMenuLabel className="text-[10px] text-muted-foreground">
+						{t("agents.conversation.recent")} {conversations ? `(${conversations.length})` : "…"}
+					</DropdownMenuLabel>
+					{conversations === null && (
+						<div className="px-2 py-2 text-xs text-muted-foreground">
+							{t("common.loading")}
+						</div>
+					)}
+					{conversations?.length === 0 && (
+						<div className="px-2 py-2 text-xs text-muted-foreground">
+							{t("agents.conversation.noPrevious")}
+						</div>
+					)}
+					{conversations?.map((conversation) => {
+						const busy =
+							choosing?.kind === "id" && choosing.id === conversation.id;
+						const refused = own !== undefined && own.own !== conversation.id;
+						return (
+							<ConversationItem
+								key={conversation.id}
+								active={activeConversationId === conversation.id}
+								busy={busy}
+								conversation={conversation}
+								disabled={!busy && (disabled || refused)}
+								disabledTitle={disabled ? disabledTitle : (own?.reason ?? "")}
+								reasonId={refused ? reasonId : undefined}
+								onChoose={(event) =>
+									choose(event, { kind: "id", id: conversation.id })
+								}
+								resumeLabel={resumeLabel}
+							/>
+						);
+					})}
+				</>
+			)}
 		</>
 	);
 }
