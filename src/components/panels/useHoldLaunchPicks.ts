@@ -2,7 +2,7 @@ import { useEffect } from "react";
 import {
 	agentLaunchKey,
 	holdAgentLaunchPicks,
-} from "@/lib/agents/agentLaunchActions";
+} from "@/lib/agents/agentLaunchHolds";
 import type { Agent } from "@/types";
 
 /** Holds the picks of every surface that offers the Agent's launch settings

@@ -1,14 +1,13 @@
 import { useCallback } from "react";
 import { useAgentRuntimeLaunchSelectionHydration } from "@/components/panels/useAgentRuntimeLaunchSelectionHydration";
-import { resolveBackendAgentTarget } from "@/lib/agents/agentBackendProfile";
 import { agentSourcePanelId } from "@/lib/agents/agentCredentialPort";
 import {
 	agentLaunchActionIsCurrent,
-	agentLaunchKey,
 	dismissAgentLaunchError,
 	switchAgentLaunchSelection,
 	useAgentLaunchActions,
 } from "@/lib/agents/agentLaunchActions";
+import { agentLaunchKey } from "@/lib/agents/agentLaunchHolds";
 import type {
 	AgentRuntimeLaunchExpectation,
 	AgentRuntimeLaunchSelectionUpdateV1,
@@ -21,6 +20,7 @@ import {
 import { agentRuntimePaneActionOwnerKey } from "@/lib/agents/agentRuntimePaneAction";
 import { agentRuntimePresentationOwnerKey } from "@/lib/agents/agentRuntimePresentationOwner";
 import { recoverStructuredAgentRuntimeProjection } from "@/lib/agents/agentRuntimeTransitionAction";
+import { findTargetAgent } from "@/lib/agents/agentRuntimeTransitionTarget";
 import { applyDeferredCredentialSwitchNow } from "@/lib/sessions/credentials/deferredCredentialSwitchRuntime";
 import { managedConversationId } from "@/lib/sessions/managed/managedConversationIdentity";
 import { useStore } from "@/store";
@@ -53,16 +53,11 @@ export function useAgentLaunchSelectionView(
 	}: AgentLaunchSelectionViewOptions,
 ) {
 	const getAgent = useCallback(() => {
-		const { agents, projects } = useStore.getState();
-		if (backendProfileId === undefined)
-			return agents.find((candidate) => candidate.id === agentId);
-		const target = resolveBackendAgentTarget(
-			agents,
-			projects,
-			agentId,
-			backendProfileId,
-		);
-		return target.kind === "match" ? target.agent : undefined;
+		if (backendProfileId !== undefined)
+			return findTargetAgent({ agentId, backendProfileId });
+		return useStore
+			.getState()
+			.agents.find((candidate) => candidate.id === agentId);
 	}, [agentId, backendProfileId]);
 	const isCurrentSource = useCallback(
 		(

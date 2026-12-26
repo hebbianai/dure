@@ -3,7 +3,7 @@ import { agentTargetBackendProfileId } from "@/lib/agents/agentBackendProfile";
 import {
 	agentLaunchKey,
 	useAgentLaunchHolds,
-} from "@/lib/agents/agentLaunchActions";
+} from "@/lib/agents/agentLaunchHolds";
 import { useChatHandoverInFlight } from "@/lib/agents/chatHandoverRuntime";
 import { agentProviderCatalogSource } from "@/lib/agents/providerModelCatalogSource";
 import { useManagedCredentialSwitchTransition } from "@/lib/sessions/managed/managedCredentialSwitchTransition";

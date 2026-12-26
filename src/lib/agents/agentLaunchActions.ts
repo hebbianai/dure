@@ -2,7 +2,7 @@
 // Agent: its pane, Work's box and the quick message box show the same change
 // under way and the same failure, whichever of them asked for it (#4171).
 import { create } from "zustand";
-import { agentBackendProfileId } from "@/lib/agents/agentBackendProfile";
+import { agentLaunchKey } from "@/lib/agents/agentLaunchHolds";
 import type { AgentRuntimeLaunchPresentation } from "@/lib/agents/agentRuntimeLaunchPresentation";
 import {
 	type AgentRuntimeLaunchExpectation,
@@ -34,10 +34,6 @@ export const useAgentLaunchActions = create<
 	Readonly<Record<string, AgentLaunchAction>>
 >(() => ({}));
 
-/** Two computers can each have an Agent with the same ID. */
-export const agentLaunchKey = (agent: Agent): string =>
-	JSON.stringify([agentBackendProfileId(agent), agent.id]);
-
 let lastRequest = 0;
 
 const actionOf = (key: string): AgentLaunchAction | undefined =>
@@ -49,26 +45,6 @@ function setAction(key: string, action: AgentLaunchAction | undefined) {
 		action ? { ...others, [key]: action } : others,
 		true,
 	);
-}
-
-/** The Agents whose pane replaces their runtime in a way only that pane knows
- * of, such as a move to another project: no surface takes a pick meanwhile. */
-export const useAgentLaunchHolds = create<Readonly<Record<string, number>>>(
-	() => ({}),
-);
-
-/** Holds every pick for the Agent, until the returned stop. */
-export function holdAgentLaunchPicks(key: string): () => void {
-	const add = (count: number) => {
-		const { [key]: held = 0, ...others } = useAgentLaunchHolds.getState();
-		const next = held + count;
-		useAgentLaunchHolds.setState(
-			next > 0 ? { ...others, [key]: next } : others,
-			true,
-		);
-	};
-	add(1);
-	return () => add(-1);
 }
 
 /** Whether `action` still speaks of the settings the Agent runs. */

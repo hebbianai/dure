@@ -8,7 +8,6 @@ import {
 	type AgentRuntimeCredentialAction,
 	resolveAgentRuntimeCredentialPreparation,
 } from "@/lib/agents/agentRuntimeCredentialSwitch";
-import { resolveBackendAgentTarget } from "@/lib/agents/agentBackendProfile";
 import type { AgentRuntimeLaunchPresentation } from "@/lib/agents/agentRuntimeLaunchPresentation";
 import type { Provider } from "@/types";
 import {
@@ -45,6 +44,7 @@ import { projectAgentRuntimeTransition } from "@/lib/agents/agentRuntimeStorePro
 import { createStructuredAgentRuntimeProjectionRecovery } from "@/lib/agents/agentRuntimeStructuredProjectionRecovery";
 import {
 	currentCredentialActionContext,
+	findTargetAgent,
 	getAgentRuntimeRouteKey,
 	resolveTargetAgent,
 	validateAgentRuntimeProjection,
@@ -634,7 +634,7 @@ export const recoverStructuredAgentRuntimeProjection =
 				expectedGeneration,
 			),
 		isCurrentSource: (source) => {
-			const profile = getSourceAgent(source)?.interactionProfile;
+			const profile = findTargetAgent(source)?.interactionProfile;
 			return (
 				profile?.kind === "structured_protocol" &&
 				profile.backendProfileId === source.backendProfileId &&
@@ -646,26 +646,10 @@ export const recoverStructuredAgentRuntimeProjection =
 		},
 		observeRepair: observeAgentRuntimeRepair,
 		currentOwnerKey: (source) => {
-			const agent = getSourceAgent(source);
+			const agent = findTargetAgent(source);
 			return agent ? agentRuntimePresentationOwnerKey(agent) : undefined;
 		},
 	});
-
-/** The Agent a recovery reads for: two computers can each have one with the
- * same ID (#4171). */
-function getSourceAgent(source: {
-	readonly agentId: string;
-	readonly backendProfileId: string;
-}) {
-	const { agents, projects } = useStore.getState();
-	const target = resolveBackendAgentTarget(
-		agents,
-		projects,
-		source.agentId,
-		source.backendProfileId,
-	);
-	return target.kind === "match" ? target.agent : undefined;
-}
 
 function getAgentById(agentId: string) {
 	return useStore

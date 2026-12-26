@@ -32,6 +32,25 @@ export function resolveTargetAgent(agentId: string, backendProfileId?: string) {
 	return resolved.agent;
 }
 
+/** The one Agent a reader asks for, when there is one: two computers can each
+ * have an Agent with the same ID (#4171). */
+export function findTargetAgent({
+	agentId,
+	backendProfileId,
+}: {
+	readonly agentId: string;
+	readonly backendProfileId: string;
+}): Agent | undefined {
+	const { agents, projects } = useStore.getState();
+	const target = resolveBackendAgentTarget(
+		agents,
+		projects,
+		agentId,
+		backendProfileId,
+	);
+	return target.kind === "match" ? target.agent : undefined;
+}
+
 /** Whether this computer's deferred queue may hold a change for `agent`. The
  * queue is keyed by agent ID and belongs to a local terminal, so it takes
  * neither another computer's agent nor an ID two computers' agents share. */
