@@ -90,6 +90,13 @@ const TYPED_INPUT_ORIGIN: DureBackendInputOriginV1 = "person";
  * leave the input under its IDs, or send its text as a new message. */
 type AgentChatRetry = "same_ids" | "new_message";
 
+/** What a look-up found the conversation keeps of a retained send. */
+interface AgentChatKept {
+	/** A turn that ended without its provider's confirmation: failed, or
+	 * left uncertain. */
+	ended?: boolean;
+}
+
 function deliveryUnconfirmed(details?: Record<string, unknown>) {
 	return new DureBackendRequestError(
 		"agent_conversation_turn_unconfirmed",
@@ -604,17 +611,15 @@ export class AgentChatSubmissionController {
 			actionError: undefined,
 		});
 		try {
-			const { took, ended } = await this.inspectSubmission(
-				turn,
-				routeAuthority,
-			);
-			const cloud = this.snapshot.page?.place?.kind === "cloud";
-			if (!took)
+			const found: AgentChatKept = {};
+			if (!(await this.confirmSubmission(turn, routeAuthority, found))) {
+				const cloud = this.snapshot.page?.place?.kind === "cloud";
 				await this.deliver(
 					turn,
 					{},
-					ended && !cloud ? "new_message" : "same_ids",
+					found.ended && !cloud ? "new_message" : "same_ids",
 				);
+			}
 		} catch (error) {
 			this.update({ actionError: cloudInputRefusal(error, this.snapshot.page) ?? agentChatErrorMessage(error) });
 			this.reconnectAfterActionFailure(error);
@@ -725,23 +730,13 @@ export class AgentChatSubmissionController {
 	}
 
 	/** Whether the conversation took `input`, which is then no longer
-	 * retained. */
+	 * retained. `found` is told what it keeps of one it did not take. */
 	async confirmSubmission(
 		input: AgentChatSubmission,
 		authority: DureBackendRouteAuthorityV1,
+		found?: AgentChatKept,
 	): Promise<boolean> {
-		return (await this.inspectSubmission(input, authority)).took;
-	}
-
-	/** `took`: the conversation took `input`, which is then no longer
-	 * retained. `ended`: it keeps the input as a turn that ended without its
-	 * provider's confirmation, failed or left uncertain. */
-	private async inspectSubmission(
-		input: AgentChatSubmission,
-		authority: DureBackendRouteAuthorityV1,
-	): Promise<{ took: boolean; ended: boolean }> {
-		if (!submissionBelongsToRoute(input, authority))
-			return { took: false, ended: false };
+		if (!submissionBelongsToRoute(input, authority)) return false;
 		const { interactionSessionId, clientMessageId, turnId, runtime } =
 			input.request;
 		const inspect = (clientMessageId: string) =>
@@ -771,10 +766,11 @@ export class AgentChatSubmissionController {
 			(observation.kind !== "turn" || observation.state === "accepted") &&
 			(input.kind !== "edit" || observation.state === "dispatched");
 		const kept = await inspect(clientMessageId);
-		const ended =
-			kept?.kind === "turn" &&
-			(kept.state === "failed" || kept.state === "uncertain");
 		if (!took(kept, clientMessageId)) {
+			if (found)
+				found.ended =
+					kept?.kind === "turn" &&
+					(kept.state === "failed" || kept.state === "uncertain");
 			// Input a turn failed to take, such as a refused steer, can wait in
 			// the queue under a second ID.
 			if (
@@ -782,13 +778,12 @@ export class AgentChatSubmissionController {
 				kept?.kind !== "turn" ||
 				kept.state !== "failed"
 			)
-				return { took: false, ended };
+				return false;
 			const queuedId = requeuedInputId(clientMessageId);
-			if (!took(await inspect(queuedId), queuedId))
-				return { took: false, ended };
+			if (!took(await inspect(queuedId), queuedId)) return false;
 		}
 		await this.release(input);
-		return { took: true, ended: false };
+		return true;
 	}
 
 	/** Asks the backend to take the turn; anything short of that throws. A
