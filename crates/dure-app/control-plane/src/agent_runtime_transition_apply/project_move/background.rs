@@ -264,13 +264,19 @@ fn background(listed: &[Listed]) -> impl Iterator<Item = &Listed> {
 /// the clock moves a start as well. One this user may not look at shows
 /// nothing.
 fn is_gone(pid: u32, started: Option<u64>) -> bool {
-    hebbian_process_sampler::process_has_ended(pid)
-        || hebbian_process_sampler::process_start_time(pid)
-            .and_then(hebbian_process_sampler::process_start_unix_ms)
-            .zip(started)
-            .is_some_and(|(now, at)| now > at.saturating_add(START_PRECISION_MS))
-            && hebbian_process_sampler::process_argv(pid)
-                .is_some_and(|arguments| !arguments.is_empty() && !is_claude(&arguments))
+    if hebbian_process_sampler::process_has_ended(pid) {
+        return true;
+    }
+    let started_later = hebbian_process_sampler::process_start_time(pid)
+        .and_then(hebbian_process_sampler::process_start_unix_ms)
+        .zip(started)
+        .is_some_and(|(now, at)| now > at.saturating_add(START_PRECISION_MS));
+    started_later
+        && match shown(pid) {
+            Ok(Some((_, arguments))) => !arguments.is_empty() && !is_claude(&arguments),
+            Ok(None) => true,
+            Err(_) => false,
+        }
 }
 
 /// What the check takes from Claude's record of its background workers.
@@ -514,15 +520,8 @@ fn running(conversation: &str) -> Result<Vec<Running>, Refusal> {
         .map_err(|_| unreadable(MoveProbe::ProcessTable))?;
     let mut running = Vec::new();
     for pid in named.into_values().flatten() {
-        let read = || {
-            (
-                hebbian_process_sampler::process_start_time(pid),
-                hebbian_process_sampler::process_argv(pid),
-            )
-        };
         // One that ended since runs nothing any more.
-        let Some((started, arguments)) = until_shown(READ_PAUSE, read, || is_gone(pid, None))?
-        else {
+        let Some((started, arguments)) = shown(pid)? else {
             continue;
         };
         // Something else can name it too: a tool Claude started, or an editor.
@@ -545,6 +544,18 @@ fn unreadable(step: MoveProbe) -> Refusal {
 /// tools Claude starts carry the conversation's ID in their environment, and a
 /// process that is ending or starting a program shows no arguments for a
 /// moment, so one that shows none is read again before it refuses the move.
+fn shown(pid: u32) -> Result<Option<(u64, Vec<String>)>, Refusal> {
+    let read = || {
+        (
+            hebbian_process_sampler::process_start_time(pid),
+            hebbian_process_sampler::process_argv(pid),
+        )
+    };
+    until_shown(READ_PAUSE, read, || {
+        hebbian_process_sampler::process_has_ended(pid)
+    })
+}
+
 fn until_shown(
     pause: Duration,
     mut read: impl FnMut() -> (Option<u64>, Option<Vec<String>>),
