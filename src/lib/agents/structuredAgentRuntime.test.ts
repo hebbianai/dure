@@ -44,6 +44,7 @@ describe("structuredAgentHmuxState", () => {
 				activity({
 					attention: "approval_required",
 					attentionId: "permission-1",
+					attentionSinceUnixMs: 1_700_000_000_000,
 					turnCompletedSequence: "12",
 				}),
 			),
@@ -53,6 +54,7 @@ describe("structuredAgentHmuxState", () => {
 			activity: "waiting",
 			attention: "approval_required",
 			attentionId: "permission-1",
+			attentionSinceUnixMs: 1_700_000_000_000,
 			source: "provider_event",
 			turnCompletedCount: "12",
 		});

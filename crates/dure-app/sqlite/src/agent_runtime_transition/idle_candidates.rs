@@ -1,4 +1,4 @@
-use dure_app::{AgentIdV1, DomainStoreErrorV1};
+use dure_app::{AgentIdV1, AgentRestOutcomeV1, DomainStoreErrorV1};
 use sqlx::{AssertSqlSafe, Row};
 
 use crate::SqliteDomainStore;
@@ -35,6 +35,33 @@ impl SqliteDomainStore {
         Ok((records, partial))
     }
 
+    /// What came of each rest that began, or that a wake ended, since
+    /// `since_ms`, among the latest 4096 runtime changes, with when it began.
+    pub async fn agent_rest_outcomes(
+        &self,
+        since_ms: i64,
+    ) -> Result<Vec<(AgentRestOutcomeV1, i64)>, DomainStoreErrorV1> {
+        let rows = sqlx::query(
+            "SELECT operation_id, idempotency_key, agent_id, state, journal_revision, \
+             record_json, created_at_ms, updated_at_ms FROM ( \
+             SELECT * FROM agent_runtime_transitions ORDER BY rowid DESC LIMIT 4096) \
+             WHERE updated_at_ms >= ?1 AND state NOT IN ('admitted', 'source_retained')",
+        )
+        .bind(since_ms)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|error| map_sqlx("read_agent_rest_outcomes", error))?;
+        rows.into_iter()
+            .map(|row| {
+                super::transition_from_row(row).map(|record| {
+                    let began_at_ms = record.created_at_ms;
+                    record.rest_outcome().map(|outcome| (outcome, began_at_ms))
+                })
+            })
+            .filter_map(Result::transpose)
+            .collect()
+    }
+
     /// The Agents whose runtime stopped for a change that nothing has carried
     /// on, in Agent order. Whether one rests is its projection's to say.
     pub async fn deferred_agent_runtime_agents(
@@ -52,19 +79,19 @@ impl SqliteDomainStore {
             .collect()
     }
 
-    /// Candidate enumeration only: the native terminal Agents that are not
-    /// stopped, as `agent_native_terminal_agents` lists them. Neither selection
-    /// nor absence from a page proves runtime liveness, inactivity, or
-    /// permission to stop a session.
-    pub async fn agent_runtime_native_candidates(
+    /// Candidate enumeration only: the Agents, in a terminal or as a Chat, that
+    /// are neither stopped nor resting. Neither selection nor absence from a
+    /// page proves runtime liveness, inactivity, or permission to stop a session.
+    pub async fn agent_runtime_idle_candidates(
         &self,
         after: Option<&AgentIdV1>,
     ) -> Result<Vec<AgentIdV1>, DomainStoreErrorV1> {
         let rows = sqlx::query(AssertSqlSafe(format!(
             "SELECT agent_id FROM agent_runtime_selections AS selections \
-             WHERE interaction_profile = 'native_cli' AND (?1 IS NULL OR agent_id > ?1) \
+             WHERE (?1 IS NULL OR agent_id > ?1) \
              AND NOT EXISTS (SELECT 1 FROM agent_runtime_closes AS closes \
-             WHERE {EFFECTIVE_CLOSE}) ORDER BY agent_id LIMIT 64"
+             WHERE {EFFECTIVE_CLOSE}) \
+             AND agent_id NOT IN ({DEFERRED_AGENTS}) ORDER BY agent_id LIMIT 64"
         )))
         .bind(after.map(AgentIdV1::as_str))
         .fetch_all(&self.pool)

@@ -3,7 +3,35 @@ import {
 	presentActionError,
 	presentBackendRefusal,
 } from "@/lib/agents/chat/actionErrorPresentation";
+import { cloudInputRefusal } from "@/lib/agents/chat/agentChatConnectionError";
 import { t } from "@/lib/i18n";
+import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
+import { chatComposerSessionFixture } from "@/test/chatComposerSessionFixture";
+
+it("leaves other clouds' refusals and a local Codex limit to their provider", () => {
+	const refused = (providerCode: string) => new DureBackendRequestError(
+		"agent_conversation_provider_failed",
+		"Provider's own words",
+		{ kind: "operation", disposition: "terminal" },
+		{ providerCode },
+	);
+	const remote = chatComposerSessionFixture("antigravity").page!;
+	remote.place = { kind: "cloud" };
+	expect(cloudInputRefusal(refused("cloud_owner_required"), remote)).toBeUndefined();
+	expect(cloudInputRefusal(refused("usage_limit"), chatComposerSessionFixture("codex").page)).toBeUndefined();
+});
+
+it("keeps an unconfirmed cloud send under its original ID for Retry", () => {
+	const retry = new DureBackendRequestError(
+		"agent_conversation_provider_failed",
+		"Retry the same input",
+		{ kind: "operation", disposition: "retry_same" },
+		{ providerCode: "cloud_turn_failed", clientMessageId: "prompt" },
+	);
+	const page = chatComposerSessionFixture("codex").page!;
+	page.place = { kind: "cloud" };
+	expect(cloudInputRefusal(retry, page)).toBeUndefined();
+});
 
 describe("presentActionError", () => {
 	it("humanizes catalogued backend tokens and keeps the raw detail", () => {
