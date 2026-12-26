@@ -1270,6 +1270,18 @@ async fn a_start_of_an_ended_session_rejects_other_options_and_a_missing_answer(
         ask("empty-id", json!({ "id": "" })),
         ask("unknown", json!({ "id": null, "force": true })),
     ];
+    let authority = state
+        .store
+        .agent_checkpoint_binding_authority(&AgentIdV1::new("coordinator-1").unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    let mut observed_idle = ask("expectedIdle", json!({ "id": null }));
+    observed_idle.body["expectedIdle"] = json!({
+        "sourceAuthority": AgentRuntimeBindingAuthorityV1::NativeCli { authority },
+        "runtimeRevision": 1, "observedThroughOutputSeq": 1,
+    });
+    invalid.push(observed_idle);
     for option in ["scheduledWorkHolds", "stopBackgroundWork"] {
         let mut request = ask(option, json!({ "id": null }));
         request.body[option] = json!(true);
