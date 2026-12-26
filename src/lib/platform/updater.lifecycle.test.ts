@@ -249,7 +249,7 @@ describe("user-owned update stages", () => {
 		const update = resource();
 		update.download.mockImplementationOnce(async (event) => {
 			event?.({ event: "Finished" });
-			throw new Error("invalid signature");
+			throw new Error("invalid signature.");
 		});
 		await checkForAppUpdates();
 		await performUpdateNoticeAction(APP_UPDATE_SOURCE_REF);

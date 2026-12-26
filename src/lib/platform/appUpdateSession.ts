@@ -218,7 +218,10 @@ export class AppUpdateSession {
 			throw new DeferredTextError({
 				key: failure,
 				vars: {
-					error: restartErrors[reason] ? { key: restartErrors[reason] } : reason,
+					// The copy goes on after the cause, with its own full stop.
+					error: restartErrors[reason]
+						? { key: restartErrors[reason] }
+						: reason.replace(/[.。]\s*$/, ""),
 				},
 			});
 		} finally {
