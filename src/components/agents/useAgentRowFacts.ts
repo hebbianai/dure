@@ -127,7 +127,7 @@ export function useAgentAccountName(
 
 /** The server `agent` runs on, by its SSH Host's name, as in Spaces, or by its
  * backend profile's. */
-function serverName(
+export function agentServerName(
 	state: ReturnType<typeof useStore.getState>,
 	agent: Agent,
 ): string {
@@ -145,7 +145,7 @@ function serverName(
 export function useAgentServerName(agentId: string): string | undefined {
 	return useStore((state) => {
 		const agent = agentIndexOf(state.agents).get(agentId);
-		return agent && serverName(state, agent);
+		return agent && agentServerName(state, agent);
 	});
 }
 
@@ -158,7 +158,7 @@ export function useAgentServerNames(
 			const index = agentIndexOf(state.agents);
 			return agentIds.map((id) => {
 				const agent = index.get(id);
-				return agent && serverName(state, agent);
+				return agent && agentServerName(state, agent);
 			});
 		}),
 	);
@@ -178,7 +178,7 @@ function serverOf(
 	const backend = agentManagerBackendProfileId(agent);
 	const profileId = backend === "local" ? undefined : backend;
 	return hostId || profileId
-		? { profileId, location: serverName(state, agent) }
+		? { profileId, location: agentServerName(state, agent) }
 		: undefined;
 }
 

@@ -6,6 +6,7 @@ import {
 import type { BackgroundThrottlingPolicy } from "@tauri-apps/api/window";
 import { type DockviewApi, DockviewReact } from "dockview-react";
 import { createRoot } from "react-dom/client";
+import type { AgentConversationTarget } from "@/components/agents/AgentConversationControls";
 import type { AgentPanelDockProps } from "@/components/panels/agentPanelContract";
 import { StructuredAgentPanel } from "@/components/panels/StructuredAgentPanel";
 import { WorkspaceRuntimeProvider } from "@/components/workspace/WorkspaceRuntimeContext";
@@ -346,7 +347,7 @@ const launchSelection = qaLaunchSelection("chat-large-window-qa", {
 });
 const historyActionLease = {
 	busy: false,
-	async run(action: () => Promise<void>) {
+	async run(_target: AgentConversationTarget, action: () => Promise<void>) {
 		await action();
 		return true;
 	},

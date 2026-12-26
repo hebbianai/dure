@@ -17,6 +17,26 @@ beforeEach(() => {
 });
 
 describe("a server's workspace", () => {
+	it("waits out a shared status that predates the first open and reads again", async () => {
+		let finish!: (value: unknown) => void;
+		mocks.invoke.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+		says({ ...OPEN, features: KEEPS });
+		const before = backendWorkspace("build");
+		const after = backendWorkspace("build", "afterOpen");
+		expect(mocks.invoke).toHaveBeenCalledOnce();
+		finish({ schemaVersion: 1, personal: { on: false, features: KEEPS } });
+		expect(await before).toEqual({ says: "empty" });
+		expect(await after).toMatchObject({ says: "open" });
+		expect(mocks.invoke).toHaveBeenCalledTimes(2);
+	});
+
+	it("shares an in-flight status per backend even when refused", async () => {
+		mocks.invoke.mockRejectedValue({ code: "team_hosting_failed", because: "server_storage" });
+		const statuses = await Promise.all([backendWorkspace("build"), backendWorkspace("build")]);
+		expect(mocks.invoke).toHaveBeenCalledOnce();
+		expect(statuses).toEqual([{ says: "unreachable" }, { says: "unreachable" }]);
+	});
+
 	it("keeps the actual destination on a failed take-back", async () => {
 		mocks.invoke.mockRejectedValueOnce({ code: "team_unreachable" });
 		const result = await createSecretActions(secretCalls, "sendFirst").takeBack(conversationKey("o", "c"), 1);
