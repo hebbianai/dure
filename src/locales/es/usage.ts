@@ -21,6 +21,8 @@ export const usage: Record<string, string> = {
 	"usage.cleanup.busy": "Hay otra operación del agente en curso.",
 	"usage.cleanup.keptAwake": "Se mantiene activo. Para dejar que repose, elige «Permitir reposo» en su menú.",
 	"usage.cleanup.notStable": "No hay un runtime estable para esta observación.",
+	"usage.cleanup.waitsForChild": "Un agente que inició aún puede enviarle su resultado.",
+	"usage.cleanup.recordsUnreadable": "No se pueden leer sus activaciones programadas.",
 	"usage.cleanup.noConversation": "No se ha confirmado la conversación necesaria para reanudar.",
 	"usage.cleanup.unavailable": "No hay evidencia disponible del runtime.",
 	"usage.cleanup.otherReason": "El backend indicó un motivo desconocido para esta versión. Consulta el código de diagnóstico.",
