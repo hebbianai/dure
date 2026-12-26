@@ -130,6 +130,7 @@ export const workspace: Record<string, string> = {
 	"workspace.popout.returnAction": "Retornar",
 	"workspace.popout.returnToOrigin": "Voltar à posição original",
 	"workspace.paneMove.failed": "Não foi possível mover o painel, por isso ele continua onde está. Tente novamente.",
+	"workspace.paneMove.failedMany": "Não foi possível mover os painéis, por isso eles continuam onde estão. Tente novamente.",
 	"workspace.paneDrop.splitUp": "Dividir acima",
 	"workspace.health.notResponding": "Sem resposta",
 	"workspace.paneRename.description": "Isso se aplica somente a este painel. A sessão, a pasta de trabalho e o nome do agente não mudam.",

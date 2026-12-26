@@ -1286,6 +1286,36 @@ mod native {
         }]
     }
 
+    /// An Agent at its first sign-in has no conversation to move, so nothing
+    /// promises a move beside the person's wait (#4102).
+    #[tokio::test]
+    async fn a_native_agent_without_a_conversation_is_promised_no_move() {
+        let root = TempDir::new().unwrap();
+        let store = native_store(
+            &root.path().join("switches.sqlite"),
+            AgentInteractionProfileV1::NativeCli,
+            policy(),
+        )
+        .await;
+        for (generation, conversation) in [(2, None), (3, Some("conversation-1"))] {
+            store
+                .upsert_agent_checkpoint_binding_authority(&AgentCheckpointBindingAuthorityV1 {
+                    binding: SessionBindingRecordV1 {
+                        binding_generation: generation,
+                        provider_conversation_id: conversation.map(str::to_owned),
+                        ..authority().binding
+                    },
+                    terminal_epoch: format!("terminal-epoch-{generation}"),
+                    updated_at_ms: 100 + generation,
+                    ..authority()
+                })
+                .await
+                .unwrap();
+            let promised = store.agent_signed_out_switches(300).await.unwrap();
+            assert_eq!(promised.len(), usize::from(conversation.is_some()));
+        }
+    }
+
     /// The sign-out list promises a move before any attempt exists, names the
     /// episode the owner's attempt takes while it moves the Agent, and the
     /// episode an attempt stopped on, in the terminal it happened in.

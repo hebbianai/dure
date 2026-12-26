@@ -734,6 +734,7 @@ fn follows_branch(provider: &str) -> bool {
 
 #[derive(Clone, Copy)]
 struct Limits {
+    initial_prompt_at: Option<u64>,
     source: u64,
     output: usize,
     entries: usize,
@@ -743,6 +744,7 @@ struct Limits {
 
 impl Limits {
     const DEFAULT: Self = Self {
+        initial_prompt_at: None,
         source: MAX_TRANSCRIPT_SOURCE_BYTES,
         output: MAX_TRANSCRIPT_OUTPUT_BYTES,
         entries: MAX_TRANSCRIPT_ENTRIES,
@@ -838,6 +840,7 @@ fn read_window(
     parse: TurnParser,
     tool_events: Option<ToolEventParser>,
     Limits {
+        initial_prompt_at,
         source: source_limit,
         output: output_limit,
         entries: entry_limit,
@@ -894,7 +897,8 @@ fn read_window(
         .transpose()?;
     let mut lossless = !branch.as_ref().is_some_and(|branch| branch.broken);
     let mut final_response = None;
-    let mut final_turn = final_turn::Collector::new(records_start == 0 && lossless);
+    let mut final_turn =
+        final_turn::Collector::new(records_start == 0 && lossless, initial_prompt_at);
     let mut records = VecDeque::<WindowRecord>::new();
     let mut compactions = CompactionReader::default();
     let (mut output_bytes, mut entry_count) = (0usize, 0usize);
@@ -904,6 +908,9 @@ fn read_window(
     let mut trimmed = false;
     let mut cut = records_start;
     for raw in bytes.split_inclusive(|byte| *byte == b'\n') {
+        if initial_prompt_at.is_some() && final_turn.has_initial_answer() {
+            break;
+        }
         let record_offset = offset;
         offset += raw.len() as u64;
         let terminated = raw.last() == Some(&b'\n');
