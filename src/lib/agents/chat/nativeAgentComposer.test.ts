@@ -67,7 +67,7 @@ describe("native conversation composer", () => {
 		});
 		expect(state).toEqual({ kind: "disabled", reason: "startHeld" });
 		expect(nativeAgentChatComposerReason(state)?.text).toBe(
-			t("agents.row.terminalWait.startUnnamed"),
+			t("agents.row.terminalWait.start"),
 		);
 	});
 

@@ -106,7 +106,7 @@ const TERMINAL_WAIT_TEXT: Readonly<
 	},
 	start: {
 		named: "agents.row.terminalWait.start",
-		unnamed: "agents.row.terminalWait.startUnnamed",
+		unnamed: "agents.row.terminalWait.start",
 	},
 };
 

@@ -229,7 +229,7 @@ const COMPOSER_REASON: Record<
 	unreported: { copy: "agents.nativeChat.reason.unreported" },
 	attention: { copy: "agents.nativeChat.reason.attention" },
 	codeMode: { copy: "agents.row.terminalWait.codeMode" },
-	startHeld: { copy: "agents.row.terminalWait.startUnnamed" },
+	startHeld: { copy: "agents.row.terminalWait.start" },
 	request: { copy: "agents.nativeChat.reason.request" },
 	unavailable: { copy: "agents.nativeChat.reason.unavailable" },
 };
