@@ -78,7 +78,7 @@ pub fn conversation_entry(
                 text: entry.text,
                 truncated: false,
                 automatic: trigger == Some(CompactionTrigger::Auto),
-                at_ms: recorded_at.as_deref().and_then(unix_ms),
+                at_ms: recorded_at.as_deref().and_then(crate::unix_ms),
             }),
             None,
         ),
@@ -157,14 +157,6 @@ fn tool_state(state: ProviderToolState) -> AgentChatToolState {
         ProviderToolState::Failed => AgentChatToolState::Failed,
         ProviderToolState::Canceled => AgentChatToolState::Canceled,
     }
-}
-
-/// `recorded_at`, an RFC 3339 time as the provider wrote it, in Unix
-/// milliseconds; `None` when it doesn't read or is before 1970.
-fn unix_ms(recorded_at: &str) -> Option<u64> {
-    chrono::DateTime::parse_from_rfc3339(recorded_at)
-        .ok()
-        .and_then(|at| u64::try_from(at.timestamp_millis()).ok())
 }
 
 /// The attached pictures whose path lies inside `root`.

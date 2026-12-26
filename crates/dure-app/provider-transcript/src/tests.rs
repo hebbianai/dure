@@ -185,7 +185,12 @@ fn claude_session_settings_follow_the_latest_main_thread_turn() {
     fs::write(project.join(format!("{id}.jsonl")), content).unwrap();
     let empty = root.path().join("sessions");
     assert_eq!(
-        read_session_settings_roots(&roots(&root.path().join("projects"), &empty), "claude", id),
+        read_session_settings_roots(
+            &roots(&root.path().join("projects"), &empty),
+            "claude",
+            id,
+            None
+        ),
         Ok(ProviderSessionSettings {
             model: Some("claude-sonnet-5-5".into()),
             effort: Some("low".into()),
@@ -204,14 +209,20 @@ fn claude_session_settings_follow_the_latest_main_thread_turn() {
     )
     .unwrap();
     assert_eq!(
-        read_session_settings_roots(&roots(&root.path().join("projects"), &empty), "claude", id),
+        read_session_settings_roots(
+            &roots(&root.path().join("projects"), &empty),
+            "claude",
+            id,
+            None
+        ),
         Ok(ProviderSessionSettings::default())
     );
     assert!(
         read_session_settings_roots(
             &roots(&root.path().join("projects"), &empty),
             "claude",
-            "missing"
+            "missing",
+            None
         )
         .is_err()
     );
@@ -233,7 +244,12 @@ fn a_model_command_since_the_latest_turn_leaves_the_model_unknown() {
             .map(|line| format!("{line}\n"))
             .collect::<String>();
         fs::write(project.join(format!("{id}.jsonl")), content).unwrap();
-        read_session_model_roots(&roots(&root.path().join("projects"), &empty), "claude", id)
+        read_session_model_roots(
+            &roots(&root.path().join("projects"), &empty),
+            "claude",
+            id,
+            None,
+        )
     };
     let turn = |model: &str| {
         serde_json::json!({"type":"assistant","requestedModel":model,
@@ -261,8 +277,13 @@ fn a_model_command_since_the_latest_turn_leaves_the_model_unknown() {
     );
     // A successor still launches with the turn's settings: it has no others.
     assert_eq!(
-        read_session_settings_roots(&roots(&root.path().join("projects"), &empty), "claude", id)
-            .map(|settings| settings.model),
+        read_session_settings_roots(
+            &roots(&root.path().join("projects"), &empty),
+            "claude",
+            id,
+            None
+        )
+        .map(|settings| settings.model),
         Ok(Some("claude-fable-5-2".into()))
     );
     let with_args = user(
@@ -312,7 +333,8 @@ fn a_model_command_since_the_latest_turn_leaves_the_model_unknown() {
         read_session_model_roots(
             &roots(&root.path().join("projects"), &empty),
             "claude",
-            "missing"
+            "missing",
+            None
         )
         .is_err()
     );
@@ -338,7 +360,12 @@ fn claudes_limit_message_names_the_model_whose_window_the_turn_used_up() {
     };
     let model = |lines: &[serde_json::Value]| {
         write(lines);
-        read_session_model_roots(&roots(&root.path().join("projects"), &empty), "claude", id)
+        read_session_model_roots(
+            &roots(&root.path().join("projects"), &empty),
+            "claude",
+            id,
+            None,
+        )
     };
     let turn = |model: &str| {
         serde_json::json!({"type":"assistant","requestedModel":model,
@@ -411,9 +438,116 @@ fn claudes_limit_message_names_the_model_whose_window_the_turn_used_up() {
     // A successor launches with the turn's settings: the message has none.
     write(&[turn("claude-fable-5-2"), limit("Fable")]);
     assert_eq!(
-        read_session_settings_roots(&roots(&root.path().join("projects"), &empty), "claude", id)
-            .map(|settings| settings.model),
+        read_session_settings_roots(
+            &roots(&root.path().join("projects"), &empty),
+            "claude",
+            id,
+            None
+        )
+        .map(|settings| settings.model),
         Ok(Some("claude-fable-5-2".into()))
+    );
+}
+
+/// Records written before Dure relaunched the conversation with a selection
+/// of its own are of what ran before, so neither reader counts them; what
+/// it wrote since counts as before (#2662).
+#[test]
+fn records_from_before_a_relaunch_say_nothing_of_the_model() {
+    let root = tempfile::tempdir().unwrap();
+    let id = "019f0000-0000-7000-8000-000000000291";
+    let project = root.path().join("projects/project");
+    fs::create_dir_all(&project).unwrap();
+    let empty = root.path().join("sessions");
+    let transcripts = roots(&root.path().join("projects"), &empty);
+    let at = |second: u32| format!("2026-12-26T07:00:{second:02}.000Z");
+    let turn = |second: u32, model: &str| {
+        serde_json::json!({"type":"assistant","timestamp":at(second),"requestedModel":model,
+            "message":{"model":model,"content":"ok"}})
+    };
+    let limit = |second: u32, name: &str| {
+        serde_json::json!({"type":"assistant","timestamp":at(second),"isApiErrorMessage":true,
+            "error":"rate_limit","isSidechain":false,"message":{"model":"<synthetic>",
+                "role":"assistant","content":[{"type":"text","text":
+                    format!("You've hit your {name} limit · resets Dec 28 at 4pm (Asia/Seoul)")}]}})
+    };
+    let model_command = |second: u32| {
+        serde_json::json!({"type":"user","timestamp":at(second),"message":{"content":
+            "<command-name>/model</command-name>\n<command-message>model</command-message>\n<command-args></command-args>"}})
+    };
+    let read = |lines: &[serde_json::Value], since: u32| {
+        let content = lines
+            .iter()
+            .map(|line| format!("{line}\n"))
+            .collect::<String>();
+        fs::write(project.join(format!("{id}.jsonl")), content).unwrap();
+        let since = Some(
+            u64::try_from(
+                chrono::DateTime::parse_from_rfc3339(&at(since))
+                    .unwrap()
+                    .timestamp_millis(),
+            )
+            .unwrap(),
+        );
+        (
+            read_session_model_roots(&transcripts, "claude", id, since),
+            read_session_settings_roots(&transcripts, "claude", id, since)
+                .map(|settings| settings.model),
+        )
+    };
+    // Everything before the relaunch at 0:10 is of the earlier selection.
+    for before in [
+        vec![turn(1, "claude-fable-5-2")],
+        vec![turn(1, "claude-fable-5-2"), limit(2, "Fable")],
+        vec![turn(1, "claude-fable-5-2"), model_command(2)],
+    ] {
+        assert_eq!(
+            read(&before, 10),
+            (Ok(SessionModel::Unrecorded), Ok(None)),
+            "{before:?}"
+        );
+    }
+    // One that names no time counts by where it is.
+    let mut untimed = turn(0, "claude-opus-5-6");
+    untimed.as_object_mut().unwrap().remove("timestamp");
+    assert_eq!(
+        read(&[turn(1, "claude-fable-5-2"), untimed], 10).0,
+        Ok(SessionModel::Recorded("claude-opus-5-6".into()))
+    );
+    // A record as late as the relaunch, or later, is of the new session.
+    assert_eq!(
+        read(
+            &[turn(1, "claude-fable-5-2"), turn(10, "claude-opus-5-6")],
+            10
+        ),
+        (
+            Ok(SessionModel::Recorded("claude-opus-5-6".into())),
+            Ok(Some("claude-opus-5-6".into()))
+        )
+    );
+    assert_eq!(
+        read(
+            &[
+                turn(1, "claude-opus-5-6"),
+                turn(11, "claude-fable-5-2"),
+                limit(12, "Fable")
+            ],
+            10
+        )
+        .0,
+        Ok(SessionModel::LimitHit("Fable".into()))
+    );
+    assert_eq!(
+        read(
+            &[
+                turn(1, "claude-fable-5-2"),
+                turn(11, "claude-opus-5-6"),
+                model_command(12)
+            ],
+            10
+        )
+        .0,
+        Ok(SessionModel::ChangedSince)
     );
 }
 
@@ -443,7 +577,8 @@ fn codex_session_settings_follow_the_latest_default_mode_turn() {
         read_session_settings_roots(
             &roots(&root.path().join("projects"), &root.path().join("sessions")),
             "codex",
-            id
+            id,
+            None
         ),
         Ok(ProviderSessionSettings {
             model: Some("gpt-6-astra".into()),

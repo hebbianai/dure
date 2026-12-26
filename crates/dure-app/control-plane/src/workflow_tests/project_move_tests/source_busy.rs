@@ -583,9 +583,9 @@ async fn a_switch_goes_at_once_when_the_reading_says_its_model_is_used_up() {
 /// Claude's limit message since names the model whose window the turn ran
 /// out of, also after a `/model`; one over every model names none, and the
 /// turn's model counts. A name no window of the account reports, such as
-/// "Extra usage", is no model: the model is unknown, not the turn's. A model the agent moved off, a `/model` since its
-/// latest turn, or no model at all, keep the switch waiting, as another
-/// model's full window does (#2662).
+/// "Extra usage", is no model: the model is unknown, not the turn's. A model
+/// the agent moved off, a `/model` since its latest turn, or no model at all,
+/// keep the switch waiting, as another model's full window does (#2662).
 #[tokio::test]
 async fn a_switch_counts_the_model_its_conversation_runs() {
     let dialog = json!({"attention": "input_required", "attention_id": "dialog-1",
@@ -700,7 +700,11 @@ enum Turn {
 
 /// Claude's records of `turns`, a second apart, the last a minute ago.
 fn record_turns(root: &std::path::Path, turns: &[Turn]) {
-    let now = now_ms().unwrap();
+    record_turns_ending(root, turns, now_ms().unwrap() - 60_000);
+}
+
+/// Claude's records of `turns`, a second apart, the last at `last_ms`.
+fn record_turns_ending(root: &std::path::Path, turns: &[Turn], last_ms: i64) {
     let iso = |ms: i64| {
         chrono::DateTime::<chrono::Utc>::from_timestamp_millis(ms)
             .unwrap()
@@ -710,7 +714,7 @@ fn record_turns(root: &std::path::Path, turns: &[Turn]) {
     let lines = (0..count)
         .zip(turns)
         .map(|(index, turn)| {
-            let at = iso(now - 60_000 - (count - 1 - index) * 1_000);
+            let at = iso(last_ms - (count - 1 - index) * 1_000);
             match turn {
                 Turn::Reply(model) => json!({"type": "assistant", "timestamp": at,
                     "requestedModel": model, "message": {"role": "assistant", "model": model,
@@ -727,6 +731,234 @@ fn record_turns(root: &std::path::Path, turns: &[Turn]) {
         })
         .collect::<Vec<_>>();
     append_records(root, &lines);
+}
+
+/// After Dure relaunched the Agent with a model of its own, as a person picked
+/// it, that model runs: the turns before ran the one it left, and say nothing
+/// of the limit, also after a later change that carried the model over. A
+/// turn written since counts again, and so do the turns before a change that
+/// carried their model over (#2662).
+#[tokio::test]
+async fn a_switch_counts_the_model_dure_relaunched_the_agent_with() {
+    let dialog = json!({"attention": "input_required", "attention_id": "dialog-1",
+        "input_reason": "terminal_dialog"});
+    let fable_full = [
+        ("weekly", None, 72.0),
+        ("modelWeekly", Some("Fable 5.1"), 100.0),
+    ];
+    let fable = Turn::Reply("claude-fable-5-2");
+    let opus = Turn::Reply("claude-opus-5-6");
+    let pick_opus = Some("claude-opus-5-6");
+    for (label, relaunches, before, since, goes) in [
+        (
+            "a pick of Opus after turns on Fable",
+            &[pick_opus][..],
+            &[fable][..],
+            &[][..],
+            false,
+        ),
+        (
+            "a pick of Fable after turns on Opus",
+            &[Some("claude-fable-5-2")][..],
+            &[opus][..],
+            &[][..],
+            true,
+        ),
+        (
+            "a pick of Opus after turns on Fable, then a switch that carried it over",
+            &[pick_opus, None][..],
+            &[fable][..],
+            &[][..],
+            false,
+        ),
+        (
+            "a turn on Fable since a pick of Opus",
+            &[pick_opus][..],
+            &[opus][..],
+            &[fable][..],
+            true,
+        ),
+        (
+            "a change that carried its model over from turns on Fable",
+            &[None][..],
+            &[fable][..],
+            &[][..],
+            true,
+        ),
+    ] {
+        let (root, _destination, mut state, launcher) = setup_provider_running(
+            Vec::new(),
+            "claude",
+            AgentInteractionProfileV1::NativeCli,
+            None,
+            CONVERSATION,
+        )
+        .await;
+        let now = now_ms().unwrap();
+        record_turns_ending(root.path(), before, now - 60_000);
+        for (at_ms, model) in (now - 30_000..).step_by(1_000).zip(relaunches) {
+            relaunched_with(&state, *model, at_ms).await;
+        }
+        record_turns_ending(root.path(), since, now - 10_000);
+        make_fixture_mutation_authority(&mut state);
+        write_restart_inspection(&mut state, "claude", dialog.clone(), false, None);
+        read_login(&state, &fable_full);
+        let mut body = switch_to(AgentInteractionProfileV1::NativeCli);
+        body.expected_source_revision = Some(1 + i64::try_from(relaunches.len()).unwrap());
+        let answer =
+            agent_runtime_transition_apply::apply(&state, "relaunched-model-switch", body).await;
+        assert!(launcher.requests().is_empty(), "{label}");
+        if !goes {
+            let error = answer.unwrap_err();
+            assert_eq!(error.code, "agent_runtime_source_busy", "{label}");
+            assert_eq!(reason(&error), Some("agent_attention_required"), "{label}");
+            assert_eq!(active_switch(&state).await, None, "{label}");
+            continue;
+        }
+        let admitted = active_switch(&state)
+            .await
+            .unwrap_or_else(|| panic!("{label}: {answer:?}"));
+        assert_eq!(
+            admitted.intent.continues_turn_stopped_by,
+            Some(dure_app::AgentTurnFailureReasonV1::UsageLimit),
+            "{label}"
+        );
+        assert!(
+            agent_runtime_transition_apply::native::stop_reads_limit(&state, &admitted).await,
+            "{label}: the stop reads the same records"
+        );
+    }
+}
+
+/// A move after Dure relaunched the Agent with a model of its own launches
+/// with that model, not with the one its turns before ran (#2662).
+#[tokio::test]
+async fn a_move_after_a_relaunch_launches_with_its_model() {
+    let (root, _destination, mut state, launcher) =
+        setup_provider(vec![LaunchOutcome::Succeed], "claude").await;
+    let now = now_ms().unwrap();
+    record_turns_ending(
+        root.path(),
+        &[Turn::Reply("claude-fable-5-2")],
+        now - 60_000,
+    );
+    relaunched_with(&state, Some("claude-opus-5-6"), now - 30_000).await;
+    let plan = preview(&state, "move-after-relaunch").await.unwrap()["plan"].clone();
+    write_provider_inspection(&state, "claude", CONVERSATION, "exited", Some(&plan), None);
+    state.hmux_identity = resolve_hmux_toolchain_identity(
+        &state.hmux_identity.executable_path,
+        &state.hmux_identity.runtime_executable_path,
+        &state.hmux_identity.discovery_root,
+    )
+    .unwrap();
+    apply(&state, plan).await.unwrap();
+    let requests = launcher.requests();
+    assert_eq!(requests.len(), 1);
+    let arguments = &requests[0].provider_arguments;
+    assert!(
+        arguments
+            .windows(2)
+            .any(|pair| pair == ["--model", "claude-opus-5-6"]),
+        "{arguments:?}"
+    );
+}
+
+/// Stores the committed change that relaunched the Agent at `at_ms`, with
+/// `model` as a person's pick of it does, or with none of its own as a move
+/// to another project does, and the selection it made.
+async fn relaunched_with(state: &ServiceState, model: Option<&str>, at_ms: i64) {
+    let agent = AgentIdV1::new("coordinator-1").unwrap();
+    let source = state
+        .store
+        .agent_runtime_selection(&agent)
+        .await
+        .unwrap()
+        .unwrap();
+    let authority = state
+        .store
+        .agent_checkpoint_binding_authority(&agent)
+        .await
+        .unwrap()
+        .unwrap();
+    let intent = match model {
+        Some(model) => {
+            let operation = format!("relaunch-{}", source.revision);
+            dure_app::AgentRuntimeTransitionIntentV1 {
+                schema_version: 1,
+                operation_id: OperationIdV1::new(&operation).unwrap(),
+                idempotency_key: operation,
+                source: source.clone(),
+                source_authority: dure_app::AgentRuntimeBindingAuthorityV1::NativeCli {
+                    authority: authority.clone(),
+                },
+                source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
+                provider_conversation_ref: dure_app::AgentProviderConversationPlanV1::from_option(
+                    Some(CONVERSATION.into()),
+                )
+                .unwrap(),
+                target_interaction_profile: source.interaction_profile,
+                target_execution_profile: source.execution_profile.clone(),
+                target_launch_selection: Some(dure_app::AgentRuntimeLaunchSelectionV1 {
+                    model: Some(dure_app::AgentSpawnModelSelectionV1::parse(model).unwrap()),
+                    effort: None,
+                    permission_mode: None,
+                }),
+                workspace_move: None,
+                requested_at_ms: at_ms,
+                pending_scheduled_prompts: None,
+                continues_turn_stopped_by: None,
+                target_provider_id: None,
+            }
+        }
+        None => {
+            let key = format!("carried-{}", source.revision);
+            let mut plan = preview(state, &key).await.unwrap()["plan"].clone();
+            plan["requestedAtMs"] = json!(at_ms);
+            serde_json::from_value(plan).unwrap()
+        }
+    };
+    let operation = intent.operation_id.as_str().to_owned();
+    let selection = intent.target_selection_at(at_ms).unwrap();
+    let target = dure_app::AgentRuntimeBindingAuthorityV1::NativeCli { authority };
+    let committed = json!({"schemaVersion": 1, "intent": intent, "state": "committed",
+        "targetAuthority": target, "targetLaunchIdempotencyKey": format!("{operation}-launch"),
+        "journalRevision": 4, "createdAtMs": at_ms, "updatedAtMs": at_ms});
+    let record: AgentRuntimeTransitionRecordV1 = serde_json::from_value(committed.clone()).unwrap();
+    record.validate().unwrap();
+    let pool = sqlx::SqlitePool::connect_with(
+        sqlx::sqlite::SqliteConnectOptions::new().filename(state.store.database_path()),
+    )
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO agent_runtime_transitions (operation_id, idempotency_key, agent_id, state, \
+         journal_revision, record_json, created_at_ms, updated_at_ms) \
+         VALUES (?1, ?2, 'coordinator-1', 'committed', 4, ?3, ?4, ?4)",
+    )
+    .bind(&operation)
+    .bind(&record.intent.idempotency_key)
+    .bind(committed.to_string())
+    .bind(at_ms)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE agent_runtime_selections SET revision = ?1, selected_by_operation_id = ?2, \
+         selection_json = ?3, updated_at_ms = ?4 WHERE agent_id = 'coordinator-1'",
+    )
+    .bind(selection.revision)
+    .bind(&operation)
+    .bind(serde_json::to_string(&selection).unwrap())
+    .bind(at_ms)
+    .execute(&pool)
+    .await
+    .unwrap();
+    pool.close().await;
+    let stored = state
+        .store
+        .agent_runtime_transition(&OperationIdV1::new(&operation).unwrap())
+        .await;
+    assert!(matches!(stored, Ok(Some(_))), "{stored:?}");
 }
 
 /// A change asked to wait for rest ends no work (#3902). Another model on

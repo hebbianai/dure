@@ -1511,15 +1511,24 @@ const MAX_SESSION_SETTINGS_SOURCE_BYTES: u64 = 8 * 1024 * 1024;
 /// an in-session model or effort change only in the running account's own
 /// configuration, or only in the session, so a relaunch cannot recover it
 /// from configuration. Both providers record it on every turn instead.
+///
+/// Records written before `written_since_ms`, when given, say nothing: they
+/// are of what ran before Dure relaunched the conversation with a selection
+/// of its own (#2662).
 pub fn read_session_settings_roots(
     roots: &TranscriptRoots,
     provider: &str,
     conversation_id: &str,
+    written_since_ms: Option<u64>,
 ) -> Result<ProviderSessionSettings, String> {
-    Ok(
-        latest_record(roots, provider, conversation_id, |value, turn| turn(value))?
-            .unwrap_or_default(),
-    )
+    let latest = latest_record(
+        roots,
+        provider,
+        conversation_id,
+        written_since_ms,
+        |value, turn| turn(value),
+    )?;
+    Ok(latest.unwrap_or_default())
 }
 
 /// What a conversation's records say of the model it runs now.
@@ -1542,36 +1551,45 @@ pub enum SessionModel {
 /// The model the conversation runs now: [`read_session_settings_roots`]'s,
 /// unless a record since its latest turn says more: Claude's limit message
 /// names the model whose window ran out, and a `/model` makes it unknown
-/// (#2662).
+/// (#2662). Records written before `written_since_ms` say nothing, as there.
 pub fn read_session_model_roots(
     roots: &TranscriptRoots,
     provider: &str,
     conversation_id: &str,
+    written_since_ms: Option<u64>,
 ) -> Result<SessionModel, String> {
     let claude = provider == "claude";
-    let latest = latest_record(roots, provider, conversation_id, |value, turn| {
-        if claude && claude_model_command(value) {
-            return Some(SessionModel::ChangedSince);
-        }
-        if let Some(model) = claude.then(|| claude_limit_model(value)).flatten() {
-            return Some(SessionModel::LimitHit(model));
-        }
-        turn(value).map(|settings| {
-            settings
-                .model
-                .map_or(SessionModel::Unrecorded, SessionModel::Recorded)
-        })
-    })?;
+    let latest = latest_record(
+        roots,
+        provider,
+        conversation_id,
+        written_since_ms,
+        |value, turn| {
+            if claude && claude_model_command(value) {
+                return Some(SessionModel::ChangedSince);
+            }
+            if let Some(model) = claude.then(|| claude_limit_model(value)).flatten() {
+                return Some(SessionModel::LimitHit(model));
+            }
+            turn(value).map(|settings| {
+                settings
+                    .model
+                    .map_or(SessionModel::Unrecorded, SessionModel::Recorded)
+            })
+        },
+    )?;
     Ok(latest.unwrap_or(SessionModel::Unrecorded))
 }
 
 /// What `pick` answers for the latest record it answers for, reading the
-/// conversation's records from their end. `pick` is given the provider's
-/// reader of a turn's settings.
+/// conversation's records from their end. With `written_since_ms`, the
+/// first one written before it ends the read, and is not read itself.
+/// `pick` is given the provider's reader of a turn's settings.
 fn latest_record<T>(
     roots: &TranscriptRoots,
     provider: &str,
     conversation_id: &str,
+    written_since_ms: Option<u64>,
     pick: impl Fn(&Value, fn(&Value) -> Option<ProviderSessionSettings>) -> Option<T>,
 ) -> Result<Option<T>, String> {
     let turn = match provider {
@@ -1586,7 +1604,27 @@ fn latest_record<T>(
         .lines()
         .rev()
         .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .take_while(|value| written_since_ms.is_none_or(|since| !written_before(value, since)))
         .find_map(|value| pick(&value, turn)))
+}
+
+/// Whether `value` names a time before `since_ms`. Both providers name one
+/// on every turn; records are written in order, so one that names none
+/// counts by where it is.
+fn written_before(value: &Value, since_ms: u64) -> bool {
+    value
+        .get("timestamp")
+        .and_then(Value::as_str)
+        .and_then(unix_ms)
+        .is_some_and(|at| at < since_ms)
+}
+
+/// `recorded_at`, an RFC 3339 time as the provider wrote it, in Unix
+/// milliseconds; `None` when it doesn't read or is before 1970.
+pub(crate) fn unix_ms(recorded_at: &str) -> Option<u64> {
+    chrono::DateTime::parse_from_rfc3339(recorded_at)
+        .ok()
+        .and_then(|at| u64::try_from(at.timestamp_millis()).ok())
 }
 
 /// Whether `value` records a `/model` the person ran in Claude Code.
