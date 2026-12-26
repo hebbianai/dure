@@ -457,7 +457,7 @@ export const agents: Record<string, string> = {
 	"agents.chat.providerExited": "此会话已结束。在你恢复它之前，你输入的内容会作为草稿保留在这里。",
 	"agents.chat.sessionStartsFailed": "此会话连续三次未能启动，Dure 已暂停尝试，直到 {time}。",
 	"agents.chat.sessionExit.backendDown": "聊天在 Dure 后端停止运行期间结束了。",
-	"agents.chat.sessionExit.moveFailed": "Dure 在更新后重启了聊天，但聊天没能启动。",
+	"agents.chat.sessionExit.moveFailed": "Dure 更新后尝试重启聊天，但聊天没能启动。",
 	"agents.chat.sessionExit.moveInterrupted": "Dure 更新后重启聊天的过程中断了。",
 	"agents.chat.sessionExit.streamFailed": "Dure 无法继续跟踪 Claude 的运行情况。",
 	"agents.chat.sessionExit.invalidExit": "Claude 没有说明原因就停止了。",

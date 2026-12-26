@@ -457,7 +457,7 @@ export const agents: Record<string, string> = {
 	"agents.chat.providerExited": "このセッションは終了しました。再開するまで、入力した内容は下書きとしてここに残ります。",
 	"agents.chat.sessionStartsFailed": "このセッションは3回続けて起動できなかったため、Dureは{time}まで再試行を止めています。",
 	"agents.chat.sessionExit.backendDown": "Dure のバックエンドが停止している間にチャットが終了しました。",
-	"agents.chat.sessionExit.moveFailed": "Dure は更新後にチャットを再起動しましたが、チャットは起動しませんでした。",
+	"agents.chat.sessionExit.moveFailed": "Dure の更新後にチャットの再起動を試みましたが、起動しませんでした。",
 	"agents.chat.sessionExit.moveInterrupted": "Dure の更新後のチャットの再起動が中断されました。",
 	"agents.chat.sessionExit.streamFailed": "Dure が Claude の動作を追跡できなくなりました。",
 	"agents.chat.sessionExit.invalidExit": "Claude は理由を示さずに停止しました。",

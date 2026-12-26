@@ -456,7 +456,7 @@ export const agents: Record<string, string> = {
 	"agents.chat.providerExited": "Cette session est terminée. Ce que vous écrivez reste ici en brouillon jusqu’à sa reprise.",
 	"agents.chat.sessionStartsFailed": "Cette session n’a pas pu démarrer trois fois de suite ; Dure a donc cessé d’essayer jusqu’à {time}.",
 	"agents.chat.sessionExit.backendDown": "La conversation s’est terminée pendant que le backend de Dure était indisponible.",
-	"agents.chat.sessionExit.moveFailed": "Dure a redémarré la conversation après une mise à jour, mais elle n’a pas repris.",
+	"agents.chat.sessionExit.moveFailed": "Dure a essayé de redémarrer la conversation après une mise à jour de Dure, mais elle n’a pas démarré.",
 	"agents.chat.sessionExit.moveInterrupted": "Le redémarrage de la conversation après une mise à jour de Dure a été interrompu.",
 	"agents.chat.sessionExit.streamFailed": "Dure n’a plus pu suivre l’activité de Claude.",
 	"agents.chat.sessionExit.invalidExit": "Claude s’est arrêté sans indiquer pourquoi.",
