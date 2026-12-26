@@ -540,6 +540,29 @@ describe("an alert about what an agent asks", () => {
 		expect(root.querySelector(".talk")).not.toBeNull();
 	});
 
+	it("keeps the answers of an approval off while one is on its way, however long that takes (#4341)", async () => {
+		vi.useFakeTimers();
+		const kept = await started(agent("input"));
+		tap(kept);
+		await vi.waitFor(() => expect(asked()?.textContent).toContain(t("home.needsYou.input")));
+		// The approval arrives with the conversation open: the list behind it is not drawn.
+		kept.session = agent("blocked", { approval });
+		tap(kept, "terminal-9");
+		await vi.waitFor(() => expect(button(t("home.needsYou.approve"))).toBeDefined());
+		await vi.advanceTimersByTimeAsync(NEW_CARD_HOLD_MS);
+		expect(button(t("home.needsYou.approve"))?.disabled).toBe(false);
+
+		// The person has yet to look at the phone.
+		biometric.authenticate.mockImplementationOnce(() => new Promise(() => {}));
+		button(t("home.needsYou.approve"))?.click();
+		await vi.waitFor(() => expect(biometric.authenticate).toHaveBeenCalledTimes(1));
+		await vi.advanceTimersByTimeAsync(4 * NEW_CARD_HOLD_MS);
+		for (const choice of ["approve", "deny"] as const) {
+			expect(button(t(`home.needsYou.${choice}`))?.disabled, choice).toBe(true);
+		}
+		expect(kept.approved).toEqual([]);
+	});
+
 	it("leads an approval the phone can't answer to the terminal, from its conversation", async () => {
 		const kept = await started({ ...agent("blocked"), approval_answer: false });
 		tap(kept);
