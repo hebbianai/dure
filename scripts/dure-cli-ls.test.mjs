@@ -1870,6 +1870,7 @@ describe("dure ls names the Agent of a live Session the app does not list (#1295
 
 describe("dure ls shows what a Chat runtime's Agent is doing (#1791)", () => {
   const ACTIVITY = 8;
+  const CONTINUES = 16;
   const AGENTS = 11;
   const ACCOUNT = 12;
   // The Host of a Chat runtime's Session is never told a turn started: it
@@ -2014,7 +2015,7 @@ describe("dure ls shows what a Chat runtime's Agent is doing (#1791)", () => {
     expect(table.status, `${table.stdout}\n${table.stderr}`).toBe(0);
     const shown = [1, 2, 3, 4, 5, 6, 7, 8].map((index) => {
       const row = rowOf(table.stdout, `session-${index}`);
-      return [row[ACTIVITY], row.at(-1)];
+      return [row[ACTIVITY], row[CONTINUES]];
     });
     expect(shown).toEqual([
       ["error:rate_limit", "no, limit resets in 2h 10m"],
