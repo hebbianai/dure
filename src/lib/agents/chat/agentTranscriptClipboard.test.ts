@@ -4,7 +4,13 @@ import {
 	copyProviderTranscriptToClipboard,
 	createPaneTranscriptCopyAction,
 } from "@/lib/agents/chat/agentTranscriptClipboard";
+import { createDureAgentConversationClient } from "@/lib/ipc/dureAgentConversation";
+import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
 import type { Agent } from "@/types";
+import {
+	collectAgentTranscript,
+	formatAgentTranscript,
+} from "../../../../cli/lib/agent-transcript.mjs";
 
 const binding = {
 	schemaVersion: 1 as const,
@@ -97,6 +103,107 @@ describe("agent transcript clipboard adapter", () => {
 		expect(copyText).toHaveBeenCalledWith(
 			expect.stringContaining("## Assistant\n\ndone"),
 		);
+	});
+
+	it("copies each notice of Dure's as the words dure transcript prints", async () => {
+		const notice = (kind: string, summary: string, rest: object = {}) => ({
+			type: "notice",
+			notice: { kind, parts: [], revision: kind, summary, ...rest },
+			markdown: `The words given for ${kind}.`,
+		});
+		// Each kind `agent_conversation.read.v10` can carry, the newest form,
+		// which the desktop asks for (`NEWER_FORMS`), and one of a later Dure.
+		const typed = [
+			notice("child_results", "builder reported back.", {
+				parts: [{ agentId: null, name: "builder", outcome: "turn_completed" }],
+			}),
+			notice("remote_message", "A message from an agent on build-box.", {
+				sender: { label: "an agent on build-box" },
+			}),
+			notice("account_move", "Moved to Codex. The agent continues.", {
+				provider: "codex",
+			}),
+			notice("later_kind", "Something happened."),
+		];
+		// The same rows in the v7 form, which `dure transcript` asks for.
+		const untyped = typed.map(({ markdown }) => ({
+			type: "message",
+			role: "user",
+			markdown,
+		}));
+		const pageOf = (bodies: readonly object[]) => ({
+			type: "page",
+			page: {
+				binding,
+				rows: bodies.map((body, index) => ({
+					cursor: { epoch: "timeline-1", sequence: index + 1 },
+					item: {
+						itemId: `item-${index + 1}`,
+						turnId: "turn-1",
+						clientMessageId: `notice-${index + 1}`,
+						providerMessageId: null,
+						body,
+						createdAtMs: index + 1,
+					},
+				})),
+				liveText: [],
+				pendingRequests: [],
+				activeTurn: null,
+				recovery: null,
+				latestFailure: null,
+				goal: null,
+				queuedInputs: {
+					interactionSessionId: "interaction-1",
+					inputs: [],
+					nextAfter: null,
+				},
+				finalCursor: { epoch: "timeline-1", sequence: bodies.length },
+				hasMore: false,
+			},
+		});
+		const invokeCommand = vi.fn(async () => ({
+			schemaVersion: 1,
+			backendId: "backend-local",
+			backendGeneration: "generation-1",
+			routeAuthority: testDureBackendRouteAuthority(
+				"backend-local",
+				"generation-1",
+			),
+			result: { schemaVersion: 1, read: pageOf(typed) },
+		}));
+		const copyText = vi.fn().mockResolvedValue(true);
+
+		await copyAgentTranscriptToClipboard(
+			{
+				agentId: "agent-1",
+				providerId: "codex",
+				profile: {
+					schemaVersion: 1,
+					kind: "structured_protocol",
+					backendProfileId: "local",
+					interactionSessionId: "interaction-1",
+				},
+			},
+			null,
+			{
+				// The app's own client, so the page passes its parser as in the app.
+				createClient: (options) =>
+					createDureAgentConversationClient({ ...options, invokeCommand }),
+				copyText,
+			},
+		);
+
+		const printed = formatAgentTranscript(
+			await collectAgentTranscript({
+				agentId: "agent-1",
+				providerId: "codex",
+				interactionSessionId: "interaction-1",
+				entryLimit: null,
+				readPage: async () => pageOf(untyped),
+			}),
+		);
+		for (const { markdown } of typed) expect(printed).toContain(markdown);
+		expect(copyText).toHaveBeenCalledExactlyOnceWith(printed);
 	});
 
 	it("copies a native pane's exact provider conversation through the same projection", async () => {
