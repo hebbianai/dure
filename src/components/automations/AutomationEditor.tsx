@@ -40,6 +40,7 @@ import type {
 	ScheduleProject,
 	SchedulePutIntent,
 } from "@/lib/ipc/dureSchedule";
+import { useUnsentText } from "@/lib/ui/unsentText";
 
 /** What the person does about a schedule its agent's end turned off, by how
  * that agent stands in this app. One that runs again needs no step. */
@@ -99,6 +100,7 @@ export function AutomationEditor({
 			? t("automations.pausedAgentGone", { name: agent.name ?? "" })
 			: undefined;
 	const dirty = JSON.stringify(draft) !== JSON.stringify(scheduleDraft(saved));
+	useUnsentText(dirty);
 	const locked = action.busy || action.retryable;
 	const valid = isScheduleDraftValid(draft);
 	useEffect(() => {

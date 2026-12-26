@@ -54,6 +54,7 @@ import { PanelStatus } from "@/components/common/PanelStatus";
 import { GitAvailabilityNotice } from "./GitAvailabilityNotice";
 import { GitFailureNote, GitFailureScreen } from "./GitFailureNote";
 import { useGitAvailability } from "./useGitAvailability";
+import { useUnsentText } from "@/lib/ui/unsentText";
 
 /** 프로젝트별 소스 제어 카드 — 브랜치·메시지·커밋/동기화 */
 function RepoCard({
@@ -77,6 +78,7 @@ function RepoCard({
 }) {
   const [info, setInfo] = useState<GitInfo | null>(null);
   const [msg, setMsg] = useState("");
+  useUnsentText(msg.trim() !== "");
   const [busy, setBusy] = useState<GitAction | null>(null);
   const [err, setErr] = useState<GitActionFailure | null>(null);
   /** Why the last read of the card's status failed, such as a Host that

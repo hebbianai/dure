@@ -38,6 +38,7 @@ import { messageLang, t } from "@/lib/i18n";
 import { openExternalUrl } from "@/lib/platform/externalOpen";
 import { CHAT_GLASS_SURFACE } from "@/lib/ui/chatGlassSurface";
 import { cn } from "@/lib/utils";
+import { useUnsentText } from "@/lib/ui/unsentText";
 
 function PendingQuestionForm({
 	questions,
@@ -62,6 +63,7 @@ function PendingQuestionForm({
 	const formId = useId();
 	const [selections, setSelections] = useState<Record<number, Set<number>>>({});
 	const [otherAnswers, setOtherAnswers] = useState<Record<number, string>>({});
+	useUnsentText(Object.values(otherAnswers).some((answer) => answer.trim() !== ""));
 	const decline = declinable && (
 		<Button
 			type="button"

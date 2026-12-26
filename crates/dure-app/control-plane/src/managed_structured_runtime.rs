@@ -834,7 +834,15 @@ where
             ..
         } = match attached {
             Ok(attached) => attached,
-            Err(error) => {
+            Err(mut error) => {
+                if error.kind == ErrorKind::LaunchFailed && error.detail.is_none() {
+                    error.detail = codex_driver_detail(
+                        &self.configuration,
+                        &workspace_id,
+                        &descriptor.session_id,
+                        |session| descriptor.same_generation(session.descriptor()),
+                    );
+                }
                 backend_log::record(event::chat_attach_failed(
                     AgentRef::of(binding.agent_id.as_str()),
                     RuntimeRef::of(&binding.runtime.runtime_generation),
