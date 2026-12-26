@@ -9,6 +9,7 @@ import {
 	detectDesktopPlatform,
 } from "@/lib/workspace/desktop/desktopPlatform";
 import type { Provider } from "@/types";
+import { POSIX_PROVIDER_INSTALLERS } from "../../../cli/lib/contracts/provider-installers.mjs";
 
 export interface ProviderInstallCommand {
 	provider: Provider;
@@ -27,10 +28,12 @@ export function providerInstallGuidanceForRun(
 	platform: DesktopPlatform = detectDesktopPlatform(),
 ): ProviderInstallCommand | undefined {
 	const failure = asRecord(cause);
-	// The backend of the machine the agent starts on found no CLI there.
+	// The backend of the machine the agent starts on found no CLI there. While it
+	// plans the launch, it says so in one word for any CLI it can't run.
+	const reason = asRecord(failure?.details)?.reasonCode;
 	const backendMissesIt =
-		failure?.code === "agent_spawn_provider_unavailable" &&
-		asRecord(failure.details)?.reasonCode === "provider_executable_not_found";
+		(failure?.code === "agent_spawn_provider_unavailable" && reason === "provider_executable_not_found") ||
+		(failure?.code === "agent_spawn_provider_preflight_failed" && reason === "provider_executable_unavailable");
 	// Nor did the login shell of an SSH Host the app starts it on itself.
 	const hostMissesIt =
 		context?.source === "ssh" &&
@@ -55,15 +58,10 @@ type ProviderInstallCommands = (
 	| {
 			readonly npmPackage: string;
 			readonly platforms?: never;
-			readonly posixScript?: never;
 		}
 	| {
 			readonly npmPackage?: never;
 			readonly platforms: Partial<Record<DesktopPlatform, string>>;
-			readonly posixScript?: {
-				readonly url: string;
-				readonly shell: "sh" | "bash";
-			};
 		}
 ) & {
 	readonly executionPlatforms?: Partial<Record<DesktopPlatform, string>>;
@@ -115,9 +113,9 @@ const HERMES_POSIX_INSTALL_VERIFICATION = [
 	")",
 ].join(" ");
 
+/** Beside each provider's script for macOS and Linux (`POSIX_PROVIDER_INSTALLERS`). */
 const COMMANDS: Partial<Record<Provider, ProviderInstallCommands>> = {
 	claude: {
-		posixScript: { url: "https://claude.ai/install.sh", shell: "bash" },
 		platforms: {
 			windows:
 				'powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://claude.ai/install.ps1 | iex"',
@@ -133,7 +131,6 @@ const COMMANDS: Partial<Record<Provider, ProviderInstallCommands>> = {
 		},
 	},
 	codex: {
-		posixScript: { url: "https://chatgpt.com/codex/install.sh", shell: "sh" },
 		platforms: {
 			windows:
 				'powershell -ExecutionPolicy ByPass -c "irm https://chatgpt.com/codex/install.ps1 | iex"',
@@ -144,10 +141,6 @@ const COMMANDS: Partial<Record<Provider, ProviderInstallCommands>> = {
 		},
 	},
 	kimi: {
-		posixScript: {
-			url: "https://code.kimi.com/kimi-code/install.sh",
-			shell: "bash",
-		},
 		platforms: {
 			windows:
 				'powershell -NoProfile -ExecutionPolicy Bypass -Command "irm \'https://code.kimi.com/kimi-code/install.ps1\' | iex"',
@@ -168,7 +161,6 @@ const COMMANDS: Partial<Record<Provider, ProviderInstallCommands>> = {
 		verificationPlatforms: { windows: "where.exe /Q gemini" },
 	},
 	cursor: {
-		posixScript: { url: "https://cursor.com/install", shell: "bash" },
 		platforms: {},
 		verificationPlatforms: {
 			macos: '"$HOME/.local/bin/cursor-agent" --version',
@@ -177,10 +169,6 @@ const COMMANDS: Partial<Record<Provider, ProviderInstallCommands>> = {
 	},
 	pi: { npmPackage: "@earendil-works/pi-coding-agent" },
 	hermes: {
-		posixScript: {
-			url: "https://hermes-agent.nousresearch.com/install.sh",
-			shell: "bash",
-		},
 		platforms: {
 			windows:
 				'powershell -NoProfile -ExecutionPolicy Bypass -Command "iex (irm \'https://hermes-agent.nousresearch.com/install.ps1\')"',
@@ -199,10 +187,6 @@ const COMMANDS: Partial<Record<Provider, ProviderInstallCommands>> = {
 	// The installer places agy in ~/.local/bin (%LOCALAPPDATA%\agy\bin on
 	// Windows) and exits 0 when agy is already there.
 	antigravity: {
-		posixScript: {
-			url: "https://antigravity.google/cli/install.sh",
-			shell: "bash",
-		},
 		platforms: {
 			windows:
 				'powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://antigravity.google/cli/install.ps1 | iex"',
@@ -238,8 +222,9 @@ export function providerInstallCommand(
 	platform: DesktopPlatform = detectDesktopPlatform(),
 ): string | undefined {
 	const commands = COMMANDS[provider];
-	if (commands?.posixScript && (platform === "macos" || platform === "linux")) {
-		const { url, shell } = commands.posixScript;
+	const script = POSIX_PROVIDER_INSTALLERS[provider];
+	if (script && (platform === "macos" || platform === "linux")) {
+		const { url, shell } = script;
 		return `curl -fsSL ${url} | ${shell}`;
 	}
 	return commands?.npmPackage
@@ -295,7 +280,7 @@ export function providerInstallExecutionCommand(
 			.join(" ");
 	}
 	if (platform === "macos" || platform === "linux") {
-		const script = providerCommands?.posixScript;
+		const script = POSIX_PROVIDER_INSTALLERS[provider];
 		// Receive the complete script before starting its interpreter. A failed
 		// curl must not execute a partial installer or become an empty success.
 		const installCommand = script

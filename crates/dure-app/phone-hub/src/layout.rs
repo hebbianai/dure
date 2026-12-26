@@ -585,6 +585,7 @@ fn kept_presentation(presentation: &SessionPresentation) -> SessionPresentation 
         continues_at_ms: _,
         limit_resets_at_ms: _,
         resting_since_ms: _,
+        waits_for_lead: _,
         held_reason: _,
         held_account: _,
         recovery_pinned: _,

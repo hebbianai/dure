@@ -296,8 +296,9 @@ pub(crate) async fn requeue_refused_on(
     if started {
         return Ok(());
     }
+    // It has waited since it was first queued.
     let queued = AgentStartTurnIntentV1 {
-        requested_at_ms: at_ms,
+        requested_at_ms: queued.intent.requested_at_ms,
         ..requeued(intent)?
     };
     if receipt_on(

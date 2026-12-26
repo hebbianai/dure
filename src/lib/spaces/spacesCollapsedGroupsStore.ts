@@ -1,10 +1,4 @@
-// Which repository groups the Spaces pane shows folded. Keyed by the
-// repository group key (`spaceRepositoryGroupKey`), so a fold made under one
-// hierarchy holds under the other and survives an app restart — a folded
-// repository is a decision about that repository, not about one render.
-//
-// Its own storage key, like the file-tree expansion store: a fold must not
-// serialize the whole durable app snapshot.
+// Persist Space and unopened queue folds independently of layouts.
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import { createReferenceAwareLocalStorage } from "@/lib/persistence/persistStorage";
@@ -15,7 +9,6 @@ export type CollapsedGroupKeys = Readonly<Record<string, true>>;
 interface SpacesCollapsedGroupsStore {
 	collapsed: CollapsedGroupKeys;
 	toggle: (key: string) => void;
-	setCollapsed: (keys: readonly string[], collapsed: boolean) => void;
 }
 
 /** Pure fold/unfold: removes the key when present, adds it otherwise. */
@@ -28,32 +21,6 @@ export function toggleCollapsedKey(
 		return rest;
 	}
 	return { ...collapsed, [key]: true };
-}
-
-/** Fold or unfold only the supplied rendered groups. Entries outside the
- * current projection stay untouched, so a search or grouping change cannot
- * erase an earlier per-repository decision. */
-export function setCollapsedKeys(
-	current: CollapsedGroupKeys,
-	keys: readonly string[],
-	collapsed: boolean,
-): CollapsedGroupKeys {
-	if (keys.length === 0) return current;
-	if (collapsed) {
-		let changed = false;
-		const next: Record<string, true> = { ...current };
-		for (const key of keys) {
-			if (next[key]) continue;
-			next[key] = true;
-			changed = true;
-		}
-		return changed ? next : current;
-	}
-	const visible = new Set(keys);
-	if (!keys.some((key) => current[key])) return current;
-	return Object.fromEntries(
-		Object.entries(current).filter(([key]) => !visible.has(key)),
-	);
 }
 
 /** Folds that hold until someone opens them: the unopened-agent queue is
@@ -93,11 +60,6 @@ export const useSpacesCollapsedGroups = create<SpacesCollapsedGroupsStore>()(
 			collapsed: DEFAULT_COLLAPSED,
 			toggle: (key) =>
 				set((state) => ({ collapsed: toggleCollapsedKey(state.collapsed, key) })),
-			setCollapsed: (keys, collapsed) =>
-				set((state) => {
-					const next = setCollapsedKeys(state.collapsed, keys, collapsed);
-					return next === state.collapsed ? state : { collapsed: next };
-				}),
 		}),
 		{
 			name: "agent-ide-spaces-collapsed",

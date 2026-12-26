@@ -1,7 +1,7 @@
 import { agentRuntimeRepair } from "@/lib/agents/agentRuntimeRepair";
 import { projectAgentRuntimeTransition } from "@/lib/agents/agentRuntimeStoreProjector";
+import { isRestartableClosedObservation } from "@/lib/agents/agentRuntimeActionObservation";
 import {
-	isRestartableClosedObservation,
 	refreshAgentRuntimeRepair,
 	resumeAgentRuntimeRepair,
 	transitionAgentRuntime,

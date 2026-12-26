@@ -115,7 +115,7 @@ backend that runs it reads it: working during a turn, otherwise waiting or the
 attention it needs. chatRuntime holds it ({agentId, name, interactionSessionId,
 timelineEpoch, lifecycle, activity, attention, attentionId, turnFailure,
 reasonCode, limitResetsAtMs, turnCompletedSequence, accountReference,
-backgroundWork}); it is null on every other row and from backends that predate
+backgroundWork, queuedInputs}); it is null on every other row and from backends that predate
 it. name is the
 Agent's name as that backend records it, null from backends that predate it.
 After a turn, ACTIVITY shows waiting+background, activity working and
@@ -144,7 +144,12 @@ never sends it. With openedByEnter: true, what a person's Enter opened there,
 such as a /status panel, holds them instead, until it is closed. After 5
 minutes or 5 messages the row needs input, with inputReason held_prompts for
 text and terminal_dialog for what is open. HELD shows - and heldPrompts is null
-when none are held, and for Hosts that predate the fact.`,
+when none are held, and for Hosts that predate the fact.
+
+On a Chat row, HELD says how many messages wait in the conversation's queue until a
+turn can take them, and for how long the oldest has: chatRuntime.queuedInputs
+({count, sinceMs}). It counts Dure's own notices too. It is absent when none waits
+and from backends that predate it. Do not send them again.`,
     },
     {
       about: ["list", "show"],

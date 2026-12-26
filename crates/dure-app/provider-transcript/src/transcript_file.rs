@@ -123,7 +123,7 @@ impl TranscriptFile {
 
     /// The length of the records when the file tells it without a read, and
     /// then reads from anywhere in them: a plain file's.
-    fn seekable_len(&self) -> Option<u64> {
+    pub(crate) fn seekable_len(&self) -> Option<u64> {
         (self.encoding == Encoding::Plain).then_some(self.metadata.len())
     }
 

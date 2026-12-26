@@ -1,5 +1,6 @@
 import { pendingPresentation, pendingRequestText, permissionFilesText, presentPendingAnswer } from "./contracts/agent-pending-presentation.mjs";
 import { inputTakenAgain } from "./contracts/agent-input-shown-once.mjs";
+import { bodyAsGiven } from "./contracts/agent-notice-words.mjs";
 import { waitingPrompts } from "./contracts/agent-prompt-take-up.mjs";
 import { commandWithInstructions, readConversationSummary, summarizedPrompt } from "./contracts/conversation-summary.mjs";
 import {
@@ -164,7 +165,7 @@ function transcriptEntry(row, epoch) {
         },
       };
     case "goal_continuation":
-      if (typeof body.objective !== "string" || !Number.isSafeInteger(body.goal_revision) || body.goal_revision < 1) {
+      if (typeof body.objective !== "string" || ![body.goalRevision, body.goal_revision].some((value) => Number.isSafeInteger(value) && value >= 1)) {
         fail("agent_transcript_response_invalid", "A goal continuation row is invalid.");
       }
       return { ...base, kind: "goal_continuation", text: body.objective };
@@ -384,7 +385,7 @@ function parsePage(read, request, expectedBinding, expectedIdentity) {
   );
   // A compaction's evidence reads as its summary (`readConversationSummary`).
   const rows = page.rows.map((row) =>
-    record(row.item) ? { ...row, item: { ...row.item, body: readConversationSummary(row.item.body) } } : row,
+    record(row.item) ? { ...row, item: { ...row.item, body: readConversationSummary(bodyAsGiven(row.item.body)) } } : row,
   );
   const entries = rows
     .map((row) => transcriptEntry(row, parsedBinding.timelineEpoch))
