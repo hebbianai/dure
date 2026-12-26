@@ -157,6 +157,17 @@ reset alone starts nothing, so send the agent a message after it.`,
     },
     {
       about: ["list", "show"],
+      text: `MODEL and turnModels ([{agentId, selected: {model, effort}, latestTurn: {model,
+effort, atMs}, differs}]) say which model and effort the latest turn of each of a live
+row's Claude and Codex Agents ran on, as its provider recorded them. selected is what
+the Agent is set to; its model is null for the account's default. When a turn since
+then ran on another model, differs is true and MODEL adds (set to MODEL). latestTurn is
+null until a turn is found. MODEL shows - and turnModels is [] when there is nothing to
+say; MODEL shows unknown and turnModels is null when the backend that owns the row
+cannot say.`,
+    },
+    {
+      about: ["list", "show"],
       text: `LIVE shows resting, and for how long, on an exited Session whose Agent was stopped
 while it was idle. Such an Agent keeps its conversation, and a message starts it
 again where it can. resting holds it ({agentId, name, sinceMs}), read from the

@@ -217,6 +217,36 @@ fn claude_session_settings_follow_the_latest_main_thread_turn() {
     );
 }
 
+/// What a turn ran on is the model that answered, not the one asked for.
+#[test]
+fn the_latest_turn_run_names_the_model_that_answered() {
+    let root = tempfile::tempdir().unwrap();
+    let id = "019f0000-0000-7000-8000-000000004181";
+    let project = root.path().join("projects/project");
+    fs::create_dir_all(&project).unwrap();
+    let file = project.join(format!("{id}.jsonl"));
+    let roots = roots(&root.path().join("projects"), &root.path().join("sessions"));
+    let read = || read_latest_turn_run_roots(&roots, "claude", id);
+    let turn = serde_json::json!({"type":"assistant","timestamp":"2026-12-26T10:00:00.000Z",
+        "requestedModel":"claude-fable-5-2[1m]","effort":"xhigh",
+        "message":{"model":"claude-opus-5-6","content":"ok"}});
+    // The turn is found behind more records than are read first.
+    let later = serde_json::json!({"type":"user","message":{"content":"x".repeat(1024)}});
+    let later = format!("{later}\n").repeat(300);
+    fs::write(&file, format!("{turn}\n{later}")).unwrap();
+    assert_eq!(
+        read(),
+        Ok(Some(ProviderTurnRun {
+            model: Some("claude-opus-5-6".into()),
+            effort: Some("xhigh".into()),
+            recorded_at: Some("2026-12-26T10:00:00.000Z".into()),
+        }))
+    );
+    fs::write(&file, later).unwrap();
+    assert_eq!(read(), Ok(None));
+    assert!(!records_turn_settings("opencode"));
+}
+
 /// The model a conversation runs is its latest turn's, until the person
 /// runs `/model` in Claude Code: that change is recorded with the next turn
 /// only, so the model is unknown until then (#2662).

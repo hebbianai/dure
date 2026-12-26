@@ -1506,6 +1506,8 @@ pub struct ProviderSessionSettings {
 /// The latest turn sits at the end of a transcript, so a bounded suffix
 /// suffices without reading a long conversation's whole history.
 const MAX_SESSION_SETTINGS_SOURCE_BYTES: u64 = 8 * 1024 * 1024;
+/// What is read first, so a listing of many conversations stays quick.
+const NEAR_SESSION_SETTINGS_BYTES: u64 = 256 * 1024;
 
 /// Read the settings the conversation's latest turn ran with. A provider keeps
 /// an in-session model or effort change only in the running account's own
@@ -1520,6 +1522,34 @@ pub fn read_session_settings_roots(
         latest_record(roots, provider, conversation_id, |value, turn| turn(value))?
             .unwrap_or_default(),
     )
+}
+
+/// What a conversation's latest main-thread turn ran on.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ProviderTurnRun {
+    /// The model that answered, as the provider reports it. Claude's can differ
+    /// from the one [`ProviderSessionSettings`] says was asked for: it leaves
+    /// out a context-window suffix, and names the model a fallback ran on.
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    /// When it was recorded, as the provider wrote it (RFC 3339).
+    pub recorded_at: Option<String>,
+}
+
+/// What the conversation's latest main-thread turn ran on, or `None` when its
+/// newest records hold no turn.
+pub fn read_latest_turn_run_roots(
+    roots: &TranscriptRoots,
+    provider: &str,
+    conversation_id: &str,
+) -> Result<Option<ProviderTurnRun>, String> {
+    latest_record(roots, provider, conversation_id, |value, turn| {
+        turn(value).map(|settings| ProviderTurnRun {
+            model: recorded_setting(value.pointer("/message/model")).or(settings.model),
+            effort: settings.effort,
+            recorded_at: recorded_setting(value.get("timestamp")),
+        })
+    })
 }
 
 /// What a conversation's records say of the model it runs now.
@@ -1565,6 +1595,22 @@ pub fn read_session_model_roots(
     Ok(latest.unwrap_or(SessionModel::Unrecorded))
 }
 
+/// Reads the settings of a turn from the record that holds them.
+type TurnSettingsReader = fn(&Value) -> Option<ProviderSessionSettings>;
+
+fn turn_settings_reader(provider: &str) -> Option<TurnSettingsReader> {
+    match provider {
+        "claude" => Some(claude_turn_settings),
+        "codex" => Some(codex_turn_settings),
+        _ => None,
+    }
+}
+
+/// Whether `provider` records the model and effort of each turn.
+pub fn records_turn_settings(provider: &str) -> bool {
+    turn_settings_reader(provider).is_some()
+}
+
 /// What `pick` answers for the latest record it answers for, reading the
 /// conversation's records from their end. `pick` is given the provider's
 /// reader of a turn's settings.
@@ -1572,21 +1618,28 @@ fn latest_record<T>(
     roots: &TranscriptRoots,
     provider: &str,
     conversation_id: &str,
-    pick: impl Fn(&Value, fn(&Value) -> Option<ProviderSessionSettings>) -> Option<T>,
+    pick: impl Fn(&Value, TurnSettingsReader) -> Option<T>,
 ) -> Result<Option<T>, String> {
-    let turn = match provider {
-        "claude" => claude_turn_settings as fn(&Value) -> Option<ProviderSessionSettings>,
-        "codex" => codex_turn_settings,
-        _ => return Err("provider session settings are unsupported".to_string()),
-    };
+    let turn = turn_settings_reader(provider)
+        .ok_or_else(|| "provider session settings are unsupported".to_string())?;
     let path = conversation_path(roots, provider, conversation_id)?;
-    let content = bounded_suffix(&path, MAX_SESSION_SETTINGS_SOURCE_BYTES)
-        .ok_or_else(|| "read provider transcript".to_string())?;
-    Ok(content
-        .lines()
-        .rev()
-        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-        .find_map(|value| pick(&value, turn)))
+    // The record is nearly always among the newest few.
+    for max_bytes in [
+        NEAR_SESSION_SETTINGS_BYTES,
+        MAX_SESSION_SETTINGS_SOURCE_BYTES,
+    ] {
+        let content = bounded_suffix(&path, max_bytes)
+            .ok_or_else(|| "read provider transcript".to_string())?;
+        let picked = content
+            .lines()
+            .rev()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .find_map(|value| pick(&value, turn));
+        if picked.is_some() {
+            return Ok(picked);
+        }
+    }
+    Ok(None)
 }
 
 /// Whether `value` records a `/model` the person ran in Claude Code.

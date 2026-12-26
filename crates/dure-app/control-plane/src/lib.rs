@@ -55,6 +55,7 @@ mod agent_spawn_parents;
 mod agent_spawn_preview;
 mod agent_spawn_worktree;
 mod agent_start;
+mod agent_turn_model;
 mod boot_clock;
 mod chat_host_move;
 use agent_spawn_preview::{preview_agent_spawn, unattended_interaction_preference};
@@ -4749,6 +4750,7 @@ async fn dispatch_authorized(
         | "agent_runtime.hibernate"
         | "agent_runtime.idle.inspect"
         | agent_runtime_resting::OPERATION
+        | agent_turn_model::OPERATION
         | agent_keep_awake::GET_OPERATION
         | agent_keep_awake::SET_OPERATION
         | "agent_runtime.idle.configure"
