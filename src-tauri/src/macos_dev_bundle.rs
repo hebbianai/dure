@@ -19,6 +19,10 @@ const DEV_BUNDLE_NAME: &str = "Dure.app";
 const DEV_BUNDLE_SHORT_NAME: &str = "Dure";
 const DEV_BUNDLE_ICON_FILE: &str = "Dure.icns";
 const DEV_BUNDLE_ICON: &[u8] = include_bytes!("../icons/icon.icns");
+/// What macOS shows when dictation first opens the microphone, as in
+/// `Info.plist` beside the Tauri configuration: an app that opens it with no
+/// sentence to show is ended.
+const MICROPHONE_USE: &str = "Dure listens while you dictate a message. Your speech is turned into text on this Mac and is not sent anywhere.";
 
 #[derive(Debug)]
 struct PreparedDevBundle {
@@ -381,6 +385,8 @@ fn write_info_plist(
 	<string>{}</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>{MICROPHONE_USE}</string>
 </dict>
 </plist>
 "#,

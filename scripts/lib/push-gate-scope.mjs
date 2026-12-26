@@ -656,10 +656,17 @@ const SUITE_OWNS = Object.freeze({
     path.startsWith(PUSH_SERVICE_PREFIX) ||
     APP_CORE_TEST_FIXTURES_IN_QA.has(path) ||
     APP_CORE_TEST_SOURCES_IN_DESKTOP.has(path),
-  // Nothing else builds the crate for Touch ID or tests the process sampler on macOS.
+  // Nothing else builds the crate for Touch ID, links dictation's engine and
+  // microphone, or tests the process sampler on macOS.
   desktop: (path) =>
     path === FIXTURE_EXECUTABLE_PATH ||
-    ["src-tauri/", "plugins/", "crates/dure-app/presence/", "crates/hebbian-process-sampler/"].some((prefix) =>
+    [
+      "src-tauri/",
+      "plugins/",
+      "crates/dure-app/presence/",
+      "crates/dure-app/dictation/",
+      "crates/hebbian-process-sampler/",
+    ].some((prefix) =>
       path.startsWith(prefix),
     ),
   "hmux-core": (path) =>

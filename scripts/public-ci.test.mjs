@@ -2243,6 +2243,7 @@ describe("public CI change planning", () => {
       ["src-tauri/src/forge.rs", ["runDesktopChecks"], ["runDesktopChecks"]],
       ["src-tauri/tauri.conf.json", ["runDesktopChecks"], ["runDesktopChecks"]],
       ["crates/dure-app/presence/src/macos.rs", ["runAppTests", "runDesktopChecks"], ["runAppTests", "runDesktopChecks"]],
+      ["crates/dure-app/dictation/src/whisper.rs", ["runAppTests", "runDesktopChecks"], ["runAppTests", "runDesktopChecks"]],
       // Hmux and the app core link it, too.
       ["crates/hebbian-process-sampler/src/os.rs", ["runDesktopChecks"], all],
       ["hmux/crates/hmux-client/src/lib.rs", ["runHmuxChecks"], all],

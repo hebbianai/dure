@@ -1,0 +1,225 @@
+// @vitest-environment jsdom
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { useState } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ChatComposerDictationButton, ChatComposerDictationLine } from "@/components/agents/chat/ChatComposerDictation";
+import { useDictation } from "@/components/agents/chat/useDictation";
+import type { DictationProvider, DictationStatus } from "@/lib/dictation/dictationProvider";
+import { withDictation } from "@/lib/dictation/dictationText";
+import { t } from "@/lib/i18n";
+import { dismissToast, subscribeToast, type ToastItem } from "@/lib/toast";
+
+const MODEL_BYTES = 547 * 1024 * 1024;
+
+/** A provider a test drives: it records the calls and answers `status` with
+ * what the test last set. */
+function fakeProvider(initial: Partial<DictationStatus> = {}) {
+	const state = {
+		status: {
+			model: "ready",
+			modelBytes: MODEL_BYTES,
+			receivedBytes: 0,
+			downloadFailure: null,
+			recording: false,
+			level: 0,
+			...initial,
+		} as DictationStatus,
+		said: "안녕하세요 hello",
+		refuse: null as string | null,
+	};
+	const calls: string[] = [];
+	const provider: DictationProvider = {
+		available: () => true,
+		status: async () => state.status,
+		prepare: async () => {
+			calls.push("prepare");
+			state.status = { ...state.status, model: "downloading" };
+		},
+		start: async () => {
+			calls.push("start");
+			if (state.refuse) throw state.refuse;
+			state.status = { ...state.status, recording: true, level: 0.6 };
+		},
+		cancel: async () => {
+			calls.push("cancel");
+			state.status = { ...state.status, recording: false };
+		},
+		finish: async () => {
+			calls.push("finish");
+			state.status = { ...state.status, recording: false };
+			return { text: state.said, language: "ko" };
+		},
+	};
+	return { provider, state, calls };
+}
+
+function Composer({ provider, disabled }: { provider: DictationProvider; disabled?: boolean }) {
+	const [draft, setDraft] = useState("fix this");
+	const dictation = useDictation({ provider, onText: (said) => setDraft((now) => withDictation(now, said)) });
+	return (
+		<div>
+			<ChatComposerDictationLine dictation={dictation} />
+			<output data-testid="draft">{draft}</output>
+			<ChatComposerDictationButton dictation={dictation} disabled={disabled} />
+		</div>
+	);
+}
+
+const button = () => document.querySelector<HTMLButtonElement>('[data-slot="chat-composer-dictation"]');
+/** A named button that is off keeps its tooltip, so it says so through ARIA. */
+const off = () => button()?.getAttribute("aria-disabled") === "true";
+const line = () => document.querySelector('[data-slot="chat-composer-dictation-line"]')?.textContent;
+const press = async () => {
+	await act(async () => {
+		fireEvent.click(button() as HTMLButtonElement);
+		await vi.advanceTimersByTimeAsync(0);
+	});
+};
+const wait = async (ms: number) => {
+	await act(async () => {
+		await vi.advanceTimersByTimeAsync(ms);
+	});
+};
+
+describe("composer dictation", () => {
+	let toasts: readonly ToastItem[] = [];
+	let stop = () => {};
+
+	beforeEach(() => {
+		vi.useFakeTimers();
+		toasts = [];
+		stop = subscribeToast((next) => {
+			toasts = next;
+		});
+	});
+
+	afterEach(() => {
+		for (const toast of toasts) dismissToast(toast.id);
+		stop();
+		cleanup();
+		vi.useRealTimers();
+	});
+
+	it("puts what was said at the end of the draft, in whatever language it was", async () => {
+		const { provider, calls } = fakeProvider();
+		render(<Composer provider={provider} />);
+		expect(button()?.getAttribute("aria-label")).toBe(t("agents.chat.dictation.start"));
+
+		await press();
+		expect(calls).toEqual(["start"]);
+		expect(button()?.getAttribute("aria-pressed")).toBe("true");
+		expect(button()?.getAttribute("aria-label")).toBe(t("agents.chat.dictation.stop"));
+		expect(line()).toBe(t("agents.chat.dictation.listening"));
+
+		await press();
+		expect(calls).toEqual(["start", "finish"]);
+		expect(screen.getByTestId("draft").textContent).toBe("fix this 안녕하세요 hello");
+		expect(line()).toBeUndefined();
+		expect(button()?.getAttribute("aria-pressed")).toBe("false");
+	});
+
+	it("shows how loud the microphone is while it listens", async () => {
+		const { provider, state } = fakeProvider();
+		render(<Composer provider={provider} />);
+		await press();
+		await wait(150);
+		const loud = button()?.style.boxShadow;
+		state.status = { ...state.status, level: 0 };
+		await wait(150);
+		expect(button()?.style.boxShadow).not.toBe(loud);
+	});
+
+	it("asks before it downloads the model, and downloads only on a yes", async () => {
+		const { provider, state, calls } = fakeProvider({ model: "missing" });
+		render(<Composer provider={provider} />);
+		await press();
+		expect(calls).toEqual([]);
+		const question = t("agents.chat.dictation.downloadQuestion", { size: "547 MB" });
+		expect(screen.getByRole("alertdialog").getAttribute("aria-label")).toBe(question);
+
+		await act(async () => {
+			fireEvent.click(screen.getByText(t("agents.chat.dictation.download")));
+			await vi.advanceTimersByTimeAsync(0);
+		});
+		expect(calls).toEqual(["prepare"]);
+		state.status = { ...state.status, receivedBytes: MODEL_BYTES / 2 };
+		await wait(600);
+		expect(line()).toBe(t("agents.chat.dictation.downloading", { percent: 50 }));
+		expect(off()).toBe(true);
+
+		state.status = { ...state.status, model: "ready" };
+		await wait(600);
+		expect(line()).toBeUndefined();
+		expect(toasts.map((toast) => toast.text)).toEqual([t("agents.chat.dictation.ready")]);
+		// The microphone opens only on the next press.
+		expect(calls).toEqual(["prepare"]);
+	});
+
+	it("leaves the model where it is when the question is cancelled", async () => {
+		const { provider, calls } = fakeProvider({ model: "missing" });
+		render(<Composer provider={provider} />);
+		await press();
+		await act(async () => {
+			fireEvent.click(screen.getByText(t("common.cancel")));
+		});
+		expect(screen.queryByRole("alertdialog")).toBeNull();
+		expect(calls).toEqual([]);
+	});
+
+	it("says why a download stopped", async () => {
+		const { provider, state } = fakeProvider({ model: "downloading" });
+		render(<Composer provider={provider} />);
+		await press();
+		state.status = { ...state.status, model: "missing", downloadFailure: "model_corrupt" };
+		await wait(600);
+		expect(toasts.map((toast) => [toast.severity, toast.text])).toEqual([
+			["error", t("agents.chat.dictation.failure.corrupt")],
+		]);
+		expect(off()).toBe(false);
+	});
+
+	it("says the microphone could not be used, and goes back to idle", async () => {
+		const { provider, state } = fakeProvider();
+		state.refuse = "microphone_unavailable";
+		render(<Composer provider={provider} />);
+		await press();
+		expect(toasts.map((toast) => toast.text)).toEqual([t("agents.chat.dictation.failure.microphone")]);
+		expect(button()?.getAttribute("aria-pressed")).toBe("false");
+	});
+
+	it("adds nothing and says so when no speech was heard", async () => {
+		const { provider, state } = fakeProvider();
+		state.said = "";
+		render(<Composer provider={provider} />);
+		await press();
+		await press();
+		expect(screen.getByTestId("draft").textContent).toBe("fix this");
+		expect(toasts.map((toast) => toast.text)).toEqual([t("agents.chat.dictation.heardNothing")]);
+	});
+
+	it("closes the microphone when the composer goes away while it listens", async () => {
+		const { provider, calls } = fakeProvider();
+		const view = render(<Composer provider={provider} />);
+		await press();
+		view.unmount();
+		expect(calls).toEqual(["start", "cancel"]);
+	});
+
+	it("stays out of another composer's recording", async () => {
+		const { provider, state } = fakeProvider();
+		state.refuse = "already_recording";
+		render(<Composer provider={provider} />);
+		await press();
+		expect(toasts).toEqual([]);
+		expect(button()?.getAttribute("aria-pressed")).toBe("false");
+	});
+
+	it("is not there where the app cannot dictate, and is off in a composer that takes no message", () => {
+		const { provider } = fakeProvider();
+		const view = render(<Composer provider={{ ...provider, available: () => false }} />);
+		expect(button()).toBeNull();
+		view.unmount();
+		render(<Composer provider={provider} disabled />);
+		expect(off()).toBe(true);
+	});
+});
