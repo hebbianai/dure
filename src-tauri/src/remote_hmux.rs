@@ -10,8 +10,8 @@ use hmux_client::{
     interactive_shell_with_command_bridge, ManagedCreateChainStopReceiptV2, ManagedCreateOutcome,
     ManagedCreateReconcileRequest, ManagedCreateRequest, ManagedRehostReceipt, ManagedRehostRecipe,
     ManagedRehostReconcileRequest, ManagedRehostReplacement, ManagedRehostRequest,
-    ManagedStopOutcome, ManagedStopQuiescenceFence, ManagedStopReceipt,
-    ManagedStopReconcileRequest, ManagedStopRequest, PermissionMode,
+    ManagedStopConversationFence, ManagedStopOutcome, ManagedStopQuiescenceFence,
+    ManagedStopReceipt, ManagedStopReconcileRequest, ManagedStopRequest, PermissionMode,
     ProviderConversationIdentitySeed, ProviderStateEnvironment, TerminalEnvironment,
     TerminalSurfaceAccess, MANAGED_STOP_CONVERSATION_FENCE_REQUEST_VERSION,
 };
@@ -561,6 +561,42 @@ pub(crate) struct RemoteHmuxManagedStopCommand {
     session_id: String,
     workspace_id: String,
     expected_fence: RemoteHmuxManagedStopFence,
+    /// The conversation the session is on, or none. With it the Host ends
+    /// nothing that may still run where the session's Host process is gone.
+    #[serde(default)]
+    expected_conversation: Option<RemoteHmuxManagedStopConversation>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RemoteHmuxManagedStopConversation {
+    provider_id: String,
+    conversation_id: Option<String>,
+}
+
+impl RemoteHmuxManagedStopCommand {
+    fn stop_request(&self, channel_epoch: u64) -> Result<ManagedStopRequest, String> {
+        ManagedStopRequest::new(&self.stop_id, &self.session_id, &self.workspace_id)
+            .and_then(|stop| {
+                stop.with_expected_fence(
+                    &self.expected_fence.runner_principal,
+                    &self.expected_fence.runner_instance,
+                    channel_epoch,
+                    &self.expected_fence.host_instance_id,
+                    &self.expected_fence.terminal_epoch,
+                )
+            })
+            .and_then(|stop| match &self.expected_conversation {
+                Some(expected) => {
+                    stop.with_expected_conversation(ManagedStopConversationFence::new(
+                        &expected.provider_id,
+                        expected.conversation_id.clone(),
+                    )?)
+                }
+                None => Ok(stop),
+            })
+            .map_err(|error| format!("remote_hmux_managed_stop_invalid: {error}"))
+    }
 }
 
 #[derive(Deserialize)]
@@ -1855,21 +1891,7 @@ pub(crate) async fn remote_hmux_managed_stop(
             "remote_hmux_managed_stop_invalid: channel epoch is not an unsigned integer"
                 .to_string()
         })?;
-        let stop = ManagedStopRequest::new(
-            &request.stop_id,
-            &request.session_id,
-            &request.workspace_id,
-        )
-        .and_then(|stop| {
-            stop.with_expected_fence(
-                &request.expected_fence.runner_principal,
-                &request.expected_fence.runner_instance,
-                channel_epoch,
-                &request.expected_fence.host_instance_id,
-                &request.expected_fence.terminal_epoch,
-            )
-        })
-        .map_err(|error| format!("remote_hmux_managed_stop_invalid: {error}"))?;
+        let stop = request.stop_request(channel_epoch)?;
         let reconcile = ManagedStopReconcileRequest::from_stop_request(&stop)
             .map_err(|error| format!("remote_hmux_managed_stop_invalid: {error}"))?;
         match reconcile_managed_stop_over_ssh(reconcile_ssh, reconcile, CREATE_TIMEOUT) {
@@ -2090,6 +2112,43 @@ mod tests {
                 initial_prompt_accepted: false,
             },
         )
+    }
+
+    /// Without the conversation this would be a stop that ends what still runs.
+    #[test]
+    fn a_stop_that_names_the_conversation_reaches_the_host_with_it() {
+        let stop = |conversation: Option<serde_json::Value>| {
+            let mut command = serde_json::json!({
+                "target": managed_create_json()["target"],
+                "stopId": "stop-1",
+                "sessionId": "session-1",
+                "workspaceId": "workspace-1",
+                "expectedFence": {
+                    "runnerPrincipal": "principal-1",
+                    "runnerInstance": "runner-1",
+                    "channelEpoch": "7",
+                    "hostInstanceId": "host-1",
+                    "terminalEpoch": "terminal-1"
+                }
+            });
+            if let Some(conversation) = conversation {
+                command["expectedConversation"] = conversation;
+            }
+            let command = serde_json::from_value::<RemoteHmuxManagedStopCommand>(command).unwrap();
+            serde_json::to_value(command.stop_request(7).unwrap()).unwrap()
+        };
+        for id in [serde_json::json!("conversation-1"), serde_json::Value::Null] {
+            let sent = stop(Some(
+                serde_json::json!({ "providerId": "codex", "conversationId": id }),
+            ));
+            assert_eq!(
+                sent["schemaVersion"],
+                MANAGED_STOP_CONVERSATION_FENCE_REQUEST_VERSION
+            );
+            assert_eq!(sent["expectedConversation"]["providerId"], "codex");
+            assert_eq!(sent["expectedConversation"]["conversationId"], id);
+        }
+        assert!(stop(None).get("expectedConversation").is_none());
     }
 
     /// A box known by name alone is out of reach, and the phone is told so

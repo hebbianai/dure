@@ -45,7 +45,7 @@ export async function resumeEndedRemoteAgent(
 		}
 		// Hibernate, which ends what a wake replaces, never asks whether the
 		// session still runs, so the Host is asked first.
-		await requireRemoteSessionEnded(binding);
+		await requireRemoteSessionEnded(agent, binding);
 		return resumeThroughBackend(
 			agentId,
 			binding.backendProfileId,
