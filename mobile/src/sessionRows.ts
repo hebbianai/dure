@@ -1,6 +1,7 @@
 /** What a session's lifecycle and provider say, read once for every screen. Tested without Tauri or the DOM. */
 
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
+import type { SessionPresentation } from "@/lib/hub/sessionPresentation";
 
 /**
  * The lifecycle axis: what filters, groups and counts read.
@@ -35,6 +36,18 @@ const LIFECYCLE_STATE: Record<string, RunState> = {
  */
 export function lifecycleState(lifecycle: string): RunState {
   return LIFECYCLE_STATE[lifecycle.trim().toLowerCase()] ?? "unknown";
+}
+
+/** Since when a session's agent rests (#3928), for a screen that shows it
+ * alone. A chat-owned agent's lifecycle is always `ready`, so its computer's
+ * display state counts too; a crash says more than the rest does. */
+export function sessionRestingSince(session: {
+  readonly lifecycle: string;
+  readonly failure?: unknown;
+  readonly presentation?: Pick<SessionPresentation, "displayState" | "restingSinceMs"> | null;
+}): number | undefined {
+  const ended = lifecycleState(session.lifecycle) === "done" || session.presentation?.displayState === "exited";
+  return ended && !session.failure ? session.presentation?.restingSinceMs : undefined;
 }
 
 /** The words for each display state, as translation keys. The dot and the info sheet both read it. */

@@ -50,6 +50,7 @@ export const workEnglishTranslations: Record<string, string> = {
 	"work.conversations.notSent": "An answer of yours wasn't sent",
 	"work.conversations.notRunning": "Not running",
 	"work.conversations.notRunningMessageWaits": "Not running · your message waits",
+	"work.conversations.restingMessageWaits": "Resting · your message waits",
 	"work.conversations.unexpectedExitMessageWaits": "Exited unexpectedly · your message waits",
 	"work.conversations.notStarted": "Couldn't start",
 	"work.conversations.notStartedMessageWaits": "Couldn't start · your message waits",

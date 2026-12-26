@@ -37,6 +37,7 @@ use dure_hub_protocol::hello::HubRequest;
 use dure_hub_protocol::personal::PersonalFailure;
 use dure_hub_protocol::watch::{self, Changes, Ender, WatchPace, WatchSignal};
 use hmux_client::{SessionDescriptor, SessionLifecycle};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -1306,7 +1307,8 @@ fn ended_where_gone(
 }
 
 impl LocalSessions {
-    /// Seat this box's running agents that `layout` does not (`seats.rs`).
+    /// Seat this box's running agents, and those of `resting`, that `layout`
+    /// does not (`seats.rs`).
     /// A layout no screen published stays unpublished: the phone keeps the
     /// one it remembers rather than a layout of these seats alone. Its
     /// agents are named all the same, in the sidebar this returns, which
@@ -1317,16 +1319,19 @@ impl LocalSessions {
         layout: &mut SidebarLayout,
         sessions: &[SessionDescriptor],
         chats: &[ChatAgent],
+        resting: &HashMap<SessionKey, u64>,
     ) -> Option<SidebarLayout> {
         let sessions = sessions
             .iter()
-            .filter(|session| {
-                session.lifecycle == SessionLifecycle::Ready
-                    && !layout.placements.contains_key(&session.session_id)
-            })
-            .map(|session| SessionKey {
-                session_id: session.session_id.clone(),
-                workspace_id: session.workspace_id.clone(),
+            .filter(|session| !layout.placements.contains_key(&session.session_id))
+            .filter_map(|session| {
+                let key = SessionKey {
+                    session_id: session.session_id.clone(),
+                    workspace_id: session.workspace_id.clone(),
+                };
+                let listed =
+                    session.lifecycle == SessionLifecycle::Ready || resting.contains_key(&key);
+                listed.then_some(key)
             })
             .collect::<Vec<_>>();
         let chats = chats
@@ -1393,10 +1398,14 @@ impl CatalogSource for LocalSessions {
                 .local
                 .census(std::time::Duration::from_millis(1_500))
                 .map(|sessions| ended_where_gone(sessions, self.local.as_ref()));
+            let recovery = recovery
+                .map(|task| task.join().unwrap_or_default())
+                .unwrap_or_default();
             let names = self.seat_unplaced(
                 &mut layout,
                 census.as_deref().unwrap_or_default(),
                 &chats.agents,
+                &recovery.resting_sessions,
             );
             let shown = names.as_ref().unwrap_or(&layout);
             let mut catalog = HubCatalog {
@@ -1419,9 +1428,6 @@ impl CatalogSource for LocalSessions {
                 personal: None,
                 agent_spawn: None,
             };
-            let recovery = recovery
-                .map(|task| task.join().unwrap_or_default())
-                .unwrap_or_default();
             let marks = marks.and_then(|task| task.join().ok().flatten());
             if let Some(rows) = &self.rows {
                 rows.serve_chats(
@@ -1714,6 +1720,7 @@ mod tests {
             backend_profile_id: "local".into(),
             provider_id: "claude".into(),
             name: name.map(str::to_string),
+            resting_since_ms: None,
         }
     }
 
@@ -1848,6 +1855,21 @@ mod tests {
         }
     }
 
+    /// `session-rests` ended because its agent rests (#3928).
+    impl crate::host::AgentRecovery for Census {
+        fn read(&self, _: std::time::Duration) -> crate::watched_rows::Recovery {
+            let session = session("session-rests", SessionLifecycle::Exited);
+            let key = SessionKey {
+                session_id: session.session_id,
+                workspace_id: session.workspace_id,
+            };
+            crate::watched_rows::Recovery {
+                resting_sessions: [(key, 7)].into(),
+                ..Default::default()
+            }
+        }
+    }
+
     impl UnplacedAgents for Census {
         fn find(
             &self,
@@ -1891,6 +1913,7 @@ mod tests {
                 session("session-placed", SessionLifecycle::Ready),
                 session("session-new", SessionLifecycle::Ready),
                 session("session-ended", SessionLifecycle::Exited),
+                session("session-rests", SessionLifecycle::Exited),
                 session("session-gone", SessionLifecycle::Ready),
             ],
             gone: vec!["session-gone"],
@@ -1905,14 +1928,14 @@ mod tests {
         let catalog = LocalSessions {
             box_id: "this-laptop".into(),
             box_label: "Laptop".into(),
-            layout: state,
+            layout: Arc::clone(&state),
             chats: census.clone(),
             local: census.clone(),
             remotes: Arc::new(OnlyChats(ListedChats::default())),
             unplaced: census.clone(),
-            rows: None,
-            live_states: false,
-            recovery: Arc::new(crate::host::NoAgentRecovery),
+            rows: Some(Arc::new(crate::watched_rows::WatchedRows::new(state))),
+            live_states: true,
+            recovery: census.clone(),
             reads: None,
             questions: Default::default(),
         }
@@ -1941,10 +1964,10 @@ mod tests {
         assert_eq!(
             *census.asked.lock().unwrap(),
             [(
-                vec!["session-new".to_string()],
+                vec!["session-new".to_string(), "session-rests".to_string()],
                 vec!["agent-chat".to_string()]
             )],
-            "an exited row and a seated one are not asked about"
+            "an ended row and a seated one are not asked about"
         );
         // Every host takes a phone's alert grant (#660 S3).
         assert_eq!(
@@ -2004,13 +2027,15 @@ mod tests {
         assert_eq!(
             *census.asked.lock().unwrap(),
             [(
-                vec!["session-placed".to_string(), "session-new".to_string()],
+                ["session-placed", "session-new", "session-rests"]
+                    .map(String::from)
+                    .to_vec(),
                 vec!["agent-chat".to_string()]
             )],
-            "an exited row is not asked about"
+            "an ended row is not asked about"
         );
         assert_eq!(catalog.layout, None);
-        assert_eq!(catalog.sessions.len(), 4);
+        assert_eq!(catalog.sessions.len(), 5);
         let entry = |session_id: &str| {
             catalog
                 .sessions
@@ -2030,6 +2055,11 @@ mod tests {
             Some("agent-of-session-new")
         );
         assert_eq!(entry("session-ended").display_title, None);
+        let rests = entry("session-rests").presentation.as_ref().unwrap();
+        assert_eq!(
+            (rests.agent_id.as_deref(), rests.resting_since_ms),
+            (Some("agent-of-session-rests"), Some(7))
+        );
         assert_eq!(
             catalog.chat_sessions[0].display_title.as_deref(),
             Some("Started while closed: agent-chat")

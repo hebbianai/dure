@@ -4,6 +4,7 @@ import { type AgentRowModel, agentRowModel } from "@/lib/agents/agentRowModel";
 import {
 	type AgentDisplayState,
 	recoveryAdjustedDisplayState,
+	restingMarkState,
 } from "@/lib/agents/agentStateModel";
 import {
 	type PendingApproval,
@@ -58,6 +59,9 @@ export interface HomeRow extends SpacesFacetSource {
 	/** When the agent's model group's usage limit resets while recovery is off
 	 * and nothing continues it by itself (#2170). */
 	readonly limitResetsAtMs?: number;
+	/** Since when the agent rests (#3928), as its computer says: a message
+	 * wakes it. */
+	readonly restingSinceMs?: number;
 	/** Why the computer's recovery keeps that waiting agent on its own
 	 * account, and the account it waits for. A reason this phone does not
 	 * know reads as a plain wait. */
@@ -321,10 +325,11 @@ function reportedDisplayState(
  * only an SSH census lists never carries one: neither is a gap.
  */
 function unreported(
-	view: Pick<HomeRow, "row" | "displayState" | "provider" | "listedBy" | "continuesAtMs">,
+	view: Pick<HomeRow, "row" | "displayState" | "provider" | "listedBy" | "continuesAtMs" | "restingSinceMs">,
 ): boolean {
 	const source = view.row.source;
 	return (
+		view.restingSinceMs === undefined &&
 		view.listedBy !== undefined &&
 		source.reachable &&
 		view.provider !== undefined &&
@@ -338,14 +343,18 @@ function unreported(
  * computer that went quiet, then what its computer reported, then unknown
  * for an agent it reports nothing for (`unreported`), else what the
  * lifecycle alone can say, so a session that is starting or restoring shows
- * that.
+ * that. An agent that rests reads idle, as on the desktop, while its computer
+ * answers.
  */
 export function homeRowDisplayState(
-	view: Pick<HomeRow, "row" | "displayState" | "provider" | "listedBy" | "continuesAtMs">,
+	view: Pick<HomeRow, "row" | "displayState" | "provider" | "listedBy" | "continuesAtMs" | "restingSinceMs">,
 ): AgentDisplayState {
 	const lifecycle = lifecycleDisplayState(view.row.source.session.lifecycle);
-	if (lifecycle === "exited") return "exited";
-	return reportedDisplayState(view) ?? (unreported(view) ? "unknown" : lifecycle);
+	const state =
+		lifecycle === "exited"
+			? "exited"
+			: (reportedDisplayState(view) ?? (unreported(view) ? "unknown" : lifecycle));
+	return restingMarkState(state, view.row.source.reachable ? view.restingSinceMs : undefined);
 }
 
 /**
@@ -525,6 +534,7 @@ export function homeRows(model: Pick<CensusModel, "census" | "hubs" | "layout" |
 					managed: relations.managed(view),
 					continuesAtMs: view.continuesAtMs,
 					limitResetsAtMs: view.limitResetsAtMs,
+					restingSinceMs: view.row.source.reachable ? view.restingSinceMs : undefined,
 					...(isRecoveryHold(view.heldReason)
 						? { heldReason: view.heldReason, heldAccount: view.heldAccount }
 						: {}),

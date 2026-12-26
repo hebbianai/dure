@@ -49,6 +49,7 @@ export const work: Record<string, string> = {
 	"work.conversations.notSent": "Une de vos réponses n'a pas été envoyée",
 	"work.conversations.notRunning": "Pas en cours d'exécution",
 	"work.conversations.notRunningMessageWaits": "Pas en cours d'exécution · votre message attend",
+	"work.conversations.restingMessageWaits": "Au repos · votre message attend",
 	"work.conversations.unexpectedExitMessageWaits": "S’est arrêté de façon inattendue · votre message attend",
 	"work.conversations.notStarted": "Impossible de démarrer",
 	"work.conversations.notStartedMessageWaits": "Impossible de démarrer · votre message attend",
