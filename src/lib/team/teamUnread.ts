@@ -28,6 +28,8 @@ export function unreadForPerson(listed: Counted, nowMs: number): number {
 		: 0;
 }
 
+type PersonalUnread = { unread: number; lastSeq: number; agentId?: string };
+
 /** What waits for the person, by where they read it. */
 export interface TeamUnread {
 	/** In Channels: its channels and the person's conversations with people. */
@@ -37,9 +39,9 @@ export interface TeamUnread {
 	/** Agent ids for the needs-person count. The team store names local
 	 * agents only. Work matches senders to app agents by backend first. */
 	unreadFrom: readonly string[];
-	/** The local contributions before Work applies row visibility. The same
-	 * total can move between two conversations when their read marks change. */
-	personal?: ReadonlyMap<ConversationKey, { unread: number; agentId?: string }>;
+	/** Work needs the last message even for conversations outside its
+	 * recent page, and even when a read leaves the unread total unchanged. */
+	personal?: ReadonlyMap<ConversationKey, PersonalUnread>;
 }
 
 /** What every joined workspace holds for the person, each message counted
@@ -48,7 +50,7 @@ export function teamUnreadCount(state: TeamClientState, nowMs: number): TeamUnre
 	let channels = 0;
 	let agents = 0;
 	const unreadFrom = new Set<string>();
-	const personal = new Map<ConversationKey, { unread: number; agentId?: string }>();
+	const personal = new Map<ConversationKey, PersonalUnread>();
 	for (const { workspace, listed: conversations, people } of state.workspaces.values()) {
 		for (const listed of conversations.values()) {
 			const unread = unreadForPerson(listed, nowMs);
@@ -66,7 +68,9 @@ export function teamUnreadCount(state: TeamClientState, nowMs: number): TeamUnre
 					unreadFrom.add(agentId);
 				}
 			}
-			personal.set(conversationKey(workspace.id, listed.conversation.id), { unread, agentId });
+			personal.set(conversationKey(workspace.id, listed.conversation.id), {
+				unread, lastSeq: listed.conversation.lastSeq, agentId,
+			});
 		}
 	}
 	return { channels, agents, unreadFrom: [...unreadFrom].sort(), ...(personal.size && { personal }) };
@@ -77,7 +81,7 @@ export function sameTeamUnread(one: TeamUnread, other: TeamUnread): boolean {
 	if (one.personal?.size !== other.personal?.size) return false;
 	for (const [key, entry] of one.personal ?? []) {
 		const next = other.personal?.get(key);
-		if (entry.unread !== next?.unread || entry.agentId !== next.agentId) return false;
+		if (entry.unread !== next?.unread || entry.lastSeq !== next.lastSeq || entry.agentId !== next.agentId) return false;
 	}
 	return (
 		one.channels === other.channels &&

@@ -67,12 +67,12 @@ afterEach(() => {
 
 describe("publishTeamUnread", () => {
 	it("publishes a move between local conversations even when the total stays the same", () => {
-		const personal = (id: string, unread: number): TeamClientState => ({
+		const personal = (id: string, unread: number, lastSeq = 2): TeamClientState => ({
 			workspaces: new Map([["here", withAnswer(
 				emptyWorkspace({ id: "here", principal: "me", personal: true }),
 				{ answer: "conversations", items: [{
-					conversation: { id, kind: "dm", visibility: "private", lastSeq: 2 },
-					unread, mentions: 0, lastReadSeq: 2 - unread,
+					conversation: { id, kind: "dm", visibility: "private", lastSeq },
+					unread, mentions: 0, lastReadSeq: lastSeq - unread,
 				}] },
 				{ read: "conversations", replace: true },
 			)]]),
@@ -84,8 +84,11 @@ describe("publishTeamUnread", () => {
 		held.set(personal("first", 2));
 		expect(useTeamUnread.getState()).toBe(before);
 		held.set(personal("second", 2));
-		expect(useTeamUnread.getState().personal).toEqual(new Map([[conversationKey("here", "second"), { unread: 2 }]]));
-		held.set(personal("second", 0));
+		const key = conversationKey("here", "second");
+		expect(useTeamUnread.getState().personal).toEqual(new Map([[key, { unread: 2, lastSeq: 2 }]]));
+		held.set(personal("second", 2, 3));
+		expect(useTeamUnread.getState().personal?.get(key)).toEqual({ unread: 2, lastSeq: 3 });
+		held.set(personal("second", 0, 3));
 		expect(useTeamUnread.getState()).toEqual(useTeamUnread.getInitialState());
 		stop();
 	});

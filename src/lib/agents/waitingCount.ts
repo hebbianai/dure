@@ -4,10 +4,11 @@
 // The app icon's badge and the menu bar item (#3098) show this one number.
 import { agentBackendProfileId } from "@/lib/agents/agentBackendProfile";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
+import { readNeedsPerson } from "@/lib/agents/needsPersonFacts";
 import { readNextUp } from "@/lib/agents/nextUpNavigation";
 import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
 import { directConversations, watchDirectConversations } from "@/lib/team/direct/appDirectConversations";
-import { conversationKey, type ConversationKey } from "@/lib/team/teamModel";
+import { conversationKey, type ConversationKey, conversationOf } from "@/lib/team/teamModel";
 import { needYouOnly, sameTeamUnread, type TeamUnread } from "@/lib/team/teamUnread";
 import { useTeamUnread } from "@/lib/team/teamUnreadStore";
 import { agentKey, partyAgentId } from "@/lib/work/conversationList";
@@ -15,25 +16,36 @@ import { useFailedStarts } from "@/lib/work/failedStartStore";
 import { useWorkListChoices } from "@/lib/work/workListStore";
 import { waitingStarts } from "@/lib/work/workNeedsPerson";
 import { readWorkConversationList, readWorkNeedsPerson } from "@/lib/work/workRows";
-import { rowChoices } from "@/lib/work/workSections";
+import { hiddenAt, rowChoices, type WorkListChoices } from "@/lib/work/workSections";
 import { useStore } from "@/store";
 
-let last: { inputs: readonly unknown[]; counted: TeamUnread; local: TeamUnread } | undefined;
-
-export function readWorkUnread(): TeamUnread {
-	return readCounts().counted;
-}
+type Snapshot = { inputs: readonly unknown[]; counted: TeamUnread };
+let last: Snapshot | undefined;
+let lastLocal: Snapshot | undefined;
 
 /** Without a Work tab the rail includes just the local agents on Channels. */
 export function readLocalUnread(): TeamUnread {
-	return readCounts().local;
+	const team = useTeamUnread.getState();
+	const { hidden } = useWorkListChoices.getState();
+	const needs = readNeedsPerson();
+	const { agents } = useStore.getState();
+	const inputs = [team, hidden, needs, agents];
+	if (lastLocal && inputs.every((input, index) => input === lastLocal?.inputs[index])) return lastLocal.counted;
+
+	const attention = new Set<string>();
+	for (const agent of agents) {
+		if (needs.has(agent.id)) attention.add(agentKey(agentBackendProfileId(agent), agent.id));
+	}
+	const now = visibleLocalUnread(team, hidden, attention);
+	lastLocal = { inputs, counted: lastLocal && sameTeamUnread(lastLocal.counted, now) ? lastLocal.counted : now };
+	return lastLocal.counted;
 }
 
 /** The rail, Dock and menu count the local workspace through the team
  * client (including notification choices) and servers through Work's rows.
  * Match unread senders to the app's agents by backend before passing their
  * ids to the needs-person count. Keep the snapshot across terminal output. */
-function readCounts() {
+export function readWorkUnread(): TeamUnread {
 	const team = useTeamUnread.getState();
 	const list = directConversations();
 	const { rows, sources } = list.getState();
@@ -41,26 +53,21 @@ function readCounts() {
 	const { starts, waits } = useFailedStarts.getState();
 	const choices = useWorkListChoices.getState();
 	const inputs = [team, rows, sources, agents, starts, waits, choices.hidden, readWorkNeedsPerson()];
-	if (last && inputs.every((input, index) => input === last?.inputs[index])) return last;
+	if (last && inputs.every((input, index) => input === last?.inputs[index])) return last.counted;
 
 	const here = rows.length ? list.workspaceOf(LOCAL_BACKEND_PROFILE)?.organization : undefined;
-	// Work decides visibility, including attention and the newest message.
-	// The team store decides exactly how many local words to omit. If it
-	// sees a message first, its full count returns when the row catches up.
-	// A second address can report that same hidden message, or already
-	// have a newer one. Only the same message is hidden through both.
-	const hidden = new Map<ConversationKey, number>();
+	// Two addresses can show different messages and have different marks.
+	// Filter each row before counting the visible conversations once.
+	const hidden = new Set<string>();
+	const attention = new Set<string>();
 	if (Object.keys(choices.hidden).length) {
 		for (const row of readWorkConversationList(rows).rows) {
-			const { direct } = row;
-			if (!direct || !rowChoices(row, choices).hidden) continue;
-			const { profile } = direct.source;
-			const workspace = list.workspaceOf(profile)?.organization;
-			if (profile !== LOCAL_BACKEND_PROFILE && here !== undefined && workspace === here) continue;
-			hidden.set(conversationKey(workspace ?? profile, direct.conversation), direct.newest.seq);
+			const choice = rowChoices(row, choices);
+			if (!choice.canHide) attention.add(row.key);
+			if (choice.hidden && row.direct) hidden.add(row.direct.key);
 		}
 	}
-	const local = visibleLocalUnread(team, hidden);
+	const local = visibleLocalUnread(team, choices.hidden, attention);
 	let unread = local.agents;
 	const told = new Set(local.unreadFrom.map((id) => agentKey(LOCAL_BACKEND_PROFILE, id)));
 	const toldByServers = new Set<string>();
@@ -69,11 +76,10 @@ function readCounts() {
 	const counted = new Set<ConversationKey>();
 	for (const row of rows) {
 		const { profile } = row.source;
-		if (profile === LOCAL_BACKEND_PROFILE || row.unread === 0) continue;
+		if (profile === LOCAL_BACKEND_PROFILE || row.unread === 0 || hidden.has(row.key)) continue;
 		const workspace = list.workspaceOf(profile)?.organization;
 		if (workspace !== undefined && workspace === here) continue;
 		const conversation = conversationKey(workspace ?? profile, row.conversation);
-		if (hidden.get(conversation) === row.newest.seq) continue;
 		// Add the words once, but match the agent through either entry.
 		if (!counted.has(conversation)) {
 			counted.add(conversation);
@@ -102,23 +108,27 @@ function readCounts() {
 	}
 	const now = { channels: team.channels, agents: unread, unreadFrom };
 	// The list changes with every delivery; a count that stays keeps its object.
-	last = {
-		inputs,
-		counted: last && sameTeamUnread(last.counted, now) ? last.counted : now,
-		local: last && sameTeamUnread(last.local, local) ? last.local : local,
-	};
-	return last;
+	last = { inputs, counted: last && sameTeamUnread(last.counted, now) ? last.counted : now };
+	return last.counted;
 }
 
-/** Subtract each hidden DM's contribution once, even when its agent is
- * gone. A sender can still have unread words in another conversation. */
-function visibleLocalUnread(team: TeamUnread, hidden: ReadonlyMap<ConversationKey, number>): TeamUnread {
-	if (!team.personal || !hidden.size) return team;
+/** The team store has every local DM, including those beyond Work's first
+ * page. Use its sequence and count together, even if the row is stale or
+ * its agent is gone. A read changes the count without changing the mark. */
+function visibleLocalUnread(
+	team: TeamUnread,
+	hidden: WorkListChoices["hidden"],
+	attention: ReadonlySet<string>,
+): TeamUnread {
+	if (!team.personal || !Object.keys(hidden).length) return team;
 	let agents = team.agents;
 	const senders = new Set<string>();
-	for (const [key, { unread, agentId }] of team.personal) {
-		if (hidden.has(key)) agents -= unread;
-		else if (agentId !== undefined) senders.add(agentId);
+	for (const [key, { unread, lastSeq, agentId }] of team.personal) {
+		if (agentId === undefined) continue;
+		const row = agentKey(LOCAL_BACKEND_PROFILE, agentId);
+		const mark = hidden[row];
+		if (mark && hiddenAt(mark, attention.has(row), [conversationOf(key).conversation, lastSeq])) agents -= unread;
+		else senders.add(agentId);
 	}
 	return { channels: team.channels, agents: Math.max(0, agents), unreadFrom: [...senders].sort() };
 }
@@ -134,11 +144,8 @@ export function waitingCount(): number {
 	return needsYou + unread.channels + unread.agents;
 }
 
-/** Calls `changed` whenever a fact the number reads may have changed, until
- * the returned function is called. */
-export function followWaitingCount(changed: () => void): () => void {
-	// Hold the list here so the rail still counts when there is no tray.
-	const stopWatch = watchDirectConversations();
+/** The local rail follows no backend's direct list. */
+export function followLocalUnread(changed: () => void): () => void {
 	// The same facts the needs-person map reads. Session metadata changes with
 	// every output; while its exit capsules stay the same, the cached map and
 	// so the number stay as they were.
@@ -164,6 +171,20 @@ export function followWaitingCount(changed: () => void): () => void {
 	const stopChoices = useWorkListChoices.subscribe((state, previous) => {
 		if (state.hidden !== previous.hidden) changed();
 	});
+	return () => {
+		stopApp();
+		stopAttention();
+		stopTeam();
+		stopChoices();
+	};
+}
+
+/** Calls `changed` whenever a fact the number reads may have changed, until
+ * the returned function is called. */
+export function followWaitingCount(changed: () => void): () => void {
+	// Hold the list here so the rail still counts when there is no tray.
+	const stopWatch = watchDirectConversations();
+	const stopLocal = followLocalUnread(changed);
 	// An exit counts while the person's message waits for its agent
 	// (`workNeedsPerson`): the conversations say when it does.
 	const stopDirect = directConversations().subscribe(changed);
@@ -174,10 +195,7 @@ export function followWaitingCount(changed: () => void): () => void {
 			changed();
 	});
 	return () => {
-		stopApp();
-		stopAttention();
-		stopTeam();
-		stopChoices();
+		stopLocal();
 		stopDirect();
 		stopWatch();
 		stopStarts();

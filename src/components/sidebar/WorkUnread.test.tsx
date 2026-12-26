@@ -244,7 +244,7 @@ describe("Work unread messages outside Work", () => {
 	it("leaves out a hidden conversation's unread words here and on a server until restored or updated", async () => {
 		useTeamUnread.setState({
 			agents: 1, unreadFrom: ["local-agent"],
-			personal: new Map([[conversationKey("here", "dm"), { unread: 1, agentId: "local-agent" }]]),
+			personal: new Map([[conversationKey("here", "dm"), { unread: 1, lastSeq: 1, agentId: "local-agent" }]]),
 		});
 		const { counts, report } = await spaces(2);
 		counts(3);

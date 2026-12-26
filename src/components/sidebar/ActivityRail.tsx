@@ -16,7 +16,7 @@ import { type ComponentProps, type ComponentType, type ReactElement, type ReactN
 import { PluginMark } from "@/components/plugins/PluginMark";
 import { SshRailIcon } from "@/components/sidebar/RailIcons";
 import { useRailViews } from "@/components/sidebar/useRailViews";
-import { followWaitingCount, readLocalUnread, readWorkUnread } from "@/lib/agents/waitingCount";
+import { followLocalUnread, followWaitingCount, readLocalUnread, readWorkUnread } from "@/lib/agents/waitingCount";
 import { needYouOnly } from "@/lib/team/teamUnread";
 import {
 	ContextMenu,
@@ -196,7 +196,10 @@ export function ActivityRail({
 	// Channels. On Work an agent counts once: as unread when its words wait
 	// unread, else as needing the person.
 	const agentsOnWork = attentionTab === "work";
-	const teamUnread = useSyncExternalStore(followWaitingCount, agentsOnWork ? readWorkUnread : readLocalUnread);
+	const teamUnread = useSyncExternalStore(
+		agentsOnWork ? followWaitingCount : followLocalUnread,
+		agentsOnWork ? readWorkUnread : readLocalUnread,
+	);
 	const attentionCount = agentsOnWork
 		? needYouOnly(workNeeds.keys(), teamUnread)
 		: needsPerson.size;

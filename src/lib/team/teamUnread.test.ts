@@ -122,7 +122,7 @@ describe("teamUnreadCount", () => {
 		};
 		expect(teamUnreadCount(state, 0)).toEqual({
 			channels: 3, agents: 3, unreadFrom: [],
-			personal: new Map([[conversationKey("mine", "dm"), { unread: 3 }]]),
+			personal: new Map([[conversationKey("mine", "dm"), { unread: 3, lastSeq: 9 }]]),
 		});
 	});
 
@@ -148,7 +148,7 @@ describe("teamUnreadCount", () => {
 		const counted = teamUnreadCount({ workspaces: new Map([["mine", read(1)]]), read: true }, 0);
 		expect(counted).toEqual({
 			channels: 0, agents: 1, unreadFrom: ["agent-ray"],
-			personal: new Map([[conversationKey("mine", "dm"), { unread: 1, agentId: "agent-ray" }]]),
+			personal: new Map([[conversationKey("mine", "dm"), { unread: 1, lastSeq: 9, agentId: "agent-ray" }]]),
 		});
 		expect(needYouOnly(["agent-ray", "agent-theo"], counted)).toBe(1);
 		const none = teamUnreadCount({ workspaces: new Map([["mine", read(0)]]), read: true }, 0);
