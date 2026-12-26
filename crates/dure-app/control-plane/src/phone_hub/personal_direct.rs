@@ -13,7 +13,9 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use dure_app::DomainStore as _;
+use dure_app::{
+    AgentIdV1, AgentSpawnJournalStateV1, AgentSpawnJournalStore as _, DomainStore as _,
+};
 use dure_team::host::RecentPage;
 use dure_team::id::{AgentRef, ClientId, OrgId, PrincipalKind, ResourceId};
 use serde::Deserialize;
@@ -78,7 +80,7 @@ async fn live_name(
     if !here(state, agent).await? {
         return Ok(None);
     }
-    let Ok(agent_id) = dure_app::AgentIdV1::new(agent.as_str()) else {
+    let Ok(agent_id) = AgentIdV1::new(agent.as_str()) else {
         return Ok(None);
     };
     let record = state
@@ -92,9 +94,21 @@ async fn live_name(
     })
 }
 
+/// Whether a start of `agent` was recorded and not given up.
+async fn start_goes_on(
+    state: &ServiceState,
+    agent: &AgentIdV1,
+) -> Result<bool, BackendDispatchError> {
+    let run = state.store.agent_spawn_receipt_by_agent_id(agent).await;
+    Ok(run
+        .map_err(|error| BackendDispatchError::from(format!("team_storage_failed: {error}")))?
+        .is_some_and(|run| run.state != AgentSpawnJournalStateV1::Failed))
+}
+
 /// Fills in what the core does not know of this backend's agents in a
 /// `recent` page: the name each goes by, the one it last went by once it is
-/// gone, and whether this backend still runs it.
+/// gone, whether this backend still runs it, and its provider and project,
+/// which one read says for the whole page (#3622).
 pub(super) async fn name_parties(
     state: &ServiceState,
     opened: &crate::team::Opened,
@@ -118,14 +132,38 @@ pub(super) async fn name_parties(
             slot.insert(name);
         }
     }
+    let ids: Vec<_> = live
+        .keys()
+        .filter_map(|agent| AgentIdV1::new(agent.as_str()).ok())
+        .collect();
+    let origins: std::collections::BTreeMap<_, _> = state
+        .store
+        .agent_origins(&ids)
+        .await
+        .map_err(|error| BackendDispatchError::from(format!("team_storage_failed: {error}")))?
+        .into_iter()
+        .map(|origin| (origin.agent_id.as_str().to_owned(), origin))
+        .collect();
+    // An agent without a record never ran here. Its start may still be on
+    // its way, or wait for another try, with the person's first message.
+    let mut starting = std::collections::BTreeSet::new();
+    for id in ids {
+        if !origins.contains_key(id.as_str()) && start_goes_on(state, &id).await? {
+            starting.insert(id.as_str().to_owned());
+        }
+    }
     for row in &mut page.items {
         let mut parties = row.with.iter_mut();
         if let Some(party) = parties.next()
             && let Some(agent) = &party.agent_id
         {
             let now = live.get(agent).cloned().flatten();
-            party.here = Some(now.is_some());
+            party.here = Some(now.is_some() || starting.contains(agent.as_str()));
             party.name = now.or_else(|| last.get(agent).cloned());
+            if let Some(origin) = origins.get(agent.as_str()) {
+                party.provider = Some(origin.provider_id.as_str().to_owned());
+                party.project.clone_from(&origin.project_name);
+            }
         }
         // Only the first party is a DM target. A phone may also need a
         // speaker for an old order. Use the current title once per lead

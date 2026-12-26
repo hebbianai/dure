@@ -102,6 +102,7 @@ mod workflow_graph;
 mod workspace_catalog;
 mod write_receipts;
 
+pub use agent_names::AgentOriginV1;
 pub use agent_recovery::{NativeRecoveryCandidateV1, NativeTerminalAgentV1};
 pub use agent_runtime_close::RestingTurn;
 pub use agent_runtime_transition::AgentRuntimeStateSnapshotV1;

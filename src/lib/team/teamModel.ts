@@ -447,6 +447,10 @@ export interface TeamParty {
 	name?: string;
 	/** False once the agent was removed from its backend. */
 	here?: boolean;
+	/** What an agent runs on, and the name its backend has for the project it
+	 * works in, also of a removed one. Older backends say neither. */
+	provider?: Provider;
+	project?: string;
 }
 
 /** A conversation as a list shows it, by its newest message. */

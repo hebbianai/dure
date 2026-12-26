@@ -362,3 +362,62 @@ async fn an_agent_is_called_by_its_whole_name_in_any_case() {
     rename(&store, "agent-b", "agent-a", PERSON).await;
     assert!(called("agent-a").await.is_empty());
 }
+
+/// One read says what each Agent runs on and for which project, and leaves
+/// out one without a record. A folder of the Agent's own names no project.
+#[tokio::test]
+async fn agents_say_their_provider_and_project_in_one_read() {
+    let root = TempDir::new().unwrap();
+    let store = store(&root).await;
+    store
+        .upsert_project(&ProjectRecordV1 {
+            project_id: ProjectIdV1::new("agent-own").unwrap(),
+            root_path: "/agents/agent-own".into(),
+            display_name: "agent-own".into(),
+            created_at_ms: 1,
+            updated_at_ms: 1,
+        })
+        .await
+        .unwrap();
+    store
+        .upsert_workspace(&WorkspaceRecordV1 {
+            workspace_id: WorkspaceIdV1::new("workspace-own").unwrap(),
+            project_id: ProjectIdV1::new("agent-own").unwrap(),
+            root_path: "/agents/agent-own".into(),
+            base_commit_sha: None,
+            created_at_ms: 1,
+            updated_at_ms: 1,
+        })
+        .await
+        .unwrap();
+    let own = AgentRecordV1 {
+        workspace_id: WorkspaceIdV1::new("workspace-own").unwrap(),
+        provider_id: ProviderIdV1::new("claude").unwrap(),
+        ..record("agent-own", "agent-own", 1)
+    };
+    store.upsert_agent(&own).await.unwrap();
+
+    let mut read = store
+        .agent_origins(&["agent-a", "agent-own", "agent-unknown"].map(agent))
+        .await
+        .unwrap();
+    read.sort_by(|a, b| a.agent_id.as_str().cmp(b.agent_id.as_str()));
+    let told: Vec<_> = read
+        .iter()
+        .map(|origin| {
+            (
+                origin.agent_id.as_str(),
+                origin.provider_id.as_str(),
+                origin.project_name.as_deref(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        told,
+        [
+            ("agent-a", "codex", Some("Project")),
+            ("agent-own", "claude", None)
+        ]
+    );
+    assert_eq!(store.agent_origins(&[]).await.unwrap(), []);
+}

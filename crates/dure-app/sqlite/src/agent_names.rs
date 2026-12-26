@@ -3,7 +3,8 @@
 //! delivery and the client outbox take it as a token.
 
 use dure_app::{
-    AgentIdV1, AgentNameInputV1, AgentNamedByV1, AgentRenameV1, DomainStoreErrorV1, agent_name_key,
+    AgentIdV1, AgentNameInputV1, AgentNamedByV1, AgentRenameV1, DomainStoreErrorV1, ProviderIdV1,
+    agent_name_key,
 };
 use sqlx::{QueryBuilder, Row, Sqlite};
 
@@ -15,6 +16,15 @@ use crate::error::{corrupt_identifier, corrupt_row, map_sqlx};
 pub(crate) const ADD_GIVEN_NAME: &str = "ALTER TABLE agents ADD COLUMN given_name TEXT";
 pub(crate) const ADD_NAMED_BY: &str =
     "ALTER TABLE agents ADD COLUMN named_by TEXT CHECK (named_by IN ('person', 'agent'))";
+
+/// What an Agent runs on, and for which project.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AgentOriginV1 {
+    pub agent_id: AgentIdV1,
+    pub provider_id: ProviderIdV1,
+    /// None for one that works in a folder of its own.
+    pub project_name: Option<String>,
+}
 
 impl SqliteDomainStore {
     /// Live Agent names and names reserved by admitted Runs. The latter
@@ -77,6 +87,54 @@ impl SqliteDomainStore {
                     AgentIdV1::new(row.try_get::<String, _>("agent_id").map_err(column)?)
                         .map_err(|error| corrupt_identifier("named agent", error))?;
                 Ok((agent_id, row.try_get("given_name").map_err(column)?))
+            })
+            .collect()
+    }
+
+    /// Those of `agent_ids` this store has a record of, each with its
+    /// provider and its project's name. A removed Agent keeps its record.
+    pub async fn agent_origins(
+        &self,
+        agent_ids: &[AgentIdV1],
+    ) -> Result<Vec<AgentOriginV1>, DomainStoreErrorV1> {
+        if agent_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut query = QueryBuilder::<Sqlite>::new(
+            "SELECT agents.agent_id, agents.provider_id, \
+             projects.project_id, projects.display_name \
+             FROM agents JOIN workspaces USING (workspace_id) JOIN projects USING (project_id) \
+             WHERE agents.agent_id IN (",
+        );
+        {
+            let mut ids = query.separated(", ");
+            for agent_id in agent_ids {
+                ids.push_bind(agent_id.as_str());
+            }
+        }
+        query.push(")");
+        let rows = query
+            .build()
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|error| map_sqlx("read_agent_origins", error))?;
+        rows.iter()
+            .map(|row| {
+                let text = |column: &str| {
+                    row.try_get::<String, _>(column)
+                        .map_err(|error| corrupt_row("agents", error))
+                };
+                Ok(AgentOriginV1 {
+                    agent_id: AgentIdV1::new(text("agent_id")?)
+                        .map_err(|error| corrupt_identifier("agent", error))?,
+                    provider_id: ProviderIdV1::new(text("provider_id")?)
+                        .map_err(|error| corrupt_identifier("agent provider", error))?,
+                    // A folder of the agent's own is no project of anyone's:
+                    // its record goes by the agent's ID.
+                    project_name: (text("project_id")? != text("agent_id")?)
+                        .then(|| text("display_name"))
+                        .transpose()?,
+                })
             })
             .collect()
     }

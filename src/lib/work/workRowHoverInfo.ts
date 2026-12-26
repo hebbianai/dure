@@ -11,6 +11,7 @@ import { humanizeModelId } from "@/lib/agents/providerModels";
 import { t } from "@/lib/i18n";
 import type { DureAgentRuntimeLaunchSelectionV1 } from "@/lib/ipc/dureAgentRuntime";
 import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
+import type { TeamParty } from "@/lib/team/teamModel";
 import { cloudProvider } from "@/lib/work/cloudPlace";
 import { type Agent, PROVIDERS, type Project, type Provider } from "@/types";
 
@@ -47,13 +48,21 @@ interface HoverSshHost {
 
 interface HoverWorkRow {
 	readonly agent?: { readonly app: Agent };
-	readonly direct?: { readonly source: { readonly profile: string } };
+	readonly direct?: {
+		readonly source: { readonly profile: string };
+		readonly with?: readonly TeamParty[];
+	};
 	readonly child?: { readonly profile: string };
 }
 
 /** Long direct-only titles can still clip in the sidebar even without a local
  * agent record. */
 const LONG_TITLE_CHARS = 24;
+
+/** What a backend says of the agent of a conversation. */
+function rowParty(row: HoverWorkRow): TeamParty | undefined {
+	return row.direct?.with?.find(({ kind }) => kind === "agent");
+}
 
 /** Whether hovering `row` has anything useful to show beyond a short label. */
 export function canShowWorkRowHoverCard(
@@ -63,6 +72,8 @@ export function canShowWorkRowHoverCard(
 	if (row.agent) return true;
 	const profile = row.direct?.source.profile ?? row.child?.profile;
 	if (profile !== undefined && profile !== LOCAL_BACKEND_PROFILE) return true;
+	const party = rowParty(row);
+	if (party?.provider || party?.project) return true;
 	return title.trim().length > LONG_TITLE_CHARS;
 }
 
@@ -110,15 +121,23 @@ export function resolveWorkRowHoverInfo({
 	const agent = row.agent?.app;
 	if (!agent) {
 		const profile = row.direct?.source.profile ?? row.child?.profile;
-		if (profile && profile !== LOCAL_BACKEND_PROFILE) {
-			const hostName =
-				sshHosts.find((host) => host.id === profile)?.name ?? profile;
-			return {
-				title,
-				environment: { kind: "server", label: hostName },
-			};
-		}
-		return { title };
+		// What its backend says of an agent this app doesn't list (#3622).
+		const party = rowParty(row);
+		return {
+			title,
+			...(party?.project ? { repository: party.project } : {}),
+			...(profile && profile !== LOCAL_BACKEND_PROFILE
+				? {
+						environment: {
+							kind: "server",
+							label: sshHosts.find((host) => host.id === profile)?.name ?? profile,
+						},
+					}
+				: {}),
+			...(party?.provider
+				? { provider: { id: party.provider, label: PROVIDERS[party.provider].label } }
+				: {}),
+		};
 	}
 
 	const project = projects.find((each) => each.id === agent.projectId);

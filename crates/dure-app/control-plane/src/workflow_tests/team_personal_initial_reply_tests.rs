@@ -1534,6 +1534,13 @@ async fn old_order_on_desktop_preserves_the_child_and_the_wait_until_taken() {
     .await;
     let request = child_note("run-000011112222", &root);
     let dm = held_order(&state, &request).await;
+    // No record of the agent yet: its start is on its way, not gone (#3622).
+    let preparing = &kept_notice_tests::recent(&state).await["items"][0];
+    assert_eq!(preparing["with"][0]["here"], true, "{preparing}");
+    assert!(
+        preparing["with"][0].get("provider").is_none(),
+        "{preparing}"
+    );
     let failed = start(&state, request).await.unwrap();
     assert_eq!(failed["receipt"]["state"], "retry_required");
     let (opened, _) = personal_ops::opened(&state, None).await.unwrap();
