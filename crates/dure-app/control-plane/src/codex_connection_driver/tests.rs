@@ -1,6 +1,31 @@
 use super::*;
 
 #[test]
+fn only_known_driver_codes_can_reach_the_launch_detail() {
+    use hmux_session_protocol::exit::ProviderExitDiagnostic;
+
+    let diagnostic =
+        |text| ProviderExitDiagnostic::from_stderr_tail(None, None, text, false, str::to_owned);
+    let mut known = diagnostic("upstream_connect_failed");
+    assert_eq!(
+        CodexConnectionDriverError::launch_detail(&known).as_deref(),
+        Some("dure_codex_connection_driver_upstream_connect_failed")
+    );
+    known.stderr_truncated = true;
+    assert_eq!(CodexConnectionDriverError::launch_detail(&known), None);
+    for text in [
+        "upstream_unknown",
+        "upstream_connect_failed\nPRIVATE",
+        "/private/socket",
+    ] {
+        assert_eq!(
+            CodexConnectionDriverError::launch_detail(&diagnostic(text)),
+            None
+        );
+    }
+}
+
+#[test]
 fn large_provider_messages_keep_read_work_bounded_under_partial_reads() {
     use std::io::{self, Cursor, Read, Write};
     use tokio_tungstenite::tungstenite::{WebSocket, protocol::Role};

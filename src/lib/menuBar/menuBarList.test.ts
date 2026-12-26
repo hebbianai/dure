@@ -35,6 +35,7 @@ import { t } from "@/lib/i18n";
 import { installMenuBarItem } from "@/lib/menuBar/menuBarItem";
 import { type MenuBarTarget, menuBarCopy } from "@/lib/menuBar/menuBarModel";
 import { useTeamUnread } from "@/lib/team/teamUnreadStore";
+import { useFailedStarts } from "@/lib/work/failedStartStore";
 import { useStore } from "@/store";
 import { agentFixture } from "@/test/agentFixtures";
 import type { Agent } from "@/types";
@@ -128,7 +129,19 @@ afterEach(() => {
 	useStore.setState({ agents: initialAgents });
 	useAgentAttention.setState(useAgentAttention.getInitialState(), true);
 	useTeamUnread.setState(useTeamUnread.getInitialState(), true);
+	useFailedStarts.setState(useFailedStarts.getInitialState(), true);
 	direct.rows = [];
+});
+
+it("distinguishes waiting children of one name by their computers", async () => {
+	for (const profile of ["local", "build"]) {
+		useFailedStarts.getState().keep(`${profile}\nchild`, undefined, {
+			agentId: "child", name: "Review", unlisted: { profile, sinceMs: 1 },
+		});
+	}
+	const menu = install();
+	await settle();
+	expect(menu.rows().map(({ text }) => text)).toContain(menuBarCopy().withDetail("Review", "Build server"));
 });
 
 describe("two agents of one id on two backends (#3259)", () => {

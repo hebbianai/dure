@@ -50,6 +50,24 @@ const start: FailedStart = {
 };
 
 describe("a start that failed (#3532)", () => {
+	it("can sign in for a child with no personal message but cannot retry its order", async () => {
+		const request = {
+			providerId: "codex", agentName: "review", executionProfile: { kind: "provider_default" },
+			parentAgent: { agentId: "lead" }, promptDigest: "sha256:digest",
+		};
+		const read = answering({
+			"agent_spawn.list": { runs: [{ agentId: "agent-a", operationId: "start-a" }] },
+			"agent_spawn.status": { schemaVersion: 1, conversation: null, receipt: receipt({
+				plan: { ...receipt().plan, request },
+				recovery: { ...failed, error_code: "codex_app_server_credential_unavailable" },
+			}) },
+		});
+		const result = await readStart("local", "agent-a", { request: read });
+		expect(result).toMatchObject({ is: "failed", start: { onlyRemove: true, login: { provider: "codex" } } });
+		expect(result).toHaveProperty("updatedAtMs", 1);
+		if (result.is === "failed") await confirmStartLogin(result.start, read);
+	});
+
 	it("checks only the original operation and refuses a login after its Run succeeded", async () => {
 		const request = { agentName: "review", providerId: "codex", executionProfile: { kind: "provider_default" } };
 		const loginStart = { ...start, login: { provider: "codex" as const } };
@@ -89,6 +107,7 @@ describe("a start that failed (#3532)", () => {
 	it("reads the failed step and what another try needs", async () => {
 		expect(await reading()).toEqual({
 			is: "failed",
+			updatedAtMs: 1,
 			start: {
 				...start,
 				step: {
@@ -105,7 +124,7 @@ describe("a start that failed (#3532)", () => {
 	])("reads one that stays %s as starting, and as cut off once it recorded nothing for long", async (state, kind) => {
 		const cut = { state, recovery: { kind } };
 		expect(await reading({ ...cut, updatedAtMs: NOW - 60_000 })).toEqual({ is: "starting" });
-		expect(await reading({ ...cut, updatedAtMs: 1 })).toEqual({ is: "failed", start });
+		expect(await reading({ ...cut, updatedAtMs: 1 })).toEqual({ is: "failed", updatedAtMs: 1, start });
 	});
 
 	it.each([
@@ -119,13 +138,13 @@ describe("a start that failed (#3532)", () => {
 
 	it("waits, however long, for the person to trust its folder (#3460)", async () => {
 		const waits = { ...failed, stage: "runtime_launch", error_code: "agent_spawn_waiting_for_folder_trust" };
-		expect(await reading({ recovery: waits, updatedAtMs: 1 })).toEqual({ is: "waits", name: start.name });
+		expect(await reading({ recovery: waits, updatedAtMs: 1 })).toEqual({ is: "waits", name: start.name, updatedAtMs: 1 });
 	});
 
 	it.each(["agent_spawn_discarded", "agent_spawn_folder_not_trusted"])("leaves only Remove once its Run ended with %s", async (terminalCode) => {
 		const ended = { state: "failed", recovery: { kind: "none" }, terminalCode };
 		const why = terminalCode === "agent_spawn_folder_not_trusted" ? { folderDeclined: true } : {};
-		expect(await reading(ended)).toEqual({ is: "failed", start: { ...start, onlyRemove: true, ...why } });
+		expect(await reading(ended)).toEqual({ is: "failed", updatedAtMs: 1, start: { ...start, onlyRemove: true, ...why } });
 	});
 
 	it("leaves only Remove when its first words are kept nowhere", async () => {

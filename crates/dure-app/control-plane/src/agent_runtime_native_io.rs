@@ -397,12 +397,19 @@ async fn send(
             .map_err(|error| BackendDispatchError::from(error.code()))?;
         // Host admission and the single body+submit write share one transaction.
         // Raw PTY writes can be lost while a provider initializes its terminal.
-        let delivery = surface.send_existing_agent_prompt_confirmed(
-            text,
-            &expected,
-            accepts_input_while_working,
-            std::time::Duration::from_secs(30),
-        );
+        let timeout = std::time::Duration::from_secs(30);
+        let delivery = surface
+            .send_existing_agent_prompt_confirmed(
+                text.clone(),
+                &expected,
+                accepts_input_while_working,
+                timeout,
+            )
+            .or_else(|refused| {
+                TerminalSurfaceAttachment::send_local_agent_prompt_before_first_report(
+                    &catalog, &fence, &expected, &text, refused, timeout,
+                )
+            });
         let result = delivery.map(|receipt| {
             json!({ "schemaVersion": 1, "receipt": {
             "terminalEpoch": receipt.terminal_epoch(),

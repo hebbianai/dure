@@ -59,6 +59,13 @@ type StoppedWorkAgentRuntime = ClosedAgentRuntime & {
 };
 
 export interface UnlistedAgentScope {
+	/** A manager feed names a child without a conversation. Only a live
+	 * runtime can list it. An unlaunched Run may still need the person. */
+	readonly child?: {
+		profile: string;
+		current(): boolean;
+		absent(reason: "ended" | "unmanaged"): void;
+	};
 	readonly work?: {
 		profile: string;
 		current(): boolean;
@@ -192,11 +199,14 @@ export async function listUnlistedAgent(
 	scope: UnlistedAgentScope = {},
 	dependencies: Partial<ReturnType<typeof listingDependencies>> = {},
 ): Promise<boolean> {
-	const { work } = scope;
+	const work: UnlistedAgentScope["work"] = scope.work ?? scope.child;
 	const deps = { ...listingDependencies(work), ...dependencies };
 	const backendProfileId = work?.profile ?? "local";
 	const runtime = await deps.inspect({ agentId, backendProfileId });
-	const stopped = isStoppedWorkRuntime(runtime, work) ? runtime : undefined;
+	if (runtime.state === "closed" || runtime.state === "unmanaged") {
+		scope.child?.absent(runtime.state === "closed" ? "ended" : "unmanaged");
+	}
+	const stopped = isStoppedWorkRuntime(runtime, scope.work) ? runtime : undefined;
 	const stable = runtime.state === "stable" ? runtime : undefined;
 	if (!stopped && (!stable || scope.accepts?.(stable) === false)) {
 		return false;
@@ -216,7 +226,10 @@ export async function listUnlistedAgent(
 	const projects = deps.readProjects();
 	// The start service uses the agent's own ID as the authority for its
 	// private folder. Keep the location for the binding, never add a project.
-	const owned = work && context.project.projectId === agentId;
+	const known = projectAtPath(projects, context.project.rootPath, host);
+	// An unlisted child can also work in a project this app hasn't added
+	// (for example on SSH). Keep just its location in that case too.
+	const owned = work && (context.project.projectId === agentId || (scope.child && !known));
 	let project: Project | undefined = owned
 		? {
 				id: agentId,
@@ -225,7 +238,7 @@ export async function listUnlistedAgent(
 				isRepo: false,
 				...(host ? { kind: "ssh", sshHostId: host } : { kind: "local" }),
 			}
-		: projectAtPath(projects, context.project.rootPath, host) ??
+		: known ??
 			(sameFolder ? projects.find(({ id }) => id === before.projectId) : undefined);
 	if (!project && !work?.startedHere?.(context.project.rootPath)) return false;
 	const run = await deps.readAgentRun(agentId, routeAuthority);
@@ -397,6 +410,10 @@ export async function listUnlistedAgent(
 		return true;
 	} catch (error) {
 		if (work && isExitedOrMissingSession(error)) {
+			if (scope.child) {
+				scope.child.absent("ended");
+				return false;
+			}
 			if (!work.current()) return false;
 			await deps.presentEndedTerminal(request, project);
 			return true;

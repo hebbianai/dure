@@ -15,6 +15,8 @@
 // A key, or null for a pointer press.
 const lastInputs = new WeakMap<Document, string | null>();
 const focusInputs = new WeakMap<Document, string | null>();
+// When a text field, or a terminal, last took a key or text.
+const lastTyped = new WeakMap<Document, number>();
 
 // Held on the way to a click (⌘-click, shift-click): not keyboard use.
 const MODIFIER_KEYS = new Set(["Alt", "AltGraph", "Control", "Meta", "Shift"]);
@@ -33,6 +35,8 @@ const FOCUS_KEYS = new Set([
 	"PageDown",
 ]);
 
+const TEXT_FIELD = "input, textarea, [contenteditable]:not([contenteditable='false'])";
+
 /** Start listening to `doc`. The app's own document is tracked from import. */
 export function trackInputModality(doc: Document) {
 	if (lastInputs.has(doc)) return;
@@ -40,6 +44,13 @@ export function trackInputModality(doc: Document) {
 	// platform defines it until a real press says otherwise.
 	lastInputs.set(doc, "");
 	focusInputs.set(doc, null);
+	const typed = ({ target }: Event) => {
+		const element = target as Partial<Element> | null;
+		if (element?.closest?.(TEXT_FIELD)) lastTyped.set(doc, performance.now());
+	};
+	doc.addEventListener("keydown", typed, true);
+	// Dictation, a paste from the menu and some input methods send no key.
+	doc.addEventListener("input", typed, true);
 	doc.addEventListener(
 		"keydown",
 		(event) => {
@@ -97,4 +108,10 @@ export function lastInputWasKeyboard(doc: Document): boolean {
 export function lastInputMovedFocus(doc: Document): boolean {
 	trackInputModality(doc);
 	return focusInputs.get(doc) != null;
+}
+
+/** How long ago the person last typed in `doc`; Infinity if they have not. */
+export function msSinceTyping(doc: Document): number {
+	trackInputModality(doc);
+	return performance.now() - (lastTyped.get(doc) ?? Number.NEGATIVE_INFINITY);
 }
