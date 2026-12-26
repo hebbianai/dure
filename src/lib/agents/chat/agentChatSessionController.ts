@@ -17,6 +17,7 @@ import {
 	agentChatErrorMessage,
 	shouldReconnectAgentChat,
 } from "@/lib/agents/chat/agentChatConnectionError";
+import { type ChatReconnectOptions, createChatReconnect } from "@/lib/agents/chat/agentChatReconnect";
 import {
 	activeAgentChatTurn,
 	convergeAgentChatDelta,
@@ -62,7 +63,6 @@ import { agentChatSubmissionStore } from "./agentChatSubmissionStore";
 
 const TIMELINE_TAIL_ROWS = 128;
 const NO_QUEUED_INPUTS: AgentChatSessionSnapshot["queuedMessages"] = [];
-type TimerHandle = ReturnType<typeof setTimeout> | number;
 type RefreshReason = "submissions" | "conversation";
 type AgentChatReconnectPlan = "backoff" | "reobserve" | "recover_runtime";
 
@@ -76,15 +76,13 @@ interface RetryablePendingAnswer
 	answerFingerprint: string;
 }
 
-export interface AgentChatSessionControllerOptions {
+export interface AgentChatSessionControllerOptions extends ChatReconnectOptions {
 	agentId: string;
 	interactionSessionId: string;
 	client: DureAgentConversationClient;
 	submissionStore?: AgentChatSubmissionStore;
 	now?: () => number;
 	id?: (scope: string) => string;
-	setTimer?: (callback: () => void, delayMs: number) => TimerHandle;
-	clearTimer?: (timer: TimerHandle) => void;
 }
 
 export class AgentChatSessionController {
@@ -96,8 +94,7 @@ export class AgentChatSessionController {
 	private readonly actionRequests: ReturnType<
 		typeof createAgentChatActionRequests
 	>;
-	private readonly setTimer: AgentChatSessionControllerOptions["setTimer"];
-	private readonly clearTimer: AgentChatSessionControllerOptions["clearTimer"];
+	private readonly reconnect: ReturnType<typeof createChatReconnect>;
 	private readonly listeners = new Set<() => void>();
 	private readonly runtimeInvalidation =
 		new AgentChatRuntimeInvalidationRelay();
@@ -114,8 +111,6 @@ export class AgentChatSessionController {
 	private settled = settledAgentChatSnapshot(undefined, this.snapshot);
 	private active = false;
 	private connectionAttempt = 0;
-	private reconnectAttempts = 0;
-	private reconnectTimer?: TimerHandle;
 	private subscription?: AgentConversationSubscriptionV1;
 	private stopSubmissionSubscription?: () => void;
 	private routeAuthority?: DureBackendRouteAuthorityV1;
@@ -142,14 +137,7 @@ export class AgentChatSessionController {
 			now: options.now ?? Date.now,
 			id: this.id,
 		});
-		const setTimer = options.setTimer;
-		const clearTimer = options.clearTimer;
-		this.setTimer = setTimer
-			? (callback, delayMs) => setTimer(callback, delayMs)
-			: (callback, delayMs) => globalThis.setTimeout(callback, delayMs);
-		this.clearTimer = clearTimer
-			? (timer) => clearTimer(timer)
-			: (timer) => globalThis.clearTimeout(timer);
+		this.reconnect = createChatReconnect(options, () => void this.connect(), (patch) => this.update(patch));
 		this.submissions = new AgentChatSubmissionController({
 			agentId: this.agentId,
 			interactionSessionId: this.interactionSessionId,
@@ -238,7 +226,7 @@ export class AgentChatSessionController {
 		this.stopSubmissionSubscription = undefined;
 		this.connectionAttempt += 1;
 		this.loadingOlder = undefined;
-		this.clearReconnectTimer();
+		this.reconnect.reset();
 		const subscription = this.subscription;
 		this.subscription = undefined;
 		if (subscription) void subscription.close().catch(() => {});
@@ -251,10 +239,13 @@ export class AgentChatSessionController {
 		});
 	}
 
+	retainConnection(): () => void {
+		return this.reconnect.retain();
+	}
+
 	retryConnection(): void {
 		if (!this.active) return;
-		this.reconnectAttempts = 0;
-		this.clearReconnectTimer();
+		this.reconnect.reset();
 		void this.connect(true);
 	}
 
@@ -324,6 +315,7 @@ export class AgentChatSessionController {
 		routeAuthority: DureBackendRouteAuthorityV1,
 	): Promise<void> {
 		const attempt = ++this.connectionAttempt;
+		this.reconnect.replacingRuntime();
 		this.update({
 			phase: "connecting",
 			reconnecting: true,
@@ -335,6 +327,7 @@ export class AgentChatSessionController {
 			await this.connect(false);
 		} catch (error) {
 			if (!this.active || attempt !== this.connectionAttempt) return;
+			this.reconnect.answered();
 			const reconnect = shouldReconnectAgentChat(error);
 			this.update({
 				phase: reconnect ? "connecting" : "error",
@@ -347,7 +340,7 @@ export class AgentChatSessionController {
 				// replacement that completed during backoff can converge directly;
 				// if the binding is unchanged, connect will request the same exact
 				// recovery again after subscribe proves it is still unavailable.
-				this.scheduleReconnect();
+				this.reconnect.schedule();
 			}
 		}
 	}
@@ -541,7 +534,7 @@ export class AgentChatSessionController {
 		if (!this.active) return;
 		const attempt = ++this.connectionAttempt;
 		this.loadingOlder = undefined;
-		this.clearReconnectTimer();
+		this.reconnect.inspecting();
 		this.update({
 			phase:
 				this.snapshot.page && this.snapshot.phase !== "connecting"
@@ -572,6 +565,8 @@ export class AgentChatSessionController {
 				routeAuthority: inspection.routeAuthority,
 			};
 			if (!this.active || attempt !== this.connectionAttempt) return;
+			if (this.snapshot.backendWait === "unreachable") this.reconnect.answered();
+			if (this.snapshot.backendWait === "waiting") this.reconnect.confirmed();
 			opened = await this.client.subscribe(
 				{
 					schemaVersion: 1,
@@ -608,7 +603,7 @@ export class AgentChatSessionController {
 			this.subscription = opened;
 			opened = undefined;
 			if (previous) void previous.close().catch(() => {});
-			this.reconnectAttempts = 0;
+			this.reconnect.reset();
 			this.update({
 				phase: "ready",
 				retryTurnAvailable: !!this.retryableTurn,
@@ -634,10 +629,13 @@ export class AgentChatSessionController {
 			}
 			const recoveryRequired = !!recovery;
 			const reconnect = shouldReconnectAgentChat(error);
+			const probe = inspected ? "answered" : await this.reconnect.probe(error);
+			if (!this.active || attempt !== this.connectionAttempt) return;
+			const wait = this.reconnect.failed(error, inspected?.routeAuthority ?? this.routeAuthority, probe);
 			this.update({
 				phase: !reconnect
 					? "error"
-					: recoveryRequired
+					: recoveryRequired || (wait === "waiting" && !this.snapshot.page)
 						? "connecting"
 						: !this.snapshot.page
 							? "error"
@@ -645,9 +643,9 @@ export class AgentChatSessionController {
 								? "connecting"
 								: "ready",
 				reconnecting: reconnect,
-				error: agentChatErrorMessage(error),
+				error: wait ? undefined : agentChatErrorMessage(error),
 			});
-			if (reconnect) this.scheduleReconnect();
+			if (reconnect) this.reconnect.schedule();
 		}
 	}
 
@@ -742,7 +740,7 @@ export class AgentChatSessionController {
 		// arrive before subscribe returns the first page and its cursor.
 		if (this.refreshRequested !== "conversation") this.refreshRequested = reason;
 		const { phase, reconnecting, page } = this.snapshot;
-		if (!page || (reason === "submissions" && (phase !== "ready" || reconnecting)))
+		if (!page || !this.subscription || (reason === "submissions" && (phase !== "ready" || reconnecting)))
 			return Promise.resolve();
 		if (this.refreshing) return this.refreshing;
 		this.refreshing = (async () => {
@@ -849,6 +847,7 @@ export class AgentChatSessionController {
 		this.subscription = undefined;
 		if (subscription) await subscription.close().catch(() => {});
 		if (!this.active || attempt !== this.connectionAttempt) return;
+		const wait = this.reconnect.failed(error, this.routeAuthority);
 		this.update({
 			phase:
 				plan !== "backoff"
@@ -857,40 +856,17 @@ export class AgentChatSessionController {
 						? "ready"
 						: "error",
 			reconnecting: true,
-			error: agentChatErrorMessage(error),
+			error: wait ? undefined : agentChatErrorMessage(error),
 			loadingOlder: false,
 			olderHistoryError: undefined,
 		});
 		if (recovery) {
 			await this.recoverAndConnect(recovery.binding, recovery.routeAuthority);
 		} else if (plan !== "backoff") {
+			this.reconnect.replacingRuntime();
 			void this.connect(true);
 		} else {
-			this.scheduleReconnect();
+			this.reconnect.schedule();
 		}
-	}
-
-	private scheduleReconnect(reconnect = () => void this.connect()): void {
-		if (!this.active || this.reconnectTimer) return;
-		// A pane never gives up on its agent. A runtime replacement (model or
-		// credential switch) legitimately outlives any fixed attempt budget —
-		// a cold provider relay can take longer to boot than a whole backoff
-		// ladder — and a session that stops retrying strands a live
-		// conversation behind a stale page until the pane is reopened. The
-		// DELAY is bounded; the attempts are not.
-		const delay = Math.min(
-			250 * 2 ** Math.min(this.reconnectAttempts, 4),
-			4_000,
-		);
-		this.reconnectAttempts += 1;
-		this.reconnectTimer = this.setTimer?.(() => {
-			this.reconnectTimer = undefined;
-			reconnect();
-		}, delay);
-	}
-
-	private clearReconnectTimer(): void {
-		if (this.reconnectTimer) this.clearTimer?.(this.reconnectTimer);
-		this.reconnectTimer = undefined;
 	}
 }

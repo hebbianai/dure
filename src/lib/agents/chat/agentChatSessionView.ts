@@ -13,6 +13,7 @@ import type {
 } from "@/lib/agents/chat/agentConversationContract";
 import type { StructuredAgentWait } from "@/lib/agents/structuredAgentRuntime";
 import type { ProviderConversationActivity } from "@/lib/ipc/conversations";
+import type { BackendWait } from "@/lib/ipc/dureBackend";
 
 /** Puts retained input back into a draft. False leaves it retained. */
 export type RestoreRetainedInput = (
@@ -56,6 +57,8 @@ export interface AgentChatSessionSnapshot {
 	error?: string;
 	actionError?: string | CloudInputRefusal;
 	reconnecting: boolean;
+	backendWait?: BackendWait;
+	backendServer?: string;
 	sending: boolean;
 	savingGoal: boolean;
 	goalError?: string;

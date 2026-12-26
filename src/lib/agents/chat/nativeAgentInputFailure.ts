@@ -163,6 +163,7 @@ export function presentNativeAgentInputFailure(
 ): NativeAgentInputNotice {
 	const { code, message, atMs } = failure;
 	const cause = backendFailureCause(code);
+	if (cause === "busy") return { message: t("agents.chat.error.deadline"), detail: code, atMs, retry: true };
 	// It was too old for the send, and a current one runs in its place now.
 	if (cause === "older" && current)
 		return { ...currentBackendNotice(current), atMs, retry: true, over: true };
