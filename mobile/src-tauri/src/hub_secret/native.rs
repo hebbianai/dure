@@ -3,6 +3,8 @@
 use super::{Entry, Flight, Refusal};
 #[cfg(any(target_os = "ios", target_os = "android"))]
 use super::{Reply, Words, Zeroizing};
+#[cfg(target_os = "ios")]
+use std::sync::atomic::AtomicPtr;
 #[cfg(any(target_os = "ios", target_os = "android"))]
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex, Weak};
@@ -44,6 +46,21 @@ extern "C" fn dure_secret_background() {
     background();
 }
 
+/// The iOS app's sheet (`SecretSheet.m`). The library is also linked on its
+/// own as a cdylib, without the app's Objective-C, so it never names the
+/// sheet's symbol: the app hands the sheet over as it loads.
+#[cfg(target_os = "ios")]
+type Present = unsafe extern "C" fn(*mut std::ffi::c_void, u64, *const u8, usize);
+#[cfg(target_os = "ios")]
+static PRESENT: AtomicPtr<std::ffi::c_void> = AtomicPtr::new(std::ptr::null_mut());
+
+/// Called once by the app before `main`, so it only stores the pointer.
+#[cfg(target_os = "ios")]
+#[no_mangle]
+extern "C" fn dure_secret_presenter(present: Present) {
+    PRESENT.store(present as *mut std::ffi::c_void, Ordering::Release);
+}
+
 #[cfg(target_os = "android")]
 #[no_mangle]
 extern "system" fn Java_dev_hebbian_ide_mobile_MainActivity_secretBackground(
@@ -79,24 +96,18 @@ pub(super) fn show(
             }
             #[cfg(target_os = "ios")]
             {
-                extern "C" {
-                    fn dure_present_secret(
-                        over: *mut std::ffi::c_void,
-                        id: u64,
-                        json: *const u8,
-                        length: usize,
-                    );
+                let present = PRESENT.load(Ordering::Acquire);
+                if present.is_null() {
+                    return finish(id, Err(Refusal::Unsupported));
                 }
+                // SAFETY: only `dure_secret_presenter` stores here, and it
+                // stores a `Present`; function and data pointers have one size
+                // on iOS.
+                let present =
+                    unsafe { std::mem::transmute::<*mut std::ffi::c_void, Present>(present) };
                 // SAFETY: on the main thread, the host owns the view controller.
                 // The presenter decodes the sheet description before returning.
-                unsafe {
-                    dure_present_secret(
-                        view.view_controller().cast(),
-                        id,
-                        data.as_ptr(),
-                        data.len(),
-                    )
-                };
+                unsafe { present(view.view_controller().cast(), id, data.as_ptr(), data.len()) };
             }
             #[cfg(target_os = "android")]
             view.jni_handle().exec(move |env, activity, _| {

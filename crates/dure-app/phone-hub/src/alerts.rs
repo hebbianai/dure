@@ -83,8 +83,6 @@ pub enum Producer {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Held {
     Muted,
-    /// A dispatched worker: its lead follows its turns and questions.
-    DispatchedWorker,
     /// The person turned messages from agents off.
     MessagesOff,
 }
@@ -114,7 +112,6 @@ pub enum Raised {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct AgentFacts {
     pub muted: bool,
-    pub dispatched_worker: bool,
 }
 
 /// The person's choices the hub holds, as the screen last told them
@@ -141,10 +138,6 @@ pub fn held_by_rules(occasion: &Occasion, facts: AgentFacts, rules: AlertRules) 
     // A sender's name is its own claim, so only this switch holds them all.
     if matches!(occasion, Occasion::Notice(_)) && !rules.agent_messages {
         return Some(Held::MessagesOff);
-    }
-    let finished = matches!(occasion, Occasion::TurnFinished { .. });
-    if facts.dispatched_worker && (finished || *occasion == Occasion::Question) {
-        return Some(Held::DispatchedWorker);
     }
     None
 }

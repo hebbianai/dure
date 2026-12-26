@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { type RecentSource, recentKey } from "@/lib/team/recentConversations";
 import type { TeamRecentConversation } from "@/lib/team/teamModel";
 import type { CensusModel } from "./censusView";
@@ -17,6 +17,9 @@ import {
 	workScopes,
 } from "./workList";
 import { waitingElsewhere } from "./workDrawer";
+import { heldAccounts, oneOfEachAccount } from "./hostAccounts";
+import { agentWay } from "./homeListing";
+import { talkAskCard } from "./talkAsk";
 
 const now = 1_700_000_000_000;
 const MINUTE = 60_000;
@@ -101,7 +104,7 @@ function said(id: string, label: string, rows: TeamRecentConversation[]): Recent
 	return { id, label, reachable: true, readAtMs: now, rows };
 }
 
-function model(hubs: HubSessions[], sources: RecentSource[] = [], placed = false): CensusModel {
+function model(hubs: HubSessions[], sources: readonly RecentSource[] = [], placed = false): CensusModel {
 	const sessions = hubs.flatMap((each) => each.sessions);
 	return {
 		census: [],
@@ -240,6 +243,27 @@ describe("the Work list's order", () => {
 });
 
 describe("the Work list's groups", () => {
+	it("prefers the worker's own lead when another place lists the same lead ID first", () => {
+		const local = agent("local", "working", { patch: { box_id: "build", presentation: { agentId: "agent-lead" } } });
+		const worker = agent("worker", "working", { manager: "lead", minutes: 1, patch: { box_id: "build" } });
+		const [group] = listOf(model([hub("mac", "Mac", [agent("lead", "working"), local, worker])])).groups;
+		const index = group.items.findIndex((item) => workItemName(item) === "Agent worker");
+		expect(group.under.has(group.items[index].key)).toBe(true);
+		expect(workItemName(group.items[index - 1])).toBe("Agent local");
+	});
+
+	it.each(["hub", "ssh"])("nests a server worker reached by %s under its lead on the computer", (route) => {
+		const worker = agent("worker", "working", { manager: "lead", minutes: 1, patch: { box_id: "build" } });
+		const list = listOf({
+			...model([hub("mac", "Mac", [agent("lead", "working"), worker])]),
+			census: route === "ssh" ? [{ serverId: "build", serverLabel: "Build", reachable: true, session: worker }] : [],
+		});
+		const [group] = list.groups;
+		expect(group.items.find((item) => workItemName(item) === "Agent worker")?.view?.row.source.kind).toBe(route);
+		expect(names(group.items.filter((item) => group.under.has(item.key)))).toEqual(["Agent worker"]);
+		expect(grouped(list)).toEqual([["Atlas", "Agent lead", "Agent worker"]]);
+	});
+
 	it("groups the rows by project, by name, one project on two computers as one, and no project last", () => {
 		const list = listOf(
 			model([
@@ -302,6 +326,98 @@ describe("the Work list's groups", () => {
 });
 
 describe("the Work list's conversations", () => {
+	it.each([
+		["a-old", false, "b-new"],
+		["z-old", false, "b-new"],
+		["a-old", true, "b-new"],
+		["a-old", true, "a-old"],
+		["z-old", true, "b-new"],
+		["z-old", true, "z-old"],
+	] as const)("matches one Host across pairings (old %s, reachable %s, last read %s)", (old, reachable, last) => {
+		const account = { user: "dev", host_key_fingerprints: ["key"] };
+		const hubs = [old, "b-new"].map((id) => ({
+			...hub(id, id, [agent("worker", "input")], id !== old || reachable), account,
+		}));
+		const held = heldAccounts(hubs.map(({ hubId }) => ({ id: hubId, account })), [], hubs, (hub) => hub.id);
+		const sources = hubs.map(({ hubId, reachable }) => ({
+			...said(hubId, hubId, [talk("worker", 1, "Check?", { unread: 1 })]), reachable, readAtMs: hubId === last ? now : now - 1,
+		}));
+		const listing = { ...model(hubs, oneOfEachAccount(sources, held.hubs)), held };
+		const { list, rows } = projectWork(listing);
+		expect(list.waiting).toBe(1);
+		expect(workItems(list)).toHaveLength(1);
+		expect(list.top[0].talk?.source.id).toBe(last);
+		expect(list.top[0].card?.status.kind).toBe("input");
+		const asks = { listing: () => listing, answers: () => ({}), open: vi.fn(), answer: vi.fn() };
+		expect(talkAskCard(asks, { key: recentKey(last, "cnv-worker") })).toBeDefined();
+		// A later inbox read through the other pairing must not lose an open conversation's card.
+		const other = last === old ? "b-new" : old;
+		if (reachable) expect(talkAskCard(asks, { key: recentKey(other, "cnv-worker") })).toBeDefined();
+		expect(talkAskCard(asks, { key: recentKey("unrelated", "cnv-worker") })).toBeUndefined();
+		expect(agentWay(rows, "agent-worker", vi.fn(), last).project).toBe("Atlas");
+	});
+
+	it.each([false, true])("prefers the writable resting row only when SSH cannot open (SSH ready %s)", (ready) => {
+		const resting = agent("worker", "exited", { patch: {
+			box_id: "build", ready: false, lifecycle: "exited", presentation: { restingSinceMs: now - MINUTE },
+		} });
+		const ssh = { ...resting, presentation: undefined, ready, lifecycle: ready ? "ready" : "exited" };
+		const list = listOf({
+			...model([{ ...hub("mac", "Mac", [resting]), personal: true }]),
+			census: [{ serverId: "build", serverLabel: "Build", reachable: true, session: ssh }],
+		});
+		expect(workItems(list)).toHaveLength(1);
+		expect(workItemOpens(workItems(list)[0])).toMatchObject({ source: { kind: ready ? "ssh" : "hub" } });
+	});
+
+	it("keeps a server Chat agent, its question and its unread message on one row", () => {
+		const place = JSON.stringify(["mac", "build"]);
+		const chat = agent("chat", "input", { patch: { agent_chat: true, box_id: "this-laptop", runs_on: "build" } });
+		const listing = model([hub("mac", "Mac", [chat])], [said(place, "Build", [talk("chat", 1, "Check?", { unread: 1 })])]);
+		const { list, rows } = projectWork(listing);
+		expect(list.waiting).toBe(1);
+		expect(workItems(list)).toHaveLength(1);
+		expect(list.top[0].view?.row.sessionId).toBe("session-chat");
+		expect(list.top[0].card?.status.kind).toBe("input");
+		expect(list.top[0].talk?.source.id).toBe(place);
+		expect(agentWay(rows, "agent-chat", vi.fn(), place).project).toBe("Atlas");
+		const asks = { listing: () => listing, answers: () => ({}), open: vi.fn(), answer: vi.fn() };
+		expect(talkAskCard(asks, { key: recentKey(place, "cnv-chat") })).toBeDefined();
+	});
+
+	it.each([false, true])("keeps the Host conversation on the computer's stand-in approval row (Host reachable %s)", (reachable) => {
+		const account = { user: "dev", host_key_fingerprints: ["key"] };
+		const mac = { ...hub("mac", "Mac", [agent("worker", "blocked", { patch: { box_id: "build" } })]),
+			boxes: [{ ...account, box_id: "build" }] };
+		const host = { ...hub("host", "Build", [agent("worker", "waiting")], reachable), account };
+		const held = heldAccounts([{ id: "mac" }, { id: "host", account }], [], [mac, host], (hub) => hub.id);
+		const { rows, list } = projectWork({
+			...model([mac, host], [said("host", "Build", [talk("worker", 1, "Approve?", { unread: 1 })])]), held,
+		});
+		expect(rows[0].row.source).toMatchObject({ kind: "hub", hubId: "mac" });
+		expect(list.waiting).toBe(1);
+		expect(workItems(list)).toHaveLength(1);
+		expect(list.top[0].card?.status.kind).toBe("approval");
+		expect(list.top[0].talk?.source.id).toBe("host");
+		expect(agentWay(rows, "agent-worker", vi.fn(), "host").project).toBe("Atlas");
+	});
+
+	it("does not take another computer's conversation when a resting agent has the same ID", () => {
+		const resting = (id: string): HubSessions => ({
+			...hub(id, id, [agent(id, "exited", { patch: {
+				ready: false, lifecycle: "exited", presentation: { agentId: "shared", restingSinceMs: now - MINUTE },
+			} })]),
+			personal: true,
+		});
+		const rows = workItems(listOf(model(
+			[resting("alpha"), resting("beta")],
+			[said("beta", "Beta", [talk("beta", 1, "On Beta", { with: "shared" })])],
+		)));
+		const alpha = rows.find((row) => row.view?.row.sessionId === "session-alpha");
+		expect(alpha && workItemOpens(alpha)).toEqual({ source: expect.objectContaining({ hubId: "alpha" }) });
+		expect(rows.find((row) => row.view?.row.sessionId === "session-beta")?.talk?.source.id).toBe("beta");
+	});
+
 	it("gives a conversation its agent's row by the agent's id, and one with no listed agent its own", () => {
 		const list = listOf(
 			model(

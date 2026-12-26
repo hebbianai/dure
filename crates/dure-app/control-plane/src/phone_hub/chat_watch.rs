@@ -300,6 +300,7 @@ pub(super) fn chat_activity(activity: &AgentActivityV1) -> ChatActivity {
         activity: activity.activity.to_owned(),
         attention: activity.attention.to_owned(),
         attention_id: activity.attention_id.clone(),
+        attention_since_ms: activity.attention_since_ms,
         turn_completed_sequence: activity.turn_completed_sequence.clone(),
     }
 }

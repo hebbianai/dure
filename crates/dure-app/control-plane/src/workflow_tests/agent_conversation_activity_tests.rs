@@ -81,6 +81,7 @@ fn reading(
         activity,
         attention,
         attention_id: attention_id.map(str::to_owned),
+        attention_since_ms: attention_id.filter(|_| attention != "error").map(|_| 10),
         timeline_epoch: binding.timeline_epoch.clone(),
         turn_completed_sequence: turn_completed_sequence.into(),
         background_work: None,
@@ -177,14 +178,17 @@ async fn a_chat_agent_reports_each_state_once_without_a_pane_and_exits_only_when
         .await;
     assert_eq!(
         next_change(&mut feed, state).await,
-        reading(
-            binding,
-            ActivityLifecycle::Running,
-            "waiting",
-            "approval_required",
-            Some("permission-1"),
-            "0"
-        )
+        AgentActivityV1 {
+            attention_since_ms: Some(11),
+            ..reading(
+                binding,
+                ActivityLifecycle::Running,
+                "waiting",
+                "approval_required",
+                Some("permission-1"),
+                "0"
+            )
+        }
     );
     conversation
         .commit(
@@ -197,14 +201,17 @@ async fn a_chat_agent_reports_each_state_once_without_a_pane_and_exits_only_when
         .await;
     assert_eq!(
         next_change(&mut feed, state).await,
-        reading(
-            binding,
-            ActivityLifecycle::Running,
-            "waiting",
-            "input_required",
-            Some("question-2"),
-            "0"
-        )
+        AgentActivityV1 {
+            attention_since_ms: Some(12),
+            ..reading(
+                binding,
+                ActivityLifecycle::Running,
+                "waiting",
+                "input_required",
+                Some("question-2"),
+                "0"
+            )
+        }
     );
 
     // A finished turn moves the sequence to its TurnCompleted row.
