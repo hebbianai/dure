@@ -29,7 +29,7 @@ export function WorkSignInPanel({ signIn: { panel, dialog, signedIn, exited, clo
 }
 
 /** The terminal itself, once it is there. */
-export function SignInTerminal({ shell, exited }: Pick<WorkSignIn, "exited"> & Pick<NonNullable<WorkSignIn["panel"]>, "shell">) {
+export function SignInTerminal({ shell, exited, onFirstPaint }: Pick<WorkSignIn, "exited"> & Pick<NonNullable<WorkSignIn["panel"]>, "shell"> & { onFirstPaint?: () => void }) {
 	if (!shell) return <p role="status" className="p-3 text-xs">{t("work.side.terminal.starting")}</p>;
 	return (
 		<div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
@@ -37,6 +37,7 @@ export function SignInTerminal({ shell, exited }: Pick<WorkSignIn, "exited"> & P
 				key={shell.sessionId}
 				kind="pty" sessionId={shell.sessionId} surfaceId={shell.ownerId} binding={shell.binding}
 				onHmuxSessionExit={({ exitCode }) => exited(exitCode)}
+				onFirstPaint={onFirstPaint}
 			/>
 		</div>
 	);

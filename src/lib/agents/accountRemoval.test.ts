@@ -201,7 +201,12 @@ it("keeps the account when the policy can't be written, and its name too", async
 });
 
 it("keeps an account whose sign-in Dure keeps when no terminal opens to remove it", async () => {
-	const agy: AccountProfile = { ...work, id: "acc-agy", provider: "antigravity" };
+	const agy: AccountProfile = {
+		...work,
+		id: "acc-agy",
+		provider: "antigravity",
+		dir: "/Users/me/.dure/accounts/antigravity-work",
+	};
 	useStore.setState({ accounts: [agy] });
 	get.mockResolvedValue({ providerId: "antigravity", policy: null, profiles: [], routeAuthority: "route" });
 	openRemoval.mockResolvedValue(false);

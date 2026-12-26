@@ -206,7 +206,7 @@ describe("AccountsPage", () => {
 		await waitFor(() =>
 			expect(openStartSignIn).toHaveBeenCalledExactlyOnceWith({
 				kind: "command",
-				command: providerLoginCmd("codex", useStore.getState().accounts[0]),
+				command: providerLoginCmd(accountProviders()[0], useStore.getState().accounts[0]),
 			}),
 		);
 		expect(useStore.getState().accounts).toHaveLength(1);

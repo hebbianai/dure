@@ -235,9 +235,17 @@ describe("UsageBadge", () => {
 					}),
 				]),
 			);
-			await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-			await new Promise((resolve) => setTimeout(resolve, 10));
-			expect(document.activeElement).not.toBe(trigger);
+			// Its sign-in runs over the accounts, which stay to show the login.
+			const signIn = await screen.findByRole("dialog", {
+				name: t("common.loginWithName", { name: "new-work" }),
+			});
+			const close = { name: t("common.close") };
+			fireEvent.click(within(signIn).getByRole("button", close));
+			await waitFor(() => expect(signIn.isConnected).toBe(false));
+			fireEvent.click(
+				within(await screen.findByRole("dialog")).getByRole("button", close),
+			);
+			await waitFor(() => expect(document.activeElement).toBe(trigger));
 		},
 	);
 

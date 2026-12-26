@@ -11,8 +11,10 @@ const { close, openStartSignIn } = vi.hoisted(() => {
 });
 vi.mock("@/lib/work/startSignIn", () => ({ openStartSignIn }));
 vi.mock("@/components/terminal/TerminalView", () => ({
-	TerminalView: ({ onHmuxSessionExit }: { onHmuxSessionExit: (receipt: { exitCode?: number }) => void }) => (
+	TerminalView: ({ onHmuxSessionExit, onFirstPaint }: { onHmuxSessionExit: (receipt: { exitCode?: number }) => void; onFirstPaint?: () => void }) => (
 		<>
+			<textarea aria-label="terminal" data-terminal-input="" />
+			<button type="button" onClick={onFirstPaint}>paint</button>
 			<button type="button" onClick={() => onHmuxSessionExit({ exitCode: 0 })}>exit 0</button>
 			<button type="button" onClick={() => onHmuxSessionExit({ exitCode: 1 })}>exit 1</button>
 		</>
@@ -51,11 +53,13 @@ it("closes by itself once the command worked, and only then says so", async () =
 	expect(worked).toHaveBeenCalledOnce();
 });
 
-it("leaves Escape to the terminal, and ends the command when closed", async () => {
+it("gives the terminal the keyboard and Escape, and ends the command when closed", async () => {
 	render(<Page />);
 	fireEvent.click(screen.getByText("run"));
-	await screen.findByText("exit 0");
-	fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+	fireEvent.click(await screen.findByText("paint"));
+	const terminal = screen.getByRole("textbox", { name: "terminal" });
+	expect(document.activeElement).toBe(terminal);
+	fireEvent.keyDown(terminal, { key: "Escape" });
 	expect(screen.getByRole("dialog")).toBeTruthy();
 	expect(close).not.toHaveBeenCalled();
 	fireEvent.click(screen.getByRole("button", { name: t("common.close") }));

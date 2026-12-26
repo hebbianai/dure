@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { type ReactNode, useCallback, useRef } from "react";
 import {
 	Dialog,
 	DialogContent,
@@ -7,6 +7,7 @@ import {
 } from "@/components/ui/dialog";
 import { useWorkSignIn, type WorkSignIn } from "@/components/work/useWorkSignIn";
 import { SignInTerminal } from "@/components/work/WorkSignInPanel";
+import { TERMINAL_INPUT_ATTRIBUTE } from "@/lib/terminal/interaction/terminalInputMarker";
 
 /** Runs a provider's own sign-in, account removal or installer over the page
  * that asks for it (#4173), such as Settings, which stays as it was. The
@@ -18,6 +19,13 @@ export function useSignInDialog(): {
 	readonly dialog: ReactNode;
 } {
 	const { panel, open, exited, close } = useWorkSignIn(() => {});
+	const terminal = useRef<HTMLDivElement>(null);
+	// Some sign-ins ask for a code the person pastes there.
+	const giveKeyboard = useCallback(() => {
+		terminal.current
+			?.querySelector<HTMLElement>(`[${TERMINAL_INPUT_ATTRIBUTE}]:not([disabled])`)
+			?.focus({ preventScroll: true });
+	}, []);
 	return {
 		open,
 		dialog: panel && (
@@ -32,8 +40,8 @@ export function useSignInDialog(): {
 					<DialogHeader>
 						<DialogTitle className="pr-6 leading-snug">{panel.label}</DialogTitle>
 					</DialogHeader>
-					<div className="flex h-[min(24rem,60vh)] flex-col overflow-hidden rounded-md">
-						<SignInTerminal shell={panel.shell} exited={exited} />
+					<div ref={terminal} className="flex h-[min(24rem,60vh)] flex-col overflow-hidden rounded-md">
+						<SignInTerminal shell={panel.shell} exited={exited} onFirstPaint={giveKeyboard} />
 					</div>
 				</DialogContent>
 			</Dialog>
