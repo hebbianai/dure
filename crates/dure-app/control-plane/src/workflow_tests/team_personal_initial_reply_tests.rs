@@ -200,6 +200,9 @@ impl TerminalStart {
                 let task = json!({"timestamp":"2026-12-20T10:00:00Z","type":"event_msg",
                     "payload":{"type":"task_started","turn_id":format!("turn-{index}")}});
                 history.push_str(&format!("{task}\n"));
+                let context = json!({"type":"response_item","payload":{"type":"message",
+                    "role":"user","content":[{"type":"input_text","text":"# AGENTS.md instructions for /project"}]}});
+                history.push_str(&format!("{context}\n"));
                 json!({"type":"response_item","payload":{"type":"message","role":"user",
                     "content":[{"type":"input_text","text":prompt}]}})
             } else {
@@ -393,6 +396,25 @@ async fn two_turns_finish_between_checks_and_answer_in_order() {
     assert_eq!(page[2]["body"], "First answer");
     assert_eq!(page[3]["body"], "Second answer");
     assert_eq!(start.delivery().await, DeliveryState::Taken);
+}
+
+#[tokio::test]
+async fn codex_context_before_a_committed_note_keeps_its_first_answer() {
+    let start = start_with(
+        "codex",
+        DeliveryOutcome::Succeed,
+        LaunchPromptObservation::TakenUp,
+        1,
+    )
+    .await;
+    assert_eq!(start.delivery().await, DeliveryState::Taken);
+    start.turns(&[("Write release notes", Some("Done"))]);
+    start.report("waiting", "none", 1);
+    start.pass().await;
+    start.pass().await;
+    let page = start.page().await;
+    assert_eq!(page.len(), 2);
+    assert_eq!(page[1]["body"], "Done");
 }
 
 #[tokio::test]

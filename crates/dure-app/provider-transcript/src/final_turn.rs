@@ -82,6 +82,7 @@ pub(crate) struct Collector {
     first_turn: bool,
     initial_prompt: Option<String>,
     saw_input: bool,
+    saw_prompt: bool,
 }
 
 impl Collector {
@@ -180,13 +181,16 @@ impl Collector {
                 });
         }
         if let Some(input) = input {
+            // Hidden provider input separates turns but cannot consume
+            // the first prompt. Even an oversized visible prompt does.
             if self.first_turn
-                && !self.saw_input
-                && self.initial_prompt_at.is_none_or(|at| at == offset)
+                && !self.saw_prompt
                 && let Some((ConversationTurnRole::User, text)) = parsed.as_ref()
-                && text.len() <= 16 * 1024
             {
-                self.initial_prompt = Some(text.clone());
+                self.saw_prompt = true;
+                if self.initial_prompt_at.is_none_or(|at| at == offset) && text.len() <= 16 * 1024 {
+                    self.initial_prompt = Some(text.clone());
+                }
             }
             self.saw_input = true;
             if self.started_at.is_none() {
@@ -370,6 +374,34 @@ mod tests {
             assert_eq!(turn.initial_prompt, None);
             assert_eq!(turn.response.as_deref(), Some("Second answer"));
         }
+    }
+
+    #[test]
+    fn codex_context_does_not_consume_the_first_visible_prompt() {
+        let mut turns = Collector::new(true, None);
+        for (i, value) in [
+            json!({"type":"event_msg","payload":{"type":"task_started","turn_id":"one"}}),
+            json!({"type":"response_item","payload":{"type":"message","role":"user",
+                "content":[{"type":"input_text","text":"# AGENTS.md instructions for /project"}]}}),
+            json!({"type":"response_item","payload":{"type":"message","role":"user",
+                "content":[{"type":"input_text","text":"<environment_context>here</environment_context>"}]}}),
+            json!({"type":"response_item","payload":{"type":"message","role":"user",
+                "content":[{"type":"input_text","text":"First"}]}}),
+            json!({"type":"event_msg","payload":{"type":"task_complete","last_agent_message":"Done"}}),
+        ].iter().enumerate() {
+            turns.record("codex", value, i as u64, crate::codex_turn);
+        }
+        let first = turns.last_finished.as_ref().unwrap();
+        assert_eq!(first.initial_prompt.as_deref(), Some("First"));
+        assert_eq!(first.inputs.len(), 3);
+        for value in [
+            json!({"payload":{"type":"task_started","turn_id":"two"}}),
+            json!({"payload":{"type":"user_message","message":"Second"}}),
+            json!({"payload":{"type":"task_complete","last_agent_message":"Later"}}),
+        ] {
+            turns.record("codex", &value, 5, crate::codex_turn);
+        }
+        assert_eq!(turns.finish().unwrap().initial_prompt, None);
     }
 
     #[test]
