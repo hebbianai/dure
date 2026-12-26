@@ -393,7 +393,12 @@ const AGENT_TARGETS: &str = "schedule.agent_target_v1";
 /// the read's, which only a backend with typed queued notices declares.
 const NEWER_FORMS: &[(&str, &str)] = &[
     // The activity feed's records say what a prompt waiting on a person
-    // waits on (#3475); the app's parser reads that `wait`.
+    // waits on (#3475) and when an open request began (#4149); the app's
+    // parser reads `wait` and `attentionSinceUnixMs`.
+    (
+        "agent_conversation.activity.v1",
+        "agent_conversation.activity.since.v1",
+    ),
     (
         "agent_conversation.activity.v1",
         "agent_conversation.activity.wait.v1",

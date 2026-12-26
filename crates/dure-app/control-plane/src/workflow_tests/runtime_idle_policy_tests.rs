@@ -69,7 +69,10 @@ async fn runtime_idle_policy_persists_across_runtime_and_generation_replacement(
 async fn runtime_idle_policy_cas_and_generation_authority_protect_writes() {
     let (root, mut state, _, _) = fixture(Vec::new()).await;
     make_fixture_mutation_authority(&mut state);
-    assert_eq!(observe(&state).await["policyRevision"], 0);
+    let unset = observe(&state).await;
+    assert_eq!(unset["policyRevision"], 0);
+    assert_eq!(unset["configuration"], "enabled");
+    assert_eq!(unset["afterMs"], 86_400_000, "one day where nobody chose");
     let enabled = configure(&state, 0, json!({"mode": "enabled", "afterMs": 1000}))
         .await
         .unwrap();
@@ -97,7 +100,7 @@ async fn runtime_idle_policy_cas_and_generation_authority_protect_writes() {
     let policy = root.path().join("runtime-idle-policy-v1.json");
     fs::remove_file(&policy).unwrap();
     state.runtime_idle = IdleRuntime::from_value(Some("1000"));
-    assert_eq!(observe(&state).await["configuration"], "disabled");
+    assert_eq!(observe(&state).await["afterMs"], 86_400_000);
     assert!(
         !policy.exists(),
         "a retired or staged backend cannot seed a missing policy"
