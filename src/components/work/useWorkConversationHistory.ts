@@ -5,6 +5,7 @@ import {
 } from "@/components/agents/AgentConversationHistoryControl";
 import { useAgentConversations } from "@/components/agents/useAgentConversations";
 import { useAgentDisplayState } from "@/components/agents/useAgentDisplayState";
+import type { WorkRow } from "@/components/work/useWorkConversations";
 import { resumeFailureText } from "@/components/work/useWorkResume";
 import { evaluateAgentProviderMutation } from "@/lib/agents/agentProviderMutationPolicy";
 import { t } from "@/lib/i18n";
@@ -14,6 +15,7 @@ import {
 } from "@/lib/sessions/managed/managedConversationLaunch";
 import { showErrorToast } from "@/lib/toast";
 import { workRowKeyOf } from "@/lib/work/agentInWork";
+import { useWorkSideStore } from "@/lib/work/workSideStore";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
 import { useStore } from "@/store";
 import type { Agent } from "@/types";
@@ -25,7 +27,7 @@ import type { Agent } from "@/types";
  * itself, in the column it has. */
 export function useWorkConversationHistory(
 	agent: Agent,
-	rowKey: string,
+	row: WorkRow,
 ): { list: AgentConversationList; load(): void } | null {
 	const actionLease = useAgentConversationHistoryActionLease();
 	const accounts = useStore((state) => state.accounts);
@@ -60,7 +62,7 @@ export function useWorkConversationHistory(
 				existingOwner: "return",
 				target,
 			});
-			useWorkConversationStore.getState().replace(rowKey, workRowKeyOf(launched));
+			useWorkConversationStore.getState().replace(row.key, workRowKeyOf(launched));
 		},
 		mutationAllowed: evaluateAgentProviderMutation(binding, "conversation").allowed,
 		mutationDisabledTitle: t("common.standaloneProviderSwapBlocked"),
@@ -72,6 +74,9 @@ export function useWorkConversationHistory(
 			await recoverExitedManagedConversationPane(
 				target.kind === "fresh" ? { ...ended, target } : { ...ended, target },
 			);
+			// The column goes on with what the two wrote to each other, so the
+			// conversation shows beside it.
+			if (row.direct) useWorkSideStore.getState().openTab(row.key, "work");
 		},
 		projectKind: project?.kind,
 		resuming: false,

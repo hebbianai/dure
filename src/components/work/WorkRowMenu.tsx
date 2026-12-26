@@ -74,7 +74,7 @@ export function WorkConversationTitle({ row, name, ...actions }: { row: WorkRow;
 
 function AgentTitle({ row, agent, name, ...actions }: { row: WorkRow; agent: Agent; name: string } & WorkTitleActions) {
 	// Here, not in the menu: a chosen conversation opens after the menu closed.
-	const history = useWorkConversationHistory(agent, row.key);
+	const history = useWorkConversationHistory(agent, row);
 	return (
 		<WorkRowMenu
 			row={row}

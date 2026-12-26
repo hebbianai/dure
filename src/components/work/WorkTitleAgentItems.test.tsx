@@ -8,6 +8,7 @@ import { useAgentProjectMoveRequest } from "@/lib/agents/agentProjectMoveRequest
 import { t } from "@/lib/i18n";
 import { NONE_OPEN } from "@/lib/work/openConversations";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
+import { useWorkSideStore } from "@/lib/work/workSideStore";
 import { useStore } from "@/store";
 import { agentFixture, managedAgentFixture } from "@/test/agentFixtures";
 import type { Agent, Project } from "@/types";
@@ -51,20 +52,20 @@ const rowOf = (app: Agent) =>
 const HISTORY = "panels.agent.toolbar.control.conversationHistory";
 const MOVE = "agents.projectMove.title";
 
-const titleIn = (column: string, app: Agent) => (
+const titleIn = (column: string, app: Agent, row?: Partial<WorkRow>) => (
 	<>
-		<WorkConversationTitle key={column} row={rowOf(app)} name="Docs" />
+		<WorkConversationTitle key={column} row={{ ...rowOf(app), ...row }} name="Docs" />
 		<AgentProjectMoveDialogHost />
 	</>
 );
-function openMenu(app: Agent = agent) {
+function openMenu(app: Agent = agent, row?: Partial<WorkRow>) {
 	useStore.setState({ agents: [app], projects: [project] });
-	const { rerender } = render(titleIn("before", app));
+	const { rerender } = render(titleIn("before", app, row));
 	fireEvent.keyDown(screen.getByRole("button", { name: "Docs" }), { key: "Enter" });
 	return { remountColumn: () => rerender(titleIn("after", app)) };
 }
-async function openHistory(app?: Agent) {
-	openMenu(app);
+async function openHistory(app?: Agent, row?: Partial<WorkRow>) {
+	openMenu(app, row);
 	fireEvent.click(screen.getByRole("menuitem", { name: t(HISTORY) }));
 	return screen.findByRole("menuitem", { name: /Earlier/ });
 }
@@ -83,6 +84,7 @@ afterEach(() => {
 	cleanup();
 	vi.clearAllMocks();
 	useWorkConversationStore.setState(NONE_OPEN);
+	useWorkSideStore.setState({ byRow: new Map() });
 	useAgentAttention.setState({ displayStates: {} });
 	useStore.setState({ agents: [], projects: [] });
 	useAgentProjectMoveRequest.setState({ agentId: null });
@@ -154,6 +156,17 @@ describe("a Work title's Conversation history (#4172)", () => {
 		);
 		expect(mocks.launch).not.toHaveBeenCalled();
 		expect(useWorkConversationStore.getState().columns).toEqual(["other", "local\nmine"]);
+		// Its column shows the conversation itself: they wrote nothing yet.
+		expect(useWorkSideStore.getState().byRow.get("local\nmine")).toBeUndefined();
+	});
+
+	it("shows it beside what the two wrote to each other", async () => {
+		useAgentAttention.setState({ displayStates: { mine: "exited" } });
+		mocks.recover.mockResolvedValue("before");
+		fireEvent.click(await openHistory(agent, { direct: {} as WorkRow["direct"] }));
+		await waitFor(() =>
+			expect(useWorkSideStore.getState().byRow.get("local\nmine")).toMatchObject({ open: true, tab: "work" }),
+		);
 	});
 
 	it("says why an ended agent couldn't be taken to it", async () => {
