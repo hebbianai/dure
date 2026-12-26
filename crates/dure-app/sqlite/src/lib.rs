@@ -293,15 +293,6 @@ impl SqliteDomainStore {
         &self.path
     }
 
-    /// Runs SQLite's incremental query planner statistics refresh.
-    pub async fn optimize(&self) -> Result<(), DomainStoreErrorV1> {
-        sqlx::query("PRAGMA optimize")
-            .execute(&self.pool)
-            .await
-            .map_err(|error| error::map_sqlx("optimize_store", error))?;
-        Ok(())
-    }
-
     /// Takes `trim` one short batch further.
     pub async fn trim_write_receipts(
         &self,

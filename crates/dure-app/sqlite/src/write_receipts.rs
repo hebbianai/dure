@@ -65,8 +65,10 @@ pub enum WriteReceiptTrimStep {
 }
 
 /// Whether nothing asks for receipt `r` of stream `s` in session `i` again:
-/// it is of a runtime that a replacement retired, or of the current one below
-/// its newest ?4. While a transition or a close of the Agent is not settled,
+/// it is of a runtime that a replacement retired, of an agent whose current
+/// runtime is effectively stopped (which keeps none, because a resume always
+/// opens a new runtime generation), or of an active current runtime below its
+/// newest ?4. While a transition or a close of the Agent is not settled,
 /// either of its runtimes may still be the one that goes on, so none of its
 /// receipts qualify. The close's first condition is its index's own.
 fn spent_source_receipt() -> String {

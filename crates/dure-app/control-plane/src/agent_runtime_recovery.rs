@@ -11,7 +11,7 @@ use dure_app::{
     AgentStartCauseV1, AgentTimelineStore, OperationIdV1,
 };
 use futures_util::FutureExt;
-use tokio::sync::{Semaphore, watch};
+use tokio::sync::watch;
 use tokio::task::JoinSet;
 use tokio::time::Instant;
 
@@ -30,10 +30,6 @@ mod ended_chat;
 
 const AUTHORITY_RETRY: Duration = Duration::from_millis(100);
 const RECOVERY_RETRY_MIN: Duration = Duration::from_millis(50);
-/// Caps simultaneous startup/recovery attempts so restarting a control plane
-/// with many agents does not hydrate dozens of provider histories at once.
-/// Workers hold a permit only for the active attempt, never during backoff.
-const MAX_CONCURRENT_RECOVERY_ATTEMPTS: usize = 8;
 /// A candidate that keeps failing on the same durable step is re-decided at
 /// most this often. Each attempt may prepare credentials, read provider state
 /// and start a Host, so an unbounded one-second retry of a step that cannot
@@ -76,12 +72,10 @@ pub(crate) async fn run(state: Arc<ServiceState>) {
     let mut active = HashSet::new();
     let mut workers = JoinSet::new();
     let wakes = RecoveryWakes::default();
-    let concurrency = Arc::new(Semaphore::new(MAX_CONCURRENT_RECOVERY_ATTEMPTS));
     let candidates = wait_for_candidates(&state, &wakes, RecoveryScan::Startup).await;
     spawn_candidates(
         &state,
         &wakes,
-        &concurrency,
         RecoveryScan::Startup,
         candidates,
         &mut active,
@@ -98,7 +92,6 @@ pub(crate) async fn run(state: Arc<ServiceState>) {
             spawn_candidates(
                 &state,
                 &wakes,
-                &concurrency,
                 RecoveryScan::Incomplete,
                 candidates,
                 &mut active,
@@ -113,7 +106,6 @@ pub(crate) async fn run(state: Arc<ServiceState>) {
                 spawn_candidates(
                     &state,
                     &wakes,
-                    &concurrency,
                     RecoveryScan::Incomplete,
                     candidates,
                     &mut active,
@@ -126,7 +118,6 @@ pub(crate) async fn run(state: Arc<ServiceState>) {
                 spawn_candidates(
                     &state,
                     &wakes,
-                    &concurrency,
                     RecoveryScan::Incomplete,
                     candidates,
                     &mut active,
@@ -143,7 +134,6 @@ pub(crate) async fn run(state: Arc<ServiceState>) {
                         spawn_candidates(
                             &state,
                             &wakes,
-                            &concurrency,
                             RecoveryScan::Incomplete,
                             candidates,
                             &mut active,
@@ -159,7 +149,6 @@ pub(crate) async fn run(state: Arc<ServiceState>) {
                         spawn_candidates(
                             &state,
                             &wakes,
-                            &concurrency,
                             RecoveryScan::Startup,
                             candidates,
                             &mut active,
@@ -182,21 +171,45 @@ pub(crate) async fn record_failed_restart(
     runtime: &AgentProviderRuntimeFenceV1,
     error: &StructuredProviderRuntimeErrorV1,
 ) {
-    let code = crate::managed_structured_runtime::LAUNCH_FAILED;
-    // A later switch may give this conversation another provider. Keep
-    // the one that actually spoke alongside its words in the exit reason.
-    let provider = binding.provider_id.as_str();
-    let reason = match error.detail.as_deref().map(str::trim) {
-        Some(detail) if !detail.is_empty() => {
-            crate::wire_error_message(&format!("{code}: {provider}: {detail}"), code)
-        }
-        _ => format!("{code}: {provider}"),
-    };
+    let reason = failed_restart_reason(binding.provider_id.as_str(), error.detail.as_deref());
     let _ = state
         .agent_conversations
         .service()
         .record_session_ended(&binding.interaction_session_id, runtime, &reason)
         .await;
+}
+
+fn failed_restart_reason(provider: &str, detail: Option<&str>) -> String {
+    let code = crate::managed_structured_runtime::LAUNCH_FAILED;
+    // A later switch may give this conversation another provider. Keep
+    // the one that actually spoke alongside its words in the exit reason.
+    // Clients quote the detail as the provider's own words, which a code of
+    // our connection driver is not. The failed session keeps that one.
+    let said = detail.map(str::trim).filter(|detail| {
+        !detail.is_empty() && !detail.starts_with(crate::codex_connection_driver::ERROR_PREFIX)
+    });
+    match said {
+        Some(detail) => crate::wire_error_message(&format!("{code}: {provider}: {detail}"), code),
+        None => format!("{code}: {provider}"),
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn a_failed_restart_quotes_the_provider_and_never_the_driver() {
+    let launch = crate::managed_structured_runtime::LAUNCH_FAILED;
+    let reason = |detail| failed_restart_reason("codex", detail);
+    assert_eq!(
+        reason(Some("out of credits")),
+        format!("{launch}: codex: out of credits")
+    );
+    let driver = format!(
+        "{}upstream_exited",
+        crate::codex_connection_driver::ERROR_PREFIX
+    );
+    for nothing_said in [None, Some(" "), Some(driver.as_str())] {
+        assert_eq!(reason(nothing_said), format!("{launch}: codex"));
+    }
 }
 
 /// Records a refusal under the Agent operation lock, for automatic recovery
@@ -614,7 +627,6 @@ async fn wait_for_candidates(
 fn spawn_candidates(
     state: &Arc<ServiceState>,
     wakes: &RecoveryWakes,
-    concurrency: &Arc<Semaphore>,
     scan: RecoveryScan,
     candidates: Vec<AgentIdV1>,
     active: &mut HashSet<String>,
@@ -627,12 +639,10 @@ fn spawn_candidates(
         }
         let worker_state = Arc::clone(state);
         let worker_wakes = wakes.subscribe();
-        let worker_concurrency = Arc::clone(concurrency);
         workers.spawn(async move {
             let started = Instant::now();
             recover_agent(
                 Arc::clone(&worker_state),
-                worker_concurrency,
                 scan,
                 agent_id.clone(),
                 worker_wakes,
@@ -646,7 +656,6 @@ fn spawn_candidates(
 
 async fn recover_agent(
     state: Arc<ServiceState>,
-    concurrency: Arc<Semaphore>,
     mut scan: RecoveryScan,
     agent_id: AgentIdV1,
     mut wakes: watch::Receiver<()>,
@@ -659,9 +668,6 @@ async fn recover_agent(
         }
 
         let outcome = AssertUnwindSafe(async {
-            let Ok(_permit) = concurrency.acquire().await else {
-                return Err(None);
-            };
             let agent_guard = state.agent_operations.acquire(&agent_id).await;
             if !state.is_mutation_authority() {
                 Err(None)

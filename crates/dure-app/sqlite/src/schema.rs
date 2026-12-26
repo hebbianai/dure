@@ -4393,9 +4393,7 @@ pub(crate) fn writable_connect_options(path: &Path) -> SqliteConnectOptions {
             .journal_mode(SqliteJournalMode::Wal)
             .synchronous(SqliteSynchronous::Normal)
             .foreign_keys(true)
-            .busy_timeout(DEFAULT_BUSY_TIMEOUT)
-            .pragma("cache_size", "-16000")
-            .pragma("temp_store", "MEMORY"),
+            .busy_timeout(DEFAULT_BUSY_TIMEOUT),
     )
 }
 
