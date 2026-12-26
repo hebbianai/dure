@@ -5,6 +5,7 @@ import {
 	setMaintenanceLaneInterval,
 } from "@/lib/scheduling/maintenanceLaneInterval";
 import { inspectAgentWorktree } from "@/lib/sessions/managed/agentWorktreeInspection";
+import { earlierHostLosses } from "@/lib/sessions/managed/earlierHostLosses";
 import {
 	executeUnavailableManagedAgentRecovery,
 	inspectDisconnectedManagedAgentRecovery,
@@ -42,6 +43,7 @@ function rebootRecoveryCandidates(observation: ManagedControlPlaneObservation) {
 		projects: state.projects,
 		layouts: state.layouts,
 		mounted: mountedDockviewEntries(),
+		earlierLosses: earlierHostLosses(state.agents, observation.sessions),
 		...observation,
 	});
 }
@@ -55,8 +57,8 @@ interface RebootRecoveryProgress {
  * restore is finished first; otherwise eligibility is recomputed from a fresh
  * exact observation at the destructive boundary. No pane is looked up or
  * opened: panes follow their Agent, and one without a pane goes on in Work.
- * Resolves false when the Agent is no longer eligible, and throws when the
- * restore fails. */
+ * Resolves false when nothing was tried, because Dure is hidden or the Agent
+ * is no longer eligible, and throws when the restore fails. */
 async function recoverRebootStaleManagedAgent(
 	candidate: AutomaticManagedRebootRecoveryCandidate,
 	progress: RebootRecoveryProgress,
@@ -65,7 +67,10 @@ async function recoverRebootStaleManagedAgent(
 	if (reconciled) {
 		progress.replacement = reconciled.replacement;
 		const committed = await commitReconciledManagedAgentRehostReceipt(
-			reconciled,
+			{
+				...reconciled,
+				payload: { ...reconciled.payload, sourcePaneState: "absent" },
+			},
 			{ activate: false },
 		);
 		publishManagedAgentRehostProjection(committed.payload);
@@ -111,7 +116,7 @@ async function recoverRebootStaleManagedAgent(
 
 function createAutomaticManagedRebootConvergence(): () => Promise<boolean> {
 	const retries = new Map<string, { atMs: number; waitMs: number }>();
-	/** Each try that brings nothing back doubles the wait before the next. */
+	/** Each failed try doubles the wait before the next. */
 	const retryLater = (identity: string) => {
 		const waitMs = Math.min(
 			(retries.get(identity)?.waitMs ?? REBOOT_RECOVERY_RETRY_MS / 2) * 2,
@@ -134,17 +139,18 @@ function createAutomaticManagedRebootConvergence(): () => Promise<boolean> {
 			"automatic_reboot_recovery",
 			async (candidate, fail) => {
 				const progress: RebootRecoveryProgress = {};
-				let recovered = false;
 				try {
 					if ((await inspectAgentWorktree(candidate.agentId)) === "missing") {
 						fail("worktree_missing");
-					} else {
-						recovered = await recoverRebootStaleManagedAgent(
-							candidate,
-							progress,
-						);
+						retryLater(candidate.identity);
+					} else if (
+						await recoverRebootStaleManagedAgent(candidate, progress)
+					) {
+						retries.delete(candidate.identity);
+						changed = true;
 					}
 				} catch (error) {
+					retryLater(candidate.identity);
 					// A completed successor is not a failed recovery.
 					if (!progress.replacement) fail("automatic_reboot_recovery_failed");
 					console.warn("[automatic managed reboot recovery]", {
@@ -154,12 +160,6 @@ function createAutomaticManagedRebootConvergence(): () => Promise<boolean> {
 						agentId: candidate.agentId,
 						identity: candidate.identity,
 					});
-				}
-				if (recovered) {
-					retries.delete(candidate.identity);
-					changed = true;
-				} else {
-					retryLater(candidate.identity);
 				}
 				return progress.replacement !== undefined;
 			},

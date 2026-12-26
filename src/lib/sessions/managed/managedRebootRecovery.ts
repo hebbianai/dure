@@ -74,6 +74,8 @@ interface AutomaticManagedRebootRecoverySnapshot {
 	mounted?: Parameters<typeof agentPaneLocations>[1];
 	sessions: readonly HmuxSessionSummary[];
 	visibleDesktopIds: ReadonlySet<string>;
+	/** Sessions lost before the app kept track (`earlierHostLosses`). */
+	earlierLosses?: ReadonlySet<string>;
 }
 
 /** The exact Host is absent, or socket-free; the latter needs a broker recheck. */
@@ -99,7 +101,8 @@ function findHostGoneManagedSource(
 /** Every local native Agent whose Host is gone though its program had not
  * ended, those on screen first. An exact conversation, an exact-resume
  * provider and a matching durable stop fence are mandatory. Panes only say
- * where to show the recovery: none, one or several start the same Agent. */
+ * where to show the recovery: none, one or several start the same Agent. Only
+ * one lost before the app kept track has to be on screen. */
 export function automaticManagedRebootRecoveryCandidates(
 	snapshot: AutomaticManagedRebootRecoverySnapshot,
 ): AutomaticManagedRebootRecoveryCandidate[] {
@@ -137,6 +140,15 @@ export function automaticManagedRebootRecoveryCandidates(
 			) {
 				return [];
 			}
+			const panes = locations
+				.filter((pane) => pane.agentId === agent.id)
+				.map(({ desktopId, panelId }) => ({ desktopId, panelId }));
+			if (
+				snapshot.earlierLosses?.has(binding.sessionId) &&
+				offScreen(panes[0])
+			) {
+				return [];
+			}
 			return [
 				{
 					identity: JSON.stringify([
@@ -146,9 +158,7 @@ export function automaticManagedRebootRecoveryCandidates(
 					]),
 					agentId: agent.id,
 					conversationId,
-					panes: locations
-						.filter((pane) => pane.agentId === agent.id)
-						.map(({ desktopId, panelId }) => ({ desktopId, panelId })),
+					panes,
 					...(source.hostProcessAlive !== false
 						? { requireSocketOwnerAbsent: true as const }
 						: {}),

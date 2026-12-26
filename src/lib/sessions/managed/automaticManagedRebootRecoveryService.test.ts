@@ -22,6 +22,8 @@ import {
 } from "@/test/agentFixtures";
 import { emitCallsFor } from "@/test/emitCalls";
 
+const EARLIER_LOSSES_KEY = "agent-ide-earlier-host-losses";
+
 const mocks = vi.hoisted(() => ({
 	emit: vi.fn(),
 	inspectSessionsExact: vi.fn(),
@@ -145,6 +147,8 @@ function replacementSession() {
 }
 
 beforeEach(() => {
+	// This app has restored Agents by itself before, and knew of no loss.
+	localStorage.setItem(EARLIER_LOSSES_KEY, "");
 	vi.useFakeTimers();
 	resetFrameBudgetSchedulerForTest();
 	vi.setSystemTime(new Date("2026-08-30T01:00:00Z"));
@@ -236,6 +240,14 @@ afterEach(() => {
 	resetFrameBudgetSchedulerForTest();
 	vi.useRealTimers();
 });
+
+/** The reconciled restore as it is committed: it looks for no pane (#4090). */
+function withoutPane<T extends { payload: object }>(reconciliation: T) {
+	return {
+		...reconciliation,
+		payload: { ...reconciliation.payload, sourcePaneState: "absent" },
+	};
+}
 
 /** What the pane says while its replacement session is being made. */
 function observeHealthDuringRecovery(healthId: string) {
@@ -512,6 +524,72 @@ describe("automatic managed reboot recovery service", () => {
 		});
 	});
 
+	it("leaves an off-screen Agent alone whose Host was gone before the app kept track, until it is on screen", async () => {
+		localStorage.removeItem(EARLIER_LOSSES_KEY);
+		useStore.setState({
+			layouts: agentPanes(["desktop-offscreen", "agent:agent-reboot"]),
+		});
+		const dispose = installAutomaticManagedRebootRecoveryService();
+		try {
+			await vi.advanceTimersByTimeAsync(20_000);
+			expect(mocks.executeUnavailableRecovery).not.toHaveBeenCalled();
+			useStore.setState({
+				layouts: agentPanes(["desktop-1", "agent:agent-reboot"]),
+			});
+			await vi.advanceTimersByTimeAsync(6_000);
+			expect(mocks.executeUnavailableRecovery).toHaveBeenCalledOnce();
+		} finally {
+			dispose();
+		}
+	});
+
+	it("restores an Agent without a pane that was alive when the app began to keep track", async () => {
+		localStorage.removeItem(EARLIER_LOSSES_KEY);
+		useStore.setState({ layouts: {} });
+		mocks.inspectSessionsExact.mockResolvedValueOnce([
+			{
+				outcome: "found",
+				session: {
+					...staleSourceSession(),
+					lifecycle: "ready",
+					health: "current_healthy",
+				},
+			},
+		]);
+		const dispose = installAutomaticManagedRebootRecoveryService();
+		try {
+			await vi.advanceTimersByTimeAsync(2_300);
+			expect(mocks.executeUnavailableRecovery).not.toHaveBeenCalled();
+			await vi.advanceTimersByTimeAsync(6_000);
+			expect(mocks.executeUnavailableRecovery).toHaveBeenCalledOnce();
+		} finally {
+			dispose();
+		}
+	});
+
+	it("does not count a pass that Dure's hiding cut short as a failed try", async () => {
+		const visibility = (value: string) =>
+			Object.defineProperty(document, "visibilityState", {
+				configurable: true,
+				value,
+			});
+		mocks.worktree.mockImplementationOnce(async () => {
+			visibility("hidden");
+			return "present";
+		});
+		const dispose = installAutomaticManagedRebootRecoveryService();
+		try {
+			await vi.advanceTimersByTimeAsync(2_300);
+			expect(mocks.worktree).toHaveBeenCalledOnce();
+			expect(mocks.executeUnavailableRecovery).not.toHaveBeenCalled();
+			visibility("visible");
+			await vi.advanceTimersByTimeAsync(6_000);
+			expect(mocks.executeUnavailableRecovery).toHaveBeenCalledOnce();
+		} finally {
+			dispose();
+		}
+	});
+
 	it("waits longer after each failed try", async () => {
 		const warning = vi.spyOn(console, "warn").mockImplementation(() => {});
 		mocks.executeUnavailableRecovery.mockRejectedValue(new Error("refused"));
@@ -701,7 +779,7 @@ describe("automatic managed reboot recovery service", () => {
 				});
 				await vi.advanceTimersByTimeAsync(20_000);
 				expect(mocks.synchronizeReconciledRehost).toHaveBeenCalledWith(
-					reconciliation,
+					withoutPane(reconciliation),
 					{ activate: false },
 				);
 				expect(mocks.executeUnavailableRecovery).toHaveBeenCalledOnce();
@@ -788,7 +866,7 @@ describe("automatic managed reboot recovery service", () => {
 
 		expect(mocks.reconcileRehost).toHaveBeenCalledWith("agent-reboot");
 		expect(mocks.synchronizeReconciledRehost).toHaveBeenCalledWith(
-			reconciliation,
+			withoutPane(reconciliation),
 			{ activate: false },
 		);
 		expect(mocks.executeUnavailableRecovery).not.toHaveBeenCalled();
