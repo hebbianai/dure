@@ -13,6 +13,9 @@ interface WorkSignInTarget {
 	readonly label: string;
 	/** Runs once that sign-in worked. */
 	readonly onSignedIn?: () => void;
+	/** Its command ends without the person, as an installer's does: it goes on
+	 * when the column goes away. */
+	readonly finishesAlone?: boolean;
 }
 
 export interface WorkSignIn {
@@ -52,7 +55,7 @@ export function useWorkSignIn(onShow: () => void): WorkSignIn {
 	const current = useRef<Attempt | null>(null);
 	const [panel, setPanel] = useState<WorkSignIn["panel"]>();
 	useEffect(() => () => {
-		end(current.current);
+		if (!current.current?.target.finishesAlone) end(current.current);
 		current.current = null;
 	}, []);
 	const close = () => {

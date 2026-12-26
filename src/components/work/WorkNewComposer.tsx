@@ -35,6 +35,7 @@ import {
 	DropdownMenuSeparator,
 } from "@/components/ui/dropdown-menu";
 import { QuickDispatchFolderDialog } from "@/components/agents/quickDispatch/QuickDispatchFolderDialog";
+import { providerInstallGuidanceForRun } from "@/lib/agents/providerInstallCommand";
 import { ProviderPreflightError } from "@/lib/agents/providerPreflight";
 import { preflightDisplay } from "@/lib/agents/providerPreflightStatus";
 import { t } from "@/lib/i18n";
@@ -115,10 +116,15 @@ function NewComposer({
 		useComposerDrafts.getState().change(NEW_AGENT_DRAFT, () => patch);
 	const [cause, setCause] = useState<unknown>();
 	const [error, setError] = useState<string>();
-	// A failed start stands above the box, where its details have room.
+	// A failed start stands above the box, where its details have room, and so
+	// does a missing CLI with its installer.
 	const failureDetails = startFailureDetails(cause);
 	const hostName =
 		state.hosts.find((host) => host.id === state.choices?.hostId)?.name ?? null;
+	const installOffered = providerInstallGuidanceForRun(cause, {
+		provider: state.choices.provider,
+		source: state.choices.hostId ? "ssh" : "local",
+	}) !== undefined;
 	const [checking, setChecking] = useState(false);
 	const checked = useRef<string | undefined>(undefined);
 	const shown = state.attempt ?? draft;
@@ -338,6 +344,11 @@ function NewComposer({
 								setCause(cause);
 								setError(launchErrorText(cause, hostName));
 							}}
+							onInstalled={() => {
+								setCause(undefined);
+								setError(undefined);
+								input.current?.focus();
+							}}
 						/>
 						{state.lead && (
 							<p className="mb-2 px-1 text-meta text-muted-foreground">
@@ -508,7 +519,7 @@ function NewComposer({
 														(host) => host.id === state.choices.hostId,
 													)?.name ?? "",
 											})
-										: failureDetails
+										: failureDetails || installOffered
 											? undefined
 											: error
 							}

@@ -1,8 +1,12 @@
+import { useContext } from "react";
 import { LaunchFailureHelp } from "@/components/agents/addAgent/LaunchFailureHelp";
 import { FailureLine } from "@/components/common/FailureLine";
 import { Button } from "@/components/ui/button";
 import { QuickDispatchFailureText } from "@/components/agents/quickDispatch/QuickDispatchFailureText";
+import { WorkSignInPlace } from "@/components/work/useWorkSignIn";
+import { refreshInstalledProviders } from "@/lib/agents/agentInstalls";
 import { providerInstallGuidanceForRun } from "@/lib/agents/providerInstallCommand";
+import { providerInstallBeside } from "@/lib/agents/providerInstallPane";
 import { retryQuickDispatch } from "@/lib/agents/quickDispatch/quickDispatchRun";
 import {
 	canRetryQuickDispatchFailure,
@@ -20,6 +24,7 @@ export function WorkNewRecovery({
 	busy,
 	onBusyChange,
 	onError,
+	onInstalled,
 }: {
 	state: ReturnType<typeof useWorkNew>;
 	cause: unknown;
@@ -29,7 +34,10 @@ export function WorkNewRecovery({
 	busy: boolean;
 	onBusyChange(busy: boolean): void;
 	onError(cause: unknown): void;
+	/** The missing CLI is there now, so the start can be tried again. */
+	onInstalled(): void;
 }) {
+	const place = useContext(WorkSignInPlace);
 	const { intents } = useQuickDispatchIntents();
 	const host = state.hosts.find((host) => host.id === state.choices.hostId);
 	return (
@@ -66,6 +74,15 @@ export function WorkNewRecovery({
 					onBusyChange={onBusyChange}
 					onError={onError}
 					onClose={() => {}}
+					onInstall={place ? (entry) => void place({
+						...providerInstallBeside(entry, host),
+						// On this computer it ends by itself, so it may finish out of sight.
+						finishesAlone: !host,
+						onSignedIn: () => {
+							if (!host) void refreshInstalledProviders();
+							onInstalled();
+						},
+					}) : undefined}
 				/>
 			)}
 			{intents

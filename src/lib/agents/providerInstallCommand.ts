@@ -27,10 +27,12 @@ export function providerInstallGuidanceForRun(
 	platform: DesktopPlatform = detectDesktopPlatform(),
 ): ProviderInstallCommand | undefined {
 	const failure = asRecord(cause);
-	// The backend of the machine the agent starts on found no CLI there.
+	// The backend of the machine the agent starts on found no CLI there. While it
+	// plans the launch, it says so in one word for any CLI it can't run.
+	const reason = asRecord(failure?.details)?.reasonCode;
 	const backendMissesIt =
-		failure?.code === "agent_spawn_provider_unavailable" &&
-		asRecord(failure.details)?.reasonCode === "provider_executable_not_found";
+		(failure?.code === "agent_spawn_provider_unavailable" && reason === "provider_executable_not_found") ||
+		(failure?.code === "agent_spawn_provider_preflight_failed" && reason === "provider_executable_unavailable");
 	// Nor did the login shell of an SSH Host the app starts it on itself.
 	const hostMissesIt =
 		context?.source === "ssh" &&

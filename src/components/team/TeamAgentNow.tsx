@@ -64,17 +64,22 @@ const Dot = () => (
 );
 
 /** Also shown when a program asks its first question before the first message. */
-export function AgentWaitBar({ display, reported }: { display: AgentDisplayState; reported?: string }) {
+export function AgentWaitBar({ display, reported, onAct }: {
+	display: AgentDisplayState;
+	reported?: string;
+	/** Answers it itself, instead of opening the agent's work. */
+	onAct?: () => void;
+}) {
 	const openWork = useContext(OpenAgentWork);
 	const isDanger = AGENT_STATUS_MARK[display].tone === "danger";
 	const accent = isDanger ? "text-status-error" : "text-status-warn";
-	const canOpenWork = Boolean(openWork && isWorkAttentionState(display));
+	const run = onAct ?? (openWork && isWorkAttentionState(display) ? () => openWork(display) : undefined);
 	const act = t(display === "signedOut" ? "agents.row.signInExit" : "work.conversation.showWork");
 	return (
 		<WaitBar
 			slot="team-agent-now"
 			tone={isDanger ? "danger" : "attention"}
-			action={canOpenWork && openWork ? { label: act, run: () => openWork(display) } : undefined}
+			action={run && { label: act, run }}
 		>
 			<span className="flex min-w-0 flex-1 items-baseline gap-1.5">
 				<span className={cn("shrink-0 font-semibold", accent)}>
@@ -82,7 +87,7 @@ export function AgentWaitBar({ display, reported }: { display: AgentDisplayState
 				</span>
 				<Quote message={reported} emphasis />
 			</span>
-			{canOpenWork && (
+			{run && (
 				<span
 					aria-hidden="true"
 					className="ml-auto inline-flex shrink-0 items-center gap-0.5 rounded-md border border-status-warn/40 bg-status-warn/15 px-2 py-0.5 text-[11px] font-medium text-status-warn transition-colors group-hover/agent-wait:bg-status-warn/25"
@@ -92,6 +97,19 @@ export function AgentWaitBar({ display, reported }: { display: AgentDisplayState
 				</span>
 			)}
 		</WaitBar>
+	);
+}
+
+/** A signed-out agent's line. A Chat has no terminal to sign in at, so its
+ * line opens the sign-in itself. */
+function SignedOutBar({ agent, reported }: { agent: Agent; reported?: string }) {
+	const signIn = useWorkAgentSignIn(agent);
+	return (
+		<AgentWaitBar
+			display="signedOut"
+			reported={reported}
+			onAct={signIn && !runsInTerminal(agent) ? () => void signIn.open() : undefined}
+		/>
 	);
 }
 

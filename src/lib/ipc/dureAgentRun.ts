@@ -141,9 +141,11 @@ export class DureAgentRunError extends Error {
 	) {
 		const reason = details?.reasonCode;
 		const key =
-			code === "agent_spawn_provider_unavailable" && typeof reason === "string"
-				? PROVIDER_SETUP_MESSAGES.get(reason)
-				: undefined;
+			code === "agent_spawn_provider_preflight_failed" && reason === "provider_executable_unavailable"
+				? "ipc.dureRun.providerNotFound"
+				: code === "agent_spawn_provider_unavailable" && typeof reason === "string"
+					? PROVIDER_SETUP_MESSAGES.get(reason)
+					: undefined;
 		super(key ? t(key) : (projectRootRefusalMessage(code) ?? message));
 		this.name = "DureAgentRunError";
 	}

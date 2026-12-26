@@ -39,6 +39,7 @@ export function LaunchFailureHelp({
   onBusyChange,
   onError,
   onClose,
+  onInstall,
 }: {
   failure: ProviderSetupFailure | null;
   hostLaunch: HostLaunch | null;
@@ -49,6 +50,8 @@ export function LaunchFailureHelp({
   onBusyChange: (busy: boolean) => void;
   onError: (cause: unknown) => void;
   onClose: () => void;
+  /** Installs where this is shown, instead of in a Space. */
+  onInstall?: (entry: ProviderInstallCommand) => void;
 }) {
   const account = isRemoteCredentialUnavailable(failure?.cause)
     ? hostLaunch?.account
@@ -104,7 +107,7 @@ export function LaunchFailureHelp({
       failure={failure}
       hostName={hostLaunch?.host.name}
       hostId={hostLaunch?.host.id}
-      onInstall={install}
+      onInstall={onInstall ?? install}
     />
   );
 }

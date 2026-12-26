@@ -4,6 +4,7 @@ import {
 	providerInstallExecutionCommand,
 	SSH_HOST_PLATFORM,
 } from "@/lib/agents/providerInstallCommand";
+import type { ChatSignIn } from "@/lib/agents/chat/chatSignIn";
 import { t } from "@/lib/i18n";
 import { withDesktopDockview } from "@/lib/workspace/dock";
 import {
@@ -11,7 +12,7 @@ import {
 	openCommandTerminalPanel,
 } from "@/lib/workspace/dock/openCommandTerminal";
 import { openTerminal } from "@/lib/workspace/dock/terminalOpen";
-import { PROVIDERS } from "@/types";
+import { PROVIDERS, type SshHostConfig } from "@/types";
 
 const installTitle = (entry: ProviderInstallCommand) =>
 	`${PROVIDERS[entry.provider].label} ${t("common.install")}`;
@@ -32,6 +33,20 @@ export function providerInstallPane(
 	};
 }
 
+type InstallHost = Pick<SshHostConfig, "id" | "name">;
+
+/** Install beside where Work asks for it (#4173), as a sign-in opens there: on
+ *  this computer, or in a terminal on `host`. */
+export function providerInstallBeside(entry: ProviderInstallCommand, host?: SshHostConfig): { action: ChatSignIn; label: string } {
+	const label = installTitle(entry);
+	return host
+		? { label, action: { kind: "host_terminal", host, commandLine: hostInstallCommand(entry) } }
+		: { label, action: { kind: "command", command: providerInstallExecutionCommand(entry.provider, entry.command) } };
+}
+
+const hostInstallCommand = ({ provider, command }: ProviderInstallCommand) =>
+	providerInstallExecutionCommand(provider, command, SSH_HOST_PLATFORM);
+
 /** Install where a failed start ran: the command pane above in `spaceId`, or,
  *  for an SSH project, the same installer typed into a terminal on its Host
  *  (as the remote login is). That shell stays open to read, so nothing runs
@@ -40,7 +55,7 @@ export function providerInstallPane(
 export function openProviderInstall(
 	entry: ProviderInstallCommand,
 	spaceId: string,
-	host?: { readonly id: string; readonly name: string },
+	host?: InstallHost,
 ): void {
 	if (!host) {
 		openCommandTerminalPanel(spaceId, providerInstallPane(entry));
@@ -51,11 +66,7 @@ export function openProviderInstall(
 			kind: "ssh",
 			hostId: host.id,
 			hostName: host.name,
-			commandLine: providerInstallExecutionCommand(
-				entry.provider,
-				entry.command,
-				SSH_HOST_PLATFORM,
-			),
+			commandLine: hostInstallCommand(entry),
 			title: installTitle(entry),
 		});
 	});
