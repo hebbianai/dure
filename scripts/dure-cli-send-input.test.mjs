@@ -269,7 +269,7 @@ describe("scriptable dure send input", () => {
     expect(failedReport(refused, "not_sent").message).toContain("--version reads as an option, not a message");
     expect(requests).toEqual([]);
 
-    for (const args of [["--version", "fails"], ["fix it", "--trak"], ["--name=Fix phone", "hi"], ["hi", "-w=Fix phone"]]) {
+    for (const args of [["--version", "fails"], ["fix it", "--trak"], ["--from=Fix phone", "hi"], ["hi", "-w=phone"]]) {
       const result = await run(["worker", "--json", ...args]);
       expect(result.code).toBe(2);
       const error = failedReport(result, "not_sent");
@@ -277,7 +277,7 @@ describe("scriptable dure send input", () => {
       if (args.includes("--trak")) expect(error.message).toContain("Did you mean --track?");
       expect(requests).toEqual([]);
     }
-    for (const args of [["--", "--version"], ["--version prints what?"], ["--", "--version", "fails"]]) {
+    for (const args of [["--", "--version"], ["--version prints what?"], ["--dry-run=false should be the default"], ["--", "--version", "fails"]]) {
       expect(await run(["worker", ...args])).toMatchObject({ code: 0 });
       expect(requests.pop().payload.text).toBe(HEADER + args.filter((arg) => arg !== "--").join(" "));
     }

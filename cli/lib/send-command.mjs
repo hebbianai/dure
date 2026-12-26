@@ -563,7 +563,7 @@ function checkMessageArgs(args, settings) {
  * being a message. Words that can't be sent as one are refused. */
 function asksForUsage(opts, source, leadingPositionals) {
   checkMessageArgs(opts.rest, { literal: true, leadingPositionals });
-  const flag = flagTakenAsMessage(opts);
+  const flag = flagTakenAsMessage(opts, 0, Object.keys(SEND_OPTIONS));
   if (isHelpFlag(flag)) return true;
   const flagAsRecipient = leadingPositionals > 0 && flag !== undefined && opts.rest[0] === flag;
   if (!flagAsRecipient && source !== undefined && opts.rest.length > leadingPositionals) {

@@ -69,7 +69,7 @@ describe("message options at the CLI boundary", () => {
           expect(parseLaunchArgs(command, [...prefix, flag, "--foreign"]).opts?.rest, flag).toEqual(prefix);
         }
       } else {
-        expect(result.error, flag).toContain(`Unknown flag ${flag}.`);
+        expect(result.error, flag).toMatch(new RegExp(`^(Unknown flag ${flag}\\.|${flag} is an option of dure run)`));
       }
     }
   });

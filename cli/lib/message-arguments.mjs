@@ -1,8 +1,11 @@
 /** A word a command line reads as an option: a dash or two, then a letter. */
 const FLAG_SHAPED = /^--?[A-Za-z]\S*$/;
 
-// For unknown options, only the name must be one word. An inline value may contain spaces.
-const hasFlagName = (token) => FLAG_SHAPED.test(token.split("=", 1)[0]);
+/** Whether `token` is an option its writer meant. With words after its `=`,
+ * as in `--name=Fix phone`, only one of `flags` or a near miss is: a quoted
+ * message may start with `--dry-run=false`. */
+const meantAsFlag = (token, flags) =>
+  FLAG_SHAPED.test(token) || (/^--[A-Za-z][^\s=]*=/.test(token) && nearestFlag(token, flags) !== undefined);
 
 /** The shared argv message boundary. Options the command still parses may
  * follow text; feedback keeps its existing closed, options-before-text grammar.
@@ -43,7 +46,7 @@ export function classifyMessageArgs(args, {
       const equals = token.indexOf("=");
       if (inlineValues && equals > 0 && options[token.slice(0, equals)] === 1) continue;
       if (closed && FLAG_SHAPED.test(token)) return { outcome: "error", token };
-      if (rejectUnknown && hasFlagName(token)) return { outcome: "unknown", token };
+      if (rejectUnknown && meantAsFlag(token, Object.keys(options))) return { outcome: "unknown", token };
     }
     if (leadingPositionals > 0) leadingPositionals--;
     else sawMessage = true;
@@ -64,8 +67,8 @@ export const isHelpFlag = (token) => token === "--help" || token === "-h";
 
 /** Only inspect words the parser left as text, before --. This skips all
  * recognized options and their values, even values that look like flags. */
-export function flagTakenAsMessage({ rest, literalStart = rest.length }, leadingPositionals = 0) {
-  return rest.slice(leadingPositionals, literalStart).find(hasFlagName);
+export function flagTakenAsMessage({ rest, literalStart = rest.length }, leadingPositionals = 0, flags = []) {
+  return rest.slice(leadingPositionals, literalStart).find((word) => meantAsFlag(word, flags));
 }
 
 function editDistance(left, right) {
@@ -81,9 +84,9 @@ function editDistance(left, right) {
   return previous[right.length];
 }
 
-/** Suggest only this command's options. Allow two edits for longer names
+/** The closest of this command's options. Allow two edits for longer names
  * and one for short names, where a second edit often gives an unrelated flag. */
-export function unknownMessageFlag(token, flags, subject = "prompt") {
+function nearestFlag(token, flags) {
   const [name] = token.split("=", 1);
   let limit = name.length >= 7 ? 2 : 1;
   let suggestion;
@@ -95,6 +98,11 @@ export function unknownMessageFlag(token, flags, subject = "prompt") {
       limit = distance - 1;
     }
   }
+  return suggestion;
+}
+
+export function unknownMessageFlag(token, flags, subject = "prompt") {
+  const suggestion = nearestFlag(token, flags);
   const hint = suggestion ? ` Did you mean ${suggestion}?` : "";
   const advice = subject ? ` To use it as text, put it after -- or quote it inside the ${subject}.` : "";
   return `Unknown flag ${token}.${hint}${advice}`;

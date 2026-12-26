@@ -982,7 +982,7 @@ describe("schedule argv prompt option placement", () => {
     expect(typo.status).toBe(2);
     expect(typo.stderr).toContain("Unknown flag --timezon. Did you mean --timezone?");
     expect(existsSync(fixture.requestLog)).toBe(false);
-    for (const flag of ["--name=Fix phone", "-w=Fix phone"]) {
+    for (const flag of ["--name=Fix phone", "-w=phone"]) {
       const result = run(["--project", "dure", "--cron", "0 9 * * *", "--backend", "remote", flag, "fix it"]);
       expect(result.status).toBe(2);
       expect(result.stderr).toContain(`Unknown flag ${flag}.`);

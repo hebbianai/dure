@@ -314,7 +314,7 @@ describe("dure run --lead", () => {
     const result = isolatedCli(args);
     expect(result.status).toBe(2);
     expect(result.stdout).toBe("");
-    expect(result.stderr).toContain(`Unknown flag ${flag}.`);
+    expect(result.stderr).toContain(`${flag} is an option of dure run, not of dure spawn.`);
     expect(existsSync(join(result.env.DURE_HOME, "backend-profiles.json"))).toBe(false);
   });
 });

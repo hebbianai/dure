@@ -47,6 +47,9 @@ export function parseLaunchArgs(command, args) {
   });
   if (outcome === "error") return { error: misplacedMessageOption(token) };
   if (outcome === "unknown") {
+    if (command === "spawn" && Object.hasOwn(RUN_OPTIONS, token) && !Object.hasOwn(SPAWN_OPTIONS, token)) {
+      return { error: `${token} is an option of dure run, not of dure spawn.` };
+    }
     return { error: unknownMessageFlag(token, Object.keys(options), plannedSpawn ? null : "prompt") };
   }
   return { opts, plannedSpawn };

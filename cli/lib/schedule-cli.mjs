@@ -68,7 +68,7 @@ export async function runScheduleCli(args, opts, { backendProfileQueryContext, b
     if (first.outcome !== "help") {
       const literal = classifyMessageArgs(opts.rest, { ...settings, literal: true });
       if (literal.outcome === "error") fail(misplacedMessageOption(literal.token), 2);
-      const flag = flagTakenAsMessage(opts, 1);
+      const flag = flagTakenAsMessage(opts, 1, Object.keys(SCHEDULE_MESSAGE_OPTIONS));
       if (flag) fail(unknownMessageFlag(flag, Object.keys(SCHEDULE_MESSAGE_OPTIONS)), 2);
     }
   }
