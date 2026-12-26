@@ -79,7 +79,7 @@ export function parseWaitsForPrevious(value) {
 /** What waits at the bound that made a backend refuse a message for a computer:
  * which `limit`, how many, since when, and when that computer last read that
  * backend, if it says; null for anything else (#4288). */
-export function parseOutboxFull(value) {
+function parseOutboxFull(value) {
   const time = (at) => Number.isSafeInteger(at) && at >= 0;
   if (!["recipient", "computer", "sender"].includes(value?.limit) || !Number.isSafeInteger(value.count) ||
       value.count < 1 || !time(value.oldestCreatedAtMs)) return null;
