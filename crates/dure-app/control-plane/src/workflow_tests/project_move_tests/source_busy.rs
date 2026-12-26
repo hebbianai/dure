@@ -17,6 +17,17 @@ pub(super) fn write_restart_inspection(
     pending: bool,
     target: Option<&OperationIdV1>,
 ) {
+    write_restart_inspection_for(state, provider, runtime, pending, target, CONVERSATION);
+}
+
+pub(super) fn write_restart_inspection_for(
+    state: &mut ServiceState,
+    provider: &str,
+    runtime: Value,
+    pending: bool,
+    target: Option<&OperationIdV1>,
+    conversation: &str,
+) {
     let mut agent_state = json!({"terminal_epoch": "coordinator-terminal", "revision": "3",
         "observed_through_output_seq": "9", "lifecycle": "running", "activity": "waiting",
         "attention": "none", "attention_id": null, "source": "provider_event", "turn_completed_count": "1"});
@@ -38,7 +49,7 @@ pub(super) fn write_restart_inspection(
             "providerConversationIdentity": {"session_id": "coordinator-session", "workspace_id": "coordinator-workspace",
                 "runner_principal": "coordinator-runner", "runner_instance": "coordinator-instance", "channel_epoch": "1",
                 "host_instance_id": "coordinator-host", "terminal_epoch": "coordinator-terminal", "revision": "1",
-                "observed_through_output_seq": "9", "provider_id": provider, "conversation_id": CONVERSATION, "source": "provider_event"}
+                "observed_through_output_seq": "9", "provider_id": provider, "conversation_id": conversation, "source": "provider_event"}
         })),
     );
     let target = target.map_or(Value::Null, |operation| {
@@ -46,7 +57,7 @@ pub(super) fn write_restart_inspection(
         let generation = json!({"session_id": identity.session_id, "workspace_id": "workspace-1",
             "runner_principal": "worker-runner", "runner_instance": "worker-instance", "channel_epoch": "2",
             "host_instance_id": "worker-host", "terminal_epoch": "worker-terminal", "provider_id": provider,
-            "conversation_id": CONVERSATION});
+            "conversation_id": conversation});
         let mut target = generation.clone();
         target.as_object_mut().unwrap().extend(
             json!({"schema_version": 1, "session_class": "managed", "lifecycle": "ready", "health": "healthy",
@@ -482,6 +493,7 @@ async fn a_switch_goes_at_once_when_the_reading_says_its_model_is_used_up() {
             "claude",
             AgentInteractionProfileV1::NativeCli,
             model,
+            CONVERSATION,
         )
         .await;
         make_fixture_mutation_authority(&mut state);
@@ -632,6 +644,7 @@ async fn a_switch_counts_the_model_its_conversation_runs() {
             "claude",
             AgentInteractionProfileV1::NativeCli,
             selected,
+            CONVERSATION,
         )
         .await;
         make_fixture_mutation_authority(&mut state);

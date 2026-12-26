@@ -1,4 +1,3 @@
-import { Expand } from "lucide-react";
 import { type RefObject, useEffect, useRef, useState } from "react";
 import { AgentRuntimeProfileSwitch } from "@/components/agents/AgentRuntimeProfileSwitch";
 import { AgentViewControl } from "@/components/agents/AgentViewControl";
@@ -9,8 +8,6 @@ import {
 	useNativeAgentRequests,
 } from "@/components/agents/NativeAgentRequestCards";
 import { useRuntimeOwnedValue } from "@/components/agents/useRuntimeOwnedValue";
-import { IconButton } from "@/components/ui/icon-button";
-import type { ToolbarControlReveal } from "@/components/ui/toolbar-control";
 import { useWorkSideWork } from "@/components/work/useWorkSideWork";
 import { WorkBackgroundWork } from "@/components/work/WorkBackgroundWork";
 import { WorkConversation } from "@/components/work/WorkConversation";
@@ -55,8 +52,8 @@ function useFocusTopCard(
 
 /** Header controls for the Work side panel's Work tab (#2651): reuses the
  * existing chat/terminal view switch (`AgentRuntimeProfileSwitch` or
- * `AgentViewControl`) to switch this agent to its terminal view in place, with
- * Open in a large window beside it. */
+ * `AgentViewControl`) to switch this agent to its terminal view in place, as
+ * an icon with its name on hover. */
 export function WorkSideWorkActions({
 	agent,
 	nativeView,
@@ -64,7 +61,6 @@ export function WorkSideWorkActions({
 	onSelectNativeView,
 	onTransitioningChange,
 	terminalAlone = false,
-	reveal = 0,
 }: {
 	agent: Agent;
 	nativeView: NativeAgentViewV1 | undefined;
@@ -73,11 +69,9 @@ export function WorkSideWorkActions({
 	onTransitioningChange: (busy: boolean) => void;
 	/** The terminal shows for want of a conversation to read. */
 	terminalAlone?: boolean;
-	reveal?: ToolbarControlReveal;
 }) {
 	const {
 		surface,
-		openLargeWindow,
 		switchChatToTerminal,
 		nativeViewPort,
 	} = useWorkSideWork({
@@ -93,7 +87,7 @@ export function WorkSideWorkActions({
 				<AgentRuntimeProfileSwitch
 					key={`work-side-profile:${runtimeOwnerKey}`}
 					target="terminal"
-					reveal={reveal}
+					reveal={1}
 					disabled={transitioning || !!agent.pendingCredentialSwitch}
 					disabledTitle={
 						agent.pendingCredentialSwitch
@@ -127,14 +121,6 @@ export function WorkSideWorkActions({
 					port={nativeViewPort}
 					onSwitchingChange={onTransitioningChange}
 				/>
-			)}
-			{openLargeWindow && (
-				<IconButton
-					title={t("terminal.largeView.open")}
-					onClick={openLargeWindow}
-				>
-					<Expand />
-				</IconButton>
 			)}
 		</>
 	);

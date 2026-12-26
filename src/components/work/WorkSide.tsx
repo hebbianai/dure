@@ -10,8 +10,10 @@ import {
 } from "react";
 import { useAgentRelations } from "@/components/agents/useAgentRelations";
 import { IconButton } from "@/components/ui/icon-button";
+import { ToolbarNoticeLine } from "@/components/ui/toolbar-notice";
 import { WorkSideAbout } from "@/components/work/WorkSideAbout";
 import { WorkSideFiles } from "@/components/work/WorkSideFiles";
+import { WorkSideMore } from "@/components/work/WorkSideMore";
 import { WorkSideTeam } from "@/components/work/WorkSideTeam";
 import {
 	WorkSideTerminal,
@@ -32,6 +34,7 @@ import { isUnclaimedEscape } from "@/lib/ui/unclaimedEscape";
 import { cn } from "@/lib/utils";
 import type { WorkPersonalTerminalTarget } from "@/lib/work/workPersonalTerminal";
 import {
+	isWorkSideRowTab,
 	resolveWorkSideTab,
 	stepWorkSideTab,
 	type WorkSideHeaderTab,
@@ -78,6 +81,7 @@ export function WorkSide({
 	onSelectTab: selectTab,
 	onShowConversation,
 	onTerminalShown,
+	onOpenShell,
 	onOpenFilePreview,
 	onClearFilePreview,
 	onClose,
@@ -103,6 +107,8 @@ export function WorkSide({
 	onShowConversation?: () => void;
 	/** Whether the Work tab shows the agent's terminal now. Keep it stable. */
 	onTerminalShown?: (shown: WorkSideTerminalShown | undefined) => void;
+	/** Starts the person's own shell in the agent's folder. */
+	onOpenShell?: () => void;
 	onOpenFilePreview?: (target: WorkSidePreviewTarget) => void;
 	onClearFilePreview?: () => void;
 	onClose: () => void;
@@ -117,6 +123,9 @@ export function WorkSide({
 	const available = workSideTabs({ hasWork, hasTeam, hasFiles, hasTerminal });
 	const showingReview = remembered === "review" && Boolean(review);
 	const active = resolveWorkSideTab(remembered, available);
+	const tabs = available.filter(isWorkSideRowTab);
+	const inMore = showingReview || isWorkSideRowTab(active) ? undefined : active;
+	const [noticeLine, setNoticeLine] = useState<HTMLElement | null>(null);
 	const baseId = useId();
 	const tabRefs = useRef<
 		Partial<Record<WorkSideHeaderTab, HTMLButtonElement | null>>
@@ -177,8 +186,8 @@ export function WorkSide({
 		onClose();
 	};
 
-	const onTabKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
-		const next = stepWorkSideTab(active, available, event.key);
+	const onTabKeyDown = (event: KeyboardEvent<HTMLButtonElement>, tab: WorkSideHeaderTab) => {
+		const next = stepWorkSideTab(tab, tabs, event.key);
 		if (!next) return;
 		event.preventDefault();
 		selectTab(next);
@@ -196,13 +205,16 @@ export function WorkSide({
 			onKeyDown={onAsideKeyDown}
 			className="flex min-h-0 w-[clamp(19rem,45%,28rem)] shrink-0 flex-col border-l border-glass-hairline outline-none"
 		>
-			<header className="@container/chat flex h-10 shrink-0 items-center gap-1 border-b border-glass-hairline pr-2 pl-3 @max-sm/chat:pr-1.5 @max-sm/chat:pl-2">
+			<ToolbarNoticeLine value={noticeLine}>
+			{/* Nothing here scrolls, is cut or wraps, down to the panel's 304 px (#4129). */}
+			<header className="@container/chat flex h-10 shrink-0 items-center border-b border-glass-hairline pr-2 pl-3">
+				{tabs.length > 0 && (
 				<div
 					role="tablist"
 					aria-label={t("work.side.tabsLabel")}
-					className="flex min-w-0 items-center gap-1 overflow-x-auto @max-sm/chat:gap-0.5"
+					className="mr-1 flex shrink-0 items-center gap-1 @max-sm/chat:mr-0.5 @max-sm/chat:gap-0.5 @max-xs/chat:-ml-2 @max-xs/chat:gap-0"
 				>
-					{available.map((tab, index) => {
+					{tabs.map((tab, index) => {
 						const selected = !showingReview && tab === active;
 						return (
 							<button
@@ -215,11 +227,11 @@ export function WorkSide({
 								role="tab"
 								aria-selected={selected}
 								aria-controls={selected ? panelId : undefined}
-								tabIndex={selected || (showingReview && index === 0) ? 0 : -1}
+								tabIndex={selected || ((showingReview || inMore) && index === 0) ? 0 : -1}
 								onClick={() => selectTab(tab)}
-								onKeyDown={onTabKeyDown}
+								onKeyDown={(event) => onTabKeyDown(event, tab)}
 								className={cn(
-									"inline-flex h-7 items-center gap-1 rounded-md px-2 text-xs font-medium whitespace-nowrap transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/50 @max-sm/chat:px-1.5",
+									"inline-flex h-6 items-center gap-1 rounded-md px-2 text-xs font-medium whitespace-nowrap transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/50 @max-sm/chat:px-1.5 @max-xs/chat:px-1",
 									selected
 										? "bg-glass-tint-selected text-foreground"
 										: "text-muted-foreground hover:bg-glass-tint-hover hover:text-foreground",
@@ -239,7 +251,9 @@ export function WorkSide({
 						);
 					})}
 				</div>
-				<div className="ml-auto flex shrink-0 items-center gap-1 @max-sm/chat:gap-0.5">
+				)}
+				<div className="flex flex-1 shrink-0 items-center gap-1 @max-sm/chat:gap-0.5 @max-xs/chat:-mr-1 @max-xs/chat:gap-0">
+					{tabs.length > 0 && <div className="flex-1" />}
 					{!showingReview && active === "work" && (
 						<WorkSideWorkActions
 							agent={agent}
@@ -248,7 +262,6 @@ export function WorkSide({
 							onSelectNativeView={selectView}
 							onTransitioningChange={setWorkTransitioning}
 							terminalAlone={terminalAlone}
-							reveal={0}
 						/>
 					)}
 					{!showingReview && active === "terminal" && rowKey && (
@@ -258,15 +271,30 @@ export function WorkSide({
 							target={personalTerminalTarget}
 						/>
 					)}
+					<WorkSideMore
+						id={`${baseId}-more`}
+						agent={agent}
+						current={inMore}
+						currentName={inMore && t(TAB_LABEL_KEY[inMore])}
+						hasShell={hasTerminal}
+						onSelect={selectTab}
+						onOpenShell={onOpenShell}
+					/>
+					{tabs.length === 0 && <div className="flex-1" />}
 					<IconButton title={t("common.close")} onClick={onClose}>
 						<X />
 					</IconButton>
 				</div>
 			</header>
 			<div
+				ref={setNoticeLine}
+				className="flex shrink-0 flex-wrap items-center gap-x-2 border-b border-glass-hairline px-3 py-1 empty:hidden"
+			/>
+			</ToolbarNoticeLine>
+			<div
 				id={panelId}
 				role="tabpanel"
-				aria-labelledby={showingReview ? undefined : tabId(active)}
+				aria-labelledby={showingReview ? undefined : inMore ? `${baseId}-more` : tabId(active)}
 				aria-label={showingReview ? t("work.review.open") : undefined}
 				className="flex min-h-0 flex-1 flex-col overflow-hidden"
 			>

@@ -536,14 +536,37 @@ where
     S: FnMut(Duration) -> F,
     F: std::future::Future<Output = ()>,
 {
+    run_async_detailed(command, timeout, output_limit, sleep)
+        .await
+        .map_err(|(failure, _)| failure)
+}
+
+/// Like [`run_async`], retaining the OS error number of a failed Unix spawn.
+/// Keep it with this invocation: another syscall can already have changed errno
+/// by the time the caller sees the failure.
+pub async fn run_async_detailed<S, F>(
+    command: &CommandSpec,
+    timeout: Duration,
+    output_limit: usize,
+    sleep: S,
+) -> Result<CommandOutput, (CommandFailure, Option<i32>)>
+where
+    S: FnMut(Duration) -> F,
+    F: std::future::Future<Output = ()>,
+{
+    #[cfg(unix)]
+    let process = platform::spawn_detailed(command)?;
+    #[cfg(windows)]
+    let process = platform::spawn(command).map_err(|failure| (failure, None))?;
     supervisor::supervise_async(
-        platform::spawn(command)?,
+        process,
         Instant::now() + timeout,
         output_limit,
         command.output_limit_action(),
         sleep,
     )
     .await
+    .map_err(|failure| (failure, None))
 }
 
 /// Runs a Unix command against exact directory capabilities.
