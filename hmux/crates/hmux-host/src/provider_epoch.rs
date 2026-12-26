@@ -1,4 +1,4 @@
-use crate::local_protocol::ScreenSnapshot;
+use crate::local_protocol::{AgentRuntimeStateProjection, ScreenSnapshot};
 pub use hmux_session_protocol::exit::{
     ExitTombstone, ProviderExitDiagnostic, ProviderExitKind, SessionFailureCapsule,
     SessionFailurePhase, SessionFailureRetryPosture,
@@ -57,6 +57,9 @@ impl ProcessSessionCleanupStage {
 pub struct CompletedProviderEpoch {
     pub tombstone: ExitTombstone,
     pub final_snapshot: ScreenSnapshot,
+    /// The agent state this exit changed, to publish. None where the agent
+    /// program had left before its session: that state is published already.
+    pub changed_agent_runtime_state: Option<AgentRuntimeStateProjection>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

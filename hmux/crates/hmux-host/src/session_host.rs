@@ -595,19 +595,21 @@ impl SessionHost {
             }
             return Err(SessionHostError::FenceMismatch);
         }
-        let (final_snapshot, final_output_seq) = match &mut self.current {
+        let (final_snapshot, final_output_seq, changed_state) = match &mut self.current {
             ProviderEpoch::Running { replay, .. } => {
                 expected_fence
                     .ensure_matches(replay.fence())
                     .map_err(|_| SessionHostError::FenceMismatch)?;
-                if replay.has_agent_runtime_state() {
-                    replay.observe_agent_runtime_state(AgentRuntimeObservation::exited())?;
-                }
+                let changed_state = if replay.has_agent_runtime_state() {
+                    replay.observe_agent_runtime_state(AgentRuntimeObservation::exited())?
+                } else {
+                    None
+                };
                 let mut final_snapshot = replay.snapshot(ScreenSnapshotProfile::Full)?;
                 // An exited provider has no load; its last reading must not
                 // outlive it in the retained epoch.
                 final_snapshot.process_load = None;
-                (final_snapshot, replay.current_output_seq())
+                (final_snapshot, replay.current_output_seq(), changed_state)
             }
             ProviderEpoch::Transitioning => return Err(SessionHostError::ProviderStillRunning),
             ProviderEpoch::Exited(_) => unreachable!("the exited case returned above"),
@@ -642,6 +644,7 @@ impl SessionHost {
                 failure: status.failure,
             },
             final_snapshot,
+            changed_agent_runtime_state: changed_state,
         };
         self.controller_generation = self.controller_generation.saturating_add(1);
         self.current = ProviderEpoch::Exited(Box::new(completed));
@@ -1319,6 +1322,37 @@ mod tests {
                 .unwrap()
         });
         assert_full_history(&completed);
+    }
+
+    #[test]
+    fn an_exit_publishes_agent_state_only_where_it_changes_it() {
+        for left_before in [false, true] {
+            let mut host = host();
+            let current = fence("runner-1", 1, "terminal-1");
+            host.observe_agent_runtime_state(
+                &current,
+                AgentRuntimeObservation::waiting(
+                    crate::local_protocol::AgentRuntimeStateSource::ProcessLifecycle,
+                ),
+            )
+            .unwrap()
+            .unwrap();
+            if left_before {
+                // An agent's CLI that a shell or an installer ran, and that is gone.
+                host.observe_agent_runtime_state(&current, AgentRuntimeObservation::exited())
+                    .unwrap()
+                    .unwrap();
+            }
+            let completed = host
+                .complete_provider(&current, exit_status(ProviderExitKind::Normal))
+                .unwrap();
+            let last = completed.final_snapshot.agent_runtime_state;
+            assert_eq!(last.as_ref().unwrap().revision, 2);
+            assert_eq!(
+                completed.changed_agent_runtime_state,
+                if left_before { None } else { last }
+            );
+        }
     }
 
     #[test]
