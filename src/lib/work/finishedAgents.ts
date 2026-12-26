@@ -31,30 +31,79 @@ function personMessageWaits(row: WorkConversationRow): boolean {
 	);
 }
 
-/** Collects row keys of leads that still manage at least one active
- * (non-ended or waiting) agent, so those leads stay in the active sidebar
- * groups instead of collapsing into Finished. */
+type DisplayStates = Readonly<Record<string, AgentDisplayState | undefined>>;
+
+export interface WorkFinishFacts {
+	readonly nowMs: number;
+	/** By backend-qualified row key. Only a confirmed normal turn is true. */
+	readonly turns: ReadonlyMap<string, boolean>;
+}
+
+function quietAt(row: WorkConversationRow): number {
+	return row.agent?.session === "live" && row.direct && row.atMs !== undefined
+		? row.atMs + 24 * 60 * 60 * 1000
+		: Infinity;
+}
+
+/** A selector for the list's shared clock. Between deadlines its snapshot
+ * stays identical and a tick costs two comparisons, whatever the list size. */
+export function finishedClock(rows: readonly WorkConversationRow[]) {
+	let from = -Infinity;
+	let until = -Infinity;
+	return (tick: number) => {
+		// A clock correction while nobody subscribed must never fold early.
+		const now = Math.min(tick, Date.now());
+		if (now < from || now >= until) {
+			from = now;
+			until = Infinity;
+			for (const row of rows) {
+				const deadline = quietAt(row);
+				if (deadline > now && deadline < until) until = deadline;
+			}
+		}
+		return from;
+	};
+}
+
+/** Check the cheap facts before requesting a conversation's turn outcome.
+ * Only the time shown on the row counts, never a session or process clock. */
+export function finishCandidate(
+	row: WorkConversationRow,
+	choices: WorkListChoices,
+	displayStates: DisplayStates,
+	nowMs: number,
+) {
+	const agent = row.agent;
+	if (agent?.pinned !== undefined || agent?.needsPerson || row.waits || personMessageWaits(row)) return;
+	const { section, markedUnread, hidden } = rowChoices(row, choices);
+	if (hidden || markedUnread || section) return;
+	if (!agent) return agentRemoved(row) ? "removed" : undefined;
+	const state = displayStates[agent.id];
+	if (state && state !== "waiting" && state !== "exited") return;
+	if (agent.session === "ended") return "ended";
+	if (state === "waiting" && nowMs >= quietAt(row)) return "quiet";
+}
+
+/** Only unfinished children keep their leads up. Propagate through nested
+ * leads once, independent of list order and safe even for a cycle. */
 export function collectActiveLeadKeys<R extends WorkConversationRow>(
 	rows: readonly R[],
 	choices: WorkListChoices,
-	displayStates: Readonly<Record<string, AgentDisplayState | undefined>>,
+	displayStates: DisplayStates,
+	facts?: WorkFinishFacts,
 ): ReadonlySet<string> {
 	const activeLeads = new Set<string>();
+	const parents = new Map<string, string>();
+	const none = new Set<string>();
 	for (const row of rows) {
-		const lead = row.agent?.lead;
-		if (!lead) continue;
-		const { hidden, markedUnread } = rowChoices(row, choices);
-		if (hidden) continue;
-		const state = displayStates[row.agent!.id];
-		const active =
-			row.agent!.session !== "ended" ||
-			row.waits ||
-			markedUnread ||
-			row.agent!.needsPerson ||
-			personMessageWaits(row) ||
-			state === "working" ||
-			state === "connecting";
-		if (active) activeLeads.add(lead);
+		const lead = row.agent?.lead ?? row.child?.lead;
+		if (!lead || rowChoices(row, choices).hidden) continue;
+		parents.set(row.key, lead);
+		if (!isFinishedWorkRow(row, choices, displayStates, none, facts)) activeLeads.add(lead);
+	}
+	for (const key of activeLeads) {
+		const parent = parents.get(key);
+		if (parent) activeLeads.add(parent);
 	}
 	return activeLeads;
 }
@@ -68,19 +117,15 @@ export function collectActiveLeadKeys<R extends WorkConversationRow>(
 export function isFinishedWorkRow(
 	row: WorkConversationRow,
 	choices: WorkListChoices,
-	displayStates: Readonly<Record<string, AgentDisplayState | undefined>>,
+	displayStates: DisplayStates,
 	activeLeadKeys: ReadonlySet<string>,
+	facts?: WorkFinishFacts,
 ): boolean {
-	const agent = row.agent;
-	if (agent ? agent.session !== "ended" : !agentRemoved(row)) return false;
-	if (agent?.pinned !== undefined || agent?.needsPerson) return false;
-	if (row.waits || personMessageWaits(row)) return false;
-	const { section, markedUnread, hidden } = rowChoices(row, choices);
-	if (hidden || markedUnread || section) return false;
-	const state = agent && displayStates[agent.id];
-	if (state === "working" || state === "connecting") return false;
 	if (activeLeadKeys.has(row.key)) return false;
-	return true;
+	const candidate = finishCandidate(row, choices, displayStates, facts?.nowMs ?? 0);
+	if (!candidate) return false;
+	const completed = facts?.turns.get(row.key);
+	return candidate === "quiet" ? completed === true : completed !== false;
 }
 
 /** Deduplicated agent IDs for finished rows that can be removed via the
@@ -111,6 +156,7 @@ export async function cleanupFinishedAgents(
 	agentIds: readonly string[],
 	removeAgent: (agentId: string) => Promise<void>,
 	onProgress?: (done: number, total: number) => void,
+	stillFinished: (agentId: string) => boolean | Promise<boolean> = () => true,
 ): Promise<FinishedCleanupResult> {
 	const removed: string[] = [];
 	const failed: { agentId: string; error: unknown }[] = [];
@@ -118,8 +164,10 @@ export async function cleanupFinishedAgents(
 	for (let index = 0; index < total; index += 1) {
 		const agentId = agentIds[index];
 		try {
-			await removeAgent(agentId);
-			removed.push(agentId);
+			if (await stillFinished(agentId)) {
+				await removeAgent(agentId);
+				removed.push(agentId);
+			}
 		} catch (error) {
 			failed.push({ agentId, error });
 		}

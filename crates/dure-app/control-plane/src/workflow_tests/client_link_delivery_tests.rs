@@ -26,7 +26,7 @@ const SENDER: &str = "agent-remote-1";
 
 /// A fixture whose coordinator, `coordinator-1` ("Coordinator"), runs in its
 /// terminal Session, with remote-a consented to at `scope`.
-async fn consented(
+pub(super) async fn consented(
     scope: &str,
 ) -> (
     TempDir,
@@ -83,7 +83,7 @@ async fn consented_waking(
     (root, state, prompt_deliverer, context, consent)
 }
 
-fn coordinator() -> AgentIdV1 {
+pub(super) fn coordinator() -> AgentIdV1 {
     AgentIdV1::new("coordinator-1").unwrap()
 }
 

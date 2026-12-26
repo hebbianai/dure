@@ -162,6 +162,12 @@ pub(crate) enum Decision {
         recipient: Option<Lane>,
         until: Instant,
     },
+    /// Held as `Wait` is, because the backend its lane is on couldn't take
+    /// it: a link holds a relay only so long for that.
+    Untaken {
+        recipient: Option<Lane>,
+        until: Instant,
+    },
     /// The consent it was read under changed: nothing more is delivered
     /// under it.
     Stop,
@@ -416,8 +422,8 @@ async fn decided_before(
     None
 }
 
-/// Reports `held` as not delivered without trying it: its lane already has
-/// as many held as one may, or a newer result of the same Run is held.
+/// Reports `held` as not delivered: the backend its lane is on couldn't take
+/// it for too long, or a newer result of the same Run is held.
 pub(crate) async fn refuse(
     state: &ServiceState,
     consent: &ClientLinkConsentV1,

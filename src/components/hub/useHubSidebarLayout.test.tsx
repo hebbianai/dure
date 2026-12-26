@@ -468,6 +468,24 @@ describe("useHubSidebarLayout — mobile presentation", () => {
 		expect(published()).toBeUndefined();
 	});
 
+	/** #4149: the phone calls nobody while the agent's lead may answer. */
+	it("publishes that an Agent waits for its lead for open and unopened rows", () => {
+		const send = vi.fn();
+		renderHook(() => useHubSidebarLayout(send));
+		const waits = () => lastSent(send).placements["hmux-1"].presentation?.waitsForLead;
+		expect(waits()).toBeUndefined();
+		act(() => useAgentAttention.setState({ waitsForLead: { [agent.id]: true } }));
+		expect(waits()).toBe(true);
+		mocks.spaces = [{
+			key: "agent:one", kind: "term", desktopId: "work", projectName: "Dure",
+			title: "Open agent", hmuxSessionId: "hmux-1", agentId: agent.id,
+		} as (typeof mocks.spaces)[number]];
+		act(() => useStore.setState({ desktops: [{ id: "work", name: "Work" }] }));
+		expect(waits()).toBe(true);
+		act(() => useAgentAttention.setState({ waitsForLead: {} }));
+		expect(waits()).toBeUndefined();
+	});
+
 	/** #726: the phone's needs-person authority leaves out an error the
 	 * computer's backend continues after the reset, so each Agent row carries
 	 * that backend's wait, open or unopened, and drops it once it ends. */

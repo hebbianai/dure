@@ -47,7 +47,7 @@ export function WorkConversationList({ className }: { className?: string }) {
 		(state) => state.removeCustomSection,
 	);
 	const setFilterBy = useWorkListViewStore((state) => state.setFilterBy);
-	const { view, projected, projectOf, nameOf } = useWorkListProjection(list);
+	const { view, projected, projectOf, nameOf, stillFinished } = useWorkListProjection(list);
 	// Read once for the whole list rather than subscribing per row.
 	const needsPerson = useNeedsPerson();
 	// Times say "Yesterday" from midnight on, and rows re-render on language switch.
@@ -279,6 +279,7 @@ export function WorkConversationList({ className }: { className?: string }) {
 							{projected.finished.length > 0 && (
 								<WorkFinishedBand
 									rows={projected.finished}
+									stillFinished={stillFinished}
 									renderRow={(row) => renderRow(row)}
 									rowNameOf={nameOf}
 								/>

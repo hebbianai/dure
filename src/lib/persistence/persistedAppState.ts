@@ -38,7 +38,6 @@ import {
 import { DEFAULT_UI_PREFS, type UiPrefs } from "@/lib/settings/uiPrefs";
 import { seenFirstStartHints } from "@/lib/onboarding/firstStartHistory";
 import { normalizeRailViewMarks } from "@/lib/sidebar/railViews";
-import { normalizeSpacesViewOptions } from "@/lib/spaces/spacesViewOptions";
 import { parseThemeDefinition, type ThemeDefinition } from "@/lib/theme/themeDefinition";
 import { normalizePersistedThemeScheme } from "@/lib/theme/themeIdCompatibility";
 import { normalizePersistedPaneLayouts } from "@/lib/workspace/layout/persistedPaneLayout";
@@ -281,10 +280,7 @@ function normalizeCanonicalPersistedState(
   if (agentUpdateAsks) uiPrefs.agentUpdateAsks = agentUpdateAsks;
   else delete uiPrefs.agentUpdateAsks;
   uiPrefs.terminalLineHeight = normalizeTerminalLineHeight(uiPrefs.terminalLineHeight);
-  uiPrefs.spacesViewOptions = normalizeSpacesViewOptions(
-    uiPrefs.spacesViewOptions,
-    uiPrefs.spacesGroupBy,
-  );
+  Reflect.deleteProperty(uiPrefs, "spacesViewOptions");
   uiPrefs.quickCommands = normalizeQuickCommands(uiPrefs.quickCommands);
   uiPrefs.sessionsViewOptions = normalizeSessionsViewOptions(
     uiPrefs.sessionsViewOptions,
