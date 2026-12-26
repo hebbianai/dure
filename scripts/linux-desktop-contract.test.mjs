@@ -131,6 +131,10 @@ describe("Linux desktop build gate", () => {
     }
     expect(doctor).toContain("libdbus-1-dev");
     expect(doctor).toContain("libwebkit2gtk-4.1-dev");
+    // Dictation: the microphone's headers, and what builds whisper.cpp.
+    for (const dependency of ["alsa", "libasound2-dev", "cmake", "libclang-dev"]) {
+      expect(doctor).toContain(dependency);
+    }
     // The AppImage bundler copies xdg-open into the image.
     expect(doctor).toContain("xdg-open");
     expect(doctor).toContain("xdg-utils");

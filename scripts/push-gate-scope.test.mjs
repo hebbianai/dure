@@ -510,6 +510,7 @@ describe("push-gate-scope", () => {
     for (const [path, owners] of [
       ["crates/dure-app/team/src/lib.rs", ["app-core"]],
       ["crates/dure-app/presence/src/lib.rs", ["app-core", "desktop"]],
+      ["crates/dure-app/dictation/src/whisper.rs", ["app-core", "desktop"]],
       ["crates/hebbian-process-sampler/src/lib.rs", ["desktop"]],
       ["crates/hebbian-bounded-process/src/lib.rs", []],
       ["crates/dure-hub-protocol/src/lib.rs", ["app-core"]],

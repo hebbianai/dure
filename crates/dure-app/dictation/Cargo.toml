@@ -1,0 +1,34 @@
+[package]
+name = "dure-dictation"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "Apache-2.0"
+publish = false
+description = "Speech to text on this computer: an engine, an audio source and a model store, each behind its own trait"
+
+# Three parts, each replaceable alone: what turns speech into words
+# (`Engine`), where the speech comes from (`AudioSource`) and how a model's
+# file arrives (`Fetch`). With no feature this crate is those traits, the model
+# store and the session that ties them, on the standard library and SHA-1.
+# The parts that link native code are opt-in, so the backend workspace and its
+# tests build none of it.
+[features]
+default = []
+# The Whisper engine (whisper.cpp, built with CMake).
+whisper = ["dep:whisper-rs"]
+# The system microphone (ALSA's headers on Linux).
+microphone = ["dep:cpal"]
+
+[dependencies]
+# The digest whisper.cpp publishes for its model files is SHA-1.
+sha1 = "0.11"
+cpal = { version = "0.18", optional = true }
+whisper-rs = { version = "0.16", optional = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# Apple GPUs run the model several times faster than their CPUs.
+whisper-rs = { version = "0.16", optional = true, features = ["metal"] }
+
+[dev-dependencies]
+tempfile = "3"

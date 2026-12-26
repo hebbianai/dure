@@ -31,6 +31,8 @@ crates/dure-app/control-plane/build.rs
 crates/dure-app/control-plane/Cargo.toml
 crates/dure-app/control-plane/resources/Info.plist
 crates/dure-app/control-plane/src
+crates/dure-app/dictation/Cargo.toml
+crates/dure-app/dictation/src
 crates/dure-app/git-checkout/Cargo.toml
 crates/dure-app/git-checkout/src
 crates/dure-app/hub-conversation/Cargo.toml

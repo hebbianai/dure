@@ -24,6 +24,7 @@ mod codex_trust;
 mod conv;
 mod conversation_commands;
 mod design_mode;
+mod dictation;
 mod mobile_simulator;
 mod screen_capture;
 mod webview_storage;
@@ -2235,6 +2236,7 @@ pub fn run() {
         .manage(diff_review_store::ReviewStoreState::default())
         .manage(account_usage_collector::AccountUsageCollector::default())
         .manage(usage_recent_runtime::UsageRecentRuntime::default())
+        .manage(dictation::DictationState::default())
         .manage(plugin_state)
         .manage(plugin_permission_commands::DurePluginPermissionRuntime::default())
         .manage(plugin_issue_tracker::DureIssueTrackerState::default())
@@ -2533,6 +2535,11 @@ pub fn run() {
             home_dir,
             ssh_copy_account,
             read_clipboard_image,
+            dictation::dictation_status,
+            dictation::dictation_model_download,
+            dictation::dictation_start,
+            dictation::dictation_cancel,
+            dictation::dictation_finish,
             save_temp_image,
             dropped_files::save_temp_file,
             dropped_files::save_file_as,

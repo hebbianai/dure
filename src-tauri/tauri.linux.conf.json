@@ -12,6 +12,9 @@
     "createUpdaterArtifacts": false,
     "linux": {
       "deb": {
+        "depends": [
+          "libasound2"
+        ],
         "recommends": [
           "libayatana-appindicator3-1"
         ]

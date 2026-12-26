@@ -6,6 +6,10 @@
   Developer ID provisioning profile embedded beside them authorizes them, so
   the release checks that profile before it signs (scripts/check-macos-provisioning.mjs).
   The access group is the App ID itself.
+
+  The microphone is the one entry no profile lists: the hardened runtime
+  gives it to any app that asks, and refuses the microphone to one that does
+  not, with no prompt. Dictation opens it (src/dictation.rs).
 -->
 <plist version="1.0">
 <dict>
@@ -17,5 +21,7 @@
 	<array>
 		<string>8L5WFHS4F9.io.hebbian.ade</string>
 	</array>
+	<key>com.apple.security.device.audio-input</key>
+	<true/>
 </dict>
 </plist>
