@@ -1,15 +1,21 @@
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { FileDraft } from "@/lib/ipc/fileDrafts";
 import type { FileContent } from "@/lib/ipc/files";
+import { sha256Hex } from "@/lib/platform/sha256";
 import { createFileDocument, type FileDocumentIO } from "./fileDocument";
 
 const target = { path: "/repo/file.txt", source: "local" as const };
 const file: FileContent = { ...target, name: "file.txt", kind: "text", content: "disk", size: 4, truncated: false };
-function setup() {
-  const drafts = new Map<string, string>();
+const KEY = "local::/repo/file.txt";
+const kept = async (content: string, startedFrom: string): Promise<FileDraft> =>
+  ({ content, base: await sha256Hex(new TextEncoder().encode(startedFrom)), token: "earlier" });
+/** `drafts` is the disk: a second setup with it is the app after a restart. */
+function setup(drafts = new Map<string, FileDraft>()) {
   const io: FileDocumentIO = {
     read: vi.fn(async () => file), findCandidates: vi.fn(async () => []), write: vi.fn(async () => 4),
-    readDraft: (key) => drafts.get(key),
-    writeDraft: (key, value) => { if (value === null) drafts.delete(key); else drafts.set(key, value); },
+    readDraft: vi.fn(async (key) => drafts.get(key) ?? null),
+    writeDraft: vi.fn(async (key, draft) => { drafts.set(key, draft); }),
+    removeDraft: vi.fn(async (key, token) => { if (drafts.get(key)?.token === token) drafts.delete(key); }),
     notify: vi.fn(),
   };
   return { io, drafts, document: createFileDocument(target, io) };
@@ -79,22 +85,22 @@ it("debounces edits, changes delay without flushing, and suppresses unchanged fa
 
 it("retains a closed draft across an abandoned read and never autosaves truncated content", async () => {
   const { io, document, drafts } = setup();
-  drafts.set("local::/repo/file.txt", "retained");
+  drafts.set(KEY, await kept("retained", "disk"));
   let finish!: (file: FileContent) => void;
   vi.mocked(io.read).mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
   const read = document.load();
-  await Promise.resolve();
+  await vi.waitFor(() => expect(io.read).toHaveBeenCalled());
   document.detach();
   finish(file);
   await read;
-  expect(drafts.get("local::/repo/file.txt")).toBe("retained");
+  expect(drafts.get(KEY)?.content).toBe("retained");
   vi.mocked(io.read).mockResolvedValue({ ...file, truncated: true });
   await document.load();
   document.change("partial");
   await document.save();
   expect(io.write).not.toHaveBeenCalled();
   await document.detach();
-  expect(drafts.get("local::/repo/file.txt")).toBe("retained");
+  expect(drafts.get(KEY)?.content).toBe("retained");
 });
 
 it("can retry a synchronous adapter failure without retaining a completed write as in-flight", async () => {
@@ -118,7 +124,7 @@ it("does not retry unchanged failed autosave content just because the pane close
   await vi.advanceTimersByTimeAsync(200);
   await document.detach();
   expect(io.write).toHaveBeenCalledTimes(1);
-  expect(drafts.get("local::/repo/file.txt")).toBe("retain after failure");
+  expect(drafts.get(KEY)?.content).toBe("retain after failure");
 });
 
 it("reloads a clean document when its file is opened again and keeps unsaved edits", async () => {
@@ -133,4 +139,132 @@ it("reloads a clean document when its file is opened again and keeps unsaved edi
   await Promise.resolve();
   expect(io.read).toHaveBeenCalledTimes(2);
   expect(document.getSnapshot()).toMatchObject({ draft: "my edit", file: { content: "rewritten" } });
+});
+
+it("shows an unsaved edit again after the app ended without a word, and leaves the file alone (#4123)", async () => {
+  vi.useFakeTimers();
+  const before = setup();
+  await before.document.load();
+  before.document.change("half");
+  await vi.advanceTimersByTimeAsync(300);
+  // Typing on doesn't put the copy off.
+  before.document.change("half a thought");
+  await vi.advanceTimersByTimeAsync(200);
+  await vi.waitFor(() => expect(before.drafts.get(KEY)?.content).toBe("half a thought"));
+
+  const after = setup(before.drafts);
+  await after.document.load();
+  expect(after.document.getSnapshot()).toMatchObject({ draft: "half a thought", restoredDraft: true, diskChanged: false, file: { content: "disk" } });
+  expect(after.io.notify).toHaveBeenCalledWith("restored");
+  expect(before.io.write).not.toHaveBeenCalled();
+  expect(after.io.write).not.toHaveBeenCalled();
+});
+
+it.each([
+  ["saved", (document: ReturnType<typeof createFileDocument>) => document.save()],
+  ["discarded", async (document: ReturnType<typeof createFileDocument>) => document.revert()],
+])("lets go of the copy when the restored edit is %s", async (_how, finish) => {
+  const { document, drafts } = setup(new Map([[KEY, await kept("my edit", "disk")]]));
+  await document.load();
+  await finish(document);
+  await vi.waitFor(() => expect(drafts.size).toBe(0));
+});
+
+it("lets go of a copy that the file already says, such as after a crash during a save", async () => {
+  const { document, drafts, io } = setup(new Map([[KEY, await kept("disk", "older")]]));
+  await document.load();
+  expect(document.getSnapshot()).toMatchObject({ draft: null, diskChanged: false });
+  expect(drafts.size).toBe(0);
+  expect(io.notify).not.toHaveBeenCalled();
+});
+
+describe("when the file changed on disk meanwhile (#4123)", () => {
+  async function changed() {
+    const opened = setup(new Map([[KEY, await kept("my edit", "older")]]));
+    opened.document.configureAutoSave(true, 200);
+    await opened.document.load();
+    return opened;
+  }
+
+  it("shows both and saves nothing until the person chooses, auto-save included", async () => {
+    vi.useFakeTimers();
+    const { document, drafts, io } = await changed();
+    expect(document.getSnapshot()).toMatchObject({ draft: "my edit", diskChanged: true, file: { content: "disk" } });
+    await document.save();
+    await vi.advanceTimersByTimeAsync(5_000);
+    await document.detach();
+    expect(io.write).not.toHaveBeenCalled();
+    expect(drafts.get(KEY)).toMatchObject({ content: "my edit", token: "earlier" });
+  });
+
+  it("goes on with the edit on top of the file as it is now", async () => {
+    const { document, drafts, io } = await changed();
+    document.configureAutoSave(false, 200);
+    document.keepEdit();
+    expect(document.getSnapshot()).toMatchObject({ draft: "my edit", diskChanged: false });
+    expect(io.write).not.toHaveBeenCalled();
+    const { base } = await kept("my edit", "disk");
+    await vi.waitFor(() => expect(drafts.get(KEY)?.base).toBe(base));
+    await document.save();
+    expect(io.write).toHaveBeenCalledWith(target, "my edit");
+  });
+
+  it("goes back to the file and drops the edit", async () => {
+    const { document, drafts, io } = await changed();
+    document.revert();
+    expect(document.getSnapshot()).toMatchObject({ draft: null, diskChanged: false });
+    await vi.waitFor(() => expect(drafts.size).toBe(0));
+    expect(io.write).not.toHaveBeenCalled();
+  });
+});
+
+it("says once that an edit can't be kept, and again only after one was", async () => {
+  vi.useFakeTimers();
+  const { document, io } = setup();
+  await document.load();
+  const type = async (text: string) => {
+    document.change(text);
+    await vi.advanceTimersByTimeAsync(500);
+    await vi.waitFor(() => expect(io.writeDraft).toHaveBeenLastCalledWith(KEY, expect.objectContaining({ content: text })));
+    await vi.advanceTimersByTimeAsync(0);
+  };
+  const tooLarge = new Error("file_draft_too_large");
+  vi.mocked(io.writeDraft).mockRejectedValueOnce(tooLarge).mockRejectedValueOnce(tooLarge);
+  await type("large");
+  await type("larger");
+  expect(vi.mocked(io.notify).mock.calls).toEqual([["notKept", tooLarge]]);
+  await type("small");
+  vi.mocked(io.writeDraft).mockRejectedValueOnce(tooLarge);
+  await type("large again");
+  expect(io.notify).toHaveBeenCalledTimes(2);
+  expect(document.getSnapshot().draft).toBe("large again");
+});
+
+it("opens a file again at once with the edit its closing pane is still writing", async () => {
+  const { document, drafts, io } = setup();
+  await document.load();
+  document.change("typed just before closing");
+  void document.detach();
+  const reopened = createFileDocument(target, io);
+  await reopened.load();
+  expect(reopened.getSnapshot().draft).toBe("typed just before closing");
+  expect(drafts.size).toBe(1);
+});
+
+it("does not remove the words another window kept for the same file", async () => {
+  const { document, drafts } = setup(new Map([[KEY, await kept("mine", "disk")]]));
+  await document.load();
+  drafts.set(KEY, { ...(await kept("theirs", "disk")), token: "other window" });
+  document.revert();
+  await document.detach();
+  expect(drafts.get(KEY)?.content).toBe("theirs");
+});
+
+it("still opens the file when its copy can't be read, and says so", async () => {
+  const { document, io } = setup();
+  const failure = new Error("denied");
+  vi.mocked(io.readDraft).mockRejectedValueOnce(failure);
+  await document.load();
+  expect(document.getSnapshot()).toMatchObject({ file: { content: "disk" }, error: null, loading: false });
+  expect(io.notify).toHaveBeenCalledWith("notRestored", failure);
 });

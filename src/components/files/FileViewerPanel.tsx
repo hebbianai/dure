@@ -14,6 +14,7 @@ import { useFileDocument } from "@/components/files/useFileDocument";
 import { languageLabel } from "@/lib/editor/codeLang";
 import { workspacePerformance } from "@/lib/workspace/performance/workspacePerformance";
 import { LazyCodeEditor } from "@/components/editor/LazyCodeEditor";
+import { FileVersionChoice } from "@/components/files/FileVersionChoice";
 import { HtmlFileBody } from "@/components/files/HtmlFileBody";
 import { ImageViewerBody } from "@/components/files/ImageViewerBody";
 import { MarkdownFileImage } from "@/components/files/MarkdownFileImage";
@@ -46,7 +47,7 @@ export function FileViewerPanel(
   const { source } = props.params;
   const readOnly = props.readOnly === true;
   const { autoSaveDelayMs, autoSaveEnabled, minimap } = useFileViewerPanelState();
-  const { path: activePath, file, error, candidates, loading, saving, draft, restoredDraft, document } = useFileDocument(props.params, autoSaveEnabled && !readOnly, autoSaveDelayMs);
+  const { path: activePath, file, error, candidates, loading, saving, draft, restoredDraft, diskChanged, document } = useFileDocument(props.params, autoSaveEnabled && !readOnly, autoSaveDelayMs);
   const dirty = !readOnly && documentIsDirty({ file, draft });
   // Markdown and HTML open rendered; this toggles them to their source.
   const [sourceMode, setSourceMode] = useState(false);
@@ -104,7 +105,7 @@ export function FileViewerPanel(
         )}
 
         <div className="ml-auto flex items-center gap-0.5">
-          {dirty && (
+          {dirty && !diskChanged && (
             <>
               <Button
                 type="button"
@@ -180,6 +181,14 @@ export function FileViewerPanel(
           </PanelStatus>
         ) : loading || !file ? (
           <div className="p-4 text-sm text-muted-foreground">{t("common.loading")}</div>
+        ) : diskChanged && !readOnly ? (
+          <FileVersionChoice
+            fileName={file.name}
+            disk={file.content}
+            edit={draft ?? ""}
+            onUseDisk={document.revert}
+            onKeepEdit={document.keepEdit}
+          />
         ) : showEditor ? (
           <Suspense
             fallback={<div className="p-4 text-sm text-muted-foreground">{t("common.loading")}</div>}
