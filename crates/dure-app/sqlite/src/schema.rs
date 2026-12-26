@@ -2129,6 +2129,7 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     crate::agent_runtime_at_rest::CREATE_AT_REST_CHANGES,
     crate::agent_kept_awake::CREATE_KEPT_AWAKE,
     crate::agent_runtime_at_rest::ADD_AT_REST_INTERACTION_PROFILE,
+    crate::agent_sent_inputs::CREATE_SENT_INPUTS,
     CREATE_SESSION_BINDINGS,
     crate::session_checkout::CREATE_BINDINGS,
     crate::agent_runtime_checkout::roots::CREATE_ROOTS,
@@ -4062,6 +4063,19 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                     99,
                     &statements,
                     "migrate_v98_to_v99",
+                )
+                .await?;
+            }
+            99 => {
+                // The queued inputs a client sent to the agent (#4189).
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    99,
+                    100,
+                    &[crate::agent_sent_inputs::CREATE_SENT_INPUTS],
+                    "migrate_v99_to_v100",
                 )
                 .await?;
             }

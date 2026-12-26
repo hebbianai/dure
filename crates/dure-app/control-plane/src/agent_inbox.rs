@@ -109,9 +109,12 @@ pub(crate) enum Hearing {
     /// At its next step: in the running turn, which the provider takes up at
     /// its next tool step, or in the next turn. For what Dure writes itself.
     NextStep,
-    /// Other agents' words, with a backend-verified sender where available.
-    /// Like person input, they reach the next step or wait in the queue;
-    /// they never answer or close an open request.
+    /// Other agents' words this backend hands on: an inbox message, or one
+    /// relayed from another computer, with a verified sender where available.
+    /// They reach the next step of a running turn, or wait for the next turn
+    /// while the running one carries the person's message (#3568). They never
+    /// answer or close an open request. A Chat agent's `dure send` doesn't
+    /// come this way: its conversation takes it (`deliver_client_input`).
     OwnTurn,
     /// The person's own input: text the person wrote for this agent
     /// elsewhere, such as a Work or channel message that mentions it
@@ -741,7 +744,12 @@ async fn give_input(
             let person = Some(dure_app::AgentInputOriginV1::Person);
             match conversations.steer_input(&intent, person).await {
                 Ok(steered) => conversations
-                    .queue_unsteered(&intent, steered, person, notice)
+                    .queue_unsteered(
+                        &intent,
+                        steered,
+                        person,
+                        dure_app::AgentQueuedInputRouteV1::Backend(notice),
+                    )
                     .await
                     .map(|_| ()),
                 Err(error) => Err(error),

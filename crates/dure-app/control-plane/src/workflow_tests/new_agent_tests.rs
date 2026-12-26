@@ -1188,7 +1188,10 @@ fi
             input: "Queued".into(),
             requested_at_ms: now_ms().unwrap(),
         };
-        service.enqueue_turn(&intent, None, None).await.unwrap();
+        service
+            .enqueue_turn(&intent, None, dure_app::AgentQueuedInputRouteV1::Sent)
+            .await
+            .unwrap();
     }
     fs::write(root.path().join("codex.release"), "").unwrap();
     eventually(async || newest_page(&service, &binding).await.active_turn.is_none())

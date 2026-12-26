@@ -3,7 +3,7 @@ import { performBackendProfileRequest } from "./backend-transport.mjs";
 import {
   INSPECT_INPUT, READ, READ_CAPABILITY, conversationRequest, providerFailure, sendChatInput,
 } from "./chat-input.mjs";
-import { queueWaitNotice, readQueueWait } from "./chat-queue-wait.mjs";
+import { queuedForTurn, queueWaitNotice, readQueueWait } from "./chat-queue-wait.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { record } from "./contracts/wire-validation.mjs";
 import { OUTCOME_UNKNOWN, SendFailure } from "./send-failure.mjs";
@@ -236,7 +236,7 @@ export function chatInputOutcome(observation, { agentId, backendId }) {
         `Read the conversation with dure transcript ${agentId}; do not resend.`] };
     default:
       return { diagnostic: { reason: `chat_input_${observation.state}`, message: {
-        queued: `Queued in ${agentId}'s conversation until its current turn ends.`,
+        queued: queuedForTurn(agentId),
         reaching: `Being handed to ${agentId}'s provider.`,
         held: `${agentId}'s provider has it and holds it behind other work, such as a long tool call.`,
         reached: `${agentId}'s provider has it; Dure has not seen a turn take it up yet.`,

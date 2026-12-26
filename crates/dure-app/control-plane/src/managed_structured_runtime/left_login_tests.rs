@@ -172,7 +172,7 @@ impl Fixture {
                     requested_at_ms: 10,
                 },
                 None,
-                None,
+                dure_app::AgentQueuedInputRouteV1::Sent,
             )
             .await
             .unwrap();

@@ -736,6 +736,10 @@ describe("dure send to an Agent its backend found", () => {
     const WORDS = "agent-chat couldn't restart. Codex said: “thread/resume refused attempt 2”. The message stays " +
       "queued; don't send it again. Resume it with: dure runs resume agent-chat --confirm-restart --backend local";
     const QUEUED = "\x1b[32m✓\x1b[0m agent-chat chat · queued\n";
+    const FOLLOW = "dure transcript agent-chat --backend local";
+    const TRACK = `Track: ${FOLLOW}\n`;
+    const RELAUNCHING = "Queued in agent-chat's conversation until its provider runs again. Don't send it again.";
+    const FOR_TURN = "Queued in agent-chat's conversation until a turn can take it. Don't send it again.";
     const exited = (reason) => ({ body: { type: "lifecycle", state: "session_exited", detail: JSON.stringify({ reason }) } });
     /** A backend that queues a message for agent-chat, whose provider exited
      * for `reason` and isn't running. */
@@ -751,7 +755,7 @@ describe("dure send to an Agent its backend found", () => {
     it("says why it couldn't restart and how to resume it, in the words of dure wait --message", async () => {
       const c = await command(["agent-chat", "hello"], { f: gone(PARKED) });
       expect(c.failures).toEqual([]);
-      expect(c.printed).toBe(`${QUEUED}${WORDS}\n`);
+      expect(c.printed).toBe(`${QUEUED}${WORDS}\n${TRACK}`);
       expect(c.f.writes()).toHaveLength(1);
     });
 
@@ -760,7 +764,7 @@ describe("dure send to an Agent its backend found", () => {
       expect(JSON.parse(c.printed)).toEqual({ apiVersion: "dure.send/v1", ok: true,
         target: { agentId: "agent-chat", sessionId: "claude-chat-conversation" },
         receipt: { kind: "structured_chat", delivery: "queued", inputId: c.f.writes()[0].body.clientMessageId },
-        diagnostic: { reason: "restart_failed", message: WORDS } });
+        diagnostic: { reason: "restart_failed", message: WORDS, follow: FOLLOW } });
     });
 
     it("says it above the tracking line of a tracked message", async () => {
@@ -786,17 +790,18 @@ describe("dure send to an Agent its backend found", () => {
       expect(input.receipt).toMatchObject({ kind: "structured_chat", delivery: "queued" });
       expect(input.diagnostic).toEqual({ reason: "login_required", message: "fix-12 is waiting for its account to be " +
         "signed in again, so the message stays queued until it is. The session's provider says nobody is signed in " +
-        "to its account. Do not resend it: it runs once the agent can." });
+        "to its account. Do not resend it: it runs once the agent can.", follow: FOLLOW });
       expect(listed).toEqual([expect.objectContaining({ action: "list", backend: f.backend, prioritized: [] })]);
     });
 
-    it("adds nothing while Dure is still starting its provider again", async () => {
-      expect((await command(["agent-chat", "hello"], { f: gone("exit 143") })).printed).toBe(QUEUED);
+    it("says that it waits for its provider while Dure is still starting that again", async () => {
+      expect((await command(["agent-chat", "hello"], { f: gone("exit 143") })).printed)
+        .toBe(`${QUEUED}${RELAUNCHING}\n${TRACK}`);
     });
 
-    it("adds no diagnostic to the JSON report while Dure is still starting its provider again", async () => {
+    it("says the same in the JSON report", async () => {
       const c = await command(["agent-chat", "--json", "hello"], { f: gone("exit 143") });
-      expect(JSON.parse(c.printed)).not.toHaveProperty("diagnostic");
+      expect(JSON.parse(c.printed).diagnostic).toEqual({ reason: "chat_input_queued", message: RELAUNCHING, follow: FOLLOW });
     });
 
     it("still reports the message queued when what it waits on can't be read", async () => {
@@ -808,15 +813,34 @@ describe("dure send to an Agent its backend found", () => {
       };
       const c = await command(["agent-chat", "hello"], { f });
       expect(c.failures).toEqual([]);
-      expect(c.printed).toBe(QUEUED);
+      expect(c.printed).toBe(`${QUEUED}${RELAUNCHING}\n${TRACK}`);
     });
 
-    it("reads nothing more for a message queued behind a running turn", async () => {
+    it("says that a message waits for a turn that can take it, and reads nothing more for it (#4189)", async () => {
       const f = sendBackend({ delivers: true, queues: "" });
       appendTimelineRow(f, exited(PARKED));
       const c = await command(["agent-chat", "hello"], { f });
-      expect(c.printed).toBe(QUEUED);
+      expect(c.printed).toBe(`${QUEUED}${FOR_TURN}\n${TRACK}`);
       expect(widerReads(f)).toEqual([]);
+    });
+
+    it("says that a turn took the message when a repeated send finds it dispatched (#4189)", async () => {
+      const f = sendBackend({ delivers: true, queues: "" });
+      const args = ["agent-chat", "--idempotency-key", "again", "--json", "hello"];
+      await command(args, { f });
+      for (const { receipt } of f.inputs.values()) receipt.state = "dispatched";
+      const { receipt, diagnostic } = JSON.parse((await command(args, { f })).printed);
+      expect(receipt.delivery).toBe("queued");
+      expect(diagnostic).toEqual({ reason: "chat_input_dispatched",
+        message: "A turn of agent-chat took it from the queue. Don't send it again.", follow: FOLLOW });
+    });
+
+    it("follows a tracked message queued behind a running turn by its receipt (#4189)", async () => {
+      const c = await command(["agent-chat", "--track", "--json", "hello"],
+        { f: sendBackend({ delivers: true, queues: "" }), environment: scratchHome() });
+      const { receipt, diagnostic } = JSON.parse(c.printed);
+      expect(diagnostic).toEqual({ reason: "chat_input_queued", message: FOR_TURN,
+        follow: `dure wait --message ${receipt.receiptPath} --json` });
     });
 
     it("reads the listing and the conversation's end once for a provider that is gone", async () => {

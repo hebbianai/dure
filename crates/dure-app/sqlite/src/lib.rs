@@ -53,6 +53,7 @@ mod agent_runtime_dispatch;
 mod agent_runtime_rehost;
 mod agent_runtime_removal;
 mod agent_runtime_transition;
+mod agent_sent_inputs;
 mod agent_spawn;
 mod agent_stake;
 mod agent_start_names;

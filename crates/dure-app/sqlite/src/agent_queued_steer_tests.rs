@@ -243,7 +243,7 @@ async fn the_drain_selects_one_input_through_existing_indexes() {
     let store = provision(&root.path().join("drain-plan.sqlite")).await;
     let plan = sqlx::query(sqlx::AssertSqlSafe(format!(
         "EXPLAIN QUERY PLAN {}",
-        crate::agent_queued_steer::NEXT_INPUT
+        crate::agent_queued_steer::Waiting::Any.next()
     )))
     .bind(interaction_binding().interaction_session_id.as_str())
     .fetch_all(&store.pool)
@@ -425,28 +425,122 @@ async fn person_turn_isolation_queries_use_existing_indexes() {
         "{person_turn_details:?}"
     );
 
-    let next_person_plan = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "EXPLAIN QUERY PLAN {}",
-        crate::agent_queued_steer::NEXT_PERSON_INPUT
-    )))
-    .bind(interaction_binding().interaction_session_id.as_str())
-    .fetch_all(&store.pool)
-    .await
-    .unwrap();
-    let next_person_details: Vec<String> = next_person_plan
-        .iter()
-        .map(|row| row.get("detail"))
-        .collect();
+    for waiting in [
+        crate::agent_queued_steer::Waiting::Person,
+        crate::agent_queued_steer::Waiting::Sent,
+    ] {
+        let plan = sqlx::query(sqlx::AssertSqlSafe(format!(
+            "EXPLAIN QUERY PLAN {}",
+            waiting.next()
+        )))
+        .bind(interaction_binding().interaction_session_id.as_str())
+        .fetch_all(&store.pool)
+        .await
+        .unwrap();
+        let details: Vec<String> = plan.iter().map(|row| row.get("detail")).collect();
+        assert!(
+            details
+                .iter()
+                .any(|line| line.contains("SEARCH queued USING INDEX agent_queued_turns_pending")),
+            "{waiting:?}: {details:?}"
+        );
+        assert!(
+            !details
+                .iter()
+                .any(|line| line.starts_with("SCAN ") || line.contains("TEMP B-TREE")),
+            "{waiting:?}: {details:?}"
+        );
+    }
+}
+
+/// A turn that carries the person's message takes the person's own input
+/// first, then what was sent to the agent in the order it was sent, and
+/// leaves the backend's own delivery for the next turn (#4189).
+#[tokio::test]
+async fn a_person_turn_drains_the_person_then_sent_input_and_leaves_the_backends_own() {
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("sent-drain.sqlite")).await;
+    let person = Some(AgentInputOriginV1::Person);
+    store
+        .record_agent_turn_intent(&start_turn(), person)
+        .await
+        .unwrap();
+    let [background, first, second, typed] = [1, 2, 3, 4].map(queued_input);
+    store.enqueue_agent_turn(&background, None).await.unwrap();
+    for (input, origin) in [(&first, None), (&second, None), (&typed, person)] {
+        store
+            .queue_agent_input(input, origin, dure_app::AgentQueuedInputRouteV1::Sent)
+            .await
+            .unwrap();
+    }
+    // A new send waits behind what the turn takes first.
+    let late = AgentStartTurnIntentV1 {
+        turn_id: start_turn().turn_id,
+        ..queued_input(5)
+    };
     assert!(
-        next_person_details
-            .iter()
-            .any(|line| line.contains("SEARCH queued USING INDEX agent_queued_turns_pending")),
-        "{next_person_details:?}"
+        store
+            .record_agent_steer_intent_from(&late, None, None)
+            .await
+            .is_err()
     );
+    let marks = async || -> i64 {
+        sqlx::query_scalar("SELECT COUNT(*) FROM agent_sent_inputs")
+            .fetch_one(&store.pool)
+            .await
+            .unwrap()
+    };
+    assert_eq!(marks().await, 2);
+    let session = &background.interaction_session_id;
+    for input in [&typed, &first, &second] {
+        let taken = store
+            .prepare_queued_agent_steer(session, &background.runtime, 200)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(taken.intent.client_message_id, input.client_message_id);
+        assert_eq!(taken.intent.turn_id, start_turn().turn_id);
+    }
+    assert_eq!(marks().await, 0, "a mark lasts while its input waits");
+    // Only the backend's own delivery waits now, which holds no send back.
+    store
+        .record_agent_steer_intent_from(&late, None, None)
+        .await
+        .unwrap();
     assert!(
-        !next_person_details
-            .iter()
-            .any(|line| line.starts_with("SCAN ") || line.contains("TEMP B-TREE")),
-        "{next_person_details:?}"
+        store
+            .prepare_queued_agent_steer(session, &background.runtime, 201)
+            .await
+            .unwrap()
+            .is_none()
     );
+}
+
+/// A store from before gains the table and keeps the mark of sent input.
+#[tokio::test]
+async fn schema_ninety_nine_gains_the_sent_inputs() {
+    let root = TempDir::new().unwrap();
+    let path = root.path().join("before-sent-inputs.sqlite");
+    let store = provision(&path).await;
+    for statement in [
+        "DROP TABLE agent_sent_inputs",
+        "UPDATE store_metadata SET schema_version = 99, min_reader_version = 99, \
+        min_writer_version = 99",
+    ] {
+        sqlx::query(statement).execute(&store.pool).await.unwrap();
+    }
+    store.close().await;
+    let store = SqliteDomainStore::open(&path).await.unwrap();
+    assert_eq!(
+        store.schema_info().schema_version,
+        dure_app::CURRENT_STORE_SCHEMA_VERSION
+    );
+    store
+        .queue_agent_input(
+            &queued_input(1),
+            None,
+            dure_app::AgentQueuedInputRouteV1::Sent,
+        )
+        .await
+        .unwrap();
 }

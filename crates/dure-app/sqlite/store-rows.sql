@@ -430,3 +430,7 @@ VALUES ('agents_kept_awake.agent_id');
 UPDATE agent_runtime_at_rest_changes SET interaction_profile = 'structured_protocol';
 INSERT INTO agent_runtime_transition_requests (idempotency_key, agent_id, fingerprint, outcome_json)
 VALUES ('at-rest-6a3e1d2c0b9f8e7d6c5b4a39281706f5e4d3c2b1a09f8e7d6c5b4a3928170615', 'agents.agent_id', 'at-rest-chat-fingerprint', '{"kind":"at_rest","change":{"agentId":"agents.agent_id","changeId":"at-rest-6a3e1d2c0b9f8e7d6c5b4a39281706f5e4d3c2b1a09f8e7d6c5b4a3928170615","askedRevision":7,"choice":{"interactionProfile":"structured_protocol"},"askedAtMs":1699999980000,"deadlineMs":1700003580000},"reasonCode":"agent_working"}');
+
+-- step 99 -> 100
+INSERT INTO agent_sent_inputs (interaction_session_id, client_message_id)
+VALUES ('agent_interaction_sessions.interaction_session_id', 'agent_sent_inputs.client_message_id');

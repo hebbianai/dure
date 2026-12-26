@@ -81,7 +81,11 @@ pub(super) async fn start(
     match started {
         // Nothing runs the conversation: the queue starts its runtime.
         Err(AgentConversationApiErrorV1::RuntimeUnavailable) => conversations
-            .queue_input(intent, notice, None)
+            .queue_input(
+                intent,
+                dure_app::AgentQueuedInputRouteV1::Backend(notice),
+                None,
+            )
             .await
             .map_err(refused),
         // A turn started, or input was queued, since the look above, or the

@@ -198,6 +198,20 @@ pub struct AgentInputReadRequestV1 {
     pub client_message_id: AgentClientMessageIdV1,
 }
 
+/// The route by which input reaches a conversation's queue. The backend names
+/// it; nothing in the input's ID or text does.
+#[derive(Clone, Copy, Debug)]
+pub enum AgentQueuedInputRouteV1<'a> {
+    /// A client's request to this conversation, such as an agent's
+    /// `dure send`. It joins a running turn that can take it, also one that
+    /// carries the person's message (#4189).
+    Sent,
+    /// The backend's own delivery: inbox messages, child results, schedules,
+    /// and Dure's notice when it is one. It waits while a turn carries the
+    /// person's message (#3568).
+    Backend(Option<&'a crate::AgentNoticeV1>),
+}
+
 pub trait AgentQueuedTurnStore: Send + Sync {
     fn inspect_agent_input<'a>(
         &'a self,
@@ -216,6 +230,14 @@ pub trait AgentQueuedTurnStore: Send + Sync {
         self.enqueue_agent_turn_from(intent, origin, None)
     }
 
+    /// As [`Self::enqueue_agent_turn`], for input that came by `route`.
+    fn queue_agent_input<'a>(
+        &'a self,
+        intent: &'a AgentStartTurnIntentV1,
+        origin: Option<AgentInputOriginV1>,
+        route: AgentQueuedInputRouteV1<'a>,
+    ) -> DomainStoreFuture<'a, AgentQueuedTurnRecordV1>;
+
     /// As [`Self::enqueue_agent_turn`], for input that is Dure's `notice`:
     /// a message a link gave the conversation from an agent on another
     /// backend (#1799), or a switch's continuation (#2790). It waits as that
@@ -226,7 +248,9 @@ pub trait AgentQueuedTurnStore: Send + Sync {
         intent: &'a AgentStartTurnIntentV1,
         origin: Option<AgentInputOriginV1>,
         notice: Option<&'a crate::AgentNoticeV1>,
-    ) -> DomainStoreFuture<'a, AgentQueuedTurnRecordV1>;
+    ) -> DomainStoreFuture<'a, AgentQueuedTurnRecordV1> {
+        self.queue_agent_input(intent, origin, AgentQueuedInputRouteV1::Backend(notice))
+    }
 
     fn cancel_queued_agent_turn<'a>(
         &'a self,
@@ -256,8 +280,10 @@ pub trait AgentQueuedTurnStore: Send + Sync {
         dispatched_at_ms: i64,
     ) -> DomainStoreFuture<'a, Option<AgentTurnEffectReceiptV1>>;
 
-    /// Claims the oldest queued person input that can join the running turn.
-    /// Input already refused as a steer waits for a new turn.
+    /// Claims the oldest queued input that can join the running turn. One
+    /// that carries the person's message takes the person's input, then what
+    /// was sent to the agent ([`AgentQueuedInputRouteV1::Sent`]), and no
+    /// other. Input already refused as a steer waits for a new turn.
     /// The claim and steering intent commit together.
     fn prepare_queued_agent_steer<'a>(
         &'a self,

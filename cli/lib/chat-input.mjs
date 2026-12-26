@@ -92,6 +92,10 @@ export async function readConversationTail(call, interactionSessionId, limit = 1
   return read?.type === "page" && record(read.page) ? read.page : undefined;
 }
 
+/** Marks input the queue already gave to a turn, which its sender still reports
+ * queued: that is where the input went. */
+const taken = (input) => (input?.kind === "queued" && input.receipt?.state === "dispatched" ? { dispatched: true } : {});
+
 /** What the backend's receipt for one input says became of it: the
  * provider's reason when it refused the input, and the client message ID
  * the conversation keeps it under when it took it. */
@@ -100,7 +104,7 @@ function delivery(input, ids) {
   if (input?.kind === "queued" && receipt?.state === "canceled") return { withdrawn: true };
   const outcome = agentInputOutcome({ kind: input?.kind, ...receipt }, ids);
   if (outcome.failed) return { ...outcome, providerReceipt: receipt.providerReceipt };
-  return outcome.delivery ? { ...outcome, inputId: ids.clientMessageId } : outcome;
+  return outcome.delivery ? { ...outcome, inputId: ids.clientMessageId, ...taken(input) } : outcome;
 }
 
 export function providerFailure(providerReceipt) {
@@ -122,7 +126,8 @@ function delivered(answer, body) {
   // Queued for a provider that isn't running: its sender reports it queued,
   // and reads what the queue waits on (chat-queue-wait.mjs).
   const providerGone = answer.delivery === "relaunching";
-  return { delivery, inputId: receipt.intent.clientMessageId, ...(providerGone ? { providerGone } : {}) };
+  return { delivery, inputId: receipt.intent.clientMessageId, ...(providerGone ? { providerGone } : {}),
+    ...taken(answer.input) };
 }
 
 /** Has the backend deliver the input. While the backend refuses it for now
@@ -187,8 +192,9 @@ function notSent(code, reason, error) {
  * `backend`. Returns the input as `dure send` reports it, with a
  * `structured_chat` receipt whose delivery is sent, steered or queued and
  * whose inputId is the client message ID the conversation keeps it under,
- * and with `providerGone` when the backend queued it because the agent's
- * provider isn't running.
+ * with `providerGone` when the backend queued it because the agent's
+ * provider isn't running, and with `dispatched` once a turn took it from the
+ * queue.
  * Throws only SendFailure, when nothing was sent or the outcome is
  * unknown; the message says which, and a send with the same idempotency key
  * is never delivered twice; without one the send is a new message.
@@ -282,6 +288,7 @@ export async function sendChatInput({
       agentId, sessionId: interactionSessionId, enter: true, byteLength: Buffer.byteLength(text, "utf8") + 1,
       receipt: { kind: "structured_chat", delivery: outcome.delivery, inputId: outcome.inputId },
       ...(outcome.providerGone ? { providerGone: true } : {}),
+      ...(outcome.dispatched ? { dispatched: true } : {}),
     };
   };
 

@@ -2462,3 +2462,11 @@ CREATE TABLE IF NOT EXISTS agents_kept_awake (
 
 -- step 98 -> 99 (oldest reader 53, oldest writer 53)
 ALTER TABLE agent_runtime_at_rest_changes ADD COLUMN interaction_profile TEXT;
+
+-- step 99 -> 100 (oldest reader 53, oldest writer 53)
+CREATE TABLE IF NOT EXISTS agent_sent_inputs (
+    interaction_session_id TEXT NOT NULL
+        REFERENCES agent_interaction_sessions(interaction_session_id) ON DELETE CASCADE,
+    client_message_id TEXT NOT NULL,
+    PRIMARY KEY (interaction_session_id, client_message_id)
+);
