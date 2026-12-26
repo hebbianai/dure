@@ -172,13 +172,13 @@ async fn a_rest_keeps_the_failure_of_the_last_turn_until_the_wake() {
 /// The rests of a store from the step before say nothing of a failure and
 /// still wake.
 #[tokio::test]
-async fn schema_ninety_eight_keeps_its_rests() {
+async fn schema_ninety_nine_keeps_its_rests() {
     let root = TempDir::new().unwrap();
     let store = initialized_store(&database_path(&root)).await;
     let stopped = stopped_deferred(&store).await;
     sqlx::query(
-        "UPDATE store_metadata SET schema_version = 98, min_reader_version = 98, \
-         min_writer_version = 98",
+        "UPDATE store_metadata SET schema_version = 99, min_reader_version = 99, \
+         min_writer_version = 99",
     )
     .execute(&store.pool)
     .await

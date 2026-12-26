@@ -103,6 +103,7 @@ fn runtime_state(attention: AgentRuntimeAttention) -> AgentRuntimeStateDescripto
         lifecycle: AgentRuntimeLifecycle::Running,
         activity: AgentRuntimeActivity::Waiting,
         attention,
+        attention_since_unix_ms: None,
         attention_id: None,
         source: AgentRuntimeStateSource::ProviderEvent,
         progress: None,
@@ -444,6 +445,24 @@ fn agent_runtime_state_projection_carries_the_question_in_camel_case() {
             "otherAnswer": true,
         }], "dialogName": "answer: Which checks should run? (Lint · Tests)" })
     );
+}
+
+#[test]
+fn agent_runtime_state_projection_says_when_the_attention_began() {
+    let projected = |attention_since_unix_ms| {
+        serde_json::to_value(project_agent_runtime_state(AgentRuntimeStateDescriptor {
+            attention_id: Some("attention-9".into()),
+            attention_since_unix_ms,
+            ..runtime_state(AgentRuntimeAttention::ApprovalRequired)
+        }))
+        .unwrap()
+    };
+    assert_eq!(
+        projected(Some(1_700_000_000_000))["attentionSinceUnixMs"],
+        1_700_000_000_000_u64
+    );
+    // An older Host doesn't say.
+    assert!(projected(None).get("attentionSinceUnixMs").is_none());
 }
 
 #[test]

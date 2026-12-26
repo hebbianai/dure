@@ -1,8 +1,10 @@
 //! The change each Agent keeps until it rests (#3902), one row per Agent
 //! (`dure_app::AgentRuntimeAtRestChangeV1`). The commit that applies or
 //! replaces a change removes its row in the same transaction, and so does
-//! the commit that records a stop. A removal that finishes deletes it
-//! explicitly: the Agent's own row stays, so nothing cascades.
+//! the commit that records a stop. A commit that applied all of a change
+//! but its move into Chat leaves the row with the move alone. A removal
+//! that finishes deletes it explicitly: the Agent's own row stays, so
+//! nothing cascades.
 
 use dure_app::{
     AgentIdV1, AgentRuntimeAtRestChangeV1, AgentRuntimeAtRestChoiceV1, AgentRuntimeAtRestEndV1,
@@ -18,7 +20,7 @@ use sqlx::{Row, SqliteConnection};
 use crate::SqliteDomainStore;
 use crate::agent_runtime_close::effective_close_for_agent_on;
 use crate::agent_runtime_removal::PRESENT_AGENT;
-use crate::agent_runtime_transition::request_replay;
+use crate::agent_runtime_transition::{profile_name, request_replay};
 use crate::error::{corrupt_identifier, corrupt_row, identity_conflict, map_sqlx, storage};
 
 pub(crate) const CREATE_AT_REST_CHANGES: &str = r#"
@@ -40,13 +42,19 @@ CREATE TABLE IF NOT EXISTS agent_runtime_at_rest_changes (
 )
 "#;
 
+/// The move into Chat a change may hold (#3902): the interaction profile its
+/// Agent takes, by its name. `NULL` is no change of it.
+pub(crate) const ADD_AT_REST_INTERACTION_PROFILE: &str =
+    "ALTER TABLE agent_runtime_at_rest_changes ADD COLUMN interaction_profile TEXT";
+
 /// One row as [`change_from_row`] reads it, followed by `$tail`.
 macro_rules! select_changes {
     ($tail:literal) => {
         concat!(
             "SELECT agent_id, change_id, asked_revision, changes_account, account_id, \
-             changes_model, model, changes_effort, effort, shares_conversations, asked_at_ms, \
-             deadline_ms, cause, tries FROM agent_runtime_at_rest_changes ",
+             changes_model, model, changes_effort, effort, interaction_profile, \
+             shares_conversations, asked_at_ms, deadline_ms, cause, tries \
+             FROM agent_runtime_at_rest_changes ",
             $tail
         )
     };
@@ -88,6 +96,14 @@ fn change_from_row(row: &SqliteRow) -> Result<AgentRuntimeAtRestChangeV1, Domain
             effort: pick(row, "changes_effort", "effort", |effort| {
                 AgentSpawnEffortSelectionV1::parse(&effort).map_err(unreadable)
             })?,
+            interaction_profile: row
+                .try_get::<Option<String>, _>("interaction_profile")
+                .map_err(corrupt)?
+                .map(|name| {
+                    serde_json::from_value(serde_json::Value::String(name))
+                        .map_err(|error| unreadable(error.to_string()))
+                })
+                .transpose()?,
         },
         shares_conversations: row.try_get("shares_conversations").map_err(corrupt)?,
         asked_at_ms: row.try_get("asked_at_ms").map_err(corrupt)?,
@@ -150,7 +166,13 @@ async fn remove_on(
 
 /// `committed` just committed, in the caller's transaction: the change it
 /// applied or replaced is over. A commit that names none leaves the row,
-/// which the backend's own changes carry.
+/// which the backend's own changes carry. So does the commit of a change
+/// that applied itself without the move into Chat its row holds: prompts its
+/// Agent scheduled for later hold that move, and only the move. What the
+/// Agent runs on since that commit goes from the row: once the change has
+/// applied its account, a change the backend makes later, such as a recovery
+/// from that account's limit, is not undone at every rest. A successor under
+/// the same mark takes from the row only what the Agent then runs on.
 pub(crate) async fn settle_committed_on(
     connection: &mut SqliteConnection,
     committed: &AgentRuntimeTransitionRecordV1,
@@ -161,16 +183,51 @@ pub(crate) async fn settle_committed_on(
     let Some(change_id) = &end.change_id else {
         return Ok(());
     };
-    sqlx::query(
+    let agent_id = committed.intent.source.agent_id.as_str();
+    let removed = sqlx::query(
         "DELETE FROM agent_runtime_at_rest_changes \
-        WHERE agent_id = ?1 AND change_id = ?2 AND (?3 OR cause IS NULL)",
+        WHERE agent_id = ?1 AND change_id = ?2 AND (?3 OR (cause IS NULL \
+        AND (interaction_profile IS NULL OR interaction_profile = ?4)))",
     )
-    .bind(committed.intent.source.agent_id.as_str())
+    .bind(agent_id)
     .bind(change_id)
     .bind(end.removes_an_ended_change())
+    .bind(profile_name(committed.intent.target_interaction_profile))
     .execute(&mut *connection)
     .await
     .map_err(|error| map_sqlx("commit_agent_runtime_transition", error))?;
+    if removed.rows_affected() == 0 && !end.removes_an_ended_change() {
+        // An ended change keeps what it chose, to be read with its cause.
+        let runs_with = committed.intent.effective_launch_selection();
+        sqlx::query(
+            "UPDATE agent_runtime_at_rest_changes SET \
+            changes_account = CASE WHEN account_id IS ?3 THEN 0 ELSE changes_account END, \
+            account_id = CASE WHEN account_id IS ?3 THEN NULL ELSE account_id END, \
+            changes_model = CASE WHEN model IS ?4 THEN 0 ELSE changes_model END, \
+            model = CASE WHEN model IS ?4 THEN NULL ELSE model END, \
+            changes_effort = CASE WHEN effort IS ?5 THEN 0 ELSE changes_effort END, \
+            effort = CASE WHEN effort IS ?5 THEN NULL ELSE effort END \
+            WHERE agent_id = ?1 AND change_id = ?2 AND cause IS NULL",
+        )
+        .bind(agent_id)
+        .bind(change_id)
+        .bind(committed.intent.target_execution_profile.reference_id())
+        .bind(
+            runs_with
+                .model
+                .as_ref()
+                .map(AgentSpawnModelSelectionV1::as_str),
+        )
+        .bind(
+            runs_with
+                .effort
+                .as_ref()
+                .map(AgentSpawnEffortSelectionV1::as_str),
+        )
+        .execute(&mut *connection)
+        .await
+        .map_err(|error| map_sqlx("commit_agent_runtime_transition", error))?;
+    }
     Ok(())
 }
 
@@ -289,8 +346,8 @@ impl SqliteDomainStore {
             // joined to this change.
             "INSERT OR REPLACE INTO agent_runtime_at_rest_changes (agent_id, change_id, \
             asked_revision, changes_account, account_id, changes_model, model, changes_effort, \
-            effort, shares_conversations, asked_at_ms, deadline_ms, cause, tries) \
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+            effort, interaction_profile, shares_conversations, asked_at_ms, deadline_ms, cause, \
+            tries) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
         )
         .bind(change.agent_id.as_str())
         .bind(&change.change_id)
@@ -313,6 +370,7 @@ impl SqliteDomainStore {
                 .and_then(|pick| pick.id.as_ref())
                 .map(AgentSpawnEffortSelectionV1::as_str),
         )
+        .bind(choice.interaction_profile.map(profile_name))
         .bind(change.shares_conversations)
         .bind(change.asked_at_ms)
         .bind(change.deadline_ms)

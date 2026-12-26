@@ -52,4 +52,49 @@ describe("AgentConversationMenu", () => {
 			}),
 		);
 	});
+
+	it("cuts a long title after two lines, and shows all of it while the keyboard is on it", async () => {
+		const long = "Write the release notes for the spring update, one line for each change";
+		const rendered = render(
+			<AgentConversationMenu
+				activeConversationId={null}
+				conversations={[
+					{ id: "long", title: long, mtime: 1 },
+					{ id: "next", title: "Next", mtime: 0 },
+				]}
+				disabled={false}
+				disabledTitle="disabled"
+				onError={vi.fn()}
+				onLoad={vi.fn()}
+				onSwitch={vi.fn()}
+				triggerTitle="History"
+			/>,
+		);
+		fireEvent.pointerDown(rendered.getByRole("button", { name: "History" }), {
+			button: 0,
+			ctrlKey: false,
+		});
+		const entry = await rendered.findByRole("menuitem", { name: new RegExp(long) });
+		const title = rendered.getByText(long);
+		expect(title.className).toContain("line-clamp-2");
+		// A menu entry keeps its text on one line unless told otherwise.
+		expect(title.className).toContain("whitespace-normal");
+		expect(entry.title).toBe(long);
+
+		// The mouse passing over it moves nothing.
+		fireEvent.pointerMove(entry, { pointerType: "mouse" });
+		expect(document.activeElement).toBe(entry);
+		expect(title.className).toContain("line-clamp-2");
+
+		const next = rendered.getByRole("menuitem", { name: /Next/ });
+		fireEvent.keyDown(entry, { key: "ArrowDown" });
+		await waitFor(() => expect(document.activeElement).toBe(next));
+		fireEvent.keyUp(next, { key: "ArrowDown" });
+		fireEvent.keyDown(next, { key: "ArrowUp" });
+		await waitFor(() => expect(document.activeElement).toBe(entry));
+		expect(title.className).not.toContain("line-clamp");
+		fireEvent.keyUp(entry, { key: "ArrowUp" });
+		fireEvent.keyDown(entry, { key: "ArrowDown" });
+		await waitFor(() => expect(title.className).toContain("line-clamp-2"));
+	});
 });

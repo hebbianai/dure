@@ -17,6 +17,8 @@ import {
 import { DropdownMenuItem, DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
 import { setWorkRowPinned, type WorkRow, useRowName, workRowKeyOf } from "@/components/work/useWorkConversations";
 import { WorkSectionDialog, WorkSectionMenu } from "@/components/work/WorkSectionMenu";
+import { useWorkConversationHistory } from "@/components/work/useWorkConversationHistory";
+import { WorkTitleAgentItems } from "@/components/work/WorkTitleAgentItems";
 import { useAgentNotificationsMute } from "@/lib/agents/agentNotificationMute";
 import { openAgentRemovalDialog } from "@/lib/agents/agentRemovalDialog";
 import { agentSourcePaneOwnerId } from "@/lib/agents/nextUpNavigation";
@@ -34,6 +36,7 @@ import { type WorkRowMenuAction, type WorkRowMenuEntry, workRowMenuEntries } fro
 import { noChoices, rowChoices, type WorkListChange, type WorkListChoices } from "@/lib/work/workSections";
 import { agentSessionWindowTarget } from "@/lib/workspace/window/agentSessionWindowTarget";
 import { openAgentSessionWindow } from "@/lib/workspace/window/windows";
+import type { Agent } from "@/types";
 
 const ICONS: Readonly<Record<WorkRowMenuAction, LucideIcon>> = {
 	resume: Play,
@@ -54,55 +57,52 @@ const ICONS: Readonly<Record<WorkRowMenuAction, LucideIcon>> = {
 	delete: Trash2,
 };
 
-/** The title is a button only when the app owns the agent's actions. */
-export function WorkConversationTitle({
-	row,
-	name,
-	onOpenAbout,
-	onOpenPane,
-	onOpenTerminal,
-	onOpenShell,
-}: {
-	row: WorkRow;
-	name: string;
+interface WorkTitleActions {
 	onOpenAbout?: () => void;
 	onOpenPane?: () => void;
 	onOpenTerminal?: () => void;
 	onOpenShell?: () => void;
-}) {
+}
+
+/** The title is a button only when the app owns the agent's actions. */
+export function WorkConversationTitle({ row, name, ...actions }: { row: WorkRow; name: string } & WorkTitleActions) {
 	return (
 		<h1 className="m-0 min-w-0 truncate text-xs font-medium text-foreground">
 			{row.agent ? (
-				<WorkRowMenu
-					row={row}
-					title={name}
-					onOpenAbout={onOpenAbout}
-					onOpenPane={onOpenPane}
-					onOpenTerminal={onOpenTerminal}
-					onOpenShell={onOpenShell}
-				>
-					<button
-						type="button"
-						className="flex h-7 max-w-full items-center gap-1.5 rounded-full px-2 hover:bg-glass-tint-hover focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring data-[state=open]:bg-glass-tint-selected"
-					>
-						<ProviderGlyph provider={row.agent.app.provider} className="size-3.5" />
-						<span className="truncate">{name}</span>
-						<ChevronDown aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
-					</button>
-				</WorkRowMenu>
+				<AgentTitle key={row.agent.app.id} row={row} agent={row.agent.app} name={name} {...actions} />
 			) : <span className="pl-2">{name}</span>}
 		</h1>
 	);
 }
 
+function AgentTitle({ row, agent, name, ...actions }: { row: WorkRow; agent: Agent; name: string } & WorkTitleActions) {
+	// Here, not in the menu: a chosen conversation opens after the menu closed.
+	const history = useWorkConversationHistory(agent, row.key);
+	return (
+		<WorkRowMenu
+			row={row}
+			title={name}
+			agentItems={<WorkTitleAgentItems agent={agent} history={history} />}
+			{...actions}
+		>
+			<button
+				type="button"
+				className="flex h-7 max-w-full items-center gap-1.5 rounded-full px-2 hover:bg-glass-tint-hover focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring data-[state=open]:bg-glass-tint-selected"
+			>
+				<ProviderGlyph provider={agent.provider} className="size-3.5" />
+				<span className="truncate">{name}</span>
+				<ChevronDown aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+			</button>
+		</WorkRowMenu>
+	);
+}
+
 type WorkRowMenuPlace =
-	| {
+	| ({
 			title: string;
-			onOpenAbout?: () => void;
-			onOpenPane?: () => void;
-			onOpenTerminal?: () => void;
-			onOpenShell?: () => void;
-	  }
+			/** What the agent's pane has in its toolbar. */
+			agentItems: ReactNode;
+	  } & WorkTitleActions)
 	| {
 			choices: WorkListChoices;
 			names: readonly string[];
@@ -251,6 +251,7 @@ function WorkRowMenuBody({
 							<SquareChevronRight /> {t("work.side.terminal.open")}
 						</DropdownMenuItem>
 					)}
+					{place.agentItems}
 				</>
 			) : (
 				<>

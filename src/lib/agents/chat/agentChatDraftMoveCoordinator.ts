@@ -4,7 +4,10 @@ import type {
 	MovePanelsToDesktopReceipt,
 } from "@/lib/workspace/desktop/desktopPaneMove";
 import { isMountedPaneOwned } from "@/lib/workspace/pane/paneOwnership";
-import { requestAgentSessionDraftMove } from "@/lib/workspace/window/agentSessionWindowCommand";
+import {
+	AgentSessionWindowClosedError,
+	requestAgentSessionDraftMove,
+} from "@/lib/workspace/window/agentSessionWindowCommand";
 import {
 	resolveMountedPaneWindow,
 	revalidateMountedPaneWindow,
@@ -28,6 +31,7 @@ import type {
 	AgentChatDraftPacket,
 	AgentChatDraftTransfer,
 } from "./agentChatDraftMove";
+import { endAgentChatDraftMoveWithoutDestination } from "./agentChatDraftMoveRecovery";
 import {
 	draftTransferDigest,
 	parseAgentChatDraftMoveRequest,
@@ -35,7 +39,10 @@ import {
 
 /** Called inside the existing pane move queue. The destination stores an inert
  * copy before the synchronous layout commit; source bytes survive until its
- * exact committed receipt. There is no automatic mutation retry. */
+ * exact committed receipt. There is no automatic mutation retry. A move whose
+ * destination window closes under it ends here
+ * (`endAgentChatDraftMoveWithoutDestination`); it is left to be checked only
+ * when the saved layouts cannot be read. */
 export async function withAgentChatDraftMoves(
 	items: readonly DesktopPaneMoveItem[],
 	targetDesktopId: string,
@@ -224,10 +231,18 @@ export async function withAgentChatDraftMoves(
 						transfer,
 						receipt: aborted,
 					});
-				} catch {
-					/* An uncertain peer retains both its transfer ID and the source bytes. */
+				} catch (unanswered) {
+					// An uncertain peer retains both its transfer ID and the source
+					// bytes. A window that has closed retains nothing.
+					if (unanswered instanceof AgentSessionWindowClosedError)
+						await endAgentChatDraftMoveWithoutDestination(transfer);
 				}
 			}
+		} else if (error instanceof AgentSessionWindowClosedError) {
+			// The window closed once the layout step had begun: each move ends
+			// by where the saved layouts hold its pane.
+			for (const transfer of prepared)
+				await endAgentChatDraftMoveWithoutDestination(transfer);
 		}
 		throw error;
 	}

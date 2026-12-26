@@ -96,3 +96,25 @@ fn every_reported_request_is_its_own_approval() {
     );
     assert_ne!(again.attention_id, second.attention_id);
 }
+
+#[test]
+fn each_request_says_when_it_began_and_keeps_that_until_it_ends() {
+    let (mut replay, _) = provider_ready_for_agent_prompt();
+    let before = unix_ms_now();
+    let noticed = applied(replay.apply_agent_state_report(blocked()).unwrap());
+    let began = noticed.attention_since_unix_ms.expect("a request is dated");
+    assert!((before..=unix_ms_now()).contains(&began));
+
+    // What the provider adds to the same request later doesn't restart it.
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    let completed = applied(replay.apply_agent_state_report(asks("ls")).unwrap());
+    assert_eq!(completed.attention_id, noticed.attention_id);
+    assert_eq!(completed.attention_since_unix_ms, Some(began));
+
+    let next = applied(replay.apply_agent_state_report(asks("pwd")).unwrap());
+    assert_ne!(next.attention_id, noticed.attention_id);
+    assert!(next.attention_since_unix_ms.unwrap() > began);
+
+    let resumed = applied(replay.apply_agent_state_report(working()).unwrap());
+    assert_eq!(resumed.attention_since_unix_ms, None);
+}

@@ -15,11 +15,15 @@ import type { AgentManagerChoiceV1 } from "@/lib/agents/relations/agentManagerCh
 export interface AgentManagerLinkV1 {
 	readonly runParent?: AgentRunParentV1;
 	readonly managerChoice?: AgentManagerChoiceV1 | null;
+	/** Whether the parent is told nothing of the Agent (#4149); left out when
+	 * the backend doesn't say. */
+	readonly leadNotTold?: boolean;
 }
 
 /** What recording a link reads and writes of an Agent. */
 export interface ManagerLinkedAgent extends RunParentedAgent {
 	readonly managerChoice?: AgentManagerChoiceV1;
+	readonly leadNotTold?: true;
 }
 
 export function sameAgentManagerChoice(
@@ -47,15 +51,22 @@ export function withReportedAgentManagerLinks<A extends ManagerLinkedAgent>(
 			link.managerChoice === undefined
 				? agent.managerChoice
 				: (link.managerChoice ?? undefined);
+		const leadNotTold = link.leadNotTold ?? agent.leadNotTold === true;
 		if (
 			!runParent &&
+			leadNotTold === (agent.leadNotTold === true) &&
 			sameAgentManagerChoice(agent.managerChoice, managerChoice)
 		) {
 			return agent;
 		}
 		changed = true;
+		const { leadNotTold: _replaced, ...rest } = agent;
 		return withManagerChoice(
-			{ ...agent, ...(runParent ? { runParent } : {}) },
+			{
+				...rest,
+				...(runParent ? { runParent } : {}),
+				...(leadNotTold ? { leadNotTold } : {}),
+			} as A,
 			managerChoice,
 		);
 	});
@@ -99,6 +110,12 @@ export function serverAgentManagerLink(
 	const shown = factsWhere(agent, isHere);
 	const recorded = here ?? shown;
 	const said = factsWhere(server, (managerId) => !isHere(managerId));
+	// The server says whether the Run reports at all, and this computer whether
+	// a report reaches its agent here: never once it keeps that Run no more.
+	const missed = shown.runParent && here && (here.leadNotTold || !here.runParent);
+	// Until this computer answered, the server's word alone clears nothing.
+	const unsure = shown.runParent && !here && !server?.leadNotTold;
+	const leadNotTold = missed ? true : unsure ? undefined : server?.leadNotTold;
 	return {
 		...said,
 		...recorded,
@@ -108,6 +125,7 @@ export function serverAgentManagerLink(
 			recorded.managerChoice ||
 			said.managerChoice ||
 			(shown.managerChoice ? recorded : said).managerChoice,
+		...(leadNotTold === undefined ? {} : { leadNotTold }),
 	};
 }
 

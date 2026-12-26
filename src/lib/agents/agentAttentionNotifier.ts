@@ -10,7 +10,6 @@ import {
   type AttentionEpisodeKind,
   useAgentAttention,
 } from "@/lib/agents/agentAttentionStore";
-import { isDispatchedAgent } from "@/lib/agents/agentDispatchOrigin";
 import { agentRecoveryBackendProfileId, refreshAgentRecovery } from "@/lib/agents/agentRecoveryWaitRuntime";
 import { createDureAgentRuntimeClient } from "@/lib/ipc/dureAgentRuntime";
 import { waitingRestart } from "@/lib/agents/chat/agentChatRuntimeRecovery";
@@ -33,12 +32,10 @@ import { selectNotificationPaneTarget } from "@/lib/settings/notificationPaneTar
 import { notifyPrefs, systemNotify } from "@/lib/settings/notify";
 import type { ChatMessagePlace } from "@/lib/team/chatAlerts";
 import { windowChatViews } from "@/lib/team/chatViews";
-import { directConversations } from "@/lib/team/direct/appDirectConversations";
 import {
   agentPaneLocations,
   isAgentPaneSeen,
 } from "@/lib/workspace/layout/agentPaneLocations";
-import { agentWorkPlace, workOpensAgent } from "@/lib/work/agentInWork";
 import { findAgentPanel } from "@/lib/workspace/dock/dockPanelParameters";
 import { getDockview, mountedDockviewEntries } from "@/lib/workspace/dock/dockRegistry";
 import { isAlertingWindow } from "@/lib/workspace/window/alertingWindow";
@@ -56,7 +53,7 @@ type PhonePushKind = Parameters<typeof pushAgentNotification>[0]["kind"];
 
 /**
  * How one kind of agent event reaches the person: which switch enables it,
- * whether a visible pane, a dispatched worker or a manager silences it, and
+ * whether a visible pane silences it, and
  * which phone push it rides. Every kind, including a new one, is decided here.
  */
 interface AgentNotificationPolicy {
@@ -64,33 +61,29 @@ interface AgentNotificationPolicy {
   readonly pref: "approvalRequired" | "agentExited" | "agentMessage";
   /** Whether "Suppress while focused" applies to this kind. */
   readonly suppressWhenVisible: boolean;
-  /** Whether a dispatched worker's event is a separate cue for the person. */
-  readonly dispatchedWorkers: boolean;
   /** The phone push kind the event rides, or none. */
   readonly phone: PhonePushKind | null;
-  /** A click opens the person's conversation with the agent in Work, with
-   *  the request and the card that answers it, while Work answers it
-   *  (#3113); otherwise the pane. */
+  /** A click opens the agent in Work where its request is answered: the card
+   *  (#3113) or its own terminal (#4173); otherwise the pane. */
   readonly answeredInWork: boolean;
 }
 
 const NOTIFICATION_POLICY: Readonly<Record<AgentNotificationKind, AgentNotificationPolicy>> = {
-  approval: { pref: "approvalRequired", suppressWhenVisible: true, dispatchedWorkers: true, phone: "approval", answeredInWork: true },
-  failure: { pref: "approvalRequired", suppressWhenVisible: true, dispatchedWorkers: true, phone: "failure", answeredInWork: false },
+  approval: { pref: "approvalRequired", suppressWhenVisible: true, phone: "approval", answeredInWork: true },
+  failure: { pref: "approvalRequired", suppressWhenVisible: true, phone: "failure", answeredInWork: false },
   // A question or trust prompt open in the terminal waits for the person, as
-  // an approval does, under the same switch. A dispatched worker's question
-  // is not a separate cue for the user: its unread dot remains.
-  input: { pref: "approvalRequired", suppressWhenVisible: true, dispatchedWorkers: false, phone: "input", answeredInWork: true },
-  // A signed-out agent cannot go on by itself, a dispatched worker or a
-  // managed one included: only a person can sign it in. Phones hear it on
+  // an approval does, under the same switch. A worker's reaches here only
+  // once its lead had its time to answer (`leadAnswersUntil`).
+  input: { pref: "approvalRequired", suppressWhenVisible: true, phone: "input", answeredInWork: true },
+  // A signed-out agent cannot go on by itself, a managed one included:
+  // only a person can sign it in. Phones hear it on
   // the input push, whose body is generic, under the same "all" preference
   // that hears a question.
-  signIn: { pref: "approvalRequired", suppressWhenVisible: true, dispatchedWorkers: true, phone: "input", answeredInWork: false },
-  exited: { pref: "agentExited", suppressWhenVisible: true, dispatchedWorkers: true, phone: null, answeredInWork: false },
+  signIn: { pref: "approvalRequired", suppressWhenVisible: true, phone: "input", answeredInWork: false },
+  exited: { pref: "agentExited", suppressWhenVisible: true, phone: null, answeredInWork: false },
   // `dure notify`: a visible pane shows nothing of it, so does not hide it; its
-  // kept conversation in view does (`kept`). A dispatched worker sent it on
-  // purpose. A backend raises the phones' part itself (`phone_hub/notices.rs`).
-  message: { pref: "agentMessage", suppressWhenVisible: false, dispatchedWorkers: true, phone: null, answeredInWork: false },
+  // kept conversation in view does (`kept`). A backend raises the phones' part itself (`phone_hub/notices.rs`).
+  message: { pref: "agentMessage", suppressWhenVisible: false, phone: null, answeredInWork: false },
 };
 
 /** The agent a notification names, as a receipt reports it. */
@@ -103,7 +96,6 @@ export interface AgentNotificationSender {
 /** Why a surface was not asked to show the notification at all. */
 type NotificationSkip =
   | "no_agent"
-  | "dispatched_worker"
   | "muted"
   | "rate_limited";
 
@@ -297,9 +289,6 @@ export async function notifyAgentEvent(
     agentId === null ? null : useStore.getState().agents.find((a) => a.id === agentId);
   if (agent === undefined) return skippedAgentNotification(null, "no_agent");
   const { sender, title } = agentNotificationSender(agent, options?.server);
-  if (agent && !policy.dispatchedWorkers && isDispatchedAgent(agent)) {
-    return skippedAgentNotification(sender, "dispatched_worker");
-  }
   const np = notifyPrefs();
   // The person muted this agent: no desktop alert and no phone push. Its
   // attention episode, unread dot and Needs you entry are not touched.
@@ -338,23 +327,12 @@ export async function notifyAgentEvent(
     eventId: options?.eventId,
     target: agentAlertTarget({
       pane: agent ? agentPaneTarget(st, agent.id) : undefined,
-      work: options?.workTitle ? "list" : options?.kept ?? (agent && policy.answeredInWork ? requestPlace(st, agent) : undefined),
+      work: options?.workTitle ? "list" : options?.kept,
+      asking: policy.answeredInWork ? agent?.id : undefined,
       windowLabel: getCurrentWebviewWindow().label,
     }),
   });
   return { agent: sender, desktop: desktopReceipt(receipt), phone };
-}
-
-/** The person's conversation with the agent, which shows its request with
- *  the card that answers it, while Work answers that request (#3113). An
- *  agent the list read no conversation with opens its pane. */
-function requestPlace(st: ReturnType<typeof useStore.getState>, agent: StoreAgent) {
-  if (!workOpensAgent(agent, st.sessionAgentRuntimeState[agent.sessionId])) return undefined;
-  const list = directConversations();
-  return agentWorkPlace(agent, {
-    rows: list.getState().rows,
-    organizationOf: (profile) => list.workspaceOf(profile)?.organization,
-  });
 }
 
 /** The pane a click on the agent's notification opens. */

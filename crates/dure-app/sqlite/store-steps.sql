@@ -2461,3 +2461,6 @@ CREATE TABLE IF NOT EXISTS agents_kept_awake (
 );
 
 -- step 98 -> 99 (oldest reader 53, oldest writer 53)
+ALTER TABLE agent_runtime_at_rest_changes ADD COLUMN interaction_profile TEXT;
+
+-- step 99 -> 100 (oldest reader 53, oldest writer 53)

@@ -1,6 +1,8 @@
 //! A model, effort or account change asked of a busy terminal Agent is kept
 //! and applied when the Agent rests (#3902), instead of being refused. These
-//! run the request, the wait and the apply against a real Host.
+//! run the request, the wait and the apply against a real Host. Its move into
+//! Chat, kept the same way, is in `native_at_rest_chat_tests`: those need
+//! the Chat runtime's programs too.
 
 use super::native_account_recovery_tests::{
     Adopted, NativeRecovery, claude_at_a_limit, iso_now, native_recovery_adopted,
@@ -13,15 +15,15 @@ use dure_app::{
 };
 use hmux_client::{AgentRuntimeActivity, AgentRuntimeAttention, AgentTurnFailure};
 
-const SLEEPS: &str = "#!/bin/sh\nexec sleep 300\n";
-const MODEL: &str = "gpt-6-astra";
+pub(super) const SLEEPS: &str = "#!/bin/sh\nexec sleep 300\n";
+pub(super) const MODEL: &str = "gpt-6-astra";
 const CLAUDE_MODEL: &str = "claude-sonnet-5-5";
 
-struct Terminal {
-    hmux: RealHmux,
-    state: ServiceState,
-    agent_id: AgentIdV1,
-    source: WorkflowSessionGenerationV1,
+pub(super) struct Terminal {
+    pub(super) hmux: RealHmux,
+    pub(super) state: ServiceState,
+    pub(super) agent_id: AgentIdV1,
+    pub(super) source: WorkflowSessionGenerationV1,
 }
 
 /// A terminal Agent in the middle of a turn.
@@ -42,7 +44,7 @@ async fn working_terminal(key: &str, provider: &str) -> Terminal {
     }
 }
 
-fn works(hmux: &RealHmux, source: &WorkflowSessionGenerationV1) {
+pub(super) fn works(hmux: &RealHmux, source: &WorkflowSessionGenerationV1) {
     state_reporter::report(
         hmux,
         source,
@@ -52,7 +54,7 @@ fn works(hmux: &RealHmux, source: &WorkflowSessionGenerationV1) {
     );
 }
 
-fn rests(hmux: &RealHmux, source: &WorkflowSessionGenerationV1) {
+pub(super) fn rests(hmux: &RealHmux, source: &WorkflowSessionGenerationV1) {
     state_reporter::report(
         hmux,
         source,
@@ -62,7 +64,7 @@ fn rests(hmux: &RealHmux, source: &WorkflowSessionGenerationV1) {
     );
 }
 
-fn model(name: &str) -> AgentRuntimeLaunchSelectionV1 {
+pub(super) fn model(name: &str) -> AgentRuntimeLaunchSelectionV1 {
     AgentRuntimeLaunchSelectionV1 {
         model: Some(dure_app::AgentSpawnModelSelectionV1::parse(name).unwrap()),
         effort: None,
@@ -79,7 +81,7 @@ fn effort(name: &str) -> AgentRuntimeLaunchSelectionV1 {
 }
 
 /// A person's change of what `agent_id`, at selection revision 1, runs on.
-fn change(
+pub(super) fn change(
     agent_id: &AgentIdV1,
     launch: Option<AgentRuntimeLaunchSelectionV1>,
 ) -> agent_runtime_transition_apply::AgentRuntimeTransitionApplyBodyV1 {
@@ -112,7 +114,7 @@ async fn transition(
 }
 
 /// The request as a client sends it: the same body, and `atRest`.
-async fn ask(
+pub(super) async fn ask(
     state: &ServiceState,
     attempt: &str,
     body: &agent_runtime_transition_apply::AgentRuntimeTransitionApplyBodyV1,
@@ -133,12 +135,15 @@ async fn plain(
 }
 
 /// What the loop does once a Host reading shows the Agent at rest.
-async fn look(state: &ServiceState, agent_id: &AgentIdV1) -> Tried {
+pub(super) async fn look(state: &ServiceState, agent_id: &AgentIdV1) -> Tried {
     let _agent_guard = state.agent_operations.acquire(agent_id).await;
     try_at_rest_locked(state, agent_id, Look::AtRest).await
 }
 
-async fn held(state: &ServiceState, agent_id: &AgentIdV1) -> Option<AgentRuntimeAtRestChangeV1> {
+pub(super) async fn held(
+    state: &ServiceState,
+    agent_id: &AgentIdV1,
+) -> Option<AgentRuntimeAtRestChangeV1> {
     state
         .store
         .agent_runtime_at_rest_row(agent_id)
@@ -147,7 +152,7 @@ async fn held(state: &ServiceState, agent_id: &AgentIdV1) -> Option<AgentRuntime
         .and_then(AgentRuntimeAtRestRowV1::into_change)
 }
 
-async fn projection(state: &ServiceState, agent_id: &AgentIdV1) -> Value {
+pub(super) async fn projection(state: &ServiceState, agent_id: &AgentIdV1) -> Value {
     serde_json::to_value(
         agent_runtime_transition_apply::inspect_projection(
             state,
@@ -162,7 +167,10 @@ async fn projection(state: &ServiceState, agent_id: &AgentIdV1) -> Value {
     .unwrap()
 }
 
-async fn selection(state: &ServiceState, agent_id: &AgentIdV1) -> AgentRuntimeSelectionV1 {
+pub(super) async fn selection(
+    state: &ServiceState,
+    agent_id: &AgentIdV1,
+) -> AgentRuntimeSelectionV1 {
     state
         .store
         .agent_runtime_selection(agent_id)
@@ -171,7 +179,7 @@ async fn selection(state: &ServiceState, agent_id: &AgentIdV1) -> AgentRuntimeSe
         .unwrap()
 }
 
-async fn stop(state: &ServiceState, agent_id: &AgentIdV1, attempt: &str) {
+pub(super) async fn stop(state: &ServiceState, agent_id: &AgentIdV1, attempt: &str) {
     agent_runtime_close_apply::apply(
         state,
         attempt,

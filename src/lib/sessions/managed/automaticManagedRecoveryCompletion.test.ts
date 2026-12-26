@@ -42,6 +42,7 @@ import { installAgentTracker } from "@/lib/agents/agentTracker";
 import { hmuxSessionMetadataKey } from "@/lib/hmux/identity/hmuxSessionMetadata";
 import { resetFrameBudgetSchedulerForTest } from "@/lib/scheduling/frameBudgetScheduler";
 import { installAutomaticManagedRebootRecoveryService } from "@/lib/sessions/managed/automaticManagedRebootRecoveryService";
+import { publishManagedAgentRehostProjection } from "@/lib/sessions/managed/managedAgentRehostPublication";
 import type { ManagedAgentRehostInspection } from "@/lib/sessions/managed/managedAgentRehostInspection";
 import { MANAGED_AGENT_REHOSTED_EVENT } from "@/lib/sessions/managed/managedAgentRehostSyncContract";
 import {
@@ -91,7 +92,7 @@ const inspection: ManagedAgentRehostInspection = {
 	sourceBinding: first.sourceBinding,
 	sourceConversationId: first.sourceConversationId,
 	sourceLifecycle: "unavailable",
-	sourcePaneState: "present",
+	sourcePaneState: "absent",
 	conversationId: first.conversationId,
 	cwd: first.cwd,
 	desktopId: first.desktopId,
@@ -203,8 +204,15 @@ async function start(branch: "execute" | "reconcile") {
 	expect(mocks.execute).toHaveBeenCalledTimes(branch === "execute" ? 1 : 0);
 }
 
-async function begin(branch: "execute" | "reconcile") {
-	await start(branch);
+/** Holds a commit for an Agent with a pane, such as a person's own Resume, at
+ * its wait for that pane. */
+async function beginWithPane() {
+	void commitManagedAgentRehostReceipt(first, { activate: false }).then(
+		(committed) => {
+			if (committed) publishManagedAgentRehostProjection(committed.payload);
+		},
+	);
+	await flush();
 	backend.pending[0].reply();
 	await flush();
 	expect(presentations).toHaveLength(1);
@@ -245,49 +253,18 @@ it.each(["fresh", "exact_resume"] as const)(
 describe.each(["execute", "reconcile"] as const)(
 	"automatic %s completion",
 	(branch) => {
-		it("finishes normally with the shared projector's initial activity", async () => {
-			await begin(branch);
-			presentations[0]();
+		it("finishes without looking for a pane, with the shared projector's initial activity", async () => {
+			await start(branch);
+			backend.pending[0].reply();
 			await flush();
 			expect(useStore.getState().agentActivity["agent-1"]).toBe("connecting");
 			expect(mocks.emit).toHaveBeenCalledWith(
 				MANAGED_AGENT_REHOSTED_EVENT,
 				expect.objectContaining({ operationId: first.operationId }),
 			);
+			expect(mocks.resolvePane).not.toHaveBeenCalled();
 			expect(backend.pending).toHaveLength(1);
 			expect(mocks.execute).toHaveBeenCalledTimes(branch === "execute" ? 1 : 0);
-		});
-
-		it.each(["working", "waiting", "exited"] as const)(
-			"preserves the newer %s semantic observation",
-			async (activity) => {
-				await begin(branch);
-				observe(activity);
-				expect(useStore.getState().agentActivity["agent-1"]).toBe(activity);
-				presentations[0]();
-				await flush();
-				expect(mocks.emit).toHaveBeenCalledWith(
-					MANAGED_AGENT_REHOSTED_EVENT,
-					expect.objectContaining({ operationId: first.operationId }),
-				);
-				expect(useStore.getState().agentActivity["agent-1"]).toBe(activity);
-			},
-		);
-
-		it("retains census metadata received during pane presentation", async () => {
-			await begin(branch);
-			useStore
-				.getState()
-				.setHmuxSessionMetadata({ ...replacement, outputSeq: "42" });
-			const key = hmuxSessionMetadataKey("workspace-1", "session-1");
-			const current = useStore.getState().hmuxSessionMetadata[key];
-			presentations[0]();
-			await flush();
-			expect(mocks.emit).toHaveBeenCalledWith(
-				MANAGED_AGENT_REHOSTED_EVENT,
-				expect.objectContaining({ operationId: first.operationId }),
-			);
-			expect(useStore.getState().hmuxSessionMetadata[key]).toBe(current);
 		});
 
 		it("retains census metadata received while the commit response is delayed", async () => {
@@ -299,47 +276,79 @@ describe.each(["execute", "reconcile"] as const)(
 			const current = useStore.getState().hmuxSessionMetadata[key];
 			backend.pending[0].reply();
 			await flush();
-			presentations[0]();
-			await flush();
 			expect(mocks.emit).toHaveBeenCalledWith(
 				MANAGED_AGENT_REHOSTED_EVENT,
 				expect.objectContaining({ operationId: first.operationId }),
 			);
 			expect(useStore.getState().hmuxSessionMetadata[key]).toBe(current);
 		});
+	},
+);
 
-		it("does not recreate activity after Agent removal", async () => {
-			await begin(branch);
-			useStore.setState({ agents: [], agentActivity: {} });
+describe("a commit that waits for its pane", () => {
+	it.each(["working", "waiting", "exited"] as const)(
+		"preserves the newer %s semantic observation",
+		async (activity) => {
+			await beginWithPane();
+			observe(activity);
+			expect(useStore.getState().agentActivity["agent-1"]).toBe(activity);
 			presentations[0]();
 			await flush();
 			expect(mocks.emit).toHaveBeenCalledWith(
 				MANAGED_AGENT_REHOSTED_EVENT,
 				expect.objectContaining({ operationId: first.operationId }),
 			);
-			expect(useStore.getState().agents).toEqual([]);
-			expect(useStore.getState().agentActivity).toEqual({});
-		});
+			expect(useStore.getState().agentActivity["agent-1"]).toBe(activity);
+		},
+	);
 
-		it("does not reset a newer successor when its old presentation completes", async () => {
-			await begin(branch);
-			const next = payload(2);
-			backend.prepare(next);
-			const completed = commitManagedAgentRehostReceipt(next, {
-				activate: false,
-			});
-			await flush();
-			expect(backend.pending).toHaveLength(2);
-			backend.pending[1].reply();
-			await flush();
-			expect(presentations).toHaveLength(2);
-			presentations[1]();
-			await completed;
-			observe("working", 2);
-			presentations[0]();
-			await flush();
-			expect(useStore.getState().agents[0].sessionId).toBe("session-2");
-			expect(useStore.getState().agentActivity["agent-1"]).toBe("working");
+	it("retains census metadata received during pane presentation", async () => {
+		await beginWithPane();
+		useStore
+			.getState()
+			.setHmuxSessionMetadata({ ...replacement, outputSeq: "42" });
+		const key = hmuxSessionMetadataKey("workspace-1", "session-1");
+		const current = useStore.getState().hmuxSessionMetadata[key];
+		presentations[0]();
+		await flush();
+		expect(mocks.emit).toHaveBeenCalledWith(
+			MANAGED_AGENT_REHOSTED_EVENT,
+			expect.objectContaining({ operationId: first.operationId }),
+		);
+		expect(useStore.getState().hmuxSessionMetadata[key]).toBe(current);
+	});
+
+	it("does not recreate activity after Agent removal", async () => {
+		await beginWithPane();
+		useStore.setState({ agents: [], agentActivity: {} });
+		presentations[0]();
+		await flush();
+		expect(mocks.emit).toHaveBeenCalledWith(
+			MANAGED_AGENT_REHOSTED_EVENT,
+			expect.objectContaining({ operationId: first.operationId }),
+		);
+		expect(useStore.getState().agents).toEqual([]);
+		expect(useStore.getState().agentActivity).toEqual({});
+	});
+
+	it("does not reset a newer successor when its old presentation completes", async () => {
+		await beginWithPane();
+		const next = payload(2);
+		backend.prepare(next);
+		const completed = commitManagedAgentRehostReceipt(next, {
+			activate: false,
 		});
-	},
-);
+		await flush();
+		expect(backend.pending).toHaveLength(2);
+		backend.pending[1].reply();
+		await flush();
+		expect(presentations).toHaveLength(2);
+		presentations[1]();
+		await completed;
+		observe("working", 2);
+		presentations[0]();
+		await flush();
+		expect(useStore.getState().agents[0].sessionId).toBe("session-2");
+		expect(useStore.getState().agentActivity["agent-1"]).toBe("working");
+	});
+});

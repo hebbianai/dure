@@ -49,7 +49,8 @@ impl TargetActivation {
     fn may_end_scheduled_prompts(self) -> bool {
         match self {
             // Prompts scheduled for later hold no change that waits for rest
-            // either: an Agent that loops would never get it.
+            // either, as long as its Agent stays in a terminal: one that
+            // loops would never get it.
             Self::Immediate | Self::Recovery | Self::AtRest => true,
             Self::Deferred | Self::OnNextStart | Self::WakeEnded => false,
             Self::WakeAfterStop {
@@ -443,7 +444,10 @@ pub(super) async fn load_or_admit_with_activation(
             source_already_stopped || activation.defers_target(),
         )?;
 
-        // Only into a terminal session its launch can tell.
+        // Only into a terminal session, whose first prompt says what became
+        // of them (`successor_prompt`). A Chat is told nothing, so a move
+        // into Chat waits for them, and what its row holds besides goes
+        // ahead in the terminal (`at_rest::look_locked`).
         let may_end_scheduled_prompts = body.source_stop_policy
             == AgentRuntimeSourceStopPolicyV1::Preserve
             && activation.may_end_scheduled_prompts()
@@ -626,6 +630,33 @@ pub(super) async fn load_or_admit_with_activation(
                         provider_conversation_ref.as_option(),
                     )
                     .await;
+                }
+                // A move into Chat that waits for rest ends no prompt its
+                // Agent scheduled for later either, nor a wakeup it set
+                // (#3902). Its Host holds the move while it shows that those
+                // are all that is pending, which it does only after a turn
+                // that ended normally: not after one that settled on an
+                // error or stopped at its account's limit, nor in a session
+                // that just resumed its conversation, as the one this very
+                // change started for its terminal. There the records name
+                // them, and where its login's reading named the limit the
+                // Host's word still stands. The move then waits, and what
+                // else the change chose goes ahead in the terminal, at a
+                // limit at once and over unsent text, as without the move.
+                // A person's change that asks for no wait goes into Chat as
+                // before, and so does one that may not wait.
+                if busy.is_none()
+                    && !inspection.is_exited_exact()
+                    && at_rest::scheduled_prompts_hold_the_move(
+                        at_rest.never_ends_work(),
+                        &source,
+                        body.target_interaction_profile,
+                        target_provider.is_some(),
+                        &effective_permission,
+                    )
+                {
+                    let conversation = provider_conversation_ref.as_option();
+                    busy = scheduled_work(state, &source, &inspection, conversation).await;
                 }
                 if let Some(refusal) = busy {
                     if replacing.is_some()
@@ -888,6 +919,7 @@ pub(super) async fn load_or_admit_with_activation(
         return Ok(AdmissionOutcome::Kept(Box::new(at_rest::KeptSource {
             choice: dure_app::AgentRuntimeAtRestChoiceV1::between(
                 &source,
+                body.target_interaction_profile,
                 &target_execution_profile,
                 &effective_launch,
             ),
