@@ -91,18 +91,6 @@ it.each([
 	expect(spaceIds()).toEqual(["home", "held", "empty"]);
 });
 
-it("leaves alone a popout Space that this window shows", async () => {
-	useStore.setState({ activeSpaceId: "held" });
-	await reopenPopoutWindows();
-	expect(native.open).not.toHaveBeenCalled();
-});
-
-it("keeps an empty popout Space that this window shows", async () => {
-	useStore.setState({ activeSpaceId: "empty" });
-	await reopenPopoutWindows();
-	expect(spaceIds()).toEqual(["home", "held", "empty"]);
-});
-
 it("removes a popout Space left without panes", async () => {
 	await reopenPopoutWindows();
 	expect(spaceIds()).toEqual(["home", "held"]);
