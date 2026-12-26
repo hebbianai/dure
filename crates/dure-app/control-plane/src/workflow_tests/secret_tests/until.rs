@@ -89,7 +89,12 @@ pub(super) fn system_now() -> i64 {
 
 pub(super) async fn restart(state: Arc<ServiceState>) -> Arc<ServiceState> {
     state.phone_hub.shutdown().await;
-    let mut state = Arc::try_unwrap(state).ok().unwrap();
+    let mut state = Arc::try_unwrap(state).unwrap_or_else(|state| {
+        panic!(
+            "secret restart expected sole ownership after phone hub shutdown, found {} references",
+            Arc::strong_count(&state)
+        )
+    });
     state.phone_hub.secrets = Default::default();
     let state = Arc::new(state);
     state.phone_hub.host(Arc::downgrade(&state)).await.unwrap();
