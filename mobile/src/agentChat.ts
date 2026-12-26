@@ -293,6 +293,27 @@ export function turnFailures(timeline: AgentChatTimeline): ReadonlyMap<number, A
   );
 }
 
+/** The conversation's latest turn, when it failed. */
+export interface AgentChatLastFailure extends AgentChatTurnFailure {
+  readonly sequence: number;
+}
+
+/**
+ * The failure the conversation ended on, as the chat draws it, or nothing
+ * when no turn failed or one runs since. An older computer doesn't name it:
+ * there it is the last status, if that is a failure. One whose row the page
+ * lacks reads as a failure nobody knows the reason of.
+ */
+export function lastTurnFailure(timeline: AgentChatTimeline): AgentChatLastFailure | undefined {
+  if (timeline.turn) return undefined;
+  const status = [...timeline.items].reverse().find((item) => item.kind === "status");
+  const sequence =
+    timeline.latest_failure?.sequence ?? (status?.state === "turn_failed" ? status.sequence : undefined);
+  if (sequence === undefined) return undefined;
+  const failure = turnFailures(timeline).get(sequence);
+  return { sequence, ...(failure ?? { ...presentTurnFailure("provider_error"), recoveries: [] }) };
+}
+
 /** An older page put in front of what the chat shows. */
 export function mergeOlder(current: AgentChatTimeline, page: AgentChatTimeline): AgentChatTimeline {
   const start = oldestSequence(current.items) ?? Number.POSITIVE_INFINITY;

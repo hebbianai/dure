@@ -464,6 +464,7 @@ export const ko: Record<string, string> = {
   "home.talks.files.other": "파일 {n}개",
   "talk.agent": "에이전트",
   "talk.work": "작업 화면 보기",
+  "talk.openChat": "채팅 열기",
   "talk.new": "새 메시지",
   "talk.day.today": "오늘",
   "talk.day.yesterday": "어제",

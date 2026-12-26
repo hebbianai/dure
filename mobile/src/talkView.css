@@ -65,3 +65,27 @@
 .talk__asks > .talk-ask {
   border: 1px solid color-mix(in srgb, var(--status-blocked) 24%, transparent);
 }
+
+/* A failed turn: the reason over the one way on, both the card's full width. */
+.talk__asks > .talk-ask--failed {
+  border-color: color-mix(in srgb, var(--status-error) 24%, transparent);
+  background: color-mix(in srgb, var(--status-error) 8%, var(--background));
+  color: var(--foreground);
+}
+
+.talk-ask__why > p {
+  margin: 0;
+}
+
+.talk-ask__why > .needs-you__ask {
+  color: var(--error);
+}
+
+.talk-ask__why > .talk-ask__more {
+  margin-top: 2px;
+}
+
+.talk-ask__way {
+  width: 100%;
+  margin-top: 8px;
+}

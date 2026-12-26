@@ -835,7 +835,8 @@ export function startApp(root: HTMLElement): () => void {
     agent: (id, place) => home.agentWay(id, place, actionsOpenSession), talking: (hubId) => home.showTalk(hubId), approvalGate: homeGate,
     removeAgent: (target) => setState({ rowMenu: undefined, removeConfirm: target }),
     asks: { listing: () => home.current(), answers: () => state.homeApprovals, chatAnswers: () => home.chatAnswers(),
-      open: actionsOpenSession, answer: answerHomeCard, answerChat: (card, id, answer) => home.answerChat(card, id, answer) } });
+      open: actionsOpenSession, answer: answerHomeCard, answerChat: (card, id, answer) => home.answerChat(card, id, answer),
+      retryTurn: (card) => home.retryTurn(card) } });
   let transcriptScroll = { scrollTop: 0, scrollLeft: 0 };
   let sessionOpenGeneration = 0;
   /**

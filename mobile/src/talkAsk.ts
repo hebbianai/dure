@@ -25,6 +25,7 @@ import { projectWork, type WorkList, workItems } from "./workList";
 import {
 	needsYouKey,
 	renderApprovalRow,
+	renderFailureRow,
 	renderQuestionRow,
 	type WaitActions,
 	waitParts,
@@ -55,17 +56,25 @@ export interface TalkAskApp {
 	readonly answer: (card: NeedsYouCard, picked: HomeAnswer) => Promise<void>;
 	/** Answers a chat-owned agent's pending request in place (#2471). */
 	readonly answerChat?: (card: NeedsYouCard, requestId: string, answer: AgentChatAnswer) => Promise<boolean>;
+	/** Sends a chat-owned agent's failed message once more (#4290). */
+	readonly retryTurn?: (card: NeedsYouCard) => Promise<boolean>;
 }
 
 /** Whether the agent asks the person something its conversation shows: an
- * approval, or an answer it waits for. Any other wait, such as an error or
- * an exit, stays on its row and its agent's screen. */
+ * approval, or an answer it waits for. An exit stays on its row and its
+ * agent's screen. */
 function asksInTalk(card: NeedsYouCard): boolean {
 	return card.status.kind === "approval" || card.status.kind === "input";
 }
 
+/** Whether the conversation says why the agent's last turn failed (#4290): a
+ * chat-owned agent's once its timeline was read. */
+function failedInTalk({ status, view, failure }: NeedsYouCard): boolean {
+	return status.kind === "error" && (failure !== undefined || !opensChatOnly(view.row.source.session));
+}
+
 /** What the agent of the conversation `talkKey` (`recentKey`) asks there, or
- * nothing. */
+ * that its last turn failed, or nothing. */
 export function talkAsk(list: WorkList, talkKey: string): NeedsYouCard | undefined {
 	const card = workItems(list).find(({ talk, view }) => {
 		if (!talk) return false;
@@ -78,7 +87,7 @@ export function talkAsk(list: WorkList, talkKey: string): NeedsYouCard | undefin
 		}
 		return false;
 	})?.card;
-	return card && asksInTalk(card) ? card : undefined;
+	return card && (asksInTalk(card) || failedInTalk(card)) ? card : undefined;
 }
 
 /** The conversation with the agent of home's row `rowKey` while that agent
@@ -108,6 +117,10 @@ export function renderTalkAsk(
 	const { source } = card.view.row;
 	const terminal = opensChatOnly(source.session) ? undefined : actions.openTerminal;
 	const opens: WaitActions = terminal ? { ...actions, open: terminal, openLabel: t("chat.openTerminal") } : actions;
+	if (card.status.kind === "error") {
+		if (!waitShown(card, answers, chatAnswers)) return undefined;
+		return renderFailureRow(card, terminal ? opens : { ...actions, openLabel: t("talk.openChat") }, chatAnswers);
+	}
 	if (waitsOnApproval(card)) {
 		if (!waitShown(card, answers, chatAnswers)) return undefined;
 		// The conversation's header names the agent already.
@@ -156,6 +169,7 @@ export function talkAskCard(app: TalkAskApp, talk: Pick<RecentListRow, "key">): 
 				...(app.answerChat
 					? { answerChat: (asked, requestId, answer) => void app.answerChat?.(asked, requestId, answer) }
 					: {}),
+				...(app.retryTurn ? { retryTurn: (failed) => void app.retryTurn?.(failed) } : {}),
 			},
 			app.chatAnswers?.() ?? {},
 		)

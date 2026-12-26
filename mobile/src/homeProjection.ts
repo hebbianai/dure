@@ -27,6 +27,7 @@ import {
 	hubSessionKey,
 	type UnifiedRow,
 } from "./allSessions";
+import type { AgentChatLastFailure } from "./agentChat";
 import { type HomeChatRequest, homeChatRequestFor } from "./agentChatPending";
 import type { AgentChatPending } from "./agentChatPendingWire";
 import type { NeedsPersonStatus } from "./agentRowText";
@@ -130,6 +131,10 @@ export interface NeedsYouCard {
 	 * a permission request, or a single-choice question.
 	 */
 	readonly chatRequest?: HomeChatRequest;
+	/** The failure a chat-owned agent in error stopped on, read from its
+	 * timeline (`homeChatRequests.ts`): null once that said none, and absent
+	 * until it was read. */
+	readonly failure?: AgentChatLastFailure | null;
 	/**
 	 * The server the agent runs on, as the shared row facets name its machine:
 	 * where the person acts on it. Absent for an agent on the computer and for
@@ -243,6 +248,7 @@ function questionToAnswer(view: HomeRow): PendingQuestion | undefined {
 export function needsYou(
 	rows: readonly HomeRow[],
 	chatPending?: Readonly<Record<string, readonly AgentChatPending[]>>,
+	chatFailures?: Readonly<Record<string, AgentChatLastFailure | null>>,
 ): NeedsYouCard[] {
 	const cards: NeedsYouCard[] = [];
 	for (const view of rows) {
@@ -263,6 +269,7 @@ export function needsYou(
 			view.row.source.kind === "hub" && view.row.source.session.agent_chat === true
 				? homeChatRequestFor(status.kind, chatPending?.[view.row.key])
 				: undefined;
+		const failure = status.kind === "error" ? chatFailures?.[view.row.key] : undefined;
 		const { environment, machine } = spacesRowFacets(view);
 		const server = environment === "ssh" ? machine.label : undefined;
 		cards.push({
@@ -271,6 +278,7 @@ export function needsYou(
 			...(approval ? { approval } : {}),
 			...(question ? { question } : {}),
 			...(chatRequest ? { chatRequest } : {}),
+			...(failure === undefined ? {} : { failure }),
 			...(server ? { server } : {}),
 		});
 	}

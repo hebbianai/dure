@@ -7,6 +7,7 @@ import {
   applyTimelineAnswer,
   choose,
   finalAnswer,
+  lastTurnFailure,
   mergeNewest,
   mergeOlder,
   pollDelay,
@@ -355,6 +356,25 @@ describe("a failed turn in the chat", () => {
     expect(retry(failedTimeline(transient, { latest_failure: { sequence: 4 } }))).toEqual([]);
     expect(retry(failedTimeline(transient, { latest_failure: { sequence: 4, user_input: " " } }))).toEqual([]);
     expect(retry(failedTimeline(transient.slice(1)))).toEqual([{ kind: "retry", text: "Fix the build" }]);
+  });
+
+  it("names the failure the conversation ended on, by its row", () => {
+    const lost = failedTurn("prompt-a", 1, { reason: "provider_error", cause: { error: "server_error" }, words: "gone" });
+    expect(lastTurnFailure(failedTimeline(lost))).toEqual({
+      sequence: 4,
+      copy: "agents.chat.turnFailure.connectionLost",
+      detail: "gone",
+      recoveries: [{ kind: "retry", text: "Fix the build" }],
+    });
+    // A turn runs since, or none failed.
+    expect(lastTurnFailure(failedTimeline(lost, { turn: { turn_id: "turn-2" } }))).toBeUndefined();
+    expect(lastTurnFailure(timeline(lost.slice(0, 1)))).toBeUndefined();
+    // An older computer names none: the last status says it.
+    expect(lastTurnFailure(failedTimeline(lost, { latest_failure: undefined }))).toMatchObject({ sequence: 4, recoveries: [] });
+    // Its row is on a page the phone did not read.
+    expect(lastTurnFailure(failedTimeline([], { latest_failure: { sequence: 9, user_input: "Fix the build" } }))).toEqual({
+      sequence: 9, copy: "agents.chat.turnFailure.providerError", detail: null, recoveries: [],
+    });
   });
 
   it("draws a cause with its failure across the pages the chat holds", () => {

@@ -430,7 +430,7 @@ export function workScopes(list: WorkList): {
  * whatever Space a computer seats it in, the agents that wait on the person,
  * and the server keys and the folders that do. */
 export function projectWork(
-	model: Pick<CensusModel, "census" | "hubs" | "layout" | "held" | "arranged" | "said" | "chatPending">,
+	model: Pick<CensusModel, "census" | "hubs" | "layout" | "held" | "arranged" | "said" | "chatPending" | "chatFailures">,
 	options: WorkListOptions = {},
 ): {
 	readonly rows: readonly HomeRow[];
@@ -441,7 +441,7 @@ export function projectWork(
 	const { rows } = homeRows(model);
 	return {
 		rows,
-		list: workList(rows, model.said ?? [], needsYou(rows, model.chatPending), options, model.held?.hubs),
+		list: workList(rows, model.said ?? [], needsYou(rows, model.chatPending, model.chatFailures), options, model.held?.hubs),
 		keys: keyAskCards(model.hubs),
 		folders: folderCards(model.hubs),
 	};

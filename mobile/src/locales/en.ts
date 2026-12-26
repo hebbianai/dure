@@ -768,6 +768,7 @@ export const en: Record<string, string> = {
   "home.talks.files.other": "{n} files",
   "talk.agent": "Agent",
   "talk.work": "Show its work",
+  "talk.openChat": "Open chat",
   "talk.new": "New",
   "talk.day.today": "Today",
   "talk.day.yesterday": "Yesterday",
