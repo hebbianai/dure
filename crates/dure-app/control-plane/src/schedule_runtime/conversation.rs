@@ -200,7 +200,8 @@ pub(crate) async fn look(
 
 /// When the Chat was last used. A start counts as use, except the restart an
 /// update makes by itself (`chat_host_move`): that writes no row, so the
-/// conversation's newest one still says when.
+/// conversation's newest one still says when. The start is read for the exact
+/// runtime selected now, so any later start counts again.
 async fn last_used_ms(
     state: &ServiceState,
     selection: &dure_app::AgentRuntimeSelectionV1,
@@ -219,7 +220,6 @@ async fn last_used_ms(
     let moved = matches!(
         start,
         Ok(Some(start)) if start.cause == dure_app::AgentStartCauseV1::Update
-            && selection.updated_at_ms <= start.started_at_ms
     );
     if !moved {
         return since_start;
