@@ -1,5 +1,4 @@
-import type { Update } from "@tauri-apps/plugin-updater";
-import { checkAppUpdateFeed, getsBetaVersions } from "@/lib/ipc/appUpdateFeed";
+import { type AppUpdate, checkAppUpdateFeed, getsBetaVersions } from "@/lib/ipc/appUpdateFeed";
 import { AppUpdateSession } from "@/lib/platform/appUpdateSession";
 import { createValueStore } from "@/lib/state/broadcast";
 import { worktreeReleaseProfile } from "@/lib/platform/worktreeReleaseProfile";
@@ -88,7 +87,7 @@ export function checkForAppUpdatesInSettings(): void {
 /** Make a check result the offer unless the current session keeps its
  * release; offers only move forward. A result of the feed the person left
  * while it was read is never offered: the check of the other feed follows. */
-async function adopt(update: Update | null, beta: boolean): Promise<AppUpdateCheckStatus> {
+async function adopt(update: AppUpdate | null, beta: boolean): Promise<AppUpdateCheckStatus> {
   const current = offer();
   if (beta !== chosenBeta() || (current && !current.supersededBy(update))) {
     await update?.close();

@@ -21,13 +21,12 @@ describe("the app's update feed (#2865)", () => {
 		expect(getsBetaVersions({ appUpdateBeta: false })).toBe(false);
 	});
 
-	it("asks the adapter for the chosen feed and wraps its offer as the plugin's update", async () => {
+	it("asks the adapter for the chosen feed and wraps its offer", async () => {
 		mocks.invoke.mockResolvedValueOnce({
 			rid: 7,
 			currentVersion: "0.2.160",
 			version: "0.2.161",
 			body: "Notes",
-			rawJson: { version: "0.2.161" },
 		});
 		const update = await checkAppUpdateFeed(false);
 		expect(mocks.invoke).toHaveBeenCalledWith("app_update_check", {
@@ -39,6 +38,28 @@ describe("the app's update feed (#2865)", () => {
 			version: "0.2.161",
 			body: "Notes",
 		});
+	});
+
+	it("downloads, cancels and installs the release it was offered (#4105)", async () => {
+		mocks.invoke.mockResolvedValueOnce({
+			rid: 7,
+			currentVersion: "0.2.160",
+			version: "0.2.161",
+		});
+		const update = await checkAppUpdateFeed(true);
+		mocks.invoke.mockReset().mockResolvedValue(undefined);
+		vi.stubGlobal("window", {
+			__TAURI_INTERNALS__: { transformCallback: () => 1 },
+		});
+		await update?.download(vi.fn());
+		await update?.cancelDownload();
+		await update?.install();
+		vi.unstubAllGlobals();
+		expect(mocks.invoke.mock.calls).toEqual([
+			["app_update_download", { rid: 7, onEvent: expect.anything() }],
+			["app_update_cancel", { rid: 7 }],
+			["app_update_install", { rid: 7 }],
+		]);
 	});
 
 	it("is null when the feed has nothing newer", async () => {

@@ -1,10 +1,16 @@
 import type { WorkCheckpointResume } from "@/lib/persistence/windowWorkCheckpoint";
 
 type Phase = "prepare" | "verify" | "release";
+/** A window's answer to an unattended restart that would cut the person off. */
+export const RESTART_WOULD_INTERRUPT = "app_restart_would_interrupt";
+
 export interface RestartRequest {
 	id: string;
 	owner: string;
 	phase: Phase;
+	/** Nobody pressed Restart just now: a window where the person is writing
+	 * refuses it. */
+	unattended?: true;
 }
 export interface RestartResponse extends RestartRequest {
 	window: string;
@@ -24,6 +30,7 @@ export async function runPreparedRestart(
 	transport: RestartTransport,
 	commit: (verify: () => Promise<void>) => Promise<void>,
 	timeoutMs = 30_000,
+	unattended = false,
 ): Promise<void> {
 	const id = crypto.randomUUID();
 	const windows = [...new Set(await transport.windows())].sort();
@@ -75,7 +82,14 @@ export async function runPreparedRestart(
 				pending.delete(response.window);
 				if (!pending.size) finish();
 			};
-			void transport.send({ id, owner: transport.owner, phase }).catch(finish);
+			void transport
+				.send({
+					id,
+					owner: transport.owner,
+					phase,
+					...(unattended ? { unattended } : {}),
+				})
+				.catch(finish);
 		});
 	};
 	try {
@@ -91,6 +105,8 @@ export async function runPreparedRestart(
 export function createRestartParticipant(runtime: {
 	window: string;
 	realm: string;
+	/** Whether the person is writing here, or has words a restart would lose. */
+	interrupts(): Promise<boolean>;
 	holdInput(cancel: () => void): () => void;
 	checkpoint(): Promise<WorkCheckpointResume>;
 	settle(): Promise<unknown>;
@@ -133,11 +149,16 @@ export function createRestartParticipant(runtime: {
 					const current = {
 						id: request.id,
 						owner: request.owner,
-						releaseInput: runtime.holdInput(release),
+						releaseInput: () => {},
 						ready: false,
 						resumeWork: undefined as WorkCheckpointResume | undefined,
 					};
 					held = current;
+					// Asked before input is held, so a refusal takes no key from them.
+					if (request.unattended && (await runtime.interrupts()))
+						throw new Error(RESTART_WOULD_INTERRUPT);
+					if (held !== current) throw new Error("app_restart_cancelled");
+					current.releaseInput = runtime.holdInput(release);
 					const resume = await runtime.checkpoint();
 					if (held !== current) {
 						resume();

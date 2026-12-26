@@ -39,7 +39,6 @@ export function UpdateNoticeCard({
 						title={t("common.close")}
 						showTooltip={false}
 						className="-my-1 -mr-1"
-						disabled={notice.phase === "running"}
 						onClick={onDismiss}
 					>
 						<X />
@@ -74,19 +73,35 @@ export function UpdateNoticeCard({
 					) : null}
 				</div>
 			) : null}
-			<Button
-				type="button"
-				size="lg"
-				className="mt-4 w-full"
-				disabled={notice.phase === "running" || notice.primaryAction.disabled}
-				onClick={() => void performUpdateNoticeAction(notice.sourceRef)}
-			>
-				{resolveText(
-					notice.phase === "running"
-						? notice.primaryAction.progressLabel
-						: notice.primaryAction.label,
-				)}
-			</Button>
+			{notice.phase === "running" && notice.cancel ? (
+				<Button
+					type="button"
+					size="lg"
+					variant="outline"
+					className="mt-4 w-full"
+					// It takes the place of the button that started the update: the
+					// second click of a double-click there must not cancel it.
+					onClick={(event) => {
+						if (event.detail < 2) notice.cancel?.();
+					}}
+				>
+					{t("common.cancel")}
+				</Button>
+			) : (
+				<Button
+					type="button"
+					size="lg"
+					className="mt-4 w-full"
+					disabled={notice.phase === "running" || notice.primaryAction.disabled}
+					onClick={() => void performUpdateNoticeAction(notice.sourceRef)}
+				>
+					{resolveText(
+						notice.phase === "running"
+							? notice.primaryAction.progressLabel
+							: notice.primaryAction.label,
+					)}
+				</Button>
+			)}
 		</section>
 	);
 }

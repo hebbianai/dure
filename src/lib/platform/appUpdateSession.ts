@@ -1,6 +1,6 @@
 import { relaunch } from "@tauri-apps/plugin-process";
-import type { DownloadEvent, Update } from "@tauri-apps/plugin-updater";
 import { DeferredTextError } from "@/lib/i18n";
+import type { AppUpdate, AppUpdateDownloadEvent } from "@/lib/ipc/appUpdateFeed";
 import {
 	upsertUpdateNotice,
 	type UpdateNotice,
@@ -8,6 +8,7 @@ import {
 import { isNewerVersion } from "@/lib/updates/version";
 import { formatBytes } from "@/lib/usage/systemResources";
 import { withPreparedAppRestart } from "@/lib/workspace/window/appRestart";
+import { RESTART_WOULD_INTERRUPT } from "@/lib/workspace/window/appRestartProtocol";
 
 const restartErrors: Record<string, string> = {
 	app_restart_draft_conflict: "platform.updater.draftConflict",
@@ -23,7 +24,7 @@ const restartErrors: Record<string, string> = {
 };
 
 /** Owns one signed update resource until replacement or process exit.
- * The owner supplies the notice action and calls `advance()` for each step. */
+ * The owner supplies the notice action and calls `advance()` for each press. */
 export class AppUpdateSession {
 	private stage:
 		| "available"
@@ -31,13 +32,15 @@ export class AppUpdateSession {
 		| "installed"
 		| "restart-requested" = "available";
 	private busy = false;
+	/** The person cancelled the download under way. */
+	private cancelled = false;
 	private progress: UpdateNotice["progress"];
 	private progressLabel = "common.updating";
 	private readonly revision: string;
 
 	constructor(
 		private readonly sourceRef: string,
-		private readonly update: Update,
+		private readonly update: AppUpdate,
 		private readonly action: () => Promise<void>,
 	) {
 		this.revision = JSON.stringify([update.currentVersion, update.version]);
@@ -53,7 +56,7 @@ export class AppUpdateSession {
 	/** Whether a check result takes over from this release. Offers only move
 	 * forward, so a stale feed cannot bring back an older release; verified
 	 * bytes stay until a newer release supersedes them. */
-	supersededBy(update: Update | null): boolean {
+	supersededBy(update: AppUpdate | null): boolean {
 		if (!this.replaceable) return false;
 		if (!update) return this.stage === "available";
 		return isNewerVersion(update.version, this.update.version);
@@ -65,33 +68,24 @@ export class AppUpdateSession {
 	}
 
 	publish(): void {
-		const ready = this.stage === "downloaded";
-		const restartOnly =
-			this.stage === "installed" || this.stage === "restart-requested";
-		const actionLabel = restartOnly
-			? "platform.updater.restart"
-			: ready
-				? "platform.updater.installRestart"
-				: "platform.updater.download";
+		const ready = this.stage !== "available";
 		upsertUpdateNotice({
 			sourceRef: this.sourceRef,
 			revision: this.revision,
 			importance: "application",
 			title: {
-				key:
-					ready || restartOnly
-						? "platform.updater.readyToRestart"
-						: "platform.updater.updateAvailable",
+				key: ready
+					? "platform.updater.readyToRestart"
+					: "platform.updater.updateAvailable",
 			},
 			description: {
 				key: "platform.updater.versionReady",
 				vars: { version: this.update.version },
 			},
 			impact: {
-				key:
-					ready || restartOnly
-						? "platform.updater.restartImpact"
-						: "platform.updater.downloadImpact",
+				key: ready
+					? "platform.updater.restartImpact"
+					: "platform.updater.installImpact",
 			},
 			details: [
 				`${this.update.currentVersion} → ${this.update.version}`,
@@ -100,8 +94,14 @@ export class AppUpdateSession {
 				.filter(Boolean)
 				.join("\n\n"),
 			...(this.progress ? { progress: this.progress } : {}),
+			// Once the restart is being prepared, Esc cancels it in every window.
+			...(this.busy && !ready ? { cancel: this.cancel } : {}),
 			primaryAction: {
-				label: { key: actionLabel },
+				label: {
+					key: ready
+						? "platform.updater.restart"
+						: "platform.updater.installRestart",
+				},
 				progressLabel: { key: this.progressLabel },
 				disabled: this.stage === "restart-requested",
 				completion: "retain",
@@ -116,10 +116,23 @@ export class AppUpdateSession {
 		this.publish();
 	}
 
-	/** Download, then install and restart: one step per person's action. */
+	/** Stops the download; `advance()` then offers the update again. */
+	private readonly cancel = (): void => {
+		this.cancelled = true;
+		this.update.cancelDownload().catch((error: unknown) => {
+			this.cancelled = false;
+			console.warn("[updater] could not cancel the download", error);
+		});
+	};
+
+	/** Download, install and restart, all on one press. After a download the
+	 * restart does not cut off a person who went on working meanwhile: the
+	 * update then waits, ready, for one more press. */
 	async advance(): Promise<void> {
 		if (this.busy || this.stage === "restart-requested") return;
 		this.busy = true;
+		this.cancelled = false;
+		const unattended = this.stage === "available";
 		let failure = "platform.updater.downloadFailed";
 		try {
 			if (this.stage === "available") {
@@ -128,14 +141,14 @@ export class AppUpdateSession {
 				let lastBucket: number | undefined;
 				let firstChunk = true;
 				this.report("platform.updater.downloading");
-				await this.update.download((event: DownloadEvent) => {
+				await this.update.download((event: AppUpdateDownloadEvent) => {
 					if (event.event === "Finished") {
 						this.report("platform.updater.verifying");
 						return;
 					}
 					if (event.event === "Started") {
 						downloaded = 0;
-						total = event.data.contentLength;
+						total = event.data.contentLength ?? undefined;
 						lastBucket = undefined;
 						firstChunk = true;
 					} else downloaded += event.data.chunkLength;
@@ -173,11 +186,10 @@ export class AppUpdateSession {
 					};
 					this.publish();
 				});
+				// Cancelled just as the download ended: it is let go all the same.
+				if (this.cancelled) throw new Error("app_update_cancelled");
 				// Finished is a transport event; only download() resolution proves signature verification.
 				this.stage = "downloaded";
-				this.progress = undefined;
-				this.publish();
-				return;
 			}
 			failure = "platform.updater.prepareFailed";
 			this.report("platform.updater.preparing");
@@ -195,11 +207,13 @@ export class AppUpdateSession {
 				await relaunch();
 				this.stage = "restart-requested";
 				this.publish();
-			});
+			}, unattended);
 		} catch (error) {
+			this.busy = false;
 			this.progress = undefined;
 			this.publish();
 			const reason = error instanceof Error ? error.message : String(error);
+			if (this.cancelled || reason === RESTART_WOULD_INTERRUPT) return;
 			throw new DeferredTextError({
 				key: failure,
 				vars: {

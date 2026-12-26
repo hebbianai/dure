@@ -22,6 +22,11 @@ vi.mock("@/lib/ipc/appUpdateFeed", async (original) => ({
 	checkAppUpdateFeed: mocks.check,
 }));
 vi.mock("@tauri-apps/plugin-process", () => ({ relaunch: mocks.relaunch }));
+vi.mock("@/lib/workspace/window/appRestart", async (original) => ({
+	...(await original<typeof import("@/lib/workspace/window/appRestart")>()),
+	withPreparedAppRestart: (commit: (verify: () => Promise<void>) => Promise<void>) =>
+		commit(async () => {}),
+}));
 vi.mock("@tauri-apps/plugin-dialog", () => ({
 	ask: mocks.ask,
 	message: mocks.message,
@@ -121,20 +126,20 @@ describe("app update notices", () => {
 		expect(screen.getByText("Dure 1.4.182 is ready.")).toBeTruthy();
 		expect(
 			screen.getByText(
-				"Download while you work. Choose when to install and restart.",
+				"Downloads the update, then restarts Dure. If you are typing or have a message you have not sent, it waits for you.",
 			),
 		).toBeTruthy();
 		expect(
 			screen.getByText("1.4.181 → 1.4.182", { exact: false }),
 		).toBeTruthy();
-		expect(screen.getByRole("button", { name: "Download update" })).toBeTruthy();
 		expect(mocks.ask).not.toHaveBeenCalled();
+		expect(mocks.download).not.toHaveBeenCalled();
 
-		fireEvent.click(screen.getByRole("button", { name: "Download update" }));
+		fireEvent.click(screen.getByRole("button", { name: "Install and restart" }));
 		await vi.advanceTimersByTimeAsync(0);
 		expect(mocks.download).toHaveBeenCalledOnce();
-		expect(mocks.relaunch).not.toHaveBeenCalled();
-		expect(screen.getByRole("button", { name: "Install and restart" })).toBeTruthy();
+		expect(mocks.relaunch).toHaveBeenCalledOnce();
+		expect(screen.getByRole("button", { name: "Restart Dure" })).toBeTruthy();
 
 		stop();
 	});

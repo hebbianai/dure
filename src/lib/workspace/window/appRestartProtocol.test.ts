@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
 	createRestartParticipant,
+	RESTART_WOULD_INTERRUPT,
 	runPreparedRestart,
 	type RestartRequest,
 	type RestartResponse,
@@ -13,6 +14,7 @@ function fixture() {
 	const runtimes = ["main", "win-editor"].map((window) => ({
 		window,
 		realm: `${window}-realm`,
+		interrupts: vi.fn(async () => false),
 		holdInput: vi.fn((_cancel: () => void) => {
 			trace.push(`hold:${window}`);
 			return vi.fn(() => trace.push(`release:${window}`));
@@ -214,5 +216,47 @@ describe("prepared app restart", () => {
 			"app_restart_draft_conflict",
 		);
 		expect(install).not.toHaveBeenCalled();
+	});
+
+	it("refuses an unattended restart where the person is writing, without holding their input (#4105)", async () => {
+		const { trace, runtimes, transport } = fixture();
+		runtimes[1].interrupts.mockResolvedValueOnce(true);
+		const install = vi.fn();
+		await expect(
+			runPreparedRestart(transport, install, undefined, true),
+		).rejects.toThrow(RESTART_WOULD_INTERRUPT);
+		expect(install).not.toHaveBeenCalled();
+		expect(runtimes[1].holdInput).not.toHaveBeenCalled();
+		// The other window, held meanwhile, is free again.
+		expect(trace).toContain("release:main");
+	});
+
+	it("never takes hold of a window whose answer comes after the restart was given up", async () => {
+		const { runtimes, participants } = fixture();
+		let answer!: (interrupts: boolean) => void;
+		runtimes[0].interrupts.mockReturnValueOnce(
+			new Promise((resolve) => {
+				answer = resolve;
+			}),
+		);
+		const request = { id: "one", owner: "main" };
+		const preparing = participants[0].handle({
+			...request,
+			phase: "prepare",
+			unattended: true,
+		});
+		await participants[0].handle({ ...request, phase: "release" });
+		answer(false);
+		await preparing;
+		expect(runtimes[0].holdInput).not.toHaveBeenCalled();
+	});
+
+	it("does not ask when the person pressed Restart", async () => {
+		const { runtimes, transport } = fixture();
+		const install = vi.fn(async () => {});
+		await runPreparedRestart(transport, install);
+		expect(install).toHaveBeenCalledOnce();
+		for (const runtime of runtimes)
+			expect(runtime.interrupts).not.toHaveBeenCalled();
 	});
 });
