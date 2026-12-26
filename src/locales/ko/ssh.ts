@@ -135,6 +135,8 @@ export const ssh: Record<string, string> = {
 	"ssh.remoteExplorer.title": "원격 탐색기",
 	"ssh.removeHost.action": "호스트 제거",
 	"ssh.removeHost.cleanupFailed": "SSH 호스트를 안전하게 정리하지 못해 호스트를 유지했습니다.\n{error}",
+	"ssh.removeHost.linksUnread": "각 백엔드가 어느 서버에 있는지 적힌 backend-hosts.json 파일을 읽지 못했습니다.",
+	"ssh.removeHost.profilesUnread": "이 컴퓨터의 백엔드 목록이 적힌 backend-profiles.json 파일을 읽지 못했습니다.",
 	"ssh.removeHost.cleanupSummary": "원격 프로젝트 {projects}개, 에이전트 {agents}개, 열린 SSH 세션 {sessions}개를 정리합니다.",
 	"ssh.removeHost.confirm": "'{name}' 호스트를 제거할까요?",
 	"ssh.removeHost.confirmNamed": "'{name}' 호스트를 제거할까요?",

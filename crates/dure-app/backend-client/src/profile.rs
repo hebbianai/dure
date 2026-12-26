@@ -478,23 +478,30 @@ pub fn validate_profile(profile: &BackendProfile) -> Result<(), DureBackendTrans
     }
 }
 
+/// A catalog that is there and can't be opened or read: no permission, a
+/// symlink, too many open files, an I/O error. It says nothing of which
+/// backends this computer has, unlike a missing one
+/// (`backend_transport_profile_unavailable`), which has none (#4302).
+fn unreadable() -> DureBackendTransportError {
+    DureBackendTransportError::new(
+        "backend_transport_profile_unreadable",
+        "the backend profile catalog could not be read",
+    )
+}
+
 pub fn read_owner_file(path: &Path) -> Result<Vec<u8>, DureBackendTransportError> {
     let mut file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW)
         .open(path)
-        .map_err(|_| {
-            DureBackendTransportError::new(
+        .map_err(|error| match error.kind() {
+            std::io::ErrorKind::NotFound => DureBackendTransportError::new(
                 "backend_transport_profile_unavailable",
                 "the backend profile catalog is unavailable",
-            )
+            ),
+            _ => unreadable(),
         })?;
-    let before = file.metadata().map_err(|_| {
-        DureBackendTransportError::new(
-            "backend_transport_profile_unavailable",
-            "the backend profile catalog metadata is unavailable",
-        )
-    })?;
+    let before = file.metadata().map_err(|_| unreadable())?;
     if !before.is_file()
         || before.uid() != unsafe { libc::geteuid() }
         || before.mode() & 0o077 != 0
@@ -510,18 +517,8 @@ pub fn read_owner_file(path: &Path) -> Result<Vec<u8>, DureBackendTransportError
     (&mut file)
         .take(MAX_PROFILE_CATALOG_BYTES + 1)
         .read_to_end(&mut source)
-        .map_err(|_| {
-            DureBackendTransportError::new(
-                "backend_transport_profile_unavailable",
-                "the backend profile catalog could not be read",
-            )
-        })?;
-    let after = file.metadata().map_err(|_| {
-        DureBackendTransportError::new(
-            "backend_transport_profile_unavailable",
-            "the backend profile catalog metadata is unavailable",
-        )
-    })?;
+        .map_err(|_| unreadable())?;
+    let after = file.metadata().map_err(|_| unreadable())?;
     if source.len() as u64 != before.len()
         || after.dev() != before.dev()
         || after.ino() != before.ino()
