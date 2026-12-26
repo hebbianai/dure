@@ -132,7 +132,7 @@ it("sends the place chosen for this project, and none for the usual worktree", a
 		await startNewAgent(
 			request({ projectId: "cedar", ...(checkout && { checkouts: { cedar: checkout, grove: { kind: "own" } } }) }),
 		);
-		const [, body] = fixture.request.mock.calls.at(-1) as [string, { place: unknown; worktree?: unknown }];
+		const [, body] = fixture.request.mock.calls[0] as [string, { place: unknown; worktree?: unknown }];
 		expect(body.place).toEqual({ kind: "folder", path: "/work/cedar" });
 		return body.worktree;
 	};

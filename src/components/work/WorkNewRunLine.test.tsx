@@ -2,7 +2,7 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { t } from "@/lib/i18n";
-import { NEW_AGENT_DRAFT, type NewAgentCheckout } from "@/lib/work/newAgentDraft";
+import type { NewAgentCheckout } from "@/lib/work/newAgentDraft";
 import type { useWorkNew } from "./useWorkNew";
 import { WorkNewRunLine } from "./WorkNewRunLine";
 
@@ -14,7 +14,7 @@ afterEach(cleanup);
 function line(isRepo: boolean, checkout: NewAgentCheckout) {
 	const folder = { id: "cedar", name: "cedar", path: "/work/cedar", kind: "local", isRepo };
 	const state = {
-		choices: { ...NEW_AGENT_DRAFT, provider: "codex", projectId: "cedar" },
+		choices: { provider: "codex", projectId: "cedar", permission: "inherit", hostId: null },
 		change: vi.fn(),
 		hosts: [],
 		accountChoices: [],
