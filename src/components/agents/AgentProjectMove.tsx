@@ -1,5 +1,5 @@
 import { FolderInput } from "lucide-react";
-import { useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { CopyableCommand } from "@/components/common/CopyableCommand";
 import { DialogActionFooter } from "@/components/common/DialogActionFooter";
 import { Button } from "@/components/ui/button";
@@ -10,6 +10,7 @@ import {
 	DialogHeader,
 	DialogTitle,
 } from "@/components/ui/dialog";
+import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { ErrorText } from "@/components/ui/error-text";
 import { SelectField, SelectOption } from "@/components/ui/select-field";
 import { agentProjectMoveFailure } from "@/lib/agents/agentProjectMoveFailure";
@@ -20,14 +21,8 @@ import type {
 import { t } from "@/lib/i18n";
 import type { AgentProjectMovePlan } from "@/lib/ipc/dureAgentProjectMove";
 
-/** The move dialog. Its surface decides where the move runs through `port`. */
-export function AgentProjectMove({
-	port,
-	disabled,
-	disabledTitle,
-	readRefusal,
-	onBusyChange,
-}: {
+interface AgentProjectMoveOptions {
+	/** Decides where the move runs. */
 	port: AgentProjectMovePort;
 	disabled?: boolean;
 	/** Shown instead of the title while `disabled`, when the caller says why. */
@@ -37,7 +32,29 @@ export function AgentProjectMove({
 	 * disables with that reason (#3893). */
 	readRefusal?(): Promise<string | null>;
 	onBusyChange?(busy: boolean): void;
-}) {
+}
+
+/** One Agent's move: whether its entry can be chosen, and its dialog. */
+interface AgentProjectMoveEntry {
+	readonly disabled: boolean;
+	/** Why it can't be chosen, when that is known. */
+	readonly reason: string | undefined;
+	/** Reads anew why no move can work now; before the entry is chosen. */
+	ask(): void;
+	start(): void;
+	/** Stays mounted beside the entry: a menu's entry goes as it is chosen. */
+	readonly dialog: ReactNode;
+}
+
+/** The move behind every entry that offers it: the pane's toolbar button and
+ * the title menu of a Work conversation. */
+export function useAgentProjectMove({
+	port,
+	disabled,
+	disabledTitle,
+	readRefusal,
+	onBusyChange,
+}: AgentProjectMoveOptions): AgentProjectMoveEntry {
 	const [open, setOpen] = useState(false);
 	const [busy, setBusy] = useState(false);
 	const [prepared, setPrepared] = useState<PreparedAgentProjectMove>();
@@ -118,30 +135,20 @@ export function AgentProjectMove({
 	// A move already attempted keeps its own next steps.
 	const limited = !attempted && error?.limit === true;
 	const toRun = attempted ? undefined : error?.commands;
-	return (
-		<>
-			<Button
-				variant="ghost"
-				size="icon-xs"
-				title={
-					(disabled ? disabledTitle : reason) ?? t("agents.projectMove.title")
-				}
-				aria-label={t("agents.projectMove.title")}
-				disabled={disabled || busy || !!reason}
-				onPointerEnter={() => void askRefusal()}
-				onFocus={() => void askRefusal()}
-				onClick={() => {
-					setOpen(true);
-					if (!attempted) {
-						setPlan(undefined);
-						setPrepared(undefined);
-						setProjectId("");
-						void run(prepare);
-					}
-				}}
-			>
-				<FolderInput className="size-3.5" />
-			</Button>
+	return {
+		disabled: disabled || busy || !!reason,
+		reason: disabled ? disabledTitle : reason,
+		ask: () => void askRefusal(),
+		start: () => {
+			setOpen(true);
+			if (!attempted) {
+				setPlan(undefined);
+				setPrepared(undefined);
+				setProjectId("");
+				void run(prepare);
+			}
+		},
+		dialog: (
 			<Dialog
 				open={open}
 				onOpenChange={(value) => {
@@ -293,6 +300,55 @@ export function AgentProjectMove({
 					/>
 				</DialogContent>
 			</Dialog>
+		),
+	};
+}
+
+/** The pane toolbar's button. */
+export function AgentProjectMove(options: AgentProjectMoveOptions) {
+	const move = useAgentProjectMove(options);
+	return (
+		<>
+			<Button
+				variant="ghost"
+				size="icon-xs"
+				title={move.reason ?? t("agents.projectMove.title")}
+				aria-label={t("agents.projectMove.title")}
+				disabled={move.disabled}
+				onPointerEnter={move.ask}
+				onFocus={move.ask}
+				onClick={move.start}
+			>
+				<FolderInput className="size-3.5" />
+			</Button>
+			{move.dialog}
 		</>
+	);
+}
+
+/** A dropdown menu's entry. It asks as the menu opens, and says why it can't
+ * be chosen below its name: a menu entry has no tooltip. */
+export function AgentProjectMoveItem({ move }: { move: AgentProjectMoveEntry }) {
+	const ask = useRef(move.ask);
+	useEffect(() => ask.current(), []);
+	return (
+		<DropdownMenuItem
+			disabled={move.disabled}
+			// The dialog takes the focus after the closing menu gave it back.
+			onSelect={() => window.setTimeout(move.start, 0)}
+			className={move.reason ? "items-start data-disabled:opacity-100" : undefined}
+		>
+			<FolderInput className={move.reason ? "mt-0.5 opacity-50" : undefined} />
+			{move.reason ? (
+				<span className="min-w-0">
+					<span className="block opacity-50">{t("agents.projectMove.title")}</span>
+					<span className="block max-w-64 whitespace-normal text-muted-foreground">
+						{move.reason}
+					</span>
+				</span>
+			) : (
+				t("agents.projectMove.title")
+			)}
+		</DropdownMenuItem>
 	);
 }

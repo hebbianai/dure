@@ -17,39 +17,109 @@ export type AgentConversationTarget =
 	| { kind: "fresh" }
 	| { kind: "continue" };
 
-export function AgentConversationMenu({
-	activeConversationId,
-	conversations,
-	disabled,
-	disabledTitle,
-	freshDisabled = disabled,
-	freshLabel = t("common.newConversation"),
-	hiddenTrigger = false,
-	onError,
-	onLoad,
-	onOpenChange,
-	onSwitch,
-	open,
-	resumeLabel = t("agents.conversation.resume"),
-	triggerTitle = t("agents.conversation.recoverExited"),
-}: {
+/** What a list of an Agent's conversations shows and does. */
+export interface AgentConversationList {
 	activeConversationId: string | null;
 	conversations: Conversation[] | null;
 	disabled: boolean;
 	disabledTitle: string;
 	freshDisabled?: boolean;
 	freshLabel?: string;
+	onError(error: unknown): void;
+	onSwitch(target: AgentConversationTarget): Promise<void>;
+	resumeLabel?: string;
+}
+
+/** An Agent's conversations as the entries of a menu: the pane's own, and the
+ * submenu in the title menu of a Work conversation. */
+export function AgentConversationItems({
+	activeConversationId,
+	conversations,
+	disabled,
+	disabledTitle,
+	freshDisabled = disabled,
+	freshLabel = t("common.newConversation"),
+	onError,
+	onSwitch,
+	resumeLabel = t("agents.conversation.resume"),
+}: AgentConversationList) {
+	return (
+		<>
+			<DropdownMenuItem
+				disabled={disabled || freshDisabled}
+				title={disabled || freshDisabled ? disabledTitle : undefined}
+				onClick={() => void onSwitch({ kind: "fresh" }).catch(onError)}
+			>
+				<Plus className="size-4" /> {freshLabel}
+			</DropdownMenuItem>
+			<DropdownMenuSeparator />
+			<DropdownMenuLabel className="text-[10px] text-muted-foreground">
+				{t("agents.conversation.recent")} {conversations ? `(${conversations.length})` : "…"}
+			</DropdownMenuLabel>
+			{conversations === null && (
+				<div className="px-2 py-2 text-xs text-muted-foreground">
+					{t("common.loading")}
+				</div>
+			)}
+			{conversations?.length === 0 && (
+				<div className="px-2 py-2 text-xs text-muted-foreground">
+					{t("agents.conversation.noPrevious")}
+				</div>
+			)}
+			{conversations?.map((conversation) => (
+				<DropdownMenuItem
+					key={conversation.id}
+					className="flex items-start gap-2"
+					disabled={disabled || activeConversationId === conversation.id}
+					title={disabled ? disabledTitle : undefined}
+					onClick={() =>
+						void onSwitch({
+							kind: "id",
+							id: conversation.id,
+						}).catch(onError)
+					}
+				>
+					<span className="mt-0.5 w-3 shrink-0">
+						{activeConversationId === conversation.id && (
+							<Check className="text-status-run" />
+						)}
+					</span>
+					<span className="min-w-0 flex-1">
+						<span className="block truncate text-xs">
+							{conversation.title}
+						</span>
+						<span className="block font-mono text-[10px] text-muted-foreground">
+							{formatRelativeAge(conversation.mtime * 1000)}
+						</span>
+					</span>
+					{activeConversationId !== conversation.id && (
+						<span className="shrink-0 self-center rounded bg-accent/70 px-1 py-0.5 text-[9px] leading-none text-muted-foreground">
+							{resumeLabel}
+						</span>
+					)}
+				</DropdownMenuItem>
+			))}
+		</>
+	);
+}
+
+export function AgentConversationMenu({
+	hiddenTrigger = false,
+	onLoad,
+	onOpenChange,
+	open,
+	triggerTitle = t("agents.conversation.recoverExited"),
+	...list
+}: AgentConversationList & {
 	/** 트리거를 숨기고 앵커로만 쓴다 — 열기는 controlled open이 담당
 	 *  (pane 톱바 ⋮ 항목에서 신호로 연다, 사용자 요청 2026-08-01). */
 	hiddenTrigger?: boolean;
-	onError(error: unknown): void;
 	onLoad(): void;
 	onOpenChange?(open: boolean): void;
-	onSwitch(target: AgentConversationTarget): Promise<void>;
 	open?: boolean;
-	resumeLabel?: string;
 	triggerTitle?: string;
 }) {
+	const { disabled, disabledTitle } = list;
 	return (
 		<DropdownMenu
 			{...(open === undefined ? {} : { open })}
@@ -80,60 +150,7 @@ export function AgentConversationMenu({
 				align="end"
 				className="max-h-96 w-80 overflow-y-auto"
 			>
-				<DropdownMenuItem
-					disabled={disabled || freshDisabled}
-					title={disabled || freshDisabled ? disabledTitle : undefined}
-					onClick={() => void onSwitch({ kind: "fresh" }).catch(onError)}
-				>
-					<Plus className="size-4" /> {freshLabel}
-				</DropdownMenuItem>
-				<DropdownMenuSeparator />
-				<DropdownMenuLabel className="text-[10px] text-muted-foreground">
-					{t("agents.conversation.recent")} {conversations ? `(${conversations.length})` : "…"}
-				</DropdownMenuLabel>
-				{conversations === null && (
-					<div className="px-2 py-2 text-xs text-muted-foreground">
-						{t("common.loading")}
-					</div>
-				)}
-				{conversations?.length === 0 && (
-					<div className="px-2 py-2 text-xs text-muted-foreground">
-						{t("agents.conversation.noPrevious")}
-					</div>
-				)}
-				{conversations?.map((conversation) => (
-					<DropdownMenuItem
-						key={conversation.id}
-						className="flex items-start gap-2"
-						disabled={disabled || activeConversationId === conversation.id}
-						title={disabled ? disabledTitle : undefined}
-						onClick={() =>
-							void onSwitch({
-								kind: "id",
-								id: conversation.id,
-							}).catch(onError)
-						}
-					>
-						<span className="mt-0.5 w-3 shrink-0">
-							{activeConversationId === conversation.id && (
-								<Check className="text-status-run" />
-							)}
-						</span>
-						<span className="min-w-0 flex-1">
-							<span className="block truncate text-xs">
-								{conversation.title}
-							</span>
-							<span className="block font-mono text-[10px] text-muted-foreground">
-								{formatRelativeAge(conversation.mtime * 1000)}
-							</span>
-						</span>
-						{activeConversationId !== conversation.id && (
-							<span className="shrink-0 self-center rounded bg-accent/70 px-1 py-0.5 text-[9px] leading-none text-muted-foreground">
-								{resumeLabel}
-							</span>
-						)}
-					</DropdownMenuItem>
-				))}
+				<AgentConversationItems {...list} />
 			</DropdownMenuContent>
 		</DropdownMenu>
 	);

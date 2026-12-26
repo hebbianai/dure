@@ -33,6 +33,7 @@ vi.mock("@/components/work/useWorkConversations", () => ({
 	useRowName: (row: WorkRow | undefined) => row?.key ?? "",
 	setWorkRowPinned: mocks.pin,
 	workRowKeyOf: (agent: { id: string }) => `local\n${agent.id}`,
+	useWorkAgentProject: () => undefined,
 }));
 vi.mock("@/lib/agents/nextUpNavigation", () => ({
 	revealAgent: mocks.revealAgent,

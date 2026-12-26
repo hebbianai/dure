@@ -450,6 +450,23 @@ describe("managed conversation history launch", () => {
 		expect(mocks.openAgentPanel).not.toHaveBeenCalled();
 	});
 
+	it("opens no pane without a desktop, and a background run is then the launched agent (#4172)", async () => {
+		const launched = structuredSource({ id: "agent-in-work" });
+		mocks.runCanonicalAddAgentPresenting.mockImplementationOnce(async () => {
+			useStore.setState((state) => ({ agents: [...state.agents, launched] }));
+			return { run: { agentId: launched.id }, disposition: "background" };
+		});
+		await expect(
+			launchManagedConversationTargetInSibling({
+				sourceAgentId: "agent-source",
+				desktopId: null,
+				target: { kind: "id", id: "conversation-history" },
+			}),
+		).resolves.toBe(launched);
+		expect(mocks.runCanonicalAddAgentPresenting).toHaveBeenCalledWith(expect.anything(), null);
+		expect(mocks.openAgentPanel).not.toHaveBeenCalled();
+	});
+
 	it("does not alias different exact conversations before either projects", async () => {
 		mocks.runCanonicalAddAgentPresenting.mockRejectedValue(
 			new Error("launch unavailable"),
