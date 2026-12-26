@@ -168,12 +168,50 @@ describe("sessionAccountSummary", () => {
 		});
 	});
 
-	it("does not call a queued launch-settings change an account switch", () => {
+	// The phone's pending line is computed here from what the agent's
+	// backend keeps for the agent's rest (#3902).
+	it("carries the account that waits at the agent's backend, and none for a change that ended", () => {
+		const waiting = (choice: object, cause?: string) =>
+			agent({
+				atRest: {
+					changeId: "change-1",
+					askedRevision: 7,
+					choice,
+					askedAtMs: 1,
+					deadlineMs: 2,
+					...(cause !== undefined && { cause }),
+				},
+			} as Partial<Agent>);
+		expect(
+			sessionAccountSummary(
+				waiting({ account: { id: "acct-spare" }, model: { id: "opus" } }),
+				accounts,
+			),
+		).toEqual({ label: "Work", pending: { label: "Spare" } });
+		expect(
+			sessionAccountSummary(waiting({ account: { id: null } }), accounts),
+		).toEqual({ label: "Work", pending: {} });
+		// The phone has no words for a change that ended: it never applies,
+		// so the phone shows no switch as pending.
+		expect(
+			sessionAccountSummary(
+				waiting({ account: { id: "acct-spare" } }, "deadline_passed"),
+				accounts,
+			),
+		).toEqual({ label: "Work" });
+	});
+
+	it("does not call a model, an effort or a move into Chat that waits an account switch", () => {
 		const settingsOnly = agent({
-			pendingCredentialSwitch: {
-				targetCredentialId: "acct-work",
-				sourceCredentialId: "acct-work",
-				targetLaunchSelection: {},
+			atRest: {
+				changeId: "change-1",
+				askedRevision: 7,
+				choice: {
+					model: { id: "opus" },
+					interactionProfile: "structured_protocol",
+				},
+				askedAtMs: 1,
+				deadlineMs: 2,
 			},
 		} as Partial<Agent>);
 		expect(sessionAccountSummary(settingsOnly, accounts)).toEqual({
