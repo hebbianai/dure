@@ -83,6 +83,8 @@ async fn exchange(
     let phone = phone.clone();
     tokio::task::spawn_blocking(move || {
         let mut stream = phone.connect(HubRequest::SecretV1);
+        // The test, or the hub at the request's deadline, ends the wait.
+        stream.sock.set_read_timeout(Some(HANG_DEADLINE)).unwrap();
         assert!(matches!(read_reply(&mut stream), Ok(Reply::Ready {})));
         ready();
         Outgoing::new(&header, bytes)
@@ -300,7 +302,7 @@ async fn change_permission(before_commit: bool, remove: bool) {
     }
     let id = phone.field("deviceId").to_owned();
     let pending = first(&conversation, "Waiting");
-    let seq = tokio::time::timeout(Duration::from_secs(20), async {
+    let seq = tokio::time::timeout(HANG_DEADLINE, async {
         let attempt = tokio::spawn(async move { call(&phone, pending).await });
         gate.wait().await;
         let parallel = first(&conversation, "Ongoing");
@@ -512,29 +514,50 @@ async fn answering_an_asked_card_checks_permission_at_installation() {
     state.phone_hub.shutdown().await;
 }
 
-#[tokio::test(flavor = "multi_thread")]
+/// Lets the deadline of the request that waits at a pause pass. The clock runs
+/// again at once: the store works on threads of its own, which a paused clock
+/// doesn't wait for.
+async fn deadline_passes() {
+    tokio::time::pause();
+    tokio::time::advance(PHONE_BUDGET).await;
+    tokio::time::resume();
+}
+
+// One thread, whose clock the test can move.
+#[tokio::test]
 async fn a_deadline_before_lookup_or_after_commit_frees_the_slot() {
     let (_root, state, phone, conversation) = paired().await;
     let holder = &state.phone_hub.secrets;
     let request = first(&conversation, "Deploy");
-    holder.test().phone_limit = Some(Duration::from_millis(800));
+    let attempt = || {
+        let (phone, request) = (phone.clone(), request.clone());
+        tokio::spawn(async move { exchange(&phone, request, MARKER.as_bytes(), || {}).await })
+    };
     holder.test().pause_lookup = Some(Arc::new(Barrier::new(2)));
+    let looking_up = attempt();
+    eventually(async || holder.test().pause_lookup.is_none())
+        .await
+        .expect("the request did not reach the lookup");
+    deadline_passes().await;
     assert!(matches!(
-        call(&phone, request.clone()).await,
-        Reply::Refused {
+        looking_up.await.unwrap(),
+        Ok(Reply::Refused {
             reason: Refusal::TargetUnavailable
-        }
+        })
     ));
     assert_eq!(holder.slot_count(), 0);
-    assert!(holder.test().pause_lookup.is_none());
     holder.test().pause_install = Some(Arc::new(Barrier::new(2)));
+    let installing = attempt();
+    eventually(async || holder.test().pause_install.is_none())
+        .await
+        .expect("the request did not reach the installation");
+    assert_eq!(holder.slot_count(), 1);
+    deadline_passes().await;
     assert!(matches!(
-        exchange(&phone, request.clone(), MARKER.as_bytes(), || {}).await,
+        installing.await.unwrap(),
         Err(ReadError::Incomplete)
     ));
-    assert!(holder.test().pause_install.is_none());
     assert_eq!(holder.slot_count(), 0);
-    holder.test().phone_limit = None;
     assert!(matches!(
         call(&phone, request).await,
         Reply::Refused {
