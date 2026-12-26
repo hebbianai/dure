@@ -56,6 +56,7 @@ export type WireWorktree =
 
 export type ParsedWorktree =
 	| { kind: "project_root" }
+	| { kind: "cloud"; environmentId?: string }
 	| {
 			kind: "existing_checkout";
 			instance: GitCheckoutInstanceV1;
@@ -83,7 +84,9 @@ export function completedWorktree(
 	checkoutRegistration: unknown,
 ): AgentRunReceiptWorktree | null {
 	let worktree: AgentRunReceiptWorktree;
-	if (planned.kind === "project_root") {
+	// An agent in the provider's cloud has no folder of its own here: the
+	// backend adopts the project's, as it does for one that works there.
+	if (planned.kind === "project_root" || planned.kind === "cloud") {
 		if (
 			workspaceEvidence.disposition !== "adopted_existing" ||
 			workspaceEvidence.lease !== undefined
