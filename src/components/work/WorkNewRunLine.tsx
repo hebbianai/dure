@@ -27,6 +27,7 @@ import {
 	type LaunchPermissionSelection,
 } from "@/lib/agents/providerPermissions";
 import { accountChoiceLabel } from "@/lib/agents/agentAccountChoices";
+import { loginDirectoryAmong } from "@/lib/agents/registeredLoginAccounts";
 import { t } from "@/lib/i18n";
 import { PROVIDERS, type Provider } from "@/types";
 import { agentsWorkingIn, withCheckout } from "@/lib/work/newAgentCheckout";
@@ -68,7 +69,15 @@ export function WorkNewRunLine({
 		provider: choices.provider,
 		backend:
 			choices.hostId && state.profile
-				? { profileId: state.profile }
+				? {
+						profileId: state.profile,
+						loginDirectory: (id) =>
+							loginDirectoryAmong(
+								choices.provider,
+								id,
+								state.logins.registry?.profiles ?? [],
+							),
+					}
 				: undefined,
 		server: host,
 		accounts: accountChoices,
@@ -220,6 +229,7 @@ export function WorkNewRunLine({
 						onManageAccounts={
 							choices.hostId ? signIn.actions?.add : () => setManageOpen(true)
 						}
+						signInAgain={signIn.actions?.again}
 						loadFailure={
 							state.logins.failed
 								? {

@@ -88,7 +88,7 @@ it("names the agent in a place as its Work row does", async () => {
 	expect(own.textContent).not.toContain("launch-name");
 });
 
-describe("Add account… (#3940)", () => {
+describe("signing in on a server (#3940)", () => {
 	let say: (state: BackendSignInState) => void;
 	beforeEach(() => {
 		vi.clearAllMocks();
@@ -153,6 +153,36 @@ describe("Add account… (#3940)", () => {
 		await openAccounts();
 		fireEvent.click(screen.getByRole("menuitem", { name: /side/ }));
 		expect(shown.change).toHaveBeenCalledExactlyOnceWith({ accountId: "codex-side", model: null, effort: null });
+	});
+
+	it("signs an account that is signed out there in again, under its row", async () => {
+		const submit = vi.fn();
+		// One login under two IDs; only the second names its folder.
+		const registry = {
+			profiles: ["app-id", "codex-work"].map((referenceId) => ({
+				schemaVersion: 1,
+				providerId: "codex",
+				referenceId,
+				credentialGeneration: "generation-work",
+			})),
+		};
+		const signedIn = { id: "codex-side", name: "side", reading: { signedIn: true, usage: null } };
+		const shown = {
+			...state([{ ...work, id: "app-id" }, signedIn]),
+			logins: { retry: vi.fn(), registry },
+		} as unknown as ReturnType<typeof useWorkNew>;
+		render(box(shown, submit));
+		await openAccounts();
+		const label = (account: string) => t("agents.chat.recovery.signInTo", { account });
+		expect(screen.queryByRole("menuitem", { name: label("side") })).toBeNull();
+		fireEvent.click(screen.getByRole("menuitem", { name: label("work") }));
+		await screen.findByRole("dialog");
+		expect(signIn.run.mock.calls.map(([target]) => target)).toEqual([
+			{ profileId: "build-box", provider: "codex", directory: "codex-work", again: true },
+		]);
+		// The row was not chosen, and nothing started.
+		expect(shown.change).not.toHaveBeenCalled();
+		expect(submit).not.toHaveBeenCalled();
 	});
 
 	it("cancels when the dialog or the run line closes", async () => {
