@@ -19,7 +19,7 @@ export async function runSpacesPaneMoveAction(
       sessionId,
     };
   }, action);
-  const source = page.locator(`[data-space-key="${panelId}"]`);
+  const source = page.locator(`[data-space-desktop-section="${fromDesktopId}"] [data-space-key="${panelId}"]`);
   const target = page.locator(`[data-space-desktop-section="${toDesktopId}"] [data-desktop-id="${toDesktopId}"]`).first();
   await source.waitFor({ state: "visible" });
   await target.waitFor({ state: "visible" });

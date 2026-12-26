@@ -90,10 +90,12 @@ export function rowStateWords(
 	const namesState = !lifecycleWord && state === "unknown" && !view.computerSilent;
 	if (namesState)
 		fields.push(infoText(t(AGENT_STATUS_MARK.unknown.labelKey), false, "session-row__field"));
+	// Its lead may still answer what it asks (#4149).
+	if (view.asksLead) fields.push(infoText(t("work.row.waitsForLead"), false, "session-row__field"));
 	const agent = messageWaits && rests ? { ...view.agent, restingSinceMs: undefined } : view.agent;
 	const recovery = agent && recoveryText(agent, now);
 	if (recovery) fields.push(recoveryField(recovery, view.agent?.heldReason === "pinned"));
-	return { fields, namesState };
+	return { fields, namesState: namesState || view.asksLead !== undefined };
 }
 
 /**

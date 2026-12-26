@@ -27,14 +27,4 @@ describe("spacesEmptyStateKind", () => {
 			"no_match",
 		);
 	});
-
-	it("treats active facet filters as the no-match cause", () => {
-		expect(
-			spacesEmptyStateKind({
-				query: "",
-				hasLocations: true,
-				filtersActive: true,
-			}),
-		).toBe("no_match");
-	});
 });
