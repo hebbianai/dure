@@ -374,7 +374,12 @@ async fn a_childs_result_wakes_its_resting_lead_after_the_limit_resets() {
     assert_eq!(rested.journal().await, rested.asleep);
 
     fill_window(&rested, (now_ms().unwrap() / 1000 - 60) * 1000);
-    deliveries.minutes_later(10);
+    // Until the reset the waiting child is not looked at, also with a reading
+    // that would let its lead start.
+    deliveries.minutes_later(8);
+    tick(state, &mut deliveries).await.unwrap();
+    assert_eq!(rested.launcher.requests().len(), 1, "before the reset");
+    deliveries.minutes_later(2);
     for _ in 0..2 {
         tick(state, &mut deliveries).await.unwrap();
     }
