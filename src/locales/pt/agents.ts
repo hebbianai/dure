@@ -182,9 +182,6 @@ export const agents: Record<string, string> = {
 		"Não foi possível enviar os arquivos para {host}. Envie de novo para tentar outra vez.",
 	"agents.chat.effortLabel": "Esforço de raciocínio",
 	"agents.chat.modelLabel": "Modelo",
-	"agents.chat.launchInPane": "Mudar modelo e esforço no painel dele",
-	"agents.chat.launchInPaneOpen":
-		"Abra o painel dele para mudar o modelo, o esforço e as permissões",
 	"agents.launch.quotaLimit": "{account} atingiu o limite de {group}",
 	"agents.chat.permissionDefault": "Permissões padrão",
 	"agents.chat.permissionLabel": "Permissões",
@@ -383,6 +380,8 @@ export const agents: Record<string, string> = {
 	"agents.runtime.cancelPendingSettings": "Cancelar alterações pendentes",
 	"agents.runtime.pendingSettingsFailed": "Não foi possível aplicar as configurações. Selecione novamente ou cancele.",
 	"agents.runtime.switchFailed": "Não foi possível confirmar a mudança de ambiente. Tente novamente para recuperar o estado atual da sessão.",
+	"agents.runtime.pickFailed": "O Dure não conseguiu confirmar que o agente aplicou esta escolha. Selecione-a de novo para tentar mais uma vez.",
+	"agents.runtime.pickRefused": "Esta escolha não foi aplicada. O agente mantém as configurações atuais.",
 	"agents.runtime.busyRefused": "Inalterado: estava ocupado",
 	"agents.runtime.busyRefusedDetail": "O agente estava ocupado, então esta escolha não foi aplicada. Escolha de novo quando ele estiver livre.",
 	"agents.runtime.viewLabel": "Visualização",

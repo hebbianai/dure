@@ -837,6 +837,7 @@ html[data-keyboard="on"] .chat__composer {
   flex: none;
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   justify-content: center;
   gap: 6px;
   margin: 0;
@@ -844,6 +845,15 @@ html[data-keyboard="on"] .chat__composer {
   color: var(--muted-foreground);
   font: 400 calc(13 * var(--type))/1.385 var(--font-ui);
   text-align: center;
+}
+
+/* Always below the state and as wide as the message box it stands in for. */
+.chat__closed-problem,
+.chat__closed .pair-button {
+  flex: 1 0 100%;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
 }
 
 /* One field holds the text and, at its right end, the controls and Send.

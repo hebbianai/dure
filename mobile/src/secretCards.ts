@@ -12,6 +12,7 @@ import { invoke } from "./invokeCommand";
 import { acknowledgeEnd, foreground } from "./secretEnds";
 import { sheetWords } from "./secretWords";
 import { isServer } from "./personalPlaces";
+import { type PersonalTalk, talkAgent } from "./personalCommands";
 import type { RowMenuItem } from "./sessionRowMenu";
 
 const reasons = {
@@ -42,9 +43,9 @@ export interface SecretPort {
 	takeBack(seq: number): Promise<SecretResult>;
 }
 
-export function secretPort(talk: RecentListRow, hubs: () => readonly HubSessions[]): SecretPort | undefined {
+export function secretPort(talk: PersonalTalk, hubs: () => readonly HubSessions[]): SecretPort | undefined {
 	const { source, row } = talk;
-	const party = recentAgent(row);
+	const party = talkAgent(row);
 	const agentId = party?.agentId;
 	if (!agentId || party.here === false || row.kind !== "dm" || isServer(source.id)) return undefined;
 	const id = source.id;
