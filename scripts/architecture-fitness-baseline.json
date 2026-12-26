@@ -106,7 +106,7 @@
     "src/components/design/DesignModeCaptureCard.test.tsx": 7,
     "src/components/files/FileTree.test.tsx": 5,
     "src/components/scm/SourceControlPane.test.tsx": 10,
-    "src/components/settings/AccountsPage.test.tsx": 16,
+    "src/components/settings/AccountsPage.test.tsx": 15,
     "src/components/settings/AgentToolingPage.test.tsx": 5,
     "src/components/settings/AppearancePage.test.tsx": 12,
     "src/components/settings/GeneralPage.test.tsx": 4,
