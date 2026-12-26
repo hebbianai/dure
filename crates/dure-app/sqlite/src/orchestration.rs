@@ -624,8 +624,8 @@ impl Store for WorkflowInteractionStore {
     ) -> StoreFuture<'a, OpenInteractionReceipt> {
         let authority = request.interaction.common().target.authority.clone();
         Box::pin(async move {
-            self.mutate(&authority, Scope::Authority, |state| {
-                state.open(request, fingerprint)
+            self.mutate(&authority, Scope::Open(&request), |state| {
+                state.open(request.clone(), fingerprint)
             })
             .await
         })
@@ -636,7 +636,8 @@ impl Store for WorkflowInteractionStore {
         request: &'a GetInteractionRequest,
     ) -> StoreFuture<'a, Option<InteractionRecord>> {
         Box::pin(async move {
-            self.inspect(&request.authority, Scope::Authority, |state| {
+            let scope = Scope::Interaction(&request.interaction_id);
+            self.inspect(&request.authority, scope, |state| {
                 Ok(state.interaction(request))
             })
             .await
@@ -662,8 +663,8 @@ impl Store for WorkflowInteractionStore {
     ) -> StoreFuture<'a, AnswerDecisionReceipt> {
         let authority = request.target.authority.clone();
         Box::pin(async move {
-            self.mutate(&authority, Scope::Authority, |state| {
-                state.answer(request, fingerprint)
+            self.mutate(&authority, Scope::Answer(&request), |state| {
+                state.answer(request.clone(), fingerprint)
             })
             .await
         })
@@ -676,8 +677,8 @@ impl Store for WorkflowInteractionStore {
     ) -> StoreFuture<'a, CompleteDispatchReceipt> {
         let authority = request.target.authority.clone();
         Box::pin(async move {
-            self.mutate(&authority, Scope::Authority, |state| {
-                state.complete(request, fingerprint)
+            self.mutate(&authority, Scope::Complete(&request), |state| {
+                state.complete(request.clone(), fingerprint)
             })
             .await
         })
@@ -3395,8 +3396,8 @@ async fn persist_state(
         .map(|event| event.recorded_at_ms)
         .max()
         .unwrap_or(0);
-    // Events are append-only, so a longer list means this call added one and
-    // every Dispatch row's `updated_at_ms` follows it, as before.
+    // Events are append-only, so a longer list means this call added one, and
+    // the `updated_at_ms` of the Dispatch rows it restored follows it.
     let events_added = state.events.len() != stored.events.len();
     for dispatch in &state.dispatches {
         if dispatch.target.authority != *authority {
@@ -3432,7 +3433,13 @@ async fn persist_state(
         if updated.rows_affected() != 1 {
             return Err(corrupt());
         }
-        if dispatch.state == DispatchState::Completed {
+        // One stored as completed has its result and task written already.
+        if dispatch.state == DispatchState::Completed
+            && stored
+                .dispatches
+                .get(dispatch.target.dispatch_id.as_str())
+                .is_none_or(|stored| stored.state != DispatchState::Completed)
+        {
             persist_canonical_completion(connection, dispatch, state).await?;
         }
     }

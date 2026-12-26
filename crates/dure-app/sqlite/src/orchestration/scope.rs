@@ -2,17 +2,24 @@
 //!
 //! An operation applies its transition to the rows it restores
 //! (`load_state`) and writes back only the rows the transition changed
-//! (`persist_state`). Most transitions read across an authority's history,
-//! so their operations restore all of it. A delivery's wake reads only that
+//! (`persist_state`). Some transitions read across an authority's history,
+//! so their operations restore all of it. Opening, answering and completing
+//! read only the rows of the Dispatch they name, a delivery's wake only that
 //! delivery's inbox and an Event read only the reader's rows, so those
 //! restore, decode and validate just that: their cost follows what they
 //! read, not the history.
 
 use std::collections::BTreeSet;
 
-use agent_orchestration::contract::{Event, ReadEventsRequest};
-use agent_orchestration::domain::{DeliveryReceiptId, EventCursor};
-use agent_orchestration::ports::state::{acknowledgement_key, delivery_receipt_id};
+use agent_orchestration::contract::{
+    AnswerDecisionRequest, CompleteDispatchRequest, DeliveryReceipt, Event, OpenInteractionRequest,
+    ReadEventsRequest,
+};
+use agent_orchestration::domain::{DeliveryReceiptId, EventCursor, InteractionId};
+use agent_orchestration::ports::state::{
+    IdempotencyEntry, StoredReceipt, acknowledgement_key, answer_key, complete_key,
+    delivery_receipt_id, open_key,
+};
 use serde::Serialize;
 use sqlx::sqlite::SqliteRow;
 use sqlx::{Row, SqliteConnection};
@@ -54,6 +61,14 @@ WHERE delivery_state <> 'acknowledged'
 pub(crate) enum Scope<'a> {
     /// The whole history, for a transition that reads across it.
     Authority,
+    /// One interaction and its Dispatch (`StoreState::interaction`).
+    Interaction(&'a InteractionId),
+    /// All that opening an interaction reads (`StoreState::open`).
+    Open(&'a OpenInteractionRequest),
+    /// All that answering a Decision reads (`StoreState::answer`).
+    Answer(&'a AnswerDecisionRequest),
+    /// All that completing a Dispatch reads (`StoreState::complete`).
+    Complete(&'a CompleteDispatchRequest),
     /// A delivery's inbox, all a wake transition reads
     /// (`StoreState::transition_delivery_wake`): the delivery, its Event and
     /// that Event's Dispatch, the recipient's unacknowledged deliveries on
@@ -105,6 +120,32 @@ impl Scope<'_> {
                     acknowledgements: Rows::All,
                 });
             }
+            Self::Interaction(id) => {
+                let mut keys = Keys::default();
+                keys.interaction(connection, authority_key, id).await?;
+                keys
+            }
+            Self::Open(request) => Keys::open(connection, authority_key, request).await?,
+            Self::Answer(request) => {
+                let mut keys = Keys::default();
+                keys.dispatches
+                    .insert(request.target.dispatch_id.as_str().to_owned());
+                keys.interaction(connection, authority_key, &request.interaction_id)
+                    .await?;
+                keys.operation(connection, authority_key, answer_key(request))
+                    .await?;
+                keys
+            }
+            Self::Complete(request) => {
+                let mut keys = Keys::default();
+                keys.dispatches
+                    .insert(request.target.dispatch_id.as_str().to_owned());
+                keys.interaction(connection, authority_key, &request.message_id)
+                    .await?;
+                keys.operation(connection, authority_key, complete_key(request))
+                    .await?;
+                keys
+            }
             Self::Inbox(receipt_id) => Keys::inbox(connection, authority_key, receipt_id).await?,
             Self::Reads(requests) => Keys::reads(connection, authority_key, requests).await?,
         };
@@ -113,7 +154,7 @@ impl Scope<'_> {
             interactions: Rows::Keyed(keys.interactions),
             events: Rows::Keyed(keys.events),
             deliveries: Rows::Keyed(keys.deliveries),
-            idempotency: Rows::Keyed(BTreeSet::new()),
+            idempotency: Rows::Keyed(keys.idempotency),
             acknowledgements: Rows::Keyed(keys.acknowledgements),
         })
     }
@@ -130,10 +171,112 @@ struct Keys {
     interactions: BTreeSet<String>,
     events: BTreeSet<i64>,
     deliveries: BTreeSet<String>,
+    idempotency: BTreeSet<String>,
     acknowledgements: BTreeSet<String>,
 }
 
 impl Keys {
+    async fn open(
+        connection: &mut SqliteConnection,
+        authority_key: &str,
+        request: &OpenInteractionRequest,
+    ) -> Result<Self, StoreError> {
+        let mut keys = Self::default();
+        let common = request.interaction.common();
+        let dispatch_id = &common.target.dispatch_id;
+        keys.dispatches.insert(dispatch_id.as_str().to_owned());
+        keys.interaction(connection, authority_key, &common.id)
+            .await?;
+        keys.operation(connection, authority_key, open_key(request))
+            .await?;
+        // Only a Message from an Agent the service resolved supersedes
+        // another (`InteractionRecord::supersedes`).
+        if request
+            .sender
+            .as_ref()
+            .is_some_and(|sender| sender.agent.is_some())
+        {
+            for grant in &common.audience.grants {
+                for held in
+                    StoredDelivery::held(connection, authority_key, grant.participant.as_str())
+                        .await?
+                {
+                    if !held
+                        .event
+                        .as_ref()
+                        .is_some_and(|event| event.target.dispatch_id != *dispatch_id)
+                    {
+                        keys.list(&held);
+                    }
+                }
+            }
+        }
+        Ok(keys)
+    }
+
+    /// Lists the interaction, when stored, and its Dispatch.
+    async fn interaction(
+        &mut self,
+        connection: &mut SqliteConnection,
+        authority_key: &str,
+        id: &InteractionId,
+    ) -> Result<(), StoreError> {
+        let dispatch_id: Option<String> = sqlx::query_scalar(
+            "SELECT dispatch_id FROM workflow_interactions WHERE authority_key = ?1 AND interaction_id = ?2",
+        )
+        .bind(authority_key)
+        .bind(id.as_str())
+        .fetch_optional(&mut *connection)
+        .await
+        .map_err(|_| unavailable())?;
+        if let Some(dispatch_id) = dispatch_id {
+            self.dispatches.insert(dispatch_id);
+            self.interactions.insert(id.as_str().to_owned());
+        }
+        Ok(())
+    }
+
+    /// Lists an operation's idempotency entry, when stored, and the
+    /// deliveries its receipt names: a replay returns them as they are now.
+    async fn operation(
+        &mut self,
+        connection: &mut SqliteConnection,
+        authority_key: &str,
+        operation_key: String,
+    ) -> Result<(), StoreError> {
+        let entry: Option<String> = sqlx::query_scalar(
+            "SELECT entry_json FROM workflow_interaction_idempotency WHERE authority_key = ?1 AND operation_key = ?2",
+        )
+        .bind(authority_key)
+        .bind(&operation_key)
+        .fetch_optional(&mut *connection)
+        .await
+        .map_err(|_| unavailable())?;
+        let Some(entry) = entry else {
+            return Ok(());
+        };
+        self.idempotency.insert(operation_key);
+        let deliveries: Vec<DeliveryReceipt> =
+            match decode_store::<IdempotencyEntry>(&entry)?.receipt {
+                StoredReceipt::Open(receipt) => receipt.deliveries,
+                StoredReceipt::Answer(receipt) => receipt.deliveries,
+                StoredReceipt::Complete(receipt) => receipt.deliveries,
+                StoredReceipt::Create(_) | StoredReceipt::Deadline(_) => Vec::new(),
+            };
+        for delivery in StoredDelivery::listed(
+            connection,
+            authority_key,
+            deliveries
+                .iter()
+                .map(|delivery| delivery.receipt_id.as_str()),
+        )
+        .await?
+        {
+            self.list(&delivery);
+        }
+        Ok(())
+    }
+
     async fn inbox(
         connection: &mut SqliteConnection,
         authority_key: &str,
@@ -302,6 +445,27 @@ impl StoredDelivery {
             sqlx::query(delivery_rows!(
                 "INDEXED BY workflow_interaction_deliveries_unacknowledged",
                 "delivery.participant = ?2 AND delivery.delivery_state <> 'acknowledged'"
+            ))
+            .bind(authority_key)
+            .bind(participant)
+            .fetch_all(&mut *connection)
+            .await,
+        )
+    }
+
+    /// The recipient's unread deliveries whose wake waits for its next turn:
+    /// those a newer Message may supersede.
+    async fn held(
+        connection: &mut SqliteConnection,
+        authority_key: &str,
+        participant: &str,
+    ) -> Result<Vec<Self>, StoreError> {
+        Self::all(
+            sqlx::query(delivery_rows!(
+                "INDEXED BY workflow_interaction_deliveries_unacknowledged",
+                "delivery.participant = ?2 AND delivery.delivery_state <> 'acknowledged'
+                 AND delivery.delivery_state = 'queued'
+                 AND json_extract(delivery.delivery_json, '$.receipt.wake.state') = 'queued_until_next_turn'"
             ))
             .bind(authority_key)
             .bind(participant)
