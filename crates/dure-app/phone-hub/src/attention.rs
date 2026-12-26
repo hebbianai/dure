@@ -13,6 +13,7 @@ use hmux_session_protocol::{
     AgentInputReason, AgentRuntimeActivity, AgentRuntimeAttention, AgentRuntimeLifecycle,
     AgentStartupGate,
 };
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer};
 
 /// How many waits of one epoch are remembered as heard, the newest.
@@ -34,6 +35,10 @@ pub struct Reading {
     /// new id.
     #[serde(default)]
     pub attention_id: Option<String>,
+    /// When that request began, on the Host's clock in Unix milliseconds; an
+    /// older Host does not say.
+    #[serde(default, deserialize_with = "readable")]
+    pub attention_since_unix_ms: Option<u64>,
     /// The prompt the provider is stopped at, such as its sign-in.
     #[serde(default)]
     pub startup_gate: Option<AgentStartupGate>,
@@ -53,8 +58,10 @@ pub struct Reading {
     pub held_prompts: Option<HeldPrompts>,
 }
 
-/// `held_prompts` when it reads, otherwise absent.
-fn readable<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<HeldPrompts>, D::Error> {
+/// The field when it reads, otherwise absent.
+fn readable<'de, T: DeserializeOwned, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<T>, D::Error> {
     Ok(Option::<serde_json::Value>::deserialize(deserializer)?
         .and_then(|value| serde_json::from_value(value).ok()))
 }
@@ -65,6 +72,31 @@ fn readable<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<HeldPro
 pub struct HeldPrompts {
     #[serde(with = "hmux_session_protocol::json_u64")]
     pub count: u64,
+}
+
+/// How long an approval or a question of an agent that another agent started
+/// is its lead's to answer, from when it began (`LEAD_ANSWERS_WITHIN_MS` in
+/// `src/lib/agents/needsPerson.ts`, #4149).
+pub const LEAD_ANSWERS_WITHIN_MS: u64 = 60_000;
+
+/// Whether a lead can resolve the wait `reading` shows: an approval or a
+/// question of the agent's own, not one the provider is stopped at a gate
+/// with, nor one only the person settles in the terminal
+/// (`onlyPersonResolves`).
+#[must_use]
+pub fn lead_can_resolve(reading: &Reading) -> bool {
+    matches!(
+        reading.attention,
+        AgentRuntimeAttention::ApprovalRequired | AgentRuntimeAttention::InputRequired
+    ) && reading.startup_gate.is_none()
+        && !matches!(
+            reading.input_reason,
+            Some(
+                AgentInputReason::TerminalDialog
+                    | AgentInputReason::HeldPrompts
+                    | AgentInputReason::FirstRunPrompt
+            )
+        )
 }
 
 /// What was already heard of one agent in one epoch.

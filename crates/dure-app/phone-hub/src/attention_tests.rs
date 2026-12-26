@@ -69,12 +69,64 @@ fn waiting(id: Option<&str>) -> Reading {
         activity: AgentRuntimeActivity::Waiting,
         attention: AgentRuntimeAttention::ApprovalRequired,
         attention_id: id.map(str::to_string),
+        attention_since_unix_ms: None,
         startup_gate: None,
         turn_completed_count: 0,
         background_work: false,
         input_reason: None,
         held_prompts: None,
     }
+}
+
+/// A lead answers its worker's approvals and questions. A sign-in, another gate
+/// the provider is stopped at, an error, and what only the person settles in
+/// the terminal are not its to answer (#4149). A reason this build doesn't
+/// name is a plain question.
+#[test]
+fn a_lead_resolves_only_the_agents_own_requests() {
+    let reading = |fields: serde_json::Value| -> Reading {
+        let mut reading = serde_json::json!({
+            "terminal_epoch": "e1", "lifecycle": "running", "activity": "waiting",
+            "attention": "input_required", "attention_id": "a1",
+        });
+        for (name, value) in fields.as_object().unwrap() {
+            reading[name] = value.clone();
+        }
+        serde_json::from_value(reading).unwrap()
+    };
+    for (fields, resolves) in [
+        (serde_json::json!({}), true),
+        (
+            serde_json::json!({ "attention": "approval_required" }),
+            true,
+        ),
+        (serde_json::json!({ "attention": "error" }), false),
+        (serde_json::json!({ "attention": "none" }), false),
+        (serde_json::json!({ "startup_gate": "login" }), false),
+        (serde_json::json!({ "startup_gate": "trust" }), false),
+        (
+            serde_json::json!({ "input_reason": "terminal_dialog" }),
+            false,
+        ),
+        (serde_json::json!({ "input_reason": "held_prompts" }), false),
+        (
+            serde_json::json!({ "input_reason": "first_run_prompt" }),
+            false,
+        ),
+    ] {
+        assert_eq!(
+            lead_can_resolve(&reading(fields.clone())),
+            resolves,
+            "{fields}"
+        );
+    }
+    // A start time that doesn't read never costs the reading.
+    let since = |value| reading(serde_json::json!({ "attention_since_unix_ms": value }));
+    assert_eq!(since(serde_json::json!(7)).attention_since_unix_ms, Some(7));
+    assert_eq!(
+        since(serde_json::json!("soon")).attention_since_unix_ms,
+        None
+    );
 }
 
 /// A Host always names a wait; one it did not name has no id to be told by.

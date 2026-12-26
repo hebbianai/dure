@@ -28,12 +28,17 @@
 //! their conversations tells each change (`chat_watch.rs`), and the same task
 //! looks at it the same way, under their agent ids.
 //!
+//! An approval or a question of an agent that another agent started is its
+//! lead's to answer first (#4149): the watch looks again until a minute after
+//! it began, and tells the person then, or once the lead can't answer it.
+//!
 //! A backend lists it as `alerts.v1`.
 
 #[path = "limit_notices.rs"]
 mod limit_notices;
 
 pub(crate) use limit_notices::{LimitMoves, LimitNotice, owns_limit};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -61,6 +66,8 @@ use super::live_states::RowsWriter;
 use crate::ServiceState;
 use crate::agent_conversation_activity::AgentActivityV1;
 use crate::agent_conversation_api::{AgentConversationApi, AgentConversationRuntimeRegistry};
+use crate::agent_runtime_projection;
+use crate::agent_spawn_parents::{RunParent, run_parents};
 use crate::backend_log;
 use crate::backend_log::event::{AlertUnsent, phone_alert_not_sent};
 use crate::host_pass::{Between, HostReader, HostReading, Nudges};
@@ -103,10 +110,7 @@ enum Told {
 
 /// Where an agent runs.
 enum On {
-    /// In a terminal of this runtime workspace.
-    Terminal {
-        workspace_id: String,
-    },
+    Terminal,
     Chat(Conversation),
 }
 
@@ -147,7 +151,7 @@ impl Shown {
 
     fn runtime(&self) -> Runtime {
         match self.on {
-            On::Terminal { .. } => Runtime::Terminal,
+            On::Terminal => Runtime::Terminal,
             On::Chat(_) => Runtime::Chat,
         }
     }
@@ -166,9 +170,7 @@ impl Shown {
         Some(Self {
             key: host.authority.binding.session_id.clone(),
             agent_id: host.agent_id.clone(),
-            on: On::Terminal {
-                workspace_id: host.authority.runtime_workspace_id.clone(),
-            },
+            on: On::Terminal,
             failure: (reading.attention == AgentRuntimeAttention::Error)
                 .then(|| host.runtime.clone()),
             reading,
@@ -360,6 +362,9 @@ struct Watch {
     opening_chats: bool,
     /// The chat agents whose alert did not get out yet.
     untold: Untold,
+    /// Until when the request of each agent, by its phone key, is its lead's
+    /// to answer, in Unix milliseconds.
+    with_leads: BTreeMap<String, u64>,
     now_ms: Clock,
     /// The hub this pass raises through, while the watch runs.
     alerting: Option<Alerting>,
@@ -382,6 +387,7 @@ impl Watch {
             chats: None,
             opening_chats: false,
             untold: Untold::new(),
+            with_leads: BTreeMap::new(),
             now_ms,
             alerting: None,
             pass: WatchPass::default(),
@@ -396,6 +402,10 @@ impl Watch {
                 told = told.recv() => told,
                 news = next_of(self.chats.as_ref()) => {
                     self.chat_news(news).await;
+                    continue;
+                }
+                () = self.a_lead_ran_out_of_time() => {
+                    self.look_after_leads().await;
                     continue;
                 }
             };
@@ -458,6 +468,7 @@ impl Watch {
             }
             self.chats = None;
             self.untold.clear();
+            self.with_leads.clear();
         }
         // One that failed starts over, with a list of every agent. It writes
         // the hub's chat rows too, so they need no feed of their own.
@@ -541,6 +552,71 @@ impl Watch {
         }
     }
 
+    /// Once the first of the leads' minutes ended.
+    async fn a_lead_ran_out_of_time(&self) {
+        let Some(until) = self.with_leads.values().min() else {
+            return std::future::pending().await;
+        };
+        let left = until.saturating_sub((self.now_ms)());
+        tokio::time::sleep(std::time::Duration::from_millis(left)).await;
+    }
+
+    /// Look again at each agent whose lead's minute ended, not only at the
+    /// next pass: a terminal's Host is read now, and a chat agent's newest
+    /// state is here.
+    async fn look_after_leads(&mut self) {
+        let now = (self.now_ms)();
+        let mut chats = false;
+        self.with_leads.retain(|key, until| {
+            if *until > now {
+                return true;
+            }
+            if self.untold.keys().any(|agent| agent.as_str() == key) {
+                chats = true;
+            } else {
+                self.nudges.nudge(key);
+            }
+            false
+        });
+        if chats {
+            self.tell_chats_again().await;
+        }
+    }
+
+    /// Until when the request `shown` waits on is its lead's to answer
+    /// (`leadAnswersUntil` in `src/lib/agents/needsPerson.ts`), or `None`
+    /// where the person is needed as soon as it begins: no agent started this
+    /// one, its lead is told nothing or takes no message now, or no lead can
+    /// resolve this wait. What can't be read calls the person: too early
+    /// costs less than too late.
+    async fn lead_answers_until(&self, alerting: &Alerting, shown: &Shown) -> Option<u64> {
+        if !attention::lead_can_resolve(&shown.reading) {
+            return None;
+        }
+        let run = run_parents(&self.store, [shown.agent_id.clone()])
+            .await
+            .ok()?;
+        if !run.leads_not_told.is_empty() {
+            return None;
+        }
+        let lead = match run.parents.into_iter().next()?.1 {
+            RunParent::Agent(lead) => lead,
+            RunParent::Session { lead, .. } => lead?,
+        };
+        let runtime = agent_runtime_projection::read_from(&self.store, &lead)
+            .await
+            .ok()?;
+        // A message wakes one that rests, whatever it showed last.
+        if runtime.resting_since_ms().is_none()
+            && (runtime.is_stopped() || alerting.rows.takes_no_message(lead.as_str()))
+        {
+            return None;
+        }
+        let rows = &alerting.rows;
+        let began = rows.wait_began_ms(&shown.key, &shown.reading, (self.now_ms)());
+        Some(began + attention::LEAD_ANSWERS_WITHIN_MS)
+    }
+
     /// Tell the person what `shown` is due to tell, once. What was heard is
     /// kept only once the owner dealt with it, so what did not reach the
     /// phones is raised again on the next pass. Whether it was dealt with.
@@ -558,6 +634,7 @@ impl Watch {
         } else {
             false
         };
+        self.with_leads.remove(&shown.key);
         let Some(alerting) = self.alerting.clone() else {
             return true;
         };
@@ -622,7 +699,17 @@ impl Watch {
             owner.looked(&shown.key);
             return true;
         }
-        let facts = self.facts(&alerting, shown, &occasion).await;
+        // Not heard, so it is due again at each look until then.
+        if let Some(until) = self.lead_answers_until(&alerting, shown).await
+            && until > (self.now_ms)()
+        {
+            self.with_leads.insert(shown.key.clone(), until);
+            owner.looked(&shown.key);
+            return false;
+        }
+        let facts = AgentFacts {
+            muted: alerting.muted(&shown.key, shown.agent_id.as_str()),
+        };
         let provider = self
             .store
             .agent(&shown.agent_id)
@@ -664,24 +751,6 @@ impl Watch {
         dealt_with
     }
 
-    /// What the person's rules read of the agent: only what can hold
-    /// `occasion` back. A fact the store cannot read now holds nothing back.
-    async fn facts(&self, alerting: &Alerting, shown: &Shown, occasion: &Occasion) -> AgentFacts {
-        AgentFacts {
-            muted: alerting.muted(&shown.key, shown.agent_id.as_str()),
-            dispatched_worker: *occasion == Occasion::Question
-                && match &shown.on {
-                    On::Terminal { workspace_id } => {
-                        self.store
-                            .delegate_once_worker_session(&shown.key, workspace_id)
-                            .await
-                    }
-                    On::Chat(_) => self.store.delegate_once_worker_agent(&shown.agent_id).await,
-                }
-                .unwrap_or(false),
-        }
-    }
-
     /// Whether account recovery takes this sign-in, so it is no wait yet:
     /// it is moving it, or lists it and has not taken it, for
     /// [`row_state::SIGN_OUT_RECOVERY_GRACE_MS`] from the readers' first
@@ -709,7 +778,7 @@ impl Watch {
             return false;
         };
         let rows = &alerting.rows;
-        let age = rows.sign_out_age(&shown.key, &shown.reading, rows.now_ms());
+        let age = rows.wait_age(&shown.key, &shown.reading, rows.now_ms());
         row_state::recovery_moves(
             &shown.reading,
             Some((&super::recovery::sign_out_move(switch), age)),
