@@ -32,6 +32,7 @@ import { cn } from "@/lib/utils";
 import { unansweredSinceMs } from "@/lib/work/agentNow";
 import { quietProgressDetail, unansweredStretchSinceMs } from "@/lib/work/quietProgress";
 import { isWorkAttentionState } from "@/lib/work/workSideWorkView";
+import { agentSessionWindowTarget } from "@/lib/workspace/window/agentSessionWindowTarget";
 import type { Agent } from "@/types";
 
 const OpenAgentWork = createContext<
@@ -102,13 +103,12 @@ export function AgentWaitBar({ display, reported, onAct }: {
 
 /** A signed-out agent's line. A Chat has no terminal to sign in at, so its
  * line opens the sign-in itself. */
-function SignedOutBar({ agent, reported }: { agent: Agent; reported?: string }) {
+function SignedOutBar({ agent }: { agent: Agent }) {
 	const signIn = useWorkAgentSignIn(agent);
 	return (
 		<AgentWaitBar
 			display="signedOut"
-			reported={reported}
-			onAct={signIn && !runsInTerminal(agent) ? () => void signIn.open() : undefined}
+			onAct={signIn && agentSessionWindowTarget(agent)?.kind === "chat" ? () => void signIn.open() : undefined}
 		/>
 	);
 }
@@ -176,10 +176,12 @@ export function TeamAgentNow({
 	// One of this app's agents whose session ended: Resume, right above the
 	// box (#3407).
 	const ended = now?.kind === "away" && now.display === "exited" && partner?.kind === "agent" ? partner.agentId : undefined;
-	const app = useIndexedAgent(ended ?? "");
+	const signedOut = now?.kind === "waits" && now.display === "signedOut" && partner?.kind === "agent" ? partner.agentId : undefined;
+	const app = useIndexedAgent(ended ?? signedOut ?? "");
 	const { resume, resuming } = useWorkResume(app);
 	const needs = useNeedsPerson();
 	if (now === undefined) return null;
+	if (signedOut && app) return <SignedOutBar agent={app} />;
 	if (now.kind === "waits") return <AgentWaitBar display={now.display} reported={now.reported} />;
 	// An ended session reads as its Work row says it (#3407).
 	const crashed = partner?.kind === "agent" && exitedOnItsOwn(needs.get(partner.agentId ?? ""));

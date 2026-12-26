@@ -1,0 +1,114 @@
+// @vitest-environment jsdom
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { useWorkSignIn, WorkSignInPlace } from "@/components/work/useWorkSignIn";
+import { WorkSignInPanel } from "@/components/work/WorkSignInPanel";
+import { t } from "@/lib/i18n";
+import { DureAgentRunError } from "@/lib/ipc/dureAgentRun";
+import type { useWorkNew } from "./useWorkNew";
+import { WorkNewRecovery } from "./WorkNewRecovery";
+
+const calls = vi.hoisted(() => ({
+	exit: (_code: number) => {},
+	local: vi.fn(),
+	remote: vi.fn(),
+	end: vi.fn(),
+	refresh: vi.fn(),
+	space: vi.fn(),
+}));
+vi.mock("@/lib/workspace/desktop/desktopPlatform", async (original) => ({
+	...(await original<typeof import("@/lib/workspace/desktop/desktopPlatform")>()),
+	detectDesktopPlatform: () => "linux",
+}));
+vi.mock("@/lib/workspace/dock/standaloneShellTerminal", () => ({ createHmuxStandaloneShellSession: calls.local }));
+vi.mock("@/lib/hmux/remote/remoteHmuxTerminalSession", () => ({ createRemoteHmuxShellSession: calls.remote }));
+vi.mock("@/lib/ipc/hmux", async (original) => {
+	const actual = await original<typeof import("@/lib/ipc/hmux")>();
+	return { ...actual, hmux: { ...actual.hmux, terminateStandalone: calls.end } };
+});
+vi.mock("@/lib/agents/agentInstalls", async (original) => ({
+	...(await original<typeof import("@/lib/agents/agentInstalls")>()),
+	refreshInstalledProviders: calls.refresh,
+}));
+vi.mock("@/lib/workspace/dock/openCommandTerminal", async (original) => ({
+	...(await original<typeof import("@/lib/workspace/dock/openCommandTerminal")>()),
+	openCommandTerminalPanel: calls.space,
+}));
+vi.mock("@/components/terminal/TerminalView", () => ({
+	TerminalView: ({ sessionId, onHmuxSessionExit }: {
+		sessionId: string; onHmuxSessionExit?: (receipt: { exitCode: number }) => void;
+	}) => {
+		calls.exit = (exitCode) => onHmuxSessionExit?.({ exitCode });
+		return <div>{sessionId}</div>;
+	},
+}));
+
+const missing = new DureAgentRunError("agent_spawn_provider_preflight_failed", "provider preflight check failed", {
+	reasonCode: "provider_executable_unavailable",
+});
+const installed = vi.fn();
+function New({ hostId = null, inWork = true }: { hostId?: string | null; inWork?: boolean }) {
+	const setup = useWorkSignIn(() => {});
+	const state = {
+		hosts: [{ id: "host-1", name: "Build box" }],
+		choices: { provider: "kimi", hostId },
+		activeSpaceId: "space-1",
+	} as unknown as ReturnType<typeof useWorkNew>;
+	return (
+		<WorkSignInPlace.Provider value={inWork ? setup.open : null}>
+			<WorkNewRecovery state={state} cause={missing} busy={false} onBusyChange={vi.fn()} onError={vi.fn()} onInstalled={installed} />
+			<WorkSignInPanel signIn={setup} behind={false} />
+		</WorkSignInPlace.Provider>
+	);
+}
+const install = () => {
+	fireEvent.click(screen.getByText(t("agents.add.installationGuide")));
+	fireEvent.click(screen.getByRole("button", { name: new RegExp(`${t("common.install")}$`) }));
+};
+
+beforeEach(() => {
+	calls.local.mockResolvedValue({ created: { sessionId: "install-1", workspaceId: "ws-1" }, binding: {} });
+	calls.remote.mockResolvedValue({ session: { sessionId: "install-there" }, binding: {}, depart: calls.end });
+	calls.end.mockResolvedValue(undefined);
+});
+afterEach(() => {
+	cleanup();
+	vi.resetAllMocks();
+});
+
+it("installs a missing CLI beside New, and the start can be tried again once it worked (#4173)", async () => {
+	render(<New />);
+	expect(screen.getByText(t("ipc.dureRun.providerNotFound"))).toBeTruthy();
+	install();
+	expect((await screen.findByText("install-1")).closest("aside")).not.toBeNull();
+	expect(JSON.stringify(calls.local.mock.calls)).toContain("https://code.kimi.com/kimi-code/install.sh");
+	act(() => calls.exit(1));
+	expect(screen.getByText("install-1")).toBeTruthy();
+	expect(installed).not.toHaveBeenCalled();
+	act(() => calls.exit(0));
+	expect(screen.queryByText("install-1")).toBeNull();
+	expect(installed).toHaveBeenCalledOnce();
+	expect(calls.refresh).toHaveBeenCalledOnce();
+	expect(calls.space).not.toHaveBeenCalled();
+});
+
+it("lets an installer on this computer finish when Work goes away, and ends a server's terminal", async () => {
+	const here = render(<New />);
+	install();
+	await screen.findByText("install-1");
+	here.unmount();
+	expect(calls.end).not.toHaveBeenCalled();
+	const there = render(<New hostId="host-1" />);
+	install();
+	await screen.findByText("install-there");
+	expect(calls.remote).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ hostId: "host-1" }));
+	there.unmount();
+	await waitFor(() => expect(calls.end).toHaveBeenCalledOnce());
+});
+
+it("installs in the Space where New is a pane of it", () => {
+	render(<New inWork={false} />);
+	install();
+	expect(calls.space).toHaveBeenCalledOnce();
+	expect(calls.local).not.toHaveBeenCalled();
+});

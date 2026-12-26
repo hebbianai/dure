@@ -319,4 +319,26 @@ describe("TeamAgentNow", () => {
 		expect(screen.getByRole("button", { name: t("common.resumeContinue") })).toBeTruthy();
 		expect(screen.queryByRole("button", { name: t("agents.row.signInExit") })).toBeNull();
 	});
+
+	it("opens a signed-out Chat agent's sign-in itself, and a terminal agent's own terminal (#4173)", () => {
+		const openWork = vi.fn();
+		runsHere("signedOut");
+		const act = () => fireEvent.click(screen.getByRole("button", { name: t("agents.row.signInExit") }));
+		signIn.open.mockClear();
+		shows(undefined, openWork);
+		act();
+		expect(openWork).toHaveBeenCalledExactlyOnceWith("signedOut");
+		expect(signIn.open).not.toHaveBeenCalled();
+		cleanup();
+		useStore.setState({
+			agents: [agentFixture({
+				id: "agent-helper", sessionId: "session-helper",
+				interactionProfile: { schemaVersion: 1, kind: "structured_protocol", backendProfileId: "local", interactionSessionId: "i-1" },
+			})],
+		});
+		shows(undefined, openWork);
+		act();
+		expect(signIn.open).toHaveBeenCalledOnce();
+		expect(openWork).toHaveBeenCalledOnce();
+	});
 });

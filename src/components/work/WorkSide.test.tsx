@@ -983,8 +983,8 @@ describe("WorkSide right panel", () => {
 		).toBeTruthy();
 		expect(sessionWithCard.getAttribute("data-hide-request-cards")).toBe("true");
 
-		// 3) Signed-out on a structured Chat agent reveals its pane (where Sign in lives)
-		// rather than opening a read-only side view.
+		// 3) Signed-out on a structured Chat agent opens its sign-in beside the
+		// conversation (#4173), rather than its pane or a read-only side view.
 		cleanup();
 		const chatAgent: Agent = {
 			...agentA,
@@ -1011,7 +1011,8 @@ describe("WorkSide right panel", () => {
 			.closest("button") as HTMLButtonElement;
 		expect(signInButton).toBeTruthy();
 		fireEvent.click(signInButton);
-		expect(mocks.revealAgent).toHaveBeenCalledWith(chatAgent.id);
+		expect(document.querySelector("[data-slot=work-sign-in]")).not.toBeNull();
+		expect(mocks.revealAgent).not.toHaveBeenCalled();
 		expect(
 			screen.queryByRole("complementary", { name: t("work.side.label") }),
 		).toBeNull();

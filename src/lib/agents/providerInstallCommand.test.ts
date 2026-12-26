@@ -22,6 +22,20 @@ describe("providerInstallGuidanceForRun", () => {
 		});
 	});
 
+	it("takes the backend's refusal to plan a launch without the CLI for a missing one (#4173)", () => {
+		const refused = {
+			code: "agent_spawn_provider_preflight_failed",
+			details: { reasonCode: "provider_executable_unavailable" },
+		};
+		const command = providerInstallCommand("claude", "linux");
+		expect(providerInstallGuidanceForRun(refused, prepared, "linux")).toEqual({ provider: "claude", command });
+		expect(
+			providerInstallGuidanceForRun(
+				{ ...refused, details: { reasonCode: "provider_runtime_integration_unavailable" } }, prepared, "linux",
+			),
+		).toBeUndefined();
+	});
+
 	it("offers install for a local ProviderPreflightError only when absence is confirmed", () => {
 		const base = {
 			provider: "claude" as const,

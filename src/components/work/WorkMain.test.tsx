@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { WorkRow } from "@/components/work/useWorkConversations";
@@ -23,7 +23,22 @@ vi.mock("@/components/work/WorkDirectConversation", () => ({
 		<p data-testid="shown">{reading ? "reading" : (row?.key ?? "none")}</p>
 	),
 }));
-vi.mock("@/components/work/WorkNewComposer", () => ({ WorkNewComposer: () => <p data-testid="new" /> }));
+vi.mock("@/components/work/WorkNewComposer", async () => {
+	const { useContext } = await import("react");
+	const { WorkSignInPlace } = await import("@/components/work/useWorkSignIn");
+	const WorkNewComposer = () => {
+		const place = useContext(WorkSignInPlace);
+		const install = () => void place?.({ action: { kind: "command", command: "install" }, label: "Install" });
+		return <p data-testid="new"><button type="button" data-testid="install" onClick={install} /></p>;
+	};
+	return { WorkNewComposer };
+});
+vi.mock("@/lib/work/startSignIn", () => ({
+	openStartSignIn: async () => ({ sessionId: "install-1", ownerId: "o", binding: {}, close: async () => {} }),
+}));
+vi.mock("@/components/terminal/TerminalView", () => ({
+	TerminalView: ({ sessionId }: { sessionId: string }) => <div>{sessionId}</div>,
+}));
 vi.mock("@/components/workspace/WindowContentPainted", () => ({ WindowContentPainted: () => null }));
 vi.mock("@/lib/workspace/window/bringWindowForward", () => ({ bringWindowForward: async () => {} }));
 
@@ -105,6 +120,23 @@ describe("the New view in the conversations' place (#3182, #2651)", () => {
 		expect(useWorkNewStore.getState().open).toBe(false);
 		expect(screen.queryByTestId("new")).toBeNull();
 		expect(shown()).toEqual(["local\nother", "local\nsecond"]);
+	});
+
+	it("keeps what New opened beside it going behind a conversation (#4173)", async () => {
+		const first = row("local\nother");
+		listed.value = listOf([first], first);
+		useWorkNewStore.setState({ open: true });
+		render(<WorkMain />);
+		fireEvent.click(screen.getByTestId("install"));
+		const terminal = await screen.findByText("install-1");
+		const aside = () => terminal.closest("aside")!;
+		expect(aside().classList.contains("hidden")).toBe(false);
+		act(() => useWorkNewStore.setState({ open: false }));
+		expect(shown()).toEqual(["local\nother"]);
+		expect(aside().classList.contains("hidden")).toBe(true);
+		act(() => useWorkNewStore.setState({ open: true }));
+		expect(aside().isConnected).toBe(true);
+		expect(aside().classList.contains("hidden")).toBe(false);
 	});
 
 	it("stands there while the list has no conversation to show", () => {
