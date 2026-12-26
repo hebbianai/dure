@@ -137,6 +137,8 @@ const asked = () =>
 beforeEach(() => {
 	mocks.atRest.mockReset();
 	useStore.setState({
+		// One test's scheduled prompts are not the next one's.
+		sessionAgentRuntimeState: {},
 		agents: [
 			managedAgentFixture({
 				id: AGENT_ID,

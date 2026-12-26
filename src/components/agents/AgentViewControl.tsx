@@ -306,7 +306,8 @@ export function AgentViewControl({
 								<DropdownMenuSeparator />
 								<DropdownMenuItem onSelect={() => setConfirmDiscard(true)}>
 									<Zap />
-									<span className="text-xs">
+									{/* An act is read whole: a long one wraps. */}
+									<span className="text-xs whitespace-normal">
 										{t(
 											endsScheduled
 												? "agents.runtime.endScheduledAndSwitchNow"
@@ -324,7 +325,7 @@ export function AgentViewControl({
 									}}
 								>
 									<X />
-									<span className="text-xs">
+									<span className="text-xs whitespace-normal">
 										{/* A move that ended is no longer scheduled: the
 										    act says where the person stays. */}
 										{pendingFailed
