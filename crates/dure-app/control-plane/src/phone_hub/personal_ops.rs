@@ -115,9 +115,9 @@ pub(super) async fn serve(
                 Err(error) => return Err(personal_error(error)),
             };
             if let Decided::Done(Answer::Recent(page)) = &mut asked {
-                personal_direct::name_parties(state, &opened, page).await?;
+                let _ = personal_direct::name_parties(state, &opened, page).await;
                 if request.agent.is_none() {
-                    super::personal_delivery::annotate_recent(state, &opened, page).await?;
+                    let _ = super::personal_delivery::annotate_recent(state, &opened, page).await;
                 }
             }
             query_answer(state, &opened, given, asked).await
@@ -167,8 +167,8 @@ pub(super) async fn serve(
             let invalidated_at = *updates.borrow_and_update();
             let watched = tokio::select! {
                 watched = opened.watch(&home, request.cursor.clone(), request.limit, WATCH_WAIT, invalidated_at) => watched,
-                changed = super::personal_delivery::changed(state, &mut updates) => {
-                    changed?;
+                // A failed optional refresh leaves the ordinary watch live.
+                Ok(()) = super::personal_delivery::changed(state, &mut updates) => {
                     let mut asked = opened.ask(&home, Who::Person { present: BTreeSet::new() }, Query::Watch {
                         cursor: request.cursor,
                         limit: request.limit,
@@ -218,10 +218,12 @@ async fn query_answer(
     mut asked: Decided<Answer>,
 ) -> Result<Value, BackendDispatchError> {
     if let Decided::Done(answer) = &mut asked {
-        super::personal_delivery::annotate(state, opened, answer).await?;
+        // The authorized answer already exists. Optional receipts and
+        // progress must never cost a reader the page or its watch cursor.
+        super::personal_delivery::annotate(state, opened, answer, Duration::from_secs(1)).await;
         if let Answer::Messages(page) = answer {
-            super::personal_receipts::annotate(state, opened, page).await?;
-            super::personal_progress::annotate(state, opened, page).await?;
+            let _ = super::personal_receipts::annotate(state, opened, page).await;
+            let _ = super::personal_progress::annotate(state, opened, page).await;
         }
     }
     let answer = decided(

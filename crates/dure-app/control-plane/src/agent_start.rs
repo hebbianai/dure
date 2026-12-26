@@ -476,30 +476,32 @@ pub(crate) fn is_start(receipt: &AgentSpawnJournalReceiptV1) -> bool {
 }
 
 /// Only keep_start_note assigns the note's client ID to its delivery.
-/// Ordinary messages, including ones with a similar client ID, use the inbox.
-pub(crate) async fn terminal_note_taken(
+/// Check the delivery ID, never a caller-supplied message client ID.
+pub(crate) fn is_note_delivery(delivery: &DeliveryId) -> bool {
+    delivery.as_str().starts_with("start-")
+}
+
+/// The journal owns this delivery only when both the start identity and
+/// the delivery match and the terminal actually launched.
+pub(crate) async fn terminal_note(
     state: &ServiceState,
     agent: &AgentIdV1,
     delivery: &DeliveryId,
-    turn: Option<&dure_app::WorkflowSessionGenerationV1>,
-) -> Result<Option<bool>, BackendDispatchError> {
-    if !delivery.as_str().starts_with("start-") {
-        return Ok(None);
-    }
-    let Some(receipt) = state
+) -> Option<AgentSpawnJournalReceiptV1> {
+    let receipt = state
         .store
         .agent_spawn_receipt_by_agent_id(agent)
         .await
-        .map_err(crate::agent_spawn_support::store_error)?
-    else {
-        return Ok(None);
-    };
-    if !is_start(&receipt) || note_client_id(&receipt)?.as_str() != delivery.as_str() {
-        return Ok(None);
-    }
-    Ok(Some(crate::agent_spawn_apply::terminal_prompt_taken(
-        &receipt, turn,
-    )))
+        .ok()??;
+    (is_start(&receipt)
+        && note_client_id(&receipt).ok()?.as_str() == delivery.as_str()
+        && receipt.completed.iter().any(|stage| {
+            matches!(
+                stage.evidence,
+                dure_app::AgentSpawnStageEvidenceV1::RuntimeLaunch { .. }
+            )
+        }))
+    .then_some(receipt)
 }
 
 pub(crate) async fn finish_note(

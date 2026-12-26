@@ -3,6 +3,7 @@
 //! never another delivery journal.
 
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 use agent_orchestration::contract::{DeliveryState as InboxState, DeliveryWakeState};
 use dure_app::{
@@ -13,6 +14,8 @@ use dure_app::{
 use dure_team::conversation::{Delivery, DeliveryState, NotDelivered, Range};
 use dure_team::host::{Answer, Event, MAX_PAGE_ITEMS, RecentPage};
 use dure_team::id::ResourceId;
+use futures_util::future::join_all;
+use tokio::time::{Instant, timeout_at};
 
 use crate::agent_conversation_outcome::{ConversationActivity, ConversationAttention, read_tail};
 use crate::agent_final_response::inspect_terminal;
@@ -20,6 +23,7 @@ use crate::hmux_session_inspection::{AgentRuntimeAttention, AgentRuntimeState};
 use crate::run_links::{ChildRuntime, child_runtime};
 use crate::team::Opened;
 use crate::{BackendDispatchError, ServiceState};
+use crate::{agent_spawn_apply, agent_start};
 
 use super::personal_ops::personal_error;
 use super::personal_route::mention_ids;
@@ -235,136 +239,168 @@ async fn withdrawn(
     Ok(true)
 }
 
-enum Recipient {
-    Chat(Box<AgentTimelinePageV1>),
-    Terminal {
-        reason: &'static str,
-        turn: Option<Box<WorkflowSessionGenerationV1>>,
-    },
-    Unavailable,
+async fn chat_wait(
+    state: &ServiceState,
+    opened: &Opened,
+    page: &AgentTimelinePageV1,
+    delivery: &Delivery,
+) -> Result<Option<&'static str>, BackendDispatchError> {
+    let ids = mention_ids(&opened.organization, &delivery.id);
+    let progress = read_chat_input(state, &page.binding, &ids.input_id).await?;
+    // A recorded input is not provider acceptance. Keep the
+    // delivery notice after a crash leaves its effect uncertain.
+    if progress.effect.as_ref().is_some_and(|effect| {
+        matches!(
+            effect.state,
+            AgentTurnEffectStateV1::Prepared | AgentTurnEffectStateV1::Uncertain
+        ) || dure_app::agent_input_is_unconfirmed(effect.provider_receipt.as_ref())
+    }) {
+        return Ok(Some("delivery.unconfirmed"));
+    }
+    let waiting = match &progress.input {
+        Some(AgentInputReceiptV1::Queued { receipt }) => {
+            receipt.state == AgentQueuedTurnStateV1::Queued
+        }
+        Some(AgentInputReceiptV1::Turn { .. }) => false,
+        None => false,
+    };
+    if !waiting
+        || progress
+            .effect
+            .as_ref()
+            .is_some_and(|effect| effect.state == AgentTurnEffectStateV1::Accepted)
+    {
+        return Ok(None);
+    }
+    let activity = ConversationActivity::from_page(page);
+    Ok(Some(match activity.attention {
+        ConversationAttention::ApprovalRequired => "agent.approval",
+        ConversationAttention::InputRequired => "agent.question",
+        _ if page.active_turn.is_some() => "agent.step",
+        _ => "delivery.waiting",
+    }))
 }
 
-impl Recipient {
-    async fn read(state: &ServiceState, agent: &AgentIdV1) -> Result<Self, BackendDispatchError> {
-        Ok(match child_runtime(state, agent).await? {
-            ChildRuntime::Chat(binding) => match read_tail(&state.store, &binding, 1)
-                .await
-                .map_err(unreadable)?
-            {
-                Some(page) => Self::Chat(Box::new(page)),
-                None => Self::Unavailable,
-            },
-            ChildRuntime::Terminal(selection, authority) => {
-                let inspection = inspect_terminal(state, &selection, &authority).await?;
-                let runtime = inspection
-                    .as_ref()
-                    .and_then(|host| host.agent_runtime_state.as_ref());
-                let reason = runtime.map_or("delivery.waiting", terminal_wait_reason);
-                // As at launch, a provider turn is positive evidence. A dialog
-                // disappearing or an idle prompt alone says nothing.
-                let completed = inspection
-                    .as_ref()
-                    .and_then(|host| host.turn_completed_count())
-                    .is_some_and(|count| count > 0);
-                let working = runtime
-                    .is_some_and(|state| state.provider_reported() && state.is_turn_running());
-                let turn = (completed || working).then(|| {
-                    Box::new(WorkflowSessionGenerationV1::from_checkpoint_authority(
-                        &authority,
-                        &selection.provider_id,
-                    ))
-                });
-                Self::Terminal { reason, turn }
-            }
-            _ => Self::Unavailable,
-        })
+async fn inbox_wait(
+    state: &ServiceState,
+    opened: &Opened,
+    delivery: &Delivery,
+    event: bool,
+) -> bool {
+    let ids = mention_ids(&opened.organization, &delivery.id);
+    let Ok(progress) = state
+        .store
+        .orchestration_message_progress(&ids.interaction_id)
+        .await
+    else {
+        return false;
+    };
+    // A post wakes both the route and the watch. Even Uncertain is the
+    // route's claim while it writes the wake. Only an explicit deferral
+    // can put a wait on the event. Pages keep their existing queue rules.
+    if event && progress.is_empty() {
+        return false;
     }
+    progress.iter().all(|entry| {
+        entry.receipt.state == InboxState::Queued
+            && match entry.receipt.wake.as_ref().map(|wake| wake.state) {
+                Some(DeliveryWakeState::Triggered) => false,
+                Some(DeliveryWakeState::QueuedUntilNextTurn) => true,
+                _ => !event,
+            }
+    })
+}
 
-    async fn waiting(
-        &self,
-        state: &ServiceState,
-        opened: &Opened,
-        agent: &AgentIdV1,
-        delivery: &Delivery,
-    ) -> Result<Option<&'static str>, BackendDispatchError> {
-        match self {
-            Self::Chat(page) => {
-                let ids = mention_ids(&opened.organization, &delivery.id);
-                let progress = read_chat_input(state, &page.binding, &ids.input_id).await?;
-                // A recorded input is not provider acceptance. Keep the
-                // delivery notice after a crash leaves its effect uncertain.
-                if progress.effect.as_ref().is_some_and(|effect| {
-                    matches!(
-                        effect.state,
-                        AgentTurnEffectStateV1::Prepared | AgentTurnEffectStateV1::Uncertain
-                    ) || dure_app::agent_input_is_unconfirmed(effect.provider_receipt.as_ref())
-                }) {
-                    return Ok(Some("delivery.unconfirmed"));
-                }
-                let waiting = match &progress.input {
-                    Some(AgentInputReceiptV1::Queued { receipt }) => {
-                        receipt.state == AgentQueuedTurnStateV1::Queued
+type Wait<'a> = (&'a Delivery, &'static str);
+
+/// Resolve the cheap delivery facts before asking this recipient's Host.
+/// A missing Host cannot undo a known hold or a durable settlement.
+async fn waiting<'a>(
+    state: &ServiceState,
+    opened: &Opened,
+    agent: AgentIdV1,
+    deliveries: Vec<&'a Delivery>,
+    event: bool,
+    waits: &mut Vec<Wait<'a>>,
+) {
+    let mut note = None;
+    let mut ordinary = Vec::new();
+    for delivery in deliveries {
+        if !agent_start::is_note_delivery(&delivery.id) {
+            ordinary.push(delivery);
+        } else if delivery.state == DeliveryState::Held
+            && let Some(receipt) = agent_start::terminal_note(state, &agent, &delivery.id).await
+        {
+            if agent_spawn_apply::terminal_prompt_taken(&receipt, None) {
+                let _ = agent_start::finish_note(state, &receipt).await;
+            } else {
+                note = Some((delivery, receipt));
+            }
+        }
+    }
+    if let Some((delivery, _)) = &note {
+        waits.push((*delivery, "delivery.waiting"));
+    } else if ordinary.is_empty() {
+        return;
+    }
+    let (selection, authority) = match child_runtime(state, &agent).await {
+        Ok(ChildRuntime::Terminal(selection, authority)) => (selection, authority),
+        Ok(ChildRuntime::Chat(binding)) => {
+            if let Ok(Some(page)) = read_tail(&state.store, &binding, 1).await {
+                for delivery in ordinary {
+                    if let Ok(Some(reason)) = chat_wait(state, opened, &page, delivery).await {
+                        waits.push((delivery, reason));
                     }
-                    Some(AgentInputReceiptV1::Turn { .. }) => false,
-                    None => false,
-                };
-                if !waiting
-                    || progress
-                        .effect
-                        .as_ref()
-                        .is_some_and(|effect| effect.state == AgentTurnEffectStateV1::Accepted)
-                {
-                    return Ok(None);
                 }
-                let activity = ConversationActivity::from_page(page);
-                Ok(Some(match activity.attention {
-                    ConversationAttention::ApprovalRequired => "agent.approval",
-                    ConversationAttention::InputRequired => "agent.question",
-                    _ if page.active_turn.is_some() => "agent.step",
-                    _ => "delivery.waiting",
-                }))
             }
-            Self::Terminal { reason, turn } => {
-                if let Some(taken) = crate::agent_start::terminal_note_taken(
-                    state,
-                    agent,
-                    &delivery.id,
-                    turn.as_deref(),
-                )
-                .await?
-                {
-                    return Ok((!taken).then_some(*reason));
-                }
-                let ids = mention_ids(&opened.organization, &delivery.id);
-                let progress = state
-                    .store
-                    .orchestration_message_progress(&ids.interaction_id)
-                    .await
-                    .map_err(unreadable)?;
-                // Once a wake was written or an inbox read observed it, it
-                // is no longer held by delivery. Neither is called Read here.
-                if progress.iter().any(|entry| {
-                    entry.receipt.state != InboxState::Queued
-                        || entry
-                            .receipt
-                            .wake
-                            .as_ref()
-                            .is_some_and(|wake| wake.state == DeliveryWakeState::Triggered)
-                }) {
-                    return Ok(None);
-                }
-                Ok(Some(*reason))
-            }
-            Self::Unavailable => Ok(None),
+            return;
+        }
+        _ => return,
+    };
+    for delivery in ordinary {
+        if inbox_wait(state, opened, delivery, event).await {
+            waits.push((delivery, "delivery.waiting"));
+        }
+    }
+    if waits.is_empty() {
+        return;
+    }
+    let Ok(Some(host)) = inspect_terminal(state, &selection, &authority).await else {
+        return;
+    };
+    if let Some(runtime) = host.agent_runtime_state.as_ref() {
+        let reason = terminal_wait_reason(runtime);
+        for (_, why) in waits.iter_mut() {
+            *why = reason;
+        }
+    }
+    if let Some((delivery, receipt)) = note
+        && agent_spawn_apply::terminal_prompt_held(&receipt)
+        && let Some(conversation) =
+            crate::agent_runtime_transition_apply::native_source_conversation(&authority, &host)
+        && let Some(digest) =
+            crate::agent_runtime_native_io::native_initial_prompt(state, &selection, conversation)
+                .await
+    {
+        let session = WorkflowSessionGenerationV1::from_checkpoint_authority(
+            &authority,
+            &selection.provider_id,
+        );
+        if agent_spawn_apply::terminal_prompt_taken(&receipt, Some((&session, &digest))) {
+            let _ = agent_start::finish_note(state, &receipt).await;
+            waits.retain(|(item, _)| item.id != delivery.id);
         }
     }
 }
 
-pub(super) async fn annotate(
+pub(crate) async fn annotate(
     state: &ServiceState,
     opened: &Opened,
     answer: &mut Answer,
-) -> Result<(), BackendDispatchError> {
+    budget: Duration,
+) {
+    let deadline = Instant::now() + budget;
+    let event = matches!(answer, Answer::Watched(_));
     // A watch can replay a post and edits of the same message across a
     // page read. Give every copy the same annotation, scoped by conversation.
     let mut messages: Vec<_> = match answer {
@@ -377,7 +413,7 @@ pub(super) async fn annotate(
                 _ => None,
             })
             .collect(),
-        _ => return Ok(()),
+        _ => return,
     };
     let mut by_conversation = BTreeMap::<_, Vec<_>>::new();
     for message in &messages {
@@ -390,38 +426,35 @@ pub(super) async fn annotate(
     }
     let mut deliveries = Vec::new();
     for (conversation, seqs) in by_conversation {
-        deliveries.extend(
-            opened
-                .message_deliveries(conversation, seqs)
-                .await
-                .map_err(personal_error)?,
-        );
+        match timeout_at(deadline, opened.message_deliveries(conversation, seqs)).await {
+            Ok(Ok(found)) => deliveries.extend(found),
+            Ok(Err(_)) => continue,
+            Err(_) => break,
+        }
     }
-    let mut recipients = BTreeMap::new();
-    for delivery in deliveries {
-        if !matches!(
+    let mut recipients = BTreeMap::<_, Vec<_>>::new();
+    for delivery in &deliveries {
+        if matches!(
             delivery.state,
             DeliveryState::Pending | DeliveryState::Held | DeliveryState::Taken
-        ) {
-            continue;
+        ) && let Ok(agent) = AgentIdV1::new(delivery.agent.as_str())
+        {
+            recipients.entry(agent).or_default().push(delivery);
         }
-        let agent = AgentIdV1::new(delivery.agent.as_str()).map_err(unreadable)?;
-        if !recipients.contains_key(&agent) {
-            // A Host that cannot be reached does not stop the conversation
-            // from being read, and is never proof that its process exited.
-            recipients.insert(
-                agent.clone(),
-                Recipient::read(state, &agent)
-                    .await
-                    .unwrap_or(Recipient::Unavailable),
-            );
-        }
-        let Some(reason) = recipients[&agent]
-            .waiting(state, opened, &agent, &delivery)
-            .await?
-        else {
-            continue;
-        };
+    }
+    // One lookup per recipient, all sharing the same deadline, including
+    // when a watch already spent most of the client's budget listening.
+    let lookups = recipients.into_iter().map(|(agent, items)| async move {
+        // Keep the journal and inbox waits already found if the Host stalls.
+        let mut waits = Vec::new();
+        let _ = timeout_at(
+            deadline,
+            waiting(state, opened, agent, items, event, &mut waits),
+        )
+        .await;
+        waits
+    });
+    for (delivery, reason) in join_all(lookups).await.into_iter().flatten() {
         for message in messages.iter_mut().filter(|message| {
             message.conversation == delivery.conversation
                 && message.seq == delivery.seq
@@ -430,14 +463,15 @@ pub(super) async fn annotate(
                     .iter()
                     .any(|entry| entry.agent == delivery.principal)
         }) {
-            message.not_delivered.push(NotDelivered {
-                agent: delivery.principal.clone(),
-                limit: dure_team::id::LimitKind::new(reason).map_err(unreadable)?,
-                until_ms: None,
-            });
+            if let Ok(limit) = dure_team::id::LimitKind::new(reason) {
+                message.not_delivered.push(NotDelivered {
+                    agent: delivery.principal.clone(),
+                    limit,
+                    until_ms: None,
+                });
+            }
         }
     }
-    Ok(())
 }
 
 /// Why a terminal agent's inbox wake has not been accepted yet. Background work

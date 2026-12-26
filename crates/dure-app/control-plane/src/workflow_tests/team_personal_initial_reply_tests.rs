@@ -5,9 +5,11 @@ use crate::phone_hub::personal_replies::answer;
 use crate::workflow_tests::{
     runtime_native_rehost_tests::ready_hmux_session_json, team_personal_tests::watch,
 };
+use dure_team::conversation::DeliveryState;
+use workflow_launch::LaunchPromptObservation;
 
 struct TerminalStart {
-    _root: TempDir,
+    root: TempDir,
     state: Arc<ServiceState>,
     sent: Value,
     session: WorkflowSessionGenerationV1,
@@ -15,24 +17,86 @@ struct TerminalStart {
 }
 
 async fn terminal_start(outcome: DeliveryOutcome) -> TerminalStart {
-    let (root, mut state, _, deliverer) = backend().await;
+    start_with("claude", outcome, LaunchPromptObservation::TakenUp, 1).await
+}
+
+async fn start_with(
+    provider: &str,
+    outcome: DeliveryOutcome,
+    observation: LaunchPromptObservation,
+    count: usize,
+) -> TerminalStart {
+    let (root, mut state, launcher, deliverer) =
+        backend_launching((0..count).map(|_| LaunchOutcome::Succeed).collect()).await;
+    state.credential_aware_workflow_launcher = Arc::new(StartedLauncher(launcher, observation));
     state.agent_providers = Arc::new(provider_extension::test_bundled_provider_registry(
-        "claude",
+        provider,
         root.path().join("codex-fixture").to_str().unwrap(),
         false,
     ));
-    *deliverer.outcomes.lock().unwrap() = VecDeque::from([outcome]);
+    *deliverer.outcomes.lock().unwrap() = VecDeque::from(vec![outcome; count]);
     let cursor = watch(&state, None).await["cursor"].clone();
-    trust_in_claude(root.path(), root.path());
+    let accounts = root.path().join("accounts");
+    let directory = format!("{provider}-start");
+    let profile = accounts.join(&directory);
+    fs::create_dir_all(&profile).unwrap();
+    for dir in [&accounts, &profile] {
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let registration = state
+        .credential_profiles
+        .register(
+            provider_credential_profile::RegisterProviderCredentialProfileBodyV1 {
+                schema_version: PROVIDER_CREDENTIAL_PROFILE_SCHEMA_VERSION_V1,
+                provider_id: provider.into(),
+                reference_id: "start-account".into(),
+                profile_directory_name: directory,
+            },
+        )
+        .await
+        .unwrap();
+    if provider == "codex" {
+        trust_in_codex(root.path(), root.path());
+        fs::copy(
+            root.path().join(".codex/config.toml"),
+            profile.join("config.toml"),
+        )
+        .unwrap();
+    } else {
+        trust_in_claude(&profile, root.path());
+    }
     let mut request = note(
         "terminal-start",
         json!({"kind":"folder","path":root.path()}),
     );
-    request["providerId"] = json!("claude");
-    let sent = start(&state, request).await.unwrap();
-    let session = deliverer.requests()[0].session.clone();
+    request["providerId"] = json!(provider);
+    request["executionProfile"] = json!({
+        "kind": "credential_reference",
+        "reference_id": registration.reference_id,
+        "credential_generation": registration.credential_generation
+    });
+    let sent = start(&state, request.clone()).await.unwrap();
+    let receipt = recorded(&state, "terminal-start").await;
+    let session = receipt
+        .completed
+        .iter()
+        .find_map(|stage| match &stage.evidence {
+            dure_app::AgentSpawnStageEvidenceV1::RuntimeLaunch { session, .. } => {
+                Some(session.clone())
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("missing terminal session: {sent}"));
+    for i in 1..count {
+        request["idempotencyKey"] = json!(format!("terminal-start-{i}"));
+        let next = start(&state, request.clone()).await.unwrap();
+        assert_eq!(
+            next["receipt"]["state"], "prompt_delivery_uncertain",
+            "{next}"
+        );
+    }
     TerminalStart {
-        _root: root,
+        root,
         state: Arc::new(state),
         sent,
         session,
@@ -57,6 +121,57 @@ impl TerminalStart {
         .await
     }
 
+    async fn delivery(&self) -> DeliveryState {
+        let (opened, _) = crate::phone_hub::personal_ops::opened(&self.state, None)
+            .await
+            .unwrap();
+        let conversation =
+            serde_json::from_value(self.sent["conversation"]["conversation"].clone()).unwrap();
+        opened
+            .message_deliveries(conversation, vec![1])
+            .await
+            .unwrap()[0]
+            .state
+    }
+
+    async fn posted(&self) -> Value {
+        let feed = watch(&self.state, Some(&self.cursor)).await;
+        feed["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|event| event["event"] == "posted")
+            .unwrap()
+            .clone()
+    }
+
+    fn history(&self, prompts: &[&str]) {
+        let codex = self.session.provider_id.as_str() == "codex";
+        let path = self.root.path().join("accounts").join(if codex {
+            "codex-start/sessions/rollout-first-conversation.jsonl"
+        } else {
+            "claude-start/projects/project/first-conversation.jsonl"
+        });
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let mut history = String::new();
+        if codex {
+            history.push_str(&format!(
+                "{}\n",
+                json!({"type":"session_meta","payload":{"id":"first-conversation"}})
+            ));
+        }
+        for prompt in prompts {
+            let record = if codex {
+                json!({"type":"response_item","payload":{"type":"message","role":"user",
+                    "content":[{"type":"input_text","text":prompt}]}})
+            } else {
+                json!({"type":"user","message":{"role":"user","content":prompt}})
+            };
+            history.push_str(&format!("{record}\n"));
+        }
+        fs::write(path, history).unwrap();
+    }
+
     fn report(&self, activity: &str, attention: &str, turns: u64) {
         let mut shown = ready_hmux_session_json(&self.session, "first-conversation", None, Some(3));
         let runtime = &mut shown["agentRuntimeState"];
@@ -75,6 +190,176 @@ impl TerminalStart {
         )
         .unwrap();
     }
+}
+
+#[tokio::test]
+async fn the_person_spent_the_held_attempt_by_typing_a_different_prompt() {
+    let start = TerminalStart::held().await;
+    start.report("waiting", "none", 1);
+    start.history(&["My own words", "Write release notes"]);
+    for message in [start.page().await.remove(0), start.posted().await] {
+        assert_eq!(message["notDelivered"][0]["limit"], "delivery.waiting");
+    }
+    assert_eq!(start.delivery().await, DeliveryState::Held);
+}
+
+#[tokio::test]
+async fn a_taken_note_survives_reopening_without_the_original_terminal() {
+    let start = TerminalStart::held().await;
+    start.report("waiting", "none", 1);
+    start.history(&["Write release notes", "Another request"]);
+    assert!(start.posted().await.get("notDelivered").is_none());
+    assert_eq!(start.delivery().await, DeliveryState::Taken);
+    start.state.phone_hub.shutdown().await;
+    start.state.phone_hub.host(Weak::new()).await.unwrap();
+    start.history(&[]);
+    fs::remove_file(
+        start
+            .state
+            .hmux_identity
+            .discovery_root
+            .join("current-session.json"),
+    )
+    .unwrap();
+    let _blocked = crate::HMUX_TEST_QUERY_LOCK.lock().await;
+    tokio::time::timeout(std::time::Duration::from_millis(500), async {
+        assert!(start.page().await[0].get("notDelivered").is_none());
+        assert!(start.posted().await.get("notDelivered").is_none());
+        assert_eq!(start.delivery().await, DeliveryState::Taken);
+    })
+    .await
+    .expect("a settled start never queries its Host again");
+}
+
+#[tokio::test]
+async fn a_startup_question_only_settles_a_prompt_the_provider_submitted() {
+    let login = LaunchPromptObservation::InputRequired(Some(hmux_client::AgentStartupGate::Login));
+    let ready = LaunchPromptObservation::TakenUp;
+    for (provider, observation, code, taken) in [
+        (
+            "codex",
+            LaunchPromptObservation::InputRequired(None),
+            "agent_spawn_prompt_behind_hook_review",
+            true,
+        ),
+        ("codex", login, "agent_spawn_prompt_behind_login", true),
+        (
+            "claude",
+            ready,
+            "agent_spawn_prompt_behind_workspace_trust",
+            true,
+        ),
+        ("claude", ready, "agent_spawn_prompt_behind_code_mode", true),
+        ("claude", ready, "agent_spawn_prompt_behind_login", false),
+    ] {
+        let start = start_with(provider, DeliveryOutcome::Fail(code, true), observation, 1).await;
+        let receipt = &start.sent["receipt"];
+        assert_eq!(receipt["state"], "prompt_delivery_uncertain", "{receipt}");
+        assert_eq!(receipt["recovery"]["error_code"], code);
+        start.report("waiting", "none", 1);
+        assert_eq!(
+            start.page().await[0]["notDelivered"][0]["limit"],
+            "delivery.waiting"
+        );
+        start.history(&["Write release notes"]);
+        assert_eq!(
+            start.page().await[0].get("notDelivered").is_none(),
+            taken,
+            "{provider} {code}"
+        );
+        assert_eq!(
+            start.delivery().await,
+            if taken {
+                DeliveryState::Taken
+            } else {
+                DeliveryState::Held
+            }
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_watch_has_one_budget_for_four_unresponsive_hosts() {
+    use tokio::time::{Duration, timeout};
+    let start = start_with(
+        "claude",
+        DeliveryOutcome::Fail(workflow_launch::WORKFLOW_PROMPT_HELD_FOR_START, true),
+        LaunchPromptObservation::TakenUp,
+        4,
+    )
+    .await;
+    let (opened, home) = crate::phone_hub::personal_ops::opened(&start.state, None)
+        .await
+        .unwrap();
+    let cursor = serde_json::from_value(start.cursor.clone()).unwrap();
+    let crate::team::Decided::Done(mut answer) = opened
+        .watch(&home, Some(cursor), 50, Duration::ZERO, 0)
+        .await
+        .unwrap()
+    else {
+        panic!("watch refused")
+    };
+    // SQLite and the workspace use real I/O. Give the same watch annotation
+    // a shorter budget here and block all Host queries until it returns.
+    let _blocked = crate::HMUX_TEST_QUERY_LOCK.lock().await;
+    timeout(
+        Duration::from_millis(450),
+        crate::phone_hub::personal_delivery::annotate(
+            &start.state,
+            &opened,
+            &mut answer,
+            Duration::from_millis(150),
+        ),
+    )
+    .await
+    .expect("four blocked Hosts must share one budget");
+    let feed = &json!(answer)["with"];
+    let posted: Vec<_> = feed["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|event| event["event"] == "posted")
+        .collect();
+    assert_eq!(posted.len(), 4);
+    for message in posted {
+        assert_eq!(message["notDelivered"][0]["limit"], "delivery.waiting");
+    }
+}
+
+#[tokio::test]
+async fn an_unreadable_start_receipt_does_not_lose_the_page_or_watch() {
+    let start = TerminalStart::held().await;
+    start.report("waiting", "input_required", 0);
+    let pool = sqlx::SqlitePool::connect_with(
+        sqlx::sqlite::SqliteConnectOptions::new().filename(start.root.path().join("domain.sqlite")),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        sqlx::query("UPDATE agent_spawn_receipts SET receipt_json = '{}'")
+            .execute(&pool)
+            .await
+            .unwrap()
+            .rows_affected(),
+        1
+    );
+    for message in [start.page().await.remove(0), start.posted().await] {
+        assert_eq!(message["body"], "Write release notes");
+        assert!(message.get("notDelivered").is_none());
+    }
+}
+
+#[tokio::test]
+async fn a_held_note_waits_without_a_host() {
+    let start = TerminalStart::held().await;
+    assert_eq!(
+        start.page().await[0]["notDelivered"][0]["limit"],
+        "delivery.waiting"
+    );
+    assert_eq!(
+        start.posted().await["notDelivered"][0]["limit"],
+        "delivery.waiting"
+    );
 }
 
 #[tokio::test]
@@ -98,6 +383,11 @@ async fn a_held_terminal_note_stops_waiting_when_the_agent_takes_it() {
         "delivery.waiting"
     );
     start.report("working", "none", 0);
+    assert_eq!(
+        start.page().await[0]["notDelivered"][0]["limit"],
+        "agent.step"
+    );
+    start.history(&["Write release notes"]);
     assert!(start.page().await[0].get("notDelivered").is_none());
     start.report("waiting", "none", 1);
     let kept = start.page().await;
@@ -106,11 +396,25 @@ async fn a_held_terminal_note_stops_waiting_when_the_agent_takes_it() {
 
     let receipt = recorded(&start.state, "terminal-start").await;
     assert_eq!(json!(receipt), sent["receipt"]);
+    let (opened, home) = crate::phone_hub::personal_ops::opened(&start.state, None)
+        .await
+        .unwrap();
+    let mut turn = first_response(&receipt);
+    turn.initial_prompt_digest = receipt.plan.request.prompt_digest.clone();
+    assert!(
+        answer(&start.state, &opened, &home, &receipt.plan.agent_id, &turn)
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        start.page().await[1]["body"],
+        "The release notes are ready."
+    );
     let mut other = start.session.clone();
     other.terminal_epoch = "replacement".into();
     assert!(!crate::agent_spawn_apply::terminal_prompt_taken(
         &receipt,
-        Some(&other)
+        Some((&other, receipt.plan.request.prompt_digest.as_ref().unwrap()))
     ));
 }
 
@@ -126,6 +430,9 @@ async fn a_held_terminal_note_agrees_on_the_page_in_the_feed_and_on_the_phone() 
         ("none", 1, Value::Null),
     ] {
         start.report("waiting", attention, turns);
+        if turns > 0 {
+            start.history(&["Write release notes"]);
+        }
         let before = start.page().await;
         let feed = watch(&start.state, Some(&start.cursor)).await;
         let posted = feed["events"]
@@ -161,6 +468,7 @@ async fn a_terminal_turn_does_not_confirm_an_uncertain_prompt_write() {
     let sent = &start.sent;
     assert_eq!(sent["receipt"]["state"], "prompt_delivery_uncertain");
     assert_eq!(sent["receipt"]["recovery"]["error_code"], "write_uncertain");
+    start.history(&["Write release notes"]);
     start.report("waiting", "none", 1);
     let kept = start.page().await;
     assert_eq!(kept[0]["notDelivered"][0]["limit"], "delivery.waiting");
@@ -246,6 +554,19 @@ async fn taking_the_first_note_wakes_reply_discovery_after_launch() {
     workspace.close().await;
 }
 
+fn first_response(receipt: &dure_app::AgentSpawnJournalReceiptV1) -> Completed {
+    Completed {
+        key: "native:first-provider-prompt-id".into(),
+        started_at_ms: Some(receipt.created_at_ms),
+        finished_at_ms: Some(receipt.updated_at_ms + 1),
+        inputs: Vec::new(),
+        inputs_complete: true,
+        response: Some("The release notes are ready.".into()),
+        chat_turn_id: None,
+        initial_prompt_digest: None,
+    }
+}
+
 #[tokio::test]
 async fn the_first_run_answer_returns_to_its_kept_note_without_redelivering_it() {
     let (_root, state, launcher, deliverer) = backend().await;
@@ -259,16 +580,7 @@ async fn the_first_run_answer_returns_to_its_kept_note_without_redelivering_it()
         .unwrap();
     let launches = launcher.requests().len();
     let deliveries = deliverer.requests().len();
-    let mut turn = Completed {
-        key: "native:first-provider-prompt-id".into(),
-        started_at_ms: Some(receipt.created_at_ms),
-        finished_at_ms: Some(receipt.updated_at_ms + 1),
-        inputs: Vec::new(),
-        inputs_complete: true,
-        response: Some("The release notes are ready.".into()),
-        chat_turn_id: None,
-        initial_prompt_digest: None,
-    };
+    let mut turn = first_response(&receipt);
     assert!(
         !answer(&state, &opened, &home, &receipt.plan.agent_id, &turn)
             .await

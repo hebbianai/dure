@@ -1184,7 +1184,7 @@ async fn execute_prepared_stage(
                     AgentSpawnJournalEventBodyV1::StageFailed {
                         stage: AgentSpawnStageV1::PromptDelivery,
                         attempt,
-                        error_code: "agent_spawn_prompt_behind_hook_review".into(),
+                        error_code: PROMPT_BEHIND_HOOK_REVIEW.into(),
                         error_detail: Some(format!("{situation}; {next}")),
                         may_have_written: Some(true),
                     },
@@ -1742,20 +1742,44 @@ fn structured_binding(
 }
 
 const PROMPT_HELD: &str = "agent_spawn_prompt_held";
+const PROMPT_BEHIND_HOOK_REVIEW: &str = "agent_spawn_prompt_behind_hook_review";
+const PROMPT_BEHIND_WORKSPACE_TRUST: &str = "agent_spawn_prompt_behind_workspace_trust";
+const PROMPT_BEHIND_CODE_MODE: &str = "agent_spawn_prompt_behind_code_mode";
+const PROMPT_BEHIND_LOGIN: &str = "agent_spawn_prompt_behind_login";
 
-/// A held brief stays non-replayable in the journal. Only a turn in the
-/// original Host generation can confirm that hold later. Other uncertain
-/// writes have no such handoff, even if the provider goes on to work.
+/// These starts can still deliver the original prompt after the journal
+/// stops. Claude records its failed sign-in turn but never retries it.
+pub(crate) fn terminal_prompt_held(receipt: &AgentSpawnJournalReceiptV1) -> bool {
+    receipt.state == AgentSpawnJournalStateV1::PromptDeliveryUncertain
+        && match receipt.failure_code() {
+            Some(
+                PROMPT_HELD
+                | PROMPT_BEHIND_HOOK_REVIEW
+                | PROMPT_BEHIND_WORKSPACE_TRUST
+                | PROMPT_BEHIND_CODE_MODE,
+            ) => true,
+            Some(PROMPT_BEHIND_LOGIN) => receipt.plan.request.provider_id.as_str() == "codex",
+            _ => false,
+        }
+}
+
+/// A person typing their own prompt can spend the Host's only attempt.
+/// Only the original conversation's first prompt can prove this handoff.
 pub(crate) fn terminal_prompt_taken(
     receipt: &AgentSpawnJournalReceiptV1,
-    turn: Option<&WorkflowSessionGenerationV1>,
+    observed: Option<(
+        &WorkflowSessionGenerationV1,
+        &dure_app::AgentSpawnPromptDigestV1,
+    )>,
 ) -> bool {
     receipt.completed.iter().any(|stage| match &stage.evidence {
         AgentSpawnStageEvidenceV1::PromptDelivery { .. } => true,
         AgentSpawnStageEvidenceV1::RuntimeLaunch { session, .. } => {
-            receipt.state == AgentSpawnJournalStateV1::PromptDeliveryUncertain
-                && receipt.failure_code() == Some(PROMPT_HELD)
-                && turn == Some(session)
+            observed.is_some_and(|(source, digest)| {
+                session == source
+                    && terminal_prompt_held(receipt)
+                    && receipt.plan.request.prompt_digest.as_ref() == Some(digest)
+            })
         }
         _ => false,
     })
@@ -1880,7 +1904,7 @@ fn startup_gate_prompt_failure(
     // retry that turn after /login, so the prompt has to be sent again.
     if gate.kind == AgentSpawnStartupGateKindV1::Login && provider_id == "claude" {
         return (
-            "agent_spawn_prompt_behind_login".into(),
+            PROMPT_BEHIND_LOGIN.into(),
             "Claude Code ended its first turn at sign-in because the selected account's \
              login is missing or expired; nothing ran and Claude does not retry that turn, \
              so sign in again with /login in the session, then send the prompt again"
@@ -1899,7 +1923,7 @@ fn startup_gate_prompt_failure(
                 _ => ("Claude Code", "Claude"),
             };
             (
-                "agent_spawn_prompt_behind_workspace_trust",
+                PROMPT_BEHIND_WORKSPACE_TRUST,
                 format!("{label} is asking whether to trust this folder before it reads anything"),
                 program,
                 "the folder is trusted in the session",
@@ -1908,7 +1932,7 @@ fn startup_gate_prompt_failure(
             )
         }
         AgentSpawnStartupGateKindV1::CodeMode => (
-            "agent_spawn_prompt_behind_code_mode",
+            PROMPT_BEHIND_CODE_MODE,
             "Claude Code is asking once for this account whether to turn on Code Mode before it \
              reads anything"
                 .to_string(),
@@ -1928,7 +1952,7 @@ fn startup_gate_prompt_failure(
              session and send the prompt there",
         ),
         AgentSpawnStartupGateKindV1::Login => (
-            "agent_spawn_prompt_behind_login",
+            PROMPT_BEHIND_LOGIN,
             "Codex is showing its sign-in screen because the selected account's login is \
              missing or expired"
                 .to_string(),

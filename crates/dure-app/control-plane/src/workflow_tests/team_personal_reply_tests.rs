@@ -298,8 +298,105 @@ async fn an_empty_final_response_posts_nothing() {
 }
 
 #[tokio::test]
+async fn an_unreadable_inbox_receipt_never_blocks_the_watch_or_page() {
+    use super::super::team_personal_tests::watch;
+    let mentioned = Mentioned::start().await;
+    let state = &mentioned.state;
+    let conversation = direct(&mentioned).await;
+    let cursor = watch(state, None).await["cursor"].clone();
+    post(&mentioned, &conversation, None, "unreadable", "Still here").await;
+    mentioned
+        .pass(&mut Route::default(), &Turns::new(counted(0, false)))
+        .await;
+    let pool = sqlx::SqlitePool::connect_with(
+        sqlx::sqlite::SqliteConnectOptions::new()
+            .filename(mentioned._root.path().join("domain.sqlite")),
+    )
+    .await
+    .unwrap();
+    assert!(sqlx::query("UPDATE workflow_interaction_deliveries SET delivery_json = json_set(delivery_json, '$.receipt', json('{}'))")
+        .execute(&pool).await.unwrap().rows_affected() > 0);
+    let feed = watch(state, Some(&cursor)).await;
+    let posted = feed["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|event| event["event"] == "posted")
+        .unwrap();
+    let page = messages(&mentioned, &conversation).await;
+    for message in [posted, &page[0]] {
+        assert_eq!(message["body"], "Still here");
+        assert!(message.get("notDelivered").is_none());
+    }
+}
+
+#[tokio::test]
+async fn the_feed_waits_for_inbox_evidence_before_reporting_a_held_message() {
+    use super::super::team_personal_tests::watch;
+    let mentioned = Mentioned::with_wakes(vec![DeliveryOutcome::Fail(
+        "hmux_input_draft_pending",
+        false,
+    )])
+    .await;
+    let state = &mentioned.state;
+    let authority = state
+        .store
+        .agent_checkpoint_binding_authority(&AgentIdV1::new(AGENT).unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    super::super::child_result_delivery_tests::report_child(
+        state,
+        &authority,
+        "ready",
+        "waiting",
+        ("none", None),
+        "1",
+    );
+    let cursor = watch(state, None).await["cursor"].clone();
+    // A channel hold belongs to an existing turn. Without the claim
+    // this agent would not be among those the route revisits.
+    mentioned.keep(vec![gone_claim(AGENT)], Vec::new()).await;
+    mentioned
+        .pass(&mut Route::default(), &Turns::new(counted(0, true)))
+        .await;
+    let (_, id) = mentioned.mention("In transit", "in-transit").await;
+    let event = || async {
+        let feed = watch(state, Some(&cursor)).await;
+        feed["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|event| event["event"] == "posted")
+            .unwrap()
+            .clone()
+    };
+    assert!(event().await.get("notDelivered").is_none());
+    mentioned.hold(&id, false).await;
+    assert!(event().await.get("notDelivered").is_none());
+    mentioned
+        .pass(&mut Route::default(), &Turns::new(counted(1, false)))
+        .await;
+    let ids = mention_ids(&mentioned.opened().await.organization, &id);
+    let progress = state
+        .store
+        .orchestration_message_progress(&ids.interaction_id)
+        .await
+        .unwrap();
+    assert_eq!(
+        progress[0].receipt.wake.as_ref().unwrap().state,
+        agent_orchestration::contract::DeliveryWakeState::QueuedUntilNextTurn
+    );
+    assert_eq!(
+        event().await["notDelivered"][0]["limit"],
+        "delivery.waiting"
+    );
+}
+
+#[tokio::test]
 async fn terminal_followups_wait_only_until_a_wake_is_written_or_the_inbox_is_read() {
     use super::super::inbox_digest_tests::worker_read;
+    use super::super::team_personal_tests::watch;
     use agent_orchestration::contract::{DeliveryState as Inbox, DeliveryWakeState as Wake};
 
     for (outcome, wake) in [
@@ -330,6 +427,7 @@ async fn terminal_followups_wait_only_until_a_wake_is_written_or_the_inbox_is_re
             "1",
         );
         let conversation = direct(&mentioned).await;
+        let cursor = watch(state, None).await["cursor"].clone();
         let seq = post(&mentioned, &conversation, None, "start-lookalike", "Later").await;
         let opened = mentioned.opened().await;
         let deliveries = opened
@@ -358,6 +456,23 @@ async fn terminal_followups_wait_only_until_a_wake_is_written_or_the_inbox_is_re
         let queued = &progress().await[0].receipt;
         assert_eq!(queued.state, Inbox::Queued);
         assert_eq!(queued.wake.as_ref().unwrap().state, wake);
+        let feed = watch(state, Some(&cursor)).await;
+        let posted = feed["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|event| event["event"] == "posted")
+            .unwrap();
+        // The claim is already Uncertain while the wake is being written.
+        assert_eq!(
+            posted["notDelivered"][0]["limit"],
+            if wake == Wake::QueuedUntilNextTurn {
+                json!("delivery.waiting")
+            } else {
+                Value::Null
+            },
+            "{wake:?}"
+        );
         assert_eq!(
             wait().await,
             if wake == Wake::Triggered {
