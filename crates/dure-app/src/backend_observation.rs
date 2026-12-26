@@ -27,6 +27,7 @@ pub fn is_durable_agent_observation(operation: &str) -> bool {
             | "agent_runtime.resting.list"
             | "agent_runtime.conversation_account.inspect"
             | "agent_runtime.conversation.resolve.v1"
+            | "agent_runtime.native_session.list"
             | "agent_runtime.native_session.resolve.v1"
             | "agent_runtime.repair_intent.inspect.v1"
             | "agent_runtime.stake.inspect.v1"
@@ -65,6 +66,7 @@ mod tests {
             "agent_runtime.resting.list",
             "agent_runtime.conversation_account.inspect",
             "agent_runtime.conversation.resolve.v1",
+            "agent_runtime.native_session.list",
             "agent_runtime.native_session.resolve.v1",
             "agent_runtime.repair_intent.inspect.v1",
             "agent_runtime.stake.inspect.v1",

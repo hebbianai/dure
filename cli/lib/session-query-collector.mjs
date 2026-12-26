@@ -4,7 +4,7 @@ import { readTurnModels } from "./agent-turn-model.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { readRecoveryWaits } from "./recovery-waits.mjs";
 import { readRestingAgents, restingAgentOf } from "./resting-agents.mjs";
-import { asksBackendForAgents, readBackendProjection } from "./session-backend-projection.mjs";
+import { asksBackendForAgents, listBackendProjections, readBackendProjection } from "./session-backend-projection.mjs";
 import { attachChatRuntimes } from "./session-chat-runtime.mjs";
 import { collectAliveSessionQuery, collectLiveFirstSessionQuery } from "./session-census.mjs";
 import { namingProjection } from "./session-naming.mjs";
@@ -177,6 +177,7 @@ async function mapWithConcurrency(items, concurrency, fn) {
 
 export function withBackendProjections(collect, {
   localBackend = null,
+  listProjections = listBackendProjections,
   readProjection = readBackendProjection,
 } = {}) {
   return async (query) => {
@@ -187,14 +188,14 @@ export function withBackendProjections(collect, {
       deadlineMs: query.deadlineMs ?? DEFAULT_SESSION_QUERY_DEADLINE_MS,
       signal: query.signal,
     };
-    const attach = async (session) => ({
-      ...session,
-      backendProjection: asksBackendForAgents(backend, session)
-        ? await readProjection(backend, session, options)
-        : null,
+    return mapReportSessions(report, async (sessions) => {
+      const asked = sessions.filter((session) => asksBackendForAgents(backend, session));
+      const projections = asked.length === 0 ? [] : await listProjections(backend, asked, options) ??
+        await mapWithConcurrency(asked, MAX_BACKEND_PROJECTION_CONCURRENCY,
+          (session) => readProjection(backend, session, options));
+      const projected = new Map(asked.map((session, index) => [session, projections[index]]));
+      return sessions.map((session) => ({ ...session, backendProjection: projected.get(session) ?? null }));
     });
-    return mapReportSessions(report, (sessions) =>
-      mapWithConcurrency(sessions, MAX_BACKEND_PROJECTION_CONCURRENCY, attach));
   };
 }
 

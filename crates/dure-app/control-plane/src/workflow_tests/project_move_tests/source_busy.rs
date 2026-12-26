@@ -2306,4 +2306,5 @@ async fn only_the_switch_that_ended_a_schedule_reports_it() {
 mod message_wake;
 mod restored_session;
 mod stopped_turn;
+mod session_agents;
 mod turn_model;
