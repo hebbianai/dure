@@ -3,8 +3,8 @@ import type { ConversationId, OrganizationId } from "@/lib/team/teamModel";
 
 /** Keep recently viewed conversations and threads warm in memory without
  * letting long-lived sessions retain every visited channel forever. */
-export const MAX_SHOWN_CONVERSATIONS = 24;
-export const MAX_SHOWN_THREADS = 24;
+const MAX_SHOWN_CONVERSATIONS = 24;
+const MAX_SHOWN_THREADS = 24;
 
 /** Tracks keys currently displayed on screen (`active`, never evicted) alongside
  * a bounded LRU cache of recently closed keys (`released`). */

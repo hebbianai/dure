@@ -1,6 +1,6 @@
 import { useHubFileDiff } from "@/components/hub/useHubFileDiff";
 import { useHubGitStatus } from "@/components/hub/useHubGitStatus";
-import { useHubSessionLocationsForSpaces } from "@/components/hub/useHubSessionLocations";
+import { useHubSessionLocations } from "@/components/hub/useHubSessionLocations";
 import { useHubSidebarLayoutForSpaces } from "@/components/hub/useHubSidebarLayout";
 import { useSpaces } from "@/components/spaces/useSpaces";
 import { hubSetSidebarLayout } from "@/lib/ipc/system";
@@ -10,7 +10,7 @@ import { hubSetSidebarLayout } from "@/lib/ipc/system";
 export function HubSessionBridge() {
 	const spaces = useSpaces();
 	useHubSidebarLayoutForSpaces(hubSetSidebarLayout, spaces);
-	const locations = useHubSessionLocationsForSpaces(spaces);
+	const locations = useHubSessionLocations(spaces);
 	useHubGitStatus(locations);
 	useHubFileDiff(locations);
 	return null;

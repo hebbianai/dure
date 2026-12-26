@@ -27,18 +27,14 @@
 import { useMemo, useRef } from "react";
 import type { RefObject } from "react";
 import { agentIndexOf } from "@/components/agents/useAgentIndex";
-import { useSpaces } from "@/components/spaces/useSpaces";
+import type { useSpaces } from "@/components/spaces/useSpaces";
 import type { SessionLocation } from "@/lib/hub/gitStatusBridge";
 import { paneHmuxSessionId } from "@/lib/spaces/hmuxSessionIdentity";
 import { useStore } from "@/store";
 
 export type HubSessionLocations = RefObject<ReadonlyMap<string, SessionLocation>>;
 
-export function useHubSessionLocations(): HubSessionLocations {
-	return useHubSessionLocationsForSpaces(useSpaces());
-}
-
-export function useHubSessionLocationsForSpaces(
+export function useHubSessionLocations(
 	spaces: ReturnType<typeof useSpaces>,
 ): HubSessionLocations {
 	const agents = useStore((state) => state.agents);
