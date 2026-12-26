@@ -22,7 +22,9 @@ function fakeClock() {
  * Hmux says the lead's session runs or ran: `this` conversation, `another` or
  * `unknown`. `sessions` adds other sessions, each with the Agent bound to it. */
 function fixture({ health = "exited", ran = "this", holders = ["lead"], sessions = [], removed = [],
-  capabilities = [CONVERSATION_RESOLVE_CAPABILITY, NATIVE_SESSION_RESOLVE_CAPABILITY, ONLY_IF_ENDED, "account_recovery.v1"],
+  // As a current backend, which also keeps a change for its Agent's rest (#3902).
+  capabilities = [CONVERSATION_RESOLVE_CAPABILITY, NATIVE_SESSION_RESOLVE_CAPABILITY, ONLY_IF_ENDED, "account_recovery.v1",
+    "agent_runtime.transition.at_rest.v1"],
   transport = { kind: "local" }, replayed = false, held, lookupError, switchErrors = [], listed = [], current } = {}) {
   const receipt = succeededNativeReceipt();
   const session = receipt.completed.find((entry) => entry.stage === "runtime_launch").evidence.session;

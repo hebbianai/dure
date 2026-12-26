@@ -10,6 +10,7 @@ import {
   agentRuntimeChangeOutcome,
   agentRuntimeIdleConfigureBody,
   agentRuntimeRepairTarget,
+  AGENT_RUNTIME_AT_REST_CAPABILITY,
   agentRuntimeTargetCheck,
   agentRuntimeTargetFailure,
   agentRuntimeTransitionBody,
@@ -21,6 +22,7 @@ import {
   parseAgentRuntimeIdleInspection,
   parseRuntimeReclamation,
   parseAgentRuntimeTransitionEnvelope,
+  parseAgentRuntimeWaitingEnvelope,
   sameAgentExecutionProfile,
 } from "./contracts/agent-runtime.mjs";
 import { agentDisplayName } from "./client-registry.mjs";
@@ -227,6 +229,12 @@ export async function collectAgentRuntimeCommand({
   // The model, effort and permission mode a switch starts the agent with; without it they stay.
   launchSelection,
   onlyIfEnded = false,
+  // A switch its backend keeps for the Agent's rest instead of refusing it
+  // while the Agent is busy (#3902): how long it may wait (`withinMs`), and
+  // the waiting change it was built on, which it replaces (`replaces`). The
+  // report of one that waits has `waits` (the change and the busy reason)
+  // and no `result`.
+  atRest,
   wakeAfterStop = false,
   // What a sender wakes a resting terminal agent for (wakeAgentRuntime).
   message,
@@ -278,6 +286,7 @@ export async function collectAgentRuntimeCommand({
     (account !== undefined && !accountSwitch) ||
     (provider !== undefined && (!accountSwitch || target !== "chat" || !isDureDomainIdV1(provider))) ||
     (onlyIfEnded && action !== "switch") ||
+    (atRest !== undefined && (action !== "switch" || onlyIfEnded || stay || expectedRevision === undefined)) ||
     (wakeAfterStop && action !== "hibernate") ||
     (accountSwitch && (!isDureDomainIdV1(account) || !Number.isSafeInteger(expectedRevision) || expectedRevision < 1 ||
       (account === "default" ? credentialGeneration !== undefined : !isDureDomainIdV1(credentialGeneration)))) ||
@@ -316,6 +325,7 @@ export async function collectAgentRuntimeCommand({
         requiredCapabilities: [operation, ...(onlyIfEnded ? [ONLY_IF_ENDED_CAPABILITY] : []),
           ...(provider === undefined ? [] : [PROVIDER_MOVE_CAPABILITY]),
           ...(stay ? [KEEP_CURRENT_LOGIN_CAPABILITY] : []),
+          ...(atRest ? [AGENT_RUNTIME_AT_REST_CAPABILITY] : []),
           ...(wakeAfterStop ? [WAKE_AFTER_STOP_CAPABILITY] : []),
           ...(message === undefined ? [] : [WAKE_MESSAGE_CAPABILITY])],
         body: action === "switch"
@@ -330,11 +340,14 @@ export async function collectAgentRuntimeCommand({
               ...(accountSwitch ? { targetExecutionProfile } : {}),
               targetLaunchSelection: launchSelection,
               ...(provider === undefined ? {} : { targetProviderId: provider }),
+              atRest,
             })
           : idleBody ?? lifecycleBody ?? (idle ? { schemaVersion: 1 } : { schemaVersion: 1, agentId }),
       },
       { ...backend.transportOptions, deadlineMs },
     );
+    const waits = atRest ? parseAgentRuntimeWaitingEnvelope(response.result) : undefined;
+    if (waits) return { ...base, ok: true, backend: response.backend, waits };
     const result = idle ? parseAgentRuntimeIdleInspection(response.result) : action !== "switch"
       ? parseAgentRuntimeInspectionEnvelope(response.result, agentId)
       : parseAgentRuntimeTransitionEnvelope(response.result, agentId);
