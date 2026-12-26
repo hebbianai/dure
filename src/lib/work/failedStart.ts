@@ -49,7 +49,7 @@ type StartReading =
 
 /** A start that recorded nothing for this long was cut off. Its first use of
  * a provider can download that provider's program, which takes minutes. */
-const CUT_OFF_MS = 10 * 60_000;
+export const CUT_OFF_MS = 10 * 60_000;
 
 /** How a Run ends that was removed, or whose folder the person didn't trust.
  * Removing it again finishes what an interrupted removal left. */
