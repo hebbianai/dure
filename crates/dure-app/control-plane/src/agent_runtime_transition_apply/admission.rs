@@ -384,10 +384,14 @@ pub(super) async fn load_or_admit_with_activation(
         {
             return Err("agent_runtime_transition_conflict".into());
         }
-        let target_execution_profile = body
-            .target_execution_profile
-            .clone()
-            .unwrap_or_else(|| source.execution_profile.clone());
+        let target_execution_profile = match &body.target_execution_profile {
+            Some(requested) => requested.clone(),
+            None => state
+                .credential_profiles
+                .with_generation(&source.provider_id, &source.execution_profile)
+                .await
+                .map_err(|error| error.code().to_string())?,
+        };
         target_execution_profile.validate().map_err(store_error)?;
         if matches!(
             &target_execution_profile,
@@ -434,7 +438,9 @@ pub(super) async fn load_or_admit_with_activation(
             || effective_permission != source.permission_mode;
         let same_selection = source.interaction_profile == body.target_interaction_profile
             && !launch_selection_changed;
-        let unchanged = same_selection && source.execution_profile == target_execution_profile;
+        let unchanged = same_selection
+            && (body.target_execution_profile.is_none()
+                || source.execution_profile == target_execution_profile);
         // A login whose generation nobody claimed yet is named again by
         // every request for its Agent, to claim it. In a request that asks
         // to wait that is no choice of its person: alone, it is a request
@@ -1333,7 +1339,7 @@ pub(super) async fn validate_replay(
         return Err("agent_runtime_transition_conflict".into());
     }
     let execution_matches = body.target_execution_profile.as_ref().map_or_else(
-        || transition.intent.target_execution_profile == transition.intent.source.execution_profile,
+        || keeps_login(&transition.intent),
         |target| transition.intent.target_execution_profile == *target,
     );
     if !operation_matches
@@ -1355,6 +1361,20 @@ pub(super) async fn validate_replay(
         return Err("agent_runtime_transition_idempotency_conflict".into());
     }
     Ok(())
+}
+
+/// Whether `intent` starts on its source's own login, with the generation it was
+/// given where the source knew none (`with_generation`).
+fn keeps_login(intent: &AgentRuntimeTransitionIntentV1) -> bool {
+    let source = &intent.source.execution_profile;
+    intent.target_execution_profile == *source
+        || matches!(
+            source,
+            AgentExecutionProfileV1::CredentialReference {
+                credential_generation: None,
+                ..
+            }
+        ) && !intent.moves_account()
 }
 
 async fn validate_replay_source_fences(

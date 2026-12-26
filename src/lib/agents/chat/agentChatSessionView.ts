@@ -1,4 +1,5 @@
 import { shallow } from "zustand/shallow";
+import type { CloudInputRefusal } from "./agentChatConnectionError";
 import type { AgentChatDraftIdentity } from "@/lib/agents/chat/agentChatDraftStoreSlice";
 import type { AgentChatActiveTurnV1 } from "@/lib/agents/chat/agentChatProjection";
 import type {
@@ -53,7 +54,7 @@ export interface AgentChatSessionSnapshot {
 	page?: AgentTimelinePageV1;
 	activeTurn?: AgentChatActiveTurnV1;
 	error?: string;
-	actionError?: string;
+	actionError?: string | CloudInputRefusal;
 	reconnecting: boolean;
 	sending: boolean;
 	savingGoal: boolean;

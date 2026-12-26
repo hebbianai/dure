@@ -489,7 +489,11 @@ asking. Ask them; don't widen it yourself:
 A provider that doesn't have the mode refuses the Run. Without the option the Run
 uses the backend's default for that provider (`dure provider-defaults get`). A
 person can change the mode later in the app, which restarts the agent on the same
-conversation; without the app, stop it and start the work in a new Run.
+conversation. When they ask you to,
+`dure runs resume AGENT --permission-override MODE --confirm-restart` does the same:
+between turns, with its conversation, account, model and effort. While the agent works
+the backend refuses and stops nothing. A resting agent is woken first; a cloud agent
+keeps its mode.
 
 A Codex agent that asks even before `ls` or `git rev-parse` runs on a host where
 Codex can't start its sandbox, so every command in it fails. Ubuntu 24.04 is one
@@ -952,8 +956,12 @@ and `set` changes its `--cron`, `--timezone`, `--name` and `--prompt`. It needs
 `schedule.agent_target_v1` on the selected backend; an older backend is refused
 before anything is saved.
 
-An agent started by a schedule hibernates after 30 minutes of confirmed idle,
-keeping its conversation for `dure runtime wake`. `dure ls` and `dure runs list`
+An agent hibernates after one day of confirmed idle, or after 30 minutes if a
+schedule started it (`dure runtime idle` shows the setting and counts the rests and
+wakes of the last seven days; `dure runtime idle set` changes the day). A person's
+agent stays awake while a command still runs in its terminal, while its last turn
+stopped on an error, or as an Antigravity or Cursor terminal. A hibernated agent
+keeps its conversation for `dure runtime wake`. `dure ls` and `dure runs list`
 show it as `resting`, and for how long; in `--json`, `resting.sinceMs` on a
 `dure ls` row, and `liveness: "resting"` with `restingSinceMs` on a Run, which
 read `exited` before. The `state` of a candidate in an ambiguous-name refusal

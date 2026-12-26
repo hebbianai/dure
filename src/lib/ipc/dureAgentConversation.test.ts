@@ -173,6 +173,13 @@ describe("Dure agent conversation client", () => {
 		});
 		// Kept under its second ID after a refused steer.
 		const queued = { ...turn, clientMessageId: "input-1-queued" };
+		invokeCommand.mockResolvedValueOnce(
+			answer("refused", { errorCode: "cloud_future", errorDetail: "Check your thread." }, queued),
+		);
+		await expect(client.deliverInput(turn, routeAuthority())).rejects.toMatchObject({
+			message: "Check your thread.",
+			details: { providerCode: "cloud_future", clientMessageId: queued.clientMessageId },
+		});
 		invokeCommand.mockResolvedValueOnce(answer("queued", null, queued));
 		expect(await client.deliverInput(turn, routeAuthority())).toBe("queued");
 		for (const wrong of [

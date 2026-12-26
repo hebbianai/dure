@@ -1,18 +1,19 @@
-//! A schedule-started agent on the chat runtime has no Host clock and no
-//! terminal state. Its committed conversation timeline is the activity
-//! authority instead: a running or queued turn or an open question keeps it
-//! awake, and idle time is measured from the newest committed fact, so a
-//! backend restart does not reset it. A stop goes through the fenced
-//! hibernation that preserves active work; only a Chat that is not busy and
-//! whose folder is gone, so that nothing could wake it, is stopped for good.
+//! An agent on the chat runtime has no Host clock and no terminal state. Its
+//! committed conversation timeline is the activity authority instead: a running
+//! or queued turn or an open question keeps it awake, and idle time is measured
+//! from the newest committed fact, so neither a backend restart nor an update's
+//! own move of the Chat resets it. A stop goes through the fenced hibernation
+//! that preserves active work; only a schedule's Chat that is not busy and whose folder is gone, so that nothing
+//! could wake it, is stopped for good.
 use dure_app::{
     AgentIdV1, AgentInteractionBindingV1, AgentRuntimeBindingAuthorityV1, AgentTimelinePageV1,
 };
 
 use super::*;
-use crate::agent_conversation_outcome::{ConversationActivity, read_tail};
+use crate::agent_conversation_outcome::{ConversationActivity, ConversationAttention, read_tail};
 use crate::agent_runtime_transition_apply::deferred::HibernateBodyV1;
 use crate::agent_runtime_transition_apply::deferred::idle::{
+    FOLDER_GONE, IdleRule, LAST_TURN_FAILED, Look, WAITS_FOR_ANSWER, attempt_interval,
     conversation_position, lock_restable_source, rest,
 };
 use crate::agent_runtime_transition_apply::source_background_work::{
@@ -36,15 +37,16 @@ pub(crate) async fn read(
         .ok_or("schedule_runtime_conversation_changed")
 }
 
-/// Hibernate a chat-runtime agent whose conversation has been quiescent for
-/// `idle_after`. The attempt is bound to the exact source, conversation
-/// position and idle interval, so a lost response never authorizes a second
-/// stop, and a refused stop is retried once per interval like a native one.
-pub(crate) async fn hibernate_if_idle(
+/// Holds a chat-runtime agent to `rule`: it hibernates once its conversation
+/// has been quiescent for as long as that says. The attempt is bound to the
+/// exact source, conversation position and idle interval, so a lost response
+/// never authorizes a second stop, and a refused stop is retried once per
+/// interval like a native one ([`attempt_interval`]).
+pub(crate) async fn look(
     state: &ServiceState,
     agent_id: &AgentIdV1,
-    idle_after: Duration,
-) -> Result<(), String> {
+    rule: IdleRule,
+) -> Result<Look, String> {
     let (selection, binding, page) = {
         let (_guard, selection, authority) = lock_restable_source(state, agent_id).await?;
         let AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding } = *authority else {
@@ -57,28 +59,55 @@ pub(crate) async fn hibernate_if_idle(
     if !activity.quiescent {
         // Working again: whatever kept it from sleeping no longer holds.
         state.runtime_idle.clear_scheduled_refusal(agent_id);
-        return Ok(());
+        return Ok(match activity.attention {
+            ConversationAttention::ApprovalRequired | ConversationAttention::InputRequired => {
+                Look::Held(None, WAITS_FOR_ANSWER.into())
+            }
+            ConversationAttention::None | ConversationAttention::Error => Look::Active,
+        });
     }
     if binding.provider_conversation_ref.is_none() {
         return Err("agent_runtime_provider_conversation_unavailable".into());
     }
     let now = now_ms().map_err(|_| "runtime_idle_clock_unavailable".to_owned())?;
-    let Some(attempt) = idle_attempt(
-        &selection,
-        &binding,
-        &page,
-        idle_after,
-        now.saturating_sub(activity.last_activity_ms.max(selection.updated_at_ms)),
-    ) else {
-        return Ok(());
+    let used_at_ms = last_used_ms(state, &selection, &binding, &page, &activity).await;
+    let idle_ms = now.saturating_sub(used_at_ms);
+    let idle = Duration::from_millis(u64::try_from(idle_ms).unwrap_or_default());
+    let Some(attempt) = idle_attempt(&selection, &binding, &page, rule.after, idle_ms) else {
+        return Ok(Look::Idle(idle));
     };
+    let held = |reason: &str| Ok(Look::Held(Some(idle), reason.to_owned()));
+    if !rule.scheduled {
+        // Its person hasn't seen yet why its last turn stopped.
+        if activity.attention != ConversationAttention::None {
+            return held(LAST_TURN_FAILED);
+        }
+        // Only a host that counts the work a turn left can say that none runs.
+        if matches!(
+            refuse_busy_structured_source(state, &selection, &binding).await,
+            Ok(false)
+        ) {
+            // Not attached yet, as while the backend starts, or it can't be asked.
+            let attached = state.structured_runtimes.source_activity(&binding).await;
+            return held(if attached.is_some() {
+                "runtime_idle_source_unsupported"
+            } else {
+                "runtime_idle_source_unavailable"
+            });
+        }
+    }
     // A refusal that repeats is asked again less often (#2554).
     let position = conversation_position(&page);
     if !state
         .runtime_idle
         .scheduled_try_due(agent_id, &position, now)
     {
-        return Ok(());
+        return held(
+            &state
+                .runtime_idle
+                .last_refusal(agent_id)
+                .unwrap_or_default(),
+        );
     }
     if let Some(conversation) = binding.provider_conversation_ref.as_deref()
         && let Some(prompts) = pending_scheduled_prompts(state, &selection, conversation).await
@@ -93,18 +122,24 @@ pub(crate) async fn hibernate_if_idle(
             &binding.runtime.runtime_generation,
             now,
         );
-        return Ok(());
+        return held(SCHEDULED_PROMPTS_REASON);
     }
-    // A Chat whose folder is gone can't start there again: it stops for good
-    // rather than sleep to be woken, and its next message says why (#2639).
-    // This stop takes running work along, so a busy one goes on to the
-    // hibernation, which refuses it and records why.
-    if matches!(
+    // A Chat whose folder is gone can't start there again: a schedule's stops
+    // for good rather than sleep to be woken, and its next message says why
+    // (#2639). One that a person started stays as it is. This stop takes
+    // running work along, so a busy one goes on to the hibernation, which
+    // refuses it and records why.
+    let folder_gone = matches!(
         crate::agent_runtime_transition_apply::runtime_workspace(state, &selection).await,
         Err(crate::agent_runtime_transition_apply::RuntimeWorkspaceError::FolderRemoved(_))
-    ) && refuse_busy_structured_source(state, &selection, &binding)
-        .await
-        .is_ok()
+    );
+    if folder_gone && !rule.scheduled {
+        return held(FOLDER_GONE);
+    }
+    if folder_gone
+        && refuse_busy_structured_source(state, &selection, &binding)
+            .await
+            .is_ok()
     {
         state.runtime_idle.clear_scheduled_refusal(agent_id);
         return crate::agent_runtime_close_apply::apply(
@@ -116,7 +151,7 @@ pub(crate) async fn hibernate_if_idle(
             },
         )
         .await
-        .map(|_| ())
+        .map(|_| Look::Rests(idle))
         .map_err(|error| error.code);
     }
     // The structured stop refuses a source that became busy after this read.
@@ -138,7 +173,7 @@ pub(crate) async fn hibernate_if_idle(
     {
         Ok(_) => {
             state.runtime_idle.clear_scheduled_refusal(agent_id);
-            Ok(())
+            Ok(Look::Rests(idle))
         }
         Err(error) => {
             // The refusal's own reason, or the error itself; of what it names,
@@ -158,9 +193,43 @@ pub(crate) async fn hibernate_if_idle(
                 &binding.runtime.runtime_generation,
                 now,
             );
-            Err(error.code)
+            held(reason)
         }
     }
+}
+
+/// When the Chat was last used. A start counts as use, except the restart an
+/// update makes by itself (`chat_host_move`): that writes no row, so the
+/// conversation's newest one still says when. The start is read for the exact
+/// runtime selected now, so any later start counts again.
+async fn last_used_ms(
+    state: &ServiceState,
+    selection: &dure_app::AgentRuntimeSelectionV1,
+    binding: &AgentInteractionBindingV1,
+    page: &AgentTimelinePageV1,
+    activity: &ConversationActivity,
+) -> i64 {
+    let since_start = activity.last_activity_ms.max(selection.updated_at_ms);
+    let authority = AgentRuntimeBindingAuthorityV1::StructuredProtocol {
+        binding: binding.clone(),
+    };
+    let start = state
+        .store
+        .agent_last_start(&selection.agent_id, &authority.runtime_ref())
+        .await;
+    let moved = matches!(
+        start,
+        Ok(Some(start)) if start.cause == dure_app::AgentStartCauseV1::Update
+    );
+    if !moved {
+        return since_start;
+    }
+    page.rows
+        .iter()
+        .map(|row| row.item.created_at_ms)
+        .chain(page.latest_failure.iter().map(|one| one.created_at_ms))
+        .max()
+        .unwrap_or(since_start)
 }
 
 /// A short digest of `parts`, to tell one refusal's work from another's
@@ -184,10 +253,8 @@ fn idle_attempt(
     let after_ms = i64::try_from(idle_after.as_millis())
         .ok()
         .filter(|ms| *ms > 0)?;
-    let interval = elapsed_ms / after_ms;
-    if interval < 1 {
-        return None;
-    }
+    let elapsed = Duration::from_millis(u64::try_from(elapsed_ms).unwrap_or_default());
+    let interval = attempt_interval(idle_after, elapsed)?;
     let mut digest = Sha256::new();
     for field in [
         b"dure-schedule-conversation-idle/v1".as_slice(),

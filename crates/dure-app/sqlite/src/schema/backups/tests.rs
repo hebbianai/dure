@@ -436,6 +436,7 @@ async fn seed_v89_store(path: &Path, message_rows: i64) {
     for statement in [
         "DROP INDEX agent_timeline_rows_lifecycle",
         "DROP INDEX agent_timeline_rows_lifecycle_sequence",
+        "DROP INDEX agent_timeline_rows_user_messages",
         "ALTER TABLE agent_timeline_rows DROP COLUMN lifecycle_state",
         "ALTER TABLE agent_timeline_rows DROP COLUMN body_type",
         "UPDATE store_metadata SET schema_version = 89 WHERE singleton = 1",

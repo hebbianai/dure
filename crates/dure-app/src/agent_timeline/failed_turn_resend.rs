@@ -81,7 +81,7 @@ fn no_work(row: &AgentTimelineRowV1, prompt: Option<&AgentClientMessageIdV1>) ->
             AgentConversationSummaryV1::read(body).is_none()
         }
         AgentTimelineItemBodyV1::Error { code, .. } => {
-            code == AGENT_PROVIDER_ERROR_CODE_V1
+            (code == AGENT_PROVIDER_ERROR_CODE_V1 || code.starts_with("cloud_"))
                 && prompt.is_some()
                 && row.item.client_message_id.as_ref() == prompt
         }

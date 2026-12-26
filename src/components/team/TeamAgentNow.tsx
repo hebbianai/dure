@@ -4,7 +4,7 @@
 // Host has had no sign of it for long; the wait; that its session ended; or
 // that this window can't reach it.
 import { ChevronRight } from "lucide-react";
-import { createContext, useContext } from "react";
+import { createContext, type ReactNode, useContext } from "react";
 import { Button } from "@/components/ui/button";
 import { TextShimmer } from "@/components/ui/text-shimmer";
 import { WaitBar } from "@/components/team/WaitBar";
@@ -18,10 +18,13 @@ import {
 	useRestingText,
 	useWorkedFor,
 } from "@/components/team/useAgentNow";
+import { useWorkAgentSignIn } from "@/components/work/useWorkAgentSignIn";
+import { useWorkNeedsSignIn } from "@/components/work/useWorkNeedsSignIn";
 import { useWorkResume } from "@/components/work/useWorkResume";
 import { exitedOnItsOwn } from "@/lib/agents/needsPerson";
 import { AGENT_STATUS_MARK } from "@/lib/agents/agentStatusMark";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
+import { revealAgent } from "@/lib/agents/nextUpNavigation";
 import { t } from "@/lib/i18n";
 import { dmPartner, type TeamListedConversation } from "@/lib/team/teamModel";
 import { formatRelativeAge } from "@/lib/ui/relativeAge";
@@ -29,6 +32,7 @@ import { cn } from "@/lib/utils";
 import { unansweredSinceMs } from "@/lib/work/agentNow";
 import { quietProgressDetail, unansweredStretchSinceMs } from "@/lib/work/quietProgress";
 import { isWorkAttentionState } from "@/lib/work/workSideWorkView";
+import type { Agent } from "@/types";
 
 const OpenAgentWork = createContext<
 	((display: AgentDisplayState) => void) | undefined
@@ -65,11 +69,12 @@ export function AgentWaitBar({ display, reported }: { display: AgentDisplayState
 	const isDanger = AGENT_STATUS_MARK[display].tone === "danger";
 	const accent = isDanger ? "text-status-error" : "text-status-warn";
 	const canOpenWork = Boolean(openWork && isWorkAttentionState(display));
+	const act = t(display === "signedOut" ? "agents.row.signInExit" : "work.conversation.showWork");
 	return (
 		<WaitBar
 			slot="team-agent-now"
 			tone={isDanger ? "danger" : "attention"}
-			action={canOpenWork && openWork ? { label: t("work.conversation.showWork"), run: () => openWork(display) } : undefined}
+			action={canOpenWork && openWork ? { label: act, run: () => openWork(display) } : undefined}
 		>
 			<span className="flex min-w-0 flex-1 items-baseline gap-1.5">
 				<span className={cn("shrink-0 font-semibold", accent)}>
@@ -82,11 +87,42 @@ export function AgentWaitBar({ display, reported }: { display: AgentDisplayState
 					aria-hidden="true"
 					className="ml-auto inline-flex shrink-0 items-center gap-0.5 rounded-md border border-status-warn/40 bg-status-warn/15 px-2 py-0.5 text-[11px] font-medium text-status-warn transition-colors group-hover/agent-wait:bg-status-warn/25"
 				>
-					{t("work.conversation.showWork")}
+					{act}
 					<ChevronRight className="size-3.5" />
 				</span>
 			)}
 		</WaitBar>
+	);
+}
+
+/** An ended agent's line while its login needs a sign-in: that comes first,
+ * and the Resume stays beside it unless it would stop there again. */
+function EndedLine({ agent, state, resume }: { agent: Agent; state: ReactNode; resume: (second?: boolean) => ReactNode }) {
+	const needed = useWorkNeedsSignIn(agent);
+	const signIn = useWorkAgentSignIn(agent);
+	if (!needed.signIn)
+		return (
+			<>
+				{state}
+				{resume()}
+			</>
+		);
+	return (
+		<>
+			<span className="shrink-0">
+				{t(needed.signedOut ? "agents.status.signedOut" : "agents.row.stoppedAtSignIn")}
+			</span>
+			<Button
+				type="button"
+				size="xs"
+				variant="attention"
+				className="shrink-0"
+				onClick={() => void (signIn ? signIn.open() : revealAgent(agent.id))}
+			>
+				{t("agents.row.signInExit")}
+			</Button>
+			{!needed.signedOut && resume(true)}
+		</>
 	);
 }
 
@@ -130,29 +166,26 @@ export function TeamAgentNow({
 	// An ended session reads as its Work row says it (#3407).
 	const crashed = partner?.kind === "agent" && exitedOnItsOwn(needs.get(partner.agentId ?? ""));
 	const away = crashed ? "agents.row.unexpectedExit" : "work.conversations.notRunning";
-	const said =
-		now.kind === "responding" ? null : (
-			<>
-				<span className="shrink-0">
-					{resting && !crashed
-						? resting
-						: t(now.display === "exited" ? away : AGENT_STATUS_MARK[now.display].labelKey)}
-				</span>
-				{resume && (
-					<Button
-						type="button"
-						size="xs"
-						variant={resting && !crashed ? "outline" : "attention"}
-						className="shrink-0"
-						disabled={resuming}
-						aria-busy={resuming || undefined}
-						onClick={resume}
-					>
-						{t("common.resumeContinue")}
-					</Button>
-				)}
-			</>
-		);
+	const state = now.kind !== "responding" && (
+		<span className="shrink-0">
+			{resting && !crashed
+				? resting
+				: t(now.display === "exited" ? away : AGENT_STATUS_MARK[now.display].labelKey)}
+		</span>
+	);
+	const resumeButton = (second?: boolean) => resume && (
+		<Button
+			type="button"
+			size="xs"
+			variant={second || (resting && !crashed) ? "outline" : "attention"}
+			className="shrink-0"
+			disabled={resuming}
+			aria-busy={resuming || undefined}
+			onClick={resume}
+		>
+			{t("common.resumeContinue")}
+		</Button>
+	);
 	return (
 		// No live region: its time changes as the turn goes.
 		<div data-slot="team-agent-now" className="shrink-0 px-2.5 pb-1 @2xl/chat:px-4">
@@ -213,7 +246,7 @@ export function TeamAgentNow({
 							)}
 						</div>
 					) : (
-						<div className={LINE}>{said}</div>
+						<div className={LINE}>{app ? <EndedLine agent={app} state={state} resume={resumeButton} /> : state}</div>
 					)}
 				</div>
 			</div>

@@ -848,45 +848,31 @@ async fn journal_of_try(
         .map_err(store_error)
 }
 
-/// The login `reference_id` names, with the generation it has now: a
-/// request that names it so claims it.
-async fn registered_login(
-    state: &ServiceState,
-    provider_id: &ProviderIdV1,
-    reference_id: &str,
-) -> Result<AgentExecutionProfileV1, String> {
-    let registered = state
-        .credential_profiles
-        .registered_reference(provider_id, reference_id)
-        .await
-        .map_err(|error| error.code().to_string())?;
-    Ok(AgentExecutionProfileV1::CredentialReference {
-        reference_id: reference_id.to_owned(),
-        credential_generation: Some(registered.profile().credential_generation.clone()),
-    })
-}
-
 /// The request the change makes of `source`, what its Agent runs on now:
 /// only what the person chose changes, so a pick made meanwhile is not
 /// undone. An account is taken with the login it has now, and an Agent that
-/// became a Chat meanwhile stays one. A source whose login generation nobody
-/// claimed yet stays on that login, which this request claims as every
-/// change of such an Agent does.
+/// became a Chat meanwhile stays one.
 async fn body_over(
     state: &ServiceState,
     source: &AgentRuntimeSelectionV1,
     change: &AgentRuntimeAtRestChangeV1,
 ) -> Result<AgentRuntimeTransitionApplyBodyV1, String> {
-    let chosen = match &change.choice.account {
-        None => source.execution_profile.unclaimed_reference_id().map(Some),
-        Some(pick) => Some(pick.id.as_deref()),
-    };
-    let target_execution_profile = match chosen {
+    let target_execution_profile = match &change.choice.account {
         None => None,
-        Some(None) => Some(AgentExecutionProfileV1::ProviderDefault),
-        Some(Some(reference_id)) => {
-            Some(registered_login(state, &source.provider_id, reference_id).await?)
-        }
+        Some(pick) => Some(match &pick.id {
+            None => AgentExecutionProfileV1::ProviderDefault,
+            Some(reference_id) => {
+                let registered = state
+                    .credential_profiles
+                    .registered_reference(&source.provider_id, reference_id)
+                    .await
+                    .map_err(|error| error.code().to_string())?;
+                AgentExecutionProfileV1::CredentialReference {
+                    reference_id: reference_id.clone(),
+                    credential_generation: Some(registered.profile().credential_generation.clone()),
+                }
+            }
+        }),
     };
     Ok(AgentRuntimeTransitionApplyBodyV1 {
         schema_version: AGENT_RUNTIME_TRANSITION_SCHEMA_VERSION_V1,
@@ -942,10 +928,9 @@ async fn end(
 /// way back is asked for at every look until it is admitted, so a backend
 /// that quit in between, or a store that failed, does not leave the Agent
 /// stopped. A way back whose own start fails leaves the Agent as any change
-/// whose target failed, for its person. A source whose login generation
-/// nobody claimed is named with the generation that login has now, as the
-/// request that applied the change named it: no successor starts on a login
-/// nobody claimed.
+/// whose target failed, for its person. The way back names no login: that
+/// is the one the Agent ran on, with the generation it has now where nobody
+/// claimed one, since no successor starts on a login nobody claimed.
 async fn go_back(
     state: &ServiceState,
     change: &AgentRuntimeAtRestChangeV1,
@@ -962,47 +947,37 @@ async fn go_back(
         end(state, change, &cause).await?;
     }
     let source = &failed.intent.source;
-    let asked = async {
-        let back_to = match source.execution_profile.unclaimed_reference_id() {
-            Some(reference_id) => {
-                registered_login(state, &source.provider_id, reference_id).await?
-            }
-            None => source.execution_profile.clone(),
-        };
-        let body = AgentRuntimeTransitionApplyBodyV1 {
-            schema_version: AGENT_RUNTIME_TRANSITION_SCHEMA_VERSION_V1,
-            agent_id: source.agent_id.clone(),
-            target_interaction_profile: source.interaction_profile,
-            expected_source_revision: Some(source.revision),
-            expected_operation_id: Some(failed.intent.operation_id.clone()),
-            expected_journal_revision: None,
-            source_stop_policy: failed.intent.source_stop_policy,
-            only_if_ended: false,
-            share_conversations: false,
-            target_execution_profile: Some(back_to),
-            target_provider_id: None,
-            target_launch_selection: Some(AgentRuntimeLaunchSelectionV1 {
-                model: source.model.clone(),
-                effort: source.effort.clone(),
-                permission_mode: None,
-            }),
-        };
-        let attempt_id = format!("{}:{}:back", change.change_id, change.tries);
-        Box::pin(apply_marked(
-            state,
-            &attempt_id,
-            body,
-            TargetActivation::Recovery,
-            &AtRest::none(),
-        ))
-        .await
-        .map(|_| ())
-        .map_err(|error| error.code)
+    let body = AgentRuntimeTransitionApplyBodyV1 {
+        schema_version: AGENT_RUNTIME_TRANSITION_SCHEMA_VERSION_V1,
+        agent_id: source.agent_id.clone(),
+        target_interaction_profile: source.interaction_profile,
+        expected_source_revision: Some(source.revision),
+        expected_operation_id: Some(failed.intent.operation_id.clone()),
+        expected_journal_revision: None,
+        source_stop_policy: failed.intent.source_stop_policy,
+        only_if_ended: false,
+        share_conversations: false,
+        target_execution_profile: None,
+        target_provider_id: None,
+        target_launch_selection: Some(AgentRuntimeLaunchSelectionV1 {
+            model: source.model.clone(),
+            effort: source.effort.clone(),
+            permission_mode: None,
+        }),
     };
-    if let Err(code) = asked.await {
+    let attempt_id = format!("{}:{}:back", change.change_id, change.tries);
+    if let Err(error) = Box::pin(apply_marked(
+        state,
+        &attempt_id,
+        body,
+        TargetActivation::Recovery,
+        &AtRest::none(),
+    ))
+    .await
+    {
         tracing::warn!(
             agent_id = %source.agent_id,
-            error = %code,
+            error = %error.code,
             "an Agent did not go back to what it ran on after its waiting change failed"
         );
     }
