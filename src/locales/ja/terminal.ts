@@ -39,6 +39,7 @@ export const terminal: Record<string, string> = {
 	"terminal.recovery.resumeFailed": "今回はうまくいきませんでした — もう一度試しても安全です。",
 	"terminal.recovery.startFailed": "セッションを開始できませんでした。",
 	"terminal.recovery.sessionEndUnconfirmed": "このセッションが終了したことをホストで確認できません。",
+	"terminal.recovery.backendOlder": "ホストの Dure バックエンドが古いため、このエージェントを再開できません。ホストで Dure を更新してから、もう一度お試しください。",
 	"terminal.recovery.resumeBusy": "Dure が混み合っていて、まだセッションを開始できませんでした。何も変更されていません — 少し待ってからもう一度お試しください。",
 	"terminal.recovery.worktreeMissingTitle": "ワークツリーがありません",
 	"terminal.recovery.worktreeMissingBody": "会話は安全ですが、{branch} の保存済みワークツリーは削除されています。再作成するか、リポジトリのルートで再開できます。",

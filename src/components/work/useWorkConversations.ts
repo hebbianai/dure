@@ -5,7 +5,7 @@ import { useAgentsActivityAt } from "@/components/agents/useAgentActivityAt";
 import { useAgentRelations } from "@/components/agents/useAgentRelations";
 import { useWorkNeedsPerson } from "@/components/agents/useNeedsPerson";
 import { useAgentTitle } from "@/components/agents/useAgentTitle";
-import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
+import { listedDisplayStates, useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { agentBackendProfileId } from "@/lib/agents/agentBackendProfile";
 import { agentTitle } from "@/lib/agents/agentTitle";
 import {
@@ -50,7 +50,7 @@ export function useWorkConversations() {
 	// What Work's rows wait on: an exit only while the person's message waits
 	// for the agent (#3407), as the counts that lead here read it.
 	const needsPerson = useWorkNeedsPerson();
-	const displayStates = useAgentAttention((state) => state.displayStates);
+	const displayStates = useAgentAttention(listedDisplayStates);
 	const activityTimes = useAgentsActivityAt(agents);
 	const startedKey = useWorkNewStore(startedRowKey);
 	const chosen = useWorkConversationStore((state) => state.selected);

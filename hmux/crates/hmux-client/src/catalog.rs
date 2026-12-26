@@ -1786,6 +1786,35 @@ mod tests {
             [("session-1".into(), Another), ("session-2".into(), Unknown)]
         );
         assert_eq!(matches("another-provider", "conversation-1"), []);
+
+        // One session's inspection says so too. A record that is another
+        // generation's by now says nothing, not even that the session exited.
+        let inspect = |session: &SessionDescriptor| {
+            let inspected = crate::inspect_local_session(&catalog, session.clone());
+            (
+                inspected.health,
+                inspected
+                    .provider_conversation_identity
+                    .map(|identity| identity.conversation_id),
+            )
+        };
+        let named = |id: &str| {
+            sessions
+                .iter()
+                .find(|session| session.session_id == id)
+                .unwrap()
+        };
+        assert_eq!(
+            inspect(named("session-1")),
+            (crate::SessionHealth::Exited, Some("conversation-1".into()))
+        );
+        assert_eq!(
+            inspect(named("session-2")),
+            (crate::SessionHealth::Exited, None)
+        );
+        let mut replaced = named("session-1").clone();
+        replaced.terminal_epoch = "another".into();
+        assert_eq!(inspect(&replaced), (crate::SessionHealth::Unprobed, None));
     }
 
     #[cfg(feature = "local-runtime")]

@@ -48,8 +48,8 @@ import {
 import { RAIL_VIEWS, type RailViewId } from "@/lib/sidebar/railViews";
 import { cn } from "@/lib/utils";
 import {
-	dismissUpdateNotice,
-	resurfaceUpdateNotices,
+	closeUpdateCard,
+	openUpdateCard,
 } from "@/lib/updates/updateNotice";
 import { useUpdateNoticeSnapshot } from "@/lib/updates/useUpdateNoticeSnapshot";
 import { SIDEBAR_RAIL_WIDTH } from "@/lib/sidebar/windowSidebarState";
@@ -235,22 +235,10 @@ export function ActivityRail({
 	const lang = resolveLang(language);
 	const updateNotices = useUpdateNoticeSnapshot();
 	const updateCount = updateNotices.unresolvedCount;
-	// The badge toggles the notice stack: with the cards already on screen a
-	// click that only resurfaced them did nothing visible and read as broken
-	// (owner report 2026-09-15); now it puts them away, and the next click
-	// brings them back. Dismissing hides, it does not resolve — the count
-	// stays until the update is acted on.
-	const updateNoticesShown = updateNotices.notices.some(
-		(notice) => !notice.dismissed,
-	);
-	const toggleUpdateNotices = () => {
-		if (updateNoticesShown) {
-			for (const notice of updateNotices.notices)
-				dismissUpdateNotice(notice.sourceRef);
-		} else {
-			resurfaceUpdateNotices();
-		}
-	};
+	// The mark is the only thing a new update shows (#4105); it opens the card
+	// and closes it again. Closing does not resolve: the count stays until the
+	// update is acted on.
+	const toggleUpdateCard = updateNotices.open ? closeUpdateCard : openUpdateCard;
 	const updateLabel = t("sidebar.rail.updatesNeedAction", {
 		count: updateCount,
 	});
@@ -436,7 +424,8 @@ export function ActivityRail({
 							"relative mt-auto",
 						)}
 						aria-label={updateLabel}
-						onClick={toggleUpdateNotices}
+						aria-expanded={updateNotices.open}
+						onClick={toggleUpdateCard}
 					>
 						<Download className={RAIL_ICON_SIZE} />
 						<span

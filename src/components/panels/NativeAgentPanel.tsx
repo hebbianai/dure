@@ -1,4 +1,5 @@
 import { NativeAgentResponseView } from "@/components/agents/NativeAgentResponseView";
+import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { type ComponentProps, useEffect, useState } from "react";
 import { Alert } from "@/components/ui/alert";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
@@ -177,6 +178,7 @@ export function NativeAgentPanel({
     return () => workspacePerformance.cancelPaneOpen(paneId);
   }, [paneId, paneProvider, paneDesktopId, props.api, getActiveSpaceId, statusCard]);
   useAgentPaneAttentionAck(agentId, props.api);
+  const restingSinceMs = useAgentAttention((state) => state.restingSince[agentId]);
   const [ownedResuming, setResuming] =
     useRuntimeOwnedValue<boolean>(runtimeOwnerKey);
   const resuming = ownedResuming ?? false;
@@ -411,6 +413,7 @@ export function NativeAgentPanel({
     remote: binding?.source === "ssh",
     worktree: managedAgentWorktreeRecovery(agent, project),
     ...(signInRecovery ? { signIn: signInRecovery } : {}),
+    ...(restingSinceMs === undefined ? {} : { restingSinceMs }),
     checkingContinuation: continuation.state === "checking",
     heldElsewhere: continuation.state === "held",
     ...(continuation.checkRevision !== undefined

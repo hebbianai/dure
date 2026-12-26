@@ -81,7 +81,8 @@ use dure_app::{
 };
 use dure_app_sqlite::SqliteDomainStore;
 use dure_control_plane::{
-    ControlPlaneEndpoint, ServeOptions, agent_conversation_api::AgentConversationRuntimeRegistry,
+    AwaitGenerationStoppedOptions, ControlPlaneEndpoint, ServeOptions,
+    agent_conversation_api::AgentConversationRuntimeRegistry, await_generation_stopped,
     prepare_with_agent_conversation_runtimes,
 };
 use serde_json::{Value, json};
@@ -251,6 +252,16 @@ async fn serve_fixture(
     ControlPlaneEndpoint,
     tokio::task::JoinHandle<Result<(), dure_control_plane::ControlPlaneError>>,
 ) {
+    if let Some(generation) = &expected_generation {
+        // Even after the server task ends, a child forked by another test
+        // can hold a copy of the generation lock until it execs.
+        await_generation_stopped(AwaitGenerationStoppedOptions {
+            home: root.to_owned(),
+            generation: generation.clone(),
+            timeout: Duration::from_secs(10),
+        })
+        .expect("the previous backend must release its generation before restart");
+    }
     let hmux = root.join("unused-hmux");
     let prepared = prepare_with_agent_conversation_runtimes(
         ServeOptions {
@@ -290,7 +301,6 @@ async fn serve_fixture(
 async fn real_cli_uses_backend_host_and_durable_operation_journal() {
     let (root, endpoint, server) = fixture().await;
     let database = root.join("backend/application-state.sqlite3");
-    let hmux = root.join("unused-hmux");
     let evidence: Result<_, String> = async {
         let created = cli(&root, &["create", "--idempotency-key", "create-browser-proof"]).await?;
         let resource = created["result"]["control"]["resource"]["resource_id"].as_str().ok_or_else(|| format!("create: {created}"))?;
@@ -406,35 +416,8 @@ async fn real_cli_uses_backend_host_and_durable_operation_journal() {
         .unwrap();
     assert_eq!(durable.state.as_str(), "succeeded");
     reopened.close().await;
-    let replacement = prepare_with_agent_conversation_runtimes(
-        ServeOptions {
-            home: root.clone(),
-            hmux_bin: hmux.clone(),
-            hmux_runtime_bin: hmux,
-            hmux_discovery_root: root.join("discovery"),
-            claude_structured_runtime: None,
-            launch_executable: Some(root.join("dure-control-plane")),
-            expected_generation: Some(endpoint.generation.clone()),
-            activation_source_generation: None,
-            staged: false,
-            person_home: None,
-        },
-        Arc::new(AgentConversationRuntimeRegistry::default()),
-    )
-    .await
-    .unwrap();
-    let (replacement_tx, replacement_rx) = oneshot::channel();
-    let replacement_server = tokio::spawn(replacement.serve_with_publication(replacement_tx));
-    let replacement_endpoint = replacement_rx.await.unwrap();
-    let mut profile: Value =
-        serde_json::from_slice(&fs::read(root.join("backend-profiles.json")).unwrap()).unwrap();
-    profile["profiles"][0]["transport"]["endpoint"]["path"] =
-        json!(replacement_endpoint.socket_path);
-    profile["profiles"][0]["expected"]["generation"] = json!(replacement_endpoint.generation);
-    owner_file(
-        &root.join("backend-profiles.json"),
-        &serde_json::to_vec(&profile).unwrap(),
-    );
+    let (replacement_endpoint, replacement_server) =
+        serve_fixture(&root, Some(endpoint.generation)).await;
     let recovered = captures::recover(&root).await;
     let recovered_downloads = downloads::recover(&root).await;
     backend(

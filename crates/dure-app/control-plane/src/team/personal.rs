@@ -78,6 +78,9 @@ pub(crate) struct PersonalWorkspace {
     /// What wakes its route ([`crate::phone_hub::personal_route`]): a
     /// delivery it made, and its closing.
     route: Arc<tokio::sync::Notify>,
+    /// Closing admission and taking a permit are atomic with respect to
+    /// each other. Once closed, only work already in flight can finish.
+    work: Arc<tokio::sync::Semaphore>,
     /// Its person's switch: whether the old Channels tab shows.
     on: std::sync::atomic::AtomicBool,
     /// One step at a time: opening, founding and closing.
@@ -98,6 +101,7 @@ pub(crate) struct Opened {
     /// Its one person: this backend's.
     pub(crate) person: PrincipalId,
     store: TeamStore,
+    work: Arc<tokio::sync::Semaphore>,
     clock: Clock,
     wake: Arc<Wake>,
     /// The files coming in now ([`files`]).
@@ -185,6 +189,9 @@ impl PersonalWorkspace {
             waiting: Arc::new(waiting),
             wake: Arc::default(),
             route: Arc::default(),
+            work: Arc::new(tokio::sync::Semaphore::new(
+                tokio::sync::Semaphore::MAX_PERMITS,
+            )),
             on: std::sync::atomic::AtomicBool::new(on),
             state: tokio::sync::Mutex::new(Kept::Open(None)),
         }
@@ -199,6 +206,20 @@ impl PersonalWorkspace {
     /// backend stopped hosting.
     pub(crate) fn route_wake(&self) -> Arc<tokio::sync::Notify> {
         Arc::clone(&self.route)
+    }
+
+    /// Stop between deliveries, leaving the store open for the current receipt.
+    pub(crate) fn stop_route(&self) {
+        self.work.close();
+        self.route.notify_one();
+    }
+
+    pub(crate) fn stopping(&self) -> bool {
+        self.work.is_closed()
+    }
+
+    pub(crate) fn work_in_flight(&self) -> bool {
+        self.work.available_permits() != tokio::sync::Semaphore::MAX_PERMITS
     }
 
     /// Keeps its person's switch. It opens and closes nothing.
@@ -284,6 +305,7 @@ impl PersonalWorkspace {
                     organization,
                     person,
                     store,
+                    work: Arc::clone(&self.work),
                     clock: Arc::clone(&self.clock),
                     wake: Arc::clone(&self.wake),
                     uploads: Arc::default(),
@@ -340,6 +362,7 @@ impl PersonalWorkspace {
                     organization,
                     person,
                     store,
+                    work: Arc::clone(&self.work),
                     clock: Arc::clone(&self.clock),
                     wake: Arc::clone(&self.wake),
                     uploads: Arc::default(),
@@ -432,6 +455,11 @@ impl PersonalWorkspace {
 }
 
 impl Opened {
+    /// Protect a delivery or file sweep from cancellation during handover.
+    pub(crate) fn begin_work(&self) -> Result<tokio::sync::SemaphorePermit<'_>, PersonalError> {
+        self.work.try_acquire().map_err(|_| PersonalError::Closed)
+    }
+
     /// Answers a query of `who`.
     pub(crate) async fn ask(
         &self,

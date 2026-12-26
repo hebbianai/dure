@@ -1,12 +1,12 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Toaster } from "@/components/Toaster";
 import { setLang } from "@/lib/i18n";
 import { registerOpenModal } from "@/lib/ui/modalPresence";
 import { startUpdateChecks } from "@/lib/platform/updater";
-import { resetUpdateNotices, upsertUpdateNotice, updateNoticeSnapshot, performUpdateNoticeAction } from "@/lib/updates/updateNotice";
+import { openUpdateCard, resetUpdateNotices, upsertUpdateNotice, updateNoticeSnapshot, performUpdateNoticeAction } from "@/lib/updates/updateNotice";
 
 const mocks = vi.hoisted(() => ({
 	ask: vi.fn(),
@@ -52,6 +52,20 @@ describe("app update notices", () => {
 		vi.useRealTimers();
 	});
 
+	it("never opens the card for a new version by itself (#4105)", async () => {
+		const stop = startUpdateChecks();
+		try {
+			render(<Toaster />);
+			await vi.advanceTimersByTimeAsync(30_000);
+			expect(updateNoticeSnapshot().unresolvedCount).toBe(1);
+			expect(screen.queryByRole("heading", { name: "Update available" })).toBeNull();
+			act(openUpdateCard);
+			expect(screen.getByRole("heading", { name: "Update available" })).toBeTruthy();
+		} finally {
+			stop();
+		}
+	});
+
 	it("shows a new app offer without dismissing earlier tooling maintenance", async () => {
 		upsertUpdateNotice({
 			sourceRef: "tooling.fixture",
@@ -65,10 +79,11 @@ describe("app update notices", () => {
 		try {
 			render(<Toaster />);
 			await vi.advanceTimersByTimeAsync(30_000);
+			act(openUpdateCard);
 			expect(screen.getByRole("heading", { name: "Update available" })).toBeTruthy();
 			fireEvent.click(screen.getByRole("button", { name: "Next update" }));
 			expect(screen.getByRole("heading", { name: "Tooling maintenance" })).toBeTruthy();
-			expect(updateNoticeSnapshot().notices.every((notice) => !notice.dismissed)).toBe(true);
+			expect(updateNoticeSnapshot().unresolvedCount).toBe(2);
 			fireEvent.click(screen.getByRole("button", { name: "Previous update" }));
 			expect(screen.getByRole("heading", { name: "Update available" })).toBeTruthy();
 		} finally {
@@ -98,6 +113,7 @@ describe("app update notices", () => {
 		render(<Toaster />);
 
 		await vi.advanceTimersByTimeAsync(30_000);
+		act(openUpdateCard);
 
 		expect(
 			screen.getByRole("heading", { name: "Update available" }),
@@ -127,6 +143,7 @@ describe("app update notices", () => {
 		const stop = startUpdateChecks();
 		const { rerender } = render(<Toaster />);
 		await vi.advanceTimersByTimeAsync(30_000);
+		act(openUpdateCard);
 		expect(
 			screen.getByRole("heading", { name: "Update available" }),
 		).toBeTruthy();
@@ -151,6 +168,7 @@ describe("app update notices", () => {
 		const stop = startUpdateChecks();
 		const { rerender } = render(<Toaster />);
 		await vi.advanceTimersByTimeAsync(30_000);
+		act(openUpdateCard);
 
 		const releaseOuter = registerOpenModal();
 		const releaseInner = registerOpenModal();
