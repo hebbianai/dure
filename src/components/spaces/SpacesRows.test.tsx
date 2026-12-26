@@ -10,7 +10,6 @@ import {
 import { cloneElement } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { t } from "@/lib/i18n";
-import type { SpacesVisibleField } from "@/lib/spaces/spacesViewOptions";
 import type { Agent } from "@/types";
 import { focusByKeyboard } from "@/test/keyboardFocus";
 
@@ -36,7 +35,7 @@ vi.mock("@/lib/agents/providerConversationDiscovery", () => ({
   loadProviderConversationDetails: providerHistoryMocks.loadDetails,
 }));
 
-import { OVERFLOW_REVEAL_DELAY_MS } from "@/components/ui/overflow-reveal-text";
+import { panePinKey } from "@/lib/workspace/pane/panePin";
 import { agentRecoveryText } from "@/components/agents/AgentRow";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import {
@@ -111,30 +110,20 @@ describe("OpenSpaceRow managed promotion", () => {
       onViewDiff: vi.fn(),
       onMoveToDesktop: vi.fn(),
       onMoveToNewDesktop: vi.fn(),
-      onFork: vi.fn(),
       onPromoteManaged,
       onSwitchAccount: vi.fn(),
-      onKill: vi.fn(),
+      onClose: vi.fn(),
     };
   }
 
   function row(
     menuHandlers: SpaceMenuHandlers,
     nextSpace: SpaceRowView = space,
-    visibleFields: readonly SpacesVisibleField[] = ["updated", "branch", "details"],
-    // Listed under a repository and a space heading, as most rows are;
-    // false draws the row flat, as the pinned band does, where the row states
-    // its space and its remoteness itself.
-    listed = true,
     onSpaceClick = vi.fn(),
   ) {
     return (
       <OpenSpaceRow
         space={nextSpace}
-        visibleFields={visibleFields}
-        groupBy={listed ? "repository" : undefined}
-        spaceHeading={listed}
-        showSpaces
         canViewDiff={false}
         pickedRun={undefined}
         isContextTarget={false}
@@ -194,7 +183,7 @@ describe("OpenSpaceRow managed promotion", () => {
 
   it("goes to the waiting pane when its report is clicked", () => {
     const onSpaceClick = vi.fn();
-    render(row(handlers(), reporting, undefined, true, onSpaceClick));
+    render(row(handlers(), reporting, onSpaceClick));
     fireEvent.click(permissionBadge() as HTMLElement);
     expect(onSpaceClick).toHaveBeenCalledWith(
       expect.anything(),
@@ -226,132 +215,49 @@ describe("OpenSpaceRow managed promotion", () => {
     }
   });
 
-  it("shows relative activity time only while the pane is not working", () => {
-    const nextSpace = { ...space, activityAt: Date.now() - 3 * 60_000 };
-    const { rerender } = render(row(handlers(), nextSpace));
-    expect(screen.getByText("3분 전")).toBeTruthy();
-    rerender(row(handlers(), { ...nextSpace, displayState: "working" }));
-    expect(screen.queryByText("3분 전")).toBeNull();
-    rerender(row(handlers(), nextSpace));
-    expect(screen.getByText("3분 전")).toBeTruthy();
+
+  it("pins the exact tool pane from the keyboard menu", async () => {
+    useStore.setState({pinnedPanes:{}});
+    const { container } = render(row(handlers(), { ...space, key: "composite", panelId: "browser:main",
+      kind: "tool", component: "browser", provider: null, managedPromotion: "hidden" }));
+    fireEvent.keyDown(container.querySelector("button")!, { key: "ContextMenu" });
+    fireEvent.click(await screen.findByRole("menuitem", {name: t("workspace.paneMenu.pin")}));
+    expect(useStore.getState().pinnedPanes).toEqual({ [panePinKey(space.desktopId, "browser:main")]: true });
   });
 
-  it("keeps rows without activity silent — no time, no placeholder", () => {
-    render(row(handlers()));
-    expect(screen.queryByText(/전$/)).toBeNull();
+  it("opens the single agent command from the keyboard", async () => {
+    const actions = handlers();
+    render(row(actions, { ...space, kind: "agent", agentId: "a", managedPromotion: "hidden" }));
+    fireEvent.keyDown(screen.getByText(space.title), { key: "F10", shiftKey: true });
+    const close = await screen.findByRole("menuitem", { name: t("common.closePane") });
+    expect(screen.getAllByRole("menuitem")).toHaveLength(1);
+    fireEvent.click(close);
+    expect(actions.onClose).toHaveBeenCalledWith(space.key);
   });
 
-  it("keeps time on the title line without detail and on the metadata line with it", () => {
-    const nextSpace = { ...space, activityAt: Date.now() - 3 * 60_000 };
-    const { rerender } = render(row(handlers(), nextSpace, ["updated"]));
-    const timeLine = () =>
-      screen.getByText("3분 전").closest("[data-row-line]")?.getAttribute("data-row-line");
-    expect(timeLine()).toBe("title");
-
-    rerender(row(handlers(), nextSpace, ["updated", "details"]));
-    expect(screen.getByText(space.detail)).toBeTruthy();
-    expect(timeLine()).toBe("meta");
-
-    rerender(row(handlers(), nextSpace, []));
-    expect(screen.queryByText("3분 전")).toBeNull();
-    expect(screen.queryByText(space.detail)).toBeNull();
+  it("keeps the project, branch and host together and wraps at field boundaries", () => {
+    render(row(handlers(), { ...space, projectId: "p", projectName: "Dure", branch: "release", hostLabel: "server" }));
+    expect(screen.getByText("Dure").parentElement?.classList.contains("flex-wrap")).toBe(true);
+    expect(screen.getByText(/release/).classList.contains("font-mono")).toBe(true);
+    expect(screen.getByText(/server/)).toBeTruthy();
   });
 
-  it("stacks the time at the trailing edge, outside the focus button", () => {
-    // Inside the focus button the time stopped at the button's edge while the
-    // badge sat beyond it, so the two read as unrelated (owner report 2026-09-06).
-    render(row(handlers(), {
-      ...space, kind: "agent", agentId: "agent-trailing",
-      detail: "terminal-parsing", activityAt: Date.now() - 8 * 60_000,
-    }, ["updated", "details"]));
-    const time = screen.getByText("8분 전");
-    expect(time.closest('[data-slot="space-row-trailing"]')).not.toBeNull();
-    expect(time.closest("[data-row-line]")?.getAttribute("data-row-line")).toBe("meta");
-    expect(screen.getByText("Codex").closest("button")?.contains(time)).toBe(false);
-  });
-
-  it("hides optional row metadata when Show is all off", () => {
-    render(row(handlers(), {
-      ...space, kind: "agent", agentId: "agent-show",
-      detail: "worktree/fix-live", managedPromotion: "hidden",
-      activityAt: Date.now() - 3 * 60_000,
-    }, []));
-    expect(screen.queryByText("worktree/fix-live")).toBeNull();
-    expect(screen.queryByText("3분 전")).toBeNull();
-    expect(screen.getByText("Codex")).toBeTruthy();
-  });
-
-  it("shows selected metadata fields and keeps unselected fields out", () => {
-    render(
-      row(
-        handlers(),
-        {
-          ...space,
-          desktopName: "Review",
-          detail: "Fix the projection",
-          branch: "agent/facets",
-          hostLabel: "builder",
-          hostId: "host-1",
-        },
-        ["environment", "branch", "machine", "details"],
-        false,
-      ),
-    );
-    // Flat, so the space ("Review") is stated; it is no field's to select.
-    expect(
-      screen.getByText(
-        (_text, node) =>
-          node?.getAttribute("data-slot") === "overflow-reveal-text-content" &&
-          node.textContent ===
-            "SSH · Review · agent/facets · Fix the projection",
-      ),
-    ).toBeTruthy();
-    // The computer leads the line, outside what a narrow row cuts off.
-    expect(screen.getByRole("button", { name: /Fix the projection/ }).textContent).toContain(
-      `${t("agents.row.runsOn", { location: "builder" })} · SSH · Review`,
-    );
-    expect(screen.queryByText(/분 전$/)).toBeNull();
-  });
-
-  it("sets the branch and a path in mono, and names and messages in the UI font", () => {
-    const fonts = (detail: string, detailSource: SpaceRowView["detailSource"]) => {
-      const { unmount } = render(
-        row(
-          handlers(),
-          {
-            ...space,
-            desktopName: "Review",
-            branch: "agent/facets",
-            hostLabel: "builder",
-            hostId: "host-1",
-            detail,
-            detailSource,
-          },
-          ["environment", "branch", "machine", "details"],
-          false,
-        ),
-      );
-      const read = infoLineFonts();
-      unmount();
-      return read;
-    };
-    const named = [
-      ["SSH · Review · ", "ui"],
-      ["agent/facets", "mono"],
-    ];
-    expect(fonts("Fix the projection", "activity")).toEqual([
-      ...named,
-      [" · Fix the projection", "ui"],
-    ]);
-    expect(fonts("Projection work", "conversation")).toEqual([
-      ...named,
-      [" · Projection work", "ui"],
-    ]);
-    expect(fonts("worktree/facets", "location")).toEqual([
-      ...named,
-      [" · ", "ui"],
-      ["worktree/facets", "mono"],
-    ]);
+  it.each(["keyboard", "pointer"])("reveals a long name and all metadata by %s", (input) => {
+    const title = "A pane with a name too long to fit in the sidebar";
+    const branch = "refs/heads/feature/long-name";
+    const hostLabel = "remote-development-machine";
+    render(row(handlers(), { ...space, title, branch, hostLabel }));
+    const target = screen.getByText(title).closest("button")!;
+    vi.useFakeTimers();
+    try {
+      if (input === "keyboard") focusByKeyboard(target);
+      else fireEvent.pointerMove(target, { pointerType: "mouse" });
+      act(() => vi.advanceTimersByTime(100));
+      const full = screen.getByRole("tooltip").textContent;
+      for (const value of [title, space.cwd, branch, hostLabel]) expect(full).toContain(value);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("hides an ineligible shield until the row is hovered, keeping its slot", () => {
@@ -421,41 +327,6 @@ describe("OpenSpaceRow managed promotion", () => {
     expect(getSpacesPaneHover()).toBeNull();
   });
 
-  it("reveals only the clipped metadata suffix after a deliberate hover, then resets", () => {
-    vi.useFakeTimers();
-    try {
-      const detail =
-        "chat-pane · make the focused pane border glow a little darker";
-      render(row(handlers(), { ...space, detail }));
-      const text = screen
-        .getByText(detail)
-        .closest<HTMLElement>('[data-slot="overflow-reveal-text-content"]') as HTMLElement;
-      const viewport = text.parentElement;
-      expect(viewport).toBeTruthy();
-      Object.defineProperty(viewport, "clientWidth", {
-        configurable: true,
-        value: 100,
-      });
-      Object.defineProperty(text, "scrollWidth", {
-        configurable: true,
-        value: 240,
-      });
-
-      fireEvent.pointerEnter(viewport as Element, { pointerType: "mouse" });
-      act(() => vi.advanceTimersByTime(OVERFLOW_REVEAL_DELAY_MS - 1));
-      expect(text.style.transform).not.toContain("-140px");
-
-      act(() => vi.advanceTimersByTime(1));
-      expect(text.style.transform).toContain("-140px");
-
-      fireEvent.pointerLeave(viewport as Element, { pointerType: "mouse" });
-      expect(text.style.transform).not.toContain("-140px");
-    } finally {
-      vi.clearAllTimers();
-      vi.useRealTimers();
-    }
-  });
-
   it("marks the focused pane row with the selected tint, background only, and moves it with focus", () => {
     const secondSpace = { ...space, key: "term:standalone-2" };
     useStore.setState({
@@ -516,32 +387,6 @@ describe("OpenSpaceRow managed promotion", () => {
     fireEvent.dragEnd(target as Element);
     expect(target?.hasAttribute("data-pane-dragging")).toBe(false);
     expect(target?.classList.contains("opacity-55")).toBe(false);
-  });
-
-  it("wraps the trailing time below the identity when the row container is narrow", () => {
-    const { container } = render(
-      row(handlers(), {
-        ...space,
-        agentId: "agent-narrow",
-        managedPromotion: "hidden",
-        activityAt: Date.now() - 5 * 60_000,
-      }),
-    );
-
-    const target = container.querySelector(`[data-space-key="${space.key}"]`);
-    const primaryAction = target?.querySelector("button");
-    const time = screen.getByText("5분 전");
-
-    expect(target?.className).toContain(
-      "@max-[220px]/space-open-rows:flex-wrap",
-    );
-    expect(primaryAction?.className).toContain(
-      "@max-[220px]/space-open-rows:basis-full",
-    );
-    // The time wraps inside its trailing stack, which carries the wrap rule.
-    expect(
-      time.closest('[data-slot="space-row-trailing"]')?.className,
-    ).toContain("@max-[220px]/space-open-rows:ml-auto");
   });
 
   it("adds View changes to an open menu when its answer arrives, keeping keyboard focus where it is", async () => {
@@ -605,42 +450,6 @@ describe("OpenSpaceRow managed promotion", () => {
       expect(screen.queryByRole("menuitem", { name: "One" })).toBeNull();
     } finally {
       useStore.setState({ desktops: prevDesktops } as never);
-    }
-  });
-
-  it("marks a muted agent's row and toggles its mute from the context menu", async () => {
-    const prevAgents = useStore.getState().agents;
-    const registered: Agent = {
-      id: "agent-open",
-      name: "codex-1",
-      provider: "codex",
-      projectId: "project-1",
-      worktreePath: "/repo",
-      branch: "main",
-      sessionId: "session-open",
-      sessionKind: "pty",
-      notificationsMuted: true,
-    };
-    useStore.setState({ agents: [registered] });
-    try {
-      const mutedRow = {
-        ...space,
-        kind: "agent",
-        agentId: registered.id,
-        notificationsMuted: true,
-      } satisfies SpaceRowView;
-      const { container } = render(row(handlers(), mutedRow));
-      expect(screen.getByRole("img", { name: t("agents.notifications.muted") })).toBeTruthy();
-
-      fireEvent.contextMenu(
-        container.querySelector(`[data-space-key="${space.key}"]`) as Element,
-      );
-      fireEvent.click(
-        await screen.findByRole("menuitem", { name: t("agents.notifications.unmute") }),
-      );
-      expect(useStore.getState().agents[0].notificationsMuted).toBeUndefined();
-    } finally {
-      useStore.setState({ agents: prevAgents });
     }
   });
 

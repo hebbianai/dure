@@ -7,8 +7,7 @@ import {
   hmuxManagedPromotionLabel,
   type HmuxManagedPromotionAvailability,
 } from "@/lib/hmux/conversion/hmuxManagedPromotionEligibility";
-import { providerForkInheritsConversation } from "@/lib/agents/providerForkCapability";
-import { PROVIDERS, type Provider } from "@/types";
+import { paneRemovalLabel } from "./spacesRemovalAction";
 
 /** 계정 전환 절에 그릴 한 줄 — 시안 2092:16182의 "계정 전환" 목록. */
 export interface SpaceMenuAccount {
@@ -31,19 +30,14 @@ export interface SpaceMenuContext {
   count: number;
   /** Existing desktop-scoped pin state for the single pane target. */
   pinned?: boolean;
-  /** The single registered agent's notification mute; absent for other rows. */
-  notificationsMuted?: boolean;
+  terminalCount?: number;
   /** 이 행이 지금 속한 데스크탑 — 이동 대상에서 뺀다 */
   currentDesktopId?: string;
   /** 전체 데스크탑 목록 — popout·현재 데스크탑 필터는 메뉴가 소유한다 */
   desktops?: readonly SpaceMenuDesktop[];
   /** 로컬 Git 작업 경로 후보가 있는 단일 세션인가 */
   canViewDiff?: boolean;
-  /** 등록된 에이전트 행인가 — 마지막 항목 문구('삭제' vs '종료')를 가른다 */
   isAgent?: boolean;
-  /** 프로바이더가 돌고 있는가 (등록 에이전트 + 감지된 터미널).
-   *  계정 전환은 '프로바이더가 도는 모든 행'에 있다 — 사용자에겐
-   *  Claude를 띄운 터미널도 에이전트로 보인다. */
   hasProvider?: boolean;
   /** 이 에이전트 프로바이더로 쓸 수 있는 계정들 (단일 선택일 때만) */
   accounts?: readonly SpaceMenuAccount[];
@@ -53,9 +47,6 @@ export interface SpaceMenuContext {
   managedPromotionEligibleCount?: number;
   /** 다중 선택 중 후보지만 현재 상태를 유지할 pane 수 */
   managedPromotionDeferredCount?: number;
-  provider?: Provider | null;
-  /** 등록 에이전트 한 개를 새 worktree로 포크할 때 선택 가능한 provider. */
-  forkProviders?: readonly Provider[];
 }
 
 export type SpaceMenuEntry =
@@ -76,14 +67,12 @@ export type SpaceMenuEntry =
       disabled?: boolean;
       action:
         | { type: "pin" | "unpin" }
-        | { type: "mute" | "unmute" }
         | { type: "view-diff" }
         | { type: "move-to-desktop"; desktopId: string }
         | { type: "move-to-new-desktop" }
-        | { type: "fork"; provider: Provider }
         | { type: "promote-managed" }
         | { type: "switch-account"; accountId: string | null }
-        | { type: "kill" };
+        | { type: "close" };
       /** 계정 줄의 체크 표시 — 선택된 계정에만 붙는다 */
       checked?: boolean;
     };
@@ -96,53 +85,35 @@ export function buildSpaceMenu(context: SpaceMenuContext): SpaceMenuEntry[] {
   // 행이 이미 하이라이트돼 있어서 무엇에 대한 메뉴인지 한 번 더 말할 필요가
   // 없다. 다중 선택은 다르다: 몇 개에 적용되는지는 행 하이라이트만으로
   // 세기 어렵고, 마지막 항목이 파괴적이라 범위를 먼저 보여줘야 한다.
+  const ends =
+    context.count === 1 && context.isAgent ? 0 : (context.terminalCount ?? 0);
+  const close: SpaceMenuEntry = {
+    kind: "item",
+    id: "close",
+    label: paneRemovalLabel(context.count, ends),
+    variant: ends ? "destructive" : undefined,
+    action: { type: "close" },
+  };
+  if (context.count === 1 && context.isAgent) return [close];
   const entries: SpaceMenuEntry[] =
     context.count > 1
-      ? [{ kind: "label", id: "header", label: t("spaces.actions.sessionCount", { n: context.count }) }]
+      ? [
+          {
+            kind: "label",
+            id: "header",
+            label: t("spaces.actions.paneCount", { n: context.count }),
+          },
+        ]
       : [];
   if (context.count === 1 && context.pinned !== undefined) {
     entries.push({
       kind: "item",
       id: "pin",
-      label: context.pinned ? t("workspace.paneMenu.unpin") : t("workspace.paneMenu.pin"),
+      label: context.pinned
+        ? t("workspace.paneMenu.unpin")
+        : t("workspace.paneMenu.pin"),
       action: { type: context.pinned ? "unpin" : "pin" },
     });
-  }
-  if (context.count === 1 && context.notificationsMuted !== undefined) {
-    entries.push({
-      kind: "item",
-      id: "mute",
-      label: context.notificationsMuted
-        ? t("agents.notifications.unmute")
-        : t("agents.notifications.mute"),
-      action: { type: context.notificationsMuted ? "unmute" : "mute" },
-    });
-  }
-  if (
-    context.isAgent &&
-    context.count === 1 &&
-    context.provider &&
-    (context.forkProviders?.length ?? 0) > 0
-  ) {
-    entries.push({
-      kind: "label",
-      id: "fork-title",
-      label: t("common.sessionForkNewWorktree"),
-    });
-    for (const provider of context.forkProviders ?? []) {
-      entries.push({
-        kind: "item",
-        id: `fork:${provider}`,
-        label: t("spaces.actions.forkTo", {
-          provider: PROVIDERS[provider].label,
-          mode: providerForkInheritsConversation(context.provider, provider)
-            ? t("common.conversationFork")
-            : t("common.newConversation"),
-        }),
-        action: { type: "fork", provider },
-      });
-    }
-    entries.push({ kind: "separator", id: "sep-fork" });
   }
   if (
     context.count === 1 &&
@@ -227,7 +198,11 @@ export function buildSpaceMenu(context: SpaceMenuContext): SpaceMenuEntry[] {
   const accounts = context.accounts ?? [];
   if (context.hasProvider && context.count === 1 && accounts.length > 1) {
     entries.push({ kind: "separator", id: "sep-accounts" });
-    entries.push({ kind: "label", id: "accounts-title", label: t("spaces.actions.switchAccount") });
+    entries.push({
+      kind: "label",
+      id: "accounts-title",
+      label: t("spaces.actions.switchAccount"),
+    });
     for (const account of accounts) {
       entries.push({
         kind: "item",
@@ -238,19 +213,7 @@ export function buildSpaceMenu(context: SpaceMenuContext): SpaceMenuEntry[] {
       });
     }
   }
-  entries.push({ kind: "separator", id: "sep-kill" });
-  entries.push({
-    kind: "item",
-    id: "kill",
-    // 에이전트는 세션만 끊는 게 아니라 워크트리·등록까지 함께 정리된다.
-    label:
-      context.count > 1
-        ? t("spaces.kill.sessions", { n: context.count })
-        : context.isAgent
-          ? t("common.deleteAgent")
-          : t("spaces.kill.session"),
-    variant: "destructive",
-    action: { type: "kill" },
-  });
+  entries.push({ kind: "separator", id: "sep-close" });
+  entries.push(close);
   return entries;
 }

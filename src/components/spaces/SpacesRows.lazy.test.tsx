@@ -62,10 +62,9 @@ const handlers: SpaceMenuHandlers = {
 	onViewDiff: vi.fn(),
 	onMoveToDesktop: vi.fn(),
 	onMoveToNewDesktop: vi.fn(),
-	onFork: vi.fn(),
 	onPromoteManaged: vi.fn(),
 	onSwitchAccount: vi.fn(),
-	onKill: vi.fn(),
+	onClose: vi.fn(),
 };
 
 const space: SpaceRowView = {
@@ -96,10 +95,6 @@ function openRow() {
 	return (
 		<OpenSpaceRow
 			space={space}
-			visibleFields={[]}
-			groupBy="repository"
-			spaceHeading
-			showSpaces
 			canViewDiff={false}
 			pickedRun={undefined}
 			isContextTarget={false}

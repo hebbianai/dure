@@ -20,12 +20,35 @@ const SEPARATOR = " · ";
 export function SpacesRowInfoLine({
 	computer,
 	parts,
+	wrap,
 	className = "text-sidebar-foreground/70",
 }: {
 	computer?: string;
+	wrap?: boolean;
 	parts: readonly RowInfoPart[];
 	className?: string;
 }) {
+	if (wrap) {
+		return (
+			<span
+				data-slot="space-row-info"
+				className={cn(
+					"flex min-w-0 flex-1 flex-wrap gap-x-1 text-meta",
+					className,
+				)}
+			>
+				{parts.map(({ text, mono }, index) => (
+					<span
+						key={index}
+						className={cn("max-w-full truncate", mono && "font-mono")}
+					>
+						{index > 0 && SEPARATOR}
+						{text}
+					</span>
+				))}
+			</span>
+		);
+	}
 	const line = parts.length > 0 && (
 		<OverflowRevealText
 			text={parts.map(({ text }) => text).join(SEPARATOR)}

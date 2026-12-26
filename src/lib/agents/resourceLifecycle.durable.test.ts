@@ -10,7 +10,6 @@ import { DurableWriteCoordinator } from "@/lib/persistence/durableWriteCoordinat
 import { createReferenceAwareLocalStorage } from "@/lib/persistence/persistStorage";
 import { subscribeDurableStoreLayoutProjection } from "@/lib/persistence/durableStoreRehydration";
 import { panelsFromLayout } from "@/lib/workspace/layout/layoutLifecycle";
-import { repositoryGroupKeyForProject } from "@/lib/spaces/spaceRepositoryGroups";
 import { remoteHmuxStandaloneBinding } from "@/lib/terminal/terminalBinding";
 import type { Agent, Project, SshHostConfig } from "@/types";
 
@@ -967,32 +966,13 @@ describe("durable Project and SSH-host removal", () => {
 		expect(useStore.getState().projects).toEqual([successor]);
 	});
 
-	it("moves a repository filter to the copy that stays", async () => {
+	it("keeps another registered copy when one project is removed", async () => {
 		const repositoryKey = "git.example.com/owner/app";
 		const first = { ...localProject("first", "/repo/one"), repositoryKey };
 		const second = { ...localProject("second", "/repo/two"), repositoryKey };
-		const { uiPrefs } = persistedState({});
-		const { spacesViewOptions } = uiPrefs;
-		const repository = [repositoryGroupKeyForProject(first.id)];
-		await installBaseline(
-			persistedState({
-				projects: [first, second],
-				uiPrefs: {
-					...uiPrefs,
-					spacesViewOptions: {
-						...spacesViewOptions,
-						filters: { ...spacesViewOptions.filters, repository },
-					},
-				},
-			}),
-			{},
-		);
-
+		await installBaseline(persistedState({ projects: [first, second] }), {});
 		await removeProjectWithResources(first.id);
-
-		expect(
-			useStore.getState().uiPrefs.spacesViewOptions.filters.repository,
-		).toEqual([repositoryGroupKeyForProject(second.id)]);
+		expect(useStore.getState().projects).toEqual([second]);
 	});
 
 	it("keeps a committed removal successful when its first local rehydrate fails", async () => {

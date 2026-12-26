@@ -3,7 +3,6 @@ import {
 	persistedSlice,
 } from "@/lib/persistence/persistedAppState";
 import { recoverCurrentDurableStoreProjection } from "@/lib/persistence/currentDurableProjectionRecovery";
-import { withListedRepositories } from "@/lib/spaces/spaceRepositoryGroups";
 import { sshHostCredentialClaim } from "@/lib/ssh/sshCredentialClaim";
 import { withSshCredentialLifecycle } from "@/lib/ssh/sshCredentialLifecycleCoordinator";
 import { retireSshCredentialClaims } from "@/lib/ssh/sshCredentialRegistry";
@@ -381,14 +380,6 @@ async function removeAgentProjectionDurablyUnlocked(
 							(agent) => !removedAgentIds.has(agent.id),
 						),
 						projects,
-						uiPrefs: {
-							...state.uiPrefs,
-							spacesViewOptions: withListedRepositories(
-								state.uiPrefs.spacesViewOptions,
-								state.projects,
-								projects,
-							),
-						},
 						pinnedProjects: state.pinnedProjects.filter(
 							(projectId) => !removedProjectIds.has(projectId),
 						),

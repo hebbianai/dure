@@ -12,7 +12,7 @@ import {
   type MouseEvent,
   type ReactNode,
 } from "react";
-import { EyeOff, GitBranch, ShieldCheck } from "lucide-react";
+import { EyeOff, GitBranch, Pin, ShieldCheck } from "lucide-react";
 import { DureLoader } from "@/components/ui/dure-loader";
 import { ProgramStatusNoticeBadge } from "@/components/agents/ProgramStatusBadge";
 import { AgentActivityGlyph } from "@/components/agents/AgentActivityGlyph";
@@ -25,7 +25,8 @@ import {
 import { AgentNotificationsMutedMarker } from "@/components/agents/AgentNotificationsMutedMarker";
 import { OverflowRevealText } from "@/components/ui/overflow-reveal-text";
 import { UnopenedAgentDetails } from "@/components/spaces/UnopenedAgentDetails";
-import { spacesEnvironmentLabel } from "@/components/spaces/spacesFacetLabels";
+import { PaneChromeIcon } from "@/components/workspace/PaneChromeIcon";
+import { openContextMenuFromKey } from "@/lib/ui/keyboardContextMenu";
 import {
   type RowInfoPart,
   SpacesRowInfoLine,
@@ -64,9 +65,7 @@ import { t } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import { encodeDureDragPayload } from "@/lib/platform/productDragPayload";
 import type { Agent, Provider } from "@/types";
-import {
-  hmuxManagedPromotionLabel,
-} from "@/lib/hmux/conversion/hmuxManagedPromotionEligibility";
+import { hmuxManagedPromotionLabel } from "@/lib/hmux/conversion/hmuxManagedPromotionEligibility";
 import {
   clearSpacesPaneHover,
   setSpacesPaneHover,
@@ -77,14 +76,8 @@ import { latestAgentActivity } from "@/lib/spaces/spacesDisplay";
 import { formatRelativeAge } from "@/lib/ui/relativeAge";
 import { type PickedRun, pickedRowSurface } from "@/lib/ui/rowPicks";
 import { resolveUnopenedAgentPresentation } from "@/lib/spaces/unopenedAgentPresentation";
+import { isMonoRowDetail } from "@/lib/spaces/rowInfoLine";
 import { useNowTick } from "@/components/spaces/useNowTick";
-import type {
-  SpacesGrouping,
-  SpacesVisibleField,
-} from "@/lib/spaces/spacesViewOptions";
-import { isMonoRowDetail, isMonoRowField } from "@/lib/spaces/rowInfoLine";
-import { visibleSpacesRowMetadata } from "@/lib/spaces/spacesViewProjection";
-
 export type {
   SpaceMenuHandlers,
   SpaceRowView,
@@ -92,6 +85,13 @@ export type {
 
 const SPACE_ROW_VIEW_KEYS: readonly (keyof SpaceRowView)[] = [
   "key",
+  "panelId",
+  "focused",
+  "pinned",
+  "standalone",
+  "component",
+  "path",
+  "notificationsMuted",
   "desktopId",
   "desktopName",
   "kind",
@@ -127,12 +127,7 @@ const SPACE_ROW_VIEW_KEYS: readonly (keyof SpaceRowView)[] = [
 
 interface OpenSpaceRowProps {
   space: SpaceRowView;
-  visibleFields: readonly SpacesVisibleField[];
-  groupBy?: SpacesGrouping;
-  /** A space heading stands over this row, so the row does not repeat it. */
-  spaceHeading: boolean;
-  /** Show › Space; off, no row says its space. */
-  showSpaces: boolean;
+  terminalCount?: number;
   canViewDiff: boolean;
   /** Where the row sits among the picked rows next to it; absent unpicked. */
   pickedRun: PickedRun | undefined;
@@ -152,13 +147,13 @@ interface OpenSpaceRowProps {
 
 /** useSpaces가 매 재계산마다 행 객체를 새로 만들므로 참조 비교로는 memo가
  *  절대 적중하지 않는다 — 행 필드(전부 원시값) 단위로 비교한다. */
-function openSpaceRowPropsEqual(prev: OpenSpaceRowProps, next: OpenSpaceRowProps): boolean {
+function openSpaceRowPropsEqual(
+  prev: OpenSpaceRowProps,
+  next: OpenSpaceRowProps,
+): boolean {
   return (
     prev.pickedRun === next.pickedRun &&
-    prev.visibleFields === next.visibleFields &&
-    prev.groupBy === next.groupBy &&
-    prev.spaceHeading === next.spaceHeading &&
-    prev.showSpaces === next.showSpaces &&
+    prev.terminalCount === next.terminalCount &&
     prev.canViewDiff === next.canViewDiff &&
     prev.isContextTarget === next.isContextTarget &&
     prev.selectionCount === next.selectionCount &&
@@ -170,7 +165,9 @@ function openSpaceRowPropsEqual(prev: OpenSpaceRowProps, next: OpenSpaceRowProps
     prev.onRowDragStart === next.onRowDragStart &&
     prev.onRowDragEnd === next.onRowDragEnd &&
     prev.menuHandlers === next.menuHandlers &&
-    SPACE_ROW_VIEW_KEYS.every((field) => prev.space[field] === next.space[field])
+    SPACE_ROW_VIEW_KEYS.every(
+      (field) => prev.space[field] === next.space[field],
+    )
   );
 }
 
@@ -224,10 +221,7 @@ function SpacesRowTrailingMeta({
 
 export const OpenSpaceRow = memo(function OpenSpaceRow({
   space,
-  visibleFields,
-  groupBy,
-  spaceHeading,
-  showSpaces,
+  terminalCount = 0,
   canViewDiff,
   pickedRun,
   isContextTarget,
@@ -246,54 +240,32 @@ export const OpenSpaceRow = memo(function OpenSpaceRow({
   // The row a menu opened on reads as picked, alone when nothing picked it.
   const surfaceRun = pickedRun ?? (isContextTarget ? "alone" : undefined);
   const rowRef = useRef<HTMLDivElement>(null);
-  // Reveal on focus: the focused pane's row scrolls into view (nearest — a
-  // row already on screen stays put). A folded repository keeps drawing this
-  // one row (SpacesRepositorySection), so there is always a row to scroll to.
   useEffect(() => {
     if (isFocused) rowRef.current?.scrollIntoView?.({ block: "nearest" });
   }, [isFocused]);
-  const showUpdated =
-    visibleFields.includes("updated") && space.displayState !== "working";
-  const now = useNowTick(showUpdated);
-  const lastActivity =
-    !showUpdated || space.activityAt === undefined
-      ? undefined
-      : formatRelativeAge(space.activityAt, now);
-  const rowMetadata = visibleSpacesRowMetadata(space, visibleFields, {
-    groupBy,
-    spaceHeading,
-    showSpaces,
-  });
-  const computer = rowMetadata.find(({ field }) => field === "machine")?.value;
+  const panelId = space.panelId ?? space.key;
+  const recovery = agentRecoveryText(space);
   const infoParts = [
-    // What the agent's recovery does on its own comes first, whatever the
-    // visible fields: the row's dot still shows the error it continues from.
-    { text: agentRecoveryText(space) ?? "" },
-    ...rowMetadata
-      .filter(({ field }) => field !== "machine")
-      .map(({ field, value }) => ({
-        text: field === "environment" ? spacesEnvironmentLabel(value) : value,
-        mono: isMonoRowField(field),
-      })),
     {
       text:
-        !visibleFields.includes("details") ||
-        (groupBy === "location" && space.detailSource === "location")
-          ? ""
-          : space.detail,
-      mono: isMonoRowDetail(space.detailSource),
+        (space.projectId && space.projectName) || space.cwd || space.path || "",
+      mono: !space.projectId && isMonoRowDetail("location"),
     },
+    { text: space.branch ?? "", mono: true },
+    { text: space.hostLabel || space.hostId || "" },
   ].filter(({ text }) => text);
   const hasInfoLine =
     infoParts.length > 0 ||
-    Boolean(computer || space.hidden || space.notificationsMuted);
-  const activityLabel = lastActivity && (
-    <span className="shrink-0 font-mono text-meta text-muted-foreground">
-      {lastActivity}
-    </span>
-  );
-  // Outside the focus button so it can carry its author in a tooltip; a click
-  // still goes where the rest of the row goes.
+    Boolean(recovery || space.hidden || space.notificationsMuted);
+  const description = [
+    space.title,
+    recovery,
+    ...infoParts.map((part) => part.text),
+    space.path,
+    space.cwd,
+  ]
+    .filter((part, index, all) => part && all.indexOf(part) === index)
+    .join(" · ");
   const programBadge = space.programStatusKind && (
     <ProgramStatusNoticeBadge
       notice={{
@@ -304,18 +276,17 @@ export const OpenSpaceRow = memo(function OpenSpaceRow({
       onClick={(event) => onSpaceClick(event, space.key, space.desktopId)}
     />
   );
-  const paneHoverKey = spacesPaneHoverKey(space.desktopId, space.key);
-  useEffect(
-    () => () => clearSpacesPaneHover(paneHoverKey),
-    [paneHoverKey],
-  );
+  const paneHoverKey = spacesPaneHoverKey(space.desktopId, panelId);
+  useEffect(() => () => clearSpacesPaneHover(paneHoverKey), [paneHoverKey]);
   const promotionLabel = hmuxManagedPromotionLabel(space.managedPromotion);
   const promotionDescription =
     space.managedPromotion === "eligible"
       ? t("spaces.managed.keepsRunning")
       : promotionLabel;
   return (
-    <ContextMenu onOpenChange={(open) => onContextMenuOpenChange(space.key, open)}>
+    <ContextMenu
+      onOpenChange={(open) => onContextMenuOpenChange(space.key, open)}
+    >
       <ContextMenuTrigger asChild>
         <div
           ref={rowRef}
@@ -353,7 +324,9 @@ export const OpenSpaceRow = memo(function OpenSpaceRow({
           data-pane-dragging={dragging ? "" : undefined}
           data-pane-focused={isFocused ? "" : undefined}
           data-space-selected={pickedRun}
-          data-space-key={space.key}
+          data-space-key={panelId}
+          data-space-id={space.desktopId}
+          onKeyDown={openContextMenuFromKey}
           data-space-kind={space.kind}
           draggable
           onPointerEnter={() => setSpacesPaneHover(paneHoverKey)}
@@ -367,7 +340,24 @@ export const OpenSpaceRow = memo(function OpenSpaceRow({
               // 자동 해제). UnopenedAgentRow와 같은 계약.
               event.dataTransfer.setData(
                 "text/plain",
-                encodeDureDragPayload({ type: "agent", agentId: space.agentId }),
+                encodeDureDragPayload({
+                  type: "agent",
+                  agentId: space.agentId,
+                }),
+              );
+              event.dataTransfer.effectAllowed = "copyMove";
+              return;
+            }
+            if (space.hidden && space.path) {
+              event.dataTransfer.setData(
+                "text/plain",
+                encodeDureDragPayload({
+                  type: "file",
+                  path: space.path,
+                  source: space.hostId ? "ssh" : "local",
+                  hostId: space.hostId,
+                  isDir: false,
+                }),
               );
               event.dataTransfer.effectAllowed = "copyMove";
               return;
@@ -379,75 +369,69 @@ export const OpenSpaceRow = memo(function OpenSpaceRow({
             onRowDragEnd();
           }}
         >
-          <button
-            type="button"
-            className={cn(
-              "flex min-w-0 flex-1 cursor-grab! items-center gap-2 rounded text-left active:cursor-grabbing! @max-[220px]/space-open-rows:basis-full focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
-              // 숨긴 pane — 세션은 살아 있고 표면만 걷힌 상태. 흐리게 + EyeOff로
-              // 구분하고, 클릭하면 pane이 복원된다(사용자 요청 2026-08-01).
-              space.hidden && "opacity-60",
-            )}
-            onClick={(event) =>
-              onSpaceClick(event, space.key, space.desktopId)
-            }
-          >
-            {/* The leading slot is who the session is and whether it is
-                busy — AgentActivityGlyph, the same rule as the pane header
-                and the unopened rows (owner decision 2026-09-03). It sits
-                on the 13px title line. */}
-            <AgentActivityGlyph
-              size={14}
-              provider={space.provider}
-              activity={space.displayState}
-              unread={space.unread}
-              // A 14px box: the glyph is 14 now, the size everything else in
-              // the sidebar draws at, and it centres on the 13px title line
-              // half a pixel low, which nothing reads (owner call 2026-09-14).
-              className="h-3.5 items-center self-start"
-            />
-            {/* 6px between the title and its info line (3419:88033), up
-                from the 2px of 559:31527. The fixed line boxes below stay:
-                they exist so `truncate`'s overflow does not clip the top
-                and bottom strokes of Hangul, and the wider gap only gives
-                that overflow more room. */}
-            <span className="flex min-w-[80px] flex-1 flex-col gap-1.5">
-              {/* 559:31528 제목 줄 — text-xs(13px) regular, 텍스트만. 시안의 이
-                  줄에는 아이콘이 하나도 없다. 제공자 아이콘도, 숨김 표시도
-                  아래 정보 줄이 맡는다(소유자 결정 2026-08-02).
-                  줄 상자는 시안대로 13px이지만 글자 줄높이는 토큰(16px) 그대로
-                  둔다. 글자에 leading-none을 주면 truncate의 overflow:hidden이
-                  한글 위아래 획을 잘라낸다 — 상자만 13px로 잡고 넘치는 1.5px은
-                  아래 2px 간격으로 흘려보낸다. */}
-              <span className="flex h-[13px] w-full min-w-0 items-center gap-2">
-                <OverflowRevealText
-                  text={space.title}
-                  className="flex-1 text-xs font-normal text-sidebar-foreground"
-                />
-              </span>
-              {/* 559:31532 "Sidebar nested item info" — 11px 고정 높이를 15px
-                  줄 안에 세로 가운데로 두고, 아이콘과 경로 사이는 2px. The
-                  provider glyph moved up to the leading slot (2026-09-03);
-                  this line keeps the hidden marker and the branch/path.
-                  숨김은 EyeOff 하나로만 알리지 않는다 — 행 전체가
-                  opacity-60으로 흐려지는 것이 1차 신호이고 아이콘은 그 이유를
-                  말해 준다. */}
-              {hasInfoLine && (
-                <span className="flex min-h-[15px] w-full min-w-0 items-start gap-[2px]">
-                  {space.hidden && (
-                    <EyeOff className="h-[15px] w-3 shrink-0 text-muted-foreground" />
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <button
+                type="button"
+                className={cn(
+                  "flex min-w-0 flex-1 cursor-grab! items-start gap-2 rounded text-left active:cursor-grabbing! @max-[220px]/space-open-rows:basis-full focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
+                  space.hidden && "opacity-60",
+                )}
+                aria-current={isFocused || undefined}
+                onClick={(event) =>
+                  onSpaceClick(event, space.key, space.desktopId)
+                }
+              >
+                {space.kind === "tool" ? (
+                  <PaneChromeIcon component={space.component ?? ""} />
+                ) : (
+                  <AgentActivityGlyph
+                    size={14}
+                    agent={space.kind === "agent"}
+                    provider={space.provider}
+                    activity={space.displayState}
+                    unread={space.unread}
+                    className="h-3.5 items-center self-start"
+                  />
+                )}
+                <span className="flex min-w-0 flex-1 flex-col gap-1.5">
+                  <span className="flex h-[13px] min-w-0 items-center gap-2">
+                    <OverflowRevealText
+                      text={space.title}
+                      className="flex-1 text-xs font-normal text-sidebar-foreground"
+                    />
+                    {space.pinned && (
+                      <Pin
+                        className="size-3 shrink-0"
+                        aria-label={t("spaces.pane.pinned")}
+                      />
+                    )}
+                  </span>
+                  {hasInfoLine && (
+                    <span className="flex min-h-[15px] min-w-0 flex-wrap items-start gap-1">
+                      {space.hidden && (
+                        <EyeOff className="h-[15px] w-3 shrink-0 text-muted-foreground" />
+                      )}
+                      {space.notificationsMuted && (
+                        <AgentNotificationsMutedMarker />
+                      )}
+                      {recovery && (
+                        <span className="min-w-0 text-meta text-muted-foreground">
+                          {recovery}
+                        </span>
+                      )}
+                      <SpacesRowInfoLine wrap parts={infoParts} />
+                    </span>
                   )}
-                  {space.notificationsMuted && <AgentNotificationsMutedMarker />}
-                  {/* 559:31535 — 브랜치·경로는 muted-foreground가 아니라
-                      foreground 70%다. 옆의 12px 프로바이더 글리프가 더 옅어서
-                      글자가 아이콘보다 앞으로 나온다(시안의 대비 순서). */}
-                  <SpacesRowInfoLine computer={computer} parts={infoParts} />
                 </span>
-              )}
-            </span>
-          </button>
+              </button>
+            </TooltipTrigger>
+            <TooltipContent className="max-w-sm [overflow-wrap:anywhere]">
+              {description}
+            </TooltipContent>
+          </Tooltip>
           <SpacesRowTrailingMeta
             badge={programBadge || undefined}
-            activity={activityLabel}
             hasInfoLine={hasInfoLine}
             // A narrow container wraps the row (the button takes the full
             // width); the stack then follows as one right-aligned line so the
@@ -500,6 +484,7 @@ export const OpenSpaceRow = memo(function OpenSpaceRow({
           space={space}
           canViewDiff={canViewDiff}
           selectionCount={selectionCount}
+          terminalCount={terminalCount}
           promotionEligibleCount={promotionEligibleCount}
           promotionDeferredCount={promotionDeferredCount}
           menuHandlers={menuHandlers}
@@ -554,9 +539,8 @@ export const UnopenedAgentRow = memo(function UnopenedAgentRow({
     sessionTitle,
     conversationTitle,
     conversationActivityAt,
-    visibleFields,
   } = useUnopenedAgentRowState(agent);
-  const unopenedNow = useNowTick(visibleFields.includes("updated") || detailsOpen);
+  const unopenedNow = useNowTick();
   const recentActivity = latestAgentActivity(promptActivity);
   const presentation = resolveUnopenedAgentPresentation({
     agent,
@@ -570,13 +554,15 @@ export const UnopenedAgentRow = memo(function UnopenedAgentRow({
     presentation.activityAt === undefined
       ? undefined
       : formatRelativeAge(presentation.activityAt, unopenedNow);
-  const visibleActivity = visibleFields.includes("updated")
-    ? lastActivity
-    : undefined;
   // The same rule and words as the open rows: an unopened Agent is often a
   // headless Run, the likeliest to wait out a limit overnight.
-  const { continuesAtMs, heldReason, limitResetsAtMs, switchingAccount, restingSinceMs } =
-    useAgentRecovery(agent.id);
+  const {
+    continuesAtMs,
+    heldReason,
+    limitResetsAtMs,
+    switchingAccount,
+    restingSinceMs,
+  } = useAgentRecovery(agent.id);
   const heldAccount = useAgentAccountName(agent);
   const listed = useNeedsPerson().has(agent.id);
   const recoveryText =
@@ -594,18 +580,15 @@ export const UnopenedAgentRow = memo(function UnopenedAgentRow({
         listed,
       ),
     ) ?? "";
-  const showsDetail = visibleFields.includes("details");
   const infoParts: RowInfoPart[] = [
     { text: recoveryText },
-    ...(!showsDetail
-      ? []
-      : recentActivity
-        ? [{ text: projectName }, { text: recentActivity.text }]
-        : [{ text: detail, mono: true }]),
+    ...(recentActivity
+      ? [{ text: projectName }, { text: recentActivity.text }]
+      : [{ text: detail, mono: isMonoRowDetail("location") }]),
   ].filter(({ text }) => text);
-  const activityLabel = visibleActivity && (
+  const activityLabel = lastActivity && (
     <span className="shrink-0 font-mono text-meta text-muted-foreground">
-      {visibleActivity}
+      {lastActivity}
     </span>
   );
   const toggleDetails = () => setDetailsOpen((open) => !open);
@@ -616,103 +599,110 @@ export const UnopenedAgentRow = memo(function UnopenedAgentRow({
     <>
       <ContextMenu>
         <ContextMenuTrigger asChild>
-        <div
-          // 열린 세션 행(2386:41129)과 같은 상자다 — 같은 목록 안에서 두
-          // 섹션의 행 높이·들여쓰기·모서리가 다르면 목록이 둘로 읽힌다.
-          // The sessions card's three states and geometry (RecentWorkSection):
-          // flat at rest, the hover tint under the pointer, the selected tint
-          // while open; 8px sides and 8px top and bottom, the info line 6px
-          // under the title (owner call 2026-09-10: the unopened card follows
-          // the sessions card's style).
-          className={cn(
-            "group/unopened-row flex w-full min-w-0 cursor-grab flex-wrap items-center gap-x-2 gap-y-0 rounded-md px-2 py-2 transition-colors duration-150 ease-out hover:bg-glass-tint-hover active:cursor-grabbing active:bg-glass-tint-hover focus-within:bg-glass-tint-hover data-[state=open]:bg-glass-tint-selected",
-            detailsOpen && "bg-glass-tint-selected",
-          )}
-          data-agent-id={agent.id}
-          data-space-kind="unopened-agent"
-          draggable
-          onDragStart={(event) => {
-            // Sidebar 에이전트 행과 같은 페이로드 — Workspace 드롭이 pane을 연다.
-            event.dataTransfer.setData(
-              "text/plain",
-              encodeDureDragPayload({ type: "agent", agentId: agent.id }),
-            );
-            event.dataTransfer.effectAllowed = "copyMove";
-          }}
-        >
-          <button
-            type="button"
-            className="flex min-w-0 flex-1 cursor-grab! items-center gap-2 text-left active:cursor-grabbing! focus-visible:outline-none focus-visible:inset-ring-1 focus-visible:inset-ring-ring"
-            aria-expanded={detailsOpen}
-            onClick={toggleDetails}
+          <div
+            // 열린 세션 행(2386:41129)과 같은 상자다 — 같은 목록 안에서 두
+            // 섹션의 행 높이·들여쓰기·모서리가 다르면 목록이 둘로 읽힌다.
+            // The sessions card's three states and geometry (RecentWorkSection):
+            // flat at rest, the hover tint under the pointer, the selected tint
+            // while open; 8px sides and 8px top and bottom, the info line 6px
+            // under the title (owner call 2026-09-10: the unopened card follows
+            // the sessions card's style).
+            className={cn(
+              "group/unopened-row flex w-full min-w-0 cursor-grab flex-wrap items-center gap-x-2 gap-y-0 rounded-md px-2 py-2 transition-colors duration-150 ease-out hover:bg-glass-tint-hover active:cursor-grabbing active:bg-glass-tint-hover focus-within:bg-glass-tint-hover data-[state=open]:bg-glass-tint-selected",
+              detailsOpen && "bg-glass-tint-selected",
+            )}
+            data-agent-id={agent.id}
+            data-space-kind="unopened-agent"
+            onKeyDown={openContextMenuFromKey}
+            draggable
+            onDragStart={(event) => {
+              // Sidebar 에이전트 행과 같은 페이로드 — Workspace 드롭이 pane을 연다.
+              event.dataTransfer.setData(
+                "text/plain",
+                encodeDureDragPayload({ type: "agent", agentId: agent.id }),
+              );
+              event.dataTransfer.effectAllowed = "copyMove";
+            }}
           >
-            {/* Same leading slot as the open rows above — the provider glyph
+            <button
+              type="button"
+              className="flex min-w-0 flex-1 cursor-grab! items-center gap-2 text-left active:cursor-grabbing! focus-visible:outline-none focus-visible:inset-ring-1 focus-visible:inset-ring-ring"
+              aria-expanded={detailsOpen}
+              onClick={toggleDetails}
+            >
+              {/* Same leading slot as the open rows above — the provider glyph
                 with the state (working's breathing dot, exited's hollow one)
                 as a corner badge. One slot shape keeps the two
                 lists reading as one list. The slot stays the glyph in every
                 state: the row folds from its own click with no disclosure
                 marker, the same as the sessions card (owner call: unify,
                 replacing the 2026-09-03 hover chevron). */}
-            <span className="flex size-3.5 shrink-0 items-center justify-center self-start">
-              <AgentActivityGlyph
-                size={14}
-                provider={agent.provider}
-                activity={
-                  displayState
-                    ? restingMarkState(
-                        recoveryAdjustedDisplayState(displayState, continuesAtMs),
-                        restingSinceMs,
-                      )
-                    : displayState
-                }
-                unread={unread}
-              />
-            </span>
-            {/* 열린 세션 행(위)과 같은 구성으로 둔다 — 같은 목록 안에서 행마다
+              <span className="flex size-3.5 shrink-0 items-center justify-center self-start">
+                <AgentActivityGlyph
+                  size={14}
+                  provider={agent.provider}
+                  activity={
+                    displayState
+                      ? restingMarkState(
+                          recoveryAdjustedDisplayState(
+                            displayState,
+                            continuesAtMs,
+                          ),
+                          restingSinceMs,
+                        )
+                      : displayState
+                  }
+                  unread={unread}
+                />
+              </span>
+              {/* 열린 세션 행(위)과 같은 구성으로 둔다 — 같은 목록 안에서 행마다
                 제공자 아이콘이 제목 줄에 있다 정보 줄에 있다 하면 목록이 두
                 종류로 읽힌다. 시안 559:31527/31532의 2px 간격도 그대로.
                 열린 행과 달리 min-w는 0이다 — 이 목록은 @container 밖이라
                 좁은 사이드바에서 줄바꿈으로 도망칠 곳이 없다. */}
-            <span className="flex min-w-0 flex-1 flex-col gap-1.5">
-              {/* 열린 세션 행과 같은 13px 줄 상자 */}
-              <span className="flex h-[13px] min-w-0 items-center gap-2">
-                <OverflowRevealText
-                  text={presentation.title}
-                  className="flex-1 text-xs font-normal text-sidebar-foreground"
-                />
-              </span>
-              {hasInfoLine && (
-                <span className="flex min-h-[15px] min-w-0 items-start gap-[2px] text-sidebar-foreground/70">
-                  {notificationsMuted && <AgentNotificationsMutedMarker />}
-                  {/* The branch glyph labels a branch name; with nothing to name
+              <span className="flex min-w-0 flex-1 flex-col gap-1.5">
+                {/* 열린 세션 행과 같은 13px 줄 상자 */}
+                <span className="flex h-[13px] min-w-0 items-center gap-2">
+                  <OverflowRevealText
+                    text={presentation.title}
+                    className="flex-1 text-xs font-normal text-sidebar-foreground"
+                  />
+                </span>
+                {hasInfoLine && (
+                  <span className="flex min-h-[15px] min-w-0 items-start gap-[2px] text-sidebar-foreground/70">
+                    {notificationsMuted && <AgentNotificationsMutedMarker />}
+                    {/* The branch glyph labels a branch name; with nothing to name
                       (an agent at its repository root writes no path) it would
                       stand alone — owner report 2026-09-03. */}
-                  {showsDetail && detail && !recentActivity && !computer && infoParts.length === 1 && (
-                    <GitBranch className="h-[15px] w-[10px] shrink-0" />
-                  )}
-                  <SpacesRowInfoLine computer={computer} parts={infoParts} />
-                </span>
-              )}
-            </span>
-          </button>
-          <SpacesRowTrailingMeta
-            activity={activityLabel}
-            hasInfoLine={hasInfoLine}
-          />
-          {detailsOpen && (
-            <UnopenedAgentDetails
-              agent={agent}
-              displayState={displayState}
-              unread={unread}
-              projectName={projectName}
-              recentActivity={recentActivity}
-              activityAt={presentation.activityAt}
-              lastActivity={lastActivity}
-              onResume={() => onOpen(agent)}
-              onClose={() => onKill(agent)}
+                    {detail &&
+                      !recentActivity &&
+                      !computer &&
+                      infoParts.length === 1 && (
+                        <GitBranch className="h-[15px] w-[10px] shrink-0" />
+                      )}
+                    <SpacesRowInfoLine computer={computer} parts={infoParts} />
+                  </span>
+                )}
+              </span>
+            </button>
+            <SpacesRowTrailingMeta
+              activity={activityLabel}
+              hasInfoLine={hasInfoLine}
             />
-          )}
-        </div>
+            {detailsOpen && (
+              <UnopenedAgentDetails
+                agent={agent}
+                displayState={displayState}
+                unread={unread}
+                projectName={projectName}
+                recentActivity={recentActivity}
+                activityAt={presentation.activityAt}
+                lastActivity={lastActivity}
+                onResume={() => onOpen(agent)}
+                onClose={() => onKill(agent)}
+              />
+            )}
+          </div>
         </ContextMenuTrigger>
         <ContextMenuContent>
           <UnopenedAgentRowMenu

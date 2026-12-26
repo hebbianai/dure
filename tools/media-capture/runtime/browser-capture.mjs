@@ -939,14 +939,14 @@ export async function runAction(page, action, scenario, runtime = {}) {
         [fromSpaceKey, toSpaceKey].every((spaceKey) =>
           [...document.querySelectorAll("[data-space-key]")]
             .find((candidate) => candidate.dataset.spaceKey === spaceKey)
-            ?.classList.contains("bg-glass-pane/75"),
+            ?.hasAttribute("data-space-selected"),
         ),
       [action.fromSpaceKey, action.toSpaceKey],
     );
   } else if (action.action === "clickSpace") {
     await page.waitForFunction(() =>
       [...document.querySelectorAll("[data-space-key]")].every(
-        (row) => !row.classList.contains("bg-glass-pane/75"),
+        (row) => !row.hasAttribute("data-space-selected"),
       ),
     );
   }

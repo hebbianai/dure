@@ -1,5 +1,4 @@
 import { useCallback, useMemo, useSyncExternalStore } from "react";
-import { useAgentRelations } from "@/components/agents/useAgentRelations";
 import { useNeedsPerson } from "@/components/agents/useNeedsPerson";
 import { useStableRows } from "@/components/common/useStableRows";
 import { useInterfaceMode } from "@/components/workspace/useInterfaceMode";
@@ -9,10 +8,6 @@ import {
 } from "@/lib/agents/agentAttentionStore";
 import { agentNotificationsMuted } from "@/lib/agents/agentNotificationMute";
 import { agentRecoveryNote } from "@/lib/agents/agentRowModel";
-import {
-	shellNodeKey,
-	shellRelationNodeIndexOf,
-} from "@/lib/agents/relations/shellRelationNodes";
 import { presentedAgentDisplayState, restingMarkState } from "@/lib/agents/agentStateModel";
 import { needsPersonReason } from "@/lib/agents/needsPerson";
 import {
@@ -53,7 +48,7 @@ import {
 } from "@/lib/spaces/unopenedAgentPresentation";
 import { dockPanelReference } from "@/lib/workspace/dock/dockPanelParameters";
 import { getDockview } from "@/lib/workspace/dock/dockRegistry";
-import { subscribeDockviewRegistration } from "@/lib/workspace/dock/dockviewRegistration";
+import { usePaneSubscription } from "./usePaneSubscription";
 import { useHiddenPanes } from "@/lib/workspace/pane/hiddenPanesStore";
 import { paneShownInLayout } from "@/lib/workspace/pane/paneMaximize";
 import {
@@ -69,15 +64,7 @@ import type { Provider } from "@/types";
 
 const REMOTE_SESSION_KINDS = new Set(["ssh"]);
 
-/** 열려 있는 패널을 데스크탑·프로젝트·에이전트 정보와 합쳐 한 줄짜리 스페이스로
- *  펼친다. 스페이스 목록의 표현이 갈라져도 이 파생은 하나만 유지한다. */
-/** Pinned repositories lead the repository-first list — the one place the
- *  Location Manager's pin shows outside the dialog (2026-09-03). */
-export function usePinnedProjectIds(): readonly string[] {
-	return useStore((state) => state.pinnedProjects);
-}
-
-export function useSpaces() {
+export function useSpaces(identity: "session" | "pane" = "session") {
 	// 기본 모드 간소화(2026-08-31): managed 승격은 pro 표면 — 프로젝션에서
 	// hidden으로 강등해 행 방패·메뉴 항목이 한 권위로 함께 접힌다.
 	const interfaceMode = useInterfaceMode();
@@ -103,22 +90,13 @@ export function useSpaces() {
 		() => new Map(agents.map((agent) => [agent.id, agent])),
 		[agents],
 	);
-	// Agents are appended as they start, so the store order is start order.
-	const agentStartOrder = useMemo(
-		() => new Map(agents.map((agent, index) => [agent.id, index])),
-		[agents],
-	);
-	// Spaces nest one level: a row's lead is its display manager, an Agent or
-	// a plain shell row.
-	const relations = useAgentRelations();
-	const shellNodes = useStore(shellRelationNodeIndexOf);
 	const desktopOrder = useMemo(
 		() => spaces.map((desktop) => desktop.id),
 		[spaces],
 	);
 
 	const hiddenPanes = useHiddenPanes((state) => state.hidden);
-	const projectPanes = useMemo(createSpacesPaneProjection, []);
+	const projectPanes = useMemo(() => createSpacesPaneProjection(identity), [identity]);
 	const activeSpaceId = useStore((state) => state.activeSpaceId);
 	const readPanes = useCallback(() => {
 		const state = useStore.getState();
@@ -133,30 +111,7 @@ export function useSpaces() {
 			})),
 		);
 	}, [activeSpaceId, desktopOrder, projectPanes]);
-	// A move commits the durable layouts before projecting into Dockview. Observe
-	// the subsequent Dockview publication too: a Zustand selector cannot observe
-	// mutable live pane objects without another store update.
-	const subscribePanes = useCallback(
-		(listener: () => void) => {
-			let layout: { dispose(): void } | undefined;
-			const attach = () => {
-				layout?.dispose();
-				layout = getDockview(activeSpaceId)?.onDidLayoutChange(listener);
-				listener();
-			};
-			const stopStore = useStore.subscribe(listener);
-			const stopRegistration = subscribeDockviewRegistration((id) => {
-				if (id === activeSpaceId) attach();
-			});
-			attach();
-			return () => {
-				stopStore();
-				stopRegistration();
-				layout?.dispose();
-			};
-		},
-		[activeSpaceId],
-	);
+	const subscribePanes = usePaneSubscription(activeSpaceId);
 	const openPanes = useSyncExternalStore(subscribePanes, readPanes, readPanes);
 
 	// All row runtime and watcher facts use the same open/hidden pane identity
@@ -305,19 +260,6 @@ export function useSpaces() {
 				: undefined;
 			// Where a chosen title stands, the provider's moves to the info line.
 			const explicitAgentTitle = agent ? chosenAgentTitle(agent) : undefined;
-			// The row's node in the relation forest, and the node it nests under.
-			// A shell's node is the Hmux Session its pane shows, once the saved
-			// layout holds that pane.
-			const shellKey =
-				shell && space.hmuxIdentity
-					? shellNodeKey(space.hmuxIdentity)
-					: undefined;
-			const relationKey = agent
-				? agent.id
-				: shellKey && shellNodes.byKey.has(shellKey)
-					? shellKey
-					: undefined;
-			const leadKey = relationKey && relations.managerOf(relationKey);
 			const title = agent
 				? resolveAgentPaneTitle({
 						agent,
@@ -353,7 +295,7 @@ export function useSpaces() {
 			const sessionRuntime = sessionAgentRuntimeState[sessionId];
 			const agentState =
 				agent && presentedAgentDisplayState(displayStates[agent.id], activity[agent.id]);
-			// One that rests is marked, grouped and filtered as an idle one;
+			// One that rests carries the idle mark;
 			// so is one whose request is still its lead's to answer.
 			const displayState = agent && agentState
 				? waitsForLead[agent.id] ? "waiting" : restingMarkState(agentState, restingSince[agent.id])
@@ -493,12 +435,6 @@ export function useSpaces() {
 				unread: agent
 					? isAgentUnread({ turns, readMarks, watchedFinishes }, agent.id)
 					: false,
-				/** The row's relation node, the lead node it nests under, and
-				 *  its start order among that lead's workers. */
-				relationKey,
-				leadKey,
-				workerOrder:
-					leadKey && agent ? agentStartOrder.get(agent.id) : undefined,
 				...(space.hidden ? { hidden: true as const } : {}),
 				...(agent && agentNotificationsMuted(agent)
 					? { notificationsMuted: true as const }
@@ -513,9 +449,6 @@ export function useSpaces() {
 		desktopOrder,
 		titleRevision,
 		agentById,
-		agentStartOrder,
-		relations,
-		shellNodes,
 		sessionCwd,
 		sessionTitle,
 		sessionAgent,

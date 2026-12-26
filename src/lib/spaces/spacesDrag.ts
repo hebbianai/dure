@@ -85,14 +85,14 @@ export function parseSpacesDragPayload(raw: string): SpacesDragItem[] | null {
 /** 드래그 시작 행이 다중 선택에 포함돼 있으면 선택 전체가 함께 움직인다 —
  *  우클릭 메뉴와 같은 규칙(rowPicksTargets). 순수 함수. */
 export function resolveSpacesDragItems(
-  spaces: readonly { key: string; desktopId: string }[],
+  spaces: readonly { key: string; panelId?: string; desktopId: string }[],
   selectedKeys: ReadonlySet<string>,
   draggedKey: string,
 ): SpacesDragItem[] {
   const keys = rowPicksTargets(selectedKeys, draggedKey);
   return spaces
     .filter((space) => keys.has(space.key))
-    .map((space) => ({ panelId: space.key, fromDesktopId: space.desktopId }));
+    .map((space) => ({ panelId: space.panelId ?? space.key, fromDesktopId: space.desktopId }));
 }
 
 /** Workspace onDidDrop이 파싱하는 dataTransfer 페이로드. */

@@ -291,31 +291,6 @@ export async function closePanelById(
   return null;
 }
 
-export interface KillPanelsReceipt {
-  closed: number;
-  failed: { panelId: string; error: unknown }[];
-}
-
-/**
- * 여러 pane을 순서대로 닫는다. 하나가 실패해도(다른 pane이 하이드레이션을
- * 끝내며 pane_changed를 던지는 등) 나머지는 계속 닫고, 실패 목록을 영수증으로
- * 돌려준다 — 호출자가 사용자에게 부분 실패를 알릴 책임을 진다.
- */
-export async function killPanels(
-  items: readonly { panelId: string; desktopId: string }[],
-): Promise<KillPanelsReceipt> {
-  const receipt: KillPanelsReceipt = { closed: 0, failed: [] };
-  for (const item of items) {
-    try {
-      await closePanelById(item.panelId, item.desktopId);
-      receipt.closed += 1;
-    } catch (error) {
-      receipt.failed.push({ panelId: item.panelId, error });
-    }
-  }
-  return receipt;
-}
-
 /**
  * Remove UI references after their runtime has already been terminated. The
  * moving lock prevents Workspace's normal close handler from killing twice.

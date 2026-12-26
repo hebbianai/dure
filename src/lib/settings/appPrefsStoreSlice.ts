@@ -17,7 +17,6 @@ import {
 	withShortcutOverride,
 } from "@/lib/settings/shortcutBindings";
 import { DEFAULT_UI_PREFS, type UiPrefs } from "@/lib/settings/uiPrefs";
-import { normalizeSpacesViewOptions } from "@/lib/spaces/spacesViewOptions";
 import { DEFAULT_TERMINAL_FONT_SIZE } from "@/lib/terminal/renderer/terminalFont";
 import {
 	DEFAULT_TERMINAL_PREFS,
@@ -117,9 +116,9 @@ export function createAppPrefsStoreSlice(set: SliceSet): AppPrefsStoreSlice {
 		setUiPrefs: (p) =>
 			set((s) => {
 				const uiPrefs = { ...DEFAULT_UI_PREFS, ...s.uiPrefs, ...p };
-				const spacesViewOptions = p.spacesViewOptions !== undefined
-					? normalizeSpacesViewOptions(p.spacesViewOptions)
-					: s.uiPrefs.spacesViewOptions;
+				// An older client may still write the retired Spaces preferences.
+				if ("spacesViewOptions" in uiPrefs) Reflect.deleteProperty(uiPrefs, "spacesViewOptions");
+				if ("spacesGroupBy" in uiPrefs) Reflect.deleteProperty(uiPrefs, "spacesGroupBy");
 				const sessionsViewOptions =
 					p.sessionsViewOptions !== undefined
 						? normalizeSessionsViewOptions(p.sessionsViewOptions)
@@ -128,7 +127,6 @@ export function createAppPrefsStoreSlice(set: SliceSet): AppPrefsStoreSlice {
 					uiPrefs: {
 						...uiPrefs,
 						...(p.quickCommands !== undefined ? { quickCommands: normalizeQuickCommands(p.quickCommands) } : {}),
-						spacesViewOptions,
 						sessionsViewOptions,
 					},
 				};

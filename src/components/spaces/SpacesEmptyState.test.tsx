@@ -2,7 +2,6 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { SpacesEmptyState } from "@/components/spaces/SpacesEmptyState";
-import { t } from "@/lib/i18n";
 
 afterEach(cleanup);
 
@@ -13,9 +12,7 @@ describe("SpacesEmptyState", () => {
 		const onAddFolder = vi.fn();
 		render(
 			<SpacesEmptyState
-				query=""
 				kind="no_locations"
-				onClearQuery={vi.fn()}
 				onAddFolder={onAddFolder}
 			/>,
 		);
@@ -27,9 +24,7 @@ describe("SpacesEmptyState", () => {
 	it("위치가 있고 세션만 없으면 추가 메뉴를 가리킨다", () => {
 		render(
 			<SpacesEmptyState
-				query=""
 				kind="no_sessions"
-				onClearQuery={vi.fn()}
 				onAddFolder={vi.fn()}
 			/>,
 		);
@@ -38,50 +33,9 @@ describe("SpacesEmptyState", () => {
 		expect(screen.queryByRole("button")).toBeNull();
 	});
 
-	// 검색 무결과에 "폴더 추가"를 권하면 오답이다 — 검색어를 지우기 전에는
-	// 폴더를 추가해도 목록이 그대로 비어 보인다.
-	it("검색 무결과는 검색 지우기만 제안한다", () => {
-		const onClearQuery = vi.fn();
-		render(
-			<SpacesEmptyState
-				query="zzz"
-				kind="no_match"
-				onClearQuery={onClearQuery}
-				onAddFolder={vi.fn()}
-			/>,
-		);
-		fireEvent.click(screen.getByRole("button", { name: /검색 지우기/ }));
-		expect(onClearQuery).toHaveBeenCalledOnce();
-		expect(screen.queryByText(/폴더 추가하기/)).toBeNull();
-	});
-
-	it("스크린리더가 빈 상태 변화를 알 수 있게 status로 알린다", () => {
-		render(
-			<SpacesEmptyState
-				query=""
-				kind="no_sessions"
-				onClearQuery={vi.fn()}
-				onAddFolder={vi.fn()}
-			/>,
-		);
+	it("leaves search clearing to the single search field", () => {
+		render(<SpacesEmptyState kind="no_match" onAddFolder={vi.fn()} />);
 		expect(screen.getByRole("status")).toBeTruthy();
-	});
-
-	it("offers a filter reset when facets hide every row", () => {
-		const onResetFilters = vi.fn();
-		render(
-			<SpacesEmptyState
-				query=""
-				filtersActive
-				kind="no_match"
-				onClearQuery={vi.fn()}
-				onResetFilters={onResetFilters}
-				onAddFolder={vi.fn()}
-			/>,
-		);
-		fireEvent.click(
-			screen.getByRole("button", { name: t("spaces.pane.resetFilters") }),
-		);
-		expect(onResetFilters).toHaveBeenCalledOnce();
+		expect(screen.queryByRole("button")).toBeNull();
 	});
 });

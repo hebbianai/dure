@@ -18,6 +18,7 @@ import {
 	Play,
 	ShieldCheck,
 	Trash2,
+	X,
 } from "lucide-react";
 import { useMemo } from "react";
 import { ProviderGlyph } from "@/components/agents/ProviderLogo";
@@ -53,11 +54,8 @@ import { type Agent, PROVIDERS, type Provider } from "@/types";
 const MENU_ICONS: Partial<Record<string, React.ReactNode>> = {
 	pin: <Pin />,
 	unpin: <PinOff />,
-	mute: <BellOff />,
-	unmute: <Bell />,
-	fork: <GitFork />,
 	"promote-managed": <ShieldCheck />,
-	kill: <Trash2 />,
+	close: <X />,
 };
 
 function renderMenuEntries(
@@ -65,7 +63,6 @@ function renderMenuEntries(
 	spaceKey: string,
 	handlers: SpaceMenuHandlers & {
 		onTogglePin: () => void;
-		onToggleNotificationsMuted: () => void;
 	},
 ) {
 	return entries.map((entry) => {
@@ -81,7 +78,7 @@ function renderMenuEntries(
 			return (
 				<ContextMenuSub key={entry.id}>
 					<ContextMenuSubTrigger>
-						<span className="min-w-0 flex-1 truncate">{entry.label}</span>
+						<span className="min-w-0 flex-1 whitespace-normal [overflow-wrap:anywhere]">{entry.label}</span>
 					</ContextMenuSubTrigger>
 					<ContextMenuSubContent>
 						{renderMenuEntries(entry.entries, spaceKey, handlers)}
@@ -93,20 +90,16 @@ function renderMenuEntries(
 		const onSelect = () => {
 			if (action.type === "switch-account" && entry.checked) return;
 			if (action.type === "pin" || action.type === "unpin") handlers.onTogglePin();
-			else if (action.type === "mute" || action.type === "unmute")
-				handlers.onToggleNotificationsMuted();
 			else if (action.type === "view-diff") handlers.onViewDiff(spaceKey);
 			else if (action.type === "move-to-desktop")
 				handlers.onMoveToDesktop(spaceKey, action.desktopId);
 			else if (action.type === "move-to-new-desktop")
 				handlers.onMoveToNewDesktop(spaceKey);
-			else if (action.type === "fork")
-				handlers.onFork(spaceKey, action.provider);
 			else if (action.type === "promote-managed")
 				handlers.onPromoteManaged(spaceKey);
 			else if (action.type === "switch-account")
 				handlers.onSwitchAccount(spaceKey, action.accountId);
-			else handlers.onKill(spaceKey);
+			else handlers.onClose(spaceKey);
 		};
 		// 시안 2092:16182 — 항목은 12px 아이콘 + 8px 간격. 계정 줄은 아이콘 자리에
 		// 체크를 두고, 안 고른 줄도 그 자리를 비워 글자 시작점을 맞춘다.
@@ -129,31 +122,22 @@ function renderMenuEntries(
 						</span>
 					)
 				)}
-				<span className="min-w-0 flex-1 truncate">{entry.label}</span>
+				<span className="min-w-0 flex-1 whitespace-normal [overflow-wrap:anywhere]">{entry.label}</span>
 			</ContextMenuItem>
 		);
 	});
 }
 
-/** 이 에이전트 프로바이더로 고를 수 있는 계정들 — 시안 2092:16182의 "계정 전환".
- *  Agent 행은 실행 중 runtime에 커밋된 credential만 표시하고, 일반 Terminal
- *  행만 다음 launch를 위한 provider 활성 계정을 표시한다.
- *
- *  시안에 있는 "45% 남음" 잔량은 아직 넣지 못한다: usage_recent가 프로바이더
- *  단위 집계라 계정별로 쪼갤 수 없다. 숫자를 지어내는 대신 비워 둔다. */
 function useSpaceMenuAccounts(
-	agentId: string | undefined,
 	provider: Provider | null | undefined,
 ): SpaceMenuAccount[] | undefined {
-	const { accounts, activeAccounts, assigned } =
-		useSpaceMenuAccountsState(agentId);
+	const { accounts, activeAccounts } =
+		useSpaceMenuAccountsState();
 	return useMemo(() => {
 		if (!provider) return undefined;
 		const pool = accounts.filter((account) => account.provider === provider);
 		if (pool.length === 0) return undefined;
-		const current = agentId
-			? (assigned ?? null)
-			: (activeAccounts[provider] ?? null);
+		const current = activeAccounts[provider] ?? null;
 		return [
 			{ id: null, name: t("common.default"), active: current === null },
 			...pool.map((account) => ({
@@ -162,7 +146,7 @@ function useSpaceMenuAccounts(
 				active: account.id === current,
 			})),
 		];
-	}, [agentId, provider, accounts, activeAccounts, assigned]);
+	}, [provider, accounts, activeAccounts]);
 }
 
 /** Open-row context menu body — mounted by Radix only while the menu is open. */
@@ -170,6 +154,7 @@ export function OpenSpaceRowMenu({
 	space,
 	canViewDiff,
 	selectionCount,
+	terminalCount,
 	promotionEligibleCount,
 	promotionDeferredCount,
 	menuHandlers,
@@ -177,45 +162,42 @@ export function OpenSpaceRowMenu({
 	space: SpaceRowView;
 	canViewDiff: boolean;
 	selectionCount: number;
+	terminalCount: number;
 	promotionEligibleCount: number;
 	promotionDeferredCount: number;
 	menuHandlers: SpaceMenuHandlers;
 }) {
-	const accounts = useSpaceMenuAccounts(space.agentId, space.provider);
-	const forkProviders = useAvailableProviders();
+	const accounts = useSpaceMenuAccounts(space.agentId ? null : space.provider);
 	// 이동 서브메뉴의 대상 후보 — popout·현재 데스크탑 필터는 buildSpaceMenu가
 	// 소유하므로 여기서는 스토어 목록을 그대로 흘린다.
 	const { desktops, pinned, togglePin } = useOpenSpaceMenuState(space);
-	const notifications = useAgentNotificationsMute(space.agentId);
 	// 메뉴는 렌더마다가 아니라 실제 입력이 바뀔 때만 다시 만든다.
 	const entries = useMemo(
 		() =>
 			buildSpaceMenu({
 				count: selectionCount,
+				terminalCount,
 				pinned,
-				notificationsMuted: notifications.muted,
 				currentDesktopId: space.desktopId,
 				desktops,
 				canViewDiff,
-				isAgent: Boolean(space.agentId),
+				isAgent: space.kind === "agent" || Boolean(space.agentId),
 				hasProvider: Boolean(space.provider),
 				accounts,
 				managedPromotion: space.managedPromotion,
 				managedPromotionEligibleCount: promotionEligibleCount,
 				managedPromotionDeferredCount: promotionDeferredCount,
-				provider: space.provider,
-				forkProviders: space.agentId ? forkProviders : undefined,
 			}),
 		[
 			selectionCount,
+			terminalCount,
 			pinned,
-			notifications.muted,
 			space.desktopId,
 			desktops,
 			canViewDiff,
 			space.agentId,
+			space.kind,
 			space.provider,
-			forkProviders,
 			space.managedPromotion,
 			promotionEligibleCount,
 			promotionDeferredCount,
@@ -227,7 +209,6 @@ export function OpenSpaceRowMenu({
 			{renderMenuEntries(entries, space.key, {
 				...menuHandlers,
 				onTogglePin: togglePin,
-				onToggleNotificationsMuted: notifications.toggle,
 			})}
 		</>
 	);

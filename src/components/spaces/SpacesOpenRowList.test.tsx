@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, render } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Agent } from "@/types";
 
@@ -17,9 +17,7 @@ import {
 	SpacesOpenRowList,
 } from "@/components/spaces/SpacesOpenRowList";
 import { useSpaces } from "@/components/spaces/useSpaces";
-import { t } from "@/lib/i18n";
 import { useSpacesCollapsedGroups } from "@/lib/spaces/spacesCollapsedGroupsStore";
-import { leadWorkersFoldKey } from "@/lib/spaces/spacesHierarchy";
 import { useStore } from "@/store";
 
 function agent(
@@ -81,8 +79,7 @@ function seed() {
 }
 
 const bindings: SpacesRowListBindings = {
-	visibleFields: ["details"],
-	showSpaces: true,
+	selectedTerminals: 0,
 	diffCapabilities: new Map(),
 	selected: new Set(),
 	contextMenuKey: null,
@@ -97,19 +94,18 @@ const bindings: SpacesRowListBindings = {
 		onViewDiff: vi.fn(),
 		onMoveToDesktop: vi.fn(),
 		onMoveToNewDesktop: vi.fn(),
-		onFork: vi.fn(),
 		onPromoteManaged: vi.fn(),
 		onSwitchAccount: vi.fn(),
-		onKill: vi.fn(),
+		onClose: vi.fn(),
 	},
-	killConfirm: null,
-	onKillConfirm: vi.fn(),
-	onKillCancel: vi.fn(),
+	closeConfirm: null,
+	onCloseConfirm: vi.fn(),
+	onCloseCancel: vi.fn(),
 };
 
 function Sidebar() {
 	const rows = useSpaces();
-	return <SpacesOpenRowList spaces={rows} spaceHeading {...bindings} />;
+	return <SpacesOpenRowList spaces={rows} {...bindings} />;
 }
 
 function drawnRows(): string[] {
@@ -124,105 +120,18 @@ afterEach(() => {
 	useStore.setState({ agents: [], layouts: {}, projects: [], sessionTitle: {}, focusCtx: null });
 });
 
-describe("lead and worker rows", () => {
-	it("nests a lead's three workers under it in start order, each named for its Run", () => {
-		seed();
-		render(<Sidebar />);
-
-		expect(drawnRows()).toEqual([
-			"agent:solo",
-			"agent:lead",
-			"agent:work-551",
-			"agent:work-552",
-			"agent:work-553",
-		]);
-		const fold = document.querySelector('[data-slot="lead-workers"]');
-		for (const name of ["work-551", "work-552", "work-553"]) {
-			const row = document.querySelector(`[data-space-key="agent:${name}"]`);
-			expect(fold?.contains(row)).toBe(true);
-			// The Run name is the title; the provider's title moves to the info line.
-			expect(row?.textContent).toContain(name);
-			expect(row?.textContent).toContain("Claude Code");
-		}
-		// Agents without a parent keep the provider's title and stay top-level.
-		const solo = document.querySelector('[data-space-key="agent:solo"]');
-		expect(fold?.contains(solo)).toBe(false);
-		expect(solo?.textContent).toContain("Claude Code");
-		expect(solo?.textContent).not.toContain("solo");
-	});
-
-	it("folds the workers behind an \"N workers\" summary that holds per lead", () => {
-		seed();
-		render(<Sidebar />);
-
-		const label = t("spaces.workers.other", { n: 3 });
-		const summary = screen.getByText(label);
-		act(() => {
-			fireEvent.click(summary);
-			const details = summary.closest("details");
-			if (details) details.open = false;
-			details?.dispatchEvent(new Event("toggle"));
-		});
-
-		expect(useSpacesCollapsedGroups.getState().collapsed).toEqual({
-			[leadWorkersFoldKey("lead")]: true,
-		});
-		expect(drawnRows()).toEqual(["agent:solo", "agent:lead"]);
-		expect(screen.getByText(label)).toBeTruthy();
-	});
-
-	it("keeps the focused worker in sight behind a closed fold", () => {
-		seed();
-		useSpacesCollapsedGroups.setState({
-			collapsed: { [leadWorkersFoldKey("lead")]: true },
-		});
-		useStore.setState({ focusCtx: { key: "agent:work-552", kind: "agent" } as never });
-		render(<Sidebar />);
-
-		expect(drawnRows()).toEqual(["agent:solo", "agent:lead", "agent:work-552"]);
-	});
-
-	it("nests the agents started from a plain shell pane under the shell's row", () => {
-		// `dure run` in the shell records the shell's Hmux Session.
-		const fromShell = { sessionId: "s-shell", workspaceId: "ws" };
-		useStore.setState({
-			spaces: [{ id: "desk-1", name: "Build" }],
-			activeSpaceId: "desk-1",
-			projects: [{ id: "repo", name: "Repo", path: "/repo", kind: "local", isRepo: true }],
-			agents: [agent("work-1", "s-1", fromShell), agent("work-2", "s-2", fromShell)],
-			layouts: {
-				"desk-1": {
-					panels: {
-						"agent:work-2": { contentComponent: "agent", params: {} },
-						"term:lead": {
-							contentComponent: "terminal",
-							params: {
-								sessionId: "term-lead",
-								cwd: "/repo",
-								binding: { runtime: "hmux_session_v1", ...fromShell },
-							},
-						},
-						"agent:work-1": { contentComponent: "agent", params: {} },
-					},
-				},
-			},
-		});
-		render(<Sidebar />);
-
-		expect(drawnRows()).toEqual(["term:lead", "agent:work-1", "agent:work-2"]);
-		const fold = document.querySelector('[data-slot="lead-workers"]');
-		expect(fold?.contains(document.querySelector('[data-space-key="agent:work-1"]'))).toBe(true);
-		expect(screen.getByText(t("spaces.workers.other", { n: 2 }))).toBeTruthy();
-	});
+it("leaves leads and workers in their original pane slots", () => {
+	seed();
+	render(<Sidebar />);
+	expect(drawnRows()).toEqual(["agent:work-553", "agent:solo", "agent:lead", "agent:work-551", "agent:work-552"]);
 });
-
 describe("picked rows", () => {
 	function PickedSidebar(
-		props: Pick<SpacesRowListBindings, "selected" | "killConfirm">,
+		props: Pick<SpacesRowListBindings, "selected" | "closeConfirm">,
 	) {
 		const rows = useSpaces();
 		return (
-			<SpacesOpenRowList spaces={rows} spaceHeading {...bindings} {...props} />
+			<SpacesOpenRowList spaces={rows} {...bindings} {...props} />
 		);
 	}
 
@@ -234,7 +143,7 @@ describe("picked rows", () => {
 		);
 	}
 
-	it("draws adjacent picks as one surface, split by a lead's workers fold and a kill question", () => {
+	it("draws adjacent picks as one surface, split by a close question", () => {
 		seed();
 		const every = new Set([
 			"agent:solo",
@@ -244,27 +153,24 @@ describe("picked rows", () => {
 			"agent:work-553",
 		]);
 		const { rerender } = render(
-			<PickedSidebar selected={every} killConfirm={null} />,
+			<PickedSidebar selected={every} closeConfirm={null} />,
 		);
 		expect(runs()).toEqual({
-			"agent:solo": "first",
-			"agent:lead": "last",
-			"agent:work-551": "first",
-			"agent:work-552": "middle",
-			"agent:work-553": "last",
+			"agent:work-553": "first", "agent:solo": "middle", "agent:lead": "middle",
+			"agent:work-551": "middle", "agent:work-552": "last",
 		});
 
 		rerender(
 			<PickedSidebar
 				selected={every}
-				killConfirm={{
-					anchorKey: "agent:work-552",
+				closeConfirm={{
+					anchorKey: "agent:work-551",
 					question: "End it?",
 					busy: false,
 				}}
 			/>,
 		);
-		expect(runs()["agent:work-552"]).toBe("last");
-		expect(runs()["agent:work-553"]).toBe("alone");
+		expect(runs()["agent:work-551"]).toBe("last");
+		expect(runs()["agent:work-552"]).toBe("alone");
 	});
 });

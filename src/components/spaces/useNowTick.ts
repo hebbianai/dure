@@ -9,7 +9,6 @@ import {
 	clearMaintenanceLaneInterval,
 	setMaintenanceLaneInterval,
 } from "@/lib/scheduling/maintenanceLaneInterval";
-import { spacesLocalDayStart } from "@/lib/spaces/spacesViewProjection";
 
 const TICK_MS = 30_000;
 
@@ -68,7 +67,6 @@ export function useClockValue<T extends string | number | boolean>(
 	);
 }
 
-/** Local calendar day, updated by the shared clock only when the day changes. */
 export function useLocalDayTick(enabled = true): number {
-	return useClockValue(spacesLocalDayStart, enabled);
+	return useClockValue(now => new Date(now).setHours(0, 0, 0, 0), enabled);
 }

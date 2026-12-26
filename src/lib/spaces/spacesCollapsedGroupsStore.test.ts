@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import {
 	migrateCollapsedGroups,
 	normalizeCollapsedKeys,
-	setCollapsedKeys,
 	toggleCollapsedKey,
 } from "@/lib/spaces/spacesCollapsedGroupsStore";
 
@@ -17,22 +16,6 @@ describe("toggleCollapsedKey", () => {
 		const state = { a: true as const };
 		expect(toggleCollapsedKey(state, "b")).toEqual({ a: true, b: true });
 		expect(toggleCollapsedKey({ a: true, b: true }, "a")).toEqual({ b: true });
-	});
-});
-
-describe("setCollapsedKeys", () => {
-	it("folds and unfolds only the rendered keys", () => {
-		const folded = setCollapsedKeys({ hidden: true }, ["a", "b"], true);
-		expect(folded).toEqual({ hidden: true, a: true, b: true });
-		expect(setCollapsedKeys(folded, ["a", "b"], false)).toEqual({
-			hidden: true,
-		});
-	});
-
-	it("preserves object identity when the requested state is already true", () => {
-		const folded = { a: true as const };
-		expect(setCollapsedKeys(folded, ["a"], true)).toBe(folded);
-		expect(setCollapsedKeys(folded, [], false)).toBe(folded);
 	});
 });
 

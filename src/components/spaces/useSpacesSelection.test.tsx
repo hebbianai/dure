@@ -20,9 +20,8 @@ const mocks = vi.hoisted(() => {
     agent,
     state,
     confirmDialog: vi.fn(),
-    killPanels: vi.fn(),
+    closeSpacePanes: vi.fn(),
     movePanelsToDesktop: vi.fn(),
-    requestAgentCredentialTransition: vi.fn(),
   };
 });
 
@@ -47,13 +46,7 @@ vi.mock("@/lib/workspace/dock", () => ({
   movePanelsToDesktop: mocks.movePanelsToDesktop,
   openAgentPanel: vi.fn(),
 }));
-vi.mock("@/lib/agents/agentCredentialTransition", () => ({
-  requestAgentCredentialTransition: mocks.requestAgentCredentialTransition,
-}));
-vi.mock("@/lib/workspace/pane/paneCloseCoordinator", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/lib/workspace/pane/paneCloseCoordinator")>()),
-  killPanels: mocks.killPanels,
-}));
+vi.mock("@/lib/spaces/closeSpacePanes", () => ({closeSpacePanes: mocks.closeSpacePanes}));
 vi.mock("@/lib/workspace/dock/panelFocusHandoff", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/workspace/dock/panelFocusHandoff")>()),
   navigateToPanel: vi.fn(),
@@ -63,178 +56,37 @@ describe("useSpacesSelection agent removal", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.confirmDialog.mockReset();
-    mocks.killPanels.mockReset();
+    mocks.closeSpacePanes.mockReset();
     mocks.state.agents = [mocks.agent];
-    mocks.requestAgentCredentialTransition.mockResolvedValue({
-      kind: "completed", conversationId: "conversation-1",
-    });
   });
 
-  it.each(["pane-neutral", "launcher:historical", "agent:agent-1"])(
-    "passes the selected %s row to credential switching without recreating its ID",
-    async (key) => {
-      const space = {
-        key, desktopId: "desktop-1", sessionId: "session-1",
-        kind: "agent", agentId: "agent-1", managedPromotion: "hidden",
-      } as SpaceRow;
-      const hook = renderHook(() => useSpacesSelection({
-        spaces: [space], selectionOrder: [key], diffCapabilities: new Map(),
-        probeDiffCapability: vi.fn(), onRequestAgentRemoval: vi.fn(),
-      }));
-      await act(async () => {
-        hook.result.current.menuHandlers.onSwitchAccount(key, "account-selected");
-      });
-      expect(mocks.requestAgentCredentialTransition).toHaveBeenCalledExactlyOnceWith({
-        agentId: space.agentId, targetCredentialId: "account-selected", sourcePanelId: key,
-      });
-      expect(mocks.killPanels).not.toHaveBeenCalled();
-    },
-  );
 
-  it("opens the resource-aware agent dialog instead of the generic session confirmation", async () => {
-    const space = {
-      key: "agent:agent-1",
-      desktopId: "desktop-1",
-      sessionId: "session-1",
-      kind: "agent",
-      agentId: "agent-1",
-      managedPromotion: "hidden",
-    } as SpaceRow;
-    const onRequestAgentRemoval = vi.fn();
-    const hook = renderHook(() =>
-      useSpacesSelection({
-        spaces: [space],
-        selectionOrder: [space].map((row) => row.key),
-        diffCapabilities: new Map(),
-        probeDiffCapability: vi.fn(),
-        onRequestAgentRemoval,
-      }),
-    );
-
-    await act(async () => {
-      await hook.result.current.menuHandlers.onKill(space.key);
+  it("confirms the exact selection and never sends a registered agent to removal", async () => {
+    const spaces = [
+      { key: "one", panelId: "slot", desktopId: "d1", kind: "agent", agentId: "agent-1" },
+      { key: "two", panelId: "slot", desktopId: "d2", kind: "term", standalone: true },
+    ] as unknown as SpaceRow[];
+    const { result } = renderHook(() => useSpacesSelection({
+      spaces, selectionOrder: ["one", "two"], diffCapabilities: new Map(), probeDiffCapability: vi.fn(),
+    }));
+    const click = { metaKey: true, preventDefault: vi.fn() } as unknown as MouseEvent;
+    act(() => result.current.menuHandlers.onClose("one"));
+    expect(result.current.closeConfirm?.question).toContain(t("common.closePane"));
+    act(() => result.current.cancelCloseConfirm());
+    expect(mocks.closeSpacePanes).not.toHaveBeenCalled();
+    act(() => {
+      result.current.onSpaceClick(click, "one", "d1");
+      result.current.onSpaceClick(click, "two", "d2");
     });
-
-    expect(onRequestAgentRemoval).toHaveBeenCalledOnce();
-    expect(onRequestAgentRemoval).toHaveBeenCalledWith(mocks.agent);
-    expect(hook.result.current.killConfirm).toBeNull();
-    expect(mocks.killPanels).not.toHaveBeenCalled();
-  });
-
-  it("falls back to session termination if the registered agent disappeared", async () => {
-    const space = {
-      key: "agent:agent-1",
-      desktopId: "desktop-1",
-      sessionId: "session-1",
-      kind: "agent",
-      agentId: "agent-1",
-      managedPromotion: "hidden",
-    } as SpaceRow;
-    const onRequestAgentRemoval = vi.fn();
-    mocks.state.agents = [];
-    mocks.killPanels.mockResolvedValue({ failed: [] });
-    const hook = renderHook(() =>
-      useSpacesSelection({
-        spaces: [space],
-        selectionOrder: [space].map((row) => row.key),
-        diffCapabilities: new Map(),
-        probeDiffCapability: vi.fn(),
-        onRequestAgentRemoval,
-      }),
-    );
-
-    await act(async () => {
-      await hook.result.current.menuHandlers.onKill(space.key);
-    });
-
-    // The menu action only arms the in-place confirm (SOUL §6) — nothing is
-    // killed until the row's own destructive action runs.
-    expect(onRequestAgentRemoval).not.toHaveBeenCalled();
-    expect(hook.result.current.killConfirm?.anchorKey).toBe(space.key);
-    expect(mocks.killPanels).not.toHaveBeenCalled();
-
-    await act(async () => {
-      await hook.result.current.confirmKill();
-    });
-
-    expect(mocks.killPanels).toHaveBeenCalledWith([
-      { panelId: space.key, desktopId: space.desktopId },
+    act(() => result.current.menuHandlers.onClose("one"));
+    expect(result.current.closeConfirm?.question).toContain(t("spaces.actions.closeMixed", { panes: 1, terminals: 1 }));
+    act(() => result.current.clearSelection());
+    mocks.closeSpacePanes.mockResolvedValue({ failed: [] });
+    await act(() => result.current.confirmClose());
+    expect(mocks.closeSpacePanes).toHaveBeenCalledWith([
+      expect.objectContaining({ panelId: "slot", desktopId: "d1", agentId: "agent-1" }),
+      expect.objectContaining({ panelId: "slot", desktopId: "d2", standalone: true }),
     ]);
-    expect(hook.result.current.killConfirm).toBeNull();
-  });
-
-  it("cancelling the in-place confirm kills nothing and disarms", async () => {
-    const space = {
-      key: "term:1",
-      desktopId: "desktop-1",
-      sessionId: "session-1",
-      kind: "term",
-      managedPromotion: "hidden",
-    } as SpaceRow;
-    const hook = renderHook(() =>
-      useSpacesSelection({
-        spaces: [space],
-        selectionOrder: [space].map((row) => row.key),
-        diffCapabilities: new Map(),
-        probeDiffCapability: vi.fn(),
-        onRequestAgentRemoval: vi.fn(),
-      }),
-    );
-
-    await act(async () => {
-      await hook.result.current.menuHandlers.onKill(space.key);
-    });
-    expect(hook.result.current.killConfirm?.anchorKey).toBe(space.key);
-
-    act(() => {
-      hook.result.current.cancelKillConfirm();
-    });
-
-    expect(hook.result.current.killConfirm).toBeNull();
-    expect(mocks.killPanels).not.toHaveBeenCalled();
-  });
-
-  it("spells out the narrower agent destruction scope in a mixed bulk kill", async () => {
-    const agentSpace = {
-      key: "agent:agent-1",
-      desktopId: "desktop-1",
-      sessionId: "session-1",
-      kind: "agent",
-      agentId: "agent-1",
-      managedPromotion: "hidden",
-    } as SpaceRow;
-    const termSpace = {
-      key: "term:1",
-      desktopId: "desktop-1",
-      sessionId: "session-2",
-      kind: "term",
-      managedPromotion: "hidden",
-    } as SpaceRow;
-    const hook = renderHook(() =>
-      useSpacesSelection({
-        spaces: [agentSpace, termSpace],
-        selectionOrder: [agentSpace, termSpace].map((row) => row.key),
-        diffCapabilities: new Map(),
-        probeDiffCapability: vi.fn(),
-        onRequestAgentRemoval: vi.fn(),
-      }),
-    );
-    const metaClick = { metaKey: true, preventDefault: () => {} } as MouseEvent;
-    act(() => {
-      hook.result.current.onSpaceClick(metaClick, agentSpace.key, "desktop-1");
-    });
-    act(() => {
-      hook.result.current.onSpaceClick(metaClick, termSpace.key, "desktop-1");
-    });
-
-    await act(async () => {
-      await hook.result.current.menuHandlers.onKill(termSpace.key);
-    });
-
-    const message = hook.result.current.killConfirm?.question ?? "";
-    expect(message).toContain(t("spaces.kill.confirmMany", { n: 2 }));
-    expect(message).toContain(t("spaces.kill.agentsKeepRegistration"));
-    expect(mocks.killPanels).not.toHaveBeenCalled();
   });
 
   it("moves the whole selection to a specific desktop, skipping rows already there", async () => {
@@ -258,7 +110,6 @@ describe("useSpacesSelection agent removal", () => {
         selectionOrder: [first, second].map((row) => row.key),
         diffCapabilities: new Map(),
         probeDiffCapability: vi.fn(),
-        onRequestAgentRemoval: vi.fn(),
       }),
     );
     const metaClick = { metaKey: true, preventDefault: () => {} } as MouseEvent;
@@ -314,7 +165,6 @@ describe("useSpacesSelection picking", () => {
         selectionOrder: order,
         diffCapabilities: new Map(),
         probeDiffCapability: vi.fn(),
-        onRequestAgentRemoval: vi.fn(),
       }),
     );
     act(() => {
@@ -356,7 +206,6 @@ describe("useSpacesSelection standalone Diff", () => {
         selectionOrder: [remote.key],
         diffCapabilities,
         probeDiffCapability,
-        onRequestAgentRemoval: vi.fn(),
       }),
     );
   }

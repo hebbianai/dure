@@ -1,5 +1,5 @@
 // Coverage contract: every surface that says who manages whom reads the one
-// relation owner, so Spaces' lead nesting, worker pane placement, the row
+// relation owner, so worker pane placement, the row
 // paths and a manager's team line cannot disagree about an agent's manager,
 // whether that is an Agent or a plain shell row.
 import { readdirSync, readFileSync, statSync } from "node:fs";
@@ -38,9 +38,9 @@ describe("relation coverage", () => {
 	});
 
 	it("routes every surface that names a manager through the owner", () => {
-		expect(source("components/spaces/useSpaces.ts")).toContain(
-			"relations.managerOf(relationKey)",
-		);
+		// A pane's position in Spaces depends only on its layout and pin.
+		expect(source("components/spaces/useSpaces.ts")).not.toContain("relations.managerOf(");
+		expect(source("lib/spaces/spacesHierarchy.ts")).not.toContain("managerOf(");
 		expect(source("lib/workspace/dock/workerColumnPlacement.ts")).toContain(
 			"relations.managerOf(worker.id)",
 		);

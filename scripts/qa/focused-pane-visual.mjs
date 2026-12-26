@@ -111,7 +111,7 @@ try {
     throw new Error("isolated Vite server did not expose a TCP port");
   }
 
-  browser = await chromium.launch();
+  browser = await chromium.launch({ executablePath: process.env.DURE_BROWSER_TEST_CHROMIUM });
   const context = await browser.newContext({
     viewport: { width: 1440, height: 900 },
     deviceScaleFactor: 1,
@@ -171,6 +171,7 @@ try {
 
   await page.goto(`http://127.0.0.1:${address.port}`, {
     waitUntil: "networkidle",
+    timeout: 120_000,
   });
   await page.waitForFunction(
     () =>
@@ -259,20 +260,14 @@ try {
 
     const api = await dock.waitForDesktopDockview(desktopId);
     if (!api) throw new Error("active desktop Dockview did not mount");
-    // The header params are identical to a managed Agent pane, while a real
-    // file body keeps this chrome-only fixture independent of Hmux transport.
+    // The panel type and reference determine the header, even for IDs
+    // that look like agent names. Keep these real agent slots.
     const addFixturePane = (agent, position) =>
       api.addPanel({
         id: `agent:${agent.id}`,
-        component: "fileviewer",
+        component: "agent",
         title: agent.name,
-        params: {
-          agentId: agent.id,
-          sessionId: agent.sessionId,
-          binding: agent.runtimeBinding,
-          path: `${project.path}/${agent.id}.ts`,
-          source: "local",
-        },
+        params: { agentRef: { agentId: agent.id } },
         ...(position ? { position } : {}),
       });
     addFixturePane(agents[0]);
@@ -401,6 +396,30 @@ try {
       sha256: await sha256(file),
     };
   };
+
+  await page.mouse.move(1200, 700);
+  for (const theme of ["light", "dark"]) {
+    await page.evaluate((theme) => window.__DURE_STORE__.getState().setUiPrefs({ theme }), theme);
+    await page.waitForFunction((dark) => document.documentElement.classList.contains("dark") === dark, theme === "dark");
+    for (const width of [300, 200]) {
+      await page.evaluate(async (width) => {
+        const { useWindowSidebarStore } = await import("/src/lib/sidebar/windowSidebarStore.ts");
+        const { SIDEBAR_RAIL_WIDTH } = await import("/src/lib/sidebar/windowSidebarState.ts");
+        useWindowSidebarStore.getState().setWidth(width + SIDEBAR_RAIL_WIDTH);
+      }, width);
+      await page.waitForFunction((width) =>
+        document.querySelector("[data-spaces-list]")?.clientWidth === width, width);
+      const rows = page.locator('[data-space-key^="agent:focus-"][data-space-kind="agent"]');
+      assert.equal(await rows.count(), 2);
+      assert.ok(await rows.evaluateAll((items) => items.every(row => row.scrollWidth <= row.clientWidth)));
+      if (width === 200) {
+        const fields = rows.first().locator("[data-slot=space-row-info] > span");
+        const lines = await fields.evaluateAll((items) => new Set(items.map(item => item.getBoundingClientRect().top)).size);
+        assert.ok(lines > 1, "pane metadata wraps at 200 px");
+      }
+      await capture("spaces-" + theme + "-" + width);
+    }
+  }
 
   await leftGroup.locator("[data-pane-title]").click();
   await page.waitForFunction(

@@ -1,7 +1,7 @@
 // Attention-routing vocabulary for the Spaces navigator. Which agents need a
 // person is the needs-person authority's (src/lib/agents/needsPerson.ts):
 // each Spaces row carries the reason it found, and the group-header rollups
-// and the status-group counts only read that field, so they count the same
+// only read that field, so they count the same
 // agents as the rail badge and Next up.
 import type { NeedsPersonReason } from "@/lib/agents/needsPerson";
 
@@ -22,7 +22,7 @@ interface ProgramStatusRollupRow extends NeedsPersonRollupRow {
  * authority has not already spoken for the row. The two stay separate
  * counts: a report written by terminal output never adds to Host-owned
  * attention, and one pane never counts twice on a heading. */
-export function countsTowardProgramStatusRollup(
+function countsTowardProgramStatusRollup(
 	row: ProgramStatusRollupRow,
 ): boolean {
 	return (
