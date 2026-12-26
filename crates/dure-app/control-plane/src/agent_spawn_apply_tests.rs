@@ -3259,10 +3259,8 @@ async fn claude_leaves_its_brief_with_the_host_behind_a_sign_in() {
     else {
         panic!("a brief the Host holds must never be sent again, got {held:?}");
     };
-    assert_eq!(
-        error_code.as_deref(),
-        Some("agent_spawn_prompt_behind_login")
-    );
+    // The code of a turn that failed at sign-in asks for the prompt again.
+    assert_eq!(error_code.as_deref(), Some("agent_spawn_prompt_held"));
     assert!(
         error_detail.as_deref().is_some_and(|detail| {
             detail.contains("Claude Code is asking for a sign-in")
@@ -3270,6 +3268,11 @@ async fn claude_leaves_its_brief_with_the_host_behind_a_sign_in() {
                 && !detail.contains("first turn")
         }),
         "{error_detail:?}"
+    );
+    assert!(!terminal_prompt_taken(&held, None));
+    assert!(
+        terminal_prompt_taken(&held, held.plan.request.prompt_digest.as_ref()),
+        "typed after the sign-in, it is the conversation's first prompt"
     );
 }
 

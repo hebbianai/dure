@@ -1298,10 +1298,7 @@ async fn execute_prepared_stage(
                             .await;
                     }
                     let (error_code, error_detail) = if held {
-                        (
-                            "agent_spawn_prompt_held".to_string(),
-                            Some(held_prompt_detail()),
-                        )
+                        (PROMPT_HELD.to_string(), Some(held_prompt_detail()))
                     } else {
                         (failure.code, None)
                     };
@@ -1758,6 +1755,8 @@ fn structured_binding(
 }
 
 const PROMPT_BEHIND_LOGIN: &str = "agent_spawn_prompt_behind_login";
+/// The Host holds the prompt and types it once the agent takes one.
+const PROMPT_HELD: &str = "agent_spawn_prompt_held";
 
 /// Whether the agent of a terminal start has the start's prompt: the journal
 /// says so, or, where it couldn't tell, `first_prompt` is this prompt. That is
@@ -1953,9 +1952,11 @@ fn startup_gate_prompt_failure(
             "typing the prompt now would answer that question instead, so answer it in the \
              session and send the prompt there",
         ),
-        // Its onboarding, which Claude shows before it reads anything.
+        // Its onboarding, which Claude shows before it reads anything. For
+        // Claude `PROMPT_BEHIND_LOGIN` says that its turn failed at sign-in and
+        // the prompt has to be sent again, so a held one never carries it.
         AgentSpawnStartupGateKindV1::Login if provider_id == "claude" => (
-            "agent_spawn_prompt_behind_login",
+            PROMPT_HELD,
             "Claude Code is asking for a sign-in because the selected account was never signed \
              in or was signed out"
                 .to_string(),
