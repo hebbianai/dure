@@ -8,9 +8,11 @@ import { rowChoices, type WorkListChoices } from "@/lib/work/workSections";
  * start it is still preparing; the person's message then waits, which keeps
  * the row (`personMessageWaits`). */
 function agentRemoved(row: WorkConversationRow): boolean {
-	const agents = row.agent ? [] : (row.direct?.with.filter(({ kind }) => kind === "agent") ?? []);
+	const agents = row.agent ? [] : agentsOf(row);
 	return agents.length > 0 && agents.every(({ here }) => here === false);
 }
+
+const agentsOf = (row: WorkConversationRow) => row.direct?.with.filter(({ kind }) => kind === "agent") ?? [];
 
 /** Returns whether a row's direct conversation has an unanswered message or
  * pending prompt from the person. */
@@ -18,8 +20,11 @@ function personMessageWaits(row: WorkConversationRow): boolean {
 	if (row.startWaits) return true;
 	const direct = row.direct;
 	if (!direct) return false;
+	// A backend names the provider only of an agent it had, never of one whose
+	// start is still being prepared. A removed one answers nothing any more.
+	const answersNoMore = agentRemoved(row) && agentsOf(row).every(({ provider }) => provider !== undefined);
 	return (
-		readerMessageWaits(direct) ||
+		(readerMessageWaits(direct) && !answersNoMore) ||
 		Boolean(direct.notSent) ||
 		direct.unread > 0 ||
 		(direct.asking ?? 0) > 0
