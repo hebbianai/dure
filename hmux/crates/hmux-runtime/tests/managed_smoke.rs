@@ -11,6 +11,11 @@ mod rehost_cli;
 mod published_process;
 #[path = "support/smoke_waits.rs"]
 mod smoke_waits;
+// The control plane's tests write their fixtures the same way.
+#[path = "../../../../crates/dure-app/control-plane/src/fixture_executable.rs"]
+mod fixture_executable;
+
+use fixture_executable::write_fixture_executable;
 use smoke_waits::STATE_WAIT;
 #[cfg(feature = "terminal-state-stream")]
 use smoke_waits::is_session_projection;
@@ -450,14 +455,12 @@ fn managed_rehost_moves_an_exact_compatibility_source_into_the_canonical_root() 
     let runtime = env!("CARGO_BIN_EXE_hmux-runtime");
     let quoted_runtime = runtime.replace('\'', "'\\''");
     let crashing_runtime = state.path().join("crashing-hmux-runtime");
-    fs::write(
+    write_fixture_executable(
         &crashing_runtime,
         format!(
             "#!/bin/sh\nHMUX_TEST_MANAGED_REHOST_FAULT=after_payload_journaled exec '{quoted_runtime}' \"$@\"\n"
         ),
-    )
-    .unwrap();
-    fs::set_permissions(&crashing_runtime, fs::Permissions::from_mode(0o700)).unwrap();
+    );
 
     let error = ManagedSessionRehoster::new(&crashing_runtime, &cwd)
         .with_discovery_root(&canonical_root)
@@ -7677,7 +7680,7 @@ while IFS= read -r line; do printf '%s\n' "$line" >> "$2"; done"#
     fs::create_dir(&provider_bin).unwrap();
     let codex = provider_bin.join("codex");
     let goal_query = state.path().join("codex-goal-query.json");
-    fs::write(
+    write_fixture_executable(
         &codex,
         r#"#!/bin/sh
 test "$1" = "app-server" || exit 64
@@ -7694,9 +7697,7 @@ while IFS= read -r request; do
   esac
 done
 "#,
-    )
-    .unwrap();
-    fs::set_permissions(&codex, fs::Permissions::from_mode(0o700)).unwrap();
+    );
     let mut provider_path = vec![provider_bin];
     if let Some(inherited_path) = std::env::var_os("PATH") {
         provider_path.extend(std::env::split_paths(&inherited_path));
@@ -7706,8 +7707,7 @@ done
     let runtime = serde_json::to_string(env!("CARGO_BIN_EXE_hmux-runtime")).unwrap();
     let hook_source = hook_source.replacen("\"__DURE_HMUX_RUNTIME_EXECUTABLE__\"", &runtime, 1);
     assert!(!hook_source.contains("__DURE_HMUX_RUNTIME_EXECUTABLE__"));
-    fs::write(&hook, hook_source).unwrap();
-    fs::set_permissions(&hook, fs::Permissions::from_mode(0o700)).unwrap();
+    write_fixture_executable(&hook, hook_source);
     let completion_id = "0199cccc-dddd-7b80-b357-ffdc5afdf272";
     let complete_turn = |completion_id: &str| {
         Command::new(&hook)
@@ -7816,7 +7816,7 @@ done
         let wrapper = state.path().join("drop-input-receipt");
         let sent = state.path().join("send-attempts");
         let dropped = state.path().join("dropped-receipt.json");
-        fs::write(
+        write_fixture_executable(
             &wrapper,
             r#"#!/bin/sh
 if [ "$2" != command-input ]; then exec "$DURE_QA_HMUX_BIN" "$@"; fi
@@ -7824,9 +7824,7 @@ printf 'command-input\n' >> "$DURE_QA_SEND_ATTEMPTS"
 "$DURE_QA_HMUX_BIN" "$@" > "$DURE_QA_DROPPED_RECEIPT"
 exit "$?"
 "#,
-        )
-        .unwrap();
-        fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o700)).unwrap();
+        );
         let prompt = state.path().join("prompt.txt");
         fs::write(&prompt, "uncertain turn").unwrap();
         let output = cli(&[

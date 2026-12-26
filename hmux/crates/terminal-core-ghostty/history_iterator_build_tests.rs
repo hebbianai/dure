@@ -1,7 +1,11 @@
+// The control plane's tests write their fixtures the same way.
+#[path = "../../../crates/dure-app/control-plane/src/fixture_executable.rs"]
+mod fixture_executable;
+
 use super::build_history_iterator;
 use crate::ghostty_proof_receipt::StagedArtifacts;
+use fixture_executable::write_fixture_executable;
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -71,7 +75,7 @@ fn fixture(root: &Path, outcome: &str) -> StagedArtifacts {
     // only Apple's listing shows). Archive extraction, the production build and
     // normalization, native archive, final linker and consumer execution are real.
     let zig = toolchain.join("zig");
-    fs::write(
+    write_fixture_executable(
         &zig,
         format!(
             r#"#!/bin/sh
@@ -109,9 +113,7 @@ case {outcome} in
 esac
 "#
         ),
-    )
-    .unwrap();
-    fs::set_permissions(&zig, fs::Permissions::from_mode(0o700)).unwrap();
+    );
     let source_archive = root.join("source.tar.gz");
     run(Command::new("/usr/bin/tar")
         .arg("-czf")

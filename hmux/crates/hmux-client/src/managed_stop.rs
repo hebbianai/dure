@@ -693,8 +693,8 @@ fn runtime_error(error: impl fmt::Display) -> ClientError {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use crate::fixture_executable::write_fixture_executable;
     use std::fs;
-    use std::os::unix::fs::PermissionsExt;
 
     #[test]
     fn only_host_acceptance_confirms_the_stop_fence() {
@@ -739,14 +739,12 @@ mod tests {
     fn broker_refusal_preserves_the_typed_definitive_disposition() {
         let state = tempfile::tempdir().unwrap();
         let runtime = state.path().join("refusing-runtime");
-        fs::write(
+        write_fixture_executable(
             &runtime,
             format!(
                 "#!/bin/sh\ncat >/dev/null\ncase \"$2\" in\n  {MANAGED_STOP_RECONCILE_BROKER_SUBCOMMAND}) exec cat \"$0.reconcile\" ;;\n  {MANAGED_STOP_BROKER_SUBCOMMAND}) exec cat \"$0.stop\" ;;\n  *) exit 64 ;;\nesac\n"
             ),
-        )
-        .unwrap();
-        fs::set_permissions(&runtime, fs::Permissions::from_mode(0o700)).unwrap();
+        );
         write_broker_frame(
             &runtime.with_extension("reconcile"),
             &ManagedStopBrokerResponse::refused(
@@ -773,14 +771,12 @@ mod tests {
     fn reconcile_refusal_preserves_the_typed_definitive_disposition() {
         let state = tempfile::tempdir().unwrap();
         let runtime = state.path().join("refusing-runtime");
-        fs::write(
+        write_fixture_executable(
             &runtime,
             format!(
                 "#!/bin/sh\ncat >/dev/null\n[ \"$2\" = {MANAGED_STOP_RECONCILE_BROKER_SUBCOMMAND} ] || exit 97\nexec cat \"$0.reconcile\"\n"
             ),
-        )
-        .unwrap();
-        fs::set_permissions(&runtime, fs::Permissions::from_mode(0o700)).unwrap();
+        );
         write_broker_frame(
             &runtime.with_extension("reconcile"),
             &ManagedStopBrokerResponse::refused(
@@ -853,8 +849,7 @@ mod tests {
     fn post_write_reconcile_failure_is_an_unknown_stop_outcome() {
         let state = tempfile::tempdir().unwrap();
         let runtime = state.path().join("ambiguous-runtime");
-        fs::write(&runtime, "#!/bin/sh\ncat >/dev/null\nexit 17\n").unwrap();
-        fs::set_permissions(&runtime, fs::Permissions::from_mode(0o700)).unwrap();
+        write_fixture_executable(&runtime, "#!/bin/sh\ncat >/dev/null\nexit 17\n");
         let request = exact_request();
 
         let error = ManagedSessionStopper::new(&runtime, state.path())

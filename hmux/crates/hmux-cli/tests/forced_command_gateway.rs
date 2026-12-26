@@ -41,7 +41,12 @@
 //! rewritten, and the test asserts that.
 #![cfg(unix)]
 
+// The control plane's tests write their fixtures the same way.
+#[path = "../../../../crates/dure-app/control-plane/src/fixture_executable.rs"]
+mod fixture_executable;
+
 use base64::Engine as _;
+use fixture_executable::write_fixture_executable;
 use hmux_client::{
     LocalSession, LocalSessionCatalog, SessionDescriptor, SessionSelector, StandaloneCreateRequest,
     StandaloneSessionCreator,
@@ -1293,19 +1298,13 @@ impl AliasLaptop {
         .unwrap();
         let config = ssh_directory.join("config");
         let ssh_wrapper = home.path().join("ssh-with-fixture-config");
-        std::fs::write(
+        write_fixture_executable(
             &ssh_wrapper,
             format!(
                 "#!/bin/sh\nexec /usr/bin/ssh -F {} \"$@\"\n",
                 shell_word(&config)
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(
-            &ssh_wrapper,
-            std::os::unix::fs::PermissionsExt::from_mode(0o700),
-        )
-        .unwrap();
+        );
         let remote_home = home.path().join("remote-home");
         std::fs::create_dir_all(&remote_home).unwrap();
         let remote_hmux = format!(
