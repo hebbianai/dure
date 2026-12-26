@@ -170,6 +170,7 @@ impl CodexCloud {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        check(&self.program).await?;
         Ok(command)
     }
 
@@ -188,8 +189,8 @@ impl CodexCloud {
             client_message_id: intent.client_message_id.clone(),
         };
         let mut command = match self.command(binding, intent).await {
-            Err(error) if error.code == "cloud_not_resumable" => {
-                // There is no exec stream to report a refused resume.
+            Err(error) if error.code.starts_with("cloud_") => {
+                // No exec stream will report a missing thread or unusable CLI.
                 let failure = Failure {
                     reason: AgentTurnFailureReasonV1::ProviderError,
                     error,
@@ -200,7 +201,6 @@ impl CodexCloud {
             }
             command => command?,
         };
-        check(&self.program).await?;
         let mut child = command
             .spawn()
             .map_err(|_| protocol_error("Could not launch Codex CLI."))?;

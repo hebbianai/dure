@@ -1,4 +1,40 @@
+import type { AgentTimelineSettledPageV1 } from "./agentConversationContract";
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
+
+export interface CloudInputRefusal {
+	readonly code: string;
+	readonly message: string;
+	readonly clientMessageId?: string;
+}
+
+/** Only a provider refusal gives the cloud message back. An uncertain
+ * delivery keeps the same input ID for Retry. */
+export function cloudInputRefusal(
+	error: unknown,
+	page?: AgentTimelineSettledPageV1,
+): CloudInputRefusal | undefined {
+	if (
+		!(error instanceof DureBackendRequestError) ||
+		error.code !== "agent_conversation_provider_failed" ||
+		error.failure.kind !== "operation" ||
+		error.failure.disposition !== "terminal" ||
+		page?.binding.providerId !== "codex"
+	) return;
+	const { providerCode, clientMessageId } = error.details ?? {};
+	if (typeof providerCode !== "string") return;
+	// Failure::record qualifies the two limit codes shared with local providers.
+	const code =
+		page.place?.kind === "cloud" &&
+		(providerCode === "usage_limit" || providerCode === "rate_limit")
+			? `cloud_${providerCode}`
+			: providerCode;
+	if (!code.startsWith("cloud_")) return;
+	return {
+		code,
+		message: error.message,
+		clientMessageId: typeof clientMessageId === "string" ? clientMessageId : undefined,
+	};
+}
 
 export function agentChatErrorMessage(error: unknown): string {
 	return error instanceof Error && error.message

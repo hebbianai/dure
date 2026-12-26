@@ -713,10 +713,12 @@ describe("TranscriptContents", () => {
 	});
 
 	it.each([
-		["cloud_sign_in", "authentication_failed", "signIn"],
-		["cloud_environment_unavailable", "provider_error", "publish"],
-		["cloud_turn_failed", "provider_error", "turnFailed"],
-		["cloud_not_resumable", "provider_error", "notResumable"],
+		["cloud_cli_missing", "provider_error", "work.cloud.install"],
+		["cloud_cli_old", "provider_error", "work.cloud.update"],
+		["cloud_sign_in", "authentication_failed", "work.cloud.signIn"],
+		["cloud_environment_unavailable", "provider_error", "work.cloud.publish"],
+		["cloud_turn_failed", "provider_error", "agents.chat.cloudContactLost.check"],
+		["cloud_not_resumable", "provider_error", "work.cloud.notResumable"],
 		["cloud_future", "provider_error", null],
 		["provider_assistant_error", "provider_error", null],
 		["cloud_usage_limit", "usage_limit", null],
@@ -735,7 +737,7 @@ describe("TranscriptContents", () => {
 			);
 			const footer = view.container.querySelector("[data-agent-turn-footer]");
 			const limit = reason === "usage_limit" || reason === "rate_limit";
-			const detail = key ? t(`work.cloud.${key}`, { name: "Codex Cloud", provider: "Codex" }) : message;
+			const detail = key ? t(key, { name: "Codex Cloud", provider: "Codex", version: "0.179.0" }) : message;
 			if (key) expect(detail).toMatch(/[가-힣]/);
 			expect(footer?.querySelector("[data-selectable]")?.textContent).toBe(limit ? undefined : detail);
 			expect(view.queryAllByText(message)).toHaveLength(key || limit ? 0 : 1);

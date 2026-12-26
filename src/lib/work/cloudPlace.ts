@@ -91,17 +91,6 @@ const adapters: Partial<Record<Provider, CloudProvider>> = {
 			});
 		},
 		failure(code) {
-			const vars = {
-				name: this.name,
-				provider: this.reviewIn,
-				version: "0.179.0",
-			};
-			switch (code) {
-				case "cloud_cli_old":
-					return t("work.cloud.update", vars);
-				case "cloud_cli_missing":
-					return t("work.cloud.install", vars);
-			}
 			const failure = cloudTurnFailure(code);
 			if (failure) return resolveText(failure);
 		},

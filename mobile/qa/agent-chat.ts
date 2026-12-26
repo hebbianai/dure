@@ -6,7 +6,8 @@
  *   offers Try again;
  * - `runtime`, `model`, `signed-out`: causes the computer has to fix;
  * - `cloud_sign_in`, `cloud_environment_unavailable`, `cloud_turn_failed`,
- *   `cloud_not_resumable`: Dure's detail for a Codex Cloud failure;
+ *   `cloud_not_resumable`, `cloud_cli_missing`, `cloud_cli_old`: Dure's detail
+ *   for a Codex Cloud failure;
  * - `withheld`: words the computer keeps, as they could carry a credential
  *   or a path, so only Dure's sentence and the status cross;
  * - `older`: a computer that does not say why, as today;

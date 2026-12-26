@@ -376,6 +376,55 @@ fn assert_cloud_detail(page: &AgentTimelinePageV1, expected_code: &str, words: &
 }
 
 #[tokio::test]
+async fn a_missing_cli_is_recorded_on_the_follow_up() {
+    cli_failure_on_follow_up("cloud_cli_missing", "Install Codex CLI").await;
+}
+
+#[tokio::test]
+async fn an_old_cli_is_recorded_on_the_follow_up() {
+    cli_failure_on_follow_up("cloud_cli_old", "Update Codex CLI").await;
+}
+
+async fn cli_failure_on_follow_up(code: &str, words: &str) {
+    let (temp, provider, binding) = cloud(&format!(
+        r#"
+echo '{{"type":"thread.started","thread_id":"{THREAD}"}}'
+echo '{{"type":"turn.started"}}'
+echo '{{"type":"turn.completed"}}'
+"#
+    ))
+    .await;
+    provider
+        .service
+        .start_turn(&provider, &intent(&binding, "first"), None)
+        .await
+        .unwrap();
+    let page = finished(&provider, &binding).await;
+    assert_eq!(turn_boundaries(&page), ["TurnStarted", "TurnCompleted"]);
+    if code == "cloud_cli_missing" {
+        std::fs::remove_file(&provider.program).unwrap();
+    } else {
+        fixture(&temp, "echo codex-cli 0.178.9");
+    }
+    provider
+        .service
+        .start_turn(&provider, &intent(&binding, "again"), None)
+        .await
+        .unwrap_err();
+    let page = finished(&provider, &binding).await;
+    assert_eq!(
+        turn_boundaries(&page),
+        [
+            "TurnStarted",
+            "TurnCompleted",
+            "TurnStarted",
+            "TurnFailed provider_error"
+        ]
+    );
+    assert_cloud_detail(&page, code, words);
+}
+
+#[tokio::test]
 async fn a_missing_thread_id_reaches_the_failed_turn_before_acknowledgment_and_on_resume() {
     let (_temp, provider, binding) = cloud(r#"echo '{"type":"turn.started"}'"#).await;
     for id in ["first", "again"] {

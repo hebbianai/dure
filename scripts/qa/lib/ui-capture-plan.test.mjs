@@ -73,6 +73,10 @@ describe("ui:capture fixtures", () => {
       scene: "refused",
       theme: "dark",
     });
+    expect(uiCaptureViews(UI_CAPTURE_FIXTURES["chat-cloud"])).toContainEqual({
+      scene: "cloud_refused_followup",
+      theme: "light",
+    });
     expect(uiCaptureFileName(null, "light", "few")).toBe("few-light.png");
     expect(uiCaptureFileName("before", "dark", "few")).toBe("before-few-dark.png");
     for (const [name, fixture] of Object.entries(UI_CAPTURE_FIXTURES)) {

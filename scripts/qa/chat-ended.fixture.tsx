@@ -9,7 +9,8 @@
 // `both` a Chat that ran two messages its provider ended on in one turn,
 // `toldBoth` a Chat that ran Dure's notice of the cut of such a turn, and
 // `stopped` a Chat whose person pressed Stop in the turn its provider ended on.
-// A cloud error code shows that failed turn. `-narrow` draws a narrow pane.
+// A cloud error code shows that failed turn. `cloud_refused_followup` also
+// gives the message back to the composer. `-narrow` draws a narrow pane.
 // The session is a fixture: nothing runs behind it.
 import { useState } from "react";
 import { createRoot } from "react-dom/client";
@@ -215,7 +216,8 @@ const SCENES: Record<string, AgentTimelineRowV1[]> = {
 	toldBoth,
 	stopped,
 };
-const cloud = cloudTurnFailures.find(({ code }) => code === scene);
+const followup = scene === "cloud_refused_followup";
+const cloud = cloudTurnFailures.find(({ code }) => code === (followup ? "cloud_sign_in" : scene));
 if (cloud) {
 	SCENES[scene] = [
 		...unread.slice(0, 2),
@@ -234,7 +236,10 @@ const base = qaChatSessionView({
 				? [...talk, ...SCENES[scene]]
 				: [...talk, exit],
 });
-if (cloud && base.page) base.page.binding.providerId = "codex";
+if (cloud && base.page) {
+	base.page.binding.providerId = "codex";
+	base.page.place = { kind: "cloud" };
+}
 
 function EndedChat() {
 	const [queued, setQueued] = useState(
@@ -265,6 +270,16 @@ function EndedChat() {
 						runtimeWait: { kind: "resume", attentionId: "wait:resume:queued-0" },
 					}),
 					send: async (input, restore) => {
+						if (followup && cloud) {
+							const refusal = new DureBackendRequestError(
+								"agent_conversation_provider_failed",
+								cloud.words,
+								{ kind: "operation", disposition: "terminal" },
+								{ state: "failed", providerCode: cloud.code, clientMessageId: "qa-message" },
+							);
+							restore?.(input, refusal);
+							throw refusal;
+						}
 						if (scene !== "refused") return setQueued([...queued, input]);
 						const refusal = new DureBackendRequestError(REFUSED, REFUSED, {
 							kind: "operation",
@@ -280,10 +295,10 @@ function EndedChat() {
 	);
 }
 
-if (!hasTranscript) {
+if (!hasTranscript || followup) {
 	useStore
 		.getState()
-		.updateChatDraft(identity, () => ({ text: DRAFT, attachments: [] }));
+		.updateChatDraft(identity, () => ({ text: followup ? UNREAD : DRAFT, attachments: [] }));
 }
 createRoot(document.getElementById("root")!).render(
 	<TooltipProvider>
@@ -291,7 +306,7 @@ createRoot(document.getElementById("root")!).render(
 	</TooltipProvider>,
 );
 
-if (scene === "starting" || scene === "refused") {
+if (scene === "starting" || scene === "refused" || followup) {
 	const timer = setInterval(() => {
 		const send = document.querySelector<HTMLButtonElement>(
 			`button[aria-label="${t("agents.chat.send")}"]`,

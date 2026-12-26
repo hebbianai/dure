@@ -109,14 +109,18 @@ const REASON_COPY: Readonly<Record<TurnFailureReason, FailureCopy>> = {
 /** Only codes for Dure's own sentences have translations. For older rows
  * and codes a newer backend added, keep the message as written. */
 export function cloudTurnFailure(code?: string | null) {
-	const vars = { name: "Codex Cloud", provider: "Codex" };
+	const vars = { name: "Codex Cloud", provider: "Codex", version: "0.179.0" };
 	switch (code) {
+		case "cloud_cli_missing":
+			return { key: "work.cloud.install", vars };
+		case "cloud_cli_old":
+			return { key: "work.cloud.update", vars };
 		case "cloud_sign_in":
 			return { key: "work.cloud.signIn", vars };
 		case "cloud_environment_unavailable":
 			return { key: "work.cloud.publish", vars };
 		case "cloud_turn_failed":
-			return { key: "work.cloud.turnFailed", vars };
+			return { key: "agents.chat.cloudContactLost.check" };
 		case "cloud_not_resumable":
 			return { key: "work.cloud.notResumable", vars };
 		case "cloud_usage_limit":
