@@ -28,6 +28,7 @@ import {
 } from "@/lib/agents/providerModels";
 import { useWorkNewStore, type NewAgentChoices } from "@/lib/work/workNewStore";
 import { useWorkConversations } from "./useWorkConversations";
+import { chosenCheckout, newAgentFolder } from "@/lib/work/newAgentCheckout";
 import { accountAtLimit, onlyCurrentLead } from "@/lib/work/newAgentDraft";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import type { QuickDispatchPrefill } from "@/lib/agents/quickDispatch/quickDispatchActivation";
@@ -76,10 +77,14 @@ export function useWorkNew(observe = true) {
 	const state = useWorkNewStore();
 	const choices = state.choices ?? initial;
 	const project = projects.find((project) => project.id === choices.projectId);
+	const folder = newAgentFolder(choices, projects);
 	const repository = useProjectRepository(
-		project ?? null,
+		folder ?? null,
 		state.open && observe,
 	);
+	const isRepo =
+		repository.state?.status === "repository" ||
+		(folder?.isRepo === true && repository.state?.status !== "not_repository");
 	const backend = useHostBackend(choices.hostId);
 	const profile = choices.hostId ? backend.profileId : "local";
 	const logins = useBackendLogins(profile, choices.provider, {
@@ -180,6 +185,9 @@ export function useWorkNew(observe = true) {
 		initial,
 		choices,
 		project,
+		folder,
+		isRepo,
+		checkout: chosenCheckout(choices),
 		repository,
 		backend,
 		profile,

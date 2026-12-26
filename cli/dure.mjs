@@ -3876,7 +3876,7 @@ async function main() {
       parseOptions: parseOpts,
       loadRegistry: () => loadRegistryOptional() ?? { agents: [] },
       send: sendText,
-      sendExactSession,
+      sendExactSession, readSession: async (binding, backend) => (await import("./lib/exact-session-input.mjs")).readSession(binding, { hmuxCommand: hmuxCommand(), backend }),
       targetBackend: listedAgentBackend,
       findSuccessor: findAgentSessionSuccessor,
       sendTracked: async (agent, text, opts, backend) => {

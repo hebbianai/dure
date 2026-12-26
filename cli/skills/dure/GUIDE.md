@@ -1682,7 +1682,12 @@ someone's behalf. A `--track` message carries the header as its title and keeps
 its body exact, but for the line that says how to answer a sender on another
 computer (Runs on another backend). A provider command such as `/compact`, input
 whose first word is `/name`, is sent without the header and cannot take
-`--from`.
+`--from`. One that would not run is refused with nothing sent
+(`dure_send_target_unavailable`): a durable inbox (`--track`, `--to-client`, or `--backend` to a
+terminal agent) and a Chat of a provider other than Claude Code would hand it to
+the agent as a message, and such a provider's terminal may drop it during a turn;
+`dure wait` for the turn, then send it again. Claude Code runs one sent during a
+turn by itself.
 
 A current backend also records who sent a `--track` message: the Agent the
 backend resolves from the Session the CLI runs in, and the `--from` label apart
@@ -1729,11 +1734,11 @@ Only a provider with Dure's durable inbox takes it (`claude`, `codex` and
 0.2.139 or later; `dure run` refuses anything else
 (`run_send_delivery_unsupported`) before anything starts. An agy agent's
 inbox also needs Dure's stable CLI on its host: without it the agent opens
-none, and `--track` is refused. After a restart, an agy agent takes tracked
-messages but isn't woken for them until it runs a turn: agy doesn't say when
-its prompt is ready, so the wake waits (`provider_wake_awaits_first_turn`)
-and the message is read on the agent's next turn, if that comes within 24
-hours of the message.
+none, and `--track` is refused. After a restart, an agy agent is woken for a
+tracked message once its terminal says that it rests at its prompt. At its
+sign-in or another startup question the wake waits for up to 24 hours. Once
+something was entered in its terminal before its first turn, the wake may wait
+for that turn.
 Before a send without `--track`, and before any send to a Chat agent, the CLI
 reads the target's Run records from its backend. A backend that refuses the read
 because it is busy or switching to a new generation is asked again for about four
