@@ -16,7 +16,7 @@ use super::{
     AgentTimelineLifecycleStateV1, AgentTimelineLiveTextV1, AgentTimelineMessageRoleV1,
     AgentTimelineRowV1, prompt_take_up::prompt_state,
 };
-use crate::AgentClientMessageIdV1;
+use crate::{AgentClientMessageIdV1, AgentNoticeKindV1};
 
 /// Whether `rows` show the whole turn that failed at `failure`, and it holds
 /// only the person's message that opened it. Sending that message again would
@@ -93,6 +93,10 @@ fn no_work(row: &AgentTimelineRowV1, prompt: Option<&AgentClientMessageIdV1>) ->
 /// process in that turn, after the turn's last start, and nothing else but
 /// those messages. Empty for any other turn.
 ///
+/// A notice of Dure's own is such a message: the agent reads it as it reads
+/// a person's, and one it never read is as lost. One of a kind this build
+/// does not know is left as it is, and so is its turn.
+///
 /// The provider's host tells the exit of the provider's process after what
 /// it read of the provider's output, so the provider did no work on these
 /// messages that Dure could read, and one that froze before it ended never
@@ -143,6 +147,11 @@ fn unread_messages<'a>(
                 role: AgentTimelineMessageRoleV1::User,
                 ..
             } => messages.push(row.item.client_message_id.as_ref()?),
+            AgentTimelineItemBodyV1::Notice { notice, .. }
+                if notice.kind != AgentNoticeKindV1::Unknown =>
+            {
+                messages.push(row.item.client_message_id.as_ref()?);
+            }
             // A turn its runtime started again did not end with a process
             // that exited before that.
             AgentTimelineItemBodyV1::Lifecycle {

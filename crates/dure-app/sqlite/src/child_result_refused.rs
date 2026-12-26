@@ -1,4 +1,6 @@
-//! A refused drain keeps its original notice while newer results arrive.
+//! A notice of children's results that waits again keeps the words it had
+//! while newer results arrive: one whose steer its provider refused, and one
+//! of a turn its provider's process ended without reading (#3633).
 
 use dure_app::{
     AgentClientMessageIdV1, AgentInteractionSessionIdV1, AgentNoticeKindV1, AgentNoticeV1,
@@ -8,15 +10,17 @@ use sqlx::SqliteConnection;
 
 use crate::error::{map_sqlx, serialization};
 
-pub(crate) const READ: &str = "SELECT history.body_json FROM agent_turn_effects AS failed \
+/// The row of the input a second ID waits again for: one its provider
+/// refused, or accepted and never read.
+pub(crate) const READ: &str = "SELECT history.body_json FROM agent_turn_effects AS first \
     JOIN agent_interaction_sessions AS session USING (interaction_session_id) \
     LEFT JOIN agent_timeline_rows AS history \
-      ON history.interaction_session_id = failed.interaction_session_id \
+      ON history.interaction_session_id = first.interaction_session_id \
       AND history.timeline_epoch = session.timeline_epoch \
-      AND history.sequence = failed.timeline_sequence \
-      AND history.client_message_id = failed.client_message_id \
-    WHERE failed.interaction_session_id = ?1 AND failed.client_message_id = ?2 \
-      AND failed.state = 'failed'";
+      AND history.sequence = first.timeline_sequence \
+      AND history.client_message_id = first.client_message_id \
+    WHERE first.interaction_session_id = ?1 AND first.client_message_id = ?2 \
+      AND first.state IN ('failed', 'accepted')";
 
 pub(crate) struct Read {
     /// Missing history still permits taking or withdrawing the stored input.
