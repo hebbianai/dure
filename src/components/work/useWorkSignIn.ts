@@ -14,10 +14,7 @@ interface WorkSignInTarget {
 	readonly action: ChatSignIn;
 	readonly label: string;
 	/** Whose login a `backend` action signs in, as its dialog names it. */
-	readonly login?: Pick<
-		BackendSignInDialogTarget,
-		"profileId" | "provider" | "server"
-	> & { readonly account: string };
+	readonly login?: Pick<BackendSignInDialogTarget, "profileId" | "provider" | "server"> & { readonly account: string };
 	/** Runs once that sign-in worked. */
 	readonly onSignedIn?: () => void;
 	/** Its command ends without the person, as an installer's does: it goes on
@@ -65,10 +62,7 @@ interface Attempt {
 function end(attempt: Attempt | null) {
 	if (attempt?.signedIn) attempt.target.onSignedIn?.();
 	attempt?.dialogClosed?.(attempt.signedIn ?? false);
-	if (attempt?.shell)
-		void attempt.shell
-			.close()
-			.catch(() => showErrorToast(t("terminal.failure.unavailable")));
+	if (attempt?.shell) void attempt.shell.close().catch(() => showErrorToast(t("terminal.failure.unavailable")));
 }
 
 /** The one sign-in of a column. One click owns one shell: an async open can
@@ -77,15 +71,12 @@ export function useWorkSignIn(onShow: () => void): WorkSignIn {
 	const current = useRef<Attempt | null>(null);
 	const [panel, setPanel] = useState<WorkSignIn["panel"]>();
 	const [dialog, setDialog] = useState<BackendSignInDialogTarget>();
-	useEffect(
-		() => () => {
-			const attempt = current.current;
-			if (attempt?.target.finishesAlone) attempt.left = true;
-			else end(attempt);
-			current.current = null;
-		},
-		[],
-	);
+	useEffect(() => () => {
+		const attempt = current.current;
+		if (attempt?.target.finishesAlone) attempt.left = true;
+		else end(attempt);
+		current.current = null;
+	}, []);
 	const close = () => {
 		const attempt = current.current;
 		current.current = null;
@@ -97,11 +88,7 @@ export function useWorkSignIn(onShow: () => void): WorkSignIn {
 		const running = current.current;
 		const inTerminal = target.action.kind !== "backend";
 		if (inTerminal) onShow();
-		if (
-			running &&
-			!running.failed &&
-			sameLogin(running.target.action, target.action)
-		) {
+		if (running && !running.failed && sameLogin(running.target.action, target.action)) {
 			return running.shell !== undefined;
 		}
 		end(running);
@@ -113,22 +100,14 @@ export function useWorkSignIn(onShow: () => void): WorkSignIn {
 		try {
 			const checked = confirm ? await confirm() : target;
 			if (current.current !== attempt) return false;
-			if (
-				!checked ||
-				checked.label !== label ||
-				!sameLogin(target.action, checked.action)
-			) {
+			if (!checked || checked.label !== label || !sameLogin(target.action, checked.action)) {
 				throw new Error(t("ipc.dureBackend.generationChanged"));
 			}
 			const { action, login } = checked;
 			if (action.kind === "backend") {
 				if (!login) throw new Error(t("ipc.dureBackend.generationChanged"));
 				const { account, ...where } = login;
-				setDialog({
-					...where,
-					account: { name: account, directory: action.directory },
-					accounts: [],
-				});
+				setDialog({ ...where, account: { name: account, directory: action.directory }, accounts: [] });
 				return await new Promise<boolean>((resolve) => {
 					attempt.dialogClosed = resolve;
 				});
@@ -149,9 +128,7 @@ export function useWorkSignIn(onShow: () => void): WorkSignIn {
 				inTerminal
 					? t("terminal.failure.create", { detail })
 					: target.login && dureBackendReachFailure(cause) === "unreachable"
-						? t("agents.signIn.failed.unreachable", {
-								server: target.login.server,
-							})
+						? t("agents.signIn.failed.unreachable", { server: target.login.server })
 						: detail,
 			);
 			return false;
@@ -176,10 +153,6 @@ export function useWorkSignIn(onShow: () => void): WorkSignIn {
 /** The rest of a host's record can change under it. */
 function sameLogin(a: ChatSignIn, b: ChatSignIn) {
 	const key = (action: ChatSignIn) =>
-		JSON.stringify(
-			action.kind === "host_terminal"
-				? [action.host.id, action.commandLine]
-				: action,
-		);
+		JSON.stringify(action.kind === "host_terminal" ? [action.host.id, action.commandLine] : action);
 	return key(a) === key(b);
 }
