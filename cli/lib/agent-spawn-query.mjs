@@ -1273,8 +1273,7 @@ export async function collectAgentSpawnQuery({
   idempotencyKey,
   backend,
   deadlineMs,
-  json = false,
-  previewWait = createPreviewWait({ deadlineMs, json }),
+  previewWait = createPreviewWait({ deadlineMs }),
   requestBackend = performBackendProfileRequest,
   verbose = false,
 } = {}) {
@@ -1350,7 +1349,7 @@ export async function collectAgentSpawnQuery({
   if (backend?.error || !profile) return failure(backend?.error);
   const starts = newAgent && action !== "status";
   const { required, unsupported, accountChoice: choice } = starts ? startSupport(profile, request.worktree, request.providerId, accountChoice, request.executionProfile) : {};
-  if (unsupported) return errorReport(action, unsupported.code, Date.now(), Date.now() - startedAt, unsupported.details);
+  if (unsupported) return errorReport(action, unsupported.code, Date.now(), Date.now() - startedAt, { deadlineMs: effectiveDeadlineMs, ...unsupported.details });
   const operation = starts ? "agent_spawn.start" : `agent_spawn.${action}`;
   const body = starts
     ? startRequest(request, { prompt, implicitProject, accountChoice: choice,

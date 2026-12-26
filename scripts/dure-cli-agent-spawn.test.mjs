@@ -37,6 +37,7 @@ import { listen, localBackendServer, managedLocalCatalog } from "./fixtures/loca
 import { BackendTransportError } from "../cli/lib/backend-transport.mjs";
 import { remoteRefusalDetails } from "../cli/lib/backend-transport-error.mjs";
 import { collectAgentRun, formatAgentRun } from "../cli/lib/agent-run.mjs";
+import { createPreviewWait } from "../cli/lib/agent-spawn-preview.mjs";
 import { leadRunPrompt } from "../cli/lib/lead-run-prompt.mjs";
 import { recordedStartupGate, stoppedAtStartupGate } from "../cli/lib/run-startup-gate.mjs";
 import {
@@ -4498,7 +4499,7 @@ describe("Run preview deadlines", () => {
         vi.advanceTimersByTime(15_000);
         throw new BackendTransportError("backend_transport_timeout");
       });
-      const report = await collectAgentSpawnQuery({ ...request(), prompt, action: "preview", json,
+      const report = await collectAgentSpawnQuery({ ...request(), prompt, action: "preview", previewWait: createPreviewWait({ json }),
         backend: { profile: profile() }, requestBackend });
       expect(requestBackend).toHaveBeenCalledTimes(2);
       expect(stderr.mock.calls).toEqual(json ? [] : [[waiting[0].line]]);
@@ -4580,10 +4581,11 @@ describe("Run preview deadlines", () => {
 
   it("still refuses New on a backend without start support", async () => {
     const requestBackend = vi.fn();
-    const { report } = await collectAgentRun({ ...request(), prompt, newAgent: true,
+    const { report } = await collectAgentRun({ ...request(), prompt, newAgent: true, deadlineMs: 500,
       backend: { profile: profile() }, requestBackend });
     expect(requestBackend).not.toHaveBeenCalled();
     expect(report.error.code).toBe("agent_spawn_start_unsupported");
+    expect(report.limits.deadlineMs).toBe(500);
   });
 
   it("returns a different transport failure immediately", async () => {
