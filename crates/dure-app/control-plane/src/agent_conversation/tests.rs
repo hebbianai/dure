@@ -742,3 +742,43 @@ async fn conditional_continuation_preserves_pending_receipts_without_provider_re
     assert!(!replay.newly_prepared);
     assert_eq!(provider.calls.load(Ordering::SeqCst), 0);
 }
+
+#[tokio::test]
+async fn state_notifications_skip_live_text_only_bursts_without_lagging() {
+    let root = TempDir::new().unwrap();
+    let store = fixture(&root.path().join("state-notifications.sqlite")).await;
+    let service = AgentConversationService::new(Arc::clone(&store));
+    let mut state_rx = service.subscribe_state();
+    let mut all_rx = service.subscribe();
+    let session_id = intent().interaction_session_id;
+    let cursor = timeline(&service).await.final_cursor;
+
+    // Emit more LiveText-only notifications than the channel capacity so a raw
+    // subscriber lags, while state_rx remains completely unlagged.
+    for _ in 0..(SUBSCRIPTION_CAPACITY + 64) {
+        service.publish_after_commit(
+            session_id.clone(),
+            cursor.clone(),
+            vec![AgentConversationNotificationKindV1::LiveText],
+        );
+    }
+    service.publish_after_commit(
+        session_id,
+        cursor,
+        vec![AgentConversationNotificationKindV1::Timeline],
+    );
+
+    assert!(matches!(
+        all_rx.try_recv(),
+        Err(broadcast::error::TryRecvError::Lagged(_))
+    ));
+    let received = state_rx.try_recv().expect("state change delivered cleanly");
+    assert_eq!(
+        received.kinds,
+        vec![AgentConversationNotificationKindV1::Timeline]
+    );
+    assert!(matches!(
+        state_rx.try_recv(),
+        Err(broadcast::error::TryRecvError::Empty)
+    ));
+}

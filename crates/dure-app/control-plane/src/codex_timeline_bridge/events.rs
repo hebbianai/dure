@@ -542,7 +542,7 @@ where
                         projection.provider_items.insert(provider_key.clone());
                         projection
                             .tools
-                            .insert(provider_key, candidate.body.clone());
+                            .insert(provider_key, ProjectedTool::from_body(&candidate.body));
                         mutations.push(AgentTimelineMutationV1::Append { item: candidate });
                     }
                 }
@@ -621,9 +621,10 @@ where
                                 &candidate.body,
                             )? {
                                 projection.provider_items.insert(provider_key.clone());
-                                projection
-                                    .tools
-                                    .insert(provider_key, candidate.body.clone());
+                                projection.tools.insert(
+                                    provider_key,
+                                    ProjectedTool::from_body(&candidate.body),
+                                );
                                 mutations.push(AgentTimelineMutationV1::Append { item: candidate });
                             }
                         }

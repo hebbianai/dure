@@ -385,7 +385,7 @@ pub(super) async fn follow(
             state
                 .agent_runtime_changes
                 .feed_with_coalesce(Duration::ZERO),
-            state.agent_conversations.notifications(),
+            state.agent_conversations.state_notifications(),
         )
     }) else {
         return;

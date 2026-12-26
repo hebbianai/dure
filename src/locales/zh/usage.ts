@@ -19,6 +19,7 @@ export const usage: Record<string, string> = {
 	"usage.cleanup.inputPending": "存在未发送的输入。",
 	"usage.cleanup.notQuiescent": "运行时尚未确认安全闲置状态。",
 	"usage.cleanup.busy": "该智能体的另一项操作正在进行。",
+	"usage.cleanup.keptAwake": "已设为保持唤醒。要让它休息，请在其菜单中选择“允许休息”。",
 	"usage.cleanup.notStable": "没有可供此次观测的稳定运行时。",
 	"usage.cleanup.noConversation": "尚未确认恢复所需的对话。",
 	"usage.cleanup.unavailable": "无法获取所需的运行时依据。",
