@@ -818,8 +818,8 @@ mod tests {
                 .unwrap()
                 .permissions()
                 .mode()
-                & 0o077,
-            0
+                & 0o777,
+            0o700
         );
 
         let payload = r#"{"type":"agent-turn-complete","turn-id":"0199cccc-dddd-7b80"}"#;

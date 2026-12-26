@@ -1,5 +1,5 @@
 use super::*;
-use crate::fixture_executable::write_fixture_executable;
+use crate::fixture_executable::{rewrite_fixture_executable, write_fixture_executable};
 use std::os::unix::fs::symlink;
 
 pub(super) const APP_CAPABILITIES: &[&str] = &[
@@ -305,6 +305,8 @@ fn a_newer_app_replaces_the_runtime_an_older_app_activated() {
     assert_eq!(previous_build_id_at(&root).as_deref(), Some("app-0.2.26"));
     // Hosts still running the old build keep their executable.
     assert_eq!(fs::read(old).unwrap(), old_bytes);
+    // The app copied it in this process, and the next call starts it.
+    rewrite_fixture_executable(&selected.runtime);
     // Once current is this build, it is selected as is.
     let again = ensure_current_build_from(&root, Some(&source), BUILD_INFO_TIMEOUT).unwrap();
     assert_eq!(again.runtime, selected.runtime);
