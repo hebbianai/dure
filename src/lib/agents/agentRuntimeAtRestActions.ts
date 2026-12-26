@@ -15,7 +15,10 @@ import {
 	applyDeferredCredentialSwitchNow,
 	cancelDeferredCredentialSwitch,
 } from "@/lib/sessions/credentials/deferredCredentialSwitchRuntime";
-import { withManagedCredentialSwitchTransition } from "@/lib/sessions/managed/managedCredentialSwitchTransition";
+import {
+	getManagedCredentialSwitchTransition,
+	withManagedCredentialSwitchTransition,
+} from "@/lib/sessions/managed/managedCredentialSwitchTransition";
 
 export interface WaitingChangeTarget {
 	readonly agentId: string;
@@ -35,7 +38,8 @@ const WITHOUT: Record<WaitingChangePart, AgentWaitingChangeEdit> = {
 /** Takes `part` out of the change that waits for the agent's rest. What else
  * waits stays, and the last part taken out removes the change. A change that
  * ended without applying is removed whole: only its cause was left to show.
- * False when nothing waited. */
+ * False when nothing waited, and while this window sends a request for the
+ * agent: the one that applies the change at once already ends it. */
 export async function removeFromWaitingChange(
 	target: WaitingChangeTarget,
 	part: WaitingChangePart,
@@ -48,6 +52,7 @@ export async function removeFromWaitingChange(
 	if (change.owner === "app") {
 		return cancelDeferredCredentialSwitch(agentId, change.id);
 	}
+	if (getManagedCredentialSwitchTransition(agentId)) return false;
 	await transitionAgentRuntimeAtRest({ ...target, edit: WITHOUT[part] });
 	return true;
 }

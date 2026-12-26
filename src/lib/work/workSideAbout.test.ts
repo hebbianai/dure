@@ -264,7 +264,7 @@ describe("inspectAgentLaunchSelection & updateAgentLaunchSelection", () => {
 		}),
 	};
 
-	it("asks the launch selection change every surface shares, with the agent's backend, route and pane, and changes only the picked field", async () => {
+	it("asks the launch selection change every surface shares, with the agent's backend and route, and changes only the picked field", async () => {
 		useStore.setState({ projects: [remoteProject], agents: [remoteAgent] });
 		const request = vi.fn().mockResolvedValue({ outcome: "applied" });
 		const outcome = await updateAgentLaunchSelection(
@@ -284,7 +284,6 @@ describe("inspectAgentLaunchSelection & updateAgentLaunchSelection", () => {
 			agentId: "agent-a",
 			backendProfileId: "ssh-dev",
 			expectedRouteAuthority: REMOTE_AUTHORITY,
-			panelId: "agent:agent-a",
 		});
 		expect(
 			asked.update({
@@ -374,24 +373,22 @@ describe("inspectAgentLaunchSelection & updateAgentLaunchSelection", () => {
 		});
 	});
 
+	// The shared change itself declines two entries, before it asks a backend.
 	it("surfaces a clear message when two entries match the agent on one computer", async () => {
 		useStore.setState({
 			projects: [remoteProject],
 			agents: [remoteAgent, { ...remoteAgent, sessionId: "sess-a-2" }],
 		});
-		const request = vi.fn();
 		const outcome = await updateAgentLaunchSelection(
 			"agent-a",
 			"model",
 			"claude-sonnet-4-6",
 			{ backendProfileId: "ssh-dev" },
-			request as never,
 		);
 		expect(outcome).toEqual({
 			error: t("work.side.about.duplicateTarget"),
 			errorTitle: "client_agent_runtime_transition_conflict",
 		});
-		expect(request).not.toHaveBeenCalled();
 	});
 });
 

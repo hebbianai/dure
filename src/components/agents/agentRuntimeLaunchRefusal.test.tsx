@@ -10,10 +10,10 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAgentPanelState } from "@/components/panels/useAgentPanelState";
+import { AT_REST_CAPABILITY } from "@/lib/agents/agentRuntimeAtRest";
 import { setLang, t } from "@/lib/i18n";
 import { DureAgentRuntimeSourceActiveError } from "@/lib/ipc/dureAgentRuntime";
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
-import { installDeferredCredentialSwitchWatch } from "@/lib/sessions/credentials/deferredCredentialSwitchRuntime";
 import { useStore } from "@/store";
 import {
 	agentFixture,
@@ -28,12 +28,9 @@ import { openSelect } from "@/test/select";
 const mocks = vi.hoisted(() => ({
 	inspect: vi.fn(),
 	transition: vi.fn(),
+	transitionAtRest: vi.fn(),
 	converge: vi.fn(),
-	inspectNative: vi.fn(),
-}));
-
-vi.mock("@/lib/sessions/managed/managedAgentRehost", () => ({
-	inspectManagedAgentCredentialSwitch: mocks.inspectNative,
+	profiles: vi.fn(),
 }));
 
 vi.mock("@/lib/ipc/dureAgentRuntime", async (original) => {
@@ -45,9 +42,14 @@ vi.mock("@/lib/ipc/dureAgentRuntime", async (original) => {
 			inspectExact: mocks.inspect,
 			inspectChange: inspectChangeOver(mocks.inspect),
 			transition: mocks.transition,
+			transitionAtRest: mocks.transitionAtRest,
 		}),
 	};
 });
+vi.mock("@/lib/ipc/dureBackendProfiles", async (original) => ({
+	...(await original<object>()),
+	listDureBackendProfilesIfAny: async () => mocks.profiles(),
+}));
 vi.mock("@/lib/sessions/managed/managedAgentRehostConvergence", () => ({
 	convergeManagedAgentRehost: mocks.converge,
 }));
@@ -74,9 +76,20 @@ const source = {
 		permissionMode: "default" as const,
 	},
 };
+/** Whether the agent's backend keeps a change for the agent's rest. One that
+ * keeps none gets the request it always got, and refuses a busy agent's. */
+const backendKeeps = (keeps: boolean) =>
+	mocks.profiles.mockReturnValue([
+		{
+			id: "local",
+			protocolSupported: true,
+			missingCapabilities: keeps ? [] : [AT_REST_CAPABILITY],
+		},
+	]);
 beforeEach(() => {
 	setLang("en");
 	vi.resetAllMocks();
+	backendKeeps(false);
 	mocks.converge.mockResolvedValue(null);
 	mocks.inspect.mockResolvedValue(source);
 
@@ -104,13 +117,11 @@ beforeEach(() => {
 	});
 });
 
-/** The pane's launch pills. With `pendingHolds`, a pending switch keeps
+/** The pane's launch pills. With `pendingHolds`, a waiting change keeps
  * the pane busy, as it keeps an Agent's terminal pane. */
 function PaneControls({ pendingHolds = false }: { pendingHolds?: boolean }) {
 	const { launchSelection } = useAgentPanelState("agent-1", "agent:agent-1");
-	const pending = useStore((state) =>
-		Boolean(state.agents[0]?.pendingCredentialSwitch),
-	);
+	const pending = useStore((state) => Boolean(state.agents[0]?.atRest));
 	return (
 		<AgentLaunchSelectionControls
 			runtime="chat"
@@ -129,13 +140,7 @@ function PaneControls({ pendingHolds = false }: { pendingHolds?: boolean }) {
 		/>
 	);
 }
-/** A permission pick the source refuses as `code` waits as a pending
- * switch on a pane it keeps busy. Returns how to open the clock's menu. */
-async function pendPermissionPick(
-	activity: "working" | "waiting",
-	code: "agent_runtime_source_busy" | "agent_runtime_source_retained",
-) {
-	const current = useStore.getState().agents[0];
+function working() {
 	useStore.setState({
 		sessionAgentRuntimeState: {
 			"session-1": {
@@ -143,38 +148,49 @@ async function pendPermissionPick(
 				revision: "2",
 				observedThroughOutputSeq: "5",
 				lifecycle: "running",
-				activity,
+				activity: "working",
 				attention: "none",
 				source: "provider_event",
 				turnCompletedCount: "0",
 			},
 		},
 	});
-	mocks.inspectNative.mockResolvedValue({
-		agentId: current.id,
-		panelId: "agent:agent-1",
-		sourceBinding: current.runtimeBinding,
-		conversationId: originalConversation,
-		sourceCredentialId: null,
-		targetCredentialId: null,
-	});
-	mocks.transition.mockRejectedValueOnce(
-		new DureAgentRuntimeSourceActiveError(
-			new DureBackendRequestError(code, code, {
-				kind: "operation",
-				disposition: "terminal",
-			}),
-			2,
-		),
+}
+const refusal = (code: string) =>
+	new DureAgentRuntimeSourceActiveError(
+		new DureBackendRequestError(code, code, {
+			kind: "operation",
+			disposition: "terminal",
+		}),
+		2,
 	);
+/** The model a working agent's backend keeps for the agent's rest. */
+const KEPT = {
+	changeId: "change-1",
+	askedRevision: 2,
+	choice: { model: { id: "gpt-5.6-sol" } },
+	askedAtMs: 1_000,
+	deadlineMs: 2_000,
+};
+const sol = { model: "gpt-5.6-sol", effort: "high", permissionMode: "default" };
+/** A model pick that the backend of a working agent keeps for the agent's
+ * rest, on a pane the waiting change keeps busy. Returns how to open the
+ * clock's menu. */
+async function pendModelPick() {
+	backendKeeps(true);
+	working();
+	mocks.transitionAtRest.mockResolvedValueOnce({ kind: "waits", atRest: KEPT });
 	render(<PaneControls pendingHolds />);
 	openSelect(
-		screen.getByRole("combobox", { name: t("agents.chat.permissionLabel") }),
+		screen.getByRole("combobox", { name: t("agents.chat.modelLabel") }),
 	);
-	fireEvent.click(screen.getByRole("option", { name: "Bypass approvals" }));
+	fireEvent.click(screen.getByRole("option", { name: "GPT-5.6 Sol" }));
 	const pendingButton = await screen.findByRole("button", {
 		name: t("agents.runtime.settingsPending"),
 	});
+	expect(useStore.getState().agents[0].atRest).toEqual(KEPT);
+	// From here on its backend shows what it keeps.
+	mocks.inspect.mockResolvedValue({ ...source, atRest: KEPT });
 	return () =>
 		fireEvent.pointerDown(pendingButton, {
 			button: 0,
@@ -194,44 +210,23 @@ const edits = [
 ] as const;
 afterEach(cleanup);
 describe("runtime setting refusal through the mounted controls", () => {
+	// Only a model, an effort and an account can wait: an agent must not be
+	// able to leave itself a wider permission for its next rest (#3902).
 	it.each([
-		{ activity: "working" as const, code: "agent_runtime_source_busy" },
-		{ activity: "waiting" as const, code: "agent_runtime_source_retained" },
-	])(
-		"queues a $code permission edit until the same conversation completes a response",
-		async ({ activity, code }) => {
-			const current = useStore.getState().agents[0];
-			useStore.setState({
-				sessionAgentRuntimeState: {
-					"session-1": {
-						terminalEpoch: source.stopFence.terminalEpoch,
-						revision: "2",
-						observedThroughOutputSeq: "5",
-						lifecycle: "running",
-						activity,
-						attention: "none",
-						source: "provider_event",
-						turnCompletedCount: "0",
-					},
-				},
-			});
-			mocks.inspectNative.mockResolvedValue({
-				agentId: current.id,
-				panelId: "agent:agent-1",
-				sourceBinding: current.runtimeBinding,
-				conversationId: originalConversation,
-				sourceCredentialId: null,
-				targetCredentialId: null,
-			});
-			mocks.transition.mockRejectedValue(
-				new DureAgentRuntimeSourceActiveError(
-					new DureBackendRequestError(code, code, {
-						kind: "operation",
-						disposition: "terminal",
-					}),
-					2,
-				),
-			);
+		{
+			code: "agent_runtime_source_busy",
+			words: "agents.runtime.sourceActive",
+		},
+		{
+			code: "agent_runtime_source_retained",
+			words: "agents.runtime.sourceRetained",
+		},
+	] as const)(
+		"says that a working agent's permission edit is refused ($code), and keeps nothing waiting",
+		async ({ code, words }) => {
+			backendKeeps(true);
+			working();
+			mocks.transitionAtRest.mockRejectedValue(refusal(code));
 			render(<PaneControls />);
 			openSelect(
 				screen.getByRole("combobox", {
@@ -240,132 +235,108 @@ describe("runtime setting refusal through the mounted controls", () => {
 			);
 			fireEvent.click(screen.getByRole("option", { name: "Bypass approvals" }));
 			await waitFor(() =>
-				expect(
-					useStore.getState().agents[0].pendingCredentialSwitch,
-				).toMatchObject({
-					sourceSelectionRevision: 2,
-					sourceConversationId: originalConversation,
+				expect(screen.getByRole("alert").textContent).toBe(t(words)),
+			);
+			expect(mocks.transitionAtRest).toHaveBeenCalledExactlyOnceWith(
+				expect.objectContaining({
+					sourceStopPolicy: "preserve",
+					expectedSourceRevision: 2,
 					targetLaunchSelection: {
 						model: "gpt-6-astra",
 						effort: "high",
 						permissionMode: "skip_permissions",
 					},
+					atRest: {},
 				}),
 			);
-			expect(mocks.transition).toHaveBeenCalledOnce();
-			expect(useStore.getState().agents[0].sessionId).toBe("session-1");
-			expect(screen.queryByRole("alert")).toBeNull();
-			const unwatch = installDeferredCredentialSwitchWatch();
-			try {
-				expect(mocks.transition).toHaveBeenCalledOnce();
-				mocks.transition.mockImplementationOnce(async (request) => ({
-					...source,
-					selectionRevision: 3,
-					sessionId: "session-next",
-					launchSelection: request.targetLaunchSelection,
-				}));
-				act(() =>
-					useStore.setState((state) => ({
-						sessionAgentRuntimeState: {
-							"session-1": {
-								...state.sessionAgentRuntimeState["session-1"],
-								activity: "waiting",
-								revision: "3",
-								turnCompletedCount: "1",
-							},
-						},
-					})),
-				);
-				await waitFor(() =>
-					expect(useStore.getState().agents[0].sessionId).toBe("session-next"),
-				);
-				expect(mocks.transition).toHaveBeenLastCalledWith(
-					expect.objectContaining({
-						sourceStopPolicy: "preserve",
-						expectedSourceRevision: 2,
-						targetLaunchSelection: {
-							model: "gpt-6-astra",
-							effort: "high",
-							permissionMode: "skip_permissions",
-						},
-					}),
-				);
-				expect(useStore.getState().agents[0].conversationId).toBe(
-					originalConversation,
-				);
-				expect(
-					useStore.getState().agents[0].pendingCredentialSwitch,
-				).toBeUndefined();
-			} finally {
-				unwatch();
-			}
+			expect(mocks.transition).not.toHaveBeenCalled();
+			const agent = useStore.getState().agents[0];
+			expect(agent.atRest).toBeUndefined();
+			expect(agent.pendingCredentialSwitch).toBeUndefined();
+			expect(agent.sessionId).toBe("session-1");
+			expect(
+				screen.queryByRole("button", {
+					name: t("agents.runtime.settingsPending"),
+				}),
+			).toBeNull();
 		},
 	);
-	it.each([
-		["cancel", "working", "agent_runtime_source_busy"],
-		["apply", "working", "agent_runtime_source_busy"],
-		["cancel", "waiting", "agent_runtime_source_retained"],
-		["apply", "waiting", "agent_runtime_source_retained"],
-	] as const)(
-		"can %s a %s settings change from the pending menu of a pane it keeps busy (#2718)",
-		async (action, activity, code) => {
-			const openPendingMenu = await pendPermissionPick(activity, code);
-			mocks.transition.mockImplementationOnce(async (request) => ({
+
+	it("can cancel a waiting settings change from the pending menu of a pane it keeps busy (#2718)", async () => {
+		const openPendingMenu = await pendModelPick();
+		// The agent already runs on what is left, so its backend keeps nothing.
+		mocks.transitionAtRest.mockResolvedValueOnce({
+			kind: "applied",
+			result: source,
+		});
+		openPendingMenu();
+		fireEvent.click(
+			await screen.findByRole("menuitem", {
+				name: t("agents.runtime.cancelPendingSettings"),
+			}),
+		);
+		await waitFor(() =>
+			expect(useStore.getState().agents[0].atRest).toBeUndefined(),
+		);
+		expect(mocks.transitionAtRest).toHaveBeenCalledTimes(2);
+		const removal = mocks.transitionAtRest.mock.calls[1][0];
+		expect(removal).toMatchObject({
+			sourceStopPolicy: "preserve",
+			expectedSourceRevision: 2,
+			atRest: { replaces: KEPT.changeId },
+		});
+		expect(removal.targetLaunchSelection).toBeUndefined();
+		expect(mocks.transition).not.toHaveBeenCalled();
+		expect(useStore.getState().agents[0].sessionId).toBe("session-1");
+		expect(useStore.getState().agents[0].conversationId).toBe(
+			originalConversation,
+		);
+	});
+
+	it("can apply a waiting settings change from the pending menu of a pane it keeps busy (#2718)", async () => {
+		const openPendingMenu = await pendModelPick();
+		mocks.transition
+			.mockRejectedValueOnce(refusal("agent_runtime_source_busy"))
+			.mockImplementationOnce(async (request) => ({
 				...source,
 				selectionRevision: 3,
 				sessionId: "session-next",
 				launchSelection: request.targetLaunchSelection,
 			}));
-			openPendingMenu();
-			await screen.findByText(t("agents.runtime.discardSourceDescription"));
-			fireEvent.click(
-				await screen.findByRole("menuitem", {
-					name: t(
-						action === "cancel"
-							? "agents.runtime.cancelPendingSettings"
-							: "agents.runtime.applySettingsNow",
-					),
-				}),
-			);
-			await waitFor(() =>
-				expect(
-					useStore.getState().agents[0].pendingCredentialSwitch,
-				).toBeUndefined(),
-			);
-			expect(useStore.getState().agents[0].conversationId).toBe(
-				originalConversation,
-			);
-			if (action === "cancel") {
-				expect(mocks.transition).toHaveBeenCalledOnce();
-				expect(useStore.getState().agents[0].sessionId).toBe("session-1");
-			} else {
-				expect(mocks.transition).toHaveBeenCalledTimes(2);
-				expect(mocks.transition).toHaveBeenLastCalledWith(
-					expect.objectContaining({
-						sourceStopPolicy: "discard",
-						expectedSourceRevision: 2,
-						targetLaunchSelection: {
-							model: "gpt-6-astra",
-							effort: "high",
-							permissionMode: "skip_permissions",
-						},
-					}),
-				);
-				expect(useStore.getState().agents[0].sessionId).toBe("session-next");
-			}
-		},
-	);
-
-	it("applies a pending switch once: the turn it interrupts ends and Cancel comes while it applies, and neither restarts the agent again (#2718)", async () => {
-		const openPendingMenu = await pendPermissionPick(
-			"working",
-			"agent_runtime_source_busy",
+		openPendingMenu();
+		await screen.findByText(t("agents.runtime.discardSourceDescription"));
+		fireEvent.click(
+			await screen.findByRole("menuitem", {
+				name: t("agents.runtime.applySettingsNow"),
+			}),
 		);
-		// The turn it waits for would apply it as it ends.
-		const unwatch = installDeferredCredentialSwitchWatch();
-		try {
-			let finish!: () => void;
-			mocks.transition.mockImplementationOnce(
+		await waitFor(() =>
+			expect(useStore.getState().agents[0].sessionId).toBe("session-next"),
+		);
+		expect(useStore.getState().agents[0].atRest).toBeUndefined();
+		// An agent that came to rest takes it without a stop; a busy one is
+		// stopped at the revision its refusal named.
+		expect(
+			mocks.transition.mock.calls.map(([request]) => request.sourceStopPolicy),
+		).toEqual(["preserve", "discard"]);
+		expect(mocks.transition).toHaveBeenLastCalledWith(
+			expect.objectContaining({
+				expectedSourceRevision: 2,
+				targetLaunchSelection: sol,
+			}),
+		);
+		expect(mocks.transitionAtRest).toHaveBeenCalledOnce();
+		expect(useStore.getState().agents[0].conversationId).toBe(
+			originalConversation,
+		);
+	});
+
+	it("applies a waiting change once: Cancel that comes while it applies asks its backend for nothing (#2718)", async () => {
+		const openPendingMenu = await pendModelPick();
+		let finish!: () => void;
+		mocks.transition
+			.mockRejectedValueOnce(refusal("agent_runtime_source_busy"))
+			.mockImplementationOnce(
 				(request) =>
 					new Promise((resolve) => {
 						finish = () =>
@@ -377,58 +348,39 @@ describe("runtime setting refusal through the mounted controls", () => {
 							});
 					}),
 			);
-			openPendingMenu();
-			fireEvent.click(
-				await screen.findByRole("menuitem", {
-					name: t("agents.runtime.applySettingsNow"),
-				}),
-			);
-			await waitFor(() => expect(mocks.transition).toHaveBeenCalledTimes(2));
-			expect(mocks.transition).toHaveBeenLastCalledWith(
-				expect.objectContaining({
-					sourceStopPolicy: "discard",
-					expectedSourceRevision: 2,
-				}),
-			);
+		openPendingMenu();
+		fireEvent.click(
+			await screen.findByRole("menuitem", {
+				name: t("agents.runtime.applySettingsNow"),
+			}),
+		);
+		await waitFor(() => expect(mocks.transition).toHaveBeenCalledTimes(2));
+		expect(mocks.transition).toHaveBeenLastCalledWith(
+			expect.objectContaining({
+				sourceStopPolicy: "discard",
+				expectedSourceRevision: 2,
+			}),
+		);
 
-			// While it applies, the turn it interrupts ends, and the person
-			// cancels: neither starts another change or takes this one back.
-			act(() =>
-				useStore.setState((state) => ({
-					sessionAgentRuntimeState: {
-						"session-1": {
-							...state.sessionAgentRuntimeState["session-1"],
-							activity: "waiting",
-							revision: "3",
-							turnCompletedCount: "1",
-						},
-					},
-				})),
-			);
-			openPendingMenu();
-			fireEvent.click(
-				await screen.findByRole("menuitem", {
-					name: t("agents.runtime.cancelPendingSettings"),
-				}),
-			);
-			await act(async () => {});
-			expect(
-				useStore.getState().agents[0].pendingCredentialSwitch,
-			).toMatchObject({
-				targetLaunchSelection: { permissionMode: "skip_permissions" },
-			});
+		// While it applies the person cancels: that takes nothing back and
+		// asks for nothing.
+		openPendingMenu();
+		fireEvent.click(
+			await screen.findByRole("menuitem", {
+				name: t("agents.runtime.cancelPendingSettings"),
+			}),
+		);
+		await act(async () => {});
+		expect(mocks.transitionAtRest).toHaveBeenCalledOnce();
+		expect(useStore.getState().agents[0].atRest).toEqual(KEPT);
 
-			await act(async () => finish());
-			await waitFor(() =>
-				expect(useStore.getState().agents[0].sessionId).toBe("session-next"),
-			);
-			expect(
-				useStore.getState().agents[0].pendingCredentialSwitch,
-			).toBeUndefined();
-			expect(mocks.transition).toHaveBeenCalledTimes(2);
-		} finally {
-			unwatch();
-		}
+		await act(async () => finish());
+		await waitFor(() =>
+			expect(useStore.getState().agents[0].sessionId).toBe("session-next"),
+		);
+		expect(useStore.getState().agents[0].atRest).toBeUndefined();
+		expect(mocks.transition).toHaveBeenCalledTimes(2);
+		expect(mocks.transitionAtRest).toHaveBeenCalledOnce();
 	});
 
 	it.each(edits)(

@@ -1106,6 +1106,9 @@ describe("a change that may wait for the agent's rest (#3902)", () => {
 	beforeEach(() => {
 		backendKeeps(true);
 		mocks.inspect.mockResolvedValue(resting);
+		mocks.project.mockReturnValue({
+			selectionRevision: resting.selectionRevision,
+		});
 		mocks.prepare.mockResolvedValue(work);
 	});
 

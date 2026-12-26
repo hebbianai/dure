@@ -190,11 +190,9 @@ describe("AgentViewControl", () => {
 		mocks.atRest.mockRejectedValue(sourceBusy());
 		render(<Harness />);
 		await chooseChat();
-		await waitFor(() =>
-			expect(trigger().getAttribute("title")).toBe(
-				t("agents.runtime.busyRefusedDetail"),
-			),
-		);
+		expect(
+			await screen.findByText(t("agents.runtime.busyRefusedDetail")),
+		).toBeTruthy();
 		expect(mocks.atRest).toHaveBeenCalledOnce();
 		expect(pending()).toBeUndefined();
 		expect(screen.queryByRole("status")).toBeNull();
@@ -215,10 +213,10 @@ describe("AgentViewControl", () => {
 		expect((await screen.findByRole("status")).textContent).toBe(
 			t("agents.runtime.waitsForScheduledPrompts"),
 		);
-		expect(trigger().getAttribute("title")).toBe(
-			t("agents.runtime.chatWaitsForScheduledTitle"),
-		);
 		openMenu();
+		expect(
+			await screen.findByText(t("agents.runtime.chatWaitsForScheduledTitle")),
+		).toBeTruthy();
 		expect(
 			await screen.findByRole("menuitem", {
 				name: t("agents.runtime.interruptAndSwitchNow"),
@@ -238,14 +236,21 @@ describe("AgentViewControl", () => {
 		expect(screen.getByRole("status").textContent).toBe(
 			t("agents.runtime.scheduledSwitchFailedStatus"),
 		);
-		expect(trigger().getAttribute("title")).toBe(
-			t("agents.runtime.scheduledSwitchFailed", {
-				error: t("agents.runtime.restDeadlinePassed"),
-			}),
-		);
 		expect(trigger().getAttribute("data-view-state")).toBe("error");
 
-		await chooseChat();
+		openMenu();
+		expect(
+			await screen.findByText(
+				t("agents.runtime.scheduledSwitchFailed", {
+					error: t("agents.runtime.restDeadlinePassed"),
+				}),
+			),
+		).toBeTruthy();
+		fireEvent.click(
+			screen.getByRole("menuitemradio", {
+				name: t("agents.runtime.chatTarget"),
+			}),
+		);
 		await waitFor(() => expect(pending()).toEqual({}));
 		expect(asked()).toEqual([{ agentId: AGENT_ID, edit: { chat: true } }]);
 	});

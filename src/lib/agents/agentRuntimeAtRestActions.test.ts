@@ -75,6 +75,18 @@ describe("taking a part out of the change that waits for an agent's rest", () =>
 		});
 	});
 
+	it("asks nothing while this window applies the change: that request already ends it", async () => {
+		agentWith({ atRest: kept({ effort: { id: "low" } }) });
+		let removed: boolean | undefined;
+		mocks.atRest.mockImplementationOnce(async () => {
+			removed = await removeFromWaitingChange(target, "settings");
+			return { kind: "applied", result: {} };
+		});
+		await applyWaitingChangeNow(target);
+		expect(removed).toBe(false);
+		expect(mocks.atRest).toHaveBeenCalledOnce();
+	});
+
 	it("cancels the app's own switch by the request that names it", async () => {
 		agentWith({ pendingCredentialSwitch: own });
 		mocks.cancelOwn.mockReturnValue(true);
