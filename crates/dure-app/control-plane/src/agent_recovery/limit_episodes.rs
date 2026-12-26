@@ -1,5 +1,6 @@
 //! What usage readings decided about the error episodes a native terminal
-//! Agent's Host gave no reason for (#1925).
+//! Agent's Host gave no reason for (#1925), and about the dialogs Claude
+//! shows at its limit, which reach the Host as any dialog does (#2662).
 //!
 //! agy reports a turn its group's quota stopped as a plain error. Whether
 //! that was the limit, and when the group runs again, only the account's
@@ -30,9 +31,10 @@ pub(crate) enum LimitDecisionV1 {
     /// (`None`: there was none) said nothing, and only a newer one decides
     /// again.
     Undecided { read_at_ms: Option<i64> },
-    /// The agent's model has no family word, so it belongs to no group and
-    /// no reading makes the error a limit.
-    NoGroup,
+    /// No reading makes the episode a limit: agy's model has no family word,
+    /// so it belongs to no group, or Claude's dialog follows no limit
+    /// message of its own (#2662).
+    NeverALimit,
     /// The model's group ran out and recovery does not continue the agent:
     /// the reading captured at `read_at_ms` says it runs again at
     /// `resets_at_ms`, until a newer one says otherwise.
@@ -46,7 +48,7 @@ impl LimitDecisionV1 {
         match self {
             Self::Undecided { read_at_ms } => Some(read_at_ms),
             Self::Reached { read_at_ms, .. } => Some(Some(read_at_ms)),
-            Self::NoGroup => None,
+            Self::NeverALimit => None,
         }
     }
 }
@@ -259,7 +261,7 @@ mod tests {
             &a,
             "terminal-1",
             "attention-1",
-            LimitDecisionV1::NoGroup,
+            LimitDecisionV1::NeverALimit,
             None,
         );
         assert!(limits.unchanged(&a, Some(5_000), None));
@@ -316,7 +318,7 @@ mod tests {
             &agent("c"),
             "terminal-1",
             "attention-1",
-            LimitDecisionV1::NoGroup,
+            LimitDecisionV1::NeverALimit,
             None,
         );
         let listed = |now_ms| {

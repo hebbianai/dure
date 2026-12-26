@@ -229,6 +229,11 @@ impl HmuxSessionInspection {
             .filter(|reason| *reason != hmux_session_protocol::AgentInputReason::Unknown)
     }
 
+    /// See [`AgentRuntimeState::terminal_dialog`].
+    pub(crate) fn terminal_dialog(&self) -> Option<&str> {
+        self.agent_runtime_state.as_ref()?.terminal_dialog()
+    }
+
     /// Whether a running provider does nothing until a person answers it in
     /// its terminal. A missing sign-in is not such a wait: recovery can move
     /// the conversation to another account instead.
@@ -747,6 +752,18 @@ impl AgentRuntimeState {
             && self.attention == AgentRuntimeAttention::InputRequired
             && self.startup_gate.as_deref()
                 == Some(hmux_session_protocol::AgentStartupGate::Login.as_str())
+    }
+
+    /// The attention of a dialog the running provider shows in its terminal,
+    /// which the Host waits on though no hook asked: it knows dialogs only as
+    /// such, so only another fact says what one is about.
+    pub(crate) fn terminal_dialog(&self) -> Option<&str> {
+        (self.lifecycle == AgentRuntimeLifecycle::Running
+            && self.attention == AgentRuntimeAttention::InputRequired
+            && self.input_reason.as_deref()
+                == Some(hmux_session_protocol::AgentInputReason::TerminalDialog.as_str()))
+        .then_some(self.attention_id.as_deref())
+        .flatten()
     }
 
     /// The provider's turn settled on an error with no background work, and
