@@ -1042,13 +1042,12 @@ describe("a request of an agent that another agent started goes to its lead firs
 
   it("holds only while the agent that started it is told of its requests", () => {
     type Worker = Partial<ReturnType<typeof agentFixture>>;
-    const held = (patch: Worker, leadsNotTold: Record<string, true> = {}) => {
+    const held = (patch: Worker) => {
       const worker = agentFixture({
         id: "a",
         sessionId: "session-a",
         ...patch,
       });
-      useAgentAttention.setState({ leadsNotTold });
       const lead = agentFixture({ id: "lead", sessionId: "session-lead" });
       useStore.setState({
         agents: [lead, worker],
@@ -1071,7 +1070,6 @@ describe("a request of an agent that another agent started goes to its lead firs
         return useAgentAttention.getState().waitsForLead;
       } finally {
         stop();
-        useAgentAttention.setState({ leadsNotTold: {} });
       }
     };
     const runParent = { agentId: "lead" };
@@ -1080,8 +1078,9 @@ describe("a request of an agent that another agent started goes to its lead firs
     expect(held({ runParent: { sessionId: "s", workspaceId: "w", leadAgentId: "lead" } })).toEqual({ a: true });
     // Wherever a person put it, the agent that started it still hears of it.
     expect(held({ runParent, ...elsewhere })).toEqual({ a: true });
+    expect(held({ runParent, managerChoice: runParent })).toEqual({ a: true });
     // Its Run tells its lead nothing (`--notify none`).
-    expect(held({ runParent }, { a: true })).toEqual({});
+    expect(held({ runParent, leadNotTold: true })).toEqual({});
     // Nobody tells a coordinator of its dispatched worker's requests.
     expect(
       held({

@@ -16,6 +16,7 @@ import type { DirectConversation } from "@/lib/team/direct/directConversations";
 import { compactDuration } from "@/lib/ui/moment";
 import type { FailedStart } from "@/lib/work/failedStart";
 import { useFailedStarts } from "@/lib/work/failedStartStore";
+import { useWorkListViewStore } from "@/lib/work/workListViewStore";
 import { useStore } from "@/store";
 import { agentFixture, managedBindingFixture } from "@/test/agentFixtures";
 import type { Agent } from "@/types";
@@ -639,6 +640,10 @@ describe("a row whose agent asks its lead first (#4149)", () => {
 		const tone = (of: HTMLElement) => of.querySelector<HTMLElement>("[data-agent-tone]")?.dataset.agentTone;
 		expect(tone(button)).toBeUndefined();
 		expect(dotTone("works")).toBe("live");
+		// It stays listed among those at work.
+		act(() => useWorkListViewStore.setState({ filterBy: "working" }));
+		expect(screen.queryByText(t("work.conversations.waitsForLead"))).not.toBeNull();
+		act(() => useWorkListViewStore.setState({ filterBy: "all" }));
 
 		act(() => useAgentAttention.setState({ waitsForLead: {} }));
 		expect(screen.queryByText(t("work.conversations.waitsForLead"))).toBeNull();

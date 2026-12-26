@@ -38,7 +38,8 @@ pub(crate) struct AgentChangeTopic {
     topic: &'static str,
     invalid_request: &'static str,
     closed: &'static str,
-    sender: broadcast::Sender<AgentIdV1>,
+    /// The Agent whose fact changed, or `None` where it may be any.
+    sender: broadcast::Sender<Option<AgentIdV1>>,
 }
 
 impl AgentChangeTopic {
@@ -60,7 +61,12 @@ impl AgentChangeTopic {
     /// commit; the commit is the authority.
     pub(crate) fn announce(&self, agent_id: &AgentIdV1) {
         // No subscriber is not a failure: nobody holds a copy to correct.
-        let _ = self.sender.send(agent_id.clone());
+        let _ = self.sender.send(Some(agent_id.clone()));
+    }
+
+    /// Announces a committed change to the fact of Agents it doesn't know.
+    pub(crate) fn announce_any(&self) {
+        let _ = self.sender.send(None);
     }
 
     /// Whether any subscriber listens now.
@@ -93,7 +99,7 @@ pub(crate) enum AgentChangeEvent {
 
 /// One subscriber's queue of announcements.
 pub(crate) struct AgentChangeFeed {
-    announcements: broadcast::Receiver<AgentIdV1>,
+    announcements: broadcast::Receiver<Option<AgentIdV1>>,
     coalesce: Duration,
     closed: &'static str,
 }
@@ -104,9 +110,10 @@ impl AgentChangeFeed {
         let mut changed = BTreeSet::new();
         let mut lagged = false;
         match self.announcements.recv().await {
-            Ok(agent_id) => {
+            Ok(Some(agent_id)) => {
                 changed.insert(agent_id);
             }
+            Ok(None) => lagged = true,
             Err(broadcast::error::RecvError::Lagged(_)) => lagged = true,
             Err(broadcast::error::RecvError::Closed) => {
                 return Err(BackendDispatchError::from(self.closed));
@@ -133,9 +140,10 @@ impl AgentChangeFeed {
     ) -> AgentChangeEvent {
         loop {
             match self.announcements.try_recv() {
-                Ok(agent_id) => {
+                Ok(Some(agent_id)) => {
                     changed.insert(agent_id);
                 }
+                Ok(None) => lagged = true,
                 Err(broadcast::error::TryRecvError::Lagged(_)) => lagged = true,
                 Err(_) => break,
             }

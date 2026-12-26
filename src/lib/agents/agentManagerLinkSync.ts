@@ -14,7 +14,6 @@
 // place also while its server can't be reached, and nothing a server says
 // moves it.
 import { agentManagerBackendProfileId, noticeProfiles } from "@/lib/agents/agentBackendProfile";
-import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import type { AgentChangeListener } from "@/lib/agents/agentChangeWatch";
 import type { RuntimeChanges } from "@/lib/agents/agentRuntimeChangeWatch";
 import { installBackendProfileFeedWatch } from "@/lib/agents/backendProfileFeedWatch";
@@ -67,8 +66,6 @@ export interface AgentManagerLinkSyncDependencies {
 	): Promise<AgentManagerLinksReadV1>;
 	record(reported: ReadonlyMap<string, AgentManagerLinkV1>): void;
 	names: Pick<AgentNameSync, "ask">;
-	/** Records of these Agents whether their Run tells its parent nothing. */
-	leadsNotTold(reported: ReadonlyMap<string, boolean>): void;
 	/** Follows each backend's manager changes; returns the stop. */
 	watch(listener: AgentChangeListener): () => void;
 	now(): number;
@@ -86,7 +83,6 @@ const storeDependencies: Omit<AgentManagerLinkSyncDependencies, "names"> = {
 			if (state.agents !== previous.agents) listener();
 		}),
 	read: (source, agentIds) => readAgentManagerLinks(source, agentIds),
-	leadsNotTold: (reported) => useAgentAttention.getState().setLeadsNotTold(reported),
 	record: (reported) =>
 		useStore.setState((state) => {
 			const agents = withReportedAgentManagerLinks(state.agents, reported);
@@ -310,7 +306,6 @@ export function installAgentManagerLinkSync(
 			}
 			if (disposed) return;
 			if (read.names) takeNames(read.names, read.scheduleNames);
-			const told = new Map<string, boolean>();
 			for (const agentId of batch) {
 				const key = answerKey(source, agentId);
 				if (overtaken.has(key)) continue;
@@ -319,14 +314,11 @@ export function installAgentManagerLinkSync(
 					continue;
 				}
 				answered.set(key, read.links.get(agentId));
-				// Only the backend that runs the Agent keeps this of its Run.
-				if (!source.serverProfileId) told.set(agentId, read.leadsNotTold?.has(agentId) === true);
 				// The backend may come to know the Agent later, as it registers one
 				// this app started, and names it only then.
 				if (!missing.has(agentId) && read.names && !read.names.has(agentId)) fail(key);
 				else failed.delete(key);
 			}
-			deps.leadsNotTold(told);
 			record();
 		}
 	};

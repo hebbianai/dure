@@ -141,8 +141,9 @@ async fn own_choices(
 /// what each Agent this backend knows is called, null for one nobody named,
 /// and `scheduleNames` the schedule that began its Run, for those one did.
 /// `leadsNotTold` lists the Agents whose Run tells its parent nothing, if any
-/// does (#4149). Clients that predate them read past all three. A server's own
-/// backend says them of its Agents, so they are left out for those.
+/// does (#4149): of a server's Agents, those whose reports don't reach this
+/// computer. Clients that predate them read past all three. A server's own
+/// backend says the names of its Agents, so they are left out for those.
 pub(crate) async fn links(
     state: &ServiceState,
     body: &Value,
@@ -194,9 +195,9 @@ pub(crate) async fn links(
         if !schedules.is_empty() {
             result["scheduleNames"] = json!(schedules);
         }
-        if !leads_not_told.is_empty() {
-            result["leadsNotTold"] = json!(leads_not_told);
-        }
+    }
+    if !leads_not_told.is_empty() {
+        result["leadsNotTold"] = json!(leads_not_told);
     }
     Ok(result)
 }

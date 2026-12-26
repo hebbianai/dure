@@ -114,10 +114,8 @@ pub(crate) async fn run_parents(
                     leads_not_told.push(agent_id.clone());
                 }
                 Ok(_) => {}
-                Err(_) => {
-                    unread.push(agent_id);
-                    continue;
-                }
+                // Its other facts still stand for who asks for one of them.
+                Err(_) => unread.push(agent_id.clone()),
             }
         }
         if agent_name_supplied(&request) {

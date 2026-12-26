@@ -34,6 +34,7 @@ describe("readAgentManagerLinks", () => {
 					},
 				],
 				unread: ["worker-4"],
+				leadsNotTold: ["worker-1"],
 			}),
 		);
 		const read = await readAgentManagerLinks(
@@ -50,17 +51,18 @@ describe("readAgentManagerLinks", () => {
 		});
 		expect(read).toEqual({
 			links: new Map([
-				["worker-1", { runParent: lead, managerChoice: null }],
-				["worker-2", { managerChoice: { topLevel: true } }],
+				["worker-1", { runParent: lead, managerChoice: null, leadNotTold: true }],
+				["worker-2", { managerChoice: { topLevel: true }, leadNotTold: false }],
 				[
 					"worker-3",
 					{
 						runParent: { agentId: "lead" },
 						managerChoice: { agentId: "other" },
+						leadNotTold: false,
 					},
 				],
 				// None is an answer too, and no answer is none.
-				["worker-5", { managerChoice: null }],
+				["worker-5", { managerChoice: null, leadNotTold: false }],
 			]),
 			unread: new Set(["worker-4"]),
 		});
@@ -91,24 +93,14 @@ describe("readAgentManagerLinks", () => {
 		}
 	});
 
-	it("reads whose Run tells its parent nothing, and refuses a malformed list (#4149)", async () => {
-		const read = (leadsNotTold: unknown, names?: unknown) =>
-			readAgentManagerLinks(
-				{ profileId },
-				["worker-1", "worker-2"],
-				vi.fn().mockResolvedValue(
-					answer({ schemaVersion: 1, links: [], unread: [], names, leadsNotTold }),
-				),
-			);
-		for (const names of [undefined, { "worker-1": null }]) {
-			expect((await read(["worker-1"], names)).leadsNotTold).toEqual(new Set(["worker-1"]));
-			// A backend that has none, or predates it, leaves it out.
-			expect((await read(undefined, names)).leadsNotTold).toEqual(new Set());
-		}
-		for (const malformed of [{}, null, [1], ["stranger"]]) {
-			await expect(read(malformed)).rejects.toMatchObject({
-				code: "agent_manager_response_invalid",
-			});
+	it("refuses a malformed list of leads that are told nothing (#4149)", async () => {
+		for (const leadsNotTold of [{}, null, [1], ["stranger"]]) {
+			const invokeCommand = vi
+				.fn()
+				.mockResolvedValue(answer({ schemaVersion: 1, links: [], unread: [], leadsNotTold }));
+			await expect(
+				readAgentManagerLinks({ profileId }, ["worker-1"], invokeCommand),
+			).rejects.toMatchObject({ code: "agent_manager_response_invalid" });
 		}
 	});
 

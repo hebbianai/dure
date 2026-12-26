@@ -18,8 +18,7 @@ import {
 import type { AgentTurns } from "@/lib/agents/agentReadMarks";
 import { onlyPersonResolves } from "@/lib/agents/inputReason";
 import { leadAnswersUntil, waitsForPerson } from "@/lib/agents/needsPerson";
-import type { AgentRelationSource } from "@/lib/agents/relations/agentRelations";
-import { agentRelationsOfState } from "@/lib/agents/relations/agentRelationFacts";
+import { createAgentRunLeadResolver, isAgentRunParentAgent } from "@/lib/agents/agentRunParent";
 import {
   type AgentDisplayState,
   type AgentTierInputs,
@@ -524,28 +523,21 @@ function hostObservation(
     : undefined;
 }
 
-/** The relations that name the agent a Run was started by: the one its
- *  backend reports the Run to. */
-const TOLD_LEAD_SOURCES: ReadonlySet<AgentRelationSource> = new Set([
-  "run_parent_agent",
-  "run_parent_session",
-  "run_parent_recorded",
-]);
-
 function collectSources(): AgentAttentionSource[] {
   const st = useStore.getState();
-  const { signedOutSwitches, recoveryUnknown, recoveryWaits, restingSince, leadsNotTold } =
+  const { signedOutSwitches, recoveryUnknown, recoveryWaits, restingSince } =
     useAgentAttention.getState();
-  const relations = agentRelationsOfState(st);
+  const sessionLeadOf = createAgentRunLeadResolver(st.agents);
   const listed = new Set(st.agents.map((agent) => agent.id));
   // The lead is the agent that is told: the one that started this agent,
   // wherever a person put it since. A dispatched worker's requests are told
   // to nobody, nor are those of a Run whose lead asked not to hear of it.
   const leadOf = (agent: Agent): AgentAttentionSource["lead"] => {
-    if (agent.workflowDispatch || leadsNotTold[agent.id]) return undefined;
-    const agentId = relations
-      .managersOf(agent.id)
-      .find(({ source }) => TOLD_LEAD_SOURCES.has(source))?.manager;
+    const { runParent } = agent;
+    if (!runParent || agent.workflowDispatch || agent.leadNotTold) return undefined;
+    const agentId = isAgentRunParentAgent(runParent)
+      ? runParent.agentId
+      : sessionLeadOf(agent)?.id;
     return agentId !== undefined && listed.has(agentId)
       ? {
           agentId,
@@ -717,7 +709,6 @@ export function installAgentAttentionWatch(): () => void {
     if (
       state.armedCompletions !== previous.armedCompletions ||
       state.signedOutSwitches !== previous.signedOutSwitches ||
-      state.leadsNotTold !== previous.leadsNotTold ||
       state.recoveryUnknown !== previous.recoveryUnknown ||
       state.restingSince !== previous.restingSince ||
       state.recoveryWaits !== previous.recoveryWaits

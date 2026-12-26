@@ -41,7 +41,16 @@ export function useWorkListProjection(list: WorkListProjectionInput): {
 	const showPreviews = useWorkListViewStore((state) => state.showPreviews);
 	const bandFolded = useWorkListViewStore((state) => state.bandFolded);
 	const customSections = useWorkListViewStore((state) => state.customSections);
-	const displayStates = useAgentAttention(listedDisplayStates);
+	const listedStates = useAgentAttention(listedDisplayStates);
+	const waitsForLead = useAgentAttention((state) => state.waitsForLead);
+	// While its lead may still answer, a row stays among those at work.
+	const displayStates = useMemo<typeof listedStates>(
+		() => ({
+			...listedStates,
+			...Object.fromEntries(Object.keys(waitsForLead).map((agentId) => [agentId, "working"])),
+		}),
+		[listedStates, waitsForLead],
+	);
 	const projects = useStore((state) => state.projects);
 	const sshHosts = useStore((state) => state.sshHosts);
 

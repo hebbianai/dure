@@ -62,9 +62,6 @@ export interface AgentManagerLinksReadV1 {
 	readonly names?: ReadonlyMap<string, string | null>;
 	/** The schedule that began each Agent's Run, for those one did. */
 	readonly scheduleNames?: ReadonlyMap<string, string>;
-	/** The Agents whose Run tells its parent nothing (`dure run --notify
-	 * none`). Left out by a backend that predates it. */
-	readonly leadsNotTold?: ReadonlySet<string>;
 }
 
 /** Whom to ask about Agents: the backend that runs them, or this computer's
@@ -138,15 +135,16 @@ export async function readAgentManagerLinks(
 		return links;
 	};
 	try {
-		const { links, ...said } = await read("agent_manager.links", "links");
+		const { links, leadsNotTold, ...said } = await read("agent_manager.links", "links");
 		// It keeps the choices, so that an Agent has none is an answer too.
 		const facts = agentIds
 			.filter((agentId) => !said.unread.has(agentId))
-			.map((id) => [id, { managerChoice: null, ...links.get(id) }] as const);
+			.map((id) => [id, { managerChoice: null, leadNotTold: leadsNotTold.has(id), ...links.get(id) }] as const);
 		return { ...said, links: new Map(facts) };
 	} catch (error) {
 		if (source.serverProfileId || !agentManagerUnsupported(error)) throw error;
-		return read("agent_spawn.parents", "runParents");
+		const { links, unread } = await read("agent_spawn.parents", "runParents");
+		return { links, unread };
 	}
 }
 
@@ -156,7 +154,7 @@ function parseLinks(
 	value: unknown,
 	entries: string,
 	requested: ReadonlySet<string>,
-): AgentManagerLinksReadV1 | undefined {
+): (AgentManagerLinksReadV1 & { readonly leadsNotTold: ReadonlySet<string> }) | undefined {
 	const result = asRecord(value);
 	const answers = result?.[entries];
 	if (
