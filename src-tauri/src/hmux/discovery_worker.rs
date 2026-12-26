@@ -51,7 +51,7 @@ mod tests {
         let executable = contents.join("MacOS/dure");
         std::fs::write(&executable, "owned desktop path fixture").unwrap();
         crate::fixture_executable::write_fixture_executable(
-            &programs.join("hmux-runtime"),
+            programs.join("hmux-runtime"),
             "#!/bin/sh\nexit 0\n",
         );
         std::os::unix::fs::symlink(
