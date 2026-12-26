@@ -12,14 +12,18 @@ export interface ScmDetailRequest {
   /** gitExec용 저장소 좌표 — 창 쪽에서 합성 Project로 복원한다.
    *  (사이드바의 focus 프로젝트는 합성 id라 id 전달은 의미가 없다.) */
   project: RepositoryLocation & { name: string };
-  /** 발행 시각(ms) — 창이 늦게 뜰 때의 초기 소비 신선도 판정용 */
+  /** When it was clicked (ms): a request no window took is dropped after
+   *  `UNTAKEN_MS`. */
   at: number;
 }
 
 const KEY = "agent-ide-scm-detail";
-/** How long before a window's page began to load a click still counts as the
- *  one that opened that window. */
-const FRESH_MS = 10_000;
+/** How long a click that no window took still counts. The window that shows a
+ *  request takes it out of storage, so this bounds only one that was left
+ *  there: the window never came, or the app quit before it was ready. It is
+ *  minutes because a window on a busy machine can need most of a minute to be
+ *  ready, and a click must not be lost to that. */
+const UNTAKEN_MS = 5 * 60_000;
 
 function publishScmDetail(request: Omit<ScmDetailRequest, "at">) {
   try {
@@ -50,23 +54,26 @@ function parse(raw: string | null): ScmDetailRequest | null {
 }
 
 /** Once, when the window is ready: the request of the click that opened this
- *  window, or of one made while it was loading. A click is measured against the
- *  moment this window's page began to load, so the time the page then took
- *  does not count and a slow window still opens with what was clicked. */
-export function consumeFreshScmDetail(
-  pageStartedAt: number = performance.timeOrigin,
-): ScmDetailRequest | null {
+ *  window, or of one made while it was loading. It is taken out of storage,
+ *  so the window gets it however long it took to be ready, and a window opened
+ *  later by other means starts without it. */
+export function consumeFreshScmDetail(): ScmDetailRequest | null {
   const request = parse(localStorage.getItem(KEY));
-  if (!request || pageStartedAt - request.at > FRESH_MS) return null;
+  localStorage.removeItem(KEY);
+  if (!request || Date.now() - request.at > UNTAKEN_MS) return null;
   return request;
 }
 
-/** 살아 있는 창의 실시간 수신. 해제 함수를 돌려준다. */
+/** What a window that is open hears of a click. Gives the function that stops
+ *  it. The request is taken out of storage here too; a newer click that is
+ *  already there stays for its own notice. */
 export function onScmDetail(callback: (request: ScmDetailRequest) => void): () => void {
   const listener = (event: StorageEvent) => {
     if (event.key !== KEY) return;
     const request = parse(event.newValue);
-    if (request) callback(request);
+    if (!request) return;
+    if (localStorage.getItem(KEY) === event.newValue) localStorage.removeItem(KEY);
+    callback(request);
   };
   window.addEventListener("storage", listener);
   return () => window.removeEventListener("storage", listener);
