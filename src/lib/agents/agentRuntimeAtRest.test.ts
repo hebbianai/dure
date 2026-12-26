@@ -2,9 +2,12 @@ import { describe, expect, it } from "vitest";
 import type { AgentRuntimeAtRestV1 } from "@/lib/agents/agentRuntimeAtRestTypes";
 import type { DeferredCredentialSwitchIntentV1 } from "@/types";
 import {
+	AT_REST_CAPABILITY,
 	agentChangeWaits,
 	agentWaitingChange,
+	backendWaitsForRest,
 	launchSelectionWith,
+	pendingAccountSwitch,
 	sameAgentRuntimeAtRest,
 	waitingChangeAsks,
 	waitingChangeRequest,
@@ -63,6 +66,15 @@ describe("the change that waits for an agent's rest (#3902)", () => {
 		});
 	});
 
+	it("is not a switch this app saved for a backend before the update: that one is on its way there", () => {
+		const saved = {
+			requestId: "request-1",
+			targetCredentialId: "work",
+			sourceSelectionRevision: 7,
+		} as DeferredCredentialSwitchIntentV1;
+		expect(agentWaitingChange({ pendingCredentialSwitch: saved })).toBeUndefined();
+	});
+
 	it("is none for an agent that keeps nothing", () => {
 		expect(agentWaitingChange({})).toBeUndefined();
 		expect(agentWaitingChange(undefined)).toBeUndefined();
@@ -87,6 +99,80 @@ describe("the change that waits for an agent's rest (#3902)", () => {
 		expect(sameAgentRuntimeAtRest(one, { ...one, cause: "deadline_passed" })).toBe(false);
 		expect(sameAgentRuntimeAtRest(undefined, undefined)).toBe(true);
 		expect(sameAgentRuntimeAtRest(one, undefined)).toBe(false);
+	});
+});
+
+describe("the account switch that waits, as the account control and the phone draw it", () => {
+	it("is the account a waiting change names, the provider's own login included", () => {
+		expect(
+			pendingAccountSwitch({
+				atRest: kept({ account: { id: "work" }, model: { id: "sonnet" } }),
+			}),
+		).toEqual({ requestId: "change-1", targetCredentialId: "work" });
+		expect(
+			pendingAccountSwitch({ atRest: kept({ account: { id: null } }) })
+				?.targetCredentialId,
+		).toBeNull();
+	});
+
+	it("carries why the switch ended without applying", () => {
+		expect(
+			pendingAccountSwitch({
+				atRest: kept({ account: { id: "work" } }, "deadline_passed"),
+			}),
+		).toEqual({
+			requestId: "change-1",
+			targetCredentialId: "work",
+			lastError: "deadline_passed",
+		});
+	});
+
+	it("is none for a model, an effort or a move into Chat that keeps the account", () => {
+		expect(
+			pendingAccountSwitch({
+				atRest: kept({
+					model: { id: "sonnet" },
+					interactionProfile: "structured_protocol",
+				}),
+			}),
+		).toBeUndefined();
+		expect(pendingAccountSwitch({})).toBeUndefined();
+	});
+
+	it("is this app's own switch for an agent with no backend switch", () => {
+		const own = {
+			requestId: "request-1",
+			targetCredentialId: null,
+		} as DeferredCredentialSwitchIntentV1;
+		expect(pendingAccountSwitch({ pendingCredentialSwitch: own })).toEqual({
+			requestId: "request-1",
+			targetCredentialId: null,
+		});
+	});
+});
+
+describe("whether an agent's backend keeps a change for its rest", () => {
+	const profile = (missingCapabilities: string[], protocolSupported = true) =>
+		[{ id: "local", protocolSupported, missingCapabilities }] as never;
+
+	it("is what this computer pinned that backend to declare", async () => {
+		expect(await backendWaitsForRest("local", async () => profile([]))).toBe(true);
+		expect(
+			await backendWaitsForRest("local", async () => profile([AT_REST_CAPABILITY])),
+		).toBe(false);
+		expect(
+			await backendWaitsForRest("local", async () => profile([], false)),
+		).toBe(false);
+	});
+
+	it("is no for a backend that can't be told", async () => {
+		expect(await backendWaitsForRest(undefined, async () => profile([]))).toBe(false);
+		expect(await backendWaitsForRest("ssh-dev", async () => profile([]))).toBe(false);
+		expect(
+			await backendWaitsForRest("local", async () => {
+				throw new Error("backend_transport_unavailable");
+			}),
+		).toBe(false);
 	});
 });
 

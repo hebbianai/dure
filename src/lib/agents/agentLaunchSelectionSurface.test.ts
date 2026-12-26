@@ -413,7 +413,7 @@ describe("launch selection commands", () => {
 				selection: { model: null, effort: null, permissionMode: "default" },
 			},
 			applyPendingNow: vi.fn(async () => {}),
-			cancelPending: vi.fn(() => true),
+			cancelPending: vi.fn(async () => true),
 		});
 		const busy = agentLaunchSelectionCommandRunner(
 			agentRuntimeSettingActions({

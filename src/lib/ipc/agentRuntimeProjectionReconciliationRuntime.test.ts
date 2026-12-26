@@ -186,6 +186,7 @@ function harness() {
 	let censusListener: ((value: HmuxControlPlaneCensus) => void) | undefined;
 	const inspect = vi.fn();
 	const projectRuntime = vi.fn();
+	const projectAtRest = vi.fn();
 	const warn = vi.fn();
 	const convergeUnmanaged = vi.fn().mockResolvedValue(true);
 	const runtime = installAgentRuntimeProjectionReconciliationRuntime({
@@ -199,12 +200,14 @@ function harness() {
 		inspect,
 		convergeUnmanaged,
 		project: projectRuntime,
+		projectAtRest,
 		warn,
 	});
 	return {
 		inspect,
 		convergeUnmanaged,
 		projectRuntime,
+		projectAtRest,
 		publish: (value: HmuxControlPlaneCensus) => censusListener?.(value),
 		runtime,
 		warn,
@@ -834,6 +837,54 @@ it("settles a backend announcement with one read", async () => {
 	await vi.runAllTimersAsync();
 	expect(inspect).toHaveBeenCalledOnce();
 	expect(projectRuntime).not.toHaveBeenCalled();
+	runtime.stop();
+});
+
+it("shows on the agent's record the change its backend keeps for its rest, and takes it off once the agent is closed (#3902)", async () => {
+	vi.useFakeTimers();
+	const agent = nativeAgent();
+	setAgents([agent]);
+	const { inspect, projectAtRest, projectRuntime, runtime } = harness();
+	const kept = {
+		changeId: "change-1",
+		askedRevision: 1,
+		choice: { model: { id: "opus" } },
+		askedAtMs: 1,
+		deadlineMs: 2,
+	};
+	const stable = stableNative(agent);
+	inspect.mockResolvedValue({ ...stable, atRest: kept });
+	runtime.request({
+		agentId: agent.id,
+		evidence: "backend_runtime_changed:1",
+		origin: "backend",
+	});
+	await vi.runAllTimersAsync();
+	expect(projectAtRest).toHaveBeenCalledExactlyOnceWith(
+		agent.id,
+		kept,
+		"local",
+	);
+	// The read changed nothing else this window shows.
+	expect(projectRuntime).not.toHaveBeenCalled();
+
+	// A stop and a removal delete the change that waited.
+	inspect.mockResolvedValue({
+		state: "closed",
+		agentId: agent.id,
+		operationId: "stop-1",
+		stage: "source_stopped",
+		backend: stable.backend,
+		backendProfileId: stable.backendProfileId,
+		routeAuthority: stable.routeAuthority,
+	});
+	runtime.request({
+		agentId: agent.id,
+		evidence: "backend_runtime_changed:2",
+		origin: "backend",
+	});
+	await vi.runAllTimersAsync();
+	expect(projectAtRest).toHaveBeenLastCalledWith(agent.id, undefined, "local");
 	runtime.stop();
 });
 

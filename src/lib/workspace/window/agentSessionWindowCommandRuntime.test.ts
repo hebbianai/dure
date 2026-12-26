@@ -1,12 +1,18 @@
 import { describe, expect, it, vi } from "vitest";
 import { t } from "@/lib/i18n";
 
-const handover = vi.hoisted(() => ({
-	setNativeAgentView: vi.fn(),
-	requestChatHandover: vi.fn(async () => ({ kind: "scheduled" as const })),
-	applyChatHandoverNow: vi.fn(async () => {}),
-	cancelChatHandover: vi.fn(() => true),
-}));
+const handover = vi.hoisted(() => {
+	const port = {
+		applyChatNow: vi.fn(async () => {}),
+		cancelChat: vi.fn(async () => {}),
+	};
+	return {
+		port,
+		setNativeAgentView: vi.fn(),
+		requestChatHandover: vi.fn(async () => ({ kind: "scheduled" as const })),
+		localNativeAgentViewPort: vi.fn(() => port),
+	};
+});
 vi.mock("@/lib/agents/chatHandoverRuntime", () => handover);
 const projectMove = vi.hoisted(() => {
 	const prepared = () => ({
@@ -172,11 +178,13 @@ describe("Agent session window command runtime", () => {
 			"agent-source",
 			"conversation",
 		);
-		// The shared Chat transition: no pane-specific switch is passed, so the
-		// source runs exactly what its own View control and idle watcher run.
-		expect(handover.requestChatHandover).toHaveBeenCalledWith("agent-source");
-		expect(handover.applyChatHandoverNow).toHaveBeenCalledWith("agent-source");
-		expect(handover.cancelChatHandover).toHaveBeenCalledWith("agent-source");
+		// The source runs exactly what its own View control runs: the one
+		// request to the agent's backend, which keeps the move that waits.
+		const target = { agentId: "agent-source" };
+		expect(handover.requestChatHandover).toHaveBeenCalledWith(target);
+		expect(handover.localNativeAgentViewPort).toHaveBeenCalledWith(target);
+		expect(handover.port.applyChatNow).toHaveBeenCalledOnce();
+		expect(handover.port.cancelChat).toHaveBeenCalledOnce();
 	});
 
 	it("refuses a View move when the source pane now holds another Agent", async () => {

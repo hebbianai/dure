@@ -5,7 +5,7 @@ const mocks = vi.hoisted(() => ({
 	accountsToShare: vi.fn(),
 	switchRuntime: vi.fn(),
 	switchManaged: vi.fn(),
-	scheduleBusy: vi.fn(),
+	atRest: vi.fn(),
 }));
 
 vi.mock("@/lib/agents/providers", () => ({
@@ -19,10 +19,10 @@ vi.mock("@/lib/agents/accountConversationSharing", async (original) => ({
 }));
 vi.mock("@/lib/agents/agentRuntimeTransitionAction", () => ({
 	switchAgentRuntimeCredential: mocks.switchRuntime,
+	transitionAgentRuntimeAtRest: mocks.atRest,
 }));
 vi.mock("@/lib/sessions/credentials/deferredCredentialSwitchRuntime", () => ({
 	requestManagedCredentialSwitch: mocks.switchManaged,
-	scheduleBusyAgentCredentialSwitch: mocks.scheduleBusy,
 }));
 
 import {
@@ -46,6 +46,25 @@ const agent = agentFixture({
 	provider: "codex",
 	runtimeBinding: managedBindingFixture(),
 });
+/** The one request a pick sends: the account, over whatever waits. */
+const picked = (targetCredentialId: string | null = "account-2") => ({
+	agentId: agent.id,
+	edit: { account: { id: targetCredentialId } },
+});
+const applied = {
+	kind: "applied",
+	result: { providerConversationRef: "conversation-next" },
+};
+const waits = {
+	kind: "waits",
+	atRest: {
+		changeId: "change-1",
+		askedRevision: 7,
+		choice: { account: { id: "account-2" } },
+		askedAtMs: 1,
+		deadlineMs: 2,
+	},
+};
 
 beforeEach(() => {
 	mocks.backendRuntime = true;
@@ -57,10 +76,7 @@ beforeEach(() => {
 		kind: "scheduled",
 		conversationId: "conversation-current",
 	});
-	mocks.scheduleBusy.mockReset().mockResolvedValue({
-		kind: "scheduled",
-		conversationId: "conversation-current",
-	});
+	mocks.atRest.mockReset().mockResolvedValue(applied);
 	useStore.setState({ agents: [agent] });
 });
 
@@ -68,10 +84,10 @@ describe("requestAgentCredentialTransition", () => {
 	it.each([false, true])(
 		"publishes progress before preparation and clears it on failure=%s",
 		async (fails) => {
-			mocks.switchRuntime.mockImplementationOnce(async () => {
+			mocks.atRest.mockImplementationOnce(async () => {
 				expect(getManagedCredentialSwitchTransition(agent.id)).toBe(true);
 				if (fails) throw new Error("preparation failed");
-				return { providerConversationRef: "conversation-next" };
+				return applied;
 			});
 			const request = requestAgentCredentialTransition({
 				agentId: agent.id,
@@ -84,7 +100,7 @@ describe("requestAgentCredentialTransition", () => {
 		},
 	);
 
-	it("uses the revisioned runtime action for a structured provider", async () => {
+	it("asks the agent's backend, which applies the switch at once when the agent rests", async () => {
 		await expect(
 			requestAgentCredentialTransition({
 				agentId: agent.id,
@@ -96,7 +112,8 @@ describe("requestAgentCredentialTransition", () => {
 			conversationId: "conversation-next",
 			runtime: { providerConversationRef: "conversation-next" },
 		});
-		expect(mocks.switchRuntime).toHaveBeenCalledWith(agent.id, "account-2", {});
+		expect(mocks.atRest).toHaveBeenCalledExactlyOnceWith(picked());
+		expect(mocks.switchRuntime).not.toHaveBeenCalled();
 		expect(mocks.switchManaged).not.toHaveBeenCalled();
 	});
 
@@ -116,7 +133,7 @@ describe("requestAgentCredentialTransition", () => {
 			conversationId: "conversation-next",
 			runtime: { providerConversationRef: "conversation-next" },
 		});
-		expect(mocks.switchRuntime).toHaveBeenCalledWith(agent.id, "account-2", {});
+		expect(mocks.atRest).toHaveBeenCalledExactlyOnceWith(picked());
 	});
 
 	it.each(["claude", "codex"] as const)(
@@ -147,7 +164,7 @@ describe("requestAgentCredentialTransition", () => {
 				"account-2",
 				`agent:${agent.id}`,
 			);
-			expect(mocks.switchRuntime).not.toHaveBeenCalled();
+			expect(mocks.atRest).not.toHaveBeenCalled();
 		},
 	);
 
@@ -184,26 +201,13 @@ describe("requestAgentCredentialTransition", () => {
 				targetCredentialId: "account-2",
 				sourcePanelId: `agent:${agent.id}`,
 			});
-			expect(mocks.switchRuntime).toHaveBeenCalledWith(
-				agent.id,
-				"account-2",
-				{},
-			);
+			expect(mocks.atRest).toHaveBeenCalledExactlyOnceWith(picked());
 			expect(mocks.switchManaged).not.toHaveBeenCalled();
 		},
 	);
 
-	it("queues an active source without authorizing interruption", async () => {
-		const refusal = new DureAgentRuntimeSourceActiveError(
-			new DureBackendRequestError("agent_runtime_source_busy", "busy", {
-				schemaVersion: 1,
-				kind: "invalid",
-				code: "agent_runtime_source_busy",
-				message: "busy",
-			} as never),
-			7,
-		);
-		mocks.switchRuntime.mockRejectedValueOnce(refusal);
+	it("waits at a working agent's backend, and interrupts nothing", async () => {
+		mocks.atRest.mockResolvedValueOnce(waits);
 
 		await expect(
 			requestAgentCredentialTransition({
@@ -211,24 +215,31 @@ describe("requestAgentCredentialTransition", () => {
 				targetCredentialId: "account-2",
 				sourcePanelId: `agent:${agent.id}`,
 			}),
-		).resolves.toEqual({
-			kind: "scheduled",
-			conversationId: "conversation-current",
-		});
+		).resolves.toEqual({ kind: "scheduled", conversationId: null });
+		expect(mocks.atRest).toHaveBeenCalledExactlyOnceWith(picked());
+		expect(mocks.switchRuntime).not.toHaveBeenCalled();
+		expect(mocks.switchManaged).not.toHaveBeenCalled();
+	});
+
+	it.each([
+		[{ stopAtRevision: 7 }, { sourceStopPolicy: "discard", expectedSourceRevision: 7 }],
+		[{ targetProviderId: "claude" as const }, { targetProviderId: "claude" }],
+		[{ keepCurrentLogin: true as const }, { keepCurrentLogin: true }],
+	])("sends %o at once: it is the request it was, and never waits", async (choice, sent) => {
+		await expect(
+			requestAgentCredentialTransition({
+				agentId: agent.id,
+				targetCredentialId: "account-2",
+				sourcePanelId: `agent:${agent.id}`,
+				...choice,
+			}),
+		).resolves.toMatchObject({ kind: "completed" });
 		expect(mocks.switchRuntime).toHaveBeenCalledExactlyOnceWith(
 			agent.id,
 			"account-2",
-			{},
+			expect.objectContaining(sent),
 		);
-		expect(mocks.scheduleBusy).toHaveBeenCalledWith(
-			agent.id,
-			"account-2",
-			`agent:${agent.id}`,
-			7,
-			undefined,
-			undefined,
-		);
-		expect(mocks.switchManaged).not.toHaveBeenCalled();
+		expect(mocks.atRest).not.toHaveBeenCalled();
 	});
 
 	it("keeps a started Antigravity conversation on its account where no backend runs", async () => {
@@ -255,7 +266,7 @@ describe("requestAgentCredentialTransition", () => {
 			t("agents.account.conversationStaysOnAccount", { label: "Antigravity" }),
 		);
 		expect(mocks.switchManaged).not.toHaveBeenCalled();
-		expect(mocks.switchRuntime).not.toHaveBeenCalled();
+		expect(mocks.atRest).not.toHaveBeenCalled();
 	});
 
 	it("keeps the reviewed managed replacement adapter for other providers", async () => {
@@ -276,10 +287,10 @@ describe("requestAgentCredentialTransition", () => {
 			null,
 			`agent:${agent.id}`,
 		);
-		expect(mocks.switchRuntime).not.toHaveBeenCalled();
+		expect(mocks.atRest).not.toHaveBeenCalled();
 	});
 
-	it("delegates a stale pending projection to backend runtime authority", async () => {
+	it("asks the backend whatever this app's own record still shows waiting", async () => {
 		useStore.setState({
 			agents: [
 				{
@@ -302,7 +313,7 @@ describe("requestAgentCredentialTransition", () => {
 			conversationId: "conversation-next",
 			runtime: { providerConversationRef: "conversation-next" },
 		});
-		expect(mocks.switchRuntime).toHaveBeenCalledWith(agent.id, "account-2", {});
+		expect(mocks.atRest).toHaveBeenCalledExactlyOnceWith(picked());
 		expect(mocks.switchManaged).not.toHaveBeenCalled();
 	});
 });
@@ -321,45 +332,28 @@ describe("accounts that would start to share (#2046)", () => {
 		]);
 	});
 
-	it("asks for the agreement before anything is stopped or queued", async () => {
+	it("asks for the agreement before anything is stopped or kept to wait", async () => {
 		await expect(request()).rejects.toThrow(
 			"account_switch_shares_conversations",
 		);
 		expect(mocks.switchRuntime).not.toHaveBeenCalled();
-		expect(mocks.scheduleBusy).not.toHaveBeenCalled();
+		expect(mocks.atRest).not.toHaveBeenCalled();
 	});
 
-	it("carries the agreement to the backend and into a switch that waits", async () => {
+	it("carries the agreement to the backend, which holds it for a switch that waits", async () => {
 		await request(true);
-		expect(mocks.switchRuntime).toHaveBeenCalledWith(agent.id, "account-2", {
-			shareConversations: true,
-		});
-
-		mocks.switchRuntime.mockRejectedValueOnce(
-			new DureAgentRuntimeSourceActiveError(
-				new DureBackendRequestError(
-					"agent_runtime_source_busy",
-					"busy",
-					{} as never,
-				),
-				7,
-			),
-		);
+		mocks.atRest.mockResolvedValueOnce(waits);
 		await expect(request(true)).resolves.toMatchObject({ kind: "scheduled" });
-		expect(mocks.scheduleBusy).toHaveBeenCalledWith(
-			agent.id,
-			"account-2",
-			`agent:${agent.id}`,
-			7,
-			undefined,
-			true,
-		);
+		expect(mocks.atRest.mock.calls.map(([sent]) => sent)).toEqual([
+			{ ...picked(), shareConversations: true },
+			{ ...picked(), shareConversations: true },
+		]);
 	});
 });
 
-describe("busy source without queue authority", () => {
+describe("a working agent whose backend keeps no change for its rest", () => {
 	it.each([undefined, 7])(
-		"never falls back to discard for source revision %s",
+		"is refused as busy and never stopped for source revision %s",
 		async (revision) => {
 			const refusal = new DureAgentRuntimeSourceActiveError(
 				new DureBackendRequestError(
@@ -369,8 +363,7 @@ describe("busy source without queue authority", () => {
 				),
 				revision,
 			);
-			mocks.switchRuntime.mockRejectedValueOnce(refusal);
-			mocks.scheduleBusy.mockResolvedValueOnce(null);
+			mocks.atRest.mockRejectedValueOnce(refusal);
 			await expect(
 				requestAgentCredentialTransition({
 					agentId: agent.id,
@@ -378,12 +371,13 @@ describe("busy source without queue authority", () => {
 					sourcePanelId: `agent:${agent.id}`,
 				}),
 			).rejects.toBe(refusal);
-			expect(mocks.switchRuntime).toHaveBeenCalledTimes(1);
+			expect(mocks.atRest).toHaveBeenCalledTimes(1);
+			expect(mocks.switchRuntime).not.toHaveBeenCalled();
 			expect(mocks.switchManaged).not.toHaveBeenCalled();
 		},
 	);
 
-	it("waits out a session the stop kept busy, and says why one Dure is still bringing back is unchanged (#2662)", async () => {
+	it("says why a session Dure is still bringing back is unchanged (#2662)", async () => {
 		const kept = (reasonCode: string) =>
 			new DureAgentRuntimeSourceActiveError(
 				new DureBackendRequestError(
@@ -401,11 +395,7 @@ describe("busy source without queue authority", () => {
 				sourcePanelId: `agent:${agent.id}`,
 			});
 
-		mocks.switchRuntime.mockRejectedValueOnce(kept("agent_working"));
-		await expect(request()).resolves.toMatchObject({ kind: "scheduled" });
-		expect(mocks.scheduleBusy).toHaveBeenCalledTimes(1);
-
-		mocks.switchRuntime.mockRejectedValueOnce(
+		mocks.atRest.mockRejectedValueOnce(
 			kept("managed_provider_recovery_pending"),
 		);
 		const recovering = await request().catch((error: unknown) => error);
@@ -415,12 +405,11 @@ describe("busy source without queue authority", () => {
 			t("agents.accountSwitch.recovering", { account: "account-2" }),
 		);
 		expect(String(recovering)).toMatch(/account_switch_session_recovering: /);
-		expect(mocks.scheduleBusy).toHaveBeenCalledTimes(1);
 		expect(mocks.switchManaged).not.toHaveBeenCalled();
 	});
 
 	it("says which of the agent's own logins kept it, and waits for nothing (#2662)", async () => {
-		mocks.switchRuntime.mockRejectedValueOnce(
+		mocks.atRest.mockRejectedValueOnce(
 			new DureAgentRuntimeSourceActiveError(
 				new DureBackendRequestError(
 					"agent_runtime_source_retained",
@@ -445,7 +434,6 @@ describe("busy source without queue authority", () => {
 		);
 		expect(missingLoginFailure(failure)).toBeUndefined();
 		expect(targetSignedOutFailure(failure, "account-2")).toBeUndefined();
-		expect(mocks.scheduleBusy).not.toHaveBeenCalled();
 	});
 
 	it.each([
@@ -462,7 +450,7 @@ describe("busy source without queue authority", () => {
 	] as const)(
 		"names the account it switches to when the backend says Codex's check of that login (%s) kept it, and waits for nothing (#2662)",
 		async (reasonCode, key, code) => {
-			mocks.switchRuntime.mockRejectedValueOnce(
+			mocks.atRest.mockRejectedValueOnce(
 				new DureAgentRuntimeSourceActiveError(
 					new DureBackendRequestError(
 						"agent_runtime_source_retained",
@@ -494,12 +482,11 @@ describe("busy source without queue authority", () => {
 						)}`
 					: undefined,
 			);
-			expect(mocks.scheduleBusy).not.toHaveBeenCalled();
 		},
 	);
 
 	it("words a login whose folder is missing for the shared surfaces, and for the switcher beside the accounts (#2662)", async () => {
-		mocks.switchRuntime.mockRejectedValueOnce(
+		mocks.atRest.mockRejectedValueOnce(
 			new DureAgentRuntimeSourceActiveError(
 				new DureBackendRequestError(
 					"agent_runtime_source_retained",
@@ -530,11 +517,10 @@ describe("busy source without queue authority", () => {
 		);
 		expect(shown).not.toContain(t("agents.runtime.keptLogin.unavailable"));
 		expect(missingLoginFailure(shown)).toBe(shown);
-		expect(mocks.scheduleBusy).not.toHaveBeenCalled();
 	});
 
 	it("says that another session has the conversation open when that kept the session, and waits for nothing (#2880)", async () => {
-		mocks.switchRuntime.mockRejectedValueOnce(
+		mocks.atRest.mockRejectedValueOnce(
 			new DureAgentRuntimeSourceActiveError(
 				new DureBackendRequestError(
 					"agent_runtime_source_retained",
@@ -557,11 +543,10 @@ describe("busy source without queue authority", () => {
 		expect(
 			accountSwitchFailureSentence(String((failure as Error).message)),
 		).toBe(accountSwitchFailureSentence(failure));
-		expect(mocks.scheduleBusy).not.toHaveBeenCalled();
 	});
 
 	it("says what helps when the agent has reported nothing since it started", async () => {
-		mocks.switchRuntime.mockRejectedValueOnce(
+		mocks.atRest.mockRejectedValueOnce(
 			new DureAgentRuntimeSourceActiveError(
 				new DureBackendRequestError(
 					"agent_runtime_source_busy",
@@ -572,7 +557,6 @@ describe("busy source without queue authority", () => {
 				7,
 			),
 		);
-		mocks.scheduleBusy.mockResolvedValueOnce(null);
 		const failure = await requestAgentCredentialTransition({
 			agentId: agent.id,
 			targetCredentialId: "account-2",
@@ -606,7 +590,7 @@ describe("a switch whose new account's login the backend refused (#2662)", () =>
 	])(
 		"says %s changed nothing, once the runtime read as it was",
 		async (code) => {
-			mocks.switchRuntime.mockRejectedValueOnce(
+			mocks.atRest.mockRejectedValueOnce(
 				new DureAgentRuntimeChangeRefusal(refusal(code)),
 			);
 			const failure = await toAccount2();
@@ -640,7 +624,7 @@ describe("a switch whose new account's login the backend refused (#2662)", () =>
 			),
 		],
 	])("keeps a refusal %s as it is", async (_, answer) => {
-		mocks.switchRuntime.mockRejectedValueOnce(answer);
+		mocks.atRest.mockRejectedValueOnce(answer);
 		await expect(toAccount2()).resolves.toBe(answer);
 	});
 });

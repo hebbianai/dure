@@ -20,6 +20,12 @@ describe("credentialSwitchFailureDescription", () => {
 		).toBe(t("agents.runtime.sourceRetained"));
 	});
 
+	it("says in words that a change waited for the agent's rest past its day (#3902)", () => {
+		expect(credentialSwitchFailureDescription("deadline_passed")).toBe(
+			t("agents.runtime.restDeadlinePassed"),
+		);
+	});
+
 	it.each([
 		undefined,
 		"",

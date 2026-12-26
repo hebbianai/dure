@@ -9,18 +9,34 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AgentViewControl } from "@/components/agents/AgentViewControl";
+import type { AgentRuntimeAtRestV1 } from "@/lib/agents/agentRuntimeAtRestTypes";
+import type { AgentRuntimeAtRestRequest } from "@/lib/agents/agentRuntimeTransitionAction";
 import {
-	type ChatHandoverSwitch,
 	localNativeAgentViewPort,
 	setNativeAgentView,
+	useWaitingChatMove,
+	waitingChatMove,
 } from "@/lib/agents/chatHandoverRuntime";
 import { t } from "@/lib/i18n";
 import { DureAgentRuntimeSourceActiveError } from "@/lib/ipc/dureAgentRuntime";
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 import { useStore } from "@/store";
 import { managedAgentFixture } from "@/test/agentFixtures";
+import type { Agent } from "@/types";
+
+const mocks = vi.hoisted(() => ({ atRest: vi.fn() }));
+vi.mock("@/lib/agents/agentRuntimeTransitionAction", () => ({
+	transitionAgentRuntimeAtRest: (...args: unknown[]) => mocks.atRest(...args),
+}));
 
 const AGENT_ID = "agent-claude";
+const MOVE: AgentRuntimeAtRestV1 = {
+	changeId: "change-1",
+	askedRevision: 7,
+	choice: { interactionProfile: "structured_protocol" },
+	askedAtMs: 1_000,
+	deadlineMs: 2_000,
+};
 
 function sourceBusy(revision = 7) {
 	const code = "agent_runtime_source_busy";
@@ -35,26 +51,58 @@ function sourceBusy(revision = 7) {
 	);
 }
 
+/** The agent's backend, as the one request reaches it: a working agent's
+ * move waits in its row and shows on the agent's record; a part taken out,
+ * an agent at rest and **Apply now** leave nothing waiting. */
+function backend(working: boolean) {
+	mocks.atRest.mockImplementation(
+		async ({ edit, now }: AgentRuntimeAtRestRequest) => {
+			const waits = working && edit.chat === true && !now;
+			useStore.setState((state) => ({
+				agents: state.agents.map((agent) =>
+					agent.id === AGENT_ID
+						? { ...agent, atRest: waits ? MOVE : undefined }
+						: agent,
+				),
+			}));
+			return waits
+				? { kind: "waits", atRest: MOVE }
+				: { kind: "applied", result: {} };
+		},
+	);
+}
+
+type ViewChange = (view: "terminal" | "conversation") => void;
+
 function Harness({
-	onSwitch,
 	onViewChange = (view) => setNativeAgentView(AGENT_ID, view),
 }: {
-	onSwitch: ChatHandoverSwitch;
-	onViewChange?(view: "terminal" | "conversation"): void;
+	onViewChange?: ViewChange;
 }) {
 	const agent = useStore((state) =>
 		state.agents.find((candidate) => candidate.id === AGENT_ID),
 	);
+	return agent ? <Control agent={agent} onViewChange={onViewChange} /> : null;
+}
+
+/** The control as the pane's toolbar and the Work side wire it. */
+function Control({
+	agent,
+	onViewChange,
+}: {
+	agent: Agent;
+	onViewChange: ViewChange;
+}) {
 	return (
 		<AgentViewControl
 			agentId={AGENT_ID}
-			view={agent?.nativeView ?? "terminal"}
-			pending={agent?.pendingChatHandover}
+			view={agent.nativeView ?? "terminal"}
+			pending={useWaitingChatMove(agent)}
 			conversationOffered
 			conversationAvailable
 			chatAvailable
 			port={{
-				...localNativeAgentViewPort(AGENT_ID, onSwitch),
+				...localNativeAgentViewPort({ agentId: AGENT_ID }),
 				setView: async (view) => onViewChange(view),
 			}}
 		/>
@@ -70,11 +118,23 @@ function openMenu() {
 		pointerType: "mouse",
 	});
 }
+async function chooseChat() {
+	openMenu();
+	fireEvent.click(
+		await screen.findByRole("menuitemradio", {
+			name: t("agents.runtime.chatTarget"),
+		}),
+	);
+}
 const pending = () =>
-	useStore.getState().agents.find((agent) => agent.id === AGENT_ID)
-		?.pendingChatHandover;
+	waitingChatMove(
+		useStore.getState().agents.find((agent) => agent.id === AGENT_ID),
+	);
+const asked = () =>
+	mocks.atRest.mock.calls.map(([request]) => request as AgentRuntimeAtRestRequest);
 
 beforeEach(() => {
+	mocks.atRest.mockReset();
 	useStore.setState({
 		agents: [
 			managedAgentFixture({
@@ -83,25 +143,13 @@ beforeEach(() => {
 				sessionId: "session-claude",
 			}),
 		],
-		sessionAgentRuntimeState: {
-			"session-claude": {
-				terminalEpoch: "epoch-1",
-				revision: "4",
-				observedThroughOutputSeq: "9",
-				lifecycle: "running",
-				activity: "working",
-				attention: "none",
-				source: "provider_event",
-				turnCompletedCount: "2",
-			},
-		},
 	});
 });
 afterEach(cleanup);
 
 describe("AgentViewControl", () => {
 	it("offers Terminal, Conversation and Chat in one menu", async () => {
-		render(<Harness onSwitch={vi.fn()} />);
+		render(<Harness />);
 		openMenu();
 		for (const name of [
 			t("common.terminal"),
@@ -113,51 +161,99 @@ describe("AgentViewControl", () => {
 	});
 
 	it("shows 'switches when idle' for a busy agent instead of a discard prompt", async () => {
-		const onSwitch = vi.fn().mockRejectedValueOnce(sourceBusy());
-		render(<Harness onSwitch={onSwitch} />);
-		openMenu();
-		fireEvent.click(
-			await screen.findByRole("menuitemradio", {
-				name: t("agents.runtime.chatTarget"),
-			}),
-		);
+		backend(true);
+		render(<Harness />);
+		await chooseChat();
 		expect(
 			(await screen.findByRole("status")).textContent,
 		).toBe(t("agents.runtime.switchesWhenIdle"));
-		expect(onSwitch).toHaveBeenCalledTimes(1);
-		expect(onSwitch).toHaveBeenCalledWith("preserve");
-		expect(pending()).toBeDefined();
+		expect(asked()).toEqual([{ agentId: AGENT_ID, edit: { chat: true } }]);
+		expect(pending()).toEqual({});
 		expect(screen.queryByRole("dialog")).toBeNull();
 		expect(trigger().getAttribute("data-view-state")).toBe("pending");
 	});
 
 	it("switches an idle agent immediately", async () => {
-		const onSwitch = vi.fn().mockResolvedValue(undefined);
-		render(<Harness onSwitch={onSwitch} />);
-		openMenu();
-		fireEvent.click(
-			await screen.findByRole("menuitemradio", {
-				name: t("agents.runtime.chatTarget"),
-			}),
+		backend(false);
+		render(<Harness />);
+		await chooseChat();
+		await waitFor(() =>
+			expect(asked()).toEqual([{ agentId: AGENT_ID, edit: { chat: true } }]),
 		);
-		await waitFor(() => expect(onSwitch).toHaveBeenCalledWith("preserve"));
 		expect(pending()).toBeUndefined();
 		expect(screen.queryByRole("status")).toBeNull();
 	});
 
-	it("cancels a scheduled switch, or stops the turn only after an explicit confirmation", async () => {
-		const onSwitch = vi
-			.fn()
-			.mockRejectedValueOnce(sourceBusy())
-			.mockRejectedValueOnce(sourceBusy(11))
-			.mockResolvedValueOnce(undefined);
-		render(<Harness onSwitch={onSwitch} />);
+	// A backend that keeps a change for an agent's rest but not this move
+	// answers that the agent is busy (#3902).
+	it("says that the agent is busy when its backend keeps no move, and shows nothing waiting", async () => {
+		mocks.atRest.mockRejectedValue(sourceBusy());
+		render(<Harness />);
+		await chooseChat();
+		await waitFor(() =>
+			expect(trigger().getAttribute("title")).toBe(
+				t("agents.runtime.busyRefusedDetail"),
+			),
+		);
+		expect(mocks.atRest).toHaveBeenCalledOnce();
+		expect(pending()).toBeUndefined();
+		expect(screen.queryByRole("status")).toBeNull();
+		expect(trigger().getAttribute("data-view-state")).toBe("terminal");
+	});
+
+	// Scheduled prompts hold the move and only the move: the person sees
+	// what it waits for, next to the action that applies it now (#4158).
+	it("says that a move held by the agent's scheduled prompts waits for them", async () => {
+		backend(true);
+		useStore.setState({
+			sessionAgentRuntimeState: {
+				"session-claude": { scheduledOnly: true } as never,
+			},
+		});
+		render(<Harness />);
+		await chooseChat();
+		expect((await screen.findByRole("status")).textContent).toBe(
+			t("agents.runtime.waitsForScheduledPrompts"),
+		);
+		expect(trigger().getAttribute("title")).toBe(
+			t("agents.runtime.chatWaitsForScheduledTitle"),
+		);
 		openMenu();
-		fireEvent.click(
-			await screen.findByRole("menuitemradio", {
-				name: t("agents.runtime.chatTarget"),
+		expect(
+			await screen.findByRole("menuitem", {
+				name: t("agents.runtime.interruptAndSwitchNow"),
+			}),
+		).toBeTruthy();
+	});
+
+	it("says why a move ended without applying, and takes a new pick", async () => {
+		backend(true);
+		useStore.setState((state) => ({
+			agents: state.agents.map((agent) => ({
+				...agent,
+				atRest: { ...MOVE, cause: "deadline_passed" },
+			})),
+		}));
+		render(<Harness />);
+		expect(screen.getByRole("status").textContent).toBe(
+			t("agents.runtime.scheduledSwitchFailedStatus"),
+		);
+		expect(trigger().getAttribute("title")).toBe(
+			t("agents.runtime.scheduledSwitchFailed", {
+				error: t("agents.runtime.restDeadlinePassed"),
 			}),
 		);
+		expect(trigger().getAttribute("data-view-state")).toBe("error");
+
+		await chooseChat();
+		await waitFor(() => expect(pending()).toEqual({}));
+		expect(asked()).toEqual([{ agentId: AGENT_ID, edit: { chat: true } }]);
+	});
+
+	it("cancels a scheduled switch, or stops the turn only after an explicit confirmation", async () => {
+		backend(true);
+		render(<Harness />);
+		await chooseChat();
 		await screen.findByRole("status");
 
 		openMenu();
@@ -167,7 +263,7 @@ describe("AgentViewControl", () => {
 			}),
 		);
 		const dialog = await screen.findByRole("dialog");
-		expect(onSwitch).toHaveBeenCalledTimes(1);
+		expect(mocks.atRest).toHaveBeenCalledTimes(1);
 		await act(async () => {
 			fireEvent.click(
 				screen.getByRole("button", {
@@ -175,25 +271,19 @@ describe("AgentViewControl", () => {
 				}),
 			);
 		});
-		expect(onSwitch.mock.calls).toEqual([
-			["preserve"],
-			["preserve"],
-			["discard", 11],
+		expect(asked()).toEqual([
+			{ agentId: AGENT_ID, edit: { chat: true } },
+			{ agentId: AGENT_ID, edit: { chat: true }, now: true },
 		]);
 		await waitFor(() => expect(dialog.isConnected).toBe(false));
 		expect(pending()).toBeUndefined();
 	});
 
 	it("drops a scheduled switch when the user picks a terminal view again", async () => {
-		const onSwitch = vi.fn().mockRejectedValueOnce(sourceBusy());
+		backend(true);
 		const onViewChange = vi.fn();
-		render(<Harness onSwitch={onSwitch} onViewChange={onViewChange} />);
-		openMenu();
-		fireEvent.click(
-			await screen.findByRole("menuitemradio", {
-				name: t("agents.runtime.chatTarget"),
-			}),
-		);
+		render(<Harness onViewChange={onViewChange} />);
+		await chooseChat();
 		await screen.findByRole("status");
 		openMenu();
 		fireEvent.click(
@@ -201,30 +291,21 @@ describe("AgentViewControl", () => {
 				name: t("agents.runtime.cancelScheduledSwitch"),
 			}),
 		);
-		expect(pending()).toBeUndefined();
-
-		openMenu();
-		fireEvent.click(
-			await screen.findByRole("menuitemradio", {
-				name: t("agents.runtime.chatTarget"),
-			}),
-		);
 		await waitFor(() => expect(pending()).toBeUndefined());
-		onSwitch.mockRejectedValueOnce(sourceBusy());
-		openMenu();
-		fireEvent.click(
-			await screen.findByRole("menuitemradio", {
-				name: t("agents.runtime.chatTarget"),
-			}),
-		);
-		await waitFor(() => expect(pending()).toBeDefined());
+		expect(asked()[asked().length - 1]).toEqual({
+			agentId: AGENT_ID,
+			edit: { chat: "drop" },
+		});
+
+		await chooseChat();
+		await waitFor(() => expect(pending()).toEqual({}));
 		openMenu();
 		fireEvent.click(
 			await screen.findByRole("menuitemradio", {
 				name: t("agents.nativeChat.conversation"),
 			}),
 		);
-		expect(pending()).toBeUndefined();
+		await waitFor(() => expect(pending()).toBeUndefined());
 		await waitFor(() =>
 			expect(onViewChange).toHaveBeenCalledWith("conversation"),
 		);

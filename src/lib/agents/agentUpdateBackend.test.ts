@@ -360,7 +360,13 @@ describe("an agent's restart", () => {
 				managedAgentFixture({
 					id: AGENT,
 					sessionId: "session-1",
-					pendingChatHandover: {} as never,
+					atRest: {
+						changeId: "change-1",
+						askedRevision: 7,
+						choice: { interactionProfile: "structured_protocol" },
+						askedAtMs: 1,
+						deadlineMs: 2,
+					},
 				}),
 			],
 		});

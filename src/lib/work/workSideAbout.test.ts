@@ -3,12 +3,12 @@ import {
 	AmbiguousAgentRuntimeTargetError,
 	resolveBackendAgentTarget,
 } from "@/lib/agents/agentBackendProfile";
+import type { AgentRuntimeAtRestV1 } from "@/lib/agents/agentRuntimeAtRestTypes";
 import { projectAgentRuntimeTransition } from "@/lib/agents/agentRuntimeStoreProjector";
 import { t } from "@/lib/i18n";
 import { DureAgentRuntimeSourceActiveError } from "@/lib/ipc/dureAgentRuntime";
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 import {
-	aboutKeptChange,
 	inspectAgentLaunchSelection,
 	resolveAboutActionTarget,
 	resolveAboutLaunchFacts,
@@ -23,12 +23,7 @@ import {
 	stopFenceFixture,
 } from "@/test/agentFixtures";
 import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
-import type {
-	Agent,
-	AgentRuntimeBindingV1,
-	DeferredCredentialSwitchIntentV1,
-	Project,
-} from "@/types";
+import type { Agent, AgentRuntimeBindingV1, Project } from "@/types";
 
 type ManagedSshBinding = Extract<
 	AgentRuntimeBindingV1,
@@ -69,33 +64,15 @@ const REMOTE_AUTHORITY = testDureBackendRouteAuthority(
 	"ssh-dev",
 );
 
-/** A change the app's queue keeps for a working agent on this computer. */
-function keptIntent(
-	patch: Partial<DeferredCredentialSwitchIntentV1> = {},
-): DeferredCredentialSwitchIntentV1 {
+/** A change the agent's backend keeps for the agent's rest. */
+function keptRow(cause?: string): AgentRuntimeAtRestV1 {
 	return {
-		schemaVersion: 1,
-		requestId: "kept-1",
-		sourceSessionId: "sess-a",
-		sourceWorkspaceId: "workspace-1",
-		sourceConversationId: "conversation-1",
-		sourceCredentialId: null,
-		sourceCreateIdempotencyKey: "create-1",
-		sourceCredentialGeneration: null,
-		sourceTerminalEpoch: "terminal-1",
-		sourceSelectionRevision: 7,
-		baselineRuntimeRevision: "2",
-		baselineTurnCompletedCount: "0",
-		panelId: "agent:agent-a",
-		requestedAtMs: 1,
-		targetCredentialId: null,
-		targetCredentialDirectory: null,
-		targetLaunchSelection: {
-			model: "claude-sonnet-4-6",
-			effort: "high",
-			permissionMode: "default",
-		},
-		...patch,
+		changeId: "kept-1",
+		askedRevision: 7,
+		choice: { account: { id: "account-b" }, model: { id: "claude-sonnet-4-6" } },
+		askedAtMs: 1,
+		deadlineMs: 2,
+		...(cause !== undefined && { cause }),
 	};
 }
 
@@ -355,23 +332,17 @@ describe("inspectAgentLaunchSelection & updateAgentLaunchSelection", () => {
 		expect(outcome.error).toBe(t("agents.runtime.sourceActive"));
 	});
 
-	it.each([undefined, "source_terminal_epoch_changed"])(
-		"never drops a kept change itself, waiting or not applied (%s): the shared change builds on it",
-		async (lastError) => {
-			const waiting = keptIntent({
-				targetCredentialId: "account-b",
-				targetCredentialDirectory: "/account-b",
-				...(lastError ? { lastError } : {}),
-			});
+	it.each([undefined, "deadline_passed"])(
+		"never drops a kept change itself, waiting or ended (%s): the shared change builds on it",
+		async (cause) => {
+			const atRest = keptRow(cause);
 			useStore.setState({
 				projects: [localProject],
-				agents: [{ ...localAgent, pendingCredentialSwitch: waiting }],
+				agents: [{ ...localAgent, atRest }],
 			});
 			const request = vi.fn(async () => {
 				// Its model and its account are still there for the change to build on.
-				expect(useStore.getState().agents[0].pendingCredentialSwitch).toBe(
-					waiting,
-				);
+				expect(useStore.getState().agents[0].atRest).toBe(atRest);
 				return { outcome: "pending" as const };
 			});
 			expect(
@@ -384,9 +355,7 @@ describe("inspectAgentLaunchSelection & updateAgentLaunchSelection", () => {
 				),
 			).toEqual({});
 			expect(request).toHaveBeenCalledTimes(1);
-			expect(useStore.getState().agents[0].pendingCredentialSwitch).toBe(
-				waiting,
-			);
+			expect(useStore.getState().agents[0].atRest).toBe(atRest);
 		},
 	);
 
@@ -427,50 +396,6 @@ describe("inspectAgentLaunchSelection & updateAgentLaunchSelection", () => {
 });
 
 describe("a change kept for a working agent", () => {
-	it("is the settings change the pane's pills show, with its failure", () => {
-		expect(aboutKeptChange({})).toBeUndefined();
-		expect(aboutKeptChange({ pendingCredentialSwitch: keptIntent() })).toEqual(
-			{
-				requestId: "kept-1",
-				selection: {
-					model: "claude-sonnet-4-6",
-					effort: "high",
-					permissionMode: "default",
-				},
-				error: undefined,
-			},
-		);
-		expect(
-			aboutKeptChange({
-				pendingCredentialSwitch: keptIntent({
-					lastError: "source_terminal_epoch_changed",
-				}),
-			})?.error,
-		).toBe("source_terminal_epoch_changed");
-	});
-
-	it("leaves an account switch alone to the account row", () => {
-		expect(
-			aboutKeptChange({
-				pendingCredentialSwitch: keptIntent({
-					targetLaunchSelection: undefined,
-					targetCredentialId: "account-1",
-					targetCredentialDirectory: "/account-1",
-				}),
-			}),
-		).toBeUndefined();
-	});
-
-	it("leaves a change the backend already admitted to the account row", () => {
-		expect(
-			aboutKeptChange({
-				pendingCredentialSwitch: keptIntent({
-					lastError: "account_switch_under_way: It finishes once signed in.",
-				}),
-			}),
-		).toBeUndefined();
-	});
-
 	it("shows the kept choice on the rows it changes, and only on those", () => {
 		const facts = resolveAboutLaunchFacts({
 			provider: "claude",

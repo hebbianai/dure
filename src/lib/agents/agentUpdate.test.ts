@@ -15,6 +15,7 @@ import {
 	uncheckedServers,
 	updateOrder,
 } from "@/lib/agents/agentUpdate";
+import type { AgentRuntimeAtRestV1 } from "@/lib/agents/agentRuntimeAtRestTypes";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc";
 import type { DureAgentRuntimeProjectionInspectResultV1 } from "@/lib/ipc/dureAgentRuntime";
 import {
@@ -386,15 +387,38 @@ describe("oneRelease", () => {
 });
 
 describe("restingState", () => {
-	it("waits for a change the person queued before what the Host reports", () => {
+	it("waits for a change the person asked for before what the Host reports", () => {
 		const resting = runtime();
+		const kept = (
+			choice: AgentRuntimeAtRestV1["choice"],
+			cause?: string,
+		): { atRest: AgentRuntimeAtRestV1 } => ({
+			atRest: {
+				changeId: "change-1",
+				askedRevision: 7,
+				choice,
+				askedAtMs: 1,
+				deadlineMs: 2,
+				...(cause !== undefined && { cause }),
+			},
+		});
 
 		expect(
 			restingState(resting, { pendingCredentialSwitch: {} as never }),
 		).toMatchObject({ reason: "account_switch_pending" });
 		expect(
-			restingState(resting, { pendingChatHandover: {} as never }),
+			restingState(resting, kept({ effort: { id: "low" } })),
+		).toMatchObject({ reason: "account_switch_pending" });
+		expect(
+			restingState(
+				resting,
+				kept({ interactionProfile: "structured_protocol" }),
+			),
 		).toMatchObject({ reason: "chat_move_pending" });
+		// One that ended without applying no longer waits.
+		expect(
+			restingState(resting, kept({ effort: { id: "low" } }, "deadline_passed")),
+		).toEqual({ kind: "ready", scheduled: false });
 		expect(restingState(resting, {})).toEqual({
 			kind: "ready",
 			scheduled: false,
@@ -702,7 +726,15 @@ describe("agentRestart", () => {
 		expect(agentRestart(chat, undefined, releases)).toBeUndefined();
 		for (const queued of [
 			{ pendingCredentialSwitch: {} as never },
-			{ pendingChatHandover: {} as never },
+			{
+				atRest: {
+					changeId: "change-1",
+					askedRevision: 7,
+					choice: { interactionProfile: "structured_protocol" as const },
+					askedAtMs: 1,
+					deadlineMs: 2,
+				},
+			},
 		]) {
 			expect(
 				agentRestart(agent("a", "Builder", queued), project, releases),
