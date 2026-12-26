@@ -25,6 +25,7 @@ import { collectRunConversationResume, formatRunConversationResume, newAgentNoti
 import { pullRequestCell, pullRequestLines, pullRequestObservationLines } from "./run-pull-requests.mjs";
 import { CHILD_RESULT_NOTIFY_MODES, formatChildResultPolicy, formatFinalResponse, readFinalResponse,
   requestChildResultPolicy } from "./run-child-results.mjs";
+import { formatKeepAwake, KEEP_AWAKE_SWITCHES, requestKeepAwake } from "./keep-awake.mjs";
 import { formatRecoveryPin, RECOVERY_SWITCHES, requestRecoveryPin } from "./recovery-pin.mjs";
 import { AGENT_LIFECYCLE_MODES, formatAgentLifecycle, formatRunLifecycleLine, requestAgentLifecycle } from "./agent-lifecycle.mjs";
 import { collectRunLaunch, formatLastStart, formatRunLaunch, noRuntimeReason, readRunReceipt } from "./run-launch.mjs";
@@ -55,6 +56,7 @@ export const RUNS_HELP = `Usage:
                            --expected-operation-id ID --expected-revision REVISION [--backend ID] [--json]
   dure runs notify <agent> [all|attention|none] [--backend ID] [--json]
   dure runs recovery <agent> [on|off] [--backend ID] [--json]
+  dure runs keep-awake <agent> [on|off] [--backend ID] [--json]
   dure runs lifecycle <agent> [ephemeral|persistent] [--backend ID] [--json]
   dure runs response <agent> [--backend ID] [--json]
   dure runs parent <agent-id|name|session-id>... (--parent AGENT | --no-parent | --run-parent)
@@ -239,6 +241,10 @@ held the same way until on lets recovery move it. It applies from the Agent's ne
 limit, and off also to a recovery that has not moved the Agent yet. Recovery never
 moves any Agent to an account of another organization unless both are on personal
 plans or a recovery group names both; see dure recovery --help.
+Keep-awake shows, or with on or off sets, whether the Agent stays awake however long it
+is idle, for example because a program it started has to keep running. Without it the
+backend's idle rule may stop the Agent; its conversation is kept and a message wakes it
+(dure runtime --help). It starts nothing: an Agent that rests already goes on resting.
 Response prints an Agent's newest finished answer in full: a terminal Agent's from its
 provider's history, a chat Agent's from its conversation, also after it stopped. The
 Message a parent gets quotes only the answer's first paragraph and names this command.
@@ -315,14 +321,15 @@ const NO_RUNTIME_CODES = Object.freeze({
  * out so the retry previews first and returns its own exact Apply command. */
 function exactRunRetry({ action, agentId, opts, backendId }) {
   return ["runs", action, agentId,
-    ...(["notify", "recovery", "lifecycle", "rename"].includes(action) ? opts.rest.slice(2) : []),
+    ...(["notify", "recovery", "keep-awake", "lifecycle", "rename"].includes(action) ? opts.rest.slice(2) : []),
     ...(action === "switch-account" ? ["--account", opts.account] : []),
     ...(action === "open" ? ["--space", opts.space] : []),
     ...(action === "move" ? ["--project", opts.project] : []),
     "--backend", backendId];
 }
 // Actions whose optional third word sets a value.
-const SWITCH_VALUES = Object.freeze({ notify: CHILD_RESULT_NOTIFY_MODES, recovery: RECOVERY_SWITCHES, lifecycle: AGENT_LIFECYCLE_MODES });
+const SWITCH_VALUES = Object.freeze({ notify: CHILD_RESULT_NOTIFY_MODES, recovery: RECOVERY_SWITCHES,
+  "keep-awake": KEEP_AWAKE_SWITCHES, lifecycle: AGENT_LIFECYCLE_MODES });
 // What a person types to select one Agent or registered account: a name or ID.
 const SELECTOR = /^[^\u0000-\u001f\u007f]{1,512}$/u;
 /** How long --when-idle waits by default, and at most, in seconds. */
@@ -380,7 +387,7 @@ export async function collectRunsCommand({
     }
   }
   if (opts.provider !== undefined || opts.name !== undefined || opts.idempotencyKey !== undefined || opts.worktree !== undefined ||
-      !["list", "show", "open", "resume", "switch-account", "move", "notify", "recovery", "lifecycle", "response", "rename"]
+      !["list", "show", "open", "resume", "switch-account", "move", "notify", "recovery", "keep-awake", "lifecycle", "response", "rename"]
         .includes(action) ||
       (Object.hasOwn(SWITCH_VALUES, action) ? ![2, 3].includes(opts.rest.length) ||
         (opts.rest.length === 3 && !SWITCH_VALUES[action].includes(opts.rest[2]))
@@ -458,6 +465,11 @@ export async function collectRunsCommand({
       const { pin, error } = await requestRecoveryPin({ backend, requestBackend, agentId: selected.agentId,
         pinned: opts.rest[2] === undefined ? undefined : opts.rest[2] === "off" });
       return error ? failure(error, owner()) : { ...base, ok: true, ...owner(), pin };
+    }
+    if (action === "keep-awake") {
+      const { keepAwake, error } = await requestKeepAwake({ backend, requestBackend, agentId: selected.agentId,
+        keepAwake: opts.rest[2] === undefined ? undefined : opts.rest[2] === "on" });
+      return error ? failure(error, owner()) : { ...base, ok: true, ...owner(), keepAwake };
     }
     if (action === "lifecycle") {
       const { lifecycle, error } = await requestAgentLifecycle({ backend, requestBackend, agentId: selected.agentId,
@@ -695,6 +707,7 @@ export function formatRunsCommand(report, nowMs = Date.now()) {
   if (report.action === "resume") return formatRunRecovery(report.recovery, reference).join("\n");
   if (report.action === "notify") return formatChildResultPolicy(report.policy, reference.name);
   if (report.action === "recovery") return formatRecoveryPin(report.pin, reference.name);
+  if (report.action === "keep-awake") return formatKeepAwake(report.keepAwake, reference.name);
   if (report.action === "lifecycle") return formatAgentLifecycle(report.lifecycle, reference.name);
   if (report.action === "parent") return formatAgentManagerChoice(report);
   if (report.action === "response") return formatFinalResponse(report.answer, reference);

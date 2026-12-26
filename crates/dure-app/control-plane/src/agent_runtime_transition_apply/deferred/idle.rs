@@ -546,6 +546,16 @@ pub(crate) async fn lock_stable_source(
     if !state.is_mutation_authority() {
         return Err("runtime_idle_authority_unavailable".into());
     }
+    // One that somebody keeps awake (#3928). A store that can't say keeps it
+    // awake too.
+    if state
+        .store
+        .agent_kept_awake(agent_id)
+        .await
+        .map_err(|_| "runtime_idle_source_unavailable".to_owned())?
+    {
+        return Err("runtime_idle_kept_awake".into());
+    }
     let AgentRuntimeObservedV1::Stable {
         selection,
         authority,

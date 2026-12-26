@@ -53,6 +53,12 @@ pub(super) async fn dispatch(
         agent_runtime_resting::OPERATION => {
             Ok(boxed_operation(|| agent_runtime_resting::list(state, &request.body)).await?)
         }
+        agent_keep_awake::GET_OPERATION => {
+            boxed_operation(|| agent_keep_awake::get(state, &request.body)).await
+        }
+        agent_keep_awake::SET_OPERATION => {
+            boxed_operation(|| agent_keep_awake::set(state, &request.body)).await
+        }
         "agent_runtime.idle.configure" => {
             let body = serde_json::from_value(request.body.clone())
                 .map_err(|_| "runtime_idle_configure_request_invalid".to_string())?;

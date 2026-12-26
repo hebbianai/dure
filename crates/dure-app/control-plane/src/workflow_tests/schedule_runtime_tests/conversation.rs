@@ -340,6 +340,48 @@ async fn an_idle_chat_agent_sleeps_once_and_reports_it() {
     assert_eq!(chat.stops.load(Ordering::SeqCst), 1);
 }
 
+/// #3928: as set and read back over the wire, for that agent alone.
+#[tokio::test]
+async fn an_agent_kept_awake_never_sleeps_until_that_is_lifted() {
+    let chat = chat_agent().await;
+    let request = async |operation: &str, body: Value| {
+        let mut wire = orchestration_backend_request(&chat.state, operation, "", Value::Null);
+        wire.operation = operation.into();
+        wire.expected.required_capabilities = vec!["agent_runtime.keep_awake.v1".into()];
+        wire.body = body;
+        dispatch(&chat.state, &wire).await
+    };
+    let set = async |agent: &str, keep: bool| {
+        let body = json!({"schemaVersion": 1, "agentId": agent, "keepAwake": keep});
+        request("agent_runtime.keep_awake.set", body).await
+    };
+    let answer = |keep: bool| json!({"schemaVersion": 1, "agentId": chat.agent, "keepAwake": keep});
+    let read = json!({"schemaVersion": 1, "agentId": chat.agent});
+
+    let before = request("agent_runtime.keep_awake.get", read.clone()).await;
+    assert_eq!(before.unwrap(), answer(false));
+    assert_eq!(set(chat.agent.as_str(), true).await.unwrap(), answer(true));
+    let kept = request("agent_runtime.keep_awake.get", read).await;
+    assert_eq!(kept.unwrap(), answer(true));
+    assert_eq!(
+        conversation::hibernate_if_idle(&chat.state, &chat.agent, IDLE_AFTER).await,
+        Err("runtime_idle_kept_awake".to_owned())
+    );
+    assert_eq!(chat.stops.load(Ordering::SeqCst), 0);
+
+    let unknown = set("agent-nobody-started", true).await.unwrap_err();
+    assert_eq!(
+        backend_error_body(unknown)["code"],
+        "agent_keep_awake_agent_not_found"
+    );
+
+    set(chat.agent.as_str(), false).await.unwrap();
+    conversation::hibernate_if_idle(&chat.state, &chat.agent, IDLE_AFTER)
+        .await
+        .unwrap();
+    assert_eq!(chat.stops.load(Ordering::SeqCst), 1);
+}
+
 #[tokio::test]
 async fn a_chat_agent_without_a_conversation_is_not_stopped() {
     let chat = chat_agent_with(None).await;
