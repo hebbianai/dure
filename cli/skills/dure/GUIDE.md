@@ -1793,10 +1793,9 @@ lists, tables, **bold**, `code` and links. Begin with a plain sentence
 that says what you need because the notification shows the beginning as
 written.
 
-For commands the person should run, explain why first. Use one fenced code
-block per independent action. Exact command only, no prompt or comments.
-Each block gets a copy button. Keep ordinary references inline. Pass
-several lines as one argument:
+Give a command the person should run in a fenced code block of its own: the
+exact text to paste, without `$`. Say why first. The block gets a copy
+button. Short references stay inline. Pass several lines as one argument:
 
 ````sh
 dure notify "$(cat <<'EOF'

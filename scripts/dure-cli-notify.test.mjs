@@ -177,8 +177,8 @@ describe("dure notify", () => {
     for (const text of [help.stdout, skill("SKILL"), skill("GUIDE")]) {
       const words = text.replace(/\s+/g, " ");
       expect(words.match(/fenced code block/g)).toHaveLength(1);
-      expect(words).toContain("For commands the person should run, explain why first. "
-        + "Use one fenced code block per independent action. Exact command only, no prompt or comments.");
+      expect(words).toContain("Give a command the person should run in a fenced code block of its own: "
+        + "the exact text to paste, without `$`. Say why first.");
       expect(words).toContain("copy button");
     }
   });
@@ -208,7 +208,7 @@ describe("dure notify", () => {
     expect(help.stdout).toContain("paired phones get it too when\ntheir notifications are set to All");
     expect(help.stdout).not.toContain("issues/1297");
     // A command the person pastes goes in a code block (#3014).
-    expect(help.stdout).toContain("Put ```sh on its own line, the command,\nthen ```. Each block gets a copy button.");
+    expect(help.stdout).toContain("Put ```sh on its own\nline, the command, then ```: the block gets a copy button.");
     const result = await run(["Disk almost full"]);
     expect(result.code).toBe(1);
     expect(result.stderr).toContain("no Dure backend that takes messages");

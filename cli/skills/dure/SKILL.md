@@ -18,9 +18,9 @@ account. On a server without the app, link the file in your answer instead:
 When the person has to act or would want to know
 now (a decision, a blocker, the end of long work), tell them with
 `dure notify "..."`. The guide says when to stay quiet.
-For commands the person should run, explain why first. Use one fenced code
-block per independent action. Exact command only, no prompt or comments.
-Each block gets a copy button. Keep ordinary references inline.
+Give a command the person should run in a fenced code block of its own: the
+exact text to paste, without `$`. Say why first. The block gets a copy
+button. Short references stay inline.
 The guide also covers `dispatch.deadline.set` / `dispatch.deadline.get`
 for durable coordinator attention.
 When a new agent takes over another's work, end the old one with

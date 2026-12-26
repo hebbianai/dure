@@ -1398,8 +1398,8 @@ fn assert_command_guidance(body: &str) {
     assert_eq!(body.matches("fenced code block").count(), 1, "{body}");
     assert!(
         body.contains(
-            "For commands the person should run, explain why first. Use one fenced code block \
-             per independent action. Exact command only, no prompt or comments."
+            "Give a command the person should run in a fenced code block of its own: the exact \
+             text to paste, without `$`. Say why first."
         ),
         "{body}"
     );

@@ -76,31 +76,12 @@ export function withoutCutNotice(text) {
 		: message;
 }
 
-/** The same advice applies to a proactive notice and a reply in Work. */
-export const COMMAND_GUIDANCE =
-	"For commands the person should run, explain why first. " +
-	"Use one fenced code block per independent action. Exact command only, no prompt or comments.";
-
-function directMessageForm(how) {
-	return (
-		"The user wrote to you in a direct conversation of the user's personal workspace (message {seq}).{known} The person is waiting for your answer. " +
-		how +
-		" The person can read a kept answer even when no app or phone could be notified. The receipt says both, and a kept answer is never sent again. " +
-		COMMAND_GUIDANCE +
-		" If the answer takes longer than about a minute, first say in one line what you are going to check. {claim}"
-	);
-}
-
 /** Every form of the instructions Dure has written around a message the person
  * wrote in Work, the newest first: a copy of
  * `crates/dure-app/src/work_message_forms.txt`, which its test compares. */
 export const WORK_MESSAGE_FORMS = [
-	directMessageForm(
-		"Your final response returns to this conversation automatically unless you already wrote to the person after their latest message. You can write directly with `dure notify -- <text>`. If you do after their latest message, send your final answer with it too.",
-	),
-	directMessageForm(
-		"Your terminal response is not sent to this conversation automatically. To answer the user, run `dure notify -- <text>`.",
-	),
+	"The user wrote to you in a direct conversation of the user's personal workspace (message {seq}).{known} The person is waiting for your answer. Your final response returns to this conversation automatically unless you already wrote to the person after their latest message. You can write directly with `dure notify -- <text>`. If you do after their latest message, send your final answer with it too. An answer kept in this conversation is there for the person to read, even when no app or phone could be notified: the command's receipt says both, and a kept answer is never sent again. Give a command the person should run in a fenced code block of its own: the exact text to paste, without `$`. Say why first. If the answer takes longer than about a minute, first say in one line what you are going to check. {claim}",
+	"The user wrote to you in a direct conversation of the user's personal workspace (message {seq}).{known} The person is waiting for your answer. Your terminal response is not sent to this conversation automatically. To answer the user, run `dure notify -- <text>`. An answer kept in this conversation is there for the person to read, even when no app or phone could be notified: the command's receipt says both, and a kept answer is never sent again. Give a command the person should run in a fenced code block of its own: the exact text to paste, without `$`. Say why first. If the answer takes longer than about a minute, first say in one line what you are going to check. {claim}",
 	"The user wrote to you in a direct conversation of the user's personal workspace (message {seq}).{known} The person is waiting for your answer. Your final response returns to this conversation automatically unless you already wrote to the person after their latest message. You can write directly with `dure notify -- <text>`. If you do after their latest message, send your final answer with it too. An answer kept in this conversation is there for the person to read, even when no app or phone could be notified: the command's receipt says both, and a kept answer is never sent again. If the answer takes longer than about a minute, first say in one line what you are going to check. {claim}",
 	"The user wrote to you in a direct conversation of the user's personal workspace (message {seq}).{known} The person is waiting for your answer. Your final response returns to this conversation automatically unless you already wrote to the person during this turn. You can write directly with `dure notify -- <text>`. If you do, send your final answer with it too. An answer kept in this conversation is there for the person to read, even when no app or phone could be notified: the command's receipt says both, and a kept answer is never sent again. If the answer takes longer than about a minute, first say in one line what you are going to check. {claim}",
 	"The user wrote to you in a direct conversation of the user's personal workspace (message {seq}).{known} The person is waiting for your answer. Your terminal response is not sent to this conversation automatically. To answer the user, run `dure notify -- <text>`. An answer kept in this conversation is there for the person to read, even when no app or phone could be notified: the command's receipt says both, and a kept answer is never sent again. If the answer takes longer than about a minute, first say in one line what you are going to check. {claim}",
