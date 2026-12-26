@@ -71,7 +71,7 @@ export function AgentConversationItems({
 					key={conversation.id}
 					className="flex items-start gap-2"
 					disabled={disabled || activeConversationId === conversation.id}
-					title={disabled ? disabledTitle : undefined}
+					title={disabled ? disabledTitle : conversation.title}
 					onClick={() =>
 						void onSwitch({
 							kind: "id",
