@@ -57,12 +57,13 @@ interface RebootRecoveryProgress {
  * restore is finished first; otherwise eligibility is recomputed from a fresh
  * exact observation at the destructive boundary. No pane is looked up or
  * opened: panes follow their Agent, and one without a pane goes on in Work.
- * Resolves false when nothing was tried, because Dure is hidden or the Agent
- * is no longer eligible, and throws when the restore fails. */
+ * Resolves undefined when nothing was tried, because Dure is hidden or the
+ * Agent is no longer eligible, false when the inspection turned the Agent
+ * down, and throws when the restore fails. */
 async function recoverRebootStaleManagedAgent(
 	candidate: AutomaticManagedRebootRecoveryCandidate,
 	progress: RebootRecoveryProgress,
-): Promise<boolean> {
+): Promise<boolean | undefined> {
 	const reconciled = await reconcileManagedAgentRehost(candidate.agentId);
 	if (reconciled) {
 		progress.replacement = reconciled.replacement;
@@ -83,7 +84,7 @@ async function recoverRebootStaleManagedAgent(
 		rebootRecoveryCandidates(observation).find(
 			(current) => current.identity === candidate.identity,
 		);
-	if (!stillEligible) return false;
+	if (!stillEligible) return undefined;
 	const inspection = await inspectDisconnectedManagedAgentRecovery(
 		stillEligible.agentId,
 		stillEligible.conversationId,
@@ -143,11 +144,17 @@ function createAutomaticManagedRebootConvergence(): () => Promise<boolean> {
 					if ((await inspectAgentWorktree(candidate.agentId)) === "missing") {
 						fail("worktree_missing");
 						retryLater(candidate.identity);
-					} else if (
-						await recoverRebootStaleManagedAgent(candidate, progress)
-					) {
-						retries.delete(candidate.identity);
-						changed = true;
+					} else {
+						const recovered = await recoverRebootStaleManagedAgent(
+							candidate,
+							progress,
+						);
+						if (recovered) {
+							retries.delete(candidate.identity);
+							changed = true;
+						} else if (recovered === false) {
+							retryLater(candidate.identity);
+						}
 					}
 				} catch (error) {
 					retryLater(candidate.identity);

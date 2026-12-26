@@ -735,6 +735,9 @@ describe("automatic managed reboot recovery service", () => {
 		);
 		const dispose = installAutomaticManagedRebootRecoveryService();
 		await vi.advanceTimersByTimeAsync(2_300);
+		// Turned down, so the next try waits as after a failed one.
+		await vi.advanceTimersByTimeAsync(10_000);
+		expect(mocks.inspectDisconnectedRecovery).toHaveBeenCalledOnce();
 		dispose();
 
 		expect(duringTurn).toBe("recovering");
