@@ -5,16 +5,18 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use dure_app::{AgentIdV1, AgentRuntimeBindingAuthorityV1, AgentRuntimeSelectionV1};
+use dure_app::{
+    AgentIdV1, AgentRuntimeBindingAuthorityV1, AgentRuntimeSelectionV1, AgentStartCauseV1,
+};
 use serde::Serialize;
 use tokio::sync::{Mutex, OwnedMutexGuard};
 
-use super::{HibernateBodyV1, ObservedIdleV1, hibernate, idle_policy};
+use super::{HibernateBodyV1, ObservedIdleV1, hibernate_locked, idle_policy};
 use crate::ServiceState;
 use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_locked};
 use crate::agent_runtime_transition_apply::{
-    converge_native_provider_conversation, inspect_native_source, refusal_reason,
-    runtime_operation_identity,
+    AgentRuntimeProjectionInspectObservationV1, converge_native_provider_conversation,
+    inspect_native_source, refusal_reason, runtime_operation_identity,
 };
 
 const POLICY_ENV: &str = "DURE_SESSION_IDLE_AFTER_MS";
