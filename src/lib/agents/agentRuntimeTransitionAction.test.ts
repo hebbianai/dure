@@ -6,8 +6,11 @@ const mocks = vi.hoisted(() => ({
 	inspect: vi.fn(),
 	inspectTransitionIntent: vi.fn(),
 	transition: vi.fn(),
+	transitionAtRest: vi.fn(),
 	repair: vi.fn(),
 	project: vi.fn(),
+	projectAtRest: vi.fn(),
+	profiles: vi.fn(),
 	prepare: vi.fn(),
 	resolve: vi.fn(),
 }));
@@ -33,8 +36,13 @@ vi.mock("@/lib/ipc/dureBackend", async (original) => ({
 vi.mock("@/lib/sessions/managed/managedAgentRehostConvergence", () => ({
 	convergeManagedAgentRehost: async () => null,
 }));
+vi.mock("@/lib/ipc/dureBackendProfiles", async (original) => ({
+	...(await original<object>()),
+	listDureBackendProfilesIfAny: async () => mocks.profiles(),
+}));
 vi.mock("@/lib/agents/agentRuntimeStoreProjector", () => ({
 	projectAgentRuntimeTransition: mocks.project,
+	projectAgentRuntimeAtRest: mocks.projectAtRest,
 }));
 vi.mock("@/lib/agents/agentRuntimeCredentialSwitch", async (original) => ({
 	...(await original<object>()),
@@ -48,17 +56,20 @@ import { AmbiguousAgentRuntimeTargetError } from "@/lib/agents/agentBackendProfi
 import {
 	DureAgentRuntimeChangeInProgress,
 	DureAgentRuntimeChangeRefusal,
+	DureAgentRuntimeSourceActiveError,
 } from "@/lib/ipc/dureAgentRuntime";
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 import { useStore } from "@/store";
 import { agentFixture, managedBindingFixture } from "@/test/agentFixtures";
 import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
 import { prepareAgentProjectMove } from "./agentProjectMove";
+import type { AgentWaitingChangeEdit } from "./agentRuntimeAtRest";
 import {
 	refreshAgentRuntimeRepair,
 	resumeAgentRuntimeRepair,
 	switchAgentRuntimeCredential,
 	transitionAgentRuntime,
+	transitionAgentRuntimeAtRest,
 } from "./agentRuntimeTransitionAction";
 
 const routeAuthority = testDureBackendRouteAuthority("local", "backend-1");
@@ -1047,5 +1058,249 @@ describe("transitionAgentRuntime with two hosts sharing an agent ID", () => {
 		expect(mocks.inspect).not.toHaveBeenCalled();
 		expect(mocks.transition).not.toHaveBeenCalled();
 		expect(mocks.project).not.toHaveBeenCalled();
+	});
+});
+
+describe("a change that may wait for the agent's rest (#3902)", () => {
+	const source = {
+		model: "opus",
+		effort: "high",
+		permissionMode: "default",
+	} as const;
+	const resting = { ...asItWas, launchSelection: source };
+	const waiting = (choice: object, cause?: string) => ({
+		changeId: "change-1",
+		askedRevision: 2,
+		choice,
+		askedAtMs: 1_000,
+		deadlineMs: 2_000,
+		...(cause !== undefined && { cause }),
+	});
+	const work = {
+		kind: "credential_reference",
+		reference_id: "work",
+		credential_generation: 1,
+	};
+	/** Whether the agent's backend keeps a change for the agent's rest. */
+	const backendKeeps = (keeps: boolean) =>
+		mocks.profiles.mockReturnValue([
+			{
+				id: "local",
+				protocolSupported: true,
+				missingCapabilities: keeps
+					? []
+					: ["agent_runtime.transition.at_rest.v1"],
+			},
+		]);
+	const busy = () =>
+		new DureAgentRuntimeSourceActiveError(refused("agent_runtime_source_busy"), 2);
+	const sentToWait = () =>
+		mocks.transitionAtRest.mock.calls.map(([request]) => request);
+	const shownOnRecord = () =>
+		mocks.projectAtRest.mock.calls.map(([, atRest]) => atRest);
+	const shownLast = () => shownOnRecord().slice(-1)[0];
+	const lowEffort: AgentWaitingChangeEdit = {
+		settings: (base) => ({ ...base, effort: "low" }),
+	};
+
+	beforeEach(() => {
+		backendKeeps(true);
+		mocks.inspect.mockResolvedValue(resting);
+		mocks.project.mockReturnValue({
+			selectionRevision: resting.selectionRevision,
+		});
+		mocks.prepare.mockResolvedValue(work);
+	});
+
+	it("is kept by the backend of a working agent, and the agent's record shows what it keeps", async () => {
+		const kept = waiting({ effort: { id: "low" } });
+		mocks.transitionAtRest.mockResolvedValue({ kind: "waits", atRest: kept });
+		await expect(
+			transitionAgentRuntimeAtRest({ agentId: "agent-1", edit: lowEffort }),
+		).resolves.toEqual({ kind: "waits", atRest: kept });
+		expect(sentToWait()).toEqual([
+			expect.objectContaining({
+				agentId: "agent-1",
+				targetInteractionProfile: "native_cli",
+				expectedSourceRevision: 2,
+				sourceStopPolicy: "preserve",
+				targetLaunchSelection: { ...source, effort: "low" },
+				atRest: {},
+			}),
+		]);
+		expect(mocks.transition).not.toHaveBeenCalled();
+		// First what the backend showed before the request, then its answer.
+		expect(shownOnRecord()).toEqual([undefined, kept]);
+	});
+
+	it("is built over what waits at the backend, and replaces exactly that", async () => {
+		mocks.inspect.mockResolvedValue({
+			...resting,
+			atRest: waiting({ model: { id: "sonnet" } }),
+		});
+		const kept = waiting({ model: { id: "sonnet" }, account: { id: "work" } });
+		mocks.transitionAtRest.mockResolvedValue({ kind: "waits", atRest: kept });
+		await transitionAgentRuntimeAtRest({
+			agentId: "agent-1",
+			edit: { account: { id: "work" } },
+		});
+		expect(sentToWait()).toEqual([
+			expect.objectContaining({
+				targetLaunchSelection: { ...source, model: "sonnet" },
+				targetExecutionProfile: work,
+				atRest: { replaces: "change-1" },
+			}),
+		]);
+	});
+
+	it("loses a part by the same request built without it, and the last part removes the change", async () => {
+		mocks.inspect.mockResolvedValue({
+			...resting,
+			atRest: waiting({ model: { id: "sonnet" } }),
+		});
+		// The agent already runs on what is asked: its backend keeps nothing.
+		mocks.transitionAtRest.mockResolvedValue({ kind: "applied", result });
+		await expect(
+			transitionAgentRuntimeAtRest({
+				agentId: "agent-1",
+				edit: { settings: "drop" },
+			}),
+		).resolves.toEqual({ kind: "applied", result });
+		expect(sentToWait()).toEqual([
+			expect.objectContaining({
+				targetInteractionProfile: "native_cli",
+				targetLaunchSelection: undefined,
+				atRest: { replaces: "change-1" },
+			}),
+		]);
+		expect(mocks.projectAtRest).toHaveBeenCalled();
+		expect(shownLast()).toBeUndefined();
+	});
+
+	it("does not carry on a change that ended without applying: the new pick replaces it", async () => {
+		mocks.inspect.mockResolvedValue({
+			...resting,
+			atRest: waiting({ model: { id: "sonnet" } }, "deadline_passed"),
+		});
+		mocks.transitionAtRest.mockResolvedValue({
+			kind: "waits",
+			atRest: waiting({ effort: { id: "low" } }),
+		});
+		await transitionAgentRuntimeAtRest({ agentId: "agent-1", edit: lowEffort });
+		expect(sentToWait()).toEqual([
+			expect.objectContaining({
+				targetLaunchSelection: { ...source, effort: "low" },
+				atRest: { replaces: "change-1" },
+			}),
+		]);
+	});
+
+	it("moves a terminal agent into Chat on the login it runs on, unless another waits", async () => {
+		mocks.transitionAtRest.mockResolvedValue({
+			kind: "waits",
+			atRest: waiting({ interactionProfile: "structured_protocol" }),
+		});
+		await transitionAgentRuntimeAtRest({
+			agentId: "agent-1",
+			edit: { chat: true },
+		});
+		expect(sentToWait()).toEqual([
+			expect.objectContaining({
+				targetInteractionProfile: "structured_protocol",
+				targetExecutionProfile: work,
+				atRest: {},
+			}),
+		]);
+	});
+
+	it("applies at once with everything that waits, and stops only an agent that is still working", async () => {
+		mocks.inspect.mockResolvedValue({
+			...resting,
+			atRest: waiting({ effort: { id: "low" } }),
+		});
+		mocks.transition.mockRejectedValueOnce(busy()).mockResolvedValue(result);
+		await expect(
+			transitionAgentRuntimeAtRest({ agentId: "agent-1", edit: {}, now: true }),
+		).resolves.toEqual({ kind: "applied", result });
+		expect(
+			mocks.transition.mock.calls.map(([request]) => [
+				request.sourceStopPolicy,
+				request.expectedSourceRevision,
+				request.targetLaunchSelection,
+			]),
+		).toEqual([
+			["preserve", 2, { ...source, effort: "low" }],
+			["discard", 2, { ...source, effort: "low" }],
+		]);
+		// The ordinary request ends the change it was built on.
+		expect(mocks.transitionAtRest).not.toHaveBeenCalled();
+		expect(mocks.projectAtRest).toHaveBeenCalled();
+		expect(shownLast()).toBeUndefined();
+	});
+
+	it("asks again at once for a change that ended without applying", async () => {
+		mocks.inspect.mockResolvedValue({
+			...resting,
+			atRest: waiting({ effort: { id: "low" } }, "deadline_passed"),
+		});
+		mocks.transition.mockResolvedValue(result);
+		await expect(
+			transitionAgentRuntimeAtRest({ agentId: "agent-1", edit: {}, now: true }),
+		).resolves.toEqual({ kind: "applied", result });
+		expect(mocks.transition).toHaveBeenCalledExactlyOnceWith(
+			expect.objectContaining({
+				sourceStopPolicy: "preserve",
+				targetLaunchSelection: { ...source, effort: "low" },
+			}),
+		);
+		expect(shownLast()).toBeUndefined();
+	});
+
+	// "Interrupt and apply now" on a change that ended does what it says: a
+	// working agent is stopped for it, and nothing is asked to wait again.
+	it("interrupts a working agent to apply a change that ended, and asks for no other wait", async () => {
+		mocks.inspect.mockResolvedValue({
+			...resting,
+			atRest: waiting({ effort: { id: "low" } }, "deadline_passed"),
+		});
+		mocks.transition.mockRejectedValueOnce(busy()).mockResolvedValue(result);
+		await expect(
+			transitionAgentRuntimeAtRest({ agentId: "agent-1", edit: {}, now: true }),
+		).resolves.toEqual({ kind: "applied", result });
+		expect(
+			mocks.transition.mock.calls.map(([request]) => [
+				request.sourceStopPolicy,
+				request.targetLaunchSelection,
+			]),
+		).toEqual([
+			["preserve", { ...source, effort: "low" }],
+			["discard", { ...source, effort: "low" }],
+		]);
+		expect(mocks.transitionAtRest).not.toHaveBeenCalled();
+		expect(shownLast()).toBeUndefined();
+	});
+
+	it("is not applied at once when nothing waits", async () => {
+		await expect(
+			transitionAgentRuntimeAtRest({ agentId: "agent-1", edit: {}, now: true }),
+		).rejects.toThrow("client_agent_runtime_transition_conflict");
+		expect(mocks.transition).not.toHaveBeenCalled();
+		expect(mocks.transitionAtRest).not.toHaveBeenCalled();
+	});
+
+	it("goes as the request it always was to a backend that keeps none, whose busy answer stays a refusal", async () => {
+		backendKeeps(false);
+		mocks.transition.mockRejectedValue(busy());
+		await expect(
+			transitionAgentRuntimeAtRest({ agentId: "agent-1", edit: lowEffort }),
+		).rejects.toBeInstanceOf(DureAgentRuntimeSourceActiveError);
+		expect(mocks.transition).toHaveBeenCalledExactlyOnceWith(
+			expect.objectContaining({
+				sourceStopPolicy: "preserve",
+				targetLaunchSelection: { ...source, effort: "low" },
+			}),
+		);
+		expect(mocks.transitionAtRest).not.toHaveBeenCalled();
+		expect(shownOnRecord()).toEqual([undefined]);
 	});
 });

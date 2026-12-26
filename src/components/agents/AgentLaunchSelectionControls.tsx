@@ -51,6 +51,7 @@ import type {
 } from "@/lib/agents/agentRuntimeLaunchSelection";
 import { agentRuntimeSettingActions } from "@/lib/agents/agentRuntimeSettingActions";
 import type { ObservedTurnSettings } from "@/lib/agents/chat/observedRuntimeFacts";
+import { credentialSwitchFailureClause } from "@/lib/agents/credentialSwitchFailureDescription";
 import type { ProviderCatalogSource } from "@/lib/agents/providerModelCatalogSource";
 import {
 	type LaunchRuntime,
@@ -416,6 +417,15 @@ export function AgentLaunchSelectionSurfaceControls({
 	const loadCatalogOnOpen = (open: boolean) => {
 		if (open) void run({ kind: "load_catalog" });
 	};
+	// What the waiting change says of itself: that it applies after the
+	// response, or why it ended without applying.
+	const pendingWords = launch.pending
+		? launch.pending.error
+			? t("agents.runtime.pendingSettingsFailed", {
+					error: credentialSwitchFailureClause(launch.pending.error),
+				})
+			: t("agents.runtime.settingsPending")
+		: undefined;
 	const catalogStatus =
 		launch.catalog.status === "loading"
 			? t("common.loading")
@@ -552,11 +562,11 @@ export function AgentLaunchSelectionSurfaceControls({
 					className,
 				)}
 			>
-				{launch.pending && (
+				{launch.pending && pendingWords !== undefined && (
 					<DropdownMenu>
 						<DropdownMenuTrigger asChild>
 							<IconButton
-								title={t("agents.runtime.settingsPending")}
+								title={pendingWords}
 								className={
 									launch.pending.error ? "text-destructive" : "text-amber-500"
 								}
@@ -565,17 +575,17 @@ export function AgentLaunchSelectionSurfaceControls({
 							</IconButton>
 						</DropdownMenuTrigger>
 						<DropdownMenuContent className="w-max max-w-80">
-							<DropdownMenuLabel>
-								{t("agents.runtime.settingsPending")}
-							</DropdownMenuLabel>
+							{/* A change that ended no longer applies: it says why instead. */}
+							{launch.pending.error ? (
+								<ErrorText className="px-2 py-1" title={launch.pending.error}>
+									{pendingWords}
+								</ErrorText>
+							) : (
+								<DropdownMenuLabel>{pendingWords}</DropdownMenuLabel>
+							)}
 							<p className="px-2 py-1 text-xs text-muted-foreground">
 								{t("agents.runtime.discardSourceDescription")}
 							</p>
-							{launch.pending.error && (
-								<ErrorText className="px-2 py-1" title={launch.pending.error}>
-									{t("agents.runtime.pendingSettingsFailed")}
-								</ErrorText>
-							)}
 							<DropdownMenuItem
 								onSelect={() => {
 									void run({ kind: "apply_pending" });
@@ -588,7 +598,13 @@ export function AgentLaunchSelectionSurfaceControls({
 									void run({ kind: "cancel_pending" });
 								}}
 							>
-								{t("agents.runtime.cancelPendingSettings")}
+								{/* Nothing is pending once the change ended: the act
+								    says what it leaves. */}
+								{t(
+									launch.pending.error
+										? "agents.runtime.keepCurrentSettings"
+										: "agents.runtime.cancelPendingSettings",
+								)}
 							</DropdownMenuItem>
 						</DropdownMenuContent>
 					</DropdownMenu>
@@ -624,11 +640,7 @@ export function AgentLaunchSelectionSurfaceControls({
 								setModelMenuOpen(open);
 								loadCatalogOnOpen(open);
 							}}
-							status={
-								launch.pending
-									? t("agents.runtime.settingsPending")
-									: catalogStatus
-							}
+							status={pendingWords ?? catalogStatus}
 							effect={effectBeside(nextTurn?.modelWaiting)}
 							warning={modelQuotaNote ?? pickRefused(nextTurn?.modelWaiting)}
 							waiting={pickWaiting(nextTurn?.modelWaiting)}
@@ -672,11 +684,7 @@ export function AgentLaunchSelectionSurfaceControls({
 								setEffortMenuOpen(open);
 								loadCatalogOnOpen(open);
 							}}
-							status={
-								launch.pending
-									? t("agents.runtime.settingsPending")
-									: catalogStatus
-							}
+							status={pendingWords ?? catalogStatus}
 							effect={effectBeside(nextTurn?.effortWaiting)}
 							disabled={busy}
 							onSelect={(value) => {
@@ -704,9 +712,7 @@ export function AgentLaunchSelectionSurfaceControls({
 						options={permissionOptions}
 						open={permissionMenuOpen}
 						onOpenChange={setPermissionMenuOpen}
-						status={
-							launch.pending ? t("agents.runtime.settingsPending") : undefined
-						}
+						status={pendingWords}
 						effect={restarts}
 						disabled={
 							busy ||

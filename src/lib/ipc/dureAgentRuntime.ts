@@ -11,6 +11,7 @@ export type { DureAgentRuntimeLaunchSelectionV1 } from "@/lib/agents/agentRuntim
 
 import type {
 	AgentRuntimeInteractionProfileV1,
+	DureAgentRuntimeAtRestAnswerV1,
 	DureAgentRuntimeIntentSelectionV1,
 	DureAgentRuntimeProjectionContextV1,
 	DureAgentRuntimeProjectionInspectResultV1,
@@ -22,8 +23,10 @@ import type {
 } from "./dureAgentRuntimeTypes";
 
 export type {
+	AgentRuntimeAtRestV1,
 	AgentRuntimeInteractionProfileV1,
 	AgentRuntimeTransitionProjectionV1,
+	DureAgentRuntimeAtRestAnswerV1,
 	DureAgentRuntimeInspectResultV1,
 	DureAgentRuntimeLaunchSelectionTargetV1,
 	DureAgentRuntimeProjectionContextV1,
@@ -78,8 +81,10 @@ import {
 	agentRuntimeRestingSinceMs,
 	agentRuntimeTransitionBody,
 	agentRuntimeWakeTarget,
+	parseAgentRuntimeAtRest,
 	parseAgentRuntimeInspectionEnvelope,
 	parseAgentRuntimeTransitionEnvelope,
+	parseAgentRuntimeWaitingEnvelope,
 	type RuntimeProjectionContextV1,
 	type RuntimeReceiptEnvelope,
 	type RuntimeTransitionIntent,
@@ -396,6 +401,14 @@ export interface DureAgentRuntimeClient
 	transition(
 		request: DureAgentRuntimeTransitionRequestV1,
 	): Promise<DureAgentRuntimeTransitionResultV1>;
+	/** The same change, kept by the backend until the agent rests where it
+	 * would have been refused as busy (#3902). Only for a backend that
+	 * declares `agent_runtime.transition.at_rest.v1`. */
+	transitionAtRest(
+		request: DureAgentRuntimeTransitionRequestV1 & {
+			readonly atRest: { readonly replaces?: string };
+		},
+	): Promise<DureAgentRuntimeAtRestAnswerV1>;
 	reconcileNativeRehost(
 		request: DureAgentRuntimeNativeRehostRequestV1,
 	): Promise<DureAgentRuntimeTransitionResultV1>;
@@ -796,6 +809,7 @@ function parseInspectResult(
 		return {
 			...stable,
 			projectionContext: parseProjectionContext(result.projectionContext),
+			...atRestOf(result),
 		};
 	}
 	if (result.state === "unmanaged") {
@@ -918,6 +932,13 @@ function parseInspectResult(
 		...transitioning,
 		projectionContext: parseProjectionContext(result.projectionContext),
 	};
+}
+
+/** The change a stable projection says its agent keeps for its rest
+ * (#3902). One this build can't read is shown as none. */
+function atRestOf(result: Record<string, unknown>) {
+	const atRest = parseAgentRuntimeAtRest(result.atRest);
+	return atRest ? { atRest } : {};
 }
 
 function parseTransitionIntentResult<
@@ -1074,6 +1095,77 @@ export function createDureAgentRuntimeClient(options?: {
 		}
 	}
 
+	/** Checks one change and sends it. With `atRest` the backend may answer
+	 * that it waits, so its caller reads the answer. */
+	async function sendTransition(
+		{
+			agentId,
+			targetInteractionProfile,
+			expectedSourceRevision,
+			expectedOperationId,
+			expectedJournalRevision,
+			targetExecutionProfile,
+			targetLaunchSelection,
+			targetProviderId,
+			sourceStopPolicy = "preserve",
+			shareConversations,
+			routeAuthority,
+		}: DureAgentRuntimeTransitionRequestV1,
+		atRest?: { readonly replaces?: string },
+	) {
+		if (
+			(targetProviderId !== undefined && !provider(targetProviderId)) ||
+			!isDureDomainIdV1(agentId) ||
+			(expectedSourceRevision !== undefined &&
+				!positiveInteger(expectedSourceRevision)) ||
+			(expectedOperationId !== undefined &&
+				!isDureDomainIdV1(expectedOperationId)) ||
+			(expectedJournalRevision !== undefined &&
+				(expectedOperationId === undefined ||
+					!positiveInteger(expectedJournalRevision))) ||
+			routeAuthority.profileId !== backendProfileId
+		) {
+			throw contractError();
+		}
+		if (
+			targetExecutionProfile?.kind === "credential_reference" &&
+			targetExecutionProfile.credential_generation === null
+		) {
+			throw contractError();
+		}
+		if (
+			targetLaunchSelection &&
+			((targetLaunchSelection.model !== null &&
+				!isProviderModelSelection(targetLaunchSelection.model)) ||
+				(targetLaunchSelection.effort !== null &&
+					!isProviderEffortSelection(targetLaunchSelection.effort)))
+		) {
+			throw contractError();
+		}
+		if (sourceStopPolicy !== "preserve" && sourceStopPolicy !== "discard") {
+			throw contractError();
+		}
+		return backendRequest(
+			"agent_runtime.transition",
+			agentRuntimeTransitionBody({
+				agentId,
+				targetInteractionProfile,
+				expectedSourceRevision,
+				expectedOperationId,
+				expectedJournalRevision,
+				sourceStopPolicy,
+				shareConversations,
+				targetExecutionProfile,
+				targetLaunchSelection,
+				targetProviderId,
+				...(atRest ? { atRest } : {}),
+			}),
+			{ kind: "exact", authority: routeAuthority },
+		).catch((error: unknown) => {
+			throw normalizeTransitionError(error);
+		});
+	}
+
 	return {
 		...createRuntimeObservationClient({
 			profileId: backendProfileId,
@@ -1119,76 +1211,43 @@ export function createDureAgentRuntimeClient(options?: {
 				response.routeAuthority,
 			);
 		},
-		async transition({
-			agentId,
-			targetInteractionProfile,
-			expectedSourceRevision,
-			expectedOperationId,
-			expectedJournalRevision,
-			targetExecutionProfile,
-			targetLaunchSelection,
-			targetProviderId,
-			sourceStopPolicy = "preserve",
-			shareConversations,
-			routeAuthority,
-		}) {
-			if (
-				(targetProviderId !== undefined && !provider(targetProviderId)) ||
-				!isDureDomainIdV1(agentId) ||
-				(expectedSourceRevision !== undefined &&
-					!positiveInteger(expectedSourceRevision)) ||
-				(expectedOperationId !== undefined &&
-					!isDureDomainIdV1(expectedOperationId)) ||
-				(expectedJournalRevision !== undefined &&
-					(expectedOperationId === undefined ||
-						!positiveInteger(expectedJournalRevision))) ||
-				routeAuthority.profileId !== backendProfileId
-			) {
-				throw contractError();
-			}
-			if (
-				targetExecutionProfile?.kind === "credential_reference" &&
-				targetExecutionProfile.credential_generation === null
-			) {
-				throw contractError();
-			}
-			if (
-				targetLaunchSelection &&
-				((targetLaunchSelection.model !== null &&
-					!isProviderModelSelection(targetLaunchSelection.model)) ||
-					(targetLaunchSelection.effort !== null &&
-						!isProviderEffortSelection(targetLaunchSelection.effort)))
-			) {
-				throw contractError();
-			}
-			if (sourceStopPolicy !== "preserve" && sourceStopPolicy !== "discard") {
-				throw contractError();
-			}
-			const response = await backendRequest(
-				"agent_runtime.transition",
-				agentRuntimeTransitionBody({
-					agentId,
-					targetInteractionProfile,
-					expectedSourceRevision,
-					expectedOperationId,
-					expectedJournalRevision,
-					sourceStopPolicy,
-					shareConversations,
-					targetExecutionProfile,
-					targetLaunchSelection,
-					targetProviderId,
-				}),
-				{ kind: "exact", authority: routeAuthority },
-			).catch((error: unknown) => {
-				throw normalizeTransitionError(error);
-			});
+		async transition(request) {
+			const response = await sendTransition(request);
 			return parseTransitionResult(
 				response.result,
-				agentId,
-				targetInteractionProfile,
+				request.agentId,
+				request.targetInteractionProfile,
 				response.backend,
 				response.routeAuthority,
 			);
+		},
+		async transitionAtRest(request) {
+			if (
+				(request.sourceStopPolicy ?? "preserve") !== "preserve" ||
+				request.expectedSourceRevision === undefined ||
+				request.expectedOperationId !== undefined
+			) {
+				throw contractError();
+			}
+			const response = await sendTransition(request, request.atRest);
+			const waiting = parseAgentRuntimeWaitingEnvelope(response.result);
+			if (waiting) {
+				return {
+					kind: "waits",
+					...waiting,
+					routeAuthority: response.routeAuthority,
+				};
+			}
+			return {
+				kind: "applied",
+				result: parseTransitionResult(
+					response.result,
+					request.agentId,
+					request.targetInteractionProfile,
+					response.backend,
+					response.routeAuthority,
+				),
+			};
 		},
 		async reconcileNativeRehost(request) {
 			if (

@@ -8,6 +8,7 @@ import { t } from "@/lib/i18n";
 import {
 	DureAgentRuntimeChangeRefusal,
 	type DureAgentRuntimeLaunchSelectionTargetV1,
+	DureAgentRuntimeSourceActiveError,
 } from "@/lib/ipc/dureAgentRuntime";
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 
@@ -58,6 +59,32 @@ describe("a launch-settings change the backend refused (#2662)", () => {
 		expect(agentRuntimeLaunchFailure(answer).message).toBe(
 			t("agents.runtime.pickFailed"),
 		);
+	});
+
+	// A permission mode never waits for the agent's rest (#3902): nothing
+	// applies later, so the busy refusal says to pick again.
+	it("tells a person whose permission pick met a working agent to pick again", () => {
+		const active = (code: string) =>
+			new DureAgentRuntimeSourceActiveError(
+				new DureBackendRequestError(code, code, {
+					kind: "operation",
+					disposition: "terminal",
+				}),
+			);
+		const busy = active("agent_runtime_source_busy");
+		const words = t("agents.runtime.permissionsBusyRefused");
+		expect(agentRuntimeLaunchFailure(busy, true)).toEqual({
+			detail: words,
+			message: words,
+		});
+		// Any other pick, and a session a stop kept, say what they said.
+		expect(agentRuntimeLaunchFailure(busy).message).toBe(
+			t("agents.runtime.sourceActive"),
+		);
+		expect(
+			agentRuntimeLaunchFailure(active("agent_runtime_source_retained"), true)
+				.message,
+		).toBe(t("agents.runtime.sourceRetained"));
 	});
 
 	it("leaves the outcome open otherwise", () => {

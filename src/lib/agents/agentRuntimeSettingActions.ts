@@ -237,7 +237,9 @@ export function agentRuntimeSettingActions({
 		"settings.cancelPending": pendingAction(
 			"Cancel the pending settings change.",
 			cancelPending
-				? async () => ({ outcome: cancelPending() ? "applied" : "unchanged" })
+				? async () => ({
+						outcome: (await cancelPending()) ? "applied" : "unchanged",
+					})
 				: undefined,
 		),
 		"settings.catalog": definePaneAction(
@@ -315,6 +317,7 @@ export function agentRuntimeSettingActions({
 						permissionMode: permissionMode as typeof source.permissionMode,
 					}),
 					expected,
+					{ permission: true },
 				),
 		),
 	};

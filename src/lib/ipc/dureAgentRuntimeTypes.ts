@@ -1,3 +1,4 @@
+import type { AgentRuntimeAtRestV1 } from "@/lib/agents/agentRuntimeAtRestTypes";
 import type { DureAgentRuntimeLaunchSelectionV1 } from "@/lib/agents/agentRuntimeLaunchSelectionTypes";
 import type {
 	AgentExecutionProfileV1,
@@ -19,6 +20,20 @@ import type {
 } from "../../../cli/lib/contracts/agent-runtime.mjs";
 
 export type AgentRuntimeInteractionProfileV1 = RuntimeInteractionProfile;
+
+export type { AgentRuntimeAtRestV1 } from "@/lib/agents/agentRuntimeAtRestTypes";
+
+/** What a request that asked to wait came to: applied at once, or kept by
+ * the backend until the agent rests. */
+export type DureAgentRuntimeAtRestAnswerV1 =
+	| { kind: "applied"; result: DureAgentRuntimeTransitionResultV1 }
+	| {
+			kind: "waits";
+			atRest: AgentRuntimeAtRestV1;
+			/** The busy reason the same request would have been refused for. */
+			reasonCode: string;
+			routeAuthority: DureBackendRouteAuthorityV1;
+	  };
 
 interface RuntimeTransitionProjectionV1 {
 	agentId: string;
@@ -173,7 +188,14 @@ export type DureAgentRuntimeInspectResultV1 =
 				| { state: "dormant"; stage: "source_stopped"; restingSinceMs?: number; providerConversationRef?: string }
 			))
 	| DureAgentRuntimeRepairRequiredV1
-	| ({ state: "stable" } & DureAgentRuntimeTransitionResultV1);
+	| ({
+			state: "stable";
+			/** The change the backend keeps for the agent's rest, or the one
+			 * that ended without applying (#3902). Absent when it keeps none:
+			 * every read this app makes is of the runtime projection, which
+			 * names it. */
+			atRest?: AgentRuntimeAtRestV1;
+	  } & DureAgentRuntimeTransitionResultV1);
 
 type DureAgentRuntimeAdmittedTransitionV1 = Extract<
 	DureAgentRuntimeInspectResultV1,
@@ -198,4 +220,4 @@ export type DureAgentRuntimeProjectionInspectResultV1 =
 	| ({
 			state: "stable";
 			projectionContext: DureAgentRuntimeProjectionContextV1;
-	  } & DureAgentRuntimeTransitionResultV1);
+	  } & Extract<DureAgentRuntimeInspectResultV1, { state: "stable" }>);

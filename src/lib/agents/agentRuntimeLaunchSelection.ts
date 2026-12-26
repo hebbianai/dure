@@ -14,10 +14,27 @@ export interface AgentRuntimeLaunchFailure {
 	readonly message: string;
 }
 
-/** Preserve the backend's known refusal instead of presenting it as an unknown commit. */
+/** What a permission pick says when the agent was working: a permission
+ * mode never waits for the agent's rest (#3902), so nothing applies later
+ * and the person picks again. */
+export function permissionsBusyRefusal(): AgentRuntimeLaunchFailure {
+	const words = t("agents.runtime.permissionsBusyRefused");
+	return { detail: words, message: words };
+}
+
+/** Preserve the backend's known refusal instead of presenting it as an unknown commit.
+ * `permission`: the change was a permission pick. */
 export function agentRuntimeLaunchFailure(
 	error: unknown,
+	permission = false,
 ): AgentRuntimeLaunchFailure {
+	if (
+		permission &&
+		error instanceof DureAgentRuntimeSourceActiveError &&
+		error.requestError.code === "agent_runtime_source_busy"
+	) {
+		return permissionsBusyRefusal();
+	}
 	return {
 		detail: error instanceof Error ? error.message : String(error),
 		message:
@@ -35,6 +52,14 @@ export function agentRuntimeLaunchFailure(
 export type AgentRuntimeLaunchSelectionUpdateV1 = (
 	source: DureAgentRuntimeLaunchSelectionV1,
 ) => DureAgentRuntimeLaunchSelectionTargetV1;
+
+export interface AgentRuntimeLaunchSwitchOptions {
+	/** The change is one the running runtime takes from its next turn, so
+	 * nothing shows it restarting. The backend decides. */
+	readonly inPlace?: boolean;
+	/** The change is a permission pick. */
+	readonly permission?: true;
+}
 
 /** Read-only pane projection plus the one controller-owned selection action. */
 export interface AgentRuntimeLaunchSelectionView {
@@ -59,14 +84,13 @@ export interface AgentRuntimeLaunchSelectionView {
 		selection: DureAgentRuntimeLaunchSelectionV1;
 		error?: string;
 	};
-	cancelPending?(): boolean;
+	/** Takes the model and effort out of the change that waits. */
+	cancelPending?(): Promise<boolean>;
 	applyPendingNow?(): Promise<void>;
-	/** `inPlace`: the change is one the running runtime takes from its next
-	 * turn, so nothing shows it restarting. The backend decides. */
 	switchSelection(
 		update: AgentRuntimeLaunchSelectionUpdateV1,
 		expected?: AgentRuntimeLaunchExpectation,
-		options?: { readonly inPlace?: boolean },
+		options?: AgentRuntimeLaunchSwitchOptions,
 	): Promise<PaneActionExecution>;
 	retryHydration(): void;
 	dismissError(): void;

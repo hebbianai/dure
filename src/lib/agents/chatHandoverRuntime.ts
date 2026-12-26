@@ -1,92 +1,54 @@
 import { useCallback, useSyncExternalStore } from "react";
-import { agentCredentialReferenceId } from "@/lib/agents/agentLaunchCredential";
+import { agentWaitingChange } from "@/lib/agents/agentRuntimeAtRest";
 import {
-	createPendingChatHandover,
-	evaluatePendingChatHandover,
-	type NativeAgentViewPort,
-	type NativeAgentViewV1,
-	type PendingChatHandoverV1,
-	rebaselinePendingChatHandover,
+	applyWaitingChangeNow,
+	removeFromWaitingChange,
+	type WaitingChangeTarget,
+} from "@/lib/agents/agentRuntimeAtRestActions";
+import type {
+	ChatMoveOutcome,
+	NativeAgentViewPort,
+	NativeAgentViewV1,
+	WaitingChatMove,
 } from "@/lib/agents/chatHandover";
-import {
-	DureAgentRuntimeSourceActiveError,
-	type DureAgentRuntimeSourceStopPolicyV1,
-} from "@/lib/ipc/dureAgentRuntime";
+import { DureAgentRuntimeSourceActiveError } from "@/lib/ipc/dureAgentRuntime";
 import { useStore } from "@/store";
 import type { Agent } from "@/types";
 
-/** Runs one Terminal → Chat transition with the given stop policy. Panels pass
- * their own route-checked transition; the idle watcher uses the shared one. */
-export type ChatHandoverSwitch = (
-	sourceStopPolicy: DureAgentRuntimeSourceStopPolicyV1,
-	expectedSourceRevision?: number,
-) => Promise<void>;
-
-export type ChatHandoverRequestResult =
-	| { kind: "completed" }
-	| { kind: "scheduled" };
-
 /** The pane's View port: every move runs in this window. */
 export function localNativeAgentViewPort(
-	agentId: string,
-	switchRuntime: ChatHandoverSwitch,
+	target: WaitingChangeTarget,
 ): NativeAgentViewPort {
 	return {
-		setView: async (view) => setNativeAgentView(agentId, view),
-		requestChat: () => requestChatHandover(agentId, switchRuntime),
-		applyChatNow: () => applyChatHandoverNow(agentId, switchRuntime),
+		setView: async (view) => setNativeAgentView(target.agentId, view),
+		requestChat: () => requestChatHandover(target),
+		applyChatNow: () => applyChatHandoverNow(target),
 		cancelChat: async () => {
-			cancelChatHandover(agentId);
+			await removeFromWaitingChange(target, "chat");
 		},
 	};
 }
 
-function agentById(agentId: string): Agent | undefined {
-	return useStore.getState().agents.find((agent) => agent.id === agentId);
+/** The move into Chat that waits for the agent's rest, or the one that ended
+ * without applying and still shows why. `scheduledOnly`: its Host reports
+ * nothing but prompts scheduled for later, which hold the move and only it. */
+export function waitingChatMove(
+	agent: Pick<Agent, "atRest"> | undefined,
+	scheduledOnly = false,
+): WaitingChatMove | undefined {
+	const change = agentWaitingChange(agent);
+	if (!change?.chat) return undefined;
+	if (change.cause !== undefined) return { cause: change.cause };
+	return scheduledOnly ? { scheduled: true } : {};
 }
 
-function runtimeFor(agent: Agent | undefined) {
-	return agent
-		? useStore.getState().sessionAgentRuntimeState[agent.sessionId]
-		: undefined;
-}
-
-function updateAgent(
-	agentId: string,
-	update: (agent: Agent) => Agent | undefined,
-): boolean {
-	let changed = false;
-	useStore.setState((state) => ({
-		agents: state.agents.map((agent) => {
-			if (agent.id !== agentId) return agent;
-			const next = update(agent);
-			if (!next || next === agent) return agent;
-			changed = true;
-			return next;
-		}),
-	}));
-	return changed;
-}
-
-function nextRequestId(): string {
-	return (
-		globalThis.crypto?.randomUUID?.() ??
-		`chat-handover-${Date.now()}-${Math.random().toString(36).slice(2)}`
+/** The same for a View control, which reads the agent's Host state too. */
+export function useWaitingChatMove(agent: Agent): WaitingChatMove | undefined {
+	const scheduledOnly = useStore(
+		(state) =>
+			state.sessionAgentRuntimeState[agent.sessionId]?.scheduledOnly === true,
 	);
-}
-
-function failureCode(error: unknown): string {
-	const cause =
-		error instanceof DureAgentRuntimeSourceActiveError
-			? error.requestError
-			: error;
-	const candidate =
-		cause && typeof cause === "object" && "code" in cause
-			? String(cause.code)
-			: cause instanceof Error
-				? cause.message
-				: String(cause);
-	return /^[a-z0-9_]+$/.test(candidate) ? candidate : "chat_handover_failed";
+	return waitingChatMove(agent, scheduledOnly);
 }
 
 /** The pane's last observer view, remembered per Agent across remounts and
@@ -95,33 +57,13 @@ export function setNativeAgentView(
 	agentId: string,
 	view: NativeAgentViewV1,
 ): void {
-	updateAgent(agentId, (agent) =>
-		agent.nativeView === view ? agent : { ...agent, nativeView: view },
-	);
-}
-
-export function cancelChatHandover(
-	agentId: string,
-	requestId?: string,
-): boolean {
-	return updateAgent(agentId, (agent) => {
-		const intent = agent.pendingChatHandover;
-		if (!intent || (requestId !== undefined && intent.requestId !== requestId))
-			return agent;
-		return { ...agent, pendingChatHandover: undefined };
-	});
-}
-
-function updateIntentIfCurrent(
-	agentId: string,
-	requestId: string,
-	update: (intent: PendingChatHandoverV1, agent: Agent) => PendingChatHandoverV1,
-): boolean {
-	return updateAgent(agentId, (agent) => {
-		const intent = agent.pendingChatHandover;
-		if (intent?.requestId !== requestId) return agent;
-		return { ...agent, pendingChatHandover: update(intent, agent) };
-	});
+	useStore.setState((state) => ({
+		agents: state.agents.map((agent) =>
+			agent.id !== agentId || agent.nativeView === view
+				? agent
+				: { ...agent, nativeView: view },
+		),
+	}));
 }
 
 // --- In-flight presentation ------------------------------------------------
@@ -136,12 +78,8 @@ function setInFlight(agentId: string, active: boolean): void {
 	for (const listener of listeners) listener();
 }
 
-export function chatHandoverInFlight(agentId: string): boolean {
-	return inFlight.has(agentId);
-}
-
-/** True while a Terminal → Chat transition for this Agent is running, whether
- * the pane started it or the idle watcher did. */
+/** True while this window asks for a Terminal → Chat move of this Agent. The
+ * move a backend applies at the Agent's rest shows in the Agent's runtime. */
 export function useChatHandoverInFlight(agentId: string): boolean {
 	const subscribe = useCallback((listener: () => void) => {
 		listeners.add(listener);
@@ -167,139 +105,39 @@ async function runExclusive<T>(
 	}
 }
 
-async function sharedChatSwitch(
-	agentId: string,
-	sourceStopPolicy: DureAgentRuntimeSourceStopPolicyV1,
-	expectedSourceRevision?: number,
-): Promise<void> {
-	const agent = agentById(agentId);
-	if (!agent) throw new Error("client_agent_runtime_transition_missing");
-	const { transitionAgentRuntime } = await import(
-		"@/lib/agents/agentRuntimeTransitionAction"
-	);
-	await transitionAgentRuntime({
-		agentId,
-		targetInteractionProfile: "structured_protocol",
-		sourceStopPolicy,
-		expectedSourceRevision,
-		credentialAction: {
-			targetCredentialId: agentCredentialReferenceId(agent) ?? null,
-		},
-	});
-}
-
-/** Chat is the primary move. An idle Terminal switches now; a busy one keeps
- * working and switches at its next idle turn boundary. Nothing is discarded. */
-export async function requestChatHandover(
-	agentId: string,
-	switchRuntime: ChatHandoverSwitch = (policy, revision) =>
-		sharedChatSwitch(agentId, policy, revision),
-): Promise<ChatHandoverRequestResult> {
-	return runExclusive(agentId, async () => {
+/** Chat is the primary move. A Terminal at rest moves now; a busy one keeps
+ * working, and its backend keeps the move for its rest with whatever else
+ * waits (#3902). Nothing is discarded. A backend that keeps no move refuses
+ * a working agent's: that is the answer `busy`, and nothing waits. */
+export function requestChatHandover(
+	target: WaitingChangeTarget,
+): Promise<ChatMoveOutcome> {
+	return runExclusive(target.agentId, async () => {
+		const { transitionAgentRuntimeAtRest } = await import(
+			"@/lib/agents/agentRuntimeTransitionAction"
+		);
 		try {
-			await switchRuntime("preserve");
-		} catch (error) {
-			if (!(error instanceof DureAgentRuntimeSourceActiveError)) throw error;
-			const agent = agentById(agentId);
-			if (!agent) throw error;
-			const intent = createPendingChatHandover(
-				agent,
-				runtimeFor(agent),
-				nextRequestId(),
-				Date.now(),
-			);
-			updateAgent(agentId, (current) => ({
-				...current,
-				pendingChatHandover: intent,
-			}));
-			return { kind: "scheduled" };
-		}
-		cancelChatHandover(agentId);
-		return { kind: "completed" };
-	});
-}
-
-/** The explicit secondary choice: stop the current turn and switch now. The
- * caller has confirmed the discard; the backend's refused revision fences it. */
-export async function applyChatHandoverNow(
-	agentId: string,
-	switchRuntime: ChatHandoverSwitch = (policy, revision) =>
-		sharedChatSwitch(agentId, policy, revision),
-): Promise<void> {
-	await runExclusive(agentId, async () => {
-		try {
-			await switchRuntime("preserve");
-		} catch (error) {
-			if (!(error instanceof DureAgentRuntimeSourceActiveError)) throw error;
-			await switchRuntime("discard", error.expectedSourceRevision);
-		}
-		cancelChatHandover(agentId);
-	});
-}
-
-/** Main-window-only service. The intent is durable on the Agent, so a pending
- * move survives reload; the in-flight set suppresses duplicate attempts. */
-export function installChatHandoverWatch(
-	switchRuntime: (
-		agentId: string,
-		sourceStopPolicy: DureAgentRuntimeSourceStopPolicyV1,
-	) => Promise<void> = (agentId, policy) => sharedChatSwitch(agentId, policy),
-): () => void {
-	let disposed = false;
-
-	const attempt = (agentId: string, intent: PendingChatHandoverV1) => {
-		void runExclusive(agentId, () => switchRuntime(agentId, "preserve"))
-			.then(() => cancelChatHandover(agentId, intent.requestId))
-			.catch((error) => {
-				if (disposed) return;
-				if (error instanceof Error && error.message === "chat_handover_in_progress")
-					return;
-				if (error instanceof DureAgentRuntimeSourceActiveError) {
-					updateIntentIfCurrent(agentId, intent.requestId, (current, agent) =>
-						rebaselinePendingChatHandover(current, agent, runtimeFor(agent)),
-					);
-					return;
-				}
-				updateIntentIfCurrent(agentId, intent.requestId, (current) => ({
-					...current,
-					lastError: failureCode(error),
-				}));
-			})
-			.finally(() => {
-				if (!disposed) recompute();
+			const outcome = await transitionAgentRuntimeAtRest({
+				...target,
+				edit: { chat: true },
 			});
-	};
-
-	function recompute(): void {
-		if (disposed) return;
-		const state = useStore.getState();
-		for (const agent of state.agents) {
-			const intent = agent.pendingChatHandover;
-			if (!intent || inFlight.has(agent.id)) continue;
-			const decision = evaluatePendingChatHandover(
-				intent,
-				agent,
-				state.sessionAgentRuntimeState[agent.sessionId],
-			);
-			if (decision.kind === "done") {
-				cancelChatHandover(agent.id, intent.requestId);
-				continue;
+			return outcome.kind === "waits" ? "scheduled" : "completed";
+		} catch (error) {
+			if (error instanceof DureAgentRuntimeSourceActiveError && error.waitable) {
+				return "busy";
 			}
-			if (decision.kind === "ready") attempt(agent.id, intent);
-		}
-	}
-
-	const unsubscribe = useStore.subscribe((state, previous) => {
-		if (
-			state.agents !== previous.agents ||
-			state.sessionAgentRuntimeState !== previous.sessionAgentRuntimeState
-		) {
-			recompute();
+			throw error;
 		}
 	});
-	recompute();
-	return () => {
-		disposed = true;
-		unsubscribe();
-	};
+}
+
+/** The explicit secondary choice: stop the current turn and move now, with
+ * everything else that waits. The caller has confirmed the discard. A move
+ * that ended without applying is asked for anew. */
+export function applyChatHandoverNow(
+	target: WaitingChangeTarget,
+): Promise<void> {
+	return runExclusive(target.agentId, () =>
+		applyWaitingChangeNow(target, { chat: true }),
+	);
 }

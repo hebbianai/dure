@@ -8,19 +8,15 @@ import {
 	agentTargetBackendProfileId,
 	resolveBackendAgentTarget,
 } from "@/lib/agents/agentBackendProfile";
-import { isSwitchUnderWay } from "@/lib/agents/accountSwitchFailure";
 import { agentManagerBackendProfileId } from "@/lib/agents/agentChangeWatch";
-import { agentSourcePanelId } from "@/lib/agents/agentCredentialPort";
 import { agentRuntimeLaunchFailure } from "@/lib/agents/agentRuntimeLaunchSelection";
 import {
-	pendingLaunchSelectionChange,
 	requestAgentLaunchSelectionChange,
 } from "@/lib/agents/agentRuntimeLaunchSelectionChange";
 import {
 	type AgentRuntimeProjectionProjectV1,
 	agentRuntimeTransitionBackendProfileId,
 } from "@/lib/agents/agentRuntimeProfileSwitch";
-import { resolveTargetAgent } from "@/lib/agents/agentRuntimeTransitionTarget";
 import {
 	catalogEffortOptions,
 	catalogModelMenu,
@@ -62,15 +58,6 @@ type AboutLaunchSelection = Pick<
 	DureAgentRuntimeLaunchSelectionV1,
 	"model" | "effort"
 >;
-
-/** The settings change kept for a working agent until it rests (#3902), as
- * About shows it: the one the pane's pills show. A change its backend already
- * admitted is under way rather than kept: the account row says what that one
- * waits on. */
-export function aboutKeptChange(agent: Pick<Agent, "pendingCredentialSwitch">) {
-	const pending = pendingLaunchSelectionChange(agent);
-	return pending && !isSwitchUnderWay(pending.error) ? pending : undefined;
-}
 
 export interface AboutLaunchFacts {
 	readonly model?: AboutLaunchField;
@@ -383,11 +370,9 @@ export async function updateAgentLaunchSelection(
 	request: typeof requestAgentLaunchSelectionChange = requestAgentLaunchSelectionChange,
 ): Promise<{ readonly error?: string; readonly errorTitle?: string }> {
 	try {
-		const agent = resolveTargetAgent(agentId, options.backendProfileId);
 		await request({
 			agentId,
 			backendProfileId: options.backendProfileId,
-			panelId: agentSourcePanelId(agent),
 			...(options.expectedRouteAuthority
 				? { expectedRouteAuthority: options.expectedRouteAuthority }
 				: {}),

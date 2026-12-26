@@ -1,26 +1,38 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { AgentRuntimeAtRestV1 } from "@/lib/agents/agentRuntimeAtRestTypes";
 import {
 	applyChatHandoverNow,
-	cancelChatHandover,
-	chatHandoverInFlight,
-	installChatHandoverWatch,
+	localNativeAgentViewPort,
 	requestChatHandover,
 	setNativeAgentView,
+	waitingChatMove,
 } from "@/lib/agents/chatHandoverRuntime";
-import type { HmuxAgentRuntimeState } from "@/lib/ipc";
 import { DureAgentRuntimeSourceActiveError } from "@/lib/ipc/dureAgentRuntime";
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 import { useStore } from "@/store";
 import { managedAgentFixture } from "@/test/agentFixtures";
 import type { Agent } from "@/types";
 
-const mocks = vi.hoisted(() => ({ transition: vi.fn() }));
+const mocks = vi.hoisted(() => ({ atRest: vi.fn() }));
 vi.mock("@/lib/agents/agentRuntimeTransitionAction", () => ({
-	transitionAgentRuntime: (...args: unknown[]) => mocks.transition(...args),
+	transitionAgentRuntimeAtRest: (...args: unknown[]) => mocks.atRest(...args),
 }));
 
 const AGENT_ID = "agent-claude";
-const SESSION_ID = "session-claude";
+const target = { agentId: AGENT_ID };
+
+const kept = (
+	choice: AgentRuntimeAtRestV1["choice"],
+	cause?: string,
+): AgentRuntimeAtRestV1 => ({
+	changeId: "change-1",
+	askedRevision: 7,
+	choice,
+	askedAtMs: 1_000,
+	deadlineMs: 2_000,
+	...(cause !== undefined && { cause }),
+});
+const move = kept({ interactionProfile: "structured_protocol" });
 
 function sourceBusy(revision = 7) {
 	const code = "agent_runtime_source_busy";
@@ -35,214 +47,143 @@ function sourceBusy(revision = 7) {
 	);
 }
 
-function runtime(
-	patch: Partial<HmuxAgentRuntimeState> = {},
-): HmuxAgentRuntimeState {
-	return {
-		terminalEpoch: "epoch-1",
-		revision: "4",
-		observedThroughOutputSeq: "9",
-		lifecycle: "running",
-		activity: "working",
-		attention: "none",
-		source: "provider_event",
-		turnCompletedCount: "2",
-		...patch,
-	};
-}
-
-function seedRuntime(state: HmuxAgentRuntimeState) {
-	useStore.setState({ sessionAgentRuntimeState: { [SESSION_ID]: state } });
-}
-
 function current(): Agent | undefined {
 	return useStore.getState().agents.find((agent) => agent.id === AGENT_ID);
 }
 
-/** What the real transition projects: the same conversation, now chat-owned. */
-function becomeChatOwned() {
+/** What the agent's backend keeps, as the app's record shows it. */
+function backendKeeps(atRest: AgentRuntimeAtRestV1 | undefined) {
 	useStore.setState((state) => ({
 		agents: state.agents.map((agent) =>
-			agent.id === AGENT_ID
-				? {
-						...agent,
-						runtimeBinding: undefined,
-						interactionProfile: {
-							schemaVersion: 1,
-							kind: "structured_protocol",
-							backendProfileId: "local",
-							interactionSessionId: "interaction-1",
-						},
-						pendingChatHandover: undefined,
-						nativeView: undefined,
-					}
-				: agent,
+			agent.id === AGENT_ID ? { ...agent, atRest } : agent,
 		),
 	}));
 }
 
-const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
-
 beforeEach(() => {
-	mocks.transition.mockReset();
+	mocks.atRest.mockReset();
 	useStore.setState({
 		agents: [
 			managedAgentFixture({
 				id: AGENT_ID,
 				provider: "claude",
-				sessionId: SESSION_ID,
+				sessionId: "session-claude",
 				conversationId: "conversation-1",
 			}),
 		],
 	});
-	seedRuntime(runtime());
 });
 
-let dispose: (() => void) | undefined;
-afterEach(() => {
-	dispose?.();
-	dispose = undefined;
-});
-
-describe("chat handover", () => {
-	it("switches an idle terminal agent immediately", async () => {
-		seedRuntime(runtime({ activity: "waiting" }));
-		const switchRuntime = vi.fn().mockResolvedValue(undefined);
-		await expect(requestChatHandover(AGENT_ID, switchRuntime)).resolves.toEqual(
-			{ kind: "completed" },
-		);
-		expect(switchRuntime).toHaveBeenCalledTimes(1);
-		expect(switchRuntime).toHaveBeenCalledWith("preserve");
-		expect(current()?.pendingChatHandover).toBeUndefined();
-	});
-
-	it("schedules a busy agent's move instead of discarding, then switches when the turn ends", async () => {
-		const switchRuntime = vi.fn().mockRejectedValueOnce(sourceBusy());
-		await expect(requestChatHandover(AGENT_ID, switchRuntime)).resolves.toEqual(
-			{ kind: "scheduled" },
-		);
-		expect(switchRuntime).toHaveBeenCalledTimes(1);
-		expect(switchRuntime).toHaveBeenCalledWith("preserve");
-		expect(current()?.pendingChatHandover).toMatchObject({
-			baselineSessionId: SESSION_ID,
-			baselineRuntimeRevision: "4",
-		});
-
-		mocks.transition.mockImplementation(async () => becomeChatOwned());
-		dispose = installChatHandoverWatch();
-		// Still working: nothing runs.
-		seedRuntime(runtime({ revision: "5" }));
-		await flush();
-		expect(mocks.transition).not.toHaveBeenCalled();
-
-		// The turn ends: the existing transition runs once, preserving the source.
-		seedRuntime(runtime({ revision: "6", activity: "waiting" }));
-		await flush();
-		expect(mocks.transition).toHaveBeenCalledTimes(1);
-		expect(mocks.transition).toHaveBeenCalledWith({
+describe("a terminal agent's move into Chat", () => {
+	it("moves an agent at rest at once", async () => {
+		mocks.atRest.mockResolvedValue({ kind: "applied", result: {} });
+		await expect(requestChatHandover(target)).resolves.toBe("completed");
+		expect(mocks.atRest).toHaveBeenCalledExactlyOnceWith({
 			agentId: AGENT_ID,
-			targetInteractionProfile: "structured_protocol",
-			sourceStopPolicy: "preserve",
-			expectedSourceRevision: undefined,
-			credentialAction: { targetCredentialId: null },
+			edit: { chat: true },
 		});
-		expect(current()?.interactionProfile?.kind).toBe("structured_protocol");
-		expect(current()?.conversationId).toBe("conversation-1");
-		expect(current()?.pendingChatHandover).toBeUndefined();
-		expect(chatHandoverInFlight(AGENT_ID)).toBe(false);
 	});
 
-	it("waits again after a busy refusal at the idle boundary and never discards", async () => {
-		await requestChatHandover(
-			AGENT_ID,
-			vi.fn().mockRejectedValueOnce(sourceBusy()),
-		);
-		mocks.transition.mockRejectedValueOnce(sourceBusy());
-		dispose = installChatHandoverWatch();
-		seedRuntime(runtime({ revision: "5", activity: "waiting" }));
-		await flush();
-		expect(mocks.transition).toHaveBeenCalledTimes(1);
-		expect(current()?.pendingChatHandover).toMatchObject({
-			baselineRuntimeRevision: "5",
+	it("waits at a busy agent's backend, and ends nothing", async () => {
+		mocks.atRest.mockResolvedValue({ kind: "waits", atRest: move });
+		await expect(requestChatHandover(target)).resolves.toBe("scheduled");
+		expect(mocks.atRest).toHaveBeenCalledExactlyOnceWith({
+			agentId: AGENT_ID,
+			edit: { chat: true },
 		});
-		expect(current()?.pendingChatHandover?.lastError).toBeUndefined();
-
-		// The same snapshot does not retry; the next idle boundary does.
-		useStore.setState((state) => ({ agents: [...state.agents] }));
-		await flush();
-		expect(mocks.transition).toHaveBeenCalledTimes(1);
-		mocks.transition.mockImplementationOnce(async () => becomeChatOwned());
-		seedRuntime(runtime({ revision: "7", activity: "waiting" }));
-		await flush();
-		expect(mocks.transition).toHaveBeenCalledTimes(2);
-		for (const [request] of mocks.transition.mock.calls) {
-			expect(request).toMatchObject({ sourceStopPolicy: "preserve" });
-		}
-		expect(current()?.pendingChatHandover).toBeUndefined();
 	});
 
-	it("keeps a hard failure visible instead of retrying it", async () => {
-		await requestChatHandover(
-			AGENT_ID,
-			vi.fn().mockRejectedValueOnce(sourceBusy()),
-		);
-		mocks.transition.mockRejectedValueOnce(
-			new Error("agent_runtime_target_unavailable"),
-		);
-		dispose = installChatHandoverWatch();
-		seedRuntime(runtime({ revision: "5", activity: "waiting" }));
-		await flush();
-		expect(current()?.pendingChatHandover?.lastError).toBe(
-			"agent_runtime_target_unavailable",
-		);
-		seedRuntime(runtime({ revision: "6", activity: "waiting" }));
-		await flush();
-		expect(mocks.transition).toHaveBeenCalledTimes(1);
+	it("names the agent's backend for a surface that knows it", async () => {
+		mocks.atRest.mockResolvedValue({ kind: "waits", atRest: move });
+		await requestChatHandover({ agentId: AGENT_ID, backendProfileId: "local" });
+		expect(mocks.atRest).toHaveBeenCalledExactlyOnceWith({
+			agentId: AGENT_ID,
+			backendProfileId: "local",
+			edit: { chat: true },
+		});
 	});
 
-	it("cancels a scheduled move so the next idle boundary does nothing", async () => {
-		await requestChatHandover(
-			AGENT_ID,
-			vi.fn().mockRejectedValueOnce(sourceBusy()),
-		);
-		expect(cancelChatHandover(AGENT_ID)).toBe(true);
-		dispose = installChatHandoverWatch();
-		seedRuntime(runtime({ revision: "5", activity: "waiting" }));
-		await flush();
-		expect(mocks.transition).not.toHaveBeenCalled();
-		expect(current()?.pendingChatHandover).toBeUndefined();
+	// The answer crosses to a large window as it is, where an error's class
+	// would not.
+	it("answers busy when the agent works and its backend keeps no move", async () => {
+		mocks.atRest.mockRejectedValue(sourceBusy());
+		await expect(requestChatHandover(target)).resolves.toBe("busy");
+		expect(mocks.atRest).toHaveBeenCalledOnce();
 	});
 
-	it("resumes a persisted move after reload once runtime projection arrives", async () => {
-		await requestChatHandover(
-			AGENT_ID,
-			vi.fn().mockRejectedValueOnce(sourceBusy()),
+	it("keeps a refusal that waiting can't help as the failure it is", async () => {
+		const kept = new DureAgentRuntimeSourceActiveError(
+			new DureBackendRequestError(
+				"agent_runtime_source_retained",
+				"kept",
+				{ kind: "operation", disposition: "terminal" },
+				{ reasonCode: "provider_credential_profile_unavailable" },
+			),
+			7,
 		);
-		useStore.setState({ sessionAgentRuntimeState: {} });
-		mocks.transition.mockImplementation(async () => becomeChatOwned());
-		dispose = installChatHandoverWatch();
-		await flush();
-		expect(mocks.transition).not.toHaveBeenCalled();
-		seedRuntime(runtime({ revision: "9", activity: "waiting" }));
-		await flush();
-		expect(mocks.transition).toHaveBeenCalledTimes(1);
+		expect(kept.waitable).toBe(false);
+		mocks.atRest.mockRejectedValue(kept);
+		await expect(requestChatHandover(target)).rejects.toBe(kept);
 	});
 
-	it("discards only on the explicit switch-now choice, fenced by the refused revision", async () => {
-		await requestChatHandover(
-			AGENT_ID,
-			vi.fn().mockRejectedValueOnce(sourceBusy()),
+	it("is asked for once at a time", async () => {
+		let answer: (value: unknown) => void = () => {};
+		mocks.atRest.mockReturnValue(
+			new Promise((resolve) => {
+				answer = resolve;
+			}),
 		);
-		const switchRuntime = vi
-			.fn()
-			.mockRejectedValueOnce(sourceBusy(11))
-			.mockResolvedValueOnce(undefined);
-		await applyChatHandoverNow(AGENT_ID, switchRuntime);
-		expect(switchRuntime.mock.calls).toEqual([
-			["preserve"],
-			["discard", 11],
-		]);
-		expect(current()?.pendingChatHandover).toBeUndefined();
+		const first = requestChatHandover(target);
+		await expect(requestChatHandover(target)).rejects.toThrow(
+			"chat_handover_in_progress",
+		);
+		answer({ kind: "applied", result: {} });
+		await first;
+		expect(mocks.atRest).toHaveBeenCalledOnce();
+	});
+
+	it("shows while the backend keeps it, and why it ended without applying", () => {
+		expect(waitingChatMove(undefined)).toBeUndefined();
+		expect(
+			waitingChatMove({ atRest: kept({ model: { id: "opus" } }) }),
+		).toBeUndefined();
+		expect(waitingChatMove({ atRest: move })).toEqual({});
+		expect(
+			waitingChatMove({
+				atRest: kept(
+					{ interactionProfile: "structured_protocol" },
+					"deadline_passed",
+				),
+			}),
+		).toEqual({ cause: "deadline_passed" });
+	});
+
+	it("is taken out alone, leaving what else waits to its backend", async () => {
+		backendKeeps(
+			kept({ interactionProfile: "structured_protocol", effort: { id: "low" } }),
+		);
+		mocks.atRest.mockResolvedValue({ kind: "applied", result: {} });
+		await localNativeAgentViewPort(target).cancelChat();
+		expect(mocks.atRest).toHaveBeenCalledExactlyOnceWith({
+			agentId: AGENT_ID,
+			edit: { chat: "drop" },
+		});
+	});
+
+	it("asks nothing of the backend when no move waits", async () => {
+		await localNativeAgentViewPort(target).cancelChat();
+		expect(mocks.atRest).not.toHaveBeenCalled();
+	});
+
+	it("applies at once only on the explicit choice, with what else waits", async () => {
+		backendKeeps(move);
+		mocks.atRest.mockResolvedValue({ kind: "applied", result: {} });
+		await applyChatHandoverNow(target);
+		expect(mocks.atRest).toHaveBeenCalledExactlyOnceWith({
+			agentId: AGENT_ID,
+			edit: { chat: true },
+			now: true,
+		});
 	});
 
 	it("remembers the observer view on the agent record, including explicit terminal from unset", () => {

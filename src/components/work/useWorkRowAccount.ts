@@ -2,10 +2,8 @@ import { agentRecoveryText } from "@/components/agents/AgentRow";
 import { useAgentRecovery } from "@/components/agents/useAgentRowFacts";
 import { useLoginLabel } from "@/components/agents/useLoginLabel";
 import type { WorkRow } from "@/components/work/useWorkConversations";
-import {
-	agentAccountLabel,
-	pendingAccountSwitch,
-} from "@/lib/agents/agentLaunchCredential";
+import { agentAccountLabel } from "@/lib/agents/agentLaunchCredential";
+import { pendingAccountSwitch } from "@/lib/agents/agentRuntimeAtRest";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import { type RowAccount, rowAccount } from "@/lib/work/rowAccount";
 

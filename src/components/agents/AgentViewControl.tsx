@@ -36,9 +36,10 @@ import {
 import type {
 	NativeAgentViewPort,
 	NativeAgentViewV1,
-	PendingChatHandoverV1,
+	WaitingChatMove,
 } from "@/lib/agents/chatHandover";
 import { useChatHandoverInFlight } from "@/lib/agents/chatHandoverRuntime";
+import { credentialSwitchFailureClause } from "@/lib/agents/credentialSwitchFailureDescription";
 import { t } from "@/lib/i18n";
 import {
 	agentRuntimeTransitionFailure,
@@ -81,7 +82,9 @@ export function AgentViewControl({
 	agentId: string;
 	/** The observer view currently presented. */
 	view: NativeAgentViewV1;
-	pending?: PendingChatHandoverV1;
+	/** The move into Chat that waits for the agent's rest, or the one that
+	 * ended without applying. */
+	pending?: WaitingChatMove;
 	conversationOffered: boolean;
 	conversationAvailable: boolean;
 	chatAvailable: boolean;
@@ -103,13 +106,13 @@ export function AgentViewControl({
 	const [confirmDiscard, setConfirmDiscard] = useState(false);
 	const switching = requesting || inFlight;
 
-	const run = (action: () => Promise<unknown>, onDone?: () => void) => {
+	const run = <T,>(action: () => Promise<T>, onDone?: (result: T) => void) => {
 		if (switching) return;
 		setRequesting(true);
 		onSwitchingChange?.(true);
 		setFailure(null);
 		void action()
-			.then(() => onDone?.())
+			.then((result) => onDone?.(result))
 			.catch((cause) => setFailure(agentRuntimeTransitionFailure(cause)))
 			.finally(() => {
 				setRequesting(false);
@@ -119,8 +122,17 @@ export function AgentViewControl({
 
 	const choose = (next: ViewChoice) => {
 		if (next === "chat") {
-			if (pending && pending.lastError === undefined) return;
-			run(() => port.requestChat());
+			if (pending && pending.cause === undefined) return;
+			// A backend that keeps no move refuses a working agent's: that is
+			// said as busy, and nothing is shown waiting (#3902).
+			run(
+				() => port.requestChat(),
+				(outcome) => {
+					if (outcome === "busy") {
+						setFailure({ sentence: t("agents.runtime.busyRefusedDetail") });
+					}
+				},
+			);
 			return;
 		}
 		// Choosing a terminal view again is the user changing their mind about
@@ -137,34 +149,39 @@ export function AgentViewControl({
 		view === "conversation"
 			? t("agents.nativeChat.conversation")
 			: t("common.terminal");
-	const pendingFailed = pending?.lastError !== undefined;
+	const pendingFailed = pending?.cause !== undefined;
+	// Only the agent's scheduled prompts hold the move: there is no turn to
+	// stop, and switching now ends them.
+	const endsScheduled = pending?.scheduled === true && !pendingFailed;
+	// A move that waits has the colour of the pills' clock; red says only
+	// that it failed.
+	const pendingTone = pendingFailed ? "text-destructive" : "text-amber-500";
 	const status = switching
 		? undefined
 		: pending
 			? pendingFailed
 				? t("agents.runtime.scheduledSwitchFailedStatus")
-				: t("agents.runtime.switchesWhenIdle")
+				: pending.scheduled
+					? t("agents.runtime.waitsForScheduledPrompts")
+					: t("agents.runtime.switchesWhenIdle")
 			: undefined;
 	const title = switching
 		? t("agents.runtime.switchingToChat")
 		: pending
 			? pendingFailed
 				? t("agents.runtime.scheduledSwitchFailed", {
-						error: pending.lastError ?? "",
+						error: credentialSwitchFailureClause(pending.cause),
 					})
-				: t("agents.runtime.chatWhenIdleTitle")
+				: pending.scheduled
+					? t("agents.runtime.chatWaitsForScheduledTitle")
+					: t("agents.runtime.chatWhenIdleTitle")
 			: failure
 				? failureText(failure)
 				: (disabledTitle ?? `${viewLabel}: ${viewName}`);
 	const icon = switching ? (
 		<DureLoader size={14} decorative />
 	) : pending ? (
-		<Clock3
-			className={cn(
-				"size-3.5 shrink-0",
-				pendingFailed ? "text-destructive" : "text-status-warn",
-			)}
-		/>
+		<Clock3 className={cn("size-3.5 shrink-0", pendingTone)} />
 	) : view === "conversation" ? (
 		<ScrollText className="size-3.5 shrink-0" />
 	) : (
@@ -182,7 +199,7 @@ export function AgentViewControl({
 		<span
 			role="status"
 			aria-live="polite"
-			className={cn("text-[10px]", pendingFailed ? "text-destructive" : "text-status-warn")}
+			className={cn("text-[10px]", pendingTone)}
 		>
 			{words}
 		</span>
@@ -235,7 +252,9 @@ export function AgentViewControl({
 										: view
 							}
 							status={wordsBelow ? undefined : statusWords}
-							className="max-w-[180px]"
+							// What the move waits for is read whole: only a bare view
+							// name is cut to the control's width.
+							className={cn(!(status && !wordsBelow) && "max-w-[180px]")}
 						>
 							<span className="truncate">{display}</span>
 						</ToolbarControl>
@@ -287,8 +306,13 @@ export function AgentViewControl({
 								<DropdownMenuSeparator />
 								<DropdownMenuItem onSelect={() => setConfirmDiscard(true)}>
 									<Zap />
-									<span className="text-xs">
-										{t("agents.runtime.interruptAndSwitchNow")}
+									{/* An act is read whole: a long one wraps. */}
+									<span className="text-xs whitespace-normal">
+										{t(
+											endsScheduled
+												? "agents.runtime.endScheduledAndSwitchNow"
+												: "agents.runtime.interruptAndSwitchNow",
+										)}
 									</span>
 								</DropdownMenuItem>
 								<DropdownMenuItem
@@ -301,8 +325,12 @@ export function AgentViewControl({
 									}}
 								>
 									<X />
-									<span className="text-xs">
-										{t("agents.runtime.cancelScheduledSwitch")}
+									<span className="text-xs whitespace-normal">
+										{/* A move that ended is no longer scheduled: the
+										    act says where the person stays. */}
+										{pendingFailed
+											? t("agents.runtime.stayInView", { view: viewName })
+											: t("agents.runtime.cancelScheduledSwitch")}
 									</span>
 								</DropdownMenuItem>
 							</>
@@ -337,7 +365,11 @@ export function AgentViewControl({
 							{t("agents.runtime.discardSourceTitle", { target: chatName })}
 						</DialogTitle>
 						<DialogDescription>
-							{t("agents.runtime.discardSourceDescription")}
+							{t(
+								endsScheduled
+									? "agents.runtime.chatWaitsForScheduledTitle"
+									: "agents.runtime.discardSourceDescription",
+							)}
 						</DialogDescription>
 					</DialogHeader>
 					{failure && <ErrorText>{failureText(failure)}</ErrorText>}

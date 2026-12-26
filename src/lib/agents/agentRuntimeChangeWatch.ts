@@ -76,12 +76,17 @@ export function installAgentRuntimeChangeWatch(
 		opened: (profileId) => {
 			if (gaps.delete(profileId)) return readAgain(profileId);
 			// The census cannot report Chat moves or a restarted terminal's
-			// schedule delivery. Inspect terminals that have a generation fence.
-			const moved = useStore.getState().agents
+			// schedule delivery. Inspect terminals that have a generation fence,
+			// and an agent whose record shows a change kept for its rest: it
+			// may have applied or ended while this window was not listening.
+			const state = useStore.getState();
+			const moved = state.agents
 				.filter((agent) => agent.interactionProfile?.backendProfileId === profileId ||
 					(agent.runtimeBinding?.runtime === "hmux_managed_v1" &&
 						agent.runtimeBinding.stopFence &&
-						managedBackendProfileId(agent) === profileId))
+						managedBackendProfileId(agent) === profileId) ||
+					(agent.atRest !== undefined &&
+						reconciledAgentBackendProfile(state, agent) === profileId))
 				.map((agent) => agent.id);
 			if (moved.length) readAgain(profileId, moved);
 		},

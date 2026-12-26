@@ -117,17 +117,6 @@ export function findTargetAgent({
 	return target.kind === "match" ? target.agent : undefined;
 }
 
-/** Whether this computer's deferred queue may hold a change for `agent`. The
- * queue is keyed by agent ID and belongs to a local terminal, so it takes
- * neither another computer's agent nor an ID two computers' agents share. */
-export function deferredQueueTakes(agent: Agent): boolean {
-	if (agent.runtimeBinding?.source !== "local") return false;
-	const sameId = useStore
-		.getState()
-		.agents.filter((candidate) => candidate.id === agent.id);
-	return sameId.length === 1 && sameId[0].sessionId === agent.sessionId;
-}
-
 export function getAgentRuntimeRouteKey(
 	agentId: string,
 	backendProfileId?: string,

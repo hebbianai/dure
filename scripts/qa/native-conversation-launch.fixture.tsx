@@ -13,6 +13,7 @@ import {
 } from "@/lib/agents/agentLaunchSelectionSurface";
 import type { AgentRuntimeLaunchSelectionView } from "@/lib/agents/agentRuntimeLaunchSelection";
 import { resolveAgentState } from "@/lib/agents/agentStateModel";
+import { agentRuntimePresentationOwnerKey } from "@/lib/agents/agentRuntimePresentationOwner";
 import { agentRuntimeSettingActions } from "@/lib/agents/agentRuntimeSettingActions";
 import { setNativeAgentView } from "@/lib/agents/chatHandoverRuntime";
 import type { ObservedProviderModelV1 } from "@/lib/agents/providerModels";
@@ -43,13 +44,19 @@ import "@/index.css";
 // follows it. In a `refused` scene a pick was made while the pane was busy:
 // the pane ran it, refused it and publishes what it says, in its
 // Conversation once the pane is free again (`refused`, `refused-narrow`),
-// and while it is still busy (`terminal-refused-busy`, `work-refused-busy`).
+// and while it is still busy (`terminal-refused-busy`, `work-refused-busy`),
+// where the pick was a permission mode, which never waits.
 // `menu` opens the model menu, which says a pick restarts the agent and
 // the conversation continues.
 // In `background` its last turn ended with a shell it started still running,
 // also in the Work view (`work-background`); in `scheduled` only a prompt it
 // scheduled for later is left. The Host still reports both as working, and
 // the agent reads as the attention watch resolves that.
+// A `chat` scene has a move into Chat that the agent's backend keeps for the
+// agent's rest: it waits for the turn (`chat-waits`) or for the agent's
+// scheduled prompts (`chat-scheduled`), or it ended without applying
+// (`chat-ended`), as a model or effort pick can (`pending-ended`). A scene
+// named `-menu` opens the menu that says so.
 const scene = new URLSearchParams(location.search).get("scene") ?? "few";
 const sessionId = "fixture-session";
 const workspaceId = "fixture-workspace";
@@ -58,7 +65,9 @@ const conversationId = "fixture-conversation";
 const working = scene.includes("pending");
 const refused = scene.includes("refused");
 const busy = scene.includes("busy");
-const scheduled = scene === "scheduled";
+const chatMove = scene.startsWith("chat-");
+const ended = scene.includes("ended");
+const scheduled = scene === "scheduled" || scene.startsWith("chat-scheduled");
 const background = scene.endsWith("background") || scheduled;
 const workView = scene.startsWith("work");
 const resting = scene.startsWith("work-resting-");
@@ -105,25 +114,18 @@ const agent: Agent = managedAgentFixture({
 	sessionId,
 	runtimeBinding: binding,
 	nativeView: scene.startsWith("terminal") ? "terminal" : "conversation",
-	...(working
+	// What the agent's backend keeps for the agent's rest.
+	...(working || chatMove
 		? {
-				pendingCredentialSwitch: {
-					schemaVersion: 1,
-					requestId: "fixture-pending",
-					targetCredentialId: null,
-					targetCredentialDirectory: null,
-					sourceSessionId: sessionId,
-					sourceWorkspaceId: workspaceId,
-					sourceConversationId: conversationId,
-					sourceCredentialId: null,
-					sourceCreateIdempotencyKey: null,
-					sourceCredentialGeneration: null,
-					targetLaunchSelection: waiting,
-					sourceTerminalEpoch: terminalEpoch,
-					baselineRuntimeRevision: "1",
-					baselineTurnCompletedCount: "2",
-					panelId: "agent:fixture-agent",
-					requestedAtMs: Date.now(),
+				atRest: {
+					changeId: "fixture-pending",
+					askedRevision: 1,
+					choice: chatMove
+						? { interactionProfile: "structured_protocol" as const }
+						: { effort: { id: waiting.effort } },
+					askedAtMs: Date.now(),
+					deadlineMs: Date.now() + 24 * 60 * 60 * 1000,
+					...(ended ? { cause: "deadline_passed" } : {}),
 				},
 			}
 		: {}),
@@ -202,7 +204,10 @@ const hostState = {
 	observedThroughOutputSeq: "1",
 	source: "provider_event" as const,
 	lifecycle: "running" as const,
-	activity: working || background ? ("working" as const) : ("waiting" as const),
+	activity:
+		working || background || scene.startsWith("chat-waits")
+			? ("working" as const)
+			: ("waiting" as const),
 	attention: "none" as const,
 	turnCompletedCount: "2",
 	...(background ? { backgroundWork: true as const } : {}),
@@ -241,6 +246,26 @@ useStore.setState({
 		},
 	],
 	sessionAgentRuntimeState: resting ? {} : { [sessionId]: hostState },
+	// Work's box shows the agent's own launch settings: what a read of its
+	// backend left in this window.
+	...(workView && !resting
+		? {
+				agentRuntimeLaunchPresentation: {
+					[agent.id]: {
+						ownerKey: agentRuntimePresentationOwnerKey(agent),
+						routeAuthority: {
+							schemaVersion: 1,
+							profileId: LOCAL_BACKEND_PROFILE,
+							revision: `sha256:${"a".repeat(64)}`,
+							backend: { id: "dure-local", generation: "backend-1" },
+							target: { source: "local", hostId: "local" },
+						},
+						selectionRevision: 1,
+						launchSelection: selection,
+					},
+				},
+			}
+		: {}),
 });
 useAgentAttention.setState({
 	restingSince: resting ? { [agent.id]: Date.now() - 3_600_000 } : {},
@@ -263,8 +288,12 @@ const launch: AgentRuntimeLaunchSelectionView = {
 	error: null,
 	...(working
 		? {
-				pending: { requestId: "fixture-pending", selection: waiting },
-				cancelPending: () => true,
+				pending: {
+					requestId: "fixture-pending",
+					selection: waiting,
+					...(ended ? { error: "deadline_passed" } : {}),
+				},
+				cancelPending: async () => true,
 				applyPendingNow: async () => {},
 			}
 		: {}),
@@ -289,7 +318,11 @@ const refusal = refused
 				busy: true,
 			}),
 			launch,
-		)({ kind: "select", field: "effort", value: "max" })
+		)(
+			busy
+				? { kind: "select", field: "permissionMode", value: "plan" }
+				: { kind: "select", field: "effort", value: "max" },
+		)
 	: undefined;
 const launchSelection: AgentLaunchSelectionSurface = {
 	presentation: agentLaunchSelectionPresentation({
@@ -317,7 +350,7 @@ const runtime: NativeAgentToolbarRuntime = {
 	},
 	view: {
 		setView: async (view) => setNativeAgentView(agent.id, view),
-		requestChat: async () => {},
+		requestChat: async () => "completed",
 		applyChatNow: async () => {},
 		cancelChat: async () => {},
 	},
@@ -378,6 +411,24 @@ if (workView) {
 createRoot(document.getElementById("root") as HTMLElement).render(
 	workView ? <Work /> : <Pane />,
 );
+if (scene.endsWith("-menu")) {
+	const label = t("agents.runtime.viewLabel");
+	window.setTimeout(() => {
+		// The View control by its name; the pills' clock by its icon, since
+		// its name says what the change waits for or why it ended.
+		const trigger = chatMove
+			? [...document.querySelectorAll<HTMLElement>("button")].find(
+					(button) =>
+						button.getAttribute("aria-label") === label ||
+						button.title === label,
+				)
+			: document.querySelector<HTMLElement>("button:has(svg.lucide-clock-3)");
+		trigger?.focus();
+		trigger?.dispatchEvent(
+			new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }),
+		);
+	}, 300);
+}
 if (scene === "menu") {
 	window.setTimeout(() => {
 		const trigger = document.querySelector<HTMLElement>(
