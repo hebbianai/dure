@@ -1130,6 +1130,68 @@ async fn a_persons_account_choice_goes_before_recovery() {
     stop(&state, &agent_id, "recovery-close").await;
 }
 
+/// After a resume a runtime's login is known by its account alone, and
+/// every request for its Agent names that account again, to claim the
+/// login. Nothing waits for that: the change keeps what its person chose,
+/// and the request without it removes the change.
+#[tokio::test]
+#[ignore = "requires isolated real Hmux binaries; run pnpm test:hmux-at-rest"]
+async fn naming_the_login_an_agent_runs_on_keeps_only_what_its_person_chose() {
+    let NativeRecovery {
+        hmux,
+        state,
+        agent_id,
+        source,
+        accounts,
+        ..
+    } = native_recovery_adopted("at-rest-own-login", Adopted::ByItsIdAlone).await;
+    works(&hmux, &source);
+    let original = hmux.session(&source);
+    let mut wanted = change(&agent_id, Some(model(MODEL)));
+    wanted.target_execution_profile = Some(accounts[0].execution_profile());
+    let waits = ask(&state, "own-login-kept", &wanted, json!({}))
+        .await
+        .unwrap();
+    assert_eq!(
+        waits["atRest"]["choice"],
+        json!({"model": {"id": MODEL}}),
+        "{waits}"
+    );
+
+    // The model is taken out again: the request names the login alone,
+    // which leaves nothing to wait for and restarts nothing.
+    let mut nothing = change(&agent_id, None);
+    nothing.target_execution_profile = Some(accounts[0].execution_profile());
+    let removed = ask(
+        &state,
+        "own-login-removed",
+        &nothing,
+        json!({"replaces": waits["atRest"]["changeId"]}),
+    )
+    .await
+    .unwrap();
+    assert!(removed.get("atRest").is_none(), "{removed}");
+    assert_eq!(removed["receipt"]["selectionRevision"], 1, "{removed}");
+    assert_eq!(held(&state, &agent_id).await, None);
+    assert!(hmux.session(&source).same_generation(&original));
+    assert_eq!(hmux.requests().len(), 1);
+
+    // What was chosen applies at rest, on the login the Agent runs on. The
+    // request that applies it claims that login, as a person's would.
+    ask(&state, "own-login-again", &wanted, json!({}))
+        .await
+        .unwrap();
+    rests(&hmux, &source);
+    assert_eq!(look(&state, &agent_id).await, Tried::Applied);
+    let current = selection(&state, &agent_id).await;
+    assert_eq!(current.revision, 2);
+    assert_eq!(current.execution_profile, accounts[0].execution_profile());
+    assert_eq!(current.model, model(MODEL).model);
+    assert_eq!(held(&state, &agent_id).await, None);
+    assert_eq!(hmux.requests().len(), 2);
+    stop(&state, &agent_id, "own-login-close").await;
+}
+
 /// The identity of the first try of the change `attempt` asked for.
 fn held_try(attempt: &str) -> (OperationIdV1, String) {
     dure_app::agent_runtime_transition_identity(&format!(

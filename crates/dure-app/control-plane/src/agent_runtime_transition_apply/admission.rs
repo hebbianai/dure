@@ -424,10 +424,22 @@ pub(super) async fn load_or_admit_with_activation(
             || effective_launch.model != source.model
             || effective_launch.effort != source.effort
             || effective_permission != source.permission_mode;
+        // A login whose generation nobody claimed yet is named again by
+        // every request for its Agent, to claim it. In a request that asks
+        // to wait that is no choice of its person: alone, it is a request
+        // for what the Agent runs on already, which restarts nothing and
+        // removes the change it replaces. That is how the last part of a
+        // waiting change is taken out (#3902).
+        let same_account = source.execution_profile == target_execution_profile
+            || (at_rest.asked_to_wait()
+                && source
+                    .execution_profile
+                    .unclaimed_reference_id()
+                    .is_some_and(|own| target_execution_profile.reference_id() == Some(own)));
         if !source_already_stopped
             && !activation.defers_target()
             && source.interaction_profile == body.target_interaction_profile
-            && source.execution_profile == target_execution_profile
+            && same_account
             && !launch_selection_changed
         {
             return Ok(AdmissionOutcome::AlreadySelected {

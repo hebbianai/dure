@@ -844,28 +844,32 @@ async fn journal_of_try(
 /// The request the change makes of `source`, what its Agent runs on now:
 /// only what the person chose changes, so a pick made meanwhile is not
 /// undone. An account is taken with the login it has now, and an Agent that
-/// became a Chat meanwhile stays one.
+/// became a Chat meanwhile stays one. A source whose login generation nobody
+/// claimed yet stays on that login, which this request claims as every
+/// change of such an Agent does.
 async fn body_over(
     state: &ServiceState,
     source: &AgentRuntimeSelectionV1,
     change: &AgentRuntimeAtRestChangeV1,
 ) -> Result<AgentRuntimeTransitionApplyBodyV1, String> {
-    let target_execution_profile = match &change.choice.account {
+    let chosen = match &change.choice.account {
+        None => source.execution_profile.unclaimed_reference_id().map(Some),
+        Some(pick) => Some(pick.id.as_deref()),
+    };
+    let target_execution_profile = match chosen {
         None => None,
-        Some(pick) => Some(match &pick.id {
-            None => AgentExecutionProfileV1::ProviderDefault,
-            Some(reference_id) => {
-                let registered = state
-                    .credential_profiles
-                    .registered_reference(&source.provider_id, reference_id)
-                    .await
-                    .map_err(|error| error.code().to_string())?;
-                AgentExecutionProfileV1::CredentialReference {
-                    reference_id: reference_id.clone(),
-                    credential_generation: Some(registered.profile().credential_generation.clone()),
-                }
-            }
-        }),
+        Some(None) => Some(AgentExecutionProfileV1::ProviderDefault),
+        Some(Some(reference_id)) => {
+            let registered = state
+                .credential_profiles
+                .registered_reference(&source.provider_id, reference_id)
+                .await
+                .map_err(|error| error.code().to_string())?;
+            Some(AgentExecutionProfileV1::CredentialReference {
+                reference_id: reference_id.to_owned(),
+                credential_generation: Some(registered.profile().credential_generation.clone()),
+            })
+        }
     };
     Ok(AgentRuntimeTransitionApplyBodyV1 {
         schema_version: AGENT_RUNTIME_TRANSITION_SCHEMA_VERSION_V1,
