@@ -38,7 +38,7 @@ pub(crate) async fn receipt(
     receipt_on(&mut connection, key).await
 }
 
-async fn receipt_on(
+pub(crate) async fn receipt_on(
     connection: &mut SqliteConnection,
     key: &str,
 ) -> Result<Option<AgentRuntimeRequestReceiptV1>, DomainStoreErrorV1> {
@@ -64,7 +64,7 @@ async fn receipt_on(
     .transpose()
 }
 
-async fn insert(
+pub(crate) async fn insert(
     connection: &mut SqliteConnection,
     key: &str,
     agent_id: &AgentIdV1,
@@ -160,6 +160,7 @@ pub(crate) async fn unchanged(
                 ));
             }
             advance_on(&mut connection, request).await?;
+            crate::agent_runtime_at_rest::forget_declined_on(&mut connection, &current).await?;
         }
         let receipt = AgentRuntimeRequestReceiptV1 {
             fingerprint: fingerprint.into(),
@@ -264,7 +265,10 @@ pub(super) async fn by_key(
         Some(AgentRuntimeRequestOutcomeV1::Transition { operation_id }) => {
             transition_on(connection, &operation_id).await
         }
-        Some(AgentRuntimeRequestOutcomeV1::Unchanged { .. }) => Err(conflict()),
+        Some(
+            AgentRuntimeRequestOutcomeV1::Unchanged { .. }
+            | AgentRuntimeRequestOutcomeV1::AtRest { .. },
+        ) => Err(conflict()),
         None => Ok(None),
     }
 }

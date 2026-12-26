@@ -2,7 +2,7 @@
   "name": "dure",
   "license": "Apache-2.0",
   "private": true,
-  "version": "0.3.59",
+  "version": "0.3.60",
   "packageManager": "pnpm@10.34.5",
   "engines": {
     "node": ">=24.15.0 <25"
@@ -170,6 +170,7 @@
     "test:dure-tui": "node scripts/run-with-build-storage.mjs qa -- sh -c 'node scripts/run-hmux-tests.mjs -- cargo build --locked --manifest-path hmux/Cargo.toml --workspace --features hmux-runtime/terminal-state-stream --bins && node scripts/run-hmux-tests.mjs -- python3 scripts/qa/dure-tui-smoke.py'",
     "test:hmux-rehost-cli": "node scripts/qa/hmux-rehost-cli-smoke.mjs",
     "test:hmux-native-account-recovery": "node scripts/run-hmux-tests.mjs -- node scripts/qa/hmux-control-plane-smoke.mjs native_account_recovery_tests::",
+    "test:hmux-at-rest": "node scripts/run-hmux-tests.mjs -- node scripts/qa/hmux-control-plane-smoke.mjs native_at_rest_tests::",
     "test:hmux-native-publication": "node scripts/run-hmux-tests.mjs -- node scripts/qa/hmux-control-plane-smoke.mjs native_rehost_publication_uses_real_hmux",
     "test:hmux-resume-all": "node scripts/run-hmux-tests.mjs -- node scripts/qa/hmux-control-plane-smoke.mjs resume_all_restores_each_agent_after_its_host_ends",
     "test:hmux-run-rehost": "node scripts/run-hmux-tests.mjs -- node scripts/qa/hmux-control-plane-smoke.mjs native_run_rehost_uses_real_hmux",

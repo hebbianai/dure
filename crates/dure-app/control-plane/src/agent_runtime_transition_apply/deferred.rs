@@ -202,6 +202,18 @@ pub(crate) async fn hibernate_locked(
             .await
             .map_err(Into::into);
     }
+    // The change its Agent keeps for its rest goes first (#3902). It
+    // restarts the Agent, so the restart an update asks for is that one and
+    // not a second: the answer is what the Agent runs on now. A sleep finds
+    // the revision it named gone and is refused as for any other change.
+    if at_rest::try_locked(state, &body.agent_id, at_rest::Look::AtRest).await
+        == at_rest::Tried::Applied
+        && body.wake_after_stop
+    {
+        return inspect_projection_locked(state, body.agent_id)
+            .await
+            .map_err(Into::into);
+    }
     let (source, authority) =
         match crate::agent_runtime_projection::read_locked(state, &body.agent_id).await? {
             crate::agent_runtime_projection::AgentRuntimeObservedV1::Stable {
@@ -269,6 +281,7 @@ pub(crate) async fn hibernate_locked(
         idempotency_key,
         &request_replay::fingerprint(&transition_body)?,
         activation,
+        &at_rest::AtRest::none(),
     )
     .await?;
     let AdmissionOutcome::Transition(transition, prepared) = admission else {

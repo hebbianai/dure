@@ -3782,7 +3782,11 @@ describe("dure run and spawn CLI", () => {
         receipt: { state: "succeeded" },
         presentation: {
           state: "failed",
-          error: { code: "client_space_changed" },
+          error: {
+            code: "client_space_changed",
+            message: "Open its pane with dure runs open agent-0123456789abcdef0123456789abcdef " +
+              "--space space-source --backend remote-a in the app.",
+          },
         },
       });
       expect(
