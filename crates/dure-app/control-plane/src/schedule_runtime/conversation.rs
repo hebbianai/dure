@@ -13,8 +13,8 @@ use super::*;
 use crate::agent_conversation_outcome::{ConversationActivity, ConversationAttention, read_tail};
 use crate::agent_runtime_transition_apply::deferred::HibernateBodyV1;
 use crate::agent_runtime_transition_apply::deferred::idle::{
-    FOLDER_GONE, IdleRule, LAST_TURN_FAILED, Look, WAITS_FOR_ANSWER, conversation_position,
-    lock_restable_source, rest,
+    FOLDER_GONE, IdleRule, Look, WAITS_FOR_ANSWER, conversation_position, lock_restable_source,
+    refuse_what_recovery_continues, rest,
 };
 use crate::agent_runtime_transition_apply::source_background_work::{
     pending_scheduled_prompts, refuse_busy_structured_source,
@@ -78,9 +78,10 @@ pub(crate) async fn look(
     };
     let held = |reason: &str| Ok(Look::Held(Some(idle), reason.to_owned()));
     if !rule.scheduled {
-        // Its person hasn't seen yet why its last turn stopped.
-        if activity.attention != ConversationAttention::None {
-            return held(LAST_TURN_FAILED);
+        if activity.attention == ConversationAttention::Error
+            && let Err(reason) = refuse_what_recovery_continues(state, agent_id).await
+        {
+            return held(&reason);
         }
         // Only a host that counts the work a turn left can say that none runs.
         if matches!(
