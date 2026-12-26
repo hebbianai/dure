@@ -38,6 +38,7 @@ export const terminal: Record<string, string> = {
 	"terminal.recovery.resumeFailed": "No funcionó — es seguro intentarlo de nuevo.",
 	"terminal.recovery.startFailed": "La sesión no se inició.",
 	"terminal.recovery.sessionEndUnconfirmed": "El host no confirma que esta sesión haya terminado.",
+	"terminal.recovery.backendOlder": "El backend de Dure en el host es demasiado antiguo para volver a iniciar este agente. Actualiza Dure allí e inténtalo de nuevo.",
 	"terminal.recovery.resumeBusy": "Dure estaba ocupado y aún no pudo iniciar la sesión. No se cambió nada — inténtalo de nuevo en un momento.",
 	"terminal.recovery.worktreeMissingTitle": "Falta el worktree",
 	"terminal.recovery.worktreeMissingBody": "La conversación está a salvo, pero se eliminó el worktree guardado de {branch}. Puedes recrearlo o reanudar desde la raíz del repositorio.",

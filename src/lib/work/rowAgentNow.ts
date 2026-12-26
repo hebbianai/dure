@@ -15,6 +15,9 @@ export type RowAgentNow =
 			/** It takes the newest words' place; else only the row's
 			 * accessible name says it, beside its mark. */
 			inPlace: boolean;
+			/** Since when it rests, for one that isn't running because its
+			 * backend put it to rest (#3928). */
+			restingSinceMs?: number;
 	  };
 
 /** What a Work row says of its agent, as the line under its conversation
@@ -41,12 +44,14 @@ export function rowAgentNow(
 		exitedAlone = false,
 	}: { words: boolean; messageWaits: boolean; wordsWait: boolean; unreachable: boolean; exitedAlone?: boolean },
 ): RowAgentNow | undefined {
-	const away = (kind: Exclude<RowAgentNow["kind"], "responding">): RowAgentNow => ({
+	const away = (kind: Exclude<RowAgentNow["kind"], "responding">): Exclude<RowAgentNow, { kind: "responding" }> => ({
 		kind,
 		messageWaits,
 		inPlace: messageWaits || !words || (kind === "unreached" && !wordsWait),
 	});
 	if (exitedAlone) return away("exitedUnexpectedly");
+	if (now?.kind === "away" && now.restingSinceMs !== undefined)
+		return { ...away("notRunning"), restingSinceMs: now.restingSinceMs };
 	if (now?.kind === "responding") return wordsWait && !messageWaits ? undefined : now;
 	if (now?.kind !== "away") return undefined;
 	const kind = now.display === "exited" ? "notRunning" : unreachable ? "unreached" : undefined;

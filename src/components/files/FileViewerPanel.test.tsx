@@ -340,6 +340,8 @@ it("flushes the latest edit after an in-flight autosave finishes on close", asyn
   expect(mocks.sshWriteFile).toHaveBeenCalledTimes(1);
   fireEvent.change(editor(), { target: { value: "last edit before close" } });
   view.unmount();
+  // The server has the first save now.
+  mocks.sshReadFile.mockResolvedValue({ ...(await mocks.sshReadFile.mock.results[0].value), content: "first" });
   await act(async () => pending.resolve(5));
   expect(mocks.sshWriteFile).toHaveBeenCalledTimes(2);
   expect(mocks.sshWriteFile).toHaveBeenLastCalledWith(expect.objectContaining({ path: "/notes.txt", content: "last edit before close" }));

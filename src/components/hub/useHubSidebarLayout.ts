@@ -129,6 +129,8 @@ export function useHubSidebarLayout(send: LayoutSink): void {
 	const recoveryWaits = useAgentAttention((state) => state.recoveryWaits);
 	// Each Agent's reached model-group usage limit while recovery is off.
 	const recoveryLimits = useAgentAttention((state) => state.recoveryLimits);
+	// Since when each agent rests (#3928), beside what its session does.
+	const restingSince = useAgentAttention((state) => state.restingSince);
 	// The agents recovery is moving to another account, read as connecting:
 	// the phone's rows say so, as the desktop's do.
 	const switchingAccount = useAgentAttention((state) => state.switchingAccount);
@@ -196,12 +198,13 @@ export function useHubSidebarLayout(send: LayoutSink): void {
 		() => (agent: Agent) => ({
 			continuesAtMs: recoveryWaits[agent.id],
 			limitResetsAtMs: recoveryLimits[agent.id],
+			restingSinceMs: restingSince[agent.id],
 			switchingAccount: switchingAccount[agent.id],
 			heldReason: recoveryHeld[agent.id],
 			heldAccount: agentAccountName(agent, accounts, serverLoginsOf(agent)),
 			recoveryPinned: recoveryKept[agent.id],
 		}),
-		[recoveryWaits, recoveryLimits, switchingAccount, recoveryHeld, recoveryKept, accounts, serverLoginsOf],
+		[recoveryWaits, recoveryLimits, restingSince, switchingAccount, recoveryHeld, recoveryKept, accounts, serverLoginsOf],
 	);
 
 	/** The session's account line. */
@@ -307,6 +310,11 @@ export function useHubSidebarLayout(send: LayoutSink): void {
 				branch: branchOf(space.agentId, space.cwd),
 				presentation: sessionPresentation({
 					...listed,
+					// What its session does: the row's own state marks a resting
+					// agent idle, which the phone can't tell from a live one.
+					...(agent && {
+						displayState: presentedAgentDisplayState(displayStates[agent.id], activity[agent.id]),
+					}),
 					...(agent ? pinOf(agent) : { pinned: isPanePinned(pinnedPanes, panePinKey(space.desktopId, space.key)) }),
 					approval: agent && pendingApproval(runtimeStates[agent.sessionId]),
 					question: agent && pendingQuestion(runtimeStates[agent.sessionId]),
@@ -318,7 +326,7 @@ export function useHubSidebarLayout(send: LayoutSink): void {
 				agent && agentRelation(relations, shells, agent.id)),
 			};
 		}),
-		[spaces, agents, accountOf, branchOf, pinnedPanes, runtimeStates, relations, shells, recoveryOf, readOf, continued, listedUnder, pinOf],
+		[spaces, agents, displayStates, activity, accountOf, branchOf, pinnedPanes, runtimeStates, relations, shells, recoveryOf, readOf, continued, listedUnder, pinOf],
 	);
 
 	useEffect(() => {

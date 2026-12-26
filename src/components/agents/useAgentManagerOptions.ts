@@ -5,7 +5,7 @@ import { useMemo } from "react";
 import { useAgentsActivityAt } from "@/components/agents/useAgentActivityAt";
 import { useAgentRelations } from "@/components/agents/useAgentRelations";
 import { useAgentRowTitles } from "@/components/agents/useAgentRowFacts";
-import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
+import { listedDisplayStates, useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { agentManagerBackendProfileId } from "@/lib/agents/agentChangeWatch";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import {
@@ -30,7 +30,7 @@ export function useAgentManagerOptions(
 	const agents = useStore((state) => state.agents);
 	const projects = useStore((state) => state.projects);
 	const relations = useAgentRelations();
-	const displayStates = useAgentAttention((state) => state.displayStates);
+	const displayStates = useAgentAttention(listedDisplayStates);
 	const found = useMemo(
 		() =>
 			agentManagerCandidates(

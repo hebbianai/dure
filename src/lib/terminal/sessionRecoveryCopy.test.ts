@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { t } from "@/lib/i18n";
 import { sessionRecoveryCopy } from "@/lib/terminal/sessionRecoveryCopy";
+import { momentLabel } from "@/lib/ui/moment";
 
 const worktree = {
 	path: "/repo/.worktrees/gone",
@@ -17,6 +18,19 @@ describe("sessionRecoveryCopy", () => {
 			pane: ended,
 			card: ended,
 		});
+	});
+
+	it("says since when an agent rests instead of that its session ended (#3928)", () => {
+		const restingSinceMs = Date.now();
+		const resting = { intent: "resume" as const, restingSinceMs };
+		expect(sessionRecoveryCopy(resting, { ...nothingElse, endUnconfirmed: true })).toEqual({
+			pane: t("sessions.recovery.resting", { time: momentLabel(restingSinceMs, restingSinceMs) }),
+			card: t("agents.row.resting"),
+		});
+		// What stands in the way of its Resume comes first.
+		expect(sessionRecoveryCopy(resting, { ...nothingElse, signInRequired: true }).card).toBe(
+			t("terminal.recovery.signInTitle"),
+		);
 	});
 
 	it("promises a card's reader no conversation when none is known", () => {

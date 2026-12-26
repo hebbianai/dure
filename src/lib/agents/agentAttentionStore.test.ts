@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { isAgentUnread, useAgentAttention } from "./agentAttentionStore";
+import { isAgentUnread, listedDisplayStates, useAgentAttention } from "./agentAttentionStore";
 
 beforeEach(() => {
 	useAgentAttention.setState(useAgentAttention.getInitialState(), true);
@@ -259,5 +259,18 @@ describe("read marks", () => {
 			readMarks: {},
 			readMarksKnown: {},
 		});
+	});
+});
+
+describe("listedDisplayStates", () => {
+	it("counts a resting agent as idle, an exit as ended only once its backend answered, any other as it is, and is one map while the facts stay", () => {
+		useAgentAttention.setState({
+			displayStates: { resting: "exited", ended: "exited", woken: "working", unheard: "exited", busy: "working" },
+			restingSince: { resting: 5, woken: 5, unseen: 5 },
+			recoveryUnknown: { unheard: true, busy: true },
+		});
+		const states = listedDisplayStates(useAgentAttention.getState());
+		expect(states).toEqual({ resting: "waiting", ended: "exited", woken: "working", unseen: "waiting", unheard: "unknown", busy: "working" });
+		expect(listedDisplayStates(useAgentAttention.getState())).toBe(states);
 	});
 });

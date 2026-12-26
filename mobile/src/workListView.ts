@@ -158,7 +158,10 @@ const AWAY_WORDS = {
 	unreached: ["work.row.unreachable", "work.row.unreachableMessageWaits"],
 } as const;
 
-const awayWords = (away: WorkItemAway): string => t(AWAY_WORDS[away.kind][away.messageWaits ? 1 : 0]);
+const awayWords = (away: WorkItemAway): string =>
+	away.messageWaits && away.restingSinceMs !== undefined
+		? t("work.row.restingMessageWaits")
+		: t(AWAY_WORDS[away.kind][away.messageWaits ? 1 : 0]);
 
 type Said =
 	| {
@@ -280,7 +283,7 @@ function renderRow(item: WorkItem, model: WorkRowsModel, actions: WorkRowsAction
 	const when = time(item, model.now);
 	if (when) head.append(when);
 	body.append(head);
-	const state = view ? rowStateWords(view, model.now, current) : { fields: [], namesState: false };
+	const state = view ? rowStateWords(view, model.now, current, away?.messageWaits) : { fields: [], namesState: false };
 	// Two rows of one name on two computers each say which, unless the time
 	// already names the server.
 	const where = model.shared?.has(name(item)) && !server(item) ? workItemComputer(item) : undefined;

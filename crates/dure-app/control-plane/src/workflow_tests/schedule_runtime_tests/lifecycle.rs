@@ -144,6 +144,10 @@ async fn scheduled_spawns_are_paged_and_resolved_by_agent() {
         None,
         "an agent no schedule started is not covered"
     );
+    assert_eq!(
+        state.store.scheduled_agents().await.unwrap(),
+        [launched.agent.clone()].into()
+    );
     assert_eq!(last_start(&state, &launched.agent).await.0, "schedule");
     assert!(
         state

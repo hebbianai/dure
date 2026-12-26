@@ -60,6 +60,8 @@ import {
 } from "@/lib/workspace/pane/paneHealthDetail";
 import { PROVIDERS, type Agent } from "@/types";
 import { useAgentDisplayState } from "@/components/agents/useAgentDisplayState";
+import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
+import { restingMarkState } from "@/lib/agents/agentStateModel";
 import { usePaneSessionConversion } from "@/components/workspace/usePaneSessionConversion";
 import {
   hmuxManagedPromotionAvailability,
@@ -121,10 +123,11 @@ import { sessionRuntimeDisplayState } from "@/lib/sessions/runtime/sessionRuntim
  * 2026-09-03: it spent room on what the slot already says). */
 function PaneAgentIcon({ agent }: { agent: Agent }) {
   const { state, unread } = useAgentDisplayState(agent);
+  const restingSinceMs = useAgentAttention((attention) => attention.restingSince[agent.id]);
   return (
     <AgentActivityGlyph
       provider={agent.provider}
-      activity={state}
+      activity={restingMarkState(state, restingSinceMs)}
       unread={unread}
       className="text-inherit"
     />

@@ -52,6 +52,7 @@ pub(crate) async fn pass_due(
         if refused.contains(&key) {
             continue;
         }
+        let _delivery = opened.begin_work()?;
         if !told(state, opened, &question).await {
             let again = crate::team::system_clock()() + LOOK_AGAIN_MS;
             next_ms = Some(next_ms.map_or(again, |next| next.min(again)));

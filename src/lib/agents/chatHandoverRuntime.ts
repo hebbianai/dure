@@ -96,9 +96,7 @@ export function setNativeAgentView(
 	view: NativeAgentViewV1,
 ): void {
 	updateAgent(agentId, (agent) =>
-		(agent.nativeView ?? "terminal") === view
-			? agent
-			: { ...agent, nativeView: view },
+		agent.nativeView === view ? agent : { ...agent, nativeView: view },
 	);
 }
 

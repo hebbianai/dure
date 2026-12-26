@@ -133,6 +133,146 @@ fn private_directory(mode: u32) -> tempfile::TempDir {
     directory
 }
 
+// Tokio's socket2 wrapper lets the test separate bind from listen, unlike
+// UnixListener::bind. The first poll must see a socket that refuses connects.
+fn bound_socket(path: &Path) -> tokio::net::UnixSocket {
+    let socket = tokio::net::UnixSocket::new_stream().unwrap();
+    socket.bind(path).unwrap();
+    socket
+}
+
+async fn listen_after_refusal(path: &Path, daemon: &Path, socket: tokio::net::UnixSocket) {
+    let (mut child, input) = readiness_child();
+    {
+        let connection = connect_upstream_in(path, &mut child, daemon, MAX_MESSAGE_BYTES);
+        tokio::pin!(connection);
+        let first = futures_util::poll!(&mut connection);
+        assert!(first.is_pending(), "bind alone is not readiness: {first:?}");
+        let listener = socket.listen(1).unwrap();
+        tokio::time::advance(UPSTREAM_READY_INTERVAL).await;
+        let (accepted, connected) = tokio::join!(
+            async {
+                let (stream, _) = listener.accept().await.unwrap();
+                accept_async_with_config(stream, Some(websocket_configuration())).await
+            },
+            connection
+        );
+        accepted.unwrap();
+        connected.unwrap();
+    }
+    drop(input);
+    child.wait().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn upstream_refusal_before_listen_retries_the_owned_socket() {
+    let directory = private_directory(0o700);
+    let path = directory.path().join("server.sock");
+    listen_after_refusal(&path, directory.path(), bound_socket(&path)).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn upstream_refusal_before_listen_retries_the_rendezvous_socket() {
+    let directory = private_directory(0o700);
+    let daemon = private_directory(0o700);
+    let alias = directory.path().join("server.sock");
+    let physical = codex_protected_socket_path(&alias, daemon.path()).unwrap();
+    let socket = bound_socket(&physical);
+    std::os::unix::fs::symlink(&physical, &alias).unwrap();
+    listen_after_refusal(&alias, daemon.path(), socket).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn upstream_refusal_rechecks_rendezvous_permissions() {
+    let directory = private_directory(0o700);
+    let daemon = private_directory(0o700);
+    let alias = directory.path().join("server.sock");
+    let physical = codex_protected_socket_path(&alias, daemon.path()).unwrap();
+    let _socket = bound_socket(&physical);
+    std::os::unix::fs::symlink(&physical, &alias).unwrap();
+    let (mut child, input) = readiness_child();
+    {
+        let connection = connect_upstream_in(&alias, &mut child, daemon.path(), MAX_MESSAGE_BYTES);
+        tokio::pin!(connection);
+        assert!(futures_util::poll!(&mut connection).is_pending());
+        fs::set_permissions(daemon.path(), fs::Permissions::from_mode(0o755)).unwrap();
+        tokio::time::advance(UPSTREAM_READY_INTERVAL).await;
+        assert_eq!(
+            connection.await.unwrap_err().reason,
+            "upstream_socket_unsafe"
+        );
+    }
+    drop(input);
+    child.wait().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn upstream_refusal_stops_at_the_original_deadline() {
+    let directory = private_directory(0o700);
+    let path = directory.path().join("server.sock");
+    let _socket = bound_socket(&path);
+    let (mut child, input) = readiness_child();
+    {
+        let connection = connect_upstream(&path, &mut child, MAX_MESSAGE_BYTES);
+        tokio::pin!(connection);
+        assert!(futures_util::poll!(&mut connection).is_pending());
+        tokio::time::advance(UPSTREAM_READY_TIMEOUT - UPSTREAM_READY_INTERVAL).await;
+        assert!(futures_util::poll!(&mut connection).is_pending());
+        tokio::time::advance(UPSTREAM_READY_INTERVAL).await;
+        let std::task::Poll::Ready(result) = futures_util::poll!(&mut connection) else {
+            panic!("refusals must not extend the readiness deadline");
+        };
+        assert_eq!(result.unwrap_err().reason, "upstream_readiness_failed");
+    }
+    drop(input);
+    child.wait().await.unwrap();
+}
+
+#[tokio::test]
+async fn upstream_refusal_stops_when_the_server_exits() {
+    let directory = private_directory(0o700);
+    let path = directory.path().join("server.sock");
+    let _socket = bound_socket(&path);
+    let (mut child, input) = readiness_child();
+    let connection = connect_upstream(&path, &mut child, MAX_MESSAGE_BYTES);
+    tokio::pin!(connection);
+    assert!(futures_util::poll!(&mut connection).is_pending());
+    drop(input);
+    let result = tokio::time::timeout(Duration::from_secs(5), connection)
+        .await
+        .unwrap();
+    assert_eq!(result.unwrap_err().reason, "upstream_exited");
+}
+
+#[tokio::test]
+async fn upstream_refusal_of_the_websocket_handshake_is_final() {
+    use tokio::io::AsyncWriteExt;
+
+    let directory = private_directory(0o700);
+    let path = directory.path().join("server.sock");
+    let listener = bind_endpoint(&path).unwrap();
+    let (mut child, input) = readiness_child();
+    let ((), result) = tokio::join!(
+        async {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            stream
+                .write_all(b"HTTP/1.1 403 Forbidden\r\n\r\n")
+                .await
+                .unwrap();
+        },
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            connect_upstream(&path, &mut child, MAX_MESSAGE_BYTES)
+        )
+    );
+    drop(input);
+    child.wait().await.unwrap();
+    assert_eq!(
+        result.unwrap().unwrap_err().reason,
+        "upstream_handshake_failed"
+    );
+}
+
 #[tokio::test]
 async fn upstream_readiness_follows_the_codex_rendezvous_alias_to_its_protected_socket() {
     // Codex 0.156 listens in its per-user daemon directory and publishes the

@@ -31,10 +31,11 @@ use crate::{
 };
 use start_gate::Closing;
 
-/// How long the backend has to answer when it is shown. One that stops the
-/// usual way closes its socket first and then takes up to 3 s to let go of its
-/// lock, so this is longer: it must not be shown as one that hung.
-const SHOWN_ANSWER_TIMEOUT: Duration = Duration::from_secs(5);
+/// After the socket closes, allow both phone hub waits (delivery and
+/// cancellation), up to 3 s to detach Chat providers, and 2 s of margin
+/// before showing a normally stopping backend as hung.
+const SHOWN_ANSWER_TIMEOUT: Duration =
+    Duration::from_secs(5).saturating_add(crate::phone_hub::PERSONAL_TASK_GRACE.saturating_mul(2));
 /// And before it is ended. A backend whose connections are all taken is silent
 /// too, until it drops the idle ones after `PERSISTENT_IDLE_TIMEOUT`; the
 /// question waits in line until then.

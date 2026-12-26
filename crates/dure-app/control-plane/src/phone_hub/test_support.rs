@@ -60,6 +60,13 @@ pub(crate) fn host_lock(dure_home: &std::path::Path) -> HostLock {
     HubHome::in_dure_home(dure_home).lock_host_in_test()
 }
 
+pub(crate) fn host_lock_held(dure_home: &std::path::Path) -> bool {
+    HubHome::in_dure_home(dure_home)
+        .try_lock_host()
+        .unwrap()
+        .is_none()
+}
+
 /// A real relay on loopback until the test that asked for it ends, whichever
 /// helper did (#2346). The hub tests run under the open-file limit the backend
 /// raises itself to when it starts (`open_files::raise_at_startup`), not the

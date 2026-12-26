@@ -1,7 +1,7 @@
 import { claudeCloudSession } from "../../../cli/lib/contracts/claude-cloud.mjs";
 import { Button } from "@/components/ui/button";
 import { openExternalUrl } from "@/lib/platform/externalOpen";
-import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
+import { type ReactNode, type RefObject, useCallback, useEffect, useRef, useState } from "react";
 import { AgentChatPendingAnswer } from "@/components/agents/chat/AgentChatPendingAnswer";
 import { TranscriptContents } from "@/components/agents/chat/AgentChatTimelineRows";
 import { AgentChatTranscript } from "@/components/agents/chat/AgentChatTranscript";
@@ -63,6 +63,7 @@ export function WorkConversation({
 	onShowTerminal,
 	hideRequestCards = false,
 	focusTerminalToken,
+	onTranscriptReadable,
 }: {
 	agent: Agent;
 	/** The agent's pane in a Space of this window; absent when it has none. */
@@ -90,6 +91,10 @@ export function WorkConversation({
 	/** Incremented when an explicit action opens the terminal view in place to
 	 * answer a dialog, moving keyboard focus onto the terminal input. */
 	focusTerminalToken?: number;
+	/** Says whether a live terminal agent has a transcript to read here, also
+	 * while its terminal shows instead: the terminal then stays in place as the
+	 * transcript arrives. Undefined while that is still read. Keep it stable. */
+	onTranscriptReadable?: (readable: boolean | undefined) => void;
 }) {
 	const target = agentSessionWindowTarget(agent);
 	return (
@@ -120,6 +125,7 @@ export function WorkConversation({
 						onShowTerminal={onShowTerminal}
 						hideRequestCards={hideRequestCards}
 						focusTerminalToken={focusTerminalToken}
+						onTranscriptReadable={onTranscriptReadable}
 					/>
 				)}
 			</ChatFileLinks>
@@ -252,6 +258,7 @@ function WorkNativeConversation({
 	onShowTerminal,
 	hideRequestCards,
 	focusTerminalToken,
+	onTranscriptReadable,
 }: {
 	agent: Agent;
 	paneId?: string;
@@ -263,6 +270,7 @@ function WorkNativeConversation({
 	onShowTerminal?: () => void;
 	hideRequestCards: boolean;
 	focusTerminalToken?: number;
+	onTranscriptReadable?: (readable: boolean | undefined) => void;
 }) {
 	// The Host's runtime and display state, as the pane's own Conversation
 	// view reads them.
@@ -278,6 +286,7 @@ function WorkNativeConversation({
 		nativeAgentChatRest({ runtime, state }),
 	);
 	const record = nativeConversationRecord(agent, runtime, state);
+	const focusedToken = useRef<number | undefined>(undefined);
 	// The model, effort and permissions of the pane that owns the agent's
 	// runtime, while that pane is in this window: every pick runs there.
 	const launchSelection = useAgentPaneLaunchSelection(launchPaneId);
@@ -289,7 +298,8 @@ function WorkNativeConversation({
 				{t("agents.status.signedOutGuidance")}
 			</WorkQuietLine>
 		) : undefined;
-	return record && !(forceTerminal && state !== "exited") ? (
+	const terminalForced = forceTerminal && state !== "exited";
+	return record && !(terminalForced && !onTranscriptReadable) ? (
 		<WorkNativeTranscript
 			key={`${record.source.conversationId}:${record.terminalEpoch}`}
 			agent={agent}
@@ -305,6 +315,9 @@ function WorkNativeConversation({
 			onShowTerminal={onShowTerminal}
 			hideRequestCards={hideRequestCards}
 			focusTerminalToken={focusTerminalToken}
+			forceTerminal={terminalForced}
+			focusedToken={focusedToken}
+			onTranscriptReadable={onTranscriptReadable}
 		/>
 	) : (
 		<>
@@ -315,6 +328,7 @@ function WorkNativeConversation({
 					agent={agent}
 					paneId={paneId}
 					focusTerminalToken={focusTerminalToken}
+					focusedToken={focusedToken}
 				/>
 			)}
 			<WorkContinuedNote agent={agent} />
@@ -337,6 +351,9 @@ function WorkNativeTranscript({
 	onShowTerminal,
 	hideRequestCards,
 	focusTerminalToken,
+	forceTerminal,
+	focusedToken,
+	onTranscriptReadable,
 }: {
 	agent: Agent;
 	record: NativeConversationRecordV1;
@@ -354,6 +371,9 @@ function WorkNativeTranscript({
 	onShowTerminal?: () => void;
 	hideRequestCards: boolean;
 	focusTerminalToken?: number;
+	forceTerminal: boolean;
+	focusedToken: RefObject<number | undefined>;
+	onTranscriptReadable?: (readable: boolean | undefined) => void;
 }) {
 	const { ownerKey, snapshot, readFailure, livePending } = chat;
 	const live = record.kind === "live" ? record : undefined;
@@ -374,7 +394,12 @@ function WorkNativeTranscript({
 	// first page replaces it without reopening the side view. The quick
 	// message box offers the agent's composer by the same two rules.
 	const shown = workPromptShown(page, !!readFailure);
-	if (!page || shown !== true) {
+	const readable = live && shown !== "reading" ? !!page && shown === true : undefined;
+	useEffect(() => {
+		onTranscriptReadable?.(readable);
+		return () => onTranscriptReadable?.(undefined);
+	}, [onTranscriptReadable, readable]);
+	if (!page || shown !== true || (live && forceTerminal)) {
 		const pending = shown === "reading";
 		if (live) {
 			return (
@@ -382,8 +407,9 @@ function WorkNativeTranscript({
 					<WorkTerminal
 						agent={agent}
 						paneId={paneId}
-						pending={pending}
+						pending={pending && !forceTerminal}
 						focusTerminalToken={focusTerminalToken}
+						focusedToken={focusedToken}
 					/>
 					<WorkContinuedNote agent={agent} />
 					{held}
@@ -509,16 +535,18 @@ function WorkTerminal({
 	paneId,
 	pending = false,
 	focusTerminalToken,
+	focusedToken,
 }: {
 	agent: Agent;
 	paneId?: string;
 	pending?: boolean;
 	focusTerminalToken?: number;
+	/** The request this column last answered; it outlives a terminal mounted anew. */
+	focusedToken: RefObject<number | undefined>;
 }) {
 	const { recovery } = useWorkEndedRecovery(agent, paneId);
 	const target = agentSessionWindowTarget(agent);
 	const containerRef = useRef<HTMLDivElement>(null);
-	const focusedTokenRef = useRef<number | undefined>(undefined);
 	// Do not attach and resize a live terminal for a fast first read. A slow
 	// read still gives the person the session, even if it never resolves.
 	const [waiting, setWaiting] = useState(pending);
@@ -528,19 +556,17 @@ function WorkTerminal({
 		return () => window.clearTimeout(timer);
 	}, [pending]);
 	const focusTerminalInput = useCallback(() => {
-		if (
-			focusTerminalToken === undefined ||
-			focusedTokenRef.current === focusTerminalToken
-		) {
-			return;
-		}
+		if (focusTerminalToken === undefined) return;
+		// Mounted anew, it takes the keyboard back only if nothing else has it.
+		const active = document.activeElement;
+		if (focusedToken.current === focusTerminalToken && active && active !== document.body) return;
 		const input = containerRef.current?.querySelector<HTMLElement>(
 			`[${TERMINAL_INPUT_ATTRIBUTE}]:not([disabled])`,
 		);
 		if (!input) return;
-		focusedTokenRef.current = focusTerminalToken;
+		focusedToken.current = focusTerminalToken;
 		input.focus({ preventScroll: true });
-	}, [focusTerminalToken]);
+	}, [focusTerminalToken, focusedToken]);
 	useEffect(() => {
 		if (pending && waiting) return;
 		focusTerminalInput();

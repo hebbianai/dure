@@ -1,7 +1,7 @@
 import { Paperclip, Pin, Play, RotateCw, TriangleAlert } from "lucide-react";
 import { AgentActivityGlyph } from "@/components/agents/AgentActivityGlyph";
 import { useNeedsPerson } from "@/components/agents/useNeedsPerson";
-import { useAppAgentNow, useWorkedFor } from "@/components/team/useAgentNow";
+import { useAppAgentNow, useRestingText, useWorkedFor } from "@/components/team/useAgentNow";
 import { Titled } from "@/components/ui/tooltip";
 import { useScheduleNotice } from "@/lib/work/scheduleNotice";
 import { Button } from "@/components/ui/button";
@@ -63,7 +63,7 @@ function useAgentWords(
 	row: WorkRow,
 	markedUnread: boolean,
 	need: NeedsPerson | undefined,
-): { words?: string; state?: string; ended?: true } {
+): { words?: string; state?: string; ended?: true; resting?: true } {
 	const messageWaits = row.direct !== undefined && readerMessageWaits(row.direct);
 	const wordsWait =
 		markedUnread || (row.direct !== undefined && waitsForPerson(row.direct));
@@ -86,11 +86,22 @@ function useAgentWords(
 	const time = useWorkedFor(
 		now?.kind === "responding" ? now.sinceMs : undefined,
 	);
+	const resting = useRestingText(
+		now && now.kind !== "responding" ? now.restingSinceMs : undefined,
+	);
 	if (!now) return {};
 	if (now.kind !== "responding") {
-		const said = t(AWAY_WORDS[now.kind][now.messageWaits ? 1 : 0]);
+		const said = !resting
+			? t(AWAY_WORDS[now.kind][now.messageWaits ? 1 : 0])
+			: now.messageWaits
+				? t("work.conversations.restingMessageWaits")
+				: resting;
 		const ended = now.kind === "unreached" ? {} : { ended: true as const };
-		return { ...(now.inPlace ? { words: said } : { state: said }), ...ended };
+		return {
+			...(now.inPlace ? { words: said } : { state: said }),
+			...ended,
+			...(resting ? { resting: true as const } : {}),
+		};
 	}
 	const word = t(
 		now.unconfirmed
@@ -201,7 +212,7 @@ export function WorkConversationRow({
 							agent
 							size={14}
 							provider={row.agent?.app.provider}
-							activity={rowMarkState(waits, failedStart ? "exited" : session)}
+							activity={rowMarkState(waits, failedStart ? "exited" : said.resting ? "waiting" : session)}
 							className="h-4 items-center"
 						/>
 						<span className="flex min-w-0 flex-1 flex-col gap-0.5">

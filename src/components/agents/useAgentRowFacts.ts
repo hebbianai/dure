@@ -278,7 +278,10 @@ export function useAgentRecovery(
 	const switchingAccount = useAgentAttention(
 		(state) => state.switchingAccount[agentId],
 	);
-	return { continuesAtMs, heldReason, limitResetsAtMs, switchingAccount };
+	const restingSinceMs = useAgentAttention(
+		(state) => state.restingSince[agentId],
+	);
+	return { continuesAtMs, heldReason, limitResetsAtMs, switchingAccount, restingSinceMs };
 }
 
 export function useAgentRowFacts(
@@ -291,7 +294,7 @@ export function useAgentRowFacts(
 		(state) => state.sessionAgentRuntimeState[sessionId],
 	);
 	const promptActivity = useStore((state) => state.sessionActivity[sessionId]);
-	const { continuesAtMs, heldReason, limitResetsAtMs, switchingAccount } =
+	const { continuesAtMs, heldReason, limitResetsAtMs, switchingAccount, restingSinceMs } =
 		useAgentRecovery(agentId);
 	const heldAccount = useAgentAccountName(agent);
 	const projectName = useAgentProjectName(agentId);
@@ -369,5 +372,6 @@ export function useAgentRowFacts(
 		...(heldAccount ? { heldAccount } : {}),
 		...(switchingAccount ? { switchingAccount } : {}),
 		...(limitResetsAtMs === undefined ? {} : { limitResetsAtMs }),
+		...(restingSinceMs === undefined ? {} : { restingSinceMs }),
 	};
 }

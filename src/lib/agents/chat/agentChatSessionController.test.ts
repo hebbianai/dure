@@ -381,6 +381,17 @@ describe("AgentChatSessionController", () => {
 				await expect(controller.send("recoverable input")).rejects.toThrow();
 				storedSubmissions.clear(); // Another window finished editing the persisted input.
 				changed();
+				if (!persisted) {
+					// A failed write left the store unchanged. A conversation event
+					// still reconciles the in-memory input alongside another notice.
+					await settle();
+					expect(fixture.transport.read).not.toHaveBeenCalled();
+					fixture.invalidation()?.({
+						kind: "reset_required",
+						interactionSessionId: "interaction-1",
+					});
+					changed();
+				}
 				await vi.waitFor(() =>
 					expect(fixture.transport.read).toHaveBeenCalled(),
 				);
@@ -473,6 +484,44 @@ describe("AgentChatSessionController", () => {
 			}
 		},
 	);
+
+	it("keeps a timeline event delivered before subscribe returns the first page", async () => {
+		const fixture = client();
+		const subscribe = fixture.transport.subscribe;
+		const controller = new AgentChatSessionController({
+			agentId: "agent-1",
+			interactionSessionId: "interaction-1",
+			client: {
+				...fixture.transport,
+				subscribe: async (request, onInvalidation) => {
+					const opened = await subscribe(request, onInvalidation);
+					// The client drains events queued before subscribe returned.
+					onInvalidation({
+						kind: "changed",
+						interactionSessionId: "interaction-1",
+						timelineCursor: { epoch: "timeline-1", sequence: 1 },
+						kinds: ["timeline"],
+					});
+					return opened;
+				},
+			},
+		});
+		vi.mocked(fixture.transport.read).mockResolvedValue({
+			backend: ROUTE_AUTHORITY.backend,
+			routeAuthority: ROUTE_AUTHORITY,
+			read: delta(1),
+		});
+		controller.start();
+		try {
+			await vi.waitFor(() =>
+				expect(controller.getSnapshot().page?.rows).toEqual([messageRow(1)]),
+			);
+			expect(fixture.transport.read).toHaveBeenCalledOnce();
+			expect(subscribe).toHaveBeenCalledOnce();
+		} finally {
+			controller.stop();
+		}
+	});
 
 	it("observes an input committed while the initial store read is still resolving", async () => {
 		const fixture = client();

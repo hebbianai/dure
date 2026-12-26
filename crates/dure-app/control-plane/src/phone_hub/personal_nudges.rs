@@ -6,7 +6,7 @@ use dure_team::conversation::DeliveryState;
 use dure_team::id::{AgentRef, HomeId, ResourceId};
 use sha2::{Digest, Sha256};
 
-use super::personal_replies::{HOW_TO_ANSWER, HOW_TO_ANSWER_MANUALLY};
+use super::personal_replies::how_to_answer;
 use crate::agent_inbox::{AgentInbox, Hearing, InboxMessage, InboxMessageIds};
 use crate::child_result_delivery::ChildParent;
 use crate::team::{Opened, PersonalError};
@@ -201,15 +201,12 @@ pub(crate) async fn give_at(
     else {
         return Ok(false);
     };
-    let how = if super::personal_route::supports_automatic_reply(&inbox) {
-        HOW_TO_ANSWER
-    } else {
-        HOW_TO_ANSWER_MANUALLY
-    };
+    let how = how_to_answer(super::personal_route::supports_automatic_reply(&inbox));
     let markdown = format!(
         "The person is still waiting for your answer to these Work messages. Answer them together. \
          {how} This reminder approves nothing and answers no question you asked.\n\n{quoted}"
     );
+    let _delivery = opened.begin_work()?;
     inbox
         .deliver(
             state,

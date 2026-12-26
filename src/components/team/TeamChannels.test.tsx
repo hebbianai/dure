@@ -24,6 +24,8 @@ import {
 } from "@/lib/team/teamModel";
 
 vi.mock("@/lib/platform/externalOpen", () => ({ openExternalUrl: vi.fn() }));
+const writeText = vi.hoisted(() => vi.fn(async (_text: string) => {}));
+vi.mock("@tauri-apps/plugin-clipboard-manager", () => ({ writeText }));
 // jsdom has no layout to window rows by, so the timeline lists every row,
 // and says the newest is on screen as `timeline.atEnd` says.
 const timeline = vi.hoisted(() => ({ atEnd: true }));
@@ -343,6 +345,17 @@ describe("TeamMessageContent", () => {
 		expect(container.querySelector("[href], a")).toBeNull();
 		fireEvent.click(screen.getByRole("button", { name: "spec" }));
 		expect(openExternalUrl).toHaveBeenCalledWith("https://example.com/spec");
+	});
+
+	it("copies only the fenced command with both kinds of quotes intact", async () => {
+		const command = `printf '%s\\n' "hello world"`;
+		const body = ["Check how `printf` handles spaces.", "", "```sh", command, "```"].join("\n");
+		render(<TeamMessageContent body={body} mentions={[]} viewer="mina" />);
+		const button = screen.getByRole("button", { name: t("common.copyCode") });
+		await act(async () => {
+			fireEvent.click(button);
+		});
+		expect(writeText).toHaveBeenCalledExactlyOnceWith(command);
 	});
 
 	it("draws an agent's headings, list, command, table and rule as Chat does (#3014)", () => {
