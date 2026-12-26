@@ -160,15 +160,15 @@ pub(crate) async fn invoke_orchestration(
         "interaction.get" => {
             let request: GetInteractionRequest = serde_json::from_value(envelope.body)
                 .map_err(|_| BackendDispatchError::from("orchestration_request_invalid"))?;
-            serde_json::to_value(
-                state
-                    .store
-                    .interaction_service()
-                    .get(request)
-                    .await
-                    .map_err(interaction_read_error)?,
-            )
-            .map_err(|_| BackendDispatchError::from("orchestration_receipt_invalid"))?
+            let mut interaction = state
+                .store
+                .interaction_service()
+                .get(request)
+                .await
+                .map_err(interaction_read_error)?;
+            child_result_delivery::requests::refresh(state, &mut interaction).await?;
+            serde_json::to_value(interaction)
+                .map_err(|_| BackendDispatchError::from("orchestration_receipt_invalid"))?
         }
         "interaction.progress" => {
             let request: GetInteractionRequest = serde_json::from_value(envelope.body)

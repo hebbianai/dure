@@ -37,11 +37,17 @@ impl InboxWakes for BackendChats {
 /// The first `most` messages of the wake that names `reference`, each with
 /// its sender Agent's name here. A store that cannot read them names none.
 async fn told(backend: &ServiceState, reference: &str, most: usize) -> Vec<InboxMessage> {
-    let Ok(woken) = backend.store.orchestration_wake_messages(reference).await else {
+    let Ok(mut woken) = backend.store.orchestration_wake_messages(reference).await else {
         return Vec::new();
     };
     let mut told = Vec::new();
-    for woken in woken.iter().take(most) {
+    for woken in woken.iter_mut().take(most) {
+        if crate::child_result_delivery::requests::refresh(backend, &mut woken.interaction)
+            .await
+            .is_err()
+        {
+            continue;
+        }
         let common = woken.interaction.common();
         let WokenMessage {
             sender,

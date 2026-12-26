@@ -10,7 +10,8 @@
 //! attempt. The older Message stays in the inbox, readable as before, and its
 //! wake is marked superseded, so neither a retry nor a later claim writes
 //! it. Only a held wake moves: a pending or claimed one may be in flight, and
-//! a triggered one is already written.
+//! a triggered one is already written. A backend update that revises the
+//! unread Message in place keeps its delivery and wake together.
 use std::collections::BTreeMap;
 
 use super::*;
@@ -18,6 +19,89 @@ use crate::contract::superseded_wake_reason;
 use crate::domain::Supersession;
 
 impl StoreState {
+    /// A live update keeps the first unread Event and its delivery, including
+    /// any wake already written or still held. If a read committed first,
+    /// this opens a separate Message.
+    pub(super) fn revise_unread(
+        &mut self,
+        record: &InteractionRecord,
+        dispatch_index: usize,
+    ) -> Result<Option<OpenInteractionReceipt>, StoreError> {
+        let common = record.common();
+        let [grant] = common.audience.grants.as_slice() else {
+            return Ok(None);
+        };
+        let dispatch = &self.dispatches[dispatch_index];
+        if common
+            .sender
+            .as_ref()
+            .and_then(|s| s.replace_key.as_ref())
+            .is_none()
+            || grant.participant != dispatch.worker_endpoint.participant
+        {
+            return Ok(None);
+        }
+        let candidates = self.superseded(record);
+        for entry in &self.deliveries {
+            let delivery = &entry.receipt;
+            if delivery.state != DeliveryState::Queued || delivery.participant != grant.participant
+            {
+                continue;
+            }
+            let Some(&(index, event, _)) = candidates.get(&delivery.event_cursor) else {
+                continue;
+            };
+            let earlier = &mut self.interactions[index];
+            let InteractionRecord::Message { common: old, .. } = earlier else {
+                continue;
+            };
+            if old.author != common.author || old.audience != common.audience {
+                continue;
+            }
+            old.revision = next_revision(old.revision)?;
+            old.title.clone_from(&common.title);
+            old.description_markdown
+                .clone_from(&common.description_markdown);
+            return Ok(Some(OpenInteractionReceipt {
+                interaction: earlier.clone(),
+                dispatch_state: dispatch.state,
+                events: vec![self.events[event].clone()],
+                deliveries: vec![delivery.clone()],
+                idempotent: false,
+            }));
+        }
+        Ok(None)
+    }
+
+    /// The earlier Messages and Events this would replace, by delivery cursor.
+    fn superseded(
+        &self,
+        record: &InteractionRecord,
+    ) -> BTreeMap<EventCursor, (usize, usize, Supersession)> {
+        let superseded: BTreeMap<_, _> = self
+            .interactions
+            .iter()
+            .enumerate()
+            .filter_map(|(i, earlier)| {
+                Some((&earlier.common().id, (i, record.supersedes(earlier)?)))
+            })
+            .collect();
+        if superseded.is_empty() {
+            return BTreeMap::new();
+        }
+        self.events
+            .iter()
+            .enumerate()
+            .filter_map(|(i, event)| match &event.kind {
+                EventKind::InteractionOpened { interaction_id } => {
+                    let &(message, by) = superseded.get(interaction_id)?;
+                    Some((event.cursor, (message, i, by)))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
     /// Moves onto each of `deliveries`, the new Message's, the held wake of
     /// the latest attempted older unread Message `record` supersedes for the
     /// same recipient.
@@ -27,24 +111,10 @@ impl StoreState {
         deliveries: &mut [DeliveryReceipt],
         at_ms: i64,
     ) {
-        let superseded: BTreeMap<&crate::domain::InteractionId, Supersession> = self
-            .interactions
-            .iter()
-            .filter_map(|earlier| Some((&earlier.common().id, record.supersedes(earlier)?)))
-            .collect();
-        if superseded.is_empty() {
+        let by_cursor = self.superseded(record);
+        if by_cursor.is_empty() {
             return;
         }
-        let by_cursor: BTreeMap<EventCursor, Supersession> = self
-            .events
-            .iter()
-            .filter_map(|event| match &event.kind {
-                EventKind::InteractionOpened { interaction_id } => {
-                    Some((event.cursor, *superseded.get(interaction_id)?))
-                }
-                _ => None,
-            })
-            .collect();
         for delivery in deliveries.iter_mut() {
             let Some(held) = self
                 .deliveries
@@ -74,7 +144,7 @@ impl StoreState {
                 continue;
             };
             let older = &mut self.deliveries[held].receipt;
-            let by = by_cursor[&older.event_cursor];
+            let (_, _, by) = by_cursor[&older.event_cursor];
             let wake = older.wake.take();
             older.wake = Some(DeliveryWakeReceipt {
                 state: DeliveryWakeState::QueuedUntilNextTurn,

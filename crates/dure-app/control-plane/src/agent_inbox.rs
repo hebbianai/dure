@@ -90,9 +90,9 @@ pub(crate) struct InboxMessage {
     pub(crate) ids: InboxMessageIds,
     pub(crate) title: String,
     pub(crate) markdown: String,
-    /// Who it is from when not Dure itself, as this backend records it: an
-    /// agent on another backend as its link there read it, or a relay's
-    /// claimed sender (#1799). Never a request's claim.
+    /// Who it is from, as this backend records it: a child whose requests
+    /// revise its unread Message, an agent on another backend as its link
+    /// there read it, or a relay's claimed sender (#1799).
     pub(crate) from: Option<InteractionSender>,
     pub(crate) hearing: Hearing,
     /// The notice a Chat shows it as: who a Message from an agent on another

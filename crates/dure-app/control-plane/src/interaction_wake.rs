@@ -808,6 +808,11 @@ async fn retry_queued_wake(
     if !addressed_to(&queued.delivery, &context) {
         return Ok(());
     }
+    if let Some(id) = queued.interaction_id.as_deref()
+        && !crate::child_result_delivery::requests::still_needed(state, &context, id).await?
+    {
+        return Ok(());
+    }
     let wake_capability = context
         .wake_capability
         .clone()

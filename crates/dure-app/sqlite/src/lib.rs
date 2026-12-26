@@ -442,6 +442,13 @@ impl SqliteDomainStore {
         orchestration::interaction_service(self.interaction_store())
     }
 
+    /// Only backend-authored status updates may revise an unread Message.
+    pub fn revising_interaction_service(&self) -> agent_orchestration::service::InteractionService {
+        let mut store = self.interaction_store();
+        store.revise_unread = true;
+        orchestration::interaction_service(store)
+    }
+
     /// The orchestration interaction store on this pool. Its writes start on
     /// the same busy schedule as the rest of the store.
     fn interaction_store(&self) -> orchestration::WorkflowInteractionStore {

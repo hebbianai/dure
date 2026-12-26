@@ -17,7 +17,7 @@
 //! A Run that records both reaches the Agent; the Session is where it reaches
 //! an Agent whose runtime this backend doesn't manage.
 //! A restarted control plane never sends an outcome again: a terminal
-//! parent's Message has a stable ID per outcome and parent, and a Chat
+//! parent's Message has a stable open key per outcome and parent, and a Chat
 //! parent's notice records what its parent heard.
 //!
 //! The Run's policy ([`crate::child_result_policy`]) decides which outcomes
@@ -94,6 +94,7 @@ use crate::structured_provider_runtime::{BACKGROUND_WORK_READ, ProviderWork};
 use crate::{BackendDispatchError, ServiceState, now_ms};
 
 mod host_reads;
+pub(crate) mod requests;
 mod stops;
 pub(crate) use host_reads::ChildHosts;
 use host_reads::Due;
@@ -969,8 +970,8 @@ async fn deliver_outcome(
                 operation_id,
                 &parent,
                 &observed,
-                title,
-                markdown,
+                &child.agent_id,
+                (title, markdown),
             )
             .await?;
             child.sent(&observed);
@@ -1047,15 +1048,16 @@ async fn recipient(
     ))
 }
 
-/// Sends the outcome to a terminal parent's inbox as its own Message.
+/// Requests share one unread Message per child. Every other outcome opens
+/// its own Message, even when the parent hasn't read the request yet.
 async fn send_message(
     state: &ServiceState,
     inbox: AgentInbox,
     operation_id: &OperationIdV1,
     parent: &ChildParent,
     observed: &ObservedOutcome,
-    title: String,
-    markdown: String,
+    child: &AgentIdV1,
+    (title, markdown): (String, String),
 ) -> Result<(), BackendDispatchError> {
     let ids = InboxMessageIds {
         interaction_id: interaction_id(operation_id, parent, &observed.marker),
@@ -1068,7 +1070,7 @@ async fn send_message(
                 ids,
                 title,
                 markdown,
-                from: None,
+                from: requests::sender(child, operation_id, observed.outcome)?,
                 hearing: Hearing::NextStep,
                 chat_notice: None,
             },
@@ -1620,8 +1622,8 @@ fn short_hex(digest: &[u8]) -> String {
         .collect()
 }
 
-/// One inbox Message per outcome and parent. The same outcome always maps to
-/// the same ID, which is also its idempotency key.
+/// The idempotency key per outcome and parent. It names the Message too,
+/// unless this request revised one the parent hadn't read yet.
 pub(crate) fn interaction_id(
     operation_id: &OperationIdV1,
     parent: &ChildParent,
