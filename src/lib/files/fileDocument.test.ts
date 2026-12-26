@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { FileDraft } from "@/lib/ipc/fileDrafts";
 import type { FileContent } from "@/lib/ipc/files";
 import { sha256Hex } from "@/lib/platform/sha256";
-import { createFileDocument, type FileDocumentIO } from "./fileDocument";
+import { createFileDocument, fileDraftsSettled, type FileDocumentIO } from "./fileDocument";
 
 const target = { path: "/repo/file.txt", source: "local" as const };
 const file: FileContent = { ...target, name: "file.txt", kind: "text", content: "disk", size: 4, truncated: false };
@@ -253,6 +253,95 @@ it("opens a file again at once with the edit its closing pane is still writing",
   await reopened.load();
   expect(reopened.getSnapshot().draft).toBe("typed just before closing");
   expect(drafts.size).toBe(1);
+});
+
+describe("when a file is closed with an unsaved edit and opened again at once (#4255)", () => {
+  function deferred<T>() {
+    let resolve!: (value: T) => void;
+    const promise = new Promise<T>((done) => { resolve = done; });
+    return { promise, resolve };
+  }
+
+  it("shows the edit once, after its held write, and keeps what is typed next", async () => {
+    const { document, drafts, io } = setup();
+    await document.load();
+    document.change("typed just before closing");
+    const held = deferred<void>();
+    vi.mocked(io.writeDraft).mockImplementationOnce(async (key, draft) => { await held.promise; drafts.set(key, draft); });
+    const closing = document.detach();
+    const reopened = createFileDocument(target, io);
+    const opening = reopened.load();
+    await vi.waitFor(() => expect(io.writeDraft).toHaveBeenCalledTimes(1));
+    // Nothing can be typed that the held write would land over.
+    reopened.change("too early");
+    expect(reopened.getSnapshot()).toMatchObject({ loading: true, draft: null });
+    expect(io.readDraft).toHaveBeenCalledTimes(1);
+    held.resolve();
+    await Promise.all([closing, opening]);
+    expect(reopened.getSnapshot()).toMatchObject({ draft: "typed just before closing", diskChanged: false, file: { content: "disk" } });
+    reopened.change("newer");
+    await reopened.detach();
+    expect(drafts.get(KEY)?.content).toBe("newer");
+  });
+
+  /** Closed while "first" is still being saved and "last" is typed after it;
+   * `reopened` shows "last" before that save ends. */
+  async function closedDuringSave() {
+    const closed = setup();
+    await closed.document.load();
+    const held = deferred<number>();
+    vi.mocked(closed.io.write).mockImplementationOnce(async (_target, content) => {
+      const size = await held.promise;
+      closed.disk.content = content;
+      return size;
+    });
+    closed.document.change("first");
+    const saving = closed.document.save();
+    closed.document.change("last");
+    await closed.document.detach();
+    const reopened = setup(closed.drafts, closed.disk);
+    await reopened.document.load();
+    expect(reopened.document.getSnapshot()).toMatchObject({ draft: "last", diskChanged: false });
+    const finishSave = async () => {
+      held.resolve(5);
+      await saving;
+      await fileDraftsSettled();
+      expect(closed.disk.content).toBe("first");
+    };
+    return { drafts: closed.drafts, disk: closed.disk, reopened, finishSave };
+  }
+
+  it("does not put the closed edit over a newer one when its save ends late", async () => {
+    const { drafts, reopened, finishSave } = await closedDuringSave();
+    reopened.document.change("newer");
+    await reopened.document.detach();
+    await finishSave();
+    expect(drafts.get(KEY)?.content).toBe("newer");
+  });
+
+  it("does not bring back an edit discarded before the closed one's save ends", async () => {
+    const { drafts, reopened, finishSave } = await closedDuringSave();
+    reopened.document.revert();
+    await vi.waitFor(() => expect(drafts.size).toBe(0));
+    await finishSave();
+    expect(drafts.size).toBe(0);
+  });
+
+  it("lets go of an edit discarded after the closed one's save ended", async () => {
+    const { drafts, reopened, finishSave } = await closedDuringSave();
+    await finishSave();
+    reopened.document.revert();
+    await fileDraftsSettled();
+    expect(drafts.size).toBe(0);
+  });
+
+  it("keeps the edit on top of the file its own save wrote", async () => {
+    const { drafts, disk, finishSave } = await closedDuringSave();
+    await finishSave();
+    const next = setup(drafts, disk);
+    await next.document.load();
+    expect(next.document.getSnapshot()).toMatchObject({ draft: "last", diskChanged: false, file: { content: "first" } });
+  });
 });
 
 it("does not remove the words another window kept for the same file", async () => {

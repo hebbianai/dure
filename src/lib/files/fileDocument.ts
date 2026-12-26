@@ -53,6 +53,10 @@ function inTurn<T>(key: string, act: () => Promise<T>): Promise<T> {
   turn.then(done, done);
   return turn;
 }
+/** Resolves once no kept copy is being read, written or removed. */
+export async function fileDraftsSettled(): Promise<void> {
+  while (turns.size) await Promise.allSettled(turns.values());
+}
 
 /** One pane's document. Native operations keep their captured target after detach;
  * only this owner may advance its baseline, retain its draft or schedule its writer. */
@@ -102,11 +106,18 @@ export function createFileDocument(target: FileTarget, io: FileDocumentIO) {
     const { file, draft } = current;
     if (!canEditFile(file)) return Promise.resolve();
     const key = fileDraftKey(at(current.path));
+    // A save that ends after closing: the file may be open again by now.
+    const late = detached && !last;
     return inTurn(key, async () => {
       if (draft === null || !documentIsDirty(current)) return dropCopy(key);
       const base = current.diskChanged ? startedFrom : await digest(file.content);
-      if (copy?.key === key && copy.content === draft && copy.base === base && (!last || (await io.readDraft(key)))) return;
-      const next = { content: draft, base, token: crypto.randomUUID() };
+      const mine = copy?.key === key ? copy : null;
+      if (mine?.content === draft && mine.base === base && (!last || (await io.readDraft(key)))) return;
+      // Whoever opened it since has replaced or discarded this edit.
+      if (late && (await io.readDraft(key))?.token !== mine?.token) return;
+      // The same words on a new base keep their name, so a document that
+      // restored them can still remove them.
+      const next = { content: draft, base, token: mine?.content === draft ? mine.token : crypto.randomUUID() };
       await io.writeDraft(key, next);
       copy = { key, ...next };
       copyFailed = false;
