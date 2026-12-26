@@ -889,7 +889,9 @@ export type SshKeyCheck =
 			reason: "changed" | "revoked" | "moved";
 			advice: string;
 	  }
-	| { state: "unchecked"; advice: string; detail: string | null };
+	/** `unreached` only where no TCP connection to the server stood; without it,
+	 *  something else kept the key from being read, or nothing says what. */
+	| { state: "unchecked"; advice: string; detail: string | null; unreached?: true };
 
 export const sshHostTrustedKeys = (question: SshHostKeyQuestion) =>
 	invoke<SshTrustedKeys>("ssh_host_trusted_keys", { question });

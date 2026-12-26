@@ -1,3 +1,4 @@
+import type { AgentNow } from "@/lib/work/agentNow";
 import type { RecoveryHold } from "@/lib/agents/accountRecoveryContract";
 import type { PendingApproval } from "@/lib/agents/approvalRequest";
 import type { AgentResultRead } from "@/lib/agents/agentReadMarks";
@@ -23,6 +24,13 @@ export interface SessionAccountSummary {
 	readonly pending?: { readonly label?: string };
 }
 
+/** A live working turn. No start when Work cannot date it. */
+export interface WorkingTurn {
+	readonly workingSinceMs?: number;
+	readonly progressUnconfirmed?: true;
+	readonly programReport?: string;
+}
+
 /** Desktop-owned row presentation carried by the live catalog, never the
  * phone's durable placement cache. Missing observations stay missing. */
 export interface SessionPresentation
@@ -30,7 +38,8 @@ export interface SessionPresentation
 			SpacesFacetSource,
 			"desktopId" | "desktopName" | "branch" | "displayState"
 		>,
-		CatalogDisplayState {
+		CatalogDisplayState,
+		WorkingTurn {
 	readonly pinned?: boolean;
 	readonly pinOrder?: number;
 	readonly detail?: string;
@@ -146,6 +155,7 @@ export type SessionAgentRelation = Pick<
 
 /** What the desktop knows of a row beyond its Spaces facets. */
 type PresentationRow = SpacesFacetSource & {
+	readonly now?: AgentNow;
 	readonly detail?: string;
 	readonly detailSource?: SpaceRowDetail["source"];
 	readonly pinned?: boolean;
@@ -190,6 +200,11 @@ export function sessionPresentation(
 		pinOrder: row.pinOrder,
 		activityAt: row.activityAt,
 		...catalogDisplayState(row.displayState),
+		...(row.displayState === "working" && row.now?.kind === "responding" && {
+			...(row.now.sinceMs !== undefined && { workingSinceMs: row.now.sinceMs }),
+			...(row.now.unconfirmed && { progressUnconfirmed: row.now.unconfirmed }),
+			...(row.now.reported && { programReport: row.now.reported }),
+		}),
 		projectId: row.projectId,
 		projectName: row.projectName,
 		cwd: row.cwd,
