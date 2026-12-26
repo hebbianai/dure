@@ -30,7 +30,8 @@ const EITHER = { signIn: true, resume: true };
 const RESUME_ONLY = { signIn: false, resume: true };
 
 beforeEach(() => {
-	vi.setSystemTime((clock += 60_000));
+	clock += 60_000;
+	vi.setSystemTime(clock);
 	useStore.setState({ hmuxSessionMetadata: {}, accounts: [] });
 	read.mockReset().mockResolvedValue({ status: "unauthenticated" });
 	rereadLoginIdentity("codex", undefined);
