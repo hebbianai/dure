@@ -60,7 +60,7 @@ it.each(["same", "other"])("reads a server again after open while the %s server 
 
 it.each([
 	["opens a kept start's conversation through its agent once newer ones crowd it out (#4311)", { result: { conversation: "cnv-old", principal: "prn-agent" } }, true],
-	["says that a started conversation can't be opened when its agent can't either", { failed: "unavailable" }, false],
+	["says that a started conversation can't be opened when its agent can't either", { failed: "unavailable" as const }, false],
 ])("%s", async (_name, opened, found) => {
 	const id = "hub-1";
 	vi.spyOn(watchCommands, "hubPersonalWatch").mockResolvedValue(() => {});

@@ -209,18 +209,18 @@ export function createHomeListing(
 			const receipt = result.receipt;
 			if (!conversation || !receipt) throw new Error("The new conversation is not committed");
 			const { agentId, request } = receipt.plan;
+			const recent = await talk(hubId, conversation);
 			const hub = state().hubs.find(({ id }) => id === hubId);
 			// A kept start can be older than all that the recent page lists:
 			// its agent then names the conversation.
-			const found =
-				(await talk(hubId, conversation)) ??
-				(await openWith(hubId, agentId, { name: request.agentName, label: hub ? hubTitle(hub) : "" }));
+			const found = recent
+				? { ...recent, row: { ...recent.row, with: recent.row.with.map((party) =>
+						party.agentId === agentId ? { ...party, name: request.agentName } : party,
+					) } }
+				: await openWith(hubId, agentId, { name: request.agentName, label: hub ? hubTitle(hub) : "" });
 			if ("problem" in found) throw new Error("The new conversation could not be read yet");
 			first = startedTalk(found.key, state().lastConversation, inbox.sources());
-			const parties = found.row.with.map((party) =>
-				party.agentId === agentId ? { ...party, name: request.agentName } : party,
-			);
-			return { ...found, row: { ...found.row, with: parties } };
+			return found;
 		},
 		/** Every row home lists, as it is now. */
 		rows: () => homeRows(current()).rows,
