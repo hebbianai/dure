@@ -380,3 +380,11 @@ void dure_present_secret(UIViewController *over, uint64_t request, const uint8_t
     controller.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
     [over presentViewController:controller animated:YES completion:nil];
 }
+
+extern void dure_secret_presenter(void (*)(UIViewController *, uint64_t, const uint8_t *, size_t));
+
+// The Rust library is also linked on its own, without this file, so it can't
+// name dure_present_secret. The app hands the sheet over as it loads.
+__attribute__((constructor)) static void dure_secret_register(void) {
+    dure_secret_presenter(dure_present_secret);
+}

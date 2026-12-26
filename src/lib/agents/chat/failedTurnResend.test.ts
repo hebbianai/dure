@@ -9,7 +9,7 @@ import {
 	resendFailedTurn,
 } from "@/lib/agents/chat/failedTurnResend";
 import { chatComposerSessionFixture } from "@/test/chatComposerSessionFixture";
-import { cutNoticeWith } from "@/test/cutNoticeFixture";
+import { cutNoticeWith, cutNoticeWithAll } from "@/test/cutNoticeFixture";
 
 function failed(
 	patch: Partial<AgentChatSessionView> = {},
@@ -111,5 +111,11 @@ describe("resendFailedTurn", () => {
 		expect(await sentBy(cutNoticeWith("finish the report"))).toEqual([
 			"finish the report",
 		]);
+	});
+
+	it("sends nothing where that notice had given more than one message: they were sent apart", async () => {
+		const notice = cutNoticeWithAll(["finish the report", "and send it"]);
+		expect(canResendFailedTurn(failed({}, notice))).toBe(false);
+		expect(await sentBy(notice)).toEqual([]);
 	});
 });
