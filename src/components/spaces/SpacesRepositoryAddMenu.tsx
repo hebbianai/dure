@@ -13,7 +13,6 @@ import { Plus, SlidersHorizontal } from "lucide-react";
 import { DureLoader } from "@/components/ui/dure-loader";
 import { memo } from "react";
 import { ProviderGlyph, TerminalGlyph } from "@/components/agents/ProviderLogo";
-import { ADD_MENU_WIDTH_CLASS } from "@/components/spaces/DesktopAddMenuButton";
 import { RepositoryPlaceLabel } from "@/components/spaces/RepositoryPlaceLabel";
 import {
 	DropdownMenuItem,
@@ -25,6 +24,7 @@ import {
 import { HoverMenuButton } from "@/components/ui/hover-menu-button";
 import { t } from "@/lib/i18n";
 import type { RepositoryQuickAddTarget } from "@/lib/spaces/repositoryQuickAdd";
+import { MENU_WIDTH_FITS_ITEMS_CLASS } from "@/lib/ui/menuSurface";
 import { PROVIDERS, type Provider, type SshHostConfig } from "@/types";
 
 export const SpacesRepositoryAddMenu = memo(function SpacesRepositoryAddMenu({
@@ -83,7 +83,7 @@ export const SpacesRepositoryAddMenu = memo(function SpacesRepositoryAddMenu({
 			title={t("spaces.repository.addTo", { name: targets[0].label })}
 			icon={busy ? <DureLoader decorative /> : <Plus />}
 			triggerClassName="-my-[3px] shrink-0"
-			contentClassName={ADD_MENU_WIDTH_CLASS}
+			contentClassName={MENU_WIDTH_FITS_ITEMS_CLASS}
 		>
 			{targets.length === 1
 				? itemsFor(targets[0])
@@ -92,7 +92,7 @@ export const SpacesRepositoryAddMenu = memo(function SpacesRepositoryAddMenu({
 							<DropdownMenuSubTrigger>
 								<RepositoryPlaceLabel {...target} sshHosts={sshHosts} />
 							</DropdownMenuSubTrigger>
-							<DropdownMenuSubContent className={ADD_MENU_WIDTH_CLASS}>
+							<DropdownMenuSubContent className={MENU_WIDTH_FITS_ITEMS_CLASS}>
 								{itemsFor(target)}
 							</DropdownMenuSubContent>
 						</DropdownMenuSub>

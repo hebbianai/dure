@@ -65,10 +65,11 @@ describe("SpacesRepositoryAddMenu", () => {
 			await screen.findByRole("menuitem", { name: /Build server/ }),
 			{ key: "ArrowRight" },
 		);
-		const inner = (await screen.findAllByRole("menu")).find(
-			(menu) => menu !== first,
-		);
-		if (!inner) throw new Error("the inner menu did not open");
+		// The inner menu is the one that holds what can be started there.
+		const inner = (
+			await screen.findByRole("menuitem", { name: /Claude/ })
+		).closest<HTMLElement>('[role="menu"]');
+		if (!inner || inner === first) throw new Error("the inner menu did not open");
 		expect(widths(inner)).toEqual(FITS_ITS_ITEMS);
 	});
 });
