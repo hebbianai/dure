@@ -2128,6 +2128,7 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     crate::agent_last_starts::CREATE_LAST_STARTS,
     crate::agent_runtime_at_rest::CREATE_AT_REST_CHANGES,
     crate::agent_kept_awake::CREATE_KEPT_AWAKE,
+    crate::agent_runtime_at_rest::ADD_AT_REST_INTERACTION_PROFILE,
     CREATE_SESSION_BINDINGS,
     crate::session_checkout::CREATE_BINDINGS,
     crate::agent_runtime_checkout::roots::CREATE_ROOTS,
@@ -4034,6 +4035,33 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                     98,
                     &[crate::agent_kept_awake::CREATE_KEPT_AWAKE],
                     "migrate_v97_to_v98",
+                )
+                .await?;
+            }
+            98 => {
+                // A waiting change may hold a terminal Agent's move into
+                // Chat (#3902). Every row keeps NULL: no change of it. An
+                // older host refuses this store, so none applies a change
+                // without the move its row holds.
+                let statements = if table_column_exists(
+                    pool,
+                    "agent_runtime_at_rest_changes",
+                    "interaction_profile",
+                )
+                .await?
+                {
+                    Vec::new()
+                } else {
+                    vec![crate::agent_runtime_at_rest::ADD_AT_REST_INTERACTION_PROFILE]
+                };
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    98,
+                    99,
+                    &statements,
+                    "migrate_v98_to_v99",
                 )
                 .await?;
             }

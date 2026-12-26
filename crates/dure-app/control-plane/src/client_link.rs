@@ -1971,6 +1971,15 @@ pub(crate) async fn try_holding_consents(
         .collect())
 }
 
+/// [`try_holding_consents`], but never in the middle of a change, which puts a
+/// new key in place before the rows it seals: no consent would hold then.
+pub(crate) async fn settled_holding_consents(
+    state: &ServiceState,
+) -> Result<Vec<ClientLinkConsentV1>, ()> {
+    let _none_changes = CHANGES.lock().await;
+    try_holding_consents(state).await
+}
+
 /// The relay consent that this backend honours now, beside both profiles' own
 /// consents, for a message that the link under `consent` read and that names
 /// the profile `named` ([`reach::relay_for`]), or `None`. `Err` when it isn't

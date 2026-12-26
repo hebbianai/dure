@@ -34,6 +34,7 @@ describe("readAgentManagerLinks", () => {
 					},
 				],
 				unread: ["worker-4"],
+				leadsNotTold: ["worker-1"],
 			}),
 		);
 		const read = await readAgentManagerLinks(
@@ -50,17 +51,18 @@ describe("readAgentManagerLinks", () => {
 		});
 		expect(read).toEqual({
 			links: new Map([
-				["worker-1", { runParent: lead, managerChoice: null }],
-				["worker-2", { managerChoice: { topLevel: true } }],
+				["worker-1", { runParent: lead, managerChoice: null, leadNotTold: true }],
+				["worker-2", { managerChoice: { topLevel: true }, leadNotTold: false }],
 				[
 					"worker-3",
 					{
 						runParent: { agentId: "lead" },
 						managerChoice: { agentId: "other" },
+						leadNotTold: false,
 					},
 				],
 				// None is an answer too, and no answer is none.
-				["worker-5", { managerChoice: null }],
+				["worker-5", { managerChoice: null, leadNotTold: false }],
 			]),
 			unread: new Set(["worker-4"]),
 		});
@@ -88,6 +90,17 @@ describe("readAgentManagerLinks", () => {
 			await expect(read(names)).rejects.toMatchObject({
 				code: "agent_manager_response_invalid",
 			});
+		}
+	});
+
+	it("refuses a malformed list of leads that are told nothing (#4149)", async () => {
+		for (const leadsNotTold of [{}, null, [1], ["stranger"]]) {
+			const invokeCommand = vi
+				.fn()
+				.mockResolvedValue(answer({ schemaVersion: 1, links: [], unread: [], leadsNotTold }));
+			await expect(
+				readAgentManagerLinks({ profileId }, ["worker-1"], invokeCommand),
+			).rejects.toMatchObject({ code: "agent_manager_response_invalid" });
 		}
 	});
 

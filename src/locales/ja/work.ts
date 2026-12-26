@@ -54,6 +54,7 @@ export const work: Record<string, string> = {
 	"work.conversations.notStarted": "開始できませんでした",
 	"work.conversations.notStartedMessageWaits": "開始できませんでした · メッセージが待っています",
 	"work.conversations.folderWaits": "フォルダーについての回答を待っています",
+	"work.conversations.waitsForLead": "リードの返答を待っています",
 	"work.scheduleNotice.failed": "{name} の移動後、Dure は予約済みのプロンプトを再設定するよう伝えられませんでした。実行されない可能性があります。",
 	"work.scheduleNotice.uncertain": "{name} の移動後、予約済みのプロンプトを再設定するよう伝わらなかった可能性があります。実行されないおそれがあります。",
 	"work.scheduleNotice.retry": "エージェントにもう一度伝える",

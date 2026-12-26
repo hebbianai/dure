@@ -206,6 +206,16 @@ describe("deriveNeedsPerson", () => {
 		});
 		expect([...map]).toEqual([["b", { reason: "error" }]]);
 	});
+
+	it("leaves out an agent whose request is still its lead's to answer (#4149)", () => {
+		const map = deriveNeedsPerson([{ id: "a" }, { id: "b" }], {
+			displayStates: { a: "blocked", b: "input" },
+			waitingSince: { a: 1, b: 2 },
+			failures: {},
+			waitsForLead: { a: true },
+		});
+		expect([...map]).toEqual([["b", { reason: "input", sinceMs: 2 }]]);
+	});
 });
 
 describe("the window's needs-person map", () => {
