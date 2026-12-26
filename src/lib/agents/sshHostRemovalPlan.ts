@@ -82,8 +82,11 @@ async function removalProfiles(again = true): Promise<readonly ProfileHostEviden
 	try {
 		profiles = await listDureBackendProfilesIfAny();
 	} catch (error) {
+		const failure = asRecord(error);
+		if (failure?.code === "backend_transport_profile_unreadable")
+			throw new Error(t("ssh.removeHost.profilesUnread"));
 		if (error instanceof Error) throw error;
-		const reason = asRecord(error)?.message;
+		const reason = failure?.message;
 		throw new Error(typeof reason === "string" ? reason : String(error));
 	}
 	if (!profiles.some(({ hostLinkUnread }) => hostLinkUnread)) return profiles;

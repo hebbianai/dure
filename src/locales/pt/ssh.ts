@@ -136,6 +136,7 @@ export const ssh: Record<string, string> = {
 	"ssh.removeHost.action": "Remover host",
 	"ssh.removeHost.cleanupFailed": "Não foi possível limpar o host SSH com segurança, então ele foi mantido.\n{error}",
 	"ssh.removeHost.linksUnread": "O Dure não conseguiu ler backend-hosts.json, o arquivo que diz em qual servidor está cada backend.",
+	"ssh.removeHost.profilesUnread": "O Dure não conseguiu ler backend-profiles.json, o arquivo que lista os backends deste computador.",
 	"ssh.removeHost.cleanupSummary": "Limpa {projects} projetos remotos, {agents} agentes e {sessions} sessões SSH abertas.",
 	"ssh.removeHost.confirm": "Remover o host '{name}'?",
 	"ssh.removeHost.confirmNamed": "Remover '{name}'?",

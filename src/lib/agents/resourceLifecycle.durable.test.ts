@@ -1836,7 +1836,7 @@ describe("durable Project and SSH-host removal", () => {
 						message: "the backend profile catalog could not be read",
 					};
 				},
-				"the backend profile catalog could not be read",
+				t("ssh.removeHost.profilesUnread"),
 			],
 			[
 				"the links file",
