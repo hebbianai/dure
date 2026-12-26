@@ -169,7 +169,7 @@ function permissionRestart({ agentId, observation, permissionOverride, backendId
   const source = agentRuntimeLaunchSource(observation);
   if (!source) {
     const resting = agentRuntimeWakeTarget(observation);
-    return { ok: false, error: { code: "permission_restart_source_unavailable",
+    return { ok: false, error: { code: "rehost_native_source_unavailable",
       message: "Only an Agent that runs or was stopped can restart with another permission mode. Nothing was restarted. " +
         (resting ? `This one rests. Wake it with ${dureCommandLine(["runs", "resume", agentId, "--confirm-restart", "--backend", backendId])}, then run this command again.`
           : agentRuntimeSourceUnavailableReason(observation)) } };

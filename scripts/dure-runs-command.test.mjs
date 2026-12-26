@@ -4065,12 +4065,15 @@ describe("Closed Agents", () => {
       expect(f.run).not.toHaveBeenCalled();
     });
 
-    it("restarts a stopped Agent in that mode, also the one it had", async () => {
+    it.each([
+      ["auto_edit", "auto_edit", { permissionMode: "auto_edit" }],
+      ["the mode it had", "bypass_approvals", undefined],
+    ])("restarts a stopped Agent in %s", async (_name, permissionOverride, targetLaunchSelection) => {
       const f = closedFixture();
-      f.runtime.receipt.permissionMode = "skip_permissions";
-      expect(await resume(f, "bypass_approvals", { confirmRestart: true })).toMatchObject({ ok: true, recovery: { state: "completed" } });
-      expect(transitions(f)).toMatchObject([{ body: { expectedSourceRevision: 4,
-        targetLaunchSelection: { model: null, effort: null, permissionMode: "skip_permissions" } } }]);
+      f.runtime.receipt.permissionMode = targetLaunchSelection?.permissionMode ?? "skip_permissions";
+      expect(await resume(f, permissionOverride, { confirmRestart: true })).toMatchObject({ ok: true, recovery: { state: "completed" } });
+      expect(transitions(f).map(({ body }) => body)).toEqual([{ schemaVersion: 1, agentId: f.entry.agentId,
+        targetInteractionProfile: "native_cli", expectedSourceRevision: 4, ...(targetLaunchSelection && { targetLaunchSelection }) }]);
     });
 
     it("keeps a Chat Agent in Chat", async () => {
@@ -4127,16 +4130,9 @@ describe("Closed Agents", () => {
     });
 
     it("sends a resting Agent to its wake first", async () => {
-      const f = runningFixture();
-      const answer = f.requestBackend.getMockImplementation();
-      const resting = { schemaVersion: 1, state: "transitioning", agentId: f.entry.agentId, operationId: "rest-1",
-        journalRevision: 7, stage: "source_stopped", deferredTarget: { state: "waiting" }, sourceSelectionRevision: 4,
-        sourceInteractionProfile: "native_cli", targetInteractionProfile: "native_cli",
-        projectionContext: f.runtime.projectionContext };
-      f.requestBackend.mockImplementation(async (backend, request) => request.operation === "agent_runtime.projection.inspect"
-        ? { result: resting } : answer(backend, request));
+      const f = dormantFixture();
       const refused = await resume(f, "auto_edit", { confirmRestart: true });
-      expect(refused).toMatchObject({ ok: false, error: { code: "permission_restart_source_unavailable" } });
+      expect(refused).toMatchObject({ ok: false, error: { code: "rehost_native_source_unavailable" } });
       expect(refused.error.message).toContain(
         `Wake it with dure runs resume ${f.entry.agentId} --confirm-restart --backend local, then run this command again.`);
       expect(transitions(f)).toEqual([]);
@@ -4345,7 +4341,7 @@ describe("Unfinished runtime changes", () => {
       .filter((request) => request.operation === "agent_runtime.transition");
     expect(asked).toMatchObject([{ body: { targetInteractionProfile: "structured_protocol", expectedSourceRevision: 1,
       expectedOperationId: "switch-operation",
-      targetLaunchSelection: { model: null, effort: null, permissionMode: "auto_edit" } } }]);
+      targetLaunchSelection: { permissionMode: "auto_edit" } } }]);
     expect(formatRunsCommand(report)).toContain(
       `Resume again: dure runs resume ${f.entry.name} --permission-override auto_edit --confirm-restart`);
   });
