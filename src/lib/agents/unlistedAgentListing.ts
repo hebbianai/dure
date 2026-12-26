@@ -71,6 +71,9 @@ export interface UnlistedAgentScope {
 		current(): boolean;
 		/** Only New can add a folder that the person just chose. */
 		startedHere?(path: string): boolean;
+		/** New waits for the answer to a start in a folder of the person's
+		 * choice. This may be its agent, and New adds that folder. */
+		newFolderComes?(): boolean;
 	};
 	/** Whether this is the runtime the caller is after. */
 	readonly accepts?: (runtime: ListedAgentRuntime) => boolean;
@@ -230,10 +233,13 @@ export async function listUnlistedAgent(
 	// The start service uses the agent's own ID as the authority for its
 	// private folder. Keep the location for the binding, never add a project.
 	const known = projectAtPath(projects, context.project.rootPath, host);
-	// An unlisted child can also work in a project this app hasn't added
-	// (for example on SSH). Keep just its location in that case too.
-	const owned = work && (context.project.projectId === agentId || (scope.child && !known));
-	let project: Project | undefined = owned
+	const chosen = scope.work?.startedHere?.(context.project.rootPath) === true;
+	const ownFolder = context.project.projectId === agentId;
+	if (!ownFolder && !known && !chosen && scope.work?.newFolderComes?.()) return false;
+	// Work also lists an agent in a project this app hasn't added (for example
+	// on a server, #3622). Keep just its location in that case too.
+	const placeOnly = work && (ownFolder || (!known && !chosen));
+	let project: Project | undefined = placeOnly
 		? {
 				id: agentId,
 				name: "",
@@ -243,7 +249,7 @@ export async function listUnlistedAgent(
 			}
 		: known ??
 			(sameFolder ? projects.find(({ id }) => id === before.projectId) : undefined);
-	if (!project && !work?.startedHere?.(context.project.rootPath)) return false;
+	if (!project && !chosen) return false;
 	const run = await deps.readAgentRun(agentId, routeAuthority);
 	if (work && (!run || !work.current())) return false;
 	const projectPath = project?.path ?? context.project.rootPath;

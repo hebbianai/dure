@@ -109,6 +109,25 @@ it.each([
 	expect(readRunLaunch).toHaveBeenCalledOnce();
 });
 
+it("reads a row again once New has its answer about a chosen folder (#3622)", async () => {
+	const direct = feed(row);
+	const list = vi.fn<typeof listUnlistedAgent>(async (_id, scope) => !scope?.work?.newFolderComes?.());
+	const { setAttempt } = useWorkNewStore.getState();
+	const attempt = { requestId: "request", body: "Review", files: [], provider: "codex" };
+	setAttempt({ ...attempt, folderPath: "/elsewhere" } as never);
+	stop = installWorkAgentListing(direct, list);
+	await vi.waitFor(() => expect(list).toHaveBeenCalledOnce());
+	await expect(list.mock.results[0].value).resolves.toBe(false);
+	setAttempt(null);
+	await vi.waitFor(() => expect(list).toHaveBeenCalledTimes(2));
+	await expect(list.mock.results[1].value).resolves.toBe(true);
+	// A start in a project of the app holds nothing up.
+	setAttempt({ ...attempt, projectId: project.id } as never);
+	expect(list.mock.lastCall?.[1]?.work?.newFolderComes?.()).toBe(false);
+	setAttempt(null);
+	expect(list).toHaveBeenCalledTimes(2);
+});
+
 it("does not revive a removed row from the last start or publish a late result", async () => {
 	const direct = feed();
 	const list = vi.fn<typeof listUnlistedAgent>().mockResolvedValue(false);

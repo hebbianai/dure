@@ -44,6 +44,8 @@ export function installWorkAgentListing(
 	const attempts = new Map<string, Attempt>();
 	let pending = useWorkNewStore.getState().started;
 	let stopped = false;
+	/** Rows read again once New has its answer. */
+	const newFolderComes = new Set<string>();
 	const timers = new Set<ReturnType<typeof setTimeout>>();
 
 	const sync = (picked?: string) => {
@@ -80,6 +82,11 @@ export function installWorkAgentListing(
 				return latest?.profile === profile && latest.agentId === agentId &&
 					latest.conversation === conversation && latest.place === path;
 			};
+			const waitForNew = () => {
+				if (!useWorkNewStore.getState().attempt?.folderPath) return false;
+				newFolderComes.add(key);
+				return true;
+			};
 			const readLater = () => {
 				const timer = setTimeout(() => {
 					timers.delete(timer);
@@ -93,7 +100,7 @@ export function installWorkAgentListing(
 				attempt.underWay = true;
 				try {
 					const { keep } = useFailedStarts.getState();
-					if (await list(agentId, { work: { profile, current, startedHere } })) {
+					if (await list(agentId, { work: { profile, current, startedHere, newFolderComes: waitForNew } })) {
 						attempt.underWay = false;
 						return keep(key, undefined);
 					}
@@ -148,10 +155,15 @@ export function installWorkAgentListing(
 
 	const stops = [
 		direct.subscribe(() => sync()),
-		useWorkNewStore.subscribe(({ started }, before) => {
+		useWorkNewStore.subscribe(({ started, attempt }, before) => {
 			if (started !== before.started) {
 				pending = started;
 				sync(started ? agentKey(started.profile, started.agentId) : undefined);
+			}
+			if (!attempt?.folderPath && newFolderComes.size > 0) {
+				const keys = [...newFolderComes];
+				newFolderComes.clear();
+				for (const key of keys) sync(key);
 			}
 		}),
 		useWorkConversationStore.subscribe(({ selected }, before) => {
