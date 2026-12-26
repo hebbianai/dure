@@ -19,6 +19,7 @@ import { pendingRequestShown } from "@/lib/agents/pendingAnswer";
 import { requestFiles } from "./agentChatFiles";
 import {
 	canAllowPermission,
+	canRetry,
 	type ChatRequestAnswer,
 	hasOptionDescriptions,
 	permissionAnswer,
@@ -209,8 +210,8 @@ function failureSentences({ failure, view }: NeedsYouCard): readonly string[] {
 
 /**
  * The failed turn of an agent, above the box of its conversation: why, and
- * the one way on. Its message is sent again where its chat offers that and
- * this phone hasn't tried; anything else is done where the agent opens.
+ * the one way on. Its message is sent again where its chat offers that;
+ * anything else is done where the agent opens.
  */
 export function renderFailureRow(
 	card: NeedsYouCard,
@@ -234,7 +235,8 @@ export function renderFailureRow(
 		item.append(problem);
 	}
 	const { retryTurn } = actions;
-	const again = retryTurn && card.failure?.recoveries.some(({ kind }) => kind === "retry") && answer?.state !== "failed";
+	const again = retryTurn && card.failure?.recoveries.some(({ kind }) => kind === "retry") &&
+		(answer?.state === "sending" || canRetry(answer));
 	const button = element(
 		"button",
 		"needs-you__action needs-you__action--primary talk-ask__way",

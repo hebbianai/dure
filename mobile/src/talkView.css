@@ -69,7 +69,7 @@
 /* A failed turn: the reason over the one way on, both the card's full width. */
 .talk__asks > .talk-ask--failed {
   border-color: color-mix(in srgb, var(--status-error) 24%, transparent);
-  background: color-mix(in srgb, var(--status-error) 8%, var(--background));
+  background: color-mix(in srgb, var(--status-error) 8%, transparent);
   color: var(--foreground);
 }
 

@@ -11,7 +11,7 @@
 
 import { newActionId } from "./actionId";
 import { AGENT_CHAT_PAGE, type AgentChatLastFailure, actionError, actionNotice, lastTurnFailure } from "./agentChat";
-import { canAllowPermission, type ChatRequestAnswer, sendAgentChatAnswer } from "./agentChatPending";
+import { canAllowPermission, canRetry, type ChatRequestAnswer, sendAgentChatAnswer } from "./agentChatPending";
 import type { AgentChatAnswer, AgentChatPending } from "./agentChatPendingWire";
 import { allowRefusals } from "./allowRefusals";
 import { sendChatAction } from "./approvalAnswers";
@@ -108,6 +108,8 @@ export function createHomeChatRequests(port: HomeChatRequestsPort): HomeChatRequ
 	const entries = new Map<string, Entry>();
 	let answers: HomeChatAnswers = {};
 	const actionId = port.actionId ?? newActionId;
+	/** The failed turns' messages sent without an answer, by `needsYouKey`. */
+	const unanswered = new Map<string, string>();
 	let disposed = false;
 
 	const pending = (): HomeChatPending => {
@@ -241,8 +243,7 @@ export function createHomeChatRequests(port: HomeChatRequestsPort): HomeChatRequ
 			const [recovery] = card.failure?.recoveries ?? [];
 			if (source.kind !== "hub" || recovery?.kind !== "retry") return false;
 			const key = needsYouKey(card);
-			// One that went, or may have gone, is not sent a second time.
-			if (answers[key]) return false;
+			if (!canRetry(answers[key])) return false;
 			const settle = (next: Omit<ChatRequestAnswer, "requestId">) => {
 				answers = { ...answers, [key]: { requestId: key, ...next } };
 				if (!disposed) port.changed();
@@ -254,8 +255,11 @@ export function createHomeChatRequests(port: HomeChatRequestsPort): HomeChatRequ
 				terminalEpoch: source.session.terminal_epoch,
 			};
 			try {
-				const action = { kind: "send" as const, actionId: actionId(), text: recovery.text };
-				const result = await sendChatAction(port.approvalGate, agent, action);
+				// Without an answer it may have landed: the next try is the same action.
+				const id = unanswered.get(key) ?? actionId();
+				unanswered.set(key, id);
+				const result = await sendChatAction(port.approvalGate, agent, { kind: "send", actionId: id, text: recovery.text });
+				unanswered.delete(key);
 				const done = result?.state === "done";
 				const problem = result && !done ? actionNotice("send", result) : undefined;
 				settle(done ? { state: "sent" } : { state: "failed", problem: problem ?? actionError("send") });

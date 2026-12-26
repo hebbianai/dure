@@ -391,10 +391,14 @@ const failedTimeline = (sequence = 3): AgentChatTimelineAnswer => {
 
 describe("what an agent in error stopped on (#4290)", () => {
 	const failedSessions = [session("chat-1", "error")];
-	function requestsOver(read: HomeChatRequestsPort["read"], act = vi.fn(async (): Promise<AgentChatActionAnswer> => ({ state: "done" }))) {
+	function requestsOver(
+		read: HomeChatRequestsPort["read"],
+		act = vi.fn(async (): Promise<AgentChatActionAnswer> => ({ state: "done" })),
+		actionId = () => "act-1",
+	) {
 		const port = { changed: vi.fn(), readAgain: vi.fn() };
 		const approvalGate = () => createApprovalGate({ enabled: () => false, confirm: async () => "passed", refused: () => {} });
-		const requests = requestsWith({ read, act, approvalGate, ...port, actionId: () => "act-1" });
+		const requests = requestsWith({ read, act, approvalGate, ...port, actionId });
 		const card = () => cardsFor(failedSessions, requests.pending(), requests.failures())[0];
 		return { requests, act, card, ...port };
 	}
@@ -444,16 +448,22 @@ describe("what an agent in error stopped on (#4290)", () => {
 		expect(waitShown(failed, {}, requests.answers())).toBe(false);
 	});
 
-	it("keeps the card with why a message didn't go", async () => {
-		const { requests, card } = requestsOver(async () => failedTimeline(), vi.fn(async () => {
-			throw new Error("closed");
-		}));
+	it("keeps the card with why a message didn't go, and tries again as the same action", async () => {
+		const act = vi.fn<() => Promise<AgentChatActionAnswer>>().mockRejectedValueOnce(new Error("closed"));
+		act.mockResolvedValueOnce({ state: "uncertain" } as AgentChatActionAnswer);
+		let made = 0;
+		const { requests, card } = requestsOver(async () => failedTimeline(), act, () => `act-${(made += 1)}`);
 		requests.observe(cardsFor(failedSessions));
 		await flush();
 		expect(await requests.retry(card())).toBe(false);
 		expect(waitShown(card(), {}, requests.answers())).toBe(true);
 		expect(requests.answers()[needsYouKey(card())]?.problem?.key).toBe("agentChat.notReached");
-		// It may have gone: not from here a second time.
+		await requests.retry(card());
+		const ids = act.mock.calls.map((call) => (call as unknown[])[2]);
+		expect(ids).toEqual([expect.objectContaining({ actionId: "act-1" }), expect.objectContaining({ actionId: "act-1" })]);
+		// Its computer can't say whether it went: not from here once more.
+		expect(requests.answers()[needsYouKey(card())]?.problem?.key).toBe("agentChat.uncertain");
 		expect(await requests.retry(card())).toBe(false);
+		expect(act).toHaveBeenCalledTimes(2);
 	});
 });

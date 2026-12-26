@@ -372,10 +372,13 @@ describe("a failed turn in the conversation (#4290)", () => {
 		if (!card) throw new Error("no card");
 		const key = needsYouKey(card);
 		expect(draw(chatAgent(), lost, { [key]: { requestId: key, state: "sent" } }).node).toBeUndefined();
-		const problem = { key: "agentChat.notReached", giveBack: true };
-		const failed = draw(chatAgent(), lost, { [key]: { requestId: key, state: "failed", problem } });
-		expect(failed.node?.querySelector("[role=alert]")?.textContent).toBe(t("agentChat.notReached"));
-		expect(failed.button?.textContent).toBe(t("talk.openChat"));
+		const failed = (problem: string) =>
+			draw(chatAgent(), lost, { [key]: { requestId: key, state: "failed", problem: { key: problem, giveBack: true } } });
+		const refused = failed("agentChat.notReached");
+		expect(refused.node?.querySelector("[role=alert]")?.textContent).toBe(t("agentChat.notReached"));
+		expect(refused.button?.textContent).toBe(t("chat.retry"));
+		// It may have gone, so a second one is the person's to decide there.
+		expect(failed("agentChat.uncertain").button?.textContent).toBe(t("talk.openChat"));
 	});
 
 	it("stays for an agent that rests after it", () => {
