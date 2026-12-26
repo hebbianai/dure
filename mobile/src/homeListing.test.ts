@@ -75,6 +75,13 @@ const listed = (name: string, ready = true, displayState = "working") =>
 	}) as unknown as HomeRow;
 
 describe("the way from a conversation to its agent", () => {
+	it("withholds the terminal after an unexpected exit even if the session still says ready", () => {
+		const ready = listed("login");
+		expect(agentWay([ready], "agent-login", vi.fn()).terminal).toBe(ready.row.source);
+		const exited: HomeRow = { ...ready, need: { reason: "unexpected_exit" } };
+		expect(agentWay([exited], "agent-login", vi.fn()).terminal).toBeUndefined();
+	});
+
 	it("is found only where the agent's session opens", () => {
 		const open = vi.fn();
 		const way = agentWay([listed("login")], "agent-login", open);
