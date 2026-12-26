@@ -518,6 +518,7 @@ fn file_url(path: &str) -> String {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use crate::fixture_executable::write_fixture_executable;
 
     fn rendered(provider: &str) -> ManagedHookIntegrationV1 {
         managed_hook_integration_v1(
@@ -563,24 +564,19 @@ mod tests {
 
     #[test]
     fn an_antigravity_account_launch_runs_on_its_folder_and_installs_the_plugin_there() {
-        use std::os::unix::fs::PermissionsExt;
         let directory = crate::provider_account_invocation::ScratchDir::new();
         let launcher = rendered("antigravity").files.pop().unwrap();
         let script = directory.path().join(launcher.name);
         std::fs::write(&script, &launcher.contents).unwrap();
         let provider = directory.path().join("agy");
-        std::fs::write(
+        write_fixture_executable(
             &provider,
             "#!/bin/sh\nprintf '%s|' \"$@\" \"${AGY_CLI_FORCE_FILE_TOKEN_STORAGE:-unset}\" \"${DURE_ANTIGRAVITY_HOOK_V2_PATH:-none}\"\n",
-        )
-        .unwrap();
+        );
         // The installer answers with the folder it was given.
         let node = directory.path().join("bin");
         std::fs::create_dir(&node).unwrap();
-        std::fs::write(node.join("node"), "#!/bin/sh\nprintf '%s' \"${2:-home}\"\n").unwrap();
-        for file in [&provider, &node.join("node")] {
-            std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o700)).unwrap();
-        }
+        write_fixture_executable(node.join("node"), "#!/bin/sh\nprintf '%s' \"${2:-home}\"\n");
         let run = |path: &Path, account: Option<&str>| {
             let mut command = std::process::Command::new("/bin/sh");
             command
@@ -608,7 +604,6 @@ mod tests {
 
     #[test]
     fn an_antigravity_launch_selects_only_its_own_plugin_version_and_inbox() {
-        use std::os::unix::fs::PermissionsExt;
         let directory = crate::provider_account_invocation::ScratchDir::new();
         let integration = rendered("antigravity");
         let names = integration
@@ -622,11 +617,10 @@ mod tests {
         let script = directory.path().join(launcher.name);
         std::fs::write(&script, &launcher.contents).unwrap();
         let provider = directory.path().join("agy");
-        std::fs::write(
+        write_fixture_executable(
             &provider,
             "#!/bin/sh\nprintf '%s|' \"${DURE_ANTIGRAVITY_HOOK_V2_PATH:-none}\" \"${DURE_ANTIGRAVITY_HOOK_PATH:-none}\" \"${DURE_ANTIGRAVITY_ORCHESTRATION:-none}\"\n",
-        )
-        .unwrap();
+        );
         let bin = directory.path().join("bin");
         std::fs::create_dir(&bin).unwrap();
         let node = bin.join("node");
@@ -641,17 +635,13 @@ mod tests {
                 log = quote(&beside.to_string_lossy()),
             )
         };
-        std::fs::write(&node, installer(0)).unwrap();
+        write_fixture_executable(&node, installer(0));
         // The channel's CLI prints the launch's integration, once asked for it.
         let dure = bin.join("dure");
-        std::fs::write(
+        write_fixture_executable(
             &dure,
             "#!/bin/sh\n[ \"$*\" = 'integration launch --provider antigravity' ] || exit 2\nprintf '{\"schemaVersion\":1}'\n",
-        )
-        .unwrap();
-        for file in [&provider, &node, &dure] {
-            std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o700)).unwrap();
-        }
+        );
         // The launch's input is a terminal the person types into: a line
         // waits there for the provider.
         let launch = |path: &Path| {
@@ -710,7 +700,7 @@ mod tests {
         );
         // A CLI that cannot say leaves the launch without an inbox, and
         // without its usage text on the agent's terminal.
-        std::fs::write(&dure, "#!/bin/sh\necho 'Usage: dure ...' >&2\nexit 1\n").unwrap();
+        write_fixture_executable(&dure, "#!/bin/sh\necho 'Usage: dure ...' >&2\nexit 1\n");
         assert_eq!(run(&bin), "/channel/hook.mjs|none|none|");
         assert_eq!(stderr(&bin), "");
         assert_eq!(given(2), no_inbox.repeat(2));
@@ -722,14 +712,13 @@ mod tests {
         assert!(nothing_ran());
         // Hooks without the inbox's server: the reporter, and no inbox. The
         // CLI is not even asked.
-        std::fs::write(&dure, "#!/bin/sh\nprintf asked >&2\nprintf '{}'\n").unwrap();
-        std::fs::set_permissions(&dure, std::fs::Permissions::from_mode(0o700)).unwrap();
-        std::fs::write(&node, installer(80)).unwrap();
+        write_fixture_executable(&dure, "#!/bin/sh\nprintf asked >&2\nprintf '{}'\n");
+        write_fixture_executable(&node, installer(80));
         assert_eq!(run(&bin), "/channel/hook.mjs|none|none|");
         assert_eq!(stderr(&bin), "");
         assert_eq!(given(2), no_inbox.repeat(2));
         // Any other failure leaves the hooks out too.
-        std::fs::write(&node, installer(1)).unwrap();
+        write_fixture_executable(&node, installer(1));
         assert_eq!(run(&bin), "none|none|none|");
         assert!(nothing_ran());
     }
@@ -739,22 +728,19 @@ mod tests {
     /// command line, which may hold a whole brief.
     #[test]
     fn an_antigravity_launch_tells_its_hook_the_conversation_it_resumes() {
-        use std::os::unix::fs::PermissionsExt;
         let directory = crate::provider_account_invocation::ScratchDir::new();
         let launcher = rendered("antigravity").files.pop().unwrap();
         let script = directory.path().join(launcher.name);
         std::fs::write(&script, &launcher.contents).unwrap();
         let told = directory.path().join("told");
         let node = directory.path().join("node");
-        std::fs::write(
+        write_fixture_executable(
             &node,
             format!(
                 "#!/bin/sh\nif [ \"${{2:-}}\" = --launched ]; then\n  shift 2\n  printf '%s|' \"$#\" \"$@\" > {told}.part\n  mv {told}.part {told}\nelse\n  printf /channel/hook.mjs\nfi\n",
                 told = quote(&told.to_string_lossy()),
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&node, std::fs::Permissions::from_mode(0o700)).unwrap();
+        );
         for (arguments, account, expected) in [
             (vec!["--model", "m"], None, "2|||"),
             (
@@ -802,34 +788,26 @@ mod tests {
 
     #[test]
     fn cursor_selects_its_launch_local_plugin_and_inbox_and_preserves_arguments() {
-        use std::os::unix::fs::PermissionsExt;
-
         let directory = crate::provider_account_invocation::ScratchDir::new();
         let integration = rendered("cursor");
         let launcher = integration.files.last().unwrap();
         let script = directory.path().join(launcher.name);
         std::fs::write(&script, &launcher.contents).unwrap();
         let node = directory.path().join("node");
-        std::fs::write(
+        write_fixture_executable(
             &node,
             "#!/bin/sh\n[ \"${2:-}\" = --launched ] && exit 0\n[ \"$#\" -eq 2 ] && [ -x \"$2\" ] || exit 2\n[ \"${DURE_CURSOR_ORCHESTRATION:-none}\" = \"$EXPECTED_INBOX\" ] || exit 3\n[ -z \"${DURE_ANTIGRAVITY_ORCHESTRATION:-}\" ] || exit 4\n[ -z \"${DURE_CURSOR_HOOK_PATH:-}\" ] || exit 5\nprintf '%s' '/fixture/plugin with spaces'\n",
-        )
-        .unwrap();
-        std::fs::set_permissions(&node, std::fs::Permissions::from_mode(0o700)).unwrap();
+        );
         let dure = directory.path().join("dure");
-        std::fs::write(
+        write_fixture_executable(
             &dure,
             "#!/bin/sh\n[ \"$*\" = 'integration launch --provider cursor' ] || exit 2\nprintf selected-inbox\n",
-        )
-        .unwrap();
-        std::fs::set_permissions(&dure, std::fs::Permissions::from_mode(0o700)).unwrap();
+        );
         let provider = directory.path().join("provider with spaces");
-        std::fs::write(
+        write_fixture_executable(
             &provider,
             "#!/bin/sh\nprintf '%s\\n' \"${DURE_CURSOR_HOOK_V2_PATH:-none}\" \"${DURE_CURSOR_ORCHESTRATION:-none}\" \"${DURE_ANTIGRAVITY_ORCHESTRATION:-none}\" \"$@\"\n",
-        )
-        .unwrap();
-        std::fs::set_permissions(&provider, std::fs::Permissions::from_mode(0o700)).unwrap();
+        );
         let run = |expected: &str| {
             let output = std::process::Command::new("/bin/sh")
                 .arg(&script)
@@ -853,7 +831,7 @@ mod tests {
             "/home/a b/.dure/channel/managed-cursor-hook.mjs\nselected-inbox\nnone\n--plugin-dir\n/fixture/plugin with spaces\nagent\n--mode\nplan\na 'quoted' prompt\n"
         );
         // A plugin refusal removes the receipt before the provider starts.
-        std::fs::write(&node, "#!/bin/sh\nexit 1\n").unwrap();
+        write_fixture_executable(&node, "#!/bin/sh\nexit 1\n");
         assert_eq!(
             run("selected-inbox"),
             "none\nnone\nnone\nagent\n--mode\nplan\na 'quoted' prompt\n"
