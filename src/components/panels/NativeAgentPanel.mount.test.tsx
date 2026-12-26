@@ -911,7 +911,8 @@ describe("NativeAgentPanel mount", () => {
 		expect(mocks.terminalAttachRecovery?.startSession).toBeUndefined();
 	});
 
-	it("direct-attaches 32 local and SSH panes without runtime preflight", () => {
+	// Counts calls, not time: 32 panes take seconds on a busy machine.
+	it("direct-attaches 32 local and SSH panes without runtime preflight", { timeout: 30_000 }, () => {
 		const agents = Array.from({ length: 32 }, (_, index) =>
 			mountedAgent(index),
 		);

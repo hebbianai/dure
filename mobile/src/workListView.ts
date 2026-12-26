@@ -30,6 +30,7 @@ import type { MenuAnchor } from "./sessionRowMenuPlacement";
 import { holdsConversation, type LastConversation } from "./lastConversation";
 import { drawParts, partsAround } from "./textParts";
 import {
+	FINISHED_GROUP,
 	searchWork,
 	type WorkItem,
 	type WorkItemGroup,
@@ -347,8 +348,9 @@ function renderWorkRows(
 /** A group's heading, which folds its rows, and the rows. Folded, the
  * heading says how many it holds. */
 function renderGroup(group: WorkItemGroup, model: WorkRowsModel, actions: WorkRowsActions): HTMLElement[] {
-	const rows = renderWorkRows(group.key, group.items, model, actions, group.under);
-	const label = group.pinned ? t("spaces.pane.pinned") : (group.name ?? t("work.row.other"));
+	const finished = group.key === FINISHED_GROUP;
+	const rows = renderWorkRows(group.key, finished ? [] : group.items, model, actions, group.under);
+	const label = finished ? t("work.list.finished.label") : group.pinned ? t("spaces.pane.pinned") : (group.name ?? t("work.row.other"));
 	const heading = element("button", "work-fold");
 	heading.type = "button";
 	heading.dataset.group = group.key;
@@ -358,14 +360,17 @@ function renderGroup(group: WorkItemGroup, model: WorkRowsModel, actions: WorkRo
 			glyph(iconChevronRight, 12, "work-fold__chevron"),
 			groupHeading(label, folded ? group.items.length : undefined),
 		);
+		if (!folded && !rows.childElementCount)
+			rows.append(...group.items.map((item) => renderRow(item, model, actions, group.under.has(item.key))));
 		rows.hidden = folded;
 	};
-	draw(model.folded?.has(group.key) === true);
+	// Keep departures from the default. Only Finished starts folded.
+	draw((model.folded?.has(group.key) === true) !== finished);
 	// In place: the rows around it stay where the person reads them.
 	heading.addEventListener("click", () => {
 		const folded = !rows.hidden;
 		draw(folded);
-		actions.fold?.(group.key, folded);
+		actions.fold?.(group.key, folded !== finished);
 	});
 	return [heading, rows];
 }
@@ -374,7 +379,7 @@ function renderGroup(group: WorkItemGroup, model: WorkRowsModel, actions: WorkRo
  * heading. One project and nothing pinned is a plain list. */
 export function renderWorkList(model: WorkRowsModel, actions: WorkRowsActions): HTMLElement[] {
 	const { top, groups } = model.list;
-	const headed = groups.length > 1 || groups.some((group) => group.pinned);
+	const headed = groups.length > 1 || groups.some((group) => group.pinned || group.key === FINISHED_GROUP);
 	if (!headed) {
 		const [only] = groups;
 		const items = [...top, ...(only?.items ?? [])];

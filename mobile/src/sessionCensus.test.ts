@@ -401,3 +401,34 @@ it("records offline_since_unix_ms only on hub_computer_offline, keeps it across 
   await census.hubs({ fresh: true });
   expect(state.hubs[0].offline_since_unix_ms).toBeUndefined();
 });
+
+it("redraws once at the Work deadline without polling or asking a Hub", () => {
+  state.hubs = [];
+  const at = Date.now() + 60_000;
+  for (let i = 0; i < 300; i++) census.finishAt(at);
+  expect(vi.getTimerCount()).toBe(1);
+  vi.advanceTimersByTime(59_999);
+  expect(publish).not.toHaveBeenCalled();
+  vi.advanceTimersByTime(1);
+  expect(publish.mock.calls).toEqual([[{}, true, true]]);
+  expect(vi.getTimerCount()).toBe(0);
+  expect(native.hubOpen).not.toHaveBeenCalled();
+  census.finishAt(at + 1_000);
+  census.finishAt(undefined);
+  expect(vi.getTimerCount()).toBe(0);
+  census.finishAt(at + 1_000);
+  census.dispose();
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it("catches up on returning to Work when the day elapsed in the background", () => {
+  state.hubs = [];
+  census.finishAt(Date.now() + 60_000);
+  window.dispatchEvent(new Event("pagehide"));
+  expect(vi.getTimerCount()).toBe(0);
+  vi.advanceTimersByTime(120_000);
+  expect(publish).not.toHaveBeenCalled();
+  window.dispatchEvent(new Event("pageshow"));
+  expect(publish.mock.calls).toEqual([[{}, true, true]]);
+  expect(vi.getTimerCount()).toBe(0);
+});

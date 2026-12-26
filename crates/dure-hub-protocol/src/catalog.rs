@@ -148,6 +148,16 @@ pub struct HubCatalogEntry {
     pub box_label: String,
 }
 
+/// Ignore an unfamiliar value without losing the catalog. Match the phone's
+/// date range and reject zero, which conveys no known message time.
+fn settled_message_time<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<u64>, D::Error> {
+    Ok(serde_json::Value::deserialize(deserializer)?
+        .as_u64()
+        .filter(|ms| (1..=8_640_000_000_000_000).contains(ms)))
+}
+
 /// Desktop-owned display observations. Kept out of the persisted placement
 /// cache; absence means the desktop has not observed that field.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -283,6 +293,16 @@ pub struct SessionPresentation {
     /// Agent as ended.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resting_since_ms: Option<u64>,
+    /// Unix milliseconds of the newest direct message for which desktop
+    /// Work confirmed a normal last turn with nothing still running. The
+    /// phone compares it to that same message. Absent without confirmation
+    /// and from older desktops; an older phone ignores it.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "settled_message_time"
+    )]
+    pub settled_at_ms: Option<u64>,
     /// The Agent's open approval or question is still its lead's to answer
     /// (#4149): the agent that started it has a minute, then the person is
     /// needed. Its state still says the request. Absent otherwise and from
@@ -1157,6 +1177,49 @@ mod tests {
                 .get("limitResetsAtMs")
                 .is_none()
         );
+    }
+
+    #[test]
+    fn settled_message_time_is_optional_in_both_directions() {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct OlderRow {
+            agent_id: String,
+        }
+
+        let row = serde_json::json!({"agentId": "a", "settledAtMs": 1_700_000_000_123_u64});
+        let mut current = catalog();
+        current.sessions[0].presentation = Some(serde_json::from_value(row.clone()).unwrap());
+        let bytes = encode(&current).unwrap();
+        let received = read(&mut bytes.as_slice()).unwrap();
+        let wire = serde_json::to_value(&received.sessions[0].presentation).unwrap();
+        assert_eq!(wire, row);
+        assert_eq!(
+            serde_json::from_value::<OlderRow>(wire).unwrap().agent_id,
+            "a"
+        );
+        assert_eq!(received.hub_catalog_version, 5);
+        let old = serde_json::json!({"agentId": "a"});
+        let older: SessionPresentation = serde_json::from_value(old.clone()).unwrap();
+        assert_eq!(serde_json::to_value(older).unwrap(), old);
+    }
+
+    #[test]
+    fn odd_settled_times_do_not_cost_the_phone_its_catalog() {
+        let mut wire = serde_json::to_value(catalog()).unwrap();
+        for bad in serde_json::json!([null, false, "1", {}, [], -1, 0, 0.5, 9007199254740992_u64])
+            .as_array()
+            .unwrap()
+        {
+            wire["sessions"][0]["presentation"] =
+                serde_json::json!({"agentId": "a", "settledAtMs": bad});
+            let frame = frame::encode(&wire, MAX_CATALOG_BYTES).unwrap();
+            let received = read(&mut frame.as_slice()).unwrap();
+            assert_eq!(
+                serde_json::to_value(&received.sessions[0].presentation).unwrap(),
+                serde_json::json!({"agentId": "a"})
+            );
+        }
     }
 
     /// Since when an Agent rests travels beside `exited`, which every phone

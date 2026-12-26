@@ -46,7 +46,9 @@ export function sessionRestingSince(session: {
   readonly failure?: unknown;
   readonly presentation?: Pick<SessionPresentation, "displayState" | "restingSinceMs"> | null;
 }): number | undefined {
-  const ended = lifecycleState(session.lifecycle) === "done" || session.presentation?.displayState === "exited";
+  const shown = session.presentation?.displayState;
+  // An agent whose last turn failed goes on showing that while it rests.
+  const ended = lifecycleState(session.lifecycle) === "done" || shown === "exited" || shown === "error";
   return ended && !session.failure ? session.presentation?.restingSinceMs : undefined;
 }
 

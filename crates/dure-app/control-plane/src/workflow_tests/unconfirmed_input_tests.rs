@@ -160,6 +160,88 @@ async fn work_keeps_the_lost_acknowledgement_visible_even_with_an_old_fallback()
     assert_eq!(chat.provider.heard().len(), 2);
 }
 
+/// What the conversation keeps of the steer that carried the input `id`.
+async fn steer_error(chat: &Chat, id: &str) -> String {
+    let effect = chat
+        .state
+        .store
+        .agent_input_effect(
+            &chat.conversation.binding.interaction_session_id,
+            &AgentClientMessageIdV1::new(id).unwrap(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(effect.state, dure_app::AgentTurnEffectStateV1::Failed);
+    effect.provider_receipt.unwrap()["errorCode"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+/// A local provider may have taken a steer that left Dure and got no answer
+/// (#4301). Whoever sent the message is told that it is unconfirmed, and
+/// nothing gives it to the agent again.
+#[tokio::test]
+async fn a_sent_message_whose_steer_got_no_answer_is_unconfirmed() {
+    let chat = Chat::working().await;
+    chat.provider.unanswered.store(true, Ordering::SeqCst);
+    assert_eq!(
+        chat.delivered_twice("no-answer").await,
+        went("unconfirmed", "no-answer")
+    );
+    assert_eq!(
+        steer_error(&chat, "no-answer").await,
+        "agent_conversation_turn_unconfirmed"
+    );
+    assert_eq!(chat.provider.heard(), [TEXT]);
+    assert!(chat.queue().await.is_empty());
+    let binding = &chat.conversation.binding;
+    let next = chat.state.agent_conversations.start_queued_turn(binding);
+    assert!(next.await.unwrap().is_none());
+    assert_eq!(chat.provider.heard(), [TEXT]);
+}
+
+/// Nobody would send Dure's own input again, so the same steer stays a
+/// refusal there: the input waits in the queue for the next turn.
+#[tokio::test]
+async fn dures_own_input_whose_steer_got_no_answer_is_queued_again() {
+    let chat = Chat::working().await;
+    chat.provider.unanswered.store(true, Ordering::SeqCst);
+    let intent = chat.intent("own-input", TEXT);
+    let conversations = &chat.state.agent_conversations;
+    for _ in 0..2 {
+        conversations.deliver_input(&intent, None).await.unwrap();
+        assert_eq!(chat.provider.heard(), [TEXT]);
+        assert_eq!(
+            chat.queue().await,
+            [dure_app::refused_steer_queue_id("own-input")]
+        );
+    }
+    assert_eq!(steer_error(&chat, "own-input").await, "steer_unanswered");
+}
+
+/// A message that waited in the queue joins the running turn after its
+/// sender was answered. Nobody waits for that steer, so it stays a refusal
+/// too and the message is queued again.
+#[tokio::test]
+async fn a_queued_message_whose_steer_got_no_answer_is_queued_again() {
+    let chat = Chat::working().await;
+    chat.provider.lacks_steering.store(true, Ordering::SeqCst);
+    chat.person("waited").await;
+    chat.provider.lacks_steering.store(false, Ordering::SeqCst);
+    chat.provider.unanswered.store(true, Ordering::SeqCst);
+    let binding = &chat.conversation.binding;
+    let drained = chat.state.agent_conversations.start_queued_turn(binding);
+    assert!(drained.await.is_err());
+    assert_eq!(steer_error(&chat, "waited").await, "steer_unanswered");
+    assert_eq!(chat.provider.heard(), [TEXT]);
+    assert_eq!(
+        chat.queue().await,
+        [dure_app::refused_steer_queue_id("waited")]
+    );
+}
+
 #[tokio::test]
 async fn an_unanswered_local_queue_dispatch_reads_as_unconfirmed_after_replacement() {
     use dure_app::AgentQueuedTurnStore as _;
