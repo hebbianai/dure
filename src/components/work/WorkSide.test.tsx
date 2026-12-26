@@ -557,11 +557,11 @@ describe("WorkSide right panel", () => {
 		});
 
 		// One press on the switch goes where its name says, and back.
-		const shown = () => within(aside).getByTestId("work-session").getAttribute("data-force-terminal");
-		const goTo = (name: string) => fireEvent.click(within(aside).getByRole("button", { name }));
+		const shown = () => within(returnedAside).getByTestId("work-session").getAttribute("data-force-terminal");
+		const goTo = (name: string) => fireEvent.click(within(returnedAside).getByRole("button", { name }));
 		goTo(t("common.terminal"));
 		await waitFor(() => expect(shown()).toBe("true"));
-		expect(within(aside).queryByRole("button", { name: t("common.terminal") })).toBeNull();
+		expect(within(returnedAside).queryByRole("button", { name: t("common.terminal") })).toBeNull();
 		goTo(t("agents.nativeChat.conversation"));
 		await waitFor(() => expect(shown()).toBe("false"));
 
@@ -588,7 +588,7 @@ describe("WorkSide right panel", () => {
 		expect([shown(), own.getAttribute("aria-pressed")]).toEqual(["false", "false"]);
 		reads(false);
 		expect(own.getAttribute("aria-pressed")).toBe("true");
-		expect(within(aside).queryByRole("button", { name: t("common.terminal") })).toBeNull();
+		expect(within(returnedAside).queryByRole("button", { name: t("common.terminal") })).toBeNull();
 		fireEvent.click(own);
 		expect(screen.queryByRole("complementary", { name: t("work.side.label") })).toBeNull();
 	});
