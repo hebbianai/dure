@@ -875,7 +875,9 @@ pub(super) fn record_cron_job(root: &std::path::Path, job: &str) {
 
 /// Claude's own record that the conversation removed the cron job `job`.
 pub(super) fn record_cron_delete(root: &std::path::Path, job: &str) {
-    let at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    let at = chrono::DateTime::<chrono::Utc>::from_timestamp_millis(now_ms().unwrap())
+        .unwrap()
+        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
     append_records(
         root,
         &[json!({"type": "assistant", "timestamp": at, "message": {
