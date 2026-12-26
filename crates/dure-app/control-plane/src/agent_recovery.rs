@@ -1650,7 +1650,16 @@ async fn continue_native(
                 };
                 let dropped = wakeup
                     .map(|wakeup| wakeup_notice(&wakeup, u64::try_from(now).unwrap_or_default()));
-                native_continuation(attempt.cause(), &moved, dropped)
+                let mut prompt = native_continuation(attempt.cause(), &moved, dropped);
+                if state
+                    .store
+                    .shares_parent_account(&record.agent_id, &target.profile)
+                    .await
+                {
+                    prompt.push(' ');
+                    prompt.push_str(dure_app_sqlite::SqliteDomainStore::PARENT_ACCOUNT_NOTICE);
+                }
+                prompt
             }
             _ => NATIVE_RESET_CONTINUATION.to_owned(),
         },

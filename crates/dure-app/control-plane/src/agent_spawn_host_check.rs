@@ -49,11 +49,26 @@ pub(crate) async fn read(
         .await
         .map_err(store_error)?
         .ok_or_else(invalid)?;
-    let warnings: Vec<_> = codex_without_sandbox(state, &receipt)
+    let mut warnings: Vec<_> = codex_without_sandbox(state, &receipt)
         .await
         .map(|cause| json!({ "code": CODEX_SANDBOX_UNAVAILABLE, "cause": cause }))
         .into_iter()
         .collect();
+    // The plan records the chosen login for replay. Only the caller knows
+    // whether this was an automatic change from the app's limited account.
+    let request = &receipt.plan.request;
+    if (request.parent_agent.is_some() || request.parent.is_some())
+        && let Ok(Some(login)) = state
+            .credential_profiles
+            .resolve(&request.provider_id, &request.execution_profile)
+            .await
+        && state
+            .store
+            .shares_parent_account(&receipt.plan.agent_id, login.profile())
+            .await
+    {
+        warnings.push(json!({"code": "parent_account"}));
+    }
     Ok(json!({
         "schemaVersion": 1,
         "operationId": receipt.operation_id,

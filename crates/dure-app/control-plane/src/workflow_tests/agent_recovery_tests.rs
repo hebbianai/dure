@@ -1,3 +1,5 @@
+mod parent_account;
+
 use super::*;
 use crate::agent_conversation::{
     AgentConversationService, AgentProviderCommandFuture, AgentProviderCommands,

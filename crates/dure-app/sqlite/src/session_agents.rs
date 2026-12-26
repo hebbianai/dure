@@ -10,7 +10,7 @@
 use dure_app::{
     AgentCheckpointBindingAuthorityV1, AgentIdV1, AgentSpawnParentV1, DomainStoreErrorV1,
 };
-use sqlx::{SqliteConnection, SqlitePool};
+use sqlx::SqliteConnection;
 
 use crate::agent_runtime_close::{EFFECTIVE_CLOSE, REMOVAL_OWNS_CLOSE};
 use crate::checkpoint_bindings::AUTHORITY_TABLES;
@@ -151,8 +151,8 @@ const RECORDED_SESSION_AGENTS: &str = r#"
 /// runtime workspace, the way Hmux identifies it), as `(Session, Agent)`
 /// pairs. A Session nothing recorded has no pair; one several Agents ran in
 /// has a pair for each, and the caller decides what that means.
-pub(crate) async fn recorded_agents(
-    pool: &SqlitePool,
+pub(crate) async fn recorded_agents<'e>(
+    executor: impl sqlx::Executor<'e, Database = sqlx::Sqlite>,
     sessions: &[AgentSpawnParentV1],
 ) -> Result<Vec<(AgentSpawnParentV1, AgentIdV1)>, DomainStoreErrorV1> {
     if sessions.is_empty() {
@@ -167,7 +167,7 @@ pub(crate) async fn recorded_agents(
     .map_err(|error| serialization("recorded Session list", error))?;
     let rows: Vec<(String, String, String)> = sqlx::query_as(RECORDED_SESSION_AGENTS)
         .bind(wanted)
-        .fetch_all(pool)
+        .fetch_all(executor)
         .await
         .map_err(|error| map_sqlx("read_recorded_session_agents", error))?;
     rows.into_iter()

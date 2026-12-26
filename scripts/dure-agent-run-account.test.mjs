@@ -228,6 +228,11 @@ describe("Run account while the app is closed", () => {
         "Choose an account with --account (dure accounts list codex --backend vm shows them), or use the provider's own login with --account default." });
     expect(requestBackend).not.toHaveBeenCalled();
   });
+  it.each(["run", "recovery"])("%s help explains the lead’s account preference", (command) => {
+    const help = execFileSync(process.execPath, [fileURLToPath(new URL("../cli/dure.mjs", import.meta.url)),
+      command, "--help"], { encoding: "utf8" });
+    expect(help.replace(/\s+/gu, " ")).toContain("prefers an account the lead isn’t using");
+  });
   it("is described by dure run --help", () => {
     const help=execFileSync(process.execPath,[fileURLToPath(new URL("../cli/dure.mjs",import.meta.url)),"run","--help"],{encoding:"utf8"});
     expect(help.replace(/\s+/gu," ")).toContain("While the app is closed it uses the account the app last selected, or the provider's default login");
@@ -268,11 +273,15 @@ describe("a new Run on a registered login at its limit", () => {
 
   const weekly = { window: "weekly", scope: "Fable", resetsAtMs: new Date(2030, 0, 1, 9).getTime() };
 
-  async function launch({ limit = weekly, appSelected = true, noRecovery = false, chosen = profile, notice = "limit", alternative, older = false, source = profile, v2 = false } = {}) {
+  async function launch({ limit = weekly, appSelected = true, noRecovery = false, chosen = profile, notice = "limit", alternative, older = false, source = profile, v2 = false, shared = false } = {}) {
     const capabilities = ["agent_spawn.start.v1", "account_recovery.boundary.v1", ...(older ? [] : [feature]), ...(v2 ? ["agent_spawn.account_choice.v2"] : [])];
+    if (shared) capabilities.push("agent_spawn.host_check.v1");
     const calls = [];
     const warn = vi.fn();
     const requestBackend = async (_, { operation, body, requiredCapabilities }) => {
+      if (operation === "agent_spawn.host_check") {
+        return { result: { schemaVersion: 1, operationId: body.operationId, warnings: [{ code: "parent_account" }] } };
+      }
       if (operation === "agent_recovery.pin.put") {
         return { result: { schemaVersion: 1, agentId: body.agentId, pinned: true, pinnedAtMs: 10 } };
       }
@@ -358,6 +367,18 @@ describe("a new Run on a registered login at its limit", () => {
     expect(report.receipt.state).toBe("succeeded");
     expect(calls[1].body.executionProfile).toEqual(profile);
     expect(warn).toHaveBeenCalledWith("work is at its 5-hour limit until Tue 09:00. Keeping work, as you chose it. Account home has room. Use --account home.\n");
+  });
+
+  it("explains sharing the lead’s account only when Dure chose the fallback", async () => {
+    const { report, warn } = await launch({ chosen: home, shared: true });
+    expect(warn).toHaveBeenCalledWith("work is at its weekly limit for Fable until Tue 09:00. " +
+      "Using home, the lead’s account, because no other eligible account has room.\n");
+    expect(report.hostWarnings).toHaveLength(1);
+    expect(report.hostWarnings[0].message).toBe(warn.mock.calls[0][0].trim());
+    for (const options of [{ appSelected: false }, { notice: null }, { notice: "planned", chosen: home }]) {
+      const kept = await launch({ ...options, shared: true });
+      expect(kept.warn.mock.calls.flat().join("")).not.toContain("lead");
+    }
   });
 
   it("tells a retry which login the plan already recorded", async () => {
