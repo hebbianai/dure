@@ -183,8 +183,8 @@ interface ItemRowContext {
  * they attached by name (`splitPromptAttachments`), as a terminal agent's chat
  * draws them. */
 function personRow(text: string, truncated: boolean, copyText: CopyText): HTMLElement {
-  const { body, attachments } = splitPromptAttachments(text);
-  return messageRow("user", body, truncated, copyText, undefined, attachedFiles(attachments));
+  const { body, attachments, replyTo } = splitPromptAttachments(text);
+  return messageRow("user", body, truncated, copyText, undefined, attachedFiles(attachments), replyTo);
 }
 
 function itemRow(item: AgentChatItem, context: ItemRowContext): LogRow | undefined {

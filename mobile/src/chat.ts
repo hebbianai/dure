@@ -37,7 +37,7 @@ import type {
 } from "./ipc";
 import type { AgentPromptAnswer } from "./agentPromptCommands";
 import type { PromptPicture } from "./promptPictures";
-import type { PromptAttachmentReference } from "../../cli/lib/contracts/prompt-attachments.mjs";
+import type { PromptAttachmentReference, WorkMessageReplyQuote } from "../../cli/lib/contracts/prompt-attachments.mjs";
 import type { RemoteSession } from "./sessions";
 
 export type SessionView = "chat" | "terminal";
@@ -553,6 +553,8 @@ export interface ChatRow {
   readonly summary?: ChatSummary;
   /** Dure's inbox wake, drawn as its row (`chatInboxWakeRow.ts`) instead of the prompt. */
   readonly inboxWake?: InboxWake;
+  /** The original quoted above a person's Work reply, separate from the new text. */
+  readonly replyTo?: WorkMessageReplyQuote;
   readonly role: "user" | "agent";
   readonly text: string;
   readonly truncated: boolean;
@@ -663,11 +665,11 @@ function chatRow(entry: ConversationEntry): ChatRow | undefined {
   if (entry.role !== "user") {
     return entry.text.trim() === "" ? undefined : { role: "agent", text: entry.text, truncated, images: [], files: [] };
   }
-  const { body, attachments } = splitPromptAttachments(entry.text);
+  const { body, attachments, replyTo } = splitPromptAttachments(entry.text);
   const { text, images } = presentImages(body, entry.images);
   const files = attachedFiles(attachments, entry.attachments);
   return text.trim() !== "" || images.length > 0 || files.length > 0
-    ? { role: "user", text, truncated, images, files }
+    ? { role: "user", text, truncated, images, files, replyTo }
     : undefined;
 }
 
