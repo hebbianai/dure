@@ -223,6 +223,8 @@ fn corrupt_wake() -> DomainStoreErrorV1 {
 
 #[cfg(test)]
 mod tests {
+    use sqlx::AssertSqlSafe;
+
     use super::*;
 
     /// Both reads of a participant's deliveries start at the deliveries and
