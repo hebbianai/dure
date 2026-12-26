@@ -861,6 +861,8 @@ export const agentsEnglishTranslations: Record<string, string> = {
 	"agents.restart.usageLimit": "At its usage limit. Restarts after its next turn.",
 	"agents.restart.noConversation": "It has no messages yet, so there's nothing to restart.",
 	"agents.restart.cloud": "It runs in the cloud, so Dure can't restart it.",
+	"agents.restart.cloudNoThread": "No cloud thread was recorded for this agent, so Dure can't continue it. Start a new agent to go on.",
+	"agents.restart.cloudProvider": "Dure can't continue cloud agents from {provider}. Start a new agent to go on.",
 	"agents.keepAwake.on": "Keep awake",
 	"agents.keepAwake.off": "Allow to rest",
 	"agents.keepAwake.failed": "Couldn't change whether {name} stays awake. Try again.",

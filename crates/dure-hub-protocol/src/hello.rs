@@ -39,7 +39,12 @@ pub const HUB_HELLO_VERSION: u16 = 2;
 ///    from a notification, an agent still working, servers and their agents,
 ///    the question card, where an agent's password, key or code is given, a
 ///    reached usage limit, and a computer that has been quiet for days.
-pub const NEWEST_PHONE_FEATURE: u16 = 3;
+/// 4. Phone 0.2.2: a terminal agent's question with its options, the answer
+///    about trusting a folder, removing an agent, giving an agent a password
+///    once and for how long, a command's message from a server, an agent that
+///    rests, a message that waits for its session to run again, and quotes in
+///    Chat.
+pub const NEWEST_PHONE_FEATURE: u16 = 4;
 
 /// How long a paired phone waits on its socket for the hub's next bytes
 /// before it tells the person the computer is not answering.

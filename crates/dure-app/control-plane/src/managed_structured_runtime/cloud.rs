@@ -142,6 +142,114 @@ pub(crate) async fn run(
         }))
 }
 
+// Only IDs the cloud command can follow up on. Antigravity's remote
+// writer isn't shipped. OpenCode and Pi have no cloud adapter.
+fn resumable(provider: &str, thread: Option<&str>) -> bool {
+    match (provider, thread) {
+        ("codex", Some(id)) => dure_provider_adapter::exact_uuid_identity(id),
+        ("claude", Some(id)) => crate::claude_structured_runtime::cloud::valid_session(id),
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn cloud_resume_requires_a_thread_the_provider_can_continue() {
+    let thread = "889433a9-049b-4b5a-af2f-8a8be49e0a34";
+    assert!(resumable("codex", Some(thread)));
+    assert!(resumable("claude", Some("cse_existing")));
+    assert!(!resumable("antigravity", Some(thread)));
+    assert!(!resumable("codex", None));
+    assert!(!resumable("codex", Some("cse_existing")));
+    assert!(!resumable("claude", Some(thread)));
+}
+
+pub(crate) async fn preflight_resume(
+    state: &crate::ServiceState,
+    source: &dure_app::AgentRuntimeSelectionV1,
+    thread: Option<&str>,
+) -> Result<(), crate::BackendDispatchError> {
+    let provider = &source.provider_id;
+    if !resumable(provider.as_str(), thread) {
+        return Err(
+            crate::BackendDispatchError::terminal("cloud_not_resumable").with_message(
+                "This cloud agent can't be restarted. You can still read its conversation.",
+            ),
+        );
+    }
+    state
+        .credential_profiles
+        .resolve_bound(provider, &source.execution_profile)
+        .await
+        .map_err(|error| error.code().to_owned())?;
+    crate::agent_runtime_transition_apply::runtime_workspace(state, source)
+        .await
+        .map_err(String::from)?;
+    state
+        .structured_runtimes
+        .resolve(provider)
+        .ok_or("agent_runtime_structured_profile_unavailable")?
+        .cloud_preflight()
+        .await
+        .map_err(crate::structured_provider_runtime_error)
+}
+
+/// A kept stop permanently blocks commands on the old stream. Rotate only
+/// that fence, then attach as on backend restart. The operation's fence is
+/// stable across a retry between publishing the binding and attaching it.
+pub(crate) async fn resume(
+    state: &crate::ServiceState,
+    transition: &AgentRuntimeTransitionRecordV1,
+) -> Result<AgentInteractionBindingV1, Error> {
+    let intent = &transition.intent;
+    let AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding } = &intent.source_authority
+    else {
+        return Err(unsupported());
+    };
+    if !transition.permits_target_effects()
+        || !intent.keeps_source_login()
+        || intent.workspace_move.is_some()
+        || intent.target_interaction_profile != intent.source.interaction_profile
+        || !resumable(
+            binding.provider_id.as_str(),
+            binding.provider_conversation_ref.as_deref(),
+        )
+    {
+        return Err(unsupported());
+    }
+    let service = state.agent_conversations.service();
+    // The provider may still be working. Close the disconnected local
+    // turn before replacement, so Chat never retries it as unread input.
+    if binding.provider_id.as_str() == "codex"
+        && let Some(page) = crate::agent_conversation_outcome::read_tail(&state.store, binding, 1)
+            .await
+            .map_err(|_| unavailable())?
+        && let Some(turn) = page.active_turn
+    {
+        let journal = crate::provider_timeline_journal::ProviderTimelineJournal::new(
+            service.clone(),
+            binding,
+        )
+        .await
+        .map_err(|_| unavailable())?;
+        codex_cloud::lost_client(
+            &journal,
+            &turn,
+            "Dure stopped while the turn was running.",
+            true,
+        )
+        .await
+        .map_err(|_| unavailable())?;
+    }
+    let next = rotate_binding(service, binding, transition_runtime(transition)).await?;
+    state
+        .structured_runtimes
+        .resolve(&next.provider_id)
+        .ok_or_else(unsupported)?
+        .attach_existing(&intent.source, &next)
+        .await
+}
+
 // Moving a cloud Run to a local provider or another login cannot continue
 // its conversation. Never give a cloud thread ID to a local server.
 pub(crate) async fn require_local(

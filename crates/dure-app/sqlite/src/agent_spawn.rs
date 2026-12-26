@@ -215,22 +215,33 @@ pub(crate) async fn list_receipts(
     finish_transaction(&mut connection, "list_agent_spawn_receipts", result).await
 }
 
-/// Lightweight change watermark for succeeded Run receipts, allowing periodic
-/// readers to skip scanning `receipt_json` when no succeeded Run was added or
-/// updated since the previous refresh.
-pub(crate) async fn succeeded_watermark(
+/// The Runs whose launch is over and left a child running: every succeeded
+/// one, and one whose child was launched but whose first prompt failed. The
+/// provider refused it, or whether it arrived is not known; the child runs
+/// either way. A Run that is still launching is not one yet.
+const LAUNCHED: &str = "(state = 'succeeded'
+    OR (state = 'prompt_delivery_uncertain'
+        AND json_extract(receipt_json, '$.recovery.error_code') IS NOT NULL)
+    OR (state = 'retry_required'
+        AND json_extract(receipt_json, '$.recovery.stage')
+            IN ('prompt_delivery', 'structured_prompt_delivery')))";
+
+/// Lightweight change watermark for [`LAUNCHED`] Run receipts, allowing
+/// periodic readers to skip listing them when none was added or updated since
+/// the previous refresh.
+pub(crate) async fn launched_watermark(
     pool: &SqlitePool,
 ) -> Result<(i64, i64), DomainStoreErrorV1> {
-    sqlx::query_as::<_, (i64, i64)>(
+    sqlx::query_as::<_, (i64, i64)>(sqlx::AssertSqlSafe(format!(
         "SELECT COUNT(*), COALESCE(MAX(updated_at_ms), 0) \
-         FROM agent_spawn_receipts WHERE state = 'succeeded'",
-    )
+         FROM agent_spawn_receipts WHERE {LAUNCHED}"
+    )))
     .fetch_one(pool)
     .await
     .map_err(|error| map_sqlx("read_agent_spawn_watermark", error))
 }
 
-/// Succeeded Runs that recorded who started them, in operation order: the
+/// [`LAUNCHED`] Runs that recorded who started them, in operation order: the
 /// agent Session or Agent here, or an agent of a computer that uses this
 /// backend. The parent link is part of the Run's immutable request.
 pub(crate) async fn parent_linked_operations(
@@ -238,15 +249,15 @@ pub(crate) async fn parent_linked_operations(
     after: Option<&OperationIdV1>,
     limit: u32,
 ) -> Result<Vec<OperationIdV1>, DomainStoreErrorV1> {
-    let ids: Vec<String> = sqlx::query_scalar(
+    let ids: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         r#"SELECT operation_id FROM agent_spawn_receipts
-           WHERE state = 'succeeded'
+           WHERE {LAUNCHED}
              AND (json_extract(receipt_json, '$.plan.request.parent') IS NOT NULL
                OR json_extract(receipt_json, '$.plan.request.parentAgent') IS NOT NULL
                OR json_extract(receipt_json, '$.plan.request.parentClient') IS NOT NULL)
              AND (?1 IS NULL OR operation_id > ?1)
-           ORDER BY operation_id LIMIT ?2"#,
-    )
+           ORDER BY operation_id LIMIT ?2"#
+    )))
     .bind(after.map(OperationIdV1::as_str))
     .bind(i64::from(limit))
     .fetch_all(pool)
