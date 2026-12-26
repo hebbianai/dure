@@ -11,6 +11,7 @@ import type { FailedStart } from "@/lib/work/failedStart";
 import { useFailedStarts } from "@/lib/work/failedStartStore";
 import { startSignIn } from "@/lib/work/startSignIn";
 import type { BackendSignInState } from "@/lib/agents/backendSignIn";
+import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 import { useStore } from "@/store";
 import type { SshHostConfig } from "@/types";
 
@@ -199,7 +200,33 @@ describe("a named login on a remote backend (#3940)", () => {
 		click();
 		await screen.findByRole("dialog");
 		act(() => say({ kind: "done", name: "team" }));
+		// Its row goes with the answer: not before the person read it.
+		expect(screen.getByRole("dialog").textContent).toContain(
+			t("agents.signIn.done", { account: "team", server: "Build" }),
+		);
+		expect(useFailedStarts.getState().starts.has("row")).toBe(true);
+		fireEvent.click(screen.getByRole("button", { name: t("common.done") }));
 		expect(useFailedStarts.getState().starts.has("row")).toBe(false);
+	});
+
+	it("answers a child's start whose conversation closes after its login is signed in", async () => {
+		const view = await present(unlisted);
+		act(() => say({ kind: "done", name: "team" }));
+		view.unmount();
+		expect(useFailedStarts.getState().starts.has("row")).toBe(false);
+	});
+
+	it("names the server it can't reach", async () => {
+		calls.confirm.mockRejectedValue(
+			new DureBackendRequestError("backend_transport_unavailable", "the backend request failed", { kind: "transport", disposition: "retryable" }),
+		);
+		useFailedStarts.getState().keep("row", named);
+		show();
+		click();
+		await waitFor(() => expect(calls.toast).toHaveBeenCalledExactlyOnceWith(
+			t("agents.signIn.failed.unreachable", { server: "Build" }),
+		));
+		expect(screen.queryByRole("dialog")).toBeNull();
 	});
 
 	it("cancels when the conversation closes", async () => {

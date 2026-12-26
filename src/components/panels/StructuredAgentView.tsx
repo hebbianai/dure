@@ -24,6 +24,7 @@ import { AgentPanelToolbarFrame } from "@/components/panels/AgentPanelToolbarFra
 import { AgentPanelWindowActions } from "@/components/panels/AgentPanelWindowActions";
 import { useStructuredAgentPanelState } from "@/components/panels/useAgentPanelState";
 import { Alert } from "@/components/ui/alert";
+import { accountChoiceLabel } from "@/lib/agents/agentAccountChoices";
 import { agentCredentialReferenceId } from "@/lib/agents/agentLaunchCredential";
 import {
 	agentProjectMoveWaits,
@@ -173,6 +174,7 @@ function StructuredAgentViewContent({
 			? sshHosts.find((host) => host.id === project.sshHostId)
 			: undefined;
 	const hostName = remoteHost?.name ?? backend?.profileId;
+	const signInDirectory = presentation.recovery?.signInDirectory;
 	const signIn = useBackendSignIn({
 		provider: agent.provider,
 		backend,
@@ -183,17 +185,21 @@ function StructuredAgentViewContent({
 			if (
 				presentation.runtimeRepair &&
 				account &&
-				account.directory ===
-					backend?.loginDirectory(agentCredentialReferenceId(agent))
+				account.directory === signInDirectory
 			)
 				send({ kind: "signed_in" }, "conversation");
 		},
 	});
 	// A named login of a remote backend signs in again in this surface's
 	// dialog; the pane runs every other sign-in in a terminal.
-	const runSignIn =
-		(currentAccount && signIn.refused?.(currentAccount)) ??
-		(() => send({ kind: "sign_in" }, "conversation"));
+	const runSignIn = () => {
+		if (signInDirectory && currentAccount && signIn.open)
+			signIn.open({
+				name: accountChoiceLabel(currentAccount),
+				directory: signInDirectory,
+			});
+		else send({ kind: "sign_in" }, "conversation");
+	};
 	// The account a failed switch was moving to signs in here when it is on
 	// this computer (#2662).
 	const failedTarget =

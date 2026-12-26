@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { BackendSignInDialogTarget } from "@/components/agents/BackendSignInDialog";
 import type { ChatSignIn } from "@/lib/agents/chat/chatSignIn";
 import { t } from "@/lib/i18n";
+import { dureBackendReachFailure } from "@/lib/ipc/dureBackend";
 import { errorMessage } from "@/lib/payloadGuards";
 import { showErrorToast } from "@/lib/toast";
 import { confirmStartLogin, type FailedStart } from "@/lib/work/failedStart";
@@ -59,7 +60,13 @@ export function useWorkStartSignIn(start: FailedStart, profile: string) {
 		} catch (cause) {
 			if (current.current !== attempt) return;
 			close();
-			showErrorToast(terminal ? t("terminal.failure.create", { detail: errorMessage(cause) }) : errorMessage(cause));
+			showErrorToast(
+				terminal
+					? t("terminal.failure.create", { detail: errorMessage(cause) })
+					: dureBackendReachFailure(cause) === "unreachable"
+						? t("agents.signIn.failed.unreachable", { server: target.server })
+						: errorMessage(cause),
+			);
 		}
 	};
 	return { label: target?.label, open, close, panel };

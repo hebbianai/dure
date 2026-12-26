@@ -588,6 +588,8 @@ export function StructuredAgentPanel({
 								? handoffDecision.targetName
 								: null,
 						signIn: signInLabel,
+						signInDirectory:
+							signIn?.kind === "backend" ? signIn.directory : null,
 						answered: handoffView.kind === "handled" && handoffView.answered,
 						continuesAtMs:
 							handoffView.kind === "continues" ? handoffView.atMs : null,

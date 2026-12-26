@@ -41,6 +41,9 @@ interface StructuredAgentPaneRecoveryV1 {
 	/** The button that signs the Agent's login in again, in words that name it
 	 * and its computer when that is another one; null when the pane can't. */
 	readonly signIn: string | null;
+	/** The login's folder on its remote backend, when it signs in there in the
+	 * dialog of the surface that asks; null when the pane runs the sign-in. */
+	readonly signInDirectory: string | null;
 	/** The failure was already answered by a move to another account. */
 	readonly answered: boolean;
 	/** The backend continues the failed turn at this Unix millisecond, once
@@ -240,6 +243,7 @@ function parseRecovery(
 		!hasOnlyKeys(candidate, [
 			"switchAccountTarget",
 			"signIn",
+			"signInDirectory",
 			"answered",
 			"continuesAtMs",
 			"held",
@@ -249,6 +253,7 @@ function parseRecovery(
 		]) ||
 		!nullableText(candidate.switchAccountTarget, ID_LIMIT) ||
 		!nullableText(candidate.signIn) ||
+		!nullableText(candidate.signInDirectory, ID_LIMIT) ||
 		typeof candidate.answered !== "boolean" ||
 		!(
 			candidate.continuesAtMs === null ||
@@ -270,6 +275,7 @@ function parseRecovery(
 	return {
 		switchAccountTarget: candidate.switchAccountTarget as string | null,
 		signIn: candidate.signIn as string | null,
+		signInDirectory: candidate.signInDirectory as string | null,
 		answered: candidate.answered,
 		continuesAtMs: candidate.continuesAtMs as number | null,
 		held,

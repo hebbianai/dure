@@ -41,8 +41,8 @@ export function useBackendSignIn({
 	onSignedIn?: (account: BackendSignInDialogTarget["account"]) => void;
 }): {
 	readonly actions?: BackendSignInActions;
-	/** `again` for an account the provider refused, whatever its last reading. */
-	readonly refused?: BackendSignInActions["again"];
+	/** Signs in at once: `account` again, or a new one. */
+	readonly open?: (account?: BackendSignInDialogTarget["account"]) => void;
 	readonly dialog: ReactNode;
 } {
 	const [target, setTarget] = useState<BackendSignInDialogTarget>();
@@ -62,19 +62,18 @@ export function useBackendSignIn({
 			account,
 			accounts,
 		});
-	const refused: BackendSignInActions["again"] = (account) => {
-		const directory = backend.loginDirectory?.(account.id);
-		return canSignInDirectory(provider, directory)
-			? () => open({ name: accountChoiceLabel(account), directory })
-			: undefined;
-	};
 	return {
 		dialog,
+		open,
 		actions: {
 			add: () => open(),
-			again: (account) =>
-				account.reading?.signedIn === false ? refused(account) : undefined,
+			again: (account) => {
+				if (account.reading?.signedIn !== false) return undefined;
+				const directory = backend.loginDirectory?.(account.id);
+				return canSignInDirectory(provider, directory)
+					? () => open({ name: accountChoiceLabel(account), directory })
+					: undefined;
+			},
 		},
-		refused,
 	};
 }

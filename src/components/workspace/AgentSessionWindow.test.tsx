@@ -526,6 +526,7 @@ function chatPanePresentation(patch: Record<string, unknown> = {}) {
 		recovery: {
 			switchAccountTarget: "Work",
 			signIn: "Sign in to Work again…",
+			signInDirectory: null,
 			answered: true,
 			continuesAtMs: null,
 			held: null,
@@ -1607,7 +1608,8 @@ describe("AgentSessionWindowRoot", () => {
 					interactionProfile: { ...chatProfile, backendProfileId: "build-box" },
 					executionProfile: {
 						kind: "credential_reference",
-						reference_id: "claude-work",
+						// The pane says which folder this is; this window may not know.
+						reference_id: "app-id",
 						credential_generation: "generation-work",
 					},
 				},
@@ -1623,6 +1625,10 @@ describe("AgentSessionWindowRoot", () => {
 		act(() =>
 			mocks.followChatPane?.(
 				chatPanePresentation({
+					recovery: {
+						...chatPanePresentation().recovery,
+						signInDirectory: "claude-work",
+					},
 					runtimeRepair: {
 						change: "restart",
 						cause: "sign_in",
