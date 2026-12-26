@@ -43,6 +43,12 @@ export function agentRunsWhere(
 		: location.hostId !== undefined && location.hostId === place.hostId;
 }
 
+/** An Agent of a project this app hasn't added is kept by its place alone,
+ * under its own ID in place of a project's (#3622). */
+export function keptByPlace(agent: Pick<Agent, "id" | "projectId">): boolean {
+	return agent.projectId === agent.id;
+}
+
 /** Typed SSH Host registrations required by one Agent runtime. */
 export function agentHostReferenceIds(agent: Agent): ReadonlySet<string> {
 	const binding = agent.runtimeBinding;

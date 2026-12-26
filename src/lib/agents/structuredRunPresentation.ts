@@ -1,3 +1,4 @@
+import { keptByPlace } from "@/lib/agents/agentHostReferences";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import {
 	type AgentCanonicalSpawnV1,
@@ -185,7 +186,7 @@ export function projectStructuredRunAgent(
 			existing.id !== run.agentId ||
 			existing.name !== run.agentName ||
 			existing.provider !== run.providerId ||
-			existing.projectId !== project.id ||
+			(existing.projectId !== project.id && !keptByPlace(existing)) ||
 			existing.worktreePath !== location.path ||
 			existing.branch !== location.branch ||
 			existing.runtimeBinding !== undefined ||
@@ -199,6 +200,8 @@ export function projectStructuredRunAgent(
 		}
 		const agent: Agent = {
 			...existing,
+			// Its project may have been added since.
+			projectId: project.id,
 			canonicalSpawn,
 			...presentedAgentRunParent(existing, parent, state.agents),
 			started: true,

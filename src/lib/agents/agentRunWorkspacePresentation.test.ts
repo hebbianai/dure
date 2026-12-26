@@ -75,6 +75,21 @@ describe("Agent Run workspace presentation", () => {
 		});
 	});
 
+	it("takes a source whose project this app hasn't added (#3622)", () => {
+		expect(
+			snapshotAgentRunPresentationWorktree(
+				{
+					kind: "existing_workspace",
+					sourceAgentId: source.id,
+					rootPath: source.worktreePath,
+				},
+				[{ ...source, projectId: source.id }],
+				{ id: "agent-new" },
+				"claude",
+			),
+		).toMatchObject({ rootPath: source.worktreePath, branch: source.branch });
+	});
+
 	it("does not borrow presentation metadata from another source", () => {
 		expect(() =>
 			snapshotAgentRunPresentationWorktree(
