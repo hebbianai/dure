@@ -22,11 +22,13 @@ import { agentOnHost } from "@/lib/hub/agentOnHost";
 import { agentSeatKey } from "@/lib/hub/sidebarLayout";
 import { t } from "@/lib/i18n";
 import type { DureAgentActivityWaitV1 } from "@/lib/ipc/dureAgentActivity";
+import { sshHostIdsByProfile } from "@/lib/ipc/dureBackendProfiles";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
 import {
   type NotificationDispatchReceipt,
   pushAgentNotification,
 } from "@/lib/ipc/notifications";
+import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
 import { agentAlertTarget } from "@/lib/settings/notificationActivation";
 import { selectNotificationPaneTarget } from "@/lib/settings/notificationPaneTarget";
 import { notifyPrefs, systemNotify } from "@/lib/settings/notify";
@@ -248,6 +250,7 @@ function pushToPhone(
   const sessionId = agentSeatKey(agent);
   const runtime = useStore.getState().sessionAgentRuntimeState[agent.sessionId];
   const approval = kind === "approval" && sessionId ? alertApproval(runtime) : undefined;
+  const { projects, sshHosts } = useStore.getState();
   void pushAgentNotification(
     {
       kind,
@@ -256,7 +259,11 @@ function pushToPhone(
       ...(approval ? { approval } : {}),
     },
     agent.provider,
-    agentOnHost(agent, useStore.getState().projects),
+    agentOnHost(
+      agent,
+      projects,
+      sshHostIdsByProfile(useBackendCompatibilityStore.getState().profiles, sshHosts),
+    ),
   ).catch(() => {
     console.warn("Could not deliver the agent event to paired phone notifications");
   });

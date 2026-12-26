@@ -120,6 +120,9 @@ describe("finishedAgents", () => {
 		it("stays while the person has the last word, which its agent's start may still carry", () => {
 			const lastWord = unlisted("last-word", false, { newestAuthor: "person-me" });
 			expect(isFinishedWorkRow(lastWord, noChoices, {}, new Set())).toBe(false);
+			const [party] = lastWord.direct.with;
+			const wasHere = { ...lastWord, direct: { ...lastWord.direct, with: [{ ...party, provider: "claude" as const }] } };
+			expect(isFinishedWorkRow(wasHere, noChoices, {}, new Set()), "its backend had it once").toBe(true);
 			const withdrawn = { ...lastWord, direct: { ...lastWord.direct, messagesWithdrawn: true as const } };
 			expect(isFinishedWorkRow(withdrawn, noChoices, {}, new Set())).toBe(true);
 		});

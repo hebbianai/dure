@@ -14,7 +14,7 @@ import { currentLang, t } from "@/lib/i18n";
 import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
 import { directConversations } from "@/lib/team/direct/appDirectConversations";
 import { useTeamUnread } from "@/lib/team/teamUnreadStore";
-import type { NamedWorkRow, WorkConversationRow } from "@/lib/work/conversationList";
+import { type NamedWorkRow, type WorkConversationRow, workRowProvider } from "@/lib/work/conversationList";
 import { useFailedStarts } from "@/lib/work/failedStartStore";
 import { unreadAsCounted } from "@/lib/work/unreadAsCounted";
 import type { WorkConversationPlace } from "@/lib/work/workConversationStore";
@@ -130,15 +130,16 @@ export function readWorkListedRows(limit = Number.POSITIVE_INFINITY): WorkListed
 		const profile = row.agent?.profile ?? row.direct?.source.profile ?? row.child?.profile ?? LOCAL_BACKEND_PROFILE;
 		const organization = row.direct && direct.workspaceOf(row.direct.source.profile)?.organization;
 		const app = row.agent?.app;
+		const provider = workRowProvider(row);
 		return {
 			key: row.key,
 			name: readWorkRowName(row),
 			computer: row.direct?.source.server ?? computerOf(profile),
 			profile,
 			written: row.direct !== undefined,
+			...(provider ? { provider } : {}),
 			...(app
 				? {
-						provider: app.provider,
 						agentId: app.id,
 						agent: { name: app.name, branch: app.branch, worktreePath: app.worktreePath },
 						app,

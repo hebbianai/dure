@@ -33,9 +33,9 @@ use dure_app::{
     AgentClientMessageIdV1, AgentCompactionTriggerV1, AgentConversationSummaryV1,
     AgentInputOriginV1, AgentInputReceiptV1, AgentInteractionBindingV1, AgentNoticeKindV1,
     AgentNoticeV1, AgentPendingAnswerReceiptV1, AgentPendingAnswerStateV1,
-    AgentPendingRequestKindV1, AgentPendingRequestV1, AgentQueuedTurnStateV1, AgentSkippedHooksV1,
-    AgentTimelineItemBodyV1, AgentTimelineLifecycleStateV1, AgentTimelineMessageRoleV1,
-    AgentTimelinePageV1, AgentTimelineReadV1, AgentTimelineTextKindV1, AgentTimelineToolStateV1,
+    AgentPendingRequestKindV1, AgentPendingRequestV1, AgentSkippedHooksV1, AgentTimelineItemBodyV1,
+    AgentTimelineLifecycleStateV1, AgentTimelineMessageRoleV1, AgentTimelinePageV1,
+    AgentTimelineReadV1, AgentTimelineTextKindV1, AgentTimelineToolStateV1,
     AgentTurnFailureCauseV1, AgentTurnFailureReasonV1, failed_turn_holds_only_its_message,
     waiting_prompts, without_cut_notice,
 };
@@ -914,20 +914,13 @@ fn project(
     // the queued ones, then in the turn that runs it. A copy that left the
     // queue unsent shows nowhere else, and both cross again. Where the copy
     // is Dure's notice of the cut with the message inside it, the notice's
-    // words are the agent's: the message crosses alone.
+    // words are the agent's: the message crosses alone. A person's message
+    // whose steer its provider refused stays out of the turn it joined.
     //
-    // A page of older rows may end before the row that says what became of a
-    // copy, so a row that only says it was queued proves nothing here: the
-    // queue, which every page carries, says what waits.
-    let once = dure_app::input_shown_once(
-        page.rows.iter().filter(|row| {
-            !matches!(
-                row.item.body,
-                AgentTimelineItemBodyV1::QueuedInput {
-                    state: AgentQueuedTurnStateV1::Queued
-                }
-            )
-        }),
+    // This is one page, which may end before the row that says what became
+    // of a copy: `input_shown_once_on_page` reads it as such.
+    let once = dure_app::input_shown_once_on_page(
+        &page.rows,
         page.queued_inputs
             .inputs
             .iter()
