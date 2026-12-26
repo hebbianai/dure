@@ -403,14 +403,15 @@ pub use prompt_take_up::waiting_prompts;
 
 mod failed_turn_resend;
 pub use failed_turn_resend::{
-    cut_turn_unread_messages, failed_turn_holds_only_its_message, provider_process_exited,
+    cut_turn_only_messages, cut_turn_unread_messages, failed_turn_holds_only_its_message,
+    provider_process_exited,
 };
 
 mod input_shown_once;
 pub use input_shown_once::{InputShownOnce, input_shown_once};
 
 mod cut_notice_message;
-pub use cut_notice_message::{cut_notice_with_message, without_cut_notice};
+pub use cut_notice_message::{cut_notice_with_messages, without_cut_notice};
 
 mod conversation_summary;
 pub use conversation_summary::{

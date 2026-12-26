@@ -961,7 +961,7 @@ fn project(
                 });
                 AgentChatLatestFailure {
                     sequence: sequence(row.cursor.sequence),
-                    user_input: user_input.map(|input| without_cut_notice(input).to_string()),
+                    user_input: user_input.map(|input| without_cut_notice(input).into_owned()),
                 }
             })
     });
@@ -1046,7 +1046,7 @@ fn project(
                 let (role, text) = match role {
                     AgentTimelineMessageRoleV1::User => (
                         AgentChatRole::User,
-                        without_cut_notice(&markdown).to_string(),
+                        without_cut_notice(&markdown).into_owned(),
                     ),
                     AgentTimelineMessageRoleV1::Assistant => (AgentChatRole::Agent, markdown),
                 };

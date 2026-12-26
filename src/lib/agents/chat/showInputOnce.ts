@@ -1,3 +1,4 @@
+import { withoutCutNotice } from "@/lib/agents/attachmentPrompt";
 import type { AgentTimelineRowV1 } from "@/lib/agents/chat/agentConversationTypes";
 
 /** What ends the second ID under which Dure queues input again
@@ -49,6 +50,12 @@ export interface InputShownOnce {
  * that began it does. A notice of Dure's own in such a turn is one of its
  * messages.
  *
+ * Where Dure could not tell whether the agent had begun on the messages, the
+ * copy is its notice of the cut with them inside it, under the second ID of
+ * the one that began the turn. That notice is the copy of every message of
+ * the turn: one steered into it has none of its own, and leaves the page
+ * once the notice runs.
+ *
  * Dure queues that message as the turn fails, so only a copy queued after
  * the failure counts: an older backend's earlier retry under the same ID is
  * given by no reader. And a copy that left the queue unsent, taken back by
@@ -90,6 +97,19 @@ export function showInputOnce(
 			(body.type === "message" && body.role === "user") ||
 			noticeGivenAgain(body)
 		) {
+			// Dure's notice of a cut is the copy of every message of the turn it
+			// tells of.
+			const failure =
+				body.type === "message" &&
+				withoutCutNotice(body.markdown) !== body.markdown
+					? failed.get(firstId(clientMessageId) ?? "")
+					: undefined;
+			if (failure !== undefined)
+				for (const [message, of] of failed)
+					if (of === failure) {
+						copies.add(message);
+						given.add(message);
+					}
 			if (!turnId) continue;
 			const held = messages.get(turnId);
 			if (held) held.push(clientMessageId);

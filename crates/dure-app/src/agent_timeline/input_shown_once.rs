@@ -9,16 +9,18 @@
 //! `testdata/input-shown-once-v1.json`.
 //!
 //! Where Dure could not tell whether the agent had begun on a cut turn's
-//! message, the copy is Dure's notice of the cut with the message inside it
-//! ([`crate::cut_notice_with_message`]). It is a copy like any other here;
-//! its row says to a person what [`crate::without_cut_notice`] reads.
+//! messages, the copy is Dure's notice of the cut with them inside it
+//! ([`crate::cut_notice_with_messages`]), under the second ID of the one
+//! that began the turn. It is the copy of every message of that turn: one
+//! steered into the turn has none of its own. Its row says to a person what
+//! [`crate::without_cut_notice`] reads.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::{
     AgentTimelineItemBodyV1, AgentTimelineItemIdV1, AgentTimelineLifecycleStateV1,
     AgentTimelineMessageRoleV1, AgentTimelineRowV1, AgentTurnFailureReasonV1,
-    failed_turn_resend::input_given_again,
+    cut_notice_message::without_cut_notice, failed_turn_resend::input_given_again,
 };
 use crate::{AgentClientMessageIdV1, AgentQueuedTurnStateV1, refused_steer_original_id};
 
@@ -75,6 +77,24 @@ impl InputShownOnce {
     }
 }
 
+/// The first ID of the message that began a cut turn, where `body`, under
+/// that message's second ID `id`, is Dure's notice of the cut with the
+/// turn's messages inside it.
+fn cut_told_by<'a>(
+    body: &AgentTimelineItemBodyV1,
+    id: &'a AgentClientMessageIdV1,
+) -> Option<&'a str> {
+    let first = refused_steer_original_id(id.as_str())?;
+    let AgentTimelineItemBodyV1::Message {
+        role: AgentTimelineMessageRoleV1::User,
+        markdown,
+    } = body
+    else {
+        return None;
+    };
+    (without_cut_notice(markdown) != markdown.as_str()).then_some(first)
+}
+
 /// What `rows` hold under two IDs. `queued` names the input that waits in the
 /// conversation's queue, for a page that lacks that input's own row.
 #[must_use]
@@ -118,6 +138,15 @@ pub fn input_shown_once<'a>(
                 }
             }
             body if input_given_again(body) => {
+                // Dure's notice of a cut is the copy of every message of the
+                // turn it tells of.
+                let told = cut_told_by(body, id).and_then(|first| failed.get(first).copied());
+                if let Some(failure) = told {
+                    for (message, _) in failed.iter().filter(|(_, of)| **of == failure) {
+                        copies.insert((*message).to_string());
+                        given.insert((*message).to_string());
+                    }
+                }
                 if let Some(turn) = row.item.turn_id.as_ref() {
                     messages.entry(turn.as_str()).or_default().push(id.as_str());
                 }

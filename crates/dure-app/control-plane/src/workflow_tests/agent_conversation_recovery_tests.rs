@@ -1757,10 +1757,11 @@ async fn provider_acknowledges(state: &ServiceState, input: dure_app::AgentStart
 }
 
 /// A second message joins the turn [`provider_takes_a_message`] began, and
-/// the provider acknowledges it.
+/// the provider acknowledges it, unless `acknowledged` is false.
 async fn provider_takes_a_steered_message(
     state: &ServiceState,
     binding: &AgentInteractionBindingV1,
+    acknowledged: bool,
 ) {
     let steer = dure_app::AgentStartTurnIntentV1 {
         schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
@@ -1776,7 +1777,9 @@ async fn provider_takes_a_steered_message(
         .record_agent_steer_intent(&steer, Some(dure_app::AgentInputOriginV1::Person))
         .await
         .unwrap();
-    provider_acknowledges(state, steer).await;
+    if acknowledged {
+        provider_acknowledges(state, steer).await;
+    }
 }
 
 /// The provider's host records `body` as the next event of `binding`'s
@@ -1985,7 +1988,7 @@ async fn a_message_steered_into_a_turn_its_provider_never_read_is_given_again_be
     let heard = || runtime.commands.inputs.lock().unwrap().clone();
 
     provider_takes_a_message(&state, &binding, true).await;
-    provider_takes_a_steered_message(&state, &binding).await;
+    provider_takes_a_steered_message(&state, &binding, true).await;
     provider_is_killed_and_resumed(&state, &binding, "provider-killed").await;
 
     let given = eventually(async || !heard().is_empty()).await;
@@ -2701,14 +2704,14 @@ struct ToldOfLostProvider {
 }
 
 /// Dure only loses the provider of a turn that held nothing but the message
-/// that began it, and with `steered` a second message that joined it. That
-/// provider had taken each.
-async fn dure_only_loses_the_provider_of_a_turn(steered: bool) -> ToldOfLostProvider {
+/// that began it, which that provider had taken, and with `steered` a second
+/// message that joined it: one the provider acknowledged, or not.
+async fn dure_only_loses_the_provider_of_a_turn(steered: Option<bool>) -> ToldOfLostProvider {
     let (_root, state, binding, runtime, loops) = headless_chat_fixture(false).await;
 
     provider_takes_a_message(&state, &binding, true).await;
-    if steered {
-        provider_takes_a_steered_message(&state, &binding).await;
+    if let Some(acknowledged) = steered {
+        provider_takes_a_steered_message(&state, &binding, acknowledged).await;
     }
     provider_ends(&state, &binding, false).await;
 
@@ -2773,7 +2776,7 @@ async fn dure_only_loses_the_provider_of_a_turn(steered: bool) -> ToldOfLostProv
 /// is given under the message's second ID.
 #[tokio::test]
 async fn a_message_whose_provider_dure_only_lost_is_given_again_in_the_notice_of_its_cut() {
-    let told = dure_only_loses_the_provider_of_a_turn(false).await;
+    let told = dure_only_loses_the_provider_of_a_turn(None).await;
 
     assert_eq!(
         told.heard,
@@ -2807,7 +2810,7 @@ async fn a_message_whose_provider_dure_only_lost_is_given_again_in_the_notice_of
 /// shows them once, in the turn the notice began.
 #[tokio::test]
 async fn two_messages_whose_provider_dure_only_lost_are_given_again_in_the_notice_of_their_cut() {
-    let told = dure_only_loses_the_provider_of_a_turn(true).await;
+    let told = dure_only_loses_the_provider_of_a_turn(Some(true)).await;
 
     assert_eq!(
         told.heard,
@@ -2832,6 +2835,32 @@ async fn two_messages_whose_provider_dure_only_lost_are_given_again_in_the_notic
         )]
     );
     assert_eq!(told.queued_again, 1);
+}
+
+/// The notice of a cut is one input: it holds every message of the turn or
+/// none. The sender of a steered message its provider never acknowledged was
+/// not told that it was delivered, and decides whether to send it again, so
+/// the agent is told of that cut in the plain words, and the turn stays as
+/// it was.
+#[tokio::test]
+async fn a_turn_with_a_message_its_provider_never_acknowledged_is_told_of_in_the_plain_words() {
+    let told = dure_only_loses_the_provider_of_a_turn(Some(false)).await;
+
+    assert_eq!(
+        told.heard,
+        [
+            "Your last turn was cut off before it finished: Dure restarted this conversation's \
+             runtime, and commands that turn started have ended. Check what already happened \
+             before you repeat a step that changes something. Continue where you left off."
+        ]
+    );
+    assert_eq!(told.queued_again, 0);
+    let shown: Vec<_> = told.shown.iter().map(|(_, text)| text.as_str()).collect();
+    assert_eq!(
+        shown[..2],
+        ["what is left to do?", "and is the build green?"],
+        "the cut turn keeps its messages"
+    );
 }
 
 #[tokio::test]

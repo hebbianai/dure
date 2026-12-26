@@ -171,6 +171,33 @@ describe("a message Dure's notice of a cut turn gives again", () => {
     expect(split.attachments.map(({ path }) => path)).toEqual(paths);
   });
 
+  const notices = (messages) =>
+    `Your last turn was cut off before it finished: Dure restarted this conversation's runtime. Nothing shows that you began on the messages of that turn, so here they are again:\n\n${messages.join("\n\nThe message sent after it:\n\n")}\n\nIf you had begun on them, check what already happened before you repeat a step that changes something.`;
+
+  it("reads the messages of a turn in the order sent, a blank line between two", () => {
+    expect(withoutCutNotice(notices(["Run the tests.", "one\n\ntwo", "Then push."]))).toBe(
+      "Run the tests.\n\none\n\ntwo\n\nThen push.",
+    );
+    // The files the last message names are the row's.
+    const paths = ["/home/ada/before.png", "/home/ada/notes.pdf"];
+    const split = splitPromptAttachments(
+      notices(["Run the tests.", buildPromptWithAttachments("Compare these.", paths)]),
+    );
+    expect(split.body).toBe("Run the tests.\n\nCompare these.");
+    expect(split.attachments.map(({ path }) => path)).toEqual(paths);
+  });
+
+  // One input is one row, which a view opens as one message: among the
+  // messages of a turn, one written in Work stands as its words, as
+  // `dure_app::work_message_preview` reads them.
+  it.each(work.messages)("reads a message written in Work among them as its words: $case", ({ prompt, preview }) => {
+    expect(withoutCutNotice(notices(["Run the tests.", prompt, "Then push."]))).toBe(
+      `Run the tests.\n\n${preview}\n\nThen push.`,
+    );
+    // The notice that gives one message leaves it as it was given.
+    expect(withoutCutNotice(notice(prompt))).toBe(prompt);
+  });
+
   it("reads a message the person wrote in Work as that message", () => {
     const { prompt } = work.messages[0];
     expect(splitPromptAttachments(notice(prompt))).toEqual(splitPromptAttachments(prompt));
@@ -181,22 +208,36 @@ describe("a message Dure's notice of a cut turn gives again", () => {
     const whole = notice("Run the tests on every platform.");
     const cut = whole.slice(0, whole.indexOf("Run the tests") + "Run the tests".length);
     expect(withoutCutNotice(cut)).toBe("Run the tests");
+    const both = notices(["Run the tests.", "Then push to the branch."]);
+    expect(withoutCutNotice(both.slice(0, both.indexOf("Run the") + "Run the".length))).toBe("Run the");
+    expect(withoutCutNotice(both.slice(0, both.indexOf("Then push") + "Then push".length))).toBe(
+      "Run the tests.\n\nThen push",
+    );
   });
 
   it("takes away only the words Dure writes", () => {
     const whole = notice("Run the tests.");
+    const both = notices(["Run the tests.", "Then push."]);
+    const line = "Run the tests.\n\nThe message sent after it:\n\nThen push.";
     const others = [
       "Run the tests.",
       // Not at the start.
       ` ${whole}`,
+      ` ${both}`,
       // Another word in the words before.
       whole.replace("here it is again", "here it is once more"),
+      both.replace("here they are again", "here they are once more"),
       // The words after alone.
       whole.slice(whole.indexOf("Run the tests.")),
+      both.slice(both.indexOf("Then push.")),
+      // Dure's line between two messages, with no notice around it.
+      line,
     ];
     for (const other of others) {
       expect(withoutCutNotice(other)).toBe(other);
       expect(splitPromptAttachments(other).body).toBe(other);
     }
+    // In the notice that gives one message, that line is the person's.
+    expect(withoutCutNotice(notice(line))).toBe(line);
   });
 });

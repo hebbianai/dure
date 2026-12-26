@@ -1442,7 +1442,7 @@ fn a_message_given_again_in_the_notice_of_its_cut_crosses_alone() {
             json!({"type": "queued_input", "state": state}),
         )
     };
-    let notice = dure_app::cut_notice_with_message("Fix the build");
+    let notice = dure_app::cut_notice_with_messages(&["Fix the build"]);
     let rows = vec![
         of_prompt(2, "message-a", life("turn_started", Value::Null)),
         of_prompt(3, "message-a", said("user", "Fix the build")),
@@ -1482,6 +1482,26 @@ fn a_message_given_again_in_the_notice_of_its_cut_crosses_alone() {
 
     assert_eq!(crossed(rows.clone()), [message("Fix the build")]);
     assert_eq!(crossed(rows[2..].to_vec()), [message("Fix the build")]);
+
+    // A second message had joined the cut turn: the notice holds both, and
+    // they cross once, in the order sent, a blank line between them.
+    let both = dure_app::cut_notice_with_messages(&["Fix the build", "And the lint"]);
+    let two = vec![
+        of_prompt(2, "message-a", life("turn_started", Value::Null)),
+        of_prompt(3, "message-a", said("user", "Fix the build")),
+        of_prompt(4, "message-b", said("user", "And the lint")),
+        of_prompt(
+            5,
+            "message-a",
+            life("turn_failed", json!("runtime_replaced")),
+        ),
+        copy(6, "queued"),
+        copy(7, "dispatched"),
+        of_prompt(8, "message-a-queued", life("turn_started", Value::Null)),
+        of_prompt(9, "message-a-queued", said("user", &both)),
+        of_prompt(10, "message-a-queued", life("turn_completed", Value::Null)),
+    ];
+    assert_eq!(crossed(two), [message("Fix the build\n\nAnd the lint")]);
 
     // The turn the notice began failed with nothing of the agent's in it.
     let mut failed = rows;

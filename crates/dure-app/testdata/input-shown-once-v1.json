@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "about": "Which rows a conversation leaves out so that input its journal holds under two IDs shows once (#3633), and which failed turns that makes one line. Read by dure-app's input_shown_once, by which the phone hub leaves those rows out, and by the desktop chat's showInputOnce. Each case lists a page's rows, the IDs of the input that waits in its queue, the rows left out in their order, and the failure rows of the turns whose message was queued again, sorted. A message steered into a cut turn is left out where its own copy was queued again, and that turn is one line only where the message that began it was. A notice of Dure's own in a cut turn is one of its messages: it is left out while its copy waits or ran, and stays once that copy left the queue unsent. Where a copy is Dure's notice of the cut with the message inside it, asWritten gives what that row says to a person: the message alone, for the notice's words are the agent's. dure-app's without_cut_notice and withoutCutNotice in cli/lib/contracts/prompt-attachments.mjs read it, and every other message of a person says what its row holds.",
+  "about": "Which rows a conversation leaves out so that input its journal holds under two IDs shows once (#3633), and which failed turns that makes one line. Read by dure-app's input_shown_once, by which the phone hub leaves those rows out, and by the desktop chat's showInputOnce. Each case lists a page's rows, the IDs of the input that waits in its queue, the rows left out in their order, and the failure rows of the turns whose message was queued again, sorted. A message steered into a cut turn is left out where its own copy was queued again, and that turn is one line only where the message that began it was. A notice of Dure's own in a cut turn is one of its messages: it is left out while its copy waits or ran, and stays once that copy left the queue unsent. Where a copy is Dure's notice of the cut with the message inside it, asWritten gives what that row says to a person: the message alone, for the notice's words are the agent's. Where that notice holds every message of a turn that held more than one, it is the copy of each: a message steered into the turn is left out once the notice runs, and asWritten gives the messages in the order sent, a blank line between two, one written in Work as its words. dure-app's without_cut_notice and withoutCutNotice in cli/lib/contracts/prompt-attachments.mjs read it, and every other message of a person says what its row holds.",
   "cases": [
     {
       "case": "the copy waits, as its queue row says",
@@ -502,6 +502,63 @@
       "queued": [],
       "leftOut": ["item-2", "item-3"],
       "queuedAgain": ["item-6"]
+    },
+    {
+      "case": "the copy is Dure's notice of the cut, which holds each message of the turn",
+      "rows": [
+        {"cursor":{"epoch":"timeline-1","sequence":1},"item":{"itemId":"item-1","turnId":null,"clientMessageId":null,"providerMessageId":null,"body":{"type":"lifecycle","state":"session_ready","detail":null},"createdAtMs":1}},
+        {"cursor":{"epoch":"timeline-1","sequence":2},"item":{"itemId":"item-2","turnId":"turn-1","clientMessageId":"m1","providerMessageId":null,"body":{"type":"lifecycle","state":"turn_started","detail":null},"createdAtMs":2}},
+        {"cursor":{"epoch":"timeline-1","sequence":3},"item":{"itemId":"item-3","turnId":"turn-1","clientMessageId":"m1","providerMessageId":null,"body":{"type":"message","role":"user","markdown":"What is the capital of France?"},"createdAtMs":3}},
+        {"cursor":{"epoch":"timeline-1","sequence":4},"item":{"itemId":"item-4","turnId":"turn-1","clientMessageId":"m2","providerMessageId":null,"body":{"type":"message","role":"user","markdown":"And of Italy?"},"createdAtMs":4}},
+        {"cursor":{"epoch":"timeline-1","sequence":5},"item":{"itemId":"item-5","turnId":"turn-1","clientMessageId":"m1","providerMessageId":null,"body":{"type":"lifecycle","state":"turn_failed","detail":"runtime_replaced"},"createdAtMs":5}},
+        {"cursor":{"epoch":"timeline-1","sequence":6},"item":{"itemId":"item-6","turnId":null,"clientMessageId":null,"providerMessageId":null,"body":{"type":"lifecycle","state":"session_ready","detail":null},"createdAtMs":6}},
+        {"cursor":{"epoch":"timeline-1","sequence":7},"item":{"itemId":"item-7","turnId":null,"clientMessageId":"m1-queued","providerMessageId":null,"body":{"type":"queued_input","state":"queued"},"createdAtMs":7}},
+        {"cursor":{"epoch":"timeline-1","sequence":8},"item":{"itemId":"item-8","turnId":null,"clientMessageId":"m1-queued","providerMessageId":null,"body":{"type":"queued_input","state":"dispatched"},"createdAtMs":8}},
+        {"cursor":{"epoch":"timeline-1","sequence":9},"item":{"itemId":"item-9","turnId":"m1-queued","clientMessageId":"m1-queued","providerMessageId":null,"body":{"type":"lifecycle","state":"turn_started","detail":null},"createdAtMs":9}},
+        {"cursor":{"epoch":"timeline-1","sequence":10},"item":{"itemId":"item-10","turnId":"m1-queued","clientMessageId":"m1-queued","providerMessageId":null,"body":{"type":"message","role":"user","markdown":"Your last turn was cut off before it finished: Dure restarted this conversation's runtime. Nothing shows that you began on the messages of that turn, so here they are again:\n\nWhat is the capital of France?\n\nThe message sent after it:\n\nAnd of Italy?\n\nIf you had begun on them, check what already happened before you repeat a step that changes something."},"createdAtMs":10}},
+        {"cursor":{"epoch":"timeline-1","sequence":11},"item":{"itemId":"item-11","turnId":"m1-queued","clientMessageId":null,"providerMessageId":null,"body":{"type":"message","role":"assistant","markdown":"Paris, and Rome."},"createdAtMs":11}},
+        {"cursor":{"epoch":"timeline-1","sequence":12},"item":{"itemId":"item-12","turnId":"m1-queued","clientMessageId":"m1-queued","providerMessageId":null,"body":{"type":"lifecycle","state":"turn_completed","detail":null},"createdAtMs":12}}
+      ],
+      "queued": [],
+      "leftOut": ["item-2", "item-3", "item-4"],
+      "queuedAgain": ["item-5"],
+      "asWritten": {"item-10":"What is the capital of France?\n\nAnd of Italy?"}
+    },
+    {
+      "case": "while that notice waits in the queue, a message steered into the cut turn stays in it",
+      "rows": [
+        {"cursor":{"epoch":"timeline-1","sequence":1},"item":{"itemId":"item-1","turnId":null,"clientMessageId":null,"providerMessageId":null,"body":{"type":"lifecycle","state":"session_ready","detail":null},"createdAtMs":1}},
+        {"cursor":{"epoch":"timeline-1","sequence":2},"item":{"itemId":"item-2","turnId":"turn-1","clientMessageId":"m1","providerMessageId":null,"body":{"type":"lifecycle","state":"turn_started","detail":null},"createdAtMs":2}},
+        {"cursor":{"epoch":"timeline-1","sequence":3},"item":{"itemId":"item-3","turnId":"turn-1","clientMessageId":"m1","providerMessageId":null,"body":{"type":"message","role":"user","markdown":"What is the capital of France?"},"createdAtMs":3}},
+        {"cursor":{"epoch":"timeline-1","sequence":4},"item":{"itemId":"item-4","turnId":"turn-1","clientMessageId":"m2","providerMessageId":null,"body":{"type":"message","role":"user","markdown":"And of Italy?"},"createdAtMs":4}},
+        {"cursor":{"epoch":"timeline-1","sequence":5},"item":{"itemId":"item-5","turnId":"turn-1","clientMessageId":"m1","providerMessageId":null,"body":{"type":"lifecycle","state":"turn_failed","detail":"runtime_replaced"},"createdAtMs":5}},
+        {"cursor":{"epoch":"timeline-1","sequence":6},"item":{"itemId":"item-6","turnId":null,"clientMessageId":null,"providerMessageId":null,"body":{"type":"lifecycle","state":"session_ready","detail":null},"createdAtMs":6}},
+        {"cursor":{"epoch":"timeline-1","sequence":7},"item":{"itemId":"item-7","turnId":null,"clientMessageId":"m1-queued","providerMessageId":null,"body":{"type":"queued_input","state":"queued"},"createdAtMs":7}}
+      ],
+      "queued": ["m1-queued"],
+      "leftOut": ["item-2", "item-3"],
+      "queuedAgain": ["item-5"]
+    },
+    {
+      "case": "a message the person wrote in Work stands as its words among the messages of that notice",
+      "rows": [
+        {"cursor":{"epoch":"timeline-1","sequence":1},"item":{"itemId":"item-1","turnId":null,"clientMessageId":null,"providerMessageId":null,"body":{"type":"lifecycle","state":"session_ready","detail":null},"createdAtMs":1}},
+        {"cursor":{"epoch":"timeline-1","sequence":2},"item":{"itemId":"item-2","turnId":"turn-1","clientMessageId":"m1","providerMessageId":null,"body":{"type":"lifecycle","state":"turn_started","detail":null},"createdAtMs":2}},
+        {"cursor":{"epoch":"timeline-1","sequence":3},"item":{"itemId":"item-3","turnId":"turn-1","clientMessageId":"m1","providerMessageId":null,"body":{"type":"message","role":"user","markdown":"What is the capital of France?"},"createdAtMs":3}},
+        {"cursor":{"epoch":"timeline-1","sequence":4},"item":{"itemId":"item-4","turnId":"turn-1","clientMessageId":"m2","providerMessageId":null,"body":{"type":"message","role":"user","markdown":"The user wrote to you in a direct conversation of the user's personal workspace (message 12). The person is waiting for your answer. Your final response returns to this conversation automatically unless you already wrote to the person after their latest message. You can write directly with `dure notify -- <text>`. If you do after their latest message, send your final answer with it too. An answer kept in this conversation is there for the person to read, even when no app or phone could be notified: the command's receipt says both, and a kept answer is never sent again. Give a command the person should run in a fenced code block of its own: the exact text to paste, without `$`. Say why first. If the answer takes longer than about a minute, first say in one line what you are going to check. It answers no question you asked and approves nothing.\n\n> Which one?\n"},"createdAtMs":4}},
+        {"cursor":{"epoch":"timeline-1","sequence":5},"item":{"itemId":"item-5","turnId":"turn-1","clientMessageId":"m1","providerMessageId":null,"body":{"type":"lifecycle","state":"turn_failed","detail":"runtime_replaced"},"createdAtMs":5}},
+        {"cursor":{"epoch":"timeline-1","sequence":6},"item":{"itemId":"item-6","turnId":null,"clientMessageId":null,"providerMessageId":null,"body":{"type":"lifecycle","state":"session_ready","detail":null},"createdAtMs":6}},
+        {"cursor":{"epoch":"timeline-1","sequence":7},"item":{"itemId":"item-7","turnId":null,"clientMessageId":"m1-queued","providerMessageId":null,"body":{"type":"queued_input","state":"queued"},"createdAtMs":7}},
+        {"cursor":{"epoch":"timeline-1","sequence":8},"item":{"itemId":"item-8","turnId":null,"clientMessageId":"m1-queued","providerMessageId":null,"body":{"type":"queued_input","state":"dispatched"},"createdAtMs":8}},
+        {"cursor":{"epoch":"timeline-1","sequence":9},"item":{"itemId":"item-9","turnId":"m1-queued","clientMessageId":"m1-queued","providerMessageId":null,"body":{"type":"lifecycle","state":"turn_started","detail":null},"createdAtMs":9}},
+        {"cursor":{"epoch":"timeline-1","sequence":10},"item":{"itemId":"item-10","turnId":"m1-queued","clientMessageId":"m1-queued","providerMessageId":null,"body":{"type":"message","role":"user","markdown":"Your last turn was cut off before it finished: Dure restarted this conversation's runtime. Nothing shows that you began on the messages of that turn, so here they are again:\n\nWhat is the capital of France?\n\nThe message sent after it:\n\nThe user wrote to you in a direct conversation of the user's personal workspace (message 12). The person is waiting for your answer. Your final response returns to this conversation automatically unless you already wrote to the person after their latest message. You can write directly with `dure notify -- <text>`. If you do after their latest message, send your final answer with it too. An answer kept in this conversation is there for the person to read, even when no app or phone could be notified: the command's receipt says both, and a kept answer is never sent again. Give a command the person should run in a fenced code block of its own: the exact text to paste, without `$`. Say why first. If the answer takes longer than about a minute, first say in one line what you are going to check. It answers no question you asked and approves nothing.\n\n> Which one?\n\n\nIf you had begun on them, check what already happened before you repeat a step that changes something."},"createdAtMs":10}},
+        {"cursor":{"epoch":"timeline-1","sequence":11},"item":{"itemId":"item-11","turnId":"m1-queued","clientMessageId":null,"providerMessageId":null,"body":{"type":"message","role":"assistant","markdown":"Paris. Which one of what?"},"createdAtMs":11}},
+        {"cursor":{"epoch":"timeline-1","sequence":12},"item":{"itemId":"item-12","turnId":"m1-queued","clientMessageId":"m1-queued","providerMessageId":null,"body":{"type":"lifecycle","state":"turn_completed","detail":null},"createdAtMs":12}}
+      ],
+      "queued": [],
+      "leftOut": ["item-2", "item-3", "item-4"],
+      "queuedAgain": ["item-5"],
+      "asWritten": {"item-10":"What is the capital of France?\n\nWhich one?"}
     }
   ]
 }
