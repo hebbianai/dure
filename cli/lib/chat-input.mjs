@@ -260,6 +260,10 @@ export async function sendChatInput({
   };
   const keyConflict = () => new SendFailure("idempotency_conflict",
     "This key belongs to a different Chat message. Nothing was sent. Check the original message before retrying.");
+  /** Whether the agent runs on its backend's machine, by the hint a backend
+   * puts beside a read of a cloud agent's conversation. Unknown reads as no. */
+  const runsLocally = () => call(READ, { schemaVersion: 1, interactionSessionId, direction: "tail", limit: 1 }, READ_CAPABILITY)
+    .then((answer) => answer?.read?.type === "page" && answer.place?.kind !== "cloud", () => false);
   const uncertain = (error, checked = "was not retried", retrySame = false, unconfirmed = false) => {
     const code = error ? backendRefusalCode(error) ?? error.code ?? "request_failed" : "its provider has not confirmed it";
     // The conversation keeps a message its provider never confirmed as that:
@@ -327,7 +331,10 @@ export async function sendChatInput({
     requestedAtMs: now() }, { pause, checking, nextPauseMs });
   if (outcome.refused === "agent_conversation_conflict") throw keyConflict();
   if (outcome.uncertain) {
-    throw uncertain(outcome.error, "stayed so when Dure checked", outcome.retrySame === true, outcome.unconfirmed === true);
+    // A cloud may hold a message this conversation does not show, so a cloud
+    // agent keeps the advice it had (#4205, #4324).
+    const sendAgain = outcome.unconfirmed === true && await runsLocally();
+    throw uncertain(outcome.error, "stayed so when Dure checked", outcome.retrySame === true, sendAgain);
   }
   return input(outcome);
 }

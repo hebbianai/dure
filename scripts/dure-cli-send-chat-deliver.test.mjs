@@ -4,7 +4,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { BackendTransportError } from "../cli/lib/backend-transport.mjs";
 import { chatInputObserver, sendTrackedChatInput } from "../cli/lib/chat-input-tracking.mjs";
-import { DELIVER_INPUT_CAPABILITY, chatInputIds, sendChatInput } from "../cli/lib/chat-input.mjs";
+import { DELIVER_INPUT_CAPABILITY, READ, chatInputIds, sendChatInput } from "../cli/lib/chat-input.mjs";
 import { SendFailure } from "../cli/lib/send-failure.mjs";
 import { readMessageTracking } from "../cli/lib/tracked-message.mjs";
 import { binding, refusal, sendBackend } from "./fixtures/send-backend.mjs";
@@ -173,6 +173,23 @@ describe("chat input to a backend that delivers it", () => {
       "agent-chat. If the message is not there, send it again without --idempotency-key: the same key gets this answer again.");
     expect(error.message).not.toContain("key-1");
     expect(new Set(f.writes().map(({ body }) => body.clientMessageId)).size).toBe(1);
+  });
+
+  it.each([
+    // Its cloud may hold a message this conversation does not show (#4205, #4324).
+    ["runs in a cloud", (response) => ({ ...response, result: { ...response.result, place: { kind: "cloud" } } })],
+    ["could not be asked where it runs", () => { throw LOST; }],
+  ])("keeps the key's advice for a message never confirmed whose agent %s", async (_, reading) => {
+    const f = delivering({ answers: { [DELIVER]: answering("unconfirmed", { state: "failed" }) } });
+    const request = f.requestBackend;
+    f.requestBackend = async (...args) => {
+      const response = await request(...args);
+      return args[1].operation === READ ? reading(response) : response;
+    };
+    const error = await sender(f).send().catch((caught) => caught);
+    expect(error).toMatchObject({ code: "chat_input_uncertain", deliveryState: "outcome_unknown" });
+    expect(error.message).toContain("delivery is uncertain and stayed so when Dure checked. Read it with dure transcript " +
+      "agent-chat before sending again with --idempotency-key key-1.");
   });
 
   it.each(["backend_busy", "agent_conversation_not_found"])(

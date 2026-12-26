@@ -488,10 +488,12 @@ export class AgentChatSubmissionController {
 	/** Whether the conversation keeps `turn` as input its provider never
 	 * confirmed, for good: a turn that failed so, or one that a restart of
 	 * the backend left uncertain. One its provider is still taking is asked
-	 * about again under its IDs. */
+	 * about again under its IDs. So is a cloud agent's (#4205, #4324): its
+	 * cloud may hold a message this conversation does not show. */
 	private async neverConfirmed(
 		turn: AgentChatDeliverySubmission,
 	): Promise<boolean> {
+		if (this.snapshot.page?.place?.kind === "cloud") return false;
 		const { interactionSessionId, clientMessageId } = turn.request;
 		const kept = await this.client.inspectInput(
 			{ schemaVersion: 1, interactionSessionId, clientMessageId },

@@ -4717,10 +4717,20 @@ describe("input whose backend decides where it goes (deliver_input)", () => {
 		}
 	});
 
-	it.each(["failed", "uncertain", "prepared"] as const)(
-		"sends the text as a new message on Retry only where the conversation keeps the input as never confirmed: %s",
-		async (state) => {
-			const fixture = client(running());
+	it.each([
+		["failed", "local", "a new message"],
+		["uncertain", "local", "a new message"],
+		// Its provider may still confirm it: the same IDs look it up.
+		["prepared", "local", "the same IDs"],
+		// Its cloud may hold a message this conversation does not show.
+		["failed", "cloud", "the same IDs"],
+	] as const)(
+		"sends an input the conversation keeps as never confirmed (%s, %s agent) on Retry as %s",
+		async (state, place, sent) => {
+			const page = running();
+			if (page.type === "page" && place === "cloud")
+				page.page.place = { kind: "cloud" };
+			const fixture = client(page);
 			const deliver = vi.mocked(fixture.transport.deliverInput);
 			// Asked again under its IDs, the backend gives the same answer.
 			deliver
@@ -4737,8 +4747,7 @@ describe("input whose backend decides where it goes (deliver_input)", () => {
 						? { kind: "turn", intent: { ...request, turnId: "turn-1" }, state }
 						: null,
 			);
-			if (state === "prepared") {
-				// Its provider may still confirm it: the same IDs look it up.
+			if (sent === "the same IDs") {
 				await expect(controller.retryTurn()).rejects.toMatchObject({
 					code: "agent_conversation_turn_unconfirmed",
 				});
@@ -4746,13 +4755,16 @@ describe("input whose backend decides where it goes (deliver_input)", () => {
 				expect(controller.getSnapshot().retryTurnAvailable).toBe(true);
 				expect(storedSubmissions.size).toBe(1);
 			} else {
+				// One press delivers the text once, and Send opens again.
 				await controller.retryTurn();
-				const [, again, fresh] = asked(fixture);
+				const [, again, fresh, ...more] = asked(fixture);
 				expect(again).toEqual(first);
 				expect(fresh).toMatchObject({ input: "hello", origin: "person" });
 				expect(fresh?.clientMessageId).not.toBe(first?.clientMessageId);
 				expect(fresh?.turnId).not.toBe(first?.turnId);
+				expect(more).toEqual([]);
 				expect(controller.getSnapshot()).toMatchObject({
+					sending: false,
 					retryTurnAvailable: false,
 					actionError: undefined,
 				});
