@@ -30,7 +30,9 @@ const calls = vi.hoisted(() => ({
 	reveal: vi.fn(),
 	session: vi.fn<() => AgentChatSessionView>(),
 	identity: vi.fn(),
+	remote: vi.fn(),
 }));
+vi.mock("@/lib/hmux/remote/remoteHmuxTerminalSession", () => ({ createRemoteHmuxShellSession: calls.remote }));
 vi.mock("@/lib/ipc", async (original) => ({
 	...(await original<typeof import("@/lib/ipc")>()),
 	accountLoginIdentity: calls.identity,
@@ -305,4 +307,24 @@ it("offers the sign-in until one to the login worked, and then the Resume alone"
 	expect(await resume()).toBeTruthy();
 	expect(screen.queryByRole("button", { name: t("agents.chat.recovery.signIn") })).toBeNull();
 	expect(calls.signedIn).toHaveBeenCalledExactlyOnceWith("claude", useStore.getState().accounts[0]);
+});
+
+it("signs a server's login in on that server, and not as this computer's", async () => {
+	const binding = managedBindingFixture({ sessionId: "s-ended", workspaceId: "ws-ended", source: "ssh", hostId: "host-1" } as never);
+	const remote = { ...ended, credentialId: undefined, runtimeBinding: binding } as Agent;
+	useStore.setState({
+		agents: [remote],
+		projects: [{ id: "p-api", name: "api", path: "/app", kind: "ssh", sshHostId: "host-1" }] as never,
+		sshHosts: [{ id: "host-1", name: "Build box" }] as never,
+	});
+	calls.remote.mockResolvedValue({ session: { sessionId: "login-there" }, binding: {}, depart: calls.end });
+	show(remote);
+	fireEvent.click(await signInButton());
+	await screen.findByText("login-there");
+	expect(calls.remote).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ hostId: "host-1" }));
+	act(() => calls.exit(0));
+	await waitFor(() => expect(screen.queryByRole("button", { name: t("agents.chat.recovery.signIn") })).toBeNull());
+	expect(calls.signedIn).not.toHaveBeenCalled();
+	expect(calls.local).not.toHaveBeenCalled();
+	useStore.setState({ sshHosts: [] });
 });

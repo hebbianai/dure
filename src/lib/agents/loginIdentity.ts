@@ -41,8 +41,8 @@ export function noteLoginSignedIn(login: SignedInLogin): void {
 }
 
 /** When a sign-in to the login last worked in this window. */
-export const useLoginSignedInAt = (login: SignedInLogin): number | undefined =>
-  useLogins((logins) => logins[loginKey(login)]?.signedInAtMs);
+export const useLoginSignedInAt = (login: SignedInLogin | undefined): number | undefined =>
+  useLogins((logins) => login && logins[loginKey(login)]?.signedInAtMs);
 
 /** Drops any cached identity for a login that just finished signing in so the
  * next menu or settings view, or one that is open, reads the fresh identity. */
