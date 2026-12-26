@@ -438,6 +438,16 @@ async fn converge_open_turns_on(
         let started_sequence: i64 = row.get("sequence");
         let client_message_id = AgentClientMessageIdV1::new(client_message_id)
             .map_err(|error| storage("turn_convergence_identity", error.to_string()))?;
+        let turn_id = turn_id
+            .map(AgentTurnIdV1::new)
+            .transpose()
+            .map_err(|error| storage("turn_convergence_identity", error.to_string()))?;
+        // The person had asked this turn to stop and its provider never did
+        // (#3633): it ends as they asked, and is no cut turn to give again.
+        let stopped = match &turn_id {
+            Some(turn) => crate::agent_turn_stop::asked_on(connection, binding, turn).await?,
+            None => false,
+        };
         let draft = AgentTimelineItemDraftV1 {
             item_id: stable_item_id(
                 "turn-converged",
@@ -446,19 +456,20 @@ async fn converge_open_turns_on(
                     client_message_id.clone(),
                 ),
             )?,
-            turn_id: turn_id
-                .map(AgentTurnIdV1::new)
-                .transpose()
-                .map_err(|error| storage("turn_convergence_identity", error.to_string()))?,
+            turn_id,
             client_message_id: Some(client_message_id.clone()),
             provider_message_id: None,
             body: AgentTimelineItemBodyV1::Lifecycle {
-                state: AgentTimelineLifecycleStateV1::TurnFailed,
-                detail: Some(
+                state: if stopped {
+                    AgentTimelineLifecycleStateV1::TurnCanceled
+                } else {
+                    AgentTimelineLifecycleStateV1::TurnFailed
+                },
+                detail: (!stopped).then(|| {
                     dure_app::AgentTurnFailureReasonV1::RuntimeReplaced
                         .as_token()
-                        .into(),
-                ),
+                        .into()
+                }),
             },
             created_at_ms: replaced_at_ms,
         };
@@ -467,17 +478,20 @@ async fn converge_open_turns_on(
             message: client_message_id,
             started_sequence,
             failure: draft.item_id,
+            stopped,
         });
     }
     Ok(cut)
 }
 
-/// A turn its runtime's replacement cut: the message that began it, the
-/// sequence of its start, and the row that closes it.
+/// A turn its runtime's replacement ended: the message that began it, the
+/// sequence of its start, the row that closes it, and whether that row says
+/// stopped, as the person had asked (#3633), where it otherwise says cut.
 pub(crate) struct CutTurn {
     pub(crate) message: AgentClientMessageIdV1,
     pub(crate) started_sequence: i64,
     pub(crate) failure: AgentTimelineItemIdV1,
+    pub(crate) stopped: bool,
 }
 
 pub(crate) async fn replace_runtime(
@@ -623,10 +637,13 @@ async fn replace_runtime_on(
     // never read (#3633). One that resumes another conversation had its queue
     // canceled above: a prompt written for one is never sent into another.
     // One turn runs at a time, whose start a runtime may write again: where
-    // the turns of several messages stood open, none is read as unread.
+    // the turns of several messages stood open, none is read as unread. Nor
+    // is any where the person had asked a turn to stop.
     if !opens_timeline
         && let Some(turn) = cut.first()
-        && cut.iter().all(|other| other.message == turn.message)
+        && cut
+            .iter()
+            .all(|other| other.message == turn.message && !other.stopped)
     {
         crate::agent_queued_steer::requeue_unread_on(
             connection,
@@ -1759,7 +1776,7 @@ async fn holds_provider_messages(
     .map_err(|error| map_sqlx("continue_agent_history", error))
 }
 
-async fn has_timeline_item(
+pub(crate) async fn has_timeline_item(
     connection: &mut SqliteConnection,
     binding: &AgentInteractionBindingV1,
     item_id: &AgentTimelineItemIdV1,
@@ -2723,7 +2740,7 @@ pub(crate) async fn timeline_cursor_on(
     })
 }
 
-fn stable_item_id<T: Serialize>(
+pub(crate) fn stable_item_id<T: Serialize>(
     prefix: &str,
     value: &T,
 ) -> Result<AgentTimelineItemIdV1, DomainStoreErrorV1> {
@@ -3173,6 +3190,7 @@ async fn record_steer_intent_with_policy_on(
             reason: "the steering target is no longer the active turn".into(),
         });
     }
+    crate::agent_turn_stop::refuse_steer_on(connection, &binding, &intent.turn_id).await?;
     if yield_to_person_turn
         && crate::agent_person_inputs::turn_has_person_input_on(
             connection,

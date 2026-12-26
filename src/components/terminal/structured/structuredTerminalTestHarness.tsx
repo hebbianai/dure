@@ -122,6 +122,7 @@ export function storeMockFactory() {
 	const state = {
 		...runtimeSlice,
 		activeSpaceId: "structured-focus-desktop",
+		spaces: [{ id: "structured-focus-desktop", name: "Main" }],
 		setActiveSpace: (id: string) => {
 			state.activeSpaceId = id;
 		},

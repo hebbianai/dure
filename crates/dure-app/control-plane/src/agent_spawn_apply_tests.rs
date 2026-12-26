@@ -1692,7 +1692,7 @@ async fn apply_journals_runtime_launch_and_persists_reasoning_effort() {
 
 #[tokio::test]
 async fn brief_waits_for_sign_in() {
-    use std::os::unix::fs::PermissionsExt;
+    use crate::fixture_executable::write_fixture_executable;
 
     let root = tempfile::tempdir().unwrap();
     let store = SqliteDomainStore::open(root.path().join("application-state.sqlite3"))
@@ -1716,16 +1716,14 @@ async fn brief_waits_for_sign_in() {
     .unwrap();
     let body = apply_body(&planned, prompt);
     let executable = root.path().join("amp");
-    std::fs::write(
+    write_fixture_executable(
         &executable,
         r#"#!/bin/sh
 printf '%s' "$*" > checked
 /bin/cat > received
 exit 1
 "#,
-    )
-    .unwrap();
-    std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
+    );
     let launcher = RecordingLauncher::default();
     let deliverer = FixturePromptDeliverer {
         calls: Arc::default(),

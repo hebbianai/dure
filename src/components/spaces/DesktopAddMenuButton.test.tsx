@@ -117,6 +117,22 @@ describe("DesktopAddMenuButton", () => {
 		stop();
 	});
 
+	it("is as wide as its widest item, so the shortcut's keycaps are never cut", async () => {
+		render(
+			<DesktopAddMenuButton
+				desktop={DESKTOP}
+				onAddAgent={vi.fn()}
+				onAddTerminal={vi.fn()}
+			/>,
+		);
+		openMenu();
+		const widths = (await screen.findByRole("menu")).className
+			.split(/\s+/)
+			.filter((name) => /^(min-|max-)?w-/.test(name));
+		// A fixed width cut "Ctrl" + "N", and the longer labels of other languages.
+		expect(widths).toEqual(["w-max", "min-w-56", "max-w-[calc(100vw-1rem)]"]);
+	});
+
 	it("renders the macOS modifier glyph in the menu shortcut on macOS", async () => {
 		setDesktopPlatform("macos");
 		render(

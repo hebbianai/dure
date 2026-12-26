@@ -40,6 +40,10 @@ mod codex_notify;
 mod compatibility;
 mod contract;
 mod domain_store;
+// The control plane's tests write their fixtures the same way.
+#[cfg(all(test, unix))]
+#[path = "../control-plane/src/fixture_executable.rs"]
+mod fixture_executable;
 mod generation_socket;
 mod held_agent_start;
 mod issue_tracker;

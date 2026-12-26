@@ -95,6 +95,7 @@ async fn deferred_api_reuses_stop_recovery_and_observation_only_replay() {
         operation_id: OperationIdV1::new(observed["operationId"].as_str().unwrap()).unwrap(),
         expected_journal_revision: observed["journalRevision"].as_i64().unwrap(),
         expected_provider_conversation_ref: Some("conversation-retained".into()),
+        message: None,
     };
     {
         let guard = state.agent_operations.acquire(&source.agent_id).await;

@@ -462,6 +462,17 @@ pub(crate) async fn turn_left_without_provider(
     ) {
         return Ok(false);
     }
+    shows_a_running_turn(state, binding)
+        .await
+        .map_err(|_| Stalled::owed("agent_conversation_store_failed"))
+}
+
+/// Whether the conversation shows a turn that has not ended: one its
+/// provider runs, and one that is being handed to it.
+pub(crate) async fn shows_a_running_turn(
+    state: &ServiceState,
+    binding: &dure_app::AgentInteractionBindingV1,
+) -> Result<bool, dure_app::DomainStoreErrorV1> {
     let read = state
         .store
         .read_agent_timeline(&dure_app::AgentTimelineReadRequestV1 {
@@ -471,8 +482,7 @@ pub(crate) async fn turn_left_without_provider(
             cursor: None,
             limit: 1,
         })
-        .await
-        .map_err(|_| Stalled::owed("agent_conversation_store_failed"))?;
+        .await?;
     Ok(matches!(
         read,
         dure_app::AgentTimelineReadV1::Page { page } if page.active_turn.is_some()

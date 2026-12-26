@@ -48,7 +48,7 @@ pub fn confirmed(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
+    use crate::fixture_executable::write_fixture_executable;
 
     #[test]
     fn only_a_confirmed_account_allows_the_first_turn() {
@@ -72,12 +72,10 @@ mod tests {
             ("echo unavailable; exit 1", false),
             ("echo usage", true),
         ] {
-            std::fs::write(
+            write_fixture_executable(
                 &cli,
                 format!("#!/bin/sh\n[ \"$*\" = usage ] || exit 2\n{answer}\n"),
-            )
-            .unwrap();
-            std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o700)).unwrap();
+            );
             assert_eq!(check(), expected);
         }
         assert!(sign_in(Some("work")).contains("work"));

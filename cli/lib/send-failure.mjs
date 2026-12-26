@@ -73,9 +73,10 @@ function backendCause(cause) {
   if (isBackendRequestError(cause)) return backendRequestFailure(cause);
   if (cause === null || typeof cause !== "object" || cause instanceof Error ||
       !validTransportToken(cause.code) || typeof cause.message !== "string") return undefined;
-  const { code, message, remoteCode, disposition } = cause;
+  const { code, message, remoteCode, disposition, limitResetsAtMs } = cause;
   return { code, message, ...(validTransportToken(remoteCode) ? { remoteCode } : {}),
-    ...(validTransportToken(disposition) ? { disposition } : {}) };
+    ...(validTransportToken(disposition) ? { disposition } : {}),
+    ...(Number.isSafeInteger(limitResetsAtMs) ? { limitResetsAtMs } : {}) };
 }
 
 /** The dure.send/v1 report of a failed send. A backend failure behind it is

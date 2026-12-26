@@ -159,6 +159,11 @@ function TooltipTrigger({
     <TooltipPrimitive.Trigger
       data-slot="tooltip-trigger"
       data-tooltip-trigger=""
+      // A child that blocks activation in capture also skips Radix's click
+      // dismissal. Retire its hint so Escape reaches the surrounding dialog.
+      onClickCapture={(event) => {
+        if (event.isPropagationStopped()) interaction?.dismiss();
+      }}
       onFocus={(event) => {
         onFocus?.(event);
         if (

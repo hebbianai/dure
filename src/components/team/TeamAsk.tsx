@@ -105,7 +105,7 @@ function Choices({
 							disabled={!allowed || off}
 							title={option.descriptionMarkdown}
 							className={cn(
-								"text-[length:inherit] leading-[inherit] font-normal disabled:opacity-100",
+								"text-[length:inherit] leading-[inherit] font-normal disabled:opacity-100 aria-disabled:opacity-100",
 								on &&
 									"border-foreground/40 bg-glass-tint-selected text-foreground dark:border-foreground/40 dark:bg-glass-tint-selected",
 								!on && (!allowed || off) && "text-muted-foreground",

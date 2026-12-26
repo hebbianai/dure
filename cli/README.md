@@ -216,9 +216,13 @@ older backends refuse the opt-in before a schedule is changed. Git-specific
 `--base-commit`, `--branch` and `--setup-command` options cannot accompany it.
 
 An agent started by a schedule hibernates after 30 minutes of confirmed idle. Its
-conversation is kept and `dure runtime wake` resumes it. A `dure send` that reaches
-a hibernated chat-runtime agent through its backend, as where no app runs, wakes it
-that way first. `dure runtime idle disable`
+conversation is kept and `dure runtime wake` resumes it. A `dure send` wakes a
+hibernated terminal agent, and a hibernated chat-runtime agent it reaches through its
+backend, as where no app runs. While the account of a hibernated terminal agent is at
+its usage limit, `dure send` sends nothing and says until when. A message no program
+waits on, such as a mention or a child's result, is kept and wakes the agent after
+the reset. No message wakes an ended agent, or a hibernated Antigravity or Cursor
+terminal. `dure runtime idle disable`
 covers agents a person started, not scheduled ones. Once a scheduled agent has
 stopped, its `automation-*` worktree is removed only when it has no uncommitted or
 untracked changes and every commit on it is already on the repository's default
@@ -238,9 +242,9 @@ own: while the agent works, has a question or an approval open, or its last turn
 stopped at a usage limit or its sign-in, the occurrence waits, and a later one of
 the same schedule is merged into it. A prompt that still waits when its schedule
 is turned off or deleted, or comes to send another prompt or to another agent, is
-not sent. A hibernated chat-runtime agent
-wakes for it; a hibernated terminal agent is not woken yet, and its prompt waits
-until it runs again. Once the agent was ended or removed, the schedule turns
+not sent. A hibernated agent wakes
+for it, except an Antigravity or Cursor terminal, whose prompt waits until it runs
+again. Once the agent was ended or removed, the schedule turns
 itself off, and `dure schedule runs` says why.
 It needs `schedule.agent_target_v1` on the backend.
 

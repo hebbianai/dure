@@ -389,6 +389,12 @@ async fn exact_recovery_queued_behind_a_credential_switch_has_zero_provider_effe
 struct RecordingCommands {
     inputs: StdMutex<Vec<String>>,
     started_on: StdMutex<Vec<String>>,
+    /// Set for a provider that takes input into its running turn, which
+    /// `steered` then records.
+    steers: std::sync::atomic::AtomicBool,
+    steered: StdMutex<Vec<String>>,
+    /// Set for a provider that has no Stop at all.
+    cannot_stop: std::sync::atomic::AtomicBool,
 }
 
 impl crate::agent_conversation::AgentProviderCommands for RecordingCommands {
@@ -405,6 +411,19 @@ impl crate::agent_conversation::AgentProviderCommands for RecordingCommands {
         Box::pin(async { Ok(json!({ "accepted": true })) })
     }
 
+    fn steers(&self) -> bool {
+        self.steers.load(Ordering::SeqCst)
+    }
+
+    fn steer_turn<'a>(
+        &'a self,
+        _: &'a AgentInteractionBindingV1,
+        intent: &'a dure_app::AgentStartTurnIntentV1,
+    ) -> crate::agent_conversation::AgentProviderCommandFuture<'a> {
+        self.steered.lock().unwrap().push(intent.input.clone());
+        Box::pin(async { Ok(json!({ "accepted": true })) })
+    }
+
     fn answer_pending<'a>(
         &'a self,
         _: &'a AgentInteractionBindingV1,
@@ -414,12 +433,23 @@ impl crate::agent_conversation::AgentProviderCommands for RecordingCommands {
         Box::pin(async { unreachable!("no request is pending") })
     }
 
+    fn stops(&self) -> bool {
+        !self.cannot_stop.load(Ordering::SeqCst)
+    }
+
     fn interrupt_turn<'a>(
         &'a self,
         _: &'a AgentInteractionBindingV1,
         _: &'a dure_app::AgentInterruptTurnRequestV1,
     ) -> crate::agent_conversation::AgentProviderCommandFuture<'a> {
-        Box::pin(async { unreachable!("no turn is interrupted") })
+        // A provider that froze never acts on a Stop, and one that has none
+        // refuses it.
+        Box::pin(async {
+            Err(crate::agent_conversation::AgentProviderCommandErrorV1::new(
+                "provider_unresponsive",
+                "the provider did not answer the Stop",
+            ))
+        })
     }
 }
 
@@ -1921,6 +1951,269 @@ async fn a_message_steered_into_a_turn_its_provider_never_read_is_given_again_be
     );
 }
 
+/// The person presses Stop in the turn [`provider_takes_a_message`] began.
+/// The provider, frozen, never acts on it: the answer is its refusal.
+async fn person_stops_the_turn(
+    state: &ServiceState,
+    binding: &AgentInteractionBindingV1,
+) -> Result<serde_json::Value, crate::agent_conversation_api::AgentConversationApiErrorV1> {
+    state
+        .agent_conversations
+        .dispatch(
+            crate::agent_conversation_api::INTERRUPT_TURN_OPERATION,
+            &serde_json::to_value(dure_app::AgentInterruptTurnRequestV1 {
+                schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
+                interaction_session_id: binding.interaction_session_id.clone(),
+                runtime: binding.runtime.clone(),
+                turn_id: dure_app::AgentTurnIdV1::new("turn-taken").unwrap(),
+                client_message_id: dure_app::AgentClientMessageIdV1::new("message-taken").unwrap(),
+                interrupt_request_id: "stop-asked".into(),
+                requested_at_ms: binding.updated_at_ms + 2,
+            })
+            .unwrap(),
+        )
+        .await
+        .expect("a Stop is the conversation's to answer")
+}
+
+/// The person sends "do the docs instead" while the turn their Stop was asked
+/// of still stands: how the conversation says it was delivered.
+async fn person_sends_after_the_stop(
+    state: &ServiceState,
+    binding: &AgentInteractionBindingV1,
+) -> serde_json::Value {
+    let sent = state
+        .agent_conversations
+        .dispatch_as(
+            crate::agent_conversation_api::DELIVER_INPUT_OPERATION,
+            &serde_json::to_value(dure_app::AgentDeliverInputV1 {
+                schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
+                interaction_session_id: binding.interaction_session_id.clone(),
+                turn_id: dure_app::AgentTurnIdV1::new("turn-after-stop").unwrap(),
+                client_message_id: dure_app::AgentClientMessageIdV1::new("message-after-stop")
+                    .unwrap(),
+                input: "do the docs instead".into(),
+                requested_at_ms: binding.updated_at_ms + 3,
+            })
+            .unwrap(),
+            crate::agent_conversation_api::ReadForm::V7,
+            Some(dure_app::AgentInputOriginV1::Person),
+        )
+        .await
+        .expect("input is the conversation's to take");
+    sent.unwrap()["delivery"].clone()
+}
+
+/// The rows of the conversation's newest that start or end the turn
+/// `message` began: the turn, and what each says.
+async fn turn_rows(
+    state: &ServiceState,
+    session: &dure_app::AgentInteractionSessionIdV1,
+    message: &str,
+) -> Vec<(String, dure_app::AgentTimelineLifecycleStateV1)> {
+    let dure_app::AgentTimelineReadV1::Page { page } = state
+        .store
+        .read_agent_timeline(&dure_app::AgentTimelineReadRequestV1 {
+            schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
+            interaction_session_id: session.clone(),
+            direction: dure_app::AgentTimelineReadDirectionV1::Tail,
+            cursor: None,
+            limit: 32,
+        })
+        .await
+        .unwrap()
+    else {
+        panic!("the conversation reads as a page");
+    };
+    page.rows
+        .iter()
+        .filter(|row| row.item.client_message_id.as_ref().map(|id| id.as_str()) == Some(message))
+        .filter_map(|row| match &row.item.body {
+            dure_app::AgentTimelineItemBodyV1::Lifecycle { state, .. } => {
+                Some((row.item.turn_id.as_ref()?.to_string(), state.clone()))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// The turn [`provider_takes_a_message`] began, ended as the person's Stop
+/// asked.
+fn stopped_turn() -> [(String, dure_app::AgentTimelineLifecycleStateV1); 2] {
+    [
+        (
+            "turn-taken".into(),
+            dure_app::AgentTimelineLifecycleStateV1::TurnStarted,
+        ),
+        (
+            "turn-taken".into(),
+            dure_app::AgentTimelineLifecycleStateV1::TurnCanceled,
+        ),
+    ]
+}
+
+/// The person pressed Stop while the provider stood frozen in the turn their
+/// message began. The provider never acted on it and was killed, so no row
+/// of its own says that the turn was stopped. The person's Resume ends the
+/// turn as stopped all the same: Dure kept the Stop when it was asked. The
+/// relaunched provider is given nothing, neither the message again nor the
+/// notice that a turn was cut off (#3633).
+#[tokio::test]
+async fn a_turn_the_person_stopped_is_not_given_again_when_its_provider_never_acted() {
+    let (_root, state, binding, runtime, loops) = headless_chat_fixture(false).await;
+    let session = &binding.interaction_session_id;
+    let again = dure_app::AgentClientMessageIdV1::new("message-taken-queued").unwrap();
+
+    provider_takes_a_message(&state, &binding, true).await;
+    let stop = person_stops_the_turn(&state, &binding).await;
+    provider_is_killed_and_resumed(&state, &binding, "provider-killed").await;
+
+    let relaunched =
+        eventually(async || runtime.relaunch_attempts.load(Ordering::SeqCst) >= 1).await;
+    // The message given again, or the notice of the cut, would follow here.
+    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    let heard = runtime.commands.inputs.lock().unwrap().clone();
+    let given_again = state.agent_conversations.input_state(session, &again).await;
+    let turn = turn_rows(&state, session, "message-taken").await;
+    for task in loops {
+        task.abort();
+    }
+
+    assert!(stop.is_err(), "the frozen provider never acted on the Stop");
+    relaunched.expect("the Resume never relaunched the provider");
+    assert_eq!(heard, Vec::<String>::new());
+    assert_eq!(
+        given_again.unwrap(),
+        crate::agent_conversation_api::InputState::Undelivered
+    );
+    assert_eq!(turn, stopped_turn());
+}
+
+/// What the person sends after pressing Stop is a new wish, not more of the
+/// turn they stopped. It joins nothing while the frozen provider holds that
+/// turn, though that provider takes input into a running turn: it waits.
+/// Once the provider is killed and the conversation is back, it is what the
+/// agent is given, in a turn of its own, and the message of the stopped turn
+/// is not given (#3633).
+#[tokio::test]
+async fn a_message_sent_after_a_stop_is_given_in_a_turn_of_its_own() {
+    let (_root, state, binding, runtime, loops) = headless_chat_fixture(false).await;
+    let session = &binding.interaction_session_id;
+    let heard = || runtime.commands.inputs.lock().unwrap().clone();
+    runtime.commands.steers.store(true, Ordering::SeqCst);
+
+    provider_takes_a_message(&state, &binding, true).await;
+    let _ = person_stops_the_turn(&state, &binding).await;
+    let sent = person_sends_after_the_stop(&state, &binding).await;
+    let while_frozen = [heard(), runtime.commands.steered.lock().unwrap().clone()].concat();
+    provider_is_killed(&state, &binding, "provider-killed").await;
+    // Input waits, so the conversation may come back by itself before the
+    // person's Resume, which is then refused as stale. Either one replaces
+    // the runtime.
+    let _ = dispatch(&state, &recovery_request(&state, &binding)).await;
+
+    let given = eventually(async || !heard().is_empty()).await;
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    let after = heard();
+    let stopped = turn_rows(&state, session, "message-taken").await;
+    let own = turn_rows(&state, session, "message-after-stop").await;
+    for task in loops {
+        task.abort();
+    }
+
+    assert_eq!(sent, "queued");
+    assert_eq!(
+        while_frozen,
+        Vec::<String>::new(),
+        "nothing joins a turn the person asked to stop"
+    );
+    given.expect("nothing reached the agent");
+    assert_eq!(after[0], "do the docs instead");
+    assert!(
+        after
+            .iter()
+            .all(|input| !input.contains("what is left to do?")),
+        "{after:?}"
+    );
+    assert_eq!(stopped, stopped_turn());
+    assert_eq!(
+        own.first(),
+        Some(&(
+            "turn-after-stop".to_owned(),
+            dure_app::AgentTimelineLifecycleStateV1::TurnStarted
+        ))
+    );
+}
+
+/// The provider was gone when the person pressed Stop, and nothing had said
+/// so yet: the turn still read as running, and no provider was there to ask.
+/// The Stop is refused, and it stands all the same. The conversation comes
+/// back with the turn ended as stopped, and its provider is given nothing,
+/// where it was told that its turn was cut off and given the message again
+/// (#3633).
+#[tokio::test]
+async fn a_stop_asked_while_no_provider_was_there_ends_the_turn_as_stopped() {
+    let (_root, state, binding, runtime, loops) = headless_chat_fixture(false).await;
+    let session = &binding.interaction_session_id;
+
+    provider_takes_a_message(&state, &binding, true).await;
+    state
+        .agent_conversation_runtimes
+        .retire(session, &binding.runtime)
+        .unwrap();
+    let stop = person_stops_the_turn(&state, &binding).await;
+    state
+        .agent_conversations
+        .service()
+        .invalidate_runtime(&binding)
+        .await
+        .unwrap();
+
+    let ended =
+        eventually(async || turn_rows(&state, session, "message-taken").await.len() > 1).await;
+    // The message given again, or the notice of the cut, would follow here.
+    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    let heard = runtime.commands.inputs.lock().unwrap().clone();
+    let turn = turn_rows(&state, session, "message-taken").await;
+    for task in loops {
+        task.abort();
+    }
+
+    assert!(
+        matches!(
+            stop,
+            Err(crate::agent_conversation_api::AgentConversationApiErrorV1::RuntimeUnavailable)
+        ),
+        "{stop:?}"
+    );
+    ended.expect("the conversation never came back");
+    assert_eq!(heard, Vec::<String>::new());
+    assert_eq!(turn, stopped_turn());
+}
+
+/// A provider with no Stop refuses one, and its turn goes on: nothing is kept
+/// of a Stop that could not happen, so what the person sends next still joins
+/// the turn. Kept, the Stop would hold every later message back until a turn
+/// nothing can stop ended by itself.
+#[tokio::test]
+async fn a_stop_asked_of_a_provider_that_has_none_keeps_nothing_from_its_turn() {
+    let (_root, state, binding, runtime, loops) = headless_chat_fixture(false).await;
+    runtime.commands.steers.store(true, Ordering::SeqCst);
+    runtime.commands.cannot_stop.store(true, Ordering::SeqCst);
+
+    provider_takes_a_message(&state, &binding, true).await;
+    let stop = person_stops_the_turn(&state, &binding).await;
+    let sent = person_sends_after_the_stop(&state, &binding).await;
+    let steered = runtime.commands.steered.lock().unwrap().clone();
+    for task in loops {
+        task.abort();
+    }
+
+    assert!(stop.is_err(), "the provider has no Stop");
+    assert_eq!(sent, "steered");
+    assert_eq!(steered, ["do the docs instead"]);
+}
+
 /// A Resume whose launch fails has replaced the runtime all the same, and
 /// that replacement queued the message again. It waits there through the
 /// failed launches, and the Resume that holds gives it to the provider:
@@ -2750,6 +3043,7 @@ async fn a_failed_chat_wake_on_a_forgotten_account_retries_without_input() {
             operation_id,
             expected_journal_revision: journal.journal_revision,
             expected_provider_conversation_ref: binding.provider_conversation_ref.clone(),
+            message: None,
         },
     )
     .await;
@@ -2896,11 +3190,11 @@ async fn a_schedules_prompt_reaches_and_wakes_a_hibernated_chat() {
 /// Agent asleep in a terminal asks nothing of a hibernated Chat.
 #[tokio::test]
 async fn a_scheduled_prompts_terminal_wake_leaves_a_hibernated_chat_asleep() {
-    use agent_runtime_transition_apply::deferred::wake_for_scheduled_prompt;
+    use agent_runtime_transition_apply::deferred::wake_for_kept_message;
     let (_root, state, binding, runtime, loops) = headless_chat_fixture(false).await;
     let hibernation = hibernate_and_stay_asleep(&state, &binding, &runtime).await;
 
-    wake_for_scheduled_prompt(&state, &binding.agent_id)
+    wake_for_kept_message(&state, &binding.agent_id, AgentStartCauseV1::Message)
         .await
         .unwrap();
 

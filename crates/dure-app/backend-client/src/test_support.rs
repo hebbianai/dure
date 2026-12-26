@@ -1,27 +1,25 @@
 //! Fixture writers shared by this crate's tests and the desktop app's
 //! transport tests.
 use std::collections::{BTreeMap, BTreeSet};
-use std::ffi::OsStr;
 use std::fs::OpenOptions;
 use std::io::Write as _;
-use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use serde_json::{Value, json};
 
 use crate::{
     BACKEND_PROTOCOL_API, BACKEND_RESPONSE_KIND, BackendProfile, ExpectedBackend, FileIdentity,
     PERSISTENT_CAPABILITY, ProfileAuth, ProfileEndpoint, ProfileTransport, ProfileTrust,
-    ProtocolRange, ProtocolVersion, SSH_GATEWAY_CAPABILITY, SelectedProfile, SshReferences, now_ms,
-    ssh_references,
+    ProtocolRange, ProtocolVersion, SSH_GATEWAY_CAPABILITY, SelectedProfile, SshReferences,
+    fixture_executable::write_fixture_executable, now_ms, ssh_references,
 };
 
 /// Writes `source` as a new owner-only file, executable when asked.
 pub fn write_owner_file(path: &Path, source: &[u8], executable: bool) {
     if executable {
-        return write_program(path, source);
+        assert!(!path.exists(), "{} already exists", path.display());
+        return write_fixture_executable(path, source);
     }
     let mut file = OpenOptions::new()
         .write(true)
@@ -31,24 +29,6 @@ pub fn write_owner_file(path: &Path, source: &[u8], executable: bool) {
         .unwrap();
     file.write_all(source).unwrap();
     file.sync_all().unwrap();
-}
-
-/// Writes a new program through a short-lived writer process. A child that
-/// another test thread forks meanwhile would otherwise inherit this process's
-/// writable descriptor, and Linux refuses to run a file that is open for
-/// writing (`ETXTBSY`).
-fn write_program(path: &Path, source: &[u8]) {
-    let status = Command::new("/bin/sh")
-        .args([
-            "-c",
-            r#"umask 077 && set -C && printf '%s' "$1" > "$2" && chmod 700 "$2""#,
-            "writer",
-        ])
-        .arg(OsStr::from_bytes(source))
-        .arg(path)
-        .status()
-        .unwrap();
-    assert!(status.success(), "write {}: {status}", path.display());
 }
 
 /// Writes the shared SSH reference catalog (`testdata/ssh-reference-catalog.json`,
