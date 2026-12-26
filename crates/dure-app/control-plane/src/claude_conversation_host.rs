@@ -2026,27 +2026,21 @@ mod tests {
         assert!(query_activity_from_snapshot(json!({}), &identity).is_err());
     }
 
-    /// hebbianai/dure#3633: an exit that is routed while its Query still
-    /// attaches takes the route out before the commands are registered, and
-    /// the attach's own look comes after. The commands leave then too: left
-    /// registered, they answer for a process that is gone, and input waits
-    /// for a provider that never comes up.
-    #[tokio::test]
-    async fn an_exited_route_that_already_left_still_takes_its_commands_out() {
-        use crate::agent_conversation::AgentConversationNotificationKindV1;
-        use crate::timeline_bridge_test_support::conversation_fixture;
-
-        let (_home, service, binding) = conversation_fixture("claude", "session-1").await;
-        let identity = ClaudeDch1QueryIdentity {
-            runtime_generation: binding.runtime.runtime_generation.clone(),
-            query_epoch: binding.runtime.provider_epoch.clone(),
-            relay_id: "relay-1".into(),
-        };
-        let (stream, _host_end) = tokio::net::UnixStream::pair().unwrap();
+    /// A route of `binding`'s Query whose host is gone, and the commands it
+    /// would register.
+    fn route_without_a_host(
+        service: &Arc<crate::timeline_bridge_test_support::ConversationService>,
+        binding: &AgentInteractionBindingV1,
+        identity: &ClaudeDch1QueryIdentity,
+    ) -> (
+        Arc<ConversationRoute<crate::SqliteDomainStore>>,
+        Arc<dyn AgentProviderCommands>,
+    ) {
+        let (stream, _) = tokio::net::UnixStream::pair().unwrap();
         let (client, _events, _terminal) = ClaudeDch1Client::from_stream(stream, "host-1");
         let bridge = Arc::new(
             ClaudeTimelineBridge::new(
-                Arc::clone(&service),
+                Arc::clone(service),
                 client.clone(),
                 binding.interaction_session_id.clone(),
                 identity.clone(),
@@ -2069,9 +2063,34 @@ mod tests {
             effort: None,
             reconcile_lock: AsyncMutex::new(()),
         });
+        let commands: Arc<dyn AgentProviderCommands> = bridge;
+        (route, commands)
+    }
+
+    fn query_of(binding: &AgentInteractionBindingV1) -> ClaudeDch1QueryIdentity {
+        ClaudeDch1QueryIdentity {
+            runtime_generation: binding.runtime.runtime_generation.clone(),
+            query_epoch: binding.runtime.provider_epoch.clone(),
+            relay_id: "relay-1".into(),
+        }
+    }
+
+    /// hebbianai/dure#3633: an exit that is routed while its Query still
+    /// attaches takes the route out before the commands are registered, and
+    /// the attach's own look comes after. The commands leave then too: left
+    /// registered, they answer for a process that is gone, and input waits
+    /// for a provider that never comes up.
+    #[tokio::test]
+    async fn an_exited_route_that_already_left_still_takes_its_commands_out() {
+        use crate::agent_conversation::AgentConversationNotificationKindV1;
+        use crate::timeline_bridge_test_support::conversation_fixture;
+
+        let (_home, service, binding) = conversation_fixture("claude", "session-1").await;
+        let identity = query_of(&binding);
+        let (route, commands) = route_without_a_host(&service, &binding, &identity);
         let routes = RwLock::new(RouteMap::new());
         let registry = AgentConversationRuntimeRegistry::default();
-        registry.register(binding.clone(), bridge).unwrap();
+        registry.register(binding.clone(), commands).unwrap();
         let mut told = service.subscribe();
 
         retire_exited_route(&routes, &registry, &service, &identity, &route).await;
@@ -2086,5 +2105,33 @@ mod tests {
                 .contains(&AgentConversationNotificationKindV1::Runtime)),
             "readers were not told that the runtime changed"
         );
+    }
+
+    /// The other side of the fence: a route another attachment of the Query
+    /// holds, and the commands it registered, are not this route's to take.
+    #[tokio::test]
+    async fn an_exited_route_leaves_another_attachments_route_and_commands() {
+        use crate::timeline_bridge_test_support::conversation_fixture;
+
+        let (_home, service, binding) = conversation_fixture("claude", "session-1").await;
+        let identity = query_of(&binding);
+        let (exited, _) = route_without_a_host(&service, &binding, &identity);
+        let (current, commands) = route_without_a_host(&service, &binding, &identity);
+        let routes = RwLock::new(RouteMap::from([(identity.clone(), Arc::clone(&current))]));
+        let registry = AgentConversationRuntimeRegistry::default();
+        registry.register(binding.clone(), commands).unwrap();
+        let mut told = service.subscribe();
+
+        retire_exited_route(&routes, &registry, &service, &identity, &exited).await;
+
+        assert!(
+            routes
+                .read()
+                .await
+                .get(&identity)
+                .is_some_and(|held| Arc::ptr_eq(held, &current))
+        );
+        assert!(registry.for_stop(&binding).is_ok());
+        assert!(told.try_recv().is_err());
     }
 }
