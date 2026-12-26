@@ -1084,6 +1084,8 @@ pub fn copy_account(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    use crate::fixture_executable::write_fixture_executable;
     use serde_json::json;
 
     #[test]
@@ -1631,8 +1633,7 @@ mod tests {
     /// A program of this name in front of the Host's own.
     fn put_command(commands: &Path, name: &str, script: &str) {
         let path = commands.join(name);
-        std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        write_fixture_executable(&path, format!("#!/bin/sh\n{script}\n"));
     }
 
     /// The path of a program of this computer.

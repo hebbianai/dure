@@ -4,6 +4,7 @@
 // position. --json keeps each ID whole.
 import { formatDuration } from "./hub-run-records.mjs";
 import { continuesColumn } from "./recovery-waits.mjs";
+import { restingFor } from "./resting-agents.mjs";
 import { activityColumn, heldColumn } from "./session-activity.mjs";
 import { hostBuildColumn } from "./session-host-build.mjs";
 import { namingProjection } from "./session-naming.mjs";
@@ -38,7 +39,7 @@ export function sessionTableRow(session, show = sessionTableIds([session])) {
     show(session.workspaceId),
     session.provider.id,
     session.provider.pid,
-    session.liveness.state,
+    session.resting ? restingFor(session.resting.sinceMs, session.liveness.observedAtMs) : session.liveness.state,
     // Percent of one CPU, like top: a Session keeping two cores busy reads 200%.
     session.processLoad ? `${session.processLoad.cpuPercent}%` : "-",
     session.processLoad?.processCount ?? "-",

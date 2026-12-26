@@ -74,6 +74,10 @@ pub(crate) async fn prepare(
     let Some(active) = active_turn_for_session(&mut tx, &binding).await? else {
         return Ok(None);
     };
+    // Nothing joins a turn the person asked to stop (#3633).
+    if crate::agent_turn_stop::asked_on(&mut tx, &binding, &active.turn_id).await? {
+        return Ok(None);
+    }
     let person_turn =
         crate::agent_person_inputs::turn_has_person_input_on(&mut tx, session, &active.turn_id)
             .await?;

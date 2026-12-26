@@ -2,7 +2,6 @@
 //! channel: dure-app renders the files (`managed_hook_integration_v1`) and
 //! `integrations::publish_managed_hook` writes them. These tests run them.
 
-use super::write_owner_only_file;
 use std::path::Path;
 
 fn publish(
@@ -15,6 +14,7 @@ fn publish(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fixture_executable::{rewrite_fixture_executable, write_fixture_executable};
     use std::os::unix::fs::PermissionsExt;
 
     #[test]
@@ -23,18 +23,16 @@ mod tests {
         let root = temporary.path();
         std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o700)).unwrap();
         let integration = publish(root, Path::new("/fixture/runtime")).unwrap();
+        rewrite_fixture_executable(root.join("managed-qwen-launch.sh"));
         let defaults = root.join("original-defaults.json");
         let source =
             b"// Administrator policy\n{\"security\":{\"folderTrust\":{\"enabled\":true}}}";
         std::fs::write(&defaults, source).unwrap();
         let probe = root.join("provider probe");
-        write_owner_only_file(
-            root,
+        write_fixture_executable(
             &probe,
             b"#!/bin/sh\nprintf '%s\\0' \"$QWEN_CODE_SYSTEM_DEFAULTS_PATH\" \"$DURE_QWEN_HOOK_PATH\" \"$@\"\n",
-            0o700,
-        )
-        .unwrap();
+        );
         let original = vec![
             "--resume".into(),
             "exact-id".into(),

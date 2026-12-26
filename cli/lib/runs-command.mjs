@@ -11,6 +11,7 @@ import { appPresentsAgentRuntime, presentAgentRunRuntime, presentAgentRuntime } 
 import { refuseSharingByAgent } from "./account-conversation-sharing.mjs";
 import { collectRunAccountSwitch, formatAccountSwitchWaiting, formatRunAccountSwitch } from "./run-account-switch.mjs";
 import { collectAgentProjectMove, formatAgentProjectMove } from "./agent-project-move-command.mjs";
+import { createPreviewWait, previewTimeoutText } from "./agent-spawn-preview.mjs";
 import { wholeProjectId } from "./project-selector.mjs";
 import { collectAgentManager, collectAgentManagerChoice, formatAgentManager, formatAgentManagerChoice }
   from "./agent-manager-choice.mjs";
@@ -31,6 +32,7 @@ import { formatRunRecovery } from "./run-recovery.mjs";
 import { observeRunStatuses } from "./run-list-status.mjs";
 import { formatAgentRename, requestAgentRename } from "./agent-name.mjs";
 import { namedMessage, runCommandLine, runReference, withAgentId } from "./run-reference.mjs";
+import { restingFor } from "./resting-agents.mjs";
 import { shortIds } from "./short-id.mjs";
 
 export const RUNS_HELP = `Usage:
@@ -83,8 +85,10 @@ prints the open, switch-account and resume commands only for an Agent whose runt
 the backend has recorded, as they are refused without one.
 Switch-account and resume read such an Agent's runtime once more before they refuse,
 and go on if the backend has recorded it since; otherwise they say how far its launch got.
-List shows recovery (on/off) and current liveness (alive/exited); either is unknown
-when its backend cannot report it. These are recovery and liveness in --json.
+List shows recovery (on/off) and current liveness (alive/resting/exited); either is
+unknown when its backend cannot report it. These are recovery and liveness in --json.
+An agent that rests was stopped while idle and keeps its conversation; LIVE says for
+how long (restingSinceMs in --json), and a message starts it again where it can.
 launchState describes the original launch, not current process liveness. List is
 bounded to 64 records; continue with nextCursor until null. A name shared by
 several listed Agents, or by several Runs when no listed Agent has it, is refused
@@ -550,7 +554,9 @@ async function collectConversationResume({ opts, base, chosenBackend, errorOutpu
     if (!backend?.profile || backend.error) return failure(backendRequestFailure(backend?.error, backend?.profile));
     const remote = backend.profile.transport?.kind === "ssh";
     // A project as people type it (project-selector.mjs); both paths below name its whole ID.
-    const project = await wholeProjectId(opts.project, { backend, requestBackend });
+    const previewWait = createPreviewWait({ json: opts.json, generatedKey: opts.idempotencyKey === undefined,
+      warn: (text) => errorOutput(text.trimEnd()) });
+    const project = await wholeProjectId(opts.project, { backend, requestBackend, previewWait });
     if (project.error) return failure(project.error);
     const asked = { conversationId: opts.conversation, providerId: opts.provider };
     const report = (raw) => {
@@ -626,7 +632,7 @@ async function collectConversationResume({ opts, base, chosenBackend, errorOutpu
     const notice = newAgentNotice({ agentLookup, hmuxAnswered: holders?.hmuxAnswered ?? true });
     if (notice) errorOutput(notice);
     return report(await collectRunConversationResume({
-      ...asked, ...chosenBackend, agentLookup, notice, running: holders?.running ?? [],
+      ...asked, ...chosenBackend, previewWait, agentLookup, notice, running: holders?.running ?? [],
       heldBy: opts.newAgent ? [] : candidates(holders?.agents ?? listed),
       mayHaveIt: !opts.newAgent && holders ? async (place) => {
         const { here, others } = await holders.mayHaveIt(place);
@@ -667,6 +673,8 @@ const listedName = ({ givenName, selector, name }) => givenName === undefined ? 
   : `${givenName} (${selector && selector !== givenName ? selector : name})`;
 
 export function formatRunsCommand(report, nowMs = Date.now()) {
+  const timeout = previewTimeoutText(report.error);
+  if (timeout) return timeout;
   if (report.conversationResume) return report.conversationResume.keepsAgent
     ? formatConversationAgentResume(report.conversationResume) : formatRunConversationResume(report.conversationResume);
   const reference = runReference(report);
@@ -680,7 +688,7 @@ export function formatRunsCommand(report, nowMs = Date.now()) {
   if (report.action === "list") return [
     "NAME\tPROVIDER\tRECOVERY\tLIVE\tLAUNCH STATE (not liveness)\tPULL REQUEST",
     ...report.runs.map((entry) =>
-      `${listedName(entry)}\t${entry.providerId}\t${entry.recovery ?? "unknown"}\t${entry.liveness ?? "unknown"}\t${entry.launchState}\t${pullRequestCell(entry)}`),
+      `${listedName(entry)}\t${entry.providerId}\t${entry.recovery ?? "unknown"}\t${livenessCell(entry, nowMs)}\t${entry.launchState}\t${pullRequestCell(entry)}`),
     ...pullRequestObservationLines(report.pullRequestObservation, nowMs),
     ...(report.nextCursor ? [`Next cursor: ${report.nextCursor}`] : []),
   ].join("\n");
@@ -696,6 +704,10 @@ export function formatRunsCommand(report, nowMs = Date.now()) {
   }
   return formatRun(report, reference, nowMs).join("\n");
 }
+
+/** The LIVE column: a Run that rests says for how long. */
+const livenessCell = ({ liveness, restingSinceMs }, nowMs) =>
+  liveness === "resting" ? restingFor(restingSinceMs, nowMs) : liveness ?? "unknown";
 
 function formatRun(report, reference, nowMs) {
   const { run, runtime, parentSelector, manager } = report;

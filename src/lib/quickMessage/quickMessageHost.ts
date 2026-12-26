@@ -278,9 +278,9 @@ export function installQuickMessageHost({
 		const quote =
 			draft.answers && key
 				? quickQuote(messageQuote(there?.messages(key), draft.answers.seq), (author) => {
-						const principal = there?.author(author);
-						// Between two, an agent who wrote is the one chosen.
-						return principal?.kind === "agent" ? target.recipient.name : nameInWords(principal?.name);
+						// Only the viewer and the chosen agent write here. The list
+						// can already name the agent before the directory includes it.
+						return author === there?.viewer ? nameInWords(there.author(author)?.name) : target.recipient.name;
 					})
 				: undefined;
 		return quickDraft(draft, { fileId, quote, notice: kept.get(target.recipient.id) });

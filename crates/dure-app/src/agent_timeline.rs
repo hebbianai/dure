@@ -428,6 +428,12 @@ pub use turn_failure_cause::{
     AgentTurnFailureCauseV1,
 };
 
+mod turn_stop_asked;
+pub use turn_stop_asked::{
+    AGENT_DURE_EVIDENCE_NAMESPACE_V1, AGENT_TURN_STOP_ASKED_EVIDENCE_KIND_V1,
+    turn_stop_asked_evidence,
+};
+
 /// Why a turn ended in `TurnFailed`. Every provider bridge writes it as the
 /// lifecycle `detail` token, so every consumer parses one closed vocabulary
 /// instead of provider prose; the chat surface keys its recovery actions on
@@ -1838,6 +1844,15 @@ pub trait AgentTimelineStore: Send + Sync {
         &'a self,
         completion: &'a AgentCompleteTurnEffectV1,
     ) -> DomainStoreFuture<'a, AgentTurnEffectReceiptV1>;
+
+    /// Keeps the person's Stop of the turn `request` names, while that turn
+    /// runs on the request's runtime
+    /// ([`AGENT_TURN_STOP_ASKED_EVIDENCE_KIND_V1`]). False when it no longer
+    /// runs, or its Stop was kept before.
+    fn record_agent_turn_stop_asked<'a>(
+        &'a self,
+        request: &'a AgentInterruptTurnRequestV1,
+    ) -> DomainStoreFuture<'a, bool>;
 
     fn prepare_agent_pending_answer<'a>(
         &'a self,

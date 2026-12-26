@@ -57,7 +57,8 @@ fn remote_absolute_path_of(line: &str, prefix: &str) -> Option<RemotePosixPath> 
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use std::os::unix::fs::{symlink, PermissionsExt};
+    use crate::fixture_executable::write_fixture_executable;
+    use std::os::unix::fs::symlink;
 
     fn probe(home: &std::path::Path) -> String {
         let output = std::process::Command::new("sh")
@@ -87,8 +88,7 @@ mod tests {
 
         let build = home.join(".local/share/hmux/versions/build-1/bin/hmux-runtime");
         std::fs::create_dir_all(build.parent().unwrap()).unwrap();
-        std::fs::write(&build, "#!/bin/sh\n").unwrap();
-        std::fs::set_permissions(&build, std::fs::Permissions::from_mode(0o755)).unwrap();
+        write_fixture_executable(&build, "#!/bin/sh\n");
         std::fs::create_dir_all(home.join(".local/bin")).unwrap();
         symlink(&build, home.join(RUNTIME_HOME_PATH)).unwrap();
         assert_eq!(

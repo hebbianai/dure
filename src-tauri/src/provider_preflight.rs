@@ -1124,6 +1124,8 @@ fn first_nonempty_line(bytes: &[u8]) -> Option<String> {
 mod tests {
     use super::*;
     #[cfg(unix)]
+    use crate::fixture_executable::write_fixture_executable;
+    #[cfg(unix)]
     use std::os::unix::fs::symlink;
 
     #[test]
@@ -1203,7 +1205,7 @@ mod tests {
         let quote = |path: &Path| crate::shell_words::quote(path.to_str().unwrap());
 
         let slow_shell = root.join("slow-shell");
-        fs::write(
+        write_fixture_executable(
             &slow_shell,
             format!(
                 "#!/bin/sh\n\
@@ -1215,9 +1217,7 @@ mod tests {
                  exec /bin/sh -c \"$script\"\n",
                 home = quote(&root.join("home")),
             ),
-        )
-        .unwrap();
-        fs::set_permissions(&slow_shell, fs::Permissions::from_mode(0o700)).unwrap();
+        );
 
         let spawn = capture_spawn_environment(
             "missing-provider-cli",
@@ -1234,7 +1234,7 @@ mod tests {
         ));
 
         let failing_shell = root.join("failing-shell");
-        fs::write(
+        write_fixture_executable(
             &failing_shell,
             format!(
                 "#!/bin/sh\n\
@@ -1246,9 +1246,7 @@ mod tests {
                  exec /bin/sh -c \"$script\"\n",
                 home = quote(&root.join("home")),
             ),
-        )
-        .unwrap();
-        fs::set_permissions(&failing_shell, fs::Permissions::from_mode(0o700)).unwrap();
+        );
 
         let spawn = capture_spawn_environment(
             "missing-provider-cli",
@@ -1283,12 +1281,10 @@ mod tests {
     fn executable_only_preflight_never_invokes_the_provider() {
         let directory = tempfile::tempdir().unwrap();
         let command = directory.path().join("codex");
-        fs::write(
+        write_fixture_executable(
             &command,
             "#!/bin/sh\nprintf invoked > version-invoked\nexit 7\n",
-        )
-        .unwrap();
-        fs::set_permissions(&command, fs::Permissions::from_mode(0o700)).unwrap();
+        );
         let environment = BTreeMap::from([(
             "PATH".to_string(),
             directory.path().to_string_lossy().into_owned(),
@@ -1321,8 +1317,7 @@ mod tests {
     fn requested_version_diagnostics_keep_the_provider_version() {
         let directory = tempfile::tempdir().unwrap();
         let command = directory.path().join("claude");
-        fs::write(&command, "#!/bin/sh\nprintf '2.1.212 (Claude Code)\\n'\n").unwrap();
-        fs::set_permissions(&command, fs::Permissions::from_mode(0o700)).unwrap();
+        write_fixture_executable(&command, "#!/bin/sh\nprintf '2.1.212 (Claude Code)\\n'\n");
         let result = inspect_command(
             ProviderPreflight::base("claude", "claude", Path::new("/bin/sh"), directory.path(), None),
             directory.path(),
@@ -1388,10 +1383,7 @@ mod tests {
     fn path_resolution_follows_a_relative_symlink_to_an_executable() {
         let directory = tempfile::tempdir().unwrap();
         let target = directory.path().join("provider-real");
-        fs::write(&target, "#!/bin/sh\nexit 0\n").unwrap();
-        let mut permissions = fs::metadata(&target).unwrap().permissions();
-        permissions.set_mode(0o700);
-        fs::set_permissions(&target, permissions).unwrap();
+        write_fixture_executable(&target, "#!/bin/sh\nexit 0\n");
         let command = directory.path().join("codex");
         symlink("provider-real", &command).unwrap();
 
@@ -1420,10 +1412,7 @@ mod tests {
     fn empty_path_entry_resolves_from_the_spawn_cwd() {
         let directory = tempfile::tempdir().unwrap();
         let command = directory.path().join("kimi");
-        fs::write(&command, "#!/bin/sh\nexit 0\n").unwrap();
-        let mut permissions = fs::metadata(&command).unwrap().permissions();
-        permissions.set_mode(0o700);
-        fs::set_permissions(&command, permissions).unwrap();
+        write_fixture_executable(&command, "#!/bin/sh\nexit 0\n");
 
         let resolution = resolve_from_path("kimi", "", directory.path());
 
@@ -1440,10 +1429,7 @@ mod tests {
         let tools = directory.path().join("tools");
         fs::create_dir(&tools).unwrap();
         let command = tools.join("codex");
-        fs::write(&command, "#!/bin/sh\nexit 0\n").unwrap();
-        let mut permissions = fs::metadata(&command).unwrap().permissions();
-        permissions.set_mode(0o700);
-        fs::set_permissions(&command, permissions).unwrap();
+        write_fixture_executable(&command, "#!/bin/sh\nexit 0\n");
 
         let resolution = resolve_from_path("codex", "tools", directory.path());
 
@@ -1485,10 +1471,7 @@ mod tests {
         fs::create_dir(&workspace).unwrap();
         fs::create_dir(&tools).unwrap();
         let executable = tools.join("bd");
-        fs::write(&executable, "#!/bin/sh\nexit 0\n").unwrap();
-        let mut permissions = fs::metadata(&executable).unwrap().permissions();
-        permissions.set_mode(0o700);
-        fs::set_permissions(&executable, permissions).unwrap();
+        write_fixture_executable(&executable, "#!/bin/sh\nexit 0\n");
         let resolved = resolve_login_command_from_environment(
             "bd",
             &workspace,
@@ -1547,7 +1530,7 @@ mod tests {
     fn fake_login_shell(root: &Path, interactive_tools: &Path) -> PathBuf {
         let quote = |path: &Path| crate::shell_words::quote(path.to_str().unwrap());
         let shell = root.join("fake-shell");
-        fs::write(
+        write_fixture_executable(
             &shell,
             format!(
                 "#!/bin/sh\n\
@@ -1567,9 +1550,7 @@ mod tests {
                 tools = quote(interactive_tools),
                 home = quote(&root.join("home")),
             ),
-        )
-        .unwrap();
-        fs::set_permissions(&shell, fs::Permissions::from_mode(0o700)).unwrap();
+        );
         shell
     }
 
@@ -1581,8 +1562,7 @@ mod tests {
     #[cfg(unix)]
     fn write_executable(path: &Path) {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, "#!/bin/sh\nexit 0\n").unwrap();
-        fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+        write_fixture_executable(path, "#!/bin/sh\nexit 0\n");
     }
 
     #[cfg(unix)]
@@ -1846,14 +1826,10 @@ mod tests {
     fn version_probe_allows_a_loaded_provider_to_finish_within_the_policy_budget() {
         let directory = tempfile::tempdir().unwrap();
         let executable = directory.path().join("codex");
-        fs::write(
+        write_fixture_executable(
             &executable,
             "#!/bin/sh\n/bin/sleep 4\nprintf 'codex-cli 0.146.0\\n'\n",
-        )
-        .unwrap();
-        let mut permissions = fs::metadata(&executable).unwrap().permissions();
-        permissions.set_mode(0o700);
-        fs::set_permissions(&executable, permissions).unwrap();
+        );
 
         let result = run_version(
             &executable,

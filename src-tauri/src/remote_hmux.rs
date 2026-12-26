@@ -2853,15 +2853,13 @@ mod tests {
         let state = tempfile::tempdir().unwrap();
         let invocation = state.path().join("pinned-cli-invocation");
         let dure_cli = state.path().join("pinned-dure");
-        fs::write(
+        crate::fixture_executable::write_fixture_executable(
             &dure_cli,
             format!(
                 "#!/bin/sh\nprintf '%s\\n' \"$DURE_APP_CHANNEL:$*\" >{}\n",
                 shell_words::quote(invocation.to_str().unwrap())
             ),
-        )
-        .unwrap();
-        set_private_executable_permissions(&dure_cli).unwrap();
+        );
         let dure_command = verified_dure_command(&dure_cli);
         let command = local_shell_with_ssh_shim_in(
             state.path(),
@@ -2898,16 +2896,6 @@ mod tests {
         let old_dure = old_path.path().join("dure");
         fs::write(&old_dure, "#!/bin/sh\nexit 91\n").unwrap();
         set_private_executable_permissions(&old_dure).unwrap();
-        let status = Command::new(&script)
-            .arg("rts@server.example")
-            .env("PATH", old_path.path())
-            .status()
-            .unwrap();
-        assert!(status.success());
-        assert_eq!(
-            fs::read_to_string(&invocation).unwrap(),
-            "dev-test-a1b2c3d4:__ssh rts@server.example\n"
-        );
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -2924,6 +2912,17 @@ mod tests {
                 0o700
             );
         }
+        crate::fixture_executable::rewrite_fixture_executable(&script);
+        let status = Command::new(&script)
+            .arg("rts@server.example")
+            .env("PATH", old_path.path())
+            .status()
+            .unwrap();
+        assert!(status.success());
+        assert_eq!(
+            fs::read_to_string(&invocation).unwrap(),
+            "dev-test-a1b2c3d4:__ssh rts@server.example\n"
+        );
     }
 
     #[test]
@@ -2931,15 +2930,13 @@ mod tests {
         let state = tempfile::tempdir().unwrap();
         let invocation = state.path().join("pinned-cli-invocation");
         let dure_cli = state.path().join("pinned-dure");
-        fs::write(
+        crate::fixture_executable::write_fixture_executable(
             &dure_cli,
             format!(
                 "#!/bin/sh\nprintf '%s\\n' \"$DURE_APP_CHANNEL:$*\" >{}\n",
                 shell_words::quote(invocation.to_str().unwrap())
             ),
-        )
-        .unwrap();
-        set_private_executable_permissions(&dure_cli).unwrap();
+        );
         let dure_command = verified_dure_command(&dure_cli);
         local_shell_with_ssh_shim_in(
             state.path(),
@@ -2963,6 +2960,15 @@ mod tests {
         let old_dure = old_path.path().join("dure");
         fs::write(&old_dure, "#!/bin/sh\nexit 91\n").unwrap();
         set_private_executable_permissions(&old_dure).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                fs::metadata(&shim).unwrap().permissions().mode() & 0o777,
+                0o700
+            );
+        }
+        crate::fixture_executable::rewrite_fixture_executable(&shim);
         let status = Command::new(&shim)
             .args(["checkpoint", "wiring check"])
             .env("PATH", old_path.path())
@@ -2973,14 +2979,6 @@ mod tests {
             fs::read_to_string(&invocation).unwrap(),
             "dev-test-a1b2c3d4:checkpoint wiring check\n"
         );
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            assert_eq!(
-                fs::metadata(&shim).unwrap().permissions().mode() & 0o777,
-                0o700
-            );
-        }
     }
 
     #[test]

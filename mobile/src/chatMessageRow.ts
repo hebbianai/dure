@@ -1,9 +1,9 @@
 import "./chatView.css";
 import { isShownImageFile } from "@/lib/agents/attachmentPrompt";
 import { type ContentBlock, type ContentInline, parseMessageContent } from "@/lib/team/messageContent";
-import type { ChatFile } from "./chat";
+import type { ChatFile, ChatRow } from "./chat";
 import { codeBlock, type CopyText } from "./chatCodeBlock";
-import { element } from "./dom";
+import { element, withMessageLang } from "./dom";
 import { fileChip } from "./fileChip";
 import { messageLang, t } from "./i18n";
 import { openExternal } from "./openExternal";
@@ -161,23 +161,23 @@ export function messageRow(
   copyText: CopyText,
   images?: HTMLElement,
   files: readonly AttachedFile[] = [],
+  replyTo?: ChatRow["replyTo"],
 ): HTMLElement {
   const row = element("div", `chat__row chat__row--${role}`);
   const bubble = element("div", "chat__bubble");
   // The words carry their own language where the phone's would wrap them
   // wrong (`messageLang`); the bubble's pictures, code and notes keep the
   // phone's.
-  const lang = messageLang(text);
-  const words = (node: HTMLElement) => {
-    if (lang) node.lang = lang;
-    return node;
-  };
   const attached = [...(images ? [images] : []), ...(files.length > 0 ? [attachedFiles(files)] : [])];
   if (role === "agent") bubble.append(...markdownBlocks(text, copyText), ...attached);
   else {
+    if (replyTo) {
+      const quote = replyTo.words ?? t("chat.quoteEarlier");
+      bubble.append(withMessageLang(element("blockquote", "chat__quote", quote), quote));
+    }
     bubble.append(...attached);
-    if (text.trim() !== "") bubble.append(words(element("p", "chat__p", text)));
-    else if (images) bubble.classList.add("chat__bubble--pictures");
+    if (text.trim() !== "") bubble.append(withMessageLang(element("p", "chat__p", text), text));
+    else if (images && !replyTo) bubble.classList.add("chat__bubble--pictures");
   }
   if (truncated) bubble.append(element("p", "chat__truncated", t("chat.truncated")));
   row.append(bubble);

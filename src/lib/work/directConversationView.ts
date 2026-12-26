@@ -2,6 +2,7 @@
 // one agent.
 import { handles } from "@/lib/team/client/personalTeamClient";
 import type { PrincipalId, TeamChannelsSnapshot, TeamParty, TeamPrincipal } from "@/lib/team/teamModel";
+import { workAgentName } from "@/lib/work/conversationList";
 import type { Provider } from "@/types";
 
 /** Nobody else is in it to name with @, and it has no threads (#2853). */
@@ -29,18 +30,19 @@ export function withBackend(
 	};
 }
 
-/** A conversation can name an agent before the workspace lists it, or
- * supply the backend agent id needed to look up its title and provider.
- * Only fill gaps for the same principal on this backend. */
+/** The list can learn a name or a rename after the workspace read its
+ * people. Project it onto the same principal on this backend, keeping
+ * the workspace's handle and other details. */
 export function withParties(snapshot: TeamChannelsSnapshot, parties: readonly TeamParty[]): TeamChannelsSnapshot {
 	let directory: Map<PrincipalId, TeamPrincipal> | undefined;
-	for (const { kind, principal, agentId, name: partyName } of parties) {
+	for (const party of parties) {
+		const { kind, principal, agentId } = party;
 		if (kind !== "agent" || principal === snapshot.viewer) continue;
 		const held = (directory ?? snapshot.directory).get(principal);
 		if (held && (held.kind !== "agent" || held.owner !== snapshot.viewer)) continue;
 		if (held?.agentId && agentId && held.agentId !== agentId) continue;
 		const id = held?.agentId || agentId;
-		const name = held?.name.trim() ? held.name : partyName?.trim() || id;
+		const name = workAgentName(party) || held?.name;
 		if (!name || (held?.name === name && held.agentId === id)) continue;
 		directory ??= new Map(snapshot.directory);
 		if (held) {
@@ -77,11 +79,11 @@ export function withAppAgents(
 	for (const [id, principal] of snapshot.directory) {
 		if (principal.kind !== "agent" || principal.agentId === undefined) continue;
 		const app = agents.get(principal.agentId);
-		if (!app) continue;
-		const provider = principal.provider ?? app.provider;
-		if (principal.name === app.title && principal.provider === provider) continue;
+		const name = workAgentName(principal, app?.title);
+		const provider = principal.provider ?? app?.provider;
+		if (principal.name === name && principal.provider === provider) continue;
 		directory ??= new Map(snapshot.directory);
-		directory.set(id, { ...principal, name: app.title, provider });
+		directory.set(id, { ...principal, name, provider });
 	}
 	return directory ? { ...snapshot, directory } : snapshot;
 }

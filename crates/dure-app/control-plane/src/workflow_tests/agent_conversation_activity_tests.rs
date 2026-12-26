@@ -949,6 +949,24 @@ async fn a_dormant_hibernated_chat_agent_reads_as_exited_not_connecting() {
         crate::agent_conversation_outcome::observe_agent(&state, &agent_id).await,
         Some(json!({ "state": "stopped" }))
     );
+
+    // It rests from the Session its launch record names (#3928).
+    let relay = relay_of(&conversation.binding);
+    host_chat_runtime(
+        &mut state,
+        HostingChatRuntime {
+            session: relay.clone(),
+            binding: conversation.binding.clone(),
+            recorded_relay: Some(relay.session_id.clone()),
+            activity: ProviderActivity::Unreported,
+        },
+    );
+    let body = json!({"schemaVersion": 1});
+    let resting = crate::agent_runtime_resting::list(&state, &body).await;
+    assert_eq!(
+        resting.unwrap()["agents"][0]["session"],
+        json!({ "sessionId": relay.session_id })
+    );
 }
 
 /// A Chat whose runtime recovery could not reattach on its own login, with a

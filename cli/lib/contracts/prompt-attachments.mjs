@@ -142,7 +142,9 @@ function afterWorkInstructions(text) {
 		const rest = message.slice(match[0].length);
 		if (!match.groups.reply) return { rest, replyTo: undefined };
 		const answered = WORK_MESSAGE_ANSWERED.exec(rest);
-		if (!answered) return { rest, replyTo: undefined };
+		// The reply claim survives even when Work cannot quote the original.
+		// The recording says neither who wrote it nor why it is unavailable.
+		if (!answered) return { rest, replyTo: { whose: "unknown", words: null } };
 		const whose =
 			answered.groups.whose === "your "
 				? "agent"
@@ -223,15 +225,17 @@ export function writeWorkMessage({ instructions, words, paths, missing }) {
 	return `${instructions}${quoted}${files && WORK_MESSAGE_FILES}${files}`;
 }
 
-/** A message the person wrote in Work as a view shows it: the words and the
- * files, for the instructions are the agent's. The line of a file that is not
- * on the computer stays with the words. Undefined for one that says nothing. */
+/** A message the person wrote in Work as a view shows it. The reply quote
+ * stays apart from the body so previews show only the new words. The line of
+ * a file that is not on the computer stays with the words. Undefined for one
+ * that says nothing. */
 function splitWorkMessage(text) {
 	const message = openWorkMessage(text);
 	if (!message) return undefined;
-	const { words, attachments, missing } = message;
+	const { words, attachments, missing, replyTo } = message;
 	const body = [words, missing.join("\n")].filter(Boolean).join("\n\n");
-	return body.trim() || attachments.length > 0 ? { body, attachments } : undefined;
+	if (!body.trim() && attachments.length === 0) return undefined;
+	return { body, attachments, ...(replyTo ? { replyTo } : {}) };
 }
 
 /** Recovers the user's own text and the referenced attachment paths from a

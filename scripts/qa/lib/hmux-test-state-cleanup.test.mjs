@@ -209,6 +209,7 @@ function fixture() {
   const state = path.join(stateRoot, "fake-state");
   const invocations = path.join(stateRoot, "fake-invocations");
   const nativeLiveness = path.join(stateRoot, "fake-native-liveness");
+  const probes = path.join(stateRoot, "fake-probes");
   const hmuxCli = path.join(stateRoot, "hmux");
   fs.writeFileSync(
     hmuxCli,
@@ -226,6 +227,7 @@ function fixture() {
       "} else {",
       "  const pid = Number(args.at(-2));",
       "  const marker = args.at(-1);",
+      `  fs.appendFileSync(${JSON.stringify(probes)}, pid + "\\n");`,
       "  let live = true;",
       '  if (fs.existsSync(nativeLiveness)) { try { process.kill(pid, 0); } catch (error) { if (error.code === "ESRCH") live = false; else throw error; } }',
       '  process.stdout.write(JSON.stringify({schemaVersion:1,status:fs.existsSync(state)||!live?"absent":"live",process:{process_id:pid,start_marker:marker}}));',
@@ -247,6 +249,7 @@ function fixture() {
     invocations,
     nativeLiveness,
     ownedProcesses: [],
+    probes,
     state,
     stateRoot,
   };
@@ -355,6 +358,18 @@ describe("Hmux test state cleanup", () => {
     );
     expect(fs.existsSync(context.state)).toBe(false);
     expect(fs.existsSync(context.invocations)).toBe(false);
+  });
+
+  test("asks about a process that is gone only once", async () => {
+    const context = fixture();
+    fs.writeFileSync(context.state, "retired\n");
+
+    await expect(reapFixture(context)).resolves.toEqual({
+      observedProcesses: 2,
+      observedSessions: 0,
+      schema: "dure-hmux-test-reap/v1",
+    });
+    expect(fs.readFileSync(context.probes, "utf8").trim().split("\n")).toEqual(["21001", "21002"]);
   });
 
   test("terminates a Ready session through its complete fence", async () => {

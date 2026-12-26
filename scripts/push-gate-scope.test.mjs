@@ -525,7 +525,7 @@ describe("push-gate-scope", () => {
       ["cli/lib/mcp-memory-worker.sha256", ["app-core"]],
       ["plugins/beads/dure-plugin.json", ["app-core", "desktop"]],
       ["crates/dure-app/backend-client/testdata/profile-ssh-options.json", ["app-core", "hmux-core"]],
-      ["crates/dure-app/control-plane/src/fixture_executable.rs", ["app-core", "hmux-core"]],
+      ["crates/dure-app/control-plane/src/fixture_executable.rs", ["app-core", "desktop", "hmux-core"]],
       ["cli/lib/managed-rehost-status.mjs", ["app-core", "hmux-core"]],
       // The CLI's own tests, documents and shared inputs belong to none of them.
       ["cli/lib/provider-launch-selection.test.mjs", []],
