@@ -5697,25 +5697,29 @@ describe("페어링한 컴퓨터", () => {
     const opened = { result: { conversation: "cnv-menu", principal: "prn-menu" } };
     const write = (root: HTMLElement) => pick(root, ".chat__closed button");
 
-    async function listed({ transcript = true, personal = true, agentId = "agent-menu", chat = false, rests = true, two = false } = {}) {
+    async function listed({ transcript = true, personal = true, agentId = "agent-menu", chat = false, rests = true, two = false, host = false } = {}) {
       const [{ ipc }, { personalCommands }, { watchCommands }] = await Promise.all([
         import("./ipc"), import("./personalCommands"), import("./watchCommands"),
       ]);
       hubRows = [hubRow()];
       if (two) hubRows.push({ ...hubRow(), id: other, box_label: "Studio" });
-      vi.spyOn(ipc, "hubOpen").mockImplementation(async (id) => ({
+      const account = { user: "dev", host_key_fingerprints: ["build-key"] };
+      const build = { ...hubRow(), id: other, box_label: "Build", account };
+      if (host) hubRows.push(build);
+      const probe = vi.spyOn(ipc, "hubOpen").mockImplementation(async (id) => ({
         ...hubProbe(), id, personal, agent_spawn: undefined,
-        sessions: [{
+        boxes: host && id === HUB_ID ? [{ ...account, box_id: "build" }] : [],
+        sessions: host && id === other ? [] : [{
           ...remoteSession(), session_id: id === other ? "second" : "first", session_name: "Menu",
-          box_id: "this-laptop", box_label: id === other ? "Studio" : "Laptop", provider_id: "claude",
+          box_id: host ? "build" : "this-laptop", box_label: id === other ? "Studio" : "Laptop", provider_id: "claude",
           lifecycle: chat ? "ready" : "exited", ready: chat, agent_chat: chat, last_conversation: transcript,
           presentation: { displayState: "exited", kind: "agent", agentId: agentId || undefined,
             projectName: id === other ? "Studio project" : "Laptop project",
             restingSinceMs: rests ? Date.now() - 50 * 3_600_000 : undefined },
         }],
       }));
-      vi.spyOn(watchCommands, "hubPersonalWatch").mockResolvedValue(() => {});
-      // A direct conversation is absent from recent until its first message.
+      const watch = vi.spyOn(watchCommands, "hubPersonalWatch").mockResolvedValue(() => {});
+      // A new or older conversation may be absent from recent.
       const query = vi.spyOn(personalCommands, "hubPersonalQuery").mockImplementation(async (_id, query) => ({
         result: { answer: query.read === "recent"
           ? { answer: "recent", with: { organizationId: "org", items: [] } }
@@ -5725,10 +5729,55 @@ describe("페어링한 컴퓨터", () => {
       const root = await launch();
       pick(root, ".work-search").click();
       const row = pick(root, two ? '[data-session-id="second"]' : '[data-session-id="first"]');
-      return { root, row, command, query };
+      return { root, row, command, query, probe, watch };
     }
 
     afterEach(() => vi.restoreAllMocks());
+
+    it.each([true, false])("writes through the paired Host when only the computer lists the resting session (transcript %s)", async (transcript) => {
+      const { root, row, command, query, watch } = await listed({ host: true, transcript });
+      row.click();
+      if (transcript) write(root).click();
+      await settle();
+      expect(command.mock.calls).toEqual([[other, { do: "open", agentId: "agent-menu" }]]);
+      expect(query).toHaveBeenCalledWith(other, expect.objectContaining({ read: "timeline", conversation: "cnv-menu" }));
+      expect(root.querySelector(".talk .chat__input:enabled")).not.toBeNull();
+      expect(watch).toHaveBeenCalledWith(other, expect.any(Function));
+      const input = root.querySelector<HTMLTextAreaElement>(".talk .chat__input")!;
+      input.value = "Keep the build note";
+      input.dispatchEvent(new Event("input"));
+      const { keptDraft } = await import("./personalKept");
+      expect(keptDraft(localStorage, other, "cnv-menu")?.text).toBe(input.value);
+    });
+
+    it("does not mark old messages New when recent has no read position for this conversation", async () => {
+      const { root, row, query } = await listed({ transcript: false });
+      query.mockResolvedValueOnce({ result: { answer: { answer: "messages", with: { more: false, messages: [
+        { id: "old", conversation: "cnv-menu", seq: 52, author: "prn-menu", body: "Already read", createdAtMs: Date.now() },
+      ] } } } });
+      row.click();
+      await settle();
+      expect(root.textContent).toContain("Already read");
+      expect(root.querySelector(".talk__line--new")).toBeNull();
+    });
+
+    it("updates the resting action as the computer goes away and returns without reopening the transcript", async () => {
+      const { root, row, probe } = await listed();
+      vi.useFakeTimers();
+      try {
+        row.click();
+        expect(write(root)).toBeDefined();
+        probe.mockRejectedValueOnce({ code: "hub_unreachable", message: "offline" });
+        await vi.advanceTimersByTimeAsync(2_100);
+        expect(root.querySelector(".chat__closed button")).toBeNull();
+        expect(root.textContent).toContain(t("chat.restingWake"));
+        await vi.advanceTimersByTimeAsync(2_100);
+        expect(write(root).textContent).toBe(t("chat.writeTo", { name: "Menu" }));
+        expect(invocations.filter(({ command }) => command === "hub_conversation_transcript")).toHaveLength(1);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
 
     it("keeps the rest time and opens one writable conversation on the selected computer", async () => {
       const { root, row, command, query } = await listed({ two: true });
@@ -6603,6 +6652,38 @@ describe("the foot's + and computers entry", () => {
 
     expect(root.querySelector(".sheet--computers")).toBeNull();
     expect(root.querySelector(".scan")).not.toBeNull();
+  });
+
+  it("moves a note from New into a lead's first conversation as an unsent draft", async () => {
+    const [{ ipc }, { personalCommands }, { watchCommands }, { keepNew }] = await Promise.all([
+      import("./ipc"), import("./personalCommands"), import("./watchCommands"), import("./newAgent"),
+    ]);
+    hubRows = [hubRow()];
+    hubNewOffered = true;
+    const note = "Check the footer";
+    keepNew(localStorage, { version: 1, draft: { hubId: HUB_ID, note, place: { kind: "project", projectId: "demo-project" } } });
+    const offer = vi.spyOn(ipc, "hubAgentSpawnOffer").mockResolvedValue(answered(newOffer));
+    const watch = vi.spyOn(watchCommands, "hubPersonalWatch").mockResolvedValue(() => {});
+    const query = vi.spyOn(personalCommands, "hubPersonalQuery").mockImplementation(async (_id, query) => ({
+      result: { answer: query.read === "recent"
+        ? { answer: "recent", with: { organizationId: "org", items: [] } }
+        : { answer: "messages", with: { messages: [], more: false } } },
+    }));
+    const command = vi.spyOn(personalCommands, "hubPersonalCommand").mockResolvedValue({
+      result: { conversation: "cnv-lead", principal: "prn-lead" },
+    });
+    try {
+      const root = await launch();
+      pick(root, ".work-foot__add").click();
+      await settle();
+      pick(root, ".new-agent__lead").click();
+      await settle();
+      expect(command.mock.calls).toEqual([[HUB_ID, { do: "open", agentId: "agent-lead" }]]);
+      expect(root.querySelector(".session__title")?.textContent).toBe("website-lead");
+      expect(root.querySelector<HTMLTextAreaElement>(".talk .chat__input")?.value).toBe(note);
+    } finally {
+      for (const mock of [offer, watch, query, command]) mock.mockRestore();
+    }
   });
 
   it.each([false, true])("starts New once and opens its named conversation unless a group tap intervenes (%s)", async (tap) => {

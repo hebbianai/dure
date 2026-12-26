@@ -20,7 +20,7 @@ import { type LastConversation, sameConversation } from "./lastConversation";
 import type { NewResult } from "./newAgent";
 import { type PersonalTalk, personalCommands, readPersonal } from "./personalCommands";
 import { createPersonalInbox } from "./personalInbox";
-import { personalPlaces, placeId } from "./personalPlaces";
+import { agentPlace, personalPlaces } from "./personalPlaces";
 import { createSecretEnds } from "./secretEnds";
 import { attachPullToRefresh } from "./pullToRefresh";
 import { watchCommands } from "./watchCommands";
@@ -34,11 +34,9 @@ export function agentWay(
 	open: (source: UnifiedSource) => void,
 	place?: string,
 ): { readonly project?: string; readonly open?: () => void; readonly works?: true } {
-	const view = rows.find((row) => {
-		const { source } = row.row;
-		return markedAgentId(row) === agentId &&
-			(place === undefined || (source.kind === "hub" && placeId(source.hubId, source.session.box_id) === place));
-	});
+	const view = rows.find((view) =>
+		markedAgentId(view) === agentId && (place === undefined || agentPlace(view.row.source) === place),
+	);
 	if (!view) return {};
 	const { source } = view.row;
 	return {
@@ -167,7 +165,7 @@ export function createHomeListing(
 		current,
 		talk,
 		/** Ask the same place that listed the agent, even when another lists the same ID. */
-		async openWith(id: string, agentId: string, target?: { name: string; label: string }): Promise<PersonalTalk | string> {
+		async openWith(id: string, agentId: string, target: { name: string; label: string }): Promise<PersonalTalk | string> {
 			const unavailable = t("agentChat.refused.unavailable");
 			try {
 				const answer = await personalCommands.hubPersonalCommand(id, { do: "open", agentId });
@@ -176,13 +174,13 @@ export function createHomeListing(
 					return opened.refused.reason === "computer.agent_unknown" ? t("agentChat.refused.agentNotFound") : unavailable;
 				const { conversation, principal } = opened;
 				if (typeof conversation !== "string" || !conversation) return unavailable;
-				if (!target || typeof principal !== "string" || !principal) return (await talk(id, conversation)) ?? unavailable;
-				// Until the first message, recent has no row. Use open's parties
-				// for the screen alone, leaving the inbox as the computer gave it.
+				if (typeof principal !== "string" || !principal) return (await talk(id, conversation)) ?? unavailable;
+				// A new conversation, or one outside the recent page, has no
+				// known read position. Open supplies its parties for the screen.
 				return listed(id, conversation) ?? {
 					key: recentKey(id, conversation),
 					source: { id, label: target.label },
-					row: { conversation, kind: "dm", lastReadSeq: 0, with: [{ kind: "agent", agentId, principal, name: target.name }] },
+					row: { conversation, kind: "dm", with: [{ kind: "agent", agentId, principal, name: target.name }] },
 				};
 			} catch {
 				return unavailable;

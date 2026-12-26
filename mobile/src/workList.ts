@@ -42,7 +42,7 @@ import type { CensusModel } from "./censusView";
 import { type FolderCard, folderCards } from "./homeFolderQuestion";
 import { type KeyAskCard, keyAskCards } from "./homeKeyAsk";
 import { homeNodeOf, managerNodeOf } from "./homeRelations";
-import { placeId } from "./personalPlaces";
+import { agentPlace } from "./personalPlaces";
 import {
 	type HomeRow,
 	homeRowDisplayState,
@@ -138,26 +138,29 @@ function workList(
 	// the place of this row's transcript or its own way to write.
 	const ids = new Set<string>();
 	const listed = rows.map((view) => {
-		const { source } = view.row;
-		const profile = source.kind === "hub" ? placeId(source.hubId, source.session.box_id) : "";
+		const profile = agentPlace(view.row.source);
 		const marked = markedAgentId(view);
 		const id = marked !== undefined && !ids.has(agentKey(profile, marked)) ? marked : rowKey(view);
 		ids.add(agentKey(profile, id));
 		return { view, id, profile };
 	});
-	// Who manages whom, as home's forest reads it: by the Agent a computer
-	// names, else by the row.
-	const idOfNode = new Map<string, string>();
+	// Prefer a lead in the worker's place. A lead can also manage workers on
+	// another backend, including a server the phone reaches by SSH.
+	const localLead = new Map<string, string>();
+	const anyLead = new Map<string, string>();
 	for (const { view, id, profile } of listed) {
-		const node = agentKey(profile, homeNodeOf(view));
-		if (!idOfNode.has(node)) idOfNode.set(node, id);
+		const node = homeNodeOf(view);
+		const local = agentKey(profile, node);
+		const key = agentKey(profile, id);
+		if (!localLead.has(local)) localLead.set(local, key);
+		if (!anyLead.has(node)) anyLead.set(node, key);
 	}
 	const projectOfAgent = new Map<string, string>();
 	const talked = recentList(said);
 	const messageWaits = messageWaitsOn(talked.map((talk) => talk.row));
 	const agents = listed.map(({ view, id, profile }): WorkAgent => {
 		const manager = managerNodeOf(view);
-		const lead = manager === undefined ? undefined : idOfNode.get(agentKey(profile, manager));
+		const lead = manager === undefined ? undefined : localLead.get(agentKey(profile, manager)) ?? anyLead.get(manager);
 		const card = cardOf.get(view.row.key);
 		if (view.projectName) projectOfAgent.set(id, view.projectName);
 		return {
@@ -166,7 +169,7 @@ function workList(
 			// A stable tie keeps older computers' pins in activity order.
 			...(view.pinned === true ? { pinned: view.pinOrder ?? Number.MAX_SAFE_INTEGER } : {}),
 			managed: (view.agent?.path?.length ?? 0) > 0,
-			...(lead === undefined || lead === id ? {} : { lead: agentKey(profile, lead) }),
+			...(lead === undefined || lead === agentKey(profile, id) ? {} : { lead }),
 			leads: view.agent?.managed !== undefined,
 			needsPerson: card !== undefined && needsPersonOnWork(card.view.need, messageWaits.has(id)),
 			session: sessionOf(view),

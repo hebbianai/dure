@@ -6,7 +6,7 @@
  */
 
 import type { HubSessions } from "./allSessions";
-import type { HeldAccounts } from "./hostAccounts";
+import type { HeldAccounts, Holder, RunsOn } from "./hostAccounts";
 import { OWN_BOX } from "./hostListing";
 
 export interface Place {
@@ -20,6 +20,26 @@ export interface Place {
  *  ID for its own box, which is what this phone kept of it before servers. */
 export function placeId(hubId: string, boxId: string): string {
 	return boxId === OWN_BOX ? hubId : JSON.stringify([hubId, boxId]);
+}
+
+/** A session's route can differ from the place keeping its messages. Listed
+ * rows already carry their account. A transcript has only the original route,
+ * so look up its holder in the current pairing list. */
+export function agentPlace(
+	source: { kind: "ssh"; holder?: Holder } | {
+		kind: "hub";
+		hubId: string;
+		session: RunsOn & { box_id: string };
+		account?: Holder;
+		holder?: Holder;
+	},
+	held?: HeldAccounts,
+): string {
+	if (source.kind === "ssh") return source.holder?.hubId ?? "";
+	const { hubId, session } = source;
+	const box = session.runs_on ?? session.box_id;
+	const holder = source.account ?? source.holder ?? held?.hubs.get(hubId) ?? held?.boxes.get(hubId)?.get(box);
+	return holder?.hubId ?? placeId(hubId, box);
 }
 
 /** The computer a place is asked through, and the box that keeps it. */

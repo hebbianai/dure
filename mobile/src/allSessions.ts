@@ -33,6 +33,7 @@ import { queueKey } from "./chatQueue";
 import { type HeldAccounts, type HostAccount, type Holder, heldRowKey, type ListedBoxes } from "./hostAccounts";
 import { type Arrangements, arrangementsOf } from "./hostArrangement";
 import { hostListing, type HostListing } from "./hostListing";
+import { agentPlace, placeOf } from "./personalPlaces";
 import type { HubLayout, HubPlacement, HubProbeSession } from "./ipc";
 import type { HubFolderQuestion } from "./folderQuestionWire";
 import type { HubKeyAsk } from "./keyAskWire";
@@ -299,6 +300,7 @@ export interface ListingInput {
  * computer's row gives way to the one the Host answers with (`hostListing.ts`).
  */
 function preferredSources(input: ListingInput, hosts: HostListing): UnifiedSource[] {
+  const personal = new Set(input.hubs.filter((hub) => hub.reachable && hub.personal).map((hub) => hub.hubId));
   const sources: UnifiedSource[] = [
     ...input.census.flatMap((row): UnifiedSource[] => {
       const holder = input.held?.servers.get(row.serverId);
@@ -320,16 +322,17 @@ function preferredSources(input: ListingInput, hosts: HostListing): UnifiedSourc
         if (hosts.hidden(hub, session)) return [];
         const holder = hosts.holder(hub, session);
         const account = hosts.account(hub, session);
-        return [{
+        const source: UnifiedSource = {
           kind: "hub",
           hubId: hub.hubId,
           hubLabel: hub.hubLabel,
           reachable: hub.reachable,
-          ...(hub.personal ? { personal: true } : {}),
           session,
           ...(holder ? { holder } : {}),
           ...(account ? { account } : {}),
-        }];
+        };
+        if (personal.has(placeOf(agentPlace(source)).hubId)) source.personal = true;
+        return [source];
       }),
     ),
   ];

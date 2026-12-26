@@ -823,6 +823,7 @@ export function startApp(root: HTMLElement): () => void {
   let chatKey: string | undefined;
   /** The chat-only screen's chat: a chat-owned agent's, or an ended one's. */
   const chatOnly = createChatOnlyScreens({ copyText, openLink: (url) => void openLink(url), holdBack: nativeBack.hold,
+    paired: (id) => home.reach().some((place) => place.id === id),
     write: async (id, agentId, target) => {
       const from = state.screen, here = trackScreen(), generation = sessionOpenGeneration;
       const talk = await home.openWith(id, agentId, target);
@@ -903,7 +904,7 @@ export function startApp(root: HTMLElement): () => void {
     // Every write of what home lists or of the screen passes here, with or without a redraw,
     // so this is where the phone notes which result the person sees.
     const listed = HOME_LISTING_KEYS.some((key) => key in next);
-    if (listed) home.landed();
+    if (listed) { home.landed(); chatOnly.listed(); }
     if (listed || "screen" in next || "opening" in next) seenResults.look(state.screen, state.opening);
     if (!("screen" in next)) return;
     // Search closes with the list, and the conversation now open is the one the app opens on next time.
@@ -930,9 +931,9 @@ export function startApp(root: HTMLElement): () => void {
       // A Work tap can leave New while the conversation is still committing.
       if (from.kind === "new" && state.screen === from) openTalk(talk);
     },
-    moveToLead: async (hubId, agentId, note) => {
+    moveToLead: async (hubId, agentId, note, target) => {
       const from = state.screen;
-      const talk = await home.openWith(hubId, agentId);
+      const talk = await home.openWith(hubId, agentId, target);
       if (typeof talk === "string") throw new Error(talk);
       if (note && !chatOnly.putBack(hubId, talk.row.conversation, { text: note })) throw new Error("The lead draft could not be saved");
       if (from.kind === "new" && state.screen === from) openTalk(talk);
@@ -1089,7 +1090,7 @@ export function startApp(root: HTMLElement): () => void {
     root,
     current: () => state,
     epoch: () => connectionEpoch,
-    home: homeVisible,
+    home: () => homeVisible() || (state.screen.kind === "agent-chat" && chatOnly.needsListing()),
     detached: () => dispose(),
     publish: publishHome,
     reconcile: async (publish) => { await Promise.all([refreshHubs(publish), refresh(publish)]); },

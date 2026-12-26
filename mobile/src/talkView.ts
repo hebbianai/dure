@@ -195,7 +195,7 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 	 * the person sends it without. */
 	let lost = left?.filesLost ?? [];
 	/** How far the computer knows the person read. */
-	let readThrough = row.lastReadSeq;
+	let readThrough = row.lastReadSeq ?? 0;
 	let marking = false;
 	let visible = false;
 	let disposed = false;
@@ -401,7 +401,8 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 		const person = messages.find((message) => !others.has(message.author))?.author ?? "";
 		const rows = timelineRows(messages, [], {
 			kind: "conversation",
-			lastReadSeq: row.lastReadSeq,
+			// Only a known position can put a New line among these messages.
+			lastReadSeq: row.lastReadSeq ?? Number.POSITIVE_INFINITY,
 			viewer: person,
 		});
 		frame.keepPlace(() => {

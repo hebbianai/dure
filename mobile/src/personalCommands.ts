@@ -13,7 +13,7 @@ import { readHostDocument } from "@/lib/team/client/hostDocument";
 import { invoke } from "./invokeCommand";
 import { placeOf } from "./personalPlaces";
 
-/** Work can open a direct conversation before it has a first message to list. */
+/** Work can open a direct conversation even when it is absent from recent. */
 export interface PersonalTalk {
 	readonly key: string;
 	readonly source: Pick<RecentListRow["source"], "id" | "label">;
@@ -21,7 +21,7 @@ export interface PersonalTalk {
 		conversation: string;
 		kind: "dm";
 		with: [TeamParty];
-		lastReadSeq: 0;
+		lastReadSeq?: never;
 	};
 }
 

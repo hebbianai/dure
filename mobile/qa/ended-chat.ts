@@ -71,7 +71,7 @@ const chat = createEndedChatView({
   activityAt: Date.now() - 22 * HOUR,
   ...(shown === "resting" || shown === "long" ? {
     restingSinceMs: Date.now() - 50 * HOUR,
-    write: { name: title, open: async () => undefined },
+    write: () => ({ name: title, open: async () => undefined }),
   } : {}),
 });
 document.querySelector("#root")?.replaceChildren(
