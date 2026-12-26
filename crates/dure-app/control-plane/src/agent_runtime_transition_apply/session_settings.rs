@@ -87,10 +87,11 @@ fn carry_session_settings(
     }
 }
 
-/// The model `conversation` runs on `source`'s account: its latest recorded
-/// turn's, which an inheriting successor launches with too, or else the
-/// selection's (#2662). `None` where neither names one, and after a `/model`
-/// since that turn, until the next turn records the change: the successor
+/// The model `conversation` runs on `source`'s account (#2662): the one
+/// Claude's limit message since its latest turn names, as that turn ran out
+/// of its window, else that turn's, which an inheriting successor launches
+/// with too, or else the selection's. `None` where none names one, and after
+/// a `/model` since, until the next turn records the change: the successor
 /// still launches with the earlier turn's model then, but a limit can't be
 /// judged by a model the person has just moved off.
 pub(super) async fn running_model(
@@ -132,6 +133,7 @@ pub(super) async fn running_model(
         {
             Some(model)
         }
+        Some(SessionModel::LimitHit(model)) => Some(model),
         Some(SessionModel::ChangedSince) => None,
         _ => selected,
     }

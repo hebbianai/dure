@@ -318,6 +318,99 @@ fn a_model_command_since_the_latest_turn_leaves_the_model_unknown() {
     );
 }
 
+/// Where the window a turn ran out of is its model's own, Claude's limit
+/// message names that model, as Claude shows it: "You've hit your Fable
+/// limit". The model then is the one it names, even after a `/model` the
+/// turn ran with. A limit over every model names none (#2662).
+#[test]
+fn claudes_limit_message_names_the_model_whose_window_the_turn_used_up() {
+    let root = tempfile::tempdir().unwrap();
+    let id = "019f0000-0000-7000-8000-000000000290";
+    let project = root.path().join("projects/project");
+    fs::create_dir_all(&project).unwrap();
+    let empty = root.path().join("sessions");
+    let write = |lines: &[serde_json::Value]| {
+        let content = lines
+            .iter()
+            .map(|line| format!("{line}\n"))
+            .collect::<String>();
+        fs::write(project.join(format!("{id}.jsonl")), content).unwrap();
+    };
+    let model = |lines: &[serde_json::Value]| {
+        write(lines);
+        read_session_model_roots(&roots(&root.path().join("projects"), &empty), "claude", id)
+    };
+    let turn = |model: &str| {
+        serde_json::json!({"type":"assistant","requestedModel":model,
+            "message":{"model":model,"content":"ok"}})
+    };
+    let error = |error: &str, text: &str| {
+        serde_json::json!({"type":"assistant","isApiErrorMessage":true,"error":error,
+            "isSidechain":false,"message":{"model":"<synthetic>","role":"assistant",
+                "content":[{"type":"text","text":text}]}})
+    };
+    let limit = |name: &str| {
+        error(
+            "rate_limit",
+            &format!("You've hit your {name} limit · resets Dec 28 at 4pm (Asia/Seoul)"),
+        )
+    };
+    let model_command = serde_json::json!({"type":"user","message":{"content":
+        "<command-name>/model</command-name>\n<command-message>model</command-message>\n<command-args></command-args>"}});
+    let prompt = serde_json::json!({"type":"user","message":{"content":"go on"}});
+    assert_eq!(
+        model(&[turn("claude-fable-5-2"), limit("Fable")]),
+        Ok(SessionModel::LimitHit("Fable".into()))
+    );
+    // The person moved to Opus, and the first turn on it ran out of Opus.
+    assert_eq!(
+        model(&[
+            turn("claude-sonnet-5-5"),
+            model_command.clone(),
+            prompt.clone(),
+            limit("Opus")
+        ]),
+        Ok(SessionModel::LimitHit("Opus".into()))
+    );
+    // A limit over every model, or another error, says nothing of the model.
+    for other in [
+        limit("weekly"),
+        limit("session"),
+        limit("5-hour"),
+        limit("fast"),
+        error("rate_limit", "You've hit your usage limit"),
+        error(
+            "server_error",
+            "API Error: Can't reach the API server — check your internet or DNS (ENOTFOUND)",
+        ),
+        serde_json::json!({"type":"assistant","isSidechain":true,"isApiErrorMessage":true,
+            "error":"rate_limit","message":{"model":"<synthetic>",
+                "content":[{"type":"text","text":"You've hit your Haiku limit"}]}}),
+    ] {
+        assert_eq!(
+            model(&[turn("claude-fable-5-2"), other.clone()]),
+            Ok(SessionModel::Recorded("claude-fable-5-2".into())),
+            "{other}"
+        );
+    }
+    // What came after it counts instead: a `/model`, or a turn.
+    assert_eq!(
+        model(&[turn("claude-fable-5-2"), limit("Fable"), model_command]),
+        Ok(SessionModel::ChangedSince)
+    );
+    assert_eq!(
+        model(&[limit("Fable"), prompt, turn("claude-opus-5-6")]),
+        Ok(SessionModel::Recorded("claude-opus-5-6".into()))
+    );
+    // A successor launches with the turn's settings: the message has none.
+    write(&[turn("claude-fable-5-2"), limit("Fable")]);
+    assert_eq!(
+        read_session_settings_roots(&roots(&root.path().join("projects"), &empty), "claude", id)
+            .map(|settings| settings.model),
+        Ok(Some("claude-fable-5-2".into()))
+    );
+}
+
 #[test]
 fn codex_session_settings_follow_the_latest_default_mode_turn() {
     let root = tempfile::tempdir().unwrap();
