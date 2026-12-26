@@ -153,6 +153,13 @@ export function AgentRuntimeProfileSwitch({
 					<SelectOption value="chat">{t("agents.runtime.chatTarget")}</SelectOption>
 					<SelectOption value="terminal">{t("common.terminal")}</SelectOption>
 				</SelectField>
+				{wordsBelow && switching && (
+					<ToolbarNotice>
+						<span role="status" className="text-[10px] text-muted-foreground">
+							{label}
+						</span>
+					</ToolbarNotice>
+				)}
 				{discardSource === null && (
 					// A session kept on its own login says so whole in the line,
 					// and why in its tooltip and description (#2662).

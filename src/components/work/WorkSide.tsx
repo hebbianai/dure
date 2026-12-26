@@ -273,7 +273,6 @@ export function WorkSide({
 					)}
 					<WorkSideMore
 						id={`${baseId}-more`}
-						controls={inMore && panelId}
 						agent={agent}
 						current={inMore}
 						currentName={inMore && t(TAB_LABEL_KEY[inMore])}

@@ -176,16 +176,17 @@ export function AgentViewControl({
 			? chatName
 			: viewName;
 
-	const statusWords = status && (
+	const wordsBelow = useContext(ToolbarNoticeLine) !== undefined;
+	const words = wordsBelow && switching ? t("agents.runtime.switchingToChat") : status;
+	const statusWords = words && (
 		<span
 			role="status"
 			aria-live="polite"
 			className={cn("text-[10px]", pendingFailed ? "text-destructive" : "text-status-warn")}
 		>
-			{status}
+			{words}
 		</span>
 	);
-	const wordsBelow = useContext(ToolbarNoticeLine) !== undefined;
 	const goesTo =
 		direct && conversationAvailable && !pending && !switching
 			? view === "conversation"

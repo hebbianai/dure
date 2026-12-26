@@ -625,6 +625,8 @@ describe("WorkSide right panel", () => {
 		const switcher = within(header).getByRole("combobox", {
 			name: t("agents.runtime.viewLabel"),
 		});
+		chooseFromSideMore(header, t("terminal.largeView.open"));
+		expect(mocks.openAgentSessionWindow.mock.lastCall?.[0]).toBe(chatAgent.id);
 
 		openSelect(switcher);
 		fireEvent.click(
@@ -731,19 +733,57 @@ describe("WorkSide right panel", () => {
 		expect(mocks.openAgentSessionWindow).toHaveBeenCalledTimes(1);
 	});
 
-	it("says a scheduled switch and a failed one on a line under the row, never in it", async () => {
+	it.each([
+		["a scheduled switch", {}, "agents.runtime.switchesWhenIdle"],
+		["one that failed", { lastError: "x" }, "agents.runtime.scheduledSwitchFailedStatus"],
+	])("says %s on a line under the row, never in it", async (_, pending, key) => {
 		const managed: Agent = {
 			...agentA,
 			runtimeBinding: managedBindingFixture({ sessionId: agentA.sessionId }),
-			pendingChatHandover: { lastError: "x" } as unknown as Agent["pendingChatHandover"],
+			pendingChatHandover: pending as unknown as Agent["pendingChatHandover"],
 		};
 		useStore.setState({ agents: [managed, agentB] });
 		useWorkSideStore.getState().openTab(directRow(managed).key, "work");
 		renderConversation(directRow(managed));
 		const aside = screen.getByRole("complementary", { name: t("work.side.label") });
-		const words = await within(aside).findByText(t("agents.runtime.scheduledSwitchFailedStatus"));
+		const words = await within(aside).findByText(t(key));
 		expect(aside.querySelector("header")?.contains(words)).toBe(false);
 	});
+
+	it("says a Chat agent's move to its terminal, and why it failed, under the row too", async () => {
+		const chatAgent: Agent = {
+			...agentA,
+			runtimeBinding: undefined,
+			interactionProfile: {
+				schemaVersion: 1,
+				kind: "structured_protocol",
+				backendProfileId: "local",
+				interactionSessionId: "interaction-a",
+			},
+		};
+		useStore.setState({ agents: [chatAgent, agentB] });
+		useWorkSideStore.getState().openTab(directRow(chatAgent).key, "work");
+		let fail: (cause: Error) => void = () => {};
+		mocks.transitionAgentRuntime.mockReturnValueOnce(
+			new Promise((_, reject) => {
+				fail = reject;
+			}),
+		);
+		renderConversation(directRow(chatAgent));
+		const aside = screen.getByRole("complementary", { name: t("work.side.label") });
+		const header = aside.querySelector("header") as HTMLElement;
+		openSelect(within(header).getByRole("combobox", { name: t("agents.runtime.viewLabel") }));
+		fireEvent.click(await screen.findByRole("option", { name: t("common.terminal") }));
+		const moving = (await within(aside).findAllByText(t("agents.runtime.switchingToTerminal"))).find(
+			(words) => !header.contains(words),
+		);
+		expect(moving?.getAttribute("role")).toBe("status");
+		await act(async () => fail(new Error("no")));
+		const failed = await within(aside).findByRole("alert");
+		expect(failed.textContent).toBe(t("agents.runtime.switchToTerminalFailed"));
+		expect(header.contains(failed)).toBe(false);
+	});
+
 
 	it("pins an answerable approval card at the top of the side panel and routes unanswerable approval / sign-in marks straight to the focused in-place terminal", () => {
 		const managedA: Agent = {

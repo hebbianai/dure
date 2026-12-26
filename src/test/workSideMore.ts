@@ -8,7 +8,9 @@ export const sideMore = (aside: HTMLElement) =>
 
 /** Opens one of the views behind it, or presses one of its actions. */
 export function chooseFromSideMore(aside: HTMLElement, name: string) {
-	fireEvent.keyDown(sideMore(aside), { key: "Enter" });
-	const menu = within(screen.getByRole("menu"));
+	const button = sideMore(aside);
+	const label = button.getAttribute("aria-label") ?? "";
+	fireEvent.keyDown(button, { key: "Enter" });
+	const menu = within(screen.getByRole("menu", { name: label }));
 	fireEvent.click(menu.queryByRole("menuitemradio", { name }) ?? menu.getByRole("menuitem", { name }));
 }

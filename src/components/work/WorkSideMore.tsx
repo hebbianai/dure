@@ -21,7 +21,6 @@ import type { Agent } from "@/types";
  * the row (#4129). While one of its views is open, the button says which. */
 export function WorkSideMore({
 	id,
-	controls,
 	agent,
 	current,
 	currentName,
@@ -29,9 +28,8 @@ export function WorkSideMore({
 	onSelect,
 	onOpenShell,
 }: {
+	/** Names the panel while one of its views shows. */
 	id: string;
-	/** The panel it opened, while one of its views shows. */
-	controls?: string;
 	agent: Agent;
 	current?: WorkSideHeaderTab;
 	currentName?: string;
@@ -45,9 +43,8 @@ export function WorkSideMore({
 	const more = t("work.side.more");
 	return (
 		<DropdownMenu>
-			<DropdownMenuTrigger asChild>
+			<DropdownMenuTrigger id={id} asChild>
 				<ToolbarControl
-					id={id}
 					data-slot="work-side-more"
 					label={currentName ? `${more}: ${currentName}` : more}
 					icon={currentName ? null : <MoreHorizontal className="size-3.5" />}
@@ -59,7 +56,6 @@ export function WorkSideMore({
 							</>
 						)
 					}
-					aria-controls={controls}
 					className={
 						currentName &&
 						"bg-glass-tint-selected text-xs font-medium whitespace-nowrap text-foreground @max-xs/chat:px-1"
