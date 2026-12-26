@@ -50,7 +50,7 @@ pub(crate) const CREATE_PLANNED_AGENT_NAME_INDEX: &str = "CREATE INDEX IF NOT EX
 /// The Runs whose operation ID (`?2`), Agent ID (a JSON array, `?3`) or name
 /// (`?2` or `?4`) a selector equals, each found through its index.
 pub(crate) const SELECTED_RECEIPTS: &str = r#"SELECT operation_id FROM agent_spawn_receipts
-    WHERE operation_id > ?1 AND operation_id IN (
+    WHERE (?1 IS NULL OR operation_id > ?1) AND operation_id IN (
         SELECT ?2
         UNION SELECT operation_id FROM agent_spawn_receipts
             INDEXED BY agent_spawn_receipts_planned_agent_id
