@@ -157,19 +157,6 @@ impl BackendChats {
     }
 }
 
-/// Whether the Agent should be listed in the phone catalog's active chat list.
-/// Stopped and dormant (hibernated) agents are omitted so sleeping scheduled
-/// runs do not flood the mobile Work list; direct lookups still reach dormant
-/// agents so opening or messaging them wakes their runtime.
-async fn listed_on_chat(backend: &ServiceState, agent_id: &AgentIdV1) -> Result<bool, String> {
-    Ok(match chat_runtime(&backend.store, agent_id).await? {
-        Some(
-            ChatRuntime::Running(_) | ChatRuntime::Changing(_) | ChatRuntime::RepairRequired(_),
-        ) => true,
-        Some(ChatRuntime::Stopped(_) | ChatRuntime::Dormant(_)) | None => false,
-    })
-}
-
 /// Whether a direct chat request may reach this Agent, including one that is
 /// dormant and wakes on the next message.
 async fn reachable_on_chat(backend: &ServiceState, agent_id: &AgentIdV1) -> Result<bool, String> {
@@ -178,25 +165,51 @@ async fn reachable_on_chat(backend: &ServiceState, agent_id: &AgentIdV1) -> Resu
             ChatRuntime::Running(_)
             | ChatRuntime::Changing(_)
             | ChatRuntime::RepairRequired(_)
-            | ChatRuntime::Dormant(_),
+            | ChatRuntime::Dormant { .. },
         ) => true,
         Some(ChatRuntime::Stopped(_)) | None => false,
     })
 }
 
+/// The chat agents the phone lists. One that was stopped is not among them,
+/// nor one a schedule started that sleeps, so sleeping scheduled runs do not
+/// flood the mobile Work list (#3595). Any other that rests is, and says since
+/// when (#3928): a message wakes it.
 async fn all(backend: &ServiceState) -> ListedChats {
     let Ok(possible) = backend.store.possible_chat_agents().await else {
         return unread();
     };
     let mut listed = ListedChats::default();
+    let mut resting = Vec::new();
     for agent in possible {
-        match listed_on_chat(backend, &agent.agent_id).await {
-            Ok(true) => listed.agents.push(chat_agent(agent)),
-            Ok(false) => {}
+        match chat_runtime(&backend.store, &agent.agent_id).await {
+            Ok(Some(
+                ChatRuntime::Running(_) | ChatRuntime::Changing(_) | ChatRuntime::RepairRequired(_),
+            )) => listed.agents.push(chat_agent(agent)),
+            Ok(Some(ChatRuntime::Dormant {
+                resting_since_ms: Some(since_ms),
+                ..
+            })) => resting.push((agent, since_ms)),
+            Ok(Some(ChatRuntime::Stopped(_) | ChatRuntime::Dormant { .. }) | None) => {}
             // The others are still listed, and the phone is told that this
             // list may be short.
             Err(_) => listed.unread = Some(UNREADABLE.to_string()),
         }
+    }
+    if resting.is_empty() {
+        return listed;
+    }
+    match backend.store.scheduled_agents().await {
+        Ok(scheduled) => listed.agents.extend(
+            resting
+                .into_iter()
+                .filter(|(agent, _)| !scheduled.contains(&agent.agent_id))
+                .map(|(agent, since_ms)| ChatAgent {
+                    resting_since_ms: u64::try_from(since_ms).ok(),
+                    ..chat_agent(agent)
+                }),
+        ),
+        Err(_) => listed.unread = Some(UNREADABLE.to_string()),
     }
     listed
 }
@@ -223,6 +236,7 @@ fn chat_agent(agent: AgentRecordV1) -> ChatAgent {
         backend_profile_id: LOCAL_PROFILE.to_string(),
         provider_id: agent.provider_id.as_str().to_string(),
         name: Some(agent.display_name),
+        resting_since_ms: None,
     }
 }
 

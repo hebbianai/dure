@@ -197,6 +197,15 @@ export async function startSharedClaudeSdkHostServer(configuration) {
 							await connection.interruptTurn(payload.identity, payload.request),
 						);
 						break;
+					case "take_turn_settings":
+						// Answered once the session has, without holding up the requests
+						// behind it.
+						connection
+							.takeTurnSettings(payload.identity, payload.settings)
+							.then((taken) => respond(requestSequence, taken))
+							.catch((error) => reject(requestSequence, error))
+							.catch(() => socket.destroy());
+						break;
 					case "answer_interaction":
 						respond(
 							requestSequence,

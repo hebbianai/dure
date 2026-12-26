@@ -55,6 +55,7 @@ export const team: Record<string, string> = {
 	"team.notDelivered.refused": "{agent}에게 전달되지 않았습니다: 소유자 설정상 이 메시지를 받을 수 없습니다.",
 	"team.notDelivered.expired": "{agent}에게 전달되지 않았습니다: 24시간 동안 실행되지 않았습니다.",
 	"team.notDelivered.unconfirmed": "이 메시지가 {agent}에게 전해졌는지 확인할 수 없습니다. 필요하면 다시 보내세요.",
+	"team.notDelivered.waiting": "{agent}에게 아직 전달되지 않았습니다.",
 	"team.notDelivered.other": "{agent}에게 전달되지 않았습니다.",
 	"team.notDelivered.until": "{time}까지",
 	"team.milestone.started": "시작함",

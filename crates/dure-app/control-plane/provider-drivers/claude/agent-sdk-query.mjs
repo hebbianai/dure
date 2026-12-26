@@ -31,6 +31,10 @@ const MAX_BACKGROUND_TASKS = 1_024;
 // How long a background task's report that reaches Claude at rest counts as
 // work before Claude begins its turn on it, which takes milliseconds.
 const DEFAULT_REPORTED_TASK_GRACE_MS = 2_000;
+// How long a running session has to take a pick of its model or effort,
+// which takes milliseconds. One that never answers must not hold the change
+// of its Agent.
+const DEFAULT_TURN_SETTINGS_TIMEOUT_MS = 10_000;
 const MAX_CANONICAL_STREAM_TEXT_BYTES = 256 * 1024;
 const MAX_STREAM_DELTA_BYTES = 2 * 1024 * 1024;
 const MAX_TRACE_CONTEXT_BYTES = 4 * 1024;
@@ -739,6 +743,7 @@ export function createClaudeAgentSdkQueryFactory({
 	runtimeArtifact,
 	sdkVersion,
 	startup,
+	turnSettingsTimeoutMs,
 	usageLimitErrorPrefixes = [],
 } = {}) {
 	const usageLimitPrefixes = usageLimitResultPrefixes(usageLimitErrorPrefixes);
@@ -766,6 +771,11 @@ export function createClaudeAgentSdkQueryFactory({
 		reportedTaskGraceMs,
 		DEFAULT_REPORTED_TASK_GRACE_MS,
 		"reported_task_grace_invalid",
+	);
+	turnSettingsTimeoutMs = timeout(
+		turnSettingsTimeoutMs,
+		DEFAULT_TURN_SETTINGS_TIMEOUT_MS,
+		"turn_settings_timeout_invalid",
 	);
 	if (typeof startup !== "function") throw adapterError("startup_export_required");
 	if (typeof createRelaySpawner !== "function") throw adapterError("relay_spawner_required");
@@ -850,6 +860,7 @@ export function createClaudeAgentSdkQueryFactory({
 		// of it before Claude's stream goes on, so the turn begins after the
 		// one before it ended and holds all Claude says in it.
 		const openOwnTurn = () => {
+			sendOwedTurnSettings();
 			settleReportedTask();
 			const turn = createTurn({
 				clientMessageId: `provider-turn-${randomUUID()}`,
@@ -1039,6 +1050,31 @@ export function createClaudeAgentSdkQueryFactory({
 		// listed them. The level is per process: this query's process starts
 		// with none, and every membership change replaces the whole set.
 		let backgroundTaskCount = 0;
+		// The model and effort this Query's selection names: what it started
+		// with, or the pick made since.
+		let turnEffort = binding.effort ?? null;
+		let turnModel = binding.model ?? null;
+		// The settings a pick has sent the session, and whether the session has
+		// yet to answer for the last of them: it is then sent them all again,
+		// by the next pick and when its next turn starts.
+		const toldTurnSettings = {};
+		let turnSettingsOwed = false;
+		let turnSettingsRequests = 0;
+		const sendTurnSettings = async (settings) => {
+			const request = ++turnSettingsRequests;
+			turnSettingsOwed = true;
+			await withTimeout(
+				sdkQuery.applyFlagSettings(settings),
+				turnSettingsTimeoutMs,
+				"turn_settings_timeout",
+			);
+			if (request === turnSettingsRequests) turnSettingsOwed = false;
+		};
+		// A session that has yet to answer for a pick is sent all it was told,
+		// ahead of what its next turn says to Claude.
+		const sendOwedTurnSettings = () => {
+			if (turnSettingsOwed) void sendTurnSettings({ ...toldTurnSettings }).catch(() => {});
+		};
 		// A background task reported back to Claude, and Claude has not begun
 		// a turn on the report yet: until it does, the task still counts as
 		// running, so the agent never reads waiting in between (#2836). Claude
@@ -1187,8 +1223,9 @@ export function createClaudeAgentSdkQueryFactory({
 					.catch(() => {});
 				// ultracode rides the session settings channel, not the effort
 				// flag: xhigh was already applied at spawn, and the standing
-				// orchestration mode follows once the session is live.
-				if (binding.effort === "ultracode") {
+				// orchestration mode follows once the session is live. A pick
+				// since decides whether it still does.
+				if (turnEffort === "ultracode") {
 					void Promise.resolve()
 						.then(() =>
 							typeof sdkQuery?.applyFlagSettings === "function"
@@ -1668,6 +1705,7 @@ export function createClaudeAgentSdkQueryFactory({
 				boundedString(clientMessageId, "client_message_id_invalid");
 				if (typeof turnInput !== "string") throw adapterError("turn_input_invalid");
 				const sdkUserMessageId = sdkPromptUuid(binding.identity, clientMessageId);
+				sendOwedTurnSettings();
 				pushPrompt(sdkUserMessageId, turnInput);
 				const turn = joined ?? createTurn({ clientMessageId, own: false, sdkUserMessageId });
 				settleReportedTask();
@@ -1679,6 +1717,37 @@ export function createClaudeAgentSdkQueryFactory({
 				emitUserMessage(clientMessageId, sdkUserMessageId);
 				return turn.promise;
 			},
+			// A pick of the model or effort reaches the running session through
+			// its settings (#3902): the model from Claude's next call to it, the
+			// effort from its next turn at the latest. A key no pick has named
+			// is never sent, since a cleared key is Claude's own default and
+			// not what this Query started with. The pick is what this Query is
+			// to run from here on, also when the session does not answer for it.
+			async takeTurnSettings({ effort, model }) {
+				if (closing || terminalDelivered) throw adapterError("query_closed");
+				if (typeof sdkQuery?.applyFlagSettings !== "function") {
+					throw adapterError("turn_settings_unsupported");
+				}
+				const settings = {};
+				if (model !== null && model !== turnModel) settings.model = model;
+				if (effort !== null && effort !== turnEffort) {
+					// ultracode is xhigh with the standing orchestration mode on.
+					settings.effortLevel = effort === "ultracode" ? "xhigh" : effort;
+					if (effort === "ultracode" || turnEffort === "ultracode") {
+						settings.ultracode = effort === "ultracode";
+					}
+				}
+				turnModel = model ?? turnModel;
+				turnEffort = effort ?? turnEffort;
+				Object.assign(toldTurnSettings, settings);
+				if (turnSettingsOwed) {
+					await sendTurnSettings({ ...toldTurnSettings });
+				} else if (Object.keys(settings).length > 0) {
+					await sendTurnSettings(settings);
+				}
+			},
+			takesTurnSettings: () =>
+				!closing && !terminalDelivered && typeof sdkQuery?.applyFlagSettings === "function",
 		});
 	};
 }

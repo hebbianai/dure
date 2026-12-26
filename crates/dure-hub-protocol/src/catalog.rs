@@ -276,6 +276,13 @@ pub struct SessionPresentation {
     /// desktops; an older phone ignores it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit_resets_at_ms: Option<u64>,
+    /// Since when the Agent rests, in Unix milliseconds (#3928): its backend
+    /// stopped it while it was idle and kept its conversation, and a message
+    /// wakes it. Its state then says `exited`. Absent for one that ended or
+    /// runs, and from older desktops; an older phone ignores it and shows the
+    /// Agent as ended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resting_since_ms: Option<u64>,
     /// Why recovery keeps the waiting Agent on its own account instead of
     /// moving it, beside `continues_at_ms`: `pinned` (a person kept it
     /// there), `unlisted` (its account is not on the recovery list) or
@@ -1120,6 +1127,27 @@ mod tests {
                 .get("limitResetsAtMs")
                 .is_none()
         );
+    }
+
+    /// Since when an Agent rests travels beside `exited`, which every phone
+    /// knows, and an older desktop's row says none (#3928).
+    #[test]
+    fn since_when_an_agent_rests_is_optional_in_both_directions() {
+        let rests = SessionPresentation {
+            display_state: Some("exited".into()),
+            resting_since_ms: Some(1_700_000_000_000),
+            ..Default::default()
+        };
+        let wire = serde_json::to_value(&rests).unwrap();
+        assert_eq!(
+            wire,
+            serde_json::json!({ "displayState": "exited", "restingSinceMs": 1_700_000_000_000u64 })
+        );
+        let read: SessionPresentation = serde_json::from_value(wire).unwrap();
+        assert_eq!(read, rests);
+        let older: SessionPresentation =
+            serde_json::from_str(r#"{"displayState":"exited"}"#).unwrap();
+        assert_eq!(older.resting_since_ms, None);
     }
 
     /// Why recovery holds a waiting Agent, the account it waits for and its
