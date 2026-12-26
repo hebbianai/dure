@@ -433,10 +433,12 @@ describe("the terminal the agent runs in (#4106)", () => {
 	it("goes on beside the conversation once the agent writes its first message", async () => {
 		const [app] = useStore.getState().agents;
 		const row = directRow(app);
-		const { rerender } = render(<WorkDirectConversation row={{ ...row, direct: undefined }} />);
+		// The backend that keeps a conversation has a column of its own, so the
+		// first message mounts the row anew.
+		const { rerender } = render(<WorkDirectConversation key="" row={{ ...row, direct: undefined }} />);
 		expect(await screen.findByText("Fix the flaky test")).toBeTruthy();
 		fireEvent.click(screen.getByRole("button", openTerminal));
-		rerender(<WorkDirectConversation row={row} />);
+		rerender(<WorkDirectConversation key="local" row={row} />);
 		const aside = screen.getByRole("complementary", { name: t("work.side.label") });
 		expect(screen.getAllByTestId("terminal")).toHaveLength(1);
 		expect(document.activeElement).toBe(

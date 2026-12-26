@@ -27,6 +27,9 @@ interface WorkSideSelection {
 interface WorkSideState {
 	byRow: ReadonlyMap<string, WorkSideSelection>;
 	previewByRow: ReadonlyMap<string, WorkSidePreviewTarget>;
+	/** The row whose agent's terminal the person opened in its column's place.
+	 * It outlives that column, which the agent's first message replaces. */
+	terminalInColumn?: string;
 	openTab(key: string, tab: WorkSideTab): void;
 	openFilePreview(key: string, target: WorkSidePreviewTarget): void;
 	clearFilePreview(key: string): void;
