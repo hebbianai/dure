@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { useAgentLaunchHolds } from "@/lib/agents/agentLaunchHolds";
 import { prepareAgentProjectMove } from "@/lib/agents/agentProjectMove";
 import { DureAgentRuntimeChangeInProgress } from "@/lib/ipc/dureAgentRuntime";
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
@@ -171,6 +172,20 @@ describe("desktop project moves through the runtime owner", () => {
 		await move.apply(reviewed);
 		expect(f.apply).toHaveBeenCalledWith(reviewed, authority);
 		expect(f.project).toHaveBeenCalledWith("agent-1", committed());
+	});
+	it("holds the picks of launch settings while it runs, also when it fails (#4171)", async () => {
+		const held = () => Object.keys(useAgentLaunchHolds.getState());
+		const move = await prepareAgentProjectMove("agent-1");
+		const reviewed = await move.preview("new");
+		expect(held()).toEqual([]);
+		f.apply.mockImplementation(async () => {
+			expect(held()).toEqual([JSON.stringify(["owner", "agent-1"])]);
+			throw new Error("response lost");
+		});
+		f.inspect.mockResolvedValue({ ...committed(), selectionRevision: 9 });
+		await expect(move.apply(reviewed)).rejects.toThrow("response lost");
+		expect(f.apply).toHaveBeenCalledOnce();
+		expect(held()).toEqual([]);
 	});
 	it("converges a lost response without a second launch or preview", async () => {
 		f.apply.mockRejectedValue(new Error("response lost"));
