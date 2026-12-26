@@ -112,19 +112,20 @@ it.each([
 it("adds the folder New started in, also when the feed listed its agent first (#3622)", async () => {
 	const direct = feed(row);
 	const placeOnly = agentFixture({ id: "agent-a", projectId: "agent-a" });
-	const list = vi.fn<typeof listUnlistedAgent>(async (_id, scope) => {
+	const list = vi.fn<typeof listUnlistedAgent>(async (id, scope) => {
+		if (id !== "agent-a") return false;
 		const added = scope?.work?.startedHere?.("/repo") === true;
 		useStore.setState({ agents: [{ ...placeOnly, ...(added ? { projectId: project.id } : {}) }] });
 		return true;
 	});
 	stop = installWorkAgentListing(direct, list);
 	await vi.waitFor(() => expect(useStore.getState().agents[0]?.projectId).toBe("agent-a"));
-	// Another agent's start says nothing about this one.
-	useWorkNewStore.getState().setStarted({ ...started, agentId: "agent-b", conversation: "dm-b" });
-	expect(list.mock.calls.filter(([id]) => id === "agent-a")).toHaveLength(1);
+	// New's answer may come before the first read has settled.
 	useWorkNewStore.getState().setStarted(started);
 	await vi.waitFor(() => expect(useStore.getState().agents[0]?.projectId).toBe(project.id));
 	direct.change({ rows: [{ ...row, newest: { ...row.newest, seq: 2 } }] });
+	// Another agent's start says nothing about this one.
+	useWorkNewStore.getState().setStarted({ ...started, agentId: "agent-b", conversation: "dm-b" });
 	expect(list.mock.calls.filter(([id]) => id === "agent-a")).toHaveLength(2);
 });
 

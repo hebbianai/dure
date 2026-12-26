@@ -102,9 +102,10 @@ export function installWorkAgentListing(
 				attempt.underWay = true;
 				try {
 					const { keep } = useFailedStarts.getState();
+					const answered = startedByNew() !== undefined;
 					if (await list(agentId, { work: { profile, current, startedHere } })) {
 						attempt.underWay = false;
-						if (startedByNew()) placed.add(key);
+						if (answered) placed.add(key);
 						return keep(key, undefined);
 					}
 					if (placeAgain || !current()) return;
@@ -123,7 +124,7 @@ export function installWorkAgentListing(
 					else if (gone && !useFailedStarts.getState().starts.get(key)?.folderDeclined) useFailedStarts.getState().keep(key, undefined);
 				} finally {
 					attempt.busy = false;
-					if (attempt.retry && current()) sync(key);
+					if (attempt.retry && !stopped && attempts.get(key) === attempt) sync(key);
 				}
 			});
 		};
