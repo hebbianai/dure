@@ -2942,6 +2942,82 @@ mod tests {
         server.abort();
     }
 
+    /// A steer Codex read and never answered may have reached it, so it is
+    /// unconfirmed: nothing sends it again by itself. One that Codex refused,
+    /// or that never left, is a refusal (#4301).
+    #[tokio::test]
+    async fn a_steer_codex_never_answered_is_unconfirmed() {
+        let (temporary, service, binding) = conversation_fixture("codex", "thread-history").await;
+        let socket_path = temporary.path().join("app.sock");
+        let listener = UnixListener::bind(&socket_path).unwrap();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut socket = accept_async(stream).await.unwrap();
+            while let Some(Ok(Message::Text(source))) = socket.next().await {
+                let request: Value = serde_json::from_str(&source).unwrap();
+                let mut response = match request["method"].as_str().unwrap() {
+                    "turn/start" => json!({"result": {"turn": {"id": "provider-turn"}}}),
+                    "turn/steer" if request["params"]["input"][0]["text"] == "refused" => {
+                        json!({"error": {"code": -32000, "message": "turn changed"}})
+                    }
+                    // Read, and never answered: the connection ends instead.
+                    "turn/steer" => return,
+                    method => panic!("unexpected provider request {method}"),
+                };
+                response["id"] = request["id"].clone();
+                socket
+                    .send(Message::Text(response.to_string().into()))
+                    .await
+                    .unwrap();
+            }
+        });
+        let (client, incoming) = JsonRpcSocketClient::connect(&socket_path, Default::default())
+            .await
+            .unwrap();
+        let bridge = CodexTimelineBridge::new(
+            binding.clone(),
+            client,
+            "thread-history".into(),
+            PathBuf::new(),
+            None,
+            ProviderTurnSettings::new(ProviderPermissionModeV1::AutoEdit, None, None),
+            service,
+        )
+        .await
+        .unwrap();
+        let start = AgentStartTurnIntentV1 {
+            schema_version: 1,
+            interaction_session_id: binding.interaction_session_id.clone(),
+            runtime: binding.runtime.clone(),
+            turn_id: AgentTurnIdV1::new("common-turn").unwrap(),
+            client_message_id: AgentClientMessageIdV1::new("initial-message").unwrap(),
+            input: "start".into(),
+            requested_at_ms: 1,
+        };
+        bridge.start_turn(&binding, &start).await.unwrap();
+        let mut steer = start.clone();
+        steer.client_message_id = AgentClientMessageIdV1::new("additional-message").unwrap();
+
+        steer.input = "refused".into();
+        let refused = bridge.steer_turn(&binding, &steer).await.unwrap_err();
+        assert_eq!(refused.code, "codex_app_server_request_failed_-32000");
+
+        steer.input = "and the summary".into();
+        let unanswered = bridge.steer_turn(&binding, &steer).await.unwrap_err();
+        assert_eq!(
+            unanswered.code,
+            dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE,
+            "{unanswered:?}"
+        );
+        server.await.unwrap();
+
+        // The connection is gone: this one never left.
+        let not_sent = bridge.steer_turn(&binding, &steer).await.unwrap_err();
+        assert_eq!(not_sent.code, "codex_app_server_connection_closed");
+        drop(bridge);
+        drop(incoming);
+    }
+
     /// A pick of a Codex Chat's model and effort starts its next turn, which
     /// says so as it starts, and what Codex ran that turn at is recorded at
     /// its end (#2718): from its rollout's `turn_context` when it should have
