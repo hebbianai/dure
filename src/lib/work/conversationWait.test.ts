@@ -11,6 +11,15 @@ const source = (profile: string, state: Source["state"], server?: string): Sourc
 });
 
 describe("what a conversation that is not read says", () => {
+	it("keeps the current pane independent of a waiting server", () => {
+		for (const state of ["waiting", "busy"] as const) {
+			const sources = [source("local", "ready"), source("build", state, "Build server")];
+			expect(conversationWait(sources, undefined, false)).toEqual({ is: "reading" });
+			expect(conversationWait(sources, undefined, true)).toEqual({ is: "late" });
+			expect(conversationWait(sources, "local", true)).toEqual({ is: "late" });
+		}
+	});
+
 	it("is read for a while, and then says that it could not be", () => {
 		const sources = [source("local", "ready"), source("build", "reading", "Build server")];
 		expect(conversationWait(sources, "build", false)).toEqual({ is: "reading" });

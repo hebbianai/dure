@@ -19,10 +19,9 @@ export function backendWaitWords(wait: Exclude<BackendWait, "waiting">, server?:
 
 export type ConversationWait =
 	| { is: "reading" }
-	| { is: "waiting" }
 	/** Its backend can't be reached. `server` is the person's name for it;
 	 * absent for this computer's. */
-	| { is: "unreachable" | "busy" | "storage"; server?: string }
+	| { is: "unreachable" | "busy"; server?: string }
 	/** Its server is from before it kept conversations. */
 	| { is: "old" }
 	/** Read for longer than the deadline, and nothing says why. */
@@ -39,9 +38,11 @@ export function conversationWait(
 	const its = profile === undefined ? sources : sources.filter((each) => each.profile === profile);
 	const away = its.find(({ state }) => state === "unreachable");
 	if (away) return { is: "unreachable", ...(away.server === undefined ? {} : { server: away.server }) };
-	for (const { state, server } of its)
-		if (state === "busy" || state === "storage") return { is: state, server };
-	if (its.some(({ state }) => state === "waiting")) return { is: "waiting" };
-	if (profile !== undefined && its.some(({ state }) => state === "old")) return { is: "old" };
+	if (profile !== undefined) {
+		const source = its[0];
+		if (source?.state === "waiting") return { is: "reading" };
+		if (source?.state === "busy") return { is: "busy", server: source.server };
+		if (source?.state === "old") return { is: "old" };
+	}
 	return late ? { is: "late" } : { is: "reading" };
 }

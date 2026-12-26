@@ -735,6 +735,7 @@ export const agents: Record<string, string> = {
 	"agents.quickDispatch.claudeRoom": "O ambiente de chat do Claude precisa de {needed} MB na pasta pessoal em {host}, mas só há {free} MB livres.",
 	"agents.quickDispatch.claudeRoomHere": "O ambiente de chat do Claude precisa de {needed} MB na sua pasta pessoal, mas só há {free} MB livres.",
 	"agents.quickDispatch.unreachableHere": "Não é possível conectar ao backend do Dure neste computador.",
+	"agents.quickDispatch.startUnconfirmed": "O backend não respondeu a tempo. Se tentar de novo, o Dure continuará com a mesma solicitação de início.",
 	"agents.quickDispatch.startTimedOut": "O agente não iniciou em {minutes} minutos.",
 	"agents.quickDispatch.startTimedOutOn": "O agente não iniciou em {host} em {minutes} minutos.",
 	"agents.startFailure.general": "Não foi possível iniciar o agente.",

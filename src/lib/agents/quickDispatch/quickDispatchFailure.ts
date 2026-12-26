@@ -52,20 +52,21 @@ export function backendIsGoneHere(cause: unknown): boolean {
  *  computer). */
 export function quickDispatchFailureMessage(cause: unknown, hostName: string | null): string {
 	const message = cause instanceof Error ? cause.message : String(cause);
-	// It names the Host and the way out already (hostBackendFailure.ts).
-	if (cause instanceof HostBackendUnavailableError) return message;
 	const code = quickDispatchFailureCode(cause);
 	const { statusCode, applyCode } = startCodes(cause);
 	const last = statusCode ?? applyCode ?? code;
-	if (isNoBackendHere(last)) return t("agents.quickDispatch.unreachableHere");
+	// The same intent can be continued even if the Host wrapper translated
+	// a deadline before the start learned what became of its request.
 	const wait = backendRequestWait(last, statusCode !== undefined);
-	if (wait === "unreachable" || dureBackendReachFailure({ code: last }) === "unreachable") {
+	if (wait === "waiting" && last !== "backend_transport_queue_timeout")
+		return t("agents.quickDispatch.startUnconfirmed");
+	if (cause instanceof HostBackendUnavailableError) return message;
+	if (isNoBackendHere(last)) return t("agents.quickDispatch.unreachableHere");
+	if (dureBackendReachFailure({ code: last }) === "unreachable") {
 		return hostName === null
 			? t("agents.quickDispatch.unreachableHere")
 			: t("agents.hostBackend.unreachable", { host: hostName });
 	}
-	// This start has ended. Nothing is waiting for another answer here.
-	if (wait && last !== "backend_transport_queue_timeout") return t("agents.startFailure.general");
 	const step = startStepFailure(cause);
 	if (step) return startStepSentence(step, hostName, t);
 	// Only a code came: it is for the details, not for the person.

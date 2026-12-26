@@ -325,6 +325,16 @@ describe("AgentChatSurface", () => {
 		).not.toBeNull();
 	});
 
+	it("keeps Connecting while waiting for the first page", () => {
+		const value = session();
+		value.page = undefined;
+		value.phase = "connecting";
+		value.backendWait = "waiting";
+		render(<AgentChatSurface session={value} />);
+		expect(screen.getByRole("status").textContent).toContain(t("agents.chat.connecting"));
+		expect(screen.queryByRole("alert")).toBeNull();
+	});
+
 	it("announces transcript additions and initial connection states", () => {
 		const value = session();
 		const view = render(<AgentChatSurface session={value} />);

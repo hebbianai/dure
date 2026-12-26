@@ -80,7 +80,7 @@ function follow(
 }
 
 const unreachable = () =>
-	new DureBackendRequestError("backend_transport_unavailable", "no answer", {
+	new DureBackendRequestError("backend_transport_timeout", "no answer", {
 		kind: "transport",
 	});
 
@@ -308,9 +308,6 @@ describe("a sign-in on a remote backend", () => {
 	});
 
 	it("says a backend that gives no answer can't be reached, and one without sign-ins needs an update", async () => {
-		const late = new DureBackendRequestError("backend_transport_timeout", "late", { kind: "transport" });
-		const delayed = follow(backend({ start: [late] }).client);
-		await vi.waitFor(() => expect(delayed.last()).toMatchObject({ reason: "refused", detail: "backend_transport_timeout: late" }));
 		const gone = follow(backend({ start: [unreachable()] }).client);
 		await vi.waitFor(() =>
 			expect(gone.last()).toMatchObject({ reason: "unreachable" }),

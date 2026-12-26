@@ -57,15 +57,15 @@ export type WorkspaceStatus =
 	  }
 	| { says: "empty" }
 	| { says: "old" }
-	| { says: "storage" }
 	| { says: "unreachable" };
 
 // An open transcript and the list can lose the same connection together.
 // Share only the outstanding check, never a previous answer.
 const checking = new Map<string, Promise<WorkspaceStatus>>();
-export function backendWorkspace(profile: string): Promise<WorkspaceStatus> {
+export function backendWorkspace(profile: string, freshness?: "afterOpen"): Promise<WorkspaceStatus> {
 	const pending = checking.get(profile);
-	if (pending) return pending;
+	// An older poll may have seen an empty workspace before the first open.
+	if (pending) return freshness === "afterOpen" ? pending.then(() => backendWorkspace(profile)) : pending;
 	const status = readStatus(profile).finally(() => checking.delete(profile));
 	checking.set(profile, status);
 	return status;
@@ -76,9 +76,7 @@ async function readStatus(profile: string): Promise<WorkspaceStatus> {
 	try {
 		answered = await askWorkspace({ profile }, "status", {});
 	} catch (error) {
-		const { reason } = readTeamError(error).refused;
-		if (reason === "hosting.storage" || reason === "hosting.server_storage") return { says: "storage" };
-		return { says: FROM_BEFORE.has(reason) ? "old" : "unreachable" };
+		return { says: FROM_BEFORE.has(readTeamError(error).refused.reason) ? "old" : "unreachable" };
 	}
 	const personal = record(record(answered)?.personal);
 	const offered = Array.isArray(personal?.features) ? personal.features : [];
@@ -98,7 +96,7 @@ async function readStatus(profile: string): Promise<WorkspaceStatus> {
 			...(here && offered.includes(KEEPS_DECISIONS) ? { decisions: true as const } : {}),
 			...(here && offered.includes(HOLDS_SECRETS) ? { secrets: release } : {}),
 		};
-	return { says: personal?.unavailable ? "storage" : "empty" };
+	return { says: personal?.unavailable ? "unreachable" : "empty" };
 }
 
 /** The person's conversation with an agent, and who the agent is in it. */

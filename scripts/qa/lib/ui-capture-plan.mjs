@@ -164,8 +164,9 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   "work-conversation-wait": {
     page: "scripts/qa/work-failed-start.fixture.html",
     viewport: { width: 900, height: 520 },
-    scenes: ["busy", "busy-narrow", "away", "away-narrow", "busy-ko", "busy-narrow-ko", "away-ko", "away-narrow-ko"],
-    about: "A Work conversation while this computer is busy or unreachable, wide and narrow in English and Korean",
+    scenes: ["busy", "busy-narrow", "away", "away-narrow", "transcript", "transcript-narrow",
+      "busy-ko", "busy-narrow-ko", "away-ko", "away-narrow-ko", "transcript-ko", "transcript-narrow-ko"],
+    about: "A slow or unreachable backend in Work and a slow server in an agent transcript, wide and narrow in English and Korean",
   },
   "work-failed-start": {
     page: "scripts/qa/work-failed-start.fixture.html",

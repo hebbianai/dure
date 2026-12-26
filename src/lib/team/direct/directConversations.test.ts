@@ -4,6 +4,7 @@ import type { KeptPost, KeptPosts } from "@/lib/team/client/keptPosts";
 import type { PersonalCalls } from "@/lib/team/client/personalTeamClient";
 import type { FileCalls } from "@/lib/team/client/workspaceFiles";
 import { createDirectConversations, type DirectConversationsOptions } from "@/lib/team/direct/directConversations";
+import { writeFirst } from "@/lib/work/writeFirst";
 
 const UNREACHED = { code: "team_unreachable" };
 const NOW = 1_797_760_000_000;
@@ -165,6 +166,136 @@ afterEach(() => {
 });
 
 describe("the conversations with the person's agents", () => {
+	it("starts the quiet interval only after status confirms the server is there", async () => {
+		const build = backend("build");
+		build.calls.watch = vi.fn().mockRejectedValueOnce(UNREACHED).mockReturnValue(new Promise(() => {}));
+		build.status.mockResolvedValueOnce(build.says).mockImplementationOnce(() =>
+			new Promise((resolve) => setTimeout(() => resolve(build.says), 2_000)));
+		const { made } = list({ build });
+		made.setSources(sources("build"));
+		const stop = made.watch();
+		await vi.advanceTimersByTimeAsync(11_999);
+		expect(made.getState().sources[0].state).toBe("waiting");
+		await vi.advanceTimersByTimeAsync(1);
+		expect(made.getState().sources[0].state).toBe("busy");
+		stop();
+	});
+
+	it("does not use an earlier status answer while the next check is silent", async () => {
+		const build = backend("build");
+		build.calls.watch = vi.fn().mockRejectedValueOnce(UNREACHED).mockImplementationOnce(() =>
+			new Promise((_, reject) => setTimeout(() => reject(UNREACHED), 7_000)));
+		build.status.mockResolvedValueOnce(build.says).mockResolvedValueOnce(build.says)
+			.mockImplementationOnce(() => new Promise((resolve) => setTimeout(() => resolve(build.says), 20_000)));
+		const { made } = list({ build });
+		made.setSources(sources("build"));
+		const stop = made.watch();
+		await vi.advanceTimersByTimeAsync(10_001);
+		expect(build.status).toHaveBeenCalledTimes(3);
+		expect(made.getState().sources[0].state).toBe("waiting");
+		await vi.advanceTimersByTimeAsync(4_000);
+		expect(made.getState().sources[0].state).toBe("unreachable");
+		await vi.advanceTimersByTimeAsync(14_000);
+		expect(made.getState().sources[0].state).toBe("waiting");
+		stop();
+	});
+
+	it("caps a slow backend's pauses at 30 seconds and refreshes the open conversation", async () => {
+		const build = backend("build", [{ conversation: "a", atMs: 1 }]);
+		const { made } = list({ build });
+		made.setSources(sources("build"));
+		const stop = made.watch();
+		await settle();
+		const workspace = made.workspaceOf("build")!;
+		const shown = vi.fn();
+		const close = workspace.client.watch(workspace.organization, shown);
+		const { watch } = build.calls;
+		const retries: number[] = [];
+		build.calls.watch = (_cursor, limit) => {
+			retries.push(Date.now() - NOW);
+			if (retries.length < 8) return Promise.reject(UNREACHED);
+			build.calls.watch = watch;
+			return watch(undefined, limit);
+		};
+		build.down = true;
+		build.status.mockResolvedValue(build.says);
+		await build.tell();
+		build.down = false;
+		await vi.advanceTimersByTimeAsync(91_000);
+		expect(made.getState().sources[0].state).toBe("busy");
+		build.rows[0].seq = 2;
+		await vi.advanceTimersByTimeAsync(30_000);
+		expect(retries).toEqual([1, 3, 7, 15, 31, 61, 91, 121].map((seconds) => seconds * 1_000));
+		expect(made.getState().rows[0].newest.seq).toBe(2);
+		expect(shown).toHaveBeenCalledTimes(2);
+		expect(made.getState().sources[0].state).toBe("ready");
+		close();
+		stop();
+	});
+
+	it.each(["local", "build"])("never calls %s slow while its status also goes unanswered", async (profile) => {
+		const host = backend(profile);
+		const { made } = list({ [profile]: host });
+		made.setSources(sources(profile));
+		const stop = made.watch();
+		await settle();
+		const states: string[] = [];
+		made.subscribe(() => states.push(made.getState().sources[0].state));
+		host.status.mockImplementationOnce(() => new Promise((resolve) =>
+			setTimeout(() => resolve({ says: "unreachable" }), 20_000)));
+		host.down = true;
+		await host.tell();
+		await vi.advanceTimersByTimeAsync(10_001);
+		expect(made.getState().sources[0].state).toBe("unreachable");
+		expect(host.status).toHaveBeenCalledTimes(2);
+		await vi.advanceTimersByTimeAsync(9_999);
+		expect(states).not.toContain("busy");
+		host.down = false;
+		await vi.advanceTimersByTimeAsync(1_000);
+		expect(made.getState().sources[0].state).toBe("ready");
+		stop();
+	});
+
+	it("clears the warning on Retry even during an automatic check without a second request", async () => {
+		const build = backend("build");
+		build.down = true;
+		const { made } = list({ build });
+		made.setSources(sources("build"));
+		const stop = made.watch();
+		await settle();
+		let answer!: (status: WorkspaceStatus) => void;
+		build.status.mockImplementationOnce(() => new Promise((resolve) => { answer = resolve; }));
+		await vi.advanceTimersByTimeAsync(1_000);
+		expect(made.getState().sources[0].state).toBe("unreachable");
+		made.again("build");
+		expect(made.getState().sources[0].state).toBe("reading");
+		expect(build.status).toHaveBeenCalledTimes(2);
+		build.down = false;
+		answer(build.says);
+		await settle();
+		expect(made.getState().sources[0].state).toBe("ready");
+		stop();
+	});
+
+	it("posts the first message once even if a status poll started before the open", async () => {
+		const build = backend("build");
+		let finish!: (status: WorkspaceStatus) => void;
+		build.status.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+		build.open.mockResolvedValue({ conversation: "new", principal: "prn-new" });
+		const post = vi.spyOn(build.calls, "command");
+		const { made } = list({ build });
+		made.setSources(sources("build"));
+		const stop = made.watch();
+		const sent = writeFirst(made, { profile: "build", agentId: "agent-1" }, "Hello", "original");
+		await settle();
+		expect(build.status).toHaveBeenCalledOnce();
+		finish({ says: "empty" });
+		expect(await sent).toEqual({ taken: true });
+		expect(build.status).toHaveBeenCalledTimes(2);
+		expect(post).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ body: "Hello", clientId: "original" }));
+		stop();
+	});
+
 	it.each(["local", "build"])("retries a missed recent read on %s after the page advanced, even without more events", async (profile) => {
 		const host = backend(profile, [{ conversation: "a", atMs: 1 }]);
 		const { made } = list({ [profile]: host });
@@ -192,18 +323,19 @@ describe("the conversations with the person's agents", () => {
 		stop();
 	});
 
-	it.each(["backend_transport_unavailable", "backend_transport_ssh_route_refused", "team_unreachable"])(
-		"recovers automatically after %s and an unanswered status",
-		async (code) => {
-			const host = backend("build");
+	it.each(["local", "build"])(
+		"checks the status after hub_personal loses %s and recovers automatically",
+		async (profile) => {
+			const host = backend(profile);
 			host.calls.watch = vi.fn(host.calls.watch).mockImplementationOnce(async () => {
 				host.down = true;
-				throw { code };
+				throw UNREACHED;
 			});
-			const { made } = list({ build: host });
-			made.setSources(sources("build"));
+			const { made } = list({ [profile]: host });
+			made.setSources(sources(profile));
 			const stop = made.watch();
 			await settle();
+			expect(host.status).toHaveBeenCalledTimes(2);
 			expect(made.getState().sources[0].state).toBe("unreachable");
 			host.down = false;
 			await vi.advanceTimersByTimeAsync(1_000);
@@ -849,7 +981,8 @@ describe("the conversations with the person's agents", () => {
 		made.setSources(sources("build"));
 		const stop = made.watch();
 		await vi.advanceTimersByTimeAsync(10 * 60_000);
-		expect(build.status.mock.calls.length).toBeLessThan(13);
+		// A responsive status keeps retries at 30 seconds after the first five pauses.
+		expect(build.status).toHaveBeenCalledTimes(25);
 		// Once a watch held, the next break is a first one.
 		build.calls.watch = watch;
 		await vi.advanceTimersByTimeAsync(5 * 60_000);

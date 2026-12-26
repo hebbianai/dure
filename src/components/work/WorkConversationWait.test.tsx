@@ -46,10 +46,11 @@ describe("WorkConversationWait", () => {
 		usePreviousBackendStore.setState({ shown: NO_PREVIOUS_BACKEND });
 	});
 
-	it("stays silent before a local wait, then clears it automatically", () => {
+	it("keeps Reading before a local wait, then clears it automatically", () => {
 		setSources([{ profile: "local", state: "waiting" }]);
 		render(<WorkConversationWait profile="local" />);
-		expect(screen.queryByRole("status")).toBeNull();
+		expect(screen.getByRole("status").textContent).toContain(t("work.conversation.reading"));
+		expect(screen.queryByRole("button")).toBeNull();
 		act(() => setSources([{ profile: "local", state: "busy" }]));
 		expect(screen.getByRole("status").textContent).toContain(t("work.conversation.busyHere"));
 		expect(screen.queryByRole("button")).toBeNull();

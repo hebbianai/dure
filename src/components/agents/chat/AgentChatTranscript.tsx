@@ -181,9 +181,8 @@ export function AgentChatTranscript({
 	}
 	const wait = session.backendWait;
 	const words = wait && wait !== "waiting" ? backendWaitWords(wait, session.backendServer) : undefined;
-	if (!page && wait === "waiting") return null;
 	if (!page && wait === "busy") return <PanelStatus role="status">{words}</PanelStatus>;
-	if (!page && !wait && (session.phase === "detached" || session.phase === "connecting")) {
+	if (!page && (wait === "waiting" || (!wait && (session.phase === "detached" || session.phase === "connecting")))) {
 		return (
 			<PanelStatus role="status">{t("agents.chat.connecting")}</PanelStatus>
 		);

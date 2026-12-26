@@ -736,6 +736,7 @@ export const agents: Record<string, string> = {
 	"agents.quickDispatch.claudeRoom": "Claude のチャットランタイムには {host} のホームフォルダーに {needed} MB が必要ですが、空きは {free} MB です。",
 	"agents.quickDispatch.claudeRoomHere": "Claude のチャットランタイムにはホームフォルダーに {needed} MB が必要ですが、空きは {free} MB です。",
 	"agents.quickDispatch.unreachableHere": "このコンピューターの Dure バックエンドに接続できません。",
+	"agents.quickDispatch.startUnconfirmed": "バックエンドが時間内に応答しませんでした。再試行すると、同じ起動リクエストの処理が続きます。",
 	"agents.quickDispatch.startTimedOut": "{minutes} 分たってもエージェントが起動しませんでした。",
 	"agents.quickDispatch.startTimedOutOn": "{minutes} 分たっても {host} でエージェントが起動しませんでした。",
 	"agents.startFailure.general": "エージェントを開始できませんでした。",

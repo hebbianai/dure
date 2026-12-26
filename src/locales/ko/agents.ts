@@ -735,6 +735,7 @@ export const agents: Record<string, string> = {
 	"agents.quickDispatch.claudeRoom": "Claude 채팅 런타임에는 {host}의 홈 폴더에 {needed} MB가 필요한데, {free} MB만 남아 있습니다.",
 	"agents.quickDispatch.claudeRoomHere": "Claude 채팅 런타임에는 홈 폴더에 {needed} MB가 필요한데, {free} MB만 남아 있습니다.",
 	"agents.quickDispatch.unreachableHere": "이 컴퓨터의 Dure 백엔드에 연결할 수 없습니다.",
+	"agents.quickDispatch.startUnconfirmed": "백엔드가 제때 응답하지 않았습니다. 다시 시도하면 같은 시작 요청을 이어서 처리합니다.",
 	"agents.quickDispatch.startTimedOut": "{minutes}분이 지나도 에이전트가 시작되지 않았습니다.",
 	"agents.quickDispatch.startTimedOutOn": "{minutes}분이 지나도 {host}에서 에이전트가 시작되지 않았습니다.",
 	"agents.startFailure.general": "에이전트를 시작하지 못했습니다.",

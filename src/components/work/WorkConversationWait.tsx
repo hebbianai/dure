@@ -17,10 +17,8 @@ function usePassed(ms: number, from: unknown): boolean {
 	return passed === from;
 }
 
-function words(wait: Exclude<ConversationWait, { is: "reading" | "waiting" }>): string {
+function words(wait: Exclude<ConversationWait, { is: "reading" }>): string {
 	switch (wait.is) {
-		case "storage":
-			return t(wait.server === undefined ? "team.notice.hostingStorage" : "team.notice.serverStorage");
 		case "busy":
 		case "unreachable":
 			return backendWaitWords(wait.is, wait.server);
@@ -70,13 +68,11 @@ export function WorkConversationWait({ profile, onAgain }: { profile?: string; o
 	if (
 		updatingData &&
 		(wait.is === "reading" ||
-			wait.is === "waiting" ||
 			wait.is === "late" ||
 			((wait.is === "unreachable" || wait.is === "busy") && wait.server === undefined))
 	) {
 		return <PaneEmptyState role="status" title={t("common.backend.updatingData")} />;
 	}
-	if (wait.is === "waiting") return null;
 	if (wait.is === "reading") return <PaneEmptyState role="status" title={t("work.conversation.reading")} />;
 	if (wait.is === "busy") return <PaneEmptyState role="status" title={words(wait)} />;
 	return (
@@ -99,7 +95,7 @@ export function WorkConversationAway({ profile, onAgain }: { profile: string; on
 	if (wait.is === "busy") return (
 		<p role="status" className="mx-4 mb-2 text-meta text-muted-foreground [overflow-wrap:anywhere]">{words(wait)}</p>
 	);
-	if (wait.is !== "unreachable" && wait.is !== "storage") return null;
+	if (wait.is !== "unreachable") return null;
 	return (
 		<ChatAlert
 			tone="warn"

@@ -4,7 +4,6 @@
 // so nothing is checked here beyond being read: each message is shown as
 // the person's own or as an agent's, by whom the host says it is from. Who
 // is in it is the person and the agents of this backend it was given.
-import { backendRequestWait } from "@/lib/ipc/dureBackend";
 import {
 	readHostAnswer,
 	readHostReply,
@@ -115,9 +114,7 @@ export async function reached<T>(
 	try {
 		answered = await request();
 	} catch (error) {
-		const failure = readTeamError(error);
-		// A deadline leaves delivery unknown. Keep the post for settlement.
-		return backendRequestWait(failure.refused.reason) === "waiting" ? { refused: { reason: "unavailable" } } : failure;
+		return readTeamError(error);
 	}
 	return readHostDocument(answered, read);
 }

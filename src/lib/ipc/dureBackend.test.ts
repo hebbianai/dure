@@ -563,6 +563,11 @@ describe("Dure backend route IPC", () => {
 	});
 });
 
+it.each(["backend_transport_unavailable", "backend_transport_ssh_route_refused", "backend_transport_timeout"])(
+	"keeps %s as a reach failure for callers without a status check",
+	(code) => expect(dureBackendReachFailure({ code })).toBe("unreachable"),
+);
+
 describe("a profile that pins no host key", () => {
 	const notPinned = {
 		code: "backend_transport_host_key_not_pinned",

@@ -7,6 +7,7 @@
 // failed one in a narrow column; `waits` and `waits-narrow` one that waits for
 // the person's answer about its folder (#3460).
 import { createRoot } from "react-dom/client";
+import { AgentChatSurface } from "@/components/agents/chat/AgentChatSurface";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { WorkConversationList } from "@/components/work/WorkConversationList";
 import { WorkMain } from "@/components/work/WorkMain";
@@ -17,6 +18,7 @@ import type { DirectConversationsState } from "@/lib/team/direct/directConversat
 import type { FailedStart } from "@/lib/work/failedStart";
 import { useFailedStarts } from "@/lib/work/failedStartStore";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
+import { qaChatSessionView } from "@/qa/chatSessionViewFixture";
 import { useStore } from "@/store";
 import "@/index.css";
 
@@ -94,6 +96,7 @@ const start = {
 		: { step: { stage: "structured_launch", errorCode: "claude_conversation_host_attach_failed", detail: "host_exited_before_ready", providerId: "claude" } }),
 } as FailedStart;
 const narrow = scene.includes("narrow");
+const transcript = scene.startsWith("transcript");
 const waits = scene.startsWith("waits");
 useFailedStarts.setState({
 	starts: new Map(waits || connection ? [] : [[FAILED, start]]),
@@ -102,14 +105,33 @@ useFailedStarts.setState({
 	confirming: scene === "remove" ? FAILED : null,
 });
 
+function ServerTranscript() {
+	const session = qaChatSessionView({
+		identity: { agentId: "agent-sign-in", backendProfileId: "ssh-build", interactionSessionId: "qa-sign-in" },
+		rows: [
+			lang === "ko" ? "작은 화면에서도 로그인 안내를 읽기 쉽게 바꿔 주세요." : TALKS[0].body,
+			lang === "ko" ? "글자 크기를 키웠습니다. 좁은 화면에서 줄바꿈을 확인하고 있습니다." :
+				"I increased the text size. I’m checking how the instructions wrap on narrow screens.",
+		].map((markdown, index) => ({
+			cursor: { epoch: "qa-timeline", sequence: index + 1 },
+			item: {
+				itemId: `message-${index}`, turnId: null, clientMessageId: null, providerMessageId: null,
+				createdAtMs: NOW - (2 - index) * 60_000,
+				body: { type: "message", role: index === 0 ? "user" : "assistant", markdown },
+			},
+		})),
+	});
+	return <AgentChatSurface session={{ ...session, reconnecting: true, backendWait: "busy", backendServer: "Build room" }} />;
+}
+
 createRoot(document.getElementById("root")!).render(
 	<TooltipProvider>
 		<div className="flex h-screen bg-background text-foreground">
-			{!narrow && (
+			{!narrow && !transcript && (
 				<WorkConversationList className="w-64 shrink-0 border-r border-glass-hairline bg-sidebar pt-2" />
 			)}
 			<main className={narrow ? "relative w-80" : "relative min-w-0 flex-1"}>
-				<WorkMain />
+				{transcript ? <ServerTranscript /> : <WorkMain />}
 			</main>
 		</div>
 	</TooltipProvider>,

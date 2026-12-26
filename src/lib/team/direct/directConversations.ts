@@ -10,11 +10,11 @@
 // steady ones.
 import { backendFeedRetryDelayMs } from "@/lib/agents/backendProfileFeedWatch";
 import type { OpenedConversation, WorkspaceStatus } from "@/lib/ipc/backendWorkspace";
-import { BACKEND_WAIT_MS, type BackendWait, backendRequestWait } from "@/lib/ipc/dureBackend";
+import { BACKEND_WAIT_MS, type BackendWait } from "@/lib/ipc/dureBackend";
 import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
 import type { TeamRefused } from "@/lib/team/client/contract";
 import type { KeptPost, KeptPosts } from "@/lib/team/client/keptPosts";
-import { spread } from "@/lib/team/client/pacing";
+import { MAX_RETRY_MS, spread } from "@/lib/team/client/pacing";
 import {
 	createPersonalTeamClient,
 	type KnownAgent,
@@ -38,6 +38,9 @@ const PAGE = 50;
 const MOST = 1_000;
 /** The least time from one watch of a backend to the next. */
 const PACE_MS = 1_000;
+/** Allow a status probe one personal watch interval after a missed call.
+ * Keep the probe in flight so a late answer can still clear the warning. */
+const STATUS_WAIT_MS = 6_000;
 /** How long until a backend that has nothing from its agents yet is asked
  * again. A held watch asks more often than that. */
 const FIRST_MESSAGE_MS = 10_000;
@@ -58,7 +61,7 @@ export interface DirectSource {
 /** `ready`: read, also when it has nothing from its agents yet.
  * `old`: from before it kept what its agents say, until it is updated.
  * `unreachable`: what was read of it before stays in the list. */
-type DirectSourceState = "reading" | "ready" | BackendWait | "old" | "storage";
+type DirectSourceState = "reading" | "ready" | BackendWait | "old";
 
 export interface DirectConversation extends TeamRecentConversation {
 	/** Names it among all backends': two may name theirs alike. */
@@ -96,7 +99,7 @@ interface DirectWorkspace extends PersonalWorkspaceFacts {
 }
 
 export interface DirectConversationsOptions {
-	status(profile: string): Promise<WorkspaceStatus>;
+	status(profile: string, freshness?: "afterOpen"): Promise<WorkspaceStatus>;
 	calls(profile: string, person: string): PersonalCalls & FileCalls;
 	/** Opens the person's conversation with one of that backend's agents. */
 	openWith(profile: string, agentId: string): Promise<OpenedConversation | TeamRefused>;
@@ -134,6 +137,7 @@ function createBackendList(profile: string, options: DirectConversationsOptions,
 		| {
 				timer?: ReturnType<typeof setTimeout>;
 				busy?: ReturnType<typeof setTimeout>;
+				silence?: ReturnType<typeof setTimeout>;
 				checking?: Promise<void>;
 				unwatch?: () => void;
 				/** The reads of the list, one after another. */
@@ -142,7 +146,10 @@ function createBackendList(profile: string, options: DirectConversationsOptions,
 		| undefined;
 
 	const become = (to: DirectSourceState) => {
-		if (run && to !== "waiting" && to !== "busy") clearTimeout(run.busy);
+		if (run && to !== "waiting" && to !== "busy") {
+			clearTimeout(run.busy);
+			run.busy = undefined;
+		}
 		state = to;
 		changed();
 	};
@@ -164,10 +171,11 @@ function createBackendList(profile: string, options: DirectConversationsOptions,
 		mine.unwatch = undefined;
 		clearTimeout(mine.timer);
 		if (since !== undefined && performance.now() - since >= STEADY_MS) failures = 0;
+		const delay = pauseMs ?? spread(backendFeedRetryDelayMs(failures));
 		mine.timer = setTimeout(() => {
 			mine.timer = undefined;
 			if (mine === run) void resume();
-		}, pauseMs ?? spread(backendFeedRetryDelayMs(failures)));
+		}, as === "waiting" || as === "busy" ? Math.min(delay, MAX_RETRY_MS) : delay);
 		failures = pauseMs === undefined ? failures + 1 : 0;
 		since = undefined;
 		become(as);
@@ -178,14 +186,10 @@ function createBackendList(profile: string, options: DirectConversationsOptions,
 		if (!run || run.checking || run.timer || !visibility.visible()) return;
 		const { reason } = failure.refused;
 		if (notServed(failure) || reason === "hosting.update" || reason === "hosting.server_update") return retry("old");
-		if (backendRequestWait(reason) === "unreachable") return retry("unreachable");
 		run.unwatch?.();
 		run.unwatch = undefined;
-		if (state !== "waiting" && state !== "busy") {
-			run.busy = setTimeout(() => become("busy"), BACKEND_WAIT_MS);
-			become("waiting");
-		}
-		void open(true);
+		if (state !== "busy") become("waiting");
+		void open("afterMiss");
 	};
 	/** The client of the workspace the backend says it has. */
 	const enter = ({
@@ -237,18 +241,20 @@ function createBackendList(profile: string, options: DirectConversationsOptions,
 		workspace = { organization, person, client: shown.client, files: filesNow, answers, decisions: decided(), secrets };
 		return workspace;
 	};
-	function open(afterMiss = false): Promise<void> {
+	function open(reason?: "afterMiss" | "afterOpen"): Promise<void> {
 		const mine = run;
 		if (!mine) return Promise.resolve();
 		if (mine.checking) return mine.checking;
 		clearTimeout(mine.timer);
 		mine.timer = undefined;
-		mine.checking = check(mine, afterMiss);
+		mine.checking = check(mine, reason);
 		return mine.checking;
 	}
-	async function check(mine: NonNullable<typeof run>, afterMiss: boolean) {
-		const word = await options.status(profile);
+	async function check(mine: NonNullable<typeof run>, reason?: "afterMiss" | "afterOpen") {
+		if (reason === "afterMiss") mine.silence = setTimeout(() => become("unreachable"), STATUS_WAIT_MS);
+		const word = await options.status(profile, reason === "afterOpen" ? reason : undefined);
 		if (mine !== run) return;
+		clearTimeout(mine.silence);
 		mine.checking = undefined;
 		if (word.says === "empty") {
 			workspace = undefined;
@@ -264,8 +270,16 @@ function createBackendList(profile: string, options: DirectConversationsOptions,
 		const watch = () => {
 			mine.unwatch = asks?.client.watch(organization, ({ gap }) => read(gap));
 		};
-		if (afterMiss) return retry(state, undefined, watch);
-		if (state === "unreachable" || state === "storage" || state === "old") become("reading");
+		if (reason === "afterMiss") {
+			mine.busy ??= setTimeout(async () => {
+				// A later miss needs its own answer before we can say it is slow.
+				const timer = mine.busy;
+				if (mine.checking) await mine.checking;
+				if (mine === run && timer === mine.busy && state === "waiting") become("busy");
+			}, BACKEND_WAIT_MS);
+			return retry(state === "busy" ? "busy" : "waiting", undefined, watch);
+		}
+		if (state === "unreachable" || state === "old") become("reading");
 		watch();
 	}
 	const ask = async (after?: TeamRecentPlace) => {
@@ -361,6 +375,7 @@ function createBackendList(profile: string, options: DirectConversationsOptions,
 			run?.unwatch?.();
 			clearTimeout(run?.timer);
 			clearTimeout(run?.busy);
+			clearTimeout(run?.silence);
 			run = undefined;
 			failures = 0;
 			since = undefined;
@@ -386,7 +401,7 @@ function createBackendList(profile: string, options: DirectConversationsOptions,
 		/** Asks the backend now rather than after the pause it is in, when it
 		 * was not read. */
 		again() {
-			if (!run || run.checking || run.unwatch || state === "ready") return;
+			if (!run || run.unwatch || state === "ready") return;
 			become("reading");
 			void open();
 		},
@@ -401,8 +416,11 @@ function createBackendList(profile: string, options: DirectConversationsOptions,
 		 * with the first conversation. */
 		async reach() {
 			if (workspace) return;
-			if (run) return open();
-			const word = await options.status(profile);
+			// Finish any poll started before the open without overlapping it.
+			if (run?.checking) await run.checking;
+			if (workspace) return;
+			if (run) return open("afterOpen");
+			const word = await options.status(profile, "afterOpen");
 			if (word.says === "open") enter(word);
 		},
 	};

@@ -16,12 +16,15 @@ import type { AgentStructuredInteractionProfileV1 } from "@/lib/agents/chat/agen
 import { publishConversationPlace } from "@/lib/agents/chat/conversationPresentationState";
 import { observedConversationActivity } from "@/lib/agents/chat/observedRuntimeFacts";
 import { structuredAgentWait } from "@/lib/agents/structuredAgentRuntime";
+import { t } from "@/lib/i18n";
 import { backendWorkspace } from "@/lib/ipc/backendWorkspace";
 import {
 	createDureAgentConversationClient,
 	type DureAgentConversationClient,
 } from "@/lib/ipc/dureAgentConversation";
 import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
+import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
+import { serverName } from "@/lib/team/direct/directServers";
 import { useStore } from "@/store";
 
 /** How far a running turn's activity time may trail its newest word. Rows
@@ -68,7 +71,18 @@ const registry = createAgentChatSessionRegistry({
 		const controller = new AgentChatSessionController({
 			agentId,
 			interactionSessionId,
-			backend: { profile: backendProfileId, status: backendWorkspace },
+			backend: {
+				profile: backendProfileId,
+				status: backendWorkspace,
+				serverName(route = routeAuthority) {
+					if (backendProfileId === LOCAL_BACKEND_PROFILE) return undefined;
+					const { agents, projects, sshHosts } = useStore.getState();
+					if (route?.target.source === "ssh") return serverName(route.target, sshHosts);
+					const project = agents.find((agent) => agent.id === agentId)?.projectId;
+					const host = projects.find(({ id }) => id === project)?.sshHostId ?? backendProfileId;
+					return sshHosts.find(({ id }) => id === host)?.name ?? t("settings.recovery.server");
+				},
+			},
 			client: routeAuthority
 				? createDureAgentConversationClient({
 						profileId: backendProfileId,
@@ -124,14 +138,15 @@ function waitForReady(
 	controller: AgentChatSessionController,
 	timeoutMs: number,
 ): Promise<void> {
-	return new Promise((resolve, reject) => {
+	const release = controller.retainConnection();
+	return new Promise<void>((resolve, reject) => {
 		const settle = (): boolean => {
 			const snapshot = controller.getSnapshot();
-			if (snapshot.phase === "ready") {
+			if (snapshot.phase === "ready" && !snapshot.reconnecting) {
 				resolve();
 				return true;
 			}
-			if (snapshot.phase === "error") {
+			if (snapshot.phase === "error" && !snapshot.reconnecting) {
 				reject(new Error(snapshot.error ?? "agent_chat_session_error"));
 				return true;
 			}
@@ -148,7 +163,7 @@ function waitForReady(
 				unsubscribe();
 			}
 		});
-	});
+	}).finally(release);
 }
 
 /** Sends a message into the agent's chat session for a sender that keeps

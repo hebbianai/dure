@@ -735,6 +735,7 @@ export const agents: Record<string, string> = {
 	"agents.quickDispatch.claudeRoom": "Claude 聊天运行时需要 {host} 的主文件夹中有 {needed} MB 空间，但目前只有 {free} MB 可用。",
 	"agents.quickDispatch.claudeRoomHere": "Claude 聊天运行时需要主文件夹中有 {needed} MB 空间，但目前只有 {free} MB 可用。",
 	"agents.quickDispatch.unreachableHere": "无法连接到本机的 Dure 后端。",
+	"agents.quickDispatch.startUnconfirmed": "后端未及时响应。重试时将继续处理同一个启动请求。",
 	"agents.quickDispatch.startTimedOut": "代理在 {minutes} 分钟内未能启动。",
 	"agents.quickDispatch.startTimedOutOn": "{host} 上的代理在 {minutes} 分钟内未能启动。",
 	"agents.startFailure.general": "无法启动智能体。",

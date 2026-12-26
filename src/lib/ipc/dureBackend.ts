@@ -232,12 +232,10 @@ export const BACKEND_WAIT_MS = 10_000;
 export type BackendWait = "waiting" | "busy" | "unreachable";
 
 /** A deadline on an operation tells us nothing about the connection.
- * hub_personal also folds timeouts and failed connections into one code.
  * Only silence on the status check itself establishes that it is away. */
 export function backendRequestWait(code: unknown, status = false) {
 	if (code === "backend_request_deadline_exceeded" || code === "backend_transport_queue_timeout") return "waiting";
-	if (code === "backend_transport_timeout" || code === "team_unreachable")
-		return status ? "unreachable" : "waiting";
+	if (code === "backend_transport_timeout") return status ? "unreachable" : "waiting";
 	if (typeof code === "string" && UNREACHABLE_CODES.includes(code)) return "unreachable";
 	return undefined;
 }
@@ -321,7 +319,7 @@ export function dureBackendReachFailure(
 	if (typeof code !== "string") return undefined;
 	// A profile that pins no host key reaches nothing either; Settings →
 	// Backends says why.
-	if (backendRequestWait(code) === "unreachable" || code === NOT_PINNED_CODE)
+	if (backendRequestWait(code, true) === "unreachable" || code === NOT_PINNED_CODE)
 		return "unreachable";
 	if (code === REPLACED_CODE) return "replaced";
 	if (code === HOST_BACKEND_MOVED_CODE) return "moved";

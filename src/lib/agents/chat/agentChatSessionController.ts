@@ -15,9 +15,9 @@ import {
 } from "@/lib/agents/chat/agentChatActionRequests";
 import {
 	agentChatErrorMessage,
-	createChatReconnect,
 	shouldReconnectAgentChat,
 } from "@/lib/agents/chat/agentChatConnectionError";
+import { type ChatReconnectOptions, createChatReconnect } from "@/lib/agents/chat/agentChatReconnect";
 import {
 	activeAgentChatTurn,
 	convergeAgentChatDelta,
@@ -49,7 +49,6 @@ import type {
 	AgentConversationSubscriptionV1,
 	DureAgentConversationClient,
 } from "@/lib/ipc/dureAgentConversation";
-import type { WorkspaceStatus } from "@/lib/ipc/backendWorkspace";
 import {
 	dureBackendAuthorityChanged,
 	dureBackendRefused,
@@ -64,7 +63,6 @@ import { agentChatSubmissionStore } from "./agentChatSubmissionStore";
 
 const TIMELINE_TAIL_ROWS = 128;
 const NO_QUEUED_INPUTS: AgentChatSessionSnapshot["queuedMessages"] = [];
-type TimerHandle = ReturnType<typeof setTimeout> | number;
 type RefreshReason = "submissions" | "conversation";
 type AgentChatReconnectPlan = "backoff" | "reobserve" | "recover_runtime";
 
@@ -78,16 +76,13 @@ interface RetryablePendingAnswer
 	answerFingerprint: string;
 }
 
-export interface AgentChatSessionControllerOptions {
+export interface AgentChatSessionControllerOptions extends ChatReconnectOptions {
 	agentId: string;
 	interactionSessionId: string;
 	client: DureAgentConversationClient;
-	backend?: { profile: string; status(profile: string): Promise<WorkspaceStatus> };
 	submissionStore?: AgentChatSubmissionStore;
 	now?: () => number;
 	id?: (scope: string) => string;
-	setTimer?: (callback: () => void, delayMs: number) => TimerHandle;
-	clearTimer?: (timer: TimerHandle) => void;
 }
 
 export class AgentChatSessionController {
@@ -244,6 +239,10 @@ export class AgentChatSessionController {
 		});
 	}
 
+	retainConnection(): () => void {
+		return this.reconnect.retain();
+	}
+
 	retryConnection(): void {
 		if (!this.active) return;
 		this.reconnect.reset();
@@ -316,6 +315,7 @@ export class AgentChatSessionController {
 		routeAuthority: DureBackendRouteAuthorityV1,
 	): Promise<void> {
 		const attempt = ++this.connectionAttempt;
+		this.reconnect.replacingRuntime();
 		this.update({
 			phase: "connecting",
 			reconnecting: true,
@@ -327,6 +327,7 @@ export class AgentChatSessionController {
 			await this.connect(false);
 		} catch (error) {
 			if (!this.active || attempt !== this.connectionAttempt) return;
+			this.reconnect.answered();
 			const reconnect = shouldReconnectAgentChat(error);
 			this.update({
 				phase: reconnect ? "connecting" : "error",
@@ -627,10 +628,9 @@ export class AgentChatSessionController {
 			}
 			const recoveryRequired = !!recovery;
 			const reconnect = shouldReconnectAgentChat(error);
-			const silent = !inspected && dureBackendRefused(error, "backend_transport_timeout") &&
-				await this.reconnect.silent();
+			const probe = inspected ? undefined : await this.reconnect.probe(error);
 			if (!this.active || attempt !== this.connectionAttempt) return;
-			const wait = this.reconnect.failed(error, inspected?.routeAuthority ?? this.routeAuthority, silent);
+			const wait = this.reconnect.failed(error, inspected?.routeAuthority ?? this.routeAuthority, probe);
 			this.update({
 				phase: !reconnect
 					? "error"
@@ -862,6 +862,7 @@ export class AgentChatSessionController {
 		if (recovery) {
 			await this.recoverAndConnect(recovery.binding, recovery.routeAuthority);
 		} else if (plan !== "backoff") {
+			this.reconnect.replacingRuntime();
 			void this.connect(true);
 		} else {
 			this.reconnect.schedule();

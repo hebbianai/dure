@@ -17,11 +17,24 @@ beforeEach(() => {
 });
 
 describe("a server's workspace", () => {
-	it("shares an in-flight status per backend and recognizes a storage refusal as an answer", async () => {
+	it("waits out a shared status that predates the first open and reads again", async () => {
+		let finish!: (value: unknown) => void;
+		mocks.invoke.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+		says({ ...OPEN, features: KEEPS });
+		const before = backendWorkspace("build");
+		const after = backendWorkspace("build", "afterOpen");
+		expect(mocks.invoke).toHaveBeenCalledOnce();
+		finish({ schemaVersion: 1, personal: { on: false, features: KEEPS } });
+		expect(await before).toEqual({ says: "empty" });
+		expect(await after).toMatchObject({ says: "open" });
+		expect(mocks.invoke).toHaveBeenCalledTimes(2);
+	});
+
+	it("shares an in-flight status per backend even when refused", async () => {
 		mocks.invoke.mockRejectedValue({ code: "team_hosting_failed", because: "server_storage" });
 		const statuses = await Promise.all([backendWorkspace("build"), backendWorkspace("build")]);
 		expect(mocks.invoke).toHaveBeenCalledOnce();
-		expect(statuses).toEqual([{ says: "storage" }, { says: "storage" }]);
+		expect(statuses).toEqual([{ says: "unreachable" }, { says: "unreachable" }]);
 	});
 
 	it("keeps the actual destination on a failed take-back", async () => {
@@ -207,12 +220,12 @@ describe("a server's workspace", () => {
 		expect(await backendWorkspace("ssh-build")).toEqual({ says: "empty" });
 	});
 
-	it("distinguishes silence from a backend that reports a storage failure", async () => {
+	it("can't be reached otherwise, and when the workspace there could not be opened", async () => {
 		mocks.invoke.mockRejectedValue({ code: "team_unreachable" });
 		expect(await backendWorkspace("ssh-build")).toEqual({ says: "unreachable" });
 		for (const unavailable of [true, "the disk is full"]) {
 			says({ on: false, features: KEEPS, unavailable });
-			expect(await backendWorkspace("ssh-build")).toEqual({ says: "storage" });
+			expect(await backendWorkspace("ssh-build")).toEqual({ says: "unreachable" });
 		}
 	});
 

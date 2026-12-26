@@ -20,7 +20,7 @@ type SshTarget = Extract<DureBackendProfileSummary["target"], { source: "ssh" }>
 
 /** The person's name for the server at `target`; its address when no Host
  * here is that server. */
-function serverName(target: SshTarget, hosts: readonly SshHostConfig[]): string {
+export function serverName(target: SshTarget, hosts: readonly SshHostConfig[]): string {
 	try {
 		return resolveBackendPresentationSshHost(target, hosts, (code) => {
 			throw new Error(code);

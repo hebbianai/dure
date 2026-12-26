@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { AgentChatSessionController } from "@/lib/agents/chat/agentChatSessionController";
+import { chatCardMessage } from "@/lib/agents/chat/chatCardMessage";
 import { createAgentChatSessionRegistry } from "@/lib/agents/chat/agentChatSessionRegistry";
 import { observedProviderExit } from "@/lib/agents/chat/observedRuntimeFacts";
 import type {
@@ -346,6 +347,105 @@ function deltaRange(
 }
 
 describe("AgentChatSessionController", () => {
+	it("clears the slow wait when recovery starts and exposes a terminal failure and Retry", async () => {
+		vi.useFakeTimers();
+		const fixture = client(delta(1));
+		const subscribe = vi.mocked(fixture.transport.subscribe);
+		subscribe.mockRejectedValueOnce(new DureBackendRequestError("backend_request_deadline_exceeded", "late", {
+			kind: "operation", disposition: "retry_same",
+		})).mockImplementationOnce(async () => {
+			await new Promise((resolve) => setTimeout(resolve, 11_000));
+			throw runtimeUnavailable();
+		});
+		let refuse!: (error: unknown) => void;
+		vi.mocked(fixture.transport.recover).mockImplementationOnce(() => new Promise((_, reject) => { refuse = reject; }));
+		const controller = new AgentChatSessionController({
+			agentId: "agent-1", interactionSessionId: "interaction-1", client: fixture.transport,
+		});
+		try {
+			controller.start();
+			await vi.advanceTimersByTimeAsync(10_000);
+			expect(controller.getSnapshot().backendWait).toBe("busy");
+			await vi.advanceTimersByTimeAsync(1_250);
+			expect(fixture.transport.recover).toHaveBeenCalledOnce();
+			expect.soft(controller.getSnapshot().backendWait).toBeUndefined();
+			refuse(terminalProviderFailure());
+			await vi.advanceTimersByTimeAsync(15_000);
+			expect(controller.getSnapshot()).toMatchObject({ phase: "error", error: "provider failed" });
+			expect.soft(controller.getSnapshot().backendWait).toBeUndefined();
+			expect(chatCardMessage(controller.getSettledSnapshot())?.action?.run).toBe("retryConnection");
+			controller.retryConnection();
+			await vi.advanceTimersByTimeAsync(0);
+			expect(controller.getSnapshot().phase).toBe("ready");
+		} finally {
+			controller.stop();
+			vi.useRealTimers();
+		}
+	});
+
+	it("finishes a runtime handoff while hidden even when the first inspection misses", async () => {
+		vi.useFakeTimers();
+		const fixture = client(delta(1));
+		const controller = new AgentChatSessionController({
+			agentId: "agent-1", interactionSessionId: "interaction-1", client: fixture.transport,
+		});
+		try {
+			controller.start();
+			await vi.advanceTimersByTimeAsync(0);
+			vi.stubGlobal("document", Object.assign(new EventTarget(), { visibilityState: "hidden" }));
+			vi.mocked(fixture.transport.inspect).mockRejectedValueOnce(new Error("switching"));
+			fixture.invalidation()?.({
+				kind: "changed", interactionSessionId: "interaction-1",
+				timelineCursor: { epoch: "timeline-1", sequence: 2 }, kinds: ["runtime"],
+			});
+			await vi.advanceTimersByTimeAsync(250);
+			expect(fixture.transport.subscribe).toHaveBeenCalledTimes(2);
+			expect(controller.getSnapshot().reconnecting).toBe(false);
+		} finally {
+			controller.stop();
+			vi.unstubAllGlobals();
+			vi.useRealTimers();
+		}
+	});
+
+	it.each(["visible", "hidden"])("does not infer a busy backend from an inspection deadline while %s", async (visibilityState) => {
+		vi.useFakeTimers();
+		const page = Object.assign(new EventTarget(), { visibilityState });
+		vi.stubGlobal("document", page);
+		const fixture = client(delta(1));
+		vi.mocked(fixture.transport.inspect).mockRejectedValueOnce(
+			new DureBackendRequestError("backend_request_deadline_exceeded", "late", {
+				kind: "operation", disposition: "retry_same",
+			}),
+		);
+		const status = vi.fn().mockResolvedValue({ says: "unreachable" });
+		const controller = new AgentChatSessionController({
+			agentId: "agent-1", interactionSessionId: "interaction-1", client: fixture.transport,
+			backend: { profile: "build", status, serverName: () => "Build room" },
+		});
+		try {
+			controller.start();
+			await vi.advanceTimersByTimeAsync(0);
+			if (visibilityState === "hidden") {
+				await vi.advanceTimersByTimeAsync(12_000);
+				expect(status).not.toHaveBeenCalled();
+				expect(controller.getSnapshot().backendWait).toBe("waiting");
+				page.visibilityState = "visible";
+				page.dispatchEvent(new Event("visibilitychange"));
+			} else {
+				expect(controller.getSnapshot().backendWait).toBe("unreachable");
+				expect(status).toHaveBeenCalledOnce();
+			}
+			await vi.advanceTimersByTimeAsync(250);
+			expect(controller.getSnapshot().backendWait).toBeUndefined();
+			expect(controller.getSnapshot().phase).toBe("ready");
+		} finally {
+			controller.stop();
+			vi.unstubAllGlobals();
+			vi.useRealTimers();
+		}
+	});
+
 	it("checks the server before calling a late inspection unreachable", async () => {
 		vi.useFakeTimers();
 		const fixture = client(delta(1));
@@ -354,12 +454,12 @@ describe("AgentChatSessionController", () => {
 		const status = vi.fn().mockResolvedValueOnce({ says: "old" }).mockResolvedValueOnce({ says: "unreachable" });
 		const controller = new AgentChatSessionController({
 			agentId: "agent-1", interactionSessionId: "interaction-1", client: fixture.transport,
-			backend: { profile: "build", status },
+			backend: { profile: "build", status, serverName: () => "Build room" },
 		});
 		try {
 			controller.start();
 			await vi.advanceTimersByTimeAsync(0);
-			expect(controller.getSnapshot()).toMatchObject({ backendWait: "waiting", backendServer: "build" });
+			expect(controller.getSnapshot()).toMatchObject({ backendWait: "waiting", backendServer: "Build room" });
 			await vi.advanceTimersByTimeAsync(250);
 			expect(controller.getSnapshot().backendWait).toBe("unreachable");
 			await vi.advanceTimersByTimeAsync(500);

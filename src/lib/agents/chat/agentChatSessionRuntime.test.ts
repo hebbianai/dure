@@ -10,7 +10,7 @@ import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 import { conversationClientFixture } from "@/test/agentConversationClientFixture";
 import { chatComposerSessionFixture } from "@/test/chatComposerSessionFixture";
 import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
-import { resumeAgentChat, sendAgentChatMessage } from "./agentChatSessionRuntime";
+import { acquireAgentChatSession, resumeAgentChat, sendAgentChatMessage } from "./agentChatSessionRuntime";
 
 const fixture = vi.hoisted(() => ({
 	client: undefined as DureAgentConversationClient | undefined,
@@ -34,7 +34,10 @@ vi.mock("./agentChatSubmissionStore", async () => {
 });
 vi.mock("@/store", () => ({
 	useStore: {
-		getState: () => ({ agents: [], structuredAgentRuntimeTiers: {} }),
+		getState: () => ({
+			agents: [], projects: [], structuredAgentRuntimeTiers: {},
+			sshHosts: [{ id: "host-id", name: "Build room", host: "backend.example.test", user: "dure", port: 22 }],
+		}),
 		subscribe: () => () => {},
 	},
 }));
@@ -57,6 +60,55 @@ describe("sendAgentChatMessage", () => {
 			},
 			text,
 		});
+
+	it("wakes a hidden transcript for an outside send and retries it once on the same session", async () => {
+		vi.useFakeTimers();
+		const page = { ...chatComposerSessionFixture("claude").page!, liveText: [] };
+		const startTurn = vi.fn<DureAgentConversationClient["startTurn"]>().mockResolvedValue("accepted");
+		fixture.client = conversationClientFixture(() => page, { startTurn });
+		const late = new DureBackendRequestError("backend_request_deadline_exceeded", "late", {
+			kind: "operation", disposition: "retry_same",
+		});
+		const subscribe = vi.spyOn(fixture.client, "subscribe").mockRejectedValueOnce(late).mockRejectedValueOnce(late);
+		const lease = acquireAgentChatSession({
+			agentId: "agent-1", backendProfileId: "hidden-send", interactionSessionId: "interaction-1",
+		});
+		try {
+			vi.stubGlobal("document", Object.assign(new EventTarget(), { visibilityState: "hidden" }));
+			await vi.advanceTimersByTimeAsync(1_000);
+			expect(subscribe).toHaveBeenCalledOnce();
+			const delivery = message("Continue", "hidden-send");
+			await vi.advanceTimersByTimeAsync(1_000);
+			expect(startTurn).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ input: "Continue" }), expect.anything(), undefined);
+			expect(await delivery).toEqual({ delivery: "sent" });
+			expect(subscribe).toHaveBeenCalledTimes(3);
+		} finally {
+			lease.release();
+			vi.unstubAllGlobals();
+			vi.useRealTimers();
+		}
+	});
+
+	it("names a slow server by its SSH Host in the transcript", async () => {
+		vi.useFakeTimers();
+		const page = { ...chatComposerSessionFixture("claude").page!, liveText: [] };
+		const route = testDureBackendRouteAuthority("backend", "one", "host-id");
+		const late = new DureBackendRequestError("backend_request_deadline_exceeded", "late", {
+			kind: "operation", disposition: "retry_same",
+		});
+		fixture.client = conversationClientFixture(() => page, { subscribe: vi.fn().mockRejectedValue(late) }, route);
+		const lease = acquireAgentChatSession({
+			agentId: "agent-1", backendProfileId: "host-id", interactionSessionId: "interaction-1",
+		});
+		try {
+			await vi.advanceTimersByTimeAsync(10_000);
+			expect(lease.controller.getSnapshot()).toMatchObject({ backendWait: "busy", backendServer: "Build room" });
+		} finally {
+			lease.release();
+			await vi.advanceTimersByTimeAsync(5_000);
+			vi.useRealTimers();
+		}
+	});
 
 	it("is refused once by the backend and not held back by a send retained in the pane", async () => {
 		const page = { ...chatComposerSessionFixture("claude").page!, liveText: [] };

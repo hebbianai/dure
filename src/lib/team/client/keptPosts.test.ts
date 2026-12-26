@@ -127,7 +127,7 @@ describe("a post that got no answer", () => {
 		const post = there.calls.command.getMockImplementation()!;
 		there.calls.command.mockImplementationOnce(async (request) => {
 			await post(request);
-			throw { code: "backend_transport_timeout" };
+			throw UNREACHED;
 		});
 		expect(await asked.command(ORG, POST)).toEqual({ refused: { reason: "not_sent" } });
 		expect(posts.list()).toEqual([kept({ after: 0 })]);
