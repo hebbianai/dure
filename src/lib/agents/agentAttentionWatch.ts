@@ -17,6 +17,7 @@ import {
 } from "@/lib/agents/agentAttentionStore";
 import type { AgentTurns } from "@/lib/agents/agentReadMarks";
 import { leadAnswersUntil, waitsForPerson } from "@/lib/agents/needsPerson";
+import { isAgentRunParentAgent } from "@/lib/agents/agentRunParent";
 import { agentRelationsOfState } from "@/lib/agents/relations/agentRelationFacts";
 import {
   type AgentDisplayState,
@@ -248,13 +249,11 @@ export function deriveAttentionResolution(
       next,
       options?.leadRequestsSeen?.get(source.agentId),
       nowMs,
+      observedAtMs,
     );
     if (leadRequest) leadRequestsSeen.set(source.agentId, leadRequest);
     const beginWait = () => {
-      const beganAtMs =
-        leadRequest?.beganAtMs ??
-        hostAttentionSinceMs(source.tiers, nowMs) ??
-        observedAtMs;
+      const beganAtMs = leadRequest?.beganAtMs ?? observedAtMs;
       if (beganAtMs === undefined) waitingSince.delete(source.agentId);
       else waitingSince.set(source.agentId, beganAtMs);
     };
@@ -282,10 +281,13 @@ export function deriveAttentionResolution(
       continue;
     }
     // Its lead answers first: the person is called once the lead had its
-    // time, also when this window opened while the request was open.
+    // time, also when this window opened while the request was open. A
+    // request the person was called for stays theirs.
+    const called = approvalSignatures.get(source.agentId) === leadRequest?.request;
     const lead = source.lead && sourcesById.get(source.lead.agentId);
     const untilMs =
       leadRequest &&
+      !called &&
       leadAnswersUntil({
         displayState: next,
         onlyPerson:
@@ -421,26 +423,17 @@ function signOutSighting(
   return nowMs === undefined ? { episode } : { episode, sinceMs: nowMs };
 }
 
-/** When the Host says its open attention began. A remote Host's clock may run
- *  ahead: a request never began after this window saw it. */
-function hostAttentionSinceMs(
-  tiers: AgentTierInputs,
-  nowMs: number | undefined,
-): number | undefined {
-  const sinceMs = tiers.hmux?.attentionSinceUnixMs;
-  return sinceMs === undefined || nowMs === undefined
-    ? undefined
-    : Math.min(sinceMs, nowMs);
-}
-
 /** The open request of an agent with a lead. A new request is a new
- *  attention, so each has its own time; one its Host doesn't date (an older
- *  Host, a chat runtime) counts from the round this window first saw it. */
+ *  attention, so each has its own time: the moment this window saw it begin,
+ *  or for one already open then, what its Host says, whose clock may differ
+ *  from this computer's. One its Host doesn't date (an older Host, a chat
+ *  runtime) counts from the round this window first saw it. */
 function leadRequestSighting(
   source: AgentAttentionSource,
   state: AgentDisplayState,
   previous: LeadRequestSighting | undefined,
   nowMs: number | undefined,
+  observedAtMs: number | undefined,
 ): LeadRequestSighting | undefined {
   if (!source.lead || nowMs === undefined) return undefined;
   // Out of sight for a moment, the request keeps the time it was seen at.
@@ -448,7 +441,8 @@ function leadRequestSighting(
   if (!waitsForPerson(state)) return undefined;
   const request = blockedSignature(source);
   if (previous?.request === request) return previous;
-  return { request, beganAtMs: hostAttentionSinceMs(source.tiers, nowMs) ?? nowMs };
+  const hostSinceMs = source.tiers.hmux?.attentionSinceUnixMs ?? nowMs;
+  return { request, beganAtMs: observedAtMs ?? Math.min(hostSinceMs, nowMs) };
 }
 
 /** States in which the watcher sees an agent live, so the next episode it
@@ -535,9 +529,15 @@ function collectSources(): AgentAttentionSource[] {
     useAgentAttention.getState();
   const relations = agentRelationsOfState(st);
   const listed = new Set(st.agents.map((agent) => agent.id));
-  // A person who started the agent answers it, wherever they put it since.
+  // An agent the person started, from their own shell too, asks them,
+  // wherever they put it since.
+  const startedByAgent = ({ id, runParent }: Agent) =>
+    runParent !== undefined &&
+    (isAgentRunParentAgent(runParent) ||
+      runParent.leadAgentId !== undefined ||
+      relations.managersOf(id).some(({ source }) => source === "run_parent_session"));
   const leadOf = (agent: Agent): AgentAttentionSource["lead"] => {
-    const agentId = agent.runParent && relations.managerOf(agent.id);
+    const agentId = startedByAgent(agent) ? relations.managerOf(agent.id) : undefined;
     return agentId !== undefined && listed.has(agentId)
       ? {
           agentId,

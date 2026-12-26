@@ -360,13 +360,15 @@ export function useSpaces() {
 				: provider
 					? sessionRuntimeDisplayState(sessionRuntime)
 					: undefined;
-			const programNotice = waitingProgramStatusNotice(
-				sessionRuntime,
-				hasSessionAgentRuntimeObservation(
-					sessionRuntime,
-					sessionAgentRuntimeObservers[sessionId],
-				),
-			);
+			const programNotice = agent && waitsForLead[agent.id]
+				? undefined
+				: waitingProgramStatusNotice(
+						sessionRuntime,
+						hasSessionAgentRuntimeObservation(
+							sessionRuntime,
+							sessionAgentRuntimeObservers[sessionId],
+						),
+					);
 			const metadataKey = space.hmuxIdentity
 				? hmuxSessionMetadataKey(
 						space.hmuxIdentity.workspaceId,

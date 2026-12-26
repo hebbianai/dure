@@ -6,6 +6,7 @@ import {
   installAgentAttentionWatch,
 } from "@/lib/agents/agentAttentionWatch";
 import { useStore } from "@/store";
+import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
 import { agentFixture } from "@/test/agentFixtures";
 import {
   type AgentDisplayState,
@@ -959,14 +960,31 @@ describe("a request of an agent that another agent started goes to its lead firs
     expect(read(asks("approval-1", T0), T0 + 60_000).bumps).toHaveLength(1);
   });
 
-  it("counts from when this window first saw a request no Host dates, or dates ahead of it", () => {
-    for (const since of [undefined, T0 + 3_600_000]) {
+  it("counts from when this window saw a request begin, whatever a remote Host's clock says", () => {
+    for (const since of [undefined, T0 + 3_600_000, T0 - 3_600_000]) {
       const { read } = watcher();
       read(working, T0 - 1_000, true);
       read(asks("approval-1", since), T0);
       expect(read(asks("approval-1", since), T0 + 59_000).bumps).toEqual([]);
       expect(read(asks("approval-1", since), T0 + 60_000).bumps).toHaveLength(1);
     }
+  });
+
+  it("counts a request already open from now when its Host's clock runs ahead", () => {
+    const { read } = watcher();
+    expect(read(asks("approval-1", T0 + 5_000), T0, true).recheckAtMs).toBe(T0 + 60_000);
+  });
+
+  it("leaves a request the person was called for with them when the lead recovers", () => {
+    const { read, leadIs } = watcher("error");
+    read(working, T0, true);
+    expect(read(asks("approval-1", T0), T0).bumps).toHaveLength(1);
+    leadIs("working");
+    const after = read(asks("approval-1", T0), T0 + 5_000);
+    expect(after.waitsForLead).toEqual({});
+    expect(after.bumps).toEqual([]);
+    // The next one goes to the lead again.
+    expect(read(asks("approval-2", T0 + 6_000), T0 + 6_000).waitsForLead).toEqual({ a: true });
   });
 
   it("doesn't start an undated request over when its session drops out of sight", () => {
@@ -1012,5 +1030,44 @@ describe("a request of an agent that another agent started goes to its lead firs
     const r = read({ ...wait, attentionSinceUnixMs: T0 }, T0);
     expect(r.waitsForLead).toEqual({});
     expect(r.bumps).toHaveLength(1);
+  });
+
+  it("holds only for an agent another agent started, whoever a person put it under", () => {
+    const parent = (runParent?: ReturnType<typeof agentFixture>["runParent"]) => {
+      const worker = agentFixture({
+        id: "a",
+        sessionId: "session-a",
+        ...(runParent ? { runParent } : {}),
+        managerChoice: { agentId: "lead" },
+      });
+      const lead = agentFixture({ id: "lead", sessionId: "session-lead" });
+      useStore.setState({
+        agents: [lead, worker],
+        agentActivity: { a: "working", lead: "working" },
+        sessionAgentRuntimeState: {},
+      });
+      const stop = installAgentAttentionWatch();
+      try {
+        useStore.setState({
+          sessionAgentRuntimeState: {
+            "session-a": {
+              ...asks("approval-1", Date.now()),
+              revision: "2",
+              observedThroughOutputSeq: "2",
+              source: "provider_event",
+              turnCompletedCount: "0",
+            } as HmuxAgentRuntimeState,
+          },
+        });
+        return useAgentAttention.getState().waitsForLead;
+      } finally {
+        stop();
+      }
+    };
+    expect(parent({ agentId: "gone" })).toEqual({ a: true });
+    expect(parent({ sessionId: "s", workspaceId: "w", leadAgentId: "gone" })).toEqual({ a: true });
+    // From the person's own shell, and one the person started in the app.
+    expect(parent({ sessionId: "s", workspaceId: "w" })).toEqual({});
+    expect(parent()).toEqual({});
   });
 });
