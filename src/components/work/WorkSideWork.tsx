@@ -1,5 +1,5 @@
 import { Expand } from "lucide-react";
-import { type RefObject, useEffect, useRef } from "react";
+import { type RefObject, useEffect, useRef, useState } from "react";
 import { AgentRuntimeProfileSwitch } from "@/components/agents/AgentRuntimeProfileSwitch";
 import { AgentViewControl } from "@/components/agents/AgentViewControl";
 import { AgentChatPendingAnswer } from "@/components/agents/chat/AgentChatPendingAnswer";
@@ -24,6 +24,10 @@ import type { NativeAgentViewV1 } from "@/lib/agents/chatHandover";
 import { t } from "@/lib/i18n";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
 import type { Agent } from "@/types";
+
+/** The agent's terminal shows over a conversation it can go back to, or is all
+ * there is to show. */
+export type WorkSideTerminalShown = "over_conversation" | "alone";
 
 const CHAT_ATTENTION_STATES: ReadonlySet<AgentDisplayState> = new Set([
 	"blocked",
@@ -59,6 +63,7 @@ export function WorkSideWorkActions({
 	transitioning,
 	onSelectNativeView,
 	onTransitioningChange,
+	terminalAlone = false,
 	reveal = 0,
 }: {
 	agent: Agent;
@@ -66,6 +71,8 @@ export function WorkSideWorkActions({
 	transitioning: boolean;
 	onSelectNativeView: (view: NativeAgentViewV1) => void;
 	onTransitioningChange: (busy: boolean) => void;
+	/** The terminal shows for want of a conversation to read. */
+	terminalAlone?: boolean;
 	reveal?: ToolbarControlReveal;
 }) {
 	const {
@@ -103,12 +110,13 @@ export function WorkSideWorkActions({
 				<AgentViewControl
 					key={`work-side-view:${runtimeOwnerKey}`}
 					agentId={agent.id}
-					view={surface.presentedView}
+					view={terminalAlone ? "terminal" : surface.presentedView}
 					pending={agent.pendingChatHandover}
 					conversationOffered={surface.conversationOffered}
-					conversationAvailable={surface.conversationAvailable}
+					conversationAvailable={surface.conversationAvailable && !terminalAlone}
 					chatAvailable={surface.chatAvailable}
-					reveal={reveal}
+					direct
+					reveal={1}
 					disabled={transitioning}
 					disabledTitle={transitioning ? t("common.loading") : undefined}
 					chatDisabledTitle={
@@ -214,6 +222,7 @@ export function WorkSideWork({
 	nativeView,
 	transitioning = false,
 	onSelectNativeView,
+	onTerminalShown,
 	focusCardToken,
 	focusTerminalToken,
 }: {
@@ -221,6 +230,8 @@ export function WorkSideWork({
 	nativeView?: NativeAgentViewV1;
 	transitioning?: boolean;
 	onSelectNativeView: (view: NativeAgentViewV1) => void;
+	/** Says what the terminal stands for while it shows here. Keep it stable. */
+	onTerminalShown?: (shown: WorkSideTerminalShown | undefined) => void;
 	focusCardToken?: number;
 	focusTerminalToken?: number;
 }) {
@@ -238,6 +249,19 @@ export function WorkSideWork({
 		transitioning,
 		onSelectNativeView,
 	});
+	const [readable, setReadable] = useState<boolean>();
+	const terminalShown =
+		surface.kind !== "terminal"
+			? undefined
+			: readable === false || (surface.showsTerminal && !surface.conversationAvailable)
+				? "alone"
+				: surface.showsTerminal
+					? "over_conversation"
+					: undefined;
+	useEffect(() => {
+		onTerminalShown?.(terminalShown);
+		return () => onTerminalShown?.(undefined);
+	}, [onTerminalShown, terminalShown]);
 	const showNativeTopCard =
 		surface.kind === "terminal" &&
 		!surface.showsTerminal &&
@@ -276,6 +300,7 @@ export function WorkSideWork({
 				}
 				hideRequestCards={showNativeTopCard || showChatTopCard}
 				focusTerminalToken={focusTerminalToken}
+				onTranscriptReadable={setReadable}
 			/>
 		</div>
 	);

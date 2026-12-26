@@ -61,6 +61,10 @@ function requireExpectedLaunchOptions() {
 requireExpectedLaunchOptions();
 let outputSequence = 0;
 let pendingTurn;
+// What the session took of what it was told to run since its launch
+// (`apply_flag_settings`), the newest value of each.
+const flagSettings = {};
+let flagSettingsRefused = false;
 
 function write(value) {
 	process.stdout.write(`${JSON.stringify(value)}\n`);
@@ -124,7 +128,14 @@ function textFromUserMessage(value) {
 }
 
 function completeTurn(message) {
-	const text = `sdk-echo:${textFromUserMessage(message)}`;
+	const said = textFromUserMessage(message);
+	// Asked what it runs, the session names the model and effort it was told
+	// since its launch.
+	const { effortLevel = null, model = null, ultracode = null } = flagSettings;
+	const text =
+		said === "flag-settings-through-sdk"
+			? `sdk-flag-settings:${JSON.stringify({ effortLevel, model, ultracode })}`
+			: `sdk-echo:${said}`;
 	const providerMessageId = `fake-provider-message-${outputSequence}`;
 	write({
 		event: {
@@ -312,6 +323,26 @@ for await (const line of lines) {
 		initialize(value.request, value.request_id);
 	} else if (value.type === "control_request" && value.request?.subtype === "interrupt") {
 		respondToInterrupt(value.request_id);
+	} else if (value.type === "control_request" && value.request?.subtype === "apply_flag_settings") {
+		// The first change to low effort is refused, as by a session that
+		// cannot take one at that moment.
+		if (value.request.settings?.effortLevel === "low" && !flagSettingsRefused) {
+			flagSettingsRefused = true;
+			write({
+				response: {
+					error: "fake_agent_sdk_cli_flag_settings_refused",
+					request_id: value.request_id,
+					subtype: "error",
+				},
+				type: "control_response",
+			});
+		} else {
+			Object.assign(flagSettings, value.request.settings);
+			write({
+				response: { request_id: value.request_id, subtype: "success" },
+				type: "control_response",
+			});
+		}
 	} else if (value.type === "control_response") {
 		acceptPermission(value);
 	} else if (value.type === "user") {

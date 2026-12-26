@@ -87,7 +87,7 @@ pub(crate) mod personal_route;
 pub(crate) mod personal_secret;
 mod reads;
 mod recorded_conversations;
-mod recovery;
+pub(crate) mod recovery;
 mod registrations;
 mod removals;
 mod screen;

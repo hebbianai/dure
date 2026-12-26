@@ -35,7 +35,7 @@ import { drawerParts, waitingElsewhere } from "../src/workDrawer";
 import { projectWork, workItemName, workItems } from "../src/workList";
 import { needsYouKey } from "../src/workWaits";
 import { applyQaLanguage } from "./language";
-import { ASKING, LIMITED, OPEN_TALK, workFixture } from "./workFixture";
+import { ASKING, LIMITED, OPEN_TALK, RESTING, workFixture } from "./workFixture";
 
 const query = new URLSearchParams(location.search);
 applyQaLanguage(query);
@@ -60,7 +60,7 @@ function onServer(box: string, label: string, agent: string, minutes: number, wo
 	};
 	return { id: placeId("laptop", box), label, reachable: true, readAtMs: now, rows: [row] };
 }
-const fixture = workFixture(ko, now, scene === "limited" ? LIMITED : scene === "asks" ? ASKING : {});
+const fixture = workFixture(ko, now, scene === "limited" ? LIMITED : scene === "asks" ? ASKING : scene === "resting" ? RESTING : {});
 const servers = [
 	onServer("build", "build-01", "eval-run", 2, ko ? "평가가 끝났어요. 보류 세트에서 92.4%예요." : "The eval finished: 92.4% on the held-out set."),
 	onServer("gpu", "gpu-runner-eu-west-1.corp.example", "index-rebuild", 5, ko ? "검색 인덱스를 다시 만들었어요." : "Rebuilt the search index."),
@@ -238,5 +238,8 @@ function draw(): void {
 	root.replaceChildren(view);
 }
 draw();
+// `row=<agent>` stands that agent's row in the middle.
+const row = query.get("row");
+if (row) root.querySelector(`[data-session-id="${CSS.escape(`s-${row}`)}"]`)?.scrollIntoView({ block: "center" });
 // The servers' rows sort below the pinned and the waiting: the shot starts at them.
 if (scene === "servers") root.querySelector(".work-row__where")?.closest(".work-row")?.scrollIntoView({ block: "center" });
