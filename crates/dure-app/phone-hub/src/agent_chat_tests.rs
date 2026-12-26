@@ -990,6 +990,48 @@ fn backend_with_page(
     })
 }
 
+#[test]
+fn codex_cloud_client_loss_crosses_as_an_error_even_at_a_page_boundary() {
+    for (resumable, next) in [
+        (true, "Check the thread in Codex before asking again."),
+        (false, "Start a new agent to go on."),
+    ] {
+        client_loss_crosses(resumable, next);
+    }
+}
+
+fn client_loss_crosses(resumable: bool, next: &str) {
+    let lost = dure_app::CodexCloudContactLostV1::new(
+        "Dure restarted while the turn was running.",
+        resumable,
+    );
+    let mut read = page(false);
+    read["page"]["binding"]["providerId"] = json!("codex");
+    read["page"]["rows"] = json!([
+        row(
+            9,
+            json!({"type":"lifecycle","state":"session_exited","detail":null})
+        ),
+        of_prompt(
+            10,
+            "message-a",
+            json!({"type":"lifecycle","state":"session_exited",
+            "detail":serde_json::to_string(&lost).unwrap()})
+        ),
+    ]);
+    let page: AgentTimelinePageV1 = serde_json::from_value(read["page"].take()).unwrap();
+    let timeline = project(&page.binding.clone(), page, &BTreeSet::new());
+    assert!(timeline.latest_failure.is_none());
+    assert!(
+        matches!(timeline.items.as_slice(), [
+        AgentChatItem::Status { state: AgentChatStatus::SessionExited, .. },
+        AgentChatItem::Error { sequence: 10, message: shown, .. }
+    ] if *shown == format!("{} {}", dure_app::CODEX_CLOUD_CONTACT_LOST, lost.next_step()) && shown.ends_with(next)),
+        "{:?}",
+        timeline.items
+    );
+}
+
 /// A failed turn crosses as the desktop records it (#2010): its reason, what
 /// the provider reported and its words, all under the prompt's id, so the
 /// phone words the failure with the desktop's own sentence; and which failure

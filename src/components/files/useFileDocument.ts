@@ -11,9 +11,14 @@ export function useFileDocument(
   { path, source, hostId, sessionId }: FileTarget,
   autoSaveEnabled: boolean,
   autoSaveDelayMs: number,
+  readOnly: boolean,
 ) {
   const io = useContext(FileDocumentIOContext);
-  const document = useMemo(() => createFileDocument({ path, source, hostId, sessionId }, io), [path, source, hostId, sessionId, io]);
+  // Shown only: the edit a pane keeps for the same file is not this view's.
+  const document = useMemo(
+    () => createFileDocument({ path, source, hostId, sessionId }, readOnly ? { ...io, readDraft: async () => null } : io),
+    [path, source, hostId, sessionId, io, readOnly],
+  );
   const state = useSyncExternalStore(document.subscribe, document.getSnapshot);
   useEffect(() => {
     document.attach();

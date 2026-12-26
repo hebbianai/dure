@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+	batchConversationPresentation,
 	conversationActivityAt,
 	conversationPrompt,
 	conversationTitle,
@@ -82,5 +83,36 @@ describe("conversationPresentationState", () => {
 		expect(conversationTitle("agent-title-decoration")).toBe(
 			"Review authentication flow",
 		);
+	});
+
+	it("coalesces multiple updates inside batchConversationPresentation into one notification", () => {
+		const listener = vi.fn();
+		const unsubscribe = subscribeConversationPresentation(listener);
+		const before = conversationPresentationRevision();
+
+		batchConversationPresentation(() => {
+			publishConversationMetadata("batch-1", "t-1", {
+				title: "First",
+				activityAt: "2026-09-03T00:47:09.463Z",
+			});
+			publishConversationMetadata("batch-2", "t-2", {
+				title: "Second",
+				activityAt: "2026-09-03T00:48:09.463Z",
+			});
+			expect(listener).not.toHaveBeenCalled();
+		});
+
+		expect(listener).toHaveBeenCalledTimes(1);
+		expect(conversationPresentationRevision()).toBe(before + 1);
+
+		// A no-op batch notifies nobody.
+		batchConversationPresentation(() => {
+			publishConversationMetadata("batch-1", "t-1", {
+				title: "First",
+				activityAt: "2026-09-03T00:47:09.463Z",
+			});
+		});
+		expect(listener).toHaveBeenCalledTimes(1);
+		unsubscribe();
 	});
 });
