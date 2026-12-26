@@ -446,6 +446,41 @@ async fn a_resting_agent_reads_as_resting_since_it_stopped_until_it_wakes() {
     assert_eq!(inspected().await.get("restingSinceMs"), None);
 }
 
+/// A list of agents leaves out a scheduled one that rests (#3595), so the
+/// list of the resting ones says which those are.
+#[tokio::test]
+async fn a_resting_agent_that_a_schedule_started_is_marked() {
+    let rested = rested("codex").await;
+    let options = sqlx::sqlite::SqliteConnectOptions::new()
+        .filename(rested.state.store.database_path())
+        .foreign_keys(false);
+    let pool = sqlx::SqlitePool::connect_with(options).await.unwrap();
+    sqlx::query(
+        "INSERT INTO agent_spawn_receipts (operation_id, idempotency_key, plan_token, state, last_sequence, receipt_json, created_at_ms, updated_at_ms) \
+         VALUES ('scheduled-run', 'scheduled-key', 'plan', 'succeeded', 1, json_object('plan', json_object('agentId', ?1)), 1, 1)",
+    )
+    .bind(rested.agent.as_str())
+    .execute(&pool)
+    .await
+    .unwrap();
+    let list = async || {
+        let body = json!({"schemaVersion": 1});
+        crate::agent_runtime_resting::list(&rested.state, &body)
+            .await
+            .unwrap()
+    };
+    assert_eq!(list().await["agents"][0].get("startedBySchedule"), None);
+    sqlx::query(
+        "INSERT INTO schedule_occurrences (idempotency_key, schedule_id, schema_version, schedule_revision, run_template_json, state, operation_id, created_at_ms, updated_at_ms) \
+         VALUES ('scheduled-key', 'schedule-1', 2, 1, '{}', 'started', 'scheduled-run', 1, 1)",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    pool.close().await;
+    assert_eq!(list().await["agents"][0]["startedBySchedule"], true);
+}
+
 #[tokio::test]
 async fn an_agent_that_cannot_be_read_is_left_out_of_the_resting_ones() {
     let rested = rested("codex").await;

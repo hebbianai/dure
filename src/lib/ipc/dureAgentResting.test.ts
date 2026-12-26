@@ -10,12 +10,13 @@ const answer = (result: Record<string, unknown>) => ({
 	result: { schemaVersion: 1, ...result },
 });
 
-it("reads since when each agent rests, and leaves out an entry it can't read", async () => {
+it("reads since when each agent rests, and leaves out an entry it can't read and one a schedule started", async () => {
 	const invoke = vi.fn().mockResolvedValue(
 		answer({
 			agents: [
 				{ agentId: "a", restingSinceMs: 7, name: "worker" },
 				{ agentId: "b", restingSinceMs: "7" },
+				{ agentId: "c", restingSinceMs: 7, startedBySchedule: true },
 				null,
 			],
 		}),

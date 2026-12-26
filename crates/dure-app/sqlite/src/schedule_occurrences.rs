@@ -4,6 +4,7 @@ use dure_app::{
     ScheduleTriggerV1,
 };
 use sqlx::{Row, SqliteConnection, sqlite::SqliteRow};
+use std::collections::BTreeSet;
 
 use crate::SqliteDomainStore;
 use crate::error::{corrupt_row, map_sqlx, serialization, storage};
@@ -211,6 +212,24 @@ impl SqliteDomainStore {
                     AgentIdV1::new(agent)
                         .map_err(|e| storage("corrupt_scheduled_spawn", e.to_string()))?,
                 ))
+            })
+            .collect()
+    }
+
+    /// Every agent a schedule started.
+    pub async fn scheduled_agents(&self) -> Result<BTreeSet<AgentIdV1>, DomainStoreErrorV1> {
+        let agents: Vec<String> = sqlx::query_scalar(
+            r#"SELECT json_extract(receipt.receipt_json, '$.plan.agentId')
+            FROM schedule_occurrences AS occurrence
+            JOIN agent_spawn_receipts AS receipt ON receipt.operation_id = occurrence.operation_id"#,
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| map_sqlx("scheduled_agents", e))?;
+        agents
+            .into_iter()
+            .map(|agent| {
+                AgentIdV1::new(agent).map_err(|e| storage("corrupt_scheduled_spawn", e.to_string()))
             })
             .collect()
     }

@@ -16,7 +16,9 @@ function predatesRestingList(error: unknown): boolean {
 /** Since when (Unix ms) each Agent of this backend rests: stopped while it was
  * idle, with its conversation kept, until a message or a person wakes it
  * (#3928). Undefined from a backend that predates the list, where nothing
- * rests. An entry this app can't read is left out: its Agent reads as ended. */
+ * rests. An entry this app can't read is left out: its Agent reads as ended.
+ * So does one that a schedule started: each of its Runs starts another Agent,
+ * and those asleep would fill Work (#3595). */
 export async function readRestingAgents(
 	profileId: string,
 	invokeCommand?: DureBackendInvoke,
@@ -44,7 +46,7 @@ export async function readRestingAgents(
 	const since: Record<string, number> = {};
 	for (const raw of Array.isArray(result.agents) ? result.agents : []) {
 		const entry = asRecord(raw);
-		if (typeof entry?.agentId === "string" && nonNegativeInteger(entry.restingSinceMs))
+		if (typeof entry?.agentId === "string" && nonNegativeInteger(entry.restingSinceMs) && entry.startedBySchedule !== true)
 			since[entry.agentId] = entry.restingSinceMs;
 	}
 	return since;
