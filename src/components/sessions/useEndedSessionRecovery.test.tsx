@@ -5,7 +5,7 @@ import { agentFixture, stopFenceFixture } from "@/test/agentFixtures";
 import type { Agent, AgentRuntimeBindingV1 } from "@/types";
 
 const mocks = vi.hoisted(() => ({
-	startManagedAgentFirstSession: vi.fn(),
+	startAgentFirstSessionInPane: vi.fn(),
 	recoverManagedConversationPane: vi.fn(),
 	resumeAgentChat: vi.fn(),
 }));
@@ -21,7 +21,7 @@ vi.mock("@/lib/sessions/launch/managedAgentFirstStart", async (importOriginal) =
 		>();
 	return {
 		...actual,
-		startManagedAgentFirstSession: mocks.startManagedAgentFirstSession,
+		startAgentFirstSessionInPane: mocks.startAgentFirstSessionInPane,
 	};
 });
 
@@ -54,7 +54,7 @@ function agentWith(runtimeBinding: AgentRuntimeBindingV1): Agent {
 
 describe("useEndedSessionRecovery", () => {
 	beforeEach(() => {
-		mocks.startManagedAgentFirstSession.mockReset().mockResolvedValue(true);
+		mocks.startAgentFirstSessionInPane.mockReset().mockResolvedValue(true);
 		mocks.recoverManagedConversationPane.mockReset().mockResolvedValue(undefined);
 		mocks.resumeAgentChat.mockReset().mockResolvedValue(undefined);
 	});
@@ -70,13 +70,14 @@ describe("useEndedSessionRecovery", () => {
 
 		expect(result.current.recovery.startSession).toBeTypeOf("function");
 		await result.current.recovery.resume();
-		expect(mocks.startManagedAgentFirstSession).toHaveBeenCalledExactlyOnceWith(
+		expect(mocks.startAgentFirstSessionInPane).toHaveBeenCalledExactlyOnceWith(
 			neverStarted.id,
+			`agent:${neverStarted.id}`,
 		);
 		expect(mocks.recoverManagedConversationPane).not.toHaveBeenCalled();
 
 		await result.current.recovery.startSession?.();
-		expect(mocks.startManagedAgentFirstSession).toHaveBeenCalledTimes(2);
+		expect(mocks.startAgentFirstSessionInPane).toHaveBeenCalledTimes(2);
 	});
 
 	it("recovers an already-created SSH Agent without exposing startSession", async () => {
@@ -98,7 +99,7 @@ describe("useEndedSessionRecovery", () => {
 			`agent:${started.id}`,
 			"conv-1",
 		);
-		expect(mocks.startManagedAgentFirstSession).not.toHaveBeenCalled();
+		expect(mocks.startAgentFirstSessionInPane).not.toHaveBeenCalled();
 	});
 
 	it("resumes in the Agent's own pane when the surface names one, as Resume away from it does without", async () => {
@@ -138,6 +139,6 @@ describe("useEndedSessionRecovery", () => {
 		await resumeEndedAgent(chat);
 		expect(mocks.resumeAgentChat).toHaveBeenLastCalledWith("agent-chat", interactionProfile);
 		expect(mocks.recoverManagedConversationPane).not.toHaveBeenCalled();
-		expect(mocks.startManagedAgentFirstSession).not.toHaveBeenCalled();
+		expect(mocks.startAgentFirstSessionInPane).not.toHaveBeenCalled();
 	});
 });

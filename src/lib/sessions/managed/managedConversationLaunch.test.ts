@@ -857,6 +857,13 @@ describe("managed conversation history launch", () => {
 		await recoverExitedManagedConversationPane(request);
 		expect(mocks.ensureRemoteManagedAgentRuntime).toHaveBeenCalledOnce();
 		expect(mocks.startFreshManagedAgentPane).toHaveBeenCalledOnce();
+
+		// Its conversation is started by its ID instead (#4047).
+		await expect(
+			recoverExitedManagedConversationPane({ ...request, target: { kind: "id", id: "conversation-ended" } }),
+		).resolves.toBe("conversation-ended");
+		expect(mocks.ensureRemoteManagedAgentRuntime).toHaveBeenCalledTimes(2);
+		expect(mocks.ensureRemoteManagedAgentRuntime.mock.lastCall?.[0]).toMatchObject({ conversationId: "conversation-ended" });
 	});
 
 	it("rechecks the exited-runtime lease after loading fresh-start code", async () => {
