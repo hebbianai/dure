@@ -11,6 +11,8 @@ import { recoverManagedConversationPane } from "./managedConversationRecovery";
 const mocks = vi.hoisted(() => ({
 	resume: vi.fn(),
 	startRemote: vi.fn(),
+	remoteEnded: vi.fn(),
+	startStopped: vi.fn(),
 	wake: vi.fn(),
 	diagnostic: vi.fn(),
 }));
@@ -20,6 +22,10 @@ vi.mock("@/lib/ipc/paneRecoveryDiagnostics", () => ({
 vi.mock("@/lib/sessions/launch/managedAgentFirstStart", async (original) => ({
 	...(await original<typeof import("@/lib/sessions/launch/managedAgentFirstStart")>()),
 	startEndedRemoteAgent: mocks.startRemote,
+	requireRemoteSessionEnded: mocks.remoteEnded,
+}));
+vi.mock("@/lib/agents/agentRuntimeStart", () => ({
+	startStoppedAgentRuntime: mocks.startStopped,
 }));
 vi.mock("@/lib/sessions/managed/managedExactConversationResume", () => ({
 	resumeExactManagedAgentPane: mocks.resume,
@@ -68,7 +74,9 @@ describe("shared Resume and Refresh recovery", () => {
 		expect(mocks.resume).not.toHaveBeenCalled();
 	});
 
-	it("leaves an SSH Agent that a backend placed to that backend", async () => {
+	it("has the backend that placed an SSH Agent bring its conversation back", async () => {
+		mocks.startStopped.mockResolvedValueOnce(false);
+		mocks.wake.mockResolvedValueOnce({ state: "stable" });
 		useStore.setState({
 			agents: [
 				agentFixture({
@@ -77,8 +85,14 @@ describe("shared Resume and Refresh recovery", () => {
 			],
 		});
 		await recoverManagedConversationPane("agent-1", "pane-1", "conversation-1");
+		expect(mocks.remoteEnded).toHaveBeenCalledOnce();
+		expect(mocks.wake).toHaveBeenCalledExactlyOnceWith(
+			"agent-1",
+			"conversation-1",
+			"session-1",
+		);
 		expect(mocks.startRemote).not.toHaveBeenCalled();
-		expect(mocks.resume).toHaveBeenCalledOnce();
+		expect(mocks.resume).not.toHaveBeenCalled();
 	});
 
 	it("recovers a closed checkout through the same exact conversation", async () => {
