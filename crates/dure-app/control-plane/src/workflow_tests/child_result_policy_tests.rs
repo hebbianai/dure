@@ -256,6 +256,40 @@ async fn an_agents_links_say_whether_its_run_tells_its_parent_nothing() {
     }
 }
 
+/// A policy that can't be read counts as a lead that is told nothing, and
+/// takes none of the Agent's other facts with it (#4149).
+#[tokio::test]
+async fn an_unreadable_policy_leaves_the_agents_parent_and_name_readable() {
+    let (_root, state, _launcher, _prompts) =
+        fixture_with_delivery(vec![LaunchOutcome::Succeed], Vec::new()).await;
+    let (child, _repository) = spawn_linked_child(&state).await;
+    let agent = &child.plan.agent_id;
+    let body = json!({ "schemaVersion": 1, "agentIds": [agent] });
+    let before = crate::agent_manager::links(&state, &body).await.unwrap();
+    assert!(before["links"][0]["runParent"].is_object(), "{before}");
+    assert!(before["names"].get(agent.as_str()).is_some(), "{before}");
+
+    set_policy(&state, &child, "all").await;
+    let pool = sqlx::SqlitePool::connect_with(
+        sqlx::sqlite::SqliteConnectOptions::new().filename(state.store.database_path()),
+    )
+    .await
+    .unwrap();
+    let broken = sqlx::query("UPDATE child_result_policies SET record_json = '{'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(broken.rows_affected(), 1);
+
+    let mut expected = before;
+    expected["leadsNotTold"] = json!([agent]);
+    assert_eq!(
+        crate::agent_manager::links(&state, &body).await.unwrap(),
+        expected
+    );
+    assert_eq!(expected["unread"], json!([]));
+}
+
 /// `dure run --notify` records the same policy for a Run whose parent is an
 /// agent of another computer (#3523).
 #[tokio::test]

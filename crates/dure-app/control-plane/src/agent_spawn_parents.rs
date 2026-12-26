@@ -110,12 +110,11 @@ pub(crate) async fn run_parents(
         let request = receipt.plan.request;
         if LinkedParent::of(&request).is_some() {
             match store.child_result_policy(&receipt.operation_id).await {
-                Ok(Some(policy)) if policy.notify == ChildResultNotifyV1::None => {
-                    leads_not_told.push(agent_id.clone());
-                }
-                Ok(_) => {}
-                // Its other facts still stand for who asks for one of them.
-                Err(_) => unread.push(agent_id.clone()),
+                Ok(None) => {}
+                Ok(Some(policy)) if policy.notify != ChildResultNotifyV1::None => {}
+                // One that can't be read counts as not told, so the person is
+                // called at once; its other facts stand.
+                Ok(Some(_)) | Err(_) => leads_not_told.push(agent_id.clone()),
             }
         }
         if agent_name_supplied(&request) {
