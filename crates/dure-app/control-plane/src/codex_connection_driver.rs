@@ -44,6 +44,9 @@ const MAX_UPSTREAM_MESSAGE_BYTES: usize = 1024 * 1024 * 1024;
 const UPSTREAM_READY_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 const UPSTREAM_READY_INTERVAL: Duration = Duration::from_millis(25);
 
+/// Starts every error code of this driver, as launch details carry it.
+pub(crate) const ERROR_PREFIX: &str = "dure_codex_connection_driver_";
+
 #[derive(Debug)]
 pub struct CodexConnectionDriverError {
     reason: &'static str,
@@ -99,7 +102,7 @@ impl CodexConnectionDriverError {
 
 impl std::fmt::Display for CodexConnectionDriverError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(formatter, "dure_codex_connection_driver_{}", self.reason)
+        write!(formatter, "{ERROR_PREFIX}{}", self.reason)
     }
 }
 

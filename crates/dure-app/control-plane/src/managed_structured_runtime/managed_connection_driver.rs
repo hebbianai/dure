@@ -185,20 +185,22 @@ pub(super) async fn create_managed_connection_driver(
         binding,
         settings,
     )?;
-    let (source_session_id, source_idempotency_key) =
-        match resolve_managed_create_checkpoint(files, workspace_id)? {
-            ManagedCreateCheckpointResolution::Missing => {
-                (files.session_id.clone(), files.idempotency_key.clone())
-            }
-            ManagedCreateCheckpointResolution::Prepared {
-                session_id,
-                idempotency_key,
-            }
-            | ManagedCreateCheckpointResolution::Effective {
-                session_id,
-                idempotency_key,
-            } => (session_id, idempotency_key),
-        };
+    let checkpoint = resolve_managed_create_checkpoint(files, workspace_id)?;
+    // On a replay the source may still carry the exit of an earlier attempt.
+    let first_attempt = matches!(checkpoint, ManagedCreateCheckpointResolution::Missing);
+    let (source_session_id, source_idempotency_key) = match checkpoint {
+        ManagedCreateCheckpointResolution::Missing => {
+            (files.session_id.clone(), files.idempotency_key.clone())
+        }
+        ManagedCreateCheckpointResolution::Prepared {
+            session_id,
+            idempotency_key,
+        }
+        | ManagedCreateCheckpointResolution::Effective {
+            session_id,
+            idempotency_key,
+        } => (session_id, idempotency_key),
+    };
     let mut request = ManagedCreateRequest::new(
         &source_idempotency_key,
         &source_session_id,
@@ -278,8 +280,9 @@ pub(super) async fn create_managed_connection_driver(
                             workspace_id,
                             &source_session_id,
                             |session| {
-                                session.create_idempotency_key()
-                                    == Some(source_idempotency_key.as_str())
+                                first_attempt
+                                    && session.create_idempotency_key()
+                                        == Some(source_idempotency_key.as_str())
                             },
                         ))
                     }
