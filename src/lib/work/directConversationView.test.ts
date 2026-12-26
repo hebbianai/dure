@@ -53,8 +53,10 @@ describe("a conversation between the person and one agent", () => {
 		});
 		// Its id on the backend, where the backend names it by nothing else.
 		expect(named.directory.get("p-unnamed")).toMatchObject({ name: "unnamed-id", agentId: "unnamed-id" });
-		// One the people hold stays as they have it, and the person too.
-		expect(named.directory.get("p-a")).toBe(held);
+		// The list has a newer name for the same agent. Keep its identity and handle.
+		expect(named.directory.get("p-a")).toEqual({ ...held, name: "Its name on the backend" });
+		expect(snapshot.directory.get("p-a")).toBe(held);
+		expect(held.name).toBe("a");
 		expect(named.directory.get("p-me")).toBe(me);
 		// Nothing says who these are.
 		expect(named.directory.has("p-what")).toBe(false);

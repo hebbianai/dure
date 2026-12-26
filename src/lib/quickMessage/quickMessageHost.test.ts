@@ -112,6 +112,7 @@ function rig({ defer = (run: () => void) => void setTimeout(run, 0) } = {}) {
 	const post = vi.fn(() => new Promise<TeamOutcome>((resolve) => answers.push(resolve)));
 	const conversations: QuickConversations = {
 		client: "client-1" as never,
+		viewer: "prn-me",
 		post,
 		ready: vi.fn(async () => {}),
 		messages: () => [message(4, "prn-lead", "Shall I ship it?")],
@@ -509,6 +510,28 @@ describe("installQuickMessageHost", () => {
 		await vi.waitFor(() => expect(host.last().draft?.notice).toEqual({ reason: "not_sent" }));
 		expect(host.last().draft?.body).toBe("");
 		expect(host.deps.hide).not.toHaveBeenCalled();
+	});
+
+	it("quotes an agent missing from the people by its current Work name", async () => {
+		useComposerDrafts.getState().change(LEAD_PLACE, () => ({ answers: { seq: 4 } }));
+		const host = rig();
+		host.conversations.author = () => undefined;
+		await host.tell({ kind: "opened" });
+		await host.tell({ kind: "choose", seq: 1, id: lead.recipient.id });
+		expect(host.last().draft?.quote).toEqual({ is: "words", name: "Lead", words: "Shall I ship it?" });
+		host.setTargets([{ ...lead, recipient: { ...lead.recipient, name: "Reviewer" } }]);
+		await host.flush();
+		expect(host.last().draft?.quote).toEqual({ is: "words", name: "Reviewer", words: "Shall I ship it?" });
+	});
+
+	it("keeps the person's name on a quote of their own message", async () => {
+		useComposerDrafts.getState().change(LEAD_PLACE, () => ({ answers: { seq: 4 } }));
+		const host = rig();
+		host.conversations.messages = () => [{ ...message(4, "prn-me", "Ship it"), shownAs: "local" }];
+		host.conversations.author = () => ({ kind: "person", id: "prn-me", name: "You", handle: "you" });
+		await host.tell({ kind: "opened" });
+		await host.tell({ kind: "choose", seq: 1, id: lead.recipient.id });
+		expect(host.last().draft?.quote).toEqual({ is: "words", name: "You", words: "Ship it" });
 	});
 
 	it("shows the message the draft answers, by the name the box shows", async () => {
