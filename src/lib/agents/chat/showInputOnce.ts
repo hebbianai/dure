@@ -11,6 +11,17 @@ function firstId(id: string): string | undefined {
 		: undefined;
 }
 
+/** Whether `body` is a notice of Dure's own of a kind Dure gives again under
+ * a second ID (`AgentNoticeKindV1::given_again` in dure-app). */
+function noticeGivenAgain(body: AgentTimelineRowV1["item"]["body"]): boolean {
+	return (
+		body.type === "notice" &&
+		(body.notice.kind === "remote_message" ||
+			body.notice.kind === "child_results" ||
+			body.notice.kind === "account_move")
+	);
+}
+
 /** A page that shows once the input it holds under two IDs. */
 export interface InputShownOnce {
 	rows: readonly AgentTimelineRowV1[];
@@ -35,13 +46,14 @@ export interface InputShownOnce {
  * A message steered into that turn went unread with the one that began it,
  * and Dure queues each again: a steered one whose copy waits or ran leaves
  * the page as well. The turn is one line only where the copy of the message
- * that began it does.
+ * that began it does. A notice of Dure's own in such a turn is one of its
+ * messages.
  *
  * Dure queues that message as the turn fails, so only a copy queued after
  * the failure counts: an older backend's earlier retry under the same ID is
  * given by no reader. And a copy that left the queue unsent, taken back by
  * its person or dropped, shows nowhere else. Either way the cut turn stays as
- * it was.
+ * it was, a notice in it too.
  *
  * The phone hub leaves the same rows out (`dure_app::input_shown_once`), held
  * with this rule to `crates/dure-app/testdata/input-shown-once-v1.json`. */
@@ -74,7 +86,10 @@ export function showInputOnce(
 			if (turnId) messages.delete(turnId);
 			for (const message of [clientMessageId, ...held])
 				failed.set(message, item.itemId);
-		} else if (body.type === "message" && body.role === "user") {
+		} else if (
+			(body.type === "message" && body.role === "user") ||
+			noticeGivenAgain(body)
+		) {
 			if (!turnId) continue;
 			const held = messages.get(turnId);
 			if (held) held.push(clientMessageId);
@@ -84,8 +99,10 @@ export function showInputOnce(
 			if (first === undefined) continue;
 			copies.add(first);
 			if (!failed.has(first)) continue;
-			if (body.state === "canceled") given.delete(first);
-			else given.add(first);
+			if (body.state === "canceled") {
+				given.delete(first);
+				copies.delete(first);
+			} else given.add(first);
 		}
 	}
 	// The queue holds only what a reader gives.
@@ -97,12 +114,7 @@ export function showInputOnce(
 	}
 	const shown = ({ item: { body, clientMessageId } }: AgentTimelineRowV1) => {
 		if (!clientMessageId || !copies.has(clientMessageId)) return true;
-		if (body.type === "notice")
-			return (
-				body.notice.kind !== "remote_message" &&
-				body.notice.kind !== "child_results" &&
-				body.notice.kind !== "account_move"
-			);
+		if (body.type === "notice") return !noticeGivenAgain(body);
 		return !(
 			given.has(clientMessageId) &&
 			((body.type === "lifecycle" &&

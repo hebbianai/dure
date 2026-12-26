@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "about": "Which rows a conversation leaves out so that input its journal holds under two IDs shows once (#3633), and which failed turns that makes one line. Read by dure-app's input_shown_once, by which the phone hub leaves those rows out, and by the desktop chat's showInputOnce. Each case lists a page's rows, the IDs of the input that waits in its queue, the rows left out in their order, and the failure rows of the turns whose message was queued again, sorted. A message steered into a cut turn is left out where its own copy was queued again, and that turn is one line only where the message that began it was. Where a copy is Dure's notice of the cut with the message inside it, asWritten gives what that row says to a person: the message alone, for the notice's words are the agent's. dure-app's without_cut_notice and withoutCutNotice in cli/lib/contracts/prompt-attachments.mjs read it, and every other message of a person says what its row holds.",
+  "about": "Which rows a conversation leaves out so that input its journal holds under two IDs shows once (#3633), and which failed turns that makes one line. Read by dure-app's input_shown_once, by which the phone hub leaves those rows out, and by the desktop chat's showInputOnce. Each case lists a page's rows, the IDs of the input that waits in its queue, the rows left out in their order, and the failure rows of the turns whose message was queued again, sorted. A message steered into a cut turn is left out where its own copy was queued again, and that turn is one line only where the message that began it was. A notice of Dure's own in a cut turn is one of its messages: it is left out while its copy waits or ran, and stays once that copy left the queue unsent. Where a copy is Dure's notice of the cut with the message inside it, asWritten gives what that row says to a person: the message alone, for the notice's words are the agent's. dure-app's without_cut_notice and withoutCutNotice in cli/lib/contracts/prompt-attachments.mjs read it, and every other message of a person says what its row holds.",
   "cases": [
     {
       "case": "the copy waits, as its queue row says",
@@ -469,6 +469,38 @@
       ],
       "queued": [],
       "leftOut": ["item-2", "item-3", "item-4"],
+      "queuedAgain": ["item-6"]
+    },
+    {
+      "case": "a notice that began a cut turn stays in it once its copy left the queue unsent",
+      "rows": [
+        {"cursor":{"epoch":"timeline-1","sequence":1},"item":{"itemId":"item-1","turnId":null,"clientMessageId":null,"providerMessageId":null,"body":{"type":"lifecycle","state":"session_ready","detail":null},"createdAtMs":1}},
+        {"cursor":{"epoch":"timeline-1","sequence":2},"item":{"itemId":"item-2","turnId":"turn-1","clientMessageId":"n1","providerMessageId":null,"body":{"type":"lifecycle","state":"turn_started","detail":null},"createdAtMs":2}},
+        {"cursor":{"epoch":"timeline-1","sequence":3},"item":{"itemId":"item-3","turnId":"turn-1","clientMessageId":"n1","providerMessageId":null,"body":"b5ea1f1b9603b8cb822b5d727a53a8c5ae8442b44e4ae35510c7e01c3234a40c  src/lib/agents/chat/showInputOnce.ts\n2629dd4e2dbec4e0696f895e8e7cd2bc3f6aba409ece93a7b1314f8064249cb4  src/lib/agents/chat/showInputOnce.test.ts\n593ce381e02f7267c8956ddccebc91ae06e70639ce8214b730aa4305036f4349  src/lib/agents/chat/agentChatProjection.ts\n72a19039260114430a4ef8887e953254fad116be7c2170b6b5974624124d0d90  src/components/agents/chat/AgentChatTimelineRows.test.tsx\n07e08ae63e90189a60cb230df0540e8ef33a68ac47822a20041a6e6bba156134  cli/lib/contracts/prompt-attachments.mjs\n99d283be0cd8e2853f2f9f0d2db9c21d3dccf08443a1252957ea7e2a137e06d7  crates/dure-app/testdata/input-shown-once-v1.json\nf8f7f840066e3ec1d6cf023bdcd830cb049258cb5f9ef700bd489c37db3a5a5e  pnpm-lock.yaml\n4fb32ab3e45e9b9df4d6266122d6142741042802804a353955af95bbac07bdd2  package.json\ndure-qa-3633-cap Up 14 hours\ndure-qa-3633-js Up 15 hours\n/Users/jwan/AAA/projects/hebbian/dure/.worktrees/roadmap-3633","createdAtMs":3}},
+        {"cursor":{"epoch":"timeline-1","sequence":4},"item":{"itemId":"item-4","turnId":null,"clientMessageId":null,"providerMessageId":null,"body":{"type":"lifecycle","state":"session_exited","detail":"{\"code\":null,\"signal\":\"SIGKILL\"}"},"createdAtMs":4}},
+        {"cursor":{"epoch":"timeline-1","sequence":5},"item":{"itemId":"item-5","turnId":"turn-1","clientMessageId":"n1","providerMessageId":null,"body":{"type":"lifecycle","state":"turn_failed","detail":"runtime_replaced"},"createdAtMs":5}},
+        {"cursor":{"epoch":"timeline-1","sequence":6},"item":{"itemId":"item-6","turnId":null,"clientMessageId":"n1-queued","providerMessageId":null,"body":{"type":"queued_input","state":"queued"},"createdAtMs":6}},
+        {"cursor":{"epoch":"timeline-1","sequence":7},"item":{"itemId":"item-7","turnId":null,"clientMessageId":"n1-queued","providerMessageId":null,"body":{"type":"queued_input","state":"canceled"},"createdAtMs":7}}
+      ],
+      "queued": [],
+      "leftOut": [],
+      "queuedAgain": []
+    },
+    {
+      "case": "a notice that joined a cut turn stays in it once its own copy left the queue unsent",
+      "rows": [
+        {"cursor":{"epoch":"timeline-1","sequence":1},"item":{"itemId":"item-1","turnId":null,"clientMessageId":null,"providerMessageId":null,"body":{"type":"lifecycle","state":"session_ready","detail":null},"createdAtMs":1}},
+        {"cursor":{"epoch":"timeline-1","sequence":2},"item":{"itemId":"item-2","turnId":"turn-1","clientMessageId":"m1","providerMessageId":null,"body":{"type":"lifecycle","state":"turn_started","detail":null},"createdAtMs":2}},
+        {"cursor":{"epoch":"timeline-1","sequence":3},"item":{"itemId":"item-3","turnId":"turn-1","clientMessageId":"m1","providerMessageId":null,"body":{"type":"message","role":"user","markdown":"Run the tests."},"createdAtMs":3}},
+        {"cursor":{"epoch":"timeline-1","sequence":4},"item":{"itemId":"item-4","turnId":"turn-1","clientMessageId":"n2","providerMessageId":null,"body":{"type":"notice","notice":{"kind":"child_results","parts":[{"name":"builder","outcome":"turn_completed"}],"revision":"child-result"},"markdown":"The build is green."},"createdAtMs":4}},
+        {"cursor":{"epoch":"timeline-1","sequence":5},"item":{"itemId":"item-5","turnId":null,"clientMessageId":null,"providerMessageId":null,"body":{"type":"lifecycle","state":"session_exited","detail":"{\"code\":null,\"signal\":\"SIGKILL\"}"},"createdAtMs":5}},
+        {"cursor":{"epoch":"timeline-1","sequence":6},"item":{"itemId":"item-6","turnId":"turn-1","clientMessageId":"m1","providerMessageId":null,"body":{"type":"lifecycle","state":"turn_failed","detail":"runtime_replaced"},"createdAtMs":6}},
+        {"cursor":{"epoch":"timeline-1","sequence":7},"item":{"itemId":"item-7","turnId":null,"clientMessageId":"m1-queued","providerMessageId":null,"body":{"type":"queued_input","state":"queued"},"createdAtMs":7}},
+        {"cursor":{"epoch":"timeline-1","sequence":8},"item":{"itemId":"item-8","turnId":null,"clientMessageId":"n2-queued","providerMessageId":null,"body":{"type":"queued_input","state":"queued"},"createdAtMs":8}},
+        {"cursor":{"epoch":"timeline-1","sequence":9},"item":{"itemId":"item-9","turnId":null,"clientMessageId":"n2-queued","providerMessageId":null,"body":{"type":"queued_input","state":"canceled"},"createdAtMs":9}}
+      ],
+      "queued": [],
+      "leftOut": ["item-2", "item-3"],
       "queuedAgain": ["item-6"]
     }
   ]

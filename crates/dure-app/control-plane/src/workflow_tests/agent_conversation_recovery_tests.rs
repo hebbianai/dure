@@ -2510,6 +2510,7 @@ async fn a_cut_notice_its_provider_was_killed_before_reading_is_given_again_once
 /// them as that notice again.
 #[tokio::test]
 async fn a_remote_message_its_provider_was_killed_before_reading_is_given_again_as_its_notice() {
+    use dure_app::AgentQueuedTurnStore;
     let (_root, state, binding, runtime, loops) = headless_chat_fixture(false).await;
     let heard = || runtime.commands.inputs.lock().unwrap().clone();
     let sender = dure_app::AgentIdV1::new("agent-remote-1").unwrap();
@@ -2539,8 +2540,30 @@ async fn a_remote_message_its_provider_was_killed_before_reading_is_given_again_
         hearing: crate::agent_inbox::Hearing::OwnTurn,
     };
     inbox.deliver(&state, message).await.unwrap();
-    let taken = eventually(async || !heard().is_empty()).await;
-    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    // The provider takes the message and acknowledges it, and goes no
+    // further.
+    let acknowledged = eventually(async || {
+        let page = crate::agent_conversation_outcome::read_tail(&state.store, &binding, 128);
+        let Some(page) = page.await.unwrap() else {
+            return false;
+        };
+        let Some(input) = page.rows.iter().find_map(|row| match &row.item.body {
+            dure_app::AgentTimelineItemBodyV1::Notice { .. } => row.item.client_message_id.clone(),
+            _ => None,
+        }) else {
+            return false;
+        };
+        matches!(
+            state
+                .store
+                .inspect_agent_input(&binding.interaction_session_id, &input)
+                .await
+                .unwrap(),
+            Some(dure_app::AgentInputReceiptV1::Turn { receipt })
+                if receipt.state == dure_app::AgentTurnEffectStateV1::Accepted
+        )
+    })
+    .await;
 
     provider_is_killed_and_resumed(&state, &binding, "provider-killed").await;
     let again = eventually(async || heard().len() > 1).await;
@@ -2560,7 +2583,7 @@ async fn a_remote_message_its_provider_was_killed_before_reading_is_given_again_
         task.abort();
     }
 
-    taken.expect("the message never began a turn");
+    acknowledged.expect("the provider never acknowledged the message");
     again.expect("the message its provider never read was not given again");
     assert_eq!(all, [markdown.clone(), markdown]);
     let notices: Vec<_> = page

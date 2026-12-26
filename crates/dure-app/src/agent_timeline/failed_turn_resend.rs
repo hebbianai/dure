@@ -16,7 +16,7 @@ use super::{
     AgentTimelineLifecycleStateV1, AgentTimelineLiveTextV1, AgentTimelineMessageRoleV1,
     AgentTimelineRowV1, prompt_take_up::prompt_state,
 };
-use crate::{AgentClientMessageIdV1, AgentNoticeKindV1};
+use crate::AgentClientMessageIdV1;
 
 /// Whether `rows` show the whole turn that failed at `failure`, and it holds
 /// only the person's message that opened it. Sending that message again would
@@ -143,13 +143,7 @@ fn unread_messages<'a>(
     let mut dropped = BTreeSet::new();
     for row in &rows[start + 1..end] {
         match &row.item.body {
-            AgentTimelineItemBodyV1::Message {
-                role: AgentTimelineMessageRoleV1::User,
-                ..
-            } => messages.push(row.item.client_message_id.as_ref()?),
-            AgentTimelineItemBodyV1::Notice { notice, .. }
-                if notice.kind != AgentNoticeKindV1::Unknown =>
-            {
+            body if input_given_again(body) => {
                 messages.push(row.item.client_message_id.as_ref()?);
             }
             // A turn its runtime started again did not end with a process
@@ -183,6 +177,20 @@ fn unread_messages<'a>(
     }
     messages.retain(|message| !dropped.contains(message));
     Some(messages)
+}
+
+/// Whether `body` is input of a turn that Dure can give its agent again as
+/// it was: a person's message, or a notice of Dure's own
+/// ([`crate::AgentNoticeKindV1::given_again`]).
+pub(super) fn input_given_again(body: &AgentTimelineItemBodyV1) -> bool {
+    match body {
+        AgentTimelineItemBodyV1::Message {
+            role: AgentTimelineMessageRoleV1::User,
+            ..
+        } => true,
+        AgentTimelineItemBodyV1::Notice { notice, .. } => notice.kind.given_again(),
+        _ => false,
+    }
 }
 
 /// Whether `detail`, a `SessionExited` row's, is the exit status of the
@@ -429,6 +437,20 @@ mod tests {
             Some(r#"{"reason":"provider_lost"}"#),
         )]);
         rows[1].item.body = notice();
+        assert!(unread(&rows).is_empty());
+        // A notice of a kind a newer Dure wrote is left as it is, and so is
+        // its turn: this build cannot keep it the notice it was.
+        let mut rows = cut_turn(vec![provider_ended()]);
+        rows[1].item.body = AgentTimelineItemBodyV1::Notice {
+            notice: serde_json::from_value(json!({
+                "kind": "later_kind",
+                "parts": [],
+                "revision": "later",
+                "summary": "Something happened.",
+            }))
+            .unwrap(),
+            markdown: "Something happened.".into(),
+        };
         assert!(unread(&rows).is_empty());
     }
 

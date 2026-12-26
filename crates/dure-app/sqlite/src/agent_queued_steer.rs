@@ -240,11 +240,12 @@ pub(crate) async fn requeue_refused_on(
     Ok(())
 }
 
-/// `queued`, the input that waits again for `first`, stays the notice of
-/// Dure's own that `first` was: what became of the agent's Runs keeps the
-/// outcomes it gave, which stay heard, and any other notice waits beside its
-/// input. So the turn that takes it records that notice, and the queue shows
-/// it as one. A kind this build does not know waits as the input it is.
+/// Keeps `queued`, the input that waits again for `first`, the notice of
+/// Dure's own that `first` was, so the turn that takes it records that
+/// notice and the queue shows it as one. A notice of children's outcomes
+/// keeps the words it had: the outcomes it gave stay heard, now under
+/// `queued`. Any other notice waits beside its input. A kind this build
+/// does not know waits as the input it is.
 async fn keep_notice_on(
     connection: &mut SqliteConnection,
     first: &AgentClientMessageIdV1,
@@ -327,7 +328,8 @@ struct Unread {
 }
 
 /// The messages `cut` left unread, oldest first, each as the input that
-/// waits again for it and its place in the queue ([`again_on`]). None of a
+/// waits again for it, with its place in the queue ([`again_on`]) and the
+/// notice of Dure's own it is, when it is one. None of a
 /// turn that held anything else, or no exit status of its provider's process
 /// ([`dure_app::cut_turn_unread_messages`]), and none while a runtime
 /// transition replaces the runtime, as a Resume after the person's Stop or a
