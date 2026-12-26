@@ -92,6 +92,9 @@ impl FolderHold {
 pub(crate) enum UntrustedFolder {
     /// Waits for the person's answer, where an app can ask them.
     Ask,
+    /// The start already decided whether to keep a note, or its held
+    /// folder question is being answered. A direct apply cannot say this.
+    AskFromStart,
     /// The same, where whoever makes the start has looked already.
     Decided(FolderHold),
     /// Launches, and the provider asks in its own dialog.
@@ -555,5 +558,12 @@ pub(crate) async fn settle(
     // The person's answer starts it, whoever planned it. The start repeats the
     // launch that waited, so `dure runs show` has no line for it (#3249).
     let cause = dure_app::AgentStartCauseV1::Request;
-    crate::apply_agent_spawn_in(state, authority, apply, UntrustedFolder::Ask, cause).await
+    crate::apply_agent_spawn_in(
+        state,
+        authority,
+        apply,
+        UntrustedFolder::AskFromStart,
+        cause,
+    )
+    .await
 }

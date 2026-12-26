@@ -255,6 +255,14 @@ describe("a Work row whose agent never started (#3532)", () => {
 		expect(retry).toHaveBeenCalledExactlyOnceWith("lost", "local");
 	});
 
+	it("does not say a message waits for a child that needs a login", () => {
+		listed.rows = [{ key: "login", child: { agentId: "login", name: "review", profile: "local" }, waits: true, startWaits: true }];
+		useFailedStarts.setState({ starts: new Map([["login", { onlyRemove: true } as FailedStart]]) });
+		render(<WorkConversationList />);
+		expect(screen.getByText(t("work.conversations.notStarted"))).toBeTruthy();
+		expect(screen.queryByText(t("work.conversations.notStartedMessageWaits"))).toBeNull();
+	});
+
 	it("says it waits for the person's answer about its folder (#3460)", () => {
 		listed.rows = [{ ...row("held", 0), waits: true, startWaits: true }, row("fine", 0)];
 		useFailedStarts.setState({ waits: new Map([["held", { agentId: "held", name: "held" }]]) });

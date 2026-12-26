@@ -19,7 +19,7 @@ export function startSignIn(
 	accounts: readonly AccountProfile[],
 	hosts: readonly SshHostConfig[],
 ) {
-	if (!start.login || start.onlyRemove || profile !== start.authority.profileId) return;
+	if (!start.login || (start.onlyRemove && !start.unlisted) || profile !== start.authority.profileId) return;
 	const { provider, referenceId } = start.login;
 	const remote = start.authority.target.source === "ssh";
 	if (remote && !isDureBackendProfileIdV1(profile)) return;

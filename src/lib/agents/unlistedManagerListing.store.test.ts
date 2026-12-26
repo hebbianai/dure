@@ -3,12 +3,17 @@
 // no pane showed started terminal workers, which the app lists: they stood
 // at the top of Work, as if nobody managed them.
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { AgentChangeListener } from "@/lib/agents/agentChangeWatch";
+import { installAgentManagerLinkSync } from "@/lib/agents/agentManagerLinkSync";
 import { agentRelationsOfState } from "@/lib/agents/relations/agentRelationFacts";
+import { withReportedAgentManagerLinks } from "@/lib/agents/relations/agentManagerLink";
 import { presentStructuredRunInBackground } from "@/lib/agents/structuredRunPresentation";
 import { listUnlistedAgent } from "@/lib/agents/unlistedAgentListing";
 import { installUnlistedManagerListing } from "@/lib/agents/unlistedManagerListing";
 import type { DureAgentRuntimeProjectionInspectResultV1 } from "@/lib/ipc/dureAgentRuntime";
 import { useStore } from "@/store";
+import { readWorkConversationList } from "@/lib/work/workRows";
+import { useWorkNewStore } from "@/lib/work/workNewStore";
 import { managedAgentFixture } from "@/test/agentFixtures";
 import type { Project } from "@/types";
 
@@ -44,6 +49,82 @@ beforeEach(() => {
 afterEach(() => {
 	stop();
 	useStore.setState(initial, true);
+});
+
+it.each([
+	["from the agent's own folder or home", "local", "agent-area"],
+	["on SSH", "server", "project-1"],
+	["while the app was closed", "local", "project-1"],
+])("lists a child started %s under its lead without a conversation", async (_, profile, projectId) => {
+	const target = { source: "ssh", hostId: profile, remote: { host: "example.test", port: 22, user: "dev" } };
+	const sshHosts = [{ id: "machine", ...target.remote }] as typeof initial.sshHosts;
+	useStore.setState({ agents: [managedAgentFixture({ id: "lead", projectId: project.id })], sshHosts });
+	const inspect = vi.fn().mockResolvedValue({
+		...lead, backendProfileId: profile,
+		...(profile === "local" ? {} : { routeAuthority: { profileId: profile, target } }),
+		projectionContext: {
+			agent: { agentId: "agent-area" },
+			workspace: { workspaceId: "workspace-area", rootPath: "/repo" },
+			project: { projectId, rootPath: "/repo" },
+		},
+	});
+	let children = (_children: ReadonlyMap<string, string>) => {};
+	const stopListing = installUnlistedManagerListing({
+		readManagers: () => [],
+		subscribe: (listener) => useStore.subscribe(listener),
+		list: (agentId, scope) => listUnlistedAgent(agentId, scope, {
+			inspect,
+			readAgentRun: vi.fn().mockResolvedValue({ operationId: "spawn-area" }),
+			readRunLaunch: vi.fn().mockResolvedValue({
+				interactionProfile: "structured_protocol", agentName: "review",
+				// Only this computer knows the lead of a Run on a server.
+				...(profile === "local" ? { parent: { agentId: "lead" } } : {}), worktree: { kind: "project_root" },
+			}),
+		}),
+		now: Date.now, setTimeout, clearTimeout,
+	}, (tell) => { children = tell; });
+	let announce: AgentChangeListener = () => {};
+	const stopSync = installAgentManagerLinkSync({
+		children,
+		readAgents: () => useStore.getState().agents,
+		subscribe: (listener) => useStore.subscribe(listener),
+		watch: (listener) => { announce = listener; return () => {}; },
+		read: async (source, ids) => ({
+			links: new Map(ids.map((id) => [id, source.profileId === "local" && id === "agent-area"
+				? { runParent: { agentId: "lead" } } : {}])),
+			unread: new Set(),
+		}),
+		record: (reported) => useStore.setState(({ agents }) => ({ agents: [...withReportedAgentManagerLinks(agents, reported)] })),
+		names: { ask: () => () => undefined },
+		now: Date.now, setInterval, clearInterval,
+	});
+	stop = () => { stopSync(); stopListing(); };
+	announce(profile);
+	announce(profile, ["agent-area"]);
+	await vi.waitFor(() => expect(agentRelationsOfState(useStore.getState()).managerOf("agent-area")).toBe("lead"));
+	expect(inspect).toHaveBeenCalledWith({ agentId: "agent-area", backendProfileId: profile });
+	expect(readWorkConversationList([]).rows.find(({ agent }) => agent?.id === "agent-area")).toMatchObject({
+		agent: { lead: "local\nlead", profile }, waits: false,
+	});
+	expect(useStore.getState().projects).toEqual([project]);
+});
+
+it("leaves a person's Reports to start to the Work listing that knows their chosen folder", async () => {
+	const list = vi.fn().mockResolvedValue(true);
+	const previous = useWorkNewStore.getState();
+	useWorkNewStore.getState().setStarted({
+		requestId: "mine", agentId: "mine", name: "Review", profile: "local",
+		conversation: "mine-dm", seq: 1, place: "/chosen",
+	});
+	try {
+		stop = installUnlistedManagerListing({
+			readManagers: () => [], subscribe: () => () => {}, list, now: Date.now, setTimeout, clearTimeout,
+		}, (tell) => tell(new Map([["mine", "local"]])));
+		await Promise.resolve();
+		expect(list).not.toHaveBeenCalled();
+	} finally {
+		useWorkNewStore.setState(previous, true);
+	}
 });
 
 it("lists a Chat lead its workers name, and they stand under it", async () => {

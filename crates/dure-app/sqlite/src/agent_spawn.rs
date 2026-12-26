@@ -938,6 +938,34 @@ fn fold(
 }
 
 impl SqliteDomainStore {
+    /// Hints for the manager feed when it opens. Read only IDs from the Run
+    /// index, never replay ended Runs. A start still waiting for the person
+    /// can have no runtime yet. Clients verify the link and runtime or failure.
+    pub async fn current_run_children(&self) -> Result<Vec<AgentIdV1>, DomainStoreErrorV1> {
+        use crate::agent_runtime_close::EFFECTIVE_CLOSE;
+        let ids: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            r#"SELECT json_extract(receipt_json, '$.plan.agentId') FROM agent_spawn_receipts
+               WHERE state IN ('succeeded', 'retry_required')
+                 AND (json_extract(receipt_json, '$.plan.request.parentAgent') IS NOT NULL
+                   OR json_extract(receipt_json, '$.plan.request.parentClient') IS NOT NULL
+                   OR json_extract(receipt_json, '$.plan.request.parent') IS NOT NULL)
+                 AND ((state = 'retry_required' AND json_extract(receipt_json, '$.recovery.stage')
+                       IN ('worktree', 'runtime_launch', 'structured_launch')) OR EXISTS (
+                    SELECT 1 FROM agent_runtime_selections AS selections
+                    WHERE selections.agent_id = json_extract(receipt_json, '$.plan.agentId')
+                      AND NOT EXISTS (SELECT 1 FROM agent_runtime_closes AS closes WHERE {EFFECTIVE_CLOSE})))"#
+        )))
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|error| map_sqlx("read_current_run_children", error))?;
+        ids.into_iter()
+            .map(|id| {
+                AgentIdV1::new(id)
+                    .map_err(|error| corrupt_identifier("agent_spawn_receipts.agent_id", error))
+            })
+            .collect()
+    }
+
     /// Only a cloud candidate needs journal replay on a timeline page read.
     pub async fn agent_runs_in_cloud(&self, agent: &AgentIdV1) -> Result<bool, DomainStoreErrorV1> {
         let candidate: bool = sqlx::query_scalar(

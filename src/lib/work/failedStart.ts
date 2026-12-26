@@ -17,6 +17,8 @@ import { cloudProvider } from "@/lib/work/cloudPlace";
 import type { Provider } from "@/types";
 
 export interface FailedStart {
+	/** A manager link named this child before it had a Work conversation. */
+	readonly unlisted?: { readonly profile: string; readonly sinceMs: number };
 	readonly agentId: string;
 	readonly name: string;
 	readonly operationId: string;
@@ -130,7 +132,7 @@ function readingOf(
 			...(lifecycle.state === "failed" || wordsLost ? { onlyRemove: true } : {}),
 			...(declined ? { folderDeclined: true } : {}),
 			...(step ? { step } : {}),
-			...(provider && login && !wordsLost ? {
+			...(provider && login ? {
 				login: { provider, ...(login.kind === "credential_reference" ? { referenceId: login.reference_id } : {}) },
 			} : {}),
 			authority,

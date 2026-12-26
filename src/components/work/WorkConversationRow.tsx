@@ -151,7 +151,7 @@ export function WorkConversationRow({
 	const folderWaits = useStartWaits(row);
 	const retrying = useFailedStarts((state) => state.busy.has(row.key));
 	const words = failedStart
-		? t(row.startWaits ? "work.conversations.notStartedMessageWaits" : "work.conversations.notStarted")
+		? t(row.startWaits && !failedStart.onlyRemove ? "work.conversations.notStartedMessageWaits" : "work.conversations.notStarted")
 		: folderWaits
 			? t("work.conversations.folderWaits")
 			: (said.words ?? rowWords(row));

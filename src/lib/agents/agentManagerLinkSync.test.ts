@@ -347,6 +347,39 @@ describe("an Agent of a server under one of this computer's", () => {
 });
 
 describe("installAgentManagerLinkSync", () => {
+	it("rediscovers a child after reconnect only if the runtime is still offered", async () => {
+		const f = fixture([chatAgent("lead", "local")]);
+		answers(f, { local: { child: { runParent: { agentId: "lead" } } } });
+		const children = vi.fn();
+		const stop = installAgentManagerLinkSync({ ...f.deps, children });
+		await f.announce("local", ["child"]);
+		expect(children).toHaveBeenLastCalledWith(new Map([["child", "local"]]));
+		f.read.mockClear();
+		await f.announce("local");
+		expect(f.asked()).toEqual([["local", ["lead"]]]);
+		expect(children).toHaveBeenLastCalledWith(new Map());
+		stop();
+	});
+
+	it("names missing children only under a listed lead, including a server's first child", async () => {
+		const f = fixture([chatAgent("lead", "local"), chatAgent("taken", "local")]);
+		const started = { runParent: { agentId: "lead" } };
+		answers(f, {
+			local: { private: started, away: { runParent: { agentId: "someone-else" } } },
+			server: { collision: started },
+			"here: server": { remote: started, taken: started },
+		});
+		const children = vi.fn();
+		const stop = installAgentManagerLinkSync({ ...f.deps, children });
+		await f.announce("local", ["private", "away", "person"]);
+		await f.announce("server", ["remote", "collision", "taken"]);
+		expect(children).toHaveBeenLastCalledWith(new Map([["private", "local"], ["remote", "server"]]));
+		f.setAgents([chatAgent("lead", "local"), chatAgent("private", "local"), chatAgent("taken", "local")]);
+		await settle();
+		expect(children).toHaveBeenLastCalledWith(new Map([["remote", "server"]]));
+		stop();
+	});
+
 	it("asks each backend once about the Agents it runs and records the answer", async () => {
 		const f = fixture([
 			managedAgentFixture({ id: "worker-1" }),

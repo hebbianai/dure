@@ -428,6 +428,81 @@ async fn restart_after_preparation_reuses_the_plan_and_keeps_one_message() {
 }
 
 #[tokio::test]
+async fn opening_the_manager_feed_finds_a_child_started_while_work_was_closed() {
+    use tokio::io::{AsyncBufReadExt as _, BufReader};
+
+    let (root, state, _, _) = backend_launching(vec![LaunchOutcome::Succeed; 2]).await;
+    let person = start(&state, note("own", json!({"kind":"no_project"})))
+        .await
+        .unwrap();
+    assert_eq!(person["conversation"]["seq"], 1);
+    let child = start(&state, child_note("away", &root)).await.unwrap();
+    assert_eq!(child.get("conversation"), Some(&Value::Null));
+    let mut wire = orchestration_backend_request(&state, "manager-feed", "", Value::Null);
+    wire.operation = crate::agent_manager::SUBSCRIBE_OPERATION.into();
+    wire.expected.required_capabilities = vec![
+        "agent_manager.v1".into(),
+        PERSISTENT_CONNECTION_CAPABILITY.into(),
+    ];
+    wire.body = json!({"schemaVersion":1});
+    wire.connection = Some(BackendConnection {
+        mode: PERSISTENT_CONNECTION_MODE.into(),
+    });
+    let (client, server) = UnixStream::pair().unwrap();
+    let task = tokio::spawn(crate::agent_manager::handle_subscription(
+        Arc::new(state),
+        BufReader::new(server),
+        wire,
+    ));
+    let mut lines = BufReader::new(client).lines();
+    let frame = async |lines: &mut tokio::io::Lines<BufReader<UnixStream>>| -> Value {
+        let line = tokio::time::timeout(std::time::Duration::from_secs(5), lines.next_line())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        serde_json::from_str(&line).unwrap()
+    };
+    assert_eq!(frame(&mut lines).await["result"]["schemaVersion"], 1);
+    let event = frame(&mut lines).await;
+    assert_eq!(
+        event["event"]["agentIds"],
+        json!([child["receipt"]["plan"]["agentId"]])
+    );
+    drop(lines);
+    task.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn apply_cannot_skip_a_persons_note_after_a_reports_to_preview() {
+    let (_root, state, launcher, _) = backend().await;
+    let repo = super::child_result_delivery_tests::register_child_project(&state).await;
+    let mut body = note("interrupted", json!({"kind":"folder","path":repo.path()}));
+    body["parentClaim"] = json!({"agentId":"agent-lead"});
+    body["prepareOnly"] = json!(true);
+    let result = start(&state, body.clone()).await.unwrap();
+    assert!(result["conversation"].is_null());
+    let mut wire = orchestration_backend_request(&state, "apply", "", Value::Null);
+    wire.operation = "agent_spawn.apply".into();
+    wire.expected.required_capabilities = vec!["agent_spawn.apply".into()];
+    wire.body = json!({
+        "schemaVersion":1,
+        "operationId":result["receipt"]["operationId"],
+        "planToken":result["receipt"]["plan"]["planToken"],
+        "expectedLastSequence":result["receipt"]["lastSequence"],
+        "prompt":"Write release notes",
+    });
+    let error = dispatch(&state, &wire).await.unwrap_err();
+    assert_eq!(error.code, "agent_spawn_request_invalid");
+    assert!(launcher.requests().is_empty());
+
+    body["prepareOnly"] = json!(false);
+    let sent = start(&state, body).await.unwrap();
+    assert_eq!(sent["conversation"]["seq"], 1);
+    assert_eq!(launcher.requests().len(), 1);
+}
+
+#[tokio::test]
 async fn preparation_and_provider_refusal_leave_no_folder_registration_or_note() {
     let (root, state, launcher, _) = backend().await;
     let chosen = root.path().join("selected");
@@ -718,6 +793,10 @@ async fn a_parent_client_owns_the_order_and_name_even_in_a_desktop_place() {
         assert_eq!(sent["receipt"]["state"], "succeeded");
         let run = recorded(&state, "remote").await;
         assert!(run.plan.request.parent_client.is_some());
+        assert_eq!(
+            state.store.current_run_children().await.unwrap().as_slice(),
+            std::slice::from_ref(&run.plan.agent_id)
+        );
         assert!(run.plan.request.parent_agent.is_none());
         assert_eq!(sent.get("conversation"), Some(&Value::Null));
         assert!(!agent_start::note_exists(&state, &run).await.unwrap());
@@ -1299,7 +1378,10 @@ async fn a_failed_child_can_be_discarded_without_a_work_note() {
     let failed = start(&state, request.clone()).await.unwrap();
     assert_eq!(failed["receipt"]["state"], "retry_required");
     let operation = &failed["receipt"]["operationId"];
+    let child = recorded(&state, "discard-child").await.plan.agent_id;
+    assert_eq!(state.store.current_run_children().await.unwrap(), [child]);
     let ended = discard(&state, operation).await.unwrap();
+    assert!(state.store.current_run_children().await.unwrap().is_empty());
     assert_eq!(ended["receipt"]["state"], "failed");
     assert_eq!(discard(&state, operation).await.unwrap(), ended);
     let again = start(&state, request).await.unwrap();

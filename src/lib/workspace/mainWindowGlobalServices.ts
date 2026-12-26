@@ -37,6 +37,8 @@ import { installRemoteRepositoryKeys } from "@/lib/spaces/remoteRepositoryKeys";
 import { startWindowServices } from "@/lib/workspace/windowServices";
 import { useStore } from "@/store";
 
+type NamedChildren = (children: ReadonlyMap<string, string>) => void;
+
 interface MainWindowGlobalServices {
 	installWorkTimeStats(): () => void;
 	installRuntimeProjectionReconciler(): AgentRuntimeProjectionReconciler;
@@ -48,8 +50,8 @@ interface MainWindowGlobalServices {
 	): () => void;
 	installProviderConversationMetadata(): () => void;
 	installConversationContinuation(): () => void;
-	installManagerLinkSync(): () => void;
-	installUnlistedManagers(): () => void;
+	installManagerLinkSync(children: NamedChildren): () => void;
+	installUnlistedManagers(follow: (tell: NamedChildren) => void): () => void;
 	installWorkAgents(): () => void;
 	installDiscoveryStateGc(): () => void;
 	installLowDiskWorktrees(): () => void;
@@ -73,8 +75,8 @@ const defaultServices: MainWindowGlobalServices = {
 	installProviderConversationMetadata: installProviderConversationMetadataRuntime,
 	installConversationContinuation: () =>
 		installConversationContinuationRuntime(),
-	installManagerLinkSync: () => installAgentFactSync(),
-	installUnlistedManagers: () => installUnlistedManagerListing(),
+	installManagerLinkSync: installAgentFactSync,
+	installUnlistedManagers: (follow) => installUnlistedManagerListing(undefined, follow),
 	installWorkAgents: () => installWorkAgentListing(),
 	installDiscoveryStateGc: () =>
 		installDiscoveryStateGcService({
@@ -119,8 +121,9 @@ export function startMainWindowGlobalServices(
 		);
 		own(services.installProviderConversationMetadata());
 		own(services.installConversationContinuation());
-		own(services.installManagerLinkSync());
-		own(services.installUnlistedManagers());
+		let children: NamedChildren | undefined;
+		own(services.installManagerLinkSync((named) => children?.(named)));
+		own(services.installUnlistedManagers((tell) => { children = tell; }));
 		own(services.installWorkAgents());
 		own(services.installDiscoveryStateGc());
 		own(services.installLowDiskWorktrees());

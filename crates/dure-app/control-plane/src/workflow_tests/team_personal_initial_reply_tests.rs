@@ -290,7 +290,8 @@ async fn replay_settles_a_childs_first_note_kept_before_the_update() {
     use dure_team::id::{AgentRef, ClientId};
 
     let (root, state, _, _) = backend().await;
-    let request = child_note("old-key", &root);
+    let mut request = child_note("old-key", &root);
+    request["name"] = json!("Release notes");
     let mut plan = request.clone();
     plan["prepareOnly"] = json!(true);
     start(&state, plan).await.unwrap();
@@ -317,6 +318,22 @@ async fn replay_settles_a_childs_first_note_kept_before_the_update() {
         json!({"conversation":conversation,"seq":seq})
     );
     let applied = recorded(&state, "old-key").await;
+    let names = state
+        .store
+        .given_agent_names(std::slice::from_ref(agent))
+        .await
+        .unwrap();
+    assert_eq!(names[0].1.as_deref(), Some("Release notes"));
+    // An old note doesn't make this a name given by the person.
+    let other = dure_app::AgentNameInputV1::new("Other").unwrap();
+    assert_eq!(
+        state
+            .store
+            .rename_agent(agent, Some(&other), dure_app::AgentNamedByV1::Agent, false)
+            .await
+            .unwrap(),
+        dure_app::AgentRenameV1::Renamed { changed: true }
+    );
     assert!(
         answer(&state, &opened, &home, agent, &first_turn(&applied))
             .await

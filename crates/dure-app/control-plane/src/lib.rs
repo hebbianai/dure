@@ -2544,7 +2544,8 @@ async fn apply_agent_spawn_once(
     let receipt = agent_spawn_apply::authorize(&state.store, &authority.backend_id, &body).await?;
     let start = agent_start::is_start(&receipt);
     let has_note = start && agent_start::note_exists(state, &receipt).await?;
-    if start && !has_note && !agent_start::has_agent_parent(&receipt) {
+    // The plan alone can't distinguish a child's order from "Reports to".
+    if start && !has_note && untrusted_folder != UntrustedFolder::AskFromStart {
         return Err(
             BackendDispatchError::terminal("agent_spawn_request_invalid")
                 .with_message("Complete this New request through agent_spawn.start."),
@@ -2660,7 +2661,9 @@ async fn apply_agent_spawn_once(
             project_display_name: project.projection().display_name.clone(),
             workspace_acquirer: state.workspace_acquirer.as_ref(),
             hold_untrusted_folder: match untrusted_folder {
-                UntrustedFolder::Ask => state.folder_questions.hold(state, &receipt).await?,
+                UntrustedFolder::Ask | UntrustedFolder::AskFromStart => {
+                    state.folder_questions.hold(state, &receipt).await?
+                }
                 UntrustedFolder::Decided(hold) => hold,
                 UntrustedFolder::Launch => folder_questions::FolderHold::Nowhere,
             },

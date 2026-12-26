@@ -7,7 +7,7 @@ import { showErrorToast } from "@/lib/toast";
 import { type FailedStart, removeStart, retryStart } from "@/lib/work/failedStart";
 
 /** An agent that has not started, as its start's record names it. */
-type StartingAgent = Pick<FailedStart, "agentId" | "name">;
+type StartingAgent = Pick<FailedStart, "agentId" | "name" | "unlisted">;
 
 /** A schedule whose run waits for the person's answer about its folder. No
  * Work row shows it: it has no conversation. */

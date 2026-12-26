@@ -6,7 +6,20 @@
 import type { NeedsPerson, NeedsPersonMap, StartNeedReason } from "@/lib/agents/needsPerson";
 import { readerMessageWaits, recentAgent } from "@/lib/team/recentConversations";
 import type { TeamRecentConversation } from "@/lib/team/teamModel";
-import { agentKey, type ListDirect, partyAgentId } from "@/lib/work/conversationList";
+import { agentKey, type ListDirect, partyAgentId, type WorkConversationRow } from "@/lib/work/conversationList";
+
+interface StartingAgent {
+	agentId: string;
+	name: string;
+	unlisted?: { profile: string; sinceMs: number };
+}
+
+interface WaitingStart {
+	agentId: string;
+	reason: StartNeedReason;
+	sinceMs: number;
+	child?: WorkConversationRow["child"];
+}
 
 /** Whether a need holds the agent's Work row, and the counts, for the
  * person. Every need does but an exit its Host recorded, which holds them
@@ -32,15 +45,25 @@ export function messageWaitsOn(conversations: readonly TeamRecentConversation[])
  * go on with holds no message. */
 export function waitingStarts(
 	{ starts, waits }: {
-		readonly starts: ReadonlyMap<string, { readonly onlyRemove?: true }>;
-		readonly waits: ReadonlyMap<string, unknown>;
+		readonly starts: ReadonlyMap<string, StartingAgent & { onlyRemove?: true }>;
+		readonly waits: ReadonlyMap<string, StartingAgent>;
 	},
 	conversations: readonly ListDirect[],
 	agents: readonly { readonly id: string }[],
-): ReadonlyMap<string, { readonly agentId: string; readonly reason: StartNeedReason; readonly sinceMs: number }> {
-	const waiting = new Map<string, { agentId: string; reason: StartNeedReason; sinceMs: number }>();
+): ReadonlyMap<string, WaitingStart> {
+	const waiting = new Map<string, WaitingStart>();
 	if (starts.size === 0 && waits.size === 0) return waiting;
 	const listed = new Set(agents.map(({ id }) => id));
+	// A child's login or folder can need the person before either a
+	// conversation or a runtime exists. Never count the order as unread.
+	for (const [key, { agentId, name, unlisted }] of [...starts, ...waits]) {
+		if (!unlisted || listed.has(agentId)) continue;
+		const { profile, sinceMs } = unlisted;
+		waiting.set(key, {
+			agentId, reason: waits.has(key) ? "folder_trust" : "start_failed",
+			sinceMs, child: { agentId, name, profile },
+		});
+	}
 	for (const row of conversations) {
 		const agentId = partyAgentId(row);
 		if (agentId === undefined || listed.has(agentId)) continue;
@@ -89,9 +112,9 @@ export function workNeedsPerson(
 		kept ??= new Map(needs);
 		kept.delete(agentId);
 	}
-	for (const { agentId, ...need } of starts.values()) {
+	for (const { agentId, reason, sinceMs } of starts.values()) {
 		kept ??= new Map(needs);
-		kept.set(agentId, need);
+		kept.set(agentId, { reason, sinceMs });
 	}
 	return kept ?? needs;
 }

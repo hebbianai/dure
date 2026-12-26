@@ -375,7 +375,7 @@ pub(crate) async fn start(
     }
     let request = &receipt.plan.request;
     let kept = kept_note(state, &receipt).await?;
-    let by_agent = started_by_agent(&receipt, source, &incoming.place, kept.as_ref());
+    let by_agent = started_by_agent(&receipt, source, &incoming.place);
     // Kept before the launch, so the Agent has it once it is registered,
     // whoever tries a failed launch again. An agent's handle is all the
     // name it gave.
@@ -405,7 +405,7 @@ pub(crate) async fn start(
             )
             .await;
     }
-    // Keep the person's own note before launch so it survives a retry.
+    // A note kept by an older version still gets its reply on replay.
     let note = match kept {
         Some(kept) => Some(kept),
         None if by_agent => None,
@@ -452,7 +452,7 @@ pub(crate) async fn start(
         state,
         authority,
         apply,
-        crate::folder_questions::UntrustedFolder::Ask,
+        crate::folder_questions::UntrustedFolder::AskFromStart,
         dure_app::AgentStartCauseV1::Request,
     )
     .await?;
@@ -471,31 +471,17 @@ pub(crate) async fn start(
 /// a local agent's `dure run` with NoProject on the person's side too, so
 /// an ambiguous start never loses the person's first message and reply.
 ///
-/// A kept note wins on replay, including one from an earlier version. The
-/// plan doesn't store the original place, so otherwise use this request's.
-fn started_by_agent(
-    receipt: &AgentSpawnJournalReceiptV1,
-    source: Source,
-    place: &Place,
-    kept: Option<&(ResourceId, u64)>,
-) -> bool {
-    if kept.is_some() || !has_agent_parent(receipt) {
-        return false;
-    }
+/// The plan doesn't store the original place, so use this request's on replay.
+fn started_by_agent(receipt: &AgentSpawnJournalReceiptV1, source: Source, place: &Place) -> bool {
     if receipt.plan.request.parent_client.is_some() {
         return true;
     }
-    matches!(source, Source::DesktopOrCli)
+    receipt.plan.request.parent_agent.is_some()
+        && matches!(source, Source::DesktopOrCli)
         && matches!(
             place,
             Place::Project { .. } | Place::CurrentDirectory { .. } | Place::RegisteredPath { .. }
         )
-}
-
-/// Only the accepted plan knows whether a parent Session had an Agent.
-pub(crate) fn has_agent_parent(receipt: &AgentSpawnJournalReceiptV1) -> bool {
-    let request = &receipt.plan.request;
-    request.parent_agent.is_some() || request.parent_client.is_some()
 }
 
 pub(crate) fn is_start(receipt: &AgentSpawnJournalReceiptV1) -> bool {

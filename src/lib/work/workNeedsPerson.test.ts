@@ -255,6 +255,22 @@ describe("Work's rows and the counts that lead to them (#3407)", () => {
 		expect([counted(), nextUp().length, waitingCount()]).toEqual([2, 2, 2]);
 	});
 
+	it("counts a child's folder and sign-in without a conversation, once each", () => {
+		seed();
+		const unlisted = { profile: "local", sinceMs: 1000 };
+		const held = { name: "Folder", agentId: "held", unlisted };
+		const login = { name: "Login", agentId: "login", login: { provider: "codex" }, onlyRemove: true, unlisted } as FailedStart;
+		useFailedStarts.getState().keep("local\nheld", undefined, held);
+		useFailedStarts.getState().keep("local\nlogin", login);
+		expect(readWorkNeedsPerson().get("held")?.reason).toBe("folder_trust");
+		expect(readWorkNeedsPerson().get("login")?.reason).toBe("start_failed");
+		expect(waitingCount()).toBe(4);
+		mocks.rows = [...mocks.rows, talk("held", "agent")];
+		const rows = readWorkConversationList().rows.filter((row) => row.startWaits);
+		expect(rows.map((row) => row.key).sort()).toEqual(["local\nheld", "local\nlogin"]);
+		expect(rows.find((row) => row.key === "local\nlogin")?.direct).toBeUndefined();
+	});
+
 	it("count a start that waits for the person's answer about its folder, whether or not a message waits (#3460)", () => {
 		seed();
 		mocks.rows = [...mocks.rows, talk("held", "agent")];

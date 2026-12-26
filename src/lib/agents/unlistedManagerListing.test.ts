@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
+import { useFailedStarts } from "@/lib/work/failedStartStore";
+import type { FailedStart } from "@/lib/work/failedStart";
 import {
 	installUnlistedManagerListing,
 	type UnlistedManagerListingDependencies,
@@ -55,6 +57,30 @@ function harness(list: UnlistedManagerListingDependencies["list"]) {
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 describe("installUnlistedManagerListing", () => {
+	it("shares the listing wait, retires an ended child and clears a sign-in when the start changes", async () => {
+		let announce = (_children: ReadonlyMap<string, string>) => {};
+		let changing = true;
+		const h = harness(async (id, scope) => {
+			if (!changing) scope?.child?.absent(id === "ended" ? "ended" : "unmanaged");
+			return false;
+		});
+		const failed = { name: "Review", agentId: "child", login: { provider: "codex" }, onlyRemove: true } as FailedStart;
+		const start = vi.fn().mockResolvedValue({ is: "failed", start: failed });
+		const stop = installUnlistedManagerListing({ ...h.deps, start }, (tell) => { announce = tell; });
+		announce(new Map([["ended", "local"], ["child", "server"]]));
+		await settle();
+		expect(h.pendingAt()).toBe(60_000);
+		changing = false;
+		h.fire();
+		await settle();
+		expect(start).toHaveBeenCalledExactlyOnceWith("server", "child");
+		expect(useFailedStarts.getState().starts.get("server\nchild")).toMatchObject(failed);
+		expect(h.pendingAt()).toBeUndefined();
+		announce(new Map());
+		expect(useFailedStarts.getState().starts.has("server\nchild")).toBe(false);
+		stop();
+	});
+
 	it("lists each manager the forest names, once it is named", async () => {
 		const h = harness(async () => true);
 		h.change(["area-lead"]);

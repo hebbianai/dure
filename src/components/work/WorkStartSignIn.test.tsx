@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { StrictMode } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { WorkConversationArea } from "@/components/work/WorkConversationArea";
+import { WorkDirectConversation } from "@/components/work/WorkDirectConversation";
 import { WorkFailedStart } from "@/components/work/WorkFailedStart";
 import type { WorkRow } from "@/components/work/useWorkConversations";
 import { t } from "@/lib/i18n";
@@ -60,6 +61,19 @@ afterEach(() => {
 	useStore.setState({ sshHosts: [] });
 	useFailedStarts.setState(useFailedStarts.getInitialState(), true);
 	vi.resetAllMocks();
+});
+
+it("opens the login of a child with no conversation, without offering to retry", async () => {
+	const unlisted = { profile: "build", sinceMs: 1 };
+	useFailedStarts.getState().keep("row", { ...start, unlisted, onlyRemove: true });
+	render(<WorkDirectConversation row={{
+		key: "row", child: { agentId: "agent-a", name: "review", profile: "build" }, waits: true, startWaits: true,
+	}} />);
+	expect(screen.queryByRole("button", { name: t("common.retry") })).toBeNull();
+	click();
+	expect(await screen.findByText("login-1")).toBeTruthy();
+	expect(calls.remote).toHaveBeenCalledOnce();
+	expect(calls.retry).not.toHaveBeenCalled();
 });
 
 it("opens one separate terminal beside the conversation on the Run's host and never retries", async () => {

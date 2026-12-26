@@ -50,6 +50,23 @@ const start: FailedStart = {
 };
 
 describe("a start that failed (#3532)", () => {
+	it("can sign in for a child with no personal message but cannot retry its order", async () => {
+		const request = {
+			providerId: "codex", agentName: "review", executionProfile: { kind: "provider_default" },
+			parentAgent: { agentId: "lead" }, promptDigest: "sha256:digest",
+		};
+		const read = answering({
+			"agent_spawn.list": { runs: [{ agentId: "agent-a", operationId: "start-a" }] },
+			"agent_spawn.status": { schemaVersion: 1, conversation: null, receipt: receipt({
+				plan: { ...receipt().plan, request },
+				recovery: { ...failed, error_code: "codex_app_server_credential_unavailable" },
+			}) },
+		});
+		const result = await readStart("local", "agent-a", { request: read });
+		expect(result).toMatchObject({ is: "failed", start: { onlyRemove: true, login: { provider: "codex" } } });
+		if (result.is === "failed") await confirmStartLogin(result.start, read);
+	});
+
 	it("checks only the original operation and refuses a login after its Run succeeded", async () => {
 		const request = { agentName: "review", providerId: "codex", executionProfile: { kind: "provider_default" } };
 		const loginStart = { ...start, login: { provider: "codex" as const } };

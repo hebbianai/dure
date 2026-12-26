@@ -261,6 +261,10 @@ async fn a_child_waits_for_folder_trust_and_resumes_without_a_work_note() {
     assert!(changes.queued().is_some());
     let asked = questions(state).await;
     assert_eq!(asked[0]["agentId"], waiting["receipt"]["plan"]["agentId"]);
+    assert_eq!(
+        json!(state.store.current_run_children().await.unwrap()),
+        json!([asked[0]["agentId"]])
+    );
     on.given.store(true, Ordering::SeqCst);
     let started = settle(state, &asked[0], "go_on").await.unwrap();
     assert_eq!(started["receipt"]["state"], "succeeded");

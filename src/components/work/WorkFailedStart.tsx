@@ -31,7 +31,7 @@ export function WorkFailedStart({ row, name, line }: { row: WorkRow; name: strin
 	const { ask, retry, remove } = useFailedStarts.getState();
 	const list = directConversations();
 	const { sources } = useSyncExternalStore(list.subscribe, list.getState);
-	const profile = row.direct?.source.profile;
+	const profile = row.direct?.source.profile ?? row.child?.profile;
 	const answersHere = useBackendCompatibilityStore((state) => folderAnswersHere(profile, state));
 	if (folderWaits)
 		return (
