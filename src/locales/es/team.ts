@@ -55,6 +55,7 @@ export const team: Record<string, string> = {
 	"team.notDelivered.refused": "{agent} no lo recibió: la configuración de su propietario no le permite aceptar este mensaje.",
 	"team.notDelivered.expired": "{agent} no lo recibió: no estuvo en ejecución durante 24 horas.",
 	"team.notDelivered.unconfirmed": "Puede que {agent} no haya recibido este mensaje. Puedes enviarlo de nuevo.",
+	"team.notDelivered.waiting": "{agent} aún no ha recibido este mensaje.",
 	"team.notDelivered.other": "{agent} no lo recibió.",
 	"team.notDelivered.until": "hasta las {time}",
 	"team.milestone.started": "empezó",

@@ -1,10 +1,13 @@
 import type { TeamMessage } from "@/lib/team/teamModel";
 
+/** The agent rests, and still nothing took the message up. */
+export const DELIVERY_WAITING = "delivery.waiting";
+
 const WAITING = new Set([
 	"agent.step",
 	"agent.approval",
 	"agent.question",
-	"delivery.waiting",
+	DELIVERY_WAITING,
 	"delivery.unconfirmed",
 ]);
 

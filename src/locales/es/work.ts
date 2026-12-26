@@ -208,7 +208,7 @@ export const work: Record<string, string> = {
 	"work.side.about.chooseComputerQuestion": "Más de un equipo tiene a {name}. ¿En qué equipo quieres aplicarlo?",
 	"work.side.about.duplicateTarget": "Más de una entrada coincide con este agente en el mismo equipo. Actualiza o vuelve a seleccionarlo en Trabajo antes de cambiarlo.",
 	"work.conversation.openTerminal": "Abrir terminal",
-	"work.side.tab.terminal": "Terminal",
+	"work.side.tab.terminal": "Shell",
 	"work.side.terminal.starting": "Iniciando shell…",
 	"work.side.terminal.open": "Abrir shell",
 	"work.side.terminal.end": "Finalizar shell",
