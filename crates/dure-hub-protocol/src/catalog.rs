@@ -149,12 +149,6 @@ pub struct HubCatalogEntry {
 }
 
 // An unreadable observation must not cost the phone the rest of the catalog.
-fn working_start<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<u64>, D::Error> {
-    Ok(serde_json::Value::deserialize(input)?
-        .as_u64()
-        .filter(|ms| *ms <= 8_640_000_000_000_000))
-}
-
 fn progress_flag<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<bool>, D::Error> {
     Ok(serde_json::Value::deserialize(input)?.as_bool())
 }
@@ -360,7 +354,7 @@ pub struct SessionPresentation {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "working_start"
+        deserialize_with = "known_unix_ms"
     )]
     pub working_since_ms: Option<u64>,
     /// The Host can no longer confirm progress on this turn.
@@ -1338,14 +1332,19 @@ mod tests {
 
     #[test]
     fn odd_working_turn_values_never_cost_the_catalog_a_row() {
-        for report in [
-            serde_json::json!({"msg":"odd"}),
-            serde_json::json!("\u{0600}\u{fe0f}"),
-            serde_json::json!("\u{fffc}\u{13441}\u{16fe4}"),
-            serde_json::json!(" \u{200b}\n "),
+        let far = serde_json::json!(8_640_000_000_000_001_u64);
+        for (since, report) in [
+            (serde_json::json!(-1), serde_json::json!({"msg":"odd"})),
+            // The phone would count from 1970.
+            (serde_json::json!(0), serde_json::json!("\u{0600}\u{fe0f}")),
+            (
+                serde_json::json!("soon"),
+                serde_json::json!("\u{fffc}\u{13441}\u{16fe4}"),
+            ),
+            (far, serde_json::json!(" \u{200b}\n ")),
         ] {
             let row: SessionPresentation = serde_json::from_value(serde_json::json!({
-                "displayState":"working", "workingSinceMs":-1,
+                "displayState":"working", "workingSinceMs":since,
                 "progressUnconfirmed":"yes", "programReport":report
             }))
             .unwrap();
