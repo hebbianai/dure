@@ -1180,7 +1180,7 @@ mod tests {
 
     #[test]
     fn a_refused_rest_is_tried_again_after_half_an_hour_at_the_latest() {
-        let minutes = |minutes| Duration::from_secs(minutes * 60);
+        let minutes = |minutes: u64| Duration::from_secs(minutes * 60);
         let day = minutes(24 * 60);
         assert_eq!(attempt_interval(day, day - Duration::from_millis(1)), None);
         let first = attempt_interval(day, day).unwrap();
