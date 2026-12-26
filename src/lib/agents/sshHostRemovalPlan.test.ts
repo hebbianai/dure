@@ -16,6 +16,10 @@ import { testDureBackendProfile } from "@/test/dureBackendRouteFixtures";
 import { useStore } from "@/store";
 import type { SshHostConfig } from "@/types";
 
+const platform = vi.hoisted(() => ({ hasBackends: true }));
+vi.mock("@/lib/platform/backendHostRows", () => ({
+	hostsCanHaveBackends: () => platform.hasBackends,
+}));
 const catalog = vi.hoisted(() => ({
 	profiles: [] as unknown[],
 	unreadable: false,
@@ -66,6 +70,7 @@ afterEach(() => {
 	catalog.profiles = [];
 	catalog.unreadable = false;
 	catalog.reads = 0;
+	platform.hasBackends = true;
 });
 
 describe("the Chat agents removing a Host takes", () => {
@@ -107,14 +112,53 @@ describe("the Chat agents removing a Host takes", () => {
 		await expect(readSshHostRemovalPlan("ssh-build")).rejects.toThrow("unreadable");
 	});
 
-	it("need no profiles read where every agent's place is known, so the Host can go without them", async () => {
+	it("need no profiles read for the question where every agent's place is known", async () => {
 		arrange();
 		useStore.setState({ agents: [chat("here", "local")] });
 		catalog.unreadable = true;
 		const plan = await readSshHostRemovalPlan("ssh-build");
 		expect(plan.agents).toEqual([]);
-		await expect(assertSshHostRemovalBackends(plan)).resolves.toBeUndefined();
 		expect(catalog.reads).toBe(0);
+	});
+
+	it.each([
+		["no agent", []],
+		["an agent only the profiles place", [chat("there", "build")]],
+	])("refuse the removal while the profiles or their links can't be read, with %s (#4302)", async (_who, agents) => {
+		arrange();
+		useStore.setState({ agents });
+		const plan = await readSshHostRemovalPlan("ssh-build");
+		await expect(assertSshHostRemovalBackends(plan)).resolves.toBeUndefined();
+
+		const linked = catalog.profiles;
+		catalog.profiles = [
+			{ ...profile("build"), hostLinkUnread: true },
+			profile("build-2", "ssh-build-2"),
+		];
+		await expect(assertSshHostRemovalBackends(plan)).rejects.toThrow(
+			"backend_host_links_unreadable",
+		);
+		catalog.profiles = linked;
+		catalog.unreadable = true;
+		await expect(assertSshHostRemovalBackends(plan)).rejects.toThrow("unreadable");
+	});
+
+	it("don't keep a Host in the Windows app, which has no backend profiles to read (#4302)", async () => {
+		arrange();
+		useStore.setState({ agents: [] });
+		platform.hasBackends = false;
+		// The app there has no such command, so any read fails.
+		catalog.unreadable = true;
+		const plan = await readSshHostRemovalPlan("ssh-build");
+		await expect(assertSshHostRemovalBackends(plan)).resolves.toBeUndefined();
+	});
+
+	it("are not looked for by address alone while the links can't be read: there is no plan (#4302)", async () => {
+		arrange();
+		catalog.profiles = [{ ...profile("build"), hostLinkUnread: true }];
+		await expect(readSshHostRemovalPlan("ssh-build")).rejects.toThrow(
+			"backend_host_links_unreadable",
+		);
 	});
 
 	it("are those of the very profile the removal deletes, also when it was pinned at the Host's earlier address", async () => {
@@ -178,6 +222,15 @@ describe("the backend profile removing a Host takes", () => {
 		// Pinned for neither: the Host left would still reach it.
 		catalog.profiles = [profile("old")];
 		expect(await sshHostHasBackendProfile("ssh-build")).toBe(false);
+	});
+
+	it("none by its address alone while the links can't be read: it may be another Host's (#4302)", async () => {
+		useStore.setState({ sshHosts: [host("ssh-build", "Build")] });
+		catalog.profiles = [{ ...profile("old"), hostLinkUnread: true }];
+		expect(await sshHostHasBackendProfile("ssh-build")).toBe(false);
+		vi.mocked(removeDureBackendProfile).mockReset();
+		await forgetSshHostBackendProfile(planSshHostRemoval("ssh-build"));
+		expect(removeDureBackendProfile).not.toHaveBeenCalled();
 	});
 
 	it("the one its address reaches, when it is the only Host there", async () => {

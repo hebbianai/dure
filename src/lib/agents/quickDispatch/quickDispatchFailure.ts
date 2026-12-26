@@ -21,11 +21,13 @@ export function quickDispatchFailureCode(cause: unknown): string {
 	return "quick_dispatch_failed";
 }
 
-/** This computer's own backend isn't there: it keeps no file here yet, or the
- *  app tried to bring it up or back and could not
- *  (`dure_backend_coordinator.rs`, whose steps are all `backend_reconcile_*`). */
+/** This computer's own backend can't be reached: it keeps no file here yet,
+ *  that file is there and can't be read, or the app tried to bring it up or
+ *  back and could not (`dure_backend_coordinator.rs`, whose steps are all
+ *  `backend_reconcile_*`). */
 const NO_BACKEND_HERE: ReadonlySet<unknown> = new Set([
 	"backend_transport_profile_unavailable",
+	"backend_transport_profile_unreadable",
 	"backend_transport_recovery_timeout",
 	"backend_transport_recovery_unavailable",
 	"backend_transport_startup_unavailable",

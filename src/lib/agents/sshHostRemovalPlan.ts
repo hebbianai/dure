@@ -18,6 +18,7 @@ import {
 import { readClientLinkConsents } from "@/lib/ipc/dureClientLinkConsents";
 import { asRecord } from "@/lib/payloadGuards";
 import { recheckBackends } from "@/lib/platform/backendCompatibilityStore";
+import { hostsCanHaveBackends } from "@/lib/platform/backendHostRows";
 import { messagesOnFor } from "@/lib/settings/backendRelays";
 import {
 	forgetMessagesStopped,
@@ -73,15 +74,20 @@ export function captureSshHostRemovalLayouts(): readonly {
 }
 
 /** The catalog a removal goes by. A failed read is an Error that says why, so
- * that the message about the Host that was kept can. */
+ * that the message about the Host that was kept can. So is one that did not
+ * read a profile's link: its address alone may name another Host (#4302). */
 async function removalProfiles(): Promise<readonly ProfileHostEvidence[]> {
+	let profiles: readonly ProfileHostEvidence[];
 	try {
-		return await listDureBackendProfilesIfAny();
+		profiles = await listDureBackendProfilesIfAny();
 	} catch (error) {
 		if (error instanceof Error) throw error;
 		const reason = asRecord(error)?.message;
 		throw new Error(typeof reason === "string" ? reason : String(error));
 	}
+	if (profiles.some(({ hostLinkUnread }) => hostLinkUnread))
+		throw new Error("backend_host_links_unreadable");
+	return profiles;
 }
 
 /** Plans the removal a person is asked to confirm. This computer's catalog is
@@ -104,16 +110,20 @@ export async function readSshHostRemovalPlan(
  * the person was asked: the Agents in it by their backend profile alone are on
  * the Host, and no other profile became the Host's, whose Agents nobody was
  * asked about. A plan made without the catalog has none to go by: its scope
- * matches only while no Agent needs one. */
+ * matches only while no Agent needs one. Rejects for every plan while the
+ * catalog can't be read, since the removal deletes a profile by it too. */
 export async function assertSshHostRemovalBackends(
 	plan: SshHostRemovalPlan,
 ): Promise<void> {
 	const { agents, backendProfileIds, projects } = plan.scope;
+	// The Windows app has no backend profiles, and no command that reads them.
+	if (!backendProfileIds && !hostsCanHaveBackends()) return;
+	const profiles = await removalProfiles();
 	if (!backendProfileIds) return;
 	const current = new Set(
 		profilesOfHost(
 			plan.hostId,
-			await removalProfiles(),
+			profiles,
 			useStore.getState().sshHosts,
 		).map(({ id }) => id),
 	);
@@ -178,7 +188,7 @@ async function hostBackendProfileId(
 	try {
 		backend = hostBackend(
 			hostId,
-			await listDureBackendProfilesIfAny(),
+			await removalProfiles(),
 			host ? [...hosts, host] : hosts,
 		);
 	} catch {
