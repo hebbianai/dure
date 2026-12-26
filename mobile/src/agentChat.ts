@@ -262,8 +262,7 @@ export type AgentChatRecovery = { readonly kind: "retry"; readonly text: string 
 export interface AgentChatTurnFailure {
   /** Dure's sentence for the cause, an i18n key. */
   readonly copy: string;
-  /** The provider's own words, beneath the sentence. */
-  readonly detail: string | null;
+  readonly detail: TurnFailurePresentation["detail"];
   /** On the conversation's latest failure only, while no turn runs. */
   readonly recoveries: readonly AgentChatRecovery[];
 }
