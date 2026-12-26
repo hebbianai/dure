@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 use dure_app::DomainStoreErrorV1;
 use sqlx::{AssertSqlSafe, Row, SqliteConnection, SqlitePool};
 
+use crate::agent_runtime_close::EFFECTIVE_CLOSE;
 use crate::agent_runtime_transition::ACTIVE_TRANSITION;
 use crate::error::map_sqlx;
 use crate::schema::is_settled_at_current_schema;
@@ -64,17 +65,24 @@ pub enum WriteReceiptTrimStep {
 }
 
 /// Whether nothing asks for receipt `r` of stream `s` in session `i` again:
-/// it is of a runtime that a replacement retired, or of the current one below
-/// its newest ?4. While a transition or a close of the Agent is not settled,
+/// it is of a runtime that a replacement retired, of an agent whose current
+/// runtime is effectively stopped (which keeps none, because a resume always
+/// opens a new runtime generation), or of an active current runtime below its
+/// newest ?4. While a transition or a close of the Agent is not settled,
 /// either of its runtimes may still be the one that goes on, so none of its
 /// receipts qualify. The close's first condition is its index's own.
 fn spent_source_receipt() -> String {
     format!(
         "r.provider_sequence <= CASE \
+             WHEN s.retired_at_ms IS NOT NULL THEN {max} \
+             WHEN EXISTS ( \
+                 SELECT 1 FROM agent_runtime_selections AS selections \
+                 JOIN agent_runtime_closes AS closes ON {EFFECTIVE_CLOSE} \
+                 WHERE selections.agent_id = i.agent_id AND closes.state = 'stopped' \
+             ) THEN {max} \
              WHEN i.runtime_generation = s.runtime_generation \
                  AND i.provider_epoch = s.provider_epoch \
                  THEN s.committed_through_sequence - ?4 \
-             WHEN s.retired_at_ms IS NOT NULL THEN {max} \
              ELSE 0 \
          END \
          AND NOT EXISTS ( \
@@ -90,8 +98,10 @@ fn spent_source_receipt() -> String {
     )
 }
 
-/// The next streams after the key in ?1 to ?3, each with whether it has a
-/// receipt to remove.
+/// The next streams after the key in ?1 to ?3 that still hold at least one
+/// source receipt, each with whether it has a receipt to remove. Scanning the
+/// receipt primary key skips drained retired streams without inspecting every
+/// historical row in `agent_provider_streams`.
 pub(crate) fn next_streams() -> String {
     format!(
         "SELECT s.interaction_session_id, s.runtime_generation, s.provider_epoch, EXISTS ( \
@@ -101,10 +111,13 @@ pub(crate) fn next_streams() -> String {
                AND r.provider_epoch = s.provider_epoch \
                AND {spent} \
          ) AS spent \
-         FROM agent_provider_streams AS s \
+         FROM agent_timeline_source_receipts AS present \
+         JOIN agent_provider_streams AS s \
+             USING (interaction_session_id, runtime_generation, provider_epoch) \
          JOIN agent_interaction_sessions AS i USING (interaction_session_id) \
-         WHERE (s.interaction_session_id, s.runtime_generation, s.provider_epoch) > (?1, ?2, ?3) \
-         ORDER BY s.interaction_session_id, s.runtime_generation, s.provider_epoch \
+         WHERE (present.interaction_session_id, present.runtime_generation, present.provider_epoch) > (?1, ?2, ?3) \
+         GROUP BY present.interaction_session_id, present.runtime_generation, present.provider_epoch \
+         ORDER BY present.interaction_session_id, present.runtime_generation, present.provider_epoch \
          LIMIT ?5",
         spent = spent_source_receipt(),
     )

@@ -1099,6 +1099,128 @@ async fn an_idle_hibernation_takes_no_agent_kept_awake() {
     assert!(active_switch(&state).await.is_some());
 }
 
+/// Only the records name a wake that a Claude agent scheduled for itself
+/// (#3928): while they can't be read, no idle rule takes it.
+#[tokio::test]
+async fn an_idle_hibernation_takes_no_agent_whose_records_cannot_be_read() {
+    use agent_runtime_transition_apply::deferred::idle::hibernate_if_host_idle;
+    let (root, _destination, mut state, _launcher) = setup_provider(Vec::new(), "claude").await;
+    make_fixture_mutation_authority(&mut state);
+    write_restart_inspection(&mut state, "claude", json!({}), false, None);
+    let agent_id = AgentIdV1::new("coordinator-1").unwrap();
+    let idle_after = std::time::Duration::from_secs(60);
+    let records = root.path().join(format!(
+        ".claude/projects/original-project/{CONVERSATION}.jsonl"
+    ));
+    let away = root.path().join("records-away.jsonl");
+    fs::rename(&records, &away).unwrap();
+    assert_eq!(
+        hibernate_if_host_idle(&state, &agent_id, 1, idle_after).await,
+        Err("runtime_idle_records_unreadable".to_owned())
+    );
+    assert_eq!(active_switch(&state).await, None);
+
+    fs::rename(&away, &records).unwrap();
+    let _ = hibernate_if_host_idle(&state, &agent_id, 1, idle_after).await;
+    assert!(active_switch(&state).await.is_some());
+}
+
+/// An adopted session's account can lack its generation (#3928). Its records
+/// are those of the folder registered for that account.
+#[tokio::test]
+async fn the_records_of_an_account_without_a_generation_can_be_read() {
+    use agent_runtime_transition_apply::source_background_work::work_records_readable;
+    use std::os::unix::fs::PermissionsExt as _;
+    let (root, _destination, state, _launcher) = setup_provider(Vec::new(), "claude").await;
+    let agent_id = AgentIdV1::new("coordinator-1").unwrap();
+    let mut source = state
+        .store
+        .agent_runtime_selection(&agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let accounts = root.path().join("accounts");
+    let folder = accounts.join("claude-adopted");
+    fs::create_dir_all(&folder).unwrap();
+    for private in [&accounts, &folder] {
+        fs::set_permissions(private, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let registration = provider_credential_profile::RegisterProviderCredentialProfileBodyV1 {
+        schema_version: 1,
+        provider_id: "claude".into(),
+        reference_id: "adopted".into(),
+        profile_directory_name: "claude-adopted".into(),
+    };
+    state
+        .credential_profiles
+        .register(registration)
+        .await
+        .unwrap();
+    source.execution_profile = AgentExecutionProfileV1::CredentialReference {
+        reference_id: "adopted".into(),
+        credential_generation: None,
+    };
+    assert!(!work_records_readable(&state, &source, CONVERSATION).await);
+    fs::rename(
+        root.path().join(".claude/projects"),
+        folder.join("projects"),
+    )
+    .unwrap();
+    assert!(work_records_readable(&state, &source, CONVERSATION).await);
+}
+
+/// A child's result wakes only an agent that has an inbox (#3928), so one
+/// without stays awake while a child of its may still report.
+#[tokio::test]
+async fn an_idle_hibernation_takes_no_agent_that_would_miss_its_childs_result() {
+    use super::super::child_result_delivery_tests::spawn_child_linked_to;
+    use agent_runtime_transition_apply::deferred::idle::hibernate_if_host_idle;
+    let idle_after = std::time::Duration::from_secs(60);
+    for (inbox, child_ended, told) in [
+        (false, false, false),
+        (false, true, false),
+        (false, false, true),
+        (true, false, false),
+    ] {
+        let label = format!("inbox {inbox}, child ended {child_ended}, told {told}");
+        let (_root, _destination, mut state, _launcher) =
+            setup_provider(vec![LaunchOutcome::Succeed], "codex").await;
+        make_fixture_mutation_authority(&mut state);
+        write_restart_inspection(&mut state, "codex", json!({}), false, None);
+        if inbox {
+            let mut run = existing_session_run_body();
+            run["session"]["providerId"] = json!("codex");
+            invoke_orchestration(&state, "lead-inbox", "run.create", run).await;
+        }
+        let lead = json!({ "parentAgent": { "agentId": "coordinator-1" } });
+        let (child, _repository) = spawn_child_linked_to(&state, lead).await;
+        if child_ended {
+            let child = &child.plan.agent_id;
+            let authority = state.store.agent_checkpoint_binding_authority(child).await;
+            state.host_absences.record(&authority.unwrap().unwrap());
+        }
+        if told {
+            let settled = [child.operation_id.clone()].into();
+            state.run_links.record_settled(settled);
+        }
+        let agent_id = AgentIdV1::new("coordinator-1").unwrap();
+        let refused = hibernate_if_host_idle(&state, &agent_id, 1, idle_after).await;
+        if inbox || told {
+            assert!(
+                active_switch(&state).await.is_some(),
+                "{label}: {refused:?}"
+            );
+        } else {
+            assert_eq!(
+                refused,
+                Err("runtime_idle_waits_for_child".into()),
+                "{label}"
+            );
+            assert_eq!(active_switch(&state).await, None, "{label}");
+        }
+    }
+}
+
 /// Waiting for scheduled tasks is part of a restart's identity: the same
 /// attempt asked the other way is a conflict, never a replay of what it did
 /// not ask for, and asked the same way again it replays. A restart admitted

@@ -17,7 +17,9 @@ import { accountReference, projectedGeneration, sameGeneration } from "./session
  * there. */
 export function asksBackendForAgents(backend, session) {
   return backend?.profile?.transport?.kind === "local" && !backend.error &&
-    session.liveness.state === "alive" && session.clientProjection.agents.length === 0 &&
+    session.liveness.state === "alive" &&
+    session.provider?.id !== "local-shell" &&
+    session.clientProjection.agents.length === 0 &&
     !session.chatRuntime;
 }
 

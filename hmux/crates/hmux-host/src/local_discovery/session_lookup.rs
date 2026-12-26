@@ -64,7 +64,9 @@ fn find_unique_with_starting(
         return Err(DiscoveryError::SessionNotFound);
     }
     validate_lookup_ancestors(root.path(), &base)?;
-    read_candidate(root, &base, lookup, include_starting)
+    read_candidate(root, &base, lookup, include_starting, |path| {
+        read_current_manifest_at(path, root.limits())
+    })
 }
 
 /// Enumerate every discoverable session under this root as a read-only census.
@@ -522,14 +524,33 @@ pub(super) fn validate_lookup_ancestors(root: &Path, base: &Path) -> Result<(), 
     Ok(())
 }
 
-fn read_candidate(
+pub(super) fn read_candidate(
     root: &DiscoveryRoot,
     discovery_path: &Path,
     lookup: &SessionLookupKey,
     include_starting: bool,
+    read: impl FnOnce(&Path) -> Result<DiscoveryManifest, DiscoveryError>,
 ) -> Result<DiscoveredSession, DiscoveryError> {
     let manifest_path = discovery_path.join("manifest.json");
-    if !private_storage::path_entry_exists(&manifest_path)? {
+    let manifest = if private_storage::path_entry_exists(&manifest_path)? {
+        match read(&manifest_path) {
+            Ok(manifest) => Some(manifest),
+            // Retirement archives the tombstone before unlinking the active
+            // file. An unlink between the probe and open needs the same proof
+            // of retirement as a file already missing at the probe.
+            Err(error) if is_missing(&error) => None,
+            Err(error) => {
+                return Err(stale_or_security(
+                    error,
+                    discovery_path,
+                    StaleDiscoveryReason::InvalidManifest,
+                ));
+            }
+        }
+    } else {
+        None
+    };
+    let Some(manifest) = manifest else {
         let key = super::DiscoveryKey::new(
             lookup.workspace_id(),
             lookup.session_id(),
@@ -542,10 +563,7 @@ fn read_candidate(
             return Err(DiscoveryError::SessionNotFound);
         }
         return Err(stale(discovery_path, StaleDiscoveryReason::MissingManifest));
-    }
-    let manifest = read_current_manifest_at(&manifest_path, root.limits()).map_err(|error| {
-        stale_or_security(error, discovery_path, StaleDiscoveryReason::InvalidManifest)
-    })?;
+    };
     if !include_starting && matches!(manifest, DiscoveryManifest::Starting(_)) {
         return Err(stale(discovery_path, StaleDiscoveryReason::NotReady));
     }

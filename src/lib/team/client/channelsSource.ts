@@ -257,7 +257,7 @@ export function channelsActions(
 	return {
 		show(key, threadRoot) {
 			const { organization, conversation } = conversationOf(key);
-			void store.show(organization, conversation, threadRoot);
+			return store.show(organization, conversation, threadRoot).release;
 		},
 		refreshMessages(key, threadRoot) {
 			const { organization, conversation } = conversationOf(key);

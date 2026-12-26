@@ -7,7 +7,13 @@ mod folder_questions;
 #[path = "team_personal_initial_reply_tests.rs"]
 pub(super) mod personal_replies;
 
-struct StartedLauncher(FakeLauncher);
+struct StartedLauncher(FakeLauncher, workflow_launch::LaunchPromptObservation);
+
+impl StartedLauncher {
+    fn ready(launcher: FakeLauncher) -> Self {
+        Self(launcher, workflow_launch::LaunchPromptObservation::TakenUp)
+    }
+}
 impl workflow_launch::CredentialAwareWorkflowSessionLauncher for StartedLauncher {
     fn launch_with_provider_state(
         &self,
@@ -28,7 +34,8 @@ impl workflow_launch::CredentialAwareWorkflowSessionLauncher for StartedLauncher
         _session: WorkflowSessionGenerationV1,
         _watch: workflow_launch::LaunchPromptWatch,
     ) -> workflow_launch::LaunchPromptObservationFuture<'_> {
-        Box::pin(async { Some(workflow_launch::LaunchPromptObservation::TakenUp) })
+        let observation = self.1;
+        Box::pin(async move { Some(observation) })
     }
 }
 
@@ -40,7 +47,7 @@ async fn backend_launching(
     outcomes: Vec<LaunchOutcome>,
 ) -> (TempDir, ServiceState, FakeLauncher, FakePromptDeliverer) {
     let (root, mut state, launcher, deliverer) = fixture(outcomes).await;
-    state.credential_aware_workflow_launcher = Arc::new(StartedLauncher(launcher.clone()));
+    state.credential_aware_workflow_launcher = Arc::new(StartedLauncher::ready(launcher.clone()));
     make_fixture_mutation_authority(&mut state);
     state.phone_hub.host(Weak::new()).await.unwrap();
     (root, state, launcher, deliverer)
@@ -390,7 +397,8 @@ async fn restart_after_preparation_reuses_the_plan_and_keeps_one_message() {
     state.descriptor.generation = "restarted-generation".into();
     let (mut reopened, launcher) =
         reopen_fixture_service_state(&state, &root.path().join("domain.sqlite")).await;
-    reopened.credential_aware_workflow_launcher = Arc::new(StartedLauncher(launcher.clone()));
+    reopened.credential_aware_workflow_launcher =
+        Arc::new(StartedLauncher::ready(launcher.clone()));
     make_fixture_mutation_authority(&mut reopened);
     launcher
         .outcomes
@@ -953,7 +961,8 @@ async fn restart_after_launch_before_note_delivery_resumes_one_message_without_a
         )
         .await;
     make_fixture_mutation_authority(&mut reopened);
-    reopened.credential_aware_workflow_launcher = Arc::new(StartedLauncher(next_launcher.clone()));
+    reopened.credential_aware_workflow_launcher =
+        Arc::new(StartedLauncher::ready(next_launcher.clone()));
     reopened.phone_hub.host(Weak::new()).await.unwrap();
     let sent = start(&reopened, request.clone()).await.unwrap();
     assert_eq!(sent["receipt"]["state"], "succeeded", "{sent}");
@@ -1092,6 +1101,9 @@ echo '{"type":"turn.completed"}'
     let id =
         dure_app::AgentIdV1::new(sent["receipt"]["plan"]["agentId"].as_str().unwrap()).unwrap();
     let binding = service.binding_for_agent(&id).await.unwrap().unwrap();
+    let kept = messages(&state, sent["conversation"]["conversation"].clone()).await;
+    assert_eq!(kept[0]["body"], "Hello");
+    assert!(kept[0].get("notDelivered").is_none(), "{kept:?}");
     wire.operation = crate::agent_conversation_api::READ_OPERATION.into();
     wire.expected.required_capabilities =
         vec![crate::agent_conversation_api::READ_V9_CAPABILITY.into()];
@@ -1103,6 +1115,379 @@ echo '{"type":"turn.completed"}'
     assert_eq!(
         binding.provider_conversation_ref.as_deref(),
         Some("889433a9-049b-4b5a-af2f-8a8be49e0a34")
+    );
+}
+
+#[tokio::test]
+async fn codex_cloud_reports_a_lost_client_once_and_resumes_only_on_send_after_restart() {
+    lost_codex_cloud_client(NextTurn::Explicit).await;
+}
+
+#[tokio::test]
+async fn codex_cloud_tells_the_lead_even_when_queued_input_started_the_next_turn() {
+    lost_codex_cloud_client(NextTurn::Running).await;
+}
+
+#[tokio::test]
+async fn codex_cloud_tells_the_lead_even_when_the_queued_turn_already_finished() {
+    lost_codex_cloud_client(NextTurn::Finished).await;
+}
+
+enum NextTurn {
+    Explicit,
+    Running,
+    Finished,
+}
+
+async fn lost_codex_cloud_client(next: NextTurn) {
+    use super::child_result_delivery_tests::*;
+    use crate::agent_conversation_outcome::observe_agent;
+    use crate::child_result_delivery::{self, ChildParent, ChildResultDeliveries};
+    use crate::timeline_bridge_test_support::newest_page;
+    use dure_app::{AgentSpawnParentV1, AgentTimelineItemBodyV1, AgentTimelineLifecycleStateV1};
+
+    let queue = !matches!(next, NextTurn::Explicit);
+    let (root, mut state, _, prompts) = backend().await;
+    let (context, _) = prepare_exact_session_run(&state).await;
+    let _repo = register_child_project(&state).await;
+    let script = r#"#!/bin/sh
+set -eu
+if [ "$1" = --version ]; then echo codex-cli 0.179.0; exit; fi
+echo "$*" >> "$0.args"
+cat >> "$0.input"
+echo '{"type":"thread.started","thread_id":"889433a9-049b-4b5a-af2f-8a8be49e0a34"}'
+echo '{"type":"turn.started"}'
+if [ "$4" = resume ]; then
+  while [ -d "${0%/*}" ] && [ ! -f "$0.finish" ]; do sleep 0.05; done
+  echo '{"type":"turn.completed"}'
+else
+  while [ -d "${0%/*}" ] && [ ! -f "$0.release" ]; do sleep 0.05; done
+  echo '{"type":"error","message":"Unauthorized private@example.org sk-secret"}'
+fi
+"#;
+    let service = install_codex_chat(&root, &mut state, script);
+    let parent = AgentSpawnParentV1 {
+        session_id: PARENT_SESSION.into(),
+        workspace_id: PARENT_WORKSPACE.into(),
+    };
+    let child = apply_registered_child(
+        &state,
+        json!({"parent":parent,"worktree":{"kind":"cloud"},"interactionPreference":null}),
+        Some("First"),
+    )
+    .await;
+    let agent = &child.plan.agent_id;
+    let binding = service.binding_for_agent(agent).await.unwrap().unwrap();
+    if queue {
+        let intent = dure_app::AgentStartTurnIntentV1 {
+            schema_version: 1,
+            interaction_session_id: binding.interaction_session_id.clone(),
+            runtime: binding.runtime.clone(),
+            turn_id: dure_app::AgentTurnIdV1::new("waiting").unwrap(),
+            client_message_id: dure_app::AgentClientMessageIdV1::new("waiting").unwrap(),
+            input: "Queued".into(),
+            requested_at_ms: now_ms().unwrap(),
+        };
+        service.enqueue_turn(&intent, None, None).await.unwrap();
+    }
+    fs::write(root.path().join("codex.release"), "").unwrap();
+    eventually(async || newest_page(&service, &binding).await.active_turn.is_none())
+        .await
+        .unwrap();
+    let page = newest_page(&service, &binding).await;
+    assert_eq!(
+        observe_agent(&state, agent).await.unwrap(),
+        json!({"state":"stopped"})
+    );
+    let settled = child_result_delivery::settlement(&state, agent).await;
+    assert_eq!(settled.reading["state"], "exited");
+    assert!(settled.outcome_id.is_some());
+    let exit = page
+        .rows
+        .iter()
+        .find(|row| {
+            matches!(
+                row.item.body,
+                AgentTimelineItemBodyV1::Lifecycle {
+                    state: AgentTimelineLifecycleStateV1::SessionExited,
+                    ..
+                }
+            )
+        })
+        .unwrap();
+    let marker = format!(
+        "exited:{}:{}",
+        binding.interaction_session_id, exit.item.item_id
+    );
+    let activity = crate::agent_conversation_activity::observe(
+        &state.store,
+        &state.agent_conversation_runtimes,
+        agent,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    if queue {
+        let started = state
+            .agent_conversations
+            .start_queued_turn(&binding)
+            .await
+            .unwrap()
+            .expect("the queue drains without a withdrawal");
+        assert_eq!(started.intent.client_message_id.as_str(), "waiting");
+        let running = newest_page(&service, &binding).await;
+        assert!(running.queued_inputs.inputs.is_empty());
+        assert_eq!(
+            running.active_turn.unwrap().client_message_id.as_str(),
+            "waiting"
+        );
+        assert_eq!(
+            observe_agent(&state, agent).await.unwrap()["activity"],
+            "working"
+        );
+        assert_eq!(
+            child_result_delivery::settlement(&state, agent)
+                .await
+                .reading["state"],
+            "working"
+        );
+        if matches!(next, NextTurn::Finished) {
+            fs::write(root.path().join("codex.finish"), "").unwrap();
+            eventually(async || newest_page(&service, &binding).await.active_turn.is_none())
+                .await
+                .unwrap();
+        }
+    }
+    let phone =
+        dure_phone_hub::row_state::chat_reading(&serde_json::from_value(json!(activity)).unwrap());
+    assert_eq!(dure_phone_hub::attention::due(&phone, None).0, None);
+    assert_eq!(activity.activity, if queue { "working" } else { "waiting" });
+    assert_eq!(activity.attention, "none");
+    assert_eq!(activity.attention_id, None);
+    let id = child_result_delivery::interaction_id(
+        &child.operation_id,
+        &ChildParent::Session(parent.clone()),
+        &marker,
+    );
+    let mut deliveries = ChildResultDeliveries::new(&state);
+    for pass in [&mut ChildResultDeliveries::new(&state), &mut deliveries] {
+        child_result_delivery::tick(&state, pass).await.unwrap();
+    }
+    assert_eq!(prompts.requests().len(), 1);
+    let message = parent_message(&state, &context, &id).await;
+    let body = message["common"]["descriptionMarkdown"].as_str().unwrap();
+    assert!(
+        body.contains("cloud_sign_in") && body.contains("may still be working"),
+        "{body}"
+    );
+    assert!(body.contains("Check the thread in Codex before asking again."));
+    assert!(!body.contains("Withdraw"));
+    assert!(!body.contains("stopped") && !body.contains("private") && !body.contains("sk-secret"));
+
+    fs::write(root.path().join("codex.finish"), "").unwrap();
+    if queue {
+        eventually(async || newest_page(&service, &binding).await.active_turn.is_none())
+            .await
+            .unwrap();
+        assert_eq!(
+            child_result_delivery::settlement(&state, agent)
+                .await
+                .reading["state"],
+            "turn_completed"
+        );
+        assert!(observe_agent(&state, agent).await.unwrap()["turnCompletedSequence"].is_string());
+        assert_eq!(
+            fs::read_to_string(root.path().join("codex.input")).unwrap(),
+            "FirstQueued"
+        );
+    }
+    let page = newest_page(&service, &binding).await;
+    let tail = crate::agent_conversation_outcome::read_tail(&state.store, &binding, 1)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(tail.final_cursor, page.final_cursor);
+    let before_restart = child_result_delivery::settlement(&state, agent).await;
+    if queue {
+        child_result_delivery::tick(&state, &mut deliveries)
+            .await
+            .unwrap();
+        let completed = crate::agent_conversation_outcome::ConversationOutcome::from_page(&page)
+            .turn_completed
+            .unwrap();
+        let result_id = child_result_delivery::interaction_id(
+            &child.operation_id,
+            &ChildParent::Session(parent),
+            &format!(
+                "turn_completed:{}:{}",
+                binding.interaction_session_id, completed.item_id
+            ),
+        );
+        let result = parent_message(&state, &context, &result_id).await;
+        assert!(
+            !result["common"]["descriptionMarkdown"]
+                .as_str()
+                .unwrap()
+                .contains("lost contact")
+        );
+    } else {
+        assert_eq!(before_restart.outcome_id, settled.outcome_id);
+    }
+    let mut reopened =
+        reopen_goal_runtime_fixture(&state, &root.path().join("domain.sqlite")).await;
+    let service = install_codex_chat(&root, &mut reopened, script);
+    let selection = reopened
+        .store
+        .agent_runtime_selection(agent)
+        .await
+        .unwrap()
+        .unwrap();
+    reopened
+        .structured_runtimes
+        .resolve(&binding.provider_id)
+        .unwrap()
+        .attach_existing(&selection, &binding)
+        .await
+        .unwrap();
+    assert_eq!(newest_page(&service, &binding).await.rows, page.rows);
+    assert_eq!(
+        child_result_delivery::settlement(&reopened, agent)
+            .await
+            .outcome_id,
+        before_restart.outcome_id
+    );
+    let mut send = orchestration_backend_request(&reopened, "follow-up", "", Value::Null);
+    send.operation = "agent_conversation.deliver_input".into();
+    send.expected.required_capabilities = vec!["agent_conversation.deliver_input.v1".into()];
+    send.body = json!({"schemaVersion":1,"interactionSessionId":binding.interaction_session_id,
+        "turnId":"follow-up","clientMessageId":"again","input":"Again","requestedAtMs":now_ms().unwrap()});
+    assert_eq!(
+        dispatch(&reopened, &send).await.unwrap()["delivery"],
+        "started"
+    );
+    eventually(async || newest_page(&service, &binding).await.active_turn.is_none())
+        .await
+        .unwrap();
+    let observed = observe_agent(&reopened, agent).await.unwrap();
+    assert!(observed["turnCompletedSequence"].is_string(), "{observed}");
+    let resume = "exec --cloud --json resume 889433a9-049b-4b5a-af2f-8a8be49e0a34 -\n";
+    assert_eq!(
+        fs::read_to_string(root.path().join("codex.args")).unwrap(),
+        format!(
+            "exec --cloud --json -\n{}",
+            resume.repeat(if queue { 2 } else { 1 })
+        )
+    );
+    assert_eq!(
+        fs::read_to_string(root.path().join("codex.input")).unwrap(),
+        if queue {
+            "FirstQueuedAgain"
+        } else {
+            "FirstAgain"
+        }
+    );
+}
+
+#[tokio::test]
+async fn codex_cloud_recovers_one_lost_turn_on_restart() {
+    recover_codex_cloud_turn(true).await;
+}
+
+/// The launch is refused without the folder, but its lost turn must not
+/// read as working until someone resumes the agent.
+#[tokio::test]
+async fn codex_cloud_ends_a_lost_turn_even_when_its_folder_is_gone() {
+    recover_codex_cloud_turn(false).await;
+}
+
+async fn recover_codex_cloud_turn(folder: bool) {
+    use super::child_result_delivery_tests::*;
+    use crate::timeline_bridge_test_support::newest_page;
+    use dure_app::{AgentTimelineItemBodyV1::Lifecycle, AgentTimelineLifecycleStateV1::*};
+
+    let (root, mut state, _, _) = backend().await;
+    let repo = register_child_project(&state).await;
+    let script = r#"#!/bin/sh
+set -eu
+if [ "$1" = --version ]; then echo codex-cli 0.179.0; exit; fi
+echo "$*" >> "$0.args"
+cat >/dev/null
+echo '{"type":"thread.started","thread_id":"889433a9-049b-4b5a-af2f-8a8be49e0a34"}'
+echo '{"type":"turn.started"}'
+while [ -d "${0%/*}" ] && [ ! -f "$0.release" ]; do sleep 0.05; done
+echo '{"type":"item.completed","item":{"type":"agent_message","text":"Late answer"}}'
+echo '{"type":"turn.completed"}'
+"#;
+    let service = install_codex_chat(&root, &mut state, script);
+    let child = apply_registered_child(
+        &state,
+        json!({"worktree":{"kind":"cloud"},"interactionPreference":null}),
+        Some("First"),
+    )
+    .await;
+    let agent = &child.plan.agent_id;
+    let binding = service.binding_for_agent(agent).await.unwrap().unwrap();
+    let selection = state
+        .store
+        .agent_runtime_selection(agent)
+        .await
+        .unwrap()
+        .unwrap();
+    let attach = async |state: &ServiceState| {
+        state
+            .structured_runtimes
+            .resolve(&binding.provider_id)
+            .unwrap()
+            .attach_existing(&selection, &binding)
+            .await
+            .is_ok()
+    };
+    // A repeated attach in the original backend still has a live client.
+    assert!(attach(&state).await);
+    let turn = newest_page(&service, &binding).await.active_turn.unwrap();
+    let mut next = reopen_goal_runtime_fixture(&state, &root.path().join("domain.sqlite")).await;
+    // The old client's journal keeps the old service alive until it has
+    // processed all output, including its final attempt to end the turn.
+    let old_service = Arc::downgrade(&service);
+    drop(service);
+    drop(state);
+    let service = install_codex_chat(&root, &mut next, script);
+    let next = Arc::new(next);
+    if folder {
+        let recovery = tokio::spawn(crate::agent_runtime_recovery::run(next.clone()));
+        eventually(async || next.agent_conversation_runtimes.resolve(&binding).is_ok())
+            .await
+            .unwrap();
+        recovery.abort();
+    } else {
+        fs::remove_dir_all(repo.path()).unwrap();
+    }
+    assert_eq!(attach(&next).await, folder);
+    let page = newest_page(&service, &binding).await;
+    assert!(old_service.upgrade().is_some());
+    fs::write(root.path().join("codex.release"), "").unwrap();
+    eventually(async || old_service.upgrade().is_none())
+        .await
+        .unwrap();
+    assert_eq!(newest_page(&service, &binding).await, page);
+    assert!(page.active_turn.is_none() && page.latest_failure.is_none());
+    let states: Vec<_> = page
+        .rows
+        .iter()
+        .filter_map(|row| match &row.item.body {
+            Lifecycle { state, .. } if row.item.turn_id.as_ref() == Some(&turn.turn_id) => {
+                Some(state)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(states, [&TurnStarted, &SessionExited, &SessionReady]);
+    let settled = crate::child_result_delivery::settlement(&next, agent).await;
+    assert_eq!(settled.reading["state"], "exited");
+    assert!(settled.outcome_id.is_some());
+    assert_eq!(
+        fs::read_to_string(root.path().join("codex.args")).unwrap(),
+        "exec --cloud --json -\n"
     );
 }
 
@@ -1149,6 +1534,8 @@ async fn a_start_that_never_ran_is_discarded_once_and_keeps_its_note_and_worktre
     let sent = start(&state, project_note("failed")).await.unwrap();
     assert_eq!(sent["receipt"]["state"], "retry_required", "{sent}");
     let run = recorded(&state, "failed").await;
+    let before = messages(&state, sent["conversation"]["conversation"].clone()).await;
+    assert!(before[0].get("notDelivered").is_none(), "{before:?}");
     assert!(is_here(&state, &run).await);
     let worktree = run
         .checkout_registration
@@ -1178,6 +1565,7 @@ async fn a_start_that_never_ran_is_discarded_once_and_keeps_its_note_and_worktre
     let kept = messages(&state, conversation).await;
     assert_eq!(kept.len(), 1);
     assert_eq!(kept[0]["body"], "Write release notes");
+    assert_eq!(kept, before);
 }
 
 /// Work's list tries a failed start again with only what the backend keeps:

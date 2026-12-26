@@ -365,6 +365,14 @@ async fn admitted_close_is_durable_idempotent_and_advances_once() {
             .unwrap()
             .is_empty()
     );
+    assert!(
+        reopened
+            .agent_runtime_startup_recovery_candidates()
+            .await
+            .unwrap()
+            .is_empty(),
+        "a settled stopped close without pending removal must not re-enter startup recovery"
+    );
 }
 
 #[tokio::test]
