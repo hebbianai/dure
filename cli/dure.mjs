@@ -2086,21 +2086,10 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
   } catch (error) {
     presentation = failedRunPresentation(error, { report, target: presentationTarget });
   }
-  const { withReceiptStartWait } = await import("./lib/start-wait.mjs");
-  const watched = await withReceiptStartWait(report, { backend, hmuxCommand: hmuxCommand() });
-  // The summary leads the receipt so agentId/sessionId/panelId/state are the
-  // first keys an agent reads; every existing key keeps its name and place.
-  const output = {
-    summary: runReceiptSummary(watched, presentation),
-    ...watched,
-    presentation,
-    ...(registration ? { registration } : {}),
-  };
-  process.stdout.write(
-    opts.json
-      ? `${JSON.stringify(output)}\n`
-      : `${formatAgentRun(watched, { presentation, registration })}\n`,
-  );
+  const { runAnswer } = await import("./lib/run-answer.mjs");
+  process.stdout.write(await runAnswer(report, {
+    presentation, registration, json: opts.json, backend, hmuxCommand: hmuxCommand(),
+  }));
   process.exitCode = runCommandExitCode(runExitCode, presentation);
 }
 
