@@ -151,7 +151,7 @@ export const panels: Record<string, string> = {
 	"panels.diff.sideBySideView": "并排视图",
 	"panels.fileViewer.binaryNoPreview": "二进制文件（{size}）— 不支持预览",
 	"panels.fileViewer.deletedOnRemote": "文件已从远程服务器删除",
-	"panels.fileViewer.diskChanged": "你编辑之后，磁盘上的文件发生了变化。请选择用哪个版本继续。",
+	"panels.fileViewer.diskChanged": "你编辑之后，磁盘上的文件发生了变化。请选择用哪个版本继续，另一个版本不会保留。",
 	"panels.fileViewer.diskVersion": "磁盘上的当前文件",
 	"panels.fileViewer.draftNotKept": "关闭文件或 Dure 重启后无法保留这个未保存的编辑：{error}。请保存文件。",
 	"panels.fileViewer.draftNotRestored": "已保留此文件的未保存编辑，但无法读取：{error}",

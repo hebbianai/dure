@@ -251,7 +251,12 @@ export function CodeEditor({
     extensions.push(langCompartmentRef.current.of([]));
     extensions.push(extraCompartmentRef.current.of(extraExtensionsRef.current ?? []));
     if (readOnly) {
-      extensions.push(EditorState.readOnly.of(true), EditorView.editable.of(false));
+      extensions.push(
+        EditorState.readOnly.of(true),
+        EditorView.editable.of(false),
+        // Without focus the selection is only drawn, and copying it copies nothing.
+        EditorView.contentAttributes.of({ tabindex: "0" }),
+      );
     }
 
     const view = new EditorView({

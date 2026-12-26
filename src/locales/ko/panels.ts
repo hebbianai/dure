@@ -151,7 +151,7 @@ export const panels: Record<string, string> = {
 	"panels.diff.sideBySideView": "나란히 보기",
 	"panels.fileViewer.binaryNoPreview": "바이너리 파일 ({size}) — 미리보기를 지원하지 않습니다",
 	"panels.fileViewer.deletedOnRemote": "파일이 원격 서버에서 삭제되었습니다",
-	"panels.fileViewer.diskChanged": "편집한 뒤 디스크의 파일이 바뀌었습니다. 어느 버전으로 계속할지 고르세요.",
+	"panels.fileViewer.diskChanged": "편집한 뒤 디스크의 파일이 바뀌었습니다. 어느 버전으로 계속할지 고르세요. 고르지 않은 버전은 남지 않습니다.",
 	"panels.fileViewer.diskVersion": "지금 디스크에 있는 파일",
 	"panels.fileViewer.draftNotKept": "파일을 닫거나 Dure가 다시 시작되면 저장하지 않은 이 편집을 보관할 수 없습니다: {error}. 파일을 저장하세요.",
 	"panels.fileViewer.draftNotRestored": "이 파일의 저장하지 않은 편집을 보관했지만 읽지 못했습니다: {error}",

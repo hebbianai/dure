@@ -152,7 +152,7 @@ export const panels: Record<string, string> = {
 	"panels.diff.sideBySideView": "Vue côte à côte",
 	"panels.fileViewer.binaryNoPreview": "Fichier binaire ({size}) — aperçu non pris en charge",
 	"panels.fileViewer.deletedOnRemote": "Le fichier a été supprimé du serveur distant",
-	"panels.fileViewer.diskChanged": "Le fichier a changé sur le disque après votre modification. Choisissez la version avec laquelle continuer.",
+	"panels.fileViewer.diskChanged": "Le fichier a changé sur le disque après votre modification. Choisissez la version avec laquelle continuer ; l'autre n'est pas conservée.",
 	"panels.fileViewer.diskVersion": "Sur le disque maintenant",
 	"panels.fileViewer.draftNotKept": "Dure ne peut pas conserver cette modification non enregistrée si vous fermez le fichier ou si Dure redémarre : {error}. Enregistrez le fichier.",
 	"panels.fileViewer.draftNotRestored": "Dure a conservé une modification non enregistrée de ce fichier, mais n’a pas pu la lire : {error}",

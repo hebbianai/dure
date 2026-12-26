@@ -1,5 +1,5 @@
 import type { FileTarget } from "@/lib/files/fileTarget";
-import { Suspense, useCallback, useEffect, useMemo, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import type { IDockviewPanelProps } from "dockview-react";
 import { applyAutomaticPaneTitle } from "@/lib/workspace/pane/paneTitleOverrideStore";
 import Markdown, { type Components } from "react-markdown";
@@ -14,7 +14,6 @@ import { useFileDocument } from "@/components/files/useFileDocument";
 import { languageLabel } from "@/lib/editor/codeLang";
 import { workspacePerformance } from "@/lib/workspace/performance/workspacePerformance";
 import { LazyCodeEditor } from "@/components/editor/LazyCodeEditor";
-import { FileVersionChoice } from "@/components/files/FileVersionChoice";
 import { HtmlFileBody } from "@/components/files/HtmlFileBody";
 import { ImageViewerBody } from "@/components/files/ImageViewerBody";
 import { MarkdownFileImage } from "@/components/files/MarkdownFileImage";
@@ -31,6 +30,11 @@ import { Button } from "@/components/ui/button";
 import { IconButton } from "@/components/ui/icon-button";
 import { RefreshButton } from "@/components/ui/refresh-button";
 export type FileViewerParams = FileTarget;
+
+/** Rare, and its marks bring the editor's code with them. */
+const FileVersionChoice = lazy(() =>
+  import("@/components/files/FileVersionChoice").then((module) => ({ default: module.FileVersionChoice })),
+);
 
 function fmtSize(n: number): string {
   if (n >= 1 << 20) return `${(n / (1 << 20)).toFixed(1)} MB`;
@@ -182,13 +186,17 @@ export function FileViewerPanel(
         ) : loading || !file ? (
           <div className="p-4 text-sm text-muted-foreground">{t("common.loading")}</div>
         ) : diskChanged ? (
-          <FileVersionChoice
-            fileName={file.name}
-            disk={file.content}
-            edit={draft ?? ""}
-            onUseDisk={document.revert}
-            onKeepEdit={document.keepEdit}
-          />
+          <Suspense
+            fallback={<div className="p-4 text-sm text-muted-foreground">{t("common.loading")}</div>}
+          >
+            <FileVersionChoice
+              fileName={file.name}
+              disk={file.content}
+              edit={draft ?? ""}
+              onUseDisk={document.revert}
+              onKeepEdit={document.keepEdit}
+            />
+          </Suspense>
         ) : showEditor ? (
           <Suspense
             fallback={<div className="p-4 text-sm text-muted-foreground">{t("common.loading")}</div>}

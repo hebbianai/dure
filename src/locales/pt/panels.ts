@@ -151,7 +151,7 @@ export const panels: Record<string, string> = {
 	"panels.diff.sideBySideView": "Visualização lado a lado",
 	"panels.fileViewer.binaryNoPreview": "Arquivo binário ({size}) — pré-visualização não suportada",
 	"panels.fileViewer.deletedOnRemote": "O arquivo foi excluído do servidor remoto",
-	"panels.fileViewer.diskChanged": "O arquivo mudou no disco depois da sua edição. Escolha com qual versão continuar.",
+	"panels.fileViewer.diskChanged": "O arquivo mudou no disco depois da sua edição. Escolha com qual versão continuar; a outra não é mantida.",
 	"panels.fileViewer.diskVersion": "No disco agora",
 	"panels.fileViewer.draftNotKept": "O Dure não consegue manter esta edição não salva se você fechar o arquivo ou se o Dure reiniciar: {error}. Salve o arquivo.",
 	"panels.fileViewer.draftNotRestored": "O Dure manteve uma edição não salva deste arquivo, mas não conseguiu lê-la: {error}",

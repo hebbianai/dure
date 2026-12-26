@@ -151,7 +151,7 @@ export const panelsEnglishTranslations: Record<string, string> = {
 	"panels.diff.sideBySideView": "Side-by-side view",
 	"panels.fileViewer.binaryNoPreview": "Binary file ({size}) — preview not supported",
 	"panels.fileViewer.deletedOnRemote": "The file was deleted from the remote server",
-	"panels.fileViewer.diskChanged": "The file changed on disk after you edited it. Choose which version to go on with.",
+	"panels.fileViewer.diskChanged": "The file changed on disk after you edited it. Choose which version to go on with; the other one is not kept.",
 	"panels.fileViewer.diskVersion": "On disk now",
 	"panels.fileViewer.draftNotKept": "Dure can't keep this unsaved edit if you close the file or Dure restarts: {error}. Save the file.",
 	"panels.fileViewer.draftNotRestored": "Dure kept an unsaved edit of this file, but couldn't read it: {error}",

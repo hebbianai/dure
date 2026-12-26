@@ -151,7 +151,7 @@ export const panels: Record<string, string> = {
 	"panels.diff.sideBySideView": "左右に並べて表示",
 	"panels.fileViewer.binaryNoPreview": "バイナリファイル（{size}）— プレビューには対応していません",
 	"panels.fileViewer.deletedOnRemote": "ファイルはリモートサーバーから削除されました",
-	"panels.fileViewer.diskChanged": "編集したあとにディスク上のファイルが変更されました。どちらの内容で続けるか選んでください。",
+	"panels.fileViewer.diskChanged": "編集したあとにディスク上のファイルが変更されました。どちらの内容で続けるか選んでください。選ばなかったほうは残りません。",
 	"panels.fileViewer.diskVersion": "現在のディスク上のファイル",
 	"panels.fileViewer.draftNotKept": "ファイルを閉じるか Dure が再起動すると、この未保存の編集を保持できません: {error}。ファイルを保存してください。",
 	"panels.fileViewer.draftNotRestored": "このファイルの未保存の編集を保持していますが、読み取れませんでした: {error}",
