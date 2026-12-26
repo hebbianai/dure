@@ -38,6 +38,7 @@ export function agentLoginBackendProfileId(
 	agent: Agent,
 	project: AgentRuntimeProjectionProjectV1 | undefined,
 ): string | undefined {
+	if (project && project.kind !== "ssh") return undefined;
 	// A folderless Chat names its backend even without a project in this window.
 	const profileId = agentRuntimeTransitionBackendProfileId(agent, project);
 	return profileId === LOCAL_BACKEND_PROFILE ? undefined : profileId;
