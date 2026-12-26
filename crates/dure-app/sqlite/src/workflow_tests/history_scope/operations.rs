@@ -246,7 +246,7 @@ async fn operations_restoring_their_own_rows_match_the_whole_history() {
     common.target.generation = agent_orchestration::domain::Generation::new(7).unwrap();
     assert!(matches!(
         open(&store, &context, generation).await,
-        Err(ServiceError::GenerationConflict { .. })
+        Err(ServiceError::GenerationConflict)
     ));
 
     // A Decision, its answer, each twice, and the completion.
