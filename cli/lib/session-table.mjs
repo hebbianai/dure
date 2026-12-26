@@ -2,6 +2,7 @@
 // short-id.mjs shows them, which every command that takes them accepts
 // (session-pair.mjs). Columns keep their places, since scripts read them by
 // position. --json keeps each ID whole.
+import { modelColumn } from "./agent-turn-model.mjs";
 import { formatDuration } from "./hub-run-records.mjs";
 import { continuesColumn } from "./recovery-waits.mjs";
 import { restingFor } from "./resting-agents.mjs";
@@ -11,7 +12,7 @@ import { namingProjection } from "./session-naming.mjs";
 import { nameOrShortId, shortIds } from "./short-id.mjs";
 
 export const SESSION_TABLE_HEADER =
-  "SESSION\tWORKSPACE\tPROVIDER\tPID\tLIVE\tCPU\tPROCS\tCWD\tACTIVITY\tIDLE\tHELD\tAGENTS\tACCOUNT\tFAILURE\tPROGRESS\tHOST\tCONTINUES";
+  "SESSION\tWORKSPACE\tPROVIDER\tPID\tLIVE\tCPU\tPROCS\tCWD\tACTIVITY\tIDLE\tHELD\tAGENTS\tACCOUNT\tFAILURE\tPROGRESS\tHOST\tCONTINUES\tMODEL";
 
 /** The Agents a row names: those of the app's list, which takes each by its
  * short ID (client-registry.mjs), or else those the backend names, whole. */
@@ -56,5 +57,6 @@ export function sessionTableRow(session, show = sessionTableIds([session])) {
     session.runtime?.agentRuntimeState?.progress?.progress_unconfirmed ? "progress_unconfirmed" : session.runtime?.agentRuntimeState?.progress?.report.phase ?? "unknown",
     hostBuildColumn(session),
     continuesColumn(session),
+    modelColumn(session),
   ].join("\t");
 }
