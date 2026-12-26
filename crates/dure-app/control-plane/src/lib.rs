@@ -2544,7 +2544,10 @@ async fn apply_agent_spawn_once(
     }
     let _agent_guards = state.agent_operations.acquire_all(locked_agent_ids).await;
     let receipt = agent_spawn_apply::authorize(&state.store, &authority.backend_id, &body).await?;
-    if agent_start::is_start(&receipt) && !agent_start::note_exists(state, &receipt).await? {
+    let start = agent_start::is_start(&receipt);
+    let has_note = start && agent_start::note_exists(state, &receipt).await?;
+    // The plan alone can't distinguish a child's order from "Reports to".
+    if start && !has_note && untrusted_folder != UntrustedFolder::AskFromStart {
         return Err(
             BackendDispatchError::terminal("agent_spawn_request_invalid")
                 .with_message("Complete this New request through agent_spawn.start."),
@@ -2660,7 +2663,9 @@ async fn apply_agent_spawn_once(
             project_display_name: project.projection().display_name.clone(),
             workspace_acquirer: state.workspace_acquirer.as_ref(),
             hold_untrusted_folder: match untrusted_folder {
-                UntrustedFolder::Ask => state.folder_questions.hold(state, &receipt).await?,
+                UntrustedFolder::Ask | UntrustedFolder::AskFromStart => {
+                    state.folder_questions.hold(state, &receipt).await?
+                }
                 UntrustedFolder::Decided(hold) => hold,
                 UntrustedFolder::Launch => folder_questions::FolderHold::Nowhere,
             },
@@ -2692,8 +2697,8 @@ async fn apply_agent_spawn_once(
     let applied = applied?;
     folder_questions::settle_held(state, &applied).await?;
     if applied.state == dure_app::AgentSpawnJournalStateV1::Succeeded {
-        // Only New's deterministic identities have a first-note claim.
-        if agent_start::is_start(&applied) {
+        // A child started before the update can still have a held note.
+        if has_note {
             agent_start::finish_note(state, &applied).await?;
         }
         state.pull_requests.run_changed();
@@ -4556,7 +4561,15 @@ async fn dispatch_authorized(
             if request.operation == agent_start::SUGGEST_NAME {
                 boxed_operation(|| agent_start::suggest_name(state, &request.body)).await
             } else {
-                boxed_operation(|| agent_start::start(state, &authority, &request.body)).await
+                boxed_operation(|| {
+                    agent_start::start(
+                        state,
+                        &authority,
+                        agent_start::Source::DesktopOrCli,
+                        &request.body,
+                    )
+                })
+                .await
             }
         }
         "agent_spawn.preview" => {
