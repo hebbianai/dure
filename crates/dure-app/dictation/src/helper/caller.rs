@@ -1,6 +1,6 @@
 //! Who may have the microphone's sound: Dure's app, and nothing else that
-//! runs as the person. Being signed by Dure's team is not enough. The Node
-//! that Dure brings along is too, and it runs any script.
+//! runs as the person. Being signed by Dure's team is not enough: `hmux` and
+//! the other programs Dure brings along are too, and anybody can start them.
 
 use dure_code_signature::AuditToken;
 
@@ -53,7 +53,7 @@ pub fn is_dure(token: &AuditToken) -> bool {
 #[cfg(all(test, not(feature = "development-caller")))]
 mod tests {
     use std::os::fd::AsFd;
-    use std::os::unix::net::UnixStream;
+    use std::os::unix::net::{UnixListener, UnixStream};
 
     use hmux_local_platform::local_peer_identity::socket_peer_audit_token;
 
@@ -61,8 +61,11 @@ mod tests {
 
     #[test]
     fn a_program_that_is_not_the_released_app_is_refused() {
-        let (this, _other) = UnixStream::pair().unwrap();
-        let token = socket_peer_audit_token(this.as_fd()).unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let socket = folder.path().join("this");
+        let _this = UnixListener::bind(&socket).unwrap();
+        let seen = UnixStream::connect(&socket).unwrap();
+        let token = socket_peer_audit_token(seen.as_fd()).unwrap();
         // A rule that did not parse would refuse the released app as well.
         let dure = DURE.parse().expect("a code requirement");
         assert!(!dure_code_signature::meets(&token, &dure));
