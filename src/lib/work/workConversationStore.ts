@@ -6,6 +6,7 @@ import {
 	type OpenConversations,
 	withClosed,
 	withOpenedBeside,
+	withReplaced,
 	withShown,
 } from "@/lib/work/openConversations";
 
@@ -52,6 +53,8 @@ interface WorkConversationSelection extends OpenConversations {
 	room: number;
 	select(key: string): void;
 	open(place: WorkConversationPlace): void;
+	/** Shows `by` where `key` is open, if it still is. */
+	replace(key: string, by: string): void;
 	/** Opens `key` beside the open ones: before the one at `at`, at the
 	 * right end without it. Nothing opens where there is no room for one
 	 * more. */
@@ -88,6 +91,7 @@ export const useWorkConversationStore = create<WorkConversationSelection>()((set
 			if (get().opening === opening) set({ opening: { ...opening, fresh: false } });
 		}, OPENING_FRESH_MS);
 	},
+	replace: (key, by) => set((state) => withReplaced(pickOpen(state), key, by)),
 	openBeside: (key, at) =>
 		set((state) =>
 			hasRoomBeside(pickOpen(state), key, state.room)

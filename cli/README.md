@@ -179,7 +179,8 @@ Every send starts terminal and chat input with a header the CLI builds:
 Chat agent's tool shell, named as the app lists it or, when the app does not list
 it, by its Run), or `[dure send · unregistered]` otherwise. A tracked message carries it as its
 title. `--from NAME` adds a self-chosen ` · label NAME`, and a provider command
-such as `/compact` (input whose first word is `/name`) is sent without the header. The header marks input an
+such as `/compact` (input whose first word is `/name`) is sent without the header, or refused where it would not run
+(`dure send --help`). The header marks input an
 agent or script sent; a missing header does not prove that a person typed the
 text, so approvals for money, limits or credentials must come from the person in
 the app.

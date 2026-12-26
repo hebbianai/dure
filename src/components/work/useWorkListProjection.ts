@@ -1,6 +1,6 @@
 import { useCallback, useMemo } from "react";
 import type { WorkRow } from "@/components/work/useWorkConversations";
-import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
+import { listedDisplayStates, useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { agentTitle } from "@/lib/agents/agentTitle";
 import { workRowName } from "@/lib/work/conversationList";
 import {
@@ -41,7 +41,16 @@ export function useWorkListProjection(list: WorkListProjectionInput): {
 	const showPreviews = useWorkListViewStore((state) => state.showPreviews);
 	const bandFolded = useWorkListViewStore((state) => state.bandFolded);
 	const customSections = useWorkListViewStore((state) => state.customSections);
-	const displayStates = useAgentAttention((state) => state.displayStates);
+	const listedStates = useAgentAttention(listedDisplayStates);
+	const waitsForLead = useAgentAttention((state) => state.waitsForLead);
+	// While its lead may still answer, a row stays among those at work.
+	const displayStates = useMemo<typeof listedStates>(
+		() => ({
+			...listedStates,
+			...Object.fromEntries(Object.keys(waitsForLead).map((agentId) => [agentId, "working"])),
+		}),
+		[listedStates, waitsForLead],
+	);
 	const projects = useStore((state) => state.projects);
 	const sshHosts = useStore((state) => state.sshHosts);
 
@@ -99,18 +108,19 @@ export function useWorkListProjection(list: WorkListProjectionInput): {
 		return (row: WorkRow) => byRow.get(row.key);
 	}, [list.projectOf, list.groups]);
 
+	const { rows, every, choices } = list;
 	const projected = useMemo(
 		() =>
 			projectWorkListView({
-				list,
-				choices: list.choices,
+				list: { rows, every },
+				choices,
 				view,
 				projectOf,
 				connectionOf,
 				nameOf,
 				displayStates,
 			}),
-		[list, view, projectOf, connectionOf, nameOf, displayStates],
+		[rows, every, choices, view, projectOf, connectionOf, nameOf, displayStates],
 	);
 
 	return { view, projected, projectOf, nameOf };

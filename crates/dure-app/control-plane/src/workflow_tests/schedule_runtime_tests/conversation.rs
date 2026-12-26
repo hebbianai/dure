@@ -573,6 +573,21 @@ async fn a_chat_with_its_own_cron_job_is_left_running_and_says_why() {
     assert_eq!(row["reasonCode"], conversation::SCHEDULED_PROMPTS_REASON);
 }
 
+/// The same Chat while its records can't be read (#3928): nothing says that
+/// it scheduled no wake, so it is left running too.
+#[tokio::test]
+async fn a_chat_whose_records_cannot_be_read_is_left_running_and_says_why() {
+    let (root, state, agent, stops) = claude_chat_with_its_own_cron_job().await;
+    let records = root.path().join("accounts/claude-test/projects");
+    fs::rename(records, root.path().join("records-away")).unwrap();
+
+    let _ = conversation::hibernate_if_idle(&state, &agent, IDLE_AFTER).await;
+
+    assert_eq!(stops.load(Ordering::SeqCst), 0);
+    let row = idle_row(&state, &agent).await.expect("it is listed");
+    assert_eq!(row["reasonCode"], "runtime_idle_records_unreadable");
+}
+
 /// An update's restart that waits for scheduled tasks reads a Chat's records
 /// too, as its host reports none (#2694): it leaves this Chat running and
 /// names the job, from earlier processes too. Without the field the records

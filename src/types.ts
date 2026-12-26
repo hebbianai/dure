@@ -252,6 +252,9 @@ export interface Agent {
    * level. It wins over the Run parent for display; delivery still follows
    * the Run. Absent until a person chooses. */
   managerChoice?: AgentManagerChoiceV1;
+  /** Its Run parent is told nothing of it, so its requests are the
+   * person's at once. */
+  leadNotTold?: true;
   /** Immutable launch/worktree slug. User-visible rename uses displayName. */
   name: string;
   /** The name somebody gave the agent, as this app shows it; never changes

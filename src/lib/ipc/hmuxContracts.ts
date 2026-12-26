@@ -69,6 +69,9 @@ export interface HmuxAgentRuntimeState {
 	activity: "working" | "waiting";
 	attention: "none" | "input_required" | "approval_required" | "error";
 	attentionId?: string;
+	/** When that attention began, on the Host's clock (Unix ms). Older Hosts
+	 * omit it. */
+	attentionSinceUnixMs?: number;
 	source:
 		| "provider_event"
 		| "orchestration_event"

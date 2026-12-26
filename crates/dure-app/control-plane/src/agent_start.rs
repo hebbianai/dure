@@ -8,7 +8,7 @@ use dure_app::{
     AgentSpawnJournalStateV1, AgentSpawnJournalStore, AgentSpawnPromptDigestV1,
 };
 use dure_team::host::Settlement;
-use dure_team::id::{AgentRef, ClientId, ResourceId};
+use dure_team::id::{AgentRef, ClientId, DeliveryId, ResourceId};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
@@ -493,6 +493,35 @@ pub(crate) fn is_start(receipt: &AgentSpawnJournalReceiptV1) -> bool {
                 &receipt.plan.request.idempotency_key
             )
         )
+}
+
+/// Only keep_start_note assigns the note's client ID to its delivery.
+/// Check the delivery ID, never a caller-supplied message client ID.
+pub(crate) fn is_note_delivery(delivery: &DeliveryId) -> bool {
+    delivery.as_str().starts_with("start-")
+}
+
+/// The journal owns this delivery only when both the start identity and
+/// the delivery match and the terminal actually launched.
+pub(crate) async fn terminal_note(
+    state: &ServiceState,
+    agent: &AgentIdV1,
+    delivery: &DeliveryId,
+) -> Option<AgentSpawnJournalReceiptV1> {
+    let receipt = state
+        .store
+        .agent_spawn_receipt_by_agent_id(agent)
+        .await
+        .ok()??;
+    (is_start(&receipt)
+        && note_client_id(&receipt).ok()?.as_str() == delivery.as_str()
+        && receipt.completed.iter().any(|stage| {
+            matches!(
+                stage.evidence,
+                dure_app::AgentSpawnStageEvidenceV1::RuntimeLaunch { .. }
+            )
+        }))
+    .then_some(receipt)
 }
 
 pub(crate) async fn finish_note(

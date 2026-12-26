@@ -67,6 +67,8 @@ async fn a_move_to_another_account_tells_the_new_session_to_continue_the_turn_it
         )]);
         state.workflow_prompt_deliverer = Arc::new(deliverer.clone());
         write_restart_inspection(&mut state, "claude", settled_on(reason), false, None);
+        let agent_id = AgentIdV1::new("coordinator-1").unwrap();
+        state.store.keep_agent_awake(&agent_id, true).await.unwrap();
         let switch = switch_to(AgentInteractionProfileV1::NativeCli);
         let _ = agent_runtime_transition_apply::apply(&state, "limit-move", switch.clone()).await;
         let admitted = active_switch(&state).await.unwrap();
@@ -79,6 +81,8 @@ async fn a_move_to_another_account_tells_the_new_session_to_continue_the_turn_it
 
         let (told, receipt) = commit(&state, &deliverer, "limit-move", switch).await;
         assert_eq!(receipt["continuesTurnStoppedBy"], reason, "{receipt}");
+        // Kept awake is the Agent's, not its account's (#3928).
+        assert!(state.store.agent_kept_awake(&agent_id).await.unwrap());
         assert_eq!(told.len(), 1, "{reason}: one prompt");
         assert_eq!(
             told[0].intent,

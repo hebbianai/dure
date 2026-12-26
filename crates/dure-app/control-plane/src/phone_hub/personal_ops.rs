@@ -31,7 +31,7 @@ use dure_app::{
     AgentIdV1, AgentSpawnJournalStateV1, AgentSpawnJournalStore as _, DomainStore as _,
 };
 use dure_team::frame::Cursor;
-use dure_team::host::{Answer, Command, PERSONAL_FEATURES, Query};
+use dure_team::host::{Answer, Command, PERSONAL_FEATURES, Query, Reply};
 use dure_team::id::{AgentRef, HomeId, PrincipalId};
 use dure_team_sqlite::StoreError;
 use serde::Deserialize;
@@ -120,16 +120,7 @@ pub(super) async fn serve(
                     super::personal_delivery::annotate_recent(state, &opened, page).await?;
                 }
             }
-            if let Decided::Done(Answer::Messages(page)) = &mut asked {
-                super::personal_delivery::annotate(state, &opened, page).await?;
-                super::personal_receipts::annotate(state, &opened, page).await?;
-                super::personal_progress::annotate(state, &opened, page).await?;
-            }
-            let answer = decided(
-                asked,
-                |answer| json!({ "schemaVersion": 1, "answer": answer }),
-            );
-            Ok(for_reader(answer, given))
+            query_answer(state, &opened, given, asked).await
         }
         COMMAND => {
             let request: CommandRequest = parse(body)?;
@@ -157,10 +148,20 @@ pub(super) async fn serve(
             if let (Who::Agent(_), Command::Post { ask: Some(ask), .. }) = (&who, &mut command) {
                 ask.project = None;
             }
-            let ran = match opened.run(&home, who, command).await {
+            let posting = match &command {
+                Command::Post { conversation, .. } => Some(conversation.clone()),
+                _ => None,
+            };
+            let mut ran = match opened.run(&home, who, command).await {
                 Ok(ran) => ran,
                 Err(error) => return Err(personal_error(error)),
             };
+            if let (Some(conversation), Decided::Done(Reply::Posted { seq, not_delivered })) =
+                (posting, &mut ran)
+            {
+                super::personal_delivery::posted(state, &opened, conversation, *seq, not_delivered)
+                    .await;
+            }
             if let (Some((conversation, seq)), Decided::Done(_)) = (read_on_desktop, &ran) {
                 state.phone_hub.notices.read_on_desktop(&conversation, seq);
             }
@@ -176,8 +177,8 @@ pub(super) async fn serve(
             let invalidated_at = *updates.borrow_and_update();
             let watched = tokio::select! {
                 watched = opened.watch(&home, request.cursor.clone(), request.limit, WATCH_WAIT, invalidated_at) => watched,
-                changed = super::personal_delivery::changed(state, &mut updates) => {
-                    changed?;
+                // A failed optional refresh leaves the ordinary watch live.
+                Ok(()) = super::personal_delivery::changed(state, &mut updates) => {
                     let mut asked = opened.ask(&home, Who::Person { present: BTreeSet::new() }, Query::Watch {
                         cursor: request.cursor,
                         limit: request.limit,
@@ -188,16 +189,7 @@ pub(super) async fn serve(
                     asked
                 }
             };
-            match watched {
-                Ok(watched) => {
-                    let answer = decided(
-                        watched,
-                        |answer| json!({ "schemaVersion": 1, "answer": answer }),
-                    );
-                    Ok(for_reader(answer, given))
-                }
-                Err(error) => Err(personal_error(error)),
-            }
+            query_answer(state, &opened, given, watched.map_err(personal_error)?).await
         }
         AGENTS => {
             let request: AgentsRequest = parse(body)?;
@@ -227,6 +219,28 @@ pub(super) async fn serve(
         }
         _ => Err(BackendDispatchError::terminal("team_operation_unknown")),
     }
+}
+
+async fn query_answer(
+    state: &ServiceState,
+    opened: &Opened,
+    given: Option<&Arc<PersonalWorkspace>>,
+    mut asked: Decided<Answer>,
+) -> Result<Value, BackendDispatchError> {
+    if let Decided::Done(answer) = &mut asked {
+        // The authorized answer already exists. What stands beside a message
+        // never costs a reader the page or its watch.
+        super::personal_delivery::annotate(state, opened, answer, Duration::from_secs(1)).await;
+        if let Answer::Messages(page) = answer {
+            let _ = super::personal_receipts::annotate(state, opened, page).await;
+            let _ = super::personal_progress::annotate(state, opened, page).await;
+        }
+    }
+    let answer = decided(
+        asked,
+        |answer| json!({ "schemaVersion": 1, "answer": answer }),
+    );
+    Ok(for_reader(answer, given))
 }
 
 /// The phone names a notification reply `alert-<seq>-<time>` (push.rs).

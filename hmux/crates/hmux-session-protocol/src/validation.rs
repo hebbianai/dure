@@ -647,6 +647,9 @@ fn validate_agent_runtime_state_projection(
             false,
         )?,
     }
+    if projection.attention_since_unix_ms.is_some() && projection.attention_id.is_none() {
+        return Err(inconsistent("agent_runtime_state.attention_since_unix_ms"));
+    }
     if projection.attention != AgentRuntimeAttention::None
         && projection.activity != AgentRuntimeActivity::Waiting
     {
@@ -2019,6 +2022,7 @@ mod tests {
             lifecycle: AgentRuntimeLifecycle::Running,
             activity: AgentRuntimeActivity::Waiting,
             attention: AgentRuntimeAttention::None,
+            attention_since_unix_ms: None,
             attention_id: None,
             source: AgentRuntimeStateSource::ProviderEvent,
             turn_completed_count: 1,
@@ -2121,6 +2125,7 @@ mod tests {
             lifecycle: AgentRuntimeLifecycle::Running,
             activity: AgentRuntimeActivity::Waiting,
             attention: AgentRuntimeAttention::None,
+            attention_since_unix_ms: None,
             attention_id: None,
             source: AgentRuntimeStateSource::ProviderEvent,
             turn_completed_count: 1,
@@ -2214,6 +2219,7 @@ mod tests {
             lifecycle: AgentRuntimeLifecycle::Running,
             activity: AgentRuntimeActivity::Waiting,
             attention: AgentRuntimeAttention::ApprovalRequired,
+            attention_since_unix_ms: None,
             attention_id: Some("attention-2".into()),
             source: AgentRuntimeStateSource::ProviderEvent,
             turn_completed_count: 0,
@@ -2315,6 +2321,15 @@ mod tests {
                 },
                 "agent_runtime_state.attention_id",
             ),
+            (
+                AgentRuntimeStateProjection {
+                    attention: AgentRuntimeAttention::None,
+                    attention_id: None,
+                    attention_since_unix_ms: Some(1_700_000_000_000),
+                    ..valid.clone()
+                },
+                "agent_runtime_state.attention_since_unix_ms",
+            ),
         ] {
             let result = frame(FrameBody::AgentRuntimeState(projection.clone()))
                 .validate(&FrameLimits::default());
@@ -2386,6 +2401,7 @@ mod tests {
                 lifecycle: AgentRuntimeLifecycle::Running,
                 activity: AgentRuntimeActivity::Waiting,
                 attention: AgentRuntimeAttention::None,
+                attention_since_unix_ms: None,
                 attention_id: None,
                 source: AgentRuntimeStateSource::ProviderEvent,
                 turn_completed_count: 1,
@@ -2595,6 +2611,7 @@ mod tests {
             lifecycle: AgentRuntimeLifecycle::Running,
             activity: AgentRuntimeActivity::Working,
             attention: AgentRuntimeAttention::None,
+            attention_since_unix_ms: None,
             attention_id: None,
             source: AgentRuntimeStateSource::ProviderEvent,
             turn_completed_count: 0,
@@ -2834,6 +2851,7 @@ mod tests {
             lifecycle: AgentRuntimeLifecycle::Running,
             activity: AgentRuntimeActivity::Waiting,
             attention: AgentRuntimeAttention::InputRequired,
+            attention_since_unix_ms: None,
             attention_id: Some("attention-2".into()),
             source: AgentRuntimeStateSource::ProviderEvent,
             turn_completed_count: 0,
@@ -2980,6 +2998,7 @@ mod tests {
             lifecycle: AgentRuntimeLifecycle::Running,
             activity: AgentRuntimeActivity::Waiting,
             attention: AgentRuntimeAttention::Error,
+            attention_since_unix_ms: None,
             attention_id: Some("attention-2".into()),
             source: AgentRuntimeStateSource::ProviderEvent,
             turn_completed_count: 0,
@@ -3147,6 +3166,7 @@ mod tests {
             lifecycle: AgentRuntimeLifecycle::Running,
             activity: AgentRuntimeActivity::Waiting,
             attention: AgentRuntimeAttention::InputRequired,
+            attention_since_unix_ms: None,
             attention_id: Some("attention-3".into()),
             source: AgentRuntimeStateSource::ProviderEvent,
             turn_completed_count: 4,
@@ -3256,6 +3276,7 @@ mod tests {
             lifecycle: AgentRuntimeLifecycle::Running,
             activity: AgentRuntimeActivity::Waiting,
             attention: AgentRuntimeAttention::InputRequired,
+            attention_since_unix_ms: None,
             attention_id: Some("attention-2".into()),
             source: AgentRuntimeStateSource::ProviderEvent,
             turn_completed_count: 1,
@@ -3347,6 +3368,7 @@ mod tests {
             lifecycle: AgentRuntimeLifecycle::Running,
             activity: AgentRuntimeActivity::Waiting,
             attention: AgentRuntimeAttention::InputRequired,
+            attention_since_unix_ms: None,
             attention_id: Some("attention-2".into()),
             source: AgentRuntimeStateSource::ProviderEvent,
             turn_completed_count: 1,

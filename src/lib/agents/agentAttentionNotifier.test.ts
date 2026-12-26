@@ -558,51 +558,18 @@ describe("desktop notification policy", () => {
   );
 });
 
-describe("dispatch-spawned agents suppress only their own questions", () => {
-  // Routed through a const (not an inline literal at the assignment site) so
-  // the extra field doesn't trip the mock fixture's excess-property check.
-  const workflowDispatchAgent = {
+it.each(["input", "approval"] as const)("tells the person of a dispatched worker's %s, which its lead had its time to answer (#4149)", (kind) => {
+  // Routed through a const so the extra field doesn't trip the mock
+  // fixture's excess-property check.
+  const dispatched = {
     id: "agent-a",
     name: "Codex",
     projectId: "project-a",
-    workflowDispatch: {
-      schemaVersion: 1,
-      taskId: "task-1",
-      dispatchId: "dispatch-1",
-      generation: 1,
-    },
+    workflowDispatch: { schemaVersion: 1, taskId: "task-1", dispatchId: "dispatch-1", generation: 1 },
   };
-
-
-
-  it("still delivers a question for an agent the user created (no workflowDispatch)", () => {
-    // Quick-dispatched or by hand: the user's own pane. Only orchestration
-    // workers (workflowDispatch) are quiet — never widen this to a spawn tag.
-    mocks.storeState.agents = [{ id: "agent-a", name: "Codex", projectId: "project-a" }];
-
-    notifyAgentEvent("agent-a", "input", "Question", { eventId: "evt-user-1" });
-    expect(mocks.systemNotify).toHaveBeenCalledTimes(1);
-  });
-
-  it("drops the desktop notification for a question when the agent carries a workflowDispatch receipt", () => {
-    mocks.storeState.agents = [workflowDispatchAgent];
-
-    notifyAgentEvent("agent-a", "input", "Question", {
-      eventId: "hmux:session-a:terminal-a:input:6",
-    });
-
-    expect(mocks.systemNotify).not.toHaveBeenCalled();
-  });
-
-  it("still delivers an approval notification when the agent carries a workflowDispatch receipt", () => {
-    mocks.storeState.agents = [workflowDispatchAgent];
-
-    notifyAgentEvent("agent-a", "approval", "승인 필요", {
-      eventId: "hmux:session-a:terminal-a:turn:7",
-    });
-
-    expect(mocks.systemNotify).toHaveBeenCalledTimes(1);
-  });
+  mocks.storeState.agents = [dispatched];
+  notifyAgentEvent("agent-a", kind, "Body", { eventId: `hmux:session-a:terminal-a:${kind}:6` });
+  expect(mocks.systemNotify).toHaveBeenCalledTimes(1);
 });
 
 describe("an agent another agent manages", () => {

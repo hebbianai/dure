@@ -25,6 +25,10 @@ import { AgentPanelWindowActions } from "@/components/panels/AgentPanelWindowAct
 import { useStructuredAgentPanelState } from "@/components/panels/useAgentPanelState";
 import { Alert } from "@/components/ui/alert";
 import { agentCredentialReferenceId } from "@/lib/agents/agentLaunchCredential";
+import {
+	agentProjectMoveWaits,
+	offersAgentProjectMove,
+} from "@/lib/agents/agentProjectMovePort";
 import type { AgentProjectMovePort } from "@/lib/agents/agentProjectMoveTypes";
 import type { AgentLaunchSelectionSurface } from "@/lib/agents/agentLaunchSelectionSurface";
 import { agentRuntimePresentationOwnerKey } from "@/lib/agents/agentRuntimePresentationOwner";
@@ -347,7 +351,7 @@ function StructuredAgentViewContent({
 							}}
 						/>,
 					)}
-				{supportsStructuredChat(agent.provider) &&
+				{offersAgentProjectMove(agent) &&
 					toolbarControls.visible("project-move") &&
 					toolbarControls.slot(
 						"project-move",
@@ -357,8 +361,7 @@ function StructuredAgentViewContent({
 							disabled={
 								presentation.accountMovesLocked ||
 								locked ||
-								!!agent.pendingCmd ||
-								!!agent.pendingCredentialSwitch
+								agentProjectMoveWaits(agent)
 							}
 							disabledTitle={sourceUnavailableTitle}
 							onBusyChange={runtime.setTransitioning}

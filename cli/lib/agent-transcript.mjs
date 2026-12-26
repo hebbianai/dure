@@ -2,6 +2,7 @@ import { pendingPresentation, pendingRequestText, permissionFilesText, presentPe
 import { waitingPrompts } from "./contracts/agent-prompt-take-up.mjs";
 import { commandWithInstructions, readConversationSummary, summarizedPrompt } from "./contracts/conversation-summary.mjs";
 import {
+  cloudContactLost,
   parkedLaunchReason,
   sessionExitCopy,
   sessionExitEnglish,
@@ -225,6 +226,9 @@ function transcriptEntry(row, epoch) {
       if (typeof body.state !== "string" || (body.detail != null && typeof body.detail !== "string")) {
         fail("agent_transcript_response_invalid", "A lifecycle row is invalid.");
       }
+      // The chat goes on: only Dure's view of one cloud turn ended.
+      const lost = cloudContactLost(body);
+      if (lost) return { ...base, kind: "error", code: "cloud_client_lost", text: lost.reason };
       // Only a session that did not end cleanly says something to act on, as
       // in the desktop chat. Other state markers carry no conversation text.
       const reason = body.state === "session_exited" ? sessionExitReason(body.detail) : null;

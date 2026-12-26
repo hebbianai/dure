@@ -133,7 +133,7 @@ use tauri::AppHandle;
 use observer_webview_lifecycle::ObserverWebviewLifecycle;
 pub(crate) use product_catalog::product_catalog;
 
-const MAX_CENSUS_WORKERS: usize = 4;
+const MAX_CENSUS_WORKERS: usize = 8;
 const CENSUS_TOTAL_BUDGET: Duration = Duration::from_millis(1_500);
 const CENSUS_PROBE_QUANTUM: Duration = Duration::from_millis(500);
 

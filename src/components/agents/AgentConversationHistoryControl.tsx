@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+	type AgentConversationList,
 	AgentConversationMenu,
 	type AgentConversationTarget,
 } from "@/components/agents/AgentConversationControls";
@@ -49,23 +50,7 @@ export function useAgentConversationHistoryActionLease(): AgentConversationHisto
 	);
 }
 
-export function AgentConversationHistoryControl({
-	actionLease,
-	activeConversationId,
-	activity,
-	agent,
-	binding,
-	conversations,
-	mutationAllowed,
-	mutationDisabledTitle,
-	onError,
-	onLoad,
-	onSwitchExisting,
-	paneDesktopId,
-	panelId,
-	projectKind,
-	resuming,
-}: {
+interface AgentConversationHistoryInput {
 	actionLease: AgentConversationHistoryActionLease;
 	activeConversationId: string | null;
 	activity: AgentActivity;
@@ -75,13 +60,79 @@ export function AgentConversationHistoryControl({
 	mutationAllowed: boolean;
 	mutationDisabledTitle: string;
 	onError(error: unknown): void;
-	onLoad(): void;
+	/** Takes an ended Agent itself to the chosen conversation. */
 	onSwitchExisting(target: AgentConversationTarget): Promise<void>;
+	projectKind: Project["kind"] | undefined;
+	resuming: boolean;
+}
+
+/** What an Agent's conversation history offers, wherever it opens: beside a
+ * live Agent, which goes on, a chosen conversation starts through
+ * `launchBeside`; an ended one is taken to it. Null when it offers none. */
+export function agentConversationHistory({
+	actionLease,
+	activeConversationId,
+	activity,
+	agent,
+	binding,
+	conversations,
+	launchBeside,
+	mutationAllowed,
+	mutationDisabledTitle,
+	onError,
+	onSwitchExisting,
+	projectKind,
+	resuming,
+}: AgentConversationHistoryInput & {
+	launchBeside(target: AgentConversationTarget): Promise<void>;
+}): { live: boolean; list: AgentConversationList } | null {
+	const live = managedLiveConversationHistoryAvailable({
+		activity,
+		binding,
+		interactionProfile: agent.interactionProfile,
+		projectKind,
+		provider: agent.provider,
+	});
+	if (!live && activity !== "exited") return null;
+	const exactResumeAvailable =
+		activity === "exited" &&
+		binding?.runtime === "hmux_managed_v1" &&
+		binding.source === "local";
+	return {
+		live,
+		list: {
+			activeConversationId,
+			conversations,
+			disabled:
+				resuming ||
+				actionLease.busy ||
+				(!mutationAllowed && !exactResumeAvailable),
+			disabledTitle: mutationDisabledTitle,
+			freshDisabled: !mutationAllowed,
+			onError: (error) =>
+				onError(live ? managedConversationLaunchFailureMessage(error) : error),
+			onSwitch: async (target) => {
+				await actionLease.run(async () => {
+					if (!mutationAllowed && (target.kind !== "id" || !exactResumeAvailable)) {
+						throw new Error(mutationDisabledTitle);
+					}
+					await (live ? launchBeside(target) : onSwitchExisting(target));
+				});
+			},
+		},
+	};
+}
+
+export function AgentConversationHistoryControl({
+	onLoad,
+	paneDesktopId,
+	panelId,
+	...input
+}: AgentConversationHistoryInput & {
+	onLoad(): void;
 	paneDesktopId: string | undefined;
 	/** pane 톱바 ⋮의 "최근 작업" 항목이 이 메뉴를 신호로 연다. */
 	panelId: string;
-	projectKind: Project["kind"] | undefined;
-	resuming: boolean;
 }) {
 	const [open, setOpen] = useState(false);
 	// controlled open은 Radix onOpenChange를 타지 않으므로 목록 로드도 신호
@@ -96,71 +147,31 @@ export function AgentConversationHistoryControl({
 			}),
 		[panelId],
 	);
-	const managedLive = managedLiveConversationHistoryAvailable({
-		activity,
-		binding,
-		interactionProfile: agent.interactionProfile,
-		projectKind,
-		provider: agent.provider,
+	const history = agentConversationHistory({
+		...input,
+		launchBeside: async (target) => {
+			await launchManagedConversationTargetInSibling({
+				sourceAgentId: input.agent.id,
+				desktopId: paneDesktopId ?? useStore.getState().activeSpaceId,
+				referencePanelId: panelId,
+				target,
+			});
+		},
 	});
-	if (!managedLive && activity !== "exited") return null;
-	const exactResumeAvailable =
-		activity === "exited" &&
-		binding?.runtime === "hmux_managed_v1" &&
-		binding.source === "local";
-
-	const switchConversation = async (target: AgentConversationTarget) => {
-		await actionLease.run(async () => {
-			if (!mutationAllowed && (target.kind !== "id" || !exactResumeAvailable)) {
-				throw new Error(mutationDisabledTitle);
-			}
-			if (!managedLive) {
-				await onSwitchExisting(target);
-			} else {
-				await launchManagedConversationTargetInSibling({
-					sourceAgentId: agent.id,
-					desktopId: paneDesktopId ?? useStore.getState().activeSpaceId,
-					referencePanelId: panelId,
-					target,
-				});
-			}
-		});
-	};
-	const reportError = (error: unknown) =>
-		onError(managedLive ? managedConversationLaunchFailureMessage(error) : error);
+	if (!history) return null;
 
 	return (
 		<AgentConversationMenu
-			activeConversationId={activeConversationId}
-			conversations={conversations}
-			disabled={
-				resuming ||
-				actionLease.busy ||
-				(!mutationAllowed && !exactResumeAvailable)
-			}
-			disabledTitle={mutationDisabledTitle}
-			freshDisabled={!mutationAllowed}
-			freshLabel={
-				managedLive
-					? t("agents.conversation.newInNewPane")
-					: t("common.newConversation")
-			}
+			{...history.list}
+			{...(history.live && {
+				freshLabel: t("agents.conversation.newInNewPane"),
+				resumeLabel: t("common.continueInNewPane"),
+				triggerTitle: t("agents.conversation.recentWorkNewPane"),
+			})}
 			hiddenTrigger
-			onError={reportError}
 			onLoad={onLoad}
 			onOpenChange={setOpen}
-			onSwitch={switchConversation}
 			open={open}
-			resumeLabel={
-				managedLive
-					? t("common.continueInNewPane")
-					: t("agents.conversation.resume")
-			}
-			triggerTitle={
-				managedLive
-					? t("agents.conversation.recentWorkNewPane")
-					: t("agents.conversation.recoverExited")
-			}
 		/>
 	);
 }
