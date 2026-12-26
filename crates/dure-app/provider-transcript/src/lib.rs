@@ -1516,9 +1516,10 @@ pub fn read_session_settings_roots(
     provider: &str,
     conversation_id: &str,
 ) -> Result<ProviderSessionSettings, String> {
-    Ok(latest_turn(roots, provider, conversation_id, |_| false)?
-        .flatten()
-        .unwrap_or_default())
+    Ok(
+        latest_record(roots, provider, conversation_id, |value, turn| turn(value))?
+            .unwrap_or_default(),
+    )
 }
 
 /// What a conversation's records say of the model it runs now.
@@ -1526,6 +1527,11 @@ pub fn read_session_settings_roots(
 pub enum SessionModel {
     /// The model its latest main-thread turn ran with.
     Recorded(String),
+    /// Claude's limit message since its latest turn names the model whose
+    /// own window that turn ran out of, as Claude shows it: `Fable`. Only a
+    /// window the account reports for that name makes it a model; any other
+    /// name, such as `Extra usage`, leaves the model unknown, not the turn's.
+    LimitHit(String),
     /// No turn records one: it runs the model it was started with.
     Unrecorded,
     /// The person ran `/model` in Claude Code after its latest turn. The
@@ -1534,32 +1540,41 @@ pub enum SessionModel {
 }
 
 /// The model the conversation runs now: [`read_session_settings_roots`]'s,
-/// unless a `/model` since its latest turn makes it unknown (#2662).
+/// unless a record since its latest turn says more: Claude's limit message
+/// names the model whose window ran out, and a `/model` makes it unknown
+/// (#2662).
 pub fn read_session_model_roots(
     roots: &TranscriptRoots,
     provider: &str,
     conversation_id: &str,
 ) -> Result<SessionModel, String> {
-    let model_command = |value: &Value| provider == "claude" && claude_model_command(value);
-    Ok(
-        match latest_turn(roots, provider, conversation_id, model_command)? {
-            None => SessionModel::ChangedSince,
-            Some(settings) => settings
-                .and_then(|settings| settings.model)
-                .map_or(SessionModel::Unrecorded, SessionModel::Recorded),
-        },
-    )
+    let claude = provider == "claude";
+    let latest = latest_record(roots, provider, conversation_id, |value, turn| {
+        if claude && claude_model_command(value) {
+            return Some(SessionModel::ChangedSince);
+        }
+        if let Some(model) = claude.then(|| claude_limit_model(value)).flatten() {
+            return Some(SessionModel::LimitHit(model));
+        }
+        turn(value).map(|settings| {
+            settings
+                .model
+                .map_or(SessionModel::Unrecorded, SessionModel::Recorded)
+        })
+    })?;
+    Ok(latest.unwrap_or(SessionModel::Unrecorded))
 }
 
-/// The settings of the latest turn in the conversation's records, or `None`
-/// when a record `stops` the search before it does.
-fn latest_turn(
+/// What `pick` answers for the latest record it answers for, reading the
+/// conversation's records from their end. `pick` is given the provider's
+/// reader of a turn's settings.
+fn latest_record<T>(
     roots: &TranscriptRoots,
     provider: &str,
     conversation_id: &str,
-    stops: impl Fn(&Value) -> bool,
-) -> Result<Option<Option<ProviderSessionSettings>>, String> {
-    let parse = match provider {
+    pick: impl Fn(&Value, fn(&Value) -> Option<ProviderSessionSettings>) -> Option<T>,
+) -> Result<Option<T>, String> {
+    let turn = match provider {
         "claude" => claude_turn_settings as fn(&Value) -> Option<ProviderSessionSettings>,
         "codex" => codex_turn_settings,
         _ => return Err("provider session settings are unsupported".to_string()),
@@ -1567,19 +1582,11 @@ fn latest_turn(
     let path = conversation_path(roots, provider, conversation_id)?;
     let content = bounded_suffix(&path, MAX_SESSION_SETTINGS_SOURCE_BYTES)
         .ok_or_else(|| "read provider transcript".to_string())?;
-    for value in content
+    Ok(content
         .lines()
         .rev()
         .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-    {
-        if stops(&value) {
-            return Ok(None);
-        }
-        if let Some(settings) = parse(&value) {
-            return Ok(Some(Some(settings)));
-        }
-    }
-    Ok(Some(None))
+        .find_map(|value| pick(&value, turn)))
 }
 
 /// Whether `value` records a `/model` the person ran in Claude Code.
@@ -1593,6 +1600,27 @@ fn claude_model_command(value: &Value) -> bool {
                 matches!(command, ClaudeLocalCommand::Input(line)
                     if line == "/model" || line.starts_with("/model "))
             })
+}
+
+/// The model whose own window Claude's limit message `value` says the
+/// session's turn ran out of: `Fable` in "You've hit your Fable limit ·
+/// resets 4pm". Claude names a model as it shows it, capitalized, and a
+/// limit over every model in lower case: "weekly", "session", "fast",
+/// "5-hour". `None` for those, any other record and a subagent's.
+fn claude_limit_model(value: &Value) -> Option<String> {
+    if value.get("isApiErrorMessage").and_then(Value::as_bool) != Some(true)
+        || value.get("error").and_then(Value::as_str) != Some("rate_limit")
+        || value.get("isSidechain").and_then(Value::as_bool) == Some(true)
+    {
+        return None;
+    }
+    let text = value.pointer("/message/content").and_then(text_content)?;
+    let (name, _) = text
+        .trim_start()
+        .strip_prefix("You've hit your ")?
+        .split_once(" limit")?;
+    name.starts_with(char::is_uppercase)
+        .then(|| name.to_owned())
 }
 
 /// The whole records in the last `max_bytes` of a transcript, plain or
