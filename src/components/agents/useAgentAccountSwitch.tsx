@@ -68,6 +68,9 @@ export interface AgentAccountPort {
 	cancelPending(): Promise<unknown>;
 	/** The pane also opens the account menu from its sign-in recovery. */
 	readonly menu?: { open: boolean; onOpenChange(open: boolean): void };
+	/** Signs an account of this computer in where the surface shows it; in a
+	 * pane of the active Space without it. */
+	signIn?(account: AccountProfile): void;
 	/** SSH host sign-in and copy open a terminal in the pane's own dock. */
 	readonly remote?: {
 		readonly hostName?: string;
@@ -406,11 +409,13 @@ export function useAgentAccountSwitch({
 			? {
 					name: remoteRecoveryAccount.name,
 					signIn: () =>
-						openProviderSignIn(
-							agent.provider,
-							remoteRecoveryAccount.name,
-							remoteRecoveryAccount,
-						),
+						port.signIn
+							? port.signIn(remoteRecoveryAccount)
+							: openProviderSignIn(
+									agent.provider,
+									remoteRecoveryAccount.name,
+									remoteRecoveryAccount,
+								),
 				}
 			: undefined;
 

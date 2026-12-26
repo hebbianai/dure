@@ -29,6 +29,7 @@ import { useContinuedConversationNote } from "@/components/sessions/useContinued
 import { StructuredTerminalRecoveryStatus } from "@/components/terminal/structured/StructuredTerminalRecoveryStatus";
 import { TerminalView } from "@/components/terminal/TerminalView";
 import { useWorkChatComposerInputs } from "@/components/work/useWorkChatComposerInputs";
+import { useWorkAgentSignIn } from "@/components/work/useWorkAgentSignIn";
 import { useWorkEndedRecovery } from "@/components/work/useWorkEndedRecovery";
 import { useWorkAgentFileContext } from "@/components/work/useWorkFileMentions";
 import { WorkFirstDraftOnWake, WorkWriteFirst } from "@/components/work/WorkWriteFirst";
@@ -173,16 +174,23 @@ function WorkChatConversation({
 	const { fontSize, lineHeight } = useChatContentTypography();
 	const identity = session.draftIdentity;
 	// A runtime change that did not start the Agent stops every surface's
-	// input alike, so the column offers its Resume too. Signing in and the
-	// account menu belong to the Agent's pane.
+	// input alike, so the column offers its Resume and sign-in too. The
+	// account menu belongs to the Agent's pane.
+	const signIn = useWorkAgentSignIn(agent);
 	const repair = useAgentRuntimeRepair(agent.id, {
-		canSignIn: false,
+		canSignIn: signIn !== undefined,
 		canChooseAccount: false,
 	});
 	const runtimeRepair = repair && {
 		...repair.presentation,
+		signInLabel: signIn?.label,
 		run: (step: AgentRuntimeRepairStep) => {
 			if (step === "resume") repair.resume();
+			else if (step === "sign_in") {
+				void signIn?.open().then((opened) => {
+					if (opened) repair.noteSignIn();
+				});
+			}
 		},
 	};
 	return (

@@ -54,6 +54,7 @@ export const agents: Record<string, string> = {
 	"agents.row.limitReached": "Limite atingido · redefine às {time}",
 	"agents.row.unexpectedExit": "Encerrou inesperadamente",
 	"agents.row.signInExit": "Faça login de novo",
+	"agents.row.stoppedAtSignIn": "Parou no login",
 	"agents.row.asked": "Pedido: {prompt}",
 	"agents.row.asks": "Pergunta: {question}",
 	"agents.row.asksMore": "+{n}",
