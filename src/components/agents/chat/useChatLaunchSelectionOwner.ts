@@ -12,7 +12,7 @@ import {
 import { PROVIDER_IDS } from "@/lib/agents/providers";
 import type { ProviderCatalogSource } from "@/lib/agents/providerModelCatalogSource";
 
-/** What a Chat pane's launch selection gives its composer. */
+/** What a Chat Agent's launch selection gives the composer beside it. */
 export interface ChatPaneComposerLaunch {
 	/** A switch replaces the runtime: the composer waits for it. */
 	readonly replacing: boolean;
@@ -21,12 +21,13 @@ export interface ChatPaneComposerLaunch {
 	readonly onSubmittingChange: (submitting: boolean) => void;
 }
 
-/** A Chat Agent's launch pills, owned by its pane (#2718): the pane stays
- * mounted while its large window or the Work view shows the conversation,
- * which follow the pills it publishes. What the runtime reported (its model,
+/** A Chat Agent's launch pills, made by its pane and by Work's box from the
+ * Agent's one launch selection (#4171). The pane stays mounted while its
+ * large window shows the conversation, which follows the pills it publishes
+ * (#2718). What the runtime reported (its model,
  * catalog and turn settings) comes from the session's timeline. A switch or
  * a move of the draft holds every pick, and a turn that runs or is being
- * sent, here or in the pane's composer, holds the picks it can't take. */
+ * sent, here or in the composer beside, holds the picks it can't take. */
 export function useChatLaunchSelectionOwner(
 	session: AgentChatSessionView,
 	{
@@ -35,9 +36,10 @@ export function useChatLaunchSelectionOwner(
 		catalogSource,
 		busy,
 	}: {
-		/** The pane's Agent, whose draft a move between windows holds. */
+		/** The Agent, whose draft a move between windows holds. */
 		agentId: string;
-		launch: AgentRuntimeLaunchSelectionView;
+		/** None offers no pills, as for a cloud conversation. */
+		launch: AgentRuntimeLaunchSelectionView | undefined;
 		catalogSource?: ProviderCatalogSource;
 		busy: boolean;
 	},
@@ -75,11 +77,12 @@ export function useChatLaunchSelectionOwner(
 		observedModel: observed.model,
 		catalog: observed.catalog,
 		catalogSource,
-		busy: busy || launch.switching || draftMoving,
+		busy: busy || launch?.switching === true || draftMoving,
 		turnRunning: submitting || session.sending || Boolean(session.activeTurn),
 		turnSettings,
 	});
-	const replacing = launch.switching && launch.switchingInPlace !== true;
+	const replacing =
+		launch?.switching === true && launch.switchingInPlace !== true;
 	const composer = useMemo(
 		() => ({ replacing, onSubmittingChange: setSubmitting }),
 		[replacing],

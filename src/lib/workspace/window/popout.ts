@@ -66,10 +66,11 @@ export async function popOutPanels(
     return space?.kind === "popout" && space.originSpaceId === fromDesktopId &&
       isLayoutWithoutPanes(stagedLayout);
   };
-  const compensateEmptyDestination = () => {
-    const pendingDraft = Object.values(useStore.getState().chatDraftMoves).some((move) =>
+  const draftPending = () =>
+    Object.values(useStore.getState().chatDraftMoves).some((move) =>
       move.role === "source" && move.transfer.destination.desktopId === newDesktopId);
-    if (stagedDestinationIsEmpty() && !pendingDraft) {
+  const compensateEmptyDestination = () => {
+    if (stagedDestinationIsEmpty() && !draftPending()) {
       useStore.getState().removeSpace(newDesktopId);
       // The window opened for this move has nothing left to show.
       void closePopoutWindow(newDesktopId).catch((error) =>
@@ -78,9 +79,18 @@ export async function popOutPanels(
     return null;
   };
   /** A move that failed ends here: a pane that stayed says so, and the Space
-   * and window opened for the move are removed if they are still empty. */
+   * and window opened for the move are removed if they are still empty. A
+   * Space kept for a draft move that is still to be settled goes once it is,
+   * if it is empty then. */
   const moveFailed = () => {
     tellPaneMoveFailed(items);
+    if (draftPending()) {
+      const stop = useStore.subscribe(() => {
+        if (draftPending()) return;
+        stop();
+        compensateEmptyDestination();
+      });
+    }
     return compensateEmptyDestination();
   };
   try {

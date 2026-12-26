@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { useAgentLaunchSelectionOwner } from "@/components/agents/AgentLaunchSelectionControls";
 import type { AgentLaunchSelectionPresentationV1 } from "@/lib/agents/agentLaunchSelectionSurface";
 import type { AgentRuntimeLaunchSelectionView } from "@/lib/agents/agentRuntimeLaunchSelection";
+import { t } from "@/lib/i18n";
 import { executeAgentSessionLaunchSelectionStep } from "@/lib/workspace/window/agentSessionWindowLaunchSelection";
 import { codexModelCatalog } from "@/test/providerModelCatalogFixtures";
 
@@ -161,14 +162,23 @@ describe("the source pane's launch pills in its large window", () => {
 		await act(() =>
 			result.current?.run({ kind: "select", field: "model", value: null }),
 		);
-		expect(result.current?.presentation.error).toBe(
-			"source window command response timed out",
-		);
+		expect(result.current?.presentation).toMatchObject({
+			error: "source window command response timed out",
+			errorMessage: t("agents.runtime.pickFailed"),
+		});
+
+		// Opening a menu picks nothing, so its failure names no choice.
+		mirror.run.mockRejectedValueOnce(new Error("no answer"));
+		await act(() => result.current?.run({ kind: "load_catalog" }));
+		expect(result.current?.presentation).toMatchObject({
+			error: "no answer",
+			errorMessage: t("workspace.agentWindow.sourcePaneMissing"),
+		});
 
 		await act(() => result.current?.run({ kind: "dismiss_error" }));
 		expect(result.current?.presentation).toEqual(published);
 		// Dismissing a local delivery failure sends nothing to the source pane.
-		expect(mirror.run).toHaveBeenCalledOnce();
+		expect(mirror.run).toHaveBeenCalledTimes(2);
 	});
 
 	it("are absent while the large window does not know its source pane", () => {

@@ -88,6 +88,15 @@ struct WorkingDeadline {
     state_revision: u64,
 }
 
+/// The Host's clock now, in Unix milliseconds.
+fn unix_ms_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| {
+            u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
+        })
+}
+
 /// When the end of a turn settles that nothing follows from `now` on.
 fn turn_end_settles_at(now: Instant) -> Instant {
     now.checked_add(Duration::from_millis(IDENTIFIED_TURN_COMPLETION_SETTLE_MS))
@@ -1483,11 +1492,7 @@ impl TerminalReplay {
             program_working: self.program_state() == Some(ProgramStatusState::Working),
             dialog_open: self.terminal_dialog_open() || self.start_held(),
             attention_input_since_raised: self.keys_since_raised.any(),
-            now_unix_ms: SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map_or(0, |since| {
-                    u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
-                }),
+            now_unix_ms: unix_ms_now(),
         }
     }
 
@@ -2539,6 +2544,7 @@ impl TerminalReplay {
             lifecycle: observation.lifecycle,
             activity: observation.activity,
             attention: observation.attention,
+            attention_since_unix_ms: None,
             attention_id,
             source: observation.source,
             turn_completed_count,

@@ -3,7 +3,7 @@
 // and the summaries follow the needs-person map and attention. An attention
 // change re-runs the summary pass over the same forest; it never rebuilds it.
 import { useMemo, useSyncExternalStore } from "react";
-import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
+import { listedDisplayStates, useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import type { NeedsPersonMap } from "@/lib/agents/needsPerson";
 import { readNeedsPerson } from "@/lib/agents/needsPersonFacts";
@@ -87,7 +87,7 @@ function sameSummary(
 function readAgentRelationSummaries(): Summaries {
 	const facts = agentRelationFactsOf(useStore.getState());
 	const needsPerson = readNeedsPerson();
-	const { displayStates } = useAgentAttention.getState();
+	const displayStates = listedDisplayStates(useAgentAttention.getState());
 	const sameFacts =
 		summaryCache.needsPerson === needsPerson &&
 		summaryCache.displayStates === displayStates;

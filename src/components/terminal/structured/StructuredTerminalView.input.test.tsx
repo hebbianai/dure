@@ -1515,7 +1515,7 @@ describe("StructuredTerminalView resize transaction", () => {
 			);
 
 			expect(view.getByText(/terminal input refused/)).toBeTruthy();
-			expect(view.queryByRole("button", { name: "세션 이어서 재개" })).toBeNull();
+			expect(view.queryByRole("button", { name: "세션 재개" })).toBeNull();
 			expect(onAttachRecoveryPresentationChange).not.toHaveBeenCalledWith(true);
 			expect(resume).not.toHaveBeenCalled();
 			await deliverViewportFrame(onRecords[0], { projectionRevision: 2n });

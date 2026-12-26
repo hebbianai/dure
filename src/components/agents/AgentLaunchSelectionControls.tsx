@@ -2,7 +2,6 @@ import {
 	Clock3,
 	Cpu,
 	Gauge,
-	LayoutGrid,
 	Shield,
 	TriangleAlert,
 	X,
@@ -38,10 +37,7 @@ import {
 import { ErrorText } from "@/components/ui/error-text";
 import { IconButton } from "@/components/ui/icon-button";
 import { SelectField, SelectOption } from "@/components/ui/select-field";
-import {
-	ToolbarControl,
-	type ToolbarControlReveal,
-} from "@/components/ui/toolbar-control";
+import type { ToolbarControlReveal } from "@/components/ui/toolbar-control";
 import { usePaneActions } from "@/components/workspace/usePaneActions";
 import {
 	type AgentLaunchSelectionSurface,
@@ -360,21 +356,25 @@ export function useAgentLaunchSelectionOwner({
 	};
 }
 
-/** In the pills' place where none are followed: shows the Agent's pane,
- * which has them (#2718). Show in Space's icon: folded to it alone, the
- * control can't pass for the model pill, and its name is the words it
- * shows. */
-export function AgentLaunchInPaneControl({ onOpen }: { onOpen: () => void }) {
+/** What went wrong with the launch settings, read whole on a line of its own
+ * above the pills, at their scale: the rows that hold the pills, a composer's
+ * and a pane toolbar's, wrap, and it starts where they do. */
+function LaunchFailureLine({
+	text,
+	detail,
+	children,
+}: {
+	text: string;
+	detail?: string;
+	children: ReactNode;
+}) {
 	return (
-		<ToolbarControl
-			label={t("agents.chat.launchInPane")}
-			title={t("agents.chat.launchInPaneOpen")}
-			icon={<LayoutGrid aria-hidden="true" className="size-3.5 shrink-0" />}
-			reveal={0}
-			onClick={onOpen}
-		>
-			<span className="whitespace-nowrap">{t("agents.chat.launchInPane")}</span>
-		</ToolbarControl>
+		<div className="order-first flex min-w-0 basis-full items-start gap-0.5 pl-1 [justify-content:inherit]">
+			<ErrorText className="min-w-0 break-words text-[0.85em] leading-5" title={detail}>
+				{text}
+			</ErrorText>
+			{children}
+		</div>
 	);
 }
 
@@ -511,40 +511,28 @@ export function AgentLaunchSelectionSurfaceControls({
 	const pickUnconfirmed =
 		nextTurn !== undefined && (nextTurn.modelWaiting || nextTurn.effortWaiting);
 	return (
-		<div
-			className={cn(
-				"flex min-w-0 items-center gap-0.5",
-				// The state below is read whole: beside the pills where it
-				// fits, else on the next line.
-				pickUnconfirmed && "flex-wrap",
-				className,
-			)}
-		>
+		<>
 			{launch.hydrationError && (
-				<div className="flex min-w-0 items-center gap-1">
-					<ErrorText className="min-w-0 truncate text-[0.85em]">
-						{t("agents.runtime.launchSelectionUnavailable")}
-					</ErrorText>
+				<LaunchFailureLine
+					text={t("agents.runtime.launchSelectionUnavailable")}
+				>
 					<Button
 						type="button"
 						size="xs"
 						variant="ghost"
+						className="h-5 shrink-0"
 						disabled={busy}
 						onClick={() => void run({ kind: "retry_hydration" })}
 					>
 						{t("common.retry")}
 					</Button>
-				</div>
+				</LaunchFailureLine>
 			)}
 			{launch.error && (
-				<div className="flex min-w-0 items-center gap-0.5">
-					{/* The row's scale, as its pills have, wherever the row sits. */}
-					<ErrorText
-						className="max-w-40 truncate text-[0.85em]"
-						title={launch.error}
-					>
-						{launch.errorMessage ?? t("agents.runtime.switchFailed")}
-					</ErrorText>
+				<LaunchFailureLine
+					text={launch.errorMessage ?? t("agents.runtime.pickFailed")}
+					detail={launch.error}
+				>
 					<IconButton
 						title={t("common.close")}
 						showTooltip={false}
@@ -553,185 +541,195 @@ export function AgentLaunchSelectionSurfaceControls({
 					>
 						<X aria-hidden="true" />
 					</IconButton>
-				</div>
+				</LaunchFailureLine>
 			)}
-			{launch.pending && (
-				<DropdownMenu>
-					<DropdownMenuTrigger asChild>
-						<IconButton
-							title={t("agents.runtime.settingsPending")}
-							className={
-								launch.pending.error ? "text-destructive" : "text-amber-500"
+			<div
+				className={cn(
+					"flex min-w-0 items-center gap-0.5",
+					// The state below is read whole: beside the pills where it
+					// fits, else on the next line.
+					pickUnconfirmed && "flex-wrap",
+					className,
+				)}
+			>
+				{launch.pending && (
+					<DropdownMenu>
+						<DropdownMenuTrigger asChild>
+							<IconButton
+								title={t("agents.runtime.settingsPending")}
+								className={
+									launch.pending.error ? "text-destructive" : "text-amber-500"
+								}
+							>
+								<Clock3 aria-hidden="true" />
+							</IconButton>
+						</DropdownMenuTrigger>
+						<DropdownMenuContent className="w-max max-w-80">
+							<DropdownMenuLabel>
+								{t("agents.runtime.settingsPending")}
+							</DropdownMenuLabel>
+							<p className="px-2 py-1 text-xs text-muted-foreground">
+								{t("agents.runtime.discardSourceDescription")}
+							</p>
+							{launch.pending.error && (
+								<ErrorText className="px-2 py-1" title={launch.pending.error}>
+									{t("agents.runtime.pendingSettingsFailed")}
+								</ErrorText>
+							)}
+							<DropdownMenuItem
+								onSelect={() => {
+									void run({ kind: "apply_pending" });
+								}}
+							>
+								{t("agents.runtime.applySettingsNow")}
+							</DropdownMenuItem>
+							<DropdownMenuItem
+								onSelect={() => {
+									void run({ kind: "cancel_pending" });
+								}}
+							>
+								{t("agents.runtime.cancelPendingSettings")}
+							</DropdownMenuItem>
+						</DropdownMenuContent>
+					</DropdownMenu>
+				)}
+				{(modelOptions.length > 0 ||
+					launch.catalog.offered ||
+					selection.model !== null ||
+					observedModel !== null) &&
+					pill(
+						"launch-model",
+						<AgentLaunchSelectionPicker
+							icon={<Cpu aria-hidden="true" className="size-3.5 shrink-0" />}
+							reveal={0}
+							label={t("agents.chat.modelLabel")}
+							display={
+								selection.loaded
+									? (selectedModel?.label ??
+										(selection.model !== null
+											? humanizeModelId(selection.model)
+											: observedModel !== null
+												? humanizeModelId(observedModel)
+												: t("agents.quickDispatch.autoModel")))
+									: observedModel !== null
+										? humanizeModelId(observedModel)
+										: // Until anything is known the pill reads as its
+											// label; a bare dash is not a menu.
+											t("agents.chat.modelLabel")
 							}
-						>
-							<Clock3 aria-hidden="true" />
-						</IconButton>
-					</DropdownMenuTrigger>
-					<DropdownMenuContent className="w-max max-w-80">
-						<DropdownMenuLabel>
-							{t("agents.runtime.settingsPending")}
-						</DropdownMenuLabel>
-						<p className="px-2 py-1 text-xs text-muted-foreground">
-							{t("agents.runtime.discardSourceDescription")}
-						</p>
-						{launch.pending.error && (
-							<ErrorText className="px-2 py-1" title={launch.pending.error}>
-								{t("agents.runtime.pendingSettingsFailed")}
-							</ErrorText>
-						)}
-						<DropdownMenuItem
-							onSelect={() => {
-								void run({ kind: "apply_pending" });
+							checkedValue={selection.loaded ? selection.model : null}
+							options={selectableModelOptions}
+							open={modelMenuOpen}
+							onOpenChange={(open) => {
+								setModelMenuOpen(open);
+								loadCatalogOnOpen(open);
 							}}
-						>
-							{t("agents.runtime.applySettingsNow")}
-						</DropdownMenuItem>
-						<DropdownMenuItem
-							onSelect={() => {
-								void run({ kind: "cancel_pending" });
+							status={
+								launch.pending
+									? t("agents.runtime.settingsPending")
+									: catalogStatus
+							}
+							effect={effectBeside(nextTurn?.modelWaiting)}
+							warning={modelQuotaNote ?? pickRefused(nextTurn?.modelWaiting)}
+							waiting={pickWaiting(nextTurn?.modelWaiting)}
+							footer={
+								modelRuntimeNote !== undefined && (
+									<ModelRuntimeFooter note={modelRuntimeNote} />
+								)
+							}
+							disabled={busy}
+							onSelect={(value) => {
+								void run(
+									value === CHECK_FOR_UPDATES_VALUE
+										? { kind: "check_for_updates" }
+										: { kind: "select", field: "model", value },
+								);
 							}}
-						>
-							{t("agents.runtime.cancelPendingSettings")}
-						</DropdownMenuItem>
-					</DropdownMenuContent>
-				</DropdownMenu>
-			)}
-			{(modelOptions.length > 0 ||
-				launch.catalog.offered ||
-				selection.model !== null ||
-				observedModel !== null) &&
-				pill(
-					"launch-model",
-					<AgentLaunchSelectionPicker
-						icon={<Cpu aria-hidden="true" className="size-3.5 shrink-0" />}
-						reveal={0}
-						label={t("agents.chat.modelLabel")}
-						display={
-							selection.loaded
-								? (selectedModel?.label ??
-									(selection.model !== null
-										? humanizeModelId(selection.model)
-										: observedModel !== null
-											? humanizeModelId(observedModel)
-											: t("agents.quickDispatch.autoModel")))
-								: observedModel !== null
-									? humanizeModelId(observedModel)
-									: // Until anything is known the pill reads as its
-										// label; a bare dash is not a menu.
-										t("agents.chat.modelLabel")
-						}
-						checkedValue={selection.loaded ? selection.model : null}
-						options={selectableModelOptions}
-						open={modelMenuOpen}
-						onOpenChange={(open) => {
-							setModelMenuOpen(open);
-							loadCatalogOnOpen(open);
-						}}
-						status={
-							launch.pending
-								? t("agents.runtime.settingsPending")
-								: catalogStatus
-						}
-						effect={effectBeside(nextTurn?.modelWaiting)}
-						warning={modelQuotaNote ?? pickRefused(nextTurn?.modelWaiting)}
-						waiting={pickWaiting(nextTurn?.modelWaiting)}
-						footer={
-							modelRuntimeNote !== undefined && (
-								<ModelRuntimeFooter note={modelRuntimeNote} />
-							)
-						}
-						disabled={busy}
-						onSelect={(value) => {
-							void run(
-								value === CHECK_FOR_UPDATES_VALUE
-									? { kind: "check_for_updates" }
-									: { kind: "select", field: "model", value },
-							);
-						}}
-					/>,
-				)}
-			{(effortOptions.length > 0 ||
-				selection.effort !== null ||
-				launch.catalog.offered) &&
-				pill(
-					"launch-effort",
-					<AgentLaunchSelectionPicker
-						icon={<Gauge aria-hidden="true" className="size-3.5 shrink-0" />}
-						reveal={1}
-						label={t("agents.chat.effortLabel")}
-						display={
-							selection.loaded
-								? (selectedEffort?.label ??
-									selection.effort ??
-									t("agents.quickDispatch.autoEffort"))
-								: t("agents.chat.effortLabel")
-						}
-						checkedValue={selection.loaded ? selection.effort : null}
-						options={selectableEffortOptions}
-						warning={pickRefused(nextTurn?.effortWaiting)}
-						waiting={pickWaiting(nextTurn?.effortWaiting)}
-						open={effortMenuOpen}
-						onOpenChange={(open) => {
-							setEffortMenuOpen(open);
-							loadCatalogOnOpen(open);
-						}}
-						status={
-							launch.pending
-								? t("agents.runtime.settingsPending")
-								: catalogStatus
-						}
-						effect={effectBeside(nextTurn?.effortWaiting)}
-						disabled={busy}
-						onSelect={(value) => {
-							void run({ kind: "select", field: "effort", value });
-						}}
-					/>,
-				)}
-			{pill(
-				"launch-permissions",
-				<AgentLaunchSelectionPicker
-					icon={<Shield aria-hidden="true" className="size-3.5 shrink-0" />}
-					reveal={2}
-					label={t("agents.chat.permissionLabel")}
-					display={
-						!selection.loaded
-							? t("agents.chat.permissionLabel")
-							: permissionModeLabel(selection.permissionMode)
-					}
-					tone={
-						selection.loaded && selection.permissionMode === "skip_permissions"
-							? "danger"
-							: undefined
-					}
-					checkedValue={selection.loaded ? selection.permissionMode : null}
-					options={permissionOptions}
-					open={permissionMenuOpen}
-					onOpenChange={setPermissionMenuOpen}
-					status={
-						launch.pending ? t("agents.runtime.settingsPending") : undefined
-					}
-					effect={restarts}
-					disabled={
-						busy ||
-						restartsAfterTurn !== undefined ||
-						permissionOptions.length === 0
-					}
-					onSelect={(value) => {
-						void run({ kind: "select", field: "permissionMode", value });
-					}}
-				/>,
-			)}
-			{pickUnconfirmed && (
-				<span
-					role="status"
-					className={cn(
-						"shrink-0 whitespace-nowrap pl-1 text-[0.85em]",
-						pickNotTaken ? "text-status-warn" : "text-muted-foreground",
+						/>,
 					)}
-				>
-					{pickNote}
-				</span>
-			)}
-		</div>
+				{(effortOptions.length > 0 ||
+					selection.effort !== null ||
+					launch.catalog.offered) &&
+					pill(
+						"launch-effort",
+						<AgentLaunchSelectionPicker
+							icon={<Gauge aria-hidden="true" className="size-3.5 shrink-0" />}
+							reveal={1}
+							label={t("agents.chat.effortLabel")}
+							display={
+								selection.loaded
+									? (selectedEffort?.label ??
+										selection.effort ??
+										t("agents.quickDispatch.autoEffort"))
+									: t("agents.chat.effortLabel")
+							}
+							checkedValue={selection.loaded ? selection.effort : null}
+							options={selectableEffortOptions}
+							warning={pickRefused(nextTurn?.effortWaiting)}
+							waiting={pickWaiting(nextTurn?.effortWaiting)}
+							open={effortMenuOpen}
+							onOpenChange={(open) => {
+								setEffortMenuOpen(open);
+								loadCatalogOnOpen(open);
+							}}
+							status={
+								launch.pending
+									? t("agents.runtime.settingsPending")
+									: catalogStatus
+							}
+							effect={effectBeside(nextTurn?.effortWaiting)}
+							disabled={busy}
+							onSelect={(value) => {
+								void run({ kind: "select", field: "effort", value });
+							}}
+						/>,
+					)}
+				{pill(
+					"launch-permissions",
+					<AgentLaunchSelectionPicker
+						icon={<Shield aria-hidden="true" className="size-3.5 shrink-0" />}
+						reveal={2}
+						label={t("agents.chat.permissionLabel")}
+						display={
+							!selection.loaded
+								? t("agents.chat.permissionLabel")
+								: permissionModeLabel(selection.permissionMode)
+						}
+						tone={
+							selection.loaded && selection.permissionMode === "skip_permissions"
+								? "danger"
+								: undefined
+						}
+						checkedValue={selection.loaded ? selection.permissionMode : null}
+						options={permissionOptions}
+						open={permissionMenuOpen}
+						onOpenChange={setPermissionMenuOpen}
+						status={
+							launch.pending ? t("agents.runtime.settingsPending") : undefined
+						}
+						effect={restarts}
+						disabled={
+							busy ||
+							restartsAfterTurn !== undefined ||
+							permissionOptions.length === 0
+						}
+						onSelect={(value) => {
+							void run({ kind: "select", field: "permissionMode", value });
+						}}
+					/>,
+				)}
+				{pickUnconfirmed && (
+					<span
+						role="status"
+						className={cn(
+							"shrink-0 whitespace-nowrap pl-1 text-[0.85em]",
+							pickNotTaken ? "text-status-warn" : "text-muted-foreground",
+						)}
+					>
+						{pickNote}
+					</span>
+				)}
+			</div>
+		</>
 	);
 }

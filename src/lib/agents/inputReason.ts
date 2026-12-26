@@ -15,6 +15,18 @@ export type AgentInputReason = (typeof AGENT_INPUT_REASONS)[number];
 
 const REASONS: ReadonlySet<string> = new Set<string>(AGENT_INPUT_REASONS);
 
+/** The reasons only the person resolves, in that terminal. Any other wait may
+ * be its lead's to answer first (#4149). */
+const PERSON_ONLY_REASONS: ReadonlySet<string> = new Set<AgentInputReason>([
+	"terminal_dialog",
+	"held_prompts",
+	"first_run_prompt",
+]);
+
+export function onlyPersonResolves(reason: string | undefined): boolean {
+	return reason !== undefined && PERSON_ONLY_REASONS.has(reason);
+}
+
 /** The reason one Host record gives for its input wait. It rides only beside
  * `input_required`, and the held-prompts wait only beside the prompts it
  * counts; anything else is absent, a plain input wait, so a newer Host's
