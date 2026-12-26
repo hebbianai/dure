@@ -72,6 +72,8 @@ pub(super) async fn drive_prepared(
     cause: Option<AgentStartCauseV1>,
 ) -> Result<TransitionDriveOutcome, DriveError> {
     let agent_id = transition.intent.source.agent_id.clone();
+    // The stop or wake the target launched after, when launched here.
+    let mut launched_at_ms = None;
 
     loop {
         transition = match transition.state {
@@ -126,6 +128,7 @@ pub(super) async fn drive_prepared(
                 if !transition.permits_target_effects() {
                     return Ok(TransitionDriveOutcome::Deferred);
                 }
+                launched_at_ms = Some(transition.updated_at_ms);
                 let target = start_target(state, &transition, prepared_profile.take()).await;
                 match target {
                     Ok(started) => started,
@@ -191,7 +194,12 @@ pub(super) async fn drive_prepared(
                                 },
                             );
                         }
-                        super::successor_prompt::tell_committed_target(state, &committed).await;
+                        super::successor_prompt::tell_committed_target(
+                            state,
+                            &committed,
+                            launched_at_ms.unwrap_or(transition.updated_at_ms),
+                        )
+                        .await;
                         committed
                     }
                     Err(AdvanceError::Store(error))

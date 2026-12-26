@@ -105,9 +105,10 @@ const MAX_RETRY_MS: i64 = 5 * 60 * 1_000;
 /// How long a paused child waits before its lead is looked up again without
 /// an announced change, such as a Host that answers again.
 const PAUSE_RECHECK_MS: i64 = 30 * 60 * 1_000;
-/// A Run this old whose lead moved since is not caught up on: a turn it had
-/// finished, or its end, when this control plane first reads it is news no
-/// more. A request that still waits for someone always is.
+/// A Run this old whose lead moved since, or whose first prompt failed, is not
+/// caught up on: a turn it had finished, or its end, when this control plane
+/// first reads it is news no more. A request that still waits for someone
+/// always is.
 const OLD_RUN_MS: i64 = 7 * 24 * 60 * 60 * 1_000;
 /// How much of an answer's first paragraph a Message quotes; the parent reads
 /// the rest with `dure runs response`.
@@ -327,6 +328,8 @@ struct LinkedChild {
     name: String,
     parent: LinkedParent,
     created_at_ms: i64,
+    /// Whether its first prompt failed ([`crate::run_links::RunLink`]).
+    prompt_failed: bool,
     /// Whether what it reports was read yet, by this control plane or, for a
     /// Chat parent, by an earlier one.
     read: bool,
@@ -400,6 +403,26 @@ impl LinkedChild {
         };
         self.settling = Some((marker.to_owned(), since));
         stop.is_settling(since, now)
+    }
+
+    /// Keeps what an old Run already showed when it was first read as no news
+    /// ([`OLD_RUN_MS`]).
+    fn note_old_news(&mut self, observed: &ObservedOutcome, now: i64) {
+        if now.saturating_sub(self.created_at_ms) > OLD_RUN_MS
+            && matches!(
+                observed.outcome,
+                ChildOutcomeV1::TurnCompleted
+                    | ChildOutcomeV1::SessionEnded
+                    | ChildOutcomeV1::Exited
+                    | ChildOutcomeV1::Stopped
+            )
+        {
+            self.old_news = Some(observed.marker.clone());
+        }
+    }
+
+    fn is_old_news(&self, observed: &ObservedOutcome) -> bool {
+        self.old_news.as_deref() == Some(observed.marker.as_str())
     }
 
     fn back_off(&mut self, now: i64) {
@@ -683,6 +706,7 @@ async fn refresh_children(
             name: link.name,
             parent: link.parent,
             created_at_ms: link.created_at_ms,
+            prompt_failed: link.prompt_failed,
             read: part.is_some(),
             old_news: None,
             delivered: None,
@@ -850,9 +874,19 @@ async fn deliver_outcome(
             None => None,
         }
     };
+    if first_reading && child.prompt_failed {
+        child.note_old_news(&observed, now);
+    }
     let parent = match &child.parent {
         LinkedParent::Here(parent) => parent.clone(),
         LinkedParent::Client(parent) => {
+            // One that heard of this Run before hears the rest of it too.
+            if child.is_old_news(&observed)
+                && !crate::client_outbox::child_result_was_left(state, operation_id).await?
+            {
+                child.sent(&observed);
+                return Ok(None);
+            }
             // The computer names the outcome in its own words, and quotes
             // what this backend knows of the limit, the login or the question.
             let said = match (&limit, &observed.wait) {
@@ -870,20 +904,10 @@ async fn deliver_outcome(
         }
     };
     let (recipient, moved) = recipient(state, child, &parent).await?;
-    if moved
-        && first_reading
-        && now.saturating_sub(child.created_at_ms) > OLD_RUN_MS
-        && matches!(
-            observed.outcome,
-            ChildOutcomeV1::TurnCompleted
-                | ChildOutcomeV1::SessionEnded
-                | ChildOutcomeV1::Exited
-                | ChildOutcomeV1::Stopped
-        )
-    {
-        child.old_news = Some(observed.marker.clone());
+    if first_reading && moved {
+        child.note_old_news(&observed, now);
     }
-    let old_news = child.old_news.as_deref() == Some(observed.marker.as_str());
+    let old_news = child.is_old_news(&observed);
     child.lead = match &recipient {
         ChildParent::Agent { agent_id, .. } => Some(agent_id.clone()),
         ChildParent::Session(_) => None,
@@ -3089,6 +3113,7 @@ mod tests {
                 workspace_id: "parent-workspace".into(),
             })),
             created_at_ms: 0,
+            prompt_failed: false,
             read: false,
             old_news: None,
             delivered: None,

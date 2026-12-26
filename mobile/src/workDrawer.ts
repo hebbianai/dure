@@ -6,7 +6,7 @@
  */
 
 import { type RecentListRow, type RecentSource, recentList } from "@/lib/team/recentConversations";
-import { sourceOpenable, type UnifiedRow, type UnifiedSource } from "./allSessions";
+import { hubSessionOrigin, sourceOpenable, type UnifiedRow, type UnifiedSource } from "./allSessions";
 import { opensChatOnly } from "./chat";
 import { element } from "./dom";
 import { t } from "./i18n";
@@ -20,7 +20,7 @@ type BehindChat =
 	| { readonly kind: "talk"; readonly talk: RecentListRow }
 	| {
 			readonly kind: "agent-chat";
-			readonly source: { readonly kind: "hub"; readonly id: string; readonly label: string; readonly boxId: string };
+			readonly source: ReturnType<typeof hubSessionOrigin>;
 			readonly session: RemoteSession;
 	  };
 
@@ -64,17 +64,17 @@ export function conversationBehind(
 	if (row?.source.kind !== "hub" || (!sourceOpenable(row.source) && !opensChatOnly(row.source.session)))
 		return undefined;
 	const { source } = row;
-	const machine = source.session.box_label.trim() || source.hubLabel;
+	const origin = hubSessionOrigin(source);
 	const chat: BehindChat | undefined = opensChatOnly(source.session)
 		? {
 				kind: "agent-chat",
-				source: { kind: "hub", id: source.hubId, label: machine, boxId: source.session.box_id },
+				source: origin,
 				session: source.session,
 			}
 		: undefined;
 	return {
 		title: sessionTitle(source.session),
-		machine,
+		machine: origin.label,
 		...(chat ? { chat } : {}),
 		open: () => ways.openSession(source),
 	};

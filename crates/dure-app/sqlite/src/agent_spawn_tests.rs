@@ -4,16 +4,17 @@ use std::path::Path;
 use std::sync::Arc;
 
 use dure_app::{
-    AGENT_SPAWN_SCHEMA_VERSION_V1, AgentExecutionProfileV1, AgentIdV1, AgentSpawnAuthorityV1,
+    AGENT_SPAWN_SCHEMA_VERSION_V1, AgentExecutionProfileV1, AgentIdV1, AgentInteractionBindingV1,
+    AgentInteractionSessionIdV1, AgentProviderRuntimeFenceV1, AgentSpawnAuthorityV1,
     AgentSpawnCommittedWorkspaceV1, AgentSpawnJournalEventBodyV1, AgentSpawnJournalEventV1,
     AgentSpawnJournalStateV1, AgentSpawnJournalStore, AgentSpawnLaunchPlanV1,
     AgentSpawnPermissionModeV1, AgentSpawnPlanDraftV1, AgentSpawnPlanV1,
     AgentSpawnPreviewRequestV1, AgentSpawnPromptDigestV1, AgentSpawnRuntimePlanV1,
     AgentSpawnStageDispositionV1, AgentSpawnStageEvidenceV1, AgentSpawnStageInputsV1,
-    AgentSpawnWorkspaceLeaseV1, AgentSpawnWorktreePolicyV1, CURRENT_STORE_SCHEMA_VERSION,
-    CapabilityIdV1, DomainStoreErrorV1, OperationEventIdV1, OperationIdV1, ProjectIdV1,
-    ProviderIdV1, RuntimeKindIdV1, WorkflowSessionGenerationV1, WorkspaceIdV1,
-    create_agent_spawn_plan_v1,
+    AgentSpawnStageV1, AgentSpawnWorkspaceLeaseV1, AgentSpawnWorktreePolicyV1,
+    AgentTimelineEpochV1, CURRENT_STORE_SCHEMA_VERSION, CapabilityIdV1, DomainStoreErrorV1,
+    OperationEventIdV1, OperationIdV1, ProjectIdV1, ProviderIdV1, RuntimeKindIdV1,
+    WorkflowSessionGenerationV1, WorkspaceIdV1, create_agent_spawn_plan_v1,
 };
 use sqlx::Connection;
 use tempfile::TempDir;
@@ -148,6 +149,13 @@ fn planned(plan: &AgentSpawnPlanV1) -> AgentSpawnJournalEventV1 {
 
 fn successful_events(plan: &AgentSpawnPlanV1) -> Vec<AgentSpawnJournalEventV1> {
     assert!(plan.request.prompt_digest.is_none());
+    let mut events = launched_events(plan);
+    events.push(event(plan, 6, AgentSpawnJournalEventBodyV1::Succeeded));
+    events
+}
+
+/// A launch up to its committed worktree.
+fn worktree_events(plan: &AgentSpawnPlanV1) -> Vec<AgentSpawnJournalEventV1> {
     vec![
         planned(plan),
         event(
@@ -175,6 +183,13 @@ fn successful_events(plan: &AgentSpawnPlanV1) -> Vec<AgentSpawnJournalEventV1> {
                 },
             },
         ),
+    ]
+}
+
+/// A native launch up to its running child.
+fn launched_events(plan: &AgentSpawnPlanV1) -> Vec<AgentSpawnJournalEventV1> {
+    let mut events = worktree_events(plan);
+    events.extend([
         event(
             plan,
             4,
@@ -219,8 +234,59 @@ fn successful_events(plan: &AgentSpawnPlanV1) -> Vec<AgentSpawnJournalEventV1> {
                 },
             },
         ),
-        event(plan, 6, AgentSpawnJournalEventBodyV1::Succeeded),
-    ]
+    ]);
+    events
+}
+
+/// A Chat's launch up to its running child, and the conversation it opened.
+fn launched_chat_events(
+    plan: &AgentSpawnPlanV1,
+) -> (Vec<AgentSpawnJournalEventV1>, AgentInteractionBindingV1) {
+    let binding = AgentInteractionBindingV1 {
+        schema_version: 1,
+        interaction_session_id: AgentInteractionSessionIdV1::new("interaction-1").unwrap(),
+        agent_id: plan.agent_id.clone(),
+        provider_id: plan.request.provider_id.clone(),
+        execution_profile: plan.request.execution_profile.clone(),
+        provider_conversation_ref: Some("thread-1".into()),
+        runtime: AgentProviderRuntimeFenceV1 {
+            runtime_generation: "runtime-1".into(),
+            provider_epoch: "provider-1".into(),
+        },
+        timeline_epoch: AgentTimelineEpochV1::new("timeline-1").unwrap(),
+        binding_revision: 1,
+        history_complete: true,
+        created_at_ms: 90,
+        updated_at_ms: 90,
+    };
+    let mut events = worktree_events(plan);
+    events.extend([
+        event(
+            plan,
+            4,
+            AgentSpawnJournalEventBodyV1::StagePrepared {
+                attempt: 1,
+                inputs: AgentSpawnStageInputsV1::StructuredLaunch {
+                    agent_id: plan.agent_id.clone(),
+                    workspace_id: plan.workspace_id.clone(),
+                    provider_id: plan.request.provider_id.clone(),
+                    execution_profile: plan.request.execution_profile.clone(),
+                    provider_conversation_ref: plan.request.provider_conversation_ref.clone(),
+                },
+            },
+        ),
+        event(
+            plan,
+            5,
+            AgentSpawnJournalEventBodyV1::StageCommitted {
+                attempt: 1,
+                evidence: AgentSpawnStageEvidenceV1::StructuredLaunch {
+                    binding: binding.clone(),
+                },
+            },
+        ),
+    ]);
+    (events, binding)
 }
 
 async fn create_v11_fixture(path: &Path) {
@@ -285,6 +351,102 @@ async fn current_run_children_omits_old_failures_but_keeps_unanswered_folders() 
     assert_eq!(
         store.current_run_children().await.unwrap(),
         [AgentIdV1::new("held").unwrap()]
+    );
+}
+
+/// The child of a Run whose first prompt failed runs, so its parent hears of it.
+#[tokio::test]
+async fn a_launched_run_whose_first_prompt_failed_is_linked_to_its_parent() {
+    let dir = TempDir::new().unwrap();
+    let store = SqliteDomainStore::open(database_path(&dir)).await.unwrap();
+    let plan = |id: &str, launch: Option<AgentSpawnLaunchPlanV1>| {
+        let mut draft = spawn_draft(id, id, true, id, AgentSpawnWorktreePolicyV1::ProjectRoot);
+        draft.request.parent_agent = Some(dure_app::AgentSpawnParentAgentV1 {
+            agent_id: AgentIdV1::new("lead").unwrap(),
+        });
+        if let Some(launch) = launch {
+            draft.launch = launch;
+        }
+        create_agent_spawn_plan_v1(draft).unwrap()
+    };
+    let native_prompt = |plan: &AgentSpawnPlanV1| AgentSpawnStageInputsV1::PromptDelivery {
+        session_id: native_launch(plan).0.into(),
+        prompt_digest: plan.request.prompt_digest.clone().unwrap(),
+    };
+    let mut runs = Vec::new();
+    for (id, may_have_written) in [("a-refused", false), ("b-uncertain", true)] {
+        let plan = plan(id, None);
+        let inputs = native_prompt(&plan);
+        runs.push((launched_events(&plan), plan, inputs, Some(may_have_written)));
+    }
+    let chat = plan("c-chat", Some(AgentSpawnLaunchPlanV1::StructuredProtocol));
+    let (events, binding) = launched_chat_events(&chat);
+    let (turn_id, client_message_id) =
+        dure_app::structured_prompt_identity(&chat.operation_id).unwrap();
+    let inputs = AgentSpawnStageInputsV1::StructuredPromptDelivery {
+        interaction_session_id: binding.interaction_session_id,
+        runtime: binding.runtime,
+        turn_id,
+        client_message_id,
+        prompt_digest: chat.request.prompt_digest.clone().unwrap(),
+    };
+    runs.push((events, chat, inputs, None));
+
+    let mut linked = Vec::new();
+    for (events, plan, inputs, may_have_written) in runs {
+        let stage = inputs.stage();
+        let prompt = event(
+            &plan,
+            6,
+            AgentSpawnJournalEventBodyV1::StagePrepared { attempt: 1, inputs },
+        );
+        for next in events.iter().chain([&prompt]) {
+            store.append_agent_spawn_event(next).await.unwrap();
+        }
+        let listed = || store.parent_linked_agent_spawn_operations(None, 16);
+        let before = store.launched_agent_spawn_watermark().await.unwrap();
+        assert_eq!(listed().await.unwrap(), linked, "still launching");
+        let failure = AgentSpawnJournalEventBodyV1::StageFailed {
+            stage,
+            attempt: 1,
+            error_code: "provider_refused".into(),
+            error_detail: None,
+            may_have_written,
+        };
+        store
+            .append_agent_spawn_event(&event(&plan, 7, failure))
+            .await
+            .unwrap();
+        linked.push(plan.operation_id.clone());
+        assert_eq!(listed().await.unwrap(), linked);
+        assert_ne!(
+            store.launched_agent_spawn_watermark().await.unwrap(),
+            before
+        );
+    }
+
+    // Nothing runs for one whose launch itself failed.
+    let unlaunched = plan("d-unlaunched", None);
+    for next in &launched_events(&unlaunched)[..4] {
+        store.append_agent_spawn_event(next).await.unwrap();
+    }
+    let failure = AgentSpawnJournalEventBodyV1::StageFailed {
+        stage: AgentSpawnStageV1::RuntimeLaunch,
+        attempt: 1,
+        error_code: "launch_failed".into(),
+        error_detail: None,
+        may_have_written: None,
+    };
+    store
+        .append_agent_spawn_event(&event(&unlaunched, 5, failure))
+        .await
+        .unwrap();
+    assert_eq!(
+        store
+            .parent_linked_agent_spawn_operations(None, 16)
+            .await
+            .unwrap(),
+        linked
     );
 }
 
