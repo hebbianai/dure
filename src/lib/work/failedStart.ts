@@ -18,7 +18,7 @@ import type { Provider } from "@/types";
 
 export interface FailedStart {
 	/** A manager link named this child before it had a Work conversation. */
-	readonly unlisted?: { readonly profile: string; readonly sinceMs: number };
+	readonly unlisted?: { readonly profile: string; readonly sinceMs: number; readonly lead?: string };
 	readonly agentId: string;
 	readonly name: string;
 	readonly operationId: string;
@@ -42,9 +42,10 @@ export interface FailedStart {
  * folder (#3460). `other`: it has, had or will have no agent that this could
  * say anything of. */
 type StartReading =
-	| { readonly is: "failed"; readonly start: FailedStart }
-	| { readonly is: "waits"; readonly name: string }
-	| { readonly is: "starting" | "other" };
+	| { readonly is: "failed"; readonly start: FailedStart; readonly updatedAtMs: number }
+	| { readonly is: "waits"; readonly name: string; readonly updatedAtMs: number }
+	| { readonly is: "starting" }
+	| { readonly is: "other" };
 
 /** A start that recorded nothing for this long was cut off. Its first use of
  * a provider can download that provider's program, which takes minutes. */
@@ -100,16 +101,18 @@ function readingOf(
 		!isDureDomainIdV1(receipt?.operationId) ||
 		typeof plan.planToken !== "string" ||
 		!position(receipt.lastSequence) ||
+		typeof receipt.updatedAtMs !== "number" || !Number.isSafeInteger(receipt.updatedAtMs) || receipt.updatedAtMs < 0 ||
 		typeof request?.agentName !== "string"
 	)
 		throw invalidRunReceipt();
+	const { updatedAtMs } = receipt;
 	let step: StartStepFailure | undefined;
 	if (lifecycle.state === "retry_required") {
 		if (!BEFORE_RUNTIME.has(lifecycle.recovery.stage)) return { is: "other" };
-		if (lifecycle.recovery.errorCode === FOLDER_WAITING) return { is: "waits", name: request.agentName };
+		if (lifecycle.recovery.errorCode === FOLDER_WAITING) return { is: "waits", name: request.agentName, updatedAtMs };
 		step = failedStep(lifecycle.recovery, request);
 	} else if (lifecycle.state === "applying" || lifecycle.state === "inspect_before_retry") {
-		if (nowMs - Number(receipt.updatedAtMs) < CUT_OFF_MS) return { is: "starting" };
+		if (nowMs - updatedAtMs < CUT_OFF_MS) return { is: "starting" };
 		const completed = Array.isArray(receipt.completed) ? receipt.completed : [];
 		// Past its launch, its agent has a runtime.
 		if (completed.some((each) => /^(runtime|structured)_launch$/.test(String(asRecord(each)?.stage)))) return { is: "other" };
@@ -125,6 +128,7 @@ function readingOf(
 	const declined = lifecycle.state === "failed" && lifecycle.terminalCode === FOLDER_TRUST_DECLINED;
 	return {
 		is: "failed",
+		updatedAtMs,
 		start: {
 			agentId,
 			name: request.agentName,

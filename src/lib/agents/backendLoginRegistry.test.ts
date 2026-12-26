@@ -2,10 +2,14 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
+	refreshBackendLogins,
 	useBackendLoginNames,
 	useBackendLoginRegistries,
 	useBackendLogins,
 } from "@/lib/agents/backendLoginRegistry";
+
+import { childNeedsSignIn } from "@/lib/work/startSignIn";
+import type { FailedStart } from "@/lib/work/failedStart";
 
 const registry = vi.hoisted(() => ({ get: vi.fn() }));
 vi.mock("@/lib/ipc/dureAccountRecovery", () => ({
@@ -31,6 +35,37 @@ describe("useBackendLogins", () => {
 		registry.get.mockReset();
 		// Every test reads a backend of its own: the cache outlives a test.
 		profileId = `backend-${++backend}`;
+	});
+
+	it("trusts a sign-in for a waiting child only after its failure and on the same backend", async () => {
+		const authority = {
+			profileId, revision: "one", backend: { id: "remote", generation: "here" },
+			target: { source: "ssh", hostId: profileId, remote: { host: "example.test", user: "dev", port: 22 } },
+		} as FailedStart["authority"];
+		const start = {
+			authority, unlisted: { profile: profileId, sinceMs: 10 },
+			login: { provider: "claude", referenceId: "claude-work" },
+		} as FailedStart;
+		const observed = {
+			...snapshot("claude-work"), routeAuthority: authority,
+			logins: new Map([["generation-claude-work", { signedIn: true, usage: null }]]),
+		};
+		const check = () => childNeedsSignIn(start, [], []);
+		vi.useFakeTimers();
+		try {
+			vi.setSystemTime(5);
+			registry.get.mockResolvedValue(observed);
+			await refreshBackendLogins(profileId, "claude");
+			expect.soft(await check()).toBe(true);
+			vi.setSystemTime(15);
+			registry.get.mockResolvedValueOnce({ ...observed, routeAuthority: { ...authority, revision: "other" } });
+			await refreshBackendLogins(profileId, "claude");
+			expect.soft(await check()).toBe(true);
+			await refreshBackendLogins(profileId, "claude");
+			expect(await check()).toBe(false);
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 
 	it("gives every surface the logins any of them read last (#1432)", async () => {

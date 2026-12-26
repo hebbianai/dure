@@ -59,7 +59,7 @@ export interface WorkConversationRow<A extends ListAgent = ListAgent, D extends 
 	 * (#3532), or the start for their answer about its folder (#3460). */
 	startWaits?: boolean;
 	/** A child that needs a sign-in or folder answer before it can run. */
-	child?: { agentId: string; name: string; profile: string };
+	child?: { agentId: string; name: string; profile: string; lead?: string };
 	/** When its newest word came. */
 	atMs?: number;
 }

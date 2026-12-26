@@ -65,7 +65,7 @@ export function leadsFirst<R extends WorkConversationRow>(rows: readonly R[]): P
 	const workers = new Map<string, R[]>();
 	const tops: R[] = [];
 	for (const row of rows) {
-		const lead = row.agent?.lead;
+		const lead = row.child?.lead ?? row.agent?.lead;
 		if (lead !== undefined && lead !== row.key && held.has(lead)) workers.set(lead, [...(workers.get(lead) ?? []), row]);
 		else tops.push(row);
 	}

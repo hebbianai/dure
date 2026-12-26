@@ -64,6 +64,7 @@ describe("a start that failed (#3532)", () => {
 		});
 		const result = await readStart("local", "agent-a", { request: read });
 		expect(result).toMatchObject({ is: "failed", start: { onlyRemove: true, login: { provider: "codex" } } });
+		expect(result).toHaveProperty("updatedAtMs", 1);
 		if (result.is === "failed") await confirmStartLogin(result.start, read);
 	});
 
@@ -106,6 +107,7 @@ describe("a start that failed (#3532)", () => {
 	it("reads the failed step and what another try needs", async () => {
 		expect(await reading()).toEqual({
 			is: "failed",
+			updatedAtMs: 1,
 			start: {
 				...start,
 				step: {
@@ -122,7 +124,7 @@ describe("a start that failed (#3532)", () => {
 	])("reads one that stays %s as starting, and as cut off once it recorded nothing for long", async (state, kind) => {
 		const cut = { state, recovery: { kind } };
 		expect(await reading({ ...cut, updatedAtMs: NOW - 60_000 })).toEqual({ is: "starting" });
-		expect(await reading({ ...cut, updatedAtMs: 1 })).toEqual({ is: "failed", start });
+		expect(await reading({ ...cut, updatedAtMs: 1 })).toEqual({ is: "failed", updatedAtMs: 1, start });
 	});
 
 	it.each([
@@ -136,13 +138,13 @@ describe("a start that failed (#3532)", () => {
 
 	it("waits, however long, for the person to trust its folder (#3460)", async () => {
 		const waits = { ...failed, stage: "runtime_launch", error_code: "agent_spawn_waiting_for_folder_trust" };
-		expect(await reading({ recovery: waits, updatedAtMs: 1 })).toEqual({ is: "waits", name: start.name });
+		expect(await reading({ recovery: waits, updatedAtMs: 1 })).toEqual({ is: "waits", name: start.name, updatedAtMs: 1 });
 	});
 
 	it.each(["agent_spawn_discarded", "agent_spawn_folder_not_trusted"])("leaves only Remove once its Run ended with %s", async (terminalCode) => {
 		const ended = { state: "failed", recovery: { kind: "none" }, terminalCode };
 		const why = terminalCode === "agent_spawn_folder_not_trusted" ? { folderDeclined: true } : {};
-		expect(await reading(ended)).toEqual({ is: "failed", start: { ...start, onlyRemove: true, ...why } });
+		expect(await reading(ended)).toEqual({ is: "failed", updatedAtMs: 1, start: { ...start, onlyRemove: true, ...why } });
 	});
 
 	it("leaves only Remove when its first words are kept nowhere", async () => {

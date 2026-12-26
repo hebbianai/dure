@@ -429,8 +429,6 @@ async fn restart_after_preparation_reuses_the_plan_and_keeps_one_message() {
 
 #[tokio::test]
 async fn opening_the_manager_feed_finds_a_child_started_while_work_was_closed() {
-    use tokio::io::{AsyncBufReadExt as _, BufReader};
-
     let (root, state, _, _) = backend_launching(vec![LaunchOutcome::Succeed; 2]).await;
     let person = start(&state, note("own", json!({"kind":"no_project"})))
         .await
@@ -438,6 +436,39 @@ async fn opening_the_manager_feed_finds_a_child_started_while_work_was_closed() 
     assert_eq!(person["conversation"]["seq"], 1);
     let child = start(&state, child_note("away", &root)).await.unwrap();
     assert_eq!(child.get("conversation"), Some(&Value::Null));
+    assert_manager_snapshot(state, child["receipt"]["plan"]["agentId"].clone()).await;
+}
+
+#[tokio::test]
+async fn opening_the_manager_feed_finds_a_terminal_behind_a_provider_dialog() {
+    use super::child_result_delivery_tests::{apply_registered_child, register_child_project};
+    use crate::workflow_launch::WORKFLOW_PROMPT_HELD_FOR_START;
+
+    let (_root, mut state, _, _) = fixture_with_delivery(
+        vec![LaunchOutcome::Succeed],
+        vec![DeliveryOutcome::Fail(WORKFLOW_PROMPT_HELD_FOR_START, true)],
+    )
+    .await;
+    let _project = register_child_project(&state).await;
+    state.agent_providers = Arc::new(provider_extension::test_bundled_provider_registry(
+        "claude", "/bin/sh", false,
+    ));
+    let run = apply_registered_child(
+        &state,
+        json!({"parentAgent": {"agentId": "agent-lead"}, "providerId": "claude"}),
+        Some("Write release notes"),
+    )
+    .await;
+    assert_eq!(
+        run.state,
+        dure_app::AgentSpawnJournalStateV1::PromptDeliveryUncertain
+    );
+    assert_manager_snapshot(state, json!(run.plan.agent_id)).await;
+}
+
+async fn assert_manager_snapshot(state: ServiceState, child_id: Value) {
+    use tokio::io::{AsyncBufReadExt as _, BufReader};
+
     let mut wire = orchestration_backend_request(&state, "manager-feed", "", Value::Null);
     wire.operation = crate::agent_manager::SUBSCRIBE_OPERATION.into();
     wire.expected.required_capabilities = vec![
@@ -465,10 +496,7 @@ async fn opening_the_manager_feed_finds_a_child_started_while_work_was_closed() 
     };
     assert_eq!(frame(&mut lines).await["result"]["schemaVersion"], 1);
     let event = frame(&mut lines).await;
-    assert_eq!(
-        event["event"]["agentIds"],
-        json!([child["receipt"]["plan"]["agentId"]])
-    );
+    assert_eq!(event["event"]["agentIds"], json!([child_id]));
     drop(lines);
     task.await.unwrap().unwrap();
 }

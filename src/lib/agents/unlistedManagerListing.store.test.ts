@@ -4,7 +4,7 @@
 // at the top of Work, as if nobody managed them.
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { AgentChangeListener } from "@/lib/agents/agentChangeWatch";
-import { installAgentManagerLinkSync } from "@/lib/agents/agentManagerLinkSync";
+import { installAgentManagerLinkSync, type NamedChildren } from "@/lib/agents/agentManagerLinkSync";
 import { agentRelationsOfState } from "@/lib/agents/relations/agentRelationFacts";
 import { withReportedAgentManagerLinks } from "@/lib/agents/relations/agentManagerLink";
 import { presentStructuredRunInBackground } from "@/lib/agents/structuredRunPresentation";
@@ -68,7 +68,7 @@ it.each([
 			project: { projectId, rootPath: "/repo" },
 		},
 	});
-	let children = (_children: ReadonlyMap<string, string>) => {};
+	let children: NamedChildren = () => {};
 	const stopListing = installUnlistedManagerListing({
 		readManagers: () => [],
 		subscribe: (listener) => useStore.subscribe(listener),
@@ -119,7 +119,7 @@ it("leaves a person's Reports to start to the Work listing that knows their chos
 	try {
 		stop = installUnlistedManagerListing({
 			readManagers: () => [], subscribe: () => () => {}, list, now: Date.now, setTimeout, clearTimeout,
-		}, (tell) => tell(new Map([["mine", "local"]])));
+		}, (tell) => tell(new Map([["mine", { profile: "local", lead: "local\nlead" }]])));
 		await Promise.resolve();
 		expect(list).not.toHaveBeenCalled();
 	} finally {

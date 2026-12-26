@@ -1,13 +1,16 @@
 // The main window lists missing managers (#2905) and live children (#4086)
 // named by the relation forest. Both use the same background presentation
-// and the same timer while a runtime is changing or unreachable. A child
-// that stopped, or needs the person before it can start, waits for another
-// manager announcement instead of another read.
+// and the same timer while a runtime is changing or unreachable. Folder
+// answers trigger a fresh read. A login check never retries the order.
+import type { NamedChildren } from "@/lib/agents/agentManagerLinkSync";
+import { createKeyedConcurrencyLimit } from "@/lib/scheduling/keyedConcurrencyLimit";
 import { agentRelationsOfState } from "@/lib/agents/relations/agentRelationFacts";
 import { listUnlistedAgent, type UnlistedAgentScope } from "@/lib/agents/unlistedAgentListing";
+import { sameDureBackendRouteAuthority } from "@/lib/ipc/dureBackendRoute";
 import { directConversations } from "@/lib/team/direct/appDirectConversations";
 import { agentKey, directOfAgent } from "@/lib/work/conversationList";
-import { readStart } from "@/lib/work/failedStart";
+import { childNeedsSignIn } from "@/lib/work/startSignIn";
+import { type FailedStart, readStart } from "@/lib/work/failedStart";
 import { useFailedStarts } from "@/lib/work/failedStartStore";
 import { startedRowKey, useWorkNewStore } from "@/lib/work/workNewStore";
 import { useStore } from "@/store";
@@ -16,6 +19,7 @@ import { useStore } from "@/store";
  * last. */
 const FIRST_WAIT_MS = 60_000;
 const LAST_WAIT_MS = 16 * FIRST_WAIT_MS;
+const LOGIN_WINDOW_MS = 24 * 60 * 60_000;
 
 export interface UnlistedManagerListingDependencies {
 	/** The managers the forest names that this client does not list. */
@@ -44,10 +48,19 @@ const defaultDependencies: UnlistedManagerListingDependencies = {
 
 export function installUnlistedManagerListing(
 	deps: UnlistedManagerListingDependencies = defaultDependencies,
-	follow?: (tell: (children: ReadonlyMap<string, string>) => void) => void,
+	follow?: (tell: NamedChildren) => void,
 ): () => void {
 	let disposed = false;
-	type Child = { profile: string; settled: boolean };
+	const limit = createKeyedConcurrencyLimit(1);
+	// A closed runtime stays closed across snapshots, only on that backend.
+	const ended = new Set<string>();
+	type Child = {
+		profile: string;
+		lead: string;
+		settled: boolean;
+		withdrawn?: boolean;
+		login?: FailedStart & { unlisted: NonNullable<FailedStart["unlisted"]> };
+	};
 	const children = new Map<string, Child>();
 	const listing = new Set<string>();
 	const waits = new Map<string, { attempts: number; dueAt: number }>();
@@ -68,6 +81,14 @@ export function installUnlistedManagerListing(
 		);
 	};
 
+	const waiting = (key: string) => {
+		const { starts, waits } = useFailedStarts.getState();
+		return starts.get(key)?.unlisted ?? waits.get(key)?.unlisted;
+	};
+	const clear = (key: string) => {
+		if (waiting(key)) useFailedStarts.getState().keep(key, undefined);
+	};
+
 	/** A person's start belongs to Work's listing, which knows the folder
 	 * they chose. Check again before presentation, including bare-ID clashes. */
 	const listChild = async (agentId: string, child: Child) => {
@@ -78,23 +99,55 @@ export function installUnlistedManagerListing(
 			!useStore.getState().agents.some((agent) => agent.id === agentId) &&
 			startedRowKey(useWorkNewStore.getState()) !== key &&
 			!directOfAgent(directConversations().getState().rows, profile, agentId);
-		if (!current()) return true;
-		let absent: "ended" | "unmanaged" | undefined;
-		const listed = await deps.list(agentId, {
-			child: { profile, current, absent: (why) => { absent = why; } },
-		});
-		if (listed || !current() || absent === "ended") return true;
-		if (absent !== "unmanaged") return false;
-		const read = await (deps.start ?? readStart)(profile, agentId);
-		if (!current()) return true;
-		const unlisted = { profile, sinceMs: deps.now() };
+		if (!current() || ended.has(key)) return true;
 		const { keep } = useFailedStarts.getState();
-		if (read.is === "failed" && read.start.login && !read.start.note) {
-			keep(key, { ...read.start, onlyRemove: true, unlisted });
-		} else if (read.is === "waits") {
-			keep(key, undefined, { agentId, name: read.name, unlisted });
+		if (!child.login && !child.withdrawn) {
+			let absent: "ended" | "unmanaged" | undefined;
+			const listed = await deps.list(agentId, {
+				child: { profile, current, absent: (why) => { absent = why; } },
+			});
+			if (absent === "ended") ended.add(key);
+			if (listed || absent === "ended") {
+				if (children.get(agentId) === child) clear(key);
+				return true;
+			}
+			if (!current()) return true;
+			if (absent !== "unmanaged") return false;
 		}
-		return read.is !== "starting";
+		if (!child.login) {
+			const read = await (deps.start ?? readStart)(profile, agentId);
+			if (!current()) return true;
+			if (read.is === "starting" || read.is === "other") {
+				clear(key);
+				return read.is === "other";
+			}
+			const unlisted = { profile, lead: child.lead, sinceMs: read.updatedAtMs };
+			if (read.is === "waits") {
+				keep(key, undefined, { agentId, name: read.name, unlisted });
+				return true;
+			}
+			const answered = useFailedStarts.getState().answered.get(key);
+			if (!read.start.login || read.start.note ||
+				(answered && answered.operationId === read.start.operationId && answered.lastSequence === read.start.lastSequence &&
+					sameDureBackendRouteAuthority(answered.authority, read.start.authority))) {
+				clear(key);
+				return true;
+			}
+			child.login = { ...read.start, onlyRemove: true, unlisted };
+		}
+		// While a login waits, check only that login, without rereading the Run.
+		const start = child.login;
+		const { accounts, sshHosts } = useStore.getState();
+		const before = useFailedStarts.getState().starts.get(key);
+		const needsLogin = deps.now() - start.unlisted.sinceMs < LOGIN_WINDOW_MS &&
+			await childNeedsSignIn(start, accounts, sshHosts);
+		if (!current() || before !== useFailedStarts.getState().starts.get(key)) return true;
+		if (!needsLogin) {
+			clear(key);
+			return true;
+		}
+		if (before !== start) keep(key, start);
+		return false;
 	};
 
 	const list = async (agentId: string) => {
@@ -102,21 +155,27 @@ export function installUnlistedManagerListing(
 		let listed = false;
 		const child = children.get(agentId);
 		try {
-			if (child) child.settled = await listChild(agentId, child);
-			else listed = await deps.list(agentId);
+			listed = await limit(child?.profile ?? "local", async () => {
+				if (disposed || children.get(agentId) !== child) return false;
+				if (child) return listChild(agentId, child);
+				return deps.readManagers().includes(agentId) && deps.list(agentId);
+			});
 		} catch {
 			// Asked again after the wait, like a manager it couldn't list.
 		} finally {
 			listing.delete(agentId);
 		}
 		if (disposed) return;
-		if (child && children.get(agentId) !== child) return sync();
-		if (listed || child?.settled) {
+		if (children.get(agentId) !== child) return sync();
+		if (child) child.settled = listed;
+		if (listed) {
 			waits.delete(agentId);
 		} else {
-			const attempts = (waits.get(agentId)?.attempts ?? 0) + 1;
+			const attempts = child?.login ? 1 : (waits.get(agentId)?.attempts ?? 0) + 1;
 			const wait = Math.min(FIRST_WAIT_MS * 2 ** (attempts - 1), LAST_WAIT_MS);
-			waits.set(agentId, { attempts, dueAt: deps.now() + wait });
+			const due = deps.now() + wait;
+			const dueAt = child?.login ? Math.min(due, child.login.unlisted.sinceMs + LOGIN_WINDOW_MS) : due;
+			waits.set(agentId, { attempts, dueAt });
 		}
 		wake();
 	};
@@ -138,22 +197,50 @@ export function installUnlistedManagerListing(
 	};
 
 	const unsubscribe = deps.subscribe(sync);
-	const updateChildren = (named: ReadonlyMap<string, string>) => {
-		for (const [id, { profile }] of children) {
-			if (named.get(id) === profile) continue;
-			children.delete(id);
+	const updateChildren: NamedChildren = (named) => {
+		for (const [id, child] of children) {
+			const next = named.get(id);
+			const { profile, lead } = child;
+			if (next?.profile === profile && next.lead === lead && !child.withdrawn) continue;
 			const key = agentKey(profile, id);
-			const { starts, waits, keep } = useFailedStarts.getState();
-			if (starts.get(key)?.unlisted || waits.get(key)?.unlisted) keep(key, undefined);
+			if (!next && waiting(key) && !useStore.getState().agents.some((agent) => agent.id === id)) {
+				// Resync clears the hints before the next snapshot. Keep the row
+				// and its confirmation until the Run itself answers.
+				if (child.withdrawn) continue;
+				children.set(id, { profile, lead, withdrawn: true, settled: false });
+			} else {
+				children.delete(id);
+				if (next?.profile !== profile) clear(key);
+			}
+			waits.delete(id);
 		}
-		for (const [id, profile] of named) if (!children.has(id)) children.set(id, { profile, settled: false });
+		for (const [id, hint] of named) {
+			if (!children.has(id)) children.set(id, { ...hint, settled: ended.has(agentKey(hint.profile, id)) });
+		}
 		sync();
 	};
+	const stopQuestions = useFailedStarts.subscribe(({ questions, waits: folders, starts }, before) => {
+		if (questions === before.questions && starts === before.starts) return;
+		for (const [id, child] of children) {
+			const key = agentKey(child.profile, id);
+			if (questions !== before.questions && folders.get(key)?.unlisted) {
+				children.set(id, { ...child, settled: false });
+				waits.delete(id);
+			}
+			if (before.starts.get(key)?.unlisted && !starts.has(key) && child.login) {
+				child.settled = true;
+				waits.delete(id);
+			}
+		}
+		if (questions !== before.questions) sync();
+	});
 	follow?.(updateChildren);
 	sync();
 	return () => {
 		disposed = true;
-		updateChildren(new Map());
+		stopQuestions();
+		for (const [id, child] of children) clear(agentKey(child.profile, id));
+		children.clear();
 		unsubscribe();
 		if (timer !== undefined) deps.clearTimeout(timer);
 		timer = undefined;

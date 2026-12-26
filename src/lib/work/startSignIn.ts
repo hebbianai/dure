@@ -1,10 +1,11 @@
+import { knownBackendLogins } from "@/lib/agents/backendLoginRegistry";
 import { loginAccount } from "@/lib/agents/agentLaunchCredential";
 import { chatSignIn, chatSignInLabel, type ChatSignIn } from "@/lib/agents/chat/chatSignIn";
 import { PROVIDERS } from "@/lib/agents/providerCatalog";
 import { registeredLoginChoice, registeredLoginDirectory } from "@/lib/agents/registeredLoginAccounts";
 import { createRemoteHmuxShellSession } from "@/lib/hmux/remote/remoteHmuxTerminalSession";
 import { t } from "@/lib/i18n";
-import { hmux } from "@/lib/ipc";
+import { accountLoginIdentity, hmux } from "@/lib/ipc";
 import { resolveDureBackendSshHost } from "@/lib/ipc/dureBackendRoute";
 import { isDureBackendProfileIdV1 } from "@/lib/ipc/dureProtocolIdentity";
 import type { FailedStart } from "@/lib/work/failedStart";
@@ -50,6 +51,31 @@ export function startSignIn(
 		? registeredLoginChoice(provider, referenceId)
 		: { name: `${PROVIDERS[provider].label} · ${t("common.default")}` });
 	return { action, label: chatSignInLabel(provider, named, remote ? host?.name || profile : undefined) };
+}
+
+/** Only the failed Run's own login can retire its question. A missing
+ * reading says nothing, and an SSH login is never checked on this computer. */
+export async function childNeedsSignIn(
+	start: FailedStart,
+	accounts: readonly AccountProfile[],
+	hosts: readonly SshHostConfig[],
+): Promise<boolean> {
+	if (!start.login || !start.unlisted) return false;
+	const { profile } = start.unlisted;
+	if (!startSignIn(start, profile, accounts, hosts)) return false;
+	const { provider, referenceId } = start.login;
+	if (referenceId) {
+		const registry = knownBackendLogins(profile, provider, {
+			authority: start.authority, sinceMs: start.unlisted.sinceMs,
+		});
+		const login = registry?.profiles.find((entry) => entry.referenceId === referenceId);
+		const reading = login && registry?.logins?.get(login.credentialGeneration);
+		if (reading?.signedIn) return false;
+	}
+	if (start.authority.target.source === "ssh") return true;
+	const account = referenceId ? loginAccount(provider, referenceId, accounts, false) : undefined;
+	const identity = await accountLoginIdentity(provider, account?.dir).catch(() => undefined);
+	return identity?.status !== "authenticated";
 }
 
 /** A one-shot terminal owned solely by this click, even if closed during creation. */

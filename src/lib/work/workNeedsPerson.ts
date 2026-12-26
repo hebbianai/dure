@@ -11,7 +11,7 @@ import { agentKey, type ListDirect, partyAgentId, type WorkConversationRow } fro
 interface StartingAgent {
 	agentId: string;
 	name: string;
-	unlisted?: { profile: string; sinceMs: number };
+	unlisted?: { profile: string; sinceMs: number; lead?: string };
 }
 
 interface WaitingStart {
@@ -58,10 +58,10 @@ export function waitingStarts(
 	// conversation or a runtime exists. Never count the order as unread.
 	for (const [key, { agentId, name, unlisted }] of [...starts, ...waits]) {
 		if (!unlisted || listed.has(agentId)) continue;
-		const { profile, sinceMs } = unlisted;
+		const { profile, sinceMs, lead } = unlisted;
 		waiting.set(key, {
 			agentId, reason: waits.has(key) ? "folder_trust" : "start_failed",
-			sinceMs, child: { agentId, name, profile },
+			sinceMs, child: { agentId, name, profile, lead },
 		});
 	}
 	for (const row of conversations) {

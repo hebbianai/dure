@@ -2,6 +2,7 @@
 // reads them (`workAgentListing.ts`); the row, its menu and the line over the
 // conversation's box show the same one and run its two ways out.
 import { create } from "zustand";
+import { sameDureBackendRouteAuthority } from "@/lib/ipc/dureBackendRoute";
 import { errorMessage } from "@/lib/payloadGuards";
 import { showErrorToast } from "@/lib/toast";
 import { type FailedStart, removeStart, retryStart } from "@/lib/work/failedStart";
@@ -20,6 +21,8 @@ export interface WaitingSchedule {
 
 interface FailedStartState {
 	readonly starts: ReadonlyMap<string, FailedStart>;
+	/** A successful sign-in answers these receipts, even if the feed repeats them. */
+	readonly answered: ReadonlyMap<string, Pick<FailedStart, "authority" | "operationId" | "lastSequence">>;
 	/** Rows whose start waits for the person's answer about its folder. */
 	readonly waits: ReadonlyMap<string, StartingAgent>;
 	/** By the agent the waiting run would start. */
@@ -35,6 +38,7 @@ interface FailedStartState {
 	keep(key: string, start: FailedStart | undefined, waits?: StartingAgent): void;
 	questionsChanged(schedules?: ReadonlyMap<string, WaitingSchedule>): void;
 	ask(key: string | null): void;
+	signedIn(start: FailedStart): void;
 	/** Goes on with the row's start, on the backend `profile`. */
 	retry(key: string, profile: string): Promise<void>;
 	/** Ends the row's start; whether it did. */
@@ -76,6 +80,7 @@ export const useFailedStarts = create<FailedStartState>()((set, get) => {
 	};
 	return {
 		starts: new Map(),
+		answered: new Map(),
 		waits: new Map(),
 		schedules: new Map(),
 		questions: {},
@@ -90,7 +95,9 @@ export const useFailedStarts = create<FailedStartState>()((set, get) => {
 		keep: (key, start, waiting) =>
 			set(({ starts, waits: before, confirming }) => {
 				let waits = before;
-				if (before.has(key) !== (waiting !== undefined))
+				const held = before.get(key);
+				if (held?.name !== waiting?.name || held?.agentId !== waiting?.agentId ||
+					held?.unlisted?.sinceMs !== waiting?.unlisted?.sinceMs || held?.unlisted?.lead !== waiting?.unlisted?.lead)
 					waits = new Map(waiting ? [...before, [key, waiting]] : [...before].filter(([each]) => each !== key));
 				if (!start && !starts.has(key)) return { waits };
 				const next = new Map(starts);
@@ -99,6 +106,23 @@ export const useFailedStarts = create<FailedStartState>()((set, get) => {
 				return { starts: next, waits, confirming: !start && confirming === key ? null : confirming };
 			}),
 		ask: (confirming) => set({ confirming }),
+		signedIn: ({ login, authority }) => {
+			if (!login) return;
+			set((state) => {
+				const starts = new Map(state.starts);
+				const answered = new Map(state.answered);
+				let { confirming } = state;
+				for (const [key, start] of starts) {
+					if (!start.unlisted || start.login?.provider !== login.provider ||
+						start.login.referenceId !== login.referenceId || !sameDureBackendRouteAuthority(start.authority, authority))
+						continue;
+					answered.set(key, { authority, operationId: start.operationId, lastSequence: start.lastSequence });
+					starts.delete(key);
+					if (confirming === key) confirming = null;
+				}
+				return { starts, answered, confirming };
+			});
+		},
 		retry: async (key, profile) => {
 			await run(key, (start) => retryStart(profile, start));
 		},

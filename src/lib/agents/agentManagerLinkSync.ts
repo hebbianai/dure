@@ -38,6 +38,7 @@ import {
 	subscribeDureAgentManagerChanges,
 } from "@/lib/ipc/dureAgentManager";
 import { unlistedChildrenOf } from "@/lib/agents/relations/agentRelationFacts";
+import { agentKey } from "@/lib/work/conversationList";
 import { directConversations } from "@/lib/team/direct/appDirectConversations";
 import { useStore } from "@/store";
 import type { Agent } from "@/types";
@@ -48,9 +49,11 @@ const RETRY_TICK_MS = 60_000;
  * up to this. */
 const RETRY_MAX_MS = 16 * RETRY_TICK_MS;
 
+export type NamedChildren = (named: ReadonlyMap<string, { profile: string; lead: string }>) => void;
+
 export interface AgentManagerLinkSyncDependencies {
 	/** Missing children of listed agents, by child ID and backend. */
-	children?(named: ReadonlyMap<string, string>): void;
+	children?: NamedChildren;
 	readAgents(): readonly Agent[];
 	/** Called when the Agent list changes. */
 	subscribe(listener: () => void): () => void;
@@ -237,7 +240,7 @@ export function installAgentManagerLinkSync(
 						)
 			);
 		};
-		const children = new Map<string, string>();
+		const children = new Map<string, { profile: string; lead: string }>();
 		const candidates = [];
 		for (const [id, profile] of missing) {
 			if (profiles.has(id)) {
@@ -252,7 +255,10 @@ export function installAgentManagerLinkSync(
 		if (candidates.length) {
 			for (const [id, lead] of unlistedChildrenOf(agents, candidates)) {
 				const profile = missing.get(id);
-				if (profile && (profiles.get(lead) === profile || profiles.get(lead) === "local")) children.set(id, profile);
+				const manager = profiles.get(lead);
+				if (profile && (manager === profile || manager === "local")) {
+					children.set(id, { profile, lead: agentKey(manager, lead) });
+				}
 			}
 		}
 		deps.children?.(children);

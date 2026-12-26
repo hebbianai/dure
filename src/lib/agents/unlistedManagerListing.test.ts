@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import type { NamedChildren } from "@/lib/agents/agentManagerLinkSync";
 import { useFailedStarts } from "@/lib/work/failedStartStore";
 import type { FailedStart } from "@/lib/work/failedStart";
 import {
@@ -54,20 +55,141 @@ function harness(list: UnlistedManagerListingDependencies["list"]) {
 	};
 }
 
+const hint = (profile: string) => ({ profile, lead: "local\nlead" });
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 describe("installUnlistedManagerListing", () => {
+	it("lists 300 children once, one at a time on each backend, even after a reconnect", async () => {
+		const named = new Map(Array.from({ length: 300 }, (_, i) => [String(i), hint(i % 2 ? "local" : "build")] as const));
+		const active = new Set<string>();
+		let peak = 0;
+		const overlaps: string[] = [];
+		const h = harness(async (id, scope) => {
+			const profile = scope!.child!.profile;
+			if (active.has(profile)) overlaps.push(id);
+			active.add(profile);
+			peak = Math.max(peak, active.size);
+			await Promise.resolve();
+			active.delete(profile);
+			scope!.child!.absent("ended");
+			return false;
+		});
+		let announce!: NamedChildren;
+		const stop = installUnlistedManagerListing(h.deps, (tell) => { announce = tell; });
+		try {
+			announce(named);
+			await settle();
+			expect(h.deps.list).toHaveBeenCalledTimes(300);
+			expect(peak).toBe(2);
+			expect.soft(overlaps).toHaveLength(0);
+			announce(new Map());
+			announce(named);
+			await settle();
+			expect(h.deps.list).toHaveBeenCalledTimes(300);
+			// An ended ID on another backend says nothing about this one.
+			announce(new Map([["1", hint("build")]]));
+			await settle();
+			expect(h.deps.list).toHaveBeenCalledTimes(301);
+		} finally {
+			stop();
+		}
+	});
+
+	it("keeps the receipt time and Remove confirmation until the next answer", async () => {
+		const h = harness(async (_, scope) => {
+			scope?.child?.absent("unmanaged");
+			return false;
+		});
+		let announce!: NamedChildren;
+		const named = new Map([["child", hint("local")]]);
+		const key = "local\nchild";
+		const failed = { agentId: "child", name: "Review", login: { provider: "codex" },
+			authority: { profileId: "local", target: { source: "local" } } } as FailedStart;
+		const answer = { is: "failed", updatedAtMs: 123, start: failed };
+		const start = vi.fn().mockResolvedValue(answer);
+		h.at(1_000);
+		const stop = installUnlistedManagerListing({ ...h.deps, start }, (tell) => { announce = tell; });
+		const row = () => useFailedStarts.getState().starts.get(key);
+		try {
+			announce(named);
+			await settle();
+			expect.soft(row()?.unlisted?.sinceMs).toBe(123);
+			useFailedStarts.getState().ask(key);
+			let finish!: (value: typeof answer) => void;
+			start.mockReturnValue(new Promise<typeof answer>((resolve) => { finish = resolve; }));
+			announce(new Map());
+			await settle();
+			announce(named);
+			await settle();
+			expect.soft(row()).toBeDefined();
+			expect.soft(useFailedStarts.getState().confirming).toBe(key);
+			finish(answer);
+			await settle();
+			expect.soft(useFailedStarts.getState().confirming).toBe(key);
+			start.mockResolvedValue({ is: "other" });
+			announce(new Map());
+			announce(named);
+			await settle();
+			expect(row()).toBeUndefined();
+			expect(useFailedStarts.getState().confirming).toBeNull();
+		} finally {
+			stop();
+		}
+	});
+
+	it("does not reinstate an answered remote login on reconnect or suppress a later failure", async () => {
+		const h = harness(async (_, scope) => {
+			scope?.child?.absent("unmanaged");
+			return false;
+		});
+		let announce!: NamedChildren;
+		const named = new Map([["child", hint("server")]]);
+		const failed = {
+			agentId: "child", operationId: "remote-start", name: "Review", lastSequence: 3,
+			login: { provider: "codex", referenceId: "codex-team" },
+			authority: {
+				schemaVersion: 1, profileId: "server", revision: "rev", backend: { id: "server", generation: "one" },
+				target: { source: "ssh", hostId: "server", remote: { host: "example.test", port: 22, user: "dev" } },
+			},
+		} as FailedStart;
+		const start = vi.fn().mockResolvedValue({ is: "failed", start: failed, updatedAtMs: 1 });
+		const stop = installUnlistedManagerListing({ ...h.deps, start }, (tell) => { announce = tell; });
+		const shown = () => useFailedStarts.getState().starts.has("server\nchild");
+		try {
+			announce(named);
+			await settle();
+			expect(shown()).toBe(true);
+			useFailedStarts.getState().signedIn(failed);
+			expect(shown()).toBe(false);
+			announce(new Map());
+			announce(named);
+			await settle();
+			expect(shown()).toBe(false);
+			start.mockResolvedValue({ is: "failed", start: { ...failed, lastSequence: 5 }, updatedAtMs: 3 });
+			announce(new Map());
+			announce(named);
+			await settle();
+			expect(shown()).toBe(true);
+		} finally {
+			stop();
+			useFailedStarts.setState(useFailedStarts.getInitialState(), true);
+		}
+	});
+
 	it("shares the listing wait, retires an ended child and clears a sign-in when the start changes", async () => {
-		let announce = (_children: ReadonlyMap<string, string>) => {};
+		let announce!: NamedChildren;
 		let changing = true;
 		const h = harness(async (id, scope) => {
 			if (!changing) scope?.child?.absent(id === "ended" ? "ended" : "unmanaged");
 			return false;
 		});
-		const failed = { name: "Review", agentId: "child", login: { provider: "codex" }, onlyRemove: true } as FailedStart;
-		const start = vi.fn().mockResolvedValue({ is: "failed", start: failed });
+		const failed = {
+			name: "Review", agentId: "child", login: { provider: "codex", referenceId: "codex-team" }, onlyRemove: true,
+			authority: { profileId: "server", target: { source: "ssh" } },
+		} as FailedStart;
+		const start = vi.fn().mockResolvedValue({ is: "failed", start: failed, updatedAtMs: 1 });
 		const stop = installUnlistedManagerListing({ ...h.deps, start }, (tell) => { announce = tell; });
-		announce(new Map([["ended", "local"], ["child", "server"]]));
+		announce(new Map([["ended", hint("local")], ["child", hint("server")]]));
 		await settle();
 		expect(h.pendingAt()).toBe(60_000);
 		changing = false;
@@ -75,10 +197,51 @@ describe("installUnlistedManagerListing", () => {
 		await settle();
 		expect(start).toHaveBeenCalledExactlyOnceWith("server", "child");
 		expect(useFailedStarts.getState().starts.get("server\nchild")).toMatchObject(failed);
-		expect(h.pendingAt()).toBeUndefined();
+		// The login is checked on the same timer without reading the Run again.
+		expect(h.pendingAt()).toBe(120_000);
+		h.fire();
+		await settle();
+		expect(start).toHaveBeenCalledOnce();
+		start.mockResolvedValue({ is: "other" });
 		announce(new Map());
+		await settle();
 		expect(useFailedStarts.getState().starts.has("server\nchild")).toBe(false);
+		expect(h.pendingAt()).toBeUndefined();
 		stop();
+	});
+
+	it("expires a failed login at one day and stops counting a folder as soon as launch resumes", async () => {
+		const h = harness(async (_, scope) => {
+			scope?.child?.absent("unmanaged");
+			return false;
+		});
+		const day = 24 * 60 * 60_000;
+		h.at(day);
+		let answered = false;
+		const failed = {
+			name: "Team", agentId: "login", login: { provider: "codex", referenceId: "codex-team" },
+			authority: { profileId: "server", target: { source: "ssh" } },
+		} as FailedStart;
+		const stop = installUnlistedManagerListing({
+			...h.deps,
+			start: async (_, id) => id === "login" ? { is: "failed", start: failed, updatedAtMs: 500 }
+				: answered ? { is: "starting" } : { is: "waits", name: "Folder", updatedAtMs: 0 },
+		}, (tell) => tell(new Map([["login", hint("server")], ["held", hint("server")]])));
+		try {
+			await settle();
+			expect(useFailedStarts.getState().starts.has("server\nlogin")).toBe(true);
+			expect.soft(h.pendingAt()).toBe(day + 500);
+			h.fire();
+			await settle();
+			expect(useFailedStarts.getState().starts.has("server\nlogin")).toBe(false);
+			expect(useFailedStarts.getState().waits.has("server\nheld")).toBe(true);
+			answered = true;
+			useFailedStarts.getState().questionsChanged();
+			await settle();
+			expect(useFailedStarts.getState().waits.has("server\nheld")).toBe(false);
+		} finally {
+			stop();
+		}
 	});
 
 	it("lists each manager the forest names, once it is named", async () => {

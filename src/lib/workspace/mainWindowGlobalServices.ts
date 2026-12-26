@@ -1,4 +1,4 @@
-import { installAgentFactSync } from "@/lib/agents/agentManagerLinkSync";
+import { installAgentFactSync, type NamedChildren } from "@/lib/agents/agentManagerLinkSync";
 import { installAgentWorkTimeStats } from "@/lib/agents/agentWorkTimeStats";
 import { installAgentRuntimeChangeWatch } from "@/lib/agents/agentRuntimeChangeWatch";
 import {
@@ -36,8 +36,6 @@ import { reconcilePersistedLocalProjects } from "@/lib/spaces/localProjectReconc
 import { installRemoteRepositoryKeys } from "@/lib/spaces/remoteRepositoryKeys";
 import { startWindowServices } from "@/lib/workspace/windowServices";
 import { useStore } from "@/store";
-
-type NamedChildren = (children: ReadonlyMap<string, string>) => void;
 
 interface MainWindowGlobalServices {
 	installWorkTimeStats(): () => void;

@@ -3,6 +3,7 @@ import type { AgentChangeListener } from "@/lib/agents/agentChangeWatch";
 import {
 	type AgentManagerLinkSyncDependencies,
 	holdAgentManagerChoices,
+	installAgentFactSync,
 	installAgentManagerLinkSync,
 } from "@/lib/agents/agentManagerLinkSync";
 import {
@@ -10,6 +11,9 @@ import {
 	withReportedAgentManagerLinks,
 } from "@/lib/agents/relations/agentManagerLink";
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
+import type { DureAgentChangeEventV1 } from "@/lib/ipc/dureAgentChanges";
+import * as manager from "@/lib/ipc/dureAgentManager";
+import { useStore } from "@/store";
 import { managedAgentFixture } from "@/test/agentFixtures";
 import type { Agent } from "@/types";
 
@@ -346,6 +350,54 @@ describe("an Agent of a server under one of this computer's", () => {
 	});
 });
 
+it("resets the real manager watch before its first batch, once per opening and again before resync", async () => {
+	vi.useFakeTimers();
+	const before = useStore.getState();
+	useStore.setState({ agents: [chatAgent("lead", "local")] });
+	const feeds: ((event: DureAgentChangeEventV1) => void)[] = [];
+	const close = vi.fn(async () => {});
+	vi.spyOn(manager, "subscribeDureAgentManagerChanges").mockImplementation(async (_, send) => {
+		feeds.push(send);
+		// The first connection delivers its snapshot before subscribe resolves.
+		if (feeds.length === 1) send({ kind: "changed", agentIds: ["early"] });
+		return { backend: { id: "here", generation: "one" }, close };
+	});
+	const read = vi.spyOn(manager, "readAgentManagerLinks").mockImplementation(async (_, ids) => ({
+		links: new Map(ids.filter((id) => id !== "lead").map((id) => [id, { runParent: { agentId: "lead" } }])),
+		unread: new Set(),
+	}));
+	let children: string[] = [];
+	const stop = installAgentFactSync((named) => { children = [...named.keys()]; });
+	try {
+		await vi.advanceTimersByTimeAsync(0);
+		expect(children).toEqual(["early"]);
+		expect(read.mock.calls.map(([, ids]) => ids)).toEqual([["lead"], ["early"]]);
+		feeds[0]({ kind: "changed", agentIds: ["next"] });
+		await vi.advanceTimersByTimeAsync(0);
+		expect(children).toEqual(["early", "next"]);
+		feeds[0]({ kind: "resync" });
+		feeds[0]({ kind: "changed", agentIds: ["fresh"] });
+		await vi.advanceTimersByTimeAsync(0);
+		expect(children).toEqual(["fresh"]);
+		feeds[0]({ kind: "error", error: capabilityMissing() });
+		await vi.advanceTimersByTimeAsync(1_000);
+		expect(close).toHaveBeenCalledOnce();
+		expect(children).toEqual([]);
+		feeds[0]({ kind: "changed", agentIds: ["stale"] });
+		feeds[1]({ kind: "changed", agentIds: ["late"] });
+		await vi.advanceTimersByTimeAsync(0);
+		expect(children).toEqual(["late"]);
+		expect(read.mock.calls.map(([, ids]) => ids)).toEqual([
+			["lead"], ["early"], ["next"], ["lead"], ["fresh"], ["lead"], ["late"],
+		]);
+	} finally {
+		stop();
+		vi.restoreAllMocks();
+		useStore.setState(before, true);
+		vi.useRealTimers();
+	}
+});
+
 describe("installAgentManagerLinkSync", () => {
 	it("rediscovers a child after reconnect only if the runtime is still offered", async () => {
 		const f = fixture([chatAgent("lead", "local")]);
@@ -353,7 +405,7 @@ describe("installAgentManagerLinkSync", () => {
 		const children = vi.fn();
 		const stop = installAgentManagerLinkSync({ ...f.deps, children });
 		await f.announce("local", ["child"]);
-		expect(children).toHaveBeenLastCalledWith(new Map([["child", "local"]]));
+		expect(children).toHaveBeenLastCalledWith(new Map([["child", { profile: "local", lead: "local\nlead" }]]));
 		f.read.mockClear();
 		await f.announce("local");
 		expect(f.asked()).toEqual([["local", ["lead"]]]);
@@ -373,10 +425,10 @@ describe("installAgentManagerLinkSync", () => {
 		const stop = installAgentManagerLinkSync({ ...f.deps, children });
 		await f.announce("local", ["private", "away", "person"]);
 		await f.announce("server", ["remote", "collision", "taken"]);
-		expect(children).toHaveBeenLastCalledWith(new Map([["private", "local"], ["remote", "server"]]));
+		expect(children).toHaveBeenLastCalledWith(new Map([["private", { profile: "local", lead: "local\nlead" }], ["remote", { profile: "server", lead: "local\nlead" }]]));
 		f.setAgents([chatAgent("lead", "local"), chatAgent("private", "local"), chatAgent("taken", "local")]);
 		await settle();
-		expect(children).toHaveBeenLastCalledWith(new Map([["remote", "server"]]));
+		expect(children).toHaveBeenLastCalledWith(new Map([["remote", { profile: "server", lead: "local\nlead" }]]));
 		stop();
 	});
 
