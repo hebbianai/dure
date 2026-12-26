@@ -23,8 +23,8 @@
 use std::path::Path;
 
 use dure_app::{
-    AgentInteractionBindingV1, AgentRuntimeScheduledPromptV1, AgentRuntimeSelectionV1,
-    AgentRuntimeTransitionRecordV1, AgentRuntimeTransitionStore as _,
+    AgentExecutionProfileV1, AgentInteractionBindingV1, AgentRuntimeScheduledPromptV1,
+    AgentRuntimeSelectionV1, AgentRuntimeTransitionRecordV1, AgentRuntimeTransitionStore as _,
 };
 use dure_provider_profile::background_work::{
     BackgroundWorkList, PendingWakeup, ScheduledPrompt, claude_records_readable,
@@ -737,9 +737,30 @@ async fn read_records<T: Send + 'static>(
     if source.provider_id.as_str() != "claude" {
         return None;
     }
+    // An adopted session's account can lack its generation: it runs on the
+    // folder registered for that account.
+    let account = match &source.execution_profile {
+        AgentExecutionProfileV1::CredentialReference {
+            reference_id,
+            credential_generation: None,
+        } => AgentExecutionProfileV1::CredentialReference {
+            reference_id: reference_id.clone(),
+            credential_generation: Some(
+                state
+                    .credential_profiles
+                    .registered_reference(&source.provider_id, reference_id)
+                    .await
+                    .ok()?
+                    .profile()
+                    .credential_generation
+                    .clone(),
+            ),
+        },
+        known => known.clone(),
+    };
     let resolved = state
         .credential_profiles
-        .resolve(&source.provider_id, &source.execution_profile)
+        .resolve_bound(&source.provider_id, &account)
         .await
         .ok()?;
     let home = provider_state_directory(&source.provider_id, resolved.as_ref())?;

@@ -1118,8 +1118,13 @@ async fn an_idle_hibernation_takes_no_agent_that_would_miss_its_childs_result() 
     use super::super::child_result_delivery_tests::spawn_child_linked_to;
     use agent_runtime_transition_apply::deferred::idle::hibernate_if_host_idle;
     let idle_after = std::time::Duration::from_secs(60);
-    for (inbox, child_ended) in [(false, false), (false, true), (true, false)] {
-        let label = format!("inbox {inbox}, child ended {child_ended}");
+    for (inbox, child_ended, told) in [
+        (false, false, false),
+        (false, true, false),
+        (false, false, true),
+        (true, false, false),
+    ] {
+        let label = format!("inbox {inbox}, child ended {child_ended}, told {told}");
         let (_root, _destination, mut state, _launcher) =
             setup_provider(vec![LaunchOutcome::Succeed], "codex").await;
         make_fixture_mutation_authority(&mut state);
@@ -1136,9 +1141,13 @@ async fn an_idle_hibernation_takes_no_agent_that_would_miss_its_childs_result() 
             let authority = state.store.agent_checkpoint_binding_authority(child).await;
             state.host_absences.record(&authority.unwrap().unwrap());
         }
+        if told {
+            let settled = [child.operation_id.clone()].into();
+            state.run_links.record_settled(settled);
+        }
         let agent_id = AgentIdV1::new("coordinator-1").unwrap();
         let refused = hibernate_if_host_idle(&state, &agent_id, 1, idle_after).await;
-        if inbox || child_ended {
+        if inbox || told {
             assert!(
                 active_switch(&state).await.is_some(),
                 "{label}: {refused:?}"

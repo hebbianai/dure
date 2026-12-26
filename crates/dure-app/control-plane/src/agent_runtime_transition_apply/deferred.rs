@@ -606,6 +606,13 @@ async fn wake_with_message(
         if !state.is_mutation_authority() {
             return Err("recovering: backend authority is switching generations".into());
         }
+        // Whoever stopped the Agent and started it again meanwhile has another
+        // runtime, which this Message wasn't given for.
+        match read_locked(state, &body.agent_id).await? {
+            AgentRuntimeObservedV1::Stable { selection, .. }
+                if selection.selected_by_operation_id.as_ref() == Some(&body.operation_id) => {}
+            _ => return Err("agent_runtime_transition_conflict".into()),
+        }
     }
 }
 

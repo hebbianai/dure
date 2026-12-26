@@ -13,7 +13,7 @@ use dure_app::{
     AgentSpawnJournalStore, AgentSpawnParentClientV1, AgentSpawnPreviewRequestV1, OperationIdV1,
 };
 
-use crate::agent_final_response::{AgentInterface, inspect_terminal};
+use crate::agent_final_response::AgentInterface;
 use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_from, read_unwaited};
 use crate::agent_spawn_parents::session_lead;
 use crate::child_result_delivery::ChildParent;
@@ -67,6 +67,9 @@ struct Known {
     index: BTreeMap<OperationIdV1, usize>,
     /// Listed Runs whose receipt names no parent.
     unlinked: BTreeSet<OperationIdV1>,
+    /// The Runs whose parent has nothing more to hear for now, as the last
+    /// pass of the child-result delivery found them.
+    settled: BTreeSet<OperationIdV1>,
 }
 
 impl RunLinks {
@@ -147,6 +150,18 @@ impl RunLinks {
         if let Some(&at) = known.index.get(operation_id) {
             known.links[at].ended_on = ended_on;
         }
+    }
+
+    /// Keeps which Runs' parents have nothing more to hear for now.
+    pub(crate) fn record_settled(&self, settled: BTreeSet<OperationIdV1>) {
+        self.known().settled = settled;
+    }
+
+    /// Whether the Run's parent has nothing more to hear for now: its child
+    /// works on nothing, and the parent was told of the last thing it did or
+    /// asked not to be. No for a Run the delivery hasn't looked at yet.
+    pub(crate) fn is_settled(&self, operation_id: &OperationIdV1) -> bool {
+        self.known().settled.contains(operation_id)
     }
 
     /// The Runs started in these projects.
@@ -262,47 +277,17 @@ pub(crate) fn child_ended(
     }
 }
 
-/// Whether the Run's child still runs, by the shared definition
-/// ([`child_ended`]). An end is kept for the runtime it was found on, so the
-/// Host is not asked again until a resume or rehost gives the child a new
-/// one; then it counts again. A Host that can't answer leaves it counted.
-pub(crate) async fn child_runs(state: &ServiceState, run: &RunLink) -> bool {
-    let Ok(runtime) = child_runtime(state, &run.agent_id).await else {
-        return true;
-    };
-    let identity = runtime.identity();
-    if run.ended_on.as_deref() == Some(identity.as_str()) {
-        return false;
-    }
-    let terminal = match &runtime {
-        ChildRuntime::Terminal(selection, authority) => {
-            if state.host_absences.archives(authority) {
-                None
-            } else {
-                match inspect_terminal(state, selection, authority).await {
-                    Ok(inspection) => inspection,
-                    Err(_) => return true,
-                }
-            }
-        }
-        _ => None,
-    };
-    let ended = child_ended(&runtime, terminal.as_ref(), &state.host_absences);
-    state
-        .run_links
-        .record_end(&run.operation_id, ended.then_some(identity));
-    !ended
-}
-
-/// Whether an Agent that `agent_id` started still runs, so that it may yet
-/// report. One that rests or has ended reported before. An error when the
-/// records can't say.
+/// Whether an Agent that `agent_id` started may yet report to it. One that
+/// rests reported before. An error when the records can't say.
 pub(crate) async fn waits_for_a_child(
     state: &ServiceState,
     agent_id: &AgentIdV1,
 ) -> Result<bool, BackendDispatchError> {
     state.run_links.refresh(state).await?;
     for run in state.run_links.since(0).0 {
+        if state.run_links.is_settled(&run.operation_id) {
+            continue;
+        }
         let started_here = match &run.parent {
             LinkedParent::Here(ChildParent::Agent { agent_id: lead, .. }) => lead == agent_id,
             LinkedParent::Here(ChildParent::Session(session)) => {
@@ -321,7 +306,7 @@ pub(crate) async fn waits_for_a_child(
             Ok(AgentRuntimeObservedV1::Transitioning { transition, source_close: None })
                 if transition.is_dormant()
         );
-        if !rests && child_runs(state, &run).await {
+        if !rests {
             return Ok(true);
         }
     }
