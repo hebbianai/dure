@@ -444,6 +444,7 @@ mod tests {
             desktop_id: "desktop-b".to_string(),
             panel_id: "agent:codex".to_string(),
             work: None,
+            agent: None,
         }
     }
 
@@ -480,6 +481,7 @@ mod tests {
                 organization: "org-personal".to_string(),
                 conversation: "cnv-agent".to_string(),
             }),
+            agent: None,
         })
     }
 

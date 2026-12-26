@@ -7,7 +7,6 @@ import {
 	nextUpTarget,
 } from "@/lib/agents/nextUp";
 import { showSchedules } from "@/lib/automations/showSchedules";
-import { workOpensAgent } from "@/lib/work/agentInWork";
 import { startingAgent, useFailedStarts } from "@/lib/work/failedStartStore";
 import { openWorkRow } from "@/lib/work/openWorkRow";
 import { openAgentInWork } from "@/lib/work/openWorkConversation";
@@ -23,6 +22,7 @@ import {
 	type HiddenPaneRecord,
 	useHiddenPanes,
 } from "@/lib/workspace/pane/hiddenPanesStore";
+import { agentSessionWindowTarget } from "@/lib/workspace/window/agentSessionWindowTarget";
 import { useStore } from "@/store";
 
 type AgentRevealTarget =
@@ -112,18 +112,15 @@ export function revealAgent(agentId: string): boolean {
 	return true;
 }
 
-/** Opens an agent that waits for the person, from the list of what waits or
- * its shortcut: its row in Work while Work shows conversations and answers
- * what it asks, with the card that takes the answer, as a click on its alert
- * does (#3113); otherwise its pane. One that has not started has only its row
- * (#3532), and a schedule that waits its row in Automations. */
+/** Opens an agent that waits for the person, from its alert, the list of what
+ * waits or its shortcut: its row in Work, with the card that takes the answer
+ * (#3113), or with its own terminal where only that does (#4173). An agent
+ * that names no runtime of its own has only its pane, one that has not started
+ * only its row (#3532), and a schedule that waits its row in Automations. */
 export function openWaitingAgent(agentId: string): boolean {
 	const state = useStore.getState();
 	const agent = state.agents.find((candidate) => candidate.id === agentId);
-	if (
-		agent &&
-		workOpensAgent(agent, state.sessionAgentRuntimeState[agent.sessionId])
-	) {
+	if (agent && agentSessionWindowTarget(agent)) {
 		void openAgentInWork(agent);
 		return true;
 	}

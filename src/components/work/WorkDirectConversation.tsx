@@ -55,6 +55,7 @@ import { WorkConversationAway, WorkConversationWait } from "@/components/work/Wo
 import { WorkScheduleNotice } from "@/components/work/WorkScheduleNotice";
 import { WorkFailedStart } from "@/components/work/WorkFailedStart";
 import { WorkConversationTitle } from "@/components/work/WorkRowMenu";
+import { useWorkAnswerAsked } from "@/components/work/useWorkAnswerAsked";
 import { useWorkReview } from "@/components/work/WorkReview";
 import { WorkSide, type WorkSideAttentionRequest } from "@/components/work/WorkSide";
 import type { WorkSideTab } from "@/lib/work/workSideState";
@@ -232,6 +233,7 @@ function ConversationArea({ row, name }: { row: WorkRow; name: string }) {
 		() => requestInSide({ kind: "terminal", turnsPane: true }),
 		[requestInSide],
 	);
+	useWorkAnswerAsked(row.key, ended ? undefined : agent, answerInTerminal);
 	const openOwnTerminal =
 		agent && runsInTerminal(agent) && !ended ? () => requestInSide({ kind: "terminal" }) : undefined;
 	const hideOwnTerminal = () => {
@@ -316,7 +318,7 @@ function ConversationArea({ row, name }: { row: WorkRow; name: string }) {
 									// Keep the card once: at the top of the side panel while its Work tab shows it, else here.
 									asking={sideShowsTopCard ? undefined : agent}
 									sideOpen={Boolean(side?.open)}
-									onOpenTerminal={answerInTerminal}
+									onOpenTerminal={terminalShown ? null : answerInTerminal}
 									reviewAction={review.action}
 									fileContext={fileContext}
 								/>
@@ -415,13 +417,12 @@ function AgentWork({
 			});
 		};
 	}, [row.key, setColumnTerminal]);
-	const showTerminal =
-		runsInTerminal(agent) && !ended
-			? () => {
-					setColumnTerminal(row.key, false);
-					setFocusToken((token) => token + 1);
-				}
-			: undefined;
+	const showOwnTerminal = useCallback(() => {
+		setColumnTerminal(row.key, false);
+		setFocusToken((token) => token + 1);
+	}, [row.key, setColumnTerminal]);
+	useWorkAnswerAsked(row.key, ended ? undefined : agent, showOwnTerminal);
+	const showTerminal = runsInTerminal(agent) && !ended ? showOwnTerminal : undefined;
 	// With nothing to read yet, the terminal is what the column shows anyway.
 	const showConversation =
 		showTerminal && terminalOpen && readable
@@ -758,7 +759,7 @@ function DirectTimeline({
 	name: string;
 	asking?: Agent;
 	sideOpen: boolean;
-	onOpenTerminal?: () => void;
+	onOpenTerminal?: (() => void) | null;
 	reviewAction?: ReactNode;
 	fileContext?: NativeSearchFileContext;
 }) {
