@@ -17,7 +17,7 @@ import { buildPromptWithAttachments } from "@/lib/agents/attachmentPrompt";
 import { projectAgentChatTranscript } from "@/lib/agents/chat/agentChatProjection";
 import type { AgentTimelinePageV1 } from "@/lib/agents/chat/agentConversationContract";
 import { formatWorkedDuration, opaqueJsonText } from "@/lib/agents/chat/chatFormat";
-import { t } from "@/lib/i18n";
+import { currentLang, ensureLangLoaded, setLang, t } from "@/lib/i18n";
 import { TerminalPresentationRoleStore } from "@/lib/terminal/presentation/terminalPresentationRoleStore";
 import queuedAgainVectors from "../../../../crates/dure-app/testdata/input-shown-once-v1.json";
 import workMessages from "../../../../crates/dure-app/testdata/work-message-v1.json";
@@ -710,6 +710,49 @@ describe("TranscriptContents", () => {
 				t("agents.chat.copyResponse"),
 			);
 		}
+	});
+
+	it.each([
+		["cloud_cli_missing", "provider_error", "work.cloud.install"],
+		["cloud_cli_old", "provider_error", "work.cloud.update"],
+		["cloud_sign_in", "authentication_failed", "work.cloud.signIn"],
+		["cloud_environment_unavailable", "provider_error", "work.cloud.publish"],
+		["cloud_turn_failed", "provider_error", "agents.chat.cloudContactLost.check"],
+		["cloud_not_resumable", "provider_error", "work.cloud.notResumable"],
+		["cloud_future", "provider_error", null],
+		["provider_assistant_error", "provider_error", null],
+		["cloud_usage_limit", "usage_limit", null],
+		["cloud_rate_limit", "rate_limit", null],
+	] as const)("shows %s once in the failed turn, in the app's language when known", async (code, reason, key) => {
+		const language = currentLang();
+		await ensureLangLoaded("ko");
+		setLang("ko");
+		try {
+			const message = "Check the environment ID and publish the environment in Codex.";
+			const value = pageWithDuplicateTurnStart();
+			value.rows[3]!.item.body = { type: "error", code, message };
+			value.rows[4]!.item.body = { type: "lifecycle", state: "turn_failed", detail: reason };
+			const view = render(
+				<TranscriptContents page={value} loadingOlder={false} onLoadOlder={async () => {}} />,
+			);
+			const footer = view.container.querySelector("[data-agent-turn-footer]");
+			const limit = reason === "usage_limit" || reason === "rate_limit";
+			const detail = key ? t(key, { name: "Codex Cloud", provider: "Codex", version: "0.179.0" }) : message;
+			if (key) expect(detail).toMatch(/[가-힣]/);
+			expect(footer?.querySelector("[data-selectable]")?.textContent).toBe(limit ? undefined : detail);
+			expect(view.queryAllByText(message)).toHaveLength(key || limit ? 0 : 1);
+		} finally {
+			setLang(language);
+		}
+	});
+
+	it("translates a cloud error even when its failure is off the page", () => {
+		const value = page();
+		value.rows[0]!.item.body = { type: "error", code: "cloud_sign_in", message: "Fallback" };
+		const view = render(
+			<TranscriptContents page={value} loadingOlder={false} onLoadOlder={async () => {}} />,
+		);
+		expect(view.getByText(t("work.cloud.signIn", { name: "Codex Cloud", provider: "Codex" }))).toBeDefined();
 	});
 
 	it("leads a failed turn with Dure's sentence and the provider's own words muted beneath it", () => {
