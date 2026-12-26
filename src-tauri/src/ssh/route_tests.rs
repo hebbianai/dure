@@ -7,7 +7,7 @@
 
 use crate::fixture_executable::write_fixture_executable;
 use super::accepted::DureKeys;
-use super::command::{config_from, converse_with, run_with, Runs};
+use super::command::{budget_for, config_from, converse_with, run_with, Runs};
 use super::files::{string, Files};
 use super::refusal::ssh_host_refusal;
 use super::route::{saved_alias, saved_host, Local, RouteLearned, SshConfigAliasHost};
@@ -2855,4 +2855,39 @@ fn the_app_pins_a_profiles_keys_from_what_it_trusts_under_its_lock() {
     lab.dure_keys().host_registered("host-1");
     assert_eq!(pin(&request(&name, &host_key))["code"], "ssh_host_keys_changed");
     assert_eq!(lab.logins(), 0, "a pin logged in");
+}
+
+/// More than a channel's window holds, so the server reads while this side
+/// still sends. A refused save ends before it has read the content.
+#[test]
+fn a_file_is_saved_over_the_connection() {
+    let lab = Lab::start();
+    let opts = SshOptions {
+        host_key_fingerprints: vec![lab.pin("host_key")],
+        ..lab.direct()
+    };
+    let save = |path: &Path, content: &str| {
+        crate::remote_save::write_remote(
+            |command, input| {
+                let config = config_from(&opts, &lab.local())?;
+                run_with(config, command, input, budget_for(input)).map(|said| said.stdout)
+            },
+            path.to_str().unwrap(),
+            content,
+        )
+    };
+    let folder = lab.path("work");
+    std::fs::create_dir(&folder).unwrap();
+    let path = folder.join("it's a file");
+    std::fs::write(&path, "before").unwrap();
+    std::fs::set_permissions(&path, PermissionsExt::from_mode(0o640)).unwrap();
+    let content = "a 'line' with $HOME and 두레\r\n".repeat(150_000);
+
+    assert_eq!(save(&path, &content), Ok(content.len() as u64));
+    assert!(std::fs::read_to_string(&path).unwrap() == content);
+    let saved = std::fs::metadata(&path).unwrap().permissions().mode();
+    assert_eq!(saved & 0o7777, 0o640);
+
+    assert!(save(&folder, &content).is_err());
+    assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 1);
 }

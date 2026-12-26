@@ -416,6 +416,23 @@ pub(crate) fn exec_once_within(
     run(opts, cmd, stdin, budget)
 }
 
+/// One command that reads `data`, with the time a slow link takes to carry it;
+/// one that is gone ends it by its keepalives.
+pub(crate) fn exec_with_input(
+    opts: &SshOptions,
+    cmd: &str,
+    data: &[u8],
+) -> Result<ExecResult, String> {
+    run(opts, cmd, data, budget_for(data))
+}
+
+pub(super) fn budget_for(data: &[u8]) -> ExecBudget {
+    ExecBudget {
+        timeout: Duration::from_secs(60 + data.len() as u64 / 20_000),
+        ..DEFAULT_BUDGET
+    }
+}
+
 /// How an upload is checked on the server before it gets its name.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum UploadCheck {
@@ -436,12 +453,7 @@ pub(crate) fn upload(
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default();
     let command = upload_command(path, &format!("{:x}", now.as_nanos()), data, check);
-    // A slow link takes its time; one that is gone ends it by its keepalives.
-    let budget = ExecBudget {
-        timeout: Duration::from_secs(60 + data.len() as u64 / 20_000),
-        ..DEFAULT_BUDGET
-    };
-    let result = run(opts, &command, data, budget)?;
+    let result = exec_with_input(opts, &command, data)?;
     if result.code == 0 {
         return Ok(());
     }
