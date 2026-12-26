@@ -249,8 +249,11 @@ mod tests {
                     continue;
                 };
                 assert_eq!(
-                    crate::without_cut_notice(markdown),
-                    case.as_written.get(&row.item.item_id).unwrap_or(markdown),
+                    &*crate::without_cut_notice(markdown),
+                    case.as_written
+                        .get(&row.item.item_id)
+                        .unwrap_or(markdown)
+                        .as_str(),
                     "{}",
                     case.case
                 );
