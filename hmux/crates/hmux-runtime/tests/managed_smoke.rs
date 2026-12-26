@@ -110,7 +110,7 @@ use hmux_client::{
     ManagedStopRequest, ObserverAttachOptions, PermissionMode, PresentationCheckpointPredecessor,
     ProcessDescriptor, ProviderConversationIdentity, ProviderConversationIdentitySeed,
     ProviderConversationIdentitySource, SessionClass, SessionFence, SessionLifecycle,
-    SessionSelector, TerminalEnvironment, exact_local_process_generation,
+    SessionSelector, TerminalEnvironment, exact_local_process_generation, inspect_local_session,
     inspect_local_sessions_exact_isolated, prepare_managed_attach_receipt,
     probe_local_process_generation,
 };
