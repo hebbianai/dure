@@ -13,7 +13,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use tokio::sync::{Mutex as AsyncMutex, RwLock, broadcast};
 
-use crate::agent_conversation::{AgentConversationService, AgentProviderCommands};
+use crate::agent_conversation::AgentConversationService;
 use crate::agent_conversation_api::{
     AgentConversationApiErrorV1, AgentConversationRuntimeRegistry,
 };
@@ -694,12 +694,7 @@ where
                         .await);
                 }
             };
-            let bridge = Arc::clone(&route.bridge);
-            let commands: Arc<dyn AgentProviderCommands> = bridge;
-            self.runtime_registry
-                .register(binding.clone(), commands)
-                .map_err(registry_error)?;
-            self.retire_route_if_exited(&identity, &route).await;
+            self.register_route(&binding, &identity, &route).await?;
             return Ok(ClaudeConversationAttachmentReceiptV1 {
                 binding,
                 host_process_id: route.host.process_id,
@@ -824,14 +819,20 @@ where
                     .await);
             }
         };
-        let commands: Arc<dyn AgentProviderCommands> = bridge;
-        if let Err(error) = self.runtime_registry.register(binding.clone(), commands) {
-            let reason = registry_error(error).reason;
+        if let Err(error) = self.register_route(&binding, &identity, &route).await {
+            if error.attach_effect == ClaudeConversationAttachEffectV1::Unknown {
+                return Err(error);
+            }
             return Err(self
-                .failed_attachment_error(&client, &attachment.binding, &identity, &route, reason)
+                .failed_attachment_error(
+                    &client,
+                    &attachment.binding,
+                    &identity,
+                    &route,
+                    error.reason,
+                )
                 .await);
         }
-        self.retire_route_if_exited(&identity, &route).await;
         Ok(ClaudeConversationAttachmentReceiptV1 {
             binding,
             host_process_id: host.process_id,
@@ -1481,14 +1482,11 @@ where
         &self,
         host: &ClaudeDch1HostIdentity,
     ) -> Result<(), ClaudeConversationHostErrorV1> {
-        let retired = {
-            let mut routes = self.routes.write().await;
-            let (retired, kept): (RouteMap<S>, RouteMap<S>) = std::mem::take(&mut *routes)
-                .into_iter()
-                .partition(|(_, route)| route.host.host_identity == *host);
-            *routes = kept;
-            retired
-        };
+        let mut routes = self.routes.write().await;
+        let (retired, kept): (RouteMap<S>, RouteMap<S>) = std::mem::take(&mut *routes)
+            .into_iter()
+            .partition(|(_, route)| route.host.host_identity == *host);
+        *routes = kept;
         for (identity, route) in retired {
             self.runtime_registry
                 .retire(
@@ -1525,6 +1523,11 @@ where
         requested: &AgentInteractionBindingV1,
         identity: &ClaudeDch1QueryIdentity,
     ) -> Result<AgentInteractionBindingV1, ClaudeConversationHostErrorV1> {
+        #[cfg(test)]
+        if let Ok(pause) = tests::BINDING_READ.try_with(Arc::clone) {
+            pause.wait().await;
+            pause.wait().await;
+        }
         let current = self
             .service
             .binding(&requested.interaction_session_id)
@@ -1560,14 +1563,28 @@ where
         }
     }
 
-    /// An exit committed while attaching was not routed: no route was
-    /// registered yet. It leaves the host the same way a routed one does.
-    async fn retire_route_if_exited(
+    /// A host retirement or a routed exit can take the route while attach
+    /// reads the binding. Keep the map locked through registration so either
+    /// retirement sees the commands or they never become available.
+    async fn register_route(
         &self,
+        binding: &AgentInteractionBindingV1,
         identity: &ClaudeDch1QueryIdentity,
         route: &Arc<ConversationRoute<S>>,
-    ) {
-        if route.bridge.query_exited() {
+    ) -> Result<(), ClaudeConversationHostErrorV1> {
+        let routes = self.routes.read().await;
+        if routes
+            .get(identity)
+            .is_some_and(|current| Arc::ptr_eq(current, route))
+        {
+            if !route.bridge.query_exited() {
+                return self
+                    .runtime_registry
+                    .register(binding.clone(), route.bridge.clone())
+                    .map_err(registry_error);
+            }
+            // Reconciliation can commit an exit before events reach this route.
+            drop(routes);
             retire_exited_route(
                 &self.routes,
                 &self.runtime_registry,
@@ -1577,6 +1594,10 @@ where
             )
             .await;
         }
+        // Losing the route does not prove the host stopped the Query.
+        Err(ClaudeConversationHostErrorV1::attach_unknown(
+            "route_retired",
+        ))
     }
 
     async fn remove_route(
@@ -1672,9 +1693,7 @@ fn spawn_event_router<S>(
 /// registry, so the next input finds no runtime and its recovery relaunches
 /// the conversation, and readers are told the runtime changed. Each step is
 /// fenced to this exact route and runtime, so a successor is never touched.
-/// A route that already left still takes its commands out: an exit routed
-/// while its Query attaches removes the route before the commands are
-/// registered, and the attach's own look comes after (#3633).
+/// A route that already left still takes its commands out (#3633).
 async fn retire_exited_route<S>(
     routes: &RwLock<RouteMap<S>>,
     runtime_registry: &AgentConversationRuntimeRegistry,
@@ -1684,6 +1703,10 @@ async fn retire_exited_route<S>(
 ) where
     S: AgentTimelineStore + 'static,
 {
+    let runtime = AgentProviderRuntimeFenceV1 {
+        runtime_generation: identity.runtime_generation.clone(),
+        provider_epoch: identity.query_epoch.clone(),
+    };
     {
         let mut routes = routes.write().await;
         match routes.get(identity) {
@@ -1694,12 +1717,8 @@ async fn retire_exited_route<S>(
             Some(_) => return,
             None => {}
         }
+        let _ = runtime_registry.retire(&route.interaction_session_id, &runtime);
     }
-    let runtime = AgentProviderRuntimeFenceV1 {
-        runtime_generation: identity.runtime_generation.clone(),
-        provider_epoch: identity.query_epoch.clone(),
-    };
-    let _ = runtime_registry.retire(&route.interaction_session_id, &runtime);
     if let Ok(Some(binding)) = service.binding(&route.interaction_session_id).await
         && binding.runtime == runtime
     {
@@ -2013,6 +2032,7 @@ fn safe_token(value: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agent_conversation::AgentProviderCommands;
 
     #[test]
     fn query_environment_names_the_agent_for_its_tool_shells() {
@@ -2139,17 +2159,18 @@ mod tests {
         assert!(query_activity_from_snapshot(json!({}), &identity).is_err());
     }
 
-    /// A route of `binding`'s Query whose host is gone, and the commands it
-    /// would register.
-    fn route_without_a_host(
+    /// A route of `binding`'s Query, the commands it would register and
+    /// the host end of the connection. Drop the latter for a host gone.
+    fn route_with_peer(
         service: &Arc<crate::timeline_bridge_test_support::ConversationService>,
         binding: &AgentInteractionBindingV1,
         identity: &ClaudeDch1QueryIdentity,
     ) -> (
         Arc<ConversationRoute<crate::SqliteDomainStore>>,
         Arc<dyn AgentProviderCommands>,
+        tokio::net::UnixStream,
     ) {
-        let (stream, _) = tokio::net::UnixStream::pair().unwrap();
+        let (stream, peer) = tokio::net::UnixStream::pair().unwrap();
         let (client, _events, _terminal) = ClaudeDch1Client::from_stream(stream, "host-1");
         let bridge = Arc::new(
             ClaudeTimelineBridge::new(
@@ -2176,7 +2197,7 @@ mod tests {
             reconcile_lock: AsyncMutex::new(()),
         });
         let commands: Arc<dyn AgentProviderCommands> = bridge;
-        (route, commands)
+        (route, commands, peer)
     }
 
     fn query_of(binding: &AgentInteractionBindingV1) -> ClaudeDch1QueryIdentity {
@@ -2185,6 +2206,143 @@ mod tests {
             query_epoch: binding.runtime.provider_epoch.clone(),
             relay_id: "relay-1".into(),
         }
+    }
+
+    tokio::task_local! {
+        pub(super) static BINDING_READ: Arc<tokio::sync::Barrier>;
+    }
+
+    /// Answer the bridge's reconciliation of a Query with no events.
+    async fn answer_reattach(peer: &mut tokio::net::UnixStream) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        for sequence in 1_u64.. {
+            let mut header = [0; 8];
+            peer.read_exact(&mut header).await.unwrap();
+            let mut body = vec![0; u32::from_be_bytes(header[4..].try_into().unwrap()) as usize];
+            peer.read_exact(&mut body).await.unwrap();
+            let request: Value = serde_json::from_slice(&body).unwrap();
+            let action = request["action"].as_str().unwrap();
+            let result = match action {
+                "snapshot" => json!({"hostGeneration": "host-1", "hostInstanceId": "instance-1"}),
+                "ack_history" => json!({}),
+                "replay" => json!({"events": [], "latestSequence": 0, "hasMore": false}),
+                "pending_snapshot" => json!({"observedThroughSequence": 0, "requests": []}),
+                action => panic!("unexpected request: {action}"),
+            };
+            let response = serde_json::to_vec(&json!({
+                "hostGeneration": "host-1", "kind": "response", "ok": true,
+                "requestSequence": request["requestSequence"], "serverSequence": sequence,
+                "result": result,
+            }))
+            .unwrap();
+            peer.write_all(b"DCH1").await.unwrap();
+            peer.write_u32(response.len() as u32).await.unwrap();
+            peer.write_all(&response).await.unwrap();
+            if action == "pending_snapshot" {
+                break;
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_host_retired_while_attach_reads_the_binding_leaves_no_commands() {
+        use crate::timeline_bridge_test_support::conversation_with_reference;
+        use std::os::unix::fs::PermissionsExt;
+
+        let (home, service, binding) = conversation_with_reference("claude", None).await;
+        let identity = query_of(&binding);
+        let (route, _, mut peer) = route_with_peer(&service, &binding, &identity);
+        let root = home.path();
+        std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let shell = std::fs::canonicalize("/bin/sh").unwrap();
+        let configuration = ClaudeSdkHostSupervisorConfiguration::new(
+            &shell,
+            &shell,
+            root,
+            root,
+            "host-1",
+            Vec::new(),
+        )
+        .unwrap();
+        let registry = Arc::new(AgentConversationRuntimeRegistry::default());
+        let host = ClaudeConversationHost::new(
+            configuration,
+            "client-1",
+            Arc::clone(&service),
+            Arc::clone(&registry),
+        )
+        .unwrap();
+        host.routes
+            .write()
+            .await
+            .insert(identity.clone(), Arc::clone(&route));
+        let attachment = ClaudeConversationAttachmentV1 {
+            binding: binding.clone(),
+            cwd: root.to_owned(),
+            environment: BTreeMap::new(),
+            launch_settings: Map::new(),
+            permission_mode: ProviderPermissionModeV1::Default,
+            model: None,
+            effort: None,
+            process: None,
+            relay_id: identity.relay_id.clone(),
+            replacement_authority: None,
+            conversation_observer: None,
+        };
+        let pause = Arc::new(tokio::sync::Barrier::new(2));
+        let attaching = BINDING_READ.scope(Arc::clone(&pause), host.attach(attachment.clone()));
+        tokio::pin!(attaching);
+        tokio::select! {
+            result = &mut attaching => panic!("attach ended before the binding read: {result:?}"),
+            _ = async {
+                answer_reattach(&mut peer).await;
+                pause.wait().await;
+            } => {}
+        }
+        drop(peer);
+        host.retire_routes(&route.host.host_identity).await.unwrap();
+        let (result, _) = tokio::join!(attaching, pause.wait());
+
+        assert!(!host.routes.read().await.contains_key(&identity));
+        assert!(
+            registry.for_stop(&binding).is_err(),
+            "stale commands: {result:?}"
+        );
+        assert_eq!(
+            result.unwrap_err().attach_effect(),
+            &ClaudeConversationAttachEffectV1::Unknown
+        );
+
+        // A fresh connection can attach the same Query immediately.
+        let (current, commands, mut peer) = route_with_peer(&service, &binding, &identity);
+        host.routes
+            .write()
+            .await
+            .insert(identity.clone(), Arc::clone(&current));
+        let retry = host.attach(attachment);
+        tokio::pin!(retry);
+        tokio::select! {
+            result = &mut retry => result,
+            _ = answer_reattach(&mut peer) => retry.await,
+        }
+        .unwrap();
+        assert!(Arc::ptr_eq(
+            &registry.for_stop(&binding).unwrap(),
+            &commands
+        ));
+
+        // An older attachment finishing late cannot overwrite its successor.
+        assert!(
+            host.register_route(&binding, &identity, &route)
+                .await
+                .is_err()
+        );
+        assert!(Arc::ptr_eq(&host.routes.read().await[&identity], &current));
+        assert!(Arc::ptr_eq(
+            &registry.for_stop(&binding).unwrap(),
+            &commands
+        ));
     }
 
     /// hebbianai/dure#3633: an exit that is routed while its Query still
@@ -2199,7 +2357,7 @@ mod tests {
 
         let (_home, service, binding) = conversation_fixture("claude", "session-1").await;
         let identity = query_of(&binding);
-        let (route, commands) = route_without_a_host(&service, &binding, &identity);
+        let (route, commands, _) = route_with_peer(&service, &binding, &identity);
         let routes = RwLock::new(RouteMap::new());
         let registry = AgentConversationRuntimeRegistry::default();
         registry.register(binding.clone(), commands).unwrap();
@@ -2227,8 +2385,8 @@ mod tests {
 
         let (_home, service, binding) = conversation_fixture("claude", "session-1").await;
         let identity = query_of(&binding);
-        let (exited, _) = route_without_a_host(&service, &binding, &identity);
-        let (current, commands) = route_without_a_host(&service, &binding, &identity);
+        let (exited, _, _) = route_with_peer(&service, &binding, &identity);
+        let (current, commands, _) = route_with_peer(&service, &binding, &identity);
         let routes = RwLock::new(RouteMap::from([(identity.clone(), Arc::clone(&current))]));
         let registry = AgentConversationRuntimeRegistry::default();
         registry.register(binding.clone(), commands).unwrap();
