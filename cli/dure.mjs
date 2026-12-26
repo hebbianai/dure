@@ -109,7 +109,7 @@ import { loopbackFetch } from "./lib/loopback-fetch.mjs";
 import { runPerformanceCommand } from "./lib/performance-report.mjs";
 import { bindBundledDureRuntime } from "./lib/dure-cli-bundled-runtime.mjs";
 import { CommandExit, runEntryPoint } from "./lib/process-exit.mjs";
-import { captureInterruption } from "./lib/interruption.mjs";
+import { captureInterruption } from "./lib/process-interrupt.mjs";
 import { controllableHmuxBinding, managedInputFenceJson } from "./lib/managed-input-binding.mjs";
 import { CHECKPOINT_HOOK_COMMAND as DURE_HOOK_COMMAND, HOOK_PROVIDERS } from "./lib/checkpoint-hook.mjs";
 import {
