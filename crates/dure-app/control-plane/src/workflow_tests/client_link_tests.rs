@@ -1197,12 +1197,14 @@ async fn the_real_prompt_closes_unanswered_and_pauses_the_next() {
     );
 }
 
-/// Link timing for tests: waits in milliseconds.
+/// Link timing for tests: waits in milliseconds, but no sweep comes by itself
+/// while a test runs, however slow the machine: a test brings one with
+/// [`sweep`].
 const FAST: crate::client_link::LinkTiming = crate::client_link::LinkTiming {
     read_wait: Duration::from_millis(200),
     first_retry: Duration::from_millis(20),
     longest_retry: Duration::from_millis(160),
-    sweep: Duration::from_secs(60),
+    sweep: Duration::from_secs(60 * 60),
     least_between_reads: Duration::from_millis(20),
     held_long_enough: Duration::from_secs(60),
     relay_held_at_most: Duration::from_secs(60 * 60),
@@ -1618,6 +1620,40 @@ async fn linked_with(
     (root, state, log)
 }
 
+/// Moves the clock to the keeper's next sweep under [`FAST`]. The clock runs
+/// again at once: the store works on threads of its own, which a paused clock
+/// doesn't wait for.
+async fn sweep() {
+    tokio::time::pause();
+    tokio::time::advance(FAST.sweep).await;
+    tokio::time::resume();
+}
+
+/// Waits until `remote-a`'s link has parked with more than `opens` opens made,
+/// and returns how many there were by then and its failures in a row. The link
+/// doesn't read as parked between two tries, so the count is all of them.
+async fn parked_after(state: &ServiceState, log: &Mutex<RemoteLog>, opens: usize) -> (usize, u32) {
+    let now = || {
+        let made = log.lock().unwrap().opens.len();
+        let link = state.client_links.state("remote-a")?;
+        (made > opens && link.phase == crate::client_link::LinkPhase::Parked)
+            .then_some((made, link.failures_in_a_row))
+    };
+    eventually(async || now().is_some())
+        .await
+        .unwrap_or_else(|_| {
+            panic!(
+                "the link did not park after more than {opens} opens: {} opens, {:?}",
+                log.lock().unwrap().opens.len(),
+                state.client_links.state("remote-a")
+            )
+        });
+    // Let the keeper take in that the link ended, so that what the test does
+    // next comes after whatever the keeper does about it.
+    tokio::task::yield_now().await;
+    now().expect("the link tried again after it had parked")
+}
+
 /// A message that waits unsettled is fetched once: the link reads on from
 /// where the last read ended, so each later read waits on the remote for
 /// the read's whole wait instead of coming back at once. Only consents that
@@ -1718,22 +1754,15 @@ async fn a_withdrawal_stops_the_read_in_flight() {
 async fn an_unreachable_backend_is_tried_less_often_then_left() {
     let (_root, state, log) = linked(Remote::Unreachable).await;
     let keeper = tokio::spawn(crate::client_link::keep_links(Arc::clone(&state)));
-    eventually(async || {
-        state
-            .client_links
-            .state("remote-a")
-            .is_some_and(|link| link.phase == crate::client_link::LinkPhase::Parked)
-    })
-    .await
-    .expect("the unreachable link did not park");
-    let link = state.client_links.state("remote-a").unwrap();
-    assert_eq!(link.failures_in_a_row, 8);
+    assert_eq!(parked_after(&state, &log, 0).await, (8, 8));
     assert_eq!(
-        link.last_failure,
+        state.client_links.state("remote-a").unwrap().last_failure,
         Some(crate::client_link::LinkFailure::Unreachable)
     );
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    assert_eq!(log.lock().unwrap().opens.len(), 8);
+    // Its next tries are the eight of a consent change: one it had made by
+    // itself would add to them.
+    state.client_links.consents_changed();
+    assert_eq!(parked_after(&state, &log, 8).await, (16, 8));
     keeper.abort();
 }
 
@@ -1743,14 +1772,15 @@ async fn an_unreachable_backend_is_tried_less_often_then_left() {
 async fn an_unsupported_backend_parks_at_once() {
     let (_root, state, log) = linked(Remote::Unsupported).await;
     let keeper = tokio::spawn(crate::client_link::keep_links(Arc::clone(&state)));
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    assert_eq!(log.lock().unwrap().opens.len(), 1);
-    let link = state.client_links.state("remote-a").unwrap();
-    assert_eq!(link.phase, crate::client_link::LinkPhase::Parked);
+    assert_eq!(parked_after(&state, &log, 0).await, (1, 1));
     assert_eq!(
-        link.last_failure,
+        state.client_links.state("remote-a").unwrap().last_failure,
         Some(crate::client_link::LinkFailure::Unsupported)
     );
+    // Its next try is a consent change's: one it had made by itself would add
+    // to it.
+    state.client_links.consents_changed();
+    assert_eq!(parked_after(&state, &log, 1).await, (2, 1));
     keeper.abort();
 }
 
@@ -1758,9 +1788,9 @@ async fn an_unsupported_backend_parks_at_once() {
 /// not trusted.
 #[tokio::test]
 async fn a_page_past_its_bounds_is_not_read() {
-    let (_root, state, _log) = linked(Remote::TooMany).await;
+    let (_root, state, log) = linked(Remote::TooMany).await;
     let keeper = tokio::spawn(crate::client_link::keep_links(Arc::clone(&state)));
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(parked_after(&state, &log, 0).await, (1, 1));
     let link = state.client_links.state("remote-a").unwrap();
     assert_eq!(link.held, 0);
     assert_eq!(
@@ -1837,20 +1867,17 @@ async fn a_parked_link_tries_again_when_a_consent_changes() {
 /// eight: an offline backend costs one try a sweep.
 #[tokio::test]
 async fn a_sweep_gives_a_parked_link_one_try() {
-    let timing = crate::client_link::LinkTiming {
-        sweep: Duration::from_millis(1_500),
-        ..FAST
-    };
-    let (_root, state, log) = linked_with(Remote::Unreachable, true, timing).await;
+    let (_root, state, log) = linked(Remote::Unreachable).await;
     let keeper = tokio::spawn(crate::client_link::keep_links(Arc::clone(&state)));
-    eventually(async || log.lock().unwrap().opens.len() == 8)
-        .await
-        .expect("the link did not make its eight attempts");
-    tokio::time::sleep(Duration::from_millis(1_300)).await;
-    assert_eq!(log.lock().unwrap().opens.len(), 9);
-    let link = state.client_links.state("remote-a").unwrap();
-    assert_eq!(link.phase, crate::client_link::LinkPhase::Parked);
-    assert_eq!(link.failures_in_a_row, 9);
+    assert_eq!(parked_after(&state, &log, 0).await, (8, 8));
+    sweep().await;
+    assert_eq!(parked_after(&state, &log, 8).await, (9, 9));
+    sweep().await;
+    assert_eq!(parked_after(&state, &log, 9).await, (10, 10));
+    // A second try of a sweep would come before the eight of this consent
+    // change, or in their place, and the counts would differ.
+    state.client_links.consents_changed();
+    assert_eq!(parked_after(&state, &log, 10).await, (18, 8));
     keeper.abort();
 }
 
@@ -1951,8 +1978,10 @@ async fn the_profile_that_pins_fewer_keys_is_read() {
 #[tokio::test]
 async fn another_profile_takes_over_from_a_link_that_parked_under_its_own_scope() {
     use crate::client_link::LinkPhase::{Parked, Reading};
+    // A read outlasts a sweep: once the reader waits for more, only the keeper
+    // could disturb it.
     let timing = crate::client_link::LinkTiming {
-        sweep: Duration::from_millis(1_500),
+        read_wait: FAST.sweep * 2,
         ..FAST
     };
     let (_root, state, log) = linked_twice(Remote::Carrying, ("any", "introduced"), timing).await;
@@ -1962,9 +1991,13 @@ async fn another_profile_takes_over_from_a_link_that_parked_under_its_own_scope(
     eventually(async || log.lock().unwrap().settled.len() == 3)
         .await
         .expect("the fallback link did not settle all three entries");
+    eventually(async || log.lock().unwrap().reads.len() == 2)
+        .await
+        .expect("the fallback link did not read on");
     assert_eq!(phases(&state), [Some(Parked), Some(Reading)]);
-    let opens = log.lock().unwrap().opens.clone();
-    assert_eq!(opens.last().unwrap(), "remote-b");
+    let mut opens = log.lock().unwrap().opens.clone();
+    assert_eq!(opens[..8], ["remote-a"; 8]);
+    assert_eq!(opens[8..], ["remote-b"]);
     {
         let log = log.lock().unwrap();
         assert!(log.reads.iter().all(|(profile, _)| profile == "remote-b"));
@@ -1976,16 +2009,22 @@ async fn another_profile_takes_over_from_a_link_that_parked_under_its_own_scope(
         );
     }
     log.lock().unwrap().unreachable.clear();
-    tokio::time::sleep(Duration::from_millis(1_700)).await;
-    assert_eq!(log.lock().unwrap().opens, opens, "a sweep leaves it");
-    assert_eq!(phases(&state), [None, Some(Reading)]);
+    sweep().await;
+    // The sweep's look forgets the parked link where it doesn't begin it
+    // again.
+    eventually(async || phases(&state) == [None, Some(Reading)])
+        .await
+        .expect("the sweep did not leave the fallback link reading alone");
     keeper.abort();
 
     let keeper = tokio::spawn(crate::client_link::keep_links(Arc::clone(&state)));
-    eventually(async || log.lock().unwrap().opens.len() == opens.len() + 1)
+    eventually(async || phases(&state) == [Some(Reading), None])
         .await
-        .expect("the restarted keeper did not open another link");
-    assert_eq!(log.lock().unwrap().opens.last().unwrap(), "remote-a");
+        .expect("the restarted keeper did not read over the wider consent alone");
+    // The restart's open is the next one after the fallback's: the sweep before
+    // it opened nothing.
+    opens.push("remote-a".to_owned());
+    assert_eq!(log.lock().unwrap().opens, opens, "a sweep leaves it");
     keeper.abort();
 }
 
