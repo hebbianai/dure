@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { RecoveryProfile } from "@/lib/agents/accountRecoveryContract";
 import {
+	agentLoginBackendProfileId,
 	agentUsesBackendLogins,
 	appAccountChoices,
 	appAccountReadings,
@@ -9,7 +10,7 @@ import {
 import { t } from "@/lib/i18n";
 import type { BackendLoginRegistry } from "@/lib/agents/backendLoginRegistry";
 import type { RegisteredLoginReading } from "@/lib/usage/registeredLoginUsage";
-import { managedAgentFixture, managedBindingFixture } from "@/test/agentFixtures";
+import { agentFixture, managedAgentFixture, managedBindingFixture } from "@/test/agentFixtures";
 import type { AccountProfile, Agent } from "@/types";
 
 const ROOT = "/home/me/.dure/accounts";
@@ -192,5 +193,27 @@ describe("loginLabel (#3901)", () => {
 		expect(loginLabel("claude", "claude-team", [], remote)).toBe("Team");
 		// A login that backend doesn't list reads as before its logins were read.
 		expect(loginLabel("claude", "claude-other", [], remote)).toBe("other");
+	});
+});
+
+describe("the backend whose logins an agent's account moves take", () => {
+	const chat = (backendProfileId: string) =>
+		agentFixture({
+			interactionProfile: {
+				schemaVersion: 1,
+				kind: "structured_protocol",
+				backendProfileId,
+				interactionSessionId: "interaction-1",
+			},
+		});
+	const project = { id: "project-1", kind: "local" as const, name: "A", path: "/repo", isRepo: true };
+
+	it("is none for a project on this computer, whatever its backend profile is called", () => {
+		expect(agentLoginBackendProfileId(chat("this-mac"), project)).toBeUndefined();
+	});
+
+	it("is the one a Chat without a project names, unless that is this computer's", () => {
+		expect(agentLoginBackendProfileId(chat("ssh-dev"), undefined)).toBe("ssh-dev");
+		expect(agentLoginBackendProfileId(chat("local"), undefined)).toBeUndefined();
 	});
 });

@@ -35,7 +35,7 @@ export const terminal: Record<string, string> = {
 	"terminal.recovery.signInTitle": "로그인이 필요해요",
 	"terminal.recovery.signInBody": "{account} 계정이 로그아웃됐거나 로그인이 만료되어 세션이 로그인 화면에서 멈췄어요. 다시 로그인하거나 계정을 바꾼 뒤 재개하세요.",
 	"terminal.recovery.signInBodyUnnamed": "이 계정이 로그아웃됐거나 로그인이 만료되어 세션이 로그인 화면에서 멈췄어요. 다시 로그인하거나 계정을 바꾼 뒤 재개하세요.",
-	"terminal.recovery.resume": "세션 이어서 재개",
+	"terminal.recovery.resume": "세션 재개",
 	"terminal.recovery.resuming": "세션을 다시 여는 중…",
 	"terminal.recovery.resumeFailed": "이번엔 안 됐어요 — 다시 시도해도 안전해요.",
 	"terminal.recovery.startFailed": "세션이 시작되지 않았어요.",

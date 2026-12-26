@@ -323,6 +323,11 @@ pub(super) async fn load_or_admit_with_activation(
         }
         observed => observed,
     };
+    let cloud = state
+        .store
+        .agent_runs_in_cloud(&body.agent_id)
+        .await
+        .map_err(store_error)?;
     let mut converged_stable_successor = false;
     let mut restarts_fresh = false;
     // The busy answer of a request that asked to wait for its Agent's rest
@@ -395,6 +400,9 @@ pub(super) async fn load_or_admit_with_activation(
         }
         // A move to another provider (#2857).
         let target_provider = body.provider_move_from(&source.provider_id).cloned();
+        if cloud && target_provider.is_some() {
+            return Err(cloud_move_refusal());
+        }
         let target_launch_selection = match &target_provider {
             Some(target_provider) => Some(
                 provider_move::admit(
@@ -424,28 +432,40 @@ pub(super) async fn load_or_admit_with_activation(
             || effective_launch.model != source.model
             || effective_launch.effort != source.effort
             || effective_permission != source.permission_mode;
+        let same_selection = source.interaction_profile == body.target_interaction_profile
+            && !launch_selection_changed;
+        let unchanged = same_selection && source.execution_profile == target_execution_profile;
         // A login whose generation nobody claimed yet is named again by
         // every request for its Agent, to claim it. In a request that asks
         // to wait that is no choice of its person: alone, it is a request
         // for what the Agent runs on already, which restarts nothing and
         // removes the change it replaces. That is how the last part of a
         // waiting change is taken out (#3902).
-        let same_account = source.execution_profile == target_execution_profile
-            || (at_rest.asked_to_wait()
-                && source
-                    .execution_profile
-                    .unclaimed_reference_id()
-                    .is_some_and(|own| target_execution_profile.reference_id() == Some(own)));
+        let claims_its_own_login = at_rest.asked_to_wait()
+            && source
+                .execution_profile
+                .unclaimed_reference_id()
+                .is_some_and(|own| target_execution_profile.reference_id() == Some(own));
         if !source_already_stopped
             && !activation.defers_target()
-            && source.interaction_profile == body.target_interaction_profile
-            && same_account
-            && !launch_selection_changed
+            && (unchanged || (same_selection && claims_its_own_login))
         {
             return Ok(AdmissionOutcome::AlreadySelected {
                 source: Box::new((source, source_authority)),
                 retain: None,
             });
+        }
+        // Only the explicit successor of a kept stop can take the cloud
+        // conversation. Never admit a stop or a local launch on its behalf.
+        if cloud
+            && (!source_already_stopped
+                || !unchanged
+                || source.interaction_profile != AgentInteractionProfileV1::StructuredProtocol
+                || activation != TargetActivation::Immediate
+                || body.source_stop_policy != AgentRuntimeSourceStopPolicyV1::Preserve
+                || body.share_conversations)
+        {
+            return Err(cloud_move_refusal());
         }
         let kind = transition_kind(
             &source,
@@ -867,6 +887,15 @@ pub(super) async fn load_or_admit_with_activation(
         None => (&source.provider_id, provider_conversation_ref.clone()),
     };
     let target_checks = async {
+        if cloud {
+            crate::managed_structured_runtime::cloud::preflight_resume(
+                state,
+                &source,
+                provider_conversation_ref.as_option(),
+            )
+            .await?;
+            return Ok(None);
+        }
         preflight_transition_target(
             state,
             &source,
@@ -1179,6 +1208,26 @@ fn names_target_provider(
     body.provider_move_from(&intent.source.provider_id) == intent.target_provider_id.as_ref()
 }
 
+fn cloud_move_refusal() -> crate::BackendDispatchError {
+    crate::BackendDispatchError::terminal("cloud_runtime_unsupported")
+        .with_message("This cloud agent needs its original runtime and login.")
+}
+
+pub(super) async fn require_local(
+    state: &ServiceState,
+    agent: &AgentIdV1,
+) -> Result<(), crate::BackendDispatchError> {
+    if state
+        .store
+        .agent_runs_in_cloud(agent)
+        .await
+        .map_err(store_error)?
+    {
+        return Err(cloud_move_refusal());
+    }
+    Ok(())
+}
+
 /// `provider_conversation_ref` is the conversation the target resumes, and
 /// `target_provider` the provider that runs it.
 #[allow(clippy::too_many_arguments)]
@@ -1193,19 +1242,6 @@ pub(super) async fn preflight_transition_target(
     source_already_stopped: bool,
     provider_conversation_ref: &AgentProviderConversationPlanV1,
 ) -> Result<(), crate::BackendDispatchError> {
-    // A local replacement would give a cloud thread ID to a different
-    // runtime or login. Refuse before admitting a stop or preparing a profile.
-    if state
-        .store
-        .agent_runs_in_cloud(&source.agent_id)
-        .await
-        .map_err(store_error)?
-    {
-        return Err(
-            crate::BackendDispatchError::terminal("cloud_runtime_unsupported")
-                .with_message("This cloud agent needs its original runtime and login."),
-        );
-    }
     let effective_permission = effective_launch
         .permission_mode
         .as_ref()

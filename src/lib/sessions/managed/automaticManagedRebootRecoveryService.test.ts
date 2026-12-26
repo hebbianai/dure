@@ -8,11 +8,6 @@ import {
 import { installAutomaticManagedRebootRecoveryService } from "@/lib/sessions/managed/automaticManagedRebootRecoveryService";
 import { MANAGED_AGENT_REHOSTED_EVENT } from "@/lib/sessions/managed/managedAgentRehostSynchronization";
 import { resetManagedControlPlaneObservationForTest } from "@/lib/sessions/managed/managedControlPlaneObservation";
-import { restoreAllManagedAgents } from "@/lib/sessions/managed/managedRestoreAll";
-import {
-	getRestoreAllState,
-	resetRestoreAllForTest,
-} from "@/lib/sessions/managed/managedRestoreAllOffer";
 import {
 	clearHmuxPaneHealth,
 	getHmuxPaneHealth,
@@ -27,6 +22,8 @@ import {
 } from "@/test/agentFixtures";
 import { emitCallsFor } from "@/test/emitCalls";
 
+const EARLIER_LOSSES_KEY = "agent-ide-earlier-host-losses";
+
 const mocks = vi.hoisted(() => ({
 	emit: vi.fn(),
 	inspectSessionsExact: vi.fn(),
@@ -34,6 +31,7 @@ const mocks = vi.hoisted(() => ({
 	executeUnavailableRecovery: vi.fn(),
 	reconcileRehost: vi.fn(),
 	mountedEntries: vi.fn(),
+	worktree: vi.fn(),
 	rehostPayload: vi.fn(),
 	synchronizeRehost: vi.fn(),
 	synchronizeReconciledRehost: vi.fn(),
@@ -68,6 +66,9 @@ vi.mock("@/lib/ipc", () => ({
 	hmux: { inspectSessionsExact: mocks.inspectSessionsExact },
 }));
 
+vi.mock("@/lib/sessions/managed/agentWorktreeInspection", () => ({
+	inspectAgentWorktree: mocks.worktree,
+}));
 vi.mock("@/lib/sessions/managed/managedAgentRehost", () => ({
 	executeUnavailableManagedAgentRecovery: mocks.executeUnavailableRecovery,
 	inspectDisconnectedManagedAgentRecovery: mocks.inspectDisconnectedRecovery,
@@ -146,9 +147,10 @@ function replacementSession() {
 }
 
 beforeEach(() => {
+	// This app has restored Agents by itself before, and knew of no loss.
+	localStorage.setItem(EARLIER_LOSSES_KEY, "");
 	vi.useFakeTimers();
 	resetFrameBudgetSchedulerForTest();
-	resetRestoreAllForTest();
 	vi.setSystemTime(new Date("2026-08-30T01:00:00Z"));
 	resetManagedControlPlaneObservationForTest();
 	Object.defineProperty(document, "visibilityState", {
@@ -162,25 +164,24 @@ beforeEach(() => {
 	]);
 	mocks.reconcileRehost.mockResolvedValue(null);
 	mocks.mountedEntries.mockReturnValue([]);
-	mocks.inspectDisconnectedRecovery.mockImplementation(
-		async (_agentId, _conversationId, panelId) => ({
-			agentId: agent.id,
-			agentName: agent.name,
-			projectId: agent.projectId,
-			providerId: agent.provider,
-			sourceBinding: agent.runtimeBinding,
-			sourceConversationId: agent.conversationId,
-			sourceLifecycle: "unavailable",
-			sourcePaneState: "present",
-			conversationId: agent.conversationId,
-			cwd: agent.worktreePath,
-			desktopId: "desktop-1",
-			panelId,
-			permissionMode: "bypass_approvals",
-			terminalEnvironment: {},
-			plan: { allowed: true },
-		}),
-	);
+	mocks.worktree.mockResolvedValue("present");
+	mocks.inspectDisconnectedRecovery.mockImplementation(async () => ({
+		agentId: agent.id,
+		agentName: agent.name,
+		projectId: agent.projectId,
+		providerId: agent.provider,
+		sourceBinding: agent.runtimeBinding,
+		sourceConversationId: agent.conversationId,
+		sourceLifecycle: "unavailable",
+		sourcePaneState: "absent",
+		conversationId: agent.conversationId,
+		cwd: agent.worktreePath,
+		desktopId: "desktop-1",
+		panelId: "agent:agent-reboot",
+		permissionMode: "bypass_approvals",
+		terminalEnvironment: {},
+		plan: { allowed: true },
+	}));
 	mocks.executeUnavailableRecovery.mockResolvedValue({
 		recovery: { replacement },
 	});
@@ -239,6 +240,14 @@ afterEach(() => {
 	resetFrameBudgetSchedulerForTest();
 	vi.useRealTimers();
 });
+
+/** The reconciled restore as it is committed: it looks for no pane (#4090). */
+function withoutPane<T extends { payload: object }>(reconciliation: T) {
+	return {
+		...reconciliation,
+		payload: { ...reconciliation.payload, sourcePaneState: "absent" },
+	};
+}
 
 /** What the pane says while its replacement session is being made. */
 function observeHealthDuringRecovery(healthId: string) {
@@ -335,14 +344,11 @@ describe("automatic managed reboot recovery service", () => {
 			expect(mocks.inspectDisconnectedRecovery).toHaveBeenCalledWith(
 				"agent-reboot",
 				"conversation-exact",
-				panelId,
+				null,
 			);
 			expect(mocks.executeUnavailableRecovery).toHaveBeenCalledOnce();
 			expect(mocks.executeUnavailableRecovery).toHaveBeenCalledWith(
-				expect.objectContaining({
-					conversationId: "conversation-exact",
-					panelId,
-				}),
+				expect.objectContaining({ conversationId: "conversation-exact" }),
 				{ requireSocketOwnerAbsent: socketOwnerAbsent ? true : undefined },
 			);
 			expect(mocks.synchronizeRehost).toHaveBeenCalledOnce();
@@ -366,18 +372,12 @@ describe("automatic managed reboot recovery service", () => {
 		},
 	);
 
-	it("offers a pane in a background Space and restores it there only after Restore all", async () => {
-		const desktopId = "desktop-offscreen";
-		const panelId = "agent:agent-reboot";
-		const healthId = `${desktopId}:${panelId}`;
-		useStore.setState({
-			spaces: [
-				{ id: "desktop-1", name: "Desktop" },
-				{ id: desktopId, name: "Background" },
-			],
-			layouts: {
-				"desktop-1": { panels: {} },
-				[desktopId]: {
+	/** One Agent pane for `agentId` in each named Space. */
+	function agentPanes(...panes: [desktopId: string, panelId: string][]) {
+		return Object.fromEntries(
+			panes.map(([desktopId, panelId]) => [
+				desktopId,
+				{
 					panels: {
 						[panelId]: {
 							contentComponent: "agent",
@@ -385,51 +385,39 @@ describe("automatic managed reboot recovery service", () => {
 						},
 					},
 				},
-			},
-		});
-		mocks.inspectDisconnectedRecovery.mockImplementation(
-			async (agentId, conversationId, requestedPanelId) => ({
-				agentId,
-				conversationId,
-				desktopId,
-				panelId: requestedPanelId,
-				sourceBinding: sourceAgent().runtimeBinding,
-				sourceLifecycle: "unavailable",
-			}),
+			]),
 		);
-		clearHmuxPaneHealth(healthId);
-		const duringRecovery = observeHealthDuringRecovery(healthId);
-		const dispose = installAutomaticManagedRebootRecoveryService();
-		try {
-			await vi.advanceTimersByTimeAsync(2_300);
-			expect(mocks.executeUnavailableRecovery).not.toHaveBeenCalled();
-			expect(getRestoreAllState()).toEqual({
-				phase: "offer",
-				restorable: [
-					{
-						identity: JSON.stringify([
-							"workspace-1",
-							"session-before-reboot",
-							sourceFence.terminalEpoch,
-						]),
-						agentId: "agent-reboot",
-						name: "reboot-pane",
-					},
-				],
-				skipped: [],
+	}
+
+	it.each([
+		{ shown: "in no pane", panes: [] },
+		{
+			shown: "in a Space no window shows",
+			panes: [["desktop-offscreen", "agent:agent-reboot"]],
+		},
+		{
+			shown: "in two panes",
+			panes: [
+				["desktop-1", "agent:agent-reboot"],
+				["desktop-offscreen", "slot"],
+			],
+		},
+	] as { shown: string; panes: [string, string][] }[])(
+		"restores an Agent shown $shown once, without a click (#4090)",
+		async ({ panes }) => {
+			useStore.setState({ layouts: agentPanes(...panes) });
+			const healthIds = panes.map((pane) => pane.join(":"));
+			const during: unknown[] = [];
+			const inspect = mocks.inspectDisconnectedRecovery.getMockImplementation();
+			mocks.inspectDisconnectedRecovery.mockImplementation(async () => {
+				during.push(healthIds.map((id) => getHmuxPaneHealth(id)?.state));
+				return inspect?.();
 			});
+			const dispose = installAutomaticManagedRebootRecoveryService();
+			await vi.advanceTimersByTimeAsync(2_300);
+			dispose();
 
-			await restoreAllManagedAgents();
-
-			expect(mocks.inspectDisconnectedRecovery).toHaveBeenCalledExactlyOnceWith(
-				"agent-reboot",
-				"conversation-exact",
-				panelId,
-			);
-			expect(mocks.executeUnavailableRecovery).toHaveBeenCalledExactlyOnceWith(
-				expect.objectContaining({ desktopId, panelId }),
-				{ requireSocketOwnerAbsent: undefined },
-			);
+			expect(mocks.executeUnavailableRecovery).toHaveBeenCalledOnce();
 			expect(mocks.synchronizeRehost).toHaveBeenCalledExactlyOnceWith(
 				expect.anything(),
 				{ activate: false },
@@ -437,25 +425,223 @@ describe("automatic managed reboot recovery service", () => {
 			expect(useStore.getState().agents[0].sessionId).toBe(
 				"session-after-reboot",
 			);
-			expect(duringRecovery()).toMatchObject({
-				state: "recovering",
-				reason: "restore_all",
+			expect(during).toEqual([panes.map(() => "recovering")]);
+			for (const id of healthIds) expect(getHmuxPaneHealth(id)).toBeUndefined();
+			expect(useStore.getState().layouts).toEqual(agentPanes(...panes));
+		},
+	);
+
+	it("starts many Agents one at a time, those on screen first", async () => {
+		const ids = ["a", "b", "c", "d"];
+		useStore.setState({
+			agents: ids.map((id) => {
+				const agent = sourceAgent();
+				return {
+					...agent,
+					id,
+					sessionId: `session-${id}`,
+					runtimeBinding: {
+						...agent.runtimeBinding!,
+						sessionId: `session-${id}`,
+					},
+				};
+			}),
+			layouts: {
+				"desktop-1": {
+					panels: { "agent:c": { contentComponent: "agent", params: {} } },
+				},
+			},
+		});
+		mocks.inspectSessionsExact.mockResolvedValue(
+			ids.map((id) => ({
+				outcome: "found",
+				session: { ...staleSourceSession(), sessionId: `session-${id}` },
+			})),
+		);
+		mocks.inspectDisconnectedRecovery.mockImplementation(async (agentId) => ({
+			agentId,
+			sourceBinding: { sessionId: `session-${agentId}` },
+			sourceLifecycle: "unavailable",
+		}));
+		const started: string[] = [];
+		const finish: (() => void)[] = [];
+		mocks.executeUnavailableRecovery.mockImplementation(({ agentId }) => {
+			started.push(agentId);
+			return new Promise((resolve) =>
+				finish.push(() =>
+					resolve({ recovery: { replacement: replacementSession() } }),
+				),
+			);
+		});
+		const dispose = installAutomaticManagedRebootRecoveryService();
+		try {
+			await vi.advanceTimersByTimeAsync(2_300);
+			for (const expected of [
+				["c"],
+				["c", "a"],
+				["c", "a", "b"],
+				["c", "a", "b", "d"],
+			]) {
+				await vi.advanceTimersByTimeAsync(6_000);
+				expect(started).toEqual(expected);
+				finish[finish.length - 1]();
+			}
+		} finally {
+			await vi.advanceTimersByTimeAsync(0);
+			dispose();
+		}
+	});
+
+	it("leaves an Agent whose program had ended before the restart ended", async () => {
+		useStore.setState({ layouts: {} });
+		mocks.inspectSessionsExact.mockResolvedValue([
+			{
+				outcome: "found",
+				session: {
+					...staleSourceSession(),
+					lifecycle: "exited",
+					manifestLifecycle: "exited",
+					health: "exited",
+				},
+			},
+		]);
+		const dispose = installAutomaticManagedRebootRecoveryService();
+		await vi.advanceTimersByTimeAsync(20_000);
+		dispose();
+		expect(mocks.inspectDisconnectedRecovery).not.toHaveBeenCalled();
+		expect(mocks.executeUnavailableRecovery).not.toHaveBeenCalled();
+	});
+
+	it.each([
+		{ shown: "in no pane", panes: [] },
+		{ shown: "on screen", panes: [["desktop-1", "agent:agent-reboot"]] },
+	] as { shown: string; panes: [string, string][] }[])(
+		"leaves an Agent that rested before the restart resting, shown $shown (#3928)",
+		async ({ panes }) => {
+			useStore.setState({ layouts: agentPanes(...panes) });
+			// A rest stops the program, and its Host records that before it ends.
+			mocks.inspectSessionsExact.mockResolvedValue([
+				{
+					outcome: "found",
+					session: {
+						...staleSourceSession(),
+						lifecycle: "exited",
+						manifestLifecycle: "exited",
+						health: "exited",
+					},
+				},
+			]);
+			const dispose = installAutomaticManagedRebootRecoveryService();
+			await vi.advanceTimersByTimeAsync(20_000);
+			dispose();
+			expect(mocks.inspectSessionsExact).toHaveBeenCalled();
+			expect(mocks.reconcileRehost).not.toHaveBeenCalled();
+			expect(mocks.executeUnavailableRecovery).not.toHaveBeenCalled();
+			expect(useStore.getState().agents[0].sessionId).toBe(
+				"session-before-reboot",
+			);
+		},
+	);
+
+	it("does not start an Agent whose worktree is gone, and says so at its pane", async () => {
+		mocks.worktree.mockResolvedValue("missing");
+		const dispose = installAutomaticManagedRebootRecoveryService();
+		await vi.advanceTimersByTimeAsync(2_300);
+		dispose();
+		expect(mocks.executeUnavailableRecovery).not.toHaveBeenCalled();
+		expect(getHmuxPaneHealth("desktop-1:agent:agent-reboot")).toMatchObject({
+			state: "error",
+			reason: "worktree_missing",
+		});
+	});
+
+	it("leaves an off-screen Agent alone whose Host was gone before the app kept track, until it is on screen", async () => {
+		localStorage.removeItem(EARLIER_LOSSES_KEY);
+		useStore.setState({
+			layouts: agentPanes(["desktop-offscreen", "agent:agent-reboot"]),
+		});
+		const dispose = installAutomaticManagedRebootRecoveryService();
+		try {
+			await vi.advanceTimersByTimeAsync(20_000);
+			expect(mocks.executeUnavailableRecovery).not.toHaveBeenCalled();
+			useStore.setState({
+				layouts: agentPanes(["desktop-1", "agent:agent-reboot"]),
 			});
-			expect(getHmuxPaneHealth(healthId)).toBeUndefined();
-			expect(getRestoreAllState()).toMatchObject({
-				phase: "report",
-				restored: [{ agentId: "agent-reboot", name: "reboot-pane" }],
-				skipped: [],
-				failed: [],
-			});
+			await vi.advanceTimersByTimeAsync(6_000);
+			expect(mocks.executeUnavailableRecovery).toHaveBeenCalledOnce();
 		} finally {
 			dispose();
-			clearHmuxPaneHealth(healthId);
+		}
+	});
+
+	it("restores an Agent without a pane that was alive when the app began to keep track", async () => {
+		localStorage.removeItem(EARLIER_LOSSES_KEY);
+		useStore.setState({ layouts: {} });
+		mocks.inspectSessionsExact.mockResolvedValueOnce([
+			{
+				outcome: "found",
+				session: {
+					...staleSourceSession(),
+					lifecycle: "ready",
+					health: "current_healthy",
+				},
+			},
+		]);
+		const dispose = installAutomaticManagedRebootRecoveryService();
+		try {
+			await vi.advanceTimersByTimeAsync(2_300);
+			expect(mocks.executeUnavailableRecovery).not.toHaveBeenCalled();
+			await vi.advanceTimersByTimeAsync(6_000);
+			expect(mocks.executeUnavailableRecovery).toHaveBeenCalledOnce();
+		} finally {
+			dispose();
+		}
+	});
+
+	it("does not count a pass that Dure's hiding cut short as a failed try", async () => {
+		const visibility = (value: string) =>
+			Object.defineProperty(document, "visibilityState", {
+				configurable: true,
+				value,
+			});
+		mocks.worktree.mockImplementationOnce(async () => {
+			visibility("hidden");
+			return "present";
+		});
+		const dispose = installAutomaticManagedRebootRecoveryService();
+		try {
+			await vi.advanceTimersByTimeAsync(2_300);
+			expect(mocks.worktree).toHaveBeenCalledOnce();
+			expect(mocks.executeUnavailableRecovery).not.toHaveBeenCalled();
+			visibility("visible");
+			await vi.advanceTimersByTimeAsync(6_000);
+			expect(mocks.executeUnavailableRecovery).toHaveBeenCalledOnce();
+		} finally {
+			dispose();
+		}
+	});
+
+	it("waits longer after each failed try", async () => {
+		const warning = vi.spyOn(console, "warn").mockImplementation(() => {});
+		mocks.executeUnavailableRecovery.mockRejectedValue(new Error("refused"));
+		const dispose = installAutomaticManagedRebootRecoveryService();
+		try {
+			await vi.advanceTimersByTimeAsync(2_300);
+			expect(mocks.executeUnavailableRecovery).toHaveBeenCalledTimes(1);
+			await vi.advanceTimersByTimeAsync(22_000);
+			expect(mocks.executeUnavailableRecovery).toHaveBeenCalledTimes(2);
+			await vi.advanceTimersByTimeAsync(22_000);
+			expect(mocks.executeUnavailableRecovery).toHaveBeenCalledTimes(2);
+			await vi.advanceTimersByTimeAsync(15_000);
+			expect(mocks.executeUnavailableRecovery).toHaveBeenCalledTimes(3);
+		} finally {
+			dispose();
+			warning.mockRestore();
 		}
 	});
 
 	it.each(["closed", "retargeted", "invalid-ref"])(
-		"does not recover a saved Agent pane that is currently %s",
+		"restores an Agent whose saved pane is currently %s without marking that pane",
 		async (change) => {
 			const params = {
 				agentRef:
@@ -478,11 +664,14 @@ describe("automatic managed reboot recovery service", () => {
 					},
 				],
 			]);
+			const duringRecovery = observeHealthDuringRecovery(
+				"desktop-1:agent:agent-reboot",
+			);
 			const dispose = installAutomaticManagedRebootRecoveryService();
 			try {
 				await vi.advanceTimersByTimeAsync(2_300);
-				expect(mocks.inspectDisconnectedRecovery).not.toHaveBeenCalled();
-				expect(mocks.executeUnavailableRecovery).not.toHaveBeenCalled();
+				expect(mocks.executeUnavailableRecovery).toHaveBeenCalledOnce();
+				expect(duringRecovery()).toBeUndefined();
 			} finally {
 				dispose();
 			}
@@ -567,8 +756,7 @@ describe("automatic managed reboot recovery service", () => {
 
 	it("tells no window to wait for a session when the Agent's program had exited", async () => {
 		const healthId = "desktop-1:agent:agent-reboot";
-		const inspect =
-			mocks.inspectDisconnectedRecovery.getMockImplementation();
+		const inspect = mocks.inspectDisconnectedRecovery.getMockImplementation();
 		let duringTurn: string | undefined;
 		mocks.inspectDisconnectedRecovery.mockImplementation(
 			async (...args: unknown[]) => {
@@ -578,6 +766,9 @@ describe("automatic managed reboot recovery service", () => {
 		);
 		const dispose = installAutomaticManagedRebootRecoveryService();
 		await vi.advanceTimersByTimeAsync(2_300);
+		// Turned down, so the next try waits as after a failed one.
+		await vi.advanceTimersByTimeAsync(10_000);
+		expect(mocks.inspectDisconnectedRecovery).toHaveBeenCalledOnce();
 		dispose();
 
 		expect(duringTurn).toBe("recovering");
@@ -622,7 +813,7 @@ describe("automatic managed reboot recovery service", () => {
 				});
 				await vi.advanceTimersByTimeAsync(20_000);
 				expect(mocks.synchronizeReconciledRehost).toHaveBeenCalledWith(
-					reconciliation,
+					withoutPane(reconciliation),
 					{ activate: false },
 				);
 				expect(mocks.executeUnavailableRecovery).toHaveBeenCalledOnce();
@@ -707,12 +898,9 @@ describe("automatic managed reboot recovery service", () => {
 		await vi.advanceTimersByTimeAsync(2_300);
 		dispose();
 
-		expect(mocks.reconcileRehost).toHaveBeenCalledWith(
-			"agent-reboot",
-			"agent:agent-reboot",
-		);
+		expect(mocks.reconcileRehost).toHaveBeenCalledWith("agent-reboot");
 		expect(mocks.synchronizeReconciledRehost).toHaveBeenCalledWith(
-			reconciliation,
+			withoutPane(reconciliation),
 			{ activate: false },
 		);
 		expect(mocks.executeUnavailableRecovery).not.toHaveBeenCalled();

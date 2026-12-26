@@ -135,11 +135,6 @@ export function createAgentSessionPaneChannel<
 	const publications = new Map<string, { surface: Surface }[]>();
 	/** The windows watching a pane: its large window, while it shows it. */
 	const watchers = new Map<string, Set<string>>();
-	/** Views of a pane elsewhere in its own window, such as the Work view. */
-	const followers = new Map<
-		string,
-		Set<(presentation: Presentation | null) => void>
-	>();
 	const announced = new Map<string, Snapshot & { serialized: string }>();
 	let lastSequence = 0;
 
@@ -165,8 +160,6 @@ export function createAgentSessionPaneChannel<
 		const presentation = publications.get(paneId)?.[0]?.surface.presentation;
 		const serialized = JSON.stringify(presentation ?? null);
 		if (announced.get(paneId)?.serialized === serialized) return;
-		for (const follower of followers.get(paneId) ?? [])
-			follower(presentation ?? null);
 		const snapshot = {
 			sequence: nextSequence(),
 			presentation: presentation ?? null,
@@ -286,36 +279,6 @@ export function createAgentSessionPaneChannel<
 					} as ChannelResult;
 				}
 			}
-		},
-
-		/** A view of one of this window's panes from elsewhere in the same
-		 * window, such as the Work view: the pane's newest presentation as it
-		 * changes, and commands run on the pane's own handlers. */
-		follow(
-			paneId: string,
-		): AgentSessionPaneChannelMirror<Presentation, Command, Outcome> {
-			return {
-				watch: (onPresentation) => {
-					const paneFollowers = followers.get(paneId) ?? new Set();
-					paneFollowers.add(onPresentation);
-					followers.set(paneId, paneFollowers);
-					onPresentation(
-						publications.get(paneId)?.[0]?.surface.presentation ?? null,
-					);
-					return () => {
-						paneFollowers.delete(onPresentation);
-						if (paneFollowers.size === 0) followers.delete(paneId);
-					};
-				},
-				run: async (command) => {
-					const publication = publications.get(paneId)?.[0];
-					if (!publication)
-						throw new AgentSessionPaneChannelRefusal(spec.unavailableCode);
-					return (await publication.surface.run(command)) as
-						| Outcome
-						| undefined;
-				},
-			};
 		},
 
 		/** A large window's view of its source pane's surface. `send` delivers

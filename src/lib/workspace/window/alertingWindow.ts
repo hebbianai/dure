@@ -6,10 +6,9 @@
 // one notification still, since the adapter shows each event id once. What
 // that window keeps running while it alerts starts and stops with it.
 import {
-	getAllWebviewWindows,
-	getCurrentWebviewWindow,
-} from "@tauri-apps/api/webviewWindow";
-import { listenWhenReady } from "@/lib/platform/tauriBridge";
+	type OpenWindows,
+	tauriOpenWindows,
+} from "@/lib/workspace/window/openWindows";
 import {
 	MAIN_WINDOW_LABEL,
 	tornOutWindowOpened,
@@ -28,50 +27,6 @@ export function alertingWindowLabel(
 		})
 		.sort((a, b) => a.opened[0] - b.opened[0] || a.opened[1] - b.opened[1])[0]
 		?.label;
-}
-
-/** The app's windows as this window sees them. */
-export interface OpenWindows {
-	/** This window's label. */
-	readonly own: string;
-	/** The labels of every window open now. */
-	labels(): Promise<readonly string[]>;
-	/** Calls back each time a window opens or closes. */
-	listenChanged(onChange: () => void): Promise<() => void>;
-}
-
-/** Tauri's own events: a window and its webview were created, and a window
- * was destroyed. The last is sent to that window only, so it is heard here
- * with no target; by then the window is no longer listed. */
-const WINDOW_CHANGED_EVENTS = [
-	"tauri://window-created",
-	"tauri://webview-created",
-	"tauri://destroyed",
-] as const;
-
-function tauriOpenWindows(): OpenWindows {
-	return {
-		own: getCurrentWebviewWindow().label,
-		labels: async () =>
-			(await getAllWebviewWindows()).map((window) => window.label),
-		listenChanged: async (onChange) => {
-			const listening = await Promise.allSettled(
-				WINDOW_CHANGED_EVENTS.map((event) => listenWhenReady(event, onChange)),
-			);
-			const stops = listening.flatMap((result) =>
-				result.status === "fulfilled" ? [result.value] : [],
-			);
-			const stopAll = () => {
-				for (const stop of stops) stop();
-			};
-			const failed = listening.find((result) => result.status === "rejected");
-			if (failed) {
-				stopAll();
-				throw failed.reason;
-			}
-			return stopAll;
-		},
-	};
 }
 
 /** Whether this window shows app-wide alerts now. */

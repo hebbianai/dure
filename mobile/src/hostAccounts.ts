@@ -161,6 +161,12 @@ export function heldAccounts<H extends Hub>(
   };
 }
 
+/** Equal for every pairing of a full Host's account. Keep the actual
+ *  pairing ID for commands, even when another ID stands for the account. */
+export function accountId(id: string, held?: HeldAccounts["hubs"]): string {
+  return held?.get(id)?.hubId ?? id;
+}
+
 /** What each account said, once. A Host set up again has two pairings
  *  (above): the one that can be reached speaks for both, or the one read last. */
 export function oneOfEachAccount<
@@ -168,7 +174,7 @@ export function oneOfEachAccount<
 >(sources: readonly S[], held: HeldAccounts["hubs"]): readonly S[] {
   const spoken = new Map<string, S>();
   for (const source of sources) {
-    const account = held.get(source.id)?.hubId ?? source.id;
+    const account = accountId(source.id, held);
     const other = spoken.get(account);
     const better =
       !other ||

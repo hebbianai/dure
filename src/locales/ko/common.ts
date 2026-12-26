@@ -101,7 +101,7 @@ export const common: Record<string, string> = {
 	"common.remoteImage": "원격 이미지",
 	"common.remove": "제거",
 	"common.removing": "제거 중…",
-	"common.resumeContinue": "이어서 재개",
+	"common.resumeContinue": "재개",
 	"common.retry": "다시 시도",
 	"common.save": "저장",
 	"common.saveFailed": "저장 실패: {error}",

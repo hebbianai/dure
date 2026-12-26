@@ -20,18 +20,12 @@
 //! to be missing lets a start decline the question for them
 //! ([`first_run_prompts_off`]).
 
-use std::ffi::OsString;
-use std::fs;
-use std::io::{ErrorKind, Read};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use serde_json::Value;
 
-/// The environment a provider starts with, by variable name.
-pub type Environment<'a> = &'a dyn Fn(&str) -> Option<OsString>;
-
-/// The largest global config read; Claude Code's own stays far below it.
-const MAX_CONFIG_BYTES: u64 = 16 * 1024 * 1024;
+pub use crate::claude_config::Environment;
+use crate::claude_config::{self, Document};
 
 /// One provider's one-time question for one launch feature.
 struct FirstRunPrompt {
@@ -62,7 +56,7 @@ enum RecordedAnswer {
 const FIRST_RUN_PROMPTS: &[FirstRunPrompt] = &[FirstRunPrompt {
     provider: "claude",
     feature: "experimental_code_mode",
-    record: claude_global_config,
+    record: claude_config::global_config,
     answered: |document| {
         [
             "codeModeCaveatsAcceptedV1",
@@ -73,19 +67,6 @@ const FIRST_RUN_PROMPTS: &[FirstRunPrompt] = &[FirstRunPrompt {
     },
     off: ("CLAUDE_CODE_EXPERIMENTAL_CODE_MODE", "0"),
 }];
-
-/// Claude Code's global config for the account its environment selects: in
-/// its config folder, or else in the home folder it resolves.
-fn claude_global_config(environment: Environment<'_>) -> Option<PathBuf> {
-    #[cfg(windows)]
-    const HOME_VARIABLES: [&str; 2] = ["USERPROFILE", "HOME"];
-    #[cfg(not(windows))]
-    const HOME_VARIABLES: [&str; 1] = ["HOME"];
-    let directory = |name: &str| environment(name).filter(|value| !value.is_empty());
-    directory("CLAUDE_CONFIG_DIR")
-        .or_else(|| HOME_VARIABLES.iter().find_map(|name| directory(name)))
-        .map(|root| PathBuf::from(root).join(".claude.json"))
-}
 
 fn prompt(provider: &str, feature: &str) -> Option<&'static FirstRunPrompt> {
     FIRST_RUN_PROMPTS
@@ -150,66 +131,22 @@ impl FirstRunPrompt {
         let Some(path) = (self.record)(environment) else {
             return RecordedAnswer::Unreadable;
         };
-        match read_owned_document(&path, owner) {
-            Some(document) if (self.answered)(&document) => RecordedAnswer::Yes,
-            Some(_) => RecordedAnswer::Missing,
-            None if is_absent(&path) => RecordedAnswer::Missing,
-            None => RecordedAnswer::Unreadable,
+        match claude_config::read(&path, owner) {
+            Document::Read(document) if (self.answered)(&document) => RecordedAnswer::Yes,
+            Document::Read(_) | Document::Absent => RecordedAnswer::Missing,
+            Document::Unreadable => RecordedAnswer::Unreadable,
         }
     }
-}
-
-fn is_absent(path: &Path) -> bool {
-    fs::symlink_metadata(path).is_err_and(|error| error.kind() == ErrorKind::NotFound)
-}
-
-/// The JSON document at `path`, when it is a regular file of at most
-/// `MAX_CONFIG_BYTES` owned by `owner`. A link, another user's file, an
-/// oversized or unparsable one reads as nothing.
-fn read_owned_document(path: &Path, owner: Option<u32>) -> Option<Value> {
-    let metadata = fs::symlink_metadata(path).ok()?;
-    if !metadata.file_type().is_file() || metadata.len() > MAX_CONFIG_BYTES {
-        return None;
-    }
-    #[cfg(unix)]
-    if let Some(owner) = owner {
-        use std::os::unix::fs::MetadataExt;
-        if metadata.uid() != owner {
-            return None;
-        }
-    }
-    #[cfg(not(unix))]
-    let _ = owner;
-    let file = fs::File::open(path).ok()?;
-    // What was opened is the file checked above, not a link put in its place
-    // since.
-    let opened = file.metadata().ok()?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        if (opened.dev(), opened.ino()) != (metadata.dev(), metadata.ino()) {
-            return None;
-        }
-    }
-    if !opened.is_file() {
-        return None;
-    }
-    let mut bytes = Vec::new();
-    file.take(MAX_CONFIG_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .ok()?;
-    if u64::try_from(bytes.len()).ok()? > MAX_CONFIG_BYTES {
-        return None;
-    }
-    serde_json::from_slice::<Value>(&bytes)
-        .ok()
-        .filter(Value::is_object)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::claude_config::MAX_CONFIG_BYTES;
     use std::collections::BTreeMap;
+    use std::ffi::OsString;
+    use std::fs;
+    use std::path::Path;
 
     fn environment(values: &[(&str, &Path)]) -> impl Fn(&str) -> Option<OsString> + use<> {
         let values: BTreeMap<String, OsString> = values

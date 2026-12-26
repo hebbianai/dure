@@ -53,7 +53,7 @@ function MainWindowNextUp() {
 	useNextUpShortcut();
 	const keys = useShortcutKeys("go-to-next-up");
 	const [open, setOpen] = useState(false);
-	// A row hands focus to its pane; returning it to the chip would undo that.
+	// A row hands focus to its agent; returning it to the chip would undo that.
 	const selected = useRef(false);
 	const needsYou = nextUp.needsYou.length;
 	const results = nextUp.results.length;

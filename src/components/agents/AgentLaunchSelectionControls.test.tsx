@@ -684,8 +684,10 @@ describe("AgentLaunchSelectionControls", () => {
 
 		expect(screen.queryByText(rawCode)).toBeNull();
 		expect(screen.getByTitle(rawCode).textContent).toBe(
-			t("agents.runtime.switchFailed"),
+			t("agents.runtime.pickFailed"),
 		);
+		// It is read whole: on its own line, not cut off beside the pills.
+		expect(screen.getByTitle(rawCode).className).not.toContain("truncate");
 		fireEvent.click(screen.getByRole("button", { name: t("common.close") }));
 		expect(dismissError).toHaveBeenCalledOnce();
 	});

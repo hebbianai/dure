@@ -1,9 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useAgentChatSession } from "@/components/agents/chat/useAgentChatSession";
 import { useChatComposerSend } from "@/components/agents/chat/useChatComposerSend";
-import { useAgentRevealTargets } from "@/components/agents/useNextUp";
 import { useQuickPromptPortReturned, useQuickPromptSubmit } from "@/components/quickMessage/useQuickPromptPort";
-import { useAgentLaunchPaneId } from "@/components/work/useAgentLaunchPaneId";
 import { useWorkChatComposerInputs } from "@/components/work/useWorkChatComposerInputs";
 import type { AgentStructuredInteractionProfileV1 } from "@/lib/agents/chat/agentInteractionProfile";
 import { pendingRequestLine } from "@/lib/agents/chat/agentPendingPresentation";
@@ -22,7 +20,7 @@ import type { Agent } from "@/types";
  *
  * It runs what Work's column for the agent runs (WorkChatConversation): the
  * window's shared lease on the agent's session, what Work gives the
- * composer (its cloud, where its files go, the pills of its pane), and the
+ * composer (its cloud, where its files go, its launch pills), and the
  * composer's one send (`useChatComposerSend`) over the one draft. So a
  * message sent from the pane, from Work or from the box is sent by the same
  * function, under the same rules, once.
@@ -44,15 +42,12 @@ export function QuickMessageChatSender({
 	profile: AgentStructuredInteractionProfileV1;
 }) {
 	const session = useAgentChatSession(agent.id, profile);
-	// The agent's pane whose launch pills the composer follows, as Work's
-	// column finds it: a pick there that waits for the backend holds Send.
-	const agentIds = useMemo(() => [agent.id], [agent.id]);
-	const target = useAgentRevealTargets(agentIds).get(agent.id);
-	const launchPaneId = useAgentLaunchPaneId(agent.id, target?.kind === "pane" ? target.panelId : undefined);
-	const { cloud, disabled, attachmentTarget, launchSelection } = useWorkChatComposerInputs(agent, session, launchPaneId);
+	// A change of the agent's launch settings that waits for the backend holds
+	// Send, whichever surface asked for it.
+	const { cloud, disabled, attachmentTarget, launchSelection, composer } = useWorkChatComposerInputs(agent, session);
 	// No `/clear` and no `/model` here: the box has neither a new conversation
 	// nor a model pill. The draft that names one is not sent (below).
-	const send = useChatComposerSend({ session, disabled, attachmentTarget, launchSelection });
+	const send = useChatComposerSend({ session, disabled, attachmentTarget, launchSelection, ...composer });
 
 	const updatingData = usePreviousBackendStore(
 		({ shown }) => session.draftIdentity.backendProfileId === "local" && shown.updatingData,

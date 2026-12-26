@@ -355,8 +355,8 @@ export default function App() {
     if (!isMainWindow()) return;
     return installChatHandoverWatch();
   }, []);
-  // Local Agents whose Host is gone (after a reboot) are restored in the
-  // visible Spaces from the one main window; the rest wait for Restore all.
+  // Local Agents whose Host is gone (after a reboot) are restored from the one
+  // main window, with or without a pane.
   useEffect(() => {
     if (!isMainWindow()) return;
     return installAutomaticManagedRebootRecoveryService();

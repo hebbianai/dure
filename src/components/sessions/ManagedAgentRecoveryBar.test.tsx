@@ -288,7 +288,7 @@ describe("ManagedAgentRecoveryBar", () => {
 			rendered.container.querySelector("[data-agent-exited-session-bar]"),
 		).toBeNull();
 		expect(
-			rendered.getByRole("button", { name: "세션 이어서 재개" }),
+			rendered.getByRole("button", { name: "세션 재개" }),
 		).toBeTruthy();
 	});
 

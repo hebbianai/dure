@@ -37,6 +37,7 @@ pub(crate) async fn retry_parked_chat(
     }
     // This is the same admitted target. Keep its bound login as a wake
     // does, including a forgotten account with its original generation.
+    admission::require_local(state, &current.intent.source.agent_id).await?;
     let mut intent = current.intent.clone();
     preflight_transition_target(
         state,
@@ -89,6 +90,7 @@ pub(super) async fn admit_replacement(
     {
         return Err("agent_runtime_transition_conflict".into());
     }
+    admission::require_local(state, &current.intent.source.agent_id).await?;
     project_move::cleanup_rejected_target(state, current).await?;
     // A successor that moves to another provider is asked as any move is.
     let target_provider = body

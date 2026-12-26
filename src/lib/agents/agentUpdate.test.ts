@@ -1,3 +1,5 @@
+import { publishConversationPlace } from "@/lib/agents/chat/conversationPresentationState";
+import { canResumeEndedAgent } from "@/lib/sessions/managed/endedAgentResumability";
 import { describe, expect, it } from "vitest";
 import {
 	type AgentHostBuild,
@@ -668,6 +670,22 @@ describe("agentRestart", () => {
 			backendProfileId: "local",
 			interactionSessionId: "interaction-c",
 		},
+	});
+
+	it("offers Resume and Restart only for cloud Chats that can reattach", () => {
+		publishConversationPlace(chat.id, "cloud");
+		try {
+			for (const provider of ["codex", "claude", "antigravity"] as const) {
+				const one = { ...chat, provider };
+				const supported = provider !== "antigravity";
+				expect(!!agentRestart(one, project, releases)).toBe(supported);
+				expect(canResumeEndedAgent(one, [project])).toBe(supported);
+			}
+			publishConversationPlace(chat.id, "cloud", true);
+			expect(canResumeEndedAgent({ ...chat, provider: "codex" }, [project])).toBe(false);
+		} finally {
+			publishConversationPlace(chat.id, undefined);
+		}
 	});
 
 	it("restarts a terminal agent and a Chat on their backend's release, however new they are", () => {
