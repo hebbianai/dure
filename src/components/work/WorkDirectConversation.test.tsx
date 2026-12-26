@@ -64,6 +64,7 @@ vi.mock("@/lib/workspace/window/windows", async (importOriginal) => ({
 	...(await importOriginal<typeof import("@/lib/workspace/window/windows")>()),
 	openAgentSessionWindow: (...args: unknown[]) => mocks.open(...args),
 }));
+vi.mock("@/lib/workspace/window/bringWindowForward", () => ({ bringWindowForward: async () => {} }));
 vi.mock("@/lib/agents/nextUpNavigation", async (importOriginal) => ({
 	...(await importOriginal<typeof import("@/lib/agents/nextUpNavigation")>()),
 	revealAgent: mocks.revealAgent,
@@ -166,7 +167,7 @@ beforeEach(() => {
 		displayStates: { d: "waiting", solo: "waiting" },
 	});
 	useWindowSidebarStore.getState().setTab("work");
-	useWorkConversationStore.setState({ selected: null, opening: null, all: false });
+	useWorkConversationStore.setState({ columns: [], selected: null, opening: null, terminalAsked: null, all: false });
 	useWorkSideStore.setState({ byRow: new Map(), columnTerminals: new Map() });
 	mocks.read.mockReset().mockResolvedValue(transcript);
 	mocks.follow.mockReset().mockResolvedValue(() => {});
@@ -178,7 +179,7 @@ beforeEach(() => {
 afterEach(() => {
 	cleanup();
 	vi.restoreAllMocks();
-	useWorkConversationStore.setState({ selected: null, opening: null, all: false });
+	useWorkConversationStore.setState({ columns: [], selected: null, opening: null, terminalAsked: null, all: false });
 	useWorkSideStore.setState({ byRow: new Map() });
 });
 

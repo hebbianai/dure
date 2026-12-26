@@ -12,7 +12,6 @@ const mocks = vi.hoisted(() => ({
   notifyPrefs: vi.fn(),
   pushAgentNotification: vi.fn(),
   systemNotify: vi.fn(),
-  direct: { rows: [] as unknown[], organization: "org-personal" as string | undefined },
   storeState: {
     activeSpaceId: "desktop-a",
     agents: [{ id: "agent-a", name: "Codex", projectId: "project-a" }] as Array<
@@ -67,9 +66,8 @@ vi.mock("@/lib/workspace/dock/dockRegistry", async (importOriginal) => ({
 }));
 vi.mock("@/lib/team/direct/appDirectConversations", () => ({
   directConversations: () => ({
-    getState: () => ({ rows: mocks.direct.rows }),
-    workspaceOf: (profile: string) =>
-      profile === "local" && mocks.direct.organization ? { organization: mocks.direct.organization } : undefined,
+    getState: () => ({ rows: [] }),
+    workspaceOf: () => undefined,
   }),
 }));
 vi.mock("@/lib/workspace/window/alertingWindow", () => ({
@@ -118,8 +116,6 @@ beforeEach(() => {
   });
   mocks.systemNotify.mockResolvedValue({ accepted: true });
   mocks.pushAgentNotification.mockResolvedValue(undefined);
-  mocks.direct.rows = [];
-  mocks.direct.organization = "org-personal";
 });
 
 describe("phone push delivery", () => {
@@ -371,7 +367,7 @@ describe("desktop notification policy", () => {
     notifyAgentEvent("agent-a", "approval", "Approval needed", { eventId: "moved-notification" });
     expect(mocks.systemNotify).toHaveBeenCalledWith("Codex · Workspace", "Approval needed", {
       eventId: "moved-notification",
-      target: { kind: "pane", desktopId: "desktop-b", panelId: "moved-slot", windowLabel: "main" },
+      target: { kind: "pane", desktopId: "desktop-b", panelId: "moved-slot", windowLabel: "main", agent: "agent-a" },
     });
   });
 
@@ -381,7 +377,7 @@ describe("desktop notification policy", () => {
     notifyAgentEvent("agent-a", "approval", "Approval needed", { eventId: `attention-${panelId}` });
     expect(mocks.systemNotify).toHaveBeenCalledWith("Codex · Workspace", "Approval needed", {
       eventId: `attention-${panelId}`,
-      target: { kind: "pane", desktopId: "desktop-b", panelId, windowLabel: "main" },
+      target: { kind: "pane", desktopId: "desktop-b", panelId, windowLabel: "main", agent: "agent-a" },
     });
   });
 
@@ -401,7 +397,10 @@ describe("desktop notification policy", () => {
     mocks.storeState.layouts = { "desktop-a": { panels: { "agent:agent-a": { contentComponent: "agent", params: {} } } } };
     mocks.notifyPrefs.mockReturnValue({ enabled: true, approvalRequired: true, suppressWhenVisible: true });
     notifyAgentEvent("agent-a", "approval", "Approval needed", { eventId: `changed-${component}` });
-    expect(mocks.systemNotify).toHaveBeenCalledWith("Codex · Workspace", "Approval needed", { eventId: `changed-${component}`, target: undefined });
+    expect(mocks.systemNotify).toHaveBeenCalledWith("Codex · Workspace", "Approval needed", {
+      eventId: `changed-${component}`,
+      target: { kind: "work", agent: "agent-a", windowLabel: "main" },
+    });
   });
 
   type EpisodeState = Pick<
@@ -501,6 +500,7 @@ describe("desktop notification policy", () => {
           desktopId: "desktop-a",
           panelId: "agent:agent-a",
           windowLabel: "main",
+          agent: "agent-a",
         },
       },
     );
