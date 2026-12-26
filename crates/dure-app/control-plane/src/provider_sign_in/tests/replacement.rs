@@ -177,7 +177,8 @@ async fn sign_in_tightens_an_existing_account_before_use() {
     kept(&account);
 }
 
-async fn check_store(store: Option<&str>, existing: bool, direct: bool, force_file: bool) {
+async fn check_store(store: Option<&str>, existing: bool) {
+    let direct = !matches!(store, None | Some("file"));
     let root = tempfile::tempdir().unwrap();
     let home = root.path().canonicalize().unwrap();
     let profiles = registry(&home).await;
@@ -249,35 +250,32 @@ fi
         assert_eq!(actual.parent(), Some(account.as_path()));
         assert!(fs::read(account.join("auth.json")).unwrap() == b"replacement");
     }
-    let prefix = if force_file {
-        "-c\ncli_auth_credentials_store=\"file\"\n"
-    } else {
-        ""
-    };
-    assert_eq!(
-        recorded(&home, "args"),
-        format!("{prefix}login\n--device-auth")
-    );
+    assert_eq!(recorded(&home, "args"), "login\n--device-auth");
     no_stage(&account);
 }
 
+/// Only a login kept in the account's file is replaced from a private home.
+/// auto reads the keyring first, and Codex may add stores Dure doesn't know.
+const STORES: [Option<&str>; 6] = [
+    None,
+    Some("file"),
+    Some("auto"),
+    Some("keyring"),
+    Some("ephemeral"),
+    Some("a-later-store"),
+];
+
 #[tokio::test]
 async fn new_accounts_use_the_store_inherited_from_home() {
-    for store in [None, Some("file"), Some("keyring"), Some("auto")] {
-        check_store(
-            store,
-            false,
-            matches!(store, Some("keyring" | "auto")),
-            false,
-        )
-        .await;
+    for store in STORES {
+        check_store(store, false).await;
     }
 }
 
 #[tokio::test]
-async fn existing_accounts_use_their_store_and_pin_auto_to_the_existing_file() {
-    for store in [None, Some("file"), Some("auto"), Some("keyring")] {
-        check_store(store, true, store == Some("keyring"), store == Some("auto")).await;
+async fn existing_accounts_use_their_store() {
+    for store in STORES {
+        check_store(store, true).await;
     }
 }
 

@@ -1,9 +1,8 @@
 //! Codex removes a login before asking the person to sign in. Use a private
-//! home inside the prepared account for file storage, including auto with an
-//! existing file. Keyring entries depend on the home path, so keyring and
-//! auto without a file run directly in the account: there, canceling still
-//! loses the login, because Codex signs out first. An account set to auto that
-//! has both a file and a keyring entry gets the new login in its file only.
+//! home inside the prepared account if it keeps its login in a file. Keyring
+//! entries depend on the home path, and auto reads the keyring before the
+//! file, so every other store runs directly in the account: there, canceling
+//! still loses the login, because Codex signs out first.
 
 use std::fs::{self, File, OpenOptions, Permissions};
 use std::io::{self, Write};
@@ -43,6 +42,9 @@ impl Stage {
                 .get("CODEX_HOME")
                 .ok_or_else(unavailable)?,
         );
+        let Some(settings) = codex_file_settings(&account).map_err(|_| unavailable())? else {
+            return Ok(None);
+        };
         let lock = lock_account(&account).map_err(|error| {
             let running = error.kind() == io::ErrorKind::WouldBlock;
             SignInFailureV1::new(
@@ -50,16 +52,12 @@ impl Stage {
                 running.then(|| "A sign-in for this account is already running.".into()),
             )
         })?;
-        let has_login = check_destination(&account).map_err(|_| {
+        check_destination(&account).map_err(|_| {
             SignInFailureV1::new(
                 "provider_sign_in_unavailable",
                 Some("The Codex login must be a regular file you own, with no links.".into()),
             )
         })?;
-        let Some(settings) = codex_file_settings(&account, has_login).map_err(|_| unavailable())?
-        else {
-            return Ok(None);
-        };
         let path = account.join(format!("{PREFIX}{id}"));
         create_private_directory(&path).map_err(|_| unavailable())?;
         let folder = open_owned_directory(&path).map_err(|_| {
@@ -82,9 +80,6 @@ impl Stage {
             // Two names can be one file on a Mac. Codex itself says so if a
             // file it needs is missing.
             let _ = stage.link_input(&input);
-        }
-        if settings.force_file {
-            command.args(["-c", r#"cli_auth_credentials_store="file""#]);
         }
         command
             .env("CODEX_HOME", &stage.path)
@@ -151,8 +146,8 @@ impl Stage {
         }
         file.set_permissions(Permissions::from_mode(0o600))?;
         file.sync_all()?;
-        let has_login = check_destination(&self.account)?;
-        if codex_file_settings(&self.account, has_login)?.is_none() {
+        check_destination(&self.account)?;
+        if codex_file_settings(&self.account)?.is_none() {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
         fs::rename(source, self.account.join(CODEX_CREDENTIAL_FILE))
@@ -179,12 +174,12 @@ fn owned_file(metadata: &fs::Metadata) -> bool {
     metadata.is_file() && metadata.nlink() == 1 && metadata.uid() == unsafe { libc::geteuid() }
 }
 
-fn check_destination(account: &Path) -> io::Result<bool> {
+fn check_destination(account: &Path) -> io::Result<()> {
     match fs::symlink_metadata(account.join(CODEX_CREDENTIAL_FILE)) {
-        Ok(metadata) if owned_file(&metadata) => Ok(true),
+        Ok(metadata) if owned_file(&metadata) => Ok(()),
         // A directory holds no file login and rename cannot replace it.
-        Ok(metadata) if metadata.is_dir() => Ok(false),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Ok(metadata) if metadata.is_dir() => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
         _ => Err(io::ErrorKind::PermissionDenied.into()),
     }
 }

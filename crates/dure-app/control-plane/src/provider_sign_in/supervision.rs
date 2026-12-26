@@ -183,7 +183,10 @@ impl Supervision {
                         SignInStageV1::Failed,
                         Some(SignInFailureV1::new(
                             "provider_sign_in_refused",
-                            Some("Dure could not safely install the new login.".into()),
+                            Some(
+                                "Dure couldn't put the new login in place. An earlier login, if there was one, is unchanged. Sign in again."
+                                    .into(),
+                            ),
                         )),
                     ),
                     Ok(()) => (SignInStageV1::SignedIn, None),
