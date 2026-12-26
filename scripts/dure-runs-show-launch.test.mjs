@@ -61,7 +61,7 @@ describe("dure runs show says how far a launch got", () => {
     expect(report).toMatchObject({ ok: true, runtime: { state: "unmanaged" } });
     // Schedules and workflows start Runs too, so dure run's own advice stays out.
     expect(report.launch).toEqual({ state: "retry_required", stage: "structured_launch",
-      error: { code: "codex_app_server_credential_unavailable", detail: null } });
+      error: { code: "codex_app_server_credential_unavailable", detail: null, message: null } });
     const text = formatRunsCommand(report);
     expect(text.split("\n")).toEqual([
       NO_RUNTIME,
@@ -74,6 +74,29 @@ describe("dure runs show says how far a launch got", () => {
     expect(f.entry).toMatchObject({ operationId: "spawn-0123456789abcdef0123456789abcdef",
       agentId: "agent-0123456789abcdef0123456789abcdef" });
     expect(commands(text)).toEqual([]);
+  });
+
+  it("says that a launch waiting for the person's answer about its folder goes on by itself (#3896)", async () => {
+    const detail = "waiting for the person to answer in Dure whether to trust /work/cedar";
+    const waiting = stoppedAtLaunch(succeededNativeReceipt(),
+      { error_code: "agent_spawn_waiting_for_folder_trust", error_detail: detail });
+    const report = await shown(waiting).collect();
+    const { message } = report.launch.error;
+    expect(message).toMatch(/^The agent has not started: Dure is asking the person, in its window or on their paired phone, /u);
+    expect(message).toMatch(/only they can answer\. Once they trust it, the agent starts by itself\./u);
+    // Its account may have gone by the time someone looks: the app then offers only to end it.
+    expect(message).toMatch(/they can only end this start there\.$/u);
+    // A schedule or a workflow may have started it, and this is runs show already.
+    expect(message).not.toMatch(/command|runs show/u);
+    expect(formatRunsCommand(report)).toContain("Launch: retry_required at runtime_launch\n" +
+      `Error: agent_spawn_waiting_for_folder_trust\nDetail: ${detail}\n${message}\n`);
+  });
+
+  it("says that the person chose not to trust the folder of a launch that ended", async () => {
+    const declined = stoppedAtLaunch(succeededNativeReceipt(), {});
+    Object.assign(declined, { state: "failed", recovery: { kind: "none" }, terminalCode: "agent_spawn_folder_not_trusted" });
+    expect(formatRunsCommand(await shown(declined).collect())).toContain(
+      "Error: agent_spawn_folder_not_trusted\nThe agent did not start, because the person chose not to trust ");
   });
 
   it("does not say that nothing runs when the backend could not record the provider's session", async () => {
@@ -154,6 +177,28 @@ describe("dure runs show says how far a launch got", () => {
     expect(report).not.toHaveProperty("launch");
     expect(f.operations()).not.toContain("agent_spawn.status");
     expect(formatRunsCommand(report)).not.toContain("Launch:");
+  });
+
+  it("says when the Agent was last started and by what (#3249)", async () => {
+    const launched = succeededNativeReceipt();
+    const line = async (lastStart) => {
+      const runtime = launchedRuntime(launched);
+      Object.assign(runtime.projectionContext, { lastStart });
+      const text = formatRunsCommand(await shown(launched, { runtime }).collect(), 3 * 60 * 60 * 1000);
+      return text.split("\n").filter((each) => each.startsWith("Last started: "));
+    };
+    const at = "1970-01-01T01:00:00.000Z";
+    const atMs = 60 * 60 * 1000;
+    expect(await line({ cause: "request", atMs })).toEqual([`Last started: 2h ago (${at}), by a request from the app, a phone or the CLI`]);
+    expect(await line({ cause: "account_recovery", atMs })).toEqual([`Last started: 2h ago (${at}), by account recovery`]);
+    expect(await line({ cause: "message", atMs })).toEqual([`Last started: 2h ago (${at}), by a message that waited for it`]);
+    expect(await line({ cause: "schedule", atMs })).toEqual([`Last started: 2h ago (${at}), by a schedule`]);
+    expect(await line({ cause: "update", atMs })).toEqual([`Last started: 2h ago (${at}), by Dure, to move it to an updated version`]);
+    expect(await line({ cause: "unexpected_stop", atMs })).toEqual([`Last started: 2h ago (${at}), by Dure, because its process had stopped`]);
+    // A newer backend's cause, a backend that records none, and a time no calendar holds.
+    expect(await line({ cause: "tide", atMs })).toEqual([]);
+    expect(await line(undefined)).toEqual([]);
+    expect(await line({ cause: "schedule", atMs: Number.MAX_SAFE_INTEGER })).toEqual([]);
   });
 
   it("still says the listed launch state when the receipt can't be read", async () => {

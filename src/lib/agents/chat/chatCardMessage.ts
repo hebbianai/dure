@@ -1,5 +1,11 @@
-import { currentProviderExit } from "@/lib/agents/chat/agentChatRuntimeRecovery";
-import type { AgentChatSettledSnapshot } from "@/lib/agents/chat/agentChatSessionView";
+import {
+	currentProviderExit,
+	exitResume,
+} from "@/lib/agents/chat/agentChatRuntimeRecovery";
+import type {
+	AgentChatSessionView,
+	AgentChatSettledSnapshot,
+} from "@/lib/agents/chat/agentChatSessionView";
 import { presentProviderExit } from "@/lib/agents/chat/providerExitPresentation";
 import { t } from "@/lib/i18n";
 
@@ -14,15 +20,20 @@ export interface ChatCardMessage {
 }
 
 /** Undefined while there is nothing to say. The first connection is nothing to
- * say: the card's row reads connecting for as long as it takes. */
+ * say: the card's row reads connecting for as long as it takes. A queued
+ * prompt that waits on a Resume reads as an ended session (#3475). */
 export function chatCardMessage(
 	session: Pick<
 		AgentChatSettledSnapshot,
 		"phase" | "page" | "reconnecting" | "providerResume"
-	>,
+	> &
+		Partial<
+			Pick<AgentChatSettledSnapshot, "queuedMessages" | "startingForInput">
+		> &
+		Pick<AgentChatSessionView, "runtimeWait">,
 ): ChatCardMessage | undefined {
 	const exit = currentProviderExit(session);
-	const ended = exit && presentProviderExit(exit, session.providerResume);
+	const ended = exit && presentProviderExit(exit, exitResume(session, exit));
 	// Resume reads the conversation again as it goes; that is not another event
 	// until it fails.
 	if (ended?.pending && session.phase !== "error") {
@@ -40,7 +51,11 @@ export function chatCardMessage(
 	if (reconnecting) return { text: reconnecting };
 	if (!ended || session.phase !== "ready") return undefined;
 	return {
-		text: ended.outcome?.message ?? t("sessions.recovery.ended"),
+		// A wait that only a person's fix ends says so, as its alert does.
+		text:
+			ended.outcome?.message ??
+			(exit.wait?.kind === "person" ? ended.cause?.message : undefined) ??
+			t("sessions.recovery.ended"),
 		action: { run: "resumeProvider", label: ended.action },
 	};
 }

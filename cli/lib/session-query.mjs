@@ -37,7 +37,7 @@ const DEFAULT_SESSION_PROBE_BUDGET_MS = 1_000;
 const MAX_SESSION_QUERY_ITEMS = MAX_SESSIONS_LIST_ITEMS;
 export const MAX_SESSION_QUERY_OUTPUT_BYTES = 1024 * 1024;
 const MAX_HMUX_SESSION_CATALOG_BYTES = 960 * 1024;
-const BOUNDED_BACKEND_SESSION_CATALOG_CAPABILITY =
+export const BOUNDED_BACKEND_SESSION_CATALOG_CAPABILITY =
   "sessions.list.bounded_catalog_v1";
 const BOUNDED_HMUX_SESSION_CATALOG_CAPABILITY =
   "bounded_session_catalog_query_v1";
@@ -231,17 +231,18 @@ function clientProjection(
   return { state, ...source, agents };
 }
 
-function boundedMilliseconds(value, fallback, minimum = 1) {
-  if (!Number.isSafeInteger(value)) return fallback;
-  return Math.min(MAX_SESSION_QUERY_DEADLINE_MS, Math.max(minimum, value));
-}
-
-function validRequestedMilliseconds(value, minimum) {
-  return (
-    Number.isSafeInteger(value) &&
-    value >= minimum &&
-    value <= MAX_SESSION_QUERY_DEADLINE_MS
-  );
+/** Validate once before backend selection and fan-out, and at the same
+ * boundary for callers that submit a single query directly. */
+export function sessionQueryTimingError(action, deadlineMs, probeBudgetMs) {
+  for (const [value, flag, minimum] of [[deadlineMs, "--deadline-ms", 1], [probeBudgetMs, "--probe-budget-ms", 0]]) {
+    if (value === undefined || (Number.isSafeInteger(value) && value >= minimum && value <= MAX_SESSION_QUERY_DEADLINE_MS)) continue;
+    return errorReport(action, "dure_session_query_invalid", Date.now(), 0, {
+      deadlineMs: DEFAULT_SESSION_QUERY_DEADLINE_MS,
+      probeBudgetMs: DEFAULT_SESSION_PROBE_BUDGET_MS,
+      maxItems: MAX_SESSION_QUERY_ITEMS,
+      maxOutputBytes: MAX_SESSION_QUERY_OUTPUT_BYTES,
+    }, { message: `${flag} must be an integer from ${minimum} to ${MAX_SESSION_QUERY_DEADLINE_MS}.` });
+  }
 }
 
 function commandErrorCode(result) {
@@ -253,7 +254,7 @@ function commandErrorCode(result) {
   return "hmux_session_query_failed";
 }
 
-function errorReport(
+export function errorReport(
   action,
   code,
   observedAtMs,
@@ -498,23 +499,10 @@ export async function collectSessionQuery({
   requestBackend = performBackendProfileRequest,
   signal,
 } = {}) {
-  if (
-    !validRequestedMilliseconds(deadlineMs, 1) ||
-    !validRequestedMilliseconds(probeBudgetMs, 0)
-  ) {
-    const limits = {
-      deadlineMs: DEFAULT_SESSION_QUERY_DEADLINE_MS,
-      probeBudgetMs: DEFAULT_SESSION_PROBE_BUDGET_MS,
-      maxItems: MAX_SESSION_QUERY_ITEMS,
-      maxOutputBytes: MAX_SESSION_QUERY_OUTPUT_BYTES,
-    };
-    return errorReport(action, "dure_session_query_invalid", Date.now(), 0, limits);
-  }
-  const deadline = boundedMilliseconds(deadlineMs, DEFAULT_SESSION_QUERY_DEADLINE_MS);
-  const probeBudget = Math.min(
-    deadline,
-    boundedMilliseconds(probeBudgetMs, DEFAULT_SESSION_PROBE_BUDGET_MS, 0),
-  );
+  const invalid = sessionQueryTimingError(action, deadlineMs, probeBudgetMs);
+  if (invalid) return invalid;
+  const deadline = deadlineMs;
+  const probeBudget = Math.min(deadline, probeBudgetMs);
   const limits = {
     deadlineMs: deadline,
     probeBudgetMs: probeBudget,
@@ -947,7 +935,7 @@ export function formatSessionQuery(report) {
     ...sessions.map((session) => sessionTableRow(session, show)),
     ...(report.kind === "dure.sessions.show" ? sessionFailureDetail(report.session) : []),
   ];
-  lines.push(...folderQuestionNotices(sessions, show), ...loginWaitNotices(sessions), ...hostBuildNotices(sessions));
+  lines.push(...folderQuestionNotices(sessions), ...loginWaitNotices(sessions), ...hostBuildNotices(sessions));
   const notice = sessionPageNotice(report);
   if (notice) lines.push(notice);
   const release = backendReleaseNotice(report.backendRelease?.profileId, report.backendRelease);

@@ -58,3 +58,46 @@ fn a_send_waits_for_the_panel_the_persons_enter_opened() {
 fn an_ignore_draft_send_waits_for_the_panel_the_persons_enter_opened() {
     send_while_a_panel_is_open("person-enter-send-over-draft", true);
 }
+
+/// The first turn starts behind a panel. Its nested view takes Enter and
+/// both Escapes before the terminal shows its first prompt (#3757).
+#[test]
+fn a_send_reaches_the_first_prompt_after_a_nested_panel_closes() {
+    let label = "first-panel";
+    let fixture = UnixAgentPromptFixture::with_provider_script(
+        label,
+        r#"stty -echo
+           printf '\033[?25lReview list\r\n  Enter to review, Esc to close\033[2;80H'
+           IFS= read -r choice
+           stty raw -echo
+           printf '\033[H\033[2JDetails'
+           dd bs=1 count=1 >/dev/null 2>&1
+           printf '\033[H\033[2JReview list'
+           dd bs=1 count=1 >/dev/null 2>&1
+           stty -raw -echo
+           printf '\033[H\033[2J\033[3;1H› \033[2mAsk a question\033[0m\033[3;3H\033[?25h'
+           while IFS= read -r line; do printf 'RECEIVED:%s\r\n' "$line"; done"#,
+    );
+    fixture.report_waiting(label);
+    assert_eq!(
+        fixture.report(AgentStateReport {
+            activity: hmux_client::AgentRuntimeActivity::Working,
+            ..fixture.waiting_report(Some(label))
+        }),
+        AgentStateReportOutcome::Applied
+    );
+    let session = fixture.created.session();
+    wait_for_screen_text(session, &["Enter to review"]);
+    session.send_input(b"\r".to_vec()).unwrap();
+    wait_for_screen_text(session, &["Details"]);
+    session.send_input(b"\x1b".to_vec()).unwrap();
+    wait_for_screen_text(session, &["Review list"]);
+    let (sender, finished) = send_that_waits(&fixture, "the review list", false);
+    session.send_input(b"\x1b".to_vec()).unwrap();
+    wait_for_screen_text(session, &["Ask a question"]);
+    fixture.report_identified_completion(label, "first-turn");
+    assert_eq!(finished.recv_timeout(STATE_WAIT), Ok(Ok(true)));
+    sender.join().unwrap();
+    wait_for_screen_text(session, &["RECEIVED:the send"]);
+    fixture.stop(label);
+}

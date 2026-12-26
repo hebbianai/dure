@@ -34,6 +34,7 @@ import { SpacesRepositoryActions } from "@/components/spaces/SpacesRepositoryAct
 import { ProjectInfoDialog } from "@/components/spaces/ProjectInfoDialog";
 import {
 	readActiveDesktopId,
+	readSpaceById,
 	useRepositoryPin,
 } from "@/components/spaces/useSpacesPaneState";
 import { Badge } from "@/components/ui/badge";
@@ -75,6 +76,7 @@ import {
 	repositoryRemoteHostId,
 } from "@/lib/spaces/spaceRepositoryGroups";
 import { cn } from "@/lib/utils";
+import { thisWindowShows } from "@/lib/workspace/window/spaceWindow";
 import type { Project, Provider, SshHostConfig } from "@/types";
 
 /** Quick-add actions, taken by the desktop the group is rendered under —
@@ -151,9 +153,15 @@ export const SpacesRepositoryHeader = memo(function SpacesRepositoryHeader({
 	// Where a new session on this repository starts: its registered copies when
 	// there are any, otherwise an open pane's cwd. A head row that only names
 	// the repository has no such place.
+	// Under a Space that only another window shows (`thisWindowShows`) there is
+	// none here either: what the rail starts could not open in that window.
+	const addsHere =
+		desktopId === undefined ||
+		thisWindowShows(readSpaceById(desktopId) ?? { id: desktopId });
 	const quickAddTargets = useMemo(
-		() => (quickAdd ? repositoryQuickAddTargets(group, projects) : []),
-		[quickAdd, group, projects],
+		() =>
+			quickAdd && addsHere ? repositoryQuickAddTargets(group, projects) : [],
+		[quickAdd, addsHere, group, projects],
 	);
 	// The desktop comes from where this group is rendered — or, for a group
 	// spanning several spaces, from the active space at click time. The menu

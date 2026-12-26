@@ -4,8 +4,8 @@
 use super::*;
 use crate::phone_hub::test_support::{Phone, operation, relay, turn_on};
 use dure_hub_protocol::conversation::{
-    AgentPromptState, HubAgentPromptResult, HubConversationTranscriptResult, TranscriptOutcome,
-    read_prompt,
+    AgentPromptState, ConversationRefusal, HubAgentPromptResult, HubConversationTranscriptResult,
+    TranscriptOutcome, read_prompt,
 };
 use dure_hub_protocol::frame;
 use dure_hub_protocol::hello::HubRequest;
@@ -195,6 +195,14 @@ exec cat > "$typed"
         choice: "approve".into(),
         shown,
     };
+    // An answer from a phone the person has not allowed is refused.
+    let early: HubAgentPromptResult = phone.ask(allow(None)).await;
+    assert_eq!(
+        early.code,
+        Some(ConversationRefusal::PhoneNotAllowed),
+        "{early:?}"
+    );
+    hosted.allow_the_phone();
     // An Allow under another scope than the request's is not typed.
     let refused: HubAgentPromptResult = phone
         .ask(allow(Some(dure_hub_protocol::allow::AllowShown {
@@ -206,7 +214,7 @@ exec cat > "$typed"
         .await;
     assert_eq!(
         refused.code,
-        Some(dure_hub_protocol::conversation::ConversationRefusal::UnsupportedRuntime),
+        Some(ConversationRefusal::UnsupportedRuntime),
         "{refused:?}"
     );
     let answered: HubAgentPromptResult = phone.ask(allow(None)).await;
@@ -230,7 +238,6 @@ exec cat > "$typed"
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "requires isolated real Hmux; run pnpm test:hmux-phone-hub-native"]
 async fn phone_hub_answers_a_question_once_from_real_hmux_with_no_app() {
-    use dure_hub_protocol::conversation::ConversationRefusal;
     use dure_phone_hub::conversation::{
         ConversationSink, LocalConversations, QuestionAnswerRequest,
     };
@@ -308,6 +315,14 @@ exec cat > "$typed"
             option: option.into(),
         })
     };
+    // Not from a phone the person has not allowed to answer.
+    let early = pick("Which database?", "SQLite").await;
+    assert_eq!(
+        early.code,
+        Some(ConversationRefusal::PhoneNotAllowed),
+        "{early:?}"
+    );
+    hosted.allow_the_phone();
     for (question, option) in [("Which database?", "MySQL"), ("Which cache?", "SQLite")] {
         let refused = pick(question, option).await;
         assert_eq!(
@@ -698,6 +713,18 @@ async fn hosted_with(script: impl FnOnce(&Path) -> String, agent: Option<&AgentI
 }
 
 impl Hosted {
+    /// The person allows the phone in the app's main window, which writes it to
+    /// the phone's entry of the device list.
+    fn allow_the_phone(&self) {
+        let phones = dure_phone_hub::devices::DeviceRegistry::new(
+            &self.dure_home.join(dure_phone_hub::devices::HOME_DIRECTORY),
+        );
+        let paired = phones.list(None).unwrap();
+        assert_eq!(paired.len(), 1);
+        assert_eq!(paired[0].answers_allowed, Some(false));
+        assert!(phones.decide_answers(&paired[0].device_id, true).unwrap());
+    }
+
     /// The agent as the phone lists it: this box's, on the process the Host
     /// launched.
     async fn entry(&self) -> dure_hub_protocol::catalog::HubCatalogEntry {

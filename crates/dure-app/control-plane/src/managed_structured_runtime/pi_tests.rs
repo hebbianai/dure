@@ -647,7 +647,10 @@ async fn exercise(
         advance(
             &store,
             &allocating,
-            AgentRuntimeTransitionAdvanceV1::SourceRetained,
+            AgentRuntimeTransitionAdvanceV1::SourceRetained {
+                reason: None,
+                login: None,
+            },
         )
         .await;
         binding = service.binding_for_agent(&agent).await.unwrap().unwrap();

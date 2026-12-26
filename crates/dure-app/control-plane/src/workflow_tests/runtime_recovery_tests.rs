@@ -461,10 +461,15 @@ async fn durable_provider_failure_quiesces_recovery_after_one_attempt() {
             .unwrap(),
         Some(binding.clone()),
     );
-    // No login failed: what waits for the runtime reads as before (#2662).
+    // No login failed, but only a Resume clears it while recovery still
+    // tries it on a timer: what waits for the runtime waits on a person
+    // (#2662).
     assert_eq!(
-        state.agent_conversation_runtimes.login_failure(&binding),
-        None
+        state
+            .agent_conversation_runtimes
+            .reattach_failure(&binding)
+            .map(|failure| failure.waits_for),
+        Some(crate::runtime_login_failures::WaitsFor::Resume)
     );
 
     recovery.abort();
@@ -541,10 +546,11 @@ async fn assert_credential_authority_failure_parks(
     // Recovery keeps the runtime's own login it failed on, for that exact
     // binding, with the runtime's code (#2662).
     assert_eq!(
-        state.agent_conversation_runtimes.login_failure(&binding),
-        Some(crate::runtime_login_failures::LoginFailure {
+        state.agent_conversation_runtimes.reattach_failure(&binding),
+        Some(crate::runtime_login_failures::ReattachFailure {
             reason_code: "counting_structured_runtime_recovery_required".into(),
-            runtime_generation: binding.runtime.runtime_generation.clone(),
+            check: None,
+            waits_for: crate::runtime_login_failures::WaitsFor::Login,
         })
     );
     assert_eq!(
@@ -602,7 +608,7 @@ async fn transient_runtime_unavailability_still_retries_and_converges() {
         .await
         .expect("transient runtime unavailability must retain automatic recovery");
     // An unavailable runtime is no login that failed (#2662).
-    assert_eq!(runtimes_registry.login_failure(&binding), None);
+    assert_eq!(runtimes_registry.reattach_failure(&binding), None);
     tokio::time::sleep(std::time::Duration::from_millis(120)).await;
     assert_eq!(
         attach_count.load(Ordering::SeqCst),

@@ -1,39 +1,37 @@
 import { Paperclip, Pin, Play, RotateCw, TriangleAlert } from "lucide-react";
 import { AgentActivityGlyph } from "@/components/agents/AgentActivityGlyph";
-import { useAgentAccountName } from "@/components/agents/useAgentRowFacts";
 import { useNeedsPerson } from "@/components/agents/useNeedsPerson";
 import { useAppAgentNow, useWorkedFor } from "@/components/team/useAgentNow";
+import { Titled } from "@/components/ui/tooltip";
+import { useScheduleNotice } from "@/lib/work/scheduleNotice";
 import { Button } from "@/components/ui/button";
 import { useOpenBesideRow } from "@/components/work/useOpenBesideRow";
+import { useWorkRowAccount } from "@/components/work/useWorkRowAccount";
 import { type WorkRow, useRowName } from "@/components/work/useWorkConversations";
 import { useWorkResume } from "@/components/work/useWorkResume";
 import { WorkRowHoverCard } from "@/components/work/WorkRowHoverCard";
 import { WorkRowMenu } from "@/components/work/WorkRowMenu";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { AGENT_STATUS_MARK } from "@/lib/agents/agentStatusMark";
-import { exitedOnItsOwn } from "@/lib/agents/needsPerson";
+import { exitedOnItsOwn, type NeedsPerson } from "@/lib/agents/needsPerson";
 import { t } from "@/lib/i18n";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
 import { saidUnreachable } from "@/lib/platform/backendStatus";
-import { newestIsReaders, waitsForPerson } from "@/lib/team/recentConversations";
+import { newestIsReaders, readerMessageWaits, waitsForPerson } from "@/lib/team/recentConversations";
 import { dayLabel } from "@/lib/team/teamTime";
 import { clockTime, daysBefore } from "@/lib/ui/moment";
 import { cn } from "@/lib/utils";
 import { rowMarkState } from "@/lib/work/conversationList";
+import type { RowAccount as RowAccountNamed } from "@/lib/work/rowAccount";
 import { rowAgentNow } from "@/lib/work/rowAgentNow";
-import { useFailedStart, useFailedStarts } from "@/lib/work/failedStartStore";
+import { useFailedStart, useFailedStarts, useStartWaits } from "@/lib/work/failedStartStore";
 import type { WorkListChoices } from "@/lib/work/workSections";
-
-/** The newest words are the person's own. */
-function newestIsMine(row: WorkRow): boolean {
-	return row.direct !== undefined && newestIsReaders(row.direct);
-}
 
 /** The newest words, "You: …" when they are the person's own. */
 function rowWords(row: WorkRow): string | undefined {
-	const newest = row.direct?.newest;
-	if (!newest) return undefined;
-	return newestIsMine(row)
+	if (!row.direct) return undefined;
+	const { newest } = row.direct;
+	return newestIsReaders(row.direct)
 		? t("work.conversations.yours", { text: newest.text })
 		: newest.text;
 }
@@ -64,26 +62,25 @@ const AWAY_WORDS = {
 function useAgentWords(
 	row: WorkRow,
 	markedUnread: boolean,
+	need: NeedsPerson | undefined,
 ): { words?: string; state?: string; ended?: true } {
-	const mine = newestIsMine(row);
+	const messageWaits = row.direct !== undefined && readerMessageWaits(row.direct);
 	const wordsWait =
 		markedUnread || (row.direct !== undefined && waitsForPerson(row.direct));
 	const unreachable = useBackendCompatibilityStore(
 		saidUnreachable(row.agent?.profile),
 	);
-	const needs = useNeedsPerson();
 	const now = rowAgentNow(
 		useAppAgentNow(
 			row.agent?.id,
-			mine ? row.direct?.newest.atMs : undefined,
+			messageWaits ? row.direct?.newest.atMs : undefined,
 		),
 		{
 			words: row.direct !== undefined,
-			mine,
+			messageWaits,
 			wordsWait,
 			unreachable,
-			exitedAlone:
-				row.agent !== undefined && exitedOnItsOwn(needs.get(row.agent.id)),
+			exitedAlone: row.agent !== undefined && exitedOnItsOwn(need),
 		},
 	);
 	const time = useWorkedFor(
@@ -141,18 +138,23 @@ export function WorkConversationRow({
 	onSelect(): void;
 }) {
 	const name = useRowName(row);
-	const account = useAgentAccountName(row.agent?.app) ??
-		(row.agent?.app.executionProfile?.kind === "provider_default" ? t("common.default") : undefined);
+	const notice = useScheduleNotice(row.agent?.app, name);
 	const opens = useOpenBesideRow(row, onSelect);
 	const session = useAgentAttention((state) =>
 		row.agent ? state.displayStates[row.agent.id] : undefined,
 	);
-	const said = useAgentWords(row, markedUnread);
+	// Why its agent needs the person, if it does: read once for the row.
+	const need = useNeedsPerson().get(row.agent?.id ?? "");
+	const account = useWorkRowAccount(row, session, need?.signIn === true);
+	const said = useAgentWords(row, markedUnread, need);
 	const failedStart = useFailedStart(row);
+	const folderWaits = useStartWaits(row);
 	const retrying = useFailedStarts((state) => state.busy.has(row.key));
 	const words = failedStart
 		? t(row.startWaits ? "work.conversations.notStartedMessageWaits" : "work.conversations.notStarted")
-		: (said.words ?? rowWords(row));
+		: folderWaits
+			? t("work.conversations.folderWaits")
+			: (said.words ?? rowWords(row));
 	// Resume, or another try of a start that failed, in the time's place while the row is pointed at or in focus,
 	// and first in its menu.
 	const app = said.ended ? row.agent?.app : undefined;
@@ -204,9 +206,13 @@ export function WorkConversationRow({
 						/>
 						<span className="flex min-w-0 flex-1 flex-col gap-0.5">
 							<span className="flex min-w-0 items-center gap-1.5">
+								{/* Beside an account the name keeps its own width, and
+								    the account takes what is left (#3901). */}
 								<span
+									data-slot="work-row-name"
 									className={cn(
-										"min-w-0 flex-1 truncate text-xs",
+										"min-w-0 truncate text-xs",
+										!account && "flex-1",
 										waits || selected
 											? "font-medium text-foreground"
 											: "text-foreground/90",
@@ -214,17 +220,18 @@ export function WorkConversationRow({
 								>
 									{name}
 								</span>
-								{account && (
-									<span className="max-w-[35%] truncate text-meta text-muted-foreground" title={account}>
-										{account}
-									</span>
-								)}
+								{account && <RowAccount account={account} />}
 								{said.state && <span className="sr-only">, {said.state}</span>}
 								{pinMark && row.agent?.pinned !== undefined && (
 									<Pin
 										aria-label={t("spaces.pane.pinned")}
 										className="size-3 shrink-0 text-muted-foreground"
 									/>
+								)}
+								{notice && (
+									<Titled title={notice.message}>
+										<TriangleAlert role="img" aria-label={notice.message} className="size-3 shrink-0 text-status-warn" />
+									</Titled>
 								)}
 								{row.direct?.notSent && (
 									<TriangleAlert
@@ -291,6 +298,37 @@ export function WorkConversationRow({
 				</div>
 			</WorkRowHoverCard>
 		</WorkRowMenu>
+	);
+}
+
+/** The account a row names (#3901), in the accent of what waits for the
+ * person only when they must act on it. Its box has no width of its own and
+ * cancels the gap before it, so the name is laid out as if no account were
+ * there: the account gets only the room the name leaves, is cut first, and
+ * shows nothing in less room than a few letters take. A screen reader hears
+ * it either way. */
+function RowAccount({ account }: { account: RowAccountNamed }) {
+	return (
+		<>
+			<span
+				data-slot="work-row-account"
+				className="@container -ml-1.5 flex min-w-0 flex-1 justify-end"
+			>
+				<Titled title={account.why}>
+					<span
+						aria-hidden="true"
+						data-acts={account.acts || undefined}
+						className={cn(
+							"hidden min-w-0 truncate pl-1.5 text-meta @min-[3rem]:block",
+							account.acts ? "text-status-warn" : "text-muted-foreground",
+						)}
+					>
+						{account.text}
+					</span>
+				</Titled>
+			</span>
+			<span className="sr-only">, {account.why}</span>
+		</>
 	);
 }
 

@@ -58,7 +58,7 @@ pub(crate) async fn pinned(state: &ServiceState) -> Option<Arc<BuildInfo>> {
     Some(info)
 }
 
-async fn read(runtime: &std::path::Path) -> Option<BuildInfo> {
+pub(crate) async fn read(runtime: &std::path::Path) -> Option<BuildInfo> {
     let mut command = tokio::process::Command::new(runtime);
     command
         .kill_on_drop(true)

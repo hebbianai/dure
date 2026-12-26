@@ -46,6 +46,7 @@ use crate::{ControlPlaneError, ensure_owner_subdirectory, owner_file, private_re
 use dure_phone_hub::app_host::app_data::MOVED_SUFFIX;
 use dure_phone_hub::devices::DeviceRegistry;
 use dure_phone_hub::identity::{self, CERTIFICATE_FILE, HubCertificate, IdentityError};
+use dure_phone_hub::listener::{ServerConfig, server_config};
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File};
 use std::io;
@@ -54,7 +55,7 @@ use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-pub(crate) const DIRECTORY: &str = "phone-hub";
+pub(crate) const DIRECTORY: &str = dure_phone_hub::devices::HOME_DIRECTORY;
 const LOCK_FILE: &str = "phone-hub.lock";
 const STAGING_DIRECTORY: &str = ".phone-hub.adopting";
 const MINTING_DIRECTORY: &str = ".phone-hub.minting";
@@ -212,6 +213,8 @@ struct AppRecord {
 pub(crate) struct HostedIdentity {
     pub(crate) directory: PathBuf,
     pub(crate) certificate: Arc<HubCertificate>,
+    /// What serves with that certificate.
+    pub(crate) tls: Arc<ServerConfig>,
     pub(crate) server_id: String,
     pub(crate) registry: Arc<DeviceRegistry>,
     /// What to restore. None when nothing was turned on, or when the record
@@ -256,8 +259,16 @@ impl HubHome {
         }
     }
 
+    pub(crate) fn dure_home(&self) -> &Path {
+        &self.dure_home
+    }
+
     pub(crate) fn directory(&self) -> PathBuf {
         self.dure_home.join(DIRECTORY)
+    }
+
+    pub(crate) fn lock_file(&self) -> PathBuf {
+        self.dure_home.join(LOCK_FILE)
     }
 
     /// Whether the desktop app has used this Dure home, on any channel.
@@ -273,7 +284,7 @@ impl HubHome {
     /// task can cancel, and a backend whose hub waits there could not exit
     /// (#1750): the caller tries again at its own pace instead.
     pub(crate) fn try_lock_host(&self) -> Result<Option<HostLock>, ControlPlaneError> {
-        let file = owner_file(&self.dure_home.join(LOCK_FILE))?;
+        let file = owner_file(&self.lock_file())?;
         loop {
             // SAFETY: flock takes the descriptor this function owns.
             if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
@@ -518,7 +529,7 @@ impl HubHome {
         if path.exists() {
             fs::remove_dir_all(&path)?;
         }
-        ensure_owner_subdirectory(&self.dure_home, name)
+        Ok(ensure_owner_subdirectory(&self.dure_home, name)?)
     }
 
     /// Whether this home notes that it had no phone ([`NO_PHONE`]).
@@ -571,6 +582,9 @@ impl HubHome {
 fn open(directory: &Path, devices: &Arc<DeviceRegistry>) -> Result<HostedIdentity, String> {
     crate::assert_owner_directory(directory).map_err(|error| error.to_string())?;
     let certificate = identity::load_certificate(directory).map_err(|error| error.to_string())?;
+    // One that can't serve would leave every phone out with nothing said.
+    let tls = server_config(&certificate)
+        .map_err(|error| format!("The saved certificate can't be used: {error}"))?;
     let server_id = identity::load_server_id(directory).map_err(|error| error.to_string())?;
     devices
         .recorded()
@@ -591,6 +605,7 @@ fn open(directory: &Path, devices: &Arc<DeviceRegistry>) -> Result<HostedIdentit
     Ok(HostedIdentity {
         directory: directory.to_path_buf(),
         certificate: Arc::new(certificate),
+        tls,
         server_id,
         registry: Arc::clone(devices),
         owner: record.as_ref().map(HostRecord::owner),

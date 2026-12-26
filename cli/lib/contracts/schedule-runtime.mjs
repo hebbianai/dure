@@ -1,3 +1,5 @@
+import { resumeLoginFailure } from "./agent-login-failures.mjs";
+
 export const SCHEDULE_RUNTIME_CAPABILITY = "schedule.runtime_observation_v1";
 
 const ATTENTION = ["none", "input_required", "approval_required", "error"];
@@ -19,6 +21,7 @@ export function isScheduleRuntime(value) {
       ["sessionId", "workspaceId", "providerId", "runnerPrincipal", "runnerInstance", "channelEpoch", "hostInstanceId", "terminalEpoch"]
         .some((key) => typeof value.session[key] !== "string" || !/^[A-Za-z0-9._:+-]{1,256}$/.test(value.session[key])) ||
       !/^[1-9][0-9]*$/.test(value.session.channelEpoch))) return false;
+  if (value.folder !== undefined && typeof value.folder !== "string") return false;
   return value.state === "unavailable"
     ? typeof value.errorCode === "string" && /^[A-Za-z0-9._:-]{1,160}$/.test(value.errorCode)
     : value.state === "observed" && value.session !== undefined &&
@@ -40,12 +43,19 @@ export function scheduleRuntimeStatus(runtime) {
     if (conversation) {
       if (conversation.attention === "input_required") return "inputRequired";
       if (conversation.attention === "approval_required") return "approvalRequired";
-      if (conversation.attention === "error") return "turnFailed";
+      // An error beside the own login its queued prompt waits on is a
+      // sign-in, as for a terminal run (#2662). A code this client doesn't
+      // know, or none, reads as before.
+      if (conversation.attention === "error") {
+        return resumeLoginFailure(conversation.reasonCode) ? "signedOut" : "turnFailed";
+      }
       return conversation.activity === "working" ? "providerWorking" : "chatIdle";
     }
     // A scheduled agent sleeps after confirmed idle; a stop is final.
     if (runtime.errorCode === "schedule_runtime_sleeping") return "asleep";
     if (runtime.errorCode === "schedule_runtime_stopped") return "stopped";
+    // Not started: the person has yet to answer in Dure whether to trust its folder.
+    if (runtime.errorCode === "agent_spawn_waiting_for_folder_trust") return "folderWaits";
     return "runtimeUnavailable";
   }
   if (runtime.lifecycle === "exited") return "exitedWithoutReport";
@@ -57,6 +67,21 @@ export function scheduleRuntimeStatus(runtime) {
   if (runtime.attention === "error") return "providerError";
   if (runtime.lifecycle === "starting") return "providerStarting";
   return runtime.activity === "working" ? "providerWorking" : "providerWaiting";
+}
+
+/** Why a schedule's prompt for an agent that exists waits, as that agent
+ * stands now: what `scheduleRuntimeStatus` says of its runtime, after two
+ * reasons only such a prompt has. A current backend names each beside a code
+ * that an older client reads as before. An agent asleep in a terminal whose
+ * login is at a usage limit is woken once that limit resets (#4000). One
+ * whose start failed waits for its repair: on its own login, which reads as
+ * a sign-in, or on anything else (#4001). */
+export function schedulePromptWait(runtime) {
+  if (runtime?.state === "unavailable") {
+    if (runtime.errorCode === "schedule_runtime_sleeping" && Number.isSafeInteger(runtime.limitResetsAtMs)) return "loginAtLimit";
+    if (runtime.errorCode === "schedule_runtime_repair_required") return runtime.signedOut === true ? "signedOut" : "couldNotStart";
+  }
+  return scheduleRuntimeStatus(runtime);
 }
 
 // Statuses of a Run that holds its runtime but runs no turn: done without a

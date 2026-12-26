@@ -121,11 +121,21 @@ function markIntentError(
 	error: unknown,
 ): boolean {
 	if (error instanceof DureAgentRuntimeSourceActiveError) {
-		// Kept for another session's claim on its conversation: the waiting
-		// switch keeps the words, as the phone and the menu read it (#2880).
+		// Kept for another session's claim on its conversation, or for the
+		// login it switches to: the waiting switch keeps the words, as the
+		// phone and the menu read them (#2880, #2662).
+		const intent = useStore
+			.getState()
+			.agents.find((agent) => agent.id === agentId)?.pendingCredentialSwitch;
+		const target =
+			error.keptForTargetLogin && intent?.requestId === requestId
+				? unqueuedSwitchFailure(error, intent.targetCredentialId)
+				: undefined;
 		error = error.writerHeld
 			? unqueuedSwitchFailure(error)
-			: error.requestError;
+			: target instanceof AccountSwitchFailure
+				? target
+				: error.requestError;
 	}
 	const worded = error instanceof AccountSwitchFailure ? error.message : undefined;
 	const candidate =

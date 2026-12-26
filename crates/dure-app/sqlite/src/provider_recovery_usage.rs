@@ -312,8 +312,7 @@ pub(crate) async fn open_accounts_on(
             };
             // Match the usage UI's 30-minute observation window. Unknown and
             // stale accounts stay eligible after freshly observed candidates.
-            at.filter(|at| *at <= observed_at_ms && observed_at_ms - *at <= 30 * 60 * 1000)
-                .and(used)
+            at.filter(|at| recent(*at, observed_at_ms)).and(used)
         });
         if usage.is_some_and(|used| used >= 100.0) {
             continue;
@@ -321,6 +320,44 @@ pub(crate) async fn open_accounts_on(
         open.push((account.clone(), usage.unwrap_or(f64::INFINITY)));
     }
     Ok(OpenAccounts(open))
+}
+
+fn recent(at: i64, observed_at_ms: i64) -> bool {
+    at <= observed_at_ms && observed_at_ms - at <= 30 * 60 * 1000
+}
+
+impl crate::SqliteDomainStore {
+    /// The same exclusions and tie break as recovery, but a launch needs
+    /// positive evidence of room for its model. Never publish that model's
+    /// usage as the login's usage.
+    pub async fn best_launch_account(
+        &self,
+        policy: &dure_app::ProviderRecoveryPolicyV1,
+        source: &AgentExecutionProfileV1,
+        excluded: &[ProviderCredentialProfileV1],
+        readings: &[ProviderRecoveryUsageV1],
+        now: i64,
+    ) -> Result<Option<ProviderRecoveryAccountV1>, DomainStoreErrorV1> {
+        let mut connection = self
+            .pool
+            .acquire()
+            .await
+            .map_err(|error| map_sqlx("select_launch_account", error))?;
+        let login = RegisteredLogin::read_on(&mut connection, &policy.provider_id, source).await?;
+        let open = open_accounts_on(&mut connection, &policy.accounts, now).await?;
+        let mut candidates = open.usable_from(&login, excluded);
+        candidates.0.retain_mut(|(account, used)| {
+            let Some(reading) = readings
+                .iter()
+                .find(|reading| reading.profile == account.profile)
+            else {
+                return false;
+            };
+            *used = reading.used_percent.unwrap_or(f64::INFINITY);
+            recent(reading.observed_at_ms, now) && *used < 100.0
+        });
+        candidates.best_on(&mut connection).await
+    }
 }
 
 /// The best of the accounts recovery may move an Agent on `source` to.

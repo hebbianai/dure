@@ -1,5 +1,5 @@
 import { spawnFailureDetail } from "./agent-spawn-refusals.mjs";
-import { startPayload, startRequest, startSupport } from "./agent-start-query.mjs";
+import { startHandle, startPayload, startRequest, startSupport } from "./agent-start-query.mjs";
 import { isProviderModelSelection, isProviderEffortSelection } from "./contracts/provider-launch-selection.mjs";
 import { backendSourceSummary } from "./backend-source.mjs";
 import { createHash } from "node:crypto";
@@ -1249,6 +1249,7 @@ export async function collectAgentSpawnQuery({
   action,
   newAgent = false,
   implicitProject = false,
+  accountChoice,
   projectId,
   projectPath,
   providerId,
@@ -1292,7 +1293,7 @@ export async function collectAgentSpawnQuery({
           projectId,
           projectPath,
           providerId,
-          agentName: agentName ?? "agent",
+          agentName: newAgent ? startHandle(agentName) : agentName ?? "agent",
           agentNameSupplied: newAgent || nameSuppliedRecorded,
           worktree,
           permissionOverride,
@@ -1317,11 +1318,8 @@ export async function collectAgentSpawnQuery({
             prompt: prompt ?? null,
           }
         : { operationId, idempotencyKey };
-  const effectiveDeadlineMs =
-    deadlineMs ??
-    (action === "apply"
-      ? DEFAULT_AGENT_SPAWN_APPLY_DEADLINE_MS
-      : DEFAULT_AGENT_SPAWN_DEADLINE_MS);
+  const effectiveDeadlineMs = deadlineMs ?? (action === "apply"
+    ? DEFAULT_AGENT_SPAWN_APPLY_DEADLINE_MS : DEFAULT_AGENT_SPAWN_DEADLINE_MS);
   const maxDeadlineMs =
     action === "apply"
       ? MAX_AGENT_SPAWN_APPLY_DEADLINE_MS
@@ -1360,9 +1358,9 @@ export async function collectAgentSpawnQuery({
     );
   }
   const starts = newAgent && action !== "status";
-  const { required, unsupported } = starts ? startSupport(profile, request.worktree, request.providerId) : {};
+  const { required, unsupported, accountChoice: choice } = starts ? startSupport(profile, request.worktree, request.providerId, accountChoice, request.executionProfile) : {};
   if (unsupported) return errorReport(action, unsupported.code, Date.now(), Date.now() - startedAt, unsupported.details);
-  const newRequest = starts ? startRequest(request, { prompt, implicitProject, agentNameSupplied, prepareOnly: action === "preview" }) : null;
+  const newRequest = starts ? startRequest(request, { prompt, implicitProject, accountChoice: choice, name: agentNameSupplied ? agentName : undefined, prepareOnly: action === "preview" }) : null;
   let response;
   try {
     response = await requestBackend(
@@ -1411,7 +1409,7 @@ export async function collectAgentSpawnQuery({
       request,
     );
   }
-  const parsed = starts ? startPayload(response.result, request, agentNameSupplied, backendPayload) : backendPayload(response.result, action, request);
+  const parsed = starts ? startPayload(response.result, request, agentNameSupplied && request.agentName === agentName, backendPayload, choice) : backendPayload(response.result, action, request);
   const observedAtMs = Date.now();
   const durationMs = Math.max(0, observedAtMs - startedAt);
   if (parsed.error) {
@@ -1441,6 +1439,7 @@ export async function collectAgentSpawnQuery({
       maxOutputBytes: MAX_AGENT_SPAWN_OUTPUT_BYTES,
     },
     receipt: parsed.receipt,
+    ...(parsed.accountNotice ? { accountNotice: parsed.accountNotice } : {}),
     ...(parsed.place ? { place: parsed.place, conversation: parsed.conversation } : {}),
     ...(parsed.presentationProject
       ? { presentationProject: parsed.presentationProject }

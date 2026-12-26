@@ -10,24 +10,46 @@ import {
   agentRuntimeChangeOutcome,
   agentRuntimeIdleConfigureBody,
   agentRuntimeRepairTarget,
+  agentRuntimeTargetCheck,
   agentRuntimeTargetFailure,
   agentRuntimeTransitionBody,
   agentRuntimeWakeBody,
   agentRuntimeWakeTarget,
   parseAgentRuntimeInspectionEnvelope,
+  parseAgentRuntimeIntent,
   parseAgentRuntimeIdleInspection,
   parseRuntimeReclamation,
   parseAgentRuntimeTransitionEnvelope,
   sameAgentExecutionProfile,
 } from "./contracts/agent-runtime.mjs";
 import { agentDisplayName } from "./client-registry.mjs";
+import { ownLoginFailure } from "./contracts/agent-login-failures.mjs";
 import { withAgentId } from "./run-reference.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
 import { wakeManagedRuntime } from "./managed-runtime-recovery.mjs";
-import { refusalLabel, withSourceBusyGuidance } from "./runtime-source-busy.mjs";
+import { ownLoginPending, parkedCheckWords, refusalLabel, withSourceBusyGuidance,
+  withSwitchTargetGuidance } from "./runtime-source-busy.mjs";
 import { agentMayRunOn } from "./client-registry.mjs";
 import { formatRunCandidates } from "./run-candidates.mjs";
 import { shortForm } from "./short-id.mjs";
+
+const REPAIR_INTENT_INSPECT = "agent_runtime.repair_intent.inspect.v1";
+
+/** Read the exact source of a pending switch or a parked repair. */
+export async function inspectRuntimeIntent({ agentId, target, stage, backend, requestBackend }) {
+  let response;
+  try {
+    response = await requestBackend(backend.profile, {
+      operation: REPAIR_INTENT_INSPECT, requiredCapabilities: [REPAIR_INTENT_INSPECT],
+      body: { schemaVersion: 1, agentId, ...target },
+    }, backend.transportOptions);
+  } catch (error) {
+    return { error: backendRequestFailure(error, backend.profile) };
+  }
+  const intent = parseAgentRuntimeIntent(response?.result, { agentId, stage, ...target });
+  return intent ? { intent } : { error: { code: "agent_runtime_repair_intent_invalid",
+    message: `The backend did not describe the ${stage === "admitted" ? "pending" : "failed"} change. Inspect it with dure runtime get ${agentId}; nothing was started.` } };
+}
 
 export const RUNTIME_HELP = `Usage:
   dure runtime idle [--backend ID] [--json]
@@ -63,7 +85,7 @@ replaced through the same backend transition as the app.
 Switch and wake retain the original project and working folder. --project,
 --path and --cwd are refused before backend access. Use dure runs move AGENT
 --project PROJECT --json to preview an idle or stopped Claude or Codex
-conversation on the same backend. Claude Terminal moves require CLI 2.1.223–2.1.284 and exact history.
+conversation on the same backend. Claude Terminal moves require CLI 2.1.223 or later and exact history.
 Original checkout ownership is retained. Keep the exact Apply command for retries;
 Chat and Terminal moves preserve their mode; unobservable sources remain unsupported.
 Switch --expected-revision fences the observed source without changing its
@@ -100,7 +122,7 @@ started, cannot hibernate; retire it with dure remove AGENT --yes instead.
 Hibernate --wake-after-stop starts the same conversation again once its stop is
 recorded, on the Host the backend starts now, such as after an update. A
 terminal session whose only pending work is scheduled prompts (cron jobs) is
-taken too; its new session is told which carried over.
+taken too; its new session is told which carried over and how long the restart took.
 Wake --conversation-id checks the saved conversation before launch; it never selects another.
 Use get to obtain the selection revision for hibernate, or the operation ID and
 journal revision for wake. These commands do not enable automatic cleanup.
@@ -111,6 +133,9 @@ After response loss, inspect with get before taking another action. Reusing
 const ONLY_IF_ENDED_CAPABILITY = "agent_runtime.transition.only_if_ended.v1";
 /** The backend moves an agent to another provider (#2857). */
 const PROVIDER_MOVE_CAPABILITY = "agent_runtime.transition.provider_move.v1";
+/** The backend keeps the login an agent still runs on, ending a switch to
+ * another that waits (#3836). */
+export const KEEP_CURRENT_LOGIN_CAPABILITY = "agent_runtime.transition.keep_current_login.v1";
 /** The backend starts a hibernated runtime again once its stop is recorded. */
 const WAKE_AFTER_STOP_CAPABILITY = "agent_runtime.hibernate.wake_after_stop.v1";
 
@@ -182,6 +207,7 @@ export async function collectAgentRuntimeCommand({
   deadlineMs: ownDeadlineMs,
   expectedRevision,
   expectedOperationId,
+  expectedJournalRevision,
   operationId,
   conversationId,
   account,
@@ -212,6 +238,7 @@ export async function collectAgentRuntimeCommand({
   const deadlineMs = ownDeadlineMs ??
     (lifecycle || action === "switch" ? BACKEND_WORKFLOW_DEADLINE_MS : 45_000);
   const accountSwitch = action === "switch" && account !== undefined;
+  const stay = expectedJournalRevision !== undefined;
   const targetExecutionProfile = accountSwitch ? agentExecutionProfile(account, credentialGeneration) : undefined;
   const lifecycleBody = action === "hibernate"
     ? agentRuntimeHibernateBody({ agentId, expectedSourceRevision: expectedRevision, wakeAfterStop })
@@ -237,6 +264,8 @@ export async function collectAgentRuntimeCommand({
     (expectedOperationId !== undefined &&
       (action !== "switch" || !isDureDomainIdV1(expectedOperationId) ||
         !Number.isSafeInteger(expectedRevision) || expectedRevision < 1)) ||
+    (stay && (!accountSwitch || !expectedOperationId || !Number.isSafeInteger(expectedJournalRevision) ||
+      expectedJournalRevision < 1 || onlyIfEnded || shareConversations || provider !== undefined)) ||
     (account !== undefined && !accountSwitch) ||
     (provider !== undefined && (!accountSwitch || target !== "chat" || !isDureDomainIdV1(provider))) ||
     (onlyIfEnded && action !== "switch") ||
@@ -277,6 +306,7 @@ export async function collectAgentRuntimeCommand({
         operation,
         requiredCapabilities: [operation, ...(onlyIfEnded ? [ONLY_IF_ENDED_CAPABILITY] : []),
           ...(provider === undefined ? [] : [PROVIDER_MOVE_CAPABILITY]),
+          ...(stay ? [KEEP_CURRENT_LOGIN_CAPABILITY] : []),
           ...(wakeAfterStop ? [WAKE_AFTER_STOP_CAPABILITY] : [])],
         body: action === "switch"
           ? agentRuntimeTransitionBody({
@@ -284,6 +314,7 @@ export async function collectAgentRuntimeCommand({
               targetInteractionProfile: PROFILES[target],
               expectedSourceRevision: expectedRevision,
               expectedOperationId,
+              expectedJournalRevision,
               onlyIfEnded,
               shareConversations,
               ...(accountSwitch ? { targetExecutionProfile } : {}),
@@ -296,7 +327,8 @@ export async function collectAgentRuntimeCommand({
     const result = idle ? parseAgentRuntimeIdleInspection(response.result) : action !== "switch"
       ? parseAgentRuntimeInspectionEnvelope(response.result, agentId)
       : parseAgentRuntimeTransitionEnvelope(response.result, agentId);
-    if (!result || (expectedOperationId !== undefined && (
+    if (!result || (stay && result.receipt.selectionRevision !== expectedRevision) ||
+      (!stay && expectedOperationId !== undefined && (
         result.receipt.transitionLineage?.predecessorOperationId !== expectedOperationId ||
         result.receipt.authority?.interactionProfile !== PROFILES[target] ||
         result.receipt.selectionRevision !== expectedRevision + 1
@@ -322,7 +354,11 @@ export async function collectAgentRuntimeCommand({
     }
     return { ...base, ok: true, backend: response.backend, result };
   } catch (error) {
-    const refusal = withSourceBusyGuidance(backendRequestFailure(error, backend.profile));
+    const failed = backendRequestFailure(error, backend.profile);
+    // A switch kept for the account it goes to names that account (#2662).
+    const refusal = (accountSwitch ? withSwitchTargetGuidance(failed, account) : undefined) ??
+      withSourceBusyGuidance(failed, undefined, undefined, "retry",
+        action === "hibernate" ? "Nothing was stopped." : undefined);
     // A restart after the stop that the backend refused leaves the agent asleep.
     if (action === "hibernate" && (refusal.remoteCode ?? refusal.code) === "agent_runtime_target_deferred") {
       const asleep = await collectAgentRuntimeCommand({ args: ["get", agentId],
@@ -340,24 +376,61 @@ export async function collectAgentRuntimeCommand({
       const parked = await collectAgentRuntimeCommand({ args: ["get", agentId],
         resolveBackend: async () => backend, requestBackend });
       const targetFailure = parked.ok ? agentRuntimeTargetFailure(parked.result) : undefined;
-      return failure(targetFailure ? { ...refusal, targetFailure } : refusal);
+      // Only this change's own target: another may have parked since.
+      const targetCheck = parked.ok && (!accountSwitch || parked.result.targetExecutionProfile?.reference_id === account)
+        ? agentRuntimeTargetCheck(parked.result) : undefined;
+      return failure({ ...refusal, ...(targetFailure && { targetFailure }), ...(targetCheck && { targetCheck,
+        targetFix: parkedCheckWords(targetCheck, accountSwitch ? account : undefined) }) });
     }
     if (action === "hibernate") {
       return failure(withHibernateGuidance(refusal, { agentId, backendProfileId: base.backendProfileId, wakeAfterStop }));
     }
+    // A switch the backend already admitted names the check its new login
+    // waits on: it is under way and finishes by itself, so sending it again
+    // isn't needed (#2662).
+    const pending = action === "switch" && ownLoginPending(refusal);
+    if (pending) return failure({ ...refusal, message: `The switch is under way. It finishes once ${pending}` });
     return failure(refusal);
   }
 }
 
+/** The backend's codes for a stop of the old session that failed, whose
+ * provider may then still run: Hmux's, a managed provider's and Claude's. */
+const OLD_SESSION_STOP_FAILED = new Set(["agent_runtime_stop_failed", "managed_provider_stop_failed",
+  "claude_conversation_stop_failed"]);
+
+/** What a `change` the backend still drives after `error` says. Only a stop
+ * that failed can need the person to end the old provider, so only then do
+ * the words name how to find it. */
+export const keepsTryingMessage = (change, error) => `The ${change} is under way, and Dure keeps trying on its own.` +
+  (OLD_SESSION_STOP_FAILED.has(error?.remoteCode) ? " If it stays that way, the old session's provider may still " +
+    `run: dure ls shows its PID, and the ${change} goes on once that process has ended.` : "");
+
+/** What a `change` (a switch, a move, a restart) the backend still drives
+ * after `error` says, as the app says it (#2662); undefined otherwise. Hmux
+ * couldn't confirm in time that the old session stopped: the change waits for
+ * that stop. Else, when the read after the error found it `under_way` for no
+ * login of its own, Dure's own next try. */
+export const underWayMessage = (error, change, outcome) => error?.remoteCode === "agent_runtime_stop_outcome_unknown"
+  ? `Hmux could not confirm that the old session stopped, so the ${change} waits for it. Dure keeps trying on its own ` +
+    `and finishes the ${change} once that session has stopped.`
+  : outcome === "under_way" && !ownLoginFailure(error?.remoteCode) ? keepsTryingMessage(change, error) : undefined;
+
 /** What `agentId`'s runtime says about a change the backend refused with an
- * answer that leaves open whether it admitted the change, read once and
+ * answer that leaves open whether it admitted the change, read and
  * classified by agentRuntimeChangeOutcome, with the runtime it read. Only a
  * backend's own answer is read after: a request lost on the way may still
- * run. Never sends the change again (#2662, #2877). */
+ * run. Never sends the change again (#2662, #2877). The backend works on one
+ * change of an agent at a time, so a read that waited for its turn until its
+ * deadline is asked again, up to three times in all (#3702). */
 export async function readAgentRuntimeChangeOutcome(failure, { agentId, backend, requestBackend, ...change }) {
   if (!failure?.remoteCode) return { outcome: "unknown" };
-  const read = await collectAgentRuntimeCommand({ args: ["get", agentId],
-    resolveBackend: async () => backend, requestBackend });
+  let read;
+  for (let reads = 0; reads < 3; reads += 1) {
+    read = await collectAgentRuntimeCommand({ args: ["get", agentId],
+      resolveBackend: async () => backend, requestBackend });
+    if (read.error?.remoteCode !== "backend_request_deadline_exceeded") break;
+  }
   return read.ok ? { outcome: agentRuntimeChangeOutcome(read.result, change), observed: read.result } : { outcome: "unknown" };
 }
 
@@ -435,6 +508,7 @@ export function formatAgentRuntimeCommand(report, { registry } = {}) {
     return [`${refusalLabel(report.error)}: ${report.error.message ?? "Runtime request failed"}`,
       ...formatRunCandidates(report.error.candidates, { short: true, besides: [report.agentId] }),
       ...(report.error.targetFailure ? [`Target failed: ${report.error.targetFailure}`] : []),
+      ...(report.error.targetFix ? [report.error.targetFix] : []),
       ...(report.targetExited ? scheduledUntold(report.result.receipt) : []),
       `Request: ${report.requestId}`,
       // Inspect only by a whole ID: a beginning get refused would be refused

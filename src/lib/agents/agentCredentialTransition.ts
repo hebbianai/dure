@@ -5,7 +5,10 @@ import {
 	unqueuedSwitchFailure,
 } from "@/lib/agents/accountSwitchFailure";
 import { switchAgentRuntimeCredential } from "@/lib/agents/agentRuntimeTransitionAction";
-import { resolveTargetAgent } from "@/lib/agents/agentRuntimeTransitionTarget";
+import {
+	deferredQueueTakes,
+	resolveTargetAgent,
+} from "@/lib/agents/agentRuntimeTransitionTarget";
 import {
 	managedCredentialSwitchIdentityBlock,
 	usesBackendCredentialSwitch,
@@ -20,7 +23,7 @@ import {
 } from "@/lib/sessions/credentials/deferredCredentialSwitchRuntime";
 import { withManagedCredentialSwitchTransition } from "@/lib/sessions/managed/managedCredentialSwitchTransition";
 import { useStore } from "@/store";
-import type { Agent } from "@/types";
+import type { Agent, Provider } from "@/types";
 
 export type AgentCredentialTransitionResult =
 	| {
@@ -38,6 +41,8 @@ export function requestAgentCredentialTransition({
 	sourcePanelId,
 	shareConversations,
 	stopAtRevision,
+	targetProviderId,
+	keepCurrentLogin,
 }: {
 	agentId: string;
 	backendProfileId?: string;
@@ -48,9 +53,18 @@ export function requestAgentCredentialTransition({
 	shareConversations?: true;
 	/** A person chose Stop and switch for this exact busy Chat. */
 	stopAtRevision?: number;
+	/** Another provider a Chat agent goes on with, on that provider's login
+	 * `targetCredentialId` (#2857): a conversation of its own there, so no
+	 * account shares one. */
+	targetProviderId?: Provider;
+	/** End the switch that waits by keeping `targetCredentialId`, the login
+	 * the agent still runs on (#3836): never a switch. */
+	keepCurrentLogin?: true;
 }): Promise<AgentCredentialTransitionResult> {
 	return withManagedCredentialSwitchTransition(agentId, async () => {
 		const agent = resolveTargetAgent(agentId, backendProfileId);
+		const movesProvider =
+			targetProviderId !== undefined && targetProviderId !== agent.provider;
 		// A pane is needed only for a native replacement or its deferred queue.
 		const panel = () =>
 			typeof sourcePanelId === "string" ? sourcePanelId : sourcePanelId(agent);
@@ -59,6 +73,8 @@ export function requestAgentCredentialTransition({
 			// switch that waits for a turn can't ask the person later.
 			if (
 				!shareConversations &&
+				!movesProvider &&
+				!keepCurrentLogin &&
 				(await readAccountsToShare(agent, targetCredentialId)).length > 0
 			) {
 				throw sharingNotAgreed();
@@ -71,6 +87,8 @@ export function requestAgentCredentialTransition({
 					{
 						shareConversations,
 						backendProfileId,
+						...(targetProviderId && { targetProviderId }),
+						...(keepCurrentLogin && { keepCurrentLogin }),
 						...(stopAtRevision !== undefined && {
 							sourceStopPolicy: "discard",
 							expectedSourceRevision: stopAtRevision,
@@ -81,14 +99,13 @@ export function requestAgentCredentialTransition({
 				if (!(error instanceof DureAgentRuntimeSourceActiveError)) {
 					throw await accountSwitchFailure(agentId, targetCredentialId, error);
 				}
-				// The deferred queue belongs to a local terminal. Never enqueue
-				// another computer's matching ID or a confirmed immediate change.
+				// Never enqueue a confirmed immediate change, or an agent the
+				// deferred queue doesn't take.
 				if (
 					error.waitable &&
 					error.expectedSourceRevision !== undefined &&
 					stopAtRevision === undefined &&
-					agent.runtimeBinding?.source === "local" &&
-					resolveTargetAgent(agentId).sessionId === agent.sessionId
+					deferredQueueTakes(agent)
 				) {
 					const scheduled = await scheduleBusyAgentCredentialSwitch(
 						agentId,
@@ -101,7 +118,7 @@ export function requestAgentCredentialTransition({
 					if (scheduled) return scheduled;
 				}
 				// Selecting an account never authorizes interrupting active work.
-				throw unqueuedSwitchFailure(error);
+				throw unqueuedSwitchFailure(error, targetCredentialId);
 			}
 			return {
 				kind: "completed",
@@ -109,7 +126,11 @@ export function requestAgentCredentialTransition({
 				runtime: result,
 			};
 		}
-		if (agent.runtimeBinding?.runtime !== "hmux_managed_v1") {
+		if (
+			targetProviderId ||
+			keepCurrentLogin ||
+			agent.runtimeBinding?.runtime !== "hmux_managed_v1"
+		) {
 			throw new Error("client_agent_runtime_transition_unavailable");
 		}
 		const block = managedCredentialSwitchIdentityBlock(

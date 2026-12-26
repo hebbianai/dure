@@ -198,6 +198,9 @@ pub enum ManagedRehostExpiryCause {
     /// its replacement. One that reserved or created a replacement, or has a
     /// resume checkpoint, stays.
     ConversationWentOn,
+    /// The Agent it restarts was stopped after it was admitted. The same
+    /// records go as for `ConversationWentOn`.
+    AgentStopped,
 }
 
 /// Outcome of one expiry attempt. Only `Expired` changed the journal.
@@ -351,7 +354,8 @@ fn expire_pending_managed_rehost_at(
             ManagedRehostExpiryCause::Refused => {
                 !progress_checkpointed(resume_checkpoint.as_ref(), operation_checkpoint.as_ref())
             }
-            ManagedRehostExpiryCause::ConversationWentOn => match operation_checkpoint {
+            ManagedRehostExpiryCause::ConversationWentOn
+            | ManagedRehostExpiryCause::AgentStopped => match operation_checkpoint {
                 _ if resume_checkpoint.is_some() => false,
                 None => true,
                 Some(checkpoint) => {

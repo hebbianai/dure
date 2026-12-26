@@ -108,6 +108,9 @@ const HMUX_TESTED_CLI_PATHS = new Set([
 ]);
 const PUSH_SERVICE_PREFIX = "mobile/push-service/";
 const BACKEND_CLIENT_VECTORS_PREFIX = "crates/dure-app/backend-client/testdata/";
+
+// Hmux's tests compile this in too, to write the programs they run.
+const FIXTURE_EXECUTABLE_PATH = "crates/dure-app/control-plane/src/fixture_executable.rs";
 const SCRIPT_TEST_PREFIX = "scripts/";
 const SCRIPT_NATIVE_PREFIX = "scripts/native/";
 const SCRIPT_TEST_SUFFIX = ".test.mjs";
@@ -480,6 +483,8 @@ function scopesForKnownPath(path) {
     if (HMUX_LINKED_DURE_APP_PREFIXES.some((prefix) => path.startsWith(prefix))) {
       scopes.push("hmux-core");
     }
+    // The phone links hmux-client, which names the file.
+    if (path === FIXTURE_EXECUTABLE_PATH) scopes.push("hmux-core", "mobile-rust");
     return scopes;
   }
   // The sampler lists processes itself since #2235 and links it no more.
@@ -558,6 +563,8 @@ function scopesForKnownPath(path) {
   if (path.startsWith("src-tauri/")) return ["desktop"];
 
   if (path.startsWith("mobile/src-tauri/")) return ["mobile-rust"];
+  // The native and WebView tests share notification tap fixtures.
+  if (path.startsWith("mobile/testdata/")) return ["mobile-rust", "mobile-web"];
   // The service's Node suite runs with mobile tests. The phone hub, which the
   // desktop links, sends real signed requests through it in its own tests.
   if (path.startsWith(PUSH_SERVICE_PREFIX)) return ["app-core", "desktop", "mobile-web"];
@@ -655,6 +662,7 @@ const SUITE_OWNS = Object.freeze({
   "hmux-core": (path) =>
     path.startsWith("hmux/") ||
     path.startsWith(BACKEND_CLIENT_VECTORS_PREFIX) ||
+    path === FIXTURE_EXECUTABLE_PATH ||
     path === MANAGED_CLAUDE_HOOK_PATH ||
     HMUX_TESTED_CLI_PATHS.has(path),
 });

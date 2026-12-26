@@ -192,9 +192,10 @@ async fn pend_registered(
     state: &ServiceState,
     pending: &mut BTreeSet<AgentIdV1>,
 ) -> Result<(), &'static str> {
-    // A registration cleared what recovery kept of their login (#2662): their
-    // readers read them again, also when nothing else they read changes.
-    for agent_id in state.agent_conversation_runtimes.take_cleared_logins() {
+    // A registration cleared the login failure or park recovery kept of
+    // them (#2662): their readers read them again, also when nothing else
+    // they read changes.
+    for agent_id in state.agent_conversation_runtimes.take_cleared_waits() {
         let _ = state
             .agent_conversations
             .publish_recovery_change(&agent_id)
@@ -352,6 +353,7 @@ async fn run_inner(state: Arc<ServiceState>) -> Result<(), &'static str> {
             Box::new(phone_hub::LiveStates::new()),
             Box::new(state.child_hosts.reader()),
             Box::new(state.wake_watch.reader()),
+            Box::new(state.at_rest.reader()),
             Box::new(host_pass::ProviderConversations),
         ],
         state.phone_hub.nudges(),
@@ -450,7 +452,7 @@ async fn run_inner(state: Arc<ServiceState>) -> Result<(), &'static str> {
 /// Whether a turn is running in the conversation while no provider takes it:
 /// the conversation's runtime left the registry, as a provider whose
 /// connection ended does.
-async fn turn_left_without_provider(
+pub(crate) async fn turn_left_without_provider(
     state: &ServiceState,
     binding: &dure_app::AgentInteractionBindingV1,
 ) -> Result<bool, Stalled> {

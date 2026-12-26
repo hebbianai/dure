@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import {
 	useAgentUpdateAutomaticSwitch,
 	useAgentUpdateRows,
@@ -20,7 +20,12 @@ import {
 	DialogHeader,
 	DialogTitle,
 } from "@/components/ui/dialog";
-import { waitsForBackgroundWork } from "@/lib/agents/agentUpdate";
+import { needsAnotherAccount } from "@/lib/agents/agentRuntimeRepair";
+import {
+	waitsForBackgroundWork,
+	waitsForBackgroundWorkOrAsked,
+} from "@/lib/agents/agentUpdate";
+import { backendSupportsStopBackgroundWork } from "@/lib/agents/agentUpdateAutomatic";
 import { agentUpdateBackend } from "@/lib/agents/agentUpdateBackend";
 import {
 	type AgentUpdateRow,
@@ -29,6 +34,7 @@ import {
 	goOnWithoutAgent,
 	agentUpdateRowInHand,
 	isAgentUpdateRunning,
+	restartAgentOverBackgroundWork,
 	startAgentAgain,
 	startAgentUpdate,
 	updateAgentNow,
@@ -39,6 +45,7 @@ import {
 } from "@/lib/agents/agentUpdateText";
 import { revealAgent } from "@/lib/agents/nextUpNavigation";
 import { t } from "@/lib/i18n";
+import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
 import { closeSettings, openSettingsPage } from "@/lib/settings/settingsBus";
 import { Switch } from "@/components/ui/switch";
 import { cn } from "@/lib/utils";
@@ -46,107 +53,165 @@ import { cn } from "@/lib/utils";
 function AgentUpdateListRow({
 	row,
 	stoppedHere,
+	canStopBackground,
 }: {
 	row: AgentUpdateRow;
 	/** The run stopped at this agent. */
 	stoppedHere: boolean;
+	/** The agent waits only for background work and its backend supports an
+	 * explicit restart over that background work. */
+	canStopBackground: boolean;
 }) {
 	const failed = row.state.kind === "start_failed";
-	// Dure can't restart it at all: Start again would do nothing.
+	// Dure can't restart it at all, or its sign-in file stops every start:
+	// Start again would do nothing.
 	const startable =
-		row.state.kind === "start_failed" && row.state.cause !== "cannot_restart";
+		row.state.kind === "start_failed" &&
+		row.state.cause !== "cannot_restart" &&
+		!needsAnotherAccount(row.state.check);
 	// Its scheduled tasks hold it: the person may restart it now, as a click
 	// on Update agents does, and carry them over.
 	const scheduled =
 		row.state.kind === "waiting" && row.state.reason === "scheduled_tasks";
+	const [confirmStopBackground, setConfirmStopBackground] = useState(false);
 	const server = useServerName(row.hostId);
 	const item = useRef<HTMLLIElement>(null);
+	useEffect(() => {
+		if (!canStopBackground) setConfirmStopBackground(false);
+	}, [canStopBackground]);
 	// In a long list, the agent the run stopped at may be out of sight.
 	useEffect(() => {
 		if (stoppedHere) item.current?.scrollIntoView?.({ block: "nearest" });
 	}, [stoppedHere]);
+	const showingConfirm = canStopBackground && confirmStopBackground;
 	return (
 		<li
 			ref={item}
 			className={cn(
-				"flex items-center gap-2 rounded-lg",
+				"rounded-lg",
 				failed && "bg-destructive/10",
-				(startable || scheduled) && "pe-2",
 			)}
 		>
-			{/* A row opens its agent: the run goes on behind it. The ring is
-			    inset because the list scrolls and would cut one outside. */}
-			<button
-				type="button"
-				className="min-w-0 flex-1 rounded-lg px-2 py-1.5 text-start outline-none transition-colors hover:bg-glass-tint-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-				onClick={() => {
-					closeAgentUpdate();
-					// Opened from Settings, the agent would open behind it.
-					closeSettings();
-					revealAgent(row.agentId);
-				}}
+			<div
+				className={cn(
+					"flex items-center gap-2",
+					(startable || scheduled || (canStopBackground && !showingConfirm)) &&
+						"pe-2",
+				)}
 			>
-				<span className="flex flex-wrap items-baseline gap-x-2">
-					<span className="text-sm font-medium break-words text-foreground">
-						{row.name}
-					</span>
-					{/* On a server, the place comes first, on a line of its own
-					    under the name. That line breaks after its "·", and
-					    inside the name only when the name alone is wider than
-					    the row. */}
-					<span
-						className={cn(
-							"flex min-w-0 flex-wrap gap-x-1 text-xs text-muted-foreground",
-							server !== undefined && "basis-full",
-						)}
-					>
-						{server === undefined ? null : (
-							<span className="min-w-0">
-								<ServerSentence
-									messageKey="agents.update.rowServer"
-									server={server}
-								/>{" "}
-								·
+				{/* A row opens its agent: the run goes on behind it. The ring is
+				    inset because the list scrolls and would cut one outside. */}
+				<button
+					type="button"
+					className="min-w-0 flex-1 rounded-lg px-2 py-1.5 text-start outline-none transition-colors hover:bg-glass-tint-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+					onClick={() => {
+						closeAgentUpdate();
+						// Opened from Settings, the agent would open behind it.
+						closeSettings();
+						revealAgent(row.agentId);
+					}}
+				>
+					<span className="flex flex-wrap items-baseline gap-x-2">
+						<span className="text-sm font-medium break-words text-foreground">
+							{row.name}
+						</span>
+						{/* On a server, the place comes first, on a line of its own
+						    under the name. That line breaks after its "·", and
+						    inside the name only when the name alone is wider than
+						    the row. */}
+						<span
+							className={cn(
+								"flex min-w-0 flex-wrap gap-x-1 text-xs text-muted-foreground",
+								server !== undefined && "basis-full",
+							)}
+						>
+							{server === undefined ? null : (
+								<span className="min-w-0">
+									<ServerSentence
+										messageKey="agents.update.rowServer"
+										server={server}
+									/>{" "}
+									·
+								</span>
+							)}
+							<span className="whitespace-nowrap tabular-nums">
+								{row.fromVersion} → {row.toVersion}
 							</span>
-						)}
-						<span className="whitespace-nowrap tabular-nums">
-							{row.fromVersion} → {row.toVersion}
 						</span>
 					</span>
-				</span>
-				<span
-					className={cn(
-						"mt-0.5 block text-xs break-words",
-						failed ? "text-destructive" : "text-muted-foreground",
-					)}
-				>
-					{agentUpdateRowText(row.state, {
-						from: row.fromVersion,
-						to: row.toVersion,
-					})}
-				</span>
-			</button>
-			{startable ? (
-				<Button
-					type="button"
-					size="sm"
-					variant="destructive"
-					className="shrink-0"
-					onClick={() => startAgentAgain(row.agentId)}
-				>
-					{t("agents.update.startAgain")}
-				</Button>
-			) : null}
-			{scheduled ? (
-				<Button
-					type="button"
-					size="sm"
-					variant="outline"
-					className="shrink-0"
-					onClick={() => updateAgentNow(row.agentId)}
-				>
-					{t("agents.update.updateNow")}
-				</Button>
+					<span
+						className={cn(
+							"mt-0.5 block text-xs break-words",
+							failed ? "text-destructive" : "text-muted-foreground",
+						)}
+					>
+						{agentUpdateRowText(row.state, {
+							from: row.fromVersion,
+							to: row.toVersion,
+						})}
+					</span>
+				</button>
+				{startable ? (
+					<Button
+						type="button"
+						size="sm"
+						variant="destructive"
+						className="shrink-0"
+						onClick={() => startAgentAgain(row.agentId)}
+					>
+						{t("agents.update.startAgain")}
+					</Button>
+				) : null}
+				{scheduled ? (
+					<Button
+						type="button"
+						size="sm"
+						variant="outline"
+						className="shrink-0"
+						onClick={() => updateAgentNow(row.agentId)}
+					>
+						{t("agents.update.updateNow")}
+					</Button>
+				) : null}
+				{canStopBackground && !showingConfirm ? (
+					<Button
+						type="button"
+						size="sm"
+						variant="outline"
+						className="shrink-0"
+						onClick={() => setConfirmStopBackground(true)}
+					>
+						{t("agents.update.restartAnyway")}
+					</Button>
+				) : null}
+			</div>
+			{showingConfirm ? (
+				<div className="flex flex-wrap items-center justify-between gap-2 px-2 pb-2">
+					<span className="text-xs text-destructive">
+						{t("agents.update.stopBackgroundConfirm")}
+					</span>
+					<div className="flex items-center gap-1.5">
+						<Button
+							type="button"
+							size="xs"
+							variant="destructive"
+							onClick={() => {
+								setConfirmStopBackground(false);
+								restartAgentOverBackgroundWork(row, agentUpdateBackend);
+							}}
+						>
+							{t("agents.update.stopAndUpdate")}
+						</Button>
+						<Button
+							type="button"
+							size="xs"
+							variant="ghost"
+							onClick={() => setConfirmStopBackground(false)}
+						>
+							{t("common.cancel")}
+						</Button>
+					</div>
+				</div>
 			) : null}
 		</li>
 	);
@@ -185,6 +250,7 @@ export function AgentUpdateDialog() {
 	const older = useOlderAgents();
 	const unchecked = useUncheckedServers();
 	const rows = useAgentUpdateRows(run, older);
+	const profiles = useBackendCompatibilityStore((state) => state.profiles);
 	if (!run.dialogOpen) return null;
 	const running = isAgentUpdateRunning(run);
 	// Agents the run doesn't have, as beside one a pane handed over.
@@ -243,6 +309,11 @@ export function AgentUpdateDialog() {
 								key={row.agentId}
 								row={row}
 								stoppedHere={row.agentId === run.stoppedAt}
+								canStopBackground={
+									run.stoppedAt === null &&
+									waitsForBackgroundWorkOrAsked(row.state) &&
+									backendSupportsStopBackgroundWork(row.profileId, profiles)
+								}
 							/>
 						))}
 					</ul>

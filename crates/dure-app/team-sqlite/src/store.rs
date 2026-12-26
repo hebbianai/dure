@@ -90,6 +90,74 @@ pub struct TeamStore {
     directory: PathBuf,
 }
 
+/// The local times recorded on a password card. Never sent to team members.
+pub struct UsedSecret {
+    pub seq: u64,
+    pub given_at_ms: i64,
+    pub used_at_ms: i64,
+}
+
+/// This computer's private record. Never part of a shared Message.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SecretOffer {
+    pub label: String,
+    pub source: String,
+    pub phone_name: Option<String>,
+    pub command: Option<String>,
+    pub used_at_ms: Option<i64>,
+    #[serde(default)]
+    pub uses: Vec<SecretUse>,
+    #[serde(default)]
+    pub earlier: u64,
+    #[serde(skip)]
+    pub wait: Option<SecretWait>,
+}
+
+const KEPT_USES: i64 = 32;
+
+#[derive(serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SecretUse {
+    pub at_ms: i64,
+    pub command: String,
+}
+
+/// What became of a given card's value.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SecretEnd {
+    Used,
+    TakenBack,
+    TimeUp,
+    Stopped,
+}
+
+impl SecretEnd {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Used => "used",
+            Self::TakenBack => "taken_back",
+            Self::TimeUp => "time_up",
+            Self::Stopped => "stopped",
+        }
+    }
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SecretWait {
+    pub deadline_ms: i64,
+    pub end: Option<SecretEnd>,
+    pub ended_at_ms: Option<i64>,
+}
+
+pub struct SecretNotice {
+    pub conversation: ResourceId,
+    pub seq: u64,
+    pub agent: String,
+}
+
 enum Work {
     Serve(Box<dyn FnOnce(&mut Organization) + Send>),
     Close(oneshot::Sender<Result<(), StoreError>>),
@@ -302,18 +370,10 @@ impl TeamStore {
                 "a delivery read is limited to one message page",
             ));
         }
-        let (answered, answer) = oneshot::channel();
-        let read = move |organization: &mut Organization| {
-            if !answered.is_closed() {
-                let _ = answered.send(crate::agent::message_deliveries(
-                    &organization.connection,
-                    &conversation,
-                    &seqs,
-                ));
-            }
-        };
-        self.send(Work::Serve(Box::new(read))).await?;
-        self.receive(answer).await
+        self.on_connection(move |connection| {
+            crate::agent::message_deliveries(connection, &conversation, &seqs)
+        })
+        .await
     }
 
     /// The newest message of one author in an authorized conversation.
@@ -323,17 +383,172 @@ impl TeamStore {
         conversation: ResourceId,
         author: dure_team::id::PrincipalId,
     ) -> Result<Option<dure_team::conversation::Message>, StoreError> {
+        self.on_connection(move |connection| {
+            sql::LAST_MESSAGE_BY.one(
+                connection,
+                [conversation.as_str(), author.as_str()],
+                row::message,
+            )
+        })
+        .await
+    }
+
+    /// Spend one local approval. The statement commits with the store's
+    /// FULL sync before the caller receives success. No value reaches SQLite.
+    pub async fn use_secret(&self, message: ResourceId, at_ms: i64) -> Result<(), StoreError> {
+        self.on_connection(move |connection| {
+            sql::USE_SECRET.write_one(connection, rusqlite::params![message.as_str(), at_ms])
+        })
+        .await
+    }
+
+    pub async fn secret_wait(
+        &self,
+        conversation: ResourceId,
+        seq: u64,
+    ) -> Result<Option<(SecretWait, i64)>, StoreError> {
+        self.on_connection(move |db| {
+            sql::SECRET_WAIT.one(
+                db,
+                rusqlite::params![conversation.as_str(), row::bound(seq)],
+                |r| Ok((row::decoded(r, "secret_wait")?, r.get(1)?)),
+            )
+        })
+        .await
+    }
+
+    /// Each unreadable record has its own place so recovery can continue.
+    pub async fn waiting_secrets(&self) -> Result<Vec<Option<(ResourceId, i64)>>, StoreError> {
+        self.on_connection(|db| {
+            sql::WAITING_SECRETS.many(db, [], |r| Ok(row::id(r).ok().zip(r.get(1).ok())))
+        })
+        .await
+    }
+
+    /// A stopped wait and its pending notice are the same durable change.
+    pub async fn end_wait(
+        &self,
+        message: ResourceId,
+        how: SecretEnd,
+        at_ms: i64,
+    ) -> Result<bool, StoreError> {
+        self.on_connection(move |db| {
+            sql::END_WAIT
+                .write(
+                    db,
+                    rusqlite::params![
+                        message.as_str(),
+                        how.name(),
+                        at_ms,
+                        how != SecretEnd::Stopped
+                    ],
+                )
+                .map(|changed| changed == 1)
+        })
+        .await
+    }
+
+    pub async fn secret_notices(
+        &self,
+        since: i64,
+        limit: usize,
+    ) -> Result<Vec<SecretNotice>, StoreError> {
+        self.on_connection(move |db| {
+            sql::AGE_ENDS.write(db, [since])?;
+            sql::UNTOLD.many(db, [row::bound(limit)], |r| {
+                Ok(SecretNotice {
+                    conversation: row::token(r, "conversation")?,
+                    seq: row::number(r, "seq")?,
+                    agent: r.get(2)?,
+                })
+            })
+        })
+        .await
+    }
+
+    pub async fn told_secret_end(
+        &self,
+        conversation: ResourceId,
+        seq: u64,
+    ) -> Result<(), StoreError> {
+        self.on_connection(move |db| {
+            sql::SEEN_END
+                .write(
+                    db,
+                    rusqlite::params![conversation.as_str(), row::bound(seq)],
+                )
+                .map(drop)
+        })
+        .await
+    }
+
+    /// The personal card's local record, deliberately outside Message.
+    pub async fn secret_offer(
+        &self,
+        message: ResourceId,
+    ) -> Result<Option<SecretOffer>, StoreError> {
+        self.on_connection(move |connection| {
+            sql::SECRET_OFFER.one(connection, [message.as_str()], |row| {
+                let mut offer: SecretOffer = row::decoded(row, "secret_offer")?;
+                offer.wait = row::maybe_decoded(row, "secret_wait")?;
+                Ok(offer)
+            })
+        })
+        .await
+    }
+
+    /// Record what requested the offer and spend Once in the same synced write.
+    pub async fn release_offer(
+        &self,
+        message: ResourceId,
+        at_ms: i64,
+        command: String,
+    ) -> Result<(), StoreError> {
+        self.on_connection(move |connection| {
+            sql::RELEASE_OFFER.write_one(
+                connection,
+                rusqlite::params![message.as_str(), at_ms, command, KEPT_USES],
+            )
+        })
+        .await
+    }
+
+    /// The most recent local releases in this conversation, newest first.
+    pub async fn used_secrets(
+        &self,
+        conversation: ResourceId,
+        seq: Option<u64>,
+        limit: usize,
+    ) -> Result<Vec<UsedSecret>, StoreError> {
+        let (first, last) = seq.map_or((0, i64::MAX), |seq| (row::bound(seq), row::bound(seq)));
+        self.on_connection(move |connection| {
+            sql::USED_SECRETS.many(
+                connection,
+                rusqlite::params![conversation.as_str(), row::bound(limit), first, last],
+                |r| {
+                    Ok(UsedSecret {
+                        seq: row::number(r, "seq")?,
+                        given_at_ms: r.get(1)?,
+                        used_at_ms: r.get(2)?,
+                    })
+                },
+            )
+        })
+        .await
+    }
+
+    /// Run a local store operation on the organization's own thread.
+    async fn on_connection<T: Send + 'static>(
+        &self,
+        act: impl FnOnce(&Connection) -> Result<T, StoreError> + Send + 'static,
+    ) -> Result<T, StoreError> {
         let (answered, answer) = oneshot::channel();
-        let read = move |organization: &mut Organization| {
+        let work = move |organization: &mut Organization| {
             if !answered.is_closed() {
-                let _ = answered.send(sql::LAST_MESSAGE_BY.one(
-                    &organization.connection,
-                    [conversation.as_str(), author.as_str()],
-                    row::message,
-                ));
+                let _ = answered.send(act(&organization.connection));
             }
         };
-        self.send(Work::Serve(Box::new(read))).await?;
+        self.send(Work::Serve(Box::new(work))).await?;
         self.receive(answer).await
     }
 

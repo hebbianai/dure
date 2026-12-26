@@ -1,5 +1,7 @@
 use super::*;
+use crate::fixture_executable::write_fixture_executable;
 use crate::usage_check::claude::{Unreachable, UsageHttpAnswer, UsageHttpBody};
+use crate::usage_check::launch::LaunchCommand;
 
 /// A renewal runs with the account's login selected as a managed launch
 /// selects it, and with nothing that would sign Claude Code in another
@@ -67,16 +69,12 @@ fn a_renewal_runs_with_the_accounts_login_and_no_other_sign_in() {
 /// exactly the environment given, ended at its deadline.
 #[tokio::test]
 async fn a_renewal_lists_plugins_in_the_accounts_directory_within_its_deadline() {
-    use std::os::unix::fs::PermissionsExt;
     let root = tempfile::tempdir().unwrap();
     let directory = root.path().join("claude-work");
     std::fs::create_dir(&directory).unwrap();
     let script = |name: &str, body: &str| {
         let path = root.path().join(name);
-        // Written and closed before it runs: Linux refuses to run a
-        // file still open for writing.
-        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        write_fixture_executable(&path, format!("#!/bin/sh\n{body}\n"));
         path
     };
     let claude = script(
@@ -248,7 +246,7 @@ impl UsageHttp for OneWeeklyWindow {
 std::thread_local! {
     static PROGRAMS: std::cell::RefCell<Option<Vec<RunningProgram>>> =
         const { std::cell::RefCell::new(None) };
-    static SHELL: std::cell::Cell<Option<LoginShellError>> = const { std::cell::Cell::new(None) };
+    static SHELL: std::cell::Cell<Option<LaunchError>> = const { std::cell::Cell::new(None) };
     static NO_CLIENT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static STORE: std::cell::Cell<Option<LoginStoreError>> = const { std::cell::Cell::new(None) };
 }
@@ -278,10 +276,21 @@ impl ClaudeUsageHost for FakeHost {
         PROGRAMS.with(|programs| programs.borrow().clone())
     }
 
-    async fn login_shell_command(_home: &Path) -> Result<LoginShellCommand, LoginShellError> {
+    type Launch = FakeLaunch;
+}
+
+/// `claude` as the fake host's launches find it.
+struct FakeLaunch;
+
+impl Launches for FakeLaunch {
+    async fn launch_command(
+        program: &'static str,
+        _home: &Path,
+    ) -> Result<LaunchCommand, LaunchError> {
+        assert_eq!(program, "claude");
         match SHELL.with(std::cell::Cell::get) {
             Some(error) => Err(error),
-            None => Ok(LoginShellCommand {
+            None => Ok(LaunchCommand {
                 executable: PathBuf::from("/opt/claude/bin/claude"),
                 environment: BTreeMap::from([("PATH".to_owned(), "/opt/claude/bin".to_owned())]),
             }),
@@ -384,11 +393,11 @@ async fn the_reader_reads_through_its_host_and_names_what_it_lacks() {
     );
     for (error, code) in [
         (
-            LoginShellError::Unavailable,
+            LaunchError::Unavailable,
             "claude_usage_renewal_claude_unavailable",
         ),
         (
-            LoginShellError::Failed,
+            LaunchError::Failed,
             "claude_usage_renewal_environment_failed",
         ),
     ] {
@@ -462,7 +471,7 @@ fn a_running_claude_code_on_the_login_is_found() {
 /// secrets: neither shows a value, in a log, a panic or a failed test.
 #[test]
 fn what_the_host_gives_shows_environments_by_name_alone() {
-    let command = LoginShellCommand {
+    let command = LaunchCommand {
         executable: PathBuf::from("/opt/claude/bin/claude"),
         environment: BTreeMap::from([(
             "ANTHROPIC_API_KEY".to_owned(),

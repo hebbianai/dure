@@ -11,12 +11,17 @@ import {
   useAgentAttention,
 } from "@/lib/agents/agentAttentionStore";
 import { isDispatchedAgent } from "@/lib/agents/agentDispatchOrigin";
+import { agentRecoveryBackendProfileId } from "@/lib/agents/agentRecoveryWaitRuntime";
+import { waitingRestart } from "@/lib/agents/chat/agentChatRuntimeRecovery";
+import { structuredAgentWait } from "@/lib/agents/structuredAgentRuntime";
+import { createAccountRecoveryClient } from "@/lib/ipc/dureAccountRecovery";
 import { pendingApproval } from "@/lib/agents/approvalRequest";
 import { agentDisplayName } from "@/lib/agents/agentDisplayName";
 import { agentNotificationsMuted } from "@/lib/agents/agentNotificationMute";
 import { agentOnHost } from "@/lib/hub/agentOnHost";
 import { agentSeatKey } from "@/lib/hub/sidebarLayout";
 import { t } from "@/lib/i18n";
+import type { DureAgentActivityWaitV1 } from "@/lib/ipc/dureAgentActivity";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
 import {
   type NotificationDispatchReceipt,
@@ -70,6 +75,7 @@ interface AgentNotificationPolicy {
 
 const NOTIFICATION_POLICY: Readonly<Record<AgentNotificationKind, AgentNotificationPolicy>> = {
   approval: { pref: "approvalRequired", suppressWhenVisible: true, dispatchedWorkers: true, phone: "approval", answeredInWork: true },
+  failure: { pref: "approvalRequired", suppressWhenVisible: true, dispatchedWorkers: true, phone: "failure", answeredInWork: false },
   // A question or trust prompt open in the terminal waits for the person, as
   // an approval does, under the same switch. A dispatched worker's question
   // is not a separate cue for the user: its unread dot remains.
@@ -133,6 +139,10 @@ export function skippedAgentNotification(
 
 type StoreAgent = ReturnType<typeof useStore.getState>["agents"][number];
 
+export function agentNotificationTitle({ name, project }: { name: string; project?: string }): string {
+  return project ? `${name} · ${project}` : name;
+}
+
 /** The agent a notification names and its title; a command run outside any
  *  agent gets a title that names neither an agent nor the product. */
 export function agentNotificationSender(
@@ -153,10 +163,8 @@ export function agentNotificationSender(
   }
   const project = useStore.getState().projects.find((p) => p.id === agent.projectId);
   const name = agentDisplayName(agent);
-  return {
-    sender: { id: agent.id, name, ...(project ? { project: project.name } : {}) },
-    title: project ? `${name} · ${project.name}` : name,
-  };
+  const sender = { id: agent.id, name, ...(project ? { project: project.name } : {}) };
+  return { sender, title: agentNotificationTitle(sender) };
 }
 
 function desktopReceipt(receipt: NotificationDispatchReceipt): AgentNotificationDesktopReceipt {
@@ -171,11 +179,33 @@ function desktopReceipt(receipt: NotificationDispatchReceipt): AgentNotification
  *  the phone card say. */
 const EPISODE_NOTIFICATION_BODY: Readonly<Record<Exclude<AttentionEpisodeKind, "done">, string>> = {
   approval: "agents.attention.approvalNeeded",
+  failure: "agents.chat.lifecycle.turn_failed",
   signIn: "agents.status.signedOutGuidance",
   input: "agents.chat.questionRequired",
 };
 
-export function episodeNotificationBody(kind: Exclude<AttentionEpisodeKind, "done">): string {
+/** What a Chat's error alert says when its queued prompt waits on its own
+ *  login, a Resume or a person's fix (#3475): the login as its composer
+ *  words it, that the session ended, as its status card says, or the fix
+ *  and the Resume after it, as its composer says. */
+function waitNotificationBody(
+  wait: DureAgentActivityWaitV1 | undefined,
+): string | undefined {
+  const waiting = waitingRestart(wait);
+  if (waiting?.kind === "login") return waiting.message;
+  if (waiting?.kind === "person") return t("agents.chat.waitsForFix");
+  return waiting && t("sessions.recovery.ended");
+}
+
+export function episodeNotificationBody(
+  kind: Exclude<AttentionEpisodeKind, "done">,
+  /** What a Chat's queued prompt waits on, as its backend reads it. */
+  wait?: DureAgentActivityWaitV1,
+): string {
+  if (kind === "failure") {
+    const reason = waitNotificationBody(wait);
+    if (reason) return reason;
+  }
   return t(EPISODE_NOTIFICATION_BODY[kind]);
 }
 
@@ -257,6 +287,8 @@ export async function notifyAgentEvent(
     /** The conversation an agent's message is kept in (#2968), which a
      *  click on its alert opens in Work (#3105). */
     kept?: ChatMessagePlace;
+    /** A notice for Work as a whole, with no single pane to open. */
+    workTitle?: string;
   },
 ): Promise<AgentNotificationReceipt> {
   const policy = NOTIFICATION_POLICY[kind];
@@ -301,11 +333,11 @@ export async function notifyAgentEvent(
     }
     lastNotified.set(notificationId, now);
   }
-  const receipt = await systemNotify(title, body, {
+  const receipt = await systemNotify(options?.workTitle ?? title, body, {
     eventId: options?.eventId,
     target: agentAlertTarget({
       pane: agent ? agentPaneTarget(st, agent.id) : undefined,
-      work: options?.kept ?? (agent && policy.answeredInWork ? requestPlace(st, agent) : undefined),
+      work: options?.workTitle ? "list" : options?.kept ?? (agent && policy.answeredInWork ? requestPlace(st, agent) : undefined),
       windowLabel: getCurrentWebviewWindow().label,
     }),
   });
@@ -345,6 +377,26 @@ export async function notifyAgentExited(agentId: string): Promise<void> {
   await notifyAgentEvent(agentId, "exited", t("app.notifications.agentProcessExited"));
 }
 
+/** One confirmed limit belongs to the backend's grouped notice on both
+ * surfaces. Keep the ordinary failure alert when the lookup is unavailable. */
+async function announceEpisode(
+  agentId: string,
+  kind: Exclude<AttentionEpisodeKind, "done">,
+  eventId?: string,
+): Promise<void> {
+  const { agents, projects, structuredAgentRuntimeTiers } = useStore.getState();
+  const agent = agents.find((item) => item.id === agentId);
+  // Read as the episode is announced: by the time the limit lookup
+  // answers, the tier may hold a later reading.
+  const wait = agent && structuredAgentWait(agent, structuredAgentRuntimeTiers);
+  const body = episodeNotificationBody(kind, wait);
+  if (kind === "failure" && eventId) {
+    const profile = agent && agentRecoveryBackendProfileId(agent, projects);
+    if (profile && await createAccountRecoveryClient(profile).ownsLimit(agentId, eventId).catch(() => false)) return;
+  }
+  await notifyAgentEvent(agentId, kind, body, { eventId });
+}
+
 /** 에피소드 → 알림 구독 설치. The window that shows the app's alerts runs it
  * while it does. 권한 판정과 receipt는 native adapter가 소유하고, 부팅 중에는
  * 권한을 요청하지 않는다. */
@@ -363,9 +415,7 @@ export function installAgentAttentionNotifier(): () => void {
       const kind = state.episodeKinds[agentId] ?? "done";
       // A finished turn alerts nothing by itself (#3124).
       if (kind === "done") continue;
-      void notifyAgentEvent(agentId, kind, episodeNotificationBody(kind), {
-        eventId: state.episodeIds[agentId],
-      });
+      void announceEpisode(agentId, kind, state.episodeIds[agentId]);
     }
   });
 }

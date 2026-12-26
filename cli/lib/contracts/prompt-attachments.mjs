@@ -1,27 +1,79 @@
-/** Shared file-reference contract for prompts with attachments: images travel
- * as files (both provider CLIs read them by path), and the delivered text
- * references each saved absolute path explicitly. Quick dispatch and the chat
- * composer assemble through this one builder; splitPromptAttachments reads it
- * back exactly, so the format has one authority. */
+/** Shared file-reference contract for prompts with attachments: attachments
+ * travel as files (both provider CLIs read them by path), and the delivered
+ * text references each saved absolute path explicitly, calling it what it
+ * is: an image where every view shows it as one (`isShownImageFile`), a file
+ * otherwise. The images' lines come first, each kind in the order given. A
+ * reader from before the line told the two apart (#3634) knows only `image`
+ * and reads the lines from the last one up, so it takes all of a message's
+ * lines or none, and never gives a picture another file's place. Quick
+ * dispatch and the chat composer assemble through this one builder;
+ * splitPromptAttachments reads it back exactly, so the format has one
+ * authority. */
 export function buildPromptWithAttachments(text, attachmentPaths) {
 	const body = text.trim();
 	if (attachmentPaths.length === 0) return body;
-	const references = attachmentPaths
+	const kindOf = (path) =>
+		isShownImageFile(attachmentFileName(path)) ? "image" : "file";
+	const references = ["image", "file"]
+		.flatMap((kind) =>
+			attachmentPaths
+				.filter((path) => kindOf(path) === kind)
+				.map((path) => [kind, path]),
+		)
 		.map(
-			(path, index) =>
-				`Read the attached image ${index + 1} before starting: ${path}`,
+			([kind, path], index) =>
+				`Read the attached ${kind} ${index + 1} before starting: ${path}`,
 		)
 		.join("\n");
 	return body ? `${body}\n\n${references}` : references;
 }
 
+/** Either word names a reference: every file was written as an image before
+ * the line told the two apart (#3634), and those conversations still read. */
 const ATTACHMENT_REFERENCE =
-	/^Read the attached image \d+ before starting: ((?:\/|[A-Za-z]:[\\/]|\\\\).+)$/;
+	/^Read the attached (?:image|file) \d+ before starting: ((?:\/|[A-Za-z]:[\\/]|\\\\).+)$/;
 
 function attachmentFileName(path) {
 	if (path.startsWith("/")) return path.slice(path.lastIndexOf("/") + 1);
 	const separator = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
 	return path.slice(separator + 1);
+}
+
+/** The image types a message shows as thumbnails, by file extension: the
+ * ones the computer reads back for an attached file and every client draws.
+ * Any other attached file shows by its name. */
+const SHOWN_IMAGE_EXTENSIONS = new Set(["png", "jpg", "jpeg", "gif", "webp"]);
+
+/** Whether a file attached to a message shows as a thumbnail, by its name. */
+export function isShownImageFile(fileName) {
+	const dot = fileName.lastIndexOf(".");
+	return (
+		dot > 0 && SHOWN_IMAGE_EXTENSIONS.has(fileName.slice(dot + 1).toLowerCase())
+	);
+}
+
+/** Dure's words around a message it gives an agent again, where a turn the
+ * message began was cut off and nothing shows that the agent began on it
+ * (#3633): a copy of
+ * `crates/dure-app/src/agent_timeline/cut_notice_message.rs`. */
+const CUT_NOTICE_BEFORE =
+	"Your last turn was cut off before it finished: Dure restarted this conversation's runtime. Nothing shows that you began on the message that started it, so here it is again:\n\n";
+const CUT_NOTICE_AFTER =
+	"\n\nIf you had begun on it, check what already happened before you repeat a step that changes something.";
+
+/** What `text` says to a person: the message alone, where `text` is Dure's
+ * notice of a cut turn that gives it again, for the notice's words are the
+ * agent's; `text` itself otherwise. Only those words are taken away, word for
+ * word, so no text can say something to the agent that its person does not
+ * see. A preview may be cut anywhere after the words before the message.
+ * `dure_app::without_cut_notice` reads the same text, and both are held to
+ * `crates/dure-app/testdata/input-shown-once-v1.json`. */
+export function withoutCutNotice(text) {
+	if (!text.startsWith(CUT_NOTICE_BEFORE)) return text;
+	const message = text.slice(CUT_NOTICE_BEFORE.length);
+	return message.endsWith(CUT_NOTICE_AFTER)
+		? message.slice(0, -CUT_NOTICE_AFTER.length)
+		: message;
 }
 
 /** Every form of the instructions Dure has written around a message the person
@@ -69,13 +121,14 @@ const WORK_MESSAGE_INSTRUCTIONS = WORK_MESSAGE_FORMS.map((form) => {
 const MAX_CHANNEL_NAME_BYTES = 80;
 const WORK_MESSAGE_TITLE = /^The user wrote to you in (?:a direct conversation|#(?<name>[^\n]+))\n\n/;
 /** The message a reply answers, at most `dure_team::ask::MAX_QUOTED` long. */
-const WORK_MESSAGE_ANSWERED = /^In reply to (?:your |their own )?"[^\n]{1,200}":\n/u;
+const WORK_MESSAGE_ANSWERED =
+	/^In reply to (?<whose>your |their own )?"(?<words>[^\n]{1,200})":\n/u;
 const WORK_MESSAGE_FILES = "\nFiles sent with it, on this computer:\n\n";
 const FILE_NOT_PUT = ": it could not be put on this computer";
 const ABSOLUTE_PATH = /^(?:\/|[A-Za-z]:[\\/]|\\\\)./;
 
 /** What follows Dure's instructions in `text`, when they are word for word
- * one of its forms. */
+ * one of its forms, together with the quoted message a reply answers. */
 function afterWorkInstructions(text) {
 	const title = WORK_MESSAGE_TITLE.exec(text);
 	const message = title ? text.slice(title[0].length) : text;
@@ -87,7 +140,19 @@ function afterWorkInstructions(text) {
 		// The title names the same place, where a backtick needs no care.
 		if (title && title.groups.name?.replaceAll("`", "'") !== match.groups.name) return undefined;
 		const rest = message.slice(match[0].length);
-		return match.groups.reply ? rest.replace(WORK_MESSAGE_ANSWERED, "") : rest;
+		if (!match.groups.reply) return { rest, replyTo: undefined };
+		const answered = WORK_MESSAGE_ANSWERED.exec(rest);
+		if (!answered) return { rest, replyTo: undefined };
+		const whose =
+			answered.groups.whose === "your "
+				? "agent"
+				: answered.groups.whose === "their own "
+					? "user"
+					: "other";
+		return {
+			rest: rest.slice(answered[0].length),
+			replyTo: { whose, words: answered.groups.words },
+		};
 	}
 	return undefined;
 }
@@ -117,10 +182,15 @@ function workMessageFiles(after) {
  * other text, however alike, so no text can say something to the agent that
  * its person does not see. Undefined too for an agent's message, whose first
  * sentence names who wrote it. `dure_app::work_message_preview` reads the same
- * text, and both are held to `crates/dure-app/testdata/work-message-v1.json`. */
-export function openWorkMessage(text) {
-	const message = afterWorkInstructions(text);
-	if (message === undefined) return undefined;
+ * text, and both are held to `crates/dure-app/testdata/work-message-v1.json`.
+ *
+ * A message Dure gave its agent again is read as it was first given
+ * (`withoutCutNotice`). */
+export function openWorkMessage(given) {
+	const text = withoutCutNotice(given);
+	const opened = afterWorkInstructions(text);
+	if (opened === undefined) return undefined;
+	const { rest: message, replyTo } = opened;
 	const lines = message.split("\n");
 	const end = lines.findIndex((line) => line !== ">" && !line.startsWith("> "));
 	const quoted = end === -1 ? lines : lines.slice(0, end);
@@ -138,6 +208,7 @@ export function openWorkMessage(text) {
 				received: true,
 			})),
 		missing: files.filter((file) => !ABSOLUTE_PATH.test(file)),
+		...(replyTo ? { replyTo } : {}),
 	};
 }
 
@@ -168,8 +239,10 @@ function splitWorkMessage(text) {
  * wrote around it, or a prompt the builder assembled. Of the latter only the
  * trailing reference block is recognized — a lookalike line inside the body
  * stays visible text — so a message that never carried attachments
- * round-trips unchanged. */
-export function splitPromptAttachments(text) {
+ * round-trips unchanged. A message Dure gave its agent again is read as it
+ * was first given (`withoutCutNotice`). */
+export function splitPromptAttachments(given) {
+	const text = withoutCutNotice(given);
 	const work = splitWorkMessage(text);
 	if (work) return work;
 	const lines = text.split("\n");

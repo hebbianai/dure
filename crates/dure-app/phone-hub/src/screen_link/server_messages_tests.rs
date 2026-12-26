@@ -457,3 +457,89 @@ fn no_more_servers_are_followed_at_once_than_the_link_can_spare() {
         assert!(each.join().unwrap().is_ok());
     }
 }
+
+/// The same server a phone can ask through the app for messages never
+/// receives a secret, even when the phone names its actual agent.
+#[test]
+fn a_secret_for_another_computer_stops_here_before_the_app_or_ssh() {
+    use crate::secret::{LocalSecrets, SecretPhone};
+    use dure_hub_protocol::secret::{
+        self, Action, Header, Lifetime, Outgoing, Refusal, Reply, Request, Submission,
+    };
+    struct LocalOnly;
+    impl LocalSecrets for LocalOnly {
+        fn request(&self, _: &SecretPhone<'_>, request: Request) -> crate::secret::Outcome {
+            assert!(matches!(&request, Request::Give(give, _) if give.agent_id == "remote-agent"));
+            drop(request);
+            Ok(Reply::Refused {
+                reason: Refusal::TargetUnavailable,
+            })
+        }
+    }
+    struct ObservedDesktop(Desktop, AtomicUsize);
+    impl Answers for ObservedDesktop {
+        fn serves(&self) -> Vec<String> {
+            self.0.serves()
+        }
+        fn answer(&self, serves: &str, stream: UnixStream) {
+            self.1.fetch_add(1, Ordering::SeqCst);
+            self.0.answer(serves, stream);
+        }
+        fn remote_rows(&self, _: &str, _: Duration) -> Result<ListedBox, String> {
+            self.1.fetch_add(1, Ordering::SeqCst);
+            Err("no rows".into())
+        }
+        fn terminal_widths(&self, _: Snapshot) {}
+    }
+    let hub = Hub::hosting();
+    let ssh = Arc::new(Server::default());
+    let app = Arc::new(ObservedDesktop(
+        Desktop(ssh.clone(), true),
+        AtomicUsize::new(0),
+    ));
+    let (_screen, _) = hub.attach(app.clone());
+    let source = sessions_reaching(Arc::new(ScreenBoxes::new(Arc::clone(&hub.link))));
+    let phones = TestHub::start(|services| {
+        crate::server::HubServices {
+            source: Arc::new(source),
+            ..services
+        }
+        .serving_personal(Arc::new(KeepsNone))
+        .serving_server_messages(&hub.link)
+        .serving_local_secrets(Arc::new(LocalOnly))
+    });
+    assert!(
+        catalog::read(&mut phones.ask(HubRequest::Catalog))
+            .unwrap()
+            .personal
+            .unwrap()
+            .secret_v1
+    );
+    assert_eq!(
+        answered(&phones, query(REMOTE_BOX), &list()),
+        HubPersonalAnswer::result(said())
+    );
+    assert_eq!(ssh.asked().len(), 1);
+    assert!(app.1.swap(0, Ordering::SeqCst) > 0);
+    let mut phone = phones.ask(HubRequest::SecretV1);
+    assert!(secret::read_reply(&mut phone).unwrap() == Reply::Ready {});
+    let header = Header::Give(Submission {
+        submission_id: "submission".into(),
+        agent_id: "remote-agent".into(),
+        conversation: "remote-direct".into(),
+        action: Action::Answer { seq: 9 },
+        lifetime: Lifetime::Once {},
+    });
+    Outgoing::new(&header, &[b'x'; 32])
+        .unwrap()
+        .send(&mut phone)
+        .unwrap();
+    assert!(
+        secret::read_reply(&mut phone).unwrap()
+            == Reply::Refused {
+                reason: Refusal::TargetUnavailable
+            }
+    );
+    assert_eq!(app.1.load(Ordering::SeqCst), 0);
+    assert!(ssh.asked().is_empty());
+}

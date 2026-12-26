@@ -1759,6 +1759,106 @@ fn fresh_agent_prompt_uses_provider_readiness_before_a_conversation_exists() {
     );
 }
 
+fn answered_startup_dialog_before_editor() -> TerminalReplay {
+    let mut replay = replay_with_limits(TerminalReplayLimits::default());
+    let target = fresh_agent_prompt_target();
+    replay
+        .observe_provider_conversation_identity(ProviderConversationIdentityObservation::new(
+            AgentProvider::QwenCode.as_str(),
+            "conversation-1",
+            ProviderConversationIdentitySource::ProviderEvent,
+        ))
+        .unwrap();
+    replay
+        .observe_agent_runtime_state(AgentRuntimeObservation::waiting(
+            AgentRuntimeStateSource::ProviderEvent,
+        ))
+        .unwrap();
+    assert_eq!(
+        replay.agent_prompt_admission(&target),
+        AgentPromptAdmission::Pending
+    );
+    replay.ingest_output(b">  Allow?\x1b[3G").unwrap();
+    assert_eq!(
+        replay.agent_prompt_admission(&target),
+        AgentPromptAdmission::Pending
+    );
+    replay
+        .record_controller_submit(SubmitWrite::OrdinaryEnter, ProgramStatusRead::Settled)
+        .unwrap();
+    assert_eq!(
+        replay.agent_prompt_admission(&target),
+        AgentPromptAdmission::Pending
+    );
+    replay
+}
+
+fn hidden_framed_editor() -> String {
+    let rule = "─".repeat(20);
+    format!("\x1b[?25l\x1b[H{rule}\r\n>   Message\r\n{rule}\x1b[2;3H")
+}
+
+#[test]
+fn text_typed_after_a_startup_answer_remains_the_persons_draft() {
+    for move_cursor in [false, true] {
+        let mut replay = answered_startup_dialog_before_editor();
+        replay
+            .record_controller_draft_edit(
+                ControllerDraftEdit::inserted("mine"),
+                ProgramStatusRead::Settled,
+            )
+            .unwrap();
+        if move_cursor {
+            replay
+                .record_controller_draft_edit(
+                    ControllerDraftEdit::EditedUncounted,
+                    ProgramStatusRead::Settled,
+                )
+                .unwrap();
+        }
+        replay
+            .ingest_output(format!("{}\x1b[?25h", hidden_framed_editor()).as_bytes())
+            .unwrap();
+        assert!(replay.has_unsubmitted_controller_draft());
+        assert!(replay.input_reserved_for_person());
+        assert_eq!(
+            replay.agent_prompt_admission(&fresh_agent_prompt_target()),
+            AgentPromptAdmission::Refused
+        );
+    }
+}
+
+#[test]
+fn a_session_start_before_the_editor_waits_for_its_visible_input_cursor() {
+    for marker in [">", "*"] {
+        let mut replay = answered_startup_dialog_before_editor();
+        let target = fresh_agent_prompt_target();
+        let editor = hidden_framed_editor();
+        replay.ingest_output(editor.as_bytes()).unwrap();
+        assert_eq!(
+            replay.agent_prompt_admission(&target),
+            AgentPromptAdmission::Pending
+        );
+        replay
+            .ingest_output(format!("\r{marker} \x1b[?25h").as_bytes())
+            .unwrap();
+        assert_eq!(
+            replay.agent_prompt_admission(&target),
+            AgentPromptAdmission::Eligible
+        );
+        replay.ingest_output(b"\x1b[2J").unwrap();
+        assert_eq!(
+            replay.agent_prompt_admission(&target),
+            AgentPromptAdmission::Pending
+        );
+        replay.record_controller_input();
+        assert_eq!(
+            replay.agent_prompt_admission(&target),
+            AgentPromptAdmission::Refused
+        );
+    }
+}
+
 #[test]
 fn identityless_fresh_prompt_bootstraps_from_the_host_observed_agent_process() {
     let mut runtime_without_agent = replay_with_limits(TerminalReplayLimits::default());

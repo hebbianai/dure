@@ -142,9 +142,9 @@ use hmux_runtime_contract::{
     ManagedAttachBrokerResponse, ManagedAttachReceipt, ManagedCreateBrokerResponse,
     ManagedCreateGenerationFence, ManagedCreateOutcome, ManagedCreateReceipt,
     ManagedCreateReconcileRequest, ManagedCreateRequest, ManagedRehostBrokerResponse,
-    ManagedStopBrokerResponse, ManagedStopOutcome, ManagedStopReceipt, ManagedStopReconcileRequest,
-    ManagedStopRequest, PROVIDER_STATE_ENVIRONMENT_CAPABILITY,
-    PROVIDER_STATE_ENVIRONMENT_REMOVAL_CAPABILITY, ProviderConversationIdentitySeed,
+    ManagedStopBrokerResponse, ManagedStopFailure, ManagedStopOutcome, ManagedStopReceipt,
+    ManagedStopReconcileRequest, ManagedStopRefusalReason, ManagedStopRequest,
+    PROVIDER_STATE_ENVIRONMENT_CAPABILITY, PROVIDER_STATE_ENVIRONMENT_REMOVAL_CAPABILITY, ProviderConversationIdentitySeed,
     ProviderStateEnvironment, STANDALONE_CREATE_BROKER_SUBCOMMAND, StandaloneResurrectionRecipe,
     TERMINAL_INPUT_INTENT_CAPABILITY, TerminalEnvironment,
     interactive_terminal_environment_policy, launching_client_session_env_keys, read_json_frame,
@@ -480,6 +480,24 @@ fn run() -> Result<()> {
             capacity_maintenance::run(Path::new(root))
         }
         [command] if command == BUILD_INFO_SUBCOMMAND => {
+            let capabilities = [
+                hmux_runtime_contract::MANAGED_CREATE_CAPABILITY,
+                // Only advertise where the gate can queue the full input bound.
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                hmux_runtime_contract::MANAGED_CREATE_PRIVATE_INPUT_CAPABILITY,
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                hmux_runtime_contract::MANAGED_CREATE_PRIVATE_INPUT_FILE_CAPABILITY,
+                hmux_host::local_protocol::AGENT_PROGRESS_CAPABILITY,
+                hmux_host::local_protocol::AGENT_STATE_REPORT_CAUSALITY_CAPABILITY,
+                hmux_runtime_contract::STANDALONE_REQUEST_BOUND_CREATE_CAPABILITY,
+                hmux_runtime_contract::STANDALONE_OPERATION_BOUND_CREATE_CAPABILITY,
+                hmux_runtime_contract::STANDALONE_LOCATED_OPERATION_CREATE_CAPABILITY,
+                MANAGED_CREATE_ADVANCE_CAPABILITY,
+                MANAGED_CREATE_CHAIN_STOP_CAPABILITY,
+                MANAGED_CREATE_CHAIN_STOP_CAPABILITY_V2,
+                hmux_runtime_contract::MANAGED_CONVERSATION_WRITER_HANDOFF_CAPABILITY,
+                hmux_runtime_contract::MANAGED_STOP_ACCEPTANCE_CAPABILITY,
+            ];
             serde_json::to_writer(
                 io::stdout(),
                 &serde_json::json!({
@@ -493,19 +511,7 @@ fn run() -> Result<()> {
                         "minimum": "1.0",
                         "maximum": "1.0",
                     },
-                    "capabilities": [
-                        hmux_runtime_contract::MANAGED_CREATE_CAPABILITY,
-                        hmux_host::local_protocol::AGENT_PROGRESS_CAPABILITY,
-                        hmux_host::local_protocol::AGENT_STATE_REPORT_CAUSALITY_CAPABILITY,
-                        hmux_runtime_contract::STANDALONE_REQUEST_BOUND_CREATE_CAPABILITY,
-                        hmux_runtime_contract::STANDALONE_OPERATION_BOUND_CREATE_CAPABILITY,
-                        hmux_runtime_contract::STANDALONE_LOCATED_OPERATION_CREATE_CAPABILITY,
-                        MANAGED_CREATE_ADVANCE_CAPABILITY,
-                        MANAGED_CREATE_CHAIN_STOP_CAPABILITY,
-                        MANAGED_CREATE_CHAIN_STOP_CAPABILITY_V2,
-                        hmux_runtime_contract::MANAGED_CONVERSATION_WRITER_HANDOFF_CAPABILITY,
-                        hmux_runtime_contract::MANAGED_STOP_ACCEPTANCE_CAPABILITY,
-                    ],
+                    "capabilities": capabilities,
                 }),
             )?;
             Ok(())
@@ -763,6 +769,7 @@ fn launch_managed_with_handoff_and_lineage(
         presentation_handoff,
         conversation_identity: request.conversation_identity().cloned(),
         first_run_prompts: request.first_run_prompts().to_vec(),
+        private_input: request.private_input().cloned(),
     };
     // Run the injectable/fallible pre-spawn check while the durable state is
     // still `prepared`: a definite failure here can be retried immediately.
@@ -1137,7 +1144,7 @@ fn managed_stop_broker() -> Result<()> {
     let response = match read_managed_stop_request(&mut io::stdin()) {
         Ok(request) => match stop_managed_provider(&request) {
             Ok(receipt) => ManagedStopBrokerResponse::Completed(Box::new(receipt)),
-            Err(error) => ManagedStopBrokerResponse::refused(error.code(), error.to_string()),
+            Err(error) => error.response(),
         },
         Err(error) => ManagedStopBrokerResponse::refused(
             "hmux_managed_stop_request_invalid",
@@ -1182,7 +1189,7 @@ fn managed_stop_reconcile_broker() -> Result<()> {
     let response = match read_managed_stop_reconcile_request(&mut io::stdin()) {
         Ok(request) => match reconcile_managed_stop(&request) {
             Ok(receipt) => ManagedStopBrokerResponse::Completed(Box::new(receipt)),
-            Err(error) => ManagedStopBrokerResponse::refused(error.code(), error.to_string()),
+            Err(error) => error.response(),
         },
         Err(error) => ManagedStopBrokerResponse::refused(
             "hmux_managed_stop_reconcile_request_invalid",
@@ -1196,6 +1203,8 @@ fn managed_stop_reconcile_broker() -> Result<()> {
 #[derive(Debug)]
 enum ManagedStopProviderError {
     Refused(String),
+    /// Refused for a reason the broker's caller is told.
+    RefusedFor(ManagedStopRefusalReason, String),
     OutcomeUnknown(String),
     IntentNotFound(String),
     Capacity(String),
@@ -1246,12 +1255,23 @@ fn managed_stop_intent_error(
 impl ManagedStopProviderError {
     /// Refused before the provider was asked to terminate.
     fn changed_nothing(&self) -> bool {
-        matches!(self, Self::Refused(_))
+        matches!(self, Self::Refused(_) | Self::RefusedFor(..))
+    }
+
+    fn response(&self) -> ManagedStopBrokerResponse {
+        ManagedStopBrokerResponse::Refused(ManagedStopFailure {
+            code: self.code().to_string(),
+            message: self.to_string(),
+            reason: match self {
+                Self::RefusedFor(reason, _) => Some(*reason),
+                _ => None,
+            },
+        })
     }
 
     fn code(&self) -> &'static str {
         match self {
-            Self::Refused(_) => "hmux_managed_stop_unavailable",
+            Self::Refused(_) | Self::RefusedFor(..) => "hmux_managed_stop_unavailable",
             Self::OutcomeUnknown(_) => "hmux_managed_stop_outcome_unknown",
             Self::IntentNotFound(_) => "hmux_managed_stop_intent_not_found",
             Self::Capacity(_) => "hmux_managed_stop_capacity_exceeded",
@@ -1263,6 +1283,7 @@ impl std::fmt::Display for ManagedStopProviderError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Refused(message)
+            | Self::RefusedFor(_, message)
             | Self::OutcomeUnknown(message)
             | Self::IntentNotFound(message)
             | Self::Capacity(message) => formatter.write_str(message),
@@ -1317,11 +1338,15 @@ fn resolve_managed_stop_discovery_root(
 fn refuse_managed_stop_intent(
     intent: &mut managed_stop_intent::ManagedStopIntentGuard,
     request: &ManagedStopRequest,
+    reason: Option<ManagedStopRefusalReason>,
     error: impl std::fmt::Display,
 ) -> ManagedStopProviderError {
     let message = error.to_string();
     match intent.refuse(request) {
-        Ok(()) => managed_stop_refused(message),
+        Ok(()) => match reason {
+            Some(reason) => ManagedStopProviderError::RefusedFor(reason, message),
+            None => managed_stop_refused(message),
+        },
         Err(journal_error) => managed_stop_outcome_unknown(format!(
             "{message}; persist managed stop refusal failed: {journal_error}"
         )),
@@ -1370,9 +1395,17 @@ fn stop_managed_provider_at(
     let initial = root
         .find_manifest_by_session(request.workspace_id(), request.session_id())
         .map_err(managed_stop_refused)?;
-    validate_managed_stop_fence(request, &initial.manifest).map_err(managed_stop_refused)?;
+    validate_managed_stop_fence(request, &initial.manifest).map_err(|error| {
+        ManagedStopProviderError::RefusedFor(
+            ManagedStopRefusalReason::GenerationChanged,
+            error.to_string(),
+        )
+    })?;
     if matches!(initial.manifest, DiscoveryManifest::Starting(_)) {
-        return Err(managed_stop_refused("managed session is still starting"));
+        return Err(ManagedStopProviderError::RefusedFor(
+            ManagedStopRefusalReason::StillStarting,
+            "managed session is still starting".to_string(),
+        ));
     }
     let intent =
         managed_stop_intent::acquire(discovery_root, request).map_err(managed_stop_intent_error)?;
@@ -1411,7 +1444,8 @@ fn continue_reserved_managed_stop(
         .map_err(managed_stop_outcome_unknown)?;
     if let Err(error) = validate_managed_stop_fence(request, &found.manifest) {
         return Err(if fresh_admission {
-            refuse_managed_stop_intent(&mut intent, request, error)
+            let reason = Some(ManagedStopRefusalReason::GenerationChanged);
+            refuse_managed_stop_intent(&mut intent, request, reason, error)
         } else {
             managed_stop_outcome_unknown(error)
         });
@@ -1441,7 +1475,13 @@ fn continue_reserved_managed_stop(
                 request.expected_quiescence().is_some() || request.expected_conversation().is_some()
             }) {
                 if error.is_definitive_managed_stop_refusal() {
-                    return Err(refuse_managed_stop_intent(&mut intent, request, error));
+                    let reason = error.managed_stop_refusal_reason();
+                    return Err(refuse_managed_stop_intent(
+                        &mut intent,
+                        request,
+                        reason,
+                        error,
+                    ));
                 }
                 // The fences keep a stop from ending a provider that is busy
                 // or on another conversation, so a Host that cannot finish
@@ -2122,6 +2162,12 @@ fn host() -> Result<()> {
 }
 
 fn validate_packet(packet: &HostLaunchPacket) -> Result<()> {
+    if let Some(input) = &packet.private_input {
+        if packet.session_class != SessionClass::Managed {
+            return Err("private input requires managed creation".into());
+        }
+        input.validate()?;
+    }
     if packet.schema != HOST_PACKET_SCHEMA
         || !packet.provider_cwd.is_absolute()
         || !packet.discovery_root.is_absolute()
@@ -2208,7 +2254,7 @@ fn apply_provider_state_environment(
     }
 }
 
-fn run_host(packet: HostLaunchPacket) -> Result<()> {
+fn run_host(mut packet: HostLaunchPacket) -> Result<()> {
     let host_process = process_proof(std::process::id())?;
     let host_nonce = Uuid::new_v4().simple().to_string();
     let host_instance_id = format!("host_{host_nonce}");
@@ -2342,6 +2388,7 @@ fn run_host(packet: HostLaunchPacket) -> Result<()> {
     let mut provider_gate = if packet.session_class == SessionClass::Managed {
         Some(managed_provider_launch_gate::ManagedProviderLaunchGate::prepare(
             &runtime_directory,
+            packet.private_input.take(),
         ))
     } else {
         None
@@ -2376,6 +2423,14 @@ fn run_host(packet: HostLaunchPacket) -> Result<()> {
         command.env(key, value);
     }
     apply_provider_state_environment(&mut command, &packet.provider_state_environment);
+    let declined_prompts = first_run_prompt::declined(
+        &packet.provider_id,
+        packet.conversation_identity.is_some() || packet.presentation_source.is_some(),
+        &packet.provider_state_environment,
+    );
+    for (key, value) in &declined_prompts {
+        command.env(key, value);
+    }
     command.env(HMUX_ENV, "1");
     command.env(HMUX_SESSION_ID_ENV, &packet.session_id);
     command.env(
@@ -2571,11 +2626,13 @@ fn run_host(packet: HostLaunchPacket) -> Result<()> {
             ends_turn: dure_provider_hooks::program_status::ends_turn,
         },
     )?;
-    if first_run_prompt::unanswered(
-        &packet.provider_id,
-        &packet.first_run_prompts,
-        &packet.provider_state_environment,
-    ) {
+    if declined_prompts.is_empty()
+        && first_run_prompt::unanswered(
+            &packet.provider_id,
+            &packet.first_run_prompts,
+            &packet.provider_state_environment,
+        )
+    {
         session_host.expect_first_run_prompt(
             &fence,
             hmux_host::terminal_replay::FirstRunPromptEnd::ProgramStatus,

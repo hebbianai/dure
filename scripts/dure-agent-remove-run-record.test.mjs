@@ -46,7 +46,7 @@ describe("removing a Run the app has not opened", () => {
     expect(removesRunRecord({ ok: false, error: { code: "pane_ambiguous" } }, request)).toBe(false);
     expect(removesRunRecord({ ok: false, error: { code: "hmux_managed_stop_failed" } }, request)).toBe(false);
     expect(removesRunRecord(appReceipt, { ...request, targetPanelId: "pane-1" })).toBe(false);
-    expect(removesRunRecord(appReceipt, { selector: "project/worker" })).toBe(false);
+    expect(removesRunRecord(appReceipt, { selector: "project/worker" })).toBe(true);
     expect(removesRunRecord(null, request)).toBe(false);
   });
 
@@ -54,7 +54,7 @@ describe("removing a Run the app has not opened", () => {
     const request = { selector: "agent-scheduled-1" };
     expect(removesRunRecord(appServerMissingReceipt(), request)).toBe(true);
     expect(removesRunRecord(appServerMissingReceipt(), { selector: "nightly-review" })).toBe(true);
-    expect(removesRunRecord(appServerMissingReceipt(), { selector: "project/worker" })).toBe(false);
+    expect(removesRunRecord(appServerMissingReceipt(), { selector: "project/worker" })).toBe(true);
     expect(removesRunRecord(appServerMissingReceipt(), { ...request, targetPanelId: "pane-1" })).toBe(false);
   });
 

@@ -2124,6 +2124,9 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     crate::agent_read_marks::CREATE_READ_MARKS,
     crate::agent_mutes::CREATE_MUTES,
     crate::held_agent_starts::CREATE_HELD_STARTS,
+    crate::agent_start_names::CREATE_START_NAMES,
+    crate::agent_last_starts::CREATE_LAST_STARTS,
+    crate::agent_runtime_at_rest::CREATE_AT_REST_CHANGES,
     CREATE_SESSION_BINDINGS,
     crate::session_checkout::CREATE_BINDINGS,
     crate::agent_runtime_checkout::roots::CREATE_ROOTS,
@@ -2246,6 +2249,7 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     crate::remote_message_notices::CREATE_ALL[0],
     crate::remote_servers::CREATE_ALL[0],
     crate::remote_servers::CREATE_ALL[1],
+    crate::agent_lifecycle::CREATE_AGENT_LIFECYCLES,
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -3911,6 +3915,95 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                     91,
                     &[crate::held_agent_starts::CREATE_HELD_STARTS],
                     "migrate_v90_to_v91",
+                )
+                .await?;
+            }
+            91 => {
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    91,
+                    92,
+                    &[crate::agent_lifecycle::CREATE_AGENT_LIFECYCLES],
+                    "migrate_v91_to_v92",
+                )
+                .await?;
+            }
+            92 => {
+                // What a start calls its Agent, until it is registered
+                // (#3745). An older host cannot read the store.
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    92,
+                    93,
+                    &[crate::agent_start_names::CREATE_START_NAMES],
+                    "migrate_v92_to_v93",
+                )
+                .await?;
+            }
+            93 => {
+                // A transition keeps why its stop kept the source, and a
+                // target failure the login check it failed (#2662). The
+                // table keeps its shape; the version tells an older host,
+                // which would reject such a record on load, to refuse this
+                // store instead.
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    93,
+                    94,
+                    &[],
+                    "migrate_v93_to_v94",
+                )
+                .await?;
+            }
+            94 => {
+                // A kept transition names the login its reason is about,
+                // when that isn't the Agent's own (#2662). As at 93, the
+                // table keeps its shape and the version tells an older host,
+                // which would reject such a record on load, to refuse this
+                // store instead.
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    94,
+                    95,
+                    &[],
+                    "migrate_v94_to_v95",
+                )
+                .await?;
+            }
+            95 => {
+                // What started each Agent last (#3249).
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    95,
+                    96,
+                    &[crate::agent_last_starts::CREATE_LAST_STARTS],
+                    "migrate_v95_to_v96",
+                )
+                .await?;
+            }
+            96 => {
+                // The change an Agent keeps until it rests (#3902). A
+                // transition names the one its commit ends and a request's
+                // stored answer may be that it waits, either of which an
+                // older host would reject on load: it refuses this store.
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    96,
+                    97,
+                    &[crate::agent_runtime_at_rest::CREATE_AT_REST_CHANGES],
+                    "migrate_v96_to_v97",
                 )
                 .await?;
             }

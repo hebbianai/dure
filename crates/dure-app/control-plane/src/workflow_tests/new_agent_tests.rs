@@ -167,6 +167,99 @@ async fn a_registered_project_uses_run_and_keeps_the_persons_first_note_once() {
 }
 
 #[tokio::test]
+async fn an_agent_nobody_named_is_called_by_its_task() {
+    let launches = vec![LaunchOutcome::Succeed, LaunchOutcome::Succeed];
+    let (_root, state, _, _) = backend_launching(launches).await;
+    let given = async |sent: &Value| {
+        let agent = sent["receipt"]["plan"]["agentId"].as_str().unwrap();
+        let agent = dure_app::AgentIdV1::new(agent).unwrap();
+        let asked = std::slice::from_ref(&agent);
+        let named = state.store.given_agent_names(asked).await;
+        (agent, named.unwrap().remove(0).1)
+    };
+    let request = note("untitled", json!({"kind":"no_project"}));
+    let sent = start(&state, request.clone()).await.unwrap();
+    let (agent, title) = given(&sent).await;
+    assert_eq!(title.as_deref(), Some("Write release notes"));
+
+    // Whoever names it later is heard, and a retry of the start undoes nothing.
+    let renamed = dure_app::AgentNameInputV1::new("Notes").unwrap();
+    let person = dure_app::AgentNamedByV1::Person;
+    let store = &state.store;
+    store
+        .rename_agent(&agent, Some(&renamed), person, false)
+        .await
+        .unwrap();
+    let again = start(&state, request).await.unwrap();
+    assert_eq!(given(&again).await.1.as_deref(), Some("Notes"));
+
+    // The draft said so.
+    let mut draft = orchestration_backend_request(&state, "suggest", "", Value::Null);
+    draft.operation = agent_start::SUGGEST_NAME.into();
+    draft.expected.required_capabilities = vec![agent_start::CAPABILITY.into()];
+    draft.body = json!({"schemaVersion":1, "note":"Check the login page"});
+    let suggested = dispatch(&state, &draft).await.unwrap();
+    assert_eq!(suggested["name"], "Check the login page");
+
+    // The handle an agent gave another is its name already.
+    let mut named = note("titled", json!({"kind":"no_project"}));
+    named["name"] = json!("release-notes");
+    named["parentClaim"] = json!({"agentId":"agent-lead"});
+    let sent = start(&state, named).await.unwrap();
+    assert_eq!(given(&sent).await.1, None);
+}
+
+#[tokio::test]
+async fn a_name_in_plain_words_is_kept_and_makes_the_handle() {
+    let (_root, state, _, _) = backend().await;
+    let mut blank = note("blank", json!({"kind":"no_project"}));
+    blank["name"] = json!("  ");
+    assert_eq!(
+        start(&state, blank).await.unwrap_err().code,
+        "agent_spawn_request_invalid"
+    );
+
+    // Who starts it named it: a person, also in a Dure terminal pane, whose
+    // Session no Agent is bound to, or the agent it reports to.
+    let pane = json!({"session":{"sessionId":"pane-session", "workspaceId":"pane-workspace"}});
+    let lead = json!({"agentId":"agent-lead"});
+    for (words, handle, claim, by_person) in [
+        ("Phone messages", "phone-messages", None, true),
+        ("전화 메시지", "agent", Some(pane), true),
+        ("phone-messages", "phone-messages", None, true),
+        ("Phone messages", "phone-messages", Some(lead), false),
+    ] {
+        let (_root, state, _, _) = backend().await;
+        let mut request = note("words", json!({"kind":"no_project"}));
+        request["name"] = json!(words);
+        if let Some(claim) = claim {
+            request["parentClaim"] = claim;
+        }
+        let sent = start(&state, request.clone()).await.unwrap();
+        let plan = &sent["receipt"]["plan"];
+        assert_eq!(plan["request"]["agentName"], handle);
+        let agent = dure_app::AgentIdV1::new(plan["agentId"].as_str().unwrap()).unwrap();
+        let named = state
+            .store
+            .given_agent_names(std::slice::from_ref(&agent))
+            .await;
+        assert_eq!(named.unwrap()[0].1.as_deref(), Some(words));
+
+        let again = start(&state, request).await.unwrap();
+        assert_eq!(again["receipt"], sent["receipt"]);
+
+        let other = dure_app::AgentNameInputV1::new("Other").unwrap();
+        let by_agent = dure_app::AgentNamedByV1::Agent;
+        let renamed = state
+            .store
+            .rename_agent(&agent, Some(&other), by_agent, false)
+            .await;
+        let kept = renamed.unwrap() == dure_app::AgentRenameV1::NamedByPerson;
+        assert_eq!(kept, by_person, "{words}");
+    }
+}
+
+#[tokio::test]
 async fn a_nested_plain_folder_is_registered_exactly_when_sent() {
     let (root, state, _, _) = backend().await;
     let selected = root.path().join("chosen/nested");
@@ -563,7 +656,13 @@ async fn a_current_directory_under_a_linked_agents_folder_stays_no_project() {
     assert!(launcher.requests().is_empty());
 
     let sent = start(&state, request).await.unwrap();
-    assert_eq!(sent["receipt"]["state"], "succeeded", "{sent}");
+    // Dure gives no trust through a link, so Codex asks about the new folder.
+    let launched = &sent["receipt"]["completed"][1]["evidence"];
+    assert_eq!(
+        launched["startup_gate"]["kind"], "workspace_trust",
+        "{sent}"
+    );
+    assert_eq!(launcher.requests().len(), 1);
     assert_eq!(sent["place"], planned["place"]);
     let folder = PathBuf::from(sent["place"]["path"].as_str().unwrap());
     assert_eq!(
@@ -589,7 +688,7 @@ async fn work_keeps_the_original_note_and_uses_the_existing_file_uploader_once()
     request["note"] = json!("  Write release notes  ");
     request["attachments"] = json!([file]);
     let sent = start(&state, request.clone()).await.unwrap();
-    let again = start(&state, request).await.unwrap();
+    let again = start(&state, request.clone()).await.unwrap();
     assert_eq!(again["conversation"], sent["conversation"]);
     let kept = messages(&state, sent["conversation"]["conversation"].clone()).await;
     assert_eq!(kept.len(), 1);
@@ -603,6 +702,13 @@ async fn work_keeps_the_original_note_and_uses_the_existing_file_uploader_once()
             .unwrap()
             .contains(file.to_str().unwrap())
     );
+    // The same key with other words is another start: refused, nothing launched.
+    request["note"] = json!("Write other notes");
+    assert_eq!(
+        start(&state, request).await.unwrap_err().code,
+        "agent_spawn_idempotency_conflict"
+    );
+    assert_eq!(launcher.requests().len(), 1);
 }
 
 #[tokio::test]
@@ -883,8 +989,17 @@ async fn a_failed_start_goes_on_with_the_message_its_conversation_kept() {
     request["note"] = json!("  Write release notes\n\n\tfor 한국어 readers  \n");
     let failed = start(&state, request).await.unwrap();
     assert_eq!(failed["receipt"]["state"], "retry_required", "{failed}");
+    let (again, conversation) = again_from_work(&state, &failed).await;
+    assert_eq!(again["receipt"]["state"], "succeeded", "{again}");
+    assert_eq!(launcher.requests().len(), 2);
+    assert_eq!(messages(&state, conversation).await.len(), 1);
+}
+
+/// Tries a failed start again as its row in Work does. The answer, and the
+/// conversation it went on in.
+async fn again_from_work(state: &ServiceState, failed: &Value) -> (Value, Value) {
     let status = show_agent_spawn(
-        &state,
+        state,
         serde_json::from_value(json!({
             "schemaVersion":1,"operationId":failed["receipt"]["operationId"],"includeStart":true
         }))
@@ -894,7 +1009,7 @@ async fn a_failed_start_goes_on_with_the_message_its_conversation_kept() {
     .unwrap();
     let kept = &status["conversation"];
     let read = crate::phone_hub::personal_ops::dispatch(
-        &state,
+        state,
         "team.personal_query",
         &json!({"schemaVersion":1, "query":{
             "read":"timeline", "conversation":kept["conversation"],
@@ -905,7 +1020,7 @@ async fn a_failed_start_goes_on_with_the_message_its_conversation_kept() {
     .unwrap();
     let message = &read["answer"]["with"]["messages"][0];
     assert_eq!(message["seq"], kept["seq"], "{read}");
-    let mut wire = orchestration_backend_request(&state, "again", "", Value::Null);
+    let mut wire = orchestration_backend_request(state, "again", "", Value::Null);
     wire.operation = "agent_spawn.apply".into();
     wire.expected.required_capabilities = vec!["agent_spawn.apply".into()];
     wire.body = json!({
@@ -915,13 +1030,162 @@ async fn a_failed_start_goes_on_with_the_message_its_conversation_kept() {
         "expectedLastSequence":status["receipt"]["lastSequence"],
         "prompt":message["body"],
     });
-    let again = dispatch(&state, &wire).await.unwrap();
+    let again = dispatch(state, &wire).await.unwrap();
+    (again, kept["conversation"].clone())
+}
+
+/// Runs `statement` on the backend's store, beside it.
+async fn on_store(state: &ServiceState, statement: &'static str) {
+    let options = sqlx::sqlite::SqliteConnectOptions::new().filename(state.store.database_path());
+    let pool = sqlx::SqlitePool::connect_with(options).await.unwrap();
+    sqlx::query(statement).execute(&pool).await.unwrap();
+    pool.close().await;
+}
+
+/// The Agents a start keeps a name for.
+async fn kept_names(state: &ServiceState) -> Vec<String> {
+    let options = sqlx::sqlite::SqliteConnectOptions::new().filename(state.store.database_path());
+    let pool = sqlx::SqlitePool::connect_with(options).await.unwrap();
+    let kept = sqlx::query_scalar("SELECT agent_id FROM agent_start_names ORDER BY agent_id")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    pool.close().await;
+    kept
+}
+
+const NO_REGISTRATION: &str = "CREATE TRIGGER no_registration BEFORE INSERT ON agents \
+    BEGIN SELECT RAISE(ABORT, 'fixture registration failure'); END";
+
+/// Only the start's own request says the name, and a retry from Work goes on
+/// without it (#3745).
+#[tokio::test]
+async fn a_start_that_failed_before_its_agent_was_registered_keeps_its_name() {
+    for (typed, called, by_person) in [
+        (Some("전화 메시지"), "전화 메시지", true),
+        (Some("phone-messages"), "phone-messages", true),
+        (None, "Write release notes", false),
+    ] {
+        let (_root, state, _, _) = backend().await;
+        let mut request = note("unregistered", json!({"kind":"no_project"}));
+        if let Some(typed) = typed {
+            request["name"] = json!(typed);
+        }
+        on_store(&state, NO_REGISTRATION).await;
+        let failed = start(&state, request).await.unwrap();
+        assert_eq!(failed["receipt"]["state"], "retry_required", "{failed}");
+        let run = recorded(&state, "unregistered").await;
+        let agent = &run.plan.agent_id;
+        assert!(state.store.agent(agent).await.unwrap().is_none());
+        assert_eq!(kept_names(&state).await, [agent.as_str()]);
+
+        on_store(&state, "DROP TRIGGER no_registration").await;
+        let (again, _) = again_from_work(&state, &failed).await;
+        assert_eq!(again["receipt"]["state"], "succeeded", "{again}");
+        let asked = std::slice::from_ref(agent);
+        let named = state.store.given_agent_names(asked).await.unwrap();
+        assert_eq!(named[0].1.as_deref(), Some(called));
+        assert!(kept_names(&state).await.is_empty());
+
+        let other = dure_app::AgentNameInputV1::new("Other").unwrap();
+        let by_agent = dure_app::AgentNamedByV1::Agent;
+        let renamed = state
+            .store
+            .rename_agent(agent, Some(&other), by_agent, false);
+        let kept = renamed.await.unwrap() == dure_app::AgentRenameV1::NamedByPerson;
+        assert_eq!(kept, by_person, "{called}");
+    }
+}
+
+/// The Agent a new one reports to counts as the one who named it. A person who
+/// did says so before the launch, and it stays theirs whatever comes of it.
+#[tokio::test]
+async fn a_person_names_a_planned_agent_that_reports_to_another() {
+    use dure_app::AgentNamedByV1::{Agent, Person};
+    use dure_app::AgentRenameV1::{Named, NamedByPerson, Renamed};
+    let (_root, state, _, _) = backend().await;
+    let mut request = note("reports", json!({"kind":"no_project"}));
+    request["name"] = json!("Phone messages");
+    request["parentClaim"] = json!({"agentId":"agent-lead"});
+    let mut plan = request.clone();
+    plan["prepareOnly"] = json!(true);
+    start(&state, plan).await.unwrap();
+    let run = recorded(&state, "reports").await;
+    let agent = &run.plan.agent_id;
+    let name = async |words: &str, by, initial| {
+        let words = dure_app::AgentNameInputV1::new(words).unwrap();
+        let store = &state.store;
+        store.rename_agent(agent, Some(&words), by, initial).await
+    };
+    for (words, by, initial, answer) in [
+        ("Phone messages", Person, true, Renamed { changed: true }),
+        ("Other", Person, true, Named),
+        ("Other", Agent, false, NamedByPerson),
+        ("Phone messages", Person, false, Renamed { changed: false }),
+    ] {
+        assert_eq!(name(words, by, initial).await.unwrap(), answer, "{words}");
+    }
+
+    on_store(&state, NO_REGISTRATION).await;
+    let failed = start(&state, request).await.unwrap();
+    assert_eq!(failed["receipt"]["state"], "retry_required", "{failed}");
+    on_store(&state, "DROP TRIGGER no_registration").await;
+    let (again, _) = again_from_work(&state, &failed).await;
     assert_eq!(again["receipt"]["state"], "succeeded", "{again}");
-    assert_eq!(launcher.requests().len(), 2);
-    assert_eq!(
-        messages(&state, kept["conversation"].clone()).await.len(),
-        1
+    let asked = std::slice::from_ref(agent);
+    let named = state.store.given_agent_names(asked).await.unwrap();
+    assert_eq!(named[0].1.as_deref(), Some("Phone messages"));
+    assert_eq!(name("Other", Agent, false).await.unwrap(), NamedByPerson);
+
+    // Nothing will register the Agent of a start that ended.
+    let mut ended = note("ended", json!({"kind":"no_project"}));
+    ended["prepareOnly"] = json!(true);
+    start(&state, ended).await.unwrap();
+    let run = recorded(&state, "ended").await;
+    discard(&state, &json!(run.operation_id)).await.unwrap();
+    let words = dure_app::AgentNameInputV1::new("Late").unwrap();
+    let late = state
+        .store
+        .rename_agent(&run.plan.agent_id, Some(&words), Person, false)
+        .await;
+    assert!(
+        matches!(late, Err(dure_app::DomainStoreErrorV1::NotFound { .. })),
+        "{late:?}"
     );
+    assert!(kept_names(&state).await.is_empty());
+}
+
+/// A start that ends without registering its Agent leaves no name behind.
+#[tokio::test]
+async fn an_abandoned_start_leaves_no_name() {
+    let (_root, state, _, _) = backend().await;
+    on_store(&state, NO_REGISTRATION).await;
+    for key in ["discarded", "waiting"] {
+        let mut request = note(key, json!({"kind":"no_project"}));
+        request["name"] = json!("Phone messages");
+        let failed = start(&state, request).await.unwrap();
+        assert_eq!(failed["receipt"]["state"], "retry_required", "{failed}");
+    }
+    assert_eq!(kept_names(&state).await.len(), 2);
+    let discarded = recorded(&state, "discarded").await;
+    let waiting = recorded(&state, "waiting").await.plan.agent_id;
+    discard(&state, &json!(discarded.operation_id))
+        .await
+        .unwrap();
+    assert_eq!(kept_names(&state).await, [waiting.as_str()]);
+
+    // A name whose Run is gone goes as the backend starts; one whose Run can
+    // still be tried again stays.
+    on_store(
+        &state,
+        "INSERT INTO agent_start_names (agent_id, name, named_by) \
+        VALUES ('agent-gone', 'Gone', 'person')",
+    )
+    .await;
+    crate::store_upkeep::StoreUpkeep::default()
+        .pass(&state)
+        .await;
+    assert_eq!(kept_names(&state).await, [waiting.as_str()]);
 }
 
 #[tokio::test]

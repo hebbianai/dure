@@ -11,6 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { withoutLocalGitOverrides } from "../../../../scripts/lib/git-environment.mjs";
+import { allowProcessTestTime } from "@/test/processTests";
 import { splitDiffSections } from "./diffSections";
 import {
 	parseRemoteReviewSnapshot,
@@ -19,6 +20,9 @@ import {
 	remoteReviewTargetCommand,
 	remoteWorktreeRootCommand,
 } from "./remoteDiffReview";
+
+// The scripts under test run against real git repositories.
+allowProcessTestTime();
 
 // Inherited GIT_DIR / GIT_INDEX_FILE pointers must never reach the fixture
 // or the scripts under test; both would otherwise touch the caller's checkout.

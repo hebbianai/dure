@@ -95,12 +95,48 @@ it.each([{ receipts: undefined }, { receipts: [{ seq: 1, status: "newer-state" }
 	expect(screen.getByText(t("team.message.receipt.sent"))).toBeTruthy();
 });
 
+it.each(["Pocket", "Phone"])("shows the source of a sent card from %s", async (phoneName) => {
+	const sent = vi.fn(async () => ({ label: "Publish key", phoneName, held: "none" }));
+	show(message({ author: "mina", clientId: `offer-${"a".repeat(32)}` }), THEO_HERE,
+		{ secrets: { sent } } as unknown as TeamChannelsActions);
+	const line = (await screen.findByText("Publish key")).parentElement;
+	const source = phoneName === "Pocket" ? t("team.secret.givenFrom", { phone: "Pocket" }) : t("team.secret.fromUnnamedPhone");
+	expect(line?.textContent).toBe(`Publish key · ${source}`);
+});
+
+it("opens a sent card that also answered a question in words", async () => {
+	const sent = vi.fn(async () => ({ label: "Publish key", held: "none" }));
+	show(message({ author: "mina", seq: 2, answers: { seq: 1 }, clientId: `offer-${"a".repeat(32)}` }), THEO_HERE,
+		{ secrets: { sent } } as unknown as TeamChannelsActions);
+	expect(await screen.findByText("Publish key")).toBeTruthy();
+});
+
+it("keeps an explicit answer out of sent card inspection", () => {
+	const sent = vi.fn();
+	show(message({
+		author: "mina", seq: 2, answers: { seq: 1, value: { kind: "secret", given: true } },
+		clientId: `offer-${"a".repeat(32)}`,
+	}), THEO_HERE, { secrets: { sent } } as unknown as TeamChannelsActions);
+	expect(sent).not.toHaveBeenCalled();
+});
+
+it("shows the sent card's own status without another delivery line", async () => {
+	const sent = vi.fn(async () => ({ label: "Publish key", held: "none" }));
+	show(
+		message({ author: "mina", clientId: `offer-${"a".repeat(32)}` }),
+		THEO_HERE,
+		{ secrets: { sent } } as unknown as TeamChannelsActions,
+	);
+	expect(await screen.findByText("Publish key")).toBeTruthy();
+	expect(screen.queryByText(t("team.message.receipt.sent"))).toBeNull();
+});
+
 /** One message of the conversation between Mina and Theo, as Work shows it
  * for `agent`: null where the app runs no agent for the conversation. */
-function show(value: TeamMessage, agent: Agent | null = THEO_HERE) {
+function show(value: TeamMessage, agent: Agent | null = THEO_HERE, actions = {} as TeamChannelsActions) {
 	render(
 		<ChatFileLinks agent={agent ?? undefined}>
-			<TeamChannelsProvider source={{ snapshot: snapshot(), actions: {} as TeamChannelsActions }}>
+			<TeamChannelsProvider source={{ snapshot: snapshot(), actions }}>
 				<TeamMessageRow
 					conversation={C}
 					message={value}

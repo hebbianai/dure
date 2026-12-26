@@ -24,8 +24,9 @@ import type { HubSessions } from "./allSessions";
 import { startApp } from "./app";
 import { type ApprovalGate, createApprovalGate } from "./approvalGate";
 import { keyAskCards, keyAskKey, type KeyAskCard, readableName } from "./homeKeyAsk";
-import { answerHomeKeyAsk, type HomeKeyAskAnswers } from "./homeKeyAskAnswer";
-import { renderKeyAsks } from "./workWaits";
+import { answerHomeAsk, type HomeAskAnswers, type HomeAskPort } from "./homeAsk";
+import { homeKeyAsk } from "./homeKeyAskAnswer";
+import { renderComputerAsks } from "./workWaits";
 import { t } from "./i18n";
 import { NEW_CARD_HOLD_MS } from "./requestPress";
 import {
@@ -52,6 +53,9 @@ function ask(patch: Partial<HubKeyAsk> = {}): HubKeyAsk {
 function hub(id: string, asks: HubKeyAsk[], reachable = true): HubSessions {
 	return { hubId: id, hubLabel: `Mac ${id}`, reachable, sessions: [], keyAsks: asks };
 }
+
+const answerHomeKeyAsk = (card: KeyAskCard, accept: boolean, port: HomeAskPort) =>
+	answerHomeAsk(homeKeyAsk, card, accept, port);
 
 const buttonsOf = (root: ParentNode) =>
 	[...root.querySelectorAll(".key-ask button")].map((button) => button.textContent);
@@ -87,8 +91,9 @@ describe("keyAskCards", () => {
 describe("the key card", () => {
 	/** The keys as home draws them above its rows, or nothing when none
 	 * waits. */
-	const draw = (asks: HubKeyAsk[], answers: HomeKeyAskAnswers = {}, answerKey = vi.fn()) => {
-		const cards = renderKeyAsks({ cards: keyAskCards([hub("a", asks)]), answers }, answerKey);
+	const draw = (asks: HubKeyAsk[], answers: HomeAskAnswers = {}, answerKey = vi.fn()) => {
+		const keys = { cards: keyAskCards([hub("a", asks)]), answers };
+		const cards = renderComputerAsks({ keys, folders: { cards: [], answers: {} } }, { answerKey });
 		const list = document.createElement("ul");
 		list.className = "work-rows";
 		list.dataset.list = "keys";
@@ -151,6 +156,12 @@ describe("the key card", () => {
 		expect(buttonsOf(document)).toEqual([t("home.keyAsk.decline"), t("home.keyAsk.accept")]);
 	});
 
+	it("still offers Accept to a phone the person can allow meanwhile", () => {
+		const card = keyAskCards([hub("a", [ask()])])[0]!;
+		draw([ask()], { [keyAskKey(card)]: { state: "failed", problem: "answer.phoneNotAllowed" } });
+		expect(buttonsOf(document)).toEqual([t("home.keyAsk.decline"), t("home.keyAsk.accept")]);
+	});
+
 	it("says why an answer did not land, and leaves once one did", () => {
 		const card = keyAskCards([hub("a", [ask()])])[0]!;
 		draw([ask()], { [keyAskKey(card)]: { state: "failed", problem: "home.keyAsk.notTrusted" } });
@@ -162,11 +173,11 @@ describe("the key card", () => {
 describe("answerHomeKeyAsk", () => {
 	const card: KeyAskCard = { hubId: "a", hubLabel: "A", ask: ask() };
 	function port(send: (...args: unknown[]) => Promise<unknown>) {
-		let answers: HomeKeyAskAnswers = {};
+		let answers: HomeAskAnswers = {};
 		const admitted: boolean[] = [];
 		return {
 			answers: () => answers,
-			update: (next: HomeKeyAskAnswers) => {
+			update: (next: HomeAskAnswers) => {
 				answers = next;
 			},
 			gate: (accept: boolean): ApprovalGate => {
@@ -207,6 +218,13 @@ describe("answerHomeKeyAsk", () => {
 		const answering = port(vi.fn(result(outcome)));
 		expect(await answerHomeKeyAsk(card, accept, answering)).toBe(readAgain);
 		expect(answering.now()[keyAskKey(card)]).toEqual({ state: "failed", problem });
+	});
+
+	it("sends the person to the app from a phone they have not allowed yet", async () => {
+		const refused = { ...(await result("check_on_computer")()), phone_not_allowed: true };
+		const answering = port(vi.fn(async () => refused));
+		await answerHomeKeyAsk(card, true, answering);
+		expect(answering.now()[keyAskKey(card)]).toEqual({ state: "failed", problem: "answer.phoneNotAllowed" });
 	});
 
 	it("takes the card away once the answer landed, and reads the computer again", async () => {

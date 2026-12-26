@@ -1,4 +1,4 @@
-use std::{fmt, future::Future, path::Path, pin::Pin};
+use std::{fmt, future::Future, path::Path, pin::Pin, time::Duration};
 
 use serde::{Deserialize, Deserializer, Serialize};
 use sha2::{Digest, Sha256};
@@ -1091,6 +1091,11 @@ pub struct WorkflowPromptDeliveryRequestV1 {
     pub session: WorkflowSessionGenerationV1,
     pub intent: WorkflowPromptDeliveryIntentV1,
     pub handoff: String,
+    /// How long a first prompt waits for a provider that is still starting
+    /// before the Host keeps it, to write it once the provider can take it.
+    /// `None` is as long as the Host allows. A prompt the Host cannot keep
+    /// waits as long as it does without this.
+    pub start_wait: Option<Duration>,
 }
 
 impl WorkflowPromptDeliveryRequestV1 {

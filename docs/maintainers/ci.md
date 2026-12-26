@@ -154,15 +154,17 @@ local `pnpm hmux:test` runs every crate's tests and the fault matrix. The deskto
 checks run the desktop app's tests on macOS without either Hmux program:
 tauri-build copies both into the app, so CI stands in for them with programs
 that fail the job if a check runs one, and Hmux's own tests run the runtime.
-The desktop's lints run only in `Rust lints on Linux`, so code that only macOS
-builds is linted by `pnpm verify:push:desktop` alone. CI's desktop checks
-build the dure crate's tests without debug info, which saves about 100
-seconds; a failing test still names its file and line. For a backtrace with
+They build only its unit tests: Cargo compiles the whole app once more for an
+integration test, an example or the program, so a new desktop test belongs in
+`src-tauri/src`. `Rust lints on Linux` compiles and lints everything else, for
+Linux and for macOS, and `pnpm verify:push:desktop`, which the nightly full
+verification runs, builds and links it on a Mac. CI builds the app's tests without debug info, which saves
+about 100 seconds; a failing test still names its file and line. For a backtrace with
 line numbers, run the test on a Mac with full debug info:
 `pnpm hmux:runtime:stage:dev`, then
 `RUST_BACKTRACE=1 cargo test --manifest-path src-tauri/Cargo.toml --package dure <test>`.
 In CI, dispatch the workflow on a branch whose `desktop:verify:ci` drops
-`--config profile.test.package.dure.debug=false` and sets `RUST_BACKTRACE=1`,
+`--config profile.test.debug=false` and sets `RUST_BACKTRACE=1`,
 which no job sets. These jobs use hosted runners with read-only repository permissions; they do
 not use publisher credentials or maintainer machines. Platform-native
 desktop/mobile packaging and device acceptance remain separate checks.
@@ -199,7 +201,9 @@ off](ci-switches.md) without a merge.
 ## The Windows installer
 
 The [Windows installer workflow](../../.github/workflows/windows-desktop.yml) builds
-the installer and starts the packaged app. It is not part of
+the installer, starts the packaged app, and then runs the Rust tests and lint of
+the desktop app's Windows program, the same two commands as in
+`pnpm app:windows:verify`, which no other check runs. It is not part of
 `Public repository checks`, and the merge queue does not run it. It
 builds `main` every night, opening an issue when that fails. It builds a pull
 request, except Dependabot's ([below](#dependabot-pull-requests)), only when a
@@ -211,7 +215,8 @@ the branch: `gh workflow run windows-desktop.yml --ref <branch>`. From a fork,
 ask for it in a comment: a maintainer sets the label `ci: macos`, then reruns
 all jobs of the pull request's `Windows desktop installer` run. Without the
 label, a change to the desktop's code still gets the Windows compile check
-([above](#the-required-result)); the installer adds the packaging and a launch.
+([above](#the-required-result)); the installer workflow adds the packaging, a
+launch, and those tests and lint.
 
 ## Dependency advisories
 

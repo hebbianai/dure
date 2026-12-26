@@ -1,21 +1,76 @@
 use super::*;
+use crate::agent_runtime_stop_boundary::log_kept;
+use dure_app::{AgentLastStartV1, AgentStartCauseV1};
 
+/// Drives what a journal holds. `cause` is what starts the Agent (#3249): None
+/// for a caller that finishes a change without knowing who asked for it.
 pub(crate) async fn drive_locked(
     state: &ServiceState,
     transition: AgentRuntimeTransitionRecordV1,
+    cause: Option<AgentStartCauseV1>,
 ) -> Result<TransitionDriveOutcome, String> {
-    drive_prepared(state, transition, None).await
+    drive_prepared(state, transition, None, cause)
+        .await
+        .map_err(|error| match error {
+            DriveError::Failed(error) => error,
+            // As it answered before: the registry's code.
+            DriveError::Login(failure) => failure.error.code().to_string(),
+        })
+}
+
+/// What stopped a drive: a failure in the backend's own words, or the
+/// target login its preparation refused, kept whole so that a request which
+/// drives an admitted change says which check it waits on (#2662).
+pub(super) enum DriveError {
+    Failed(String),
+    Login(Box<crate::provider_credential_profile::ProviderCredentialLaunchFailureV1>),
+}
+
+impl From<String> for DriveError {
+    fn from(error: String) -> Self {
+        Self::Failed(error)
+    }
+}
+
+impl From<&str> for DriveError {
+    fn from(error: &str) -> Self {
+        Self::Failed(error.to_string())
+    }
+}
+
+/// A login refused while an admitted change waits on it answers with the
+/// registry's code alone, as before, and the check from the closed list as
+/// `pendingCheck`. `reasonCheck` stays on a refusal before admission, which
+/// clients read as one that changed nothing; this change is under way and
+/// finishes by itself once the check passes (#2662).
+impl From<DriveError> for crate::BackendDispatchError {
+    fn from(error: DriveError) -> Self {
+        match error {
+            DriveError::Failed(error) => error.into(),
+            DriveError::Login(failure) => {
+                let refused = Self::from(failure.error.code());
+                match crate::runtime_login_failures::preparation_check(failure.detail.as_deref()) {
+                    Some(check) => {
+                        refused.with_details(serde_json::json!({ "pendingCheck": check }))
+                    }
+                    None => refused,
+                }
+            }
+        }
+    }
 }
 
 /// `drive_locked` for a transition whose caller prepared its target login
 /// before admitting it, so that a login its launch refuses was refused with
 /// nothing journaled (#2662). Without one, the login is prepared before the
-/// stop.
+/// stop. `cause` is what starts the Agent, kept once its target is the
+/// Agent's runtime (#3249).
 pub(super) async fn drive_prepared(
     state: &ServiceState,
     mut transition: AgentRuntimeTransitionRecordV1,
     mut prepared_profile: Option<PreparedProviderCredentialLaunchV1>,
-) -> Result<TransitionDriveOutcome, String> {
+    cause: Option<AgentStartCauseV1>,
+) -> Result<TransitionDriveOutcome, DriveError> {
     let agent_id = transition.intent.source.agent_id.clone();
 
     loop {
@@ -25,30 +80,47 @@ pub(super) async fn drive_prepared(
                     Some(prepared) => prepared,
                     None => prepare_target(state, &transition.intent)
                         .await
-                        .map_err(|error| error.code().to_string())?,
+                        .map_err(|failure| DriveError::Login(Box::new(failure)))?,
                 };
-                let stopped =
-                    match native::hand_off_before_stop(state, &transition, &prepared).await {
-                        Ok(()) => stop_source(state, &transition).await,
-                        Err(kept) => Err(kept),
-                    };
+                let ready = match native::keep_from_background(state, &transition).await {
+                    Ok(()) => native::hand_off_before_stop(state, &transition, &prepared).await,
+                    Err(kept) => Err(kept),
+                };
+                let stopped = match ready {
+                    Ok(()) => stop_source(state, &transition).await,
+                    Err(kept) => Err(kept),
+                };
                 prepared_profile = Some(prepared);
-                match stopped {
-                    Ok(stopped) => stopped,
+                let retain = match stopped {
+                    Ok(stopped) => Ok(stopped),
                     Err(SourceStopFailure::SourceRetained(reason)) => {
-                        advance(
-                            state,
-                            &transition,
-                            AgentRuntimeTransitionAdvanceV1::SourceRetained,
-                        )
-                        .await?;
-                        return Ok(TransitionDriveOutcome::SourceRetained(reason));
+                        log_kept(&agent_id, &transition.intent.operation_id, &reason);
+                        Err(AgentRuntimeTransitionAdvanceV1::source_retained(Some(
+                            &reason,
+                        )))
                     }
-                    Err(SourceStopFailure::Failed(error)) => return Err(error),
+                    Err(SourceStopFailure::SourceRetainedFor { reason, login }) => Err(
+                        AgentRuntimeTransitionAdvanceV1::source_retained_for(&reason, login),
+                    ),
+                    Err(SourceStopFailure::Failed(error)) => return Err(error.into()),
+                };
+                match retain {
+                    Ok(stopped) => stopped,
+                    Err(retain) => {
+                        // The journal keeps why, and for which login, and
+                        // this answer says what it keeps, so a replay answers
+                        // the same (#2662).
+                        let kept = advance(state, &transition, retain).await?;
+                        return Ok(TransitionDriveOutcome::SourceRetained(RetainedReason::of(
+                            &kept,
+                        )));
+                    }
                 }
             }
             AgentRuntimeTransitionStateV1::SourceRetained => {
-                return Ok(TransitionDriveOutcome::SourceRetained(None));
+                return Ok(TransitionDriveOutcome::SourceRetained(RetainedReason::of(
+                    &transition,
+                )));
             }
             AgentRuntimeTransitionStateV1::SourceStopped => {
                 if !transition.permits_target_effects() {
@@ -63,7 +135,7 @@ pub(super) async fn drive_prepared(
                         Ok(()) => start_target(state, &transition, prepared).await,
                         Err(failure) => Err(failure),
                     },
-                    Err(error) => Err(credential_failure(error)),
+                    Err(failure) => Err(credential_failure(&failure)),
                 };
                 match target {
                     Ok(started) => started,
@@ -72,7 +144,7 @@ pub(super) async fn drive_prepared(
                         replacement_authority,
                         replacement_workspace,
                     }) => {
-                        advance(
+                        let parked = advance(
                             state,
                             &transition,
                             AgentRuntimeTransitionAdvanceV1::RepairRequired {
@@ -83,9 +155,14 @@ pub(super) async fn drive_prepared(
                             },
                         )
                         .await?;
+                        // A synchronous wake may have no input waiting.
+                        // The incomplete scan skips parked transitions.
+                        if replacement::can_retry_parked_chat(&parked) {
+                            crate::agent_runtime_recovery::request_stable(state, &agent_id).await;
+                        }
                         return Ok(TransitionDriveOutcome::RepairRequired);
                     }
-                    Err(TargetStartFailure::Retryable(error)) => return Err(error),
+                    Err(TargetStartFailure::Retryable(error)) => return Err(error.into()),
                 }
             }
             AgentRuntimeTransitionStateV1::RepairRequired => {
@@ -100,7 +177,9 @@ pub(super) async fn drive_prepared(
                 if let Err(code) =
                     super::project_move::verify_target_project(state, &transition.intent).await
                 {
-                    return reject_workspace_target(state, &transition, code).await;
+                    return reject_workspace_target(state, &transition, code)
+                        .await
+                        .map_err(Into::into);
                 }
                 match advance_transition(
                     state,
@@ -110,6 +189,18 @@ pub(super) async fn drive_prepared(
                 .await
                 {
                     Ok(committed) => {
+                        if let (Some(cause), Some(target)) = (cause, &committed.target_authority) {
+                            crate::agent_last_start::note(
+                                &state.store,
+                                AgentLastStartV1 {
+                                    agent_id: agent_id.clone(),
+                                    runtime_ref: target.runtime_ref(),
+                                    cause,
+                                    // When the journal saw the target start.
+                                    started_at_ms: transition.updated_at_ms,
+                                },
+                            );
+                        }
                         super::successor_prompt::tell_committed_target(state, &committed).await;
                         committed
                     }
@@ -123,16 +214,18 @@ pub(super) async fn drive_prepared(
                             ) =>
                     {
                         return reject_workspace_target(state, &transition, store_error(error))
-                            .await;
+                            .await
+                            .map_err(Into::into);
                     }
                     Err(AdvanceError::Store(error))
                         if transition.intent.workspace_move.is_none()
                             && is_deterministic_commit_refusal(&error) =>
                     {
                         return reject_uncommitted_target(state, &transition, COMMIT_REFUSED_CODE)
-                            .await;
+                            .await
+                            .map_err(Into::into);
                     }
-                    Err(error) => return Err(error.into_code()),
+                    Err(error) => return Err(error.into_code().into()),
                 }
             }
 
@@ -154,9 +247,11 @@ pub(super) async fn drive_prepared(
                     .target_authority
                     .as_ref()
                     .ok_or_else(|| "agent_runtime_transition_commit_stale".to_string())?;
-                return transition_receipt(&selection, authority, &transition)
+                return transition_receipt(state, &selection, authority, &transition)
+                    .await
                     .map(Box::new)
-                    .map(TransitionDriveOutcome::Committed);
+                    .map(TransitionDriveOutcome::Committed)
+                    .map_err(Into::into);
             }
             AgentRuntimeTransitionStateV1::Superseded => {
                 return Ok(TransitionDriveOutcome::Superseded);
@@ -178,6 +273,7 @@ async fn reject_workspace_target(
             failure: AgentRuntimeTargetFailureV1 {
                 kind: AgentRuntimeTargetFailureKindV1::TargetInvalid,
                 provider_code: code,
+                check: None,
             },
             replacement_authority: AgentRuntimeReplacementAuthorityUpdateV1::Replace {
                 authority: transition
@@ -199,7 +295,10 @@ async fn reject_workspace_target(
 async fn prepare_target(
     state: &ServiceState,
     intent: &AgentRuntimeTransitionIntentV1,
-) -> Result<PreparedProviderCredentialLaunchV1, ProviderCredentialProfileErrorV1> {
+) -> Result<
+    PreparedProviderCredentialLaunchV1,
+    crate::provider_credential_profile::ProviderCredentialLaunchFailureV1,
+> {
     let lookup = if intent.keeps_source_login() {
         AccountLookup::Bound
     } else {
@@ -213,7 +312,6 @@ async fn prepare_target(
             lookup,
         )
         .await
-        .map_err(|failure| failure.error)
 }
 
 /// Deterministic store refusals at commit cannot be resolved by retrying the
@@ -246,6 +344,7 @@ async fn reject_uncommitted_target(
             failure: AgentRuntimeTargetFailureV1 {
                 kind: AgentRuntimeTargetFailureKindV1::AuthorityPublishFailed,
                 provider_code: code.to_owned(),
+                check: None,
             },
             replacement_authority: AgentRuntimeReplacementAuthorityUpdateV1::Replace {
                 authority: transition
@@ -260,7 +359,13 @@ async fn reject_uncommitted_target(
     Ok(TransitionDriveOutcome::RepairRequired)
 }
 
-fn credential_failure(error: ProviderCredentialProfileErrorV1) -> TargetStartFailure {
+/// The repair a target's login refusal needs, naming the check of the
+/// account's folder its preparation failed, so the repair can say what to
+/// fix (#2662).
+fn credential_failure(
+    failure: &crate::provider_credential_profile::ProviderCredentialLaunchFailureV1,
+) -> TargetStartFailure {
+    let error = failure.error;
     let kind = match error {
         ProviderCredentialProfileErrorV1::StaleGeneration => {
             AgentRuntimeTargetFailureKindV1::CredentialStale
@@ -274,5 +379,7 @@ fn credential_failure(error: ProviderCredentialProfileErrorV1) -> TargetStartFai
             return TargetStartFailure::retryable(error.code());
         }
     };
-    TargetStartFailure::repair(kind, error.code())
+    TargetStartFailure::repair(kind, error.code()).with_check(
+        crate::runtime_login_failures::preparation_check(failure.detail.as_deref()),
+    )
 }

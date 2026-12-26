@@ -60,6 +60,15 @@ impl State {
 impl AlertOwner {
     /// The push service answered for the phones in `outcome`.
     pub(super) fn note_told(&self, event_id: &str, outcome: &[(String, Delivery)]) {
+        use crate::backend_log::{
+            self,
+            event::{AlertUnsent, phone_alert_not_sent},
+        };
+        for (_, delivery) in outcome {
+            if *delivery == Delivery::UnsupportedKind {
+                backend_log::record(phone_alert_not_sent(AlertUnsent::UnsupportedKind));
+            }
+        }
         let mut took = outcome
             .iter()
             .filter(|(_, delivery)| *delivery == Delivery::Delivered)

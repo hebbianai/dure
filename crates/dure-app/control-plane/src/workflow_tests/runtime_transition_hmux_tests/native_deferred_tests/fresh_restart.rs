@@ -118,6 +118,7 @@ async fn runtime_restart_starts_an_agent_never_given_a_message_fresh_uses_real_h
     assert_same_launch(&before, &selection(&state, &agent_id).await);
 
     // The same request, retried, reads the restart back and starts nothing.
+    let restarted = answer_to_replay(&state, &agent_id, restarted).await;
     assert_eq!(
         call(
             &state,

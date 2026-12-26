@@ -8,13 +8,17 @@
 //!   day together or not at all. The day's count is the only thing written: a
 //!   number and the UTC date, beside the backend's own state ([`DAY_FILE`]),
 //!   before the notice is admitted. A restart refills the buckets, not the
-//!   day.
+//!   day. A share of the hub's pace and day is kept for an agent's questions
+//!   ([`Reserve`], #3229): every other notice leaves it. A notice relayed
+//!   from a server leaves more of the day, for this computer's own (#1297).
 //! - **The sender** is what the backend resolves from the caller's claim. Any
 //!   process of this user may claim any sender, so a sender grants nothing:
 //!   the hub's bound holds for all of them together, but for an agent's
 //!   answer to the person (below). Its sender's budget and the person's
 //!   messages bound that, and any process of this user can write as the
-//!   person too.
+//!   person too. The server a relayed notice names is its caller's claim in
+//!   the same way: any process of this user may hand words on under any
+//!   name, so the name grants nothing either, and the same bounds hold.
 //! - **Nothing else of a notice touches the disk.** Its text lives in the
 //!   feed's queues and, for the phones, in the hub's [`NoticeStore`].
 //! - **It needs no hosted home.** A backend that hosts no hub, such as a
@@ -44,7 +48,8 @@ use std::time::{Duration, Instant, SystemTime};
 
 use dure_app::{AgentIdV1, DomainStore, WorkspaceIdV1};
 use dure_hub_protocol::notice::{
-    NoticeTextRefusal, check_kept_notice_text, check_notice_text, check_server_name, is_notice_id,
+    HubNoticeAnswer, MAX_NOTICE_CODE_POINTS, NoticeTextRefusal, check_kept_notice_text,
+    check_notice_text, check_server_name, is_notice_id,
 };
 use dure_hub_protocol::push::{PushId, PushKind};
 use dure_phone_hub::alerts::{AgentFacts, Alert, Occasion, Subject};
@@ -131,11 +136,13 @@ pub(crate) fn offered() -> bool {
 /// Everything the backend keeps of notices, in memory but for the day's count.
 pub(crate) struct Notices {
     on: bool,
+    pub(super) limits_path: PathBuf,
     admission: Arc<Mutex<Admission>>,
     feed: Mutex<Feed>,
     /// What a paired phone reads by the id its alert named.
     pub(super) store: Arc<NoticeStore>,
-    /// The relayed notices answered lately, by their server and its id.
+    /// The relayed notices answered lately: an agent's by its server and
+    /// its id, a command's by its id alone.
     relayed: Mutex<VecDeque<Relayed>>,
     desktop_reads: Arc<DesktopReads>,
     /// Tests that charge relays without hosting a phone say one would take
@@ -220,7 +227,8 @@ struct ReceiptWait {
 }
 
 struct Relayed {
-    server: String,
+    /// The server an agent's notice is one of. None for a command's.
+    server: Option<String>,
     notice: String,
     /// None while it is being sent.
     answer: Option<Value>,
@@ -230,6 +238,7 @@ struct Relayed {
 /// One notice as a subscribed app is told it.
 #[derive(Clone)]
 pub(crate) struct FeedEvent {
+    pub(crate) limit: Option<super::watch::LimitNotice>,
     pub(crate) id: String,
     pub(crate) summary_count: Option<u32>,
     /// Its beginning, as the alert shows it.
@@ -339,6 +348,9 @@ struct Origin {
     /// The sender's phone key, when the sender is an agent there.
     #[serde(default)]
     key: Option<String>,
+    /// The source feed's limit count, when the notice covers a group.
+    #[serde(default)]
+    limit_count: Option<u16>,
     /// This computer's phones that have the notice from that server's own
     /// phone hub, by device id (#2247). None is sent it again.
     #[serde(default)]
@@ -452,14 +464,54 @@ enum Refused {
     Unavailable,
 }
 
-/// Which of this computer's limits held back a kept notice's alert. Every
-/// sender on the computer shares them.
+/// What a notice leaves of this computer's limits when it alerts: the share
+/// kept for questions (#3229). An agent that waits on the person's decision
+/// costs them more than one more alert, so only a notice that asks spends
+/// it. The limits themselves stay what they are for all notices together.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Reserve {
+    /// Of the notices at once ([`HUB_PACE`]).
+    pub(crate) pace: u32,
+    /// Of the day's ([`DAY_LIMIT`]).
+    pub(crate) day: u32,
+}
+
+impl Reserve {
+    /// What every notice that asks nothing leaves.
+    pub(crate) const FOR_QUESTIONS: Self = Self { pace: 1, day: 10 };
+    /// What a notice relayed from a server leaves: the questions' share, and
+    /// more of the day for this computer's own notices, which no server may
+    /// use up (#1297).
+    pub(crate) const FOR_THIS_COMPUTER: Self = Self { pace: 1, day: 30 };
+    /// A question leaves nothing.
+    const NONE: Self = Self { pace: 0, day: 0 };
+
+    /// What a notice leaves, by what it asks the person.
+    fn left_by(ask: Option<&Question>) -> Self {
+        match ask {
+            Some(_) => Self::NONE,
+            None => Self::FOR_QUESTIONS,
+        }
+    }
+}
+
+// A share: every other notice still has some of each limit.
+const _: () =
+    assert!(Reserve::FOR_QUESTIONS.pace < HUB_PACE.burst && Reserve::FOR_QUESTIONS.day < DAY_LIMIT);
+const _: () = assert!(
+    Reserve::FOR_THIS_COMPUTER.pace == Reserve::FOR_QUESTIONS.pace
+        && Reserve::FOR_THIS_COMPUTER.day > Reserve::FOR_QUESTIONS.day
+        && Reserve::FOR_THIS_COMPUTER.day < DAY_LIMIT
+);
+
+/// Which of this computer's limits held back a kept notice's alert, and
+/// what the notice left of it. Every sender on the computer shares them.
 #[derive(Debug, PartialEq, Eq)]
 enum ComputerLimit {
     /// Its notices at once ([`HUB_PACE`]) are spent for this long.
-    Pace(Duration),
+    Pace(Duration, Reserve),
     /// Its notices of this UTC day ([`DAY_LIMIT`]) are spent for this long.
-    Day(Duration, Option<Summary>),
+    Day(Duration, Reserve, Option<Summary>),
     /// The day's count could not be kept.
     Unavailable,
 }
@@ -467,14 +519,19 @@ enum ComputerLimit {
 impl ComputerLimit {
     /// What the answer says of it (`computerLimit`), so the agent knows
     /// whether alerts come back in seconds or tomorrow: none when the day's
-    /// count could not be kept.
+    /// count could not be kept. `most` is what a notice of its kind may
+    /// spend, and `forQuestions` the rest, which only a question may.
     fn json(&self) -> Value {
-        let (limit, most, wait) = match self {
-            Self::Pace(wait) => ("pace", HUB_PACE.burst, wait),
-            Self::Day(wait, _) => ("day", DAY_LIMIT, wait),
+        let (limit, whole, kept, wait) = match self {
+            Self::Pace(wait, left) => ("pace", HUB_PACE.burst, left.pace, wait),
+            Self::Day(wait, left, _) => ("day", DAY_LIMIT, left.day, wait),
             Self::Unavailable => return Value::Null,
         };
-        json!({ "limit": limit, "most": most, "againInMs": millis(*wait) })
+        let mut held = json!({ "limit": limit, "most": whole - kept, "againInMs": millis(*wait) });
+        if kept > 0 {
+            held["forQuestions"] = json!(kept);
+        }
+        held
     }
 }
 
@@ -482,6 +539,7 @@ impl Notices {
     pub(crate) fn new(dure_home: &Path, on: bool) -> Self {
         Self {
             on,
+            limits_path: dure_home.join("limit-notices.json"),
             admission: Arc::new(Mutex::new(Admission {
                 senders: SenderBudgets::default(),
                 hub: SenderBudgets::new(HUB_PACE),
@@ -575,11 +633,17 @@ impl Notices {
     }
 
     /// Charge one notice from `key` to every budget at once, or to none.
-    async fn admit(&self, key: String, now: Instant, wall: SystemTime) -> Result<(), Refused> {
+    async fn admit(
+        &self,
+        key: String,
+        now: Instant,
+        wall: SystemTime,
+        left: Reserve,
+    ) -> Result<(), Refused> {
         let admission = Arc::clone(&self.admission);
         tokio::task::spawn_blocking(move || {
             let mut admission = admission.lock().unwrap_or_else(PoisonError::into_inner);
-            admission.admit(&key, now, wall)
+            admission.admit(&key, now, wall, left)
         })
         .await
         .unwrap_or(Err(Refused::Unavailable))
@@ -606,12 +670,12 @@ impl Notices {
     }
 
     /// Charge this computer's pace and day: what a kept notice's alert
-    /// takes.
-    async fn admit_computer(&self, muted: bool) -> Result<(), ComputerLimit> {
+    /// takes, leaving `left` of them.
+    async fn admit_computer(&self, muted: bool, left: Reserve) -> Result<(), ComputerLimit> {
         let admission = Arc::clone(&self.admission);
         tokio::task::spawn_blocking(move || {
             let mut admission = admission.lock().unwrap_or_else(PoisonError::into_inner);
-            admission.admit_computer(Instant::now(), SystemTime::now(), muted)
+            admission.admit_computer(Instant::now(), SystemTime::now(), muted, left)
         })
         .await
         .unwrap_or(Err(ComputerLimit::Unavailable))
@@ -704,7 +768,6 @@ impl Notices {
     }
 
     /// How many apps read the notices now.
-    #[cfg(test)]
     pub(crate) fn subscribers(&self) -> usize {
         self.feed().subscribers.len()
     }
@@ -726,11 +789,14 @@ impl Notices {
         }
     }
 
-    /// Claim the relayed notice `(server, notice)`, or say what became of the
-    /// same one: its answer, or that it is being sent now.
+    /// Claim the relayed notice `notice`, or say what became of the same
+    /// one: its answer, or that it is being sent now. An agent's is one of
+    /// its `server`'s. A command's names none: its id is random, and an app
+    /// that follows one server under two names hands it on under each, so it
+    /// is claimed by its id alone and sent once (#1297).
     fn claim_relayed(
         &self,
-        server: &str,
+        server: Option<&str>,
         notice: &str,
         now: Instant,
     ) -> Result<RelayClaim<'_>, Value> {
@@ -743,12 +809,12 @@ impl Notices {
         }
         if let Some(old) = relayed
             .iter()
-            .find(|old| old.server == server && old.notice == notice)
+            .find(|old| old.server.as_deref() == server && old.notice == notice)
         {
             return Err(old.answer.clone().unwrap_or_else(busy));
         }
         relayed.push_back(Relayed {
-            server: server.to_string(),
+            server: server.map(str::to_string),
             notice: notice.to_string(),
             answer: None,
             at: now,
@@ -758,10 +824,20 @@ impl Notices {
         }
         Ok(RelayClaim {
             notices: self,
-            server: server.to_string(),
+            server: server.map(str::to_string),
             notice: notice.to_string(),
             answered: false,
         })
+    }
+
+    /// This computer's own command sent `notice`, and its phones have their
+    /// part. A copy that comes back as a relay, from an app that follows
+    /// this computer as a server too, is answered so and sent to no phone
+    /// again.
+    fn sent_here(&self, notice: &str, now: Instant) {
+        if let Ok(claim) = self.claim_relayed(None, notice, now) {
+            claim.answered(&not_relayed(&PhonePart::NotSent("told_by_host")));
+        }
     }
 
     fn relayed(&self) -> MutexGuard<'_, VecDeque<Relayed>> {
@@ -787,7 +863,7 @@ impl Drop for Told<'_> {
 /// forgotten if the request ends without one, so a retry sends it.
 struct RelayClaim<'a> {
     notices: &'a Notices,
-    server: String,
+    server: Option<String>,
     notice: String,
     answered: bool,
 }
@@ -832,35 +908,61 @@ fn busy() -> Value {
 }
 
 impl Admission {
+    /// How long this computer's pace and its day each hold a notice that
+    /// leaves `left` of them: zero for one that takes it now. Nothing is
+    /// charged.
+    fn computer_wait(
+        &mut self,
+        now: Instant,
+        wall: SystemTime,
+        left: Reserve,
+    ) -> (Duration, Duration) {
+        (
+            self.hub.wait_leaving("hub", now, left.pace),
+            self.day.wait(wall, left.day),
+        )
+    }
+
     /// A full day bundles kept messages independently of the burst bucket.
-    /// Otherwise charge both budgets together or neither.
+    /// Otherwise charge both budgets together or neither. A muted agent's
+    /// question alerts nobody, so it leaves the questions' share like a
+    /// notice that asks nothing.
     fn admit_computer(
         &mut self,
         now: Instant,
         wall: SystemTime,
         muted: bool,
+        left: Reserve,
     ) -> Result<(), ComputerLimit> {
-        let (pace, day) = (self.hub.wait("hub", now), self.day.wait(wall));
+        let left = if muted { Reserve::FOR_QUESTIONS } else { left };
+        let (pace, day) = self.computer_wait(now, wall, left);
         if !day.is_zero() {
             // A muted agent must neither start a window for other agents
             // nor add to a summary that will be shown under another name.
             let summary = (!muted && self.day.count.is_some()).then(|| self.day.bundle(now, wall));
-            return Err(ComputerLimit::Day(day, summary));
+            return Err(ComputerLimit::Day(day, left, summary));
         }
         if !pace.is_zero() {
-            return Err(ComputerLimit::Pace(pace));
+            return Err(ComputerLimit::Pace(pace, left));
         }
         self.day.charge().map_err(|()| ComputerLimit::Unavailable)?;
         let _ = self.hub.spend("hub", now);
         Ok(())
     }
 
-    fn admit(&mut self, key: &str, now: Instant, wall: SystemTime) -> Result<(), Refused> {
-        let wait = self
-            .senders
-            .wait(key, now)
-            .max(self.hub.wait("hub", now))
-            .max(self.day.wait(wall));
+    /// A notice that is not kept carries no question: a command's, a
+    /// limit's, or one relayed from a server, whose question this computer
+    /// cannot tell from its other notices. Each leaves `left`: at least the
+    /// questions' share, like a kept one that asks nothing.
+    fn admit(
+        &mut self,
+        key: &str,
+        now: Instant,
+        wall: SystemTime,
+        left: Reserve,
+    ) -> Result<(), Refused> {
+        let (pace, day) = self.computer_wait(now, wall, left);
+        let wait = self.senders.wait(key, now).max(pace).max(day);
         if !wait.is_zero() {
             return Err(Refused::RateLimited(wait));
         }
@@ -890,8 +992,9 @@ impl Day {
         }
     }
 
-    /// How long until one more notice fits in the day.
-    fn wait(&mut self, wall: SystemTime) -> Duration {
+    /// How long until one more notice fits in the day and leaves `kept` of
+    /// it.
+    fn wait(&mut self, wall: SystemTime, kept: u32) -> Duration {
         let today = utc_date(wall);
         if self.date != today {
             self.date = today;
@@ -912,7 +1015,7 @@ impl Day {
         {
             self.count = self.count.map(|count| count.max(record.count));
         }
-        if self.count.is_some_and(|count| count < DAY_LIMIT) {
+        if self.count.is_some_and(|count| count < DAY_LIMIT - kept) {
             return Duration::ZERO;
         }
         until_tomorrow(wall)
@@ -1000,7 +1103,7 @@ fn until_tomorrow(wall: SystemTime) -> Duration {
         .max(Duration::from_millis(1))
 }
 
-fn random_hex() -> Result<String, BackendDispatchError> {
+pub(super) fn random_hex() -> Result<String, BackendDispatchError> {
     let mut bytes = [0_u8; 16];
     getrandom::fill(&mut bytes)
         .map_err(|_| BackendDispatchError::from("phone_hub_notice_entropy_unavailable"))?;
@@ -1185,7 +1288,8 @@ fn elapsed_ms(duration: Duration) -> u64 {
 
 /// An agent's notice: kept for the person unless the sender's own budget
 /// is spent, then alerted as this computer's pace and day allow, or
-/// whatever they stand at when it answers the person. What
+/// whatever they stand at when it answers the person. A question may spend
+/// the share of them kept for questions ([`Reserve`]). What
 /// alerts and the feed carry is its beginning, without what looks like a
 /// secret; the answer carries it too (`shown`), for an app the feed does
 /// not reach. The sender's budget is charged only for a notice that was
@@ -1222,6 +1326,7 @@ pub(super) async fn from_agent(
     // Files go only with a notice that is kept, and so does a question: one
     // shown as words alone would be answered without its choices.
     let whole = shown == redacted && said.attachments.is_empty() && said.ask.is_none();
+    let left = Reserve::left_by(said.ask.as_ref());
     let keep_started = Instant::now();
     let keeping = keep_notice(state, &sender, said).await;
     let keep_ms = elapsed_ms(keep_started.elapsed());
@@ -1231,7 +1336,7 @@ pub(super) async fn from_agent(
         Keeping::Kept(at) => {
             notices.spend_sender(&key, now);
             let admit_started = Instant::now();
-            let limit = kept_limit(state, &sender, at).await;
+            let limit = kept_limit(state, &sender, at, left).await;
             admit_ms = elapsed_ms(admit_started.elapsed());
             let desktop_wait =
                 RECEIPT_WAIT.min(notices.response_budget().saturating_sub(started.elapsed()));
@@ -1251,7 +1356,9 @@ pub(super) async fn from_agent(
         }
         Keeping::NotKept(..) => {
             let admit_started = Instant::now();
-            let admitted = notices.admit(key, now, SystemTime::now()).await;
+            let admitted = notices
+                .admit(key, now, SystemTime::now(), Reserve::FOR_QUESTIONS)
+                .await;
             admit_ms = elapsed_ms(admit_started.elapsed());
             match admitted {
                 Ok(()) => {
@@ -1291,17 +1398,24 @@ pub(crate) async fn alert_kept(state: &ServiceState, sender: &Sender, text: &str
     }
     notices.spend_sender(sender.agent_id.as_str(), now);
     let shown = beginning(&redact(text).text, RECENT_TEXT_CHARACTERS);
-    let limit = kept_limit(state, sender, &at).await;
+    let limit = kept_limit(state, sender, &at, Reserve::FOR_QUESTIONS).await;
     kept_alert(state, sender, &shown, &at, limit, RECEIPT_WAIT).await;
 }
 
-/// Replies the person asked for still bypass both computer limits.
-async fn kept_limit(state: &ServiceState, sender: &Sender, at: &KeptAt) -> Option<ComputerLimit> {
+/// Replies the person asked for still bypass both computer limits. Any
+/// other kept notice's alert leaves `left` of them.
+async fn kept_limit(
+    state: &ServiceState,
+    sender: &Sender,
+    at: &KeptAt,
+    left: Reserve,
+) -> Option<ComputerLimit> {
     if at.answers_the_person {
         return None;
     }
     let muted = state.agent_mutes.held(sender.agent_id.as_str()) == Some(true);
-    state.phone_hub.notices.admit_computer(muted).await.err()
+    let notices = &state.phone_hub.notices;
+    notices.admit_computer(muted, left).await.err()
 }
 
 /// Keep the individual message in Work regardless of the computer's limit.
@@ -1315,13 +1429,14 @@ async fn kept_alert(
 ) -> Value {
     let id = at.notice();
     let summary = match &limit {
-        Some(ComputerLimit::Day(_, summary)) => *summary,
+        Some(ComputerLimit::Day(_, _, summary)) => *summary,
         _ => None,
     };
     let text = summary.map(Summary::text);
     let (desktop, phone) = if limit.is_none() || summary.is_some_and(|s| s.pending_until.is_none())
     {
         let event = FeedEvent {
+            limit: None,
             id: id.clone(),
             text: text.as_deref().unwrap_or(shown).to_string(),
             sender: Some(sender.clone()),
@@ -1387,6 +1502,7 @@ async fn schedule_summary(state: &ServiceState, due: Instant, sender: Sender, at
             );
         if let Some(summary) = summary {
             let event = FeedEvent {
+                limit: None,
                 id: at.notice(),
                 text: summary.text(),
                 sender: Some(sender),
@@ -1429,6 +1545,11 @@ async fn relay(
 ) -> Result<Value, BackendDispatchError> {
     let notices = &state.phone_hub.notices;
     check_server_name(&origin.server).map_err(|refusal| invalid(refusal_name(refusal)))?;
+    if let Some(count) = origin.limit_count
+        && (origin.key.is_none() || dure_hub_protocol::notice::group_detail(&text, count).is_none())
+    {
+        return Err(invalid("origin"));
+    }
     if !is_notice_id(&origin.notice) || origin.key.as_deref().is_some_and(|key| !is_notice_id(key))
     {
         return Err(invalid("origin"));
@@ -1446,7 +1567,8 @@ async fn relay(
     if let Err(not_sent) = state.phone_hub.relay_reaches_a_phone(&origin) {
         return Ok(not_relayed(&not_sent));
     }
-    let claim = match notices.claim_relayed(&origin.server, &origin.notice, Instant::now()) {
+    let of_server = origin.key.as_ref().map(|_| origin.server.as_str());
+    let claim = match notices.claim_relayed(of_server, &origin.notice, Instant::now()) {
         Ok(claim) => claim,
         Err(answer) => return Ok(answer),
     };
@@ -1514,7 +1636,7 @@ pub(crate) async fn resolve(state: &ServiceState, claim: &CallerAgentClaimV1) ->
         project: (!project.is_empty()).then_some(project),
         provider: Some(agent.provider_id.as_str().to_string()),
         workspace_id: Some(agent.workspace_id.clone()),
-        name: state.phone_hub.agent_name(agent),
+        name: state.phone_hub.agent_name(&state.store, agent).await,
         agent_id,
     })
 }
@@ -1594,6 +1716,66 @@ async fn held_for_decisions(
     }))
 }
 
+fn notice_id(random: String, group: Option<u16>) -> String {
+    let prefix = if group.is_some() {
+        dure_hub_protocol::notice::WORK_NOTICE_PREFIX
+    } else {
+        "n."
+    };
+    format!("{prefix}{random}")
+}
+
+/// A limit is an alert only. Charge the same budgets as a short notice
+/// and count it once an app or the phone service has taken it.
+pub(super) async fn announce_limit(
+    state: &ServiceState,
+    agent_id: &AgentIdV1,
+    key: &str,
+    limit: super::watch::LimitNotice,
+) -> bool {
+    let notices = &state.phone_hub.notices;
+    if notices.subscribers() == 0
+        && state
+            .phone_hub
+            .notice_route(Some(key), Some(agent_id.as_str()), &[])
+            .is_err()
+    {
+        return false;
+    }
+    let claim = CallerAgentClaimV1 {
+        agent_id: Some(agent_id.clone()),
+        session: None,
+    };
+    let Some(sender) = resolve(state, &claim)
+        .await
+        .filter(|sender| sender.key == key)
+    else {
+        return false;
+    };
+    let Ok(id) = random_hex() else {
+        return false;
+    };
+    let (now, wall) = (Instant::now(), SystemTime::now());
+    if notices
+        .admit(sender.key.clone(), now, wall, Reserve::FOR_QUESTIONS)
+        .await
+        .is_err()
+    {
+        return false;
+    }
+    let (text, limit) = limit.words(super::alerts::now_ms() as i64);
+    let event = FeedEvent {
+        id: notice_id(id, limit.group_count()),
+        limit: Some(limit),
+        text,
+        sender: Some(sender),
+        kept: None,
+        summary_count: None,
+    };
+    let (desktop, phone) = alert_within(state, event, None, Duration::ZERO).await;
+    desktop.status != "not_sent" || phone == PhonePart::Queued
+}
+
 /// Admit, tell the apps, hand the phones their part and answer.
 async fn send(
     state: &ServiceState,
@@ -1604,12 +1786,22 @@ async fn send(
 ) -> Result<Value, BackendDispatchError> {
     let notices = &state.phone_hub.notices;
     let agent = sender.as_ref().map_or(Value::Null, Sender::json);
-    match notices.admit(key, Instant::now(), SystemTime::now()).await {
+    let left = match relayed {
+        Some(_) => Reserve::FOR_THIS_COMPUTER,
+        None => Reserve::FOR_QUESTIONS,
+    };
+    match notices
+        .admit(key, Instant::now(), SystemTime::now(), left)
+        .await
+    {
         Ok(()) => {}
         Err(Refused::RateLimited(wait)) => return Ok(rate_limited(wait, agent)),
         Err(Refused::Unavailable) => return Err(day_unavailable()),
     }
-    let id = format!("n.{}", random_hex()?);
+    let id = notice_id(random_hex()?, relayed.and_then(|origin| origin.limit_count));
+    if relayed.is_none() {
+        notices.sent_here(&id, Instant::now());
+    }
     let (desktop, phone) = alert(state, &id, &text, sender.as_ref(), relayed).await;
     Ok(alerted(&id, agent, &desktop, &phone))
 }
@@ -1623,6 +1815,7 @@ async fn alert(
     relayed: Option<&Origin>,
 ) -> (DesktopReceipt, PhonePart) {
     let event = FeedEvent {
+        limit: None,
         id: id.to_string(),
         text: text.to_string(),
         sender: sender.cloned(),
@@ -1649,8 +1842,18 @@ async fn alert_within(
     };
     let phone = state.phone_hub.notice_to_phones(PhoneNotice {
         id: &event.id,
-        text: &event.text,
+        // The extension offers Reply only beside words it reads by this
+        // place. Keep the place for a tap, even on a delayed summary.
+        text: event
+            .kept
+            .as_ref()
+            .is_none_or(|at| !at.secret)
+            .then_some(event.text.as_str()),
         summary_count: event.summary_count,
+        limit_count: relayed.map_or_else(
+            || event.limit.as_ref().and_then(|limit| limit.group_count()),
+            |origin| origin.limit_count,
+        ),
         server: relayed.map(|origin| origin.server.as_str()),
         key: match relayed {
             Some(origin) => origin.key.as_deref(),
@@ -1708,8 +1911,9 @@ fn day_unavailable() -> BackendDispatchError {
 /// What the phone part of one notice needs.
 pub(crate) struct PhoneNotice<'a> {
     pub(crate) id: &'a str,
-    pub(crate) text: &'a str,
+    pub(crate) text: Option<&'a str>,
     pub(crate) summary_count: Option<u32>,
+    pub(crate) limit_count: Option<u16>,
     pub(crate) server: Option<&'a str>,
     /// The key the phone lists the sender under. None for a command.
     pub(crate) key: Option<&'a str>,
@@ -1756,16 +1960,33 @@ impl PhoneHubService {
                 self.notices.phone_wait(),
             )
         });
-        // A command's notice reaches the phones as the push service's own
-        // sentence, with nothing for them to read: only an agent's is kept,
-        // and only for the phones it is pushed to.
-        if let Some(subject) = &subject {
-            let mut answer = dure_hub_protocol::notice::HubNoticeAnswer::found(
-                notice.text.to_string(),
-                notice.server.map(str::to_string),
-                subject.as_str().to_string(),
-            );
-            answer.summary_count = notice.summary_count;
+        // This computer's own command reaches the phones as the push
+        // service's own sentence, with nothing for them to read. An agent's
+        // notice is kept, and a command's relayed from a server, whose words
+        // are shown only together with its name: each only for the phones it
+        // is pushed to. One that comes with no words keeps none.
+        let answer = match (&subject, notice.server, notice.text) {
+            (Some(subject), server, Some(text)) => {
+                let mut answer = HubNoticeAnswer::found(
+                    text.to_string(),
+                    server.map(str::to_string),
+                    subject.as_str().to_string(),
+                );
+                answer.summary_count = notice.summary_count;
+                answer.limit_count = notice.limit_count;
+                Some(answer)
+            }
+            // Its server took no secret out of a command's words.
+            (None, Some(server), Some(text)) => Some(HubNoticeAnswer::from_server_command(
+                beginning(&redact(text).text, MAX_NOTICE_CODE_POINTS),
+                server.to_string(),
+            )),
+            (_, _, None) | (None, None, _) => None,
+        };
+        // An agent's push names its notice with or without kept words: the
+        // id is also the place a tap opens.
+        let named = subject.is_some() || answer.is_some();
+        if let Some(answer) = answer {
             self.notices
                 .store
                 .keep_answer(notice.id, answer, phones, Instant::now());
@@ -1776,7 +1997,7 @@ impl PhoneHubService {
                 key,
                 provider: notice.sender.and_then(|sender| sender.provider.clone()),
             }),
-            occasion: Occasion::Notice(notice_id),
+            occasion: Occasion::Notice(named.then_some(notice_id)),
         };
         let told_by_host = notice.told_by_host.to_vec();
         tokio::spawn(async move {
@@ -1794,9 +2015,6 @@ impl PhoneHubService {
     /// [`Self::notice_to_phones`] decides it, without keeping or sending
     /// anything.
     fn relay_reaches_a_phone(&self, origin: &Origin) -> Result<(), PhonePart> {
-        if origin.key.is_none() {
-            return Err(PhonePart::NotSent("no_agent"));
-        }
         #[cfg(test)]
         if self
             .notices
@@ -1985,6 +2203,9 @@ async fn stream(
                 "kept": event.kept.as_ref().map_or(Value::Null, KeptAt::json),
             },
         });
+        if let Some(limit) = event.limit {
+            body["notice"]["limit"] = json!(limit);
+        }
         if let Some(count) = event.summary_count {
             body["notice"]["summaryCount"] = json!(count);
         }

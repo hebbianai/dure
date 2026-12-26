@@ -186,13 +186,29 @@ describe("chooseQuickMessageShortcut", () => {
 describe("installQuickMessageShortcut", () => {
 	const available = () => true;
 	const followNative = () => undefined;
+	const whenBack = () => () => undefined;
 	const current = () => useQuickMessageShortcutState.getState().native?.accelerator;
+	/** The person coming back to the window, as the follower is told of it. */
+	function comingBack() {
+		let told: (() => void) | undefined;
+		const stopped = vi.fn(() => {
+			told = undefined;
+		});
+		return {
+			whenBack: (back: () => void) => {
+				told = back;
+				return stopped;
+			},
+			back: () => told?.(),
+			stopped,
+		};
+	}
 
 	it("asks once at start for a saved key the native side doesn't hold", async () => {
 		useStore.setState({ quickMessageShortcut: K });
 		native({ accelerator: null, answer: "off" });
 		const asks = nativeAsks();
-		const stop = installQuickMessageShortcut({ available, set: asks.set, followNative });
+		const stop = installQuickMessageShortcut({ available, set: asks.set, followNative, whenBack });
 		await asks.answer();
 		expect(asks.calls).toEqual([K]);
 		expect(current()).toBe(K);
@@ -203,7 +219,7 @@ describe("installQuickMessageShortcut", () => {
 		useStore.setState({ quickMessageShortcut: K });
 		native({ accelerator: K, answer: "registered" });
 		const asks = nativeAsks();
-		const stop = installQuickMessageShortcut({ available, set: asks.set, followNative });
+		const stop = installQuickMessageShortcut({ available, set: asks.set, followNative, whenBack });
 		await settle();
 		expect(asks.calls).toEqual([]);
 		stop();
@@ -213,7 +229,7 @@ describe("installQuickMessageShortcut", () => {
 		useStore.setState({ quickMessageShortcut: K });
 		const asks = nativeAsks();
 		const followed = vi.fn();
-		const stop = installQuickMessageShortcut({ available, set: asks.set, followNative: followed });
+		const stop = installQuickMessageShortcut({ available, set: asks.set, followNative: followed, whenBack });
 		expect(followed).toHaveBeenCalledOnce();
 		expect(asks.calls).toEqual([]);
 		native({ accelerator: K, answer: "taken" });
@@ -225,7 +241,7 @@ describe("installQuickMessageShortcut", () => {
 		useStore.setState({ quickMessageShortcut: K });
 		native({ accelerator: null, answer: "off" });
 		const set = vi.fn(async (accelerator: string | null) => native({ accelerator, answer: "invalid" }));
-		const stop = installQuickMessageShortcut({ available, set, followNative });
+		const stop = installQuickMessageShortcut({ available, set, followNative, whenBack });
 		await settle();
 		await settle();
 		expect(set.mock.calls).toEqual([[K]]);
@@ -236,7 +252,7 @@ describe("installQuickMessageShortcut", () => {
 	it("keeps one ask under way and asks last for what is saved last", async () => {
 		native({ accelerator: null, answer: "off" });
 		const asks = nativeAsks();
-		const stop = installQuickMessageShortcut({ available, set: asks.set, followNative });
+		const stop = installQuickMessageShortcut({ available, set: asks.set, followNative, whenBack });
 		// The person records K and clears it at once.
 		useStore.getState().setQuickMessageShortcut(K);
 		useStore.getState().setQuickMessageShortcut(null);
@@ -254,7 +270,7 @@ describe("installQuickMessageShortcut", () => {
 		useStore.setState({ quickMessageShortcut: K });
 		native({ accelerator: null, answer: "off" });
 		const asks = nativeAsks({ late: true });
-		const stop = installQuickMessageShortcut({ available, set: asks.set, followNative });
+		const stop = installQuickMessageShortcut({ available, set: asks.set, followNative, whenBack });
 		await asks.answer();
 		expect(asks.calls).toEqual([K]);
 		expect(current()).toBe(K);
@@ -268,7 +284,7 @@ describe("installQuickMessageShortcut", () => {
 		useStore.setState({ quickMessageShortcut: K });
 		native({ accelerator: K, answer: "taken" });
 		const asks = nativeAsks();
-		const stop = installQuickMessageShortcut({ available, set: asks.set, followNative });
+		const stop = installQuickMessageShortcut({ available, set: asks.set, followNative, whenBack });
 		// Settings asks again for the key another app held, and the person
 		// clears it while that ask is under way.
 		chooseQuickMessageShortcut(K, { available, set: asks.set });
@@ -285,7 +301,7 @@ describe("installQuickMessageShortcut", () => {
 	it("stops asking on stop and lets nothing go, as the badge and the menu bar item do", async () => {
 		native({ accelerator: null, answer: "off" });
 		const asks = nativeAsks();
-		const stop = installQuickMessageShortcut({ available, set: asks.set, followNative });
+		const stop = installQuickMessageShortcut({ available, set: asks.set, followNative, whenBack });
 		useStore.getState().setQuickMessageShortcut(K);
 		useStore.getState().setQuickMessageShortcut(J);
 		stop();
@@ -300,7 +316,7 @@ describe("installQuickMessageShortcut", () => {
 		const followed = vi.fn();
 		useStore.setState({ quickMessageShortcut: K });
 		native({ accelerator: null, answer: "off" });
-		const stop = installQuickMessageShortcut({ available: () => false, set: asks.set, followNative: followed });
+		const stop = installQuickMessageShortcut({ available: () => false, set: asks.set, followNative: followed, whenBack });
 		useStore.getState().setQuickMessageShortcut(J);
 		expect(asks.calls).toEqual([]);
 		expect(followed).not.toHaveBeenCalled();
@@ -312,7 +328,7 @@ describe("installQuickMessageShortcut", () => {
 		const set = vi.fn(async (_accelerator: string | null) => {
 			throw new Error("gone");
 		});
-		const stop = installQuickMessageShortcut({ available, set, followNative });
+		const stop = installQuickMessageShortcut({ available, set, followNative, whenBack });
 		useStore.getState().setQuickMessageShortcut(K);
 		await settle();
 		expect(set.mock.calls).toEqual([[K]]);
@@ -321,5 +337,100 @@ describe("installQuickMessageShortcut", () => {
 		expect(set.mock.calls).toEqual([[K], [J]]);
 		expect(warn).toHaveBeenCalledTimes(2);
 		stop();
+	});
+
+	it("asks again for a key another program held, each time the person comes back", async () => {
+		useStore.setState({ quickMessageShortcut: K });
+		native({ accelerator: K, answer: "taken" });
+		// The other program still holds it at the first return, and has let go
+		// by the second.
+		const answers = ["taken", "registered"] as const;
+		let asked = 0;
+		const set = vi.fn(async (accelerator: string | null) => {
+			native({ accelerator, answer: answers[asked] ?? "registered" });
+			asked += 1;
+		});
+		const person = comingBack();
+		const stop = installQuickMessageShortcut({ available, set, followNative, whenBack: person.whenBack });
+		await settle();
+		expect(set).not.toHaveBeenCalled();
+		person.back();
+		await settle();
+		expect(set.mock.calls).toEqual([[K]]);
+		expect(useQuickMessageShortcutState.getState().native).toEqual({ accelerator: K, answer: "taken" });
+		person.back();
+		await settle();
+		expect(set.mock.calls).toEqual([[K], [K]]);
+		expect(useQuickMessageShortcutState.getState().native).toEqual({ accelerator: K, answer: "registered" });
+		// Held now: coming back asks nothing more.
+		person.back();
+		await settle();
+		expect(set).toHaveBeenCalledTimes(2);
+		stop();
+	});
+
+	it.each([
+		["held", K, { accelerator: K, answer: "registered" }],
+		["refused as a key", K, { accelerator: K, answer: "invalid" }],
+		["not held in this session", K, { accelerator: K, answer: "unsupported" }],
+		["not set", null, { accelerator: null, answer: "off" }],
+	] as const)("asks nothing on coming back while the key is %s", async (_, saved, state) => {
+		useStore.setState({ quickMessageShortcut: saved });
+		native(state);
+		const asks = nativeAsks();
+		const person = comingBack();
+		const stop = installQuickMessageShortcut({ available, set: asks.set, followNative, whenBack: person.whenBack });
+		person.back();
+		await settle();
+		expect(asks.calls).toEqual([]);
+		stop();
+	});
+
+	it("keeps one ask under way when the person comes back twice", async () => {
+		useStore.setState({ quickMessageShortcut: K });
+		native({ accelerator: K, answer: "taken" });
+		const asks = nativeAsks();
+		const person = comingBack();
+		const stop = installQuickMessageShortcut({ available, set: asks.set, followNative, whenBack: person.whenBack });
+		person.back();
+		person.back();
+		expect(asks.calls).toEqual([K]);
+		await asks.answer();
+		expect(asks.most()).toBe(1);
+		expect(current()).toBe(K);
+		stop();
+	});
+
+	it("hears of it from its window taking the focus, until it stops", async () => {
+		useStore.setState({ quickMessageShortcut: K });
+		native({ accelerator: K, answer: "taken" });
+		const set = vi.fn(async (accelerator: string | null) => native({ accelerator, answer: "taken" }));
+		const page = new EventTarget();
+		vi.stubGlobal("window", page);
+		try {
+			const stop = installQuickMessageShortcut({ available, set, followNative });
+			page.dispatchEvent(new Event("focus"));
+			await settle();
+			expect(set.mock.calls).toEqual([[K]]);
+			stop();
+			page.dispatchEvent(new Event("focus"));
+			await settle();
+			expect(set).toHaveBeenCalledOnce();
+		} finally {
+			vi.unstubAllGlobals();
+		}
+	});
+
+	it("stops hearing of the person coming back on stop", async () => {
+		useStore.setState({ quickMessageShortcut: K });
+		native({ accelerator: K, answer: "taken" });
+		const asks = nativeAsks();
+		const person = comingBack();
+		const stop = installQuickMessageShortcut({ available, set: asks.set, followNative, whenBack: person.whenBack });
+		stop();
+		expect(person.stopped).toHaveBeenCalledOnce();
+		person.back();
+		await settle();
+		expect(asks.calls).toEqual([]);
 	});
 });

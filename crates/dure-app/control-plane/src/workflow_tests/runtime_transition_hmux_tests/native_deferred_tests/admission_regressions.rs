@@ -108,7 +108,10 @@ async fn runtime_idle_refusal_fresh_fence_uses_real_hmux() {
             schema_version: 1,
             operation_id: operation_id.clone(),
             expected_journal_revision: 1,
-            advance: AgentRuntimeTransitionAdvanceV1::SourceRetained,
+            advance: AgentRuntimeTransitionAdvanceV1::SourceRetained {
+                reason: None,
+                login: None,
+            },
             advanced_at_ms: intent.requested_at_ms + 1,
         })
         .await
@@ -164,6 +167,7 @@ async fn runtime_idle_refusal_fresh_fence_uses_real_hmux() {
         "expectedJournalRevision": asleep["journalRevision"], "expectedProviderConversationRef": CONVERSATION,
     })).await.unwrap();
     assert_eq!(awake["receipt"]["providerConversationRef"], CONVERSATION);
+    let awake = answer_to_replay(&state, &agent_id, awake).await;
     assert_eq!(
         call(&state, "hibernate", &attempt(&fresh), fresh)
             .await
@@ -346,6 +350,7 @@ async fn legacy_credential_target(credential: CredentialState) {
         "expectedJournalRevision": asleep["journalRevision"], "expectedProviderConversationRef": CONVERSATION,
     })).await.unwrap();
     assert_eq!(awake["receipt"]["providerConversationRef"], CONVERSATION);
+    let awake = answer_to_replay(&state, &agent_id, awake).await;
     assert_eq!(
         call(&state, "hibernate", "legacy-account-idle", body)
             .await

@@ -437,6 +437,43 @@ describe("Settings → Mobile once the backend hosts the hub", () => {
 		await waitFor(() => expect(hubHostAct).toHaveBeenCalledWith("try_again"));
 	});
 
+	it.each([
+		{
+			notice: {
+				cause: "lock_failed",
+				file: "/Users/dev/.dure/phone-hub.lock",
+				reason: "Permission denied (os error 13)",
+			},
+			sentence: () =>
+				t("settings.mobile.connection.lockFailed", { file: "~/.dure/phone-hub.lock" }),
+		},
+		{
+			notice: { cause: "mutes_unreadable", reason: "no such table" },
+			sentence: () => t("settings.mobile.connection.mutesUnreadable"),
+		},
+	] as const)("says that $notice.cause keeps phones out, and lists them once it ends", async (row) => {
+		let publish: (state: HubHostState) => void = () => {};
+		onHubHostState.mockImplementationOnce(async (callback) => {
+			publish = callback;
+			return () => {};
+		});
+		hubHostState.mockResolvedValue({ route: "backend", notice: row.notice });
+		hubDevices.mockRejectedValue(new Error("phone_hub_not_hosted"));
+		render(<MobileConnectivityPage />);
+
+		expect(await screen.findByText(row.sentence())).toBeTruthy();
+		// Nothing to press but the details.
+		expect(screen.queryByRole("button", { name: t("common.retry") })).toBeNull();
+		expect(screen.queryByText(row.notice.reason)).toBeNull();
+		fireEvent.click(screen.getByRole("button", { name: t("common.viewErrorDetails") }));
+		expect(screen.getByText(row.notice.reason)).toBeTruthy();
+
+		hubDevices.mockResolvedValue([{ device_id: "phone-1", label: "내 폰" }]);
+		act(() => publish(backend));
+		expect(await screen.findByText("내 폰")).toBeTruthy();
+		expect(screen.queryByText(row.sentence())).toBeNull();
+	});
+
 	it("says why an action failed and keeps its button", async () => {
 		hubHostState.mockResolvedValue({ route: "backend", notice: { cause: "backend_unsupported" } });
 		hubHostAct.mockRejectedValueOnce(new Error("backend_reconcile_cli_unavailable"));

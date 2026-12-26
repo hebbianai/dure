@@ -67,6 +67,45 @@ fn binding() -> AgentInteractionBindingV1 {
     }
 }
 
+/// Another start of the same process ID, in a marker that can still be read.
+/// The last number is a microsecond on macOS, where one digit more can be out
+/// of range, and an unreadable marker proves nothing.
+fn another_generation(process: &ProcessDescriptor) -> ProcessDescriptor {
+    let (start, last) = process.start_marker.rsplit_once(':').unwrap();
+    let last = if last == "1" { 2 } else { 1 };
+    ProcessDescriptor {
+        process_id: process.process_id,
+        start_marker: format!("{start}:{last}"),
+    }
+}
+
+#[test]
+fn a_driver_runs_with_both_process_generations_and_has_ended_without_its_provider() {
+    let mut session = descriptor();
+    let source = |session: &SessionDescriptor| {
+        ManagedConnectionDriverExistingOutcome::Existing(Box::new(session.clone())).source_driver()
+    };
+    let live = hmux_client::exact_local_process_generation(std::process::id()).unwrap();
+    session.host_process = live.clone();
+    session.provider_process = live.clone();
+    assert_eq!(source(&session), SourceDriver::Running);
+    session.provider_process = another_generation(&live);
+    assert_eq!(source(&session), SourceDriver::Ended);
+    session.host_process = another_generation(&live);
+    session.provider_process = live;
+    assert_eq!(source(&session), SourceDriver::Unknown);
+    // Neither marker of the descriptor can be read.
+    assert_eq!(source(&descriptor()), SourceDriver::Unknown);
+
+    use ManagedConnectionDriverExistingOutcome as Existing;
+    for gone in [Existing::NotFound, Existing::Terminal] {
+        assert_eq!(gone.source_driver(), SourceDriver::Ended);
+    }
+    for undecided in [Existing::ReplayPrepared, Existing::RetrySame] {
+        assert_eq!(undecided.source_driver(), SourceDriver::Unknown);
+    }
+}
+
 fn descriptor() -> SessionDescriptor {
     SessionDescriptor {
         schema_version: 1,

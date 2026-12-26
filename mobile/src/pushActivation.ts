@@ -26,6 +26,7 @@ export interface PushActivation {
 	 */
 	readonly hub: string;
 	readonly sessionId: string;
+	readonly openWork?: boolean;
 	/**
 	 * Allow once or Deny, pressed on the alert while approvals need Face ID:
 	 * the app opened so its approval sheet can ask.
@@ -57,6 +58,8 @@ export interface AlertActions {
 	readonly more: string;
 	/** What the phone says when an answer from an alert did not land. */
 	readonly failed: string;
+	/** A turn failed, as distinct from an answer that could not be sent. */
+	readonly turnFailed: string;
 	/** A finished turn's reply action, its send button and placeholder. */
 	readonly reply: string;
 	readonly send: string;
@@ -70,13 +73,28 @@ export interface AlertActions {
 	readonly via: string;
 	readonly summaryOne: string;
 	readonly summaryMany: string;
+	readonly stoppedAgents: string;
+	/** The title of a message from a command on a server, `{server}` where
+	 * its name goes: the extension puts it in. */
+	readonly serverCommandTitle: string;
 }
 
-/** The alert actions under these settings, in the app's language. */
-export function alertActions(settings: {
+interface AlertSettings {
 	readonly approvalBiometric: boolean;
 	readonly alertDetails: boolean;
-}): AlertActions {
+}
+
+/** Refresh the native mirror when settings or language change. Older shells
+ * without this command keep their existing alert behavior. */
+export async function syncAlertActions(settings: AlertSettings, write: (actions: AlertActions) => Promise<void>): Promise<void> {
+	try {
+		await write(alertActions(settings));
+	} catch {
+		return;
+	}
+}
+
+function alertActions(settings: AlertSettings): AlertActions {
 	return {
 		ownerCheck: settings.approvalBiometric,
 		details: settings.alertDetails,
@@ -84,6 +102,7 @@ export function alertActions(settings: {
 		deny: t("home.needsYou.deny"),
 		more: t("notifications.push.approvalMore"),
 		failed: t("notifications.push.answer.failed"),
+		turnFailed: t("notifications.push.turnFailed"),
 		reply: t("home.needsYou.reply"),
 		send: t("chat.composer.send"),
 		placeholder: t("chat.composer.placeholder"),
@@ -92,6 +111,8 @@ export function alertActions(settings: {
 		via: t("notifications.push.messageVia"),
 		summaryOne: t("notifications.push.summaryOne"),
 		summaryMany: t("notifications.push.summaryMany"),
+		stoppedAgents: t("notifications.push.stoppedAgents"),
+		serverCommandTitle: t("notifications.push.serverCommandTitle"),
 	};
 }
 

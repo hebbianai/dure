@@ -27,10 +27,11 @@ use dure_team::home::{
     for_person, outgoing,
 };
 use dure_team::host::{
-    Acting, Answer, Caller, Change, Command, Deliver, Host, HostFacts, IdSource, PERSONAL_FEATURES,
-    Query, Refusal, Reply, Route, Served, found_personal, serve_command, serve_query,
+    Acting, Answer, Caller, Change, Command, CursorFor, Deliver, Host, HostFacts, IdSource,
+    PERSONAL_FEATURES, Query, Refusal, Reply, Route, Served, found_personal, serve_command,
+    serve_query,
 };
-use dure_team::id::{AgentRef, HomeId, OrgId, PrincipalId};
+use dure_team::id::{AgentRef, HomeId, OrgId, PrincipalId, ResourceId};
 use dure_team::policy::{Attested, Context};
 use dure_team::principal::OrganizationKind;
 use dure_team_sqlite::{HomeRecords, Ports, Staged, StoreError, Stored, TeamStore};
@@ -46,6 +47,7 @@ mod stretch;
 pub(crate) use direct::{Due, Said};
 pub(crate) use files::{Beginning, Carried, UploadError};
 pub(crate) use route::{AnsweredBy, Mention, Planned, Reading};
+pub(crate) use secret::{Offered, SecretState};
 
 use super::cursor::{CursorKey, SealedCursors};
 use super::home::{Audited, NotKept, TeamHome};
@@ -61,8 +63,13 @@ use crate::phone_hub::HostLock;
 /// words.
 const NAME: &str = "Personal";
 
+type Waiting = dyn Fn(&ResourceId, &Opened) -> SecretState + Send + Sync;
+type OnDelete = dyn Fn(&ResourceId, u64) + Send + Sync;
+
 /// The person's personal workspace, while this backend hosts.
 pub(crate) struct PersonalWorkspace {
+    on_delete: Arc<OnDelete>,
+    waiting: Arc<Waiting>,
     home: TeamHome,
     clock: Clock,
     /// What wakes its watchers: it rises each time the workspace logs
@@ -162,11 +169,20 @@ pub(crate) enum Who {
 impl PersonalWorkspace {
     /// The workspace kept in `home`, while `lock` is held, with its
     /// person's switch as it was kept.
-    pub(crate) fn open(home: TeamHome, _lock: &HostLock, clock: Clock, on: bool) -> Self {
+    pub(crate) fn open(
+        home: TeamHome,
+        _lock: &HostLock,
+        clock: Clock,
+        on: bool,
+        waiting: impl Fn(&ResourceId, &Opened) -> SecretState + Send + Sync + 'static,
+        on_delete: impl Fn(&ResourceId, u64) + Send + Sync + 'static,
+    ) -> Self {
         home.sweep_tombstones();
         Self {
             home,
             clock,
+            on_delete: Arc::new(on_delete),
+            waiting: Arc::new(waiting),
             wake: Arc::default(),
             route: Arc::default(),
             on: std::sync::atomic::AtomicBool::new(on),
@@ -257,22 +273,24 @@ impl PersonalWorkspace {
                 })?;
         match TeamStore::open(&directory, organization.clone(), self.ports()).await {
             Ok(store) => {
-                let read = person(&store).await;
-                match read {
-                    Ok(person) => Ok(Opened {
-                        organization,
-                        person,
-                        store,
-                        clock: Arc::clone(&self.clock),
-                        wake: Arc::clone(&self.wake),
-                        uploads: Arc::default(),
-                        received: directory.join(files::RECEIVED),
-                    }),
+                let person = match person(&store).await {
+                    Ok(person) => person,
                     Err(error) => {
                         let _ = store.close().await;
-                        Err(error)
+                        return Err(error);
                     }
-                }
+                };
+                let opened = Opened {
+                    organization,
+                    person,
+                    store,
+                    clock: Arc::clone(&self.clock),
+                    wake: Arc::clone(&self.wake),
+                    uploads: Arc::default(),
+                    received: directory.join(files::RECEIVED),
+                };
+                self.finish_waits(&opened).await;
+                Ok(opened)
             }
             // Its founding stopped before it held anything: it is founded
             // again, under a new id.
@@ -356,7 +374,16 @@ impl PersonalWorkspace {
             |key| CursorKey::of(&key),
         );
         let (wake, route) = (Arc::clone(&self.wake), Arc::clone(&self.route));
+        let on_delete = Arc::clone(&self.on_delete);
         let stored = move |stored: Stored| {
+            for change in &stored.changes {
+                if let Change::DeleteMessage {
+                    conversation, seq, ..
+                } = change
+                {
+                    on_delete(conversation, *seq);
+                }
+            }
             let changes = &stored.changes;
             if changes.iter().any(|change| {
                 matches!(
@@ -576,6 +603,7 @@ impl Opened {
         cursor: Option<Cursor>,
         limit: usize,
         wait: Duration,
+        invalidated_at: i64,
     ) -> Result<Decided<Answer>, PersonalError> {
         let until = Instant::now() + wait;
         let began = self.wake.count();
@@ -583,14 +611,34 @@ impl Opened {
             // Read before asking, so that what is logged while the page is
             // read wakes the wait below.
             let seen = self.wake.count();
-            let query = Query::Watch {
-                cursor: cursor.clone(),
-                limit,
+            let from = cursor.clone();
+            let read = move |host: &Host<'_>, caller: &Caller, _: &mut dyn IdSource| {
+                // Queue and progress changes have no log event. A window may
+                // have been between watches when the annotation changed.
+                let missed = invalidated_at > 0
+                    && from.as_ref().is_some_and(|cursor| {
+                        let whose = CursorFor::caller(host.organization, caller);
+                        host.cursors
+                            .open(&whose, cursor)
+                            .is_some_and(|at| at.at_ms <= invalidated_at)
+                    });
+                let mut served = serve_query(
+                    host,
+                    caller,
+                    &Query::Watch {
+                        cursor: from,
+                        limit,
+                    },
+                );
+                if missed && let Ok(Answer::Watched(watched)) = &mut served.answer {
+                    watched.gap = true;
+                }
+                served
             };
             let who = Who::Person {
                 present: BTreeSet::new(),
             };
-            let mut asked = self.ask(home, who, query).await?;
+            let mut asked = self.serve_as(home, &who, read, Vec::new()).await?;
             // Delivery settlement changes the page's wait lines without
             // adding a message event. A watch must still invalidate it.
             if self.wake.count() != began

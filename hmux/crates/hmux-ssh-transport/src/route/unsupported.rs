@@ -11,8 +11,6 @@ use std::convert::Infallible;
 use std::ffi::OsStr;
 use std::fmt;
 use std::io;
-#[cfg(windows)]
-use std::os::windows::io::{AsRawSocket, RawSocket};
 use std::pin::Pin;
 use std::task::{Context, Poll};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
@@ -86,14 +84,6 @@ impl ProxyStream {
 
     pub(crate) fn into_async(self) -> io::Result<AsyncProxyStream> {
         match self {}
-    }
-}
-
-/// What libssh2 asks of a stream here, as `AsRawFd` is on Unix.
-#[cfg(windows)]
-impl AsRawSocket for ProxyStream {
-    fn as_raw_socket(&self) -> RawSocket {
-        match *self {}
     }
 }
 

@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   APP_HOST_TARGET_FEATURE,
+  failedRunPresentation,
   formatRunPresentation,
   RUN_BACKGROUND_CAPABILITY,
   RUN_PARENT_AGENT_PRESENTATION_CAPABILITY,
@@ -281,6 +282,19 @@ describe.each([
     // no pane receipt.
     await expect(present((body) => answer(body), false))
       .rejects.toMatchObject({ code: "client_response_invalid" });
+  });
+
+  it("gives the command that opens a pane that failed (#4036)", () => {
+    const receipt = makeReceipt();
+    const error = Object.assign(new Error("not ready"), { code: "managed_session_not_ready" });
+    const presentation = failedRunPresentation(error, {
+      report: { receipt, source: { profileId: "local" } },
+      target: { state: "requested", spaceId: "space 1" },
+    });
+    expect(formatRunPresentation(presentation)).toBe(
+      "pane\tfailed (managed_session_not_ready); the Run continues headlessly. " +
+        `Open its pane with dure runs open ${receipt.plan.agentId} --space 'space 1' --backend local in the app.`,
+    );
   });
 
   it("keeps legacy default receipts usable without inventing a root", () => {

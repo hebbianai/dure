@@ -13,7 +13,8 @@ import "@/index.css";
 const scene = new URLSearchParams(location.search).get("scene") ?? "project";
 const provider = new URLSearchParams(location.search).get("provider") === "claude" || scene === "failed" ? "claude" : "codex";
 const accountId = provider + "-personal";
-const narrow = scene === "narrow";
+const narrow = scene === "narrow" || scene.endsWith("-narrow");
+const waits = scene.startsWith("waits");
 if (scene === "cloud") setLang("en");
 const bridge = (window as unknown as { __TAURI_INTERNALS__: { invoke(command: string, args?: Record<string, unknown>): Promise<unknown> } }).__TAURI_INTERNALS__;
 const original = bridge.invoke.bind(bridge);
@@ -23,7 +24,7 @@ bridge.invoke = async (command, args = {}) => {
   if (command === "dure_backend_route_assert") return route;
   if (command === "local_repository_status") return { status: "repository" };
   if (command === "dure_backend_request") {
-    if (args.operation === "agent_spawn.suggest_name") return answer({ schemaVersion: 1, name: "review-the-cache" });
+    if (args.operation === "agent_spawn.suggest_name") return answer({ schemaVersion: 1, name: "Review the cache and explain why the refresh is slow." });
     if (args.operation === "agent_spawn.start" && scene === "failed") return answer({ schemaVersion: 1, receipt: {
       schemaVersion: 1, operationId: "start-1", state: "retry_required", terminalCode: null,
       recovery: { kind: "retry_required", stage: "structured_launch", error_code: "claude_conversation_host_attach_failed", error_detail: "host_exited_before_ready: capability_boundary_mismatch" },
@@ -53,10 +54,10 @@ useStore.setState((state) => ({ projects: scene === "empty" ? [] : [project], ag
   installedAgents: [provider], activeAccounts: { [provider]: accountId },
   uiPrefs: { ...state.uiPrefs, defaultProvider: provider },
 }));
-useWorkNewStore.setState({ open: true, choices: { projectId: scene === "empty" ? null : project.id, hostId: null,
+useWorkNewStore.setState({ open: true, folderWaits: waits, choices: { projectId: scene === "empty" ? null : project.id, hostId: null,
   provider, accountId: scene === "failed" ? null : accountId, model: null, effort: null, permission: "inherit", name: null, reportsTo: null,
 } });
-useComposerDrafts.getState().change(NEW_AGENT_DRAFT, () => ({ body: scene === "empty" ? "" : "Review the cache and explain why the refresh is slow." }));
+useComposerDrafts.getState().change(NEW_AGENT_DRAFT, () => ({ sending: waits, body: scene === "empty" ? "" : "Review the cache and explain why the refresh is slow." }));
 createRoot(document.getElementById("root")!).render(
   <div className="flex h-screen bg-background text-foreground" style={narrow ? { width: 440, margin: "auto" } : undefined}>
     {!narrow && <WorkConversationList className="w-60 shrink-0 border-r border-glass-hairline bg-sidebar pt-2" />}
@@ -71,6 +72,17 @@ if (scene === "failed") {
     const view = document.querySelector<HTMLButtonElement>(`button[aria-label="${t("common.viewErrorDetails")}"]`);
     if (view) return view.click();
     if (form && !sent) { sent = true; form.requestSubmit(); }
+    setTimeout(step, 100);
+  };
+  setTimeout(step, 500);
+}
+if (scene === "name" || scene === "name-narrow") {
+  // Opens the name's edit box once the backend's title for the task is there.
+  const step = () => {
+    const box = document.querySelector<HTMLInputElement>(`input[aria-label="${t("work.new.name")}"]`);
+    const preview = [...document.querySelectorAll("button")].find((button) => button.textContent === t("work.new.namedAfterTask"));
+    if (box) return;
+    preview?.click();
     setTimeout(step, 100);
   };
   setTimeout(step, 500);

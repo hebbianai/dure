@@ -5,13 +5,23 @@ use super::*;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use tokio::task::JoinHandle;
 
+/// How often these services look: often, so that a test sees many looks soon.
+const PACE: Duration = Duration::from_millis(200);
+
+/// A service that does not host yet, and follows at [`PACE`].
+fn to_host(dure_home: &Path) -> PhoneHubService {
+    let mut service = unhosted(dure_home, PushService::new(None));
+    service.follow_pace = PACE;
+    service
+}
+
 /// Whether `service` hosts now.
 async fn hosts_now(service: &PhoneHubService) -> bool {
     service.hosting.lock().await.is_some()
 }
 
-/// Until `reached`, giving each step a hub takes on its own several of its
-/// paces, also on a loaded machine.
+/// Until `reached`, giving each step a hub takes on its own several of the
+/// product's paces, also on a loaded machine.
 async fn until_followed(what: &str, mut reached: impl AsyncFnMut() -> bool) {
     let deadline = tokio::time::Instant::now() + 15 * FOLLOW_PACE;
     while tokio::time::Instant::now() < deadline {
@@ -57,7 +67,7 @@ async fn closed(service: &PhoneHubService, following: JoinHandle<()>) {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_replaced_backend_that_goes_on_running_lets_go_of_the_phones() {
     let dure_home = tempfile::tempdir().unwrap();
-    let replaced = Arc::new(unhosted(dure_home.path(), PushService::new(None)));
+    let replaced = Arc::new(to_host(dure_home.path()));
     let replaced_is_current = current();
     let replaced_follows = following(&replaced, &replaced_is_current);
     until_followed("the first backend hosts", async || {
@@ -68,10 +78,10 @@ async fn a_replaced_backend_that_goes_on_running_lets_go_of_the_phones() {
     Phone::pair(&replaced).await;
 
     // Staged: the replacement is not the authority yet.
-    let replacement = Arc::new(unhosted(dure_home.path(), PushService::new(None)));
+    let replacement = Arc::new(to_host(dure_home.path()));
     let replacement_is_current = Arc::new(AtomicBool::new(false));
     let replacement_follows = following(&replacement, &replacement_is_current);
-    tokio::time::sleep(2 * FOLLOW_PACE).await;
+    tokio::time::sleep(2 * PACE).await;
     assert!(!hosts_now(&replacement).await, "a staged backend hosted");
     assert!(hosts_now(&replaced).await);
 
@@ -91,7 +101,7 @@ async fn a_replaced_backend_that_goes_on_running_lets_go_of_the_phones() {
     assert_eq!(status["serverId"], registered["serverId"]);
     assert_eq!(status["fingerprint"], registered["fingerprint"]);
 
-    tokio::time::sleep(2 * FOLLOW_PACE).await;
+    tokio::time::sleep(2 * PACE).await;
     assert!(
         !hosts_now(&replaced).await,
         "the replaced backend took the hub back"
@@ -107,7 +117,7 @@ async fn a_replaced_backend_that_goes_on_running_lets_go_of_the_phones() {
 #[tokio::test(flavor = "multi_thread")]
 async fn one_doubtful_look_keeps_the_phones_and_two_let_go() {
     let dure_home = tempfile::tempdir().unwrap();
-    let service = Arc::new(unhosted(dure_home.path(), PushService::new(None)));
+    let service = Arc::new(to_host(dure_home.path()));
     // How many of the next looks say another backend is the authority.
     let doubts = Arc::new(AtomicUsize::new(0));
     let follows = tokio::spawn({
@@ -132,7 +142,7 @@ async fn one_doubtful_look_keeps_the_phones_and_two_let_go() {
         doubts.load(Ordering::SeqCst) == 0
     })
     .await;
-    tokio::time::sleep(2 * FOLLOW_PACE).await;
+    tokio::time::sleep(2 * PACE).await;
     assert!(
         hosts_now(&service).await,
         "one doubtful look dropped the phones"
@@ -156,7 +166,7 @@ fn a_backend_waiting_for_the_host_lock_still_ends() {
         .build()
         .unwrap();
     runtime.block_on(async {
-        let service = Arc::new(unhosted(dure_home.path(), PushService::new(None)));
+        let service = Arc::new(to_host(dure_home.path()));
         let follows = following(&service, &current());
         tokio::time::sleep(Duration::from_millis(300)).await;
         assert!(!hosts_now(&service).await);
@@ -181,9 +191,9 @@ async fn a_replacement_takes_the_relay_route_when_the_first_lets_go() {
     let registered = turn_on(&first, &relay()).await;
     Phone::pair(&first).await;
 
-    let next = Arc::new(unhosted(dure_home.path(), PushService::new(None)));
+    let next = Arc::new(to_host(dure_home.path()));
     let next_follows = following(&next, &current());
-    tokio::time::sleep(2 * FOLLOW_PACE).await;
+    tokio::time::sleep(2 * PACE).await;
     assert!(
         !hosts_now(&next).await,
         "two backends hosted one identity at once"
@@ -233,7 +243,7 @@ async fn a_replacement_holds_the_team_organizations_the_first_let_go() {
     };
     assert!(matches!(try_open().await, Err(StoreError::InUse)));
 
-    let next = Arc::new(unhosted(dure_home.path(), PushService::new(None)));
+    let next = Arc::new(to_host(dure_home.path()));
     let next_follows = following(&next, &current());
     first.shutdown().await;
     until_followed("the replacement hosts", async || hosts_now(&next).await).await;
@@ -253,12 +263,39 @@ async fn a_backend_that_cannot_host_yet_tries_again() {
     let dure_home = tempfile::tempdir().unwrap();
     let in_the_way = dure_home.path().join("phone-hub.lock");
     std::fs::create_dir(&in_the_way).unwrap();
-    let service = Arc::new(unhosted(dure_home.path(), PushService::new(None)));
+    let service = Arc::new(to_host(dure_home.path()));
     let follows = following(&service, &current());
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    // Meanwhile whoever asks the hub is told what keeps it.
+    let refusal = async || {
+        let asked = service
+            .dispatch(STATUS, &json!({ "schemaVersion": 1 }))
+            .await;
+        let refused = asked.unwrap_err();
+        assert_eq!(refused.code, "phone_hub_not_hosted");
+        CannotHost::from_details(&refused.details.unwrap_or_default())
+    };
+    until_followed("it says why", async || refusal().await.is_some()).await;
+    assert!(matches!(
+        refusal().await,
+        Some(CannotHost::Lock { file, reason })
+            if file == in_the_way.to_string_lossy() && !reason.is_empty()
+    ));
+    // No other operation's refusal carries that.
+    let asked = json!({ "schemaVersion": 1 });
+    let other = service.dispatch(DEVICES, &asked).await.unwrap_err();
+    assert_eq!(other.code, "phone_hub_not_hosted");
+    assert!(other.details.is_none());
     assert!(!hosts_now(&service).await);
     std::fs::remove_dir(&in_the_way).unwrap();
     until_followed("it hosts", async || hosts_now(&service).await).await;
     operation(&service, STATUS, json!({ "schemaVersion": 1 })).await;
     closed(&service, follows).await;
+}
+
+/// A system's words can be long or span lines. The refusal takes one line.
+#[test]
+fn a_reason_is_one_bounded_line() {
+    let reason = one_line(&format!("first\nsecond {}", "é".repeat(600)));
+    assert!(reason.starts_with("first second é"));
+    assert!(reason.len() <= 512);
 }

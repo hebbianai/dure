@@ -4,6 +4,7 @@
 // (alertingWindowServices.ts). This keeps the native item on the menu's model
 // (menuBarModel.ts) and opens what the person chooses in it.
 import { waitingCount } from "@/lib/agents/waitingCount";
+import { showSchedules } from "@/lib/automations/showSchedules";
 import { runAppCommand } from "@/lib/commands/appCommandRunner";
 import { currentLang, ensureLangLoaded } from "@/lib/i18n";
 import { isTauri } from "@/lib/ipc/core";
@@ -27,6 +28,7 @@ import { disposableListener } from "@/lib/platform/disposableListener";
 import { followHeldQuickMessageShortcut, heldQuickMessageShortcut } from "@/lib/quickMessage/quickMessageShortcut";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import { useTeamUnread } from "@/lib/team/teamUnreadStore";
+import { useFailedStarts } from "@/lib/work/failedStartStore";
 import { openWorkRow } from "@/lib/work/openWorkRow";
 import { followWorkListedRows, readWorkListedRows } from "@/lib/work/workListedRows";
 import { type DesktopPlatform, detectDesktopPlatform } from "@/lib/workspace/desktop/desktopPlatform";
@@ -196,6 +198,10 @@ async function openMenuBarTarget(target: MenuBarTarget): Promise<void> {
 			await bringWindowForward();
 			sidebar.setTab("channels");
 			return;
+		case "schedules":
+			await bringWindowForward();
+			showSchedules();
+			return;
 		case "settings":
 			await bringWindowForward();
 			runAppCommand({ command: "open-settings" });
@@ -217,6 +223,7 @@ function readMenuBarList(): MenuBarList {
 		// The badge's number, whatever its own switch says.
 		count: waitingCount(),
 		unreadChannels: useTeamUnread.getState().channels,
+		schedules: [...useFailedStarts.getState().schedules.values()],
 	};
 }
 

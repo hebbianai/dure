@@ -1,4 +1,5 @@
 import { dureCommandLine } from "../dure-command-line.mjs";
+import { preparationCheck } from "./agent-login-failures.mjs";
 import { isDureDomainIdV1 } from "./protocol-identity.mjs";
 import { record } from "./wire-validation.mjs";
 
@@ -151,11 +152,10 @@ export function agentRuntimeWakeTarget(value) {
     : undefined;
 }
 
-/** A runtime change whose target did not start parks as repair_required. Its
- * exact operation and journal revision fence the repair intent read. */
-export function agentRuntimeRepairTarget(value) {
+/** The exact operation and journal revision fence a repair or pending switch read. */
+export function agentRuntimeRepairTarget(value, stage = "repair_required") {
   return record(value) && value.schemaVersion === 1 && value.state === "transitioning" &&
-    value.stage === "repair_required" && isDureDomainIdV1(value.agentId) && isDureDomainIdV1(value.operationId) &&
+    value.stage === stage && isDureDomainIdV1(value.agentId) && isDureDomainIdV1(value.operationId) &&
     Number.isSafeInteger(value.journalRevision) && value.journalRevision > 0
     ? { operationId: value.operationId, expectedJournalRevision: value.journalRevision }
     : undefined;
@@ -167,6 +167,16 @@ export function agentRuntimeTargetFailure(value) {
   const failure = agentRuntimeRepairTarget(value) ? value.targetFailure : undefined;
   return record(failure) && typeof failure.kind === "string"
     ? `${failure.kind}${typeof failure.providerCode === "string" ? ` (${failure.providerCode})` : ""}`
+    : undefined;
+}
+
+/** The check of the account's folder a parked change's new login failed,
+ * when the backend names one (#3845) and this client words it; undefined for
+ * any other observation, which reads as before (#2662). */
+export function agentRuntimeTargetCheck(value) {
+  const failure = agentRuntimeRepairTarget(value) ? value.targetFailure : undefined;
+  return record(failure) && failure.kind === "credential_unavailable"
+    ? preparationCheck(failure.check)
     : undefined;
 }
 
@@ -196,15 +206,14 @@ export function agentRuntimeChangeOutcome(value, { sourceRevision, ours, done })
   return agentRuntimeRestartableClosedSource(value)?.selectionRevision === sourceRevision ? "not_changed" : "unknown";
 }
 
-/** The source a parked change stopped, from the backend's repair intent. Only
- * the fields a repair to that source needs; the backend owns the rest. */
-export function parseAgentRuntimeRepairIntent(value, { agentId, operationId, expectedJournalRevision }) {
-  return record(value) && value.schemaVersion === 1 && value.state === "repair_required" &&
+/** The source of the exact change the caller observed. */
+export function parseAgentRuntimeIntent(value, { agentId, stage, operationId, expectedJournalRevision }) {
+  return record(value) && value.schemaVersion === 1 && value.state === stage &&
     value.agentId === agentId && value.operationId === operationId &&
     value.journalRevision === expectedJournalRevision &&
     Number.isSafeInteger(value.sourceSelectionRevision) && value.sourceSelectionRevision > 0 &&
     ["native_cli", "structured_protocol"].includes(value.sourceInteractionProfile)
-    ? { sourceSelectionRevision: value.sourceSelectionRevision, sourceInteractionProfile: value.sourceInteractionProfile }
+    ? value
     : undefined;
 }
 
@@ -330,13 +339,20 @@ export function agentConversationResumeArgs(conversationId, projectionContext, {
 /** Parse destructive lifecycle input once, shared by CLI and desktop. Only
  * explicit journal/source fences are serialized, never observation metadata. */
 export function agentRuntimeHibernateBody({
-  agentId, expectedSourceRevision, wakeAfterStop = false, scheduledWorkHolds = false,
+  agentId,
+  expectedSourceRevision,
+  wakeAfterStop = false,
+  scheduledWorkHolds = false,
+  stopBackgroundWork = false,
 }) {
   return isDureDomainIdV1(agentId) && Number.isSafeInteger(expectedSourceRevision) &&
     expectedSourceRevision > 0 && typeof wakeAfterStop === "boolean" &&
-    typeof scheduledWorkHolds === "boolean" && (wakeAfterStop || !scheduledWorkHolds)
+    typeof scheduledWorkHolds === "boolean" && (wakeAfterStop || !scheduledWorkHolds) &&
+    typeof stopBackgroundWork === "boolean" &&
+    (!stopBackgroundWork || (wakeAfterStop && !scheduledWorkHolds))
     ? { schemaVersion: 1, agentId, expectedSourceRevision, ...(wakeAfterStop ? { wakeAfterStop } : {}),
-        ...(scheduledWorkHolds ? { scheduledWorkHolds } : {}) }
+        ...(scheduledWorkHolds ? { scheduledWorkHolds } : {}),
+        ...(stopBackgroundWork ? { stopBackgroundWork } : {}) }
     : undefined;
 }
 
@@ -428,6 +444,22 @@ export const agentRuntimeSelectionChange = ({ sourceRevision, interactionProfile
   };
 };
 
+/** A restart of the running agent `receipt` describes, as
+ * agentRuntimeChangeOutcome reads it: a change that starts the agent again
+ * and keeps its mode and login (#3702). The backend fills in the login's
+ * generation when the source records none. */
+export const agentRuntimeRestartChange = ({ selectionRevision, authority, executionProfile: source }) => {
+  const keeps = (mode, profile) => mode === authority?.interactionProfile && sameAgentExecutionProfile(profile,
+    source?.credential_generation ? source : { ...source, credential_generation: profile?.credential_generation });
+  return {
+    sourceRevision: selectionRevision,
+    ours: (transition) => RESTARTS.has(transition.deferredTarget?.state) &&
+      keeps(transition.targetInteractionProfile, transition.targetExecutionProfile),
+    done: ({ receipt }) => receipt.selectionRevision === selectionRevision + 1 &&
+      keeps(receipt.authority?.interactionProfile, receipt.executionProfile),
+  };
+};
+
 /** Serialize an intent, not an observation-derived recovery plan. Omitted
  * targets inherit backend selection; explicit null model/effort reset it. */
 export function agentRuntimeTransitionBody({
@@ -435,6 +467,7 @@ export function agentRuntimeTransitionBody({
   targetInteractionProfile,
   expectedSourceRevision,
   expectedOperationId,
+  expectedJournalRevision,
   sourceStopPolicy = "preserve",
   onlyIfEnded = false,
   shareConversations = false,
@@ -448,6 +481,7 @@ export function agentRuntimeTransitionBody({
     targetInteractionProfile,
     ...(expectedSourceRevision === undefined ? {} : { expectedSourceRevision }),
     ...(expectedOperationId === undefined ? {} : { expectedOperationId }),
+    ...(expectedJournalRevision === undefined ? {} : { expectedJournalRevision }),
     ...(sourceStopPolicy === "preserve" ? {} : { sourceStopPolicy }),
     ...(onlyIfEnded ? { onlyIfEnded } : {}),
     ...(shareConversations ? { shareConversations } : {}),

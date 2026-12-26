@@ -646,6 +646,10 @@ fn claude_extra_usage_keeps_a_full_window_from_stopping_the_login() {
         );
         assert_eq!(login.limit_resets_at_ms(), None, "{id}");
         assert_eq!(login.used_up_until(NOW_MS), None, "{id}");
+        assert_eq!(
+            login.launch_window(Some("opus")).unwrap().used_percent,
+            100.0
+        );
         // The full window still shows; it just does not stop the login.
         assert_eq!(
             login.usage.weekly.map(|window| window.used_percent),
@@ -908,6 +912,7 @@ fn a_registered_login_is_served_as_its_windows_check_and_sign_in() {
     let login = RegisteredLoginObservationV1 {
         credential_generation: "credential-v2-work".into(),
         signed_in: Some(false),
+        confirmed: false,
         renewed_at_ms: Some(NOW_MS),
         usage: Some(LoginUsageV1 {
             captured_at_ms: Some(captured * 1000),
@@ -1023,6 +1028,52 @@ fn a_used_up_model_is_matched_by_any_name_its_provider_gives() {
     assert!(login.exhausted_for_model(Some("claude-opus-4-1")));
     assert!(login.exhausted_for_model(Some("sonnet[1m]")));
     assert!(!login.exhausted_for_model(Some("fable")));
+    assert_eq!(
+        login.launch_window(Some("fable")).unwrap().used_percent,
+        90.0
+    );
+    assert_eq!(
+        login.launch_window(Some("opus")).unwrap().used_percent,
+        100.0
+    );
+    let mut limit = super::LaunchLimit {
+        window: "weekly",
+        identity: Some(("model", "Fable".into())),
+        scope: Some("Fable".into()),
+        resets_at_ms: NOW_MS + 1000,
+    };
+    assert_eq!(
+        login
+            .move_window(&limit, &[Some("fable".into())])
+            .unwrap()
+            .used_percent,
+        90.
+    );
+    assert_eq!(
+        login
+            .move_window(&limit, &[Some("fable".into()), Some("opus".into())])
+            .unwrap()
+            .used_percent,
+        100.
+    );
+    let mut mixed = login.clone();
+    let mut general = mixed.usage.model_weekly[0].window;
+    general.used_percent = 99.;
+    mixed.usage.weekly = Some(general);
+    let older = NOW_MS - 40 * 60_000;
+    for model in &mut mixed.usage.model_weekly {
+        model.window.captured_at_ms = older;
+    }
+    limit.identity = None;
+    let room = mixed.move_window(&limit, &[Some("fable".into())]).unwrap();
+    assert_eq!((room.used_percent, room.captured_at_ms), (99., older));
+    limit.identity = Some(("model", "Unknown".into()));
+    assert!(login.move_window(&limit, &[Some("fable".into())]).is_none());
+    assert_eq!(login.launch_window(None), None);
+    assert_eq!(
+        json!(login.launch_limit(Some("opus"), NOW_MS)),
+        json!({"window":"weekly","scope":"this model","resetsAtMs":(NOW_S + 6000) * 1000})
+    );
     let served = serde_json::to_value(&login.usage).unwrap();
     assert_eq!(
         served["modelWeekly"],
@@ -1474,6 +1525,19 @@ fn a_models_group_is_used_up_until_its_last_full_window_resets() {
         group("Gemini Models", "weekly", 100.0, Some(NOW_S + 7_200)),
         group("Claude and GPT models", "5h", 40.0, Some(NOW_S + 600)),
     ]);
+    assert_eq!(
+        full.launch_window(Some("gemini-4-neon"))
+            .unwrap()
+            .used_percent,
+        100.0
+    );
+    assert_eq!(
+        full.launch_window(Some("claude-sonnet-5"))
+            .unwrap()
+            .used_percent,
+        40.0
+    );
+    assert_eq!(full.launch_window(Some("llama-5")), None);
     // Both Gemini windows are full: the group runs again once both reset.
     assert_eq!(
         full.used_up_group(Some("gemini-4-neon"), NOW_MS),
@@ -1506,6 +1570,20 @@ fn a_models_group_is_used_up_until_its_last_full_window_resets() {
         unknown_reset.used_up_group(Some("gemini-4-neon"), NOW_MS),
         None
     );
+    let mut reversed = unknown_reset.clone();
+    reversed.usage.group_windows.reverse();
+    for reading in [unknown_reset, reversed] {
+        assert!(
+            reading
+                .launch_limit(Some("gemini-4-neon"), NOW_MS)
+                .is_none()
+        );
+    }
+    assert_eq!(
+        json!(full.launch_limit(Some("gemini-4-neon"), NOW_MS)),
+        json!({"window":"weekly","scope":"Gemini Models","resetsAtMs":(NOW_S + 7200) * 1000})
+    );
+    assert!(full.launch_limit(Some("claude-sonnet-5"), NOW_MS).is_none());
     // A reset already passed is no wait; the group has room since.
     let passed = reading(vec![group("Gemini Models", "5h", 100.0, Some(NOW_S + 600))]);
     assert_eq!(

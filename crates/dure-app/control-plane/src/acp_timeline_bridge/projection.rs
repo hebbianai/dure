@@ -166,6 +166,7 @@ impl Projection {
             AgentTimelineMutationV1::FinishTextForProviderMessage {
                 provider_message_id: open.fragment.provider_message_id,
                 finished_at_ms: at,
+                recorded_answer: None,
             },
         )]
     }

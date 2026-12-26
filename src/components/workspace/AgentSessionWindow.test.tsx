@@ -524,6 +524,8 @@ function chatPanePresentation(patch: Record<string, unknown> = {}) {
 			continuesAtMs: null,
 			held: null,
 			moves: [],
+			goOnWith: null,
+			moveFailure: null,
 		},
 		runtimeRepair: null,
 		...patch,
@@ -1597,6 +1599,9 @@ describe("AgentSessionWindowRoot", () => {
 		const parked = {
 			change: "restart",
 			cause: "sign_in",
+			check: null,
+			account: null,
+			previousAccount: null,
 			steps: ["sign_in", "choose_account"],
 			resuming: false,
 			resumeFailed: false,

@@ -15,11 +15,11 @@ use super::{
     DiscoveryRoots, ProviderConversationRecord, RemoteClaudeConversation, RemoteLocations,
     TranscriptCache, TranscriptOutcome, MAX_PROVIDER_DIRECTORIES, MAX_TRANSCRIPT_DISCOVERY_ENTRIES,
 };
+use crate::ssh::files::Files;
 use sqlx::{
     sqlite::{SqliteConnectOptions, SqlitePoolOptions},
     Row,
 };
-use ssh2::Sftp;
 use std::{
     cmp::Reverse,
     fs,
@@ -444,8 +444,8 @@ fn parse_remote_claude_locate_output(
 }
 
 fn locate_remote_claude_conversation(
-    sftp: &Sftp,
-    session: &ssh2::Session,
+    sftp: &Files,
+    opts: &crate::ssh::SshOptions,
     root: &Path,
     conversation_id: &str,
 ) -> Option<RemoteClaudeConversation> {
@@ -453,7 +453,7 @@ fn locate_remote_claude_conversation(
         "sh -c {}",
         crate::shell_words::quote(&remote_claude_locate_script(root, conversation_id))
     );
-    if let Ok(result) = crate::ssh::exec_on(session, &command) {
+    if let Ok(result) = crate::ssh::exec_once(opts, &command) {
         if result.code == 0 {
             if let Some(paths) =
                 parse_remote_claude_locate_output(root, conversation_id, &result.stdout)
@@ -604,7 +604,7 @@ struct RemoteCodexCandidate {
 /// only filenames ending with `{conversation_id}.jsonl` and never opens
 /// unrelated transcripts.
 fn find_remote_codex_candidates_sftp(
-    sftp: &Sftp,
+    sftp: &Files,
     directory: &Path,
     suffix: &str,
     depth: usize,
@@ -645,8 +645,8 @@ fn find_remote_codex_candidates_sftp(
 }
 
 fn locate_remote_codex_candidates(
-    sftp: &Sftp,
-    session: &ssh2::Session,
+    sftp: &Files,
+    opts: &crate::ssh::SshOptions,
     sessions: &Path,
     archived: &Path,
     conversation_id: &str,
@@ -659,7 +659,7 @@ fn locate_remote_codex_candidates(
             conversation_id,
         ))
     );
-    if let Ok(result) = crate::ssh::exec_on(session, &command) {
+    if let Ok(result) = crate::ssh::exec_once(opts, &command) {
         if result.code == 0 {
             if let Some(located) =
                 parse_remote_codex_locate_output(sessions, archived, &result.stdout)
@@ -694,14 +694,14 @@ fn locate_remote_codex_candidates(
 }
 
 fn remote_claude_record_with_cache(
-    sftp: &Sftp,
-    session: &ssh2::Session,
+    sftp: &Files,
+    opts: &crate::ssh::SshOptions,
     root: &Path,
     host_id: &str,
     conversation_id: &str,
     cache: &TranscriptCache,
 ) -> Option<ProviderConversationRecord> {
-    let found = locate_remote_claude_conversation(sftp, session, root, conversation_id)?;
+    let found = locate_remote_claude_conversation(sftp, opts, root, conversation_id)?;
     let TranscriptOutcome::Conversation(facts) = transcript_facts::remote(
         cache,
         sftp,
@@ -713,7 +713,7 @@ fn remote_claude_record_with_cache(
     else {
         return None;
     };
-    let mut locations = RemoteLocations::new(session);
+    let mut locations = RemoteLocations::new(opts);
     let mut candidate = facts.remote_candidate(&mut locations, host_id, found.modified)?;
     candidate.record.subagent_count =
         remote_claude_subagent_files(sftp, &found.project, conversation_id).len();
@@ -721,8 +721,8 @@ fn remote_claude_record_with_cache(
 }
 
 fn remote_codex_record_with_cache(
-    sftp: &Sftp,
-    session: &ssh2::Session,
+    sftp: &Files,
+    opts: &crate::ssh::SshOptions,
     sessions: &Path,
     archived: &Path,
     host_id: &str,
@@ -730,7 +730,7 @@ fn remote_codex_record_with_cache(
     cache: &TranscriptCache,
 ) -> Option<ProviderConversationRecord> {
     let (candidates, subagent_count) =
-        locate_remote_codex_candidates(sftp, session, sessions, archived, conversation_id);
+        locate_remote_codex_candidates(sftp, opts, sessions, archived, conversation_id);
     for found in candidates {
         let Some(TranscriptOutcome::Conversation(facts)) = transcript_facts::remote(
             cache,
@@ -745,7 +745,7 @@ fn remote_codex_record_with_cache(
         if facts.id() != conversation_id {
             continue;
         }
-        let mut locations = RemoteLocations::new(session);
+        let mut locations = RemoteLocations::new(opts);
         let mut candidate = facts.remote_candidate(&mut locations, host_id, found.modified)?;
         candidate.record.subagent_count = subagent_count;
         return Some(candidate.record);
@@ -754,8 +754,8 @@ fn remote_codex_record_with_cache(
 }
 
 fn record_remote_on_sftp(
-    sftp: &Sftp,
-    session: &ssh2::Session,
+    sftp: &Files,
+    opts: &crate::ssh::SshOptions,
     home: &Path,
     host_id: &str,
     provider: &str,
@@ -771,7 +771,7 @@ fn record_remote_on_sftp(
     match provider {
         "claude" => Ok(remote_claude_record_with_cache(
             sftp,
-            session,
+            opts,
             &home.join(".claude/projects"),
             host_id,
             conversation_id,
@@ -779,7 +779,7 @@ fn record_remote_on_sftp(
         )),
         "codex" => Ok(remote_codex_record_with_cache(
             sftp,
-            session,
+            opts,
             &home.join(".codex/sessions"),
             &home.join(".codex/archived_sessions"),
             host_id,
@@ -804,19 +804,21 @@ pub fn record_remote(
     if !safe_id(conversation_id) {
         return Err("provider conversation id is invalid".to_string());
     }
-    let sftp = crate::ssh::acquire_sftp(opts)?;
+    let sftp = Files::of(opts)?;
     let home = sftp
         .realpath(Path::new("."))
         .map_err(|error| format!("resolve remote home: {error}"))?;
-    record_remote_on_sftp(
-        &sftp,
-        sftp.session(),
-        &home,
-        host_id,
-        provider,
-        conversation_id,
-        transcript_cache(),
-    )
+    sftp.find(|sftp| {
+        record_remote_on_sftp(
+            sftp,
+            opts,
+            &home,
+            host_id,
+            provider,
+            conversation_id,
+            transcript_cache(),
+        )
+    })
 }
 
 #[cfg(test)]
@@ -840,13 +842,16 @@ mod tests {
 
     fn write_claude_transcript(path: &Path, cwd: &Path, prompts: &[&str]) {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
+        // A listing keeps only the newest of the transcripts that share a first
+        // message's id, as a resumed conversation's do.
+        let conversation = path.file_stem().unwrap().to_str().unwrap();
         let content = prompts
             .iter()
             .enumerate()
             .map(|(index, prompt)| {
                 serde_json::json!({
                     "type": "user",
-                    "uuid": format!("message-{index}"),
+                    "uuid": format!("{conversation}-message-{index}"),
                     "cwd": cwd,
                     "gitBranch": "feat/exact-read",
                     "message": {"content": prompt}
@@ -1354,7 +1359,7 @@ mod tests {
                     ssh_config_alias: None,
                     known_hosts_name: None,
                     route_digest: None,
-                    passphrase: None,
+                    for_phone: false,
                 },
                 "claude",
                 "valid-id"

@@ -2,7 +2,7 @@
 // prompt handed to its launch command: the folder-trust prompt of Claude and
 // Antigravity, Codex's sign-in screen and its question about hooks that are new
 // or changed, and Claude's one-time question whether to turn on Code Mode.
-import { OWN_LOGIN_WORDS, resumeLoginFailure } from "./contracts/agent-login-failures.mjs";
+import { ownLoginWords, resumeLoginFailure } from "./contracts/agent-login-failures.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
 
 const STARTUP_GATES = ["workspace_trust", "login", "code_mode", "hook_review"];
@@ -17,7 +17,7 @@ const PROMPT_DELIVERY_GATES = {
 
 /** What the agent shows a person at each gate. Only a person answers it. */
 const GATE_QUESTIONS = {
-  workspace_trust: "The agent is asking whether to trust this folder, and only a person decides that.",
+  workspace_trust: "Dure didn't ask the person about this folder, so the agent asks in its own terminal, and only they decide that.",
   login: "The agent's account is not signed in, and only a person signs it in.",
   code_mode: "The agent is asking once whether to turn on Code Mode, and only a person decides that.",
   hook_review: "The agent is asking about hooks that are new or changed, and only a person decides that.",
@@ -55,15 +55,20 @@ export function recordedStartupGate(receipt) {
   return STARTUP_GATES.includes(kind) ? kind : null;
 }
 
-/** The commands that show a person an Agent's waiting terminal: in a terminal
- * of their own, or in a pane of the app's Space they choose. Neither answers
- * anything. Without its Session, only the app can show it. */
-function waitingTerminalCommands({ agentId, sessionId, workspaceId, backendProfileId }, show = (id) => id) {
+/** The command that opens an Agent's pane in the app, in `spaceId` or a Space
+ * the reader chooses. It answers nothing the Agent asks. */
+export function openInApp({ agentId, backendProfileId, spaceId = "SPACE" }) {
+  const backend = backendProfileId ? ["--backend", backendProfileId] : [];
+  return `${dureCommandLine(["runs", "open", agentId, "--space", spaceId, ...backend])} in the app`;
+}
+
+/** The same, or in a terminal of their own where its Session is known. */
+function waitingTerminalCommands({ agentId, sessionId, workspaceId, backendProfileId }) {
   const backend = backendProfileId ? ["--backend", backendProfileId] : [];
   return [
     ...(sessionId && workspaceId
-      ? [`${dureCommandLine(["attach", show(sessionId), "--workspace", show(workspaceId), ...backend])} in a terminal`] : []),
-    `${dureCommandLine(["runs", "open", agentId, "--space", "SPACE", ...backend])} in the app`,
+      ? [`${dureCommandLine(["attach", sessionId, "--workspace", workspaceId, ...backend])} in a terminal`] : []),
+    openInApp({ agentId, backendProfileId }),
   ].join(", or ");
 }
 
@@ -93,25 +98,38 @@ export function startupGateGuidance({ receipt, source }, presentation = null) {
   const task = gate && taskPastGate(receipt, gate);
   if (!task) return null;
   const session = launchEvidence(receipt)?.session;
+  // The app is where the person answers about a folder.
+  const show = gate === "workspace_trust" ? openInApp : waitingTerminalCommands;
   const where = presentation?.state === "opened" ? "Its pane is open in the app." : `Show it to them with ${
-    waitingTerminalCommands({ agentId: receipt.plan.agentId, sessionId: session?.sessionId,
+    show({ agentId: receipt.plan.agentId, sessionId: session?.sessionId,
       workspaceId: session?.workspaceId, backendProfileId: source?.profileId })}.`;
   return [`${GATE_QUESTIONS[gate]} ${where}`, task].join("\n");
 }
 
-/** What `dure run` says about a Run whose folder the person hasn't trusted:
- * Dure asks them in its own window and starts the agent on their answer, or
- * they said no. Null for any other Run. */
-export function folderTrustGuidance({ receipt }) {
-  if (receipt?.recovery?.error_code === "agent_spawn_waiting_for_folder_trust") {
-    return "The agent has not started: Dure's window is asking the person whether to trust its folder, and only " +
-      "they can answer. Once they trust it, the agent starts by itself: do not run the command again. See where " +
-      `it stands with ${dureCommandLine(["runs", "show", receipt.plan.agentId])}.`;
+const waitsForFolderTrust = (receipt) => receipt?.recovery?.error_code === "agent_spawn_waiting_for_folder_trust";
+
+/** Where a Run stands whose folder the person hasn't trusted, whoever started
+ * it: Dure asks them in its own window and starts the agent on their answer,
+ * or they said no. Null for any other Run. */
+export function folderTrustStanding(receipt) {
+  if (waitsForFolderTrust(receipt)) {
+    return "The agent has not started: Dure is asking the person, in its window or on their paired phone, whether to " +
+      "trust its folder, and only they can answer. Once they trust it, the agent starts by itself. If its account was " +
+      "removed or signed in again meanwhile, they can only end this start there.";
   }
   if (receipt?.terminalCode !== "agent_spawn_folder_not_trusted") return null;
   const folder = receipt.checkoutRegistration?.instance?.canonicalPath;
   return `The agent did not start, because the person chose not to trust ${typeof folder === "string" ? folder : "its folder"}. ` +
     "Starting an agent there again asks them again.";
+}
+
+/** What `dure run` says about such a Run: where it stands, and what to do
+ * instead of running the command again while it waits. */
+export function folderTrustGuidance({ receipt }) {
+  const standing = folderTrustStanding(receipt);
+  return waitsForFolderTrust(receipt)
+    ? `${standing} Do not run the command again. See where it stands with ${dureCommandLine(["runs", "show", receipt.plan.agentId])}.`
+    : standing;
 }
 
 /** Why each listed Chat whose prompt waits for its own login waits, in the
@@ -120,17 +138,14 @@ export function loginWaitNotices(sessions) {
   return sessions.flatMap(({ chatRuntime: chat }) => {
     const failure = resumeLoginFailure(chat?.reasonCode);
     return failure ? [`${chat.name ?? chat.agentId} is waiting for its account to be signed in again, and a ` +
-      `message sent to it waits behind the prompt it has queued. ${OWN_LOGIN_WORDS[failure]}`] : [];
+      `message sent to it waits behind the prompt it has queued. ${ownLoginWords(failure, chat.reasonCheck)}`] : [];
   });
 }
 
 /** What a person does about each listed Session whose Agent stands at its
- * provider's folder question. Only text shows these, which names each Session
- * as `show` gives it, the table beside them (sessionTableIds), by the
- * beginning attach takes (#2924); a Run's guidance keeps whole IDs, since
- * --json carries its message. */
-export function folderQuestionNotices(sessions, show) {
-  return sessions.flatMap(({ folderQuestion: question, sessionId, workspaceId }) =>
+ * provider's folder question. Only text shows these. */
+export function folderQuestionNotices(sessions) {
+  return sessions.flatMap(({ folderQuestion: question }) =>
     question ? [`${question.name} is waiting at the folder question, which only a person answers. Show it to them with ` +
-      `${waitingTerminalCommands({ ...question, sessionId, workspaceId }, show)}.`] : []);
+      `${openInApp(question)}.`] : []);
 }

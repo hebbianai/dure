@@ -1,0 +1,587 @@
+//! A message its provider's process ended without reading waits again, in
+//! the transaction that replaces the runtime (#3633).
+
+use super::*;
+use dure_app::{AgentQueuedTurnStateV1, AgentQueuedTurnStore};
+
+fn session() -> AgentInteractionSessionIdV1 {
+    interaction_binding().interaction_session_id
+}
+
+fn id(message: &str) -> AgentClientMessageIdV1 {
+    AgentClientMessageIdV1::new(message).unwrap()
+}
+
+/// Input queued behind the message.
+fn later() -> AgentStartTurnIntentV1 {
+    AgentStartTurnIntentV1 {
+        turn_id: AgentTurnIdV1::new("turn-later").unwrap(),
+        client_message_id: id("client-message-later"),
+        input: "and then the docs".into(),
+        ..start_turn()
+    }
+}
+
+/// The provider on runtime `generation` acknowledges `message`.
+async fn acknowledge(store: &SqliteDomainStore, generation: u32, message: &str) {
+    store
+        .complete_agent_turn_effect(&dure_app::AgentCompleteTurnEffectV1 {
+            schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
+            interaction_session_id: session(),
+            runtime: runtime(generation),
+            client_message_id: id(message),
+            state: AgentTurnEffectStateV1::Accepted,
+            provider_receipt: Some(json!({ "accepted": true })),
+            updated_at_ms: 115,
+        })
+        .await
+        .unwrap();
+}
+
+/// The host of the provider on runtime `generation` records `body` as that
+/// runtime's event `sequence`.
+async fn host_records(
+    store: &SqliteDomainStore,
+    generation: u32,
+    sequence: i64,
+    body: AgentTimelineItemBodyV1,
+) {
+    host_records_of(store, generation, sequence, None, body).await;
+}
+
+/// The same, as a row of the turn (its ID, its message's) `turn` names.
+async fn host_records_of(
+    store: &SqliteDomainStore,
+    generation: u32,
+    sequence: i64,
+    turn: Option<(&str, &str)>,
+    body: AgentTimelineItemBodyV1,
+) {
+    let mut event = provider_event(
+        sequence,
+        vec![AgentTimelineMutationV1::Append {
+            item: AgentTimelineItemDraftV1 {
+                item_id: AgentTimelineItemIdV1::new(format!("host-{generation}-{sequence}"))
+                    .unwrap(),
+                turn_id: turn.map(|(turn, _)| AgentTurnIdV1::new(turn).unwrap()),
+                client_message_id: turn.map(|(_, message)| id(message)),
+                provider_message_id: None,
+                body,
+                created_at_ms: 120 + sequence,
+            },
+        }],
+    );
+    event.event.runtime = runtime(generation);
+    event.source_fingerprint = format!("host-{generation}-{sequence}");
+    store.apply_agent_provider_event(&event).await.unwrap();
+}
+
+/// What the host says when the provider's process ended: `detail` is its
+/// exit status, or the reason Dure ended the session itself.
+fn exited(detail: &str) -> AgentTimelineItemBodyV1 {
+    AgentTimelineItemBodyV1::Lifecycle {
+        state: AgentTimelineLifecycleStateV1::SessionExited,
+        detail: Some(detail.into()),
+    }
+}
+
+const KILLED: &str = r#"{"code":null,"signal":"SIGKILL"}"#;
+
+/// A recovery's replacement of runtime `source` by `target`, on the same
+/// conversation.
+fn replacement(source: u32, target: u32, revision: i64, at_ms: i64) -> AgentRuntimeReplacementV1 {
+    AgentRuntimeReplacementV1 {
+        schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
+        interaction_session_id: session(),
+        expected_binding_revision: revision,
+        source: runtime(source),
+        source_execution_profile: interaction_binding().execution_profile,
+        target: runtime(target),
+        target_execution_profile: interaction_binding().execution_profile,
+        provider_conversation_ref: Some("conversation-1".into()),
+        replaced_at_ms: at_ms,
+        target_provider_id: None,
+    }
+}
+
+/// The input that waits in the conversation's queue, in its order.
+async fn waiting(store: &SqliteDomainStore) -> Vec<String> {
+    tail(store)
+        .await
+        .queued_inputs
+        .inputs
+        .into_iter()
+        .map(|input| input.client_message_id.to_string())
+        .collect()
+}
+
+/// The frozen provider had taken the person's message and was killed. The
+/// replacement closes its turn and queues the message again in one write,
+/// ahead of the input queued behind it. Asked again, the replacement queues
+/// nothing more, and neither does a second one that finds the message still
+/// waiting, as after a launch that failed. The next runtime's first turn
+/// begins with the message, and when that provider ends on it too, it is not
+/// given a third time.
+#[tokio::test]
+async fn a_message_its_provider_never_read_waits_again_ahead_of_input_queued_behind_it() {
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("unread.sqlite")).await;
+    let message = start_turn();
+    store
+        .record_agent_turn_intent(&message, None)
+        .await
+        .unwrap();
+    acknowledge(&store, 1, "client-message-1").await;
+    host_records(&store, 1, 1, exited(KILLED)).await;
+    store.enqueue_agent_turn(&later(), None).await.unwrap();
+
+    store
+        .replace_agent_interaction_runtime(&replacement(1, 2, 1, 160))
+        .await
+        .unwrap();
+
+    assert_eq!(
+        waiting(&store).await,
+        ["client-message-1-queued", "client-message-later"]
+    );
+    let replaced = tail(&store).await;
+    assert!(replaced.active_turn.is_none());
+    let newest: Vec<_> = replaced.rows.iter().rev().take(2).collect();
+    assert_eq!(
+        newest[0].item.client_message_id,
+        Some(id("client-message-1-queued"))
+    );
+    assert_eq!(
+        newest[0].item.body,
+        AgentTimelineItemBodyV1::QueuedInput {
+            state: AgentQueuedTurnStateV1::Queued
+        }
+    );
+    assert_eq!(
+        newest[1].item.client_message_id,
+        Some(message.client_message_id.clone())
+    );
+    assert_eq!(
+        newest[1].item.body,
+        AgentTimelineItemBodyV1::Lifecycle {
+            state: AgentTimelineLifecycleStateV1::TurnFailed,
+            detail: Some("runtime_replaced".into()),
+        }
+    );
+
+    // The same replacement asked again, as after a lost answer.
+    store
+        .replace_agent_interaction_runtime(&replacement(1, 2, 1, 160))
+        .await
+        .unwrap();
+    assert_eq!(tail(&store).await.final_cursor, replaced.final_cursor);
+    assert_eq!(
+        waiting(&store).await,
+        ["client-message-1-queued", "client-message-later"]
+    );
+
+    // A second Resume, after a launch that failed: the message still waits.
+    store
+        .replace_agent_interaction_runtime(&replacement(2, 3, 2, 165))
+        .await
+        .unwrap();
+    assert_eq!(
+        waiting(&store).await,
+        ["client-message-1-queued", "client-message-later"]
+    );
+
+    let again = store
+        .prepare_queued_agent_turn(&session(), &runtime(3), 170)
+        .await
+        .unwrap()
+        .expect("the new runtime starts the message");
+    assert_eq!(
+        again.intent.client_message_id,
+        id("client-message-1-queued")
+    );
+    assert_eq!(again.intent.input, message.input);
+    assert_eq!(again.intent.runtime, runtime(3));
+    assert_eq!(waiting(&store).await, ["client-message-later"]);
+
+    // That provider is killed on the message too.
+    acknowledge(&store, 3, "client-message-1-queued").await;
+    host_records(&store, 3, 1, exited(KILLED)).await;
+    store
+        .replace_agent_interaction_runtime(&replacement(3, 4, 3, 180))
+        .await
+        .unwrap();
+    assert_eq!(waiting(&store).await, ["client-message-later"]);
+    assert_eq!(
+        store
+            .inspect_agent_input(&session(), &id("client-message-1-queued-queued"))
+            .await
+            .unwrap(),
+        None
+    );
+}
+
+/// The frozen provider had taken the person's message and a second one,
+/// steered into the same turn, when it was killed: it read neither. The
+/// replacement queues both again in the order they were sent, ahead of the
+/// input queued behind them. The next runtime's first turn begins with the
+/// first, and the second joins that turn as it joined the one that was cut.
+/// A steer its provider never acknowledged is not given again: its sender
+/// was not told that it was delivered. Both copies are one write with the
+/// cut. When the next provider ends on them too, neither is given a third
+/// time, and a message that joined them since is not given without the one
+/// that began the turn.
+#[tokio::test]
+async fn messages_steered_into_a_turn_its_provider_never_read_wait_again_in_order() {
+    for acknowledged in [true, false] {
+        let root = TempDir::new().unwrap();
+        let store = provision(&root.path().join("unread-steered.sqlite")).await;
+        let message = start_turn();
+        store
+            .record_agent_turn_intent(&message, None)
+            .await
+            .unwrap();
+        let steer = AgentStartTurnIntentV1 {
+            client_message_id: id("client-message-steered"),
+            input: "and run clippy".into(),
+            requested_at_ms: 112,
+            ..start_turn()
+        };
+        store.record_agent_steer_intent(&steer, None).await.unwrap();
+        acknowledge(&store, 1, "client-message-1").await;
+        if acknowledged {
+            acknowledge(&store, 1, "client-message-steered").await;
+        }
+        host_records(&store, 1, 1, exited(KILLED)).await;
+        store.enqueue_agent_turn(&later(), None).await.unwrap();
+
+        // The second copy cannot be written: the first is not kept alone.
+        sqlx::query(
+            "CREATE TRIGGER fail_second_copy BEFORE INSERT ON agent_queued_turns \
+             WHEN NEW.client_message_id = 'client-message-steered-queued' \
+             BEGIN SELECT RAISE(ABORT, 'injected replacement failure'); END",
+        )
+        .execute(&store.pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            store
+                .replace_agent_interaction_runtime(&replacement(1, 2, 1, 160))
+                .await
+                .is_err(),
+            acknowledged
+        );
+        sqlx::query("DROP TRIGGER fail_second_copy")
+            .execute(&store.pool)
+            .await
+            .unwrap();
+        if acknowledged {
+            assert_eq!(waiting(&store).await, ["client-message-later"]);
+            assert_eq!(tail(&store).await.binding.runtime, runtime(1));
+        }
+
+        store
+            .replace_agent_interaction_runtime(&replacement(1, 2, 1, 160))
+            .await
+            .unwrap();
+
+        if !acknowledged {
+            assert_eq!(
+                waiting(&store).await,
+                ["client-message-1-queued", "client-message-later"]
+            );
+            continue;
+        }
+        let both = [
+            "client-message-1-queued",
+            "client-message-steered-queued",
+            "client-message-later",
+        ];
+        assert_eq!(waiting(&store).await, both);
+        // The same replacement asked again, as after a lost answer.
+        store
+            .replace_agent_interaction_runtime(&replacement(1, 2, 1, 160))
+            .await
+            .unwrap();
+        assert_eq!(waiting(&store).await, both);
+
+        let first = store
+            .prepare_queued_agent_turn(&session(), &runtime(2), 170)
+            .await
+            .unwrap()
+            .expect("the new runtime starts the first message");
+        assert_eq!(
+            first.intent.client_message_id,
+            id("client-message-1-queued")
+        );
+        assert_eq!(first.intent.input, message.input);
+        let second = store
+            .prepare_queued_agent_steer(&session(), &runtime(2), 171)
+            .await
+            .unwrap()
+            .expect("the second message joins that turn");
+        assert_eq!(
+            second.intent.client_message_id,
+            id("client-message-steered-queued")
+        );
+        assert_eq!(second.intent.input, steer.input);
+        assert_eq!(second.intent.turn_id, first.intent.turn_id);
+        assert_eq!(waiting(&store).await, ["client-message-later"]);
+
+        // The input behind them joins the turn too, and that provider is
+        // killed as well.
+        let third = store
+            .prepare_queued_agent_steer(&session(), &runtime(2), 172)
+            .await
+            .unwrap()
+            .expect("the input behind them joins the turn");
+        assert_eq!(third.intent.client_message_id, id("client-message-later"));
+        for message in [
+            "client-message-1-queued",
+            "client-message-steered-queued",
+            "client-message-later",
+        ] {
+            acknowledge(&store, 2, message).await;
+        }
+        host_records(&store, 2, 1, exited(KILLED)).await;
+        store
+            .replace_agent_interaction_runtime(&replacement(2, 3, 2, 180))
+            .await
+            .unwrap();
+        assert!(waiting(&store).await.is_empty());
+        for copy in [
+            "client-message-1-queued-queued",
+            "client-message-steered-queued-queued",
+            "client-message-later-queued",
+        ] {
+            assert_eq!(
+                store
+                    .inspect_agent_input(&session(), &id(copy))
+                    .await
+                    .unwrap(),
+                None,
+                "{copy}"
+            );
+        }
+    }
+}
+
+/// A message that had waited in the queue takes the place it had there, ahead
+/// of input that was queued behind it before its turn began.
+#[tokio::test]
+async fn a_message_given_again_takes_the_place_it_had_in_the_queue() {
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("unread-place.sqlite")).await;
+    let message = start_turn();
+    store.enqueue_agent_turn(&message, None).await.unwrap();
+    store.enqueue_agent_turn(&later(), None).await.unwrap();
+    let started = store
+        .prepare_queued_agent_turn(&session(), &runtime(1), 112)
+        .await
+        .unwrap()
+        .expect("the message starts a turn");
+    assert_eq!(started.intent.client_message_id, message.client_message_id);
+    acknowledge(&store, 1, "client-message-1").await;
+    host_records(&store, 1, 1, exited(KILLED)).await;
+
+    store
+        .replace_agent_interaction_runtime(&replacement(1, 2, 1, 160))
+        .await
+        .unwrap();
+
+    assert_eq!(
+        waiting(&store).await,
+        ["client-message-1-queued", "client-message-later"]
+    );
+}
+
+/// The message is queued again in the write that replaces the runtime. A
+/// replacement that cannot queue it replaces nothing, and one that fails
+/// after queueing it leaves no copy: the cut and the copy are there
+/// together, or neither is.
+#[tokio::test]
+async fn the_cut_and_the_message_queued_again_are_one_write() {
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("unread-one-write.sqlite")).await;
+    store
+        .record_agent_turn_intent(&start_turn(), None)
+        .await
+        .unwrap();
+    acknowledge(&store, 1, "client-message-1").await;
+    host_records(&store, 1, 1, exited(KILLED)).await;
+    let before = tail(&store).await;
+
+    // Each trigger has its own name: a pooled connection that has not looked
+    // at the schema since a trigger was dropped still knows that name.
+    for (name, failing) in [
+        ("fail_queueing", "BEFORE INSERT ON agent_queued_turns"),
+        (
+            "fail_binding",
+            "BEFORE UPDATE OF runtime_generation ON agent_interaction_sessions",
+        ),
+    ] {
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "CREATE TRIGGER {name} {failing} \
+             BEGIN SELECT RAISE(ABORT, 'injected replacement failure'); END"
+        )))
+        .execute(&store.pool)
+        .await
+        .unwrap();
+        assert!(
+            store
+                .replace_agent_interaction_runtime(&replacement(1, 2, 1, 160))
+                .await
+                .is_err(),
+            "{failing}"
+        );
+        let failed = tail(&store).await;
+        assert_eq!(failed.binding.runtime, runtime(1), "{failing}");
+        // No row was added: the turn was not closed.
+        assert_eq!(failed.final_cursor, before.final_cursor, "{failing}");
+        assert!(waiting(&store).await.is_empty(), "{failing}");
+        assert_eq!(
+            store
+                .inspect_agent_input(&session(), &id("client-message-1-queued"))
+                .await
+                .unwrap(),
+            None,
+            "{failing}"
+        );
+        sqlx::query(sqlx::AssertSqlSafe(format!("DROP TRIGGER {name}")))
+            .execute(&store.pool)
+            .await
+            .unwrap();
+    }
+
+    store
+        .replace_agent_interaction_runtime(&replacement(1, 2, 1, 160))
+        .await
+        .unwrap();
+    assert_eq!(waiting(&store).await, ["client-message-1-queued"]);
+}
+
+/// One turn runs at a time. A start its runtime wrote again is the same
+/// turn, and its message is given again. Where the turn of another message
+/// stood open beside it, the conversation is in no state to read a message
+/// from as unread, and none is given again.
+#[tokio::test]
+async fn a_message_is_given_again_only_where_its_turn_alone_stood_open() {
+    for (turn, message, given) in [
+        ("turn-1", "client-message-1", true),
+        ("turn-stray", "client-message-stray", false),
+    ] {
+        let root = TempDir::new().unwrap();
+        let store = provision(&root.path().join("unread-open-turns.sqlite")).await;
+        store
+            .record_agent_turn_intent(&start_turn(), None)
+            .await
+            .unwrap();
+        acknowledge(&store, 1, "client-message-1").await;
+        host_records_of(
+            &store,
+            1,
+            1,
+            Some((turn, message)),
+            AgentTimelineItemBodyV1::Lifecycle {
+                state: AgentTimelineLifecycleStateV1::TurnStarted,
+                detail: None,
+            },
+        )
+        .await;
+        host_records(&store, 1, 2, exited(KILLED)).await;
+
+        store
+            .replace_agent_interaction_runtime(&replacement(1, 2, 1, 160))
+            .await
+            .unwrap();
+
+        let waiting = waiting(&store).await;
+        if given {
+            assert_eq!(waiting, ["client-message-1-queued"], "{message}");
+        } else {
+            assert!(waiting.is_empty(), "{message}: {waiting:?}");
+        }
+    }
+}
+
+/// How a cut turn stood whose message is not given again.
+#[derive(Debug)]
+enum NotUnread {
+    /// Its provider had begun its answer when it was killed.
+    Answered,
+    /// Dure only lost its provider: no exit of its process is on record.
+    ProviderLost,
+    /// Dure ended its session itself, as after a lost relay.
+    EndedByDure,
+    /// Its provider was killed before it acknowledged the message.
+    Unacknowledged,
+    /// The replacement resumes another conversation.
+    AnotherConversation,
+}
+
+#[tokio::test]
+async fn a_cut_message_its_provider_may_have_read_is_not_given_again() {
+    for case in [
+        NotUnread::Answered,
+        NotUnread::ProviderLost,
+        NotUnread::EndedByDure,
+        NotUnread::Unacknowledged,
+        NotUnread::AnotherConversation,
+    ] {
+        let root = TempDir::new().unwrap();
+        let store = provision(&root.path().join("not-unread.sqlite")).await;
+        store
+            .record_agent_turn_intent(&start_turn(), None)
+            .await
+            .unwrap();
+        if !matches!(case, NotUnread::Unacknowledged) {
+            acknowledge(&store, 1, "client-message-1").await;
+        }
+        match case {
+            NotUnread::Answered => {
+                host_records(
+                    &store,
+                    1,
+                    1,
+                    AgentTimelineItemBodyV1::Message {
+                        role: dure_app::AgentTimelineMessageRoleV1::Assistant,
+                        markdown: "Two things are left.".into(),
+                    },
+                )
+                .await;
+                host_records(&store, 1, 2, exited(KILLED)).await;
+            }
+            NotUnread::ProviderLost => {}
+            NotUnread::EndedByDure => {
+                host_records(
+                    &store,
+                    1,
+                    1,
+                    exited(r#"{"reason":"relay_transport_error"}"#),
+                )
+                .await;
+            }
+            NotUnread::Unacknowledged | NotUnread::AnotherConversation => {
+                host_records(&store, 1, 1, exited(KILLED)).await;
+            }
+        }
+        let mut replacement = replacement(1, 2, 1, 160);
+        if matches!(case, NotUnread::AnotherConversation) {
+            replacement.provider_conversation_ref = Some("conversation-after-clear".into());
+        }
+
+        store
+            .replace_agent_interaction_runtime(&replacement)
+            .await
+            .unwrap();
+
+        assert!(waiting(&store).await.is_empty(), "{case:?}");
+        assert_eq!(
+            store
+                .inspect_agent_input(&session(), &id("client-message-1-queued"))
+                .await
+                .unwrap(),
+            None,
+            "{case:?}"
+        );
+    }
+}

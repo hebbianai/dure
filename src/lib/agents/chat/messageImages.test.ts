@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { buildPromptWithAttachments } from "@/lib/agents/attachmentPrompt";
+import { cutNoticeWith } from "@/test/cutNoticeFixture";
 import workMessages from "../../../../crates/dure-app/testdata/work-message-v1.json";
 import type { MessageImageV1 } from "./agentConversationTypes";
 import {
@@ -58,6 +59,22 @@ const workMessage = (name: string) => {
 };
 
 describe("presentUserMessage", () => {
+	it("shows a message Dure gave its agent again without the words Dure wrote around it", () => {
+		const sent = buildPromptWithAttachments("Compare these.", [
+			"/home/ada/before.png",
+			"/home/ada/notes.pdf",
+		]);
+		const message = presentUserMessage(cutNoticeWith(sent));
+		expect(message.text).toBe("Compare these.");
+		expect(message.images.map(({ path }) => path)).toEqual(["/home/ada/before.png"]);
+		expect(message.files).toEqual([
+			{ fileName: "notes.pdf", path: "/home/ada/notes.pdf" },
+		]);
+		// Words that are not Dure's, word for word, stay.
+		const other = cutNoticeWith(sent).replace("here it is again", "here it is once more");
+		expect(presentUserMessage(other).text).toContain("here it is once more");
+	});
+
 	const text = (markdown: string, images: MessageImageV1[]) =>
 		presentUserMessage(markdown, images).text;
 
@@ -191,6 +208,31 @@ describe("presentUserMessage", () => {
 		]);
 	});
 
+	it("shows thumbnails and file names in the order attached, wherever the lines stand", () => {
+		// The pictures' lines come first; a conversation from before #3634 has
+		// every line in the order attached. The bubble shows both alike.
+		const paths = [
+			"/tmp/drop/0-build.log",
+			"/tmp/drop/1-a.png",
+			"/tmp/drop/2-trace.json",
+			"/tmp/drop/3-b.png",
+		];
+		const earlier = paths.map(
+			(path, index) => `Read the attached image ${index + 1} before starting: ${path}`,
+		);
+		for (const markdown of [
+			buildPromptWithAttachments("look", paths),
+			["look", "", ...earlier].join("\n"),
+		]) {
+			const message = presentUserMessage(markdown);
+			expect(message.images.map((image) => image.fileName)).toEqual(["1-a.png", "3-b.png"]);
+			expect(message.files.map((file) => file.fileName)).toEqual([
+				"0-build.log",
+				"2-trace.json",
+			]);
+		}
+	});
+
 	it("counts the images a message sent to a Host instead of reading them here, and keeps its pasted ones and other files", () => {
 		const markdown = buildPromptWithAttachments("compare these", [
 			"/tmp/dure-drop.a1/before.png",
@@ -229,5 +271,17 @@ describe("presentUserMessage", () => {
 		);
 		expect(onHost.imagesOnHost).toBeUndefined();
 		expect(onHost.files).toEqual(message.files);
+		expect(message.replyTo).toBeUndefined();
+	});
+
+	it("preserves the quoted reply target for a Work reply message", () => {
+		const reply = presentUserMessage(
+			workMessage("a reply, whose quoted message is not the person's words now"),
+		);
+		expect(reply.text).toBe("Yes.");
+		expect(reply.replyTo).toEqual({
+			whose: "agent",
+			words: "The release can go out tomorrow",
+		});
 	});
 });

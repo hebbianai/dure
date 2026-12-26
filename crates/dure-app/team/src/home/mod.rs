@@ -260,6 +260,17 @@ pub enum HomeChange {
     },
     /// Remembers something, so receiving it again does nothing.
     Seen(InboxRef),
+    /// A local deadline on the original card, kept together with its answer.
+    SecretDeadline {
+        message: ResourceId,
+        deadline_ms: i64,
+    },
+    /// A person's offer, stored with the new post in this home only.
+    SecretOffer {
+        message: ResourceId,
+        label: String,
+        phone_name: Option<String>,
+    },
     /// Keeps the name this backend knows one of its agents by now, so that
     /// the agent's conversation with its person still says whose it is
     /// once the agent is gone (#2651).

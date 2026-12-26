@@ -61,7 +61,10 @@ fn install_stop_broker(
             .unwrap();
             "exec cat \"$0.stop\""
         }
-        StopBrokerBehavior::FailRetryable => "exit 75",
+        StopBrokerBehavior::FailRetryable => {
+            state.stop_patience = UNKNOWN_STOP_PATIENCE;
+            "exit 75"
+        }
         StopBrokerBehavior::Refuse => {
             let response = ManagedStopBrokerResponse::refused(
                 "hmux_managed_stop_generation_mismatch",
@@ -319,7 +322,7 @@ async fn park_via_drive(state: &ServiceState, operation_id: &OperationIdV1) {
         .unwrap()
         .unwrap();
     assert!(matches!(
-        agent_runtime_transition_apply::drive_locked(state, started)
+        agent_runtime_transition_apply::drive_locked(state, started, None)
             .await
             .unwrap(),
         agent_runtime_transition_apply::TransitionDriveOutcome::RepairRequired
@@ -366,6 +369,7 @@ async fn deterministic_commit_refusal_at_target_started_parks_in_repair_required
         Some(AgentRuntimeTargetFailureV1 {
             kind: AgentRuntimeTargetFailureKindV1::AuthorityPublishFailed,
             provider_code: agent_runtime_transition_apply::COMMIT_REFUSED_CODE.to_owned(),
+            check: None,
         })
     );
     assert_eq!(
@@ -475,7 +479,7 @@ async fn transient_commit_failure_at_target_started_keeps_retrying_and_reads_as_
     .await
     .unwrap();
 
-    let err = agent_runtime_transition_apply::drive_locked(&state, started.clone())
+    let err = agent_runtime_transition_apply::drive_locked(&state, started.clone(), None)
         .await
         .unwrap_err();
     assert_eq!(err, "agent_runtime_transition_store_failed");
@@ -556,6 +560,7 @@ async fn repair_on_running_native_target_stops_it_first_and_never_starts_a_secon
         agent_id: fixture.agent_id.clone(),
         expected_source_revision: Some(1),
         expected_operation_id: Some(fixture.transition_operation_id.clone()),
+        expected_journal_revision: None,
         target_interaction_profile: AgentInteractionProfileV1::NativeCli,
         source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
         only_if_ended: false,
@@ -648,9 +653,10 @@ async fn repair_on_running_native_target_stops_it_first_and_never_starts_a_secon
     )
     .unwrap();
 
-    let outcome = agent_runtime_transition_apply::drive_locked(&fixture.state, successor.clone())
-        .await
-        .unwrap();
+    let outcome =
+        agent_runtime_transition_apply::drive_locked(&fixture.state, successor.clone(), None)
+            .await
+            .unwrap();
     assert!(matches!(
         outcome,
         agent_runtime_transition_apply::TransitionDriveOutcome::Committed(_)
@@ -721,6 +727,7 @@ async fn repair_to_structured_stops_running_native_target_before_opening_chat() 
         agent_id: fixture.agent_id.clone(),
         expected_source_revision: Some(1),
         expected_operation_id: Some(fixture.transition_operation_id.clone()),
+        expected_journal_revision: None,
         target_interaction_profile: AgentInteractionProfileV1::StructuredProtocol,
         source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
         only_if_ended: false,
@@ -789,6 +796,7 @@ async fn repair_to_structured_stops_running_native_target_before_opening_chat() 
         agent_id: fixture.agent_id.clone(),
         expected_source_revision: Some(1),
         expected_operation_id: Some(parked_again.intent.operation_id),
+        expected_journal_revision: None,
         target_interaction_profile: AgentInteractionProfileV1::StructuredProtocol,
         source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
         only_if_ended: false,

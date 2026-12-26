@@ -17,6 +17,9 @@ import {
 	rememberedServers,
 	rememberServer,
 } from "@/lib/team/direct/directMemory";
+import { supportsSecretUntil } from "@/lib/team/teamModel";
+import { secretWorkspaceOpened } from "@/lib/team/direct/secretEnds";
+import { isMainWindow } from "@/lib/workspace/window/windows";
 import { directSources } from "@/lib/team/direct/directServers";
 import { useStore } from "@/store";
 
@@ -25,7 +28,11 @@ let made: DirectConversations | undefined;
 /** This window's list. Its backends are told by `followSources`. */
 export function directConversations(): DirectConversations {
 	made ??= createDirectConversations({
-		status: backendWorkspace,
+		status: async (profile) => {
+			const status = await backendWorkspace(profile);
+			if (status.says === "open" && supportsSecretUntil(status.secrets) && isMainWindow()) secretWorkspaceOpened();
+			return status;
+		},
 		calls: backendCalls,
 		openWith: openBackendConversation,
 		kept: keptPostsOf,

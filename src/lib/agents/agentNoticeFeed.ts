@@ -6,16 +6,20 @@
 // person's switches and mutes.
 //
 // This computer's own backend raises its phones' part itself. The phones
-// paired with this computer are not a server's, so this window hands an
-// agent's notice from a server to this computer's backend as well, under the
-// person's name for the server (PR 8c). That backend tells no app of a relayed
-// notice, so none is shown or relayed twice. A phone that is paired with the
-// server too, and has the notice from there, is left out (#2247).
+// paired with this computer are not a server's, so this window hands a
+// server's notice to this computer's backend as well, under the person's name
+// for the server: an agent's (PR 8c), and a command's (#1297). That backend
+// tells no app of a relayed notice, so none is shown or relayed twice, and it
+// takes a command's notice once, whatever names it comes under. A phone that
+// is paired with the server too, and has the notice from there, is left out
+// (#2247).
 // The notifier is told where an agent's notice is kept, and sends the desktop
 // none while a window shows that conversation's newest message (#2968).
 
+import { refreshAgentRecovery } from "@/lib/agents/agentRecoveryWaitRuntime";
+import { limitNoticeMessage } from "@/lib/agents/accountLimitNotice";
 import { agentBackendProfileId, noticeProfiles } from "@/lib/agents/agentBackendProfile";
-import { notifyAgentEvent } from "@/lib/agents/agentAttentionNotifier";
+import { agentNotificationTitle, notifyAgentEvent } from "@/lib/agents/agentAttentionNotifier";
 import { agentNotificationsMuted } from "@/lib/agents/agentNotificationMute";
 import {
 	type BackendProfileFeed,
@@ -38,6 +42,7 @@ import {
 } from "@/lib/ipc/dureAgentNotices";
 import {
 	type AgentNoticeReceipt,
+	type AlertingHost,
 	agentNoticeAdmit,
 	agentNoticeReceipt,
 	type RelayedAgentNotice,
@@ -45,6 +50,7 @@ import {
 	shownServerName,
 } from "@/lib/ipc/notifications";
 import { sameSshAddress } from "@/lib/ssh/sshAddress";
+import { directConversations } from "@/lib/team/direct/appDirectConversations";
 import { followWindowChatViews } from "@/lib/team/chatViews";
 import { useStore } from "@/store";
 
@@ -103,16 +109,23 @@ export function noticeSenderAgentId(
 	return bySession.length === 1 ? bySession[0].id : null;
 }
 
-/** The person's name for the server the backend `profileId` runs on, as
- * the hub takes it (`hub_shown_server_name`: its first line, without controls
- * or characters nobody sees, cut to 64 code points), so the desktop title and
- * the phone's "via …" read the same. Null for a backend on this computer, or
- * a name with nothing left. */
-export async function noticeServerName(
+/** The server a backend runs on, as its notices are shown and relayed. */
+interface NoticeServer {
+	/** The person's name for it, as the hub takes it (`hub_shown_server_name`:
+	 * its first line, without controls or characters nobody sees, cut to 64
+	 * code points), so the desktop title and the phone's lines read the same. */
+	readonly name: string;
+	/** Its Host, whose own phone hub may have told a phone already (#2247). */
+	readonly onHost: AlertingHost;
+}
+
+/** The server the backend `profileId` runs on. Null for a backend on this
+ * computer, or a server whose name has nothing left. */
+export async function noticeServer(
 	profileId: string,
 	resolveRoute: typeof resolveSelectedDureBackendRouteAuthority = resolveSelectedDureBackendRouteAuthority,
 	clean: typeof shownServerName = shownServerName,
-): Promise<string | null> {
+): Promise<NoticeServer | null> {
 	const route = await resolveRoute(profileId);
 	if (route.target.source !== "ssh") return null;
 	const host = resolveDureBackendSshHost(
@@ -122,7 +135,8 @@ export async function noticeServerName(
 			throw new Error(code);
 		},
 	);
-	return clean(host.name);
+	const name = await clean(host.name);
+	return name === null ? null : { name, onHost: { boxId: host.id, profileId } };
 }
 
 interface ShowNoticeDependencies {
@@ -130,7 +144,7 @@ interface ShowNoticeDependencies {
 	notify: typeof notifyAgentEvent;
 	answer: typeof agentNoticeReceipt;
 	relay: typeof relayAgentNotice;
-	serverName: (profileId: string) => Promise<string | null>;
+	server: (profileId: string) => Promise<NoticeServer | null>;
 	profiles: (profileId: string) => Promise<ReadonlySet<string>>;
 	wait: (ms: number) => Promise<void>;
 }
@@ -140,7 +154,7 @@ const defaultDependencies: ShowNoticeDependencies = {
 	notify: notifyAgentEvent,
 	answer: agentNoticeReceipt,
 	relay: relayAgentNotice,
-	serverName: (profileId) => noticeServerName(profileId),
+	server: (profileId) => noticeServer(profileId),
 	profiles: (profileId) => profilesOfBackend(profileId),
 	wait: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
 };
@@ -153,52 +167,68 @@ function warnRelay(error: unknown): void {
 	);
 }
 
-/** The key the phones list the agent `agentId` of the backend `profileId`
- * by, and the Host it runs on, while a relay of its notice may go: the agent
- * is still on that backend, not muted, and messages from agents are on. Null
- * otherwise. */
-function relaySender(
+/** Whether nobody sent `notice`: a command's (`dure notify` outside an
+ * agent). A kept notice, a limit's and a summary's are an agent's, whatever
+ * their sender reads as. */
+function fromCommand(notice: DureAgentNoticeV1): boolean {
+	return (
+		notice.sender === null &&
+		notice.kept === null &&
+		!notice.limit &&
+		notice.summaryCount === undefined
+	);
+}
+
+/** What a relay of `notice` from the backend `profileId` goes under, while
+ * one may go: messages from agents are on, and
+ * - an agent's goes under the key the phones list it by, with the Host it
+ *   runs on, while it is still on that backend and not muted;
+ * - a command's goes under its server alone.
+ * Null otherwise: so for an agent this app does not list. */
+function relayedAs(
 	profileId: string,
+	server: NoticeServer,
 	agentId: string | null,
+	notice: DureAgentNoticeV1,
 ): Pick<RelayedAgentNotice, "key" | "onHost"> | null {
+	if (!currentHubAlertRules().agentMessages) return null;
+	if (fromCommand(notice)) return { onHost: server.onHost };
 	const { agents, projects } = useStore.getState();
 	const agent = agents.find(
 		(each) => each.id === agentId && agentBackendProfileId(each) === profileId,
 	);
 	const key = agent && agentSeatKey(agent);
-	if (
-		!agent ||
-		!isNoticeId(key) ||
-		agentNotificationsMuted(agent) ||
-		!currentHubAlertRules().agentMessages
-	)
-		return null;
+	if (!agent || !isNoticeId(key) || agentNotificationsMuted(agent)) return null;
 	return { key, onHost: agentOnHost(agent, projects) };
 }
 
-/** Hands a server agent's notice to this computer's backend for its phones,
- * under the key the phone lists that agent by, as this app knows it. Only
- * what the phones would take goes, since each relay spends the server's
- * budget and this computer's: not a command's (its push names no server, so
- * it would read as this computer's), not a muted agent's, and none while
- * messages from agents are off. All of that is
- * read again before each try, so a wait never outlives a mute or a removal.
- * One that cannot be handed over is left: the desktop showed it, and its
- * sender was answered. */
+/** Hands a server's notice to this computer's backend for its phones: a
+ * server's words are shown only together with its name. An agent's goes
+ * under the key the phone lists that agent by, as this app knows it, and is
+ * shown under that agent "via" the server. A command's names no agent: that
+ * backend keeps its words under the server's name. A server saved under two
+ * names is followed twice, and a command's notice is handed on under each:
+ * the backend takes it once. Only what the phones would take goes, since
+ * each relay spends the server's budget and this computer's: not a muted
+ * agent's, not one of an agent this app does not list, and none while
+ * messages from agents are off. All of that is read again before each try,
+ * so a wait never outlives a mute or a removal. One that cannot be handed
+ * over is left: the desktop showed it, and its sender was answered. */
 async function relayToPhones(
 	profileId: string,
-	server: string,
+	server: NoticeServer,
 	agentId: string | null,
 	notice: DureAgentNoticeV1,
 	dependencies: ShowNoticeDependencies,
 ): Promise<void> {
 	try {
 		for (let tried = 1; ; tried += 1) {
-			const sender = relaySender(profileId, agentId);
+			const sender = relayedAs(profileId, server, agentId, notice);
 			if (sender === null) return;
 			const retryAfterMs = await dependencies.relay({
-				server,
+				server: server.name,
 				notice: notice.id,
+				...(notice.limit && notice.limit.count > 1 ? { limitCount: notice.limit.count } : {}),
 				...sender,
 				text: notice.text,
 			});
@@ -243,7 +273,7 @@ function serverNoticeSender(profileId: string): string {
 
 /** Shows one notice of the backend `profileId`, tells that backend what the
  * desktop did with it under the subscriber its feed named, and hands a
- * server agent's notice to this computer's phones meanwhile.
+ * server's notice to this computer's phones meanwhile.
  *
  * A backend other than this computer's own is checked with the app's own
  * rules and budget first (`agent_notice_admit`): the shared text rules, and
@@ -271,7 +301,7 @@ export async function showBackendNotice(
 	const server =
 		profileId === LOCAL_BACKEND_PROFILE
 			? null
-			: await dependencies.serverName(profileId).catch((error: unknown) => {
+			: await dependencies.server(profileId).catch((error: unknown) => {
 					warnRelay(error);
 					return null;
 				});
@@ -287,15 +317,20 @@ export async function showBackendNotice(
 	// The app's `message` policy sends nothing to a phone
 	// (`NOTIFICATION_POLICY.message.phone`): a backend raises the phones' part.
 	const count = notice.summaryCount;
-	const body = count === undefined
-		? notice.text
-		: count === 1
-			? t("notifications.agentMessage.summaryOne")
-			: t("notifications.agentMessage.summaryMany", { count });
+	if (notice.limit) refreshAgentRecovery(profileId);
+	const limit = notice.limit && limitNoticeMessage(notice.limit);
+	const workTitle = limit?.title ?? (limit && !agentId && notice.sender
+		? agentNotificationTitle(notice.sender) : undefined);
+	const body = limit?.body ?? (count === undefined
+			? notice.text
+			: count === 1
+				? t("notifications.agentMessage.summaryOne")
+				: t("notifications.agentMessage.summaryMany", { count }));
 	const desktop = await dependencies
-		.notify(agentId, "message", body, {
+		.notify(workTitle ? null : agentId, "message", body, {
+			...(workTitle ? { workTitle } : {}),
 			eventId: `notify:${notice.id}`,
-			...(server === null ? {} : { server }),
+			...(server === null ? {} : { server: server.name }),
 			...(notice.kept ? { kept: notice.kept } : {}),
 		})
 		.then((receipt) => receipt.desktop)
@@ -323,8 +358,14 @@ export function installAgentNoticeFeed(
 	followViews: () => () => void = followWindowChatViews,
 ): () => void {
 	const stopViews = followViews();
+	const work = directConversations();
 	const stopFeed = installBackendProfileFeedWatch<DureAgentNoticeEventV1>({
-		profiles: noticeProfiles,
+		// Work remembers a server even if the desktop has no agent on it.
+		// Its source list already checks the saved connections and aliases.
+		profiles(state) {
+			return noticeProfiles(state, work.getState().sources);
+		},
+		onProfilesChanged: work.subscribe,
 		subscribe,
 		apply: (profileId, event) => {
 			if (event.kind === "notice") void show(profileId, event);

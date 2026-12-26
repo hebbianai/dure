@@ -15,6 +15,8 @@ pub(crate) fn activity(agent: &str, attention: Option<(&'static str, &str)>) -> 
         turn_completed_sequence: "0".to_owned(),
         background_work: None,
         reason_code: None,
+        reason_check: None,
+        wait_kind: None,
     }
 }
 
@@ -66,6 +68,8 @@ fn a_chat_event_is_named_as_the_desktop_names_it() {
             turn_completed_sequence: text("turnCompletedSequence").to_owned(),
             background_work: None,
             reason_code: None,
+            reason_check: None,
+            wait_kind: None,
         };
         let (reading, _) = reading(&state);
         let (due, _) = attention::due(&reading, None);

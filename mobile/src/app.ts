@@ -2,7 +2,7 @@ import { notificationPermission, sendLocalNotification } from "./notificationDel
 import { createPhoneAlerts } from "./phoneAlerts";
 import { pushSyncNote, type PushSyncState } from "./pushNotifications";
 import { createAlertTaps } from "./alertTaps";
-import { alertActions } from "./pushActivation";
+import { syncAlertActions } from "./pushActivation";
 import { conversationOf, loadLastConversation, type LastConversation, saveLastConversation, sameConversation, shownConversation } from "./lastConversation";
 import { projectWork, type WorkSearch, workItems } from "./workList";
 import { createIncomingBanner } from "./incomingBanner";
@@ -49,8 +49,8 @@ import {
   computerListItems, forgetQuestion, hubListing, hubTitle, reachOf, shownEndpoint, sortHubs, unreadHubs,
 } from "./hubs";
 import { newActionId } from "./actionId";
-import { createNewAgentView } from "./newAgentView";
-import { NEW_CAPABILITY, readNew } from "./newAgent";
+import { createNewAgentView, opensOnNew } from "./newAgentView";
+import { NEW_CAPABILITY } from "./newAgent";
 import { personalCommands } from "./personalCommands";
 import {
   accountHub,
@@ -87,7 +87,8 @@ import { type StructuredTerminalSurface, mountStructuredTerminal } from "./struc
 import { stagePastedImage } from "./terminalPaste";
 import type { ApprovalGate } from "./approvalGate";
 import { ownerGate } from "./ownerGate";
-import { createHomeKeyAnswering } from "./homeKeyAskAnswer";
+import { createHomeAsks } from "./homeAsks";
+import { folderCards, showFolderQuestion } from "./homeFolderQuestion";
 import {
   type BiometricBridge,
   type BiometryKind,
@@ -134,13 +135,13 @@ import { hubChatAnswers } from "./chatAnswers";
 import { answerHomeApproval, type HomeAnswer, type HomeApprovalAnswers } from "./homeApprovalAnswer";
 import { type NeedsYouCard, sessionLimitResetMs } from "./homeProjection";
 import { createSharedSeenResults } from "./sharedReadMarks";
-import { attachPullToRefresh } from "./pullToRefresh";
 import { footComputers, hostDown, renderComputersSheet, sheetComputers } from "./computersSheetView";
 import { renderAgentChatScreen } from "./agentChatView";
 import { behindKey, type ConversationBehind, conversationBehind, drawerParts, waitingElsewhere } from "./workDrawer";
 import iconArrowUpRight from "./assets/icon-arrow-up-right.svg";
 import iconRefreshCw from "./assets/icon-refresh-cw.svg";
 import iconInfo from "./assets/icon-info.svg";
+import { secretMenu } from "./secretCards";
 import iconKey from "./assets/icon-key.svg";
 import { type RowMenuItem, renderSessionRowMenu } from "./sessionRowMenu";
 import {
@@ -787,13 +788,12 @@ export function startApp(root: HTMLElement): () => void {
   let homeApprovalGate: ApprovalGate | undefined;
   const homeGate = () => (homeApprovalGate ??= newApprovalGate());
   const say = (banner: string) => setState({ banner });
-  // A key's accept asks for the owner every time, whatever the setting (#1787).
-  const keyAnswering = createHomeKeyAnswering({
+  // A key's accept and a folder's Trust ask for the owner every time, whatever the setting.
+  const asks = createHomeAsks({
     changed: () => !disposed && setState({}),
     approvalGate: homeGate,
-    acceptGate: () => ownerGate({ enabled: () => true, bridge: biometricBridge, say,
-      reason: "home.keyAsk.ownerReason", unavailable: "home.keyAsk.noOwnerCheck",
-      cancelled: "home.keyAsk.ownerCancelled", failed: "home.keyAsk.ownerFailed" }),
+    owner: (words) => ownerGate({ enabled: () => true, bridge: biometricBridge, say, ...words }),
+    report,
     readAgain: () => void (!disposed && readHubs({ fresh: true })),
   });
   /**
@@ -845,15 +845,14 @@ export function startApp(root: HTMLElement): () => void {
    * make a refresh of the *list* silently discard a patch that is still coming.
    */
   let patchGeneration = 0;
-  /**
-   * Which scan the screen is currently waiting on.
-   *
-   * In windowed mode the camera keeps reading after the person has walked off
-   * the scan screen, so an answer can arrive for a screen nobody is looking at.
-   * Letting it through would drag someone out of the paste field they had
-   * started typing in, or send them home from a form they were filling.
-   */
-  let scanGeneration = 0;
+  // Editing a field keeps the pending answer. Leaving the stage or
+  // starting a new scan makes it stale, even if the person comes back.
+  let screenGeneration = 0;
+  function trackScreen(): () => boolean {
+    const generation = screenGeneration;
+    return () => !disposed && generation === screenGeneration;
+  }
+
   let hostRetryTimer: number | undefined;
   let connectionEpoch = 0;
 
@@ -872,7 +871,7 @@ export function startApp(root: HTMLElement): () => void {
   /** What home lists, and what this phone remembers of it (`homeListing.ts`). */
   const home = createHomeListing(() => state, (hubId) => {
     publishHome({}, true, homeVisible()); chatOnly.told(hubId); incoming.heard();
-  }, { changed: () => !disposed && setState({}), approvalGate: homeGate, readAgain: () => void (!disposed && readHubs({ fresh: true })) });
+  }, { visible: () => homeVisible(), changed: () => !disposed && setState({}), approvalGate: homeGate, readAgain: () => void (!disposed && readHubs({ fresh: true })) });
   const homeListing = home.current;
   /** A message from another conversation, over the one open (`incomingBanner.ts`). */
   const incoming = createIncomingBanner({ root: view, items: () => workItems(projectWork(homeListing()).list),
@@ -888,6 +887,12 @@ export function startApp(root: HTMLElement): () => void {
    * that runs *because* the keyboard came up: see `publishViewport`.
    */
   function writeState(next: Partial<State>): void {
+    const prior = state.screen;
+    const nextStage = prior.kind === "pair" && next.screen?.kind === "pair" && next.screen.stage.kind !== prior.stage.kind;
+    if (next.screen && (next.screen.kind !== prior.kind || nextStage)) {
+      screenGeneration += 1;
+      if (prior.kind === "pair" && prior.stage.kind === "scan") stopScan();
+    }
     state = { ...state, ...next };
     // Every write of what home lists or of the screen passes here, with or without a redraw,
     // so this is where the phone notes which result the person sees.
@@ -904,16 +909,21 @@ export function startApp(root: HTMLElement): () => void {
     }
   }
 
+  // A Work tap leaves New while the conversation can still be committing.
+  function openTalkFromNew(from: Screen, talk: RecentListRow): void {
+    if (from.kind === "new" && state.screen === from) openTalk(talk);
+  }
+
   const newAgent = createNewAgentView({
     storage: localStorage,
     computers: () => sortHubs(state.hubs).map((hub) => ({
-      id: hub.id, label: hubTitle(hub), reachable: !!state.hubSessions[hub.id]?.reachable && !state.hubErrors[hub.id],
+      id: hub.id, label: hubTitle(hub), server: !!hub.account, reachable: !!state.hubSessions[hub.id]?.reachable && !state.hubErrors[hub.id],
       offered: state.hubSessions[hub.id]?.agentSpawn?.capabilities.includes(NEW_CAPABILITY) === true,
     })),
-    refresh: () => readHubs({ fresh: true }),
+    refresh: () => readHubs({ fresh: true }), browse: ipc.hubBrowseFolder, createFolder: ipc.hubCreateFolder,
     offer: ipc.hubAgentSpawnOffer, start: ipc.hubAgentSpawnStart, status: ipc.hubAgentSpawnStatus,
-    browse: ipc.hubBrowseFolder, createFolder: ipc.hubCreateFolder,
     opened: async (hubId, result) => {
+      const from = state.screen;
       await readHubs({ fresh: true });
       const conversation = result.conversation?.conversation;
       const receipt = result.receipt;
@@ -923,9 +933,10 @@ export function startApp(root: HTMLElement): () => void {
       home.started(hubId, conversation);
       const named = { ...talk, row: { ...talk.row, with: talk.row.with.map((party) =>
         party.agentId === receipt.plan.agentId ? { ...party, name: receipt.plan.request.agentName } : party) } };
-      setState({ screen: { kind: "talk", talk: named, returnTo: { kind: "home" } } });
+      openTalkFromNew(from, named);
     },
     moveToLead: async (hubId, agentId, note) => {
+      const from = state.screen;
       const answer = await personalCommands.hubPersonalCommand(hubId, { do: "open", agentId });
       if (!("result" in answer)) throw new Error("The lead conversation could not be opened");
       const conversation = (answer.result as { conversation?: string }).conversation;
@@ -933,11 +944,12 @@ export function startApp(root: HTMLElement): () => void {
       const talk = await home.talk(hubId, conversation);
       if (!talk) throw new Error("The lead conversation could not be read");
       if (note && !chatOnly.putBack(hubId, conversation, { text: note })) throw new Error("The lead draft could not be saved");
-      setState({ screen: { kind: "talk", talk, returnTo: { kind: "home" } } });
+      openTalkFromNew(from, talk);
     },
+    showQuestion: (hubId, operationId) => { newAgent.release(); setState({ screen: { kind: "home" } });
+      void showFolderQuestion(hubId, operationId, { root: view, hubs: () => Object.values(state.hubSessions), read: () => readHubs({ fresh: true }), shown: () => !disposed && state.screen.kind === "home" }); },
     close: () => { newAgent.release(); setState({ screen: { kind: "home" } }); },
-    changed: () => { if (state.screen.kind === "new") setState({}); },
-    back: nativeBack.bind,
+    changed: () => { if (state.screen.kind === "new") setState({}); }, back: nativeBack.bind,
   });
 
   /** A drawer that was asked for while the keyboard still held its space. */
@@ -1551,11 +1563,9 @@ export function startApp(root: HTMLElement): () => void {
   }
 
   function bindHomeRefresh(): void {
-    const pullable = view.querySelector<HTMLElement>(".home__body");
-    const strip = pullable?.querySelector<HTMLElement>(".home__pull");
-    if (pullable && strip) attachPullToRefresh(pullable, strip, () => {
+    home.bind(view, () => {
       if (!state.censusBusy) void census();
-    }, () => pullable.scrollTop);
+    });
   }
 
   // ---------------------------------------------------------------- 세션 전체
@@ -2091,12 +2101,9 @@ export function startApp(root: HTMLElement): () => void {
         run: () => void openAccountSheet(row.sessionId, accounts.hubId, row.title),
       });
     }
-    // Only where the computer offers it for this row's agent (#729).
+    items.push(...secretMenu(row, home.current(), (talk) => { close(); openTalk(talk, true); }));
     for (const action of agentSettingActions(Object.values(state.hubSessions), row.sessionId)) {
-      items.push(agentSettingMenuItem(action, () => {
-        close();
-        void changeAgentSetting(action);
-      }));
+      items.push(agentSettingMenuItem(action, () => { close(); void changeAgentSetting(action); }));
     }
     // Offered whatever the row's state: a session that will not open is the
     // one somebody most needs to identify (#227).
@@ -2362,7 +2369,7 @@ export function startApp(root: HTMLElement): () => void {
         ...homeListing(),
         failures: reports ? failures(reports) : [],
         busy: state.censusBusy,
-        approvalAnswers: state.homeApprovals, chatAnswers: home.chatAnswers(), keyAnswers: keyAnswering.answers(),
+        approvalAnswers: state.homeApprovals, chatAnswers: home.chatAnswers(), keyAnswers: asks.keys.answers(), folderAnswers: asks.folders.answersFor(folderCards(Object.values(state.hubSessions))),
         opening: state.opening,
         // The conversation beside the list in a wide window, or under it.
         current: conversationOf(selectedTerminal(state.screen) ?? state.screen) ??
@@ -2399,7 +2406,7 @@ export function startApp(root: HTMLElement): () => void {
         refresh: () => void census(),
         hold: (row, anchor) => setState({ rowMenu: { sessionId: row.sessionId, anchor } }),
         info: (row) => setState({ rowInfo: { sessionId: row.sessionId } }),
-        answerApproval: (card, choice) => void answerHomeCard(card, choice), answerQuestion: (card, option) => void answerHomeCard(card, { option }), answerChat: (card, id, answer) => void home.answerChat(card, id, answer), answerKey: keyAnswering.answer,
+        answerApproval: (card, choice) => void answerHomeCard(card, choice), answerQuestion: (card, option) => void answerHomeCard(card, { option }), answerChat: (card, id, answer) => void home.answerChat(card, id, answer), answerKey: asks.keys.answer, answerFolder: asks.folders.answer,
         openLink: (url) => void openLink(url),
         dismissPhoneUpdate: (notice) => { savePhoneUpdateDismissal(notice); setState({}); },
       },
@@ -2407,8 +2414,10 @@ export function startApp(root: HTMLElement): () => void {
   }
 
   /** A conversation from home's list, or from its alert. */
-  const openTalk = (talk: RecentListRow) =>
-    leaveForHomeAction(() => setState({ screen: { kind: "talk", talk, returnTo: { kind: "home" } } }));
+  const openTalk = (talk: RecentListRow, giveFirst = false) => leaveForHomeAction(() => {
+    setState({ screen: { kind: "talk", talk, returnTo: { kind: "home" } } });
+    if (giveFirst) chatOnly.giveFirst(talk.key);
+  });
 
   const tapAlert = createAlertTaps({
     listing: homeListing,
@@ -2420,6 +2429,14 @@ export function startApp(root: HTMLElement): () => void {
       return screen.kind === "terminal" && screen.source.kind === "hub"
         && screen.source.id === hub && screen.session.session_id === sessionId;
     },
+    openWork: () => leaveForHomeAction(() => {
+      if (state.screen.kind === "new") newAgent.release();
+      setState({
+        screen: { kind: "home" }, workSearch: undefined, panel: "none", armed: undefined, banner: undefined,
+        computersSheet: false, rowMenu: undefined, rowInfo: undefined, accountSheet: undefined,
+        removeConfirm: state.removeConfirm?.busy ? state.removeConfirm : undefined,
+      });
+    }),
     openAgent: (source) => actionsOpenSession(source),
     talk: home.talk,
     openTalk,
@@ -2427,18 +2444,6 @@ export function startApp(root: HTMLElement): () => void {
     answer: answerHomeCard,
     say: (banner) => setState({ banner }),
   });
-
-  /**
-   * The alert actions follow the approval sheet's preference and the app's
-   * language. A shell without them leaves alerts without actions.
-   */
-  async function syncAlertActions(): Promise<void> {
-    try {
-      await ipc.pushAlertActions(alertActions(state.settings));
-    } catch {
-      return;
-    }
-  }
 
   /** Attaching from the list, wherever the press came from. */
   function actionsOpenSession(source: UnifiedSource, intent: "open" | "terminal" | "reconnect" = "open"): void {
@@ -2631,12 +2636,8 @@ export function startApp(root: HTMLElement): () => void {
         return renderScan(
           { notice: stage.notice },
           {
-            close: nativeBack.bind(() => {
-              stopScan();
-              setState({ screen: { kind: "home" } });
-            }),
+            close: nativeBack.bind(() => setState({ screen: { kind: "home" } })),
             paste: () => {
-              stopScan();
               setState({
                 screen: pairScreen({
                   kind: "paste",
@@ -2722,17 +2723,16 @@ export function startApp(root: HTMLElement): () => void {
    * current screen when `scan()` is called.
    */
   async function startScan(): Promise<void> {
-    const generation = ++scanGeneration;
     setState({ screen: pairScreen({ kind: "scan" }), banner: undefined });
+    screenGeneration += 1;
+    const here = trackScreen();
     let outcome: ScanOutcome;
     try {
-      outcome = await scanPairingCode(await cameraBridge());
+      outcome = await scanPairingCode(await cameraBridge(), here);
     } catch (error) {
       outcome = { kind: "unavailable", detail: describeError(error) };
     }
-    // An answer to a scan the person already left does not get to move the
-    // screen they are on now.
-    if (generation !== scanGeneration) return;
+    if (!here()) return;
     switch (outcome.kind) {
       case "scanned":
         // Nothing on this screen asks for a device name, so the laptop gets
@@ -2779,15 +2779,8 @@ export function startApp(root: HTMLElement): () => void {
     }
   }
 
-  /**
-   * Leave the scan screen: stop the camera, and disown its answer.
-   *
-   * Both halves matter. The plugin keeps reading until it is told to stop, and
-   * the outstanding promise resolves as cancelled — which, unguarded, would
-   * send the person home from whatever screen they moved to.
-   */
+  /** The windowed camera keeps reading until explicitly cancelled. */
   function stopScan(): void {
-    scanGeneration += 1;
     void cameraBridge()
       .then((bridge) => bridge.cancel?.())
       .catch(() => {
@@ -2822,12 +2815,14 @@ export function startApp(root: HTMLElement): () => void {
     deviceLabel: string,
     origin: PairOrigin,
   ): Promise<void> {
+    const here = trackScreen();
     const label = deviceLabel.trim() || defaultDeviceLabel();
     let flow: "online" | "offline" | "hub" | "link";
     try {
       flow = await ipc.pairingFlowFor(scanned);
+      if (!here()) return;
     } catch (error) {
-      failPairing(error);
+      if (here()) failPairing(error);
       return;
     }
 
@@ -2862,8 +2857,9 @@ export function startApp(root: HTMLElement): () => void {
       let offer: HubOfferPreview;
       try {
         offer = await ipc.hubPreview(scanned);
+        if (!here()) return;
       } catch (error) {
-        failPairing(error);
+        if (here()) failPairing(error);
         return;
       }
       setState({
@@ -2879,7 +2875,7 @@ export function startApp(root: HTMLElement): () => void {
       return;
     }
 
-    await pairOnline(scanned, label);
+    await finishPairing(ipc.pairFromScan(scanned, label));
   }
 
   /** Put the screen back in reach after a failed step, with the reason. */
@@ -2949,14 +2945,21 @@ export function startApp(root: HTMLElement): () => void {
     }
   }
 
-  /** The v1 (online) path: the laptop installs this device's key on each server. */
-  async function pairOnline(scanned: string, deviceLabel: string): Promise<void> {
+  /** Keep a successful pairing even when its result screen is no longer wanted. */
+  async function finishPairing(
+    pending: Promise<PairingOutcome>,
+    offline?: Extract<PairStage, { kind: "code" }>,
+  ): Promise<void> {
+    const here = trackScreen();
     try {
-      const outcome = await ipc.pairFromScan(scanned, deviceLabel);
+      const outcome = await pending;
       await refresh();
-      setState({ screen: pairScreen({ kind: "done", outcome }) });
+      if (here()) setState({ screen: pairScreen({ kind: "done", outcome }) });
     } catch (error) {
-      failPairing(error);
+      if (!here()) return;
+      // Keep the scanned payload on a mistyped offline code.
+      if (offline) setState({ screen: pairScreen({ ...offline, notice: describePairingError(error) }) });
+      else failPairing(error);
     }
   }
 
@@ -2967,9 +2970,12 @@ export function startApp(root: HTMLElement): () => void {
   ): Promise<void> {
     // Check the shape before starting the derivation. Rust checks it too, but
     // doing it here returns the answer without spending 0.2 seconds first.
+    const here = trackScreen();
     const normalized = await ipc.pairingCodeNormalize(typed).catch(() => null);
+    if (!here()) return;
     if (!normalized) {
       const length = await ipc.pairingCodeLength().catch(() => 6);
+      if (!here()) return;
       setState({
         screen: pairScreen({
           ...stage,
@@ -2981,18 +2987,7 @@ export function startApp(root: HTMLElement): () => void {
       return;
     }
 
-    try {
-      const outcome = await ipc.pairOffline(stage.payload, normalized);
-      await refresh();
-      setState({ screen: pairScreen({ kind: "done", outcome }) });
-    } catch (error) {
-      // Failure keeps the payload and stays on the code screen. Making the
-      // person rescan the QR when one character was wrong sends them back to
-      // the laptop.
-      setState({
-        screen: pairScreen({ ...stage, notice: describePairingError(error) }),
-      });
-    }
+    await finishPairing(ipc.pairOffline(stage.payload, normalized), stage);
   }
 
   function renderPairResult(outcome: PairingOutcome): HTMLElement {
@@ -3110,7 +3105,7 @@ export function startApp(root: HTMLElement): () => void {
     saveSettingsPreferences(next);
     setState({ settings: next });
     if (changedLanguage) syncPush();
-    if (changedLanguage || changedAlerts) void syncAlertActions();
+    if (changedLanguage || changedAlerts) void syncAlertActions(state.settings, ipc.pushAlertActions);
     refocusSettings(refocus);
   }
 
@@ -3244,13 +3239,14 @@ export function startApp(root: HTMLElement): () => void {
       censusBusy: false,
       banner: undefined,
     });
+    const here = trackScreen();
     try {
       await ipc.resetDevice();
     } catch (error) {
       // A failed reset leaves the phone exactly as it was: the local stores
       // below are cleared only once the Rust side has forgotten its half.
-      setState({ screen: { kind: "settings" }, banner: describeError(error) });
-      queueMicrotask(() => settingsRow("reset")?.focus());
+      setState({ screen: here() ? { kind: "settings" } : state.screen, banner: describeError(error) });
+      if (here()) queueMicrotask(() => settingsRow("reset")?.focus());
       return;
     }
     forgetEverything();
@@ -3411,6 +3407,7 @@ export function startApp(root: HTMLElement): () => void {
     screen: Extract<Screen, { kind: "ssh-host-add" }>,
   ): HTMLElement {
     const returnTo: Screen = screen.returnTo ?? { kind: "servers" };
+    const here = trackScreen();
     return renderSshHostAddScreen(
       { form: screen.form, saving: screen.saving, failure: screen.failure },
       {
@@ -3419,7 +3416,7 @@ export function startApp(root: HTMLElement): () => void {
         // Recorded, not rendered — a render between two keystrokes replaces the
         // field being typed into. The failure goes with the same keystroke: it
         // was about the address as it stood, and that is what is changing.
-        edit: (form) => writeState({ screen: { ...screen, form, failure: undefined } }),
+        edit: (form) => { if (here()) writeState({ screen: { ...screen, form, failure: undefined } }); },
         save: (form) => void addSshHost({ ...screen, form }, returnTo),
       },
     );
@@ -3453,6 +3450,7 @@ export function startApp(root: HTMLElement): () => void {
   ): Promise<void> {
     const fields = sshHostFields(screen.form);
     if (!fields || screen.saving) return;
+    const here = trackScreen();
     setState({ screen: { ...screen, saving: true, failure: undefined } });
     try {
       const { auth, ...rest } = fields;
@@ -3466,26 +3464,19 @@ export function startApp(root: HTMLElement): () => void {
             ? { kind: "imported", privateKeyPem: auth.privateKeyPem }
             : auth,
       });
-      // 추가한 상자는 그 자리에서 목록에 선다. 저장이 끝났는데 목록이 예전
-      // 것이면, 방금 한 일이 되지 않은 것으로 보인다.
-      //
-      // A key this phone just made is one the host has never seen: the next
-      // screen is the public key, so the line can be registered before the
-      // first connect. A password installed it already; an imported key was
-      // the host's to begin with. Both go back where they came from.
+      // Keep the new host. Only its original form may open the key screen.
+      const showKey = here() && auth.kind === "device";
       setState({
-        screen:
-          auth.kind === "device"
-            ? { kind: "keys", serverId: id, drafts: EMPTY_HOST_KEYS_DRAFT, returnTo }
-            : returnTo,
+        screen: showKey
+          ? { kind: "keys", serverId: id, drafts: EMPTY_HOST_KEYS_DRAFT, returnTo }
+          : here() ? returnTo : state.screen,
         servers: sortServers(added.listing.servers),
         banner: undefined,
       });
-      if (auth.kind === "device") readPublicKey(id);
-      // 방금 추가한 상자가 무엇을 들고 있는지 바로 묻는다 — 목록에만 서고
-      // 세션이 비어 있으면, 붙었는지 아닌지를 사람이 판단할 수 없다.
+      if (showKey) readPublicKey(id);
       void census();
     } catch (error) {
+      if (!here()) return;
       setState({
         screen: {
           ...screen,
@@ -3631,11 +3622,12 @@ export function startApp(root: HTMLElement): () => void {
       checkingHost: draft.id,
       censusBusy: false,
     });
+    const here = trackScreen();
     try {
       const listing = await ipc.deleteServer(draft.id);
       if (epoch !== connectionEpoch) return;
       setState({
-        screen: { kind: "servers" },
+        screen: here() ? { kind: "servers" } : state.screen,
         servers: sortServers(listing.servers),
         checkingHost: undefined,
         reports: state.reports?.filter((report) => report.server_id !== draft.id),
@@ -3651,7 +3643,7 @@ export function startApp(root: HTMLElement): () => void {
       if (epoch !== connectionEpoch) return;
       setState({
         screen:
-          state.screen.kind === "form" && state.screen.remove
+          here() && state.screen.kind === "form" && state.screen.remove
             ? { ...state.screen, remove: undefined }
             : state.screen,
         checkingHost: undefined,
@@ -3675,14 +3667,15 @@ export function startApp(root: HTMLElement): () => void {
     }
     connectionEpoch += 1;
     setState({ screen: { kind: "computers", forget: { id, busy: true } }, censusBusy: false });
+    const here = trackScreen();
     try {
       await ipc.hubForget(id);
       const { [id]: _forgotten, ...hubSessions } = state.hubSessions;
       setState({ hubSessions });
       await refreshHubs();
-      setState({ screen: { kind: "computers" }, banner: undefined });
+      if (here()) setState({ screen: { kind: "computers" }, banner: undefined });
     } catch (error) {
-      setState({ screen: { kind: "computers" }, banner: describeError(error) });
+      setState({ screen: here() ? { kind: "computers" } : state.screen, banner: describeError(error) });
     }
   }
 
@@ -3743,11 +3736,12 @@ export function startApp(root: HTMLElement): () => void {
       checkingHost: result.entry.id,
       censusBusy: false,
     });
+    const here = trackScreen();
     try {
       const listing = await ipc.saveServer(result.entry);
       if (epoch !== connectionEpoch) return;
       setState({
-        screen: returnTo,
+        screen: here() ? returnTo : state.screen,
         servers: sortServers(listing.servers),
         checkingHost: undefined,
         reports: state.reports?.filter((report) => report.server_id !== result.entry.id),
@@ -3782,6 +3776,7 @@ export function startApp(root: HTMLElement): () => void {
     const serverId = draft.id;
     if (!serverId || state.startingServer) return;
     setState({ startingServer: serverId, banner: undefined });
+    const here = trackScreen();
     try {
       const outcome = await ipc.sshCreateSession(serverId);
       if (!outcome.started || !outcome.session) {
@@ -3792,6 +3787,7 @@ export function startApp(root: HTMLElement): () => void {
         return;
       }
       setState({ startingServer: undefined });
+      if (!here()) return;
       // The new session stands on the Work list, and back goes there, as from every terminal (#3089).
       await openSession({ kind: "ssh", id: serverId, label: draft.label || draft.host }, outcome.session, { kind: "sessions" });
     } catch (error) {
@@ -4381,9 +4377,9 @@ export function startApp(root: HTMLElement): () => void {
     // Alerts come from the Hubs: wait for their read only, which joins census's.
     await readHubs();
     if (disposed) return;
-    void syncAlertActions();
+    void syncAlertActions(state.settings, ipc.pushAlertActions);
     try {
-      if (state.screen.kind === "home" && readNew(localStorage)?.attempt) {
+      if (state.screen.kind === "home" && opensOnNew(localStorage)) {
         setState({ screen: { kind: "new" } });
         newAgent.open();
       }

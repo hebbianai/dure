@@ -18,6 +18,10 @@ mod error;
 mod exact_discovery;
 #[cfg(feature = "local-runtime")]
 mod exited_retirement;
+// The control plane's tests write their fixtures the same way.
+#[cfg(all(test, unix))]
+#[path = "../../../../crates/dure-app/control-plane/src/fixture_executable.rs"]
+mod fixture_executable;
 // Shared by the side that writes the forced command and the side that sends an
 // SSH command, which live in crates that cannot depend on each other.
 pub mod gateway_invocation;
@@ -221,14 +225,15 @@ pub use hmux_runtime_contract::{
     ManagedRehostReplacement, ManagedRehostRequest, ManagedRehostResolution,
     ManagedRehostSourceRecipe, ManagedStopBrokerResponse, ManagedStopConversationFence,
     ManagedStopFailure, ManagedStopOutcome, ManagedStopQuiescenceFence, ManagedStopReceipt,
-    ManagedStopReconcileRequest, ManagedStopRequest, PROVIDER_STATE_ENVIRONMENT_CAPABILITY,
-    PROVIDER_STATE_ENVIRONMENT_REMOVAL_CAPABILITY, PermissionMode,
-    PresentationCheckpointPredecessor, ProviderConversationIdentitySeed, ProviderStateEnvironment,
-    STANDALONE_CREATE_BROKER_SUBCOMMAND, STANDALONE_REQUEST_BOUND_CREATE_CAPABILITY,
-    StandaloneCreateBrokerResponse, StandaloneCreateFailure, StandaloneCreateReceipt,
-    StandaloneCreateRequest, StandaloneRecipeRequirement, StandaloneRecoveryCreateIdentity,
-    StandaloneResurrectionRecipe, StandaloneResurrectionReplayPolicy, TerminalDefaultColors,
-    TerminalEnvironment, TerminalEnvironmentPolicy, interactive_terminal_environment_policy,
+    ManagedStopReconcileRequest, ManagedStopRefusalReason, ManagedStopRequest,
+    PROVIDER_STATE_ENVIRONMENT_CAPABILITY, PROVIDER_STATE_ENVIRONMENT_REMOVAL_CAPABILITY,
+    PermissionMode, PresentationCheckpointPredecessor, ProviderConversationIdentitySeed,
+    ProviderStateEnvironment, STANDALONE_CREATE_BROKER_SUBCOMMAND,
+    STANDALONE_REQUEST_BOUND_CREATE_CAPABILITY, StandaloneCreateBrokerResponse,
+    StandaloneCreateFailure, StandaloneCreateReceipt, StandaloneCreateRequest,
+    StandaloneRecipeRequirement, StandaloneRecoveryCreateIdentity, StandaloneResurrectionRecipe,
+    StandaloneResurrectionReplayPolicy, TerminalDefaultColors, TerminalEnvironment,
+    TerminalEnvironmentPolicy, interactive_terminal_environment_policy,
     read_managed_attach_finalization, read_managed_attach_request,
     read_managed_create_advance_request, read_managed_create_chain_stop_request,
     read_managed_create_request, read_standalone_create_request, write_managed_attach_finalization,

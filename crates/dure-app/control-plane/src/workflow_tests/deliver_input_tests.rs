@@ -6,11 +6,11 @@ use crate::agent_conversation::{
     AgentProviderCommandErrorV1, AgentProviderCommandFuture, AgentProviderCommands,
 };
 use dure_app::{
-    AgentCancelQueuedTurnV1, AgentClientMessageIdV1, AgentInterruptTurnRequestV1,
-    AgentPendingAnswerIntentV1, AgentPendingRequestKindV1, AgentPendingRequestV1,
-    AgentQueuedTurnStore as _, AgentRuntimeReplacementV1, AgentStartTurnIntentV1,
-    AgentTimelineLifecycleStateV1, AgentTimelineMessageRoleV1, AgentTimelineReadDirectionV1,
-    AgentTimelineReadRequestV1, AgentTimelineReadV1, AgentTurnIdV1,
+    AgentCancelQueuedTurnV1, AgentClientMessageIdV1, AgentInputOriginV1,
+    AgentInterruptTurnRequestV1, AgentPendingAnswerIntentV1, AgentPendingRequestKindV1,
+    AgentPendingRequestV1, AgentQueuedTurnStore as _, AgentRuntimeReplacementV1,
+    AgentStartTurnIntentV1, AgentTimelineLifecycleStateV1, AgentTimelineMessageRoleV1,
+    AgentTimelineReadDirectionV1, AgentTimelineReadRequestV1, AgentTimelineReadV1, AgentTurnIdV1,
 };
 use tokio::sync::Semaphore;
 
@@ -22,6 +22,9 @@ mod work_delivery_recovery;
 
 #[path = "unconfirmed_input_tests.rs"]
 mod unconfirmed_input;
+
+#[path = "schedule_prompt_tests.rs"]
+mod schedule_prompt;
 
 const DELIVER: &str = "agent_conversation.deliver_input";
 const CAPABILITY: &str = "agent_conversation.deliver_input.v1";
@@ -216,14 +219,19 @@ impl Chat {
     }
 
     async fn person(&self, id: &str) {
+        self.expect_queued(id, TEXT, Some(AgentInputOriginV1::Person))
+            .await;
+    }
+
+    async fn expect_queued(&self, id: &str, text: &str, origin: Option<AgentInputOriginV1>) {
         let answer = self
             .state
             .agent_conversations
             .dispatch_as(
                 DELIVER,
-                &self.body(id, TEXT),
+                &self.body(id, text),
                 crate::agent_conversation_api::ReadForm::V7,
-                Some(dure_app::AgentInputOriginV1::Person),
+                origin,
             )
             .await
             .unwrap()
@@ -398,6 +406,50 @@ async fn an_input_goes_to_the_runtime_that_replaced_the_one_it_was_sent_on() {
     let (delivery, _) = chat.delivered_twice("m-1").await;
     assert_eq!(answer["result"]["delivery"], delivery.as_str());
     assert!(chat.queue().await.is_empty());
+}
+
+#[tokio::test]
+async fn later_sends_wait_for_queued_input_after_runtime_replacement() {
+    for origin in [None, Some(AgentInputOriginV1::Person)] {
+        let chat = Chat::working().await;
+        chat.provider.lacks_steering.store(true, Ordering::SeqCst);
+        chat.expect_queued("first", "one", origin).await;
+        replace_runtime(
+            &chat.state,
+            &chat.conversation.binding,
+            chat.provider.clone(),
+        )
+        .await;
+        chat.provider.lacks_steering.store(false, Ordering::SeqCst);
+        let binding = chat.page().await.binding;
+        let conversations = &chat.state.agent_conversations;
+
+        // A new send and its retry arrive before the runtime drains the queue.
+        for _ in 0..2 {
+            chat.expect_queued("second", "two", origin).await;
+        }
+        assert_eq!(chat.queue().await, ["first", "second"]);
+        assert!(chat.provider.heard().is_empty());
+        conversations
+            .start_queued_turn(&binding)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(chat.provider.heard(), ["one"]);
+
+        // Once the first starts, a steer must still wait for the second.
+        chat.expect_queued("third", "three", origin).await;
+        assert_eq!(chat.queue().await, ["second", "third"]);
+        for _ in 0..2 {
+            conversations
+                .start_queued_turn(&binding)
+                .await
+                .unwrap()
+                .unwrap();
+        }
+        assert_eq!(chat.provider.heard(), ["one", "two", "three"]);
+        assert!(chat.queue().await.is_empty());
+    }
 }
 
 /// A turn the provider refused to start is over: it is not queued behind the
@@ -944,7 +996,11 @@ async fn work_reads_the_actual_message_hold_and_clears_it_after_delivery() {
             Some(reason) => assert_eq!(shown[0]["limit"], reason, "{read}"),
         }
         assert!(chat.provider.heard().is_empty());
-        let mut changed = Box::pin(crate::phone_hub::personal_delivery::changed(&chat.state));
+        let mut updates = chat.state.phone_hub.personal_progress.changes();
+        let mut changed = Box::pin(crate::phone_hub::personal_delivery::changed(
+            &chat.state,
+            &mut updates,
+        ));
         assert!(
             tokio::time::timeout(Duration::from_millis(10), changed.as_mut())
                 .await
@@ -970,7 +1026,7 @@ async fn work_reads_the_actual_message_hold_and_clears_it_after_delivery() {
             .await
             .unwrap()
             .unwrap();
-        let quiet = crate::phone_hub::personal_delivery::changed(&chat.state);
+        let quiet = crate::phone_hub::personal_delivery::changed(&chat.state, &mut updates);
         assert!(
             tokio::time::timeout(Duration::from_millis(10), quiet)
                 .await

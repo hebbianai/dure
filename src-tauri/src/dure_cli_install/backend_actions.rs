@@ -209,19 +209,28 @@ pub(crate) async fn dure_backend_setup_check(
 /// backend profile `profile_id`, linked to that Host.
 #[tauri::command(async)]
 pub(crate) async fn dure_backend_setup(
+    app: tauri::AppHandle,
     host_id: String,
     profile_id: String,
     on_stage: Channel<BackendUpdateStage>,
 ) -> Result<BackendUpdated, BackendUpdateError> {
-    installed(BackendAction::Setup, profile_id, Some(host_id), on_stage).await
+    installed(
+        app,
+        BackendAction::Setup,
+        profile_id,
+        Some(host_id),
+        on_stage,
+    )
+    .await
 }
 
 #[tauri::command(async)]
 pub(crate) async fn dure_backend_update(
+    app: tauri::AppHandle,
     profile_id: String,
     on_stage: Channel<BackendUpdateStage>,
 ) -> Result<BackendUpdated, BackendUpdateError> {
-    installed(BackendAction::Update, profile_id, None, on_stage).await
+    installed(app, BackendAction::Update, profile_id, None, on_stage).await
 }
 
 /// Pins profile `profile_id` to the backend now running on its host: a
@@ -282,19 +291,25 @@ pub(crate) async fn dure_backend_profile_remove(
 /// Runs an action that installs a release, passing each stage on to the
 /// window that asked; answers the release now running.
 async fn installed(
+    app: tauri::AppHandle,
     action: BackendAction,
     profile_id: String,
     host_id: Option<String>,
     on_stage: Channel<BackendUpdateStage>,
 ) -> Result<BackendUpdated, BackendUpdateError> {
-    run_action(action, profile_id, host_id, move |command| {
+    let updated = run_action(action, profile_id.clone(), host_id, move |command| {
         let report = run_command(action, command, |stage| {
             // A window that closed stops listening; the install goes on.
             let _ = on_stage.send(stage);
         })?;
         installed_release(action, report)
     })
-    .await
+    .await?;
+    // The install is done whatever becomes of this.
+    tauri::async_runtime::spawn(async move {
+        crate::hub::phone_answers::put_key_on_host(&app, &profile_id).await;
+    });
+    Ok(updated)
 }
 
 /// The release an install's report says is now running, or a failure when

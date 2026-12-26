@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { useShallow } from "zustand/react/shallow";
+import { useAgentDisplayState } from "@/components/agents/useAgentDisplayState";
 import {
 	readAgentHostBuilds,
 	readAgentHostBuildsAtPass,
@@ -7,8 +8,10 @@ import {
 } from "@/lib/agents/agentHostBuildRead";
 import {
 	type AgentUpdateCandidate,
+	agentRestart,
 	agentUpdateListOrder,
 	agentUpdateReleases,
+	isPending,
 	olderAgent,
 	olderAgents,
 	restingState,
@@ -27,6 +30,7 @@ import {
 	type AgentUpdateRow,
 	type AgentUpdateRunState,
 	agentUpdateRowInHand,
+	cancelAgentRestart,
 	getAgentUpdateRun,
 	startAutomaticAgentUpdate,
 	subscribeAgentUpdateRun,
@@ -35,9 +39,24 @@ import { usePaneActionPending } from "@/components/workspace/useNamedPaneAction"
 import { t } from "@/lib/i18n";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
 import { useStore } from "@/store";
+import type { Agent } from "@/types";
 
+/** The run as Update agents shows it: an agent the person only restarts is
+ * there as its finished update, or not at all. */
 export function useAgentUpdateRun(): AgentUpdateRunState {
-	return useSyncExternalStore(subscribeAgentUpdateRun, getAgentUpdateRun);
+	const run = useSyncExternalStore(subscribeAgentUpdateRun, getAgentUpdateRun);
+	return useMemo(
+		() =>
+			run.rows.some((row) => row.restart)
+				? {
+						...run,
+						rows: run.rows.flatMap((row) =>
+							row.restart ? (row.finished ?? []) : row,
+						),
+					}
+				: run,
+		[run],
+	);
 }
 
 /** The release each backend starts Hosts on, by backend profile, for the
@@ -118,6 +137,7 @@ export function useAgentHostBuildReads(): void {
  *   restart is answered, in place of saying that it ended. Before the backend
  *   stops it the agent runs as it was, and one the backend refuses never
  *   ends, so neither shows it.
+ * - The person restarts it: the same span, in its own words.
  * - Its pane's Refresh replaces the Host of an agent on an older Dure: while
  *   that request is out.
  * Null otherwise; the pane's own rehost then says what it does. */
@@ -129,8 +149,17 @@ export function useAgentUpdatingLine(
 		subscribeAgentUpdateRun,
 		() =>
 			getAgentUpdateRun().rows.find(
-				(row) => row.agentId === agentId && row.state.kind === "updating",
+				(row) =>
+					row.agentId === agentId &&
+					row.state.kind === "updating" &&
+					!row.restart,
 			)?.toVersion ?? null,
+	);
+	const restarting = useSyncExternalStore(subscribeAgentUpdateRun, () =>
+		getAgentUpdateRun().rows.some(
+			(row) =>
+				row.agentId === agentId && row.state.kind === "updating" && row.restart,
+		),
 	);
 	const ended = useStore((state) => state.agentActivity[agentId] === "exited");
 	const rehosting = usePaneActionPending(paneId, "rehost");
@@ -139,6 +168,7 @@ export function useAgentUpdatingLine(
 	// once the new Host is recorded, a moment before the request settles.
 	const paneTo = useRef<string | null>(null);
 	paneTo.current = rehosting ? (offer?.toVersion ?? paneTo.current) : null;
+	if (restarting && ended) return t("agents.restart.restarting");
 	const version = runTo !== null && ended ? runTo : paneTo.current;
 	return version === null ? null : t("agents.update.paneUpdating", { version });
 }
@@ -174,6 +204,34 @@ export function usePaneAgentUpdate(agentId: string | undefined): {
 	return offer && row?.state.kind === "refused"
 		? { offer, refused: row }
 		: { offer };
+}
+
+/** What `agent`'s menu offers of its own restart: `restart` hands it to the
+ * Update agents run, which restarts it between turns; `cancel` takes that
+ * back while the agent still waits. Neither for an agent that isn't running,
+ * which Resume starts, nor while another change restarts it or no restart
+ * reaches its backend. */
+export function useAgentRestart(agent: Agent): {
+	restart?: AgentUpdateCandidate;
+	cancel?: () => void;
+} {
+	const releases = useAgentUpdateReleases();
+	const project = useStore((state) =>
+		state.projects.find((one) => one.id === agent.projectId),
+	);
+	const { state: shown, observed } = useAgentDisplayState(agent);
+	const parked = useStore((state) => !!state.agentRuntimeRepair[agent.id]);
+	const row = useSyncExternalStore(subscribeAgentUpdateRun, () =>
+		agentUpdateRowInHand(agent.id),
+	);
+	if (row) {
+		return row.restart && isPending(row.state)
+			? { cancel: () => cancelAgentRestart(agent.id) }
+			: {};
+	}
+	return (observed && shown === "exited") || parked
+		? {}
+		: { restart: agentRestart(agent, project, releases) };
 }
 
 /** The terminal agents whose Host, as their backend last listed it, runs an

@@ -65,6 +65,12 @@ pub trait Published: Send + Sync {
     /// Every server key that waits on the person. They go when the screen
     /// leaves, since only the app answers them.
     fn ssh_key_asks(&self, asks: Vec<dure_hub_protocol::ssh_key_ask::HubSshKeyAsk>);
+    /// Every start that waits for the person to trust its folder. They go as
+    /// the keys do.
+    fn folder_questions(
+        &self,
+        questions: Vec<dure_hub_protocol::folder_question::HubFolderQuestion>,
+    );
     /// The screen left. What it published no longer follows the desktop.
     fn screen_left(&self);
 }
@@ -320,6 +326,9 @@ impl HubLink {
                 FromScreen::LaunchOffer { offer } => self.published.launch_offer(offer),
                 FromScreen::AlertRules { rules } => self.published.alert_rules(rules),
                 FromScreen::SshKeyAsks { asks } => self.published.ssh_key_asks(asks),
+                FromScreen::FolderQuestions { questions } => {
+                    self.published.folder_questions(questions);
+                }
                 FromScreen::RemoteRows { id, rows, account } => {
                     screen.listed(&id, rows.read_as(account));
                 }

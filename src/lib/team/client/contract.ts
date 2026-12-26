@@ -729,7 +729,8 @@ export function readTeamError(value: unknown): TeamRefused {
 	const doc = record(value);
 	if (!doc || !text(doc.code)) return UNREADABLE;
 	if (doc.code === "team_refused") return readRefusal(doc.refusal) ?? { refused: { reason: "refused" } };
-	if (doc.code === "team_unreachable") return { refused: { reason: "unavailable" } };
+	if (doc.code === "team_unreachable")
+		return { refused: { reason: "unavailable", ...(text(doc.profile) ? { profile: doc.profile } : {}) } };
 	if (doc.code === "team_not_confirmed" && text(doc.because))
 		return { refused: { reason: `presence.${doc.because}` } };
 	if (doc.code === "team_too_many_unsent" && count(doc.unsent))

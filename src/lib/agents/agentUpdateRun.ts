@@ -33,9 +33,15 @@ import { agentUpdateRefusal } from "@/lib/agents/agentUpdateRefusal";
 // (#2822): once per release, when its own turn is over; one the run took by
 // itself after 10 minutes. Once it restarted,
 // however that came, it is told to start that work again.
+// The run also restarts one agent for the person (`restart`), so that only one
+// is ever restarted: it waits as the others do, never stops the run, and
+// leaves it once answered.
 
 export interface AgentUpdateRow extends AgentUpdateCandidate {
 	state: AgentUpdateRowState;
+	/** The agent's finished update, which Update agents still lists while the
+	 * person only restarts the agent. */
+	finished?: AgentUpdateRow;
 }
 
 export interface AgentUpdateRunState {
@@ -46,6 +52,8 @@ export interface AgentUpdateRunState {
 	dialogOpen: boolean;
 	/** The card was answered in this app session. */
 	cardAnswered: boolean;
+	/** The compact background-progress indicator was dismissed for this run. */
+	progressHidden: boolean;
 	/** The run took agents by itself in this app session. */
 	automatic: boolean;
 }
@@ -87,6 +95,9 @@ export interface AgentUpdateDependencies {
 		session: string,
 		text: string,
 	): Promise<AgentUpdateMessageOutcome>;
+	/** Tells the person how the restart they asked of one agent ended, or what
+	 * it waits for when the backend first holds it back. */
+	restartAnswered(row: AgentUpdateRow, answer: AgentUpdateRowState): void;
 	/** Agents in a pane that has the focus. */
 	focused(): ReadonlySet<string>;
 	/** Calls `wake` on every Host report; returns the unsubscribe. */
@@ -116,6 +127,7 @@ const IDLE: AgentUpdateRunState = {
 	stoppedAt: null,
 	dialogOpen: false,
 	cardAnswered: false,
+	progressHidden: false,
 	automatic: false,
 };
 
@@ -303,20 +315,44 @@ async function tellRestarted(deps: AgentUpdateDependencies): Promise<void> {
 	}
 }
 
+/** Takes a person's restart out of the run and puts back the finished update
+ * it stood in for. A restart that `ended` well updated the agent too. */
+function dropRestart(agentId: string, ended?: AgentUpdateRowState): void {
+	heldBack.delete(agentId);
+	lastLook.delete(agentId);
+	setState({
+		...state,
+		rows: state.rows.flatMap((row) => {
+			if (row.agentId !== agentId) return [row];
+			if (!row.finished) return [];
+			return ended?.kind === "updated"
+				? [{ ...row.finished, state: ended }]
+				: [row.finished];
+		}),
+	});
+}
+
 /** Records how a row ended. One that holds stops the run there, unless the
- * person went on without it. */
+ * person went on without it. A person's own restart leaves the run instead,
+ * once it is known how it ended. */
 function settleRow(
 	deps: AgentUpdateDependencies,
 	agentId: string,
 	outcome: AgentUpdateRowState,
 ): void {
+	const restart = state.rows.find((row) => row.agentId === agentId && row.restart);
+	if (restart && !isPending(outcome) && outcome.kind !== "checking") {
+		dropRestart(agentId, outcome);
+		deps.restartAnswered(restart, outcome);
+		return;
+	}
 	setRow(agentId, outcome);
 	if (holdsRun(outcome)) {
 		lastLook.set(agentId, {
 			at: deps.now(),
 			revision: deps.host(agentId).revision,
 		});
-		if (state.stoppedAt === null && !wentOn.has(agentId)) {
+		if (state.stoppedAt === null && !wentOn.has(agentId) && !restart) {
 			setState({ ...state, stoppedAt: agentId });
 		}
 		return;
@@ -449,14 +485,34 @@ async function drive(): Promise<void> {
 			}
 			const { agentId } = next;
 			setRow(agentId, { kind: "updating" });
-			const outcome = withAsk(
-				deps,
-				next,
-				await deps
-					.update(next)
-					.catch((error: unknown) => refused(next.agentId, error)),
-			);
+			const rawOutcome = await deps
+				.update(next)
+				.catch((error: unknown) => refused(next.agentId, error));
+			if (next.stopBackgroundWork) {
+				// Clear the one-shot override so later automatic retries keep
+				// waiting safely if the restart was refused (for example because
+				// a foreground turn or unsent draft appeared in between).
+				setState({
+					...state,
+					rows: state.rows.map((row) =>
+						row.agentId === agentId
+							? { ...row, stopBackgroundWork: false }
+							: row,
+					),
+				});
+				if (rawOutcome.kind === "updated") {
+					deps.setAsk(agentId, {
+						sessionId: next.sessionId,
+						version: next.toVersion,
+					});
+				}
+			}
+			const outcome = withAsk(deps, next, rawOutcome);
 			if (outcome.kind === "waiting") {
+				// The Host's report, which the person heard, leaves out what only
+				// the backend knows, such as unsent text.
+				if (next.restart && !heldBack.has(agentId))
+					deps.restartAnswered(next, outcome);
 				heldBack.set(agentId, {
 					at: deps.now(),
 					revision: deps.host(agentId).revision,
@@ -474,7 +530,8 @@ async function drive(): Promise<void> {
 
 /** Takes `candidates` into the run, each from what its Host reads as, and
  * starts it when none is going. An agent the run has in hand keeps its row
- * and its wait; a finished row is taken again. */
+ * and its wait; a finished row is taken again. An update asked of an agent
+ * that waits for the person's restart makes that restart the update. */
 function take(
 	candidates: readonly AgentUpdateCandidate[],
 	deps: AgentUpdateDependencies,
@@ -484,6 +541,20 @@ function take(
 		heldBack.clear();
 	}
 	const run = dependencies ?? deps;
+	const updates = new Map(
+		candidates
+			.filter((candidate) => !candidate.restart)
+			.map((candidate) => [candidate.agentId, candidate]),
+	);
+	if (state.rows.some((row) => row.restart && updates.has(row.agentId))) {
+		setState({
+			...state,
+			rows: state.rows.map((row) => {
+				const update = row.restart && updates.get(row.agentId);
+				return update ? { ...update, state: row.state } : row;
+			}),
+		});
+	}
 	const fresh = new Map(
 		candidates
 			.filter((candidate) => !agentUpdateRowInHand(candidate.agentId))
@@ -505,7 +576,10 @@ function take(
 		setState({
 			...state,
 			rows: [
-				...state.rows.map((row) => fresh.get(row.agentId) ?? row),
+				...state.rows.map((row) => {
+					const taken = fresh.get(row.agentId);
+					return taken?.restart ? { ...taken, finished: row } : (taken ?? row);
+				}),
 				...[...fresh.values()].filter((row) => !listed.has(row.agentId)),
 			],
 		});
@@ -519,7 +593,9 @@ export function startAgentUpdate(
 	candidates: readonly AgentUpdateCandidate[],
 	deps: AgentUpdateDependencies,
 ): void {
-	if (!state.cardAnswered) setState({ ...state, cardAnswered: true });
+	if (!state.cardAnswered || state.progressHidden) {
+		setState({ ...state, cardAnswered: true, progressHidden: false });
+	}
 	take(candidates, deps);
 }
 
@@ -577,6 +653,7 @@ export function updateAgentNow(agentId: string): void {
 	askAt.delete(agentId);
 	setState({
 		...state,
+		progressHidden: false,
 		rows: state.rows.map((one) =>
 			one === row
 				? {
@@ -586,6 +663,41 @@ export function updateAgentNow(agentId: string): void {
 					}
 				: one,
 		),
+	});
+	void drive();
+}
+
+/** "Restart anyway" on an agent whose background work holds its restart:
+ * queues a one-shot restart over that background work once its foreground
+ * turn is over, then asks the restarted session to start its background work
+ * again. */
+export function restartAgentOverBackgroundWork(
+	candidate: AgentUpdateCandidate,
+	deps: AgentUpdateDependencies,
+): void {
+	if (!isAgentUpdateRunning()) {
+		dependencies = deps;
+		heldBack.clear();
+	}
+	const { agentId } = candidate;
+	heldBack.delete(agentId);
+	askAt.delete(agentId);
+	refusals.delete(agentId);
+	const existing = state.rows.find((row) => row.agentId === agentId);
+	const nextRow: AgentUpdateRow = {
+		// A restart the person asked for becomes the update, as in `take`.
+		...(existing && !existing.restart ? existing : candidate),
+		scheduledWorkHolds: false,
+		stopBackgroundWork: true,
+		state: { kind: "ready", scheduled: false },
+	};
+	setState({
+		...state,
+		cardAnswered: true,
+		progressHidden: false,
+		rows: existing
+			? state.rows.map((row) => (row.agentId === agentId ? nextRow : row))
+			: [...state.rows, nextRow],
 	});
 	void drive();
 }
@@ -600,6 +712,15 @@ export function addAgentUpdate(
 	take([candidate], deps);
 	const row = state.rows.find((one) => one.agentId === candidate.agentId);
 	return row?.state ?? deps.host(candidate.agentId).resting;
+}
+
+/** "Don't restart": takes back a restart the person asked for, while the
+ * agent still waits for it. */
+export function cancelAgentRestart(agentId: string): void {
+	const row = state.rows.find((one) => one.agentId === agentId);
+	if (!row?.restart || !isPending(row.state)) return;
+	dropRestart(agentId);
+	void drive();
 }
 
 /** The run has the agent in hand: not asked yet, waiting to rest, being
@@ -656,16 +777,30 @@ export function isAgentUpdateRunning(
 }
 
 export function openAgentUpdate(): void {
-	setState({ ...state, dialogOpen: true, cardAnswered: true });
+	setState({
+		...state,
+		dialogOpen: true,
+		cardAnswered: true,
+		progressHidden: false,
+	});
 }
 
 export function closeAgentUpdate(): void {
 	if (state.dialogOpen) setState({ ...state, dialogOpen: false });
 }
 
-/** "Not now" on the card: it stays away for the rest of this app session. */
+/** "Not now" or Close on the card: stays away for the rest of this app session. */
 export function answerAgentUpdateCard(): void {
-	if (!state.cardAnswered) setState({ ...state, cardAnswered: true });
+	if (!state.cardAnswered || !state.progressHidden) {
+		setState({ ...state, cardAnswered: true, progressHidden: true });
+	}
+}
+
+/** Hides the compact bottom-right progress indicator without cancelling the
+ * background update run. Reopening the dialog or starting a new action shows
+ * it again while updates are still running. */
+export function hideAgentUpdateProgress(): void {
+	if (!state.progressHidden) setState({ ...state, progressHidden: true });
 }
 
 export function getAgentUpdateRun(): AgentUpdateRunState {

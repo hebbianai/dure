@@ -16,7 +16,6 @@ export const workflows: Record<string, string> = {
 	"workflows.delegation.sessionGenerationMultiplePanes": "La génération de session sélectionnée est rattachée à plusieurs volets d’agent.",
 	"workflows.delegation.selectedAgentNotDurableTarget": "L’agent existant sélectionné n’est pas une cible de tâche durable.",
 	"workflows.delegation.selectedAgentNotSinglePane": "L’agent existant sélectionné ne correspond pas à un volet unique.",
-	"workflows.delegation.completeRequestNotFound": "Impossible de trouver la demande de délégation à terminer.",
 	"workflows.delegation.bindingGenerationInvalid": "La génération de liaison de délégation est invalide.",
 	"workflows.delegation.recoveryStoreUnavailable": "Le stockage de récupération des délégations est indisponible.",
 	"workflows.delegation.receiptNoAttachableWorker": "Le reçu de délégation ne contient aucune session worker rattachable.",

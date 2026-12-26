@@ -19,7 +19,7 @@
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import { exitedOnItsOwn } from "@/lib/agents/needsPerson";
 import {
-	newestIsReaders,
+	readerMessageWaits,
 	type RecentListRow,
 	type RecentSource,
 	recentAgent,
@@ -39,6 +39,7 @@ import { noChoices, organizeWorkRows, type WorkRowProject } from "@/lib/work/wor
 import type { UnifiedSource } from "./allSessions";
 import { opensChatOnly } from "./chat";
 import type { CensusModel } from "./censusView";
+import { type FolderCard, folderCards } from "./homeFolderQuestion";
 import { type KeyAskCard, keyAskCards } from "./homeKeyAsk";
 import { homeNodeOf, managerNodeOf } from "./homeRelations";
 import {
@@ -283,7 +284,7 @@ export function workItemAway(item: WorkItem): WorkItemAway | undefined {
 		{ kind: "away", display: session === "ended" ? "exited" : "unknown" },
 		{
 			words: true,
-			mine: newestIsReaders(talk.row),
+			messageWaits: readerMessageWaits(talk.row),
 			wordsWait: waitsForPerson(talk.row),
 			unreachable: !(view ? view.row.source.reachable : talk.source.reachable),
 			exitedAlone: exitedOnItsOwn(view?.need),
@@ -411,15 +412,21 @@ export function workScopes(list: WorkList): {
 
 /** Home as the Work list draws it: every row its computers list,
  * whatever Space a computer seats it in, the agents that wait on the person,
- * and the server keys that do. */
+ * and the server keys and the folders that do. */
 export function projectWork(
 	model: Pick<CensusModel, "census" | "hubs" | "layout" | "held" | "arranged" | "said" | "chatPending">,
 	options: WorkListOptions = {},
-): { readonly rows: readonly HomeRow[]; readonly list: WorkList; readonly keys: readonly KeyAskCard[] } {
+): {
+	readonly rows: readonly HomeRow[];
+	readonly list: WorkList;
+	readonly keys: readonly KeyAskCard[];
+	readonly folders: readonly FolderCard[];
+} {
 	const { rows } = homeRows(model);
 	return {
 		rows,
 		list: workList(rows, model.said ?? [], needsYou(rows, model.chatPending), options),
 		keys: keyAskCards(model.hubs),
+		folders: folderCards(model.hubs),
 	};
 }

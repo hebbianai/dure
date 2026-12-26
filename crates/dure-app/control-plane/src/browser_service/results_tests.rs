@@ -1,7 +1,7 @@
 use super::{OPERATION, append, results::BrowserResults};
-use crate::browser_engine::runtime::capture::CapturedFile;
 use dure_app::{DomainStore, OperationEventBodyV1, OperationIdV1};
 use dure_app_sqlite::SqliteDomainStore;
+use dure_browser_engine::runtime::capture::CapturedFile;
 use hmux_session_protocol::browser_resource::*;
 use serde_json::json;
 

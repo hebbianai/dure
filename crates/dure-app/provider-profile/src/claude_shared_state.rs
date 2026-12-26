@@ -87,6 +87,7 @@ pub(crate) fn settings_file(path: &Path) -> crate::trust_file::TrustFile<'_> {
         path,
         name: "Claude settings",
         max_bytes: MAX_BYTES,
+        takes_entries: crate::trust_file::is_json,
     }
 }
 

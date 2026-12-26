@@ -55,16 +55,17 @@ export function useWorkConversations() {
 	const startedKey = useWorkNewStore(startedRowKey);
 	const chosen = useWorkConversationStore((state) => state.selected);
 	const opening = useWorkConversationStore((state) => state.opening);
-	const failedStarts = useFailedStarts((state) => state.starts);
+	const starts = useFailedStarts((state) => state.starts);
+	const waits = useFailedStarts((state) => state.waits);
 	const base = useMemo(
 		() =>
 			workConversationList(
 				workListAgents(agents, relations, needsPerson, displayStates, activityTimes, pins),
 				direct.rows,
 				startedKey,
-				waitingStarts(failedStarts, direct.rows, agents),
+				waitingStarts({ starts, waits }, direct.rows, agents),
 			),
-		[agents, pins, relations, needsPerson, displayStates, activityTimes, direct.rows, startedKey, failedStarts],
+		[agents, pins, relations, needsPerson, displayStates, activityTimes, direct.rows, startedKey, starts, waits],
 	);
 	const choices = useWorkListChoices();
 	const projects = useStore((state) => state.projects);

@@ -5,6 +5,8 @@ compile_error!("hebbian-bounded-process requires Unix process groups or Windows 
 
 mod command;
 pub use command::{CommandSpec, OutputLimitAction};
+mod console_window;
+pub use console_window::without_console_window;
 mod input;
 #[cfg(unix)]
 pub mod launch_umask;

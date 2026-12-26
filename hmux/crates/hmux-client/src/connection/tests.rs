@@ -191,6 +191,8 @@ fn attach_handshake_deadline_bounds_a_peer_that_sends_no_first_byte() {
             ..
         }
     ));
+    // The peer may only be busy, so a pane attaches again (#4036).
+    assert_eq!(error.retry_directive(), crate::RetryDirective::Reconnect);
     assert!(started.elapsed() < Duration::from_secs(1));
 }
 
@@ -4283,6 +4285,87 @@ fn existing_conversation_agent_prompt_carries_exact_identity_and_its_senders_wai
         let receipt = send(&mut surface, &expected, asked).unwrap();
         assert_eq!(receipt.input_baseline_output_sequence(), 8);
         assert_eq!(receipt.admitted_agent_runtime_revision(), Some(3));
+        host_task.join().unwrap();
+    }
+}
+
+/// A first prompt names to the Host how long it waits for the start: as long
+/// as the Host allows within its sender's time, or the shorter wait a sender
+/// names apart from that time. Either way the Host's answer is what the
+/// sender reads: here, that the Host keeps the prompt.
+#[cfg(feature = "terminal-state-stream")]
+#[test]
+fn a_fresh_prompt_names_its_start_wait_apart_from_its_senders_time() {
+    use hmux_session_protocol::transport::FrameReader;
+    use std::thread;
+    use terminal_state_protocol::{
+        InputReceipt, InputRefusalReason, InputRefused, TerminalStateRecord,
+        agent_prompt_input_intent, encode_record, input_intent, input_receipt,
+        terminal_state_record,
+    };
+
+    type Send = fn(
+        &mut crate::TerminalSurfaceAttachment,
+    ) -> Result<crate::FreshAgentPromptDelivery, crate::TerminalAgentPromptError>;
+    let senders: [(u32, Send); 2] = [
+        (10_000, |surface| {
+            surface.send_or_hold_fresh_agent_prompt_confirmed(
+                "the brief".into(),
+                Duration::from_secs(30),
+            )
+        }),
+        (2_000, |surface| {
+            surface.send_or_hold_fresh_agent_prompt_within(
+                "the brief".into(),
+                Duration::from_secs(2),
+                Duration::from_secs(30),
+            )
+        }),
+    ];
+    for (start_wait_ms, send) in senders {
+        let (mut surface, mut host) = agent_prompt_surface();
+        let host_task = thread::spawn(move || {
+            let hello = host.read_frame(&codec()).unwrap().unwrap();
+            assert!(matches!(hello.frame().body, FrameBody::Hello(_)));
+            let encoded = read_agent_prompt_payload(&mut host);
+            let decoded = terminal_state_protocol::decode_record(&encoded).unwrap();
+            let Some(terminal_state_record::Body::InputIntent(intent)) = decoded.record.body else {
+                panic!("a fresh prompt did not send an input intent");
+            };
+            let Some(input_intent::Intent::AgentPrompt(prompt)) = intent.intent else {
+                panic!("a fresh prompt used ordinary terminal input");
+            };
+            assert!(matches!(
+                prompt.target,
+                Some(agent_prompt_input_intent::Target::FreshAgent(_))
+            ));
+            assert!(prompt.hold_until_admitted);
+            assert_eq!(prompt.admission_wait_ms, start_wait_ms);
+            write_opaque_payload(
+                &mut host,
+                &encode_record(
+                    101,
+                    &TerminalStateRecord {
+                        schema_minor: u32::from(TERMINAL_STATE_BASE_PROTOCOL_MINOR),
+                        terminal_epoch: fence().terminal_epoch,
+                        through_output_seq: 8,
+                        state_revision: 3,
+                        body: Some(terminal_state_record::Body::InputReceipt(InputReceipt {
+                            in_reply_to_record_id: decoded.metadata.record_id,
+                            outcome: Some(input_receipt::Outcome::Refused(InputRefused {
+                                reason: InputRefusalReason::FreshPromptHeld as i32,
+                                detail: None,
+                            })),
+                        })),
+                    },
+                )
+                .unwrap(),
+            );
+        });
+        assert!(matches!(
+            send(&mut surface).unwrap(),
+            crate::FreshAgentPromptDelivery::Held(_)
+        ));
         host_task.join().unwrap();
     }
 }

@@ -24,6 +24,7 @@ import type { HubStartAgentReply } from "@/lib/hub/startAgentBridge";
 import type { ProvStats } from "@/lib/usage/providerStats";
 import {
 	createRecentUsageClient,
+	type UsageRefreshOutcome,
 	type UsageRefreshProvider,
 } from "@/lib/usage/recentUsageClient";
 import type { Provider } from "@/types";
@@ -191,6 +192,7 @@ interface UsageRecentSnapshot {
 	fiveHours: UsageRecentReport;
 	twentyFourHours: UsageRecentReport;
 	telemetry: UsageScanTelemetry;
+	refresh?: UsageRefreshOutcome;
 }
 
 const recentUsageClient = createRecentUsageClient<
@@ -269,6 +271,16 @@ export const saveTempFiles = (files: DroppedFilePayload[]) =>
  *  the dialog already agreed to replace (#3114). */
 export const saveFileAs = (path: string, dataB64: string) =>
 	invoke<void>("save_file_as", { path, dataB64 });
+
+/** The same for a file on this computer: its bytes are copied as they are,
+ *  and none pass through here. */
+export const copyFileAs = (source: string, path: string) =>
+	invoke<void>("copy_file_as", { source, path });
+
+/** A private temporary copy of a file a conversation carries, to share; the
+ *  app marks it as downloaded. */
+export const saveReceivedCopy = (file: DroppedFilePayload) =>
+	invoke<string>("save_received_copy", { file });
 
 /** Where a file from a conversation was put (#2651): `binary`, a kind the
  * file window doesn't show, is in Downloads; any other kind alone in a new
@@ -456,6 +468,15 @@ export interface PairedDevice {
 	/** The servers the phone says it reaches by itself, by the SSH Host this
 	 *  computer lists each as (`box_id`). */
 	held_hosts?: { box_id: string; device_id: string }[];
+	/** When it was paired (Unix ms). Absent for one paired before Dure kept it. */
+	paired_at_ms?: number;
+	/** Whether the person allowed it to answer for them. Absent while no phone
+	 *  has connected as it, and from a hub that takes every phone's answers. */
+	answers_allowed?: boolean;
+	/** The person chose Don't allow: they are asked again only when they want. */
+	answers_declined?: boolean;
+	/** Whether this app drew its code. */
+	drawn_here?: boolean;
 }
 
 /** `AlertState` in dure-phone-hub: alerts `on`, of every kind or approvals
@@ -475,6 +496,11 @@ export type DeviceAlerts =
 export const hubResume = () => invoke<void>("hub_resume");
 
 export const hubDevices = () => invoke<PairedDevice[]>("hub_devices");
+
+/** Whether a paired phone may answer for the person. Only the main window may
+ * say it, and there only its card does. */
+export const hubPhoneAnswers = (deviceId: string, allow: boolean) =>
+	invoke<void>("hub_phone_answers", { deviceId, allow });
 
 /** The push service phone alerts go to now (#660): the official one, a custom
  * one a file in the Dure home names, or none when that file (`file`, an

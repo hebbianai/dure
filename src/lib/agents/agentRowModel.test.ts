@@ -359,6 +359,12 @@ describe("the activity line", () => {
 		expect(agentRowModel({ ...base, hostWait }).status).toBeUndefined();
 	});
 
+	it("gives a start that waits for an answer about its folder the attention dot, and a failed one its own (#3460)", () => {
+		const facts = { agentId: "a", title: "t", state: "waiting" as const, stateUnreported: true };
+		expect(agentRowModel({ ...facts, needsPerson: { reason: "folder_trust" } }).dot).toMatchObject({ state: "input", unnamed: true });
+		expect(agentRowModel({ ...facts, needsPerson: { reason: "start_failed" } }).dot.state).toBe("waiting");
+	});
+
 	it("marks an unreported quiet state as unnamed on the dot", () => {
 		const row = agentRowModel({
 			agentId: "shell:1",

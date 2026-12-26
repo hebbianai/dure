@@ -129,6 +129,7 @@ export const workspace: Record<string, string> = {
 	"workspace.agentWindow.forkPresentationFailed": "フォークは作成されましたが、元のウィンドウで Agent pane を開けませんでした",
 	"workspace.popout.returnAction": "元の位置へ",
 	"workspace.popout.returnToOrigin": "元の位置に戻す",
+	"workspace.paneMove.failed": "ペインを移動できなかったため、今の場所に残っています。もう一度お試しください。",
 	"workspace.paneDrop.splitUp": "上に分割",
 	"workspace.health.notResponding": "応答なし",
 	"workspace.paneRename.description": "このペインだけに適用されます。セッション、作業フォルダ、エージェント名は変更されません。",

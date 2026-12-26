@@ -123,6 +123,7 @@ function delegateReceipt(body, overrides = {}) {
 function fixture({
   report = sessionReport(),
   receipt = {},
+  answer = {},
   delegateError,
   agents,
 } = {}) {
@@ -141,7 +142,7 @@ function fixture({
     }
     if (delegateError) throw delegateError;
     return {
-      result: { schemaVersion: 1, receipt: delegateReceipt(request.body, receipt) },
+      result: { schemaVersion: 1, receipt: delegateReceipt(request.body, receipt), ...answer },
     };
   });
   return {
@@ -315,6 +316,26 @@ describe("dure workflow delegate", () => {
       `dure read ${shortId(workerSession.sessionId)} --workspace ${shortId(workerSession.workspaceId)}`,
     );
     expect(text).not.toContain(workerSession.sessionId);
+  });
+
+  it("says that the worker waits for the person's answer about its folder", async () => {
+    const options = fixture({
+      receipt: { status: "starting", session: undefined, promptDelivery: undefined },
+      answer: { waitingForFolderTrust: "/work/a\u001bfolder" },
+    });
+    const report = await delegateWorkflowTask({ ...options, summary: "Fix", instructions: "Do it" });
+    expect(report).toMatchObject({
+      status: "starting",
+      waitingForFolderTrust: "/work/a\u001bfolder",
+      taskId: `task.${digest}`,
+    });
+    const text = formatWorkflowDelegation(report);
+    expect(text).toContain("waits for the person to answer in Dure whether to trust /work/a\ufffdfolder");
+    expect(text).toContain(`dure wait --task task.${digest}`);
+    expect(text).toContain(
+      `only if this command must run again: the same command with --idempotency-key ${report.idempotencyKey}`,
+    );
+    expect(text).not.toContain("dure read");
   });
 
   it("replays the exact request from an idempotency key", async () => {

@@ -129,6 +129,7 @@ export const workspace: Record<string, string> = {
 	"workspace.agentWindow.forkPresentationFailed": "포크는 생성됐지만 원본 창에서 Agent pane을 열 수 없습니다",
 	"workspace.popout.returnAction": "원래 위치로",
 	"workspace.popout.returnToOrigin": "원래 위치로 되돌리기",
+	"workspace.paneMove.failed": "pane을 옮기지 못해 지금 자리에 그대로 있습니다. 다시 시도하세요.",
 	"workspace.paneDrop.splitUp": "위로 분할",
 	"workspace.health.notResponding": "응답 지연",
 	"workspace.paneRename.description": "이 pane에만 적용됩니다. 세션, 작업 폴더와 에이전트 이름은 바뀌지 않습니다.",

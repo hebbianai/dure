@@ -21,6 +21,7 @@ import {
 	agentNoticeTone,
 } from "@/lib/agents/chat/agentNotice";
 import { stoppedAtLimit } from "@/lib/agents/chat/turnFailureReason";
+import { PROVIDERS } from "@/lib/agents/providerCatalog";
 import { listOf, t } from "@/lib/i18n";
 import {
 	framedMessagePreview,
@@ -99,12 +100,22 @@ function RemoteMessageLine({
 }
 
 /** What a notice of one sentence says: a move to another account, by why
- * its turn had stopped and never by an account's name (#2790), and a kind
- * this app doesn't know by the backend's own sentence. */
+ * its turn had stopped and never by an account's name (#2790), or to
+ * another provider, which it names (#2857); and a kind this app doesn't
+ * know by the backend's own sentence. */
 function noticeSentence(notice: AgentAccountMoveNoticeV1 | AgentOtherNoticeV1) {
 	if (notice.kind === "other") return notice.summary;
+	const limit = stoppedAtLimit(notice.stoppedBy);
+	if (notice.provider) {
+		return t(
+			limit
+				? "agents.chat.notice.providerMove.limit"
+				: "agents.chat.notice.providerMove.other",
+			{ provider: PROVIDERS[notice.provider].label },
+		);
+	}
 	return t(
-		stoppedAtLimit(notice.stoppedBy)
+		limit
 			? "agents.chat.notice.accountMove.limit"
 			: "agents.chat.notice.accountMove.other",
 	);

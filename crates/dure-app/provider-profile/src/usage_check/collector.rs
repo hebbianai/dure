@@ -53,7 +53,16 @@ const MAX_RETRY_JITTER: Duration = Duration::from_secs(15);
 /// longer outage, or a service Dure is never let through to, waits the poll
 /// interval instead.
 const UNREACHABLE_RETRIES: u32 = 60;
-const INACTIVE_PROBE_STAGGER: Duration = Duration::from_secs(2);
+/// The least time between the starts of two accounts' checks in a round.
+/// A check's second read, after the login changed under the first or after
+/// a renewal, follows at once.
+const READ_SPACING: Duration = Duration::from_secs(2);
+/// How many of a round's reads run at once. A read mostly waits on its
+/// provider (a Codex read starts an App Server and takes about 3.5 s), so
+/// with reads that overlap a round of N accounts takes about N spacings
+/// (#3202). The bound keeps a provider that stopped answering from piling
+/// up programs.
+const READS_AT_ONCE: usize = 3;
 /// One read, and one more when the login changed under the first.
 const READS_PER_CHECK: usize = 2;
 /// How often one account's login may be renewed while its check keeps
@@ -663,8 +672,8 @@ impl<R: AccountUsageReader> ProviderAccounts<R> {
     /// Returns once a login renewal under way, if any, has ended. A host that
     /// stops checking says [`Self::check_here`]`(false)` first and keeps
     /// [`Self::run`] polled meanwhile: a round then starts no renewal and
-    /// reads nothing after one, so dropping the run once this returns cuts a
-    /// read at most, never a renewal.
+    /// reads nothing after one, so dropping the run once this returns cuts
+    /// the reads under way at most, never a renewal.
     pub async fn renewal_ended(&self) {
         drop(self.renewal.lock().await);
     }
@@ -749,17 +758,38 @@ impl<R: AccountUsageReader> ProviderAccounts<R> {
             Ok(context) => context,
             Err(code) => return self.record_all_failures(&accounts, code),
         };
-        let mut checks = Vec::with_capacity(accounts.len());
-        for (index, account) in accounts.iter().enumerate() {
-            if index > 0 {
-                tokio::time::sleep(INACTIVE_PROBE_STAGGER).await;
-            }
-            // The host that checks now reads the rest.
-            if !self.checks_here() {
-                return Round::Read;
-            }
-            checks.push(self.check(&context, &home, account).await);
-        }
+        // Each read waits for one of the slots, then for its turn to start.
+        let slots = tokio::sync::Semaphore::new(READS_AT_ONCE);
+        let next_start = AsyncMutex::new(tokio::time::Instant::now());
+        let (slots, next_start, context, home) = (&slots, &next_start, &context, &home);
+        let reads = accounts.iter().map(|account| {
+            Box::pin(async move {
+                // Never closed.
+                let _slot = slots.acquire().await.ok()?;
+                {
+                    let mut next = next_start.lock().await;
+                    // A host that stopped checking gives every turn left
+                    // back at once.
+                    if !self.checks_here() {
+                        return None;
+                    }
+                    tokio::time::sleep_until(*next).await;
+                    *next = tokio::time::Instant::now() + READ_SPACING;
+                }
+                // The host that checks now reads the rest.
+                if !self.checks_here() {
+                    return None;
+                }
+                Some(self.check(context, home, account).await)
+            })
+        });
+        let Some(checks) = each(reads.collect())
+            .await
+            .into_iter()
+            .collect::<Option<Vec<_>>>()
+        else {
+            return Round::Read;
+        };
         Round::of::<R>(&checks)
     }
 
@@ -804,15 +834,16 @@ impl<R: AccountUsageReader> ProviderAccounts<R> {
                 return read;
             }
         };
-        // Preparing can take seconds (a login shell starts): a program that
-        // started on the login meanwhile would race the renewal.
-        if R::login_in_use(home, account, directory).await {
-            return read;
-        }
         // A host that stopped checking starts no renewal: it waits only for
         // one under way.
         let renewing = self.renewal.lock().await;
         if !self.checks_here() {
+            return read;
+        }
+        // Preparing can take seconds (a login shell starts), and so can
+        // another account's renewal this one waited for: a program that
+        // started on the login meanwhile would race the renewal.
+        if R::login_in_use(home, account, directory).await {
             return read;
         }
         let started = LoginRenewal {
@@ -1064,6 +1095,12 @@ pub fn apply_check<T>(
     }
 }
 
+/// The capability of a backend that checks its own Dure home's accounts of
+/// `R`'s provider: `account_usage.collect.<provider>.v1` (#3202).
+pub fn collect_capability<R: AccountUsageReader>() -> String {
+    format!("account_usage.collect.{}.v1", R::PROVIDER)
+}
+
 /// The catalog key of an account: its credential, or the default login.
 pub fn credential_key(credential_id: Option<&str>) -> String {
     credential_id
@@ -1094,6 +1131,30 @@ fn jitter(now: u64, max: Duration) -> Duration {
 fn owner_only(options: &mut std::fs::OpenOptions) {
     use std::os::unix::fs::OpenOptionsExt;
     options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+}
+
+/// The outputs of `futures`, in their order, once each is ready. They run
+/// together in the caller's task, so dropping the call drops all of them.
+async fn each<F: Future>(mut futures: Vec<std::pin::Pin<Box<F>>>) -> Vec<F::Output> {
+    let mut outputs: Vec<Option<F::Output>> = futures.iter().map(|_| None).collect();
+    std::future::poll_fn(|context| {
+        let mut pending = false;
+        for (future, output) in futures.iter_mut().zip(outputs.iter_mut()) {
+            if output.is_none() {
+                match future.as_mut().poll(context) {
+                    std::task::Poll::Ready(value) => *output = Some(value),
+                    std::task::Poll::Pending => pending = true,
+                }
+            }
+        }
+        if pending {
+            std::task::Poll::Pending
+        } else {
+            std::task::Poll::Ready(())
+        }
+    })
+    .await;
+    outputs.into_iter().flatten().collect()
 }
 
 fn persist_cache<T: Serialize>(home: &dyn UsageHome, path: &Path, cache: &T) -> Result<(), String> {

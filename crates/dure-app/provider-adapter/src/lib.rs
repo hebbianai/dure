@@ -9,6 +9,9 @@ pub mod cli_channel;
 mod codex_account;
 mod launch_features;
 pub mod managed_environment;
+mod managed_input;
+
+pub use managed_input::ManagedInput;
 
 pub use codex_account::{codex_account_confirmed, codex_account_signed_out};
 use launch_features::{CLAUDE_LAUNCH_FEATURES, LaunchFeature};
@@ -108,8 +111,13 @@ enum PromptDelivery {
     Stdin,
     Positional,
     FramedPositional,
+    StdinOrFramedPositional,
+    InstructionsOrText,
     FreshFramedPositional,
     Named(LaunchFlag),
+    /// Managed launches require a startup hook. The direct Windows
+    /// and SSH launchers do not install it yet (#2178).
+    NamedWithoutHook(LaunchFlag),
 }
 
 impl PromptDelivery {
@@ -119,14 +127,19 @@ impl PromptDelivery {
             Self::FreshFramedPositional if conversation.is_some() => {
                 AgentProviderPromptTargetV1::ProviderEvent
             }
-            Self::Named(flag) if flag.resolve(conversation).is_none() => {
+            Self::Named(flag) | Self::NamedWithoutHook(flag)
+                if flag.resolve(conversation).is_none() =>
+            {
                 AgentProviderPromptTargetV1::ProviderEvent
             }
             Self::Stdin
             | Self::Positional
             | Self::FramedPositional
+            | Self::StdinOrFramedPositional
             | Self::FreshFramedPositional
-            | Self::Named(_) => AgentProviderPromptTargetV1::LaunchArgument,
+            | Self::InstructionsOrText
+            | Self::Named(_)
+            | Self::NamedWithoutHook(_) => AgentProviderPromptTargetV1::LaunchArgument,
         }
     }
 
@@ -135,22 +148,21 @@ impl PromptDelivery {
         conversation: Option<&str>,
         prompt: &str,
     ) -> Result<Vec<String>, ExtensionFailureCodeV1> {
-        if !agent_provider_launch_prompt_is_valid(prompt) {
-            return Err(failure("initial_prompt_invalid"));
-        }
         if self.target(conversation) != AgentProviderPromptTargetV1::LaunchArgument {
             return Err(failure("initial_prompt_launch_unsupported"));
         }
         match self {
-            Self::ProviderEvent | Self::Stdin => Err(failure("initial_prompt_launch_unsupported")),
+            Self::ProviderEvent | Self::Stdin | Self::InstructionsOrText => {
+                Err(failure("initial_prompt_launch_unsupported"))
+            }
             Self::Positional => Ok(vec!["--".to_owned(), prompt.to_owned()]),
             // ponytail: these CLIs dispatch positional command words even after
             // --. A leading newline frames literal input until they expose an
             // unambiguous interactive prompt option.
-            Self::FramedPositional | Self::FreshFramedPositional => {
-                Ok(vec!["--".to_owned(), format!("\n{prompt}")])
-            }
-            Self::Named(flag) => flag
+            Self::FramedPositional
+            | Self::StdinOrFramedPositional
+            | Self::FreshFramedPositional => Ok(vec!["--".to_owned(), format!("\n{prompt}")]),
+            Self::Named(flag) | Self::NamedWithoutHook(flag) => flag
                 .resolve(conversation)
                 .map(|flag| {
                     if prompt.starts_with('-') {
@@ -396,7 +408,9 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
         provider_id: "qwen-code",
         executable: "qwen",
         startup_arguments: &[],
-        prompt_delivery: PromptDelivery::Named(LaunchFlag::Always("--prompt-interactive")),
+        prompt_delivery: PromptDelivery::NamedWithoutHook(LaunchFlag::Always(
+            "--prompt-interactive",
+        )),
         // Qwen 0.24 defaults to auto mode.
         default_arguments: &["--approval-mode=default"],
         auto_edit_arguments: Some(&["--approval-mode=auto-edit"]),
@@ -512,7 +526,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
         provider_id: "openclaude",
         executable: "openclaude",
         startup_arguments: &[],
-        prompt_delivery: PromptDelivery::FramedPositional,
+        prompt_delivery: PromptDelivery::StdinOrFramedPositional,
         default_arguments: &[],
         auto_edit_arguments: None,
         plan_arguments: None,
@@ -560,7 +574,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
         provider_id: "goose",
         executable: "goose",
         startup_arguments: &["run", "--interactive", "--text="],
-        prompt_delivery: PromptDelivery::Named(LaunchFlag::Always("--text")),
+        prompt_delivery: PromptDelivery::InstructionsOrText,
         default_arguments: &[],
         auto_edit_arguments: None,
         plan_arguments: None,
@@ -595,13 +609,23 @@ pub enum NativeProviderConversationReference<'a> {
     Fresh,
     Exact(&'a str),
     TemplatePlaceholder(&'a str),
+    /// A new conversation that starts with the history of `source`. Some
+    /// providers take the new conversation's ID; the others make their own.
+    Fork {
+        source: &'a str,
+        conversation: Option<&'a str>,
+    },
 }
 
 impl<'a> NativeProviderConversationReference<'a> {
     fn as_option(self) -> Option<&'a str> {
         match self {
             Self::Fresh => None,
-            Self::Exact(reference) | Self::TemplatePlaceholder(reference) => Some(reference),
+            Self::Exact(reference)
+            | Self::TemplatePlaceholder(reference)
+            | Self::Fork {
+                source: reference, ..
+            } => Some(reference),
         }
     }
 }
@@ -626,11 +650,28 @@ pub fn native_provider_accepts_input_while_working(provider_id: &ProviderIdV1) -
     adapter(provider_id).is_some_and(|adapter| adapter.accepts_input_while_working)
 }
 
-pub fn native_provider_prompt_target(
-    provider_id: &ProviderIdV1,
-    conversation: Option<&str>,
-) -> Option<AgentProviderPromptTargetV1> {
-    adapter(provider_id).map(|adapter| adapter.prompt_delivery.target(conversation))
+/// Whether the launcher installs the required provider hooks.
+#[derive(Clone, Copy)]
+pub enum NativeProviderLaunch {
+    Managed,
+    Direct,
+}
+
+impl NativeProviderLaunch {
+    fn delivery(self, adapter: &NativeProviderAdapter) -> PromptDelivery {
+        match (self, adapter.prompt_delivery) {
+            (Self::Managed, PromptDelivery::NamedWithoutHook(_)) => PromptDelivery::ProviderEvent,
+            (_, delivery) => delivery,
+        }
+    }
+
+    pub fn prompt_target(
+        self,
+        provider_id: &ProviderIdV1,
+        conversation: Option<&str>,
+    ) -> Option<AgentProviderPromptTargetV1> {
+        adapter(provider_id).map(|adapter| self.delivery(adapter).target(conversation))
+    }
 }
 
 /// Apply initial input to an already prepared command, preserving pinned
@@ -638,18 +679,32 @@ pub fn native_provider_prompt_target(
 pub fn native_provider_command_with_initial_prompt(
     provider_id: &ProviderIdV1,
     conversation: Option<&str>,
-    mut command: Vec<String>,
+    command: Vec<String>,
     prompt: &str,
 ) -> Result<Vec<String>, ExtensionFailureCodeV1> {
     let adapter =
         adapter(provider_id).ok_or_else(|| failure("initial_prompt_launch_unsupported"))?;
+    command_with_initial_prompt(
+        NativeProviderLaunch::Managed.delivery(adapter),
+        conversation,
+        command,
+        prompt,
+    )
+}
+
+fn command_with_initial_prompt(
+    delivery: PromptDelivery,
+    conversation: Option<&str>,
+    mut command: Vec<String>,
+    prompt: &str,
+) -> Result<Vec<String>, ExtensionFailureCodeV1> {
     if !agent_provider_launch_prompt_is_valid(prompt) {
         return Err(failure("initial_prompt_invalid"));
     }
     if command.is_empty() {
         return Err(failure("launch_plan_missing"));
     }
-    if matches!(adapter.prompt_delivery, PromptDelivery::Stdin) {
+    if matches!(delivery, PromptDelivery::Stdin) {
         let mut wrapped = vec![
             "/bin/sh".into(),
             "-c".into(),
@@ -660,15 +715,10 @@ pub fn native_provider_command_with_initial_prompt(
         wrapped.extend(command);
         return Ok(wrapped);
     }
-    if provider_id.as_str() == "goose" {
-        // Goose run requires input even for an empty interactive launch. Replace
-        // its reviewed empty value instead of emitting a duplicate --text flag.
-        if command.get(1..4) != Some(&["run".into(), "--interactive".into(), "--text=".into()]) {
-            return Err(failure("initial_prompt_launch_unsupported"));
-        }
-        command[3] = format!("--text={prompt}");
+    if matches!(delivery, PromptDelivery::InstructionsOrText) {
+        managed_input::empty_text_slot(&mut command[1..])?.push_str(prompt);
     } else {
-        command.extend(adapter.prompt_delivery.arguments(conversation, prompt)?);
+        command.extend(delivery.arguments(conversation, prompt)?);
     }
     Ok(command)
 }
@@ -829,6 +879,13 @@ pub fn native_provider_launch_plan_with_initial_prompt(
         NativeProviderConversationReference::TemplatePlaceholder(reference) => {
             Some((reference, false))
         }
+        NativeProviderConversationReference::Fork {
+            source,
+            conversation,
+        } => {
+            arguments.extend(fork_arguments(adapter, source, conversation)?);
+            None
+        }
     } {
         if !safe_cli_identity(reference)
             || (exact && adapter.exact_identity_is_uuid && !exact_uuid_identity(reference))
@@ -851,8 +908,8 @@ pub fn native_provider_launch_plan_with_initial_prompt(
         arguments,
     };
     if let Some(prompt) = initial_prompt {
-        let mut command = native_provider_command_with_initial_prompt(
-            provider_id,
+        let mut command = command_with_initial_prompt(
+            NativeProviderLaunch::Direct.delivery(adapter),
             conversation.as_option(),
             std::iter::once(plan.executable)
                 .chain(plan.arguments)
@@ -864,6 +921,31 @@ pub fn native_provider_launch_plan_with_initial_prompt(
         plan.arguments = command.collect();
     }
     Ok(Some(plan))
+}
+
+/// The reviewed ways to start a new conversation with another one's history,
+/// the same ones as `conversationFork` in the CLI's provider catalog.
+fn fork_arguments(
+    adapter: &NativeProviderAdapter,
+    source: &str,
+    conversation: Option<&str>,
+) -> Result<Vec<String>, ExtensionFailureCodeV1> {
+    let valid = |identity: &str| {
+        safe_cli_identity(identity)
+            && (!adapter.exact_identity_is_uuid || exact_uuid_identity(identity))
+    };
+    if !valid(source) || conversation.is_some_and(|identity| !valid(identity)) {
+        return Err(failure("conversation_resume_identity_invalid"));
+    }
+    let arguments = match (adapter.provider_id, conversation) {
+        ("claude", None) => vec!["--resume", source, "--fork-session"],
+        // `-C .` keeps the fork in its own worktree, not the source's.
+        ("codex", None) => vec!["-C", ".", "fork", source],
+        ("grok", Some(new)) => vec!["--resume", source, "--fork-session", "--session-id", new],
+        ("pi", Some(new)) => vec!["--fork", source, "--session-id", new],
+        _ => return Err(failure("conversation_fork_unsupported")),
+    };
+    Ok(arguments.into_iter().map(str::to_owned).collect())
 }
 
 fn effort_mode(
@@ -1022,13 +1104,13 @@ fn failure(code: &'static str) -> ExtensionFailureCodeV1 {
     ExtensionFailureCodeV1::new(code).expect("static provider failure code is valid")
 }
 
-/// Version interval with exact cross-project lookup and no automatic background attach.
-/// The execution adapter probes this before stopping the source.
-pub fn native_provider_project_move_version_range(
+/// The first version with exact cross-project lookup, and the first whose
+/// --resume opens a background session that still runs, which stopping the
+/// terminal doesn't stop. The execution adapter probes the version before
+/// stopping the source, and from the second one looks for such a session.
+pub fn native_provider_project_move_versions(
     provider_id: &ProviderIdV1,
 ) -> Option<([u64; 3], [u64; 3])> {
-    // Starting at 2.1.285 --resume can attach an independently owned background
-    // worker. Hmux stopping the attached terminal cannot prove that worker stopped.
     (provider_id.as_str() == "claude").then_some(([2, 1, 223], [2, 1, 285]))
 }
 
@@ -1189,6 +1271,53 @@ mod tests {
                 .map(str::to_string)
                 .into(),
             }
+        );
+    }
+
+    #[test]
+    fn a_fork_names_its_source_and_its_own_conversation_where_the_provider_takes_one() {
+        const SOURCE: &str = "019f0000-0000-7000-8000-000000000001";
+        const NEW: &str = "019f0000-0000-7000-8000-000000000002";
+        let fork = |id: &str, source, conversation| {
+            native_provider_launch_plan(
+                &provider(id),
+                &ProviderPermissionModeV1::Default,
+                None,
+                None,
+                NativeProviderConversationReference::Fork {
+                    source,
+                    conversation,
+                },
+            )
+            .map(|plan| plan.unwrap().arguments)
+        };
+        let ends_with = |id, conversation, expected: &[&str]| {
+            let arguments = fork(id, SOURCE, conversation).unwrap();
+            assert!(
+                arguments.ends_with(&expected.iter().map(ToString::to_string).collect::<Vec<_>>()),
+                "{id}: {arguments:?}"
+            );
+        };
+        ends_with("claude", None, &["--resume", SOURCE, "--fork-session"]);
+        ends_with("codex", None, &["-C", ".", "fork", SOURCE]);
+        ends_with(
+            "grok",
+            Some(NEW),
+            &["--resume", SOURCE, "--fork-session", "--session-id", NEW],
+        );
+        ends_with("pi", Some(NEW), &["--fork", SOURCE, "--session-id", NEW]);
+
+        // Never a launch that would drop the history or share the source's ID.
+        for (id, conversation) in [("grok", None), ("claude", Some(NEW)), ("kimi", None)] {
+            assert_eq!(
+                fork(id, SOURCE, conversation).unwrap_err().as_str(),
+                "conversation_fork_unsupported",
+                "{id}"
+            );
+        }
+        assert_eq!(
+            fork("claude", "--continue", None).unwrap_err().as_str(),
+            "conversation_resume_identity_invalid"
         );
     }
 
@@ -1449,11 +1578,11 @@ mod tests {
     #[test]
     fn codex_bootstraps_its_first_turn_in_the_managed_launch() {
         assert_eq!(
-            native_provider_prompt_target(&provider("codex"), None),
+            NativeProviderLaunch::Direct.prompt_target(&provider("codex"), None),
             Some(AgentProviderPromptTargetV1::LaunchArgument),
         );
         assert_eq!(
-            native_provider_prompt_target(&provider("unknown"), None),
+            NativeProviderLaunch::Direct.prompt_target(&provider("unknown"), None),
             None
         );
     }

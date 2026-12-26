@@ -5,9 +5,6 @@
 use super::*;
 use sha2::{Digest, Sha256};
 
-/// The conversation the source continues into after another session took it.
-const CONTINUED: &str = "019f0000-0000-7000-8000-000000002880";
-
 /// A confirmed holder keeps the running source as it is: nothing stops,
 /// nothing launches, and the refusal says why.
 #[tokio::test]
@@ -102,10 +99,8 @@ async fn a_switch_keeps_its_source_when_looking_again_fails() {
     assert_eq!(hmux.requests().len(), 2, "no target was launched");
 }
 
-/// An admitted switch of a source launched on `CONVERSATION`. Then another
-/// session takes `CONTINUED`, and the source continues into it and ends its
-/// turn, idle: its Host accepts the continuation and the claim stays with
-/// the other session.
+/// An admitted switch of a source launched on `CONVERSATION`, which then
+/// continues into a conversation another session holds.
 async fn beside_another_writer(
     name: &str,
 ) -> (
@@ -116,7 +111,7 @@ async fn beside_another_writer(
     WorkflowSessionGenerationV1,
 ) {
     let (hmux, state, agent_id, source) = admitted_switch(name, Some(CONTINUED)).await;
-    let other = launch_conversation(&state, &hmux, &format!("{name}-other"), Some(CONTINUED)).await;
-    state_reporter::report_continued(&hmux, &source, CONVERSATION, CONTINUED);
+    let other =
+        continue_into_a_held_conversation(&state, &hmux, &source, &format!("{name}-other")).await;
     (hmux, state, agent_id, source, other)
 }

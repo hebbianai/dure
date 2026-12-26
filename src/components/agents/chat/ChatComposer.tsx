@@ -35,6 +35,11 @@ import { presentActionError } from "@/lib/agents/chat/actionErrorPresentation";
 import type { ChatAttachmentTarget } from "@/lib/agents/chat/chatAttachmentTarget";
 import type { AgentQueuedInputV1 } from "@/lib/agents/chat/agentConversationTypes";
 import type { AgentChatSessionView } from "@/lib/agents/chat/agentChatSessionView";
+import { restartDetail } from "@/lib/agents/chat/lifecycleRowPresentation";
+import {
+	QUEUED_WITHOUT_TURN_MS,
+	queuedUntilRunning,
+} from "@/lib/agents/chat/queuedUntilRunning";
 import { latestTurnFailure } from "@/lib/agents/chat/turnFailureCause";
 import { presentTurnFailure } from "@/lib/agents/chat/turnFailureReason";
 import {
@@ -43,12 +48,6 @@ import {
 	slashCommandQuery,
 } from "@/lib/agents/chat/slashCommands";
 import { t } from "@/lib/i18n";
-
-/** How long queued messages wait with no turn running before they say they
- * wait for the session (#3099). The backend ends one turn and starts the next
- * queued one in two steps, so a healthy Chat can show none between them; it
- * starts the next well within this. */
-const QUEUED_WITHOUT_TURN_MS = 5_000;
 
 /** Whether `held` has been true for `ms` without a break. */
 function useHeldFor(held: boolean, ms: number): boolean {
@@ -157,6 +156,7 @@ export function ChatComposer({
 		dismissCommandNotice,
 		slashCommands,
 		providerExit,
+		exitedSendRefused,
 		exitedSendReturning,
 		switchInFlight,
 		submissionInFlight,
@@ -180,16 +180,16 @@ export function ChatComposer({
 		onNewConversation,
 	});
 	const beginInputLatencySample = useChatInputLatency(draft);
-	// A queued message follows the turn that runs. With none, as while the
-	// session ended, a runtime change did not start it, or, for a while now,
-	// the backend keeps a provider it can't attach to yet, it sends once the
-	// session runs again (#3099).
 	const queuedWithoutTurn = useHeldFor(
 		!session.activeTurn && session.queuedMessages.length > 0,
 		QUEUED_WITHOUT_TURN_MS,
 	);
 	const queuedHint = t(
-		runtimeRepair || providerExit || queuedWithoutTurn
+		queuedUntilRunning({
+			runtimeRepair: !!runtimeRepair,
+			providerExit: !!providerExit,
+			queuedWithoutTurn,
+		})
 			? "agents.chat.queuedUntilRunning"
 			: "agents.chat.queuedHint",
 	);
@@ -283,16 +283,14 @@ export function ChatComposer({
 							)}
 							{session.retryTurnAvailable && (
 								<div className="ml-auto flex w-full flex-wrap justify-end gap-1 @lg/chat:w-auto">
-									{!providerExit && (
-										<Button
-											type="button"
-											size="xs"
-											variant="outline"
-											onClick={() => void session.retryTurn().catch(() => {})}
-										>
-											{t("agents.chat.retrySend")}
-										</Button>
-									)}
+									<Button
+										type="button"
+										size="xs"
+										variant="outline"
+										onClick={() => void session.retryTurn().catch(() => {})}
+									>
+										{t("agents.chat.retrySend")}
+									</Button>
 									<Button
 										type="button"
 										size="xs"
@@ -312,6 +310,7 @@ export function ChatComposer({
 					{runtimeRepair ? (
 						<ChatRuntimeRepairNotice
 							view={runtimeRepair}
+							restartReason={restartDetail(providerExit?.reason)}
 							disabled={disabled || replacementInFlight}
 						/>
 					) : (
@@ -319,6 +318,7 @@ export function ChatComposer({
 							<ChatProviderExitNotice
 								exit={providerExit}
 								session={session}
+								sendRefused={exitedSendRefused}
 								disabled={
 									disabled ||
 									replacementInFlight ||

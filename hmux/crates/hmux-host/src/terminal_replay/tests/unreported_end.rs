@@ -207,10 +207,29 @@ fn only_a_turn_whose_program_is_known_to_rest_after_it_ends() {
     ended.background_work = true;
     ended.working_ttl_ms = Some(AGENT_STATE_REPORT_MAX_WORKING_TTL_MS);
     beside_work.apply_agent_state_report(ended).unwrap();
+    // While background work runs, the prompt accepts input immediately even
+    // when agy keeps reporting OSC 7501 working.
+    assert_eq!(
+        beside_work.agent_prompt_admission(&existing_conversation_prompt_target()),
+        AgentPromptAdmission::Eligible
+    );
+    // `idle` does not prove background work finished, so it keeps background_work.
     beside_work.ingest_output(IDLE).unwrap();
     let before = beside_work.agent_runtime_state().cloned();
-    passes(&mut beside_work, Instant::now(), Duration::from_secs(60));
+    let now = passes(&mut beside_work, Instant::now(), Duration::from_secs(60));
     let after = beside_work.agent_runtime_state().unwrap();
     assert!(after.background_work);
     assert_eq!(Some(after.revision), before.map(|state| state.revision));
+
+    // Once agy reports `done` (all background work finished, with no second
+    // Stop hook), the Host clears background_work after REPORT_DELAY and
+    // restores semantic idle time.
+    beside_work.ingest_output(DONE).unwrap();
+    let now = passes(&mut beside_work, now, REPORT_DELAY - TICK);
+    assert!(beside_work.agent_runtime_state().unwrap().background_work);
+    let now = passes(&mut beside_work, now, TICK * 2);
+    let settled = beside_work.agent_runtime_state().unwrap();
+    assert_eq!(settled.activity, AgentRuntimeActivity::Waiting);
+    assert!(!settled.background_work);
+    assert!(beside_work.semantic_idle_ms_at(now).is_some());
 }

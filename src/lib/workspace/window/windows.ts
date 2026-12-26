@@ -17,6 +17,7 @@ import {
   PRESENTATION_WINDOW_MIN_SIZE,
   presentationWindowGeometry,
 } from "@/lib/workspace/window/presentationWindowGeometry";
+import { visibleActiveDesktopId } from "@/lib/workspace/desktop/activeDesktop";
 import { isMacPlatform } from "@/lib/workspace/desktop/desktopPlatform";
 import {
   SHELL_CORNER_RADIUS,
@@ -49,6 +50,7 @@ import { executeAgentSessionWindowCommand } from "@/lib/workspace/window/agentSe
 import {
 	type CreatedSecondaryWindow,
 	lookupSecondaryWindow,
+	pollForWindow,
 	revealSecondaryWindow,
 	SecondaryWindowOperationTimeout,
 	waitForSecondaryWindowCreation,
@@ -65,6 +67,8 @@ import {
 	currentWindowRole,
 	windowRoleUrl,
 } from "@/lib/workspace/window/windowRole";
+import { onSpaceWindowRequest } from "@/lib/workspace/window/spaceWindow";
+import type { Space } from "@/types";
 
 export { SECONDARY_WINDOW_LABEL_PREFIX } from "@/lib/workspace/window/windowLabel";
 export {
@@ -106,6 +110,19 @@ export function rememberMainDesktopId(desktopId: string): void {
   } catch {
     /* localStorage unavailable — keep the runtime selection only */
   }
+}
+
+/** The Space this window opens on: the one its address names or, in the main
+ *  window, the one it last showed, displayed as any active Space is
+ *  (`visibleActiveDesktopId`): when this window can show it, otherwise the
+ *  first Space it can show. */
+export function openingSpaceId(
+	spaces: readonly Pick<Space, "id" | "kind">[],
+): string | undefined {
+	return visibleActiveDesktopId(
+		spaces,
+		initialDesktopId() ?? rememberedMainDesktopId() ?? undefined,
+	);
 }
 
 /** Whether this is the main window, where backend services run once. The
@@ -269,7 +286,8 @@ const uncertainSessionWindows = new Map<
 	string,
 	{ window: CreatedSecondaryWindow; expiresAt: number }
 >();
-const UNCERTAIN_SESSION_WINDOW_TTL_MS = 10_000;
+/** How long a window whose creation was given up on can still appear. */
+const LATE_WINDOW_MS = 10_000;
 
 /** Return native and WebView focus to the originating surface before exit. */
 export async function restoreWindowAfterSecondaryClose(windowLabel = "main") {
@@ -308,6 +326,11 @@ interface SecondaryWindowConfig {
   url: string;
   title: string;
   frame: SecondaryWindowFrameOptions;
+  /** Whether the window takes the keyboard, as one a person just opened does.
+   *  With `false` a new window is created without it and is not shown again,
+   *  since showing a window gives it the keyboard on macOS; one that is
+   *  already there is left as it is. */
+  focus?: boolean;
 }
 
 /** Shared open-or-focus flow for single-instance secondary windows
@@ -320,6 +343,7 @@ async function revealOrCreateSecondaryWindow({
   url,
   title,
   frame,
+  focus = true,
 }: SecondaryWindowConfig): Promise<SecondaryWindowOpening> {
   // 빠른 더블클릭 방지: getByLabel~생성 사이 비동기 창에서 두 호출이 모두
   // "없음"을 보고 같은 label로 생성하면 두 번째가 거부된다. 진행 중 표시로 막는다.
@@ -329,7 +353,7 @@ async function revealOrCreateSecondaryWindow({
     const { WebviewWindow } = await import("@tauri-apps/api/webviewWindow");
     const existing = await lookupSecondaryWindow(() => WebviewWindow.getByLabel(label));
     if (existing) {
-      await revealSecondaryWindow(existing);
+      if (focus) await revealSecondaryWindow(existing);
       return "revealed";
     }
     const w = new WebviewWindow(label, {
@@ -339,11 +363,11 @@ async function revealOrCreateSecondaryWindow({
       ...frame,
       ...GLASS_WINDOW_NATIVE_OPTIONS,
       ...keepOnTopWindowOptions(label),
-      focus: true,
+      focus,
       backgroundThrottling: "disabled" as BackgroundThrottlingPolicy,
     });
     const created = await waitForSecondaryWindowCreation(w, () => WebviewWindow.getByLabel(label));
-    await revealSecondaryWindow(created);
+    if (focus) await revealSecondaryWindow(created);
     return "created";
   } finally {
     openingSecondaryWindows.delete(label);
@@ -473,7 +497,7 @@ export async function openAgentSessionWindow(
 			if (error instanceof SecondaryWindowOperationTimeout) {
 				uncertainSessionWindows.set(label, {
 					window: w,
-					expiresAt: Date.now() + UNCERTAIN_SESSION_WINDOW_TTL_MS,
+					expiresAt: Date.now() + LATE_WINDOW_MS,
 				});
 			}
 			throw error;
@@ -487,14 +511,21 @@ export async function openAgentSessionWindow(
   }
 }
 
-/** pane 분리(popout) 경량 창 — 사이드바·데스크탑 바 없이 그 데스크탑의
- *  pane들만 렌더한다(diff/소스 제어 창과 같은 bare-root 문법, 사용자 요청).
- *  label이 desktopId로 안정적이라 같은 popout을 다시 열면 기존 창을 포커스한다. */
-export async function openPopoutWindow(desktopId: string, title?: string) {
+/** The light window of a popout Space: it renders that Space's panes without
+ *  the sidebar or the Space bar, as the diff and source control windows do.
+ *  Its label is stable, so opening the same popout again brings the window
+ *  that is there forward. `focus: false` opens it without the keyboard, for a
+ *  window the person did not just ask for. */
+export async function openPopoutWindow(
+  desktopId: string,
+  title?: string,
+  { focus }: { focus?: boolean } = {},
+) {
   return openOrFocusSecondaryWindow({
     label: popoutWindowLabel(desktopId),
     url: windowRoleUrl({ kind: "popout", desktopId }),
     title: title || "Dure",
+    focus,
     frame: {
       ...POPOUT_WINDOW_GEOMETRY,
       titleBarStyle: "overlay",
@@ -503,6 +534,30 @@ export async function openPopoutWindow(desktopId: string, title?: string) {
     },
     failureLog: "Failed to open the popout window:",
   });
+}
+
+/** Takes a person to the window of a popout Space that they went to from
+ *  this window (`requestSpaceWindow`): it comes forward, or opens when it is
+ *  not there, and takes the keyboard. */
+export function startSpaceWindowRequests(): () => void {
+	return onSpaceWindowRequest((spaceId) => {
+		const space = useStore.getState().spaces.find(({ id }) => id === spaceId);
+		if (space?.kind === "popout") void openPopoutWindow(space.id, space.name);
+	});
+}
+
+/** Closes the window of a popout Space once it is there. A failed move looks
+ *  for it for ten seconds: a lookup can fail or take seconds on a busy machine,
+ *  and a window whose creation was given up on can still appear. */
+export async function closePopoutWindow(desktopId: string) {
+  const { WebviewWindow } = await import("@tauri-apps/api/webviewWindow");
+  const label = popoutWindowLabel(desktopId);
+  const opened = await pollForWindow(
+    () => WebviewWindow.getByLabel(label).catch(() => null),
+    LATE_WINDOW_MS,
+    500,
+  );
+  await opened?.close();
 }
 
 /** 소스 제어 별도 창 — 사이드바 패널의 미러(단일 창, 이미 있으면 포커스).

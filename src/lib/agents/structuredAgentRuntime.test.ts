@@ -6,9 +6,11 @@ import {
 import { resolveAgentState } from "@/lib/agents/agentStateModel";
 import {
 	applyStructuredAgentRuntimeUpdate,
+	type StructuredAgentRuntimeTiers,
 	structuredAgentBackendProfiles,
 	structuredAgentHmuxState,
 	structuredAgentTierInputs,
+	structuredAgentWait,
 } from "@/lib/agents/structuredAgentRuntime";
 import type { DureAgentActivityV1 } from "@/lib/ipc/dureAgentActivity";
 
@@ -118,6 +120,75 @@ describe("structuredAgentTierInputs", () => {
 		expect(resolveAgentState({ heuristic: "working", ...paned })).toBe(
 			"working",
 		);
+	});
+});
+
+describe("structuredAgentWait (#3475)", () => {
+	const waiting = (patch: Partial<DureAgentActivityV1> = {}) =>
+		activity({
+			attention: "error",
+			attentionId: "wait:managed_provider_credential_stale:message-1",
+			wait: { kind: "login", code: "managed_provider_credential_stale" },
+			...patch,
+		});
+
+	it("is the wait of the exact conversation, with the attention that is that wait", () => {
+		expect(
+			structuredAgentWait(chatAgent, { local: { "agent-1": waiting() } }),
+		).toEqual({
+			kind: "login",
+			code: "managed_provider_credential_stale",
+			attentionId: "wait:managed_provider_credential_stale:message-1",
+		});
+		const unwaited: StructuredAgentRuntimeTiers[] = [
+			{},
+			{ local: {} },
+			// A backend that doesn't send the wait form, or a prompt that
+			// waits on nobody.
+			{ local: { "agent-1": waiting({ wait: undefined }) } },
+			{ local: { "agent-1": waiting({ attentionId: undefined }) } },
+			// A reading of another conversation of the same Agent.
+			{
+				local: {
+					"agent-1": waiting({ interactionSessionId: "interaction-2" }),
+				},
+			},
+		];
+		for (const tiers of unwaited) {
+			expect(structuredAgentWait(chatAgent, tiers)).toBeUndefined();
+		}
+		// An Agent on a terminal has a Host, which says nothing of a wait.
+		expect(
+			structuredAgentWait(
+				{ id: "agent-1" },
+				{ local: { "agent-1": waiting() } },
+			),
+		).toBeUndefined();
+	});
+
+	it("ends with the first reading that has none", () => {
+		const parked = applyStructuredAgentRuntimeUpdate(undefined, {
+			kind: "snapshot",
+			agents: [waiting()],
+		});
+		expect(structuredAgentWait(chatAgent, { local: parked })).toBeDefined();
+		// A change replaces the Agent's whole reading: one without a wait
+		// waits on nobody, whatever it says otherwise.
+		const running = applyStructuredAgentRuntimeUpdate(parked, {
+			kind: "changes",
+			changes: [activity({ activity: "working" })],
+			removed: [],
+		});
+		expect(running["agent-1"]).toEqual(activity({ activity: "working" }));
+		expect(structuredAgentWait(chatAgent, { local: running })).toBeUndefined();
+		// So does a snapshot after a reconnect.
+		const reconnected = applyStructuredAgentRuntimeUpdate(parked, {
+			kind: "snapshot",
+			agents: [waiting({ wait: undefined, attentionId: "failure-1" })],
+		});
+		expect(
+			structuredAgentWait(chatAgent, { local: reconnected }),
+		).toBeUndefined();
 	});
 });
 

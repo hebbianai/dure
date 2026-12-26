@@ -62,6 +62,7 @@ export const ORCHESTRATION_PAYLOAD_NAMES = Object.freeze([
   "backend-ssh-material.mjs",
   "backend-ssh-stdio.mjs",
   "backend-transport.mjs",
+  "backend-local-reply.mjs",
   "background-work-summary.mjs",
   "deferred-wake.mjs",
   "contracts/protocol-identity.mjs",
@@ -88,6 +89,7 @@ export const ORCHESTRATION_PAYLOAD_NAMES = Object.freeze([
   "process-interrupt.mjs",
   "contracts/conversation-sharing-refusal.mjs",
   "contracts/account-preparation-check.mjs",
+  "contracts/move-background-details.mjs",
   "short-id.mjs",
   "backend-admission.mjs",
 ]);

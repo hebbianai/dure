@@ -3,6 +3,7 @@ import { Alert } from "@/components/ui/alert";
 import { lazy, Suspense, useState } from "react";
 import { AutomationEditor } from "@/components/automations/AutomationEditor";
 import { AutomationListItem } from "@/components/automations/AutomationListItem";
+import { ScheduleStatus } from "@/components/automations/ScheduleStatus";
 import { useAutomations } from "@/components/automations/useAutomations";
 import { PaneEmptyState } from "@/components/common/PaneEmptyState";
 import { LoadingStatus } from "@/components/common/PanelStatus";
@@ -53,6 +54,7 @@ export function AutomationsPane() {
 		graphs,
 		graphError,
 		snapshot,
+		notes,
 		loading,
 		error,
 		pro,
@@ -139,9 +141,13 @@ export function AutomationsPane() {
 							key={schedule.scheduleId}
 							name={schedule.name}
 							detail={`${schedule.expression} · ${schedule.timezone}`}
-							status={t(
-								schedule.enabled ? "automations.active" : "automations.paused",
-							)}
+							status={
+								<ScheduleStatus
+									schedule={schedule}
+									profileId={snapshot.authority.profileId}
+									note={notes.get(schedule.scheduleId)}
+								/>
+							}
 							disabled={loading || !!error}
 							onOpen={() =>
 								setEditing({
@@ -165,6 +171,7 @@ export function AutomationsPane() {
 					client={client}
 					authority={editing.authority}
 					schedule={editing.schedule}
+					note={notes.get(editing.schedule.scheduleId)}
 					pro={pro}
 					onSaved={refresh}
 					onClose={() => setEditing(undefined)}

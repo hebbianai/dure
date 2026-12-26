@@ -12,9 +12,11 @@
 //! attach becomes the terminal stream.
 
 use super::devices::DeviceRegistry;
+use super::folder_questions::AnsweringPhone;
 use super::git_status::{GitStatusIntent, GitStatusRequest};
 use super::identity::DeviceToken;
 use super::listener::TlsConnection;
+use super::may_answer;
 use super::server::ServedHub;
 use super::start_agent::{LaunchOfferState, StartAgentRequest};
 use super::trouble::{HubTrouble, report};
@@ -27,7 +29,9 @@ use dure_hub_protocol::frame::{self, FrameError};
 use dure_hub_protocol::held_hosts::{self, HubHeldHostsResult};
 use dure_hub_protocol::hello::{GitStatusWant, HubRequest};
 use dure_hub_protocol::launch_offer::HubLaunchOffer;
-use dure_hub_protocol::personal::{self as personal_wire, HubPersonal};
+use dure_hub_protocol::personal::{
+    self as personal_wire, HubPersonal, HubPersonalAnswer, PersonalFailure,
+};
 use dure_hub_protocol::session_file::SessionFileResult;
 use dure_hub_protocol::start_agent::HubStartAgentResult;
 use std::io::Write;
@@ -40,6 +44,11 @@ pub(super) fn serve(
     request: HubRequest,
     hub: &ServedHub<'_>,
 ) {
+    let may_answer = device.answers_allowed_at_ms.is_some();
+    if !may_answer && let Some((framed, name)) = may_answer::refusal(&request) {
+        write_frame(&mut tls, framed, name);
+        return;
+    }
     match request {
         // 이 빌드가 모르는 질문. 답할 말은 하나뿐이고, 그 하나를 **말하는** 것이
         // 요점이다: 아래로 흘려보내면 폰은 자기가 물은 것과 다른 문서(목록)를
@@ -77,10 +86,19 @@ pub(super) fn serve(
             }
         }
 
+        HubRequest::SecretV1 => {
+            if let Some(connection) = hub.connection {
+                crate::secret::serve(&mut tls, registry, device, connection, hub.secrets);
+            }
+        }
+
         HubRequest::Catalog => {
             let mut catalog = hub.source.catalog();
             if let Some(key_asks) = hub.key_asks {
                 key_asks.serve(&mut catalog);
+            }
+            if let Some(questions) = hub.folder_questions {
+                questions.serve(&mut catalog);
             }
             agent_read::offer(&mut catalog, hub.agent_reads.is_some(), |box_id| {
                 hub.box_route(box_id) == conversation::BoxRoute::Local
@@ -93,7 +111,11 @@ pub(super) fn serve(
             agent_remove::present(&mut catalog, hub.agent_removals, |box_id| {
                 hub.box_route(box_id) == conversation::BoxRoute::Local
             });
-            catalog.personal = hub.has_messages().then_some(HubPersonal::SERVED);
+            catalog.personal = hub.has_messages().then_some(HubPersonal {
+                secret_v1: hub.secrets.is_some(),
+                secret_until_v1: hub.secrets.is_some(),
+                ..HubPersonal::SERVED
+            });
             catalog.agent_spawn = hub
                 .agent_spawn
                 .filter(|backend| backend.offered())
@@ -111,6 +133,26 @@ pub(super) fn serve(
                         &key_asks.answer(&answer, &hub.permission),
                     ),
                     "key_answer",
+                );
+            }
+        }
+
+        // Whether a provider may trust the folder a start waits on. As for a
+        // server key; the app is told which of its phones answered.
+        HubRequest::FolderAnswerV1 { answer } => {
+            if let Some(questions) = hub.folder_questions {
+                let phone = AnsweringPhone {
+                    device_id: device.device_id.clone(),
+                    label: device.label.clone(),
+                };
+                write_frame(
+                    &mut tls,
+                    dure_hub_protocol::folder_question::encode(&questions.answer(
+                        &answer,
+                        &phone,
+                        &hub.permission,
+                    )),
+                    "folder_answer",
                 );
             }
         }
@@ -607,12 +649,16 @@ pub(super) fn serve(
         HubRequest::PersonalCommandV1 { box_id } => {
             if let Some(own) = hub.personal {
                 let command = personal_wire::read_command(&mut tls);
-                let keeper = hub.messages_of(own, &box_id);
-                let answer = personal::answer_command(
-                    keeper.as_deref().map_err(|why| *why),
-                    command,
-                    &hub.permission,
-                );
+                let answer = if !may_answer && command.as_ref().is_ok_and(may_answer::answers) {
+                    HubPersonalAnswer::failed(PersonalFailure::PhoneNotAllowed)
+                } else {
+                    let keeper = hub.messages_of(own, &box_id);
+                    personal::answer_command(
+                        keeper.as_deref().map_err(|why| *why),
+                        command,
+                        &hub.permission,
+                    )
+                };
                 write_frame(&mut tls, personal_wire::encode_answer(&answer), "message");
             }
         }

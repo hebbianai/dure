@@ -5,8 +5,8 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 use dure_app::{
-    AgentIdV1, AgentSpawnJournalReceiptV1, AgentSpawnJournalStateV1, AgentSpawnJournalStore,
-    AgentSpawnPromptDigestV1,
+    AgentIdV1, AgentNameInputV1, AgentNamedByV1, AgentSpawnJournalReceiptV1,
+    AgentSpawnJournalStateV1, AgentSpawnJournalStore, AgentSpawnPromptDigestV1,
 };
 use dure_team::host::Settlement;
 use dure_team::id::{AgentRef, ClientId};
@@ -44,6 +44,25 @@ struct Start {
     launch: Map<String, Value>,
 }
 
+pub(crate) fn supported(body: &Value, capabilities: &[String]) -> bool {
+    if body.get("accountChoice").is_some()
+        && !capabilities
+            .iter()
+            .any(|cap| cap == dure_backend_client::launch_account_capability(body))
+    {
+        return false;
+    }
+    let cloud = body["worktree"]["kind"] == "cloud";
+    capabilities.iter().any(|cap| {
+        cap == CAPABILITY
+            || cloud
+                && (cap == "agent_spawn.cloud.v1"
+                    || (cap == "agent_spawn.cloud_antigravity.v1"
+                        && body["providerId"] == "antigravity")
+                    || (cap == "agent_spawn.cloud_claude.v1" && body["providerId"] == "claude"))
+    })
+}
+
 fn invalid() -> BackendDispatchError {
     BackendDispatchError::terminal("agent_spawn_request_invalid")
 }
@@ -55,6 +74,20 @@ fn nonce(backend: &str, key: &str) -> String {
     hash.update(b"\0");
     hash.update(key.as_bytes());
     format!("{:x}", hash.finalize())[..32].to_owned()
+}
+
+/// `name`, numbered after `separator` where another Agent has it.
+fn unoccupied(name: String, separator: char, occupied: &BTreeSet<String>) -> String {
+    if !occupied.contains(&name) {
+        return name;
+    }
+    for suffix in 2_u64.. {
+        let candidate = format!("{name}{separator}{suffix}");
+        if !occupied.contains(&candidate) {
+            return candidate;
+        }
+    }
+    unreachable!()
 }
 
 /// The same short, filesystem-safe name for every caller. Names consisting
@@ -72,20 +105,36 @@ fn name_from_note(note: &str, occupied: &BTreeSet<String>) -> String {
     if name.is_empty() {
         name = "agent".into();
     }
-    if !occupied.contains(&name) {
-        return name;
-    }
-    for suffix in 2_u64.. {
-        let candidate = format!("{name}-{suffix}");
-        if !occupied.contains(&candidate) {
-            return candidate;
-        }
-    }
-    unreachable!()
+    unoccupied(name, '-', occupied)
 }
 
-/// A draft can show the same naming rule without planning or launching a
-/// Run. Send resolves uniqueness again against the current live names.
+/// The most characters of a title, which leaves a name room for its number.
+const MAX_TITLE_CHARS: usize = 56;
+
+/// What an Agent nobody named is called: the whole words its task's first
+/// line begins with, without heading, list or quote marks. None where the task
+/// has no words.
+fn title_from_note(note: &str, occupied: &BTreeSet<String>) -> Option<AgentNameInputV1> {
+    let line = note
+        .lines()
+        .find(|line| line.contains(char::is_alphanumeric))?
+        .trim_start_matches(|c: char| c.is_whitespace() || "#>*-`".contains(c));
+    let mut title = String::new();
+    for word in line.split_whitespace() {
+        if !title.is_empty() {
+            if title.chars().count() + 1 + word.chars().count() > MAX_TITLE_CHARS {
+                break;
+            }
+            title.push(' ');
+        }
+        title.push_str(word);
+    }
+    let title = title.chars().take(MAX_TITLE_CHARS).collect();
+    AgentNameInputV1::new(&unoccupied(title, ' ', occupied)).ok()
+}
+
+/// A draft can show what its Agent will be called without planning or launching
+/// a Run. Send resolves uniqueness again against the current live names.
 pub(crate) async fn suggest_name(
     state: &ServiceState,
     body: &Value,
@@ -105,11 +154,16 @@ pub(crate) async fn suggest_name(
         .occupied_agent_names()
         .await
         .map_err(crate::agent_spawn_support::store_error)?;
-    Ok(json!({"schemaVersion":1,"name":name_from_note(&request.note, &occupied)}))
+    let name = title_from_note(&request.note, &occupied).map_or_else(
+        || name_from_note(&request.note, &occupied),
+        |title| title.as_str().to_owned(),
+    );
+    Ok(json!({"schemaVersion":1,"name":name}))
 }
 
-/// Mirrors the existing provider prompt attachment contract. Work keeps the
-/// original text separately, with files retained by its existing uploader.
+/// The note as written, or with files the shared prompt attachment contract's
+/// text for it. Work keeps the original text separately, with files retained
+/// by its existing uploader.
 fn prompt(note: &str, attachments: &[String]) -> Result<String, BackendDispatchError> {
     if attachments.len() > dure_team::file::MAX_ATTACHMENTS
         || attachments
@@ -118,33 +172,48 @@ fn prompt(note: &str, attachments: &[String]) -> Result<String, BackendDispatchE
     {
         return Err(invalid());
     }
-    let mut prompt = if attachments.is_empty() {
+    let prompt = if attachments.is_empty() {
         note.to_owned()
     } else {
-        note.trim().to_owned()
+        dure_provider_profile::transcript::prompt_attachments::prompt_with_attachments(
+            note,
+            attachments,
+        )
     };
-    if !attachments.is_empty() {
-        if !prompt.is_empty() {
-            prompt.push_str("\n\n");
-        }
-        prompt.push_str(
-            &attachments
-                .iter()
-                .enumerate()
-                .map(|(index, path)| {
-                    format!(
-                        "Read the attached image {} before starting: {path}",
-                        index + 1
-                    )
-                })
-                .collect::<Vec<_>>()
-                .join("\n"),
-        );
-    }
     if !dure_app::agent_provider_launch_prompt_is_valid(&prompt) || prompt.len() > 16 * 1024 {
         return Err(invalid());
     }
     Ok(prompt)
+}
+
+/// The text a start with files was written as before its lines told a
+/// picture from another file (#3634): every file an image, in the order
+/// given. It goes in 0.4.0.
+fn earlier_prompt(note: &str, attachments: &[String]) -> String {
+    let lines =
+        dure_provider_profile::transcript::prompt_attachments::earlier_reference_lines(attachments);
+    match note.trim() {
+        "" => lines,
+        words => format!("{words}\n\n{lines}"),
+    }
+}
+
+/// The text a start already planned is delivered in: of `written` and the
+/// earlier text, the one whose digest the plan holds. A start planned before
+/// an update is then the same start after it, in the words it was planned in.
+/// None when the plan holds neither: it is another start's.
+fn planned_prompt(
+    written: String,
+    planned: Option<&AgentSpawnPromptDigestV1>,
+    note: &str,
+    attachments: &[String],
+) -> Option<String> {
+    let is_planned = |text: &str| planned == Some(&AgentSpawnPromptDigestV1::sha256(text));
+    if is_planned(&written) {
+        return Some(written);
+    }
+    let earlier = earlier_prompt(note, attachments);
+    (!attachments.is_empty() && is_planned(&earlier)).then_some(earlier)
 }
 
 /// Reserves only the name/plan under the shared lock. Launches do not hold
@@ -155,7 +224,10 @@ pub(crate) async fn start(
     body: &Value,
 ) -> Result<Value, BackendDispatchError> {
     let incoming: Start = serde_json::from_value(body.clone()).map_err(|_| invalid())?;
-    if incoming.schema_version != 1 || !crate::valid_token(&incoming.idempotency_key) {
+    if incoming.schema_version != 1
+        || !crate::valid_token(&incoming.idempotency_key)
+        || (!incoming.prepare_only && incoming.launch.contains_key("accountChoice"))
+    {
         return Err(invalid());
     }
     if incoming
@@ -172,7 +244,7 @@ pub(crate) async fn start(
     if cloud && !incoming.attachments.is_empty() {
         return Err(invalid().with_message("Cloud agents accept text only."));
     }
-    let prompt = prompt(&incoming.note, &incoming.attachments)?;
+    let mut prompt = prompt(&incoming.note, &incoming.attachments)?;
     let nonce = nonce(&authority.backend_id, &incoming.idempotency_key);
     let agent_id = AgentIdV1::new(format!("agent-{nonce}")).map_err(|_| invalid())?;
     if incoming
@@ -192,26 +264,45 @@ pub(crate) async fn start(
     if existing.is_none() {
         attachments::validate(&incoming.attachments)?;
     }
-    if let Some(existing) = &existing
-        && (existing.plan.agent_id != agent_id
-            || existing.plan.request.prompt_digest
-                != Some(AgentSpawnPromptDigestV1::sha256(&prompt)))
-    {
-        return Err(BackendDispatchError::terminal(
-            "agent_spawn_idempotency_conflict",
-        ));
+    // A start already planned under this key is this one only as the same
+    // Agent, in the words it was planned in.
+    if let Some(existing) = &existing {
+        let conflict = || BackendDispatchError::terminal("agent_spawn_idempotency_conflict");
+        if existing.plan.agent_id != agent_id {
+            return Err(conflict());
+        }
+        let planned = existing.plan.request.prompt_digest.as_ref();
+        prompt = planned_prompt(prompt, planned, &incoming.note, &incoming.attachments)
+            .ok_or_else(conflict)?;
     }
-    let name = match (&incoming.name, &existing) {
-        (Some(name), _) => name.clone(),
-        (None, Some(existing)) => existing.plan.request.agent_name.clone(),
-        (None, None) => name_from_note(
-            &incoming.note,
-            &state
+    // A name that can be the handle is one. Any other names the Agent in plain
+    // words, and its handle is made from them as from a task.
+    let handle = incoming
+        .name
+        .as_deref()
+        .filter(|name| dure_app::valid_agent_name(name));
+    let (named, named_by_handle) = (incoming.name.is_some(), handle.is_some());
+    let (name, title) = match handle {
+        Some(name) => (name.to_owned(), AgentNameInputV1::new(name).ok()),
+        None => {
+            let occupied = state
                 .store
                 .occupied_agent_names()
                 .await
-                .map_err(crate::agent_spawn_support::store_error)?,
-        ),
+                .map_err(crate::agent_spawn_support::store_error)?;
+            let name = match &existing {
+                Some(existing) => existing.plan.request.agent_name.clone(),
+                None => name_from_note(incoming.name.as_ref().unwrap_or(&incoming.note), &occupied),
+            };
+            let title = match &incoming.name {
+                Some(words) => Some(
+                    AgentNameInputV1::new(words)
+                        .map_err(|_| invalid().with_message("Give the agent a name with words."))?,
+                ),
+                None => title_from_note(&incoming.note, &occupied),
+            };
+            (name, title)
+        }
     };
     let resolved = place::resolve(state, &incoming.place, &agent_id, &name).await?;
     let project = &resolved.project;
@@ -281,7 +372,37 @@ pub(crate) async fn start(
         add_status(state, &ended, &mut result).await?;
         return Ok(result);
     }
-    place::materialize(state, &resolved).await?;
+    let request = &receipt.plan.request;
+    // Kept before the launch, so the Agent has it once it is registered,
+    // whoever tries a failed launch again. An agent that starts another is its
+    // parent; a Session no Agent is bound to is a person in a Dure terminal
+    // pane. An agent's handle is all the name it gave.
+    let named_by = if named && request.parent_agent.is_none() && request.parent_client.is_none() {
+        AgentNamedByV1::Person
+    } else {
+        AgentNamedByV1::Agent
+    };
+    if let Some(title) = title.filter(|_| !named_by_handle || named_by == AgentNamedByV1::Person) {
+        state
+            .store
+            .keep_start_name(&receipt.plan.agent_id, &title, named_by)
+            .await
+            .map_err(crate::agent_spawn_support::store_error)?;
+    }
+    if place::materialize(state, &resolved).await?
+        && dure_provider_profile::keeps_workspace_trust(request.provider_id.as_str())
+        && place::close_to_others(state).is_ok()
+    {
+        state
+            .credential_profiles
+            .trust_made_folder(
+                &receipt.plan.agent_id,
+                &request.provider_id,
+                &request.execution_profile,
+                project.root(),
+            )
+            .await;
+    }
     let client = note_client_id(&receipt)?;
     let kept = opened
         .start_note(client.clone())
@@ -326,13 +447,15 @@ pub(crate) async fn start(
         expected_last_sequence: receipt.last_sequence,
         prompt: Some(prompt),
     };
-    let mut result = crate::apply_agent_spawn_in(
+    let applied = crate::apply_agent_spawn_in(
         state,
         authority,
         apply,
         crate::folder_questions::UntrustedFolder::Ask,
+        dure_app::AgentStartCauseV1::Request,
     )
     .await?;
+    let mut result = applied;
     result["place"] = place_projection(&receipt, project.root());
     result["conversation"] = json!({"conversation": conversation, "seq": seq});
     if let Some(project) = planned.get("presentationProject") {
@@ -472,5 +595,64 @@ mod tests {
             "write-the-release-notes-3"
         );
         assert_eq!(name_from_note(" !!! ", &BTreeSet::new()), "agent");
+    }
+
+    #[test]
+    fn a_title_is_the_first_line_in_whole_words() {
+        let occupied = BTreeSet::from(["release".into(), "release 2".into()]);
+        let title =
+            |note: &str| title_from_note(note, &occupied).map(|name| name.as_str().to_owned());
+        for (note, expected) in [
+            ("\n  Fix  the login page \nIt loops.", "Fix the login page"),
+            ("---\n## Fix the login page", "Fix the login page"),
+            ("[urgent] fix it", "[urgent] fix it"),
+            (
+                "Stop the login page from sending people who are signed in back",
+                "Stop the login page from sending people who are signed",
+            ),
+            ("로그인 화면을 고쳐 줘", "로그인 화면을 고쳐 줘"),
+            ("release", "release 3"),
+        ] {
+            assert_eq!(title(note).as_deref(), Some(expected), "{note}");
+        }
+        assert_eq!(title(&"a".repeat(80)), Some("a".repeat(56)));
+        assert_eq!(title(" \n !!! "), None);
+    }
+
+    #[test]
+    fn a_note_with_files_is_written_as_the_shared_attachment_contract_writes_it() {
+        assert_eq!(prompt("  as typed  ", &[]).unwrap(), "  as typed  ");
+        let files = ["/p/0-notes.txt".to_owned(), "/p/1-shot.png".to_owned()];
+        assert_eq!(
+            prompt("  Summarize these  ", &files).unwrap(),
+            "Summarize these\n\n\
+             Read the attached image 1 before starting: /p/1-shot.png\n\
+             Read the attached file 2 before starting: /p/0-notes.txt"
+        );
+        assert!(prompt("Summarize", &["notes.txt".to_owned()]).is_err());
+    }
+
+    #[test]
+    fn a_start_planned_in_the_earlier_words_is_retried_in_them() {
+        let files = ["/p/0-notes.txt".to_owned(), "/p/1-shot.png".to_owned()];
+        let written = prompt("  Summarize these  ", &files).unwrap();
+        let earlier = "Summarize these\n\n\
+             Read the attached image 1 before starting: /p/0-notes.txt\n\
+             Read the attached image 2 before starting: /p/1-shot.png";
+        let planned_as = |text: Option<&str>| {
+            let planned = text.map(AgentSpawnPromptDigestV1::sha256);
+            planned_prompt(
+                written.clone(),
+                planned.as_ref(),
+                "  Summarize these  ",
+                &files,
+            )
+        };
+        assert_eq!(planned_as(Some(earlier)).as_deref(), Some(earlier));
+        assert_eq!(planned_as(Some(written.as_str())), Some(written.clone()));
+        // A plan of any other text, or of none, is another start's: no text
+        // answers for it, and the start is refused.
+        assert_eq!(planned_as(Some("Summarize those")), None);
+        assert_eq!(planned_as(None), None);
     }
 }

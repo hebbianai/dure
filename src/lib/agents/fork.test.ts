@@ -8,6 +8,11 @@ const mocks = vi.hoisted(() => ({
 	requireProjectProvider: vi.fn(),
 	preflightRemoteAccountLaunch: vi.fn(),
 	sshExecOnce: vi.fn(),
+	startManagedAgentFirstSession: vi.fn(),
+}));
+
+vi.mock("@/lib/sessions/launch/managedAgentFirstStart", () => ({
+	startManagedAgentFirstSession: mocks.startManagedAgentFirstSession,
 }));
 
 vi.mock("@/lib/ipc", () => ({
@@ -87,6 +92,7 @@ beforeEach(() => {
 			credentialPresent: true,
 		},
 	});
+	mocks.startManagedAgentFirstSession.mockReset().mockResolvedValue(true);
 	mocks.sshExecOnce.mockReset().mockResolvedValue({
 		code: 0,
 		stdout: "",
@@ -249,6 +255,61 @@ describe("managed agent fork", () => {
 				? fork.runtimeBinding.credentialId
 				: undefined,
 		).toBeUndefined();
+	});
+
+	it("starts the fork's session once it is registered, and returns the started Agent", async () => {
+		let atStart: Agent | undefined;
+		mocks.startManagedAgentFirstSession.mockImplementation(
+			async (agentId: string) => {
+				atStart = useStore
+					.getState()
+					.agents.find((agent) => agent.id === agentId);
+				useStore.setState((state) => ({
+					agents: state.agents.map((agent) =>
+						agent.id === agentId ? { ...agent, pendingCmd: undefined } : agent,
+					),
+				}));
+				return true;
+			},
+		);
+
+		const fork = await forkAgent(source.id, "codex");
+
+		expect(mocks.startManagedAgentFirstSession).toHaveBeenCalledExactlyOnceWith(
+			fork.id,
+		);
+		expect(atStart?.pendingCmd).toContain("fork conversation-source");
+		expect(fork.pendingCmd).toBeUndefined();
+	});
+
+	it("keeps a fork whose session could not start, with its first command, for its pane to start", async () => {
+		mocks.startManagedAgentFirstSession.mockRejectedValue(
+			new Error("codex is not installed"),
+		);
+
+		const fork = await forkAgent(source.id, "codex");
+
+		expect(useStore.getState().agents).toContainEqual(fork);
+		expect(fork.pendingCmd).toContain("fork conversation-source");
+	});
+
+	it("forks an Agent whose login goes by its folder's name, and the fork keeps that name", async () => {
+		const login = "codex-crispy";
+		useStore.setState({
+			agents: [
+				{
+					...source,
+					runtimeBinding: managedBindingFixture({ credentialId: login }),
+					accountId: login,
+					credentialId: login,
+				},
+			],
+		});
+
+		const fork = await forkAgent(source.id, "codex");
+
+		expect(fork.credentialId).toBe(login);
+		expect(fork.runtimeBinding).toMatchObject({ credentialId: login });
 	});
 
 	it("inherits the committed credential instead of a stale account projection", async () => {
@@ -431,6 +492,51 @@ describe("managed agent fork", () => {
 		},
 	);
 
+	it("never forks a Host backend's login as this computer's account of the same folder name", async () => {
+		useStore.setState({
+			projects: [
+				{
+					id: "project-1",
+					name: "repo",
+					path: "/srv/repo",
+					kind: "ssh",
+					sshHostId: "host-1",
+					isRepo: true,
+				},
+			],
+			sshHosts: [
+				{
+					id: "host-1",
+					name: "remote",
+					host: "example.test",
+					port: 22,
+					user: "tester",
+					auth: "auto",
+				},
+			],
+			agents: [
+				{
+					...source,
+					sessionKind: "ssh",
+					accountId: "codex-crispy",
+					credentialId: "codex-crispy",
+					runtimeBinding: {
+						...managedBindingFixture({ credentialId: "codex-crispy" }),
+						source: "ssh",
+						hostId: "host-1",
+						backendProfileId: "remote-box",
+					} as Agent["runtimeBinding"],
+				},
+			],
+		});
+
+		await expect(forkAgent(source.id, "codex")).rejects.toThrow(
+			"credential reference is unavailable: codex-crispy",
+		);
+		expect(mocks.preflightRemoteAccountLaunch).not.toHaveBeenCalled();
+		expect(mocks.provisionAgentWorktree).not.toHaveBeenCalled();
+	});
+
 	it("fails a remote overlay preflight before creating a remote worktree", async () => {
 		useStore.setState({
 			projects: [
@@ -537,5 +643,7 @@ describe("managed agent fork", () => {
 			createIdempotencyKey: fork.id,
 			commandBridgeNonce: `bridge_${fork.id}`,
 		});
+		expect(fork.pendingCmd).toContain("fork");
+		expect(fork.forkedFromConversationId).toBe("conversation-source");
 	});
 });

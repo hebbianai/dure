@@ -10,7 +10,8 @@ the Run starts in the provider's chat runtime instead and says so on stderr.
 A headless Run asks for approvals as any other does, and waits until a person answers. What a Chat
 agent asks is answered in the Dure app, on a computer or phone connected to the backend: no dure
 command answers it, dure send included, and dure transcript AGENT_ID shows it. What a terminal agent
-asks is answered in its terminal, or with dure send-keys --ignore-draft when the user asks you to.
+asks is answered in its terminal, or with dure send-keys --ignore-draft when the user asks you to,
+but never a question whether to trust a folder: only the person answers that.
 When nobody can answer, the user chooses at launch what the Run does without asking, with
 --permission-override: require_approvals skips none of the provider's usual approvals, auto_edit
 approves edits in its work folder, and bypass_approvals skips approval prompts, which may turn the

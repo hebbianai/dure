@@ -5,6 +5,7 @@ import {
   agentSpawnQueryExitCode,
   collectAgentSpawnQuery,
 } from "./agent-spawn-query.mjs";
+import { claimPlannedName } from "./agent-name.mjs";
 import { formatRunReceipt } from "./spawn-receipt-text.mjs";
 import { wholeProjectId } from "./project-selector.mjs";
 import { resolveAppSelectedAccount, selectedAccountNotOnBackend } from "./app-selected-account.mjs";
@@ -13,7 +14,10 @@ import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { readRegisteredAccountProfiles, registeredAccountUnavailableMessage, selectRegisteredAccount } from "./registered-account-profiles.mjs";
 import { recoveryPinUnsupported, requestRecoveryPin } from "./recovery-pin.mjs";
+import { agentLifecycleUnsupported, requestAgentLifecycle } from "./agent-lifecycle.mjs";
 import { childResultPolicyUnsupported, requestChildResultPolicy } from "./run-child-results.mjs";
+import { withLaunchNamesakes } from "./run-namesakes.mjs";
+import { launchNamesakeLine } from "./live-agent-names.mjs";
 import { readHostWarnings } from "./run-host-check.mjs";
 import { sendDeliveryUnsupported } from "./send-delivery.mjs";
 import { appAdoptsBackgroundRuns, formatRunPresentation, runReceiptGuidance } from "./run-presentation.mjs";
@@ -239,8 +243,35 @@ async function resolveAppRunAccount({ descriptor, providerId, backendProfileId, 
   return profile;
 }
 
-export async function collectAgentRun({
+function launchAccountWarning({ receipt, accountNotice }, selectedProfile, fixed) {
+  const cause = selectedProfile.reference_id ?? "Default account";
+  const { executionProfile, worktree } = receipt.plan.request;
+  const chosen = executionProfile.reference_id ?? "the default account";
+  const { reason, alternative, limit } = accountNotice;
+  if (reason === "planned") {
+    return { code: "account_already_planned", cause, message: `Using ${chosen} for this Run, as when it was first sent.` };
+  }
+  const window = limit.window === "5h" ? "5-hour" : limit.window;
+  const scope = limit.scope ? ` for ${limit.scope}` : "";
+  const reset = new Date(limit.resetsAtMs).toLocaleString("en-GB", {
+    weekday: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+  });
+  const reasonKept = worktree?.kind === "cloud" && worktree.environmentId
+    ? ", because this cloud environment belongs to it"
+    : fixed ? ", as you chose it" : "";
+  const action = executionProfile.reference_id !== selectedProfile.reference_id ? `Using ${chosen} for this Run.`
+    : `Keeping ${chosen}${reasonKept}. ` +
+      (alternative ? `Account ${alternative} has room. Use --account ${alternative}.` : "This Run may stop at its first answer.");
+  return { code: "account_at_limit", cause, message: `${selectedProfile.reference_id ?? "The default account"} is at its ${window} limit${scope} until ${reset}. ${action}` };
+}
+
+export function collectAgentRun(options = {}) {
+  return withLaunchNamesakes(options, startAgentRun);
+}
+
+async function startAgentRun({
   newAgent = false,
+  appSelected = false,
   implicitProject = false,
   projectId,
   projectPath,
@@ -263,9 +294,11 @@ export async function collectAgentRun({
   runtime,
   chatFallback = false,
   parent,
+  parentSource,
   sendDelivery,
   notify,
   noRecovery = false,
+  ephemeral = false,
   verbose = false,
   introduce = introduceCaller,
   recordRun = recordRunParent,
@@ -295,6 +328,12 @@ export async function collectAgentRun({
       record: (receipt) => requestRecoveryPin({ backend, requestBackend: requestBackend ?? performBackendProfileRequest,
         agentId: receipt.plan.agentId, pinned: true }),
     },
+    ephemeral && {
+      what: "agent lifecycle",
+      unsupported: agentLifecycleUnsupported,
+      record: (receipt) => requestAgentLifecycle({ backend, requestBackend: requestBackend ?? performBackendProfileRequest,
+        agentId: receipt.plan.agentId, mode: "ephemeral" }),
+    },
   ].filter(Boolean);
   // A fact the backend can't record is refused before anything is planned,
   // and so is an inbox the provider has none of.
@@ -319,7 +358,8 @@ export async function collectAgentRun({
       { disposition: "terminal", message: choice.error }), presentationProject: null };
     worktree = { kind: "cloud", ...choice };
   }
-  const preview = (selectedPreference, action = "preview") => collectAgentSpawnQuery({
+  const fixedAccount = !appSelected || noRecovery;
+  const preview = (selectedPreference, action = "preview", profile = executionProfile) => collectAgentSpawnQuery({
     action,
     newAgent,
     implicitProject,
@@ -332,7 +372,9 @@ export async function collectAgentRun({
     permissionOverride,
     model,
     effort,
-    executionProfile,
+    executionProfile: profile,
+    accountChoice: action === "preview" && executionProfile
+      ? fixedAccount ? "fixed" : "app_selected" : undefined,
     interactionPreference: selectedPreference,
     parent,
     sendDelivery,
@@ -392,6 +434,11 @@ export async function collectAgentRun({
     }
   }
 
+  if (parentSource === "explicit" && agentNameSupplied) {
+    await claimPlannedName({ backend, requestBackend: requestBackend ?? performBackendProfileRequest,
+      agentId: previewReport.receipt.plan.agentId, name: agentName });
+  }
+
   // This computer records the Run before its child can act, so that the
   // child's first result finds it (#1799). Without the record, no result of
   // the Run reaches the agent that starts it.
@@ -410,9 +457,11 @@ export async function collectAgentRun({
 
   // Said before the start makes a worktree, and kept in the report.
   const hostWarnings = await readHostWarnings({ backend, requestBackend, receipt: previewReport.receipt, deadlineMs });
+  if (previewReport.accountNotice) hostWarnings.unshift(launchAccountWarning(previewReport, executionProfile, fixedAccount));
   for (const { message } of hostWarnings) warn(`${message}\n`);
 
-  const started = newAgent ? await preview(refusal ? undefined : interactionPreference, "apply") : await collectAgentSpawnQuery({
+  const started = newAgent ? await preview(refusal ? undefined : interactionPreference, "apply",
+    previewReport.receipt.plan.request.executionProfile) : await collectAgentSpawnQuery({
     action: "apply",
     operationId: previewReport.receipt.operationId,
     planToken: previewReport.receipt.plan.planToken,
@@ -441,6 +490,7 @@ export const agentRunExitCode = agentSpawnQueryExitCode;
 export function formatAgentRun(report, { presentation, registration } = {}) {
   return [
     formatRunReceipt(report),
+    report.namesakes && launchNamesakeLine(report.namesakes),
     runReceiptGuidance(report, presentation),
     presentation && formatRunPresentation(presentation),
     registration?.state === "failed" && `registration\tfailed (${registration.error.code}); inspect with ` +

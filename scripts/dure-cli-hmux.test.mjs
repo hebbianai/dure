@@ -855,8 +855,10 @@ describe("Dure Hmux IDE CLI", () => {
       .toEqual(["agent_spawn.list"]);
   });
 
-  it.each([[["remove", "project/worker"]], [["remove", "agent-scheduled-1", "--target-panel-id", "pane-1"]]])(
-    "still requires the app for %j and contacts no backend", async (args) => {
+  // A name can hold a slash, so the Run records are asked for it as a whole.
+  it.each([[["remove", "project/worker"], ["agent_spawn.list"]],
+    [["remove", "agent-scheduled-1", "--target-panel-id", "pane-1"], []]])(
+    "still requires the app for %j and changes nothing on the backend", async (args, asked) => {
       const root = scheduledRunBackendFixture();
       const result = await runCli([...args, "--yes", "--json"], isolatedEnvironment({
         HOME: root.root, DURE_HOME: root.root, DURE_BACKEND_PROFILE: "remote-a",
@@ -864,7 +866,8 @@ describe("Dure Hmux IDE CLI", () => {
       }));
       expect(result.code).toBe(1);
       expect(JSON.parse(result.stdout)).toMatchObject({ ok: false, error: { code: "app_server_not_found" } });
-      expect(existsSync(root.log)).toBe(false);
+      expect(existsSync(root.log) ? readFileSync(root.log, "utf8").trim().split("\n").map((line) => JSON.parse(line).operation) : [])
+        .toEqual(asked);
     },
   );
 
@@ -919,7 +922,46 @@ describe("Dure Hmux IDE CLI", () => {
     expect(JSON.parse(result.stdout)).toMatchObject({ ok: false, dispatchStop: { status: "workspace_preserved" } });
   });
 
-  it.each([["--all"], ["another-agent"], ["--name", "second"], ["--backend"], ["--backend", "a", "--backend", "b"]]
+  it("still takes just one selector for stop", async () => {
+    const { home, dureDir } = isolatedHome("dure-stop-single-");
+    const result = await runCli(["stop", "worker", "another-agent", "--yes"], isolatedEnvironment({
+      HOME: home, DURE_HOME: dureDir, HMUX_DISCOVERY_ROOT: join(home, "discovery"),
+    }));
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain("Usage:");
+  });
+
+  it("removes only whole IDs and continues after a name or operation ID fails", async () => {
+    const root = scheduledRunBackendFixture();
+    const result = await runCli(["remove", "nightly-review", "spawn-scheduled-1", "agent-scheduled-1",
+      "--backend", "remote-a", "--yes", "--json"], isolatedEnvironment({ HOME: root.root, DURE_HOME: root.root,
+      PATH: `${root.bin}:${process.env.PATH}`, DURE_FAKE_BACKEND_LOG: root.log }));
+    expect(result.code).toBe(1);
+    expect(JSON.parse(result.stdout)).toMatchObject([
+      { agentId: "nightly-review", ok: false, error: { code: "agent_id_not_found" } },
+      { agentId: "spawn-scheduled-1", ok: false, error: { code: "agent_id_not_found" } },
+      { agentId: "agent-scheduled-1", ok: true, dispatchStop: { status: "workspace_preserved" } },
+    ]);
+    expect(readFileSync(root.log, "utf8").trim().split("\n").map((line) => JSON.parse(line).operation))
+      .toEqual(["agent_spawn.list", "agent_spawn.list", "agent_spawn.list", "dispatch.stop.status",
+        "dispatch.stop.preview", "dispatch.stop.apply"]);
+  });
+
+  it("sends only exact IDs to the app and gives a receipt for each", async () => {
+    const calls = [];
+    const port = await startAppServer(withBody((_incoming, response, body) => {
+      calls.push(JSON.parse(body));
+      respondJson(response, { ok: true, cleanup: { sourceState: "exited" } });
+    }));
+    const { home } = homeWithServer("dure-remove-batch-", port, "stop-token");
+    const result = await runCli(["remove", "agent-a", "agent-b", "--backend", "local", "--yes", "--json"],
+      isolatedEnvironment({ HOME: home }));
+    expect(result.code).toBe(0);
+    expect(calls).toEqual(["agent-a", "agent-b"].map((agentId) => ({ agentId, backendProfileId: "local", confirm: true })));
+    expect(JSON.parse(result.stdout)).toMatchObject([{ agentId: "agent-a", ok: true }, { agentId: "agent-b", ok: true }]);
+  });
+
+  it.each([["--all"], ["another-agent", "--target-panel-id", "pane"], ["worker"], ["--name", "second"], ["--backend"], ["--backend", "a", "--backend", "b"]]
     .map((args) => [args]))(
     "rejects unsupported or ambiguous stop and remove arguments %j before sending a request", async (extra) => {
       let requested = false;

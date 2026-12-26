@@ -86,8 +86,9 @@ use hmux_runtime_contract::{
     ManagedAttachBrokerResponse, ManagedAttachReceipt, ManagedAttachRequest,
     ManagedCreateBrokerResponse, ManagedCreateGenerationFence, ManagedCreateOutcome,
     ManagedCreateReceipt, ManagedCreateReconcileRequest, ManagedCreateRequest,
-    ManagedStopBrokerResponse, ManagedStopOutcome, ManagedStopReceipt, ManagedStopReconcileRequest,
-    ManagedStopRequest, PROVIDER_STATE_ENVIRONMENT_CAPABILITY,
+    ManagedStopBrokerResponse, ManagedStopFailure, ManagedStopOutcome, ManagedStopReceipt,
+    ManagedStopReconcileRequest, ManagedStopRefusalReason, ManagedStopRequest,
+    PROVIDER_STATE_ENVIRONMENT_CAPABILITY,
     PROVIDER_STATE_ENVIRONMENT_REMOVAL_CAPABILITY, ProviderConversationIdentitySeed,
     ProviderStateEnvironment, STANDALONE_CREATE_BROKER_SUBCOMMAND, StandaloneCreateBrokerResponse,
     StandaloneCreateReceipt, StandaloneCreateRequest, StandaloneRecipeRequirement,
@@ -723,7 +724,7 @@ fn managed_stop_broker() -> Result<()> {
     let response = match read_managed_stop_request(&mut io::stdin()) {
         Ok(request) => match stop_managed_provider(&request) {
             Ok(receipt) => ManagedStopBrokerResponse::Completed(Box::new(receipt)),
-            Err(error) => ManagedStopBrokerResponse::refused(error.code(), error.to_string()),
+            Err(error) => error.response(),
         },
         Err(error) => ManagedStopBrokerResponse::refused(
             "hmux_managed_stop_request_invalid",
@@ -738,7 +739,7 @@ fn managed_stop_reconcile_broker() -> Result<()> {
     let response = match read_managed_stop_reconcile_request(&mut io::stdin()) {
         Ok(request) => match reconcile_managed_stop(&request) {
             Ok(receipt) => ManagedStopBrokerResponse::Completed(Box::new(receipt)),
-            Err(error) => ManagedStopBrokerResponse::refused(error.code(), error.to_string()),
+            Err(error) => error.response(),
         },
         Err(error) => ManagedStopBrokerResponse::refused(
             "hmux_managed_stop_reconcile_request_invalid",
@@ -752,6 +753,8 @@ fn managed_stop_reconcile_broker() -> Result<()> {
 #[derive(Debug)]
 enum WindowsManagedStopError {
     Refused(String),
+    /// Refused for a reason the broker's caller is told.
+    RefusedFor(ManagedStopRefusalReason, String),
     OutcomeUnknown(String),
     IntentNotFound(String),
     Capacity(String),
@@ -760,12 +763,23 @@ enum WindowsManagedStopError {
 impl WindowsManagedStopError {
     /// Refused before the provider was asked to terminate.
     fn changed_nothing(&self) -> bool {
-        matches!(self, Self::Refused(_))
+        matches!(self, Self::Refused(_) | Self::RefusedFor(..))
+    }
+
+    fn response(&self) -> ManagedStopBrokerResponse {
+        ManagedStopBrokerResponse::Refused(ManagedStopFailure {
+            code: self.code().to_string(),
+            message: self.to_string(),
+            reason: match self {
+                Self::RefusedFor(reason, _) => Some(*reason),
+                _ => None,
+            },
+        })
     }
 
     fn code(&self) -> &'static str {
         match self {
-            Self::Refused(_) => "hmux_managed_stop_unavailable",
+            Self::Refused(_) | Self::RefusedFor(..) => "hmux_managed_stop_unavailable",
             Self::OutcomeUnknown(_) => "hmux_managed_stop_outcome_unknown",
             Self::IntentNotFound(_) => "hmux_managed_stop_intent_not_found",
             Self::Capacity(_) => "hmux_managed_stop_capacity_exceeded",
@@ -777,6 +791,7 @@ impl std::fmt::Display for WindowsManagedStopError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Refused(message)
+            | Self::RefusedFor(_, message)
             | Self::OutcomeUnknown(message)
             | Self::IntentNotFound(message)
             | Self::Capacity(message) => formatter.write_str(message),
@@ -851,10 +866,12 @@ fn stop_managed_provider(
     let found = discovery
         .find_manifest_by_session(request.workspace_id(), request.session_id())
         .map_err(|error| WindowsManagedStopError::Refused(error.to_string()))?;
-    validate_managed_stop_fence(request, &found.manifest)
-        .map_err(WindowsManagedStopError::Refused)?;
+    validate_managed_stop_fence(request, &found.manifest).map_err(|error| {
+        WindowsManagedStopError::RefusedFor(ManagedStopRefusalReason::GenerationChanged, error)
+    })?;
     if matches!(found.manifest, DiscoveryManifest::Starting(_)) {
-        return Err(WindowsManagedStopError::Refused(
+        return Err(WindowsManagedStopError::RefusedFor(
+            ManagedStopRefusalReason::StillStarting,
             "managed session is still starting".to_string(),
         ));
     }
@@ -919,7 +936,10 @@ fn execute_managed_stop_request(
             intent
                 .refuse(request)
                 .map_err(managed_stop_intent_error)?;
-            return Err(WindowsManagedStopError::Refused(error));
+            return Err(WindowsManagedStopError::RefusedFor(
+                ManagedStopRefusalReason::GenerationChanged,
+                error,
+            ));
         }
         return Err(WindowsManagedStopError::OutcomeUnknown(error));
     }
@@ -944,7 +964,13 @@ fn execute_managed_stop_request(
                     if current.lifecycle != hmux_client::SessionLifecycle::Exited {
                         if error.is_definitive_managed_stop_refusal() {
                             intent.refuse(request).map_err(managed_stop_intent_error)?;
-                            return Err(WindowsManagedStopError::Refused(error.to_string()));
+                            let message = error.to_string();
+                            return Err(match error.managed_stop_refusal_reason() {
+                                Some(reason) => {
+                                    WindowsManagedStopError::RefusedFor(reason, message)
+                                }
+                                None => WindowsManagedStopError::Refused(message),
+                            });
                         }
                         return Err(WindowsManagedStopError::OutcomeUnknown(error.to_string()));
                     }
@@ -956,7 +982,8 @@ fn execute_managed_stop_request(
         DiscoveryManifest::Starting(_) => {
             if fresh {
                 intent.refuse(request).map_err(managed_stop_intent_error)?;
-                return Err(WindowsManagedStopError::Refused(
+                return Err(WindowsManagedStopError::RefusedFor(
+                    ManagedStopRefusalReason::StillStarting,
                     "managed session is still starting".to_string(),
                 ));
             }
@@ -1451,7 +1478,19 @@ fn run_host(packet: WindowsHostLaunchPacket) -> Result<()> {
         address: pipe_address.to_string_lossy().into_owned(),
     };
     let capability_token = Uuid::new_v4().to_string();
-    let environment = provider_environment(&packet, &fence);
+    // This launch does not carry the session it replaces, so only a
+    // conversation says that it goes on with an agent.
+    let declined_prompts = first_run_prompt::declined(
+        &packet.provider_id,
+        packet.conversation_identity.is_some(),
+        &packet.provider_state_environment,
+    );
+    let mut environment = provider_environment(&packet, &fence);
+    environment.extend(
+        declined_prompts
+            .iter()
+            .map(|&(key, value)| (key.into(), Some(value.into()))),
+    );
     cut_host_at_guardian_boundary_for_test(TestGuardianCutPhase::BeforeProviderSpawn)?;
     let suspended = ConPtyProcess::spawn_suspended(
         &packet.provider_program,
@@ -1521,11 +1560,13 @@ fn run_host(packet: WindowsHostLaunchPacket) -> Result<()> {
             ends_turn: dure_provider_hooks::program_status::ends_turn,
         },
     )?;
-    if first_run_prompt::unanswered(
-        &packet.provider_id,
-        &packet.first_run_prompts,
-        &packet.provider_state_environment,
-    ) {
+    if declined_prompts.is_empty()
+        && first_run_prompt::unanswered(
+            &packet.provider_id,
+            &packet.first_run_prompts,
+            &packet.provider_state_environment,
+        )
+    {
         // ConPTY may drop the program's own status (OSC 7501), so the
         // provider's first report ends the question here too.
         session_host.expect_first_run_prompt(

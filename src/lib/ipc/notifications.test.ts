@@ -1,18 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const { invoke, isPermissionGranted, requestPluginPermission } = vi.hoisted(
-	() => ({
-		invoke: vi.fn(),
-		isPermissionGranted: vi.fn(),
-		requestPluginPermission: vi.fn(),
-	}),
-);
+const { invoke } = vi.hoisted(() => ({ invoke: vi.fn() }));
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
-vi.mock("@tauri-apps/plugin-notification", () => ({
-	isPermissionGranted,
-	requestPermission: requestPluginPermission,
-}));
 
 import {
 	notificationBackendFailure,
@@ -32,8 +22,6 @@ import {
 describe("notificationBackendFailure", () => {
 	beforeEach(() => {
 		invoke.mockReset();
-		isPermissionGranted.mockReset();
-		requestPluginPermission.mockReset();
 	});
 
 	it("preserves a typed receipt when the native IPC itself is unavailable", () => {
@@ -48,30 +36,21 @@ describe("notificationBackendFailure", () => {
 		});
 	});
 
-	it("uses the existing notification plugin for non-macOS permission status", async () => {
-		invoke.mockResolvedValue({
-			authorization: "unknown",
-			sender: "dure-app",
-			bundleIdentifier: "io.hebbian.ade",
-		});
-		isPermissionGranted.mockResolvedValue(true);
-
-		await expect(notificationStatus()).resolves.toMatchObject({
+	it("reads the permission from the app's own adapter and asks nothing else", async () => {
+		const status = {
 			authorization: "authorized",
-		});
-	});
-
-	it("maps a non-macOS permission request into the shared authorization model", async () => {
-		invoke.mockResolvedValue({
-			authorization: "unknown",
 			sender: "dure-app",
 			bundleIdentifier: "io.hebbian.ade",
-		});
-		requestPluginPermission.mockResolvedValue("denied");
+			presentation: "unknown",
+		};
+		invoke.mockResolvedValue(status);
 
-		await expect(notificationRequestAuthorization()).resolves.toMatchObject({
-			authorization: "denied",
-		});
+		await expect(notificationStatus()).resolves.toEqual(status);
+		await expect(notificationRequestAuthorization()).resolves.toEqual(status);
+		expect(invoke.mock.calls).toEqual([
+			["notification_status"],
+			["notification_request_authorization"],
+		]);
 	});
 
 	it("keeps every signed click QA command behind the typed IPC boundary", async () => {

@@ -4,12 +4,47 @@ import {
 	accountCheckFreshness,
 	accountLoginUsage,
 	accountUsageCheck,
+	providerLastCheckAt,
 	type ResetWindow,
 	shownResetWindows,
 	uncheckedUsage,
 } from "./accountUsageSnapshots";
 
 describe("accountUsageSnapshots", () => {
+	it("finds a provider's newest check among its accounts, and none before any", () => {
+		const checked = (id: string | null, checkedAt: number | null) =>
+			servedLogin(id, {
+				capturedAt: 50,
+				source: "check",
+				lastCheck: checkedAt === null ? null : { checkedAt, error: null },
+			});
+		const usage = {
+			input: 0,
+			output: 0,
+			cacheRead: 0,
+			cacheWrite: 0,
+			total: 0,
+			usedPercent: null,
+			usedPercentWeekly: null,
+			resetsAt: null,
+			weeklyResetsAt: null,
+			rateLimits: [],
+		};
+		const report = {
+			claude: usage,
+			codex: usage,
+			codexAccounts: [],
+			claudeLogins: [checked("a", 100), checked("b", 300), checked(null, null)],
+			codexLogins: [checked("c", 900)],
+		};
+		expect(providerLastCheckAt(report, "claude")).toBe(300);
+		expect(providerLastCheckAt(report, "codex")).toBe(900);
+		expect(providerLastCheckAt(report, "antigravity")).toBeNull();
+		expect(
+			providerLastCheckAt({ ...report, claudeLogins: [checked("a", null)] }, "claude"),
+		).toBeNull();
+	});
+
 	it("calls a check that failed since its last success stale, and an old one too", () => {
 		const check = { capturedAt: 100, attemptedAt: 100, error: null };
 		expect(accountCheckFreshness(check, 110)).toBe("fresh");

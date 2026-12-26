@@ -1,5 +1,8 @@
 use super::*;
 
+mod ended_chat;
+mod resume_wait;
+
 struct DeterministicCodexRecoveryRuntime {
     store: Arc<SqliteDomainStore>,
     attach_count: Arc<AtomicUsize>,
@@ -14,7 +17,17 @@ impl structured_provider_runtime::StructuredProviderRuntime for DeterministicCod
         Box::pin(async { Err(CountingStructuredRuntime::unavailable()) })
     }
 
+    /// Only automatic recovery's: a recover asks for `resume_existing`.
     fn attach_existing<'a>(
+        &'a self,
+        _selection: &'a AgentRuntimeSelectionV1,
+        _binding: &'a AgentInteractionBindingV1,
+    ) -> structured_provider_runtime::StructuredProviderRuntimeFuture<'a, AgentInteractionBindingV1>
+    {
+        Box::pin(async { Err(CountingStructuredRuntime::unavailable()) })
+    }
+
+    fn resume_existing<'a>(
         &'a self,
         _selection: &'a AgentRuntimeSelectionV1,
         binding: &'a AgentInteractionBindingV1,
@@ -421,7 +434,12 @@ pub(super) struct RelaunchingRuntime {
     commands: Arc<RecordingCommands>,
     kept_live: AtomicUsize,
     relaunch_attempts: AtomicUsize,
+    failed_launches: AtomicUsize,
     credential_unavailable: AtomicBool,
+    /// Whether that login is refused only after the relaunch wrote the
+    /// conversation's new binding, as Codex's runtime does for a provider
+    /// that is gone. Claude's checks the login first.
+    login_checked_after_relaunch: AtomicBool,
     /// The conversations it says an older build's host runs (#2553), or
     /// `None` when it says no such host is left.
     on_older_hosts: std::sync::Mutex<Option<Vec<AgentInteractionBindingV1>>>,
@@ -435,11 +453,48 @@ pub(super) struct RelaunchingRuntime {
     /// Whether a relaunch fails with nothing started, as the Claude runtime
     /// reports a sign-in that is gone: the start then needs repair.
     start_needs_repair: AtomicBool,
-    /// Holds the next stop once it has stopped the provider, until it is let
-    /// go, after saying so on `stopping`: a test's way into the gap between
-    /// a stop and the start.
-    stop_gate: std::sync::Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
-    stopping: tokio::sync::Notify,
+    /// Whether a relaunch is refused once it wrote the conversation's new
+    /// binding, as Claude's runtime refuses a host attach that failed.
+    recovery_required: AtomicBool,
+    /// Whether nothing proves that a provider no longer registered has ended.
+    end_unproven: AtomicBool,
+    /// Reached once a stop has stopped the provider: a test's way into the
+    /// gap between a stop and the start.
+    stop_gate: StepGate,
+    /// Reached before a relaunch writes the conversation's new binding.
+    relaunch_gate: StepGate,
+}
+
+/// A step of the runtime that a test can hold.
+#[derive(Default)]
+struct StepGate {
+    held: std::sync::Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
+    reached: tokio::sync::Notify,
+}
+
+impl StepGate {
+    /// Holds the step's next run until the returned sender lets it go.
+    fn hold(&self) -> tokio::sync::oneshot::Sender<()> {
+        let (let_go, held) = tokio::sync::oneshot::channel();
+        *self.held.lock().unwrap() = Some(held);
+        let_go
+    }
+
+    /// Waits until the held step is reached.
+    async fn reached(&self) {
+        tokio::time::timeout(std::time::Duration::from_secs(10), self.reached.notified())
+            .await
+            .expect("the held step was never reached");
+    }
+
+    /// The step itself: waits here while a test holds it.
+    async fn pass(&self) {
+        let held = self.held.lock().unwrap().take();
+        if let Some(held) = held {
+            self.reached.notify_one();
+            let _ = held.await;
+        }
+    }
 }
 
 impl RelaunchingRuntime {
@@ -455,6 +510,7 @@ impl RelaunchingRuntime {
         structured_provider_runtime::StructuredProviderRuntimeErrorV1,
     > {
         let attempt = self.relaunch_attempts.fetch_add(1, Ordering::SeqCst) + 1;
+        self.relaunch_gate.pass().await;
         if self.start_needs_repair.load(Ordering::SeqCst) {
             return Err(
                 structured_provider_runtime::StructuredProviderRuntimeErrorV1::new(
@@ -464,13 +520,16 @@ impl RelaunchingRuntime {
                 .without_target(),
             );
         }
-        if self.credential_unavailable.load(Ordering::SeqCst) {
-            return Err(
-                structured_provider_runtime::StructuredProviderRuntimeErrorV1::new(
-                    structured_provider_runtime::StructuredProviderRuntimeErrorKindV1::CredentialUnavailable,
-                    "relaunching_runtime_credential_unavailable",
-                ),
-            );
+        let login_refused = || {
+            structured_provider_runtime::StructuredProviderRuntimeErrorV1::new(
+                structured_provider_runtime::StructuredProviderRuntimeErrorKindV1::CredentialUnavailable,
+                "relaunching_runtime_credential_unavailable",
+            )
+        };
+        let signed_out = self.credential_unavailable.load(Ordering::SeqCst);
+        let checked_after = self.login_checked_after_relaunch.load(Ordering::SeqCst);
+        if signed_out && !checked_after {
+            return Err(login_refused());
         }
         let relaunched = self
             .state_store
@@ -493,6 +552,23 @@ impl RelaunchingRuntime {
             })
             .await
             .map_err(|_| CountingStructuredRuntime::unavailable())?;
+        if signed_out {
+            return Err(login_refused());
+        }
+        if self.recovery_required.load(Ordering::SeqCst) {
+            return Err(
+                structured_provider_runtime::StructuredProviderRuntimeErrorV1::new(
+                    structured_provider_runtime::StructuredProviderRuntimeErrorKindV1::ExplicitRecoveryRequired,
+                    "relaunching_runtime_host_attach_failed",
+                )
+                .with_detail(Some("host attach failed".into())),
+            );
+        }
+        if attempt <= self.failed_launches.load(Ordering::SeqCst) {
+            return Err(crate::managed_structured_runtime::launch_failed()
+                .with_detail(Some(format!("thread/resume refused attempt {attempt}")))
+                .after_relaunch(&relaunched));
+        }
         self.registry
             .register(relaunched.clone(), self.commands.clone())
             .map_err(|_| CountingStructuredRuntime::unavailable())?;
@@ -553,7 +629,23 @@ impl structured_provider_runtime::StructuredProviderRuntime for RelaunchingRunti
                 .ok()
                 .flatten()
                 .ok_or_else(CountingStructuredRuntime::unavailable)?;
-            self.relaunch(&binding).await
+            match self.relaunch(&binding).await {
+                // A transition whose new process failed to attach hands
+                // its exact, stopped binding to the repair journal.
+                Err(error) if error.failed_relaunch.is_some() => {
+                    let failed = self
+                        .state_store
+                        .agent_interaction_for_agent(&request.agent_id)
+                        .await
+                        .unwrap()
+                        .unwrap();
+                    Err(structured_provider_runtime::StructuredProviderRuntimeErrorV1::new(
+                        structured_provider_runtime::StructuredProviderRuntimeErrorKindV1::ExplicitRecoveryRequired,
+                        crate::managed_structured_runtime::RECOVERY_REQUIRED,
+                    ).with_detail(error.detail).with_failed_binding(failed))
+                }
+                result => result,
+            }
         })
     }
 
@@ -587,11 +679,7 @@ impl structured_provider_runtime::StructuredProviderRuntime for RelaunchingRunti
             self.registry
                 .retire(&binding.interaction_session_id, &binding.runtime)
                 .map_err(|_| CountingStructuredRuntime::unavailable())?;
-            let gate = self.stop_gate.lock().unwrap().take();
-            if let Some(gate) = gate {
-                self.stopping.notify_one();
-                let _ = gate.await;
-            }
+            self.stop_gate.pass().await;
             Ok(())
         })
     }
@@ -606,11 +694,38 @@ impl structured_provider_runtime::StructuredProviderRuntime for RelaunchingRunti
         Box::pin(async { Err(CountingStructuredRuntime::unavailable()) })
     }
 
+    fn source_driver<'a>(
+        &'a self,
+        binding: &'a AgentInteractionBindingV1,
+    ) -> structured_provider_runtime::StructuredProviderRuntimeFuture<
+        'a,
+        structured_provider_runtime::SourceDriver,
+    > {
+        use structured_provider_runtime::SourceDriver;
+        Box::pin(async move {
+            Ok(if self.registry.resolve(binding).is_ok() {
+                SourceDriver::Running
+            } else if self.end_unproven.load(Ordering::SeqCst) {
+                SourceDriver::Unknown
+            } else {
+                SourceDriver::Ended
+            })
+        })
+    }
+
+    /// Only a provider that already ended is retired here.
     fn stop_current<'a>(
         &'a self,
-        _binding: &'a AgentInteractionBindingV1,
+        binding: &'a AgentInteractionBindingV1,
     ) -> crate::structured_provider_runtime::StructuredStopFuture<'a> {
-        Box::pin(async { Err(CountingStructuredRuntime::unavailable()) })
+        Box::pin(async move {
+            if self.registry.resolve(binding).is_ok()
+                || self.fail_next_stop.swap(false, Ordering::SeqCst)
+            {
+                return Err(CountingStructuredRuntime::unavailable());
+            }
+            Ok(crate::structured_provider_runtime::StructuredStop::fixture())
+        })
     }
 }
 
@@ -673,14 +788,18 @@ fn use_relaunching_runtime(
         commands: Arc::new(RecordingCommands::default()),
         kept_live: AtomicUsize::new(0),
         relaunch_attempts: AtomicUsize::new(0),
+        failed_launches: AtomicUsize::new(0),
         credential_unavailable: AtomicBool::new(credential_unavailable),
+        login_checked_after_relaunch: AtomicBool::new(false),
         on_older_hosts: std::sync::Mutex::new(None),
         move_marks: std::sync::Mutex::new(Vec::new()),
         refuse_next_stop: AtomicBool::new(false),
         fail_next_stop: AtomicBool::new(false),
         start_needs_repair: AtomicBool::new(false),
-        stop_gate: std::sync::Mutex::new(None),
-        stopping: tokio::sync::Notify::new(),
+        recovery_required: AtomicBool::new(false),
+        end_unproven: AtomicBool::new(false),
+        stop_gate: StepGate::default(),
+        relaunch_gate: StepGate::default(),
     });
     let mut runtimes = structured_provider_runtime::StructuredProviderRuntimeRegistry::default();
     runtimes
@@ -736,6 +855,163 @@ async fn queue_input(state: &ServiceState, binding: &AgentInteractionBindingV1, 
 }
 
 #[tokio::test]
+async fn a_failed_chat_relaunch_retries_on_the_same_conversation_and_delivers_once() {
+    let (_root, state, binding, runtime, loops) = headless_chat_fixture(false).await;
+    runtime.failed_launches.store(1, Ordering::SeqCst);
+    provider_ends_then_input_is_queued(&state, &binding, "continue").await;
+    eventually(async || !runtime.commands.inputs.lock().unwrap().is_empty())
+        .await
+        .expect("the retry never delivered the queued input");
+    assert_eq!(runtime.relaunch_attempts.load(Ordering::SeqCst), 2);
+    assert_eq!(*runtime.commands.inputs.lock().unwrap(), ["continue"]);
+    let current = state
+        .store
+        .agent_interaction_for_agent(&binding.agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        current.provider_conversation_ref,
+        binding.provider_conversation_ref
+    );
+    assert_eq!(
+        *runtime.commands.started_on.lock().unwrap(),
+        [current.runtime.runtime_generation]
+    );
+    for task in loops {
+        task.abort();
+    }
+}
+
+async fn assert_retry_reason(state: &ServiceState, binding: &AgentInteractionBindingV1) {
+    let reason = "managed_provider_launch_failed: codex: thread/resume refused attempt 2";
+    assert_eq!(
+        newest_session_row(state, binding).await,
+        Some((
+            dure_app::AgentTimelineLifecycleStateV1::SessionExited,
+            Some(json!({ "reason": reason }).to_string())
+        ))
+    );
+}
+
+#[tokio::test]
+async fn a_failed_chat_relaunch_stays_parked_after_the_retry_until_resume() {
+    let (_root, state, binding, runtime, loops) = headless_chat_fixture(false).await;
+    runtime.failed_launches.store(usize::MAX, Ordering::SeqCst);
+    provider_ends_then_input_is_queued(&state, &binding, "continue").await;
+    eventually(async || runtime.relaunch_attempts.load(Ordering::SeqCst) >= 2)
+        .await
+        .expect("no automatic retry");
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    crate::agent_runtime_recovery::request_stable(&state, &binding.agent_id).await;
+    state.agent_runtime_recovery_wake.notify_one();
+    tokio::time::sleep(std::time::Duration::from_secs(6)).await;
+    assert_eq!(runtime.relaunch_attempts.load(Ordering::SeqCst), 2);
+    assert!(runtime.commands.inputs.lock().unwrap().is_empty());
+    assert_retry_reason(&state, &binding).await;
+    runtime.failed_launches.store(0, Ordering::SeqCst);
+    let parked = state
+        .store
+        .agent_interaction_for_agent(&binding.agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    dispatch(&state, &recovery_request(&state, &parked))
+        .await
+        .unwrap();
+    eventually(async || !runtime.commands.inputs.lock().unwrap().is_empty())
+        .await
+        .expect("explicit Resume did not release the queue");
+    assert_eq!(runtime.relaunch_attempts.load(Ordering::SeqCst), 3);
+    assert_eq!(*runtime.commands.inputs.lock().unwrap(), ["continue"]);
+    for task in loops {
+        task.abort();
+    }
+}
+
+#[tokio::test]
+async fn a_parked_chat_whose_resume_needs_sign_in_keeps_its_timed_check() {
+    for rotated in [false, true] {
+        let (_root, state, binding, runtime, loops) = headless_chat_fixture(false).await;
+        runtime.failed_launches.store(2, Ordering::SeqCst);
+        provider_ends_then_input_is_queued(&state, &binding, "continue").await;
+        eventually(async || runtime.relaunch_attempts.load(Ordering::SeqCst) >= 2)
+            .await
+            .expect("no automatic retry");
+        // Let the failed worker finish and the queue observe the park.
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        let parked = state
+            .store
+            .agent_interaction_for_agent(&binding.agent_id)
+            .await
+            .unwrap()
+            .unwrap();
+        runtime.credential_unavailable.store(true, Ordering::SeqCst);
+        runtime
+            .login_checked_after_relaunch
+            .store(rotated, Ordering::SeqCst);
+        dispatch(&state, &recovery_request(&state, &parked))
+            .await
+            .unwrap_err();
+        let current = state
+            .store
+            .agent_interaction_for_agent(&binding.agent_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(current.runtime != parked.runtime, rotated);
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        assert_eq!(runtime.relaunch_attempts.load(Ordering::SeqCst), 3);
+        runtime.sign_in();
+        eventually(async || !runtime.commands.inputs.lock().unwrap().is_empty())
+            .await
+            .expect("the new login never released the queue");
+        assert_eq!(runtime.relaunch_attempts.load(Ordering::SeqCst), 4);
+        for task in loops {
+            task.abort();
+        }
+    }
+}
+
+#[tokio::test]
+async fn queued_work_does_not_repeat_a_refused_stop_or_retry_a_missing_folder() {
+    use structured_provider_runtime::StructuredProviderRuntimeErrorKindV1 as Kind;
+    for kind in [Kind::StopFailed, Kind::RequestInvalid] {
+        let (_root, mut state, binding, _) =
+            selected_codex_recovery_fixture(AgentExecutionProfileV1::ProviderDefault).await;
+        let count = Arc::new(AtomicUsize::new(0));
+        let mut runtimes =
+            structured_provider_runtime::StructuredProviderRuntimeRegistry::default();
+        runtimes
+            .register(
+                binding.provider_id.clone(),
+                Arc::new(CountingStructuredRuntime {
+                    supports_new_sessions: true,
+                    attach_count: count.clone(),
+                    attach_error: Some(kind),
+                }),
+            )
+            .unwrap();
+        state.structured_runtimes = Arc::new(runtimes);
+        let state = Arc::new(state);
+        let recovery = tokio::spawn(crate::agent_runtime_recovery::run(Arc::clone(&state)));
+        eventually(async || count.load(Ordering::SeqCst) > 0)
+            .await
+            .unwrap();
+        let guard = state.agent_operations.acquire(&binding.agent_id).await;
+        drop(guard);
+        crate::agent_runtime_recovery::request_stable(&state, &binding.agent_id).await;
+        tokio::time::pause();
+        tokio::time::advance(std::time::Duration::from_secs(600)).await;
+        tokio::time::resume();
+        state.agent_runtime_recovery_wake.notify_one();
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        assert_eq!(count.load(Ordering::SeqCst), 1, "{kind:?}");
+        recovery.abort();
+    }
+}
+
+#[tokio::test]
 async fn queued_input_relaunches_a_headless_chat_whose_provider_ended() {
     let (_root, state, binding, runtime, loops) = headless_chat_fixture(false).await;
 
@@ -760,6 +1036,8 @@ async fn queued_input_relaunches_a_headless_chat_whose_provider_ended() {
         current.provider_conversation_ref,
         binding.provider_conversation_ref
     );
+    // It ended at rest, so the message is what started it.
+    assert_eq!(last_start(&state, &binding.agent_id).await.0, "message");
     for task in loops {
         task.abort();
     }
@@ -800,6 +1078,7 @@ async fn a_quiet_chat_on_an_older_host_moves_at_once() {
             .unwrap(),
         crate::agent_runtime_projection::AgentRuntimeObservedV1::Stable { .. }
     ));
+    assert_eq!(last_start(&state, &binding.agent_id).await.0, "update");
     // The older Host still lists the Chat it ran: it is gone from there.
     assert!(crate::chat_host_move::scan(&state, &mut backoff).await);
     let again = crate::chat_host_move::move_if_quiet(&state, runtime.as_ref(), &current)
@@ -846,11 +1125,13 @@ async fn the_move_loop_ends_once_no_older_host_is_left() {
 async fn session_started(state: &ServiceState, binding: &AgentInteractionBindingV1) {
     let cursor = state
         .agent_conversations
+        .service()
         .provider_cursor(&binding.interaction_session_id, &binding.runtime)
         .await
         .unwrap();
     state
         .agent_conversations
+        .service()
         .commit_provider_event(&dure_app::AgentProviderEventCommitV1 {
             schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
             interaction_session_id: binding.interaction_session_id.clone(),
@@ -879,6 +1160,7 @@ async fn session_started(state: &ServiceState, binding: &AgentInteractionBinding
 }
 
 /// The newest session row of the Agent's conversation: its state and detail.
+/// None also when a relaunch replaces the runtime between the two reads.
 async fn newest_session_row(
     state: &ServiceState,
     binding: &AgentInteractionBindingV1,
@@ -891,8 +1173,7 @@ async fn newest_session_row(
         .unwrap();
     let page = crate::agent_conversation_outcome::read_tail(&state.store, &current, 128)
         .await
-        .unwrap()
-        .unwrap();
+        .unwrap()?;
     page.rows.iter().rev().find_map(|row| match &row.item.body {
         dure_app::AgentTimelineItemBodyV1::Lifecycle {
             state:
@@ -1083,6 +1364,7 @@ async fn a_move_cut_off_by_the_backends_end_reads_as_stopped_in_the_next() {
             expected_source_revision: 1,
             wake_after_stop: true,
             scheduled_work_holds: false,
+            stop_background_work: false,
             expected_idle: None,
         },
     )
@@ -1159,18 +1441,12 @@ async fn a_move_cut_off_by_the_backends_end_reads_as_stopped_in_the_next() {
 async fn a_message_in_the_middle_of_a_move_is_delivered_once_after_it() {
     let (_root, state, binding, runtime, loops) = headless_chat_fixture(false).await;
     session_started(&state, &binding).await;
-    let (let_go, gate) = tokio::sync::oneshot::channel();
-    *runtime.stop_gate.lock().unwrap() = Some(gate);
+    let let_go = runtime.stop_gate.hold();
     let moving = tokio::spawn({
         let (state, runtime, binding) = (Arc::clone(&state), Arc::clone(&runtime), binding.clone());
         async move { crate::chat_host_move::move_if_quiet(&state, runtime.as_ref(), &binding).await }
     });
-    tokio::time::timeout(
-        std::time::Duration::from_secs(10),
-        runtime.stopping.notified(),
-    )
-    .await
-    .expect("the move never stopped the Chat");
+    runtime.stop_gate.reached().await;
     queue_input(&state, &binding, "the message in the gap").await;
     let_go.send(()).unwrap();
     assert_eq!(moving.await.unwrap(), Ok(true));
@@ -1327,6 +1603,10 @@ async fn a_turn_whose_provider_ended_is_cut_off_and_relaunched_without_a_message
         .expect("the turn its provider left was never relaunched");
     let current = stored().await;
     assert_eq!(current.runtime.runtime_generation, "runtime-relaunched-1");
+    assert_eq!(
+        last_start(&state, &binding.agent_id).await.0,
+        "unexpected_stop"
+    );
     let page = crate::timeline_bridge_test_support::newest_page(
         state.agent_conversations.service(),
         &current,
@@ -1366,14 +1646,552 @@ async fn a_turn_whose_provider_ended_is_cut_off_and_relaunched_without_a_message
     }
 }
 
+/// The person's message starts a turn. Its provider takes it, as its
+/// acknowledgement says, unless `acknowledged` is false. The provider has
+/// written nothing of that turn.
+async fn provider_takes_a_message(
+    state: &ServiceState,
+    binding: &AgentInteractionBindingV1,
+    acknowledged: bool,
+) {
+    let intent = dure_app::AgentStartTurnIntentV1 {
+        schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
+        interaction_session_id: binding.interaction_session_id.clone(),
+        runtime: binding.runtime.clone(),
+        turn_id: dure_app::AgentTurnIdV1::new("turn-taken").unwrap(),
+        client_message_id: dure_app::AgentClientMessageIdV1::new("message-taken").unwrap(),
+        input: "what is left to do?".into(),
+        requested_at_ms: binding.updated_at_ms + 1,
+    };
+    state
+        .store
+        .record_agent_turn_intent(&intent, Some(dure_app::AgentInputOriginV1::Person))
+        .await
+        .unwrap();
+    if acknowledged {
+        provider_acknowledges(state, intent).await;
+    }
+}
+
+/// The provider acknowledges `input`, a message or a steer it was sent.
+async fn provider_acknowledges(state: &ServiceState, input: dure_app::AgentStartTurnIntentV1) {
+    state
+        .store
+        .complete_agent_turn_effect(&dure_app::AgentCompleteTurnEffectV1 {
+            schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
+            interaction_session_id: input.interaction_session_id,
+            runtime: input.runtime,
+            client_message_id: input.client_message_id,
+            state: dure_app::AgentTurnEffectStateV1::Accepted,
+            provider_receipt: Some(json!({ "accepted": true })),
+            updated_at_ms: input.requested_at_ms,
+        })
+        .await
+        .unwrap();
+}
+
+/// A second message joins the turn [`provider_takes_a_message`] began, and
+/// the provider acknowledges it.
+async fn provider_takes_a_steered_message(
+    state: &ServiceState,
+    binding: &AgentInteractionBindingV1,
+) {
+    let steer = dure_app::AgentStartTurnIntentV1 {
+        schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
+        interaction_session_id: binding.interaction_session_id.clone(),
+        runtime: binding.runtime.clone(),
+        turn_id: dure_app::AgentTurnIdV1::new("turn-taken").unwrap(),
+        client_message_id: dure_app::AgentClientMessageIdV1::new("message-steered").unwrap(),
+        input: "and is the build green?".into(),
+        requested_at_ms: binding.updated_at_ms + 2,
+    };
+    state
+        .store
+        .record_agent_steer_intent(&steer, Some(dure_app::AgentInputOriginV1::Person))
+        .await
+        .unwrap();
+    provider_acknowledges(state, steer).await;
+}
+
+/// The provider's host records `body` as the next event of `binding`'s
+/// runtime.
+async fn host_records(
+    state: &ServiceState,
+    binding: &AgentInteractionBindingV1,
+    item: &str,
+    body: dure_app::AgentTimelineItemBodyV1,
+) {
+    let service = state.agent_conversations.service();
+    let cursor = service
+        .provider_cursor(&binding.interaction_session_id, &binding.runtime)
+        .await
+        .unwrap();
+    let at = crate::now_ms().unwrap();
+    service
+        .commit_provider_event(&dure_app::AgentProviderEventCommitV1 {
+            schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
+            interaction_session_id: binding.interaction_session_id.clone(),
+            event: dure_app::AgentProviderEventIdentityV1 {
+                runtime: binding.runtime.clone(),
+                sequence: cursor.committed_through_sequence + 1,
+            },
+            source_fingerprint: item.into(),
+            mutations: vec![dure_app::AgentTimelineMutationV1::Append {
+                item: dure_app::AgentTimelineItemDraftV1 {
+                    item_id: dure_app::AgentTimelineItemIdV1::new(item).unwrap(),
+                    turn_id: None,
+                    client_message_id: None,
+                    provider_message_id: None,
+                    body,
+                    created_at_ms: at,
+                },
+            }],
+            recorded_at_ms: at,
+        })
+        .await
+        .unwrap();
+}
+
+/// The provider's process is killed in the middle of a turn, as its host
+/// says, and its commands leave the registry.
+async fn provider_is_killed(state: &ServiceState, binding: &AgentInteractionBindingV1, item: &str) {
+    host_records(
+        state,
+        binding,
+        item,
+        dure_app::AgentTimelineItemBodyV1::Lifecycle {
+            state: dure_app::AgentTimelineLifecycleStateV1::SessionExited,
+            detail: Some(r#"{"code":null,"signal":"SIGKILL"}"#.into()),
+        },
+    )
+    .await;
+    provider_ends(state, binding, false).await;
+}
+
+/// Nothing starts a provider that was killed again by itself: the person
+/// presses Resume.
+async fn provider_is_killed_and_resumed(
+    state: &ServiceState,
+    binding: &AgentInteractionBindingV1,
+    item: &str,
+) {
+    provider_is_killed(state, binding, item).await;
+    dispatch(state, &recovery_request(state, binding))
+        .await
+        .unwrap();
+}
+
+/// A provider that took the person's message and was killed before it did
+/// anything with it never read the message when it had frozen first, and
+/// the conversation showed it as sent (#3633). The person's Resume replaces
+/// its runtime, and that replacement queues the message again: the
+/// relaunched provider is given it in place of the notice that its turn was
+/// cut off, as there is nothing of that turn to go on with.
+///
+/// A provider that ends on that message too is told of the cut, as before:
+/// the message is not given a third time.
+#[tokio::test]
+async fn a_message_its_provider_was_killed_before_reading_is_given_again_once() {
+    let (_root, state, binding, runtime, loops) = headless_chat_fixture(false).await;
+    let session = &binding.interaction_session_id;
+    let again = dure_app::AgentClientMessageIdV1::new("message-taken-queued").unwrap();
+    let heard = || runtime.commands.inputs.lock().unwrap().clone();
+
+    provider_takes_a_message(&state, &binding, true).await;
+    provider_is_killed_and_resumed(&state, &binding, "provider-killed").await;
+
+    let given = eventually(async || !heard().is_empty()).await;
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    let first = (
+        heard(),
+        runtime.relaunch_attempts.load(Ordering::SeqCst),
+        state.agent_conversations.input_state(session, &again).await,
+    );
+
+    // The relaunched provider is killed in the turn the message began again.
+    let relaunched = state
+        .store
+        .agent_interaction_for_agent(&binding.agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    provider_is_killed_and_resumed(&state, &relaunched, "provider-killed-again").await;
+    let told = eventually(async || heard().len() > 1).await;
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    let second = (heard(), runtime.relaunch_attempts.load(Ordering::SeqCst));
+    for task in loops {
+        task.abort();
+    }
+
+    given.expect("the message never reached the relaunched provider");
+    assert_eq!(first.0, ["what is left to do?"]);
+    assert_eq!(first.1, 1);
+    assert_eq!(
+        first.2.unwrap(),
+        crate::agent_conversation_api::InputState::Taken,
+        "the turn began with the message's second ID"
+    );
+    told.expect("the provider killed on the message again was never told of the cut");
+    assert_eq!(
+        second.0,
+        [
+            "what is left to do?",
+            "Your last turn was cut off before it finished: Dure restarted this conversation's \
+             runtime, and commands that turn started have ended. Check what already happened \
+             before you repeat a step that changes something. Continue where you left off."
+        ]
+    );
+    assert_eq!(second.1, 2);
+}
+
+/// Another agent's message came while the person's stood unread in its turn,
+/// and waited behind it. The message given again keeps its place: it runs
+/// first, and the other goes on waiting for its turn (#3633).
+#[tokio::test]
+async fn a_message_given_again_runs_before_input_that_was_queued_behind_it() {
+    let (_root, state, binding, runtime, loops) = headless_chat_fixture(false).await;
+    let heard = || runtime.commands.inputs.lock().unwrap().clone();
+
+    provider_takes_a_message(&state, &binding, true).await;
+    queue_input(&state, &binding, "the build is green").await;
+    provider_is_killed(&state, &binding, "provider-killed").await;
+    // Input waits, so the conversation may come back by itself before the
+    // person's Resume, which is then refused as stale. Either one replaces
+    // the runtime.
+    let _ = dispatch(&state, &recovery_request(&state, &binding)).await;
+
+    let given = eventually(async || !heard().is_empty()).await;
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    let first = heard();
+    let behind = state
+        .agent_conversations
+        .input_state(
+            &binding.interaction_session_id,
+            &dure_app::AgentClientMessageIdV1::new("message-after-exit").unwrap(),
+        )
+        .await;
+    for task in loops {
+        task.abort();
+    }
+
+    given.expect("nothing reached the relaunched provider");
+    assert_eq!(first, ["what is left to do?"]);
+    assert_eq!(
+        behind.unwrap(),
+        crate::agent_conversation_api::InputState::Queued,
+        "the input queued behind the message waits for its own turn"
+    );
+}
+
+/// A second message came while the provider stood frozen in the turn the
+/// person's message began, and joined that turn. Killed, the provider had
+/// read neither, and the conversation showed both as sent (#3633). The
+/// replacement queues both again in the order they were sent: the relaunched
+/// provider is given the first, and the second waits behind it for a
+/// provider that takes none in the middle of a turn.
+#[tokio::test]
+async fn a_message_steered_into_a_turn_its_provider_never_read_is_given_again_behind_the_first() {
+    let (_root, state, binding, runtime, loops) = headless_chat_fixture(false).await;
+    let heard = || runtime.commands.inputs.lock().unwrap().clone();
+
+    provider_takes_a_message(&state, &binding, true).await;
+    provider_takes_a_steered_message(&state, &binding).await;
+    provider_is_killed_and_resumed(&state, &binding, "provider-killed").await;
+
+    let given = eventually(async || !heard().is_empty()).await;
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    let first = heard();
+    let behind = state
+        .agent_conversations
+        .input_state(
+            &binding.interaction_session_id,
+            &dure_app::AgentClientMessageIdV1::new("message-steered-queued").unwrap(),
+        )
+        .await;
+    for task in loops {
+        task.abort();
+    }
+
+    given.expect("nothing reached the relaunched provider");
+    assert_eq!(first, ["what is left to do?"]);
+    assert_eq!(
+        behind.unwrap(),
+        crate::agent_conversation_api::InputState::Queued,
+        "the second message waits behind the first"
+    );
+}
+
+/// A Resume whose launch fails has replaced the runtime all the same, and
+/// that replacement queued the message again. It waits there through the
+/// failed launches, and the Resume that holds gives it to the provider:
+/// once, and without the notice that a turn was cut off (#3633).
+#[tokio::test]
+async fn a_resume_whose_launch_fails_does_not_use_up_the_message_given_again() {
+    use dure_app::AgentQueuedTurnStore;
+    let (_root, state, binding, runtime, loops) = headless_chat_fixture(false).await;
+    let session = &binding.interaction_session_id;
+    let again = dure_app::AgentClientMessageIdV1::new("message-taken-queued").unwrap();
+    let heard = || runtime.commands.inputs.lock().unwrap().clone();
+    let launches = || runtime.relaunch_attempts.load(Ordering::SeqCst);
+
+    provider_takes_a_message(&state, &binding, true).await;
+    runtime.failed_launches.store(usize::MAX, Ordering::SeqCst);
+    provider_is_killed(&state, &binding, "provider-killed").await;
+    // The launch fails, whatever this Resume answers.
+    let _ = dispatch(&state, &recovery_request(&state, &binding)).await;
+    let replaced = eventually(async || launches() >= 1).await;
+    // The failed launch, and the retry the waiting message asks for, end.
+    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    let parked = (
+        heard(),
+        state.agent_conversations.input_state(session, &again).await,
+        launches(),
+    );
+
+    runtime.failed_launches.store(0, Ordering::SeqCst);
+    let current = state
+        .store
+        .agent_interaction_for_agent(&binding.agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let resumed = dispatch(&state, &recovery_request(&state, &current)).await;
+    let given = eventually(async || !heard().is_empty()).await;
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    let after = (
+        heard(),
+        state.agent_conversations.input_state(session, &again).await,
+        launches(),
+        state.store.has_queued_agent_turns(session).await,
+    );
+    for task in loops {
+        task.abort();
+    }
+
+    replaced.expect("the Resume never replaced the runtime");
+    assert!(parked.0.is_empty(), "no launch held: {:?}", parked.0);
+    assert_eq!(
+        parked.1.unwrap(),
+        crate::agent_conversation_api::InputState::Queued,
+        "the replacement queued the message again, whatever became of the launch"
+    );
+    given.expect("the message never reached a provider whose launch held");
+    assert_eq!(after.0, ["what is left to do?"]);
+    assert_eq!(
+        after.1.unwrap(),
+        crate::agent_conversation_api::InputState::Taken
+    );
+    assert!(
+        !after.3.unwrap(),
+        "no second copy of the message waits behind the turn it began"
+    );
+    assert_eq!(after.2, parked.2 + 1, "one launch gave the message");
+    resumed.expect("the Resume whose launch holds was refused");
+}
+
+/// The notice that a turn was cut off is input like any other. A provider
+/// killed before it read the notice never heard of the cut, so the next
+/// replacement queues the notice again, once (#3633).
+#[tokio::test]
+async fn a_cut_notice_its_provider_was_killed_before_reading_is_given_again_once() {
+    const NOTICE: &str = "Your last turn was cut off before it finished: Dure restarted this \
+        conversation's runtime, and commands that turn started have ended. Check what already \
+        happened before you repeat a step that changes something. Continue where you left off.";
+    let (_root, state, binding, runtime, loops) = headless_chat_fixture(false).await;
+    let heard = || runtime.commands.inputs.lock().unwrap().clone();
+    let current = async || {
+        state
+            .store
+            .agent_interaction_for_agent(&binding.agent_id)
+            .await
+            .unwrap()
+            .unwrap()
+    };
+
+    // A turn with an answer begun is cut: the relaunched provider is told.
+    provider_takes_a_message(&state, &binding, true).await;
+    host_records(
+        &state,
+        &binding,
+        "answer-before-the-cut",
+        dure_app::AgentTimelineItemBodyV1::Message {
+            role: dure_app::AgentTimelineMessageRoleV1::Assistant,
+            markdown: "Two things are left.".into(),
+        },
+    )
+    .await;
+    provider_is_killed_and_resumed(&state, &binding, "provider-killed").await;
+    let told = eventually(async || !heard().is_empty()).await;
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+
+    // That provider is killed in the notice's turn, and the next one in the
+    // turn the notice began again.
+    provider_is_killed_and_resumed(&state, &current().await, "provider-killed-again").await;
+    let again = eventually(async || heard().len() > 1).await;
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    provider_is_killed_and_resumed(&state, &current().await, "provider-killed-a-third-time").await;
+    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    let all = heard();
+    for task in loops {
+        task.abort();
+    }
+
+    told.expect("the relaunched provider was never told its turn was cut off");
+    again.expect("the notice its provider never read was not given again");
+    assert_eq!(all, [NOTICE, NOTICE]);
+}
+
+/// How a cut turn stood whose message is not given again.
+enum NotUnread {
+    /// Its provider had begun its answer when it was killed.
+    Answered,
+    /// Its provider was killed before it acknowledged the message: its
+    /// sender was never told that it was delivered.
+    Unacknowledged,
+}
+
+/// The relaunched provider is told that its turn was cut off, and the
+/// message that began that turn is not given again.
+async fn a_cut_message_is_not_given_again(cut: NotUnread) {
+    let (_root, state, binding, runtime, loops) = headless_chat_fixture(false).await;
+
+    provider_takes_a_message(&state, &binding, !matches!(cut, NotUnread::Unacknowledged)).await;
+    if matches!(cut, NotUnread::Answered) {
+        host_records(
+            &state,
+            &binding,
+            "answer-before-the-cut",
+            dure_app::AgentTimelineItemBodyV1::Message {
+                role: dure_app::AgentTimelineMessageRoleV1::Assistant,
+                markdown: "Two things are left.".into(),
+            },
+        )
+        .await;
+    }
+    provider_is_killed_and_resumed(&state, &binding, "provider-killed").await;
+
+    let told = eventually(async || !runtime.commands.inputs.lock().unwrap().is_empty()).await;
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    let heard = runtime.commands.inputs.lock().unwrap().clone();
+    for task in loops {
+        task.abort();
+    }
+
+    told.expect("the relaunched provider was never told its turn was cut off");
+    assert_eq!(
+        heard,
+        [
+            "Your last turn was cut off before it finished: Dure restarted this conversation's \
+             runtime, and commands that turn started have ended. Check what already happened \
+             before you repeat a step that changes something. Continue where you left off."
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_message_its_provider_had_begun_to_answer_is_not_given_again() {
+    a_cut_message_is_not_given_again(NotUnread::Answered).await;
+}
+
+/// Dure only lost the provider of a turn that held nothing but the message
+/// that began it, a message that provider had taken: no exit status says that
+/// it went unread, and nothing shows that the agent began on it. The agent was
+/// told only that its turn was cut off, so the message read as sent and was
+/// never answered. The notice of the cut now holds the message, whole, and
+/// is given under the message's second ID.
+#[tokio::test]
+async fn a_message_whose_provider_dure_only_lost_is_given_again_in_the_notice_of_its_cut() {
+    let (_root, state, binding, runtime, loops) = headless_chat_fixture(false).await;
+
+    provider_takes_a_message(&state, &binding, true).await;
+    provider_ends(&state, &binding, false).await;
+
+    let told = eventually(async || !runtime.commands.inputs.lock().unwrap().is_empty()).await;
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    let heard = runtime.commands.inputs.lock().unwrap().clone();
+    let current = state
+        .store
+        .agent_interaction_for_agent(&binding.agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let page = crate::timeline_bridge_test_support::newest_page(
+        state.agent_conversations.service(),
+        &current,
+    )
+    .await;
+    for task in loops {
+        task.abort();
+    }
+
+    told.expect("the relaunched provider was never told its turn was cut off");
+    assert_eq!(
+        heard,
+        [
+            "Your last turn was cut off before it finished: Dure restarted this conversation's \
+             runtime. Nothing shows that you began on the message that started it, so here it \
+             is again:\n\nwhat is left to do?\n\nIf you had begun on it, check what already \
+             happened before you repeat a step that changes something."
+        ]
+    );
+    assert!(
+        page.active_turn
+            .as_ref()
+            .is_some_and(|turn| turn.client_message_id.as_str() == "message-taken-queued"),
+        "the notice runs under the second ID of the message it holds"
+    );
+    // A conversation shows the message once, alone, in the turn the notice
+    // began: the notice's own words are the agent's.
+    let once = dure_app::input_shown_once(
+        &page.rows,
+        page.queued_inputs
+            .inputs
+            .iter()
+            .map(|input| &input.client_message_id),
+    );
+    let shown: Vec<_> = page
+        .rows
+        .iter()
+        .filter(|row| !once.leaves_out(row))
+        .filter_map(|row| match &row.item.body {
+            dure_app::AgentTimelineItemBodyV1::Message {
+                role: dure_app::AgentTimelineMessageRoleV1::User,
+                markdown,
+            } => Some((
+                row.item.client_message_id.as_ref().map(ToString::to_string),
+                dure_app::without_cut_notice(markdown),
+            )),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        shown,
+        [(
+            Some("message-taken-queued".to_string()),
+            "what is left to do?"
+        )]
+    );
+    assert_eq!(once.queued_again.len(), 1);
+}
+
+#[tokio::test]
+async fn a_message_its_provider_never_acknowledged_is_not_given_again() {
+    a_cut_message_is_not_given_again(NotUnread::Unacknowledged).await;
+}
+
 /// A message the person queued after a cut turn is what the relaunched
 /// provider takes: the agent is not told of the cut as well (#3099).
 #[tokio::test]
 async fn a_message_queued_after_a_cut_turn_runs_in_place_of_its_notice() {
     let (_root, state, binding, runtime, loops) = headless_chat_fixture(false).await;
 
+    // The cut turn alone asks for the relaunch. It is held so that the message
+    // is queued before it, on the runtime the relaunch replaces.
+    let let_go = runtime.relaunch_gate.hold();
     provider_ends(&state, &binding, true).await;
+    runtime.relaunch_gate.reached().await;
     queue_input(&state, &binding, "go on with the tests").await;
+    let_go.send(()).unwrap();
 
     eventually(async || !runtime.commands.inputs.lock().unwrap().is_empty())
         .await
@@ -1478,10 +2296,7 @@ async fn input_behind_a_login_recovery_could_not_reattach_on_waits_on_it_until_s
         ),
         (
             "waiting",
-            Some(format!(
-                "login:{}:message-after-exit",
-                binding.runtime.runtime_generation
-            )),
+            Some("login:relaunching_runtime_credential_unavailable:message-after-exit".to_owned()),
             Some("relaunching_runtime_credential_unavailable")
         )
     );
@@ -1507,6 +2322,138 @@ async fn input_behind_a_login_recovery_could_not_reattach_on_waits_on_it_until_s
     );
     let working = read().await;
     assert_eq!((working.attention, working.reason_code), ("none", None));
+    for task in loops {
+        task.abort();
+    }
+}
+
+/// A Resume refused for the session's own login tells what waits on it, as
+/// recovery's refused reattach does (#2662): the input queued for the
+/// runtime reads as waiting on that error, with the runtime's code, instead
+/// of as work, and its readers are told. Recovery doesn't run here, so only
+/// the Resume can have said it. A runtime that finds the login refused
+/// before it relaunches (Claude) leaves the binding as it was; one that
+/// finds it after (Codex, whose provider is gone) has written the
+/// conversation's new binding, and the reading is for that one.
+#[tokio::test]
+async fn a_resume_refused_for_the_login_reads_its_queued_input_as_waiting_on_it() {
+    for checked_after_relaunch in [false, true] {
+        let (_root, mut state, binding, _) =
+            selected_codex_recovery_fixture(AgentExecutionProfileV1::ProviderDefault).await;
+        let runtime = use_relaunching_runtime(&mut state, &binding, true);
+        runtime
+            .login_checked_after_relaunch
+            .store(checked_after_relaunch, Ordering::SeqCst);
+        queue_input(&state, &binding, "continue the work").await;
+        let read = async || {
+            crate::agent_conversation_activity::observe(
+                &state.store,
+                &state.agent_conversation_runtimes,
+                &binding.agent_id,
+            )
+            .await
+            .unwrap()
+            .unwrap()
+        };
+        assert_eq!(read().await.attention, "none");
+        let mut told = state.agent_conversations.service().subscribe();
+
+        let refused = dispatch(&state, &recovery_request(&state, &binding))
+            .await
+            .unwrap_err();
+        assert_eq!(refused.code, "agent_conversation_runtime_unavailable");
+        let current = state
+            .store
+            .agent_interaction_for_agent(&binding.agent_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            current.binding_revision,
+            binding.binding_revision + i64::from(checked_after_relaunch),
+            "after relaunch: {checked_after_relaunch}"
+        );
+        let login = "login:relaunching_runtime_credential_unavailable:message-after-exit";
+        let waiting = read().await;
+        assert_eq!(
+            (
+                waiting.activity,
+                waiting.attention,
+                waiting.attention_id.as_deref(),
+                waiting.reason_code.as_deref()
+            ),
+            (
+                "waiting",
+                "error",
+                Some(login),
+                Some("relaunching_runtime_credential_unavailable")
+            ),
+            "after relaunch: {checked_after_relaunch}"
+        );
+        let notice = told.try_recv().expect("the Resume told no reader");
+        assert_eq!(
+            notice.kinds,
+            [crate::agent_conversation::AgentConversationNotificationKindV1::Recovery]
+        );
+
+        // Refused again, it is the same wait, whatever binding the retry
+        // wrote: the app, the phone and a parent were told of it already.
+        dispatch(&state, &recovery_request(&state, &current))
+            .await
+            .unwrap_err();
+        let again = state
+            .store
+            .agent_interaction_for_agent(&binding.agent_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            again.binding_revision,
+            current.binding_revision + i64::from(checked_after_relaunch)
+        );
+        assert_eq!(read().await.attention_id.as_deref(), Some(login));
+    }
+}
+
+/// Recovery's refused reattach, when the runtime finds the login refused
+/// only after it wrote the conversation's new binding (Codex, whose provider
+/// is gone): the input queued for it reads as waiting on that login, for
+/// the new binding, as when the login is refused first (#2662).
+#[tokio::test]
+async fn input_behind_a_login_refused_after_its_relaunch_waits_on_it() {
+    let (_root, state, binding, runtime, loops) = headless_chat_fixture(true).await;
+    runtime
+        .login_checked_after_relaunch
+        .store(true, Ordering::SeqCst);
+    relaunch_is_refused_while_input_waits(&state, &binding, &runtime).await;
+    let current = state
+        .store
+        .agent_interaction_for_agent(&binding.agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(current.binding_revision, binding.binding_revision + 1);
+    let read = async || {
+        crate::agent_conversation_activity::observe(
+            &state.store,
+            &state.agent_conversation_runtimes,
+            &binding.agent_id,
+        )
+        .await
+        .unwrap()
+        .unwrap()
+    };
+    eventually(async || read().await.attention_id.is_some())
+        .await
+        .expect("the input that waits for the login never read as waiting on it");
+    let waiting = read().await;
+    assert_eq!(
+        (waiting.attention_id, waiting.reason_code.as_deref()),
+        (
+            Some("login:relaunching_runtime_credential_unavailable:message-after-exit".to_owned()),
+            Some("relaunching_runtime_credential_unavailable")
+        )
+    );
     for task in loops {
         task.abort();
     }
@@ -1566,6 +2513,7 @@ pub(super) async fn hibernate_and_stay_asleep(
                 expected_source_revision: 1,
                 wake_after_stop: false,
                 scheduled_work_holds: false,
+                stop_background_work: false,
                 expected_idle: None,
             },
         )
@@ -1653,12 +2601,87 @@ async fn queued_input_wakes_a_hibernated_headless_chat() {
     }
 }
 
-/// A hibernated Agent on an account the person forgot wakes on it, since a
-/// wake targets the Agent's own login (#3202). A switch there is another
-/// target and takes only a registered account.
 #[tokio::test]
-async fn a_hibernated_agent_wakes_on_its_forgotten_account() {
-    let (_root, mut state, _, _) = fixture(Vec::new()).await;
+async fn a_failed_chat_wake_gets_one_successor_and_keeps_the_message() {
+    use dure_app::AgentQueuedTurnStore;
+    for failures in [1, 2] {
+        let (_root, state, binding, runtime, loops) = headless_chat_fixture(false).await;
+        let first = hibernate_and_stay_asleep(&state, &binding, &runtime).await;
+        runtime.failed_launches.store(failures, Ordering::SeqCst);
+        queue_input(&state, &binding, "continue").await;
+        eventually(async || runtime.relaunch_attempts.load(Ordering::SeqCst) >= 1)
+            .await
+            .expect("the queued input did not wake the chat");
+        let current = async || {
+            state
+                .store
+                .agent_runtime_transition(&first)
+                .await
+                .unwrap()
+                .unwrap()
+        };
+        eventually(async || current().await.superseded_by_operation_id.is_some())
+            .await
+            .expect("the failed attach stayed parked");
+        let retry = current().await.superseded_by_operation_id.unwrap();
+        let retried = async || {
+            state
+                .store
+                .agent_runtime_transition(&retry)
+                .await
+                .unwrap()
+                .unwrap()
+        };
+        if failures == 1 {
+            eventually(async || !runtime.commands.inputs.lock().unwrap().is_empty())
+                .await
+                .expect("the retry never delivered the input");
+            let _woken = state.agent_operations.acquire(&binding.agent_id).await;
+            assert_eq!(
+                retried().await.state,
+                AgentRuntimeTransitionStateV1::Committed
+            );
+            assert_eq!(*runtime.commands.inputs.lock().unwrap(), ["continue"]);
+        } else {
+            eventually(async || {
+                retried().await.state == AgentRuntimeTransitionStateV1::RepairRequired
+            })
+            .await
+            .expect("the failed retry did not park");
+            crate::agent_runtime_recovery::request_stable(&state, &binding.agent_id).await;
+            tokio::time::sleep(std::time::Duration::from_secs(6)).await;
+            assert_eq!(
+                retried().await.state,
+                AgentRuntimeTransitionStateV1::RepairRequired
+            );
+            assert!(runtime.commands.inputs.lock().unwrap().is_empty());
+            assert_retry_reason(&state, &binding).await;
+            assert!(
+                state
+                    .store
+                    .has_queued_agent_turns(&binding.interaction_session_id)
+                    .await
+                    .unwrap()
+            );
+        }
+        assert_eq!(runtime.relaunch_attempts.load(Ordering::SeqCst), 2);
+        assert_eq!(retried().await.predecessor_operation_id, Some(first));
+        for task in loops {
+            task.abort();
+        }
+    }
+}
+
+async fn hibernated_on_forgotten_account() -> (
+    TempDir,
+    Arc<ServiceState>,
+    AgentInteractionBindingV1,
+    Arc<RelaunchingRuntime>,
+    Vec<tokio::task::JoinHandle<()>>,
+    OperationIdV1,
+    AgentExecutionProfileV1,
+) {
+    let (root, mut state, _, _) = fixture(Vec::new()).await;
     make_fixture_mutation_authority(&mut state);
     let home = state.descriptor.database_path.parent().unwrap().to_owned();
     for folder in [home.join("accounts"), home.join("accounts/codex-own")] {
@@ -1702,6 +2725,68 @@ async fn a_hibernated_agent_wakes_on_its_forgotten_account() {
         .await
         .unwrap();
     assert!(forgotten.registered);
+
+    (root, state, binding, runtime, loops, hibernation, login)
+}
+
+#[tokio::test]
+async fn a_failed_chat_wake_on_a_forgotten_account_retries_without_input() {
+    use agent_runtime_transition_apply::deferred::{WakeBodyV1, wake};
+    let (_root, state, binding, runtime, loops, operation_id, _) =
+        hibernated_on_forgotten_account().await;
+    let journal = state
+        .store
+        .agent_runtime_transition(&operation_id)
+        .await
+        .unwrap()
+        .unwrap();
+    runtime.failed_launches.store(1, Ordering::SeqCst);
+    let answer = wake(
+        &state,
+        "wake-forgotten",
+        WakeBodyV1 {
+            schema_version: 1,
+            agent_id: binding.agent_id.clone(),
+            operation_id,
+            expected_journal_revision: journal.journal_revision,
+            expected_provider_conversation_ref: binding.provider_conversation_ref.clone(),
+        },
+    )
+    .await;
+    assert!(answer.is_err(), "the first wake failed to attach");
+    eventually(async || {
+        let _guard = state.agent_operations.acquire(&binding.agent_id).await;
+        state
+            .store
+            .active_agent_runtime_transition(&binding.agent_id)
+            .await
+            .unwrap()
+            .is_none()
+    })
+    .await
+    .expect("the direct wake stayed parked");
+    assert_eq!(runtime.relaunch_attempts.load(Ordering::SeqCst), 2);
+    let active = state
+        .store
+        .agent_interaction_for_agent(&binding.agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(active.execution_profile, binding.execution_profile);
+    assert!(runtime.registry.resolve(&active).is_ok());
+    for task in loops {
+        task.abort();
+    }
+}
+
+/// A hibernated Agent on an account the person forgot wakes on it, since a
+/// wake targets the Agent's own login (#3202). A switch there is another
+/// target and takes only a registered account.
+#[tokio::test]
+async fn a_hibernated_agent_wakes_on_its_forgotten_account() {
+    let (_root, state, binding, runtime, loops, hibernation, login) =
+        hibernated_on_forgotten_account().await;
+    let home = state.descriptor.database_path.parent().unwrap();
 
     queue_input(&state, &binding, "pick up where you left off").await;
 
@@ -1788,6 +2873,44 @@ async fn a_remote_message_reaches_and_wakes_a_hibernated_chat() {
     .await;
 }
 
+/// A schedule's prompt (#3508) takes a turn of its own. Nothing runs a
+/// hibernated Chat Agent's conversation, so the prompt waits in the queue
+/// that starts its runtime, and wakes the Agent the same way.
+#[tokio::test]
+async fn a_schedules_prompt_reaches_and_wakes_a_hibernated_chat() {
+    a_message_reaches_and_wakes_a_hibernated_chat(crate::agent_inbox::InboxMessage {
+        ids: crate::agent_inbox::InboxMessageIds {
+            interaction_id: "message-scheduled".into(),
+            input_id: "message-scheduled".into(),
+        },
+        title: "Scheduled: Check-in".into(),
+        markdown: "How is it going?".into(),
+        from: None,
+        hearing: crate::agent_inbox::Hearing::NextTurn,
+        chat_notice: None,
+    })
+    .await;
+}
+
+/// A Chat's wake stays its queue's. What a schedule's prompt asks of an
+/// Agent asleep in a terminal asks nothing of a hibernated Chat.
+#[tokio::test]
+async fn a_scheduled_prompts_terminal_wake_leaves_a_hibernated_chat_asleep() {
+    use agent_runtime_transition_apply::deferred::wake_for_scheduled_prompt;
+    let (_root, state, binding, runtime, loops) = headless_chat_fixture(false).await;
+    let hibernation = hibernate_and_stay_asleep(&state, &binding, &runtime).await;
+
+    wake_for_scheduled_prompt(&state, &binding.agent_id)
+        .await
+        .unwrap();
+
+    let journal = state.store.agent_runtime_transition(&hibernation);
+    assert!(journal.await.unwrap().unwrap().is_dormant());
+    for task in loops {
+        task.abort();
+    }
+}
+
 async fn a_message_reaches_and_wakes_a_hibernated_chat(message: crate::agent_inbox::InboxMessage) {
     let (_root, state, binding, runtime, loops) = headless_chat_fixture(false).await;
     let hibernation = hibernate_and_stay_asleep(&state, &binding, &runtime).await;
@@ -1804,6 +2927,7 @@ async fn a_message_reaches_and_wakes_a_hibernated_chat(message: crate::agent_inb
     inbox.deliver(&state, message).await.unwrap();
 
     assert_woken_for(&state, &binding, &runtime, &hibernation, &input).await;
+    assert_eq!(last_start(&state, &binding.agent_id).await.0, "message");
     for task in loops {
         task.abort();
     }

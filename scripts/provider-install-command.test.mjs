@@ -113,7 +113,10 @@ describe("provider installer shell behavior", () => {
       shell = "/bin/sh";
       environment = { HOME: root, PATH: root };
       await symlink("/bin/sh", join(root, "sh"));
-      await symlink("/bin/sleep", join(root, "sleep"));
+      // Only the Host tests below need the wait that keeps a terminal's last
+      // output readable. The others record it, so that no test spends it.
+      if (guardianRoot) await symlink("/bin/sleep", join(root, "sleep"));
+      else await writeFile(join(root, "sleep"), '#!/bin/sh\nprintf "%s\\n" "$*" >> "$HOME/waits"\n', { mode: 0o755 });
     }
   });
   afterEach(async () => {
@@ -148,6 +151,10 @@ describe("provider installer shell behavior", () => {
     } catch (error) {
       if (typeof error.code !== "number" || error.killed) throw error;
       result = { stdout: error.stdout, stderr: error.stderr, code: error.code };
+    }
+    if (!windows && !guardianRoot) {
+      expect(await readFile(join(root, "waits"), "utf8")).toBe("2\n");
+      await rm(join(root, "waits"));
     }
     return { ...result, stdout: result.stdout.replaceAll("\r\n", "\n"), stderr: result.stderr.replaceAll("\r\n", "\n") };
   }

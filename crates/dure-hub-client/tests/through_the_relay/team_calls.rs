@@ -1,7 +1,7 @@
 //! The team calls against a scripted host. The documents are stand-ins: the
 //! client moves them as bytes.
 
-use super::support::{Hub, Identity, Served, SlowRelay, start_relay};
+use super::support::{BUDGET, DRIP, Hub, Identity, Served, SlowRelay, start_relay};
 use dure_hub_client::team::{
     CommandCall, JoinCall, QueryCall, TeamClocks, TeamHost, Watch, WatchFrame,
 };
@@ -375,7 +375,6 @@ fn the_hosts_silence_is_told_apart_from_a_lost_connection() {
 /// Each read stays short, and the call still ends when its time is up.
 #[test]
 fn a_call_ends_on_time_though_bytes_keep_arriving() {
-    let call_limit = Duration::from_secs(3);
     let relay = start_relay();
     let (_hub, mut host, _) = hosting(&relay, |tls| {
         opens(tls);
@@ -387,10 +386,10 @@ fn a_call_ends_on_time_though_bytes_keep_arriving() {
         relay_endpoint: slow.endpoint.clone(),
         ..host.address
     };
-    host.clocks.call = call_limit;
+    host.clocks.call = BUDGET;
 
     let call = QueryCall::open(&host, sign).expect("opened");
-    slow.slow_down(Duration::from_millis(250));
+    slow.slow_down(DRIP);
     let started = Instant::now();
     let outcome = call.ask(br#"{"frame":"query"}"#);
 
@@ -399,7 +398,7 @@ fn a_call_ends_on_time_though_bytes_keep_arriving() {
         matches!(outcome, Err(HubClientError::Unreachable(_))),
         "{outcome:?}"
     );
-    assert!(took < call_limit * 3, "ended late, after {took:?}");
+    assert!(took < BUDGET * 3, "ended late, after {took:?}");
 }
 
 #[test]
@@ -436,12 +435,13 @@ fn a_watch_is_told_what_changed_until_the_host_ends_it() {
 /// A watch also outlives the limit of a call.
 #[test]
 fn a_watch_pings_and_has_no_end_of_its_own() {
+    const QUIET_INTERVAL: Duration = Duration::from_millis(250);
     let (pings, pinged) = channel();
     let (_hub, mut host, _) = hosting(&start_relay(), move |tls| {
         opens(tls);
         read_bytes(tls, MAX_TEAM_SMALL_BYTES).expect("the watch");
         for _ in 0..4 {
-            std::thread::sleep(Duration::from_millis(500));
+            std::thread::sleep(QUIET_INTERVAL);
             write(tls, br#"{"frame":"quiet"}"#);
             let _ = pings.send(read_bytes(tls, MAX_TEAM_SMALL_BYTES));
         }
@@ -449,8 +449,8 @@ fn a_watch_pings_and_has_no_end_of_its_own() {
         let _ = read_bytes(tls, MAX_TEAM_SMALL_BYTES);
     });
     host.clocks = TeamClocks {
-        call: Duration::from_millis(1500),
-        ping: Duration::from_millis(200),
+        call: QUIET_INTERVAL * 3,
+        ping: Duration::from_millis(100),
     };
 
     let mut watch = Watch::open(&host, br#"{"frame":"watch"}"#, sign).expect("opened");

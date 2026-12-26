@@ -46,7 +46,11 @@ import {
 	registryLoginChoices,
 } from "@/lib/agents/agentAccountChoices";
 import type { AgentCredentialTransitionResult } from "@/lib/agents/agentCredentialTransition";
-import { isSharingNotAgreed } from "@/lib/agents/accountSwitchFailure";
+import {
+	isSharingNotAgreed,
+	isSwitchNotFailed,
+	isSwitchRecovering,
+} from "@/lib/agents/accountSwitchFailure";
 import { agentRuntimeTransitionBackendProfileId } from "@/lib/agents/agentRuntimeProfileSwitch";
 import { credentialSwitchFailureDescription } from "@/lib/agents/credentialSwitchFailureDescription";
 import {
@@ -114,7 +118,10 @@ type Settled =
 			readonly kind: "refused";
 			readonly detail: string;
 			readonly code: string;
-	  };
+	  }
+	/** A switch the backend admitted that waits on a check of the new
+	 * account's folder, and finishes by itself once it passes (#2662). */
+	| { readonly kind: "under_way"; readonly detail: string };
 
 /** One press being (or already) carried out. */
 interface Press {
@@ -126,13 +133,44 @@ function refused(detail: string, code: string): HubSessionAccountReply {
 	return { outcome: "refused", accounts: [], detail, code };
 }
 
+/** A switch under way is still running on this computer, as one that
+ * outlasts the hub's deadline is: the phone keeps its press and doesn't
+ * call it failed. */
+function underWay(
+	detail: string,
+	accounts: HubSessionAccountReply["accounts"],
+): HubSessionAccountReply {
+	return { outcome: "in_progress", accounts, detail, code: "still_switching" };
+}
+
 function errorText(error: unknown): string {
 	return error instanceof Error ? error.message : String(error);
 }
 
 /** The refusal a failed transition becomes. Busy is its own code: it asks the
  * person to wait for the turn, not to try another account. */
-function failure(error: unknown): Extract<Settled, { kind: "refused" }> {
+function failure(
+	error: unknown,
+): Exclude<Settled, { kind: "switched" | "scheduled" }> {
+	// A switch under way, or one Dure couldn't learn of in time, keeps the
+	// press: another press is that same switch, never a second (#2662).
+	if (isSwitchNotFailed(error)) {
+		const message = errorText(error);
+		return {
+			kind: "under_way",
+			detail: credentialSwitchFailureDescription(message) ?? message,
+		};
+	}
+	// A session Dure is still bringing back says so whole, with its step: a
+	// "Could not switch" before it would say the outcome twice (#2662).
+	if (isSwitchRecovering(error)) {
+		const message = errorText(error);
+		return {
+			kind: "refused",
+			detail: credentialSwitchFailureDescription(message) ?? message,
+			code: "failed",
+		};
+	}
 	if (error instanceof DureAgentRuntimeSourceActiveError) {
 		return {
 			kind: "refused",
@@ -288,6 +326,8 @@ export function createHubSessionAccountAnswerer(
 		}
 		if (settled.kind === "refused")
 			return refused(settled.detail, settled.code);
+		if (settled.kind === "under_way")
+			return underWay(settled.detail, (await choices(agent, until)) ?? []);
 		return {
 			outcome: settled.kind,
 			accounts: (await choices(agent, until)) ?? [],
@@ -364,7 +404,10 @@ export function createHubSessionAccountAnswerer(
 			reply = await decide(dispatch, until);
 		} catch (cause) {
 			const settled = failure(cause);
-			reply = refused(settled.detail, settled.code);
+			reply =
+				settled.kind === "refused"
+					? refused(settled.detail, settled.code)
+					: underWay(settled.detail, []);
 		}
 		await ports.report(dispatch.request_id, reply);
 	};

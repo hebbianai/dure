@@ -64,7 +64,12 @@ async fn rename(
     by: AgentNamedByV1,
 ) -> AgentRenameV1 {
     store
-        .rename_agent(&agent(id), &AgentNameInputV1::new(to).unwrap(), by)
+        .rename_agent(
+            &agent(id),
+            Some(&AgentNameInputV1::new(to).unwrap()),
+            by,
+            false,
+        )
         .await
         .unwrap()
 }
@@ -82,6 +87,22 @@ fn named(name: &str, by: AgentNamedByV1) -> (Option<String>, Option<String>) {
     (Some(name.into()), Some(by.as_str().into()))
 }
 
+/// The Agents the store knows of `ids`, by ID, with the name given to each.
+async fn given_names(
+    store: &SqliteDomainStore,
+    ids: &[AgentIdV1],
+) -> Vec<(String, Option<String>)> {
+    let mut names: Vec<_> = store
+        .given_agent_names(ids)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|(id, name)| (id.as_str().to_owned(), name))
+        .collect();
+    names.sort();
+    names
+}
+
 const NOBODY: (Option<String>, Option<String>) = (None, None);
 
 #[tokio::test]
@@ -89,8 +110,9 @@ async fn a_rename_holds_and_a_repeated_one_changes_nothing() {
     let root = TempDir::new().unwrap();
     let store = store(&root).await;
     let both = [agent("agent-b"), agent("agent-a"), agent("agent-unknown")];
-    assert!(
-        store.given_agent_names(&both).await.unwrap().is_empty(),
+    assert_eq!(
+        given_names(&store, &both).await,
+        [("agent-a".into(), None), ("agent-b".into(), None)],
         "nobody gave the handles the Agents were started with"
     );
     for changed in [true, false] {
@@ -100,8 +122,11 @@ async fn a_rename_holds_and_a_repeated_one_changes_nothing() {
         );
     }
     assert_eq!(
-        store.given_agent_names(&both).await.unwrap(),
-        [(agent("agent-a"), "서버 메시지".to_owned())]
+        given_names(&store, &both).await,
+        [
+            ("agent-a".into(), Some("서버 메시지".into())),
+            ("agent-b".into(), None)
+        ]
     );
     assert_eq!(held(&store, "agent-b").await, NOBODY);
     assert!(store.given_agent_names(&[]).await.unwrap().is_empty());
@@ -131,6 +156,89 @@ async fn an_agent_never_changes_a_name_a_person_gave() {
     );
     assert_eq!(
         rename(&store, "agent-a", "Release notes", PERSON).await,
+        AgentRenameV1::Renamed { changed: true }
+    );
+}
+
+/// A name a client kept from before counts only where nobody named the
+/// Agent, and then is whose the client says.
+#[tokio::test]
+async fn an_initial_name_leaves_one_that_is_held() {
+    let root = TempDir::new().unwrap();
+    let store = store(&root).await;
+    let kept = AgentNameInputV1::new("Kept in the app").unwrap();
+    let ids = [agent("agent-a"), agent("agent-b")];
+    let initial = |id| store.rename_agent(id, Some(&kept), PERSON, true);
+    assert_eq!(
+        initial(&ids[0]).await.unwrap(),
+        AgentRenameV1::Renamed { changed: true }
+    );
+    assert_eq!(
+        held(&store, "agent-a").await,
+        named("Kept in the app", PERSON)
+    );
+    for by in [AGENT, PERSON] {
+        rename(&store, "agent-b", "Release notes", by).await;
+        assert_eq!(initial(&ids[1]).await.unwrap(), AgentRenameV1::Named);
+        assert_eq!(held(&store, "agent-b").await, named("Release notes", by));
+    }
+}
+
+/// Whichever of the two the store takes first, the person's name stands.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_persons_rename_stands_over_an_initial_name_at_the_same_moment() {
+    let root = TempDir::new().unwrap();
+    let store = std::sync::Arc::new(store(&root).await);
+    for round in 0..40 {
+        let id = agent("agent-a");
+        store.rename_agent(&id, None, PERSON, false).await.unwrap();
+        let gate = std::sync::Arc::new(tokio::sync::Barrier::new(2));
+        let give = |name: &str, by, initial| {
+            let (store, gate, id) = (store.clone(), gate.clone(), id.clone());
+            let name = AgentNameInputV1::new(name).unwrap();
+            tokio::spawn(async move {
+                gate.wait().await;
+                store.rename_agent(&id, Some(&name), by, initial).await
+            })
+        };
+        let kept = give("Kept in the app", AGENT, true);
+        let person = give("Release notes", PERSON, false);
+        kept.await.unwrap().unwrap();
+        assert_eq!(
+            person.await.unwrap().unwrap(),
+            AgentRenameV1::Renamed { changed: true },
+            "round {round}"
+        );
+        assert_eq!(
+            held(&store, "agent-a").await,
+            named("Release notes", PERSON),
+            "round {round}"
+        );
+    }
+}
+
+/// A name taken back leaves the Agent as if nobody had named it, so an agent
+/// may name it again. An agent takes back no name a person gave.
+#[tokio::test]
+async fn a_name_is_taken_back_by_whoever_may_change_it() {
+    let root = TempDir::new().unwrap();
+    let store = store(&root).await;
+    let agent_a = agent("agent-a");
+    let take_back = |by| store.rename_agent(&agent_a, None, by, false);
+    rename(&store, "agent-a", "Phone messages", PERSON).await;
+    assert_eq!(
+        take_back(AGENT).await.unwrap(),
+        AgentRenameV1::NamedByPerson
+    );
+    for changed in [true, false] {
+        assert_eq!(
+            take_back(PERSON).await.unwrap(),
+            AgentRenameV1::Renamed { changed }
+        );
+        assert_eq!(held(&store, "agent-a").await, NOBODY);
+    }
+    assert_eq!(
+        rename(&store, "agent-a", "Release notes", AGENT).await,
         AgentRenameV1::Renamed { changed: true }
     );
 }
@@ -183,7 +291,12 @@ async fn a_removed_agent_keeps_its_name_and_takes_no_new_one() {
     for id in ["agent-a", "agent-unknown"] {
         assert!(matches!(
             store
-                .rename_agent(&agent(id), &AgentNameInputV1::new("Later").unwrap(), PERSON)
+                .rename_agent(
+                    &agent(id),
+                    Some(&AgentNameInputV1::new("Later").unwrap()),
+                    PERSON,
+                    false
+                )
                 .await,
             Err(DomainStoreErrorV1::NotFound { .. })
         ));
@@ -222,4 +335,30 @@ async fn schema_eighty_eight_gains_who_named_each_agent() {
         rename(&migrated, "agent-a", "Phone messages", PERSON).await,
         AgentRenameV1::Renamed { changed: true }
     );
+}
+
+/// A name is found as a person types it, whole; an Agent's own ID never finds
+/// another Agent that is called that.
+#[tokio::test]
+async fn an_agent_is_called_by_its_whole_name_in_any_case() {
+    let root = TempDir::new().unwrap();
+    let store = store(&root).await;
+    let called = async |words: &str| {
+        let mut connection = store.pool.acquire().await.unwrap();
+        agents_called_on(&mut connection, words).await.unwrap()
+    };
+    assert!(called("agent-a").await.is_empty());
+
+    rename(&store, "agent-a", "Ärger im Büro", PERSON).await;
+    for typed in ["Ärger im Büro", "ÄRGER  im büro", " ärger im BÜRO "] {
+        assert_eq!(called(typed).await, ["agent-a"], "{typed:?}");
+    }
+    for other in ["Ärger", "Ärger im Büro 2", "arger im buro", ""] {
+        assert!(called(other).await.is_empty(), "{other:?}");
+    }
+
+    rename(&store, "agent-b", "Ärger im Büro", PERSON).await;
+    assert_eq!(called("ärger im büro").await.len(), 2);
+    rename(&store, "agent-b", "agent-a", PERSON).await;
+    assert!(called("agent-a").await.is_empty());
 }

@@ -16,6 +16,18 @@ use crate::{
 
 const MAX_PROVIDER_LAUNCH_PROMPT_BYTES_V1: usize = 16 * 1024;
 
+/// The name a person knows a provider by, in Dure's own English text: what
+/// an agent is told and a notice's summary say. A provider without one is
+/// named by its ID.
+#[must_use]
+pub fn provider_display_name(provider_id: &str) -> &str {
+    match provider_id {
+        "claude" => "Claude Code",
+        "codex" => "Codex",
+        other => other,
+    }
+}
+
 pub fn agent_provider_launch_prompt_is_valid(prompt: &str) -> bool {
     !prompt.is_empty()
         && prompt.len() <= MAX_PROVIDER_LAUNCH_PROMPT_BYTES_V1

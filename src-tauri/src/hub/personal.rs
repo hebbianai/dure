@@ -73,16 +73,17 @@ pub async fn hub_personal(
     operation: PersonalOperation,
     body: Value,
 ) -> Result<Value, TeamError> {
+    let mut guarded = dure_backend_client::Wiped::request(operation.name(), body);
     caller(&webview)?;
-    let Some(place) = place(&backend, operation, &body) else {
-        return ask(&app, &backend, operation, &body).await;
+    let Some(place) = place(&backend, operation, &guarded.0) else {
+        return ask(&app, &backend, operation, &mut guarded.0).await;
     };
     // What this window asks is checked, whether it asks or not.
-    backend.check(operation, &body)?;
+    backend.check(operation, &guarded.0)?;
     let (app, backend) = (&app, &backend);
-    let asked = move |body: Value| async move { ask(app, backend, operation, &body).await };
+    let asked = move |mut body: Value| async move { ask(app, backend, operation, &mut body).await };
     let hub = app.state::<HubState>();
-    hub.watches.join(place, body, asked).await
+    hub.watches.join(place, guarded.take(), asked).await
 }
 
 /// What `backend` answers `operation`. A switch turned tells every window.
@@ -90,7 +91,7 @@ async fn ask(
     app: &AppHandle,
     backend: &Backend,
     operation: PersonalOperation,
-    body: &Value,
+    body: &mut Value,
 ) -> Result<Value, TeamError> {
     if !backend.is_this_computer() {
         return backend.ask_server(app, operation, body).await;
@@ -98,12 +99,12 @@ async fn ask(
     if !body.is_object() {
         return Err(TeamError::not_allowed());
     }
-    let turning_off = operation == PersonalOperation::Switch && body["on"] == false;
     let hub = BackendHub::local(app).map_err(|_| TeamError::unreachable())?;
+    let failure = Failure::for_request(operation, body);
     let answer = hub
-        .team(operation.name(), body.clone())
+        .team(operation.name(), body.take())
         .await
-        .map_err(|error| failed_for(operation, error.wire_code(), turning_off))?;
+        .map_err(|error| failure.of(error.wire_code()))?;
     if operation == PersonalOperation::Switch {
         if let Err(error) = app.emit(EVENT, &answer["personal"]) {
             eprintln!("[hub] Could not tell the windows about the personal workspace: {error}");
@@ -127,16 +128,31 @@ fn place(backend: &Backend, operation: PersonalOperation, body: &Value) -> Optio
     Some(backend.asking(&asked))
 }
 
-/// Why the backend did not do `operation`, as a window says it. A secret's
-/// card reads where it stands again, so a refusal of one says only that it
-/// was not done: whether a value was given already is for the backend's
-/// `held` answer to say (#2843).
-fn failed_for(operation: PersonalOperation, code: &str, turning_off: bool) -> TeamError {
-    match code {
-        "team_refused" | "team_request_invalid" if operation == PersonalOperation::Secret => {
-            TeamError::host_error()
+/// Only these facts are needed after handing the body to the transport.
+struct Failure {
+    secret: bool,
+    giving: bool,
+    turning_off: bool,
+}
+
+impl Failure {
+    fn for_request(operation: PersonalOperation, body: &Value) -> Self {
+        let secret = operation == PersonalOperation::Secret;
+        Self {
+            secret,
+            giving: secret && (body.get("give").is_some() || body.get("sendFirst").is_some()),
+            turning_off: operation == PersonalOperation::Switch && body["on"] == false,
         }
-        code => failed(code, turning_off),
+    }
+
+    fn of(&self, code: &str) -> TeamError {
+        match code {
+            "backend_transport_peer_untrusted" if self.giving => {
+                TeamError::hosting("secret_not_sent")
+            }
+            "team_refused" | "team_request_invalid" if self.secret => TeamError::host_error(),
+            code => failed(code, self.turning_off),
+        }
     }
 }
 
@@ -168,6 +184,10 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    fn failed_for(operation: PersonalOperation, code: &str, body: &Value) -> TeamError {
+        Failure::for_request(operation, body).of(code)
+    }
 
     /// Each operation reaches the backend under its own name, and each name
     /// is one the transport lets a window send, asking for `team.v1`.
@@ -202,7 +222,7 @@ mod tests {
         // backend is out of reach or out of date; a backend from before it
         // still asks for an update.
         let said = |operation, code| {
-            let error = failed_for(operation, code, false);
+            let error = failed_for(operation, code, &Value::Null);
             (error.code, error.because)
         };
         let not_done = TeamError::host_error();
@@ -224,6 +244,38 @@ mod tests {
         );
         let read: PersonalOperation = serde_json::from_value(serde_json::json!("watch")).unwrap();
         assert_eq!(read, PersonalOperation::Watch);
+    }
+
+    #[test]
+    fn a_give_stopped_before_writing_tells_the_person_nothing_was_sent() {
+        let refused = |body| {
+            failed_for(
+                PersonalOperation::Secret,
+                "backend_transport_peer_untrusted",
+                &body,
+            )
+        };
+        assert_eq!(
+            refused(json!({"give": {}})).because,
+            Some("secret_not_sent")
+        );
+        assert_eq!(
+            refused(json!({"sendFirst":{}})).because,
+            Some("secret_not_sent")
+        );
+        assert_ne!(
+            refused(json!({"takeBack": {}})).because,
+            Some("secret_not_sent")
+        );
+        assert_eq!(
+            failed_for(
+                PersonalOperation::Secret,
+                "backend_transport_eof",
+                &json!({"give": {}})
+            )
+            .because,
+            None
+        );
     }
 
     /// The person reads why in their words: off, storage and an older

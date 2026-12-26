@@ -480,6 +480,8 @@ function stageArtifact(cacheRoot, target, inputs, environment, runCommand) {
     encoding: "utf8",
     env: {
       ...environment,
+      // The stager runs here, whatever target the caller builds for.
+      CARGO_BUILD_TARGET: undefined,
       RUSTUP_TOOLCHAIN:
         environment.RUSTUP_TOOLCHAIN ?? RUST_SUPPLY_TOOLCHAIN,
     },

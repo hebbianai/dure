@@ -86,7 +86,10 @@ async fn live_name(
         .agent(&agent_id)
         .await
         .map_err(|error| BackendDispatchError::from(format!("team_storage_failed: {error}")))?;
-    Ok(record.map(|record| state.phone_hub.agent_name(record)))
+    Ok(match record {
+        Some(record) => Some(state.phone_hub.agent_name(&state.store, record).await),
+        None => None,
+    })
 }
 
 /// Fills in what the core does not know of this backend's agents in a
@@ -136,6 +139,8 @@ pub(crate) struct KeptAt {
     /// It answers what the person wrote to the agent
     /// ([`Opened::say`](crate::team::Opened::say)).
     pub(crate) answers_the_person: bool,
+    /// A secret card opens here, but its phone alert takes no answer.
+    pub(crate) secret: bool,
 }
 
 impl KeptAt {
@@ -187,6 +192,7 @@ pub(crate) async fn keep_notice(state: &ServiceState, sender: &Sender, said: Sai
     let Some(client_id) = notice_client_id() else {
         return unavailable;
     };
+    let secret = said.held;
     let posted = opened
         .say(&home, agent, sender.name.clone(), said, client_id)
         .await;
@@ -196,6 +202,7 @@ pub(crate) async fn keep_notice(state: &ServiceState, sender: &Sender, said: Sai
             conversation,
             seq,
             answers_the_person,
+            secret,
         }),
         Ok(Decided::Refused(refusal)) => Keeping::NotKept("refused", Some(json!(refusal))),
         Ok(Decided::RefusedAtHome(refusal)) => Keeping::NotKept("refused", Some(json!(refusal))),

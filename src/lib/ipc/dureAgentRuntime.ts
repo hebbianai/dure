@@ -111,6 +111,19 @@ export class DureAgentRuntimeSourceActiveError extends Error {
 		return keptLoginCause(
 			this.requestError.code,
 			this.requestError.details?.reasonCode,
+			this.requestError.details?.reasonLogin,
+		);
+	}
+
+	/** The stop kept the session for a reason found on the login a switch
+	 * goes to, which the backend names as `reasonLogin`: the codes are the
+	 * same as for the session's own login. Older backends never name it
+	 * (#2662). */
+	get keptForTargetLogin(): boolean {
+		const { code, details } = this.requestError;
+		return (
+			code === "agent_runtime_source_retained" &&
+			details?.reasonLogin === "target"
 		);
 	}
 
@@ -124,9 +137,10 @@ export class DureAgentRuntimeSourceActiveError extends Error {
 
 	/** A later idle moment can admit the same change: the session was busy,
 	 * refused before admission or kept by a stop that found it busy, or the
-	 * stop kept it without naming a cause, as when it changed between the
-	 * look and the stop (#2662, #2877). A session kept for a cause it names
-	 * can't be waited out. */
+	 * stop kept it without a `reasonCode`, as when it changed between the
+	 * look and the stop (#2662, #2877); a `keptCause` beside it is for
+	 * reports only (#4040). A session kept for a reason it names can't be
+	 * waited out. */
 	get waitable(): boolean {
 		const { code, details } = this.requestError;
 		return (
@@ -140,11 +154,29 @@ export class DureAgentRuntimeSourceActiveError extends Error {
 /** The backend refused a change, and a read of the runtime after it found
  * the revision the change was asked from: nothing stopped or changed, and the
  * same change can be asked again (#2662, #2877). The code, message and
- * details are the backend's. */
+ * details are the backend's; `submitted` says, across a window bridge too,
+ * that nothing it asked for still runs. */
 export class DureAgentRuntimeChangeRefusal extends DureBackendRequestError {
+	readonly submitted = false;
 	constructor(refusal: DureBackendRequestError) {
 		super(refusal.code, refusal.message, refusal.failure, refusal.details);
 		this.name = "DureAgentRuntimeChangeRefusal";
+	}
+}
+
+/** What the read after a change's error found of it (#2662): still driven by
+ * the backend, so not asked again, or not learnt in time. */
+export type DureAgentRuntimeChangeProgress = "under_way" | "unconfirmed";
+
+export class DureAgentRuntimeChangeInProgress extends DureBackendRequestError {
+	constructor(
+		failure: DureBackendRequestError,
+		readonly outcome: DureAgentRuntimeChangeProgress,
+		/** As read: only at `admitted` does another change replace it. */
+		readonly stage?: string,
+	) {
+		super(failure.code, failure.message, failure.failure, failure.details);
+		this.name = "DureAgentRuntimeChangeInProgress";
 	}
 }
 
@@ -160,6 +192,7 @@ function sourceActiveMessage(requestError: DureBackendRequestError): string {
 	const login = keptLoginMessage(
 		requestError.code,
 		requestError.details?.reasonCode,
+		requestError.details?.reasonLogin,
 	);
 	if (login) return login;
 	if (keptForWriter(requestError)) return t("agents.runtime.sourceKeptWriter");
@@ -598,11 +631,8 @@ function parseRuntimeReceipt(
 		throw contractError();
 	}
 	// A reason this client does not know continues nothing it can say.
-	const continuesTurnStoppedBy = parseTurnFailureReason(
-		typeof receipt.continuesTurnStoppedBy === "string"
-			? receipt.continuesTurnStoppedBy
-			: undefined,
-	);
+	const reason = receipt.continuesTurnStoppedBy;
+	const continuesTurnStoppedBy = parseTurnFailureReason(typeof reason === "string" ? reason : undefined);
 	const common = {
 		backend,
 		backendProfileId: routeAuthority.profileId,
@@ -723,8 +753,11 @@ function parseRuntimeReceipt(
 	) {
 		throw contractError();
 	}
+	const notice = record(receipt.scheduleNotice);
 	return {
 		...common,
+		...((notice?.state === "failed" || notice?.state === "uncertain") && positiveInteger(notice.revision)
+			? { scheduleNotice: { state: notice.state, revision: notice.revision } } : {}),
 		interactionProfile: "native_cli",
 		sessionId: binding.sessionId,
 		workspaceId: checkpoint.runtimeWorkspaceId,
@@ -846,6 +879,10 @@ function parseInspectResult(
 			targetExecutionProfile: executionProfile,
 			failureKind: failure!.kind as DureAgentRuntimeTargetFailureKindV1,
 			providerCode: failure!.providerCode as string,
+			...(typeof failure!.check === "string" &&
+			PROVIDER_DIAGNOSTIC_CODE.test(failure!.check)
+				? { failureCheck: failure!.check }
+				: {}),
 			...common,
 		} as const;
 		return {
@@ -1081,18 +1118,24 @@ export function createDureAgentRuntimeClient(options?: {
 			targetInteractionProfile,
 			expectedSourceRevision,
 			expectedOperationId,
+			expectedJournalRevision,
 			targetExecutionProfile,
 			targetLaunchSelection,
+			targetProviderId,
 			sourceStopPolicy = "preserve",
 			shareConversations,
 			routeAuthority,
 		}) {
 			if (
+				(targetProviderId !== undefined && !provider(targetProviderId)) ||
 				!isDureDomainIdV1(agentId) ||
 				(expectedSourceRevision !== undefined &&
 					!positiveInteger(expectedSourceRevision)) ||
 				(expectedOperationId !== undefined &&
 					!isDureDomainIdV1(expectedOperationId)) ||
+				(expectedJournalRevision !== undefined &&
+					(expectedOperationId === undefined ||
+						!positiveInteger(expectedJournalRevision))) ||
 				routeAuthority.profileId !== backendProfileId
 			) {
 				throw contractError();
@@ -1122,10 +1165,12 @@ export function createDureAgentRuntimeClient(options?: {
 					targetInteractionProfile,
 					expectedSourceRevision,
 					expectedOperationId,
+					expectedJournalRevision,
 					sourceStopPolicy,
 					shareConversations,
 					targetExecutionProfile,
 					targetLaunchSelection,
+					targetProviderId,
 				}),
 				{ kind: "exact", authority: routeAuthority },
 			).catch((error: unknown) => {

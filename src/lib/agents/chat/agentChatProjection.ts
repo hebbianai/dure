@@ -6,6 +6,7 @@ import {
 	sameAgentRuntimeFence,
 } from "@/lib/agents/chat/agentConversationContract";
 import { presentLifecycleRow } from "@/lib/agents/chat/lifecycleRowPresentation";
+import { showInputOnce } from "@/lib/agents/chat/showInputOnce";
 import { currentSkippedHooksRow } from "@/lib/agents/chat/skippedHooks";
 import { summarizedPrompt } from "../../../../cli/lib/contracts/conversation-summary.mjs";
 import {
@@ -53,6 +54,10 @@ export interface AgentChatProjectedRow {
 	key: string;
 	revision: string;
 	timeline: AgentTimelineRowV1;
+	/** The row is the failure of a turn whose message Dure queued again, and
+	 * shows as that turn's one line (`showInputOnce`): how many of the turn's
+	 * messages were. */
+	queuedAgain?: number;
 }
 
 export type AgentChatRowSegment =
@@ -369,7 +374,7 @@ function onlyItsMessage(
 ): boolean {
 	const held = rows
 		.map(({ timeline }) => timeline.item.body)
-		.filter(({ type }) => type !== "lifecycle" && type !== "queued_input");
+		.filter(({ type }) => type !== "lifecycle");
 	return (
 		startedAtMs !== null &&
 		held.length === 1 &&
@@ -457,11 +462,12 @@ function isTurnContent(row: AgentTimelineRowV1): boolean {
 /** `row` as a notice of its own, outside any turn. */
 function standaloneBlocks(
 	row: AgentTimelineRowV1,
+	queuedAgain?: number,
 ): AgentChatStandaloneRowBlock[] {
 	return foldToolSnapshots([row]).map((projected) => ({
 		kind: "row",
 		key: `standalone:${projected.key}`,
-		row: projected,
+		row: queuedAgain ? { ...projected, queuedAgain } : projected,
 		partial: false,
 	}));
 }
@@ -473,9 +479,10 @@ function standaloneBlocks(
  * remains durable but is intentionally absent from the transcript, except for
  * the hooks that don't run now (`currentSkippedHooksRow`). */
 export function projectAgentChatTranscript(
-	rows: readonly AgentTimelineRowV1[],
+	journal: readonly AgentTimelineRowV1[],
 	queued: readonly { clientMessageId: string }[] = [],
 ): AgentChatTranscriptBlock[] {
+	const { rows, queuedAgainRows } = showInputOnce(journal, queued);
 	const blocks: AgentChatTranscriptBlock[] = [];
 	let active: PendingTurn | undefined;
 	let sessionUp = false;
@@ -498,37 +505,30 @@ export function projectAgentChatTranscript(
 	// The /compact a summary holds shows as that summary's row.
 	const summarized = summarizedPrompt(rows);
 	const skippedHooks = currentSkippedHooksRow(rows);
-	// The backend's refused-steer queue ID represents these same words.
-	// Keep the failed journal row, but show its fallback only once, also
-	// after that fallback leaves the queue and its state row remains.
-	const requeued = new Set(
-		[
-			...rows.flatMap(({ item }) =>
-				item.body.type === "queued_input" && item.clientMessageId
-					? [item.clientMessageId]
-					: [],
-			),
-			...queued.map((input) => input.clientMessageId),
-		].flatMap((id) =>
-			id.endsWith("-queued") ? [id.slice(0, -"-queued".length)] : [],
-		),
-	);
 	for (const row of rows) {
 		const body = row.item.body;
-		if (
-			body.type === "notice" &&
-			(body.notice.kind === "remote_message" || body.notice.kind === "child_results" || body.notice.kind === "account_move") &&
-			row.item.clientMessageId &&
-			requeued.has(row.item.clientMessageId)
-		)
+		// The turn this row failed left the page with its message, which Dure
+		// queued again: what else that turn held stands before the row.
+		const queuedAgain = queuedAgainRows.get(row.item.itemId);
+		if (queuedAgain) {
+			flushPartialRows();
+			blocks.push(...standaloneBlocks(row, queuedAgain));
+			partialAnchor = timelineRevision(row);
 			continue;
+		}
 		// Codex may say which hooks it skips while its first turn runs: that row
 		// stands before the turn, and never splits it.
 		if (row === skippedHooks) {
 			blocks.push(...standaloneBlocks(row));
 			continue;
 		}
-		if (body.type === "provider_evidence" || summarized(row.item)) continue;
+		// A queue's state row draws nothing: `showInputOnce` has read it.
+		if (
+			body.type === "provider_evidence" ||
+			body.type === "queued_input" ||
+			summarized(row.item)
+		)
+			continue;
 
 		if (body.type === "lifecycle" && body.state === "turn_started") {
 			if (active && repeatsActiveTurnStart(row, active)) continue;

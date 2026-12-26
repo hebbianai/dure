@@ -64,6 +64,7 @@ describe("settleDurableAppState", () => {
 			agentRuntimeLaunchPresentation: { "agent-1": "working" },
 			agentRuntimeRepair: { "agent-1": { operationId: "switch-1" } },
 			diffComments: { "agent-1": [] },
+			sessionScheduleNotices: { "session-old": { local: { state: "failed", revision: 2 } } },
 			sessionAgentRuntimeState: { "session-old": "working" },
 			sessionAgentRuntimeObservers: { "session-old": { "view-1": "epoch-old" } },
 			sessionCwd: { "session-old": "/repo" },
@@ -81,6 +82,7 @@ describe("settleDurableAppState", () => {
 		]);
 		expect(fixture.state.agentActivity).toEqual({});
 		expect(fixture.state.agentRuntimeRepair).toEqual({});
+		expect(fixture.state.sessionScheduleNotices).toEqual({});
 		expect(fixture.state.sessionTitle).toEqual({});
 		expect(fixture.state.sessionAgentRuntimeObservers).toEqual({});
 	});

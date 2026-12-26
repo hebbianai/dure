@@ -99,19 +99,23 @@ mod imp {
     /// Whatever it does not show of a live process of this user leaves the
     /// answer unknown, for whatever reason it gives.
     pub(super) fn read(pid: u32) -> io::Result<Read> {
-        until_shown(|| read_once(pid)).map_err(|error| {
+        until_shown(PAUSE, || read_once(pid)).map_err(|error| {
             io::Error::new(error.kind(), format!("cannot read process {pid}: {error}"))
         })
     }
 
-    /// `read`, again while it fails. Its last failure is the answer.
-    pub(super) fn until_shown<T>(mut read: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    /// `read`, again after each `pause` while it fails. Its last failure is
+    /// the answer.
+    pub(super) fn until_shown<T>(
+        pause: Duration,
+        mut read: impl FnMut() -> io::Result<T>,
+    ) -> io::Result<T> {
         let mut answer = read();
         for _ in 1..READS {
             if answer.is_ok() {
                 break;
             }
-            std::thread::sleep(PAUSE);
+            std::thread::sleep(pause);
             answer = read();
         }
         answer
@@ -527,9 +531,11 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn a_process_that_never_shows_itself_leaves_the_answer_unknown() {
+        // Without the pauses: a hosted Mac makes each about six times as long.
+        let pause = std::time::Duration::ZERO;
         for errno in [libc::EINVAL, libc::EIO, libc::EPERM, libc::ESRCH] {
             let refused = || Err::<Read, _>(io::Error::from_raw_os_error(errno));
-            assert!(imp::until_shown(refused).is_err(), "{errno}");
+            assert!(imp::until_shown(pause, refused).is_err(), "{errno}");
         }
         let mut reads = 0;
         let shown_late = || {
@@ -539,7 +545,7 @@ mod tests {
             }
             Ok(reads)
         };
-        assert_eq!(imp::until_shown(shown_late).unwrap(), 3);
+        assert_eq!(imp::until_shown(pause, shown_late).unwrap(), 3);
         let answer = naming_among(
             &[name("any")],
             || Ok(vec![7]),

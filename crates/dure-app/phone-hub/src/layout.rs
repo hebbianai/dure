@@ -238,6 +238,29 @@ impl SidebarLayout {
             .filter(|title| !title.is_empty())
     }
 
+    /// The Agents its seats name.
+    #[must_use]
+    pub fn agent_ids(&self) -> Vec<String> {
+        self.placements
+            .values()
+            .filter_map(|seat| seat.presentation.as_ref()?.agent_id.clone())
+            .collect()
+    }
+
+    /// Titles the seats of the Agents in `given` by the names somebody gave
+    /// them. The other seats keep their titles.
+    pub fn name_agents(&mut self, given: &std::collections::HashMap<String, String>) {
+        for seat in self.placements.values_mut() {
+            let agent_id = seat
+                .presentation
+                .as_ref()
+                .and_then(|presentation| presentation.agent_id.as_ref());
+            if let Some(name) = agent_id.and_then(|agent_id| given.get(agent_id)) {
+                seat.title.clone_from(name);
+            }
+        }
+    }
+
     /// What a hub keeps of this layout once its screen is gone (#1246):
     /// every seat and the group order, each seat with only the presentation
     /// that holds without a screen ([`kept_presentation`]), each remote box
@@ -372,6 +395,12 @@ impl ScreenRows {
         self.publishes
     }
 
+    /// Whether a screen is attached and seats any row.
+    #[must_use]
+    pub fn any(&self) -> bool {
+        !self.seated.is_empty()
+    }
+
     #[must_use]
     pub fn holds(&self, session_id: &str) -> bool {
         self.seated.contains(session_id)
@@ -482,11 +511,21 @@ impl LayoutState {
         Some(server.backend_profile_id.clone())
     }
 
-    /// [`SidebarLayout::agent_title`] of the layout now, read in place.
+    /// What the Agent `agent_id` is called, where somebody gave it the name
+    /// `given`: the title of its seat ([`SidebarLayout::agent_title`]) while a
+    /// screen is attached, which hears of a name at once. A seat a screen left
+    /// is as old as that screen, so `given` goes before it.
     #[must_use]
-    pub fn agent_title(&self, agent_id: &str) -> Option<String> {
-        let current = self.layout.lock().ok()?;
-        current.layout.agent_title(agent_id).map(str::to_owned)
+    pub fn agent_title(&self, agent_id: &str, given: Option<String>) -> Option<String> {
+        let Ok(current) = self.layout.lock() else {
+            return given;
+        };
+        let seat = || current.layout.agent_title(agent_id).map(str::to_owned);
+        if current.published {
+            seat().or(given)
+        } else {
+            given.or_else(seat)
+        }
     }
 
     #[must_use]
@@ -848,10 +887,25 @@ mod tests {
             desktop_order: vec!["Workspace".to_string()],
             ..Default::default()
         });
-        assert_eq!(state.agent_title("agent-1").as_deref(), Some("Login fix"));
+        assert_eq!(
+            state.agent_title("agent-1", None).as_deref(),
+            Some("Login fix")
+        );
         for unnamed in ["agent-blank", "agent-elsewhere", ""] {
-            assert_eq!(state.agent_title(unnamed), None, "{unnamed}");
+            assert_eq!(state.agent_title(unnamed, None), None, "{unnamed}");
         }
+
+        // A name given since the screen left; and one an attached screen
+        // shows before its backend holds it.
+        let given = || Some("Phone messages".to_string());
+        assert_eq!(state.agent_title("agent-1", given()), given());
+        assert_eq!(state.agent_title("agent-elsewhere", given()), given());
+        state.publish(state.get());
+        assert_eq!(
+            state.agent_title("agent-1", given()).as_deref(),
+            Some("Login fix")
+        );
+        assert_eq!(state.agent_title("agent-elsewhere", given()), given());
     }
 
     /// A chat-owned agent reaches the catalog with its seat's title, and only

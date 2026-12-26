@@ -33,12 +33,11 @@ export interface ToastItem {
   /** The pane the report belongs to; absent for a workspace-level report. */
   paneId?: string;
   action?: ToastAction;
+  /** A file path `text` contains, which breaks only after a folder. */
+  path?: string;
 }
 
-export interface ToastOptions {
-  paneId?: string;
-  action?: ToastAction;
-}
+export type ToastOptions = Pick<ToastItem, "paneId" | "action" | "path">;
 
 type Listener = (toasts: readonly ToastItem[]) => void;
 
@@ -66,14 +65,21 @@ function push(
   text: string,
   severity: ToastSeverity,
   ms: number | null,
-  { paneId, action }: ToastOptions = {},
+  { paneId, action, path }: ToastOptions = {},
 ): number {
   const id = nextId++;
   // Oldest first out — the evicted toast's timer is harmless because dismiss is
   // a no-op once the row is gone.
   toasts = [
     ...toasts,
-    { id, text, severity, ...(paneId ? { paneId } : {}), ...(action ? { action } : {}) },
+    {
+      id,
+      text,
+      severity,
+      ...(paneId ? { paneId } : {}),
+      ...(action ? { action } : {}),
+      ...(path ? { path } : {}),
+    },
   ].slice(-MAX_STACK);
   publish();
   if (ms !== null) {

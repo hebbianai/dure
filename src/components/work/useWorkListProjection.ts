@@ -32,6 +32,7 @@ export function useWorkListProjection(list: WorkListProjectionInput): {
 	readonly view: WorkListViewOptions;
 	readonly projected: WorkProjectedView<WorkRow>;
 	readonly projectOf: (row: WorkRow) => WorkRowProject | undefined;
+	readonly nameOf: (row: WorkRow) => string;
 } {
 	const organizeBy = useWorkListViewStore((state) => state.organizeBy);
 	const sortBy = useWorkListViewStore((state) => state.sortBy);
@@ -112,5 +113,5 @@ export function useWorkListProjection(list: WorkListProjectionInput): {
 		[list, view, projectOf, connectionOf, nameOf, displayStates],
 	);
 
-	return { view, projected, projectOf };
+	return { view, projected, projectOf, nameOf };
 }

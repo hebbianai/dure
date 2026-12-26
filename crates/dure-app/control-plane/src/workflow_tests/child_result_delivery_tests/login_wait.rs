@@ -52,7 +52,6 @@ async fn a_chat_child_waiting_on_its_login_needs_attention_and_settles_nothing()
     let mut deliveries = ChildResultDeliveries::new(&state);
     let binding = move_child_to_chat(&state, &agent).await;
     let session = binding.interaction_session_id.as_str().to_owned();
-    let generation = binding.runtime.runtime_generation.clone();
     queue(&state, &binding, "message-queued", "continue the work").await;
     let state_of = async || {
         child_result_delivery::settlement(&state, &agent)
@@ -70,11 +69,11 @@ async fn a_chat_child_waiting_on_its_login_needs_attention_and_settles_nothing()
             .len()
     };
     let fails_on_login = async || {
-        assert!(
-            state
-                .agent_conversation_runtimes
-                .keep_login_failure(&binding, "claude_conversation_credential_unavailable")
-        );
+        assert!(state.agent_conversation_runtimes.keep_login_failure(
+            &binding,
+            "claude_conversation_credential_unavailable",
+            None
+        ));
         state
             .agent_conversations
             .publish_recovery_change(&agent)
@@ -94,7 +93,10 @@ async fn a_chat_child_waiting_on_its_login_needs_attention_and_settles_nothing()
 
     fails_on_login().await;
     tick(&mut deliveries).await;
-    let waits = message(format!("error:{session}:login:{generation}:message-queued")).await;
+    let waits = message(format!(
+        "error:{session}:login:claude_conversation_credential_unavailable:message-queued"
+    ))
+    .await;
     assert_eq!(
         waits["common"]["title"],
         "fix-12 is waiting for its account to be signed in again"
@@ -168,7 +170,10 @@ async fn a_chat_child_waiting_on_its_login_needs_attention_and_settles_nothing()
     fails_on_login().await;
     tick(&mut deliveries).await;
     assert_eq!(
-        message(format!("error:{session}:login:{generation}:message-again")).await["common"]["title"],
+        message(format!(
+            "error:{session}:login:claude_conversation_credential_unavailable:message-again"
+        ))
+        .await["common"]["title"],
         "fix-12 is waiting for its account to be signed in again"
     );
     assert_eq!(prompt_deliverer.requests().len(), 3);

@@ -81,6 +81,7 @@ export const newFailed = (
 ): NewResult => ({
 	...newResult,
 	receipt: {
+		operationId: "operation-demo",
 		state: "retry_required",
 		recovery: {
 			kind: "retry_required",

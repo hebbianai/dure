@@ -11,9 +11,9 @@ use std::path::Path;
 
 use dure_app_protocol::valid_app_ssh_host_id;
 use serde::Serialize;
-use serde_json::{Map, Value};
+use serde_json::Value;
 
-use crate::{DureBackendTransportError, ssh_references, valid_profile_id};
+use crate::{BackendProfile, DureBackendTransportError, ssh_references, valid_profile_id};
 
 pub const HOST_LINKS_FILE: &str = "backend-hosts.json";
 /// As many as the profile catalog holds.
@@ -60,8 +60,8 @@ const MAX_AT_MS: u64 = (1 << 53) - 1;
 /// A link's update, read leniently: a note the app only shows never takes
 /// the link with it. A re-pin that found the release it pinned (a restart
 /// or a reinstall there) updated nothing, so it says nothing.
-fn automatic_repin(link: &Map<String, Value>) -> Option<AutomaticRepin> {
-    let note = link.get("lastAutomaticRepin")?.as_object()?;
+fn automatic_repin(value: &Value) -> Option<AutomaticRepin> {
+    let note = value.as_object()?;
     let release_of = |name: &str| note.get(name)?.as_str().filter(|value| release(value));
     let to_release = release_of("toRelease")?;
     release_of("fromRelease").filter(|from| *from != to_release)?;
@@ -119,7 +119,7 @@ pub(crate) fn parse_host_links(source: &[u8]) -> Result<Vec<HostLink>, DureBacke
             profile_id: profile_id.to_string(),
             host_id: host_id.to_string(),
             generation: field("generation").map(str::to_string),
-            automatic_repin: automatic_repin(link),
+            automatic_repin: link.get("lastAutomaticRepin").and_then(automatic_repin),
         });
     }
     Ok(links)
@@ -146,14 +146,33 @@ pub fn host_links_or_none(root: &Path) -> (Vec<HostLink>, Option<DureBackendTran
     }
 }
 
-/// The app SSH Host profile `profile_id` is the backend of, by the links
-/// [`host_links_or_none`] reads.
-pub(crate) fn linked_host(root: &Path, profile_id: &str) -> Option<String> {
-    let (links, _) = host_links_or_none(root);
-    links
-        .into_iter()
-        .find(|link| link.profile_id == profile_id)
-        .map(|link| link.host_id)
+/// Resolve the links for one selection or the entire desktop listing.
+pub fn profile_links(
+    root: &Path,
+    profiles: &[BackendProfile],
+) -> (Vec<HostLink>, Option<DureBackendTransportError>) {
+    let (mut links, unread) = if profiles.iter().any(|profile| {
+        profile.ssh.is_none() && matches!(profile.transport, crate::ProfileTransport::Ssh { .. })
+    }) {
+        host_links_or_none(root)
+    } else {
+        (Vec::new(), None)
+    };
+    for profile in profiles {
+        let Some(ssh) = &profile.ssh else { continue };
+        links.retain(|link| {
+            link.profile_id != profile.id && Some(&link.host_id) != ssh.host_id.as_ref()
+        });
+        if let Some(host_id) = &ssh.host_id {
+            links.push(HostLink {
+                profile_id: profile.id.clone(),
+                host_id: host_id.clone(),
+                generation: ssh.generation.clone(),
+                automatic_repin: ssh.last_automatic_repin.as_ref().and_then(automatic_repin),
+            });
+        }
+    }
+    (links, unread)
 }
 
 #[cfg(test)]

@@ -14,6 +14,7 @@ const mocks = vi.hoisted(() => ({
 	inspectStructuredProjectionContext: vi.fn(),
 	startFreshManagedAgentPane: vi.fn(),
 	ensureRemoteManagedAgentRuntime: vi.fn(),
+	resolveRemoteSession: vi.fn(),
 	appendPaneRecoveryDiagnostic: vi.fn(),
 }));
 vi.mock("@/lib/ipc/paneRecoveryDiagnostics", () => ({
@@ -27,6 +28,7 @@ vi.mock("@/lib/agents/addAgentCanonicalRun", () => ({
 	runCanonicalAddAgentPresenting: mocks.runCanonicalAddAgentPresenting,
 }));
 vi.mock("@/lib/workspace/dock", () => ({
+	resolvePaneById: async (panelId: string) => ({ desktopId: "desktop-1", panelId }),
 	openAgentPanel: mocks.openAgentPanel,
 }));
 vi.mock("@/lib/sessions/managed/managedAgentRuntime", () => ({
@@ -41,6 +43,9 @@ vi.mock("@/lib/sessions/managed/managedAgentFreshStart", () => ({
 }));
 vi.mock("@/lib/sessions/launch/remoteManagedAgentRuntime", () => ({
 	ensureRemoteManagedAgentRuntime: mocks.ensureRemoteManagedAgentRuntime,
+}));
+vi.mock("@/lib/hmux/remote/remoteHmuxControllerResolution", () => ({
+	resolveRemoteHmuxStandaloneController: mocks.resolveRemoteSession,
 }));
 vi.mock("@/lib/sessions/managed/managedConversationOwnership", () => ({
 	ManagedConversationOwnershipUnavailableError: class extends Error {
@@ -58,6 +63,7 @@ vi.mock("@/lib/agents/agentRuntimeProjectionRecovery", () => ({
 		mocks.inspectStructuredProjectionContext,
 }));
 
+import { HmuxStructuredTerminalAttachError } from "@/lib/hmux/failure/structuredTerminalAttachFailure";
 import { t } from "@/lib/i18n";
 import { DureAgentRunError } from "@/lib/ipc/dureAgentRun";
 import { ProviderPreflightError } from "@/lib/agents/providerPreflight";
@@ -71,6 +77,7 @@ import {
 	recoverExitedManagedConversationPane,
 } from "@/lib/sessions/managed/managedConversationLaunch";
 import { ManagedConversationOwnershipUnavailableError } from "@/lib/sessions/managed/managedConversationOwnership";
+import { useContinuedConversations } from "@/lib/sessions/recovery/continuedConversations";
 import { useStore } from "@/store";
 import {
 	managedAgentFixture,
@@ -250,6 +257,7 @@ beforeEach(() => {
 	mocks.openAgentPanel.mockReturnValue(true);
 	mocks.revalidatePermit.mockResolvedValue(undefined);
 	const source = structuredSource();
+	useContinuedConversations.setState({ continued: {} });
 	useStore.setState({
 		projects: [
 			{
@@ -818,6 +826,46 @@ describe("managed conversation history launch", () => {
 		expect(useStore.getState().agents).toEqual([agent]);
 	});
 
+	it("starts an ended SSH Agent fresh over SSH, and only one without a conversation", async () => {
+		const ended = sourceAgent({
+			sessionId: "remote-ended",
+			sessionKind: "ssh",
+			conversationId: undefined,
+			runtimeBinding: {
+				schemaVersion: 1, runtime: "hmux_managed_v1", source: "ssh",
+				hostId: "host-remote", sessionId: "remote-ended", workspaceId: "workspace-remote",
+				createIdempotencyKey: "original-create", commandBridgeNonce: "original-bridge",
+				stopFence: {
+					runnerPrincipal: "runner", runnerInstance: "instance", channelEpoch: "1",
+					hostInstanceId: "host", terminalEpoch: "1",
+				},
+			},
+		});
+		const request = { agentId: ended.id, panelId: `agent:${ended.id}`, target: { kind: "fresh" as const } };
+		useStore.setState({ agents: [ended] });
+		mocks.resolveRemoteSession.mockRejectedValue(
+			new HmuxStructuredTerminalAttachError({
+				code: "hmux_session_exited", message: "remote_hmux_session_exited", retryDirective: "never",
+			}),
+		);
+		mocks.ensureRemoteManagedAgentRuntime.mockResolvedValue({ agent: ended });
+		await expect(recoverExitedManagedConversationPane(request)).resolves.toBeNull();
+		expect(mocks.ensureRemoteManagedAgentRuntime).toHaveBeenCalledOnce();
+		expect(mocks.startFreshManagedAgentPane).not.toHaveBeenCalled();
+
+		useStore.setState({ agents: [{ ...ended, conversationId: "conversation-ended" }] });
+		await recoverExitedManagedConversationPane(request);
+		expect(mocks.ensureRemoteManagedAgentRuntime).toHaveBeenCalledOnce();
+		expect(mocks.startFreshManagedAgentPane).toHaveBeenCalledOnce();
+
+		// Its conversation is started by its ID instead (#4047).
+		await expect(
+			recoverExitedManagedConversationPane({ ...request, target: { kind: "id", id: "conversation-ended" } }),
+		).resolves.toBe("conversation-ended");
+		expect(mocks.ensureRemoteManagedAgentRuntime).toHaveBeenCalledTimes(2);
+		expect(mocks.ensureRemoteManagedAgentRuntime.mock.lastCall?.[0]).toMatchObject({ conversationId: "conversation-ended" });
+	});
+
 	it("rechecks the exited-runtime lease after loading fresh-start code", async () => {
 		const checkpoint = vi.fn(() => {
 			throw new Error("client_agent_runtime_transition_conflict");
@@ -913,4 +961,170 @@ describe("managed conversation history launch", () => {
 		expect(managedConversationLaunchFailureMessage(error)).toBe(error.message);
 		expect(error.message).toMatch(/Unopened agents|열리지 않은 에이전트/);
 	});
+});
+
+describe("the name of a conversation started beside an agent", () => {
+	const policy = () =>
+		mocks.runCanonicalAddAgentPresenting.mock.lastCall?.[0] as CanonicalAddAgentRunPolicy;
+	const startBeside = (conversationId?: string) =>
+		launchManagedConversationPane({
+			sourceAgentId: "agent-source",
+			desktopId: "desktop-1",
+			...(conversationId ? { conversationId } : {}),
+		});
+
+	it.each([
+		["the name its Run was given", { nameSupplied: true }],
+		["its Run's name as a worker", { runParent: { agentId: "agent-lead" } }],
+	] satisfies [string, Partial<Agent>][])(
+		"tells the backend to show its Run's name when its source goes by %s",
+		async (_, named) => {
+			useStore.setState({
+				agents: [
+					structuredSource({ name: "docs", displayName: undefined, ...named }),
+				],
+			});
+
+			const launched = await startBeside();
+
+			expect(policy()).toMatchObject({
+				agentName: "docs-new",
+				agentNameSupplied: true,
+			});
+			expect(launched.displayName).toBeUndefined();
+		},
+	);
+
+	it("follows the name a person gave its source, and is told from an earlier one", async () => {
+		const first = await startBeside();
+
+		expect(policy().agentName).toBe("pixel-new");
+		expect(policy()).not.toHaveProperty("agentNameSupplied");
+		expect(first).toMatchObject({ name: "pixel-new", displayName: "Pixel-new" });
+		expect(first).not.toHaveProperty("suggestedName");
+		expect((await startBeside()).displayName).toBe("Pixel-new-2");
+		// The one it follows keeps its name.
+		expect(useStore.getState().agents[0]).toMatchObject({
+			name: "pixel",
+			displayName: "Pixel",
+		});
+	});
+
+	it("stays in the family of the first name when the next one starts beside it", async () => {
+		const first = await startBeside();
+		mocks.inspectStructuredProjectionContext.mockResolvedValue(
+			stableStructuredProjection(first),
+		);
+		const next = await launchManagedConversationPane({
+			sourceAgentId: first.id,
+			desktopId: "desktop-1",
+		});
+
+		expect(next).toMatchObject({
+			name: "pixel-new-2",
+			displayName: "Pixel-new-2",
+		});
+		// The Run of an earlier conversation is named as before.
+		await launchManagedConversationPane({
+			sourceAgentId: first.id,
+			desktopId: "desktop-1",
+			conversationId: "conversation-history",
+		});
+		expect(policy().agentName).toBe("pixel-new-resume");
+	});
+
+	it("numbers a Run's name within its family too", async () => {
+		useStore.setState({
+			agents: [
+				structuredSource({ name: "docs", displayName: undefined, nameSupplied: true }),
+			],
+		});
+		const first = await startBeside();
+		mocks.inspectStructuredProjectionContext.mockResolvedValue(
+			stableStructuredProjection(first),
+		);
+
+		for (const name of ["docs-new-2", "docs-new-3"]) {
+			await launchManagedConversationPane({
+				sourceAgentId: first.id,
+				desktopId: "desktop-1",
+			});
+			expect(policy()).toMatchObject({
+				agentName: name,
+				agentNameSupplied: true,
+			});
+		}
+	});
+
+	it("keeps what tells it apart when the name it follows is long", async () => {
+		useStore.setState({
+			agents: [structuredSource({ displayName: "가".repeat(60) })],
+		});
+
+		expect((await startBeside()).displayName).toBe(`${"가".repeat(56)}-new`);
+	});
+
+	it("has it before saying that it opened in the background", async () => {
+		mocks.runCanonicalAddAgentPresenting.mockImplementationOnce(
+			(input: CanonicalAddAgentRunPolicy) =>
+				presentCanonicalRun(input, "background"),
+		);
+
+		await expect(startBeside()).rejects.toMatchObject({
+			code: "managed_conversation_presented_in_background",
+		});
+
+		expect(useStore.getState().agents[1]?.displayName).toBe("Pixel-new");
+	});
+
+	it.each([
+		["a person named", {}],
+		["named by its Run", { displayName: undefined, nameSupplied: true }],
+	] satisfies [string, Partial<Agent>][])(
+		"leaves an earlier conversation its own title beside an agent %s",
+		async (_, named) => {
+			useStore.setState({ agents: [structuredSource(named)] });
+
+			const launched = await startBeside("conversation-history");
+
+			expect(policy().agentName).toBe("pixel-resume");
+			expect(policy()).not.toHaveProperty("agentNameSupplied");
+			expect(launched.displayName).toBeUndefined();
+		},
+	);
+
+	it("does not follow the name an ended agent was left with", async () => {
+		useStore.setState({
+			agents: [structuredSource({ displayName: "Pixel (1)" })],
+		});
+		useContinuedConversations.setState({
+			continued: {
+				"agent-source": {
+					nextAgentId: "agent-next",
+					passedOn: { title: "Pixel", leftAs: "Pixel (1)" },
+				},
+			},
+		});
+
+		expect((await startBeside()).displayName).toBeUndefined();
+	});
+
+	it.each([
+		["nobody named", { displayName: undefined }],
+		[
+			"Dure titled from its prompt",
+			{ displayName: "Fix the flicker", suggestedName: "Fix the flicker" },
+		],
+	] satisfies [string, Partial<Agent>][])(
+		"leaves the conversation its own title beside an agent %s",
+		async (_, named) => {
+			useStore.setState({ agents: [structuredSource(named)] });
+
+			const launched = await startBeside();
+
+			expect(policy().agentName).toBe("pixel-new");
+			expect(policy()).not.toHaveProperty("agentNameSupplied");
+			expect(launched.displayName).toBeUndefined();
+		},
+	);
 });

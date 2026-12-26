@@ -295,6 +295,11 @@ fn owner_directory(metadata: &fs::Metadata) -> bool {
         && metadata.uid() == unsafe { libc::geteuid() }
 }
 
+/// Whether `folder` is the user's own and nobody else can write to it.
+pub(crate) fn only_the_user_writes(folder: &Path, accounts: &impl AccountDirectory) -> bool {
+    owner_directory_snapshot_in(folder, accounts).is_ok()
+}
+
 fn owner_directory_snapshot(path: &Path) -> Result<FileSnapshot, &'static str> {
     owner_directory_snapshot_in(path, &SystemAccounts)
 }
@@ -1247,6 +1252,16 @@ mod tests {
             owner_directory_snapshot_in(&root, &Accounts::shared_group(uid, gid)).unwrap_err(),
             "backend_project_root_writable_by_others",
         );
+    }
+
+    #[test]
+    fn refuses_a_folder_of_another_user() {
+        let root = Path::new("/");
+        let owner = fs::metadata(root).unwrap();
+        let accounts = Accounts::private_group(owner.uid(), owner.gid());
+        // Only a run as its owner may take it for its own.
+        let own = owner.uid() == unsafe { libc::geteuid() };
+        assert_eq!(only_the_user_writes(root, &accounts), own);
     }
 
     #[test]

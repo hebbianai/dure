@@ -129,7 +129,23 @@ afterEach(() => {
 });
 
 describe("NextUpChip", () => {
-	it("lists a start that failed by its name, though the app lists no agent for it (#3532)", () => {
+	it("lists a schedule whose run waits for an answer by the schedule's name (#3460)", () => {
+		seed({});
+		useFailedStarts.getState().questionsChanged(
+			new Map([["run", { scheduleId: "nightly", name: "Nightly review", provider: "codex", sinceMs: 1 }]]),
+		);
+		render(<NextUpChip />);
+		fireEvent.click(chip());
+		const listed = screen.getByText("Nightly review").closest("button") as HTMLButtonElement;
+		expect(listed.textContent).toContain(t("work.conversations.folderWaits"));
+		fireEvent.click(listed);
+		expect(navigation.openWaitingAgent).toHaveBeenCalledExactlyOnceWith("run");
+	});
+
+	it.each([
+		["starts", "work.conversations.notStarted"],
+		["waits", "work.conversations.folderWaits"],
+	] as const)("lists one that has not started by its name, among the %s, though the app lists no agent for it (#3532, #3460)", (among, words) => {
 		direct.rows = [
 			{
 				key: "local dm", conversation: "dm", kind: "dm", source: { profile: "local" }, unread: 0, lastReadSeq: 1, notSent: false,
@@ -137,13 +153,13 @@ describe("NextUpChip", () => {
 				newest: { seq: 1, atMs: 1, author: "me", text: "", files: 0 },
 			},
 		];
-		useFailedStarts.setState({ starts: new Map([["local\nlost", { agentId: "lost", name: "write-notes" } as FailedStart]]) });
+		useFailedStarts.setState({ [among]: new Map([["local\nlost", { agentId: "lost", name: "write-notes" } as FailedStart]]) });
 		seed({});
 		render(<NextUpChip />);
 		expect(chip().textContent).toContain("1");
 		fireEvent.click(chip());
 		const listed = screen.getByText("write-notes").closest("button") as HTMLButtonElement;
-		expect(listed.textContent).toContain(t("work.conversations.notStarted"));
+		expect(listed.textContent).toContain(t(words));
 		fireEvent.click(listed);
 		expect(navigation.openWaitingAgent).toHaveBeenCalledExactlyOnceWith("lost");
 	});

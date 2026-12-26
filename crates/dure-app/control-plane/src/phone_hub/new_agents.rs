@@ -362,7 +362,8 @@ async fn agents(
                     .map_err(|error| BackendDispatchError::from(error.to_string()))?
                     .map(|workspace| workspace.project_id.to_string()),
             };
-            agents.push(json!({"agentId":id,"name":agent.display_name,"projectId":project,"current":current,"leads":leads.contains(&id)}));
+            let name = state.phone_hub.agent_name(&state.store, agent).await;
+            agents.push(json!({"agentId":id,"name":name,"projectId":project,"current":current,"leads":leads.contains(&id)}));
         }
     }
     Ok((json!(agents), incomplete))

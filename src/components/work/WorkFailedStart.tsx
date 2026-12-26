@@ -2,27 +2,45 @@ import type { ReactNode } from "react";
 import { useSyncExternalStore } from "react";
 import { QuickDispatchFailureText } from "@/components/agents/quickDispatch/QuickDispatchFailureText";
 import { FailureLine } from "@/components/common/FailureLine";
+import { WaitBar } from "@/components/team/WaitBar";
 import { Button } from "@/components/ui/button";
+import { WholeWords } from "@/components/ui/whole-words";
 import { InlineConfirmRow } from "@/components/ui/inline-confirm";
 import type { WorkRow } from "@/components/work/useWorkConversations";
 import { WorkStartSignIn } from "@/components/work/WorkStartSignIn";
+import { folderAnswersHere } from "@/lib/agents/folderAnswersHere";
 import { startStepDetails, startStepSentence } from "@/lib/agents/startStepWords";
 import { t } from "@/lib/i18n";
 import { directConversations } from "@/lib/team/direct/appDirectConversations";
+import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
 import { showErrorToast } from "@/lib/toast";
-import { useFailedStart, useFailedStarts } from "@/lib/work/failedStartStore";
+import { useFailedStart, useFailedStarts, useStartWaits } from "@/lib/work/failedStartStore";
 import { changeWorkRow } from "@/lib/work/workListActions";
+import { useWorkListChoices } from "@/lib/work/workListStore";
+import { rowChoices } from "@/lib/work/workSections";
 
 /** Over the box of a conversation whose agent never started (#3532): why, and
- * its recovery actions. `line`, what the agent does now, stands there otherwise. */
+ * its recovery actions, or that it waits for the person's answer (#3460). `line`, what the agent does now, stands there otherwise. */
 export function WorkFailedStart({ row, name, line }: { row: WorkRow; name: string; line: ReactNode }) {
 	const start = useFailedStart(row);
+	const folderWaits = useStartWaits(row);
 	const busy = useFailedStarts((state) => state.busy.has(row.key));
 	const confirming = useFailedStarts((state) => state.confirming === row.key);
+	// Its Run ended with the person's answer, so removing it only hides its row.
+	const removed = useWorkListChoices((choices) => start?.folderDeclined === true && rowChoices(row, choices).hidden);
 	const { ask, retry, remove } = useFailedStarts.getState();
 	const list = directConversations();
 	const { sources } = useSyncExternalStore(list.subscribe, list.getState);
 	const profile = row.direct?.source.profile;
+	const answersHere = useBackendCompatibilityStore((state) => folderAnswersHere(profile, state));
+	if (folderWaits)
+		return (
+			<WaitBar slot="work-start-waits">
+				<span className="min-w-0 flex-1">
+					<WholeWords text={t(answersHere ? "work.new.folderWaits" : "agents.startFailure.folderWaiting")} />
+				</span>
+			</WaitBar>
+		);
 	if (!start || profile === undefined) return line;
 	const server = sources.find((each) => each.profile === profile)?.server ?? null;
 	const { step } = start;
@@ -57,7 +75,15 @@ export function WorkFailedStart({ row, name, line }: { row: WorkRow; name: strin
 								details={startStepDetails(step)}
 							/>
 						) : (
-							<span className="text-status-warn">{t(start.onlyRemove ? "work.failedStart.onlyRemove" : "work.failedStart.cutOff")}</span>
+							<span className={start.folderDeclined ? "text-muted-foreground" : "text-status-warn"}>
+								{t(
+									start.folderDeclined
+										? "agents.startFailure.folderNotTrusted"
+										: start.onlyRemove
+											? "work.failedStart.onlyRemove"
+											: "work.failedStart.cutOff",
+								)}
+							</span>
 						)}
 					</span>
 					<span className="flex min-w-0 flex-wrap items-center gap-2">
@@ -70,9 +96,11 @@ export function WorkFailedStart({ row, name, line }: { row: WorkRow; name: strin
 								{t("common.retry")}
 							</Button>
 						)}
-						<Button size="xs" variant="ghost" disabled={busy} onClick={() => ask(row.key)}>
-							{t("common.remove")}
-						</Button>
+						{!removed && (
+							<Button size="xs" variant="ghost" disabled={busy} onClick={() => ask(row.key)}>
+								{t("common.remove")}
+							</Button>
+						)}
 					</span>
 				</div>
 			)}

@@ -5,7 +5,10 @@
 import type { PromptAttachmentReference } from "../../../../cli/lib/contracts/prompt-attachments.mjs";
 import {
 	buildPromptWithAttachments,
+	isShownImageFile,
 	openWorkMessage,
+	splitPromptAttachments,
+	withoutCutNotice,
 	writeWorkMessage,
 } from "@/lib/agents/attachmentPrompt";
 import type { AgentChatDraft, ChatDraftWorkMessage } from "./agentChatDraftTypes";
@@ -48,13 +51,16 @@ export function chatDraftHasContent(draft: AgentChatDraft): boolean {
 
 /** `draft` with a queued or unconfirmed input taken back into it. A Work
  * message goes back to its own conversation, so it shares a draft with nothing
- * else: undefined when that would mix them. */
+ * else: undefined when that would mix them. A message Dure had queued again
+ * inside its notice of a cut turn comes back alone: the notice's words were
+ * the Agent's. */
 export function draftWithInput(
 	draft: AgentChatDraft,
-	input: string,
+	queued: string,
 	clientMessageId: string,
 	joined: (current: string, input: string) => string,
 ): AgentChatDraft | undefined {
+	const input = withoutCutNotice(queued);
 	const work = openWorkMessage(input);
 	if (work)
 		return chatDraftIsEmpty(draft)
@@ -65,7 +71,29 @@ export function draftWithInput(
 				}
 			: undefined;
 	if (draft.workMessage) return undefined;
-	return { ...draft, text: draft.text ? joined(draft.text, input) : input };
+	return {
+		...draft,
+		text: draft.text ? withFilesAsSent(joined(draft.text, input)) : input,
+	};
+}
+
+/** `text` with the files its last lines name in the order a send writes
+ * them: pictures first. Two messages joined into one draft can end in a
+ * picture's line below another file's, of which a reader that knows one of
+ * the two words takes a part (#3634). Only those lines are written again;
+ * the words above them stay as typed, and so does a text whose lines already
+ * stand that way. */
+function withFilesAsSent(text: string): string {
+	const { attachments } = splitPromptAttachments(text);
+	const pictures = attachments.map(({ fileName }) => isShownImageFile(fileName));
+	const firstOther = pictures.indexOf(false);
+	if (firstOther < 0 || pictures.lastIndexOf(true) < firstOther) return text;
+	const above = text.split("\n").slice(0, -attachments.length);
+	const lines = buildPromptWithAttachments(
+		"",
+		attachments.map(({ path }) => path),
+	);
+	return [...above, lines].join("\n");
 }
 
 /** The text the Agent is given for the edited Work message: `words`, the

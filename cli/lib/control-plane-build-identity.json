@@ -7,6 +7,7 @@
     "kind": "dure.control_plane.identity",
     "capabilities": [
       "agent_conversation.activity.v1",
+      "agent_conversation.activity.wait.v1",
       "agent_conversation.answer_pending",
       "agent_conversation.cancel_queued_turn",
       "agent_conversation.continue_turn",
@@ -34,6 +35,7 @@
       "agent_checkpoint.binding.ensure",
       "agent_manager.servers.v1",
       "agent_manager.v1",
+      "agent_lifecycle.v1",
       "agent_mute.v1",
       "agent_name.v1",
       "agent_read.v1",
@@ -41,6 +43,7 @@
       "agent_runtime.hibernate",
       "agent_runtime.hibernate.wake_after_stop.v1",
       "agent_runtime.hibernate.wake_after_stop.scheduled_holds.v1",
+      "agent_runtime.hibernate.wake_after_stop.stop_background.v1",
       "agent_runtime.idle.configure",
       "agent_runtime.idle.inspect",
       "agent_runtime.inspect",
@@ -58,12 +61,21 @@
       "agent_runtime.stake.inspect.v1",
       "agent_runtime.stop",
       "agent_runtime.remove",
+      "agent_runtime.project_move.availability.v1",
       "agent_runtime.project_move.preview.v1",
       "agent_runtime.project_move.apply.v1",
       "agent_runtime.transition",
+      "agent_runtime.transition.at_rest.v1",
       "agent_runtime.transition.only_if_ended.v1",
       "agent_runtime.transition.provider_move.v1",
+      "agent_runtime.transition.keep_current_login.v1",
       "agent_runtime.wake",
+      "agent_secret.release_once.v1",
+      "agent_secret.send_first.v1",
+      "agent_secret.until.v1",
+      "agent_secret.send_first_until.v1",
+      "agent_spawn.account_choice.v1",
+      "agent_spawn.account_choice.v2",
       "agent_spawn.agent_name_supplied.v1",
       "agent_spawn.apply",
       "agent_spawn.child_result_delivery.v1",
@@ -77,6 +89,7 @@
       "agent_spawn.conversation_observation.v1",
       "agent_spawn.discard.v1",
       "agent_spawn.existing_checkout_path.v1",
+      "agent_spawn.delegated_folder_questions.v1",
       "agent_spawn.folder_questions.v1",
       "agent_spawn.host_check.v1",
       "agent_spawn.list",
@@ -129,6 +142,7 @@
       "schedule.worktree_project_root_v1",
       "schedule.runtime_observation_v1",
       "schedule.interaction_preference_v1",
+      "schedule.agent_target_v1",
       "schedule.inspect",
       "schedule.run_once",
       "schedule.show",
@@ -143,6 +157,7 @@
       "orchestration.interaction.replace_key_v1",
       "orchestration.interaction.answer_sender_v1",
       "orchestration.dispatch.deadline_v1",
+      "folder_trust.signed.v1",
       "phone_hub.v1",
       "team.v1",
       "team.personal_secret.v1",
@@ -169,7 +184,11 @@
       "provider_launch_defaults.features.v1"
     ],
     "platformCapabilities": {
-      "linux": ["account_usage.collect.claude.v1"]
+      "linux": [
+        "account_usage.collect.claude.v1",
+        "account_usage.collect.codex.v1",
+        "account_usage.collect.antigravity.v1"
+      ]
     }
   }
 }

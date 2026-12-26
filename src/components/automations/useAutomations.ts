@@ -1,6 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useInterfaceMode } from "@/components/workspace/useInterfaceMode";
-import { scheduleErrorMessage } from "@/lib/automations/scheduleContract";
+import {
+	AGENT_ENDED,
+	AGENT_NOT_FOUND,
+	scheduleErrorMessage,
+} from "@/lib/automations/scheduleContract";
+import {
+	readScheduleNotes,
+	type ScheduleNotes,
+} from "@/lib/automations/scheduleNotes";
 import {
 	DureBackendRequestError,
 	dureBackendRefused,
@@ -10,6 +18,7 @@ import {
 	createScheduleClient,
 	type ScheduleSnapshot,
 } from "@/lib/ipc/dureSchedule";
+import { useFailedStarts } from "@/lib/work/failedStartStore";
 import { agentSpawnInteractionPreference } from "@/lib/workspace/pane/interfaceMode";
 import { useStore } from "@/store";
 
@@ -24,6 +33,8 @@ export function readScheduleInteractionPreference(): "native_cli" | undefined {
 	return agentSpawnInteractionPreference(useStore.getState().uiPrefs);
 }
 
+const NO_NOTES: ScheduleNotes = new Map();
+
 export function useAutomations() {
 	const [client] = useState(() => createScheduleClient());
 	const [graphClient] = useState(() => createGraphClient());
@@ -32,6 +43,10 @@ export function useAutomations() {
 	const [error, setError] = useState<string>();
 	const [revision, refresh] = useState(0);
 	const pro = useInterfaceMode() === "pro";
+	const [notes, setNotes] = useState(NO_NOTES);
+	// Changes when a question about a folder came or was answered, which can
+	// pause a schedule.
+	const questions = useFailedStarts((state) => state.questions);
 	useEffect(() => {
 		let current = true;
 		setLoading(true);
@@ -69,13 +84,25 @@ export function useAutomations() {
 		return () => {
 			current = false;
 		};
-	}, [client, graphClient, revision]);
+	}, [client, graphClient, revision, questions]);
+	const snapshot = catalog?.snapshot;
+	useEffect(() => {
+		if (!snapshot) return;
+		let current = true;
+		void readScheduleNotes(client, snapshot).then((read) => {
+			if (current) setNotes(read);
+		});
+		return () => {
+			current = false;
+		};
+	}, [client, snapshot]);
 	return {
 		client,
 		graphClient,
 		graphs: catalog?.graphs,
 		graphError: catalog?.graphError,
-		snapshot: catalog?.snapshot,
+		snapshot,
+		notes,
 		loading,
 		error,
 		pro,
@@ -118,6 +145,9 @@ export function useAutomationAction(errorMessage = scheduleErrorMessage) {
 							"schedule_revision_conflict",
 							"schedule_identity_conflict",
 							"schedule_idempotency_conflict",
+							// Turned on while its agent can't take a prompt.
+							AGENT_ENDED,
+							AGENT_NOT_FOUND,
 						].includes(reason.code));
 				if (rejected) attempt.current = undefined;
 				setRetryable(!rejected);

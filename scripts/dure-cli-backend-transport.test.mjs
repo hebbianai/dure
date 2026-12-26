@@ -1,5 +1,5 @@
 import { EventEmitter } from "node:events";
-import { createServer } from "node:net";
+import { createConnection, createServer } from "node:net";
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -383,6 +383,85 @@ describe("Dure backend profile transport", () => {
     } finally {
       await closeServer(server);
     }
+  });
+
+  it("reads a bounded reply directly into the buffer cleared after parsing", async () => {
+    const profile = localProfile();
+    const path = profile.transport.endpoint.path;
+    const frame = responseBytes(profile, "one");
+    const server = createServer((socket) => socket.once("data", () => socket.end(frame)));
+    await listen(server, path);
+    chmodSync(path, 0o600);
+    let received;
+    try {
+      const reply = await performBackendProfileRequest(profile, {
+        operation: "team.personal_secret", body: {}, requestId: "one",
+      }, {
+        clearResponse: true, maxResponseBytes: frame.length, now: () => 1_000,
+        localExchange: async (endpoint, input, options) => {
+          let target;
+          const result = await exchangeLocalBackendRequest(endpoint, input, {
+            ...options,
+            connect: (args) => {
+              target = args.onread.buffer();
+              return createConnection(args);
+            },
+          });
+          received = result.stdout;
+          expect(received.buffer === target.buffer && received.equals(frame)).toBe(true);
+          return result;
+        },
+      });
+      expect(reply.result.revision).toBe(7);
+      expect(received.every((byte) => byte === 0)).toBe(true);
+    } finally {
+      await closeServer(server);
+    }
+  });
+
+  it.each(["refused", "malformed"])("clears just the received slice for a %s reply", async (kind) => {
+    const profile = localProfile();
+    const frame = kind === "malformed" ? Buffer.from("{") : responseBytes(profile, "one", {
+      kind: "dure.backend.error", result: undefined, error: { code: "team_refused", message: "Refused" },
+    });
+    const pool = Buffer.concat([Buffer.of(1), frame, Buffer.of(2)]);
+    const stdout = pool.subarray(1, -1);
+    await expectErrorCode(() => performBackendProfileRequest(profile, {
+      operation: "team.personal_secret", body: {}, requestId: "one",
+    }, {
+      clearResponse: true, now: () => 1_000, localExchange: async () => ({ kind: "success", stdout }),
+    }), kind === "malformed" ? "backend_transport_malformed_response" : "backend_transport_remote_error");
+    expect(stdout.every((byte) => byte === 0)).toBe(true);
+    expect([pool[0], pool.at(-1)]).toEqual([1, 2]);
+  });
+
+  it.each(["timeout", "aborted", "output_limit", "unavailable"])("clears a partial read on %s", async (kind) => {
+    const controller = new AbortController();
+    let received;
+    let remaining;
+    const answer = await exchangeLocalBackendRequest(
+      { kind: "windows_named_pipe", name: "fixture" }, Buffer.alloc(0), {
+        clearResponse: true, maxResponseBytes: 4, signal: controller.signal, deadlineMs: 50,
+        connect: ({ onread }) => {
+          const socket = new EventEmitter();
+          socket.destroy = () => {};
+          queueMicrotask(() => {
+            received = onread.buffer();
+            received.fill(1, 0, 2);
+            onread.callback(2, received);
+            const rest = onread.buffer();
+            remaining = rest.length;
+            if (kind === "output_limit") onread.callback(rest.fill(1).length, rest);
+            if (kind === "aborted") controller.abort();
+            if (kind === "unavailable") socket.emit("error");
+          });
+          return socket;
+        },
+      },
+    );
+    expect(answer.kind).toBe(kind);
+    expect(remaining).toBe(3);
+    expect(received.every((byte) => byte === 0)).toBe(true);
   });
 
   it("refuses a local socket owned by another OS user before writing", async () => {
@@ -979,6 +1058,43 @@ describe("Dure backend profile transport", () => {
     expect(report.requirement).toBe(requirement.startsWith("private") ? undefined : requirement);
     expect(report.integrationFile).toBe(kept ? integrationFile : undefined);
     expect(JSON.stringify(report)).not.toContain("/Users/name");
+  });
+
+  it.each([
+    [{ file: "~/.codex/config.toml", problem: "invalid" }, true],
+    [{ file: "managed-backend-hooks", problem: "unsafe" }, true],
+    [{ file: "channels/dev-a1/managed-backend-hooks/managed-pi-launch.sh", problem: "unwritable" }, true],
+    [{ file: "/Users/name/.codex/config.toml", problem: "invalid" }, false],
+    [{ file: "managed-backend-hooks/../../private", problem: "unwritable" }, false],
+    [{ file: "~/.codex/config.toml", problem: "private /Users/name" }, false],
+  ])("only exposes the file a backend left a provider out for by a known name: %j", (integrationFault, kept) => {
+    const profile = localProfile();
+    const response = responseFor(profile, "request-integration-fault", {
+      kind: "dure.backend.error",
+      error: {
+        code: "agent_spawn_provider_preflight_failed",
+        message: "private backend diagnostic",
+        details: {
+          reasonCode: "provider_runtime_integration_unavailable",
+          requirement: "integration_provider_unpublished",
+          integrationFault: { ...integrationFault, extra: "private" },
+          disposition: "retry_same",
+        },
+      },
+    });
+    delete response.result;
+    let refusal;
+    try {
+      parseBackendTransportResponse(Buffer.from(JSON.stringify(response)), {
+        nowMs: 1_000, profile, requestId: "request-integration-fault",
+      });
+    } catch (error) {
+      refusal = error;
+    }
+    const report = backendTransportErrorReport(refusal, profile).error;
+    expect(report.requirement).toBe("integration_provider_unpublished");
+    expect(report.integrationFault).toEqual(kept ? integrationFault : undefined);
+    expect(JSON.stringify(report)).not.toContain("private");
   });
 
   it.each([["build-box-lan", true], ["a server\nname", false], [7, false]])(

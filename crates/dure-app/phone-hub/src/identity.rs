@@ -357,9 +357,33 @@ pub struct DeviceToken {
     /// their alerts comes twice.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub held_hosts: Vec<HeldHost>,
+    /// When the phone was registered. Absent from one paired before Dure kept
+    /// it, unless it redeemed a code (`redeemed`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paired_at_ms: Option<u64>,
+    /// Whether the phone has connected, for one whose code carried its token:
+    /// that code may never have been read. One that redeemed a code keeps it in
+    /// `redeemed`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub connected: bool,
+    /// When the person allowed this phone, in the app's main window, to answer
+    /// for them (`may_answer.rs`). A build from before it drops it when it
+    /// rewrites the list, and the person is asked again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answers_allowed_at_ms: Option<u64>,
+    /// The person chose Don't allow there: they aren't asked again by itself.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub answers_declined: bool,
 }
 
 impl DeviceToken {
+    /// Whether a phone has connected as this device.
+    #[must_use]
+    pub fn has_connected(&self) -> bool {
+        self.redeemed
+            .map_or(self.connected, |redeemed| redeemed.connected)
+    }
+
     /// How an alert reaches this phone now, and with which subscription: over
     /// the API it registered with, once the service took it. None: nothing
     /// is sent to it.
@@ -501,6 +525,10 @@ pub fn mint_token(device_id: String, label: String) -> Result<DeviceToken, Ident
         push_api: None,
         known_as: None,
         held_hosts: Vec::new(),
+        paired_at_ms: Some(super::devices::now_ms()),
+        connected: false,
+        answers_allowed_at_ms: None,
+        answers_declined: false,
     })
 }
 

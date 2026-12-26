@@ -3,9 +3,11 @@
 // `fakeQuickMessageIpc`, then read what the box said in `quickWindow.told`
 // and answer it with `answerQuickWindow`. Those that mock the window's
 // focus (@/lib/workspace/window/currentWindowFocus) with `fakeWindowFocus`
-// move it with `focusQuickWindow`.
+// move it with `focusQuickWindow`, which also says so as the native side
+// does on macOS.
 import { act } from "@testing-library/react";
 import { vi } from "vitest";
+import type { QuickPicture, QuickPictureOf, QuickPictureRefusal } from "@/lib/quickMessage/quickMessagePicture";
 import type {
 	QuickMessageAsk,
 	QuickMessageIntent,
@@ -18,6 +20,8 @@ export const quickWindow = {
 	told: [] as QuickMessageIntent[],
 	heard: undefined as ((state: QuickMessageState) => void) | undefined,
 	shown: undefined as (() => void) | undefined,
+	/** The native side says it hid the box; heard on macOS alone. */
+	hidden: undefined as (() => void) | undefined,
 	hide: vi.fn(async () => {}),
 	resize: vi.fn(async (_height: number) => {}),
 	/** The box asked for the focus for its own window. */
@@ -25,12 +29,35 @@ export const quickWindow = {
 	/** Whether the box's window has the focus, and who hears it change. */
 	focused: false,
 	focusHeard: new Set<(focused: boolean) => void>(),
+	/** Whether the person is in the box or left it, as the native side
+	 * answers a page that starts to listen, and who hears it change. None: the
+	 * box is not on screen. */
+	personIn: undefined as boolean | undefined,
+	inBoxHeard: new Set<(inBox: boolean) => void>(),
+	/** The system's part of the box's picture: what a press would take (none:
+	 * this system takes no picture), what a taking answers, and whether the
+	 * system allows it once asked. */
+	picture: {
+		of: null as QuickPictureOf | null,
+		target: vi.fn(async (): Promise<QuickPictureOf | null> => null),
+		take: vi.fn(async (): Promise<QuickPicture | QuickPictureRefusal> => "failed"),
+		ask: vi.fn(async () => false),
+		openSettings: vi.fn(),
+	},
 	reset() {
+		quickWindow.picture.of = null;
+		quickWindow.picture.target.mockReset().mockImplementation(async () => quickWindow.picture.of);
+		quickWindow.picture.take.mockReset().mockResolvedValue("failed");
+		quickWindow.picture.ask.mockReset().mockResolvedValue(false);
+		quickWindow.picture.openSettings.mockReset();
 		quickWindow.told.length = 0;
 		quickWindow.heard = undefined;
 		quickWindow.shown = undefined;
+		quickWindow.hidden = undefined;
 		quickWindow.focused = false;
 		quickWindow.focusHeard.clear();
+		quickWindow.personIn = undefined;
+		quickWindow.inBoxHeard.clear();
 		quickWindow.hide.mockClear();
 		quickWindow.resize.mockClear();
 		quickWindow.takeFocus.mockClear();
@@ -53,9 +80,31 @@ export const fakeQuickMessageIpc = {
 			if (quickWindow.shown === shown) quickWindow.shown = undefined;
 		};
 	},
+	onQuickMessageHidden: async (hidden: () => void) => {
+		quickWindow.hidden = hidden;
+		return () => {
+			if (quickWindow.hidden === hidden) quickWindow.hidden = undefined;
+		};
+	},
+	onQuickMessageInBox: async (heard: (inBox: boolean) => void) => {
+		quickWindow.inBoxHeard.add(heard);
+		// The answer comes from the native side, never within the asking.
+		await Promise.resolve();
+		if (quickWindow.personIn !== undefined) heard(quickWindow.personIn);
+		return () => {
+			quickWindow.inBoxHeard.delete(heard);
+		};
+	},
 	quickMessageHide: () => quickWindow.hide(),
+	quickMessageOnScreen: async () => quickWindow.personIn !== undefined,
 	quickMessageResize: (height: number) => quickWindow.resize(height),
 	quickMessageTakeFocus: () => quickWindow.takeFocus(),
+	quickMessagePicture: {
+		target: () => quickWindow.picture.target(),
+		take: () => quickWindow.picture.take(),
+		ask: () => quickWindow.picture.ask(),
+		openSettings: () => quickWindow.picture.openSettings(),
+	},
 };
 
 export const fakeWindowFocus = {
@@ -68,11 +117,30 @@ export const fakeWindowFocus = {
 	},
 };
 
-/** The box's window takes or loses the focus. */
+/** The box's window takes or loses the focus, and the native side says the
+ * same of the person. */
 export async function focusQuickWindow(focused: boolean): Promise<void> {
 	quickWindow.focused = focused;
+	quickWindow.personIn = focused;
+	await act(async () => {
+		for (const heard of [...quickWindow.focusHeard, ...quickWindow.inBoxHeard]) heard(focused);
+	});
+	await settleQuickWindow();
+}
+
+/** Only the box's window says it took or lost the focus. */
+export async function quickWindowSaysFocus(focused: boolean): Promise<void> {
 	await act(async () => {
 		for (const heard of [...quickWindow.focusHeard]) heard(focused);
+	});
+	await settleQuickWindow();
+}
+
+/** Only the native side says the person came into the box or left it. */
+export async function personInQuickBox(inBox: boolean): Promise<void> {
+	quickWindow.personIn = inBox;
+	await act(async () => {
+		for (const heard of [...quickWindow.inBoxHeard]) heard(inBox);
 	});
 	await settleQuickWindow();
 }

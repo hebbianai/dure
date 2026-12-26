@@ -460,7 +460,7 @@ pub fn dial_tls(
 
 /// [`dial_tls`] with everything on the session done within `budget`. The pin
 /// and the relay are checked before a socket is opened.
-fn dial_within(
+pub(crate) fn dial_within(
     relay: Option<(&str, &str)>,
     pinned_fingerprint: &str,
     budget: Duration,
@@ -725,6 +725,8 @@ mod tests {
             }],
             ssh_key_asks: Vec::new(),
             ssh_key_answer: false,
+            folder_questions: Vec::new(),
+            folder_answer: false,
             personal: None,
             agent_spawn: None,
         };
@@ -751,6 +753,8 @@ mod tests {
                 unreachable: Vec::new(),
                 ssh_key_asks: Vec::new(),
                 ssh_key_answer: false,
+                folder_questions: Vec::new(),
+                folder_answer: false,
                 personal: None,
                 agent_spawn: None,
             };

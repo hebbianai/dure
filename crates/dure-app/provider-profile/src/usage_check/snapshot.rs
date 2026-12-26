@@ -107,3 +107,63 @@ pub struct ClaudeUsageReading {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub extra_usage: Option<ClaudeExtraUsage>,
 }
+
+/// A Codex workspace's credits beside one of its limits.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CodexCredits {
+    pub has_credits: bool,
+    pub unlimited: bool,
+    pub balance: Option<String>,
+}
+
+/// One rate limit Codex reports as a budget of its own: the general Codex
+/// budget has `limit_id` "codex"; a model's own budget has its own ID and
+/// name.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CodexRateLimitUsage {
+    pub limit_id: String,
+    pub limit_name: Option<String>,
+    pub used_percent: Option<f64>,
+    pub used_percent_weekly: Option<f64>,
+    pub resets_at: Option<u64>,
+    pub weekly_resets_at: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub credits: Option<CodexCredits>,
+}
+
+/// What a Codex account's check read: its limits, and its earned resets.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CodexUsageReading {
+    pub rate_limits: Vec<CodexRateLimitUsage>,
+    /// Earned usage-limit resets, separate from per-bucket workspace credits.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rate_limit_resets_available: Option<u64>,
+}
+
+/// One quota an Antigravity account reported (#1925): a window over a group
+/// of models, such as the Gemini models' five hours.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AntigravityUsageBucket {
+    /// agy's ID for the quota, such as `gemini-5h`.
+    pub id: String,
+    /// The quota's name, as agy shows it.
+    pub name: String,
+    /// The group of models it limits, as agy names it.
+    pub group: String,
+    /// agy's name for its window, such as `5h` or `weekly`.
+    pub window: String,
+    pub used_percent: f64,
+    /// Epoch seconds; `None` when agy reports no reset.
+    pub resets_at: Option<u64>,
+}
+
+/// What an Antigravity account's check read: each quota agy reported.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AntigravityUsageReading {
+    pub buckets: Vec<AntigravityUsageBucket>,
+}

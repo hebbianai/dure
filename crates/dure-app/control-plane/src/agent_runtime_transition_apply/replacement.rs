@@ -1,6 +1,78 @@
 use super::admission::preflight_transition_target;
 use super::*;
 
+/// A failed attach of a new managed Chat leaves the exact, stopped
+/// binding in the journal. Resume can replace it without another stop.
+/// Only the original operation gets an automatic successor, even across
+/// backend restarts. A different login, folder or conversation needs the
+/// person's decision.
+pub(super) fn can_retry_parked_chat(current: &AgentRuntimeTransitionRecordV1) -> bool {
+    let intent = &current.intent;
+    current.state == AgentRuntimeTransitionStateV1::RepairRequired
+        && current.predecessor_operation_id.is_none()
+        && current.last_repair_operation_id.is_none()
+        && intent.source.interaction_profile == AgentInteractionProfileV1::StructuredProtocol
+        && intent.target_interaction_profile == intent.source.interaction_profile
+        && intent.keeps_source_login()
+        && intent.workspace_move.is_none()
+        && intent.provider_conversation_ref.as_option().is_some()
+        && matches!(
+            current.replacement_authority,
+            Some(AgentRuntimeReplacementAuthorityV1(
+                AgentRuntimeBindingAuthorityV1::StructuredProtocol { .. }
+            ))
+        )
+        && current.target_failure.as_ref().is_some_and(|failure| {
+            failure.kind == AgentRuntimeTargetFailureKindV1::LaunchFailed
+                && failure.provider_code == crate::managed_structured_runtime::RECOVERY_REQUIRED
+        })
+}
+
+pub(crate) async fn retry_parked_chat(
+    state: &ServiceState,
+    current: &AgentRuntimeTransitionRecordV1,
+) -> Result<bool, crate::BackendDispatchError> {
+    if !can_retry_parked_chat(current) {
+        return Ok(false);
+    }
+    // This is the same admitted target. Keep its bound login as a wake
+    // does, including a forgotten account with its original generation.
+    let mut intent = current.intent.clone();
+    preflight_transition_target(
+        state,
+        &intent.source,
+        intent.target_provider_id(),
+        &intent.target_execution_profile,
+        AccountLookup::Bound,
+        &intent.effective_launch_selection(),
+        TransitionKind::StructuredTarget,
+        true,
+        &intent.provider_conversation_ref,
+    )
+    .await?;
+    (intent.operation_id, intent.idempotency_key) = chat_retry_identity(&intent.operation_id)?;
+    intent.requested_at_ms = clock_at_least(current.updated_at_ms)?;
+    supersede(state, current, intent, None, None).await?;
+    Ok(true)
+}
+
+fn chat_retry_identity(original: &OperationIdV1) -> Result<(OperationIdV1, String), String> {
+    runtime_operation_identity(
+        b"dure-agent-chat-attach-retry/v1\0",
+        &[original.as_str().as_bytes()],
+    )
+}
+
+pub(super) fn is_chat_retry(transition: &AgentRuntimeTransitionRecordV1) -> bool {
+    transition
+        .predecessor_operation_id
+        .as_ref()
+        .is_some_and(|original| {
+            chat_retry_identity(original)
+                .is_ok_and(|(retry, _)| retry == transition.intent.operation_id)
+        })
+}
+
 /// A user selects a target, not a recovery algorithm. The existing journal
 /// transfers the stopped source and any replacement fence to one successor.
 pub(super) async fn admit_replacement(
@@ -9,6 +81,7 @@ pub(super) async fn admit_replacement(
     current: &AgentRuntimeTransitionRecordV1,
     operation_id: OperationIdV1,
     idempotency_key: String,
+    ends_at_rest: Option<&dure_app::AgentRuntimeAtRestEndV1>,
 ) -> Result<AdmissionOutcome, super::super::BackendDispatchError> {
     if body
         .expected_source_revision
@@ -41,21 +114,56 @@ pub(super) async fn admit_replacement(
     .await?;
     account_conversations::admit_stopped(state, &successor_intent, body.share_conversations)
         .await?;
-    let authorization = state
-        .store
-        .supersede_agent_runtime_transition(&AgentRuntimeTransitionSupersedeRequestV1 {
-            schema_version: AGENT_RUNTIME_TRANSITION_SCHEMA_VERSION_V1,
-            operation_id: current.intent.operation_id.clone(),
-            expected_journal_revision: current.journal_revision,
-            superseded_at_ms: successor_intent.requested_at_ms,
-            successor_intent,
-        })
-        .await
-        .map_err(repair_store_error)?;
+    supersede(state, current, successor_intent, None, ends_at_rest).await
+}
+
+pub(super) async fn supersede(
+    state: &ServiceState,
+    current: &AgentRuntimeTransitionRecordV1,
+    successor_intent: AgentRuntimeTransitionIntentV1,
+    prepared: Option<Box<PreparedProviderCredentialLaunchV1>>,
+    ends_at_rest: Option<&dure_app::AgentRuntimeAtRestEndV1>,
+) -> Result<AdmissionOutcome, crate::BackendDispatchError> {
+    let request = AgentRuntimeTransitionSupersedeRequestV1 {
+        schema_version: AGENT_RUNTIME_TRANSITION_SCHEMA_VERSION_V1,
+        operation_id: current.intent.operation_id.clone(),
+        expected_journal_revision: current.journal_revision,
+        superseded_at_ms: successor_intent.requested_at_ms,
+        successor_intent,
+    };
+    // A person's change that replaces one under way ends the change their
+    // Agent keeps for its rest, as any change of theirs does (#3902).
+    let superseded = match ends_at_rest {
+        Some(end) => {
+            dure_app::AgentRuntimeAtRestStore::supersede_agent_runtime_transition_ending_at_rest(
+                &*state.store,
+                &request,
+                end,
+            )
+            .await
+        }
+        None => {
+            state
+                .store
+                .supersede_agent_runtime_transition(&request)
+                .await
+        }
+    };
+    let authorization = superseded.map_err(|error| match current.state {
+        AgentRuntimeTransitionStateV1::Admitted => {
+            crate::BackendDispatchError::from(store_error(error))
+        }
+        _ => repair_store_error(error),
+    })?;
     super::release_unused_handoffs(state, Some(&current.intent.source.agent_id)).await;
-    let (AgentRuntimeTransitionEffectAuthorizationV1::Authorized(successor)
-    | AgentRuntimeTransitionEffectAuthorizationV1::Replayed(successor)) = authorization;
-    Ok(AdmissionOutcome::Transition(Box::new(successor), None))
+    Ok(match authorization {
+        AgentRuntimeTransitionEffectAuthorizationV1::Authorized(successor) => {
+            AdmissionOutcome::Transition(Box::new(successor), prepared)
+        }
+        AgentRuntimeTransitionEffectAuthorizationV1::Replayed(successor) => {
+            AdmissionOutcome::Replayed(Box::new(successor))
+        }
+    })
 }
 
 /// `target_provider_id` names another provider the successor moves to,
@@ -132,6 +240,7 @@ async fn corrected_successor_intent(
         source,
         target_provider,
         &target_execution_profile,
+        AccountLookup::Registered,
         &effective_launch,
         kind,
         true,

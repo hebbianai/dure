@@ -16,13 +16,15 @@ async fn unchanged_requests_bind_once_without_admitting_a_transition() {
             "unchanged",
             "fingerprint-1",
             &selection,
-            &authority
+            &authority,
+            None,
         ),
         peer.record_agent_runtime_unchanged_request(
             "unchanged",
             "fingerprint-1",
             &selection,
-            &authority
+            &authority,
+            None,
         ),
     );
     let receipt = a.unwrap();
@@ -62,7 +64,8 @@ async fn unchanged_requests_bind_once_without_admitting_a_transition() {
                 "unchanged",
                 "different-body",
                 &selection,
-                &authority
+                &authority,
+                None,
             )
             .await,
         Err(DomainStoreErrorV1::IdempotencyConflict { .. })
@@ -91,7 +94,8 @@ async fn unchanged_request_cannot_claim_an_admitted_request_key() {
                 &plan.idempotency_key,
                 "fingerprint",
                 &selection,
-                &native_authority()
+                &native_authority(),
+                None,
             )
             .await,
         Err(DomainStoreErrorV1::IdempotencyConflict { .. })
@@ -102,7 +106,8 @@ async fn unchanged_request_cannot_claim_an_admitted_request_key() {
                 "new-key",
                 "fingerprint",
                 &selection,
-                &native_authority()
+                &native_authority(),
+                None,
             )
             .await
             .is_err()
@@ -237,7 +242,10 @@ async fn concurrent_resume_requests_bind_once_and_survive_source_retention() {
         .advance_agent_runtime_transition(&advance(
             &plan.operation_id,
             1,
-            AgentRuntimeTransitionAdvanceV1::SourceRetained,
+            AgentRuntimeTransitionAdvanceV1::SourceRetained {
+                reason: None,
+                login: None,
+            },
             120,
         ))
         .await
@@ -293,7 +301,10 @@ async fn resume_request_cannot_be_reassigned_to_a_new_transition() {
         .advance_agent_runtime_transition(&advance(
             &plan.operation_id,
             1,
-            AgentRuntimeTransitionAdvanceV1::SourceRetained,
+            AgentRuntimeTransitionAdvanceV1::SourceRetained {
+                reason: None,
+                login: None,
+            },
             120,
         ))
         .await

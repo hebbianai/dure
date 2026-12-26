@@ -24,6 +24,34 @@ describe("workSideState", () => {
 			"terminal",
 			"about",
 		]);
+		expect(
+			workSideTabs({ hasWork: false, hasTeam: true, hasFiles: false }),
+		).toEqual(["team", "about"]);
+		expect(
+			workSideTabs({
+				hasWork: false,
+				hasTeam: false,
+				hasFiles: false,
+				hasTerminal: true,
+			}),
+		).toEqual(["terminal", "about"]);
+	});
+
+	it("falls back away from work when work and files tabs are omitted", () => {
+		const withTeam = workSideTabs({
+			hasWork: false,
+			hasTeam: true,
+			hasFiles: false,
+		});
+		const withoutTeam = workSideTabs({
+			hasWork: false,
+			hasTeam: false,
+			hasFiles: false,
+		});
+		expect(resolveWorkSideTab("work", withTeam)).toBe("team");
+		expect(resolveWorkSideTab("files", withTeam)).toBe("team");
+		expect(resolveWorkSideTab("work", withoutTeam)).toBe("about");
+		expect(resolveWorkSideTab("about", withTeam)).toBe("about");
 	});
 
 	it("keeps review out of the side tab bar and falls back to work when resolved as a tab", () => {

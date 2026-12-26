@@ -60,6 +60,7 @@ export function parseOpts(args, { run = false } = {}) {
     else if (a === "--parent-workspace") opts.parentWorkspace = take("");
     else if (a === "--no-parent") opts.noParent = true;
     else if (a === "--no-recovery") opts.noRecovery = true;
+    else if (a === "--ephemeral") opts.ephemeral = true;
     else if (a === "--notify") opts.notify = take("");
     else if (a === "--merge-policy") opts.mergePolicy = take("");
     else if (a === "--permission-override") opts.permissionOverride = take("");
@@ -72,7 +73,10 @@ export function parseOpts(args, { run = false } = {}) {
       opts.pathSpecified = true;
       opts.path = take();
     }
-    else if (a === "--agent" || a === "-a") opts.agent = take();
+    else if (a === "--agent" || a === "-a") {
+      opts.agentSpecified = true;
+      opts.agent = take();
+    }
     else if (a === "--agent-name") opts.agentName = take();
     else if (a === "--from-session") opts.fromSession = take();
     else if (a === "--strict-session") opts.strictSession = take(null);

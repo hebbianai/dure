@@ -953,6 +953,7 @@ describe("answering from home", () => {
 			deny: t("home.needsYou.deny"),
 			more: t("notifications.push.approvalMore"),
 			failed: t("notifications.push.answer.failed"),
+			turnFailed: t("notifications.push.turnFailed"),
 			reply: t("home.needsYou.reply"),
 			send: t("chat.composer.send"),
 			placeholder: t("chat.composer.placeholder"),
@@ -961,9 +962,12 @@ describe("answering from home", () => {
 			via: t("notifications.push.messageVia"),
 			summaryOne: t("notifications.push.summaryOne"),
 			summaryMany: t("notifications.push.summaryMany"),
+			stoppedAgents: t("notifications.push.stoppedAgents"),
+			serverCommandTitle: t("notifications.push.serverCommandTitle"),
 		});
-		// The extension puts the server's name in, so the line keeps its slot.
+		// The extension puts the server's name in, so each line keeps its slot.
 		expect(t("notifications.push.messageVia")).toContain("{server}");
+		expect(t("notifications.push.serverCommandTitle")).toContain("{server}");
 		expect(t("notifications.push.summaryMany")).toContain("{count}");
 	});
 
@@ -1557,7 +1561,7 @@ describe("answering from home", () => {
 			}).list;
 			placeWaits(
 				workItems(list).flatMap((item) => (item.card ? [item.card] : [])),
-				[],
+				{ keys: { cards: [], answers: {} }, folders: { cards: [], answers: {} } },
 			);
 			document.body.replaceChildren(
 				...renderWorkList(

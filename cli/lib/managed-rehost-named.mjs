@@ -9,13 +9,15 @@ import {
 import { collectManagedRehostPublication } from "./managed-rehost-publication.mjs";
 import { backendRequestFailure } from "./backend-request-failure.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
-import { collectAgentRuntimeCommand, restartRefusedBeforeStop, wakeAgentRuntime } from "./agent-runtime-command.mjs";
+import { collectAgentRuntimeCommand, readAgentRuntimeChangeOutcome, restartRefusedBeforeStop, keepsTryingMessage, underWayMessage,
+  wakeAgentRuntime } from "./agent-runtime-command.mjs";
+import { agentRuntimeRestartChange, agentRuntimeTargetCheck, agentRuntimeTargetFailure } from "./contracts/agent-runtime.mjs";
 import { recoverAgentConversation } from "./agent-conversation-recover.mjs";
 import { ManagedRuntimeRecoveryIncompleteError } from "./managed-runtime-recovery.mjs";
-import { isSourceBusyRefusal, resumeLoginSteps } from "./runtime-source-busy.mjs";
+import { isSourceBusyRefusal, parkedCheckWords, resumeLoginSteps } from "./runtime-source-busy.mjs";
 import { CONVERSATION_WRITER_REASONS } from "./contracts/conversation-writer-reasons.mjs";
 import { runningConversationHolder, sessionHolder } from "./conversation-holders.mjs";
-import { conversationHolderSteps } from "./run-recovery.mjs";
+import { conversationHolderSteps, waitingRestartSteps } from "./run-recovery.mjs";
 
 /** Hmux's refusal of a rehost because another session wrote the conversation
  * after this Agent's: its writer claim names that session (#2958). */
@@ -72,10 +74,14 @@ const REHOST_FINISH_HELP =
  * caller that checks only the exit status cannot act on an unfinished restart. */
 export const MANAGED_REHOST_RUNNING_EXIT_CODE = 75;
 
+/** Whether nothing failed and the restart goes on: Hmux still applies it
+ * (`running`), or the backend keeps trying it by itself (`waiting`). */
+const isUnderWay = ({ state }) => state === "running" || state === "waiting";
+
 /** A restart is finished only after its native rehost and its binding publication. */
 export function managedRecoveryExitCode(report, failureCode) {
   if (report.ok) return 0;
-  return report.state === "running" ? MANAGED_REHOST_RUNNING_EXIT_CODE : failureCode;
+  return isUnderWay(report) ? MANAGED_REHOST_RUNNING_EXIT_CODE : failureCode;
 }
 
 /**
@@ -154,11 +160,20 @@ async function parkedRestart(prepared, error, {
     return { ...prepared, ok: false, state: "refused", backendExecution: "refused", publication: "unchanged",
       ...(writer ? { writer } : {}), ...(heldBy ? { heldBy } : {}), error: { ...error, message } };
   }
-  const reason = error.targetFailure ? ` (${error.targetFailure})` : "";
+  // A check of the account's folder that its login failed is fixed there,
+  // not reported, and its words take the codes' place (#2662).
+  const fix = error.targetCheck && parkedCheckWords(error.targetCheck);
+  const reason = error.targetFailure && !fix ? ` (${error.targetFailure})` : "";
   return { ...prepared, ok: false, state: "failed", backendExecution: "failed", publication: "unchanged",
-    error: { ...error, message: `The restart did not start the provider${reason}, so nothing is ` +
-      "running now. dure runs resume tries again; if it fails the same way, report it with dure feedback." } };
+    error: { ...error, message: `The restart didn't start the provider${reason}, so nothing is running now. ` +
+      (fix ? `${fix} Then run dure runs resume again.`
+        : "dure runs resume tries again; if it fails the same way, report it with dure feedback.") } };
 }
+
+/** A restart the backend admitted and keeps trying by itself, though it could
+ * not answer how it went: asking again is not needed (#3702). */
+const waitingRestart = (prepared, error, message) => ({ ...prepared, ok: false, state: "waiting",
+  backendExecution: "admitted", publication: "unconfirmed", error: { ...error, message } });
 
 /** One guarded restart of a running Agent, the one the app's Update agents
  * sends: the backend stops it once it rests and starts it on the installed
@@ -169,7 +184,7 @@ async function parkedRestart(prepared, error, {
 async function restartBetweenTurns({ prepared, backend, requestBackend, command, run, conversationId }) {
   const { restartNow, ...admitted } = prepared.continuation;
   const { expectedSourceRevision } = admitted;
-  const report = await collectAgentRuntimeCommand({
+  let report = await collectAgentRuntimeCommand({
     args: ["hibernate", prepared.agentId], expectedRevision: expectedSourceRevision,
     wakeAfterStop: true, resolveBackend: async () => backend, requestBackend,
   });
@@ -187,6 +202,24 @@ async function restartBetweenTurns({ prepared, backend, requestBackend, command,
   const after = { ...prepared, continuation: admitted };
   if (report.error?.remoteCode === "agent_runtime_repair_required") {
     return parkedRestart(after, report.error, { backend, requestBackend, command, run, conversationId });
+  }
+  const stopUnconfirmed = underWayMessage(report.error, "restart");
+  if (stopUnconfirmed) return waitingRestart(after, report.error, stopUnconfirmed);
+  // Any other failure leaves open whether the backend goes on with the
+  // restart: the Agent's runtime tells.
+  if (!report.ok) {
+    const { outcome, observed } = await readAgentRuntimeChangeOutcome(report.error, { agentId: prepared.agentId,
+      backend, requestBackend, ...agentRuntimeRestartChange(prepared.observation.receipt) });
+    if (outcome === "under_way") {
+      return waitingRestart(after, report.error, keepsTryingMessage("restart", report.error));
+    }
+    if (outcome === "repair_required") {
+      const targetCheck = agentRuntimeTargetCheck(observed);
+      return parkedRestart(after, { ...report.error, targetFailure: agentRuntimeTargetFailure(observed),
+        ...(targetCheck && { targetCheck }) },
+        { backend, requestBackend, command, run, conversationId });
+    }
+    if (outcome === "completed") report = { ok: true, result: observed };
   }
   // Like the app, only a stable runtime at a later revision is restarted.
   const receipt = report.ok && report.result.state === "stable" ? report.result.receipt : undefined;
@@ -227,6 +260,8 @@ export async function collectManagedRehostNamed({
     if (report.error?.remoteCode === "agent_runtime_repair_required") {
       return parkedRestart(prepared, report.error, { backend, requestBackend, command, run, conversationId });
     }
+    const stopUnconfirmed = underWayMessage(report.error, "restart");
+    if (stopUnconfirmed) return waitingRestart(prepared, report.error, stopUnconfirmed);
     // A change under way refuses the switch, as a move whose commit has not
     // recorded its new session yet (#3243). Its outcome is not unknown: the
     // runtime shows the change, and the resume refuses as it does for that
@@ -399,7 +434,7 @@ export async function runManagedRehostNamed(opts, registryPath, resolveBackend, 
     opts, registry: loadSessionClientProjection({ registryPath }), resolveBackend, command,
   });
   const output = opts.json ? JSON.stringify(report) : formatManagedRehostNamed(report, opts.backend);
-  (report.ok || report.state === "running" ? process.stdout : process.stderr).write(`${output}\n`);
+  (report.ok || isUnderWay(report) ? process.stdout : process.stderr).write(`${output}\n`);
   process.exitCode = managedRecoveryExitCode(report, 1);
 }
 
@@ -424,7 +459,8 @@ export function formatManagedRehostNamed(report, backendId) {
       : []),
     // The backend answered that nothing started; its request would only replay that.
     // A Resume refused for its own login has no restart now that could help.
-    ...(report.state === "failed" ? [] : report.state === "refused"
+    ...(report.state === "failed" ? [] : report.state === "waiting" ? waitingRestartSteps(report.continuation)
+      : report.state === "refused"
       ? (report.writer ? conversationHolderSteps(report.heldBy, backendId)
         : report.continuation?.restartNow ? restartNowLines(report.continuation)
           : resumeLoginSteps(report.error, { selector: report.agentId, backendId }))

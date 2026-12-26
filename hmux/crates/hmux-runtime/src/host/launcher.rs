@@ -107,6 +107,8 @@ pub(crate) struct HostLaunchPacket {
     pub(crate) discovery_root: PathBuf,
     pub(crate) provider_program: PathBuf,
     pub(crate) provider_args: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) private_input: Option<hmux_runtime_contract::PrivateLaunchInput>,
     pub(crate) provider_cwd: PathBuf,
     pub(crate) workspace_id: String,
     pub(crate) session_id: String,

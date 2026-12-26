@@ -244,3 +244,52 @@ describe("native agent approval answer", () => {
 		});
 	});
 });
+
+it("only offers a retry for a known schedule notice on the observed terminal", async () => {
+	const { createDureAgentRuntimeClient } = await import("./dureAgentRuntime");
+	for (const state of ["failed", "uncertain", "future", undefined]) {
+		const receipt = nativeRuntimeReceipt({ kind: "provider_default" }, 4, "native-launch-1");
+		const scheduleNotice = state && { state, revision: 2 };
+		const invokeCommand = vi.fn().mockResolvedValue(projection({ ...receipt, scheduleNotice }));
+		const result = await createDureAgentRuntimeClient({ invokeCommand }).inspect(target.agentId);
+		expect(result.state).toBe("stable");
+		expect(result).toHaveProperty("interactionProfile", "native_cli");
+		expect("scheduleNotice" in result ? result.scheduleNotice : undefined).toEqual(
+			state === "future" ? undefined : scheduleNotice,
+		);
+	}
+});
+
+it("sends only the offered schedule revision on the same route and selection", async () => {
+	const retry = {
+		retryScheduleNoticeRevision: 3,
+		selectionRevision: 4,
+		routeAuthority: envelope().routeAuthority,
+	};
+	const native = nativeRuntimeReceipt({ kind: "provider_default" }, 4, "native-launch-1");
+	const observed = projection({ ...native, scheduleNotice: { state: "uncertain", revision: 3 } });
+	const invokeCommand = vi.fn()
+		.mockResolvedValueOnce(observed)
+		.mockResolvedValueOnce(inputResponse({ terminalEpoch: "terminal-1", state: "written_to_pty" }));
+	await sendNativeAgentPrompt(target, retry, { invokeCommand });
+	expect(invokeCommand.mock.calls[1][1]).toEqual({
+		operation: "agent_runtime.native.input",
+		route: { kind: "exact", authority: retry.routeAuthority },
+		body: {
+			schemaVersion: 1, agentId: target.agentId, expectedSelectionRevision: 4,
+			expectedTerminalEpoch: "terminal-1", retryScheduleNoticeRevision: 3,
+		},
+	});
+	for (const [response, input] of [
+		[projection(), retry],
+		[observed, { ...retry, retryScheduleNoticeRevision: 2 }],
+		[observed, { ...retry, selectionRevision: 3 }],
+		[observed, { ...retry, routeAuthority: { ...retry.routeAuthority, revision: "stale" } }],
+	] as const) {
+		const invokeCommand = vi.fn().mockResolvedValueOnce(response);
+		await expect(sendNativeAgentPrompt(target, input, { invokeCommand })).rejects.toMatchObject({
+			code: "agent_runtime_native_changed",
+		});
+		expect(invokeCommand).toHaveBeenCalledTimes(1);
+	}
+});

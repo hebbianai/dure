@@ -283,3 +283,15 @@ it("reads a refused backend announcement again until its Agent settles", async (
 		expect(backend.reads.get(agent.id)).toBe(refused(agent.id) ? 2 : 1);
 	}
 });
+
+it("checks a restarted terminal once on opening because the census cannot report schedule delivery", async () => {
+	const moved = nativeAgent("moved");
+	moved.runtimeBinding = managedBindingFixture({
+		sessionId: moved.sessionId,
+		stopFence: stopFenceFixture(),
+	});
+	useStore.setState({ agents: [moved, nativeAgent("ordinary")] });
+	const { hints } = install();
+	await flush();
+	expect(hinted(hints)).toEqual(["moved"]);
+});

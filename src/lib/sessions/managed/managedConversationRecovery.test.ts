@@ -1,16 +1,31 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useStore } from "@/store";
-import { agentFixture, managedBindingFixture } from "@/test/agentFixtures";
+import {
+	agentFixture,
+	managedBindingFixture,
+	stopFenceFixture,
+} from "@/test/agentFixtures";
 import { recoverManagedConversationPane } from "./managedConversationRecovery";
 
 const mocks = vi.hoisted(() => ({
 	resume: vi.fn(),
+	startRemote: vi.fn(),
+	remoteEnded: vi.fn(),
+	startStopped: vi.fn(),
 	wake: vi.fn(),
 	diagnostic: vi.fn(),
 }));
 vi.mock("@/lib/ipc/paneRecoveryDiagnostics", () => ({
 	appendPaneRecoveryDiagnostic: mocks.diagnostic,
+}));
+vi.mock("@/lib/sessions/launch/managedAgentFirstStart", async (original) => ({
+	...(await original<typeof import("@/lib/sessions/launch/managedAgentFirstStart")>()),
+	startEndedRemoteAgent: mocks.startRemote,
+	requireRemoteSessionEnded: mocks.remoteEnded,
+}));
+vi.mock("@/lib/agents/agentRuntimeStart", () => ({
+	startStoppedAgentRuntime: mocks.startStopped,
 }));
 vi.mock("@/lib/sessions/managed/managedExactConversationResume", () => ({
 	resumeExactManagedAgentPane: mocks.resume,
@@ -36,6 +51,51 @@ beforeEach(() => {
 afterEach(() => useStore.setState({ agents: [] }));
 
 describe("shared Resume and Refresh recovery", () => {
+	const sshBinding = {
+		schemaVersion: 1,
+		runtime: "hmux_managed_v1",
+		source: "ssh",
+		hostId: "host-1",
+		sessionId: "session-1",
+		workspaceId: "workspace-1",
+		createIdempotencyKey: "create-1",
+		commandBridgeNonce: "bridge-1",
+		stopFence: stopFenceFixture(),
+	} as const;
+
+	it("starts an SSH Agent's conversation again over SSH", async () => {
+		useStore.setState({ agents: [agentFixture({ runtimeBinding: sshBinding })] });
+		await recoverManagedConversationPane("agent-1", "pane-1", " conversation-1 ");
+		expect(mocks.startRemote).toHaveBeenCalledExactlyOnceWith(
+			"agent-1",
+			"pane-1",
+			"conversation-1",
+		);
+		expect(mocks.resume).not.toHaveBeenCalled();
+	});
+
+	it("has the backend that placed an SSH Agent bring its conversation back", async () => {
+		mocks.startStopped.mockResolvedValueOnce(false);
+		mocks.wake.mockResolvedValueOnce({ state: "stable" });
+		useStore.setState({
+			agents: [
+				agentFixture({
+					conversationId: "conversation-1",
+					runtimeBinding: { ...sshBinding, backendProfileId: "profile-1" },
+				}),
+			],
+		});
+		await recoverManagedConversationPane("agent-1", "pane-1", "conversation-1");
+		expect(mocks.remoteEnded).toHaveBeenCalledOnce();
+		expect(mocks.wake).toHaveBeenCalledExactlyOnceWith(
+			"agent-1",
+			"conversation-1",
+			"session-1",
+		);
+		expect(mocks.startRemote).not.toHaveBeenCalled();
+		expect(mocks.resume).not.toHaveBeenCalled();
+	});
+
 	it("recovers a closed checkout through the same exact conversation", async () => {
 		mocks.resume.mockRejectedValueOnce(closed);
 		const result = { state: "stable", sessionId: "replacement" };

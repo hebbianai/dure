@@ -58,6 +58,53 @@ describe("provider catalog scope", () => {
 			).load(),
 		).rejects.toThrow("scope_unavailable");
 	});
+	it("reads the models of the account a login registered under its folder's name is (#3930)", async () => {
+		const work = {
+			id: "acc-work",
+			provider: "codex" as const,
+			name: "Work",
+			dir: "/local/accounts/codex-work",
+		};
+		const on = (backendProfileId: string, kind: "local" | "ssh") =>
+			agentProviderCatalogSource(
+				{
+					id: "agent-a",
+					provider: "codex",
+					projectId: "project-a",
+					executionProfile: {
+						kind: "credential_reference",
+						reference_id: "codex-work",
+						credential_generation: "generation-1",
+					},
+					runtimeBinding: {
+						runtime: "hmux_managed_v1",
+						source: kind,
+						hostId: kind === "ssh" ? "host-1" : "local",
+						backendProfileId,
+					},
+				} as Agent,
+				{
+					id: "project-a",
+					kind,
+					name: "A",
+					path: "/repo",
+					isRepo: true,
+					...(kind === "ssh" ? { sshHostId: "host-1" } : {}),
+				},
+				[work],
+			).load();
+		await on("local", "local");
+		expect(readProviderCatalog).toHaveBeenLastCalledWith({
+			providerId: "codex",
+			profileId: "local",
+			credentialProfile: {
+				referenceId: "acc-work",
+				profileDirectoryName: "codex-work",
+			},
+		});
+		// A remote backend's folder of that name is another login.
+		await expect(on("remote-1", "ssh")).rejects.toThrow("scope_unavailable");
+	});
 	it("reports malformed account paths on open without crashing pane rendering", async () => {
 		const source = providerCatalogSource("codex", "local", {
 			id: "acc-bad",

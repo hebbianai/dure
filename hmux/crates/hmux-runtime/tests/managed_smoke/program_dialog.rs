@@ -604,3 +604,76 @@ fn a_settle_that_stops_the_terminal_model_never_wedges_a_fenced_stop() {
         "{retirement}"
     );
 }
+
+/// The output reader holds the input frame while it applies what the provider
+/// wrote. A stop that needs an idle provider doesn't wait for that frame: the
+/// Host refuses it as a changed runtime, though a client that looks again
+/// reads the same state as before. Once the frame is free, the stop goes
+/// through at a fresh reading (#4040).
+#[test]
+fn an_idle_stop_is_refused_while_the_output_reader_holds_the_input_frame() {
+    let hooks = tempfile::tempdir().unwrap();
+    let pause = hooks.path().join("read.pause");
+    let runtime = hooked_runtime(
+        hooks.path(),
+        &[(
+            "HMUX_RUNTIME_TEST_PTY_READ_BEFORE_INGEST_PAUSE_MARKER",
+            &pause,
+        )],
+    );
+    let fixture = UnixAgentPromptFixture::with_runtime(
+        "held-frame-stop",
+        "stty -echo; while [ ! -e \"$1.go\" ]; do sleep 0.02; done; \
+         printf 'LATE_OUTPUT\\r\\n'; exec sleep 30",
+        &runtime,
+    );
+    fixture.report_waiting("conversation-held-frame-stop");
+    let descriptor = fixture.created.session().descriptor().clone();
+    let read = || {
+        let observer = LocalSessionObserver::connect(
+            &LocalSessionCatalog::new(&fixture.discovery_root),
+            &SessionSelector::new(
+                &descriptor.session_id,
+                Some(descriptor.workspace_id.clone()),
+            ),
+            ObserverAttachOptions::default(),
+        )
+        .unwrap();
+        let snapshot = observer.attachment().initial_snapshot.clone();
+        observer.detach().unwrap();
+        let state = snapshot.agent_runtime_state.unwrap();
+        ManagedStopQuiescenceFence::new(
+            state.terminal_epoch,
+            state.revision.parse().unwrap(),
+            snapshot.sequence_through.parse().unwrap(),
+        )
+        .unwrap()
+    };
+    let stop = |stop_id: &str, fence: ManagedStopQuiescenceFence| {
+        ManagedSessionStopper::new(&fixture.runtime, &fixture.cwd)
+            .with_discovery_root(&fixture.discovery_root)
+            .stop(
+                exact_managed_stop_request(stop_id, &descriptor)
+                    .with_expected_quiescence(fence)
+                    .unwrap(),
+            )
+    };
+
+    let idle = read();
+    fs::write(pause.with_extension("arm"), b"arm").unwrap();
+    fs::write(fixture.marker("go"), b"").unwrap();
+    wait_for_path(&pause);
+    let refused = stop("held-frame-refused", idle.clone()).unwrap_err();
+    assert_eq!(read(), idle, "nothing changed for whoever looks again");
+    assert!(refused.is_definitive_managed_stop_refusal(), "{refused}");
+    assert_eq!(
+        refused.managed_stop_refusal_reason(),
+        Some(hmux_client::ManagedStopRefusalReason::RuntimeChanged),
+        "{refused}"
+    );
+
+    fs::write(pause.with_extension("release"), b"release").unwrap();
+    wait_for_screen_text(fixture.created.session(), &["LATE_OUTPUT"]);
+    let stopped = stop("held-frame-free", read()).unwrap();
+    assert_eq!(stopped.outcome(), ManagedStopOutcome::Stopped);
+}

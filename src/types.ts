@@ -254,15 +254,21 @@ export interface Agent {
   managerChoice?: AgentManagerChoiceV1;
   /** Immutable launch/worktree slug. User-visible rename uses displayName. */
   name: string;
-  /** IDE-owned label only; never changes worktree, branch, or runtime identity. */
+  /** The name somebody gave the agent, as this app shows it; never changes
+   * worktree, branch, or runtime identity. Its backend keeps it for every
+   * client (`agentNameSync.ts`). */
   displayName?: string;
+  /** What the Agent's backend last said it is called, null when nobody named
+   * it. While that differs from what this app shows, the name given here is on
+   * its way there. Absent: the backend has not said. */
+  nameHeld?: string | null;
   /** The title quick dispatch made up for the agent. While `displayName` is
    * this one, Dure wrote it, not a person (`agentNameGiven.ts`). Absent where
    * none was suggested, and for one stored before Dure recorded it. */
   suggestedName?: string;
   /** Whether the Run that started this Agent was given `name` (`dure run
-   * --name`, a lead naming its worker), as its backend's Run catalog says
-   * (`agentRunNameRuntime.ts`). A given name titles the Agent ahead of its
+   * --name`, a lead naming its worker), as its backend says
+   * (`agentNameSync.ts`). A given name titles the Agent ahead of its
    * runtime's title. Absent until read, and for Agents no Run started. */
   nameSupplied?: boolean;
   /** Label of the schedule revision that launched this Run, when known. */
@@ -306,6 +312,10 @@ export interface Agent {
   started?: boolean;
   /** 첫 스폰에 한 번만 쓸 명령 오버라이드 (포크 등) — 스폰 후 제거됨 */
   pendingCmd?: string;
+  /** The conversation this Agent was forked from. An SSH fork's first start
+   * names it, because that create builds the provider command on the Host's
+   * side and never reads `pendingCmd`. */
+  forkedFromConversationId?: string;
   /** 새 프로세스를 만들 때마다 재적용되는 명시적 terminal env override. */
   terminalEnv?: TerminalEnvironment;
   /** 이 pane에서 쓸 계정. undefined면 전역 활성 계정을 따르고,

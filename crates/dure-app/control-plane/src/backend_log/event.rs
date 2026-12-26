@@ -67,6 +67,16 @@ impl LogField for Duration {
     }
 }
 
+/// Time left for each interrupted wait, in milliseconds.
+pub struct WaitTimes(pub Vec<Duration>);
+impl sealed::Sealed for WaitTimes {}
+impl LogField for WaitTimes {
+    const MEASURE: bool = true;
+    fn value(&self) -> Value {
+        Value::Array(self.0.iter().map(LogField::value).collect())
+    }
+}
+
 /// A number the operating system gave: an exit code, a signal, an `errno`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SystemCode(pub i32);
@@ -481,6 +491,13 @@ log_codes! {
         ConversationProjects => "conversation_projects",
     }
 
+    /// A copy of its own that a provider left in an account's folder, where
+    /// Dure links the shared one (#3866).
+    ProviderCopy {
+        /// Codex's system skills.
+        CodexSystemSkills => "codex_system_skills",
+    }
+
     /// The step of writing an account's settings files that the disk or the
     /// folder refused.
     SettingsStep {
@@ -684,12 +701,6 @@ log_codes! {
         ReadMutes => "read_mutes",
     }
 
-    /// Whom a link through the relay is for.
-    RelayLinkFor {
-        Phones => "phones",
-        Team => "team",
-    }
-
     /// How far a phone's terminal had come when it failed.
     PhoneTerminalStep {
         /// Reaching the other Host it runs on.
@@ -706,6 +717,7 @@ log_codes! {
         /// One phone or more did not get it.
         NotEveryPhone => "not_every_phone",
         NameTooLong => "name_too_long",
+        UnsupportedKind => "unsupported_kind",
     }
 
     /// What a phone answered.
@@ -784,6 +796,7 @@ log_codes! {
     MoveEnd {
         Refused => "refused",
         ConversationWentOn => "conversation_went_on",
+        AgentStopped => "agent_stopped",
     }
 
     /// Why a completed managed rehost was not published to an Agent.
@@ -798,6 +811,7 @@ log_codes! {
     MoveCheckStep {
         Edges => "edges",
         Conversation => "conversation",
+        AgentStop => "agent_stop",
     }
 
     /// When a browser wasn't closed for sure.
@@ -1046,8 +1060,9 @@ log_events! {
     /// A file of Dure's own could not be read, written or removed.
     own_file_failed(file: OwnFile, step: FileStep, errno: Option<SystemCode>);
 
-    /// A backend ended with this many messages of a Chat not stored, so its
-    /// conversation can have a hole.
+    /// A backend ended with this many messages of a Chat not stored. An answer
+    /// they were part of has a hole until it ends: a next backend that goes on
+    /// with the same provider then stores it as the provider recorded it.
     messages_not_stored(conversation: Option<ConversationId>, count: Count);
 
     /// An answer stays as it was shown, though the provider's record of it
@@ -1101,6 +1116,10 @@ log_events! {
     /// may still read as running.
     chat_move_session_unclosed(agent: Option<AgentId>);
 
+    /// A stop left an Agent's session running as it was, for a cause the
+    /// refusal of the change that asked for it doesn't tell the person.
+    source_kept(agent: Option<AgentId>, change: Option<ChangeId>, cause: Option<Reason>);
+
     /// A round over all Hosts went on without this Agent: the store did not
     /// say which Host it has.
     host_round_skipped(agent: Option<AgentId>);
@@ -1139,6 +1158,11 @@ log_events! {
     /// What an account shares with the others could not be brought up to date.
     account_sharing_left(what: SharedByAccounts);
 
+    /// A provider's own copy in an account's folder was set aside, under a
+    /// new name beside it, to make the folder's link to the shared one. The
+    /// account could not start before (#3866).
+    account_copy_set_aside(what: ProviderCopy);
+
     /// A folder could not take on the provider trust the person gave its
     /// repository, or gave it on another account.
     worktree_trust_not_carried(provider: LeftOut);
@@ -1149,6 +1173,12 @@ log_events! {
 
     /// What Dure adds to the providers' settings stays as it was.
     integrations_kept(requirement: Option<Reason>);
+
+    /// Cards still awaiting recovery at the next workspace opening.
+    secret_wait_recovery_failed(count: Count);
+
+    /// A waiting answer ended on a backend stop, with this much time left.
+    secret_wait_interrupted(count: Count, remaining_ms: WaitTimes);
 
     /// Temporary SSH folders that earlier runs left were removed.
     ssh_folders_removed(count: Count);
@@ -1163,9 +1193,9 @@ log_events! {
     /// Another backend is the current one, so this one let go of the phones.
     phones_let_go();
 
-    /// The certificate of this computer's phone identity does not work, so
+    /// What is saved of this computer's phone identity can't be used, so
     /// nobody reaches it over the relay.
-    relay_link_not_started(link: RelayLinkFor);
+    phone_home_broken();
 
     /// The app can't reach the part of the backend that hosts the phones.
     screen_socket_failed(reason: Option<Reason>, errno: Option<SystemCode>);
@@ -1193,6 +1223,12 @@ log_events! {
     /// An answer to a phone or a team's member was too large to send. `what` is
     /// the library's code for it.
     phone_frame_not_sent(what: Option<Reason>);
+
+    /// The push service refused a message that names a notice and no agent,
+    /// as one from before such messages does, so it went once more as the
+    /// service's own sentence. The phone then shows no words: the service
+    /// needs its update.
+    phone_notice_sent_plain();
 
     /// This process may hold fewer files open than the phones can need, so
     /// their connections may fail. No limit when the system did not tell it.

@@ -20,12 +20,12 @@ import { followDeliveryWait, hasDeliveryWait, hasUnansweredReceipt } from "@/lib
  */
 
 import "./talkView.css";
+import { secretGiven } from "@/lib/team/askCard";
 import { readHostAnswer, readHostReply, type TeamMessagePage, type TeamRange } from "@/lib/team/client/contract";
 import { MAX_FILE_BYTES } from "@/lib/team/client/workspaceFiles";
-import type { TeamRecentConversation } from "@/lib/team/teamModel";
+import { isSentSecret, type TeamMessage, type TeamRecentConversation } from "@/lib/team/teamModel";
 import { type MessageWindow, withNewest, withPage } from "@/lib/team/client/workspaceState";
 import { recentAgent } from "@/lib/team/recentConversations";
-import type { TeamMessage } from "@/lib/team/teamModel";
 import { type TimelineRow, timelineRows } from "@/lib/team/timelineRows";
 import { CLOCK, dayLabelIn, formatMomentIn, momentLabelIn } from "@/lib/ui/clockMoment";
 import type { CopyText } from "./chatCodeBlock";
@@ -43,6 +43,7 @@ import { type PersonalCommand, type PersonalOutcome, type PersonalQuery, readPer
 import { type Answer, before, type Draft, type Kept } from "./personalKept";
 import { createTalkFiles, type TalkFilesOptions } from "./talkFiles";
 import { createTalkQuestions, type QuestionDraft, type Unanswered } from "./talkQuestion";
+import { createSecretCards, type SecretPort } from "./secretCards";
 import { createTalkUploads } from "./talkUploads";
 import { drawParts, partsAround, type TextPart } from "./textParts";
 
@@ -59,6 +60,7 @@ export interface TalkViewOptions {
 	/** Whether files go with an answer, and open from a message: not yet on a
 	 *  server's conversation. */
 	readonly files?: boolean;
+	readonly secrets?: SecretPort;
 	readonly query: (query: PersonalQuery) => Promise<PersonalOutcome>;
 	readonly command: (command: PersonalCommand) => Promise<PersonalOutcome>;
 	/** What was read of it last, from before. */
@@ -88,6 +90,7 @@ export interface TalkViewOptions {
 }
 
 export interface TalkController {
+	giveFirst?(): void;
 	mount(container: HTMLElement): void;
 	/** Reads, and marks as read, only while shown. */
 	setVisible(visible: boolean): void;
@@ -225,10 +228,12 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 	/** What the agent asks the person, between the messages and the box. */
 	const asks = element("ul", "talk__asks");
 	asks.hidden = true;
+	const secrets = options.secrets && createSecretCards(options.secrets, computer, refreshCard, () => frame.followEnd());
+	let offered = secrets?.available();
 	const frame = createChatFrame({
 		className: "talk",
 		top: older,
-		aboveComposer: [asks],
+		aboveComposer: secrets ? [asks, secrets.receipts, secrets.note] : [asks],
 		composerTray: picker.tray,
 		...(picker.attach ? { composerLeading: [picker.attach] } : {}),
 		...(closed ? { closed } : {}),
@@ -348,22 +353,31 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 				const meta = caption(message, !(next?.kind === "message" && next.grouped),
 					next?.kind === "message" ? next.message : undefined);
 				const settled = questions.settled(message, pages?.messages);
+				const role = others.has(message.author) ? "agent" : "user";
+				const open = message.ask?.state === "open";
+				const asked = message.ask?.response?.kind === "secretElsewhere" &&
+					((role === "agent" && open) || message.ask.state === "answered");
+				const sent = role === "user" && isSentSecret(message);
+				const secret = offered && (asked || sent) ? secrets : undefined;
 				return {
-					key: JSON.stringify([message, meta, settled]),
+					key: JSON.stringify([message, meta, settled, !!secret]),
 					draw: () => {
-						const role = others.has(message.author) ? "agent" : "user";
 						const gone = message.deletedAtMs !== undefined;
 						const pictures = files.pictures(message);
+						const body = sent && message.editedAtMs === undefined
+							? (secret ? "" : t("talk.secret.value"))
+							: message.body;
 						const drawn = messageRow(
 							role,
-							gone ? t("talk.deleted") : message.body,
+							gone ? t("talk.deleted") : secret && asked ? t(open ? "talk.secret.asked" : "talk.secret.value") : body,
 							false,
 							options.copyText,
 							pictures.length > 0 ? images.render(row.conversation, pictures) : undefined,
 							files.others(message),
 						);
 						if (item.grouped) drawn.classList.add("talk__row--grouped");
-						const question = role === "agent" && !gone ? questions.card(message, settled) : undefined;
+						const question = gone || secretGiven(settled) === false ? undefined : secret?.card(message.seq, open, sent) ??
+							(role === "agent" ? questions.card(message, settled) : undefined);
 						if (question) drawn.append(question);
 						if (meta.length === 0) return drawn;
 						const caption = element("div", "chat__meta-text");
@@ -463,6 +477,21 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 		return next;
 	}
 
+	async function refreshCard(seq?: number): Promise<void> {
+		await refresh();
+		if (stale && visible && seq !== undefined) void secrets?.read(seq);
+		// An answer can be on a page older than the newest 50. Re-read
+		// that card without replacing the newest page or its progress.
+		if (disposed || seq === undefined || !pages?.messages.slice(0, -PAGE).some((message) => message.seq === seq)) return;
+		const range = { after: seq - 1 };
+		const read = await ask(range);
+		if (disposed || !read || !pages || !pages.messages.some((message) => message.seq === seq)) return;
+		const updated = withPage(pages, range, read.page);
+		pages = { ...pages, messages: updated.messages };
+		paint();
+		if (visible) void secrets?.read();
+	}
+
 	async function readNewest(deliveryWait: boolean): Promise<void> {
 		if (disposed) return;
 		const taken = posted;
@@ -483,6 +512,7 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 			if (!sending && arrived(answer)) settle();
 		}
 		paint();
+		if (visible && read) void secrets?.read();
 		followWait();
 		void markRead();
 	}
@@ -675,6 +705,7 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 		// A read that landed meanwhile may begin elsewhere: the two would leave a gap.
 		if (read && pages?.messages[0]?.seq === first) pages = withPage(pages, { before: first }, read.page);
 		paint();
+		if (read) void secrets?.read();
 	});
 	send.addEventListener("click", () => {
 		if (sent) return;
@@ -701,6 +732,7 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 	}
 
 	return {
+		giveFirst: () => secrets?.giveFirst(),
 		mount(container) {
 			frame.mount(container);
 		},
@@ -708,7 +740,10 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 			if (visible === shown) return;
 			visible = shown;
 			if (visible) void refresh();
-			else frame.release();
+			else {
+				secrets?.leave();
+				frame.release();
+			}
 			followWait();
 		},
 		told() {
@@ -716,6 +751,11 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 		},
 		asked() {
 			paintAsks();
+			if (offered !== secrets?.available()) {
+				offered = secrets?.available();
+				paint();
+				if (visible && offered) void secrets?.read();
+			}
 			questions.recheck();
 		},
 		agentWorks(now) {
@@ -725,13 +765,14 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 			frame.followEnd();
 		},
 		sent: () => {
-			const going = [sent, questions.pending()].filter((one) => one !== undefined);
+			const going = [sent, questions.pending(), secrets?.pending()].filter((one) => one !== undefined);
 			return going.length > 0 ? Promise.all(going).then(() => undefined) : undefined;
 		},
 		dispose() {
 			if (disposed) return;
 			disposed = true;
 			followWait();
+			secrets?.dispose();
 			files.dispose();
 			images.dispose();
 			keepField();

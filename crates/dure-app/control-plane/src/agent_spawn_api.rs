@@ -48,6 +48,11 @@ pub(crate) struct AgentSpawnListBody {
     pub(crate) selector: Option<String>,
 }
 
+/// An ID or a handle, or a name in plain words.
+fn valid_selector(value: &str) -> bool {
+    valid_token(value) || (value.len() <= 1024 && !dure_app::agent_name_key(value).is_empty())
+}
+
 /// One page of Run records, each with the pull requests observed for it,
 /// and the repositories whose pull requests are not observed now.
 pub(crate) async fn list(
@@ -59,7 +64,7 @@ pub(crate) async fn list(
         || body
             .selector
             .as_ref()
-            .is_some_and(|value| !valid_token(value))
+            .is_some_and(|value| !valid_selector(value))
     {
         return Err("agent_spawn_list_request_invalid".into());
     }
@@ -71,6 +76,7 @@ pub(crate) async fn list(
     let mut runs: Vec<_> = receipts.iter().map(run_entry).collect();
     pull_requests::attach_to_runs(store, &receipts, &mut runs).await;
     crate::agent_name::attach_to_runs(store, &mut runs).await;
+    crate::agent_lifecycle::attach_to_runs(store, &mut runs).await;
     let mut page =
         serde_json::json!({ "schemaVersion": 1, "runs": runs, "nextCursor": next_cursor });
     if let Some(notices) = pull_requests::observation_json(observations) {
@@ -1189,14 +1195,98 @@ mod tests {
         store
             .rename_agent(
                 &receipt.plan.agent_id,
-                &name,
+                Some(&name),
                 dure_app::AgentNamedByV1::Person,
+                false,
             )
             .await
             .unwrap();
         let run = listed().await;
         assert_eq!(run["givenName"], "서버 메시지");
         assert_eq!(run["name"], "worker");
+
+        let selected = async |selector: &str| {
+            let body = AgentSpawnListBody {
+                schema_version: 1,
+                after: None,
+                selector: Some(selector.into()),
+            };
+            list(&store, &Default::default(), body)
+                .await
+                .map(|page| page["runs"].as_array().unwrap().len())
+        };
+        for typed in ["서버 메시지", " 서버  메시지 ", "worker", "Worker"] {
+            assert_eq!(selected(typed).await.unwrap(), 1, "{typed:?}");
+        }
+        assert_eq!(selected("서버").await.unwrap(), 0);
+        assert_eq!(selected(receipt.plan.agent_id.as_str()).await.unwrap(), 1);
+        for nothing in ["", "  ", "\n"] {
+            assert_eq!(
+                selected(nothing).await.unwrap_err(),
+                "agent_spawn_list_request_invalid"
+            );
+        }
+    }
+
+    /// One Agent's handle that is another's name lists both: which was meant
+    /// is for whoever asked to say.
+    #[tokio::test]
+    async fn a_handle_that_is_another_agents_name_lists_both() {
+        let root = tempfile::tempdir().unwrap();
+        let store = SqliteDomainStore::open(root.path().join("application-state.sqlite3"))
+            .await
+            .unwrap();
+        let providers = crate::provider_extension::test_local_agent_provider_registry();
+        let mut agents = Vec::new();
+        for name in ["fix-login", "fix-login-2"] {
+            let mut wanted = request(name);
+            wanted.provider_id = ProviderIdV1::new("pi").unwrap();
+            wanted.idempotency_key = name.into();
+            let receipt = preview(
+                &store,
+                &providers,
+                "dure-local",
+                "generation-1",
+                project(),
+                wanted,
+                1,
+            )
+            .await
+            .unwrap();
+            crate::agent_spawn_records::prepare(
+                &store,
+                &receipt,
+                std::path::Path::new("/workspace/dure"),
+                "Dure",
+                "/workspace/dure",
+                2,
+            )
+            .await
+            .unwrap();
+            agents.push(receipt.plan.agent_id);
+        }
+        store
+            .rename_agent(
+                &agents[1],
+                Some(&dure_app::AgentNameInputV1::new("fix-login").unwrap()),
+                dure_app::AgentNamedByV1::Person,
+                false,
+            )
+            .await
+            .unwrap();
+        for (selector, count) in [
+            ("fix-login", 2),
+            ("fix-login-2", 1),
+            (agents[0].as_str(), 1),
+        ] {
+            let body = AgentSpawnListBody {
+                schema_version: 1,
+                after: None,
+                selector: Some(selector.into()),
+            };
+            let page = list(&store, &Default::default(), body).await.unwrap();
+            assert_eq!(page["runs"].as_array().unwrap().len(), count, "{selector}");
+        }
     }
 
     #[tokio::test]

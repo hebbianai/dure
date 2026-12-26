@@ -109,14 +109,14 @@ const NOTICES_FEED: BackendFeed = BackendFeed {
     every_backend: false,
 };
 
-/// Which Agents' starts wait for the person to trust a folder, on this
-/// computer's backend (#3460). Listening says that this app asks them.
+/// Which Agents' starts wait for the person to trust a folder (#3460).
+/// Listening says that this app asks them, and so makes the starts wait.
 const FOLDER_QUESTIONS_FEED: BackendFeed = BackendFeed {
     operation: "agent_spawn.folder_questions.changes.subscribe",
     capability: "agent_spawn.folder_questions.v1",
     topic: "agent_spawn.folder_questions.changes",
     reconnect: FeedReconnect::Resync,
-    // Only the backend on this computer is asked.
+    // Of a server, only one that can take the answer is asked.
     every_backend: false,
 };
 
@@ -129,6 +129,13 @@ const BACKEND_FEEDS: [BackendFeed; 7] = [
     FOLDER_QUESTIONS_FEED,
     NOTICES_FEED,
 ];
+
+/// What a server has that takes the person's answer about a folder.
+pub(super) const FOLDER_ANSWERS: &str = "folder_trust.signed.v1";
+
+/// What this app says it takes besides, of this computer's backend: the question
+/// of a delegated worker. A server's needs an answer the app can't sign yet.
+const DELEGATED_QUESTIONS: &str = "agent_spawn.delegated_folder_questions.v1";
 
 /// Every capability a subscription can need of every backend: one
 /// conversation's, and each feed's that every backend serves.
@@ -523,6 +530,27 @@ struct SubscriptionAuthority {
     required: Vec<&'static str>,
 }
 
+/// What the backend of `selected` needs to serve `kind`.
+fn capabilities_for(
+    selected: &SelectedProfile,
+    kind: &SubscriptionKind,
+) -> Result<Vec<&'static str>, DureBackendTransportError> {
+    use dure_backend_client::ProfileTransport;
+    let is_server = matches!(selected.profile.transport, ProfileTransport::Ssh { .. });
+    // Otherwise a start there would wait for an answer that can't reach it.
+    let asks = *kind == SubscriptionKind::Feed(FOLDER_QUESTIONS_FEED);
+    if is_server && asks {
+        required_capabilities(selected, FOLDER_ANSWERS)?;
+    }
+    let declared = &selected.profile.expected.capabilities;
+    let form = super::declared_form(kind.capability(), declared);
+    let mut required = required_capabilities(selected, form)?;
+    if asks && !is_server && declared.iter().any(|it| it == DELEGATED_QUESTIONS) {
+        required.push(DELEGATED_QUESTIONS);
+    }
+    Ok(required)
+}
+
 fn resolve_subscription_authority(
     root: &Path,
     config: &super::RuntimeConfig,
@@ -532,10 +560,7 @@ fn resolve_subscription_authority(
     body: &Value,
 ) -> Result<SubscriptionAuthority, DureBackendTransportError> {
     let selected = route_authority::select(root, config, route)?;
-    let required = required_capabilities(
-        &selected,
-        super::declared_form(kind.capability(), &selected.profile.expected.capabilities),
-    )?;
+    let required = capabilities_for(&selected, kind)?;
     let request =
         serialize_request(&selected, request_id, kind.operation(), body, &required, None)?;
     Ok(SubscriptionAuthority {
@@ -1108,6 +1133,7 @@ mod tests {
     fn selected() -> SelectedProfile {
         SelectedProfile {
             profile: BackendProfile {
+                ssh: None,
                 id: "local".into(),
                 default: true,
                 transport: ProfileTransport::Local {
@@ -1397,6 +1423,54 @@ mod tests {
             &conversation,
         )
         .is_err());
+    }
+
+    /// Listening makes a server's starts wait, so one that can't take the answer
+    /// is not listened to (#3460).
+    #[test]
+    fn a_servers_folder_questions_are_followed_only_where_it_takes_the_answer() {
+        let kind = SubscriptionKind::Feed(FOLDER_QUESTIONS_FEED);
+        let asks = FOLDER_QUESTIONS_FEED.capability;
+        let mut here = selected();
+        here.profile.expected.capabilities.push(asks.into());
+        let older = capabilities_for(&here, &kind).unwrap();
+        assert!(older.contains(&asks) && !older.contains(&DELEGATED_QUESTIONS));
+        let capabilities = &mut here.profile.expected.capabilities;
+        capabilities.push(DELEGATED_QUESTIONS.into());
+        let told = capabilities_for(&here, &kind).unwrap();
+        assert!(told.contains(&DELEGATED_QUESTIONS));
+
+        let mut server = dure_backend_client::test_support::ssh_selected(ProfileEndpoint::Tcp {
+            host: "127.0.0.1".into(),
+            port: 4681,
+        });
+        let capabilities = &mut server.profile.expected.capabilities;
+        capabilities.extend([asks.into(), super::super::PERSISTENT_CAPABILITY.into()]);
+        let refused = capabilities_for(&server, &kind).unwrap_err();
+        assert_eq!(refused.details, Some(json!({ "capability": FOLDER_ANSWERS })));
+        let capabilities = &mut server.profile.expected.capabilities;
+        capabilities.extend([FOLDER_ANSWERS.into(), DELEGATED_QUESTIONS.into()]);
+        let told = capabilities_for(&server, &kind).unwrap();
+        assert!(told.contains(&asks) && !told.contains(&DELEGATED_QUESTIONS));
+    }
+
+    /// A backend that lists the activity feed's wait form is asked for it, so
+    /// its records say what a waiting prompt waits on (#3475). An older one
+    /// is asked for today's records, which every app reads.
+    #[test]
+    fn the_activity_feed_asks_for_the_wait_form_only_where_the_backend_has_it() {
+        const WAIT_FORM: &str = "agent_conversation.activity.wait.v1";
+        let kind = SubscriptionKind::Feed(ACTIVITY_FEED);
+        let mut here = selected();
+        let capabilities = &mut here.profile.expected.capabilities;
+        capabilities.push(ACTIVITY_FEED.capability.into());
+        let older = capabilities_for(&here, &kind).unwrap();
+        assert!(older.contains(&ACTIVITY_FEED.capability), "{older:?}");
+        assert!(!older.contains(&WAIT_FORM), "{older:?}");
+        let capabilities = &mut here.profile.expected.capabilities;
+        capabilities.push(WAIT_FORM.into());
+        let told = capabilities_for(&here, &kind).unwrap();
+        assert!(told.contains(&WAIT_FORM), "{told:?}");
     }
 
     #[test]

@@ -14,7 +14,8 @@ use super::{
     BackendDispatchError, BackendFailureDispositionV1, ServiceState, now_ms,
     structured_provider_runtime_error,
 };
-use crate::agent_runtime_stop_boundary::{SourceStopFailure, source_retained};
+use crate::agent_runtime_stop_boundary::{SourceStopFailure, log_kept, source_retained};
+use crate::managed_rehost_recovery::settle_restart_before_stop;
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -110,7 +111,12 @@ pub(super) async fn drive_locked(
             {
                 Ok(turn) => turn,
                 Err(SourceStopFailure::SourceRetained(reason)) => {
-                    return retain_source(state, close, reason).await;
+                    let intent = &close.intent;
+                    log_kept(&intent.source.agent_id, &intent.operation_id, &reason);
+                    return retain_source(state, close, Some(reason)).await;
+                }
+                Err(SourceStopFailure::SourceRetainedFor { reason, .. }) => {
+                    return retain_source(state, close, Some(reason)).await;
                 }
                 Err(SourceStopFailure::Failed(error)) => {
                     return Err(BackendDispatchError::from(error)
@@ -227,14 +233,15 @@ async fn advance_close(
         )
         .await
         .map_err(store_error)?;
-    // Nothing of a stopped conversation waits on its login (#2662).
+    // Nothing of a stopped conversation waits on its login or a person
+    // (#2662).
     if stopped
         && let AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding } =
             &close.intent.source_authority
     {
         state
             .agent_conversation_runtimes
-            .forget_login_failure(&binding.interaction_session_id);
+            .forget_reattach_failure(&binding.interaction_session_id);
     }
     crate::agent_runtime_changes::announce(state, &close.intent.source.agent_id).await;
     Ok(advanced)
@@ -290,6 +297,8 @@ pub(super) async fn prepare_close_intent(
         return Ok(existing.intent);
     }
 
+    // May move the Agent to a restarted session, so all below is read after.
+    settle_restart_before_stop(state, &body.agent_id).await?;
     if let Some(existing) = state
         .store
         .effective_agent_runtime_close(&body.agent_id)

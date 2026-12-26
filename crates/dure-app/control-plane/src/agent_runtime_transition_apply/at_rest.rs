@@ -1,0 +1,746 @@
+//! The change an Agent keeps until it rests (#3902): how a runtime change
+//! stands to it, the request that asks for it, and the try that applies it.
+//! The backend alone owns the wait. A change that waits never ends work and
+//! never starts an Agent that isn't running.
+
+use super::*;
+use dure_app::{
+    AGENT_RUNTIME_AT_REST_MAX_WAIT_MS, AgentRuntimeAtRestChangeV1, AgentRuntimeAtRestChoiceV1,
+    AgentRuntimeAtRestEndKindV1 as Kind, AgentRuntimeAtRestEndV1, AgentRuntimeAtRestPutV1,
+    AgentRuntimeAtRestStore, AgentRuntimeRequestOutcomeV1, ProviderPermissionModeV1,
+    agent_runtime_at_rest_change_id,
+};
+
+use super::admission::TargetActivation;
+use super::request_replay::{Applied, apply_marked};
+
+const INVALID: &str = "agent_runtime_transition_request_invalid";
+const CONFLICT: &str = "agent_runtime_transition_conflict";
+const IDEMPOTENCY_CONFLICT: &str = "agent_runtime_transition_idempotency_conflict";
+
+/// How a request stands to the change its Agent keeps: what its journal will
+/// say of it.
+#[derive(Clone, Default)]
+pub(super) struct AtRest {
+    end: Option<AgentRuntimeAtRestEndV1>,
+    /// What a replay of a request that carried `atRest` must match: its
+    /// body with the field, so the same ID with another field is another
+    /// request.
+    fingerprint: Option<String>,
+}
+
+impl AtRest {
+    /// The backend's own changes: recovery, a limit move, a restart, a wake,
+    /// a rehost. The Agent's waiting change is carried over them.
+    pub(super) fn none() -> Self {
+        Self::default()
+    }
+
+    fn of(kind: Kind, change_id: Option<String>) -> Self {
+        Self {
+            end: Some(AgentRuntimeAtRestEndV1 { change_id, kind }),
+            fingerprint: None,
+        }
+    }
+
+    /// A person's change that asks for no wait ends the change their Agent
+    /// keeps, in the transaction that commits it.
+    pub(super) async fn ended_by_a_person(
+        state: &ServiceState,
+        agent_id: &AgentIdV1,
+    ) -> Result<Self, String> {
+        let held = state
+            .store
+            .agent_runtime_at_rest_change(agent_id)
+            .await
+            .map_err(store_error)?;
+        Ok(held.map_or_else(Self::none, |held| {
+            Self::of(Kind::Immediate, Some(held.change_id))
+        }))
+    }
+
+    pub(super) fn mark(&self) -> Option<&AgentRuntimeAtRestEndV1> {
+        self.end.as_ref()
+    }
+
+    /// What a replay of the request for `body` must match.
+    pub(super) fn fingerprint(
+        &self,
+        body: &AgentRuntimeTransitionApplyBodyV1,
+    ) -> Result<String, String> {
+        match &self.fingerprint {
+            Some(fingerprint) => Ok(fingerprint.clone()),
+            None => super::request_replay::fingerprint(body),
+        }
+    }
+
+    /// The request asked to wait: a busy source is no refusal until its
+    /// target passed every check.
+    pub(super) fn asked_to_wait(&self) -> bool {
+        self.end.as_ref().is_some_and(|end| end.kind == Kind::Asked)
+    }
+
+    pub(super) fn never_ends_work(&self) -> bool {
+        self.end
+            .as_ref()
+            .is_some_and(AgentRuntimeAtRestEndV1::never_ends_work)
+    }
+}
+
+/// What a change waits on: a running turn, work the turn left, a question or
+/// an approval on screen, unsent input. This one list decides, not the
+/// refusal's code. Anything else, such as a state that can't be read or an
+/// answer that only means "look again", is the refusal it is today.
+fn waits_on(reason: &str) -> bool {
+    [
+        AgentBusyReason::Working,
+        AgentBusyReason::BackgroundWork,
+        AgentBusyReason::AttentionRequired,
+        AgentBusyReason::InputPending,
+    ]
+    .iter()
+    .any(|waited| waited.code() == reason)
+}
+
+/// Whether a target check's refusal is about the target. One the store
+/// answered, or a change made meanwhile, says nothing of it: the change
+/// waits for the next look instead of ending for good.
+pub(super) fn refuses_target(refusal: &crate::BackendDispatchError) -> bool {
+    !["agent_runtime_transition_store_failed", CONFLICT].contains(&refusal.code.as_str())
+}
+
+/// Only an account, a model and an effort may wait, and only for a Terminal
+/// Agent, whose rest the Host pass reads. A change of permission mode never
+/// waits: an Agent must not leave itself a wider one for its next rest.
+fn may_wait(
+    source: &AgentRuntimeSelectionV1,
+    target_interaction_profile: AgentInteractionProfileV1,
+    moves_provider: bool,
+    permission_mode: &ProviderPermissionModeV1,
+) -> bool {
+    source.interaction_profile == AgentInteractionProfileV1::NativeCli
+        && target_interaction_profile == AgentInteractionProfileV1::NativeCli
+        && !moves_provider
+        && *permission_mode == source.permission_mode
+}
+
+/// Whether the busy refusal `refusal` leaves this request's change waiting
+/// instead of refusing it.
+pub(super) fn waits_for(
+    at_rest: &AtRest,
+    refusal: &crate::BackendDispatchError,
+    source: &AgentRuntimeSelectionV1,
+    target_interaction_profile: AgentInteractionProfileV1,
+    moves_provider: bool,
+    permission_mode: &ProviderPermissionModeV1,
+) -> bool {
+    at_rest.asked_to_wait()
+        && waits_on(refusal_reason(refusal))
+        && may_wait(
+            source,
+            target_interaction_profile,
+            moves_provider,
+            permission_mode,
+        )
+}
+
+/// A busy source that a request which asked to wait leaves as it is.
+pub(super) struct KeptSource {
+    pub(super) source: AgentRuntimeSelectionV1,
+    pub(super) choice: AgentRuntimeAtRestChoiceV1,
+    /// The busy answer a request without the wait would have got.
+    pub(super) refusal: crate::BackendDispatchError,
+}
+
+/// The waiting change as clients read it: in the projection, and as the
+/// answer to the request that asked for it.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct AgentRuntimeAtRestProjectionV1 {
+    change_id: String,
+    asked_revision: i64,
+    choice: AgentRuntimeAtRestChoiceV1,
+    asked_at_ms: i64,
+    deadline_ms: i64,
+    /// Why the change ended without applying. A change without one waits.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cause: Option<String>,
+}
+
+impl AgentRuntimeAtRestProjectionV1 {
+    fn at(change: &AgentRuntimeAtRestChangeV1, now_ms: i64) -> Self {
+        Self {
+            change_id: change.change_id.clone(),
+            asked_revision: change.asked_revision,
+            choice: change.choice.clone(),
+            asked_at_ms: change.asked_at_ms,
+            deadline_ms: change.deadline_ms,
+            cause: change.cause_at(now_ms).map(str::to_owned),
+        }
+    }
+}
+
+/// What `agent_id` keeps for its rest, for its projection.
+pub(super) async fn projected(
+    state: &ServiceState,
+    agent_id: &AgentIdV1,
+) -> Result<Option<Box<AgentRuntimeAtRestProjectionV1>>, String> {
+    let held = state
+        .store
+        .agent_runtime_at_rest_change(agent_id)
+        .await
+        .map_err(store_error)?;
+    let now = clock_at_least(0)?;
+    Ok(held.map(|held| Box::new(AgentRuntimeAtRestProjectionV1::at(&held, now))))
+}
+
+/// The `atRest` field of a transition request: it applies when its Agent
+/// rests instead of being refused while it is busy.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct AskedV1 {
+    /// The waiting change this request was built on, which it replaces.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    replaces: Option<String>,
+    /// How long the change may wait: a day when left out, never more.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    within_ms: Option<i64>,
+}
+
+/// The answer to a request whose change waits. It is sent only to a request
+/// that carried `atRest`, and has no receipt: nothing changed yet.
+fn waiting(change: &AgentRuntimeAtRestChangeV1, reason_code: &str) -> serde_json::Value {
+    serde_json::json!({
+        "schemaVersion": AGENT_RUNTIME_TRANSITION_SCHEMA_VERSION_V1,
+        // As it was when asked: a replay reads the same.
+        "atRest": AgentRuntimeAtRestProjectionV1::at(change, change.asked_at_ms),
+        "reasonCode": reason_code,
+    })
+}
+
+/// A transition request that carries `atRest`. An Agent at rest takes the
+/// change at once, as any request. A busy one keeps it, once its target
+/// passed every check, and the request is answered that it waits. One
+/// request replaces the change it was built on, and a target equal to what
+/// the Agent runs on removes it: there is no other way to cancel.
+pub(crate) async fn ask(
+    state: &ServiceState,
+    attempt_id: &str,
+    raw: &serde_json::Value,
+) -> Result<serde_json::Value, crate::BackendDispatchError> {
+    let mut raw = raw.clone();
+    let asked: AskedV1 = raw
+        .as_object_mut()
+        .and_then(|body| body.remove("atRest"))
+        .and_then(|asked| serde_json::from_value(asked).ok())
+        .ok_or(INVALID)?;
+    let body: AgentRuntimeTransitionApplyBodyV1 =
+        serde_json::from_value(raw).map_err(|_| INVALID.to_string())?;
+    // It never ends work, and it is built on what its person saw.
+    if body.source_stop_policy != AgentRuntimeSourceStopPolicyV1::Preserve
+        || body.expected_source_revision.is_none()
+        || body.only_if_ended
+        || body.expected_operation_id.is_some()
+        || body.expected_journal_revision.is_some()
+        || asked
+            .within_ms
+            .is_some_and(|within| !(1..=AGENT_RUNTIME_AT_REST_MAX_WAIT_MS).contains(&within))
+    {
+        return Err(INVALID.into());
+    }
+    let _agent_guard = state.agent_operations.acquire(&body.agent_id).await;
+    let store = &state.store;
+    let change_id = agent_runtime_at_rest_change_id(attempt_id);
+    let fingerprint = format!(
+        "{:x}",
+        Sha256::digest(serde_json::to_vec(&(&body, &asked)).map_err(|_| INVALID.to_string())?)
+    );
+    // The same request reads the answer it got.
+    if let Some(receipt) = store
+        .agent_runtime_request_receipt(&change_id)
+        .await
+        .map_err(store_error)?
+    {
+        return match receipt.outcome {
+            AgentRuntimeRequestOutcomeV1::AtRest {
+                change,
+                reason_code,
+            } if receipt.fingerprint == fingerprint => Ok(waiting(&change, &reason_code)),
+            _ => Err(IDEMPOTENCY_CONFLICT.into()),
+        };
+    }
+    let at_rest = AtRest {
+        fingerprint: Some(fingerprint.clone()),
+        ..AtRest::of(Kind::Asked, asked.replaces.clone())
+    };
+    let (_, idempotency_key) = runtime_transition_identity(attempt_id)?;
+    // The same ID with another `atRest` is another request. An answer stored
+    // under its key holds this fingerprint, and a journal it admitted says
+    // what it replaced (not how long it would have waited: nothing waits).
+    // The answer is read first: the store reads no journal under a key that
+    // was answered without one.
+    let answered = store
+        .agent_runtime_request_receipt(&idempotency_key)
+        .await
+        .map_err(store_error)?;
+    let replays = match answered {
+        Some(answered) if answered.fingerprint != fingerprint => {
+            return Err(IDEMPOTENCY_CONFLICT.into());
+        }
+        Some(_) => true,
+        None => {
+            let journal = store
+                .agent_runtime_transition_by_idempotency_key(&idempotency_key)
+                .await
+                .map_err(store_error)?;
+            if journal
+                .as_ref()
+                .is_some_and(|journal| journal.ends_at_rest.as_ref() != at_rest.mark())
+            {
+                return Err(IDEMPOTENCY_CONFLICT.into());
+            }
+            journal.is_some()
+        }
+    };
+    let held = store
+        .agent_runtime_at_rest_change(&body.agent_id)
+        .await
+        .map_err(store_error)?;
+    // Two clients can't overwrite each other unseen: a request names the
+    // waiting change it was built on, or none. One that already ran is
+    // answered as it was.
+    if !replays && held.map(|held| held.change_id) != asked.replaces {
+        return Err(CONFLICT.into());
+    }
+    let agent_id = body.agent_id.clone();
+    let shares_conversations = body.share_conversations;
+    let kept = match apply_marked(
+        state,
+        attempt_id,
+        body,
+        TargetActivation::Immediate,
+        &at_rest,
+    )
+    .await
+    {
+        Ok(Applied::Receipt(receipt)) => {
+            // It applied, which removed the change it replaced with its
+            // commit, or its Agent already runs on it: nothing waits.
+            if let Some(replaced) = &asked.replaces
+                && store
+                    .remove_agent_runtime_at_rest_change(&agent_id, replaced)
+                    .await
+                    .map_err(store_error)?
+            {
+                crate::agent_runtime_changes::announce(state, &agent_id).await;
+            }
+            return Ok(serde_json::json!({
+                "schemaVersion": AGENT_RUNTIME_TRANSITION_SCHEMA_VERSION_V1,
+                "receipt": receipt,
+            }));
+        }
+        Ok(Applied::Kept(kept)) => *kept,
+        Ok(Applied::TargetRefused(error)) => return Err(error),
+        Err(error) => match kept_by_its_stop(state, &idempotency_key, error).await? {
+            Ok(kept) => kept,
+            Err(error) => return Err(error),
+        },
+    };
+    let reason_code = refusal_reason(&kept.refusal).to_owned();
+    let now = clock_at_least(0)?;
+    let change = store
+        .put_agent_runtime_at_rest_change(&AgentRuntimeAtRestPutV1 {
+            change: AgentRuntimeAtRestChangeV1 {
+                agent_id: agent_id.clone(),
+                change_id,
+                asked_revision: kept.source.revision,
+                choice: kept.choice,
+                shares_conversations,
+                asked_at_ms: now,
+                deadline_ms: now + asked.within_ms.unwrap_or(AGENT_RUNTIME_AT_REST_MAX_WAIT_MS),
+                cause: None,
+                tries: 0,
+            },
+            replaces: asked.replaces,
+            fingerprint,
+            reason_code: reason_code.clone(),
+        })
+        .await
+        .map_err(|error| match error {
+            DomainStoreErrorV1::IdempotencyConflict { .. } => IDEMPOTENCY_CONFLICT.to_owned(),
+            error => store_error(error),
+        })?;
+    state.at_rest.watch(&agent_id);
+    crate::agent_runtime_changes::announce(state, &agent_id).await;
+    Ok(waiting(&change, &reason_code))
+}
+
+/// The source a stop kept busy, from the journal the request admitted while
+/// its Agent seemed at rest: the second busy answer a change waits after.
+async fn kept_by_its_stop(
+    state: &ServiceState,
+    idempotency_key: &str,
+    error: crate::BackendDispatchError,
+) -> Result<Result<KeptSource, crate::BackendDispatchError>, String> {
+    if !crate::agent_runtime_stop_boundary::retained_reason(&error).is_some_and(waits_on) {
+        return Ok(Err(error));
+    }
+    let journal = state
+        .store
+        .agent_runtime_transition_by_idempotency_key(idempotency_key)
+        .await
+        .map_err(store_error)?;
+    let waitable = journal.filter(|journal| {
+        let intent = &journal.intent;
+        journal.state == AgentRuntimeTransitionStateV1::SourceRetained
+            && intent.workspace_move.is_none()
+            && may_wait(
+                &intent.source,
+                intent.target_interaction_profile,
+                intent.moves_provider(),
+                &intent.effective_permission_mode(),
+            )
+    });
+    Ok(match waitable {
+        Some(journal) => {
+            let intent = journal.intent;
+            Ok(KeptSource {
+                choice: AgentRuntimeAtRestChoiceV1::between(
+                    &intent.source,
+                    &intent.target_execution_profile,
+                    &intent.effective_launch_selection(),
+                ),
+                source: intent.source,
+                refusal: error,
+            })
+        }
+        None => Err(error),
+    })
+}
+
+/// What a try of an Agent's waiting change came to.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Tried {
+    /// Nothing waits for this Agent.
+    Nothing,
+    /// The Agent runs on the change, in a new session.
+    Applied,
+    /// The change is over and the Agent's session is the one it was: it ran
+    /// on what the change chose already, or took it in place.
+    InPlace,
+    /// The Agent is not at rest, or can't be read: the change waits on.
+    Waits,
+    /// The change ended without applying. Its row keeps why.
+    Ended,
+}
+
+/// How far a look at an Agent's waiting change goes.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Look {
+    /// Its Host showed it at rest, or something is about to use its rest:
+    /// the change is tried.
+    AtRest,
+    /// Only what became of its last try is settled. Nothing is tried.
+    Settle,
+}
+
+/// Looks at the change `agent_id` keeps, under the Agent's operation lock,
+/// which the caller holds. A failure the store or the clock answers leaves
+/// the change waiting for the next look.
+pub(crate) async fn try_locked(state: &ServiceState, agent_id: &AgentIdV1, look: Look) -> Tried {
+    let tried = match look_locked(state, agent_id, look).await {
+        Ok(tried) => tried,
+        Err(error) => {
+            tracing::warn!(agent_id = %agent_id, error = %error, "an Agent's waiting change was not read");
+            Tried::Waits
+        }
+    };
+    if matches!(tried, Tried::Applied | Tried::InPlace | Tried::Ended) {
+        crate::agent_runtime_changes::announce(state, agent_id).await;
+    }
+    tried
+}
+
+async fn look_locked(
+    state: &ServiceState,
+    agent_id: &AgentIdV1,
+    look: Look,
+) -> Result<Tried, String> {
+    let store = &state.store;
+    let Some(mut change) = store
+        .agent_runtime_at_rest_change(agent_id)
+        .await
+        .map_err(store_error)?
+    else {
+        return Ok(Tried::Nothing);
+    };
+    // An ended change stays to be read. Its deadline ends it with nothing
+    // written, so a client that is gone leaves no change that applies later
+    // than it said.
+    let waits = change.waits_at(clock_at_least(0)?);
+    // What became of its last try, also when a backend quit before it read
+    // that: the try's own identity finds its answer or its journal. An ended
+    // change is settled too, since its try may have stopped its Agent.
+    //
+    // It found its Agent on what the change chose already, which commits
+    // nothing, and a backend quit before the row went.
+    if found_it_chosen(state, &change).await? {
+        return over(state, &change, Tried::InPlace).await;
+    }
+    if let Some(journal) = journal_of_try(state, &change).await? {
+        match journal.state {
+            // Its commit removed the row with it. This is its own commit,
+            // not another change made meanwhile.
+            AgentRuntimeTransitionStateV1::Committed => {
+                return over(state, &change, Tried::Applied).await;
+            }
+            // At every look, until its way back is admitted and takes this
+            // journal's place.
+            AgentRuntimeTransitionStateV1::RepairRequired => {
+                return go_back(state, &change, &journal).await;
+            }
+            // The stop kept the source, or someone chose another target for
+            // it: the next try is a new request.
+            AgentRuntimeTransitionStateV1::SourceRetained
+            | AgentRuntimeTransitionStateV1::Superseded => {
+                if waits {
+                    store
+                        .count_agent_runtime_at_rest_try(agent_id, &change.change_id)
+                        .await
+                        .map_err(store_error)?;
+                    change.tries += 1;
+                }
+            }
+            // Under way: runtime recovery drives it, and a later look reads
+            // how it ended.
+            AgentRuntimeTransitionStateV1::Admitted
+            | AgentRuntimeTransitionStateV1::SourceStopped
+            | AgentRuntimeTransitionStateV1::TargetStarted => return Ok(Tried::Waits),
+        }
+    }
+    if !waits {
+        return Ok(Tried::Nothing);
+    }
+    if look == Look::Settle {
+        return Ok(Tried::Waits);
+    }
+    // Only a runtime that runs is asked. Admission checks it again, with its
+    // provider, under this same lock.
+    let crate::agent_runtime_projection::AgentRuntimeObservedV1::Stable {
+        selection: source,
+        authority,
+    } = crate::agent_runtime_projection::read_locked(state, agent_id).await?
+    else {
+        return Ok(Tried::Waits);
+    };
+    let body = match body_over(state, &source, &change).await {
+        Ok(body) => body,
+        Err(cause) => return end(state, &change, &cause).await,
+    };
+    let attempt_id = format!("{}:{}", change.change_id, change.tries);
+    let tried = Box::pin(apply_marked(
+        state,
+        &attempt_id,
+        body,
+        TargetActivation::AtRest,
+        &AtRest::of(Kind::Applies, Some(change.change_id.clone())),
+    ))
+    .await;
+    match tried {
+        // A new session runs on it, unless its Agent ran on what it chose
+        // already or took it in place: then nothing restarted.
+        Ok(Applied::Receipt(receipt)) => {
+            let tried = if receipt.authority == *authority {
+                Tried::InPlace
+            } else {
+                Tried::Applied
+            };
+            over(state, &change, tried).await
+        }
+        // Its target can't be used as things are now.
+        Ok(Applied::TargetRefused(error)) => end(state, &change, &error.code).await,
+        Ok(Applied::Kept(_)) => Ok(Tried::Waits),
+        Err(_) => match journal_of_try(state, &change).await? {
+            Some(journal) if journal.state == AgentRuntimeTransitionStateV1::RepairRequired => {
+                go_back(state, &change, &journal).await
+            }
+            // Busy after all, changing, or unreadable: nothing was stopped.
+            _ => Ok(Tried::Waits),
+        },
+    }
+}
+
+/// Whether the current try found its Agent on what the change chose
+/// already: the answer it stored under its own identity says so.
+async fn found_it_chosen(
+    state: &ServiceState,
+    change: &AgentRuntimeAtRestChangeV1,
+) -> Result<bool, String> {
+    let (_, idempotency_key) = change.try_identity().map_err(|_| INVALID.to_string())?;
+    let answered = state
+        .store
+        .agent_runtime_request_receipt(&idempotency_key)
+        .await
+        .map_err(store_error)?;
+    Ok(matches!(
+        answered.map(|receipt| receipt.outcome),
+        Some(AgentRuntimeRequestOutcomeV1::Unchanged { .. })
+    ))
+}
+
+/// The journal the current try admitted, if it admitted one. A try that was
+/// answered without one has none, and the store reads no journal under its
+/// key, so the answer is read first.
+async fn journal_of_try(
+    state: &ServiceState,
+    change: &AgentRuntimeAtRestChangeV1,
+) -> Result<Option<AgentRuntimeTransitionRecordV1>, String> {
+    let (_, idempotency_key) = change.try_identity().map_err(|_| INVALID.to_string())?;
+    let store = &state.store;
+    let answered = store
+        .agent_runtime_request_receipt(&idempotency_key)
+        .await
+        .map_err(store_error)?;
+    if answered.is_some_and(|receipt| {
+        !matches!(
+            receipt.outcome,
+            AgentRuntimeRequestOutcomeV1::Transition { .. }
+        )
+    }) {
+        return Ok(None);
+    }
+    store
+        .agent_runtime_transition_by_idempotency_key(&idempotency_key)
+        .await
+        .map_err(store_error)
+}
+
+/// The request the change makes of `source`, what its Agent runs on now:
+/// only what the person chose changes, so a pick made meanwhile is not
+/// undone. An account is taken with the login it has now.
+async fn body_over(
+    state: &ServiceState,
+    source: &AgentRuntimeSelectionV1,
+    change: &AgentRuntimeAtRestChangeV1,
+) -> Result<AgentRuntimeTransitionApplyBodyV1, String> {
+    let target_execution_profile = match &change.choice.account {
+        None => None,
+        Some(pick) => Some(match &pick.id {
+            None => AgentExecutionProfileV1::ProviderDefault,
+            Some(reference_id) => {
+                let registered = state
+                    .credential_profiles
+                    .registered_reference(&source.provider_id, reference_id)
+                    .await
+                    .map_err(|error| error.code().to_string())?;
+                AgentExecutionProfileV1::CredentialReference {
+                    reference_id: reference_id.clone(),
+                    credential_generation: Some(registered.profile().credential_generation.clone()),
+                }
+            }
+        }),
+    };
+    Ok(AgentRuntimeTransitionApplyBodyV1 {
+        schema_version: AGENT_RUNTIME_TRANSITION_SCHEMA_VERSION_V1,
+        agent_id: source.agent_id.clone(),
+        target_interaction_profile: source.interaction_profile,
+        expected_source_revision: Some(source.revision),
+        expected_operation_id: None,
+        expected_journal_revision: None,
+        source_stop_policy: AgentRuntimeSourceStopPolicyV1::Preserve,
+        only_if_ended: false,
+        share_conversations: change.shares_conversations,
+        target_execution_profile,
+        target_provider_id: None,
+        target_launch_selection: Some(change.choice.launch_over(source)),
+    })
+}
+
+/// The Agent runs on the change: `tried` says how. Its commit removed the
+/// row; a change that already matched what the Agent ran on committed
+/// nothing, so the row goes here.
+async fn over(
+    state: &ServiceState,
+    change: &AgentRuntimeAtRestChangeV1,
+    tried: Tried,
+) -> Result<Tried, String> {
+    state
+        .store
+        .remove_agent_runtime_at_rest_change(&change.agent_id, &change.change_id)
+        .await
+        .map_err(store_error)?;
+    Ok(tried)
+}
+
+async fn end(
+    state: &ServiceState,
+    change: &AgentRuntimeAtRestChangeV1,
+    cause: &str,
+) -> Result<Tried, String> {
+    state
+        .store
+        .end_agent_runtime_at_rest_change(&change.agent_id, &change.change_id, cause)
+        .await
+        .map_err(store_error)?;
+    Ok(Tried::Ended)
+}
+
+/// The target did not start after the source stopped, and nobody watches:
+/// the change ends with why, and the Agent goes back to what it ran on, as
+/// the successor a person would choose for it. The why is written once. The
+/// way back is asked for at every look until it is admitted, so a backend
+/// that quit in between, or a store that failed, does not leave the Agent
+/// stopped. A way back whose own start fails leaves the Agent as any change
+/// whose target failed, for its person.
+async fn go_back(
+    state: &ServiceState,
+    change: &AgentRuntimeAtRestChangeV1,
+    failed: &AgentRuntimeTransitionRecordV1,
+) -> Result<Tried, String> {
+    let cause = failed
+        .target_failure
+        .as_ref()
+        .and_then(|failure| serde_json::to_value(failure.kind).ok())
+        .and_then(|kind| kind.as_str().map(str::to_owned))
+        .unwrap_or_else(|| COMMIT_REFUSED_CODE.to_owned());
+    let first = change.cause.is_none();
+    if first {
+        end(state, change, &cause).await?;
+    }
+    let source = &failed.intent.source;
+    let body = AgentRuntimeTransitionApplyBodyV1 {
+        schema_version: AGENT_RUNTIME_TRANSITION_SCHEMA_VERSION_V1,
+        agent_id: source.agent_id.clone(),
+        target_interaction_profile: source.interaction_profile,
+        expected_source_revision: Some(source.revision),
+        expected_operation_id: Some(failed.intent.operation_id.clone()),
+        expected_journal_revision: None,
+        source_stop_policy: failed.intent.source_stop_policy,
+        only_if_ended: false,
+        share_conversations: false,
+        target_execution_profile: Some(source.execution_profile.clone()),
+        target_provider_id: None,
+        target_launch_selection: Some(AgentRuntimeLaunchSelectionV1 {
+            model: source.model.clone(),
+            effort: source.effort.clone(),
+            permission_mode: None,
+        }),
+    };
+    let attempt_id = format!("{}:{}:back", change.change_id, change.tries);
+    if let Err(error) = Box::pin(apply_marked(
+        state,
+        &attempt_id,
+        body,
+        TargetActivation::Recovery,
+        &AtRest::none(),
+    ))
+    .await
+    {
+        tracing::warn!(
+            agent_id = %source.agent_id,
+            error = %error.code,
+            "an Agent did not go back to what it ran on after its waiting change failed"
+        );
+    }
+    Ok(if first { Tried::Ended } else { Tried::Nothing })
+}

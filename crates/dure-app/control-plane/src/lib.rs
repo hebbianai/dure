@@ -22,12 +22,14 @@ mod agent_conversation_outcome;
 mod agent_conversation_recover;
 mod agent_dispatch_stop_apply;
 mod agent_final_response;
+mod agent_last_start;
 mod agent_manager;
 mod agent_mute;
 mod agent_name;
 mod agent_operation_lock;
 mod agent_read;
 mod agent_runtime_api;
+mod agent_runtime_at_rest;
 mod agent_runtime_changes;
 mod agent_runtime_checkout;
 mod agent_runtime_close_apply;
@@ -51,22 +53,24 @@ mod agent_spawn_parents;
 mod agent_spawn_preview;
 mod agent_spawn_worktree;
 mod agent_start;
+mod boot_clock;
 mod chat_host_move;
 use agent_spawn_preview::{preview_agent_spawn, unattended_interaction_preference};
 use folder_questions::UntrustedFolder;
 mod agent_goal;
 mod agent_inbox;
+mod agent_lifecycle;
 mod agent_recovery;
 mod agent_spawn_apply;
 mod agent_spawn_records;
 mod agent_spawn_structured;
 mod agent_spawn_support;
+mod asked_folders;
 mod attach_progress;
 pub mod backend_log;
 mod backend_runtime_root;
 mod backend_scope;
 mod bounded_log;
-pub mod browser_engine;
 mod browser_service;
 mod child_result_delivery;
 mod child_result_notices;
@@ -94,6 +98,7 @@ mod hub_run_record;
 mod installation_identity;
 mod interaction_wake;
 mod json_rpc_socket_client;
+mod launch_failures;
 mod limit_stop;
 mod listed_sign_ins;
 // Claude reads the error output of a hook.
@@ -108,6 +113,7 @@ mod managed_rehost_preflight;
 pub mod slow_statement_log;
 pub use managed_rehost_preflight::managed_rehost_preflight;
 mod managed_rehost_recovery;
+mod managed_stop;
 mod managed_structured_runtime;
 pub mod mcp_stdio_relay;
 mod message_sender;
@@ -140,8 +146,6 @@ mod provider_executable;
 mod provider_login_observation;
 mod provider_recovery_api;
 mod provider_sign_in;
-#[cfg(target_os = "macos")]
-mod release_signature;
 mod release_use;
 pub use release_use::release_use;
 mod workspace_environment;
@@ -166,6 +170,7 @@ mod client_outbox;
 mod replacement;
 mod service_lifecycle;
 mod session_chat_runtime;
+mod signed_folder_trust;
 mod start_gate;
 mod stdio_connection_driver;
 mod storage_api;
@@ -184,7 +189,7 @@ use std::fmt::Write as _;
 use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
@@ -210,7 +215,7 @@ use dure_app::{
     AgentSpawnInteractionPreferenceV1, AgentSpawnLaunchPlanV1, AgentSpawnModelSelectionV1,
     AgentSpawnParentAgentV1, AgentSpawnParentClientV1, AgentSpawnParentV1,
     AgentSpawnPreviewIntentV1, AgentSpawnPromptDigestV1, AgentSpawnSendDeliveryV1,
-    AgentSpawnWorktreePolicyV1, CLIENT_VIEW_STATE_SCHEMA_VERSION_V1,
+    AgentSpawnWorktreePolicyV1, AgentStartCauseV1, CLIENT_VIEW_STATE_SCHEMA_VERSION_V1,
     ClientViewGenerationAdvanceRequestV1, ClientViewIdentityV1, ClientViewNamespaceV1,
     ClientViewWriteRequestV1, DELEGATE_ONCE_SCHEMA_VERSION_V1, DelegateOnceCompletionRequestV1,
     DelegateOncePromptActivityRequestV1, DelegateOncePromptClaimRequestV1,
@@ -231,6 +236,10 @@ use dure_app_sqlite::{
     OrchestrationDispatchContextRequestV1, OrchestrationDispatchGenerationV1,
     OrchestrationDispatchSessionRebindRequestV1, OrchestrationManagedCreateKeyStateV1,
     SqliteDomainStore, orchestration_session_identity,
+};
+use dure_private_files::{
+    NotOwnerOnly, assert_owner_directory, assert_owner_regular_file, ensure_owner_subdirectory,
+    owner_only,
 };
 use hmux_client::{
     ManagedRehostResolution, PermissionMode as HmuxPermissionMode,
@@ -281,7 +290,7 @@ const BACKEND_ERROR_KIND: &str = "dure.backend.error";
 const SERVICE_DESCRIPTOR_SCHEMA_VERSION: u16 = 5;
 const CURRENT_SESSION_TARGET_REFERENCE: &str = "orchestration.current-session";
 const HMUX_RUNTIME_KIND_ID: &str = "runtime.hmux";
-const MAX_REQUEST_BYTES: u64 = 256 * 1024;
+const MAX_REQUEST_BYTES: u64 = dure_backend_client::MAX_REQUEST_BYTES as u64;
 const MAX_RESPONSE_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_HMUX_OUTPUT_BYTES: usize = 256 * 1024;
 const MAX_HMUX_SESSION_OUTPUT_BYTES: usize = 1024 * 1024;
@@ -427,6 +436,15 @@ impl std::fmt::Display for ControlPlaneError {
 
 impl std::error::Error for ControlPlaneError {}
 
+impl From<NotOwnerOnly> for ControlPlaneError {
+    fn from(error: NotOwnerOnly) -> Self {
+        match error {
+            NotOwnerOnly::Io(error) => Self::Io(error),
+            NotOwnerOnly::Refused(reason) => Self::Invalid(reason),
+        }
+    }
+}
+
 impl From<io::Error> for ControlPlaneError {
     fn from(error: io::Error) -> Self {
         Self::Io(error)
@@ -486,7 +504,11 @@ impl std::fmt::Debug for BackendRequest {
             .field("schema_version", &self.schema_version)
             .field("api_version", &self.api_version)
             .field("kind", &self.kind)
-            .field("request_id", &self.request_id)
+            .field(
+                "request_id",
+                &(self.operation != phone_hub::personal_secret::OPERATION)
+                    .then_some(&self.request_id),
+            )
             .field("operation", &self.operation)
             .field("expected", &self.expected)
             .field("connection", &self.connection)
@@ -853,6 +875,8 @@ struct ServiceState {
     /// child-result delivery keeps.
     child_hosts: Arc<child_result_delivery::ChildHosts>,
     wake_watch: Arc<interaction_wake::QueuedWakeWatch>,
+    /// The Agents that keep a change for their rest (#3902).
+    at_rest: Arc<agent_runtime_at_rest::AtRestWatch>,
     agent_runtime_changes: agent_change_feed::AgentChangeTopic,
     agent_manager_changes: agent_change_feed::AgentChangeTopic,
     agent_read_changes: agent_change_feed::AgentChangeTopic,
@@ -870,6 +894,7 @@ struct ServiceState {
     /// What usage readings decided about native error episodes with no
     /// reason, which the Host pass keeps to the open ones.
     native_limits: agent_recovery::LimitEpisodes,
+    limit_moves: phone_hub::LimitMoves,
     stable_runtime_requests: agent_runtime_recovery::StableRuntimeRequests,
     managed_rehost_recovery_wake: Notify,
     goal_wakeup: Notify,
@@ -885,6 +910,9 @@ struct ServiceState {
     connection_slots: Arc<Semaphore>,
     storage_inspection: storage_api::InspectionWalk,
     replacement: replacement::Replacement,
+    /// How long a terminal's stop is asked again while its outcome is
+    /// unknown: `managed_stop::OUTCOME_TIMEOUT` outside tests.
+    stop_patience: Duration,
     shutdown: Notify,
 }
 
@@ -906,6 +934,9 @@ impl ServiceState {
             ) {
                 details.insert("requirement".into(), refusal.requirement.as_str().into());
                 details.insert("integrationFile".into(), refusal.document.into());
+                if let Some(fault) = refusal.fault {
+                    details.insert("integrationFault".into(), json!(fault));
+                }
             }
         }
         error
@@ -1128,10 +1159,15 @@ impl From<&str> for BackendDispatchError {
 /// A login a switch would launch on and can't prepare, refused before
 /// anything changed. The code stays the registry's, which recovery and
 /// clients classify; the message is the check a start names, when there is
-/// one, so the refusal says what to fix (#2733).
+/// one, so the refusal says what to fix (#2733). A check from the closed
+/// list the clients word goes beside the code as `reasonCheck` too, so a
+/// client that reads it says what to fix in its own words (#2662).
 impl From<provider_credential_profile::ProviderCredentialLaunchFailureV1> for BackendDispatchError {
     fn from(failure: provider_credential_profile::ProviderCredentialLaunchFailureV1) -> Self {
-        let refused = Self::from(failure.error.code());
+        let mut refused = Self::from(failure.error.code());
+        if let Some(check) = runtime_login_failures::preparation_check(failure.detail.as_deref()) {
+            refused = refused.with_details(json!({ "reasonCheck": check }));
+        }
         match failure.public_check() {
             Some(check) => refused.with_message(check),
             None => refused,
@@ -1300,42 +1336,10 @@ fn valid_replacement_hmux(identity: &HmuxToolchainIdentity) -> bool {
         && decimal_identity(&identity.discovery_inode)
 }
 
-/// Whether this process's user owns the entry and nobody else has any access
-/// to it.
-fn owner_only(metadata: &fs::Metadata) -> bool {
-    metadata.uid() == unsafe { libc::geteuid() } && metadata.mode() & 0o077 == 0
-}
-
-fn assert_owner_directory(path: &Path) -> Result<(), ControlPlaneError> {
-    let metadata = fs::symlink_metadata(path)?;
-    if !metadata.is_dir() || metadata.file_type().is_symlink() {
-        return Err(ControlPlaneError::Invalid(
-            "backend root must be a non-symlink directory",
-        ));
-    }
-    if !owner_only(&metadata) {
-        return Err(ControlPlaneError::Invalid(
-            "backend root must be owner-only",
-        ));
-    }
-    Ok(())
-}
-
 fn ensure_backend_root(
     home: &Path,
 ) -> Result<backend_runtime_root::BackendRuntimeRoot, ControlPlaneError> {
     backend_runtime_root::ensure(home)
-}
-
-fn ensure_owner_subdirectory(parent: &Path, name: &str) -> Result<PathBuf, ControlPlaneError> {
-    let path = parent.join(name);
-    match fs::DirBuilder::new().mode(0o700).create(&path) {
-        Ok(()) => {}
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-        Err(error) => return Err(error.into()),
-    }
-    assert_owner_directory(&path)?;
-    Ok(path.canonicalize()?)
 }
 
 fn owner_file(path: &Path) -> Result<File, ControlPlaneError> {
@@ -1924,21 +1928,6 @@ fn write_descriptor(path: &Path, descriptor: &ServiceDescriptor) -> Result<(), C
     private_record::write(path, descriptor)
 }
 
-fn assert_owner_regular_file(path: &Path) -> Result<(), ControlPlaneError> {
-    let metadata = fs::symlink_metadata(path)?;
-    if !metadata.is_file() || metadata.file_type().is_symlink() {
-        return Err(ControlPlaneError::Invalid(
-            "backend database must be a regular file",
-        ));
-    }
-    if !owner_only(&metadata) {
-        return Err(ControlPlaneError::Invalid(
-            "backend database must be owner-only",
-        ));
-    }
-    Ok(())
-}
-
 #[cfg(any(target_os = "macos", target_os = "ios", target_os = "freebsd"))]
 fn peer_uid(stream: &UnixStream) -> io::Result<u32> {
     let mut uid = 0;
@@ -2516,25 +2505,16 @@ async fn show_agent_spawn(
     Ok(shown)
 }
 
-/// Applies a schedule's or a workflow's start, whose own record has no place
-/// for a wait yet: in a folder its provider doesn't trust it launches, and the
-/// provider asks in its own dialog.
-async fn apply_agent_spawn(
-    state: &ServiceState,
-    authority: &BackendRequestAuthority,
-    body: agent_spawn_apply::AgentSpawnApplyBody,
-) -> Result<Value, BackendDispatchError> {
-    apply_agent_spawn_in(state, authority, body, UntrustedFolder::Launch).await
-}
-
+/// Applies a start. `cause` is what starts the Agent (#3249).
 async fn apply_agent_spawn_in(
     state: &ServiceState,
     authority: &BackendRequestAuthority,
     body: agent_spawn_apply::AgentSpawnApplyBody,
     untrusted_folder: UntrustedFolder,
+    cause: AgentStartCauseV1,
 ) -> Result<Value, BackendDispatchError> {
     let operation_id = body.operation_id.clone();
-    let applied = apply_agent_spawn_once(state, authority, body, untrusted_folder).await;
+    let applied = apply_agent_spawn_once(state, authority, body, untrusted_folder, cause).await;
     if applied.is_err() {
         folder_questions::broke_off(state, &operation_id).await;
     }
@@ -2546,6 +2526,7 @@ async fn apply_agent_spawn_once(
     authority: &BackendRequestAuthority,
     body: agent_spawn_apply::AgentSpawnApplyBody,
     untrusted_folder: UntrustedFolder,
+    cause: AgentStartCauseV1,
 ) -> Result<Value, BackendDispatchError> {
     // The request authority already fences this dispatch to the active service
     // generation. The persisted plan generation identifies its creator; it
@@ -2577,6 +2558,10 @@ async fn apply_agent_spawn_once(
                 Arc::clone(&state.agent_conversations),
             )
         });
+    let keep_folder = |operation_id: &dure_app::OperationIdV1, folder| {
+        let folders = &state.folder_questions.folders;
+        folders.keep(&state.home, operation_id, folder)
+    };
     let execution = if requires_external_context {
         // Only the plan is recorded, under the locked authorization: no stage
         // has been prepared, so a catalog replaced while it was read is read
@@ -2662,15 +2647,23 @@ async fn apply_agent_spawn_once(
                 let launcher = structured_launcher
                     .as_ref()
                     .ok_or_else(|| "agent_spawn_structured_runtime_unavailable".to_string())?;
-                agent_spawn_apply::AgentSpawnLaunchExecution::StructuredProtocol { launcher }
+                agent_spawn_apply::AgentSpawnLaunchExecution::StructuredProtocol {
+                    launcher,
+                    provider_state_preparer: state.credential_profiles.as_ref(),
+                }
             }
         };
         Some(agent_spawn_apply::AgentSpawnExecution {
             project_root: project.root().to_path_buf(),
             project_display_name: project.projection().display_name.clone(),
             workspace_acquirer: state.workspace_acquirer.as_ref(),
-            hold_untrusted_folder: untrusted_folder == UntrustedFolder::Ask
-                && state.folder_questions.hold(state, &receipt).await?,
+            hold_untrusted_folder: match untrusted_folder {
+                UntrustedFolder::Ask => state.folder_questions.hold(state, &receipt).await?,
+                UntrustedFolder::Decided(hold) => hold,
+                UntrustedFolder::Launch => folder_questions::FolderHold::Nowhere,
+            },
+            keep_folder: &keep_folder,
+            start_cause: Some(cause),
             launch,
         })
     } else {
@@ -2689,7 +2682,12 @@ async fn apply_agent_spawn_once(
                 .map_err(|failure| agent_spawn_apply::spawn_preparation_error(&failure))?;
         }
     }
-    let applied = agent_spawn_apply::apply(&state.store, receipt, &body, execution).await?;
+    let applied = agent_spawn_apply::apply(&state.store, receipt, &body, execution).await;
+    // The Agent may be registered now, under the name its start kept.
+    state
+        .agent_manager_changes
+        .announce(&observed.plan.agent_id);
+    let applied = applied?;
     folder_questions::settle_held(state, &applied).await?;
     if applied.state == dure_app::AgentSpawnJournalStateV1::Succeeded {
         // Only New's deterministic identities have a first-note claim.
@@ -3047,6 +3045,13 @@ async fn delegate_once(
                 Path::new(&launch.working_directory),
             )
             .await;
+        if let Some(folder) =
+            folder_questions::delegated::waits_for(state, &receipt, &launch).await?
+        {
+            return Ok(json!({
+                "schemaVersion": 1, "receipt": receipt, "waitingForFolderTrust": folder,
+            }));
+        }
         let launched = match workflow_launch::launch_independent(
             state,
             launch.clone(),
@@ -3073,6 +3078,7 @@ async fn delegate_once(
                     })
                     .await
                     .map_err(workflow_store_error)?;
+                folder_questions::delegated::settled(state, &failed.dispatch_id).await?;
                 return Ok(json!({ "schemaVersion": 1, "receipt": failed }));
             }
             Err(failure) => {
@@ -3116,6 +3122,9 @@ async fn delegate_once(
 
     drop(workflow_guard);
     let delivered = deliver_delegate_once_prompt(state, &request, active).await?;
+    // Only now: until the worker has its task, the next backend goes on by this.
+    // What stays behind is forgotten when an app next lists the questions.
+    let _ = folder_questions::delegated::settled(state, &delivered.dispatch_id).await;
     let observed =
         observe_delegate_once_prompt_activity(state, delivered, &request.runtime_kind_id).await?;
     Ok(json!({ "schemaVersion": 1, "receipt": observed }))
@@ -3201,6 +3210,7 @@ async fn deliver_delegate_once_prompt(
         session: session.clone(),
         intent: WorkflowPromptDeliveryIntentV1::FreshAgent,
         handoff,
+        start_wait: None,
     };
     let claimed_at_ms = now_ms()
         .map_err(|_| BackendDispatchError::from("backend_clock_invalid"))?
@@ -3793,18 +3803,27 @@ async fn open_exact_session_message(
     state: &ServiceState,
     body: ExactSessionMessageOpenBody,
 ) -> Result<agent_orchestration::contract::OpenInteractionReceipt, BackendDispatchError> {
-    open_session_message(state, body, None).await
+    let opened = open_session_message(state, body, None).await?;
+    opened.wake?;
+    Ok(opened.receipt)
+}
+
+// The Message commits before the separate wake. A sender that needs only
+// inbox acceptance must not treat a failed wake as permission to resend.
+struct OpenedSessionMessage {
+    receipt: agent_orchestration::contract::OpenInteractionReceipt,
+    wake: Result<(), BackendDispatchError>,
 }
 
 /// Opens a Message in a managed Session's inbox. Its sender is the one this
 /// backend `recorded` itself, an agent on another backend as a link read it
 /// (#1799), else the body's claim, resolved here: a request never names a
 /// recorded sender.
-pub(crate) async fn open_session_message(
+async fn open_session_message(
     state: &ServiceState,
     body: ExactSessionMessageOpenBody,
     recorded: Option<InteractionSender>,
-) -> Result<agent_orchestration::contract::OpenInteractionReceipt, BackendDispatchError> {
+) -> Result<OpenedSessionMessage, BackendDispatchError> {
     if body.schema_version != agent_orchestration::domain::INTERACTION_SCHEMA_VERSION {
         return Err(BackendDispatchError::terminal(
             "orchestration_request_invalid",
@@ -3855,15 +3874,15 @@ pub(crate) async fn open_session_message(
         })
         .await
         .map_err(exact_message_error)?;
-    interaction_wake::wake_exact_session_delivery(
+    let wake = interaction_wake::wake_exact_session_delivery(
         state,
         &session,
         &context,
         &mut receipt.deliveries,
         body.opened_at_ms,
     )
-    .await?;
-    Ok(receipt)
+    .await;
+    Ok(OpenedSessionMessage { receipt, wake })
 }
 
 async fn answer_exact_session_decision(
@@ -4438,6 +4457,12 @@ async fn dispatch_authorized(
         agent_name::SET_OPERATION => {
             boxed_operation(|| agent_name::set(state, &request.body)).await
         }
+        agent_lifecycle::GET_OPERATION => {
+            boxed_operation(|| agent_lifecycle::get(state, &request.body)).await
+        }
+        agent_lifecycle::PUT_OPERATION => {
+            boxed_operation(|| agent_lifecycle::put(state, &request.body)).await
+        }
         agent_read::MARKS_OPERATION => {
             boxed_operation(|| agent_read::marks(state, &request.body)).await
         }
@@ -4504,10 +4529,13 @@ async fn dispatch_authorized(
             if request.body == json!({ "schemaVersion": 1 }) {
                 Ok(json!({ "schemaVersion": 1, "version": version }))
             } else if request.body == json!({ "schemaVersion": 1, "waitsForPrevious": true }) {
+                let log_is_on = tokio::task::spawn_blocking(backend_log::is_on).await;
                 Ok(json!({
                     "schemaVersion": 1,
                     "version": version,
                     "waitsForPrevious": state.wait_for_previous(),
+                    "openFilesLow": dure_phone_hub::open_files::too_low(),
+                    "logOff": !log_is_on.unwrap_or(false),
                 }))
             } else {
                 Err("backend_release_invalid".into())
@@ -4517,22 +4545,7 @@ async fn dispatch_authorized(
             boxed_operation(|| agent_start::cloud_environments(state, &request.body)).await
         }
         agent_start::OPERATION | agent_start::SUGGEST_NAME => {
-            if !request
-                .expected
-                .required_capabilities
-                .iter()
-                .any(|capability| {
-                    capability == agent_start::CAPABILITY
-                        || (capability == "agent_spawn.cloud_antigravity.v1"
-                            && request.body["providerId"] == "antigravity"
-                            && request.body["worktree"]["kind"] == "cloud")
-                        || (capability == "agent_spawn.cloud_claude.v1"
-                            && request.body["providerId"] == "claude"
-                            && request.body["worktree"]["kind"] == "cloud")
-                        || (capability == "agent_spawn.cloud.v1"
-                            && request.body["worktree"]["kind"] == "cloud")
-                })
-            {
+            if !agent_start::supported(&request.body, &request.expected.required_capabilities) {
                 return Err(
                     BackendDispatchError::terminal("backend_capability_required")
                         .with_message("Update the backend to start a new agent from this note."),
@@ -4553,8 +4566,11 @@ async fn dispatch_authorized(
             let body: agent_spawn_apply::AgentSpawnApplyBody =
                 serde_json::from_value(request.body.clone())
                     .map_err(|_| "agent_spawn_apply_request_invalid".to_string())?;
-            boxed_operation(|| apply_agent_spawn_in(state, &authority, body, UntrustedFolder::Ask))
-                .await
+            let cause = AgentStartCauseV1::Request;
+            boxed_operation(|| {
+                apply_agent_spawn_in(state, &authority, body, UntrustedFolder::Ask, cause)
+            })
+            .await
         }
         agent_spawn_discard::OPERATION => {
             boxed_operation(|| agent_spawn_discard::discard(state, &authority, &request.body)).await
@@ -4574,6 +4590,15 @@ async fn dispatch_authorized(
             .map_err(Into::into),
         folder_questions::SETTLE => {
             boxed_operation(|| folder_questions::settle(state, &authority, &request.body)).await
+        }
+        signed_folder_trust::GIVE => {
+            boxed_operation(|| signed_folder_trust::give(state, &request.body)).await
+        }
+        signed_folder_trust::GIVEN => {
+            boxed_operation(|| signed_folder_trust::given(state, &request.body)).await
+        }
+        signed_folder_trust::TAKE_BACK => {
+            boxed_operation(|| signed_folder_trust::take_back(state, &request.body)).await
         }
         agent_spawn_host_check::OPERATION => {
             boxed_operation(|| agent_spawn_host_check::read(state, &request.body)).await
@@ -4648,7 +4673,8 @@ async fn dispatch_authorized(
                 })?;
             boxed_operation(|| agent_dispatch_stop_apply::status(state, body)).await
         }
-        "agent_runtime.project_move.preview.v1"
+        "agent_runtime.project_move.availability.v1"
+        | "agent_runtime.project_move.preview.v1"
         | "agent_runtime.project_move.apply.v1"
         | "agent_runtime.transition"
         | "agent_runtime.repair_intent.inspect.v1"
@@ -4763,7 +4789,9 @@ async fn dispatch_authorized(
                 .map_err(Into::into)
         }
         operation if operation.starts_with("schedule.") => {
-            boxed_operation(|| schedule_runtime::invoke(state, operation, &request.body)).await
+            let form = schedule_runtime::ScheduleForm::of(&request.expected.required_capabilities);
+            boxed_operation(|| schedule_runtime::invoke(state, form, operation, &request.body))
+                .await
         }
         "sessions.list" => {
             let body: SessionsListBody = serde_json::from_value(request.body.clone())
@@ -4826,9 +4854,14 @@ fn agent_conversation_api_error(
             AgentConversationApiErrorV1::ProviderFailed(provider) => {
                 Some(json!({ "providerCode": provider.code }))
             }
-            AgentConversationApiErrorV1::OwnLogin { reason_code, .. } => {
-                Some(json!({ "reasonCode": reason_code }))
-            }
+            AgentConversationApiErrorV1::OwnLogin {
+                reason_code,
+                reason_check,
+                ..
+            } => Some(match reason_check {
+                Some(check) => json!({ "reasonCode": reason_code, "reasonCheck": check }),
+                None => json!({ "reasonCode": reason_code }),
+            }),
             _ => None,
         },
         disposition,
@@ -5077,6 +5110,67 @@ fn backend_request_response(
     response
 }
 
+/// Only the first request may carry a value. Read it into the guarded
+/// allocation without leaving a copy in the persistent reader. Keep any
+/// following requests on the socket for that reader.
+async fn first_line(stream: &mut UnixStream, line: &mut Vec<u8>) -> io::Result<usize> {
+    let mut peek = dure_backend_client::WipedBytes(vec![0; 8192]);
+    let limit = MAX_REQUEST_BYTES as usize + 1;
+    while line.len() < limit {
+        let size = peek.0.len().min(limit - line.len());
+        let n = stream
+            .async_io(tokio::io::Interest::READABLE, || {
+                // SAFETY: the stream holds the descriptor open, and size fits
+                // the writable slice for the duration of the nonblocking peek.
+                let got = unsafe {
+                    libc::recv(
+                        stream.as_raw_fd(),
+                        peek.0.as_mut_ptr().cast(),
+                        size,
+                        libc::MSG_PEEK | libc::MSG_DONTWAIT,
+                    )
+                };
+                usize::try_from(got).map_err(|_| io::Error::last_os_error())
+            })
+            .await?;
+        if n == 0 {
+            break;
+        }
+        let used = peek.0[..n]
+            .iter()
+            .position(|b| *b == b'\n')
+            .map_or(n, |i| i + 1);
+        let start = line.len();
+        line.resize(start + used, 0);
+        stream.read_exact(&mut line[start..]).await?;
+        if line.ends_with(b"\n") {
+            break;
+        }
+    }
+    Ok(line.len())
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn the_first_line_leaves_the_following_request_on_the_stream() {
+    let (mut writer, mut reader) = UnixStream::pair().unwrap();
+    // The first line alone can exceed the socket's send buffer on macOS.
+    let send = async {
+        let line = "x".repeat(8192);
+        writer
+            .write_all(format!("{line}\nnext\n").as_bytes())
+            .await
+            .unwrap();
+        writer.shutdown().await.unwrap();
+    };
+    let mut first = Vec::with_capacity(MAX_REQUEST_BYTES as usize + 1);
+    let ((), received) = tokio::join!(send, first_line(&mut reader, &mut first));
+    assert_eq!(received.unwrap(), 8193);
+    let mut next = String::new();
+    BufReader::new(reader).read_line(&mut next).await.unwrap();
+    assert_eq!(next, "next\n");
+}
+
 async fn handle_connection(state: Arc<ServiceState>, stream: UnixStream) -> io::Result<()> {
     if peer_uid(&stream)? != unsafe { libc::geteuid() } {
         return Ok(());
@@ -5084,18 +5178,26 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UnixStream) -> io::
     // Which process connected, and when it started: an agent's secret goes
     // only to its own session (#2843).
     let peer = phone_hub::personal_secret::peer_of(&stream);
+    use dure_backend_client::{Wiped, WipedBytes};
     let mut reader = BufReader::new(stream);
     let mut persistent = false;
     loop {
-        let mut source = Vec::new();
+        let mut received = WipedBytes(Vec::with_capacity(if persistent {
+            0
+        } else {
+            MAX_REQUEST_BYTES as usize + 1
+        }));
+        let source = &mut received.0;
         let read_timeout = if persistent {
             PERSISTENT_IDLE_TIMEOUT
         } else {
             REQUEST_IO_TIMEOUT
         };
-        let read = {
+        let read = if persistent {
             let mut bounded = (&mut reader).take(MAX_REQUEST_BYTES + 1);
-            timeout(read_timeout, bounded.read_until(b'\n', &mut source)).await
+            timeout(read_timeout, bounded.read_until(b'\n', source)).await
+        } else {
+            timeout(read_timeout, first_line(reader.get_mut(), source)).await
         };
         match read {
             Err(_) | Ok(Ok(0)) => return Ok(()),
@@ -5105,7 +5207,7 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UnixStream) -> io::
         if source.len() as u64 > MAX_REQUEST_BYTES || !source.ends_with(b"\n") {
             return Ok(());
         }
-        let mut request: BackendRequest = match serde_json::from_slice(&source) {
+        let mut request: BackendRequest = match serde_json::from_slice(source) {
             Ok(request) => request,
             Err(_) => return Ok(()),
         };
@@ -5113,10 +5215,11 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UnixStream) -> io::
         // when it goes, however the request ends (#2843). It is served once
         // this build advertises it, one request a connection.
         let secret = request.operation == phone_hub::personal_secret::OPERATION;
-        let secret_body = secret.then(|| {
-            phone_hub::personal_secret::wipe_bytes(&mut source);
-            phone_hub::personal_secret::Wiped(std::mem::take(&mut request.body))
-        });
+        if persistent && !secret {
+            received.0.clear();
+        }
+        drop(received);
+        let secret_body = secret.then(|| Wiped::new(std::mem::take(&mut request.body)));
         let serve_secret = secret
             && phone_hub::personal_secret::served()
             && !persistent
@@ -5137,6 +5240,11 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UnixStream) -> io::
             return agent_mute::handle_subscription(state, reader, request).await;
         }
         if request.operation == folder_questions::SUBSCRIBE {
+            let required = &request.expected.required_capabilities;
+            let _here = required
+                .iter()
+                .any(|capability| capability == folder_questions::ANSWERS_DELEGATED)
+                .then(|| state.folder_questions.answering_here());
             return agent_change_feed::handle_subscription(state, reader, request, |state| {
                 state.folder_questions.changes()
             })
@@ -5192,6 +5300,8 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UnixStream) -> io::
                                         &dispatch_state,
                                         peer.as_ref(),
                                         &body.0,
+                                        &request.request_id,
+                                        &request.expected.required_capabilities,
                                     )
                                     .await;
                                 }
@@ -5215,16 +5325,22 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UnixStream) -> io::
         let should_shutdown =
             request_operation == "backend.shutdown" && response["kind"] == BACKEND_RESPONSE_KIND;
         let mut answered = response;
-        let mut response = serde_json::to_vec(&answered)?;
-        if secret {
-            phone_hub::personal_secret::wipe_json(&mut answered);
-        }
+        let mut guarded;
+        let mut ordinary;
+        let response = if secret {
+            let answer = Wiped::new(std::mem::take(&mut answered));
+            guarded = WipedBytes::encode(&answer.0, dure_backend_client::MAX_RESPONSE_BYTES)?;
+            &mut guarded.0
+        } else {
+            ordinary = serde_json::to_vec(&answered)?;
+            &mut ordinary
+        };
         if request_persistent {
             response.push(b'\n');
         }
         let stream = reader.get_mut();
         let written = timeout(REQUEST_IO_TIMEOUT, async {
-            stream.write_all(&response).await?;
+            stream.write_all(response).await?;
             if request_persistent {
                 stream.flush().await
             } else {
@@ -5232,9 +5348,6 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UnixStream) -> io::
             }
         })
         .await;
-        if secret {
-            phone_hub::personal_secret::wipe_bytes(&mut response);
-        }
         written
             .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "backend response timed out"))??;
         if should_shutdown {

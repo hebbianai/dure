@@ -312,6 +312,31 @@ async fn only_the_phone_that_failed_is_tried_again() {
     assert_eq!(hub.raise(&owner, finished("1")).await, Raised::AlreadySent);
 }
 
+#[tokio::test]
+async fn an_unsupported_failure_is_counted_once_and_stays_settled() {
+    let hub = Hub::new();
+    hub.phone("aa");
+    hub.service
+        .answer("aa", Ok(Answer::saying(422, "unsupported_kind")));
+    let owner = hub.owner();
+    let failed = alert("hmux:s:7:attention:f-1", Occasion::Failure);
+    let _ = backend_log::take_recorded();
+    assert!(matches!(
+        hub.raise(&owner, failed.clone()).await,
+        Raised::Failed(_)
+    ));
+    assert_eq!(hub.service.take(), [sent("aa", &failed)]);
+    hub.later(Duration::from_secs(120));
+    assert_eq!(hub.raise(&owner, failed).await, Raised::AlreadySent);
+    assert!(hub.service.take().is_empty());
+    let recorded = backend_log::take_recorded();
+    let dropped = recorded.iter().filter(|event| {
+        event.name() == "phone_alert_not_sent"
+            && event.field("why") == Some(&serde_json::json!("unsupported_kind"))
+    });
+    assert_eq!(dropped.count(), 1);
+}
+
 /// 403 and 422 are final for that phone; 429 is tried again when the
 /// service says, not sooner.
 #[tokio::test]
@@ -1226,7 +1251,7 @@ async fn the_owner_sends_the_screens_alert_as_it_comes() {
 fn notice(id: &str) -> Alert {
     alert(
         &format!("notify:n.{id}"),
-        Occasion::Notice(PushId::try_from(format!("n.{id}")).unwrap()),
+        Occasion::Notice(Some(PushId::try_from(format!("n.{id}")).unwrap())),
     )
 }
 
@@ -1560,17 +1585,19 @@ async fn messages_from_agents_off_holds_every_notice() {
     );
 }
 
-/// A command's notice names no agent. It goes to the phones that take
-/// messages as the push service's own sentence, without its notice id: the
-/// service refuses an id without an agent, and no phone could read it (#1246
-/// S3 PR 10).
+/// A command's notice names no agent. This computer's own keeps no words, so
+/// it goes to the phones that take messages as the push service's own
+/// sentence, without a notice id (#1246 S3 PR 10). One relayed from a server
+/// is kept, so its alert names the notice a phone reads it by, still without
+/// an agent (#1297).
 #[tokio::test]
-async fn a_command_s_notice_is_sent_without_an_agent_or_its_id() {
+async fn a_command_s_notice_names_no_agent_and_its_id_only_when_its_words_are_kept() {
     let hub = Hub::new();
     hub.phone("aa");
     let owner = hub.owner();
     let command = Alert {
         about: None,
+        occasion: Occasion::Notice(None),
         ..notice("1")
     };
     assert_eq!(
@@ -1582,6 +1609,19 @@ async fn a_command_s_notice_is_sent_without_an_agent_or_its_id() {
         Raised::Sent { phones: 1 }
     );
     assert_eq!(hub.service.take(), [sent("aa", &command)]);
+    let relayed = Alert {
+        about: None,
+        ..notice("3")
+    };
+    assert_eq!(
+        serde_json::to_value(relayed.push_event()).unwrap(),
+        serde_json::json!({ "kind": "message", "eventId": "notify:n.3", "notice": "n.3" })
+    );
+    assert_eq!(
+        hub.notify(&owner, relayed.clone()).await,
+        Raised::Sent { phones: 1 }
+    );
+    assert_eq!(hub.service.take(), [sent("aa", &relayed)]);
     // An agent's names both.
     let event = serde_json::to_value(notice("2").push_event()).unwrap();
     assert!(

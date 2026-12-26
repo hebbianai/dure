@@ -86,6 +86,14 @@ fn a_logs_directory_someone_else_may_read_is_refused() {
     fs::create_dir(&directory).unwrap();
     fs::set_permissions(&directory, fs::Permissions::from_mode(0o755)).unwrap();
     assert!(open(root.path()).is_err());
+
+    // Neither is a full log in it moved over the previous one.
+    let mut log = BoundedLog::unopened(root.path(), LOG_FILE);
+    fs::write(log.path(), vec![b'x'; MAX_LOG_BYTES as usize]).unwrap();
+    fs::write(log.previous_path(), "previous").unwrap();
+    assert!(log.append(b"{}\n").is_err());
+    let previous = fs::read_to_string(log.previous_path()).unwrap();
+    assert_eq!(previous, "previous");
 }
 
 /// A full disk can take a part of a line, of this backend or of another one

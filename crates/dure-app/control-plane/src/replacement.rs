@@ -37,6 +37,19 @@ const TRANSITION_TIMEOUT: Duration = Duration::from_millis(200);
 /// something a person has to know.
 const USUAL_WAIT: Duration = Duration::from_secs(60);
 
+/// Only the integration fixtures that deliberately stop a process shorten
+/// its waits. They run a debug build of the executable; a release build has no
+/// deadline override.
+pub(crate) fn wait_limit(normal: Duration) -> Duration {
+    #[cfg(debug_assertions)]
+    if let Ok(ms) = std::env::var("DURE_TEST_REPLACEMENT_WAIT_MS") {
+        return normal.min(Duration::from_millis(
+            ms.parse().expect("fixture wait in ms"),
+        ));
+    }
+    normal
+}
+
 /// An answer that carries the Hosts of the most agents (#2843) is within it.
 const MAX_ANSWER_BYTES: u64 = 128 * 1024;
 
@@ -302,12 +315,12 @@ pub(crate) async fn finish(state: Arc<ServiceState>) {
                     state.replacement.progress().refusal = refusal;
                 }
                 next = Instant::now() + pause;
-                pause = (pause * 2).min(LONGEST_PAUSE);
+                pause = (pause * 2).min(wait_limit(LONGEST_PAUSE));
             }
         } else if let Some(why) = ends_unused(
             root,
             source,
-            &state.descriptor.generation,
+            &state.descriptor,
             Instant::now() >= staged_until,
         ) {
             state.replacement.progress().ended_unused = Some(why);
@@ -319,14 +332,26 @@ pub(crate) async fn finish(state: Arc<ServiceState>) {
 }
 
 /// Why the backend `own`, staged to replace `source`, will never be in its
-/// place: another one will be, or it is too `late`. From then on nothing can
-/// switch to it any more. None while it is there.
-pub(crate) fn ends_unused(root: &Path, source: &str, own: &str, late: bool) -> Option<String> {
+/// place: another one will be, an earlier process of it was, or it is too
+/// `late`. From then on nothing can switch to it any more. None while it is
+/// there.
+pub(crate) fn ends_unused(
+    root: &Path,
+    source: &str,
+    own: &ServiceDescriptor,
+    late: bool,
+) -> Option<String> {
     let why = || {
         let current = read_descriptor(&root.join("control-plane.json"));
-        let current = current.ok().flatten()?.generation;
-        if current == own {
+        let current = current.ok().flatten()?;
+        if current == *own {
             return None;
+        }
+        let (current, own) = (current.generation, own.generation.as_str());
+        // This process holds the lock of its generation, so the one that was
+        // switched to has ended (#3831).
+        if current == own {
+            return Some("an earlier process of it was switched to".into());
         }
         // A staged one gets there only while `source` is the current backend
         // and the intent to replace that one is for it.
@@ -351,7 +376,7 @@ pub(crate) fn ends_unused(root: &Path, source: &str, own: &str, late: bool) -> O
     with_descriptor_transition_within(root, TRANSITION_TIMEOUT, |_| {
         let why = why();
         if why.is_some() {
-            remove_file(&candidate_descriptor_path(root, own))?;
+            remove_file(&candidate_descriptor_path(root, &own.generation))?;
         }
         Ok(why)
     })
@@ -404,7 +429,7 @@ pub(crate) async fn ask_to_stop(
     };
     let line = request_line(generation, "finish-replacement", "backend.shutdown", &body);
     let asked = handover::exchange(&socket_path, &line, proven, MAX_ANSWER_BYTES);
-    let refusal = match tokio::time::timeout(STOP_ANSWER_TIMEOUT, asked).await {
+    let refusal = match tokio::time::timeout(wait_limit(STOP_ANSWER_TIMEOUT), asked).await {
         Ok(Ok((answer, from_proven))) => {
             let carried = match from_proven {
                 true => handover::hosts_in(&answer),

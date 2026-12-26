@@ -4,6 +4,7 @@ mod commit_refusal_tests;
 mod limit_stop_tests;
 mod publication_observation_tests;
 mod recorded_rehost_fixture;
+mod restore_notice_tests;
 mod resume_publication_failure_tests;
 mod target_registration_fold_tests;
 
@@ -963,6 +964,7 @@ async fn credential_transition_restarts_a_stopped_native_source_and_outlives_its
             target_interaction_profile: AgentInteractionProfileV1::NativeCli,
             expected_source_revision: None,
             expected_operation_id: None,
+            expected_journal_revision: None,
             source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
             only_if_ended: false,
             share_conversations: false,
@@ -3913,7 +3915,7 @@ async fn admitted_native_stop_retains_source_when_hmux_already_replaced_it() {
         .unwrap();
 
     let _guard = state.agent_operations.acquire(&agent_id).await;
-    let outcome = agent_runtime_transition_apply::drive_locked(&state, admitted)
+    let outcome = agent_runtime_transition_apply::drive_locked(&state, admitted, None)
         .await
         .unwrap();
     assert!(matches!(
@@ -4158,6 +4160,7 @@ async fn account_switch_self_heals_repair_required_writer_conflict_from_managed_
             target_interaction_profile: AgentInteractionProfileV1::NativeCli,
             expected_source_revision: Some(1),
             expected_operation_id: Some(repair_operation.clone()),
+            expected_journal_revision: None,
             source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
             only_if_ended: false,
             share_conversations: false,
@@ -4306,6 +4309,7 @@ async fn admitted_native_transition_handles_old_host_without_managed_replacement
             target_interaction_profile: AgentInteractionProfileV1::NativeCli,
             expected_source_revision: Some(1),
             expected_operation_id: None,
+            expected_journal_revision: None,
             source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
             only_if_ended: false,
             share_conversations: false,
@@ -4517,6 +4521,7 @@ async fn admitted_native_transition_fails_closed_on_mismatched_managed_replaceme
             target_interaction_profile: AgentInteractionProfileV1::NativeCli,
             expected_source_revision: Some(1),
             expected_operation_id: None,
+            expected_journal_revision: None,
             source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
             only_if_ended: false,
             share_conversations: false,
@@ -4701,6 +4706,7 @@ async fn admitted_native_transition_refuses_empty_observed_environment_for_crede
             target_interaction_profile: AgentInteractionProfileV1::NativeCli,
             expected_source_revision: Some(1),
             expected_operation_id: None,
+            expected_journal_revision: None,
             source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
             only_if_ended: false,
             share_conversations: false,
@@ -4963,6 +4969,7 @@ async fn converged_account_switch_apply_replays_idempotently_with_pre_convergenc
 
     // Make stop_exact fail retryably so the first apply converges rev 1 -> 2,
     // admits the rev 2 -> 3 transition, and returns retryable before commit.
+    state.stop_patience = UNKNOWN_STOP_PATIENCE;
     let runtime = state.hmux_identity.runtime_executable_path.clone();
     let reconcile_refused = ManagedStopBrokerResponse::refused(
         "hmux_managed_stop_intent_not_found",
@@ -4992,6 +4999,7 @@ async fn converged_account_switch_apply_replays_idempotently_with_pre_convergenc
         target_interaction_profile: AgentInteractionProfileV1::NativeCli,
         expected_source_revision: Some(1),
         expected_operation_id: Some(repair_operation.clone()),
+        expected_journal_revision: None,
         source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
         only_if_ended: false,
         share_conversations: false,
@@ -5214,6 +5222,7 @@ async fn hibernate_and_discard_do_not_bypass_source_fences_after_hmux_replacemen
             expected_source_revision: 1,
             wake_after_stop: false,
             scheduled_work_holds: false,
+            stop_background_work: false,
             expected_idle: Some(agent_runtime_transition_apply::deferred::ObservedIdleV1 {
                 source_authority: AgentRuntimeBindingAuthorityV1::NativeCli {
                     authority: source_authority.clone(),
@@ -5261,6 +5270,7 @@ async fn hibernate_and_discard_do_not_bypass_source_fences_after_hmux_replacemen
             target_interaction_profile: AgentInteractionProfileV1::NativeCli,
             expected_source_revision: Some(1),
             expected_operation_id: None,
+            expected_journal_revision: None,
             source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Discard,
             only_if_ended: false,
             share_conversations: false,
@@ -5433,6 +5443,7 @@ async fn repair_required_writer_conflict_with_source_close_falls_through_to_repl
             target_interaction_profile: AgentInteractionProfileV1::NativeCli,
             expected_source_revision: Some(1),
             expected_operation_id: Some(repair_operation.clone()),
+            expected_journal_revision: None,
             source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
             only_if_ended: false,
             share_conversations: false,
@@ -5669,6 +5680,7 @@ async fn rotated_credential_after_managed_replacement_stays_unclaimed_and_is_not
     )
     .unwrap();
 
+    state.stop_patience = UNKNOWN_STOP_PATIENCE;
     let result = agent_runtime_transition_apply::apply(
         &state,
         "apply-rotated-account-a",
@@ -5678,6 +5690,7 @@ async fn rotated_credential_after_managed_replacement_stays_unclaimed_and_is_not
             target_interaction_profile: AgentInteractionProfileV1::NativeCli,
             expected_source_revision: Some(1),
             expected_operation_id: Some(repair_operation),
+            expected_journal_revision: None,
             source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
             only_if_ended: false,
             share_conversations: false,
@@ -5924,7 +5937,7 @@ async fn stop_source_retains_source_when_replacement_completes_during_stop_exact
 
     {
         let _guard = state.agent_operations.acquire(&agent_id).await;
-        let outcome = agent_runtime_transition_apply::drive_locked(&state, admitted)
+        let outcome = agent_runtime_transition_apply::drive_locked(&state, admitted, None)
             .await
             .unwrap();
         assert!(
@@ -5995,7 +6008,7 @@ async fn stop_source_retains_source_when_replacement_completes_during_stop_exact
         .unwrap();
     {
         let _guard = state.agent_operations.acquire(&agent_id).await;
-        let outcome = agent_runtime_transition_apply::drive_locked(&state, second)
+        let outcome = agent_runtime_transition_apply::drive_locked(&state, second, None)
             .await
             .unwrap();
         assert!(matches!(

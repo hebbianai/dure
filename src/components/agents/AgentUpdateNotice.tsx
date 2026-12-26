@@ -1,3 +1,4 @@
+import { X } from "lucide-react";
 import {
 	useAgentUpdateNotNow,
 	useAgentUpdateRun,
@@ -7,6 +8,7 @@ import {
 	useServerName,
 } from "@/components/agents/useAgentUpdate";
 import { ServerSentence } from "@/components/agents/AgentUpdateServers";
+import { CornerNotice } from "@/components/common/CornerNotice";
 import { FLOATING_CARD } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import {
@@ -19,11 +21,13 @@ import { offersNewerThan } from "@/lib/agents/agentUpdateNotNow";
 import {
 	answerAgentUpdateCard,
 	agentUpdateRowInHand,
+	hideAgentUpdateProgress,
 	isAgentUpdateRunning,
 	openAgentUpdate,
 } from "@/lib/agents/agentUpdateRun";
 import { agentUpdateStatusText } from "@/lib/agents/agentUpdateText";
 import { t } from "@/lib/i18n";
+import { cn } from "@/lib/utils";
 
 /** In the main window: the reads of which Dure each agent's Host runs, and
  * the agents the run takes by itself. It shows nothing. */
@@ -35,8 +39,10 @@ export function AgentUpdateAutomatic() {
 
 /** The card the corner shows: while the run updates agents by itself, how
  * far it is, and how many it left to the person once only those are left;
- * otherwise the offer to update the agents that run an older Dure. Either
- * stays away once answered in this session, and the offer also once "Not
+ * otherwise the offer to update the agents that run an older Dure; or, when
+ * the dialog is closed while an update run is still working or waiting in the
+ * background, a compact progress indicator that reopens the dialog. Either
+ * card stays away once answered in this session, and the offer also once "Not
  * now" was said for what it offered, until an agent can go to a newer
  * release on its backend than "Not now" saw there. A run that updated every
  * agent by itself shows no card.
@@ -58,6 +64,13 @@ export type AgentUpdateCard =
 			count: number;
 			/** The server of the one agent offered, when it runs on one. */
 			server?: string;
+	  }
+	| {
+			kind: "progress";
+			version: string | null;
+			line: string;
+			/** True when the background run stopped at a failed agent. */
+			stopped: boolean;
 	  };
 
 export function useAgentUpdateCard(): AgentUpdateCard | null {
@@ -71,32 +84,49 @@ export function useAgentUpdateCard(): AgentUpdateCard | null {
 	const server = useServerName(
 		outside.length === 1 ? outside[0]?.hostId : undefined,
 	);
+	const running = isAgentUpdateRunning(run);
 	if (run.automatic) {
 		const states = run.rows.map((row) => row.state);
 		const stage = automaticAgentUpdateStage(states);
-		if (run.cardAnswered || stage === "done") return null;
-		const counts = agentUpdateCounts(states);
+		if (!run.cardAnswered && stage !== "done") {
+			const counts = agentUpdateCounts(states);
+			return {
+				kind: "automatic",
+				version: oneRelease(run.rows),
+				line: agentUpdateStatusText(run, running, []),
+				left: stage === "left" ? counts.total - counts.updated : null,
+			};
+		}
+	} else if (
+		outside.length > 0 &&
+		!run.cardAnswered &&
+		offersNewerThan(outside, notNow)
+	) {
 		return {
-			kind: "automatic",
-			version: oneRelease(run.rows),
-			line: agentUpdateStatusText(run, isAgentUpdateRunning(run), []),
-			left: stage === "left" ? counts.total - counts.updated : null,
+			kind: "offer",
+			version: oneRelease(outside),
+			offered: outside,
+			count: outside.length,
+			...(server === undefined ? {} : { server }),
 		};
 	}
 	if (
-		outside.length === 0 ||
-		run.cardAnswered ||
-		!offersNewerThan(outside, notNow)
+		!run.dialogOpen &&
+		!run.progressHidden &&
+		run.rows.length > 0 &&
+		running
 	) {
-		return null;
+		const stopped =
+			run.rows.find((row) => row.agentId === run.stoppedAt)?.state.kind ===
+			"start_failed";
+		return {
+			kind: "progress",
+			version: oneRelease(run.rows),
+			line: agentUpdateStatusText(run, true, []),
+			stopped,
+		};
 	}
-	return {
-		kind: "offer",
-		version: oneRelease(outside),
-		offered: outside,
-		count: outside.length,
-		...(server === undefined ? {} : { server }),
-	};
+	return null;
 }
 
 /** What the offer says of its agents: the release they go to, and the
@@ -140,8 +170,21 @@ export function AgentUpdateNotice({ hidden = false }: { hidden?: boolean }) {
 			/>
 		);
 	}
+	if (card.kind === "progress") {
+		return (
+			<AgentUpdateProgressBar
+				title={
+					card.version === null
+						? t("agents.update.autoCardTitleReleases")
+						: t("agents.update.autoCardTitle", { version: card.version })
+				}
+				line={card.line}
+				stopped={card.stopped}
+			/>
+		);
+	}
 	return (
-		<div className="fixed right-5 bottom-5 z-[100] w-[min(24rem,calc(100vw-2.5rem))]">
+		<CornerNotice>
 			<section
 				aria-labelledby="agent-update-title"
 				className={`pointer-events-auto p-4 text-foreground ${FLOATING_CARD}`}
@@ -169,7 +212,66 @@ export function AgentUpdateNotice({ hidden = false }: { hidden?: boolean }) {
 					</Button>
 				</div>
 			</section>
-		</div>
+		</CornerNotice>
+	);
+}
+
+/** Compact bottom-right indicator while an update run continues in the
+ * background after its dialog was closed. Clicking it reopens Update agents;
+ * closing it hides only the indicator. */
+function AgentUpdateProgressBar({
+	title,
+	line,
+	stopped,
+}: {
+	title: string;
+	line: string;
+	stopped: boolean;
+}) {
+	return (
+		<CornerNotice className="w-[min(22rem,calc(100vw-2.5rem))]">
+			<section
+				aria-label={title}
+				className={`pointer-events-auto flex items-center gap-2 px-3 py-2.5 text-foreground ${FLOATING_CARD}`}
+			>
+				<button
+					type="button"
+					onClick={openAgentUpdate}
+					className="flex min-w-0 flex-1 items-center gap-2.5 rounded-md px-1 py-0.5 text-start outline-none transition-colors hover:bg-glass-tint-hover focus-visible:ring-2 focus-visible:ring-ring"
+				>
+					<span
+						aria-hidden="true"
+						className={cn(
+							"h-2 w-2 shrink-0 rounded-full",
+							stopped ? "bg-destructive" : "bg-primary animate-pulse",
+						)}
+					/>
+					<span className="min-w-0 flex-1">
+						<span className="block truncate text-xs font-medium text-foreground">
+							{title}
+						</span>
+						<span
+							role="status"
+							className={cn(
+								"block truncate text-xs",
+								stopped ? "text-destructive" : "text-muted-foreground",
+							)}
+						>
+							{line}
+						</span>
+					</span>
+				</button>
+				<Button
+					type="button"
+					size="icon-xs"
+					variant="ghost"
+					aria-label={t("common.close")}
+					onClick={hideAgentUpdateProgress}
+				>
+					<X className="h-3.5 w-3.5" />
+				</Button>
+			</section>
+		</CornerNotice>
 	);
 }
 
@@ -184,7 +286,7 @@ function AutomaticAgentUpdateCard({
 	line: string;
 }) {
 	return (
-		<div className="fixed right-5 bottom-5 z-[100] w-[min(24rem,calc(100vw-2.5rem))]">
+		<CornerNotice>
 			<section
 				aria-labelledby="agent-update-title"
 				className={`pointer-events-auto p-4 text-foreground ${FLOATING_CARD}`}
@@ -209,6 +311,6 @@ function AutomaticAgentUpdateCard({
 					</Button>
 				</div>
 			</section>
-		</div>
+		</CornerNotice>
 	);
 }

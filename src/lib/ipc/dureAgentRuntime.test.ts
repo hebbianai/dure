@@ -485,6 +485,45 @@ describe("Dure Agent runtime client", () => {
 		});
 	});
 
+	it("carries the check a parked change's login failed, when the backend names one (#2662)", async () => {
+		const source = envelope();
+		const parked = (check?: unknown) => ({
+			state: "transitioning",
+			schemaVersion: 1,
+			projectionContext: projectionContext(),
+			agentId: "agent-1",
+			operationId: "runtime-transition-1",
+			stage: "repair_required",
+			journalRevision: 3,
+			targetInteractionProfile: "structured_protocol",
+			targetExecutionProfile: source.result.receipt.executionProfile,
+			targetFailure: {
+				kind: "credential_unavailable",
+				providerCode: "provider_credential_profile_unavailable",
+				...(check !== undefined && { check }),
+			},
+		});
+		const read = async (check?: unknown) =>
+			createDureAgentRuntimeClient({
+				invokeCommand: vi
+					.fn()
+					.mockResolvedValue({ ...source, result: parked(check) }),
+			}).inspectExact("agent-1", source.routeAuthority);
+
+		await expect(read("credential_overlay_wrong_type")).resolves.toMatchObject({
+			state: "repair_required",
+			failureKind: "credential_unavailable",
+			failureCheck: "credential_overlay_wrong_type",
+		});
+		// An older backend names none, and a check that isn't a token is left
+		// out rather than refusing the whole observation.
+		for (const check of [undefined, "not a token", 7]) {
+			const observed = await read(check);
+			expect(observed.state).toBe("repair_required");
+			expect(observed).not.toHaveProperty("failureCheck");
+		}
+	});
+
 	it("projects an absent launch selection as provider defaults", async () => {
 		const source = envelope();
 		const invokeCommand = vi.fn().mockResolvedValue({
@@ -1195,6 +1234,26 @@ describe("Dure Agent runtime client", () => {
 		);
 	});
 
+	it("says nothing of the session's own login for a reason the backend says is the target's (#2662)", () => {
+		const kept = (more: Record<string, unknown>) =>
+			new DureAgentRuntimeSourceActiveError(
+				new DureBackendRequestError(
+					"agent_runtime_source_retained",
+					"kept",
+					{ kind: "operation", disposition: "terminal" } as never,
+					{ reasonCode: "codex_app_server_credential_unavailable", ...more },
+				),
+			);
+		const target = kept({ reasonLogin: "target" });
+		expect(target.keptForTargetLogin).toBe(true);
+		expect(target.loginFailure).toBeUndefined();
+		expect(target.message).toBe(t("agents.runtime.sourceRetained"));
+		// Without it, as from an older backend, the code is the session's own.
+		const own = kept({});
+		expect(own.keptForTargetLogin).toBe(false);
+		expect(own.loginFailure).toBe(t("agents.runtime.keptLogin.signedOut"));
+	});
+
 	it("presents structured runtime unavailability without exposing the protocol code", async () => {
 		const source = envelope();
 		const client = createDureAgentRuntimeClient({
@@ -1670,6 +1729,39 @@ it("carries the exact predecessor fence and committed repair lineage across IPC"
 	expect(result.transitionLineage).toEqual(transitionLineage);
 });
 
+it("names the switch a kept login ends by its operation and revision, never by revision alone (#3836)", async () => {
+	const source = envelope();
+	const invokeCommand = vi.fn().mockResolvedValue(source);
+	const client = createDureAgentRuntimeClient({ invokeCommand });
+	const keep = {
+		agentId: "agent-1",
+		targetInteractionProfile: "structured_protocol",
+		expectedSourceRevision: 1,
+		routeAuthority: source.routeAuthority,
+	} as const;
+	await client.transition({
+		...keep,
+		expectedOperationId: "switch-1",
+		expectedJournalRevision: 3,
+	});
+	expect(invokeCommand).toHaveBeenCalledWith(
+		"dure_backend_request",
+		expect.objectContaining({
+			body: expect.objectContaining({
+				expectedOperationId: "switch-1",
+				expectedJournalRevision: 3,
+			}),
+		}),
+	);
+	for (const unnamed of [
+		{ expectedJournalRevision: 3 },
+		{ expectedOperationId: "switch-1", expectedJournalRevision: 0 },
+	]) {
+		await expect(client.transition({ ...keep, ...unnamed })).rejects.toThrow();
+	}
+	expect(invokeCommand).toHaveBeenCalledTimes(1);
+});
+
 it.each([
 	null,
 	{ operationId: "repair-1", predecessorOperationId: "repair-1" },
@@ -1803,6 +1895,7 @@ describe("DureAgentRuntimeSourceActiveError.waitable", () => {
 	it("waits when the stop kept the session without a cause", () => {
 		expect(kept().waitable).toBe(true);
 		expect(kept({}).waitable).toBe(true);
+		expect(kept({ keptCause: "host_reports_change" }).waitable).toBe(true);
 	});
 
 	it("doesn't wait when the stop kept the session for a cause it names", () => {

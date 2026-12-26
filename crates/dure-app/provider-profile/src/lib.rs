@@ -10,6 +10,7 @@
 mod account_servers;
 #[cfg(test)]
 mod account_servers_tests;
+pub mod amp_login;
 mod antigravity_trust;
 pub mod claude_account_settings;
 pub mod claude_login;
@@ -19,29 +20,39 @@ pub mod claude_settings;
 mod claude_shapes;
 mod claude_shared_state;
 mod codex_sandbox;
+mod codex_trust;
 mod conversation_files;
 mod conversation_projects;
 pub mod conversation_sharing;
+// The control plane's tests write their fixtures the same way.
+#[cfg(test)]
+#[path = "../../control-plane/src/fixture_executable.rs"]
+mod fixture_executable;
 pub mod left_undone;
 pub mod login_usage;
+pub mod regenerated_copy;
 mod trust_file;
 mod trust_grants;
 mod trust_ledger;
+mod trust_made;
 #[cfg(test)]
 mod trust_project_tests;
 pub mod usage_check;
 
 pub use codex_sandbox::codex_sandboxed_by_settings;
 pub use trust_grants::{
-    FolderTrustGrant, TrustAnsweredOn, folder_trust_grants, grant_folder_trust,
+    AnsweredPhone, FolderTrustGrant, TrustAnsweredOn, folder_trust_grants, grant_folder_trust,
     take_back_folder_trust,
 };
+pub use trust_made::{end_made_trust, settle_made_trust, trust_made_folder};
 
 /// Where a provider records the folders a person trusted at its prompt,
 /// relative to its profile folder or home, and how to read that record.
 struct WorkspaceTrustRecord {
     provider: &'static str,
     path: &'static str,
+    /// The same in an account's folder, where that differs.
+    account_path: &'static str,
     file: fn(&Path) -> trust_file::TrustFile<'_>,
     read: fn(&Path, &Path) -> Result<bool, String>,
     /// Adds a folder the person chose, given its canonical path.
@@ -64,6 +75,7 @@ const WORKSPACE_TRUST_RECORDS: &[WorkspaceTrustRecord] = &[
     WorkspaceTrustRecord {
         provider: "claude",
         path: ".claude.json",
+        account_path: ".claude.json",
         file: claude_shared_state::settings_file,
         read: claude_shared_state::workspace_trusted,
         trust: claude_shared_state::trust_folder,
@@ -75,12 +87,25 @@ const WORKSPACE_TRUST_RECORDS: &[WorkspaceTrustRecord] = &[
     WorkspaceTrustRecord {
         provider: "antigravity",
         path: ".gemini/antigravity-cli/settings.json",
+        account_path: ".gemini/antigravity-cli/settings.json",
         file: antigravity_trust::settings_file,
         read: antigravity_trust::workspace_trusted,
         trust: antigravity_trust::trust_folder,
         lists: antigravity_trust::lists,
         untrust: antigravity_trust::untrust_folder,
         carry: Some(antigravity_trust::carry_repository_trust),
+    },
+    WorkspaceTrustRecord {
+        provider: "codex",
+        path: ".codex/config.toml",
+        account_path: "config.toml",
+        file: codex_trust::settings_file,
+        read: codex_trust::workspace_trusted,
+        trust: codex_trust::trust_folder,
+        lists: codex_trust::lists,
+        untrust: codex_trust::untrust_folder,
+        // Codex 0.179.0 looks up a worktree's repository itself.
+        carry: None,
     },
 ];
 
@@ -95,8 +120,23 @@ impl WorkspaceTrustRecord {
         });
         std::iter::once(platform_home)
             .chain(own.map(PathBuf::as_path))
-            .map(|home| home.join(self.path))
+            .map(|home| self.at(home))
             .collect()
+    }
+
+    /// This provider's record in `root`: an account's folder, named after the
+    /// provider in the accounts folder, or else a home.
+    fn at(&self, root: &Path) -> PathBuf {
+        let name = root.file_name().and_then(|name| name.to_str());
+        let is_account = name
+            .and_then(|name| name.strip_prefix(self.provider))
+            .is_some_and(|rest| rest.starts_with('-'))
+            && root.parent().and_then(Path::file_name) == Some("accounts".as_ref());
+        root.join(if is_account {
+            self.account_path
+        } else {
+            self.path
+        })
     }
 }
 
@@ -127,7 +167,7 @@ pub fn workspace_trusted(
     WORKSPACE_TRUST_RECORDS
         .iter()
         .find(|record| record.provider == provider)
-        .map(|record| (record.read)(&root.join(record.path), workspace))
+        .map(|record| (record.read)(&record.at(root), workspace))
 }
 
 /// Whether an answer to trust a folder can be written for `provider` in `root`.
@@ -137,7 +177,7 @@ pub fn takes_folder_trust(provider: &str, root: &Path) -> bool {
     WORKSPACE_TRUST_RECORDS
         .iter()
         .filter(|record| record.provider == provider)
-        .any(|record| (record.file)(&root.join(record.path)).takes_edits())
+        .any(|record| (record.file)(&record.at(root)).takes_edits())
 }
 
 /// Records `folder` as trusted by each provider above, in the person's own
@@ -160,7 +200,11 @@ pub fn trust_project(dure_home: &Path, platform_home: &Path, folder: &Path) -> R
     if let Err(error) = antigravity_trust::release(dure_home, folder) {
         refused.push(error);
     }
-    for record in WORKSPACE_TRUST_RECORDS {
+    // Codex's accounts follow the person's home, which the app writes itself.
+    let records = WORKSPACE_TRUST_RECORDS
+        .iter()
+        .filter(|record| record.provider != "codex");
+    for record in records {
         // Everyone who writes Claude's records takes this lock.
         let _claude = if record.provider == "claude" && !accounts.is_empty() {
             match claude_shared_state::lock(&account_root) {
@@ -191,6 +235,30 @@ pub fn asks_in_each_worktree(provider: &str) -> bool {
     WORKSPACE_TRUST_RECORDS
         .iter()
         .any(|record| record.provider == provider && record.carry.is_some())
+}
+
+/// The main folder of the repository `worktree` was made in for `project`,
+/// when trust there lets `provider` start in `worktree`. None where the folder
+/// is not sure to be the repository's checkout.
+///
+/// None also for the home folder and those above it, whose trust would cover
+/// almost everything, as when a person adds a project. Who can write to the
+/// folder is the caller's to check.
+pub fn repository_to_trust(
+    provider: &str,
+    platform_home: &Path,
+    project: &Path,
+    worktree: &Path,
+) -> Option<PathBuf> {
+    let record = WORKSPACE_TRUST_RECORDS
+        .iter()
+        .find(|record| record.provider == provider)?;
+    let resolve = |path: &Path| path.canonicalize().ok();
+    let worktree = resolve(worktree)?;
+    let repository = dure_git_checkout::main_checkout_of_worktree(&worktree, project)?;
+    let covers = record.carry.is_none()
+        || antigravity_trust::may_take_on_trust(&repository, &worktree).is_ok();
+    (covers && !resolve(platform_home)?.starts_with(&repository)).then_some(repository)
 }
 
 /// Records `worktree` as trusted in `provider`'s own record in `root` when the
@@ -255,8 +323,9 @@ pub fn carry_account_trust(
         .map_err(|error| format!("{}: {error}", record.path))
 }
 
-/// Takes back the trust Dure carried to worktrees that are gone or replaced, and
-/// the trust it carried from where the person has taken it back since. Never an
+/// Takes back the trust Dure carried to worktrees that are gone or replaced, the
+/// trust it carried from where the person has taken it back since, and the trust
+/// for folders it made whose agent or folder is gone. Never an
 /// entry the person made. An entry that can't be taken back is named in the
 /// error and tried again the next time.
 pub fn prune_worktree_trust(dure_home: &Path, platform_home: &Path) -> Result<(), String> {
@@ -266,8 +335,11 @@ pub fn prune_worktree_trust(dure_home: &Path, platform_home: &Path) -> Result<()
         .filter(|record| record.carry.is_some())
         .flat_map(|record| record.files(platform_home, &accounts))
         .collect();
+    // First, so that copies of what it takes back go with it.
+    let made = trust_made::prune_made_trust(dure_home, platform_home);
     antigravity_trust::prune_worktree_trust(dure_home, &homes)?;
-    trust_grants::folder_trust_grants(dure_home, platform_home).map(|_| ())
+    trust_grants::folder_trust_grants(dure_home, platform_home)?;
+    made
 }
 
 mod codex_approvals;
@@ -364,6 +436,9 @@ pub struct OverlayPolicy {
     /// The spawn-synced files a person's changes are saved in, and not the
     /// provider's caches and markers.
     settings_files: &'static [SettingsFile],
+    /// The shared directory the provider fills with a copy of its own when
+    /// it starts, which is set aside to make its link (#3866).
+    regenerated_copy: Option<regenerated_copy::RegeneratedCopy>,
 }
 
 impl OverlayPolicy {
@@ -414,6 +489,7 @@ const CODEX_OVERLAY_POLICY: OverlayPolicy = OverlayPolicy {
     append_files: CODEX_APPEND_FILES,
     spawn_sync_files: CODEX_SPAWN_SYNC_FILES,
     settings_files: kept_settings::CODEX_FILES,
+    regenerated_copy: Some(regenerated_copy::CODEX_SYSTEM_SKILLS),
 };
 const CLAUDE_OVERLAY_POLICY: OverlayPolicy = OverlayPolicy {
     canonical_directory_name: ".claude",
@@ -424,6 +500,7 @@ const CLAUDE_OVERLAY_POLICY: OverlayPolicy = OverlayPolicy {
     append_files: CLAUDE_APPEND_FILES,
     spawn_sync_files: CLAUDE_SPAWN_SYNC_FILES,
     settings_files: kept_settings::CLAUDE_FILES,
+    regenerated_copy: None,
 };
 static OVERLAY_TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 const MAX_TRANSFER_CREDENTIAL_BYTES: u64 = 4 * 1024 * 1024;
@@ -653,15 +730,25 @@ fn create_or_require_owned_directory(
         }
     }
     let canonical = require_owned_real_directory(path, label)?;
-    std::fs::set_permissions(&canonical, std::fs::Permissions::from_mode(mode)).map_err(
-        |error| {
-            typed_error(
-                "credential_directory_create_failed",
-                format!("secure {label}: {error}"),
-            )
-        },
-    )?;
+    restrict_mode(&canonical, mode).map_err(|error| {
+        typed_error(
+            "credential_directory_create_failed",
+            format!("secure {label}: {error}"),
+        )
+    })?;
     Ok(canonical)
+}
+
+/// Give `path` the mode `mode` unless it has it. Setting the mode a file
+/// already has still changes its attributes, and a running provider that
+/// watches its home takes that for a change: Codex reports its skills changed
+/// and redraws an idle screen, so a move or a switch no longer finds the Agent
+/// as it was previewed (#2662).
+fn restrict_mode(path: &Path, mode: u32) -> std::io::Result<()> {
+    if std::fs::metadata(path)?.permissions().mode() & 0o7777 == mode {
+        return Ok(());
+    }
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
 }
 
 fn validate_legacy_app_root_alias(home: &Path) -> Result<Option<PathBuf>, String> {
@@ -1047,14 +1134,12 @@ fn lock_profile(account_root: &Path, profile_name: &str) -> Result<ProfileLock, 
             ));
         }
     }
-    std::fs::set_permissions(&lock_directory, std::fs::Permissions::from_mode(0o700)).map_err(
-        |error| {
-            typed_error(
-                "credential_overlay_io",
-                format!("secure lock root: {error}"),
-            )
-        },
-    )?;
+    restrict_mode(&lock_directory, 0o700).map_err(|error| {
+        typed_error(
+            "credential_overlay_io",
+            format!("secure lock root: {error}"),
+        )
+    })?;
     let lock_path = lock_directory.join(format!("{profile_name}.lock"));
     if let Ok(metadata) = std::fs::symlink_metadata(&lock_path) {
         if !metadata.is_file() || metadata.file_type().is_symlink() {
@@ -1089,13 +1174,15 @@ fn lock_profile(account_root: &Path, profile_name: &str) -> Result<ProfileLock, 
             "profile lock must be a regular file owned by the current user",
         ));
     }
-    file.set_permissions(std::fs::Permissions::from_mode(0o600))
-        .map_err(|error| {
-            typed_error(
-                "credential_overlay_io",
-                format!("secure profile lock: {error}"),
-            )
-        })?;
+    if lock_metadata.permissions().mode() & 0o7777 != 0o600 {
+        file.set_permissions(std::fs::Permissions::from_mode(0o600))
+            .map_err(|error| {
+                typed_error(
+                    "credential_overlay_io",
+                    format!("secure profile lock: {error}"),
+                )
+            })?;
+    }
     file.lock_exclusive().map_err(|error| {
         typed_error(
             "credential_overlay_lock_failed",
@@ -1197,6 +1284,7 @@ struct OverlayTransaction {
     created: Vec<PublishedPath>,
     created_directories: Vec<PublishedPath>,
     removed_directories: Vec<overlay_topology::RemovedDirectory>,
+    set_aside: Vec<regenerated_copy::SetAsideDirectory>,
     replacements: Vec<Replacement>,
     committed: bool,
 }
@@ -1218,6 +1306,9 @@ impl OverlayTransaction {
         // The overlay is already published. Backup cleanup must never make
         // Drop interpret it as uncommitted and remove a live destination.
         self.committed = true;
+        for set_aside in &self.set_aside {
+            set_aside.report();
+        }
         let mut cleanup_error = None;
         for replacement in &self.replacements {
             if let Err(error) = std::fs::remove_file(&replacement.backup) {
@@ -1255,6 +1346,9 @@ impl Drop for OverlayTransaction {
                 let _ = std::fs::remove_file(&created.path);
                 let _ = sync_parent_directory(&created.path);
             }
+        }
+        for set_aside in self.set_aside.iter().rev() {
+            set_aside.restore();
         }
         for removed in self.removed_directories.iter().rev() {
             let _ = removed.restore();
@@ -1674,14 +1768,12 @@ fn prepare_reviewed_overlay(
         })?,
         "account root",
     )?;
-    std::fs::set_permissions(&account_root, std::fs::Permissions::from_mode(0o700)).map_err(
-        |error| {
-            typed_error(
-                "credential_overlay_io",
-                format!("secure account root: {error}"),
-            )
-        },
-    )?;
+    restrict_mode(&account_root, 0o700).map_err(|error| {
+        typed_error(
+            "credential_overlay_io",
+            format!("secure account root: {error}"),
+        )
+    })?;
     let account_directory = require_owned_real_directory(account_directory, "profile directory")?;
     let profile_name = account_directory
         .file_name()
@@ -1695,14 +1787,12 @@ fn prepare_reviewed_overlay(
     let _lock = lock_profile(&account_root, profile_name)?;
 
     let entries = overlay_topology::SharedEntries::inspect(home, &account_directory, policy)?;
-    std::fs::set_permissions(&account_directory, std::fs::Permissions::from_mode(0o700)).map_err(
-        |error| {
-            typed_error(
-                "credential_overlay_io",
-                format!("secure profile directory: {error}"),
-            )
-        },
-    )?;
+    restrict_mode(&account_directory, 0o700).map_err(|error| {
+        typed_error(
+            "credential_overlay_io",
+            format!("secure profile directory: {error}"),
+        )
+    })?;
     let credential = account_directory.join(policy.credential_file_name);
     match std::fs::symlink_metadata(&credential) {
         Ok(metadata) => {
@@ -1719,14 +1809,15 @@ fn prepare_reviewed_overlay(
                     ),
                 ));
             }
-            std::fs::set_permissions(&credential, std::fs::Permissions::from_mode(0o600)).map_err(
-                |error| {
-                    typed_error(
-                        "credential_overlay_io",
-                        format!("secure credential file: {error}"),
-                    )
-                },
-            )?;
+            if metadata.permissions().mode() & 0o7777 != 0o600 {
+                std::fs::set_permissions(&credential, std::fs::Permissions::from_mode(0o600))
+                    .map_err(|error| {
+                        typed_error(
+                            "credential_overlay_io",
+                            format!("secure credential file: {error}"),
+                        )
+                    })?;
+            }
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => {
@@ -1737,14 +1828,15 @@ fn prepare_reviewed_overlay(
         }
     }
 
-    let canonical = create_or_require_owned_directory(
-        &home.join(policy.canonical_directory_name),
-        "canonical provider state",
-        0o700,
-    )?;
     let mut transaction = OverlayTransaction::default();
-    overlay_topology::reserve_reviewed_sources(&canonical, policy)?;
-    entries.publish(&canonical, &account_directory, &mut transaction, &mut fault)?;
+    let canonical = overlay_topology::publish_shared_links(
+        home,
+        &account_directory,
+        policy,
+        entries,
+        &mut transaction,
+        &mut fault,
+    )?;
     let unrefreshed = match refresh_spawn_files(
         home,
         &canonical,

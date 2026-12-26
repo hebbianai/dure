@@ -1,5 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { backendCalls, backendWorkspace, openBackendConversation } from "@/lib/ipc/backendWorkspace";
+import { secretCalls } from "@/lib/ipc/personalWorkspace";
+import { createSecretActions } from "@/lib/team/client/secretActions";
+import { conversationKey } from "@/lib/team/teamModel";
 import { noticeKey } from "@/lib/team/teamNotices";
 
 const mocks = vi.hoisted(() => ({ invoke: vi.fn() }));
@@ -14,6 +17,14 @@ beforeEach(() => {
 });
 
 describe("a server's workspace", () => {
+	it("keeps the actual destination on a failed take-back", async () => {
+		mocks.invoke.mockRejectedValueOnce({ code: "team_unreachable" });
+		const result = await createSecretActions(secretCalls, "sendFirst").takeBack(conversationKey("o", "c"), 1);
+		expect(result).toEqual({ taken: false, notice: { reason: "unavailable", profile: "local" } });
+		if (!result.notice) throw new Error("Expected the destination of the failed request");
+		expect(noticeKey(result.notice.reason, result.notice.profile)).toBe("team.notice.localUnavailable");
+	});
+
 	it("is asked as that server's, never as this computer's", async () => {
 		says({ ...OPEN, features: KEEPS });
 		await backendWorkspace("ssh-build");
@@ -63,6 +74,111 @@ describe("a server's workspace", () => {
 		expect(await backendWorkspace("ssh-build")).not.toHaveProperty("decisions");
 		says({ ...OPEN, features: KEEPS });
 		expect(await backendWorkspace("local")).not.toHaveProperty("decisions");
+	});
+
+	it("only offers one release on a local backend that holds values and promises it", async () => {
+		const features = [...KEEPS, "agent_secret.release_once.v1"];
+		says({ ...OPEN, features });
+		expect(await backendWorkspace("local")).not.toHaveProperty("secrets");
+		says({ ...OPEN, features: [...features, "team.personal_secret.v1"] });
+		expect(await backendWorkspace("local")).toMatchObject({ secrets: "once" });
+		expect(await backendWorkspace("ssh-build")).not.toHaveProperty("secrets");
+		says({ ...OPEN, features: [...KEEPS, "team.personal_secret.v1"] });
+		expect(await backendWorkspace("local")).toMatchObject({ secrets: "onSuccess" });
+	});
+
+	it("previews a local recipient and sends once to that same conversation", async () => {
+		const key = conversationKey("org-build", "dm-agent");
+		const target = { conversation: "dm-agent", agentId: "agent-1" };
+		says({ ...OPEN, features: [...KEEPS, "team.personal_secret.v1", "agent_secret.release_once.v1", "agent_secret.send_first.v1"] });
+		expect(await backendWorkspace("local")).toMatchObject({ secrets: "sendFirst" });
+		expect(await backendWorkspace("ssh-build")).not.toHaveProperty("secrets");
+		expect(createSecretActions(secretCalls, "once").offer).toBeUndefined();
+		const actions = createSecretActions(secretCalls, "sendFirst");
+		mocks.invoke.mockResolvedValueOnce({ ready: true, agent: "Writer" });
+		const preview = await actions.offer?.(key, target.agentId);
+		if (!preview?.taken) throw new Error("preview refused");
+		expect(preview.agent).toBe("Writer");
+		expect(mocks.invoke.mock.lastCall?.[1].body.preview).toEqual(target);
+		mocks.invoke.mockResolvedValueOnce({ accepted: { submissionId: "one", conversation: target.conversation, seq: 3 } });
+		expect((await preview.give("publish", crypto.randomUUID())).taken).toBe(true);
+		const request = mocks.invoke.mock.lastCall?.[1];
+		expect(request.operation).toBe("secret");
+		expect(request.body.sendFirst.target).toEqual(target);
+		mocks.invoke.mockResolvedValueOnce({ unconfirmed: { conversation: target.conversation, seq: 3 } });
+		expect(await preview.give("publish", crypto.randomUUID())).toEqual({
+			taken: false, notice: { reason: "secret.unknown", card: { conversation: key, seq: 3 } },
+		});
+		mocks.invoke.mockResolvedValueOnce({ offer: { source: "computer", label: "publish" }, cards: [] });
+		expect(await actions.sent?.(key, 3)).toEqual({ label: "publish", held: "none" });
+		mocks.invoke.mockResolvedValueOnce({ offer: { source: "phone", phoneName: "Pocket", label: "publish" }, cards: [] });
+		expect(await actions.sent?.(key, 3)).toEqual({ label: "publish", phoneName: "Pocket", held: "none" });
+		mocks.invoke.mockResolvedValueOnce({ offer: { source: "phone", label: "publish" }, cards: [] });
+		expect(await actions.sent?.(key, 3)).toBeUndefined();
+		mocks.invoke.mockResolvedValueOnce({ cards: [{ seq: 3, givenAtMs: 1, untilMs: 50, state: "held", phoneName: "Pocket" }] });
+		expect(await actions.held(key, 3)).toMatchObject([{ seq: 3, phoneName: "Pocket" }]);
+		mocks.invoke.mockResolvedValue({ refused: { refused: "secret.no_room" } });
+		expect(await actions.check?.(key, 1)).toEqual({ taken: false, notice: { reason: "secret.no_room" } });
+		expect(await actions.offer?.(key, target.agentId)).toEqual({ taken: false, notice: { reason: "secret.no_room" } });
+	});
+
+	it("only offers repeated uses with a clock and the local timed send capability", async () => {
+		const features = [...KEEPS, "team.personal_secret.v1", "agent_secret.release_once.v1", "agent_secret.send_first.v1",
+			"agent_secret.until.v1", "agent_secret.send_first_until.v1"];
+		says({ ...OPEN, features });
+		expect(await backendWorkspace("local")).toMatchObject({ secrets: "sendFirstUntil" });
+		expect(await backendWorkspace("ssh-build")).not.toHaveProperty("secrets");
+		const conversation = "dm-agent";
+		const key = conversationKey("org-build", conversation);
+		const actions = createSecretActions(secretCalls, "sendFirstUntil");
+		const older = createSecretActions(secretCalls, "until");
+		mocks.invoke.mockResolvedValue({ ready: true, agent: "Writer", nowMs: 500 });
+		expect(await older.offer?.(key, "a")).not.toHaveProperty("clock");
+		const preview = await actions.offer?.(key, "a");
+		if (!preview?.taken) throw new Error("preview refused");
+		expect(preview.clock?.nowMs).toBe(500);
+		mocks.invoke.mockResolvedValueOnce({ accepted: { submissionId: "one", conversation, seq: 3 } });
+		expect((await preview.give("publish", crypto.randomUUID(), 900)).taken).toBe(true);
+		expect(mocks.invoke.mock.lastCall?.[1].body.sendFirst.deadlineMs).toBe(900);
+		const uses = [{ atMs: 600, command: "build" }, { atMs: 700, command: "deploy" }];
+		const cards = [{ seq: 3, givenAtMs: 500, untilMs: 900, timed: true, state: "held" }];
+		mocks.invoke.mockResolvedValue({ cards, offer: { source: "computer", label: "publish", uses, earlier: 2 } });
+		expect((await actions.sent?.(key, 3))?.history).toEqual({ uses: [uses[1], uses[0]], earlier: 2 });
+		expect(mocks.invoke.mock.lastCall?.[1].body.offer).toEqual({ conversation, seq: 3, until: true });
+		expect(await older.sent?.(key, 3)).toBeUndefined();
+		expect(mocks.invoke.mock.lastCall?.[1].body.offer).toEqual({ conversation, seq: 3 });
+	});
+
+	it("negotiates Until locally and keeps the same card through give, read and acknowledgement", async () => {
+		const features = [...KEEPS, "team.personal_secret.v1", "agent_secret.release_once.v1", "agent_secret.send_first.v1", "agent_secret.until.v1"];
+		says({ ...OPEN, features });
+		expect(await backendWorkspace("local")).toMatchObject({ secrets: "until" });
+		expect(await backendWorkspace("ssh-build")).not.toHaveProperty("secrets");
+		const key = conversationKey("org-build", "dm-agent");
+		const actions = createSecretActions(secretCalls, "until");
+		mocks.invoke.mockResolvedValue({ ready: true, nowMs: 500 });
+		expect(await actions.check?.(key, 3)).toEqual({ taken: true, nowMs: 500 });
+		expect(await createSecretActions(secretCalls, "sendFirst").check?.(key, 3)).toEqual({ taken: true });
+		mocks.invoke.mockResolvedValueOnce({ given: {} });
+		await actions.give(key, 3, crypto.randomUUID(), 900);
+		expect(mocks.invoke.mock.lastCall?.[1].body.give.deadlineMs).toBe(900);
+		const stopped = { seq: 3, givenAtMs: 500, untilMs: 900, timed: true, state: "stopped" };
+		mocks.invoke.mockResolvedValueOnce({ cards: [stopped] });
+		expect(await actions.held(key, 3)).toEqual([stopped]);
+		expect(mocks.invoke.mock.lastCall?.[1].body.held).toEqual({ conversation: "dm-agent", seq: 3, until: true });
+		actions.told?.(key, 3);
+		expect(mocks.invoke.mock.lastCall?.[1].body.told).toEqual({ conversation: "dm-agent", seq: 3 });
+	});
+
+	it("reads just the requested card after negotiation and keeps older requests conversation-only", async () => {
+		const key = conversationKey("org-build", "dm-agent");
+		mocks.invoke.mockResolvedValue({ schemaVersion: 1, cards: [] });
+		await createSecretActions(secretCalls, "once").held(key, 7);
+		await createSecretActions(secretCalls, "onSuccess").held(key, 7);
+		expect(mocks.invoke.mock.calls.map(([, request]) => request.body.held)).toEqual([
+			{ conversation: "dm-agent", seq: 7 },
+			{ conversation: "dm-agent" },
+		]);
 	});
 
 	it("needs an update while the server does not offer both", async () => {

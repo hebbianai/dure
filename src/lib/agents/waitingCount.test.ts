@@ -34,6 +34,7 @@ vi.mock("@/store", async () => {
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { followWaitingCount, waitingCount } from "@/lib/agents/waitingCount";
 import { useTeamUnread } from "@/lib/team/teamUnreadStore";
+import { useFailedStarts } from "@/lib/work/failedStartStore";
 
 beforeEach(() => {
 	useAgentAttention.setState(useAgentAttention.getInitialState(), true);
@@ -49,6 +50,15 @@ describe("waitingCount", () => {
 		useAgentAttention.setState({ displayStates: { a: "blocked", b: "input" } });
 		useTeamUnread.setState({ channels: 3, agents: 1, unreadFrom: ["a"] });
 		expect(waitingCount()).toBe(5);
+	});
+
+	it("counts a schedule whose run waits for an answer, until its agent is listed (#3460)", () => {
+		const waiting = new Map([["run", { scheduleId: "nightly", name: "Nightly", provider: "codex", sinceMs: 1 }]]);
+		useFailedStarts.getState().questionsChanged(waiting);
+		expect(waitingCount()).toBe(1);
+		mocks.store.setState({ agents: [{ id: "run" }] });
+		expect(waitingCount()).toBe(0);
+		useFailedStarts.getState().questionsChanged(new Map());
 	});
 
 	it("is the same number with the Dock badge switched off", () => {
@@ -67,11 +77,26 @@ describe("followWaitingCount", () => {
 		mocks.store.setState({ agents: [{ id: "a" }] });
 		for (const listener of direct.listeners) listener();
 		expect(changed).toHaveBeenCalledTimes(4);
+		useFailedStarts.getState().keep("local\na", undefined, { agentId: "a", name: "a" });
+		expect(changed).toHaveBeenCalledTimes(5);
+		// Read again, it waits as before.
+		useFailedStarts.getState().keep("local\na", undefined, { agentId: "a", name: "a" });
+		expect(changed).toHaveBeenCalledTimes(5);
+		useFailedStarts.getState().keep("local\na", undefined);
+		expect(changed).toHaveBeenCalledTimes(6);
 		mocks.store.setState({ notifyPrefs: { ...DEFAULT_NOTIFY_PREFS, appIconBadge: false } });
-		expect(changed).toHaveBeenCalledTimes(4);
+		expect(changed).toHaveBeenCalledTimes(6);
+		const waiting = () => new Map([["run", { scheduleId: "nightly", name: "Nightly", provider: "codex", sinceMs: 1 }]]);
+		useFailedStarts.getState().questionsChanged(waiting());
+		expect(changed).toHaveBeenCalledTimes(7);
+		// Read again, it waits as before.
+		useFailedStarts.getState().questionsChanged(waiting());
+		expect(changed).toHaveBeenCalledTimes(7);
+		useFailedStarts.getState().questionsChanged(new Map());
+		expect(changed).toHaveBeenCalledTimes(8);
 		stop();
 		useTeamUnread.setState({ channels: 2 });
-		expect(changed).toHaveBeenCalledTimes(4);
+		expect(changed).toHaveBeenCalledTimes(8);
 		expect(direct.listeners.size).toBe(0);
 	});
 });

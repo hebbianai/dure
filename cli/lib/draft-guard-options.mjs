@@ -85,7 +85,8 @@ export function draftGuardGuidance(code, draftGuard, text) {
         " --ignore-draft writes over text they typed, but never into" +
         " those; the guard clears when the user answers the first-run question, and when the agent" +
         ` moves past its prompt or dialog or takes its brief; ${ENTER_SETTLES}.${retry}` +
-        " To answer a dialog for the user, when they asked you to, use dure send-keys --ignore-draft.";
+        " To answer a dialog for the user, when they asked you to, use dure send-keys --ignore-draft," +
+        " but never at a question whether to trust a folder.";
     }
     return ` The target terminal is still reserved for its user${waited}, so nothing was sent:` +
       ` either they typed text they have not submitted, or ${ENTER_OPENED},` +

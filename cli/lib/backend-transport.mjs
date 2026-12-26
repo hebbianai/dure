@@ -1,3 +1,4 @@
+import { sshProfileReferences } from "./backend-profiles.mjs";
 import {
   describeSshFailure,
   exchangeOverSshProfile,
@@ -14,10 +15,11 @@ import {
   remoteRefusalDetails,
   validTransportToken as validToken,
 } from "./backend-transport-error.mjs";
+import { moveBackgroundDetails } from "./contracts/move-background-details.mjs";
 import { record } from "./contracts/wire-validation.mjs";
 import { randomUUID } from "node:crypto";
 import { lstatSync, readFileSync } from "node:fs";
-import { createConnection } from "node:net";
+import { localReply } from "./backend-local-reply.mjs";
 import { isAbsolute } from "node:path";
 import { isReadable } from "node:stream";
 import { TextDecoder } from "node:util";
@@ -608,7 +610,8 @@ export function exchangeLocalBackendRequest(
   endpoint,
   input,
   {
-    connect = createConnection,
+    connect,
+    clearResponse = false,
     deadlineMs,
     lstat = lstatSync,
     maxResponseBytes = MAX_BACKEND_TRANSPORT_RESPONSE_BYTES,
@@ -632,54 +635,35 @@ export function exchangeLocalBackendRequest(
     }
     let socket;
     let settled = false;
-    let size = 0;
-    const chunks = [];
-    const finish = (result) => {
+    const finish = (kind) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
       signal?.removeEventListener("abort", onAbort);
       socket?.destroy();
-      resolve(result);
+      resolve({ kind, stdout: reply.finish(kind) });
     };
-    const onAbort = () =>
-      finish({ kind: "aborted", stdout: Buffer.concat(chunks) });
-    const timer = setTimeout(
-      () => finish({ kind: "timeout", stdout: Buffer.concat(chunks) }),
-      deadlineMs,
-    );
+    const reply = localReply(maxResponseBytes, clearResponse, () => finish("output_limit"));
+    const onAbort = () => finish("aborted");
+    const timer = setTimeout(() => finish("timeout"), deadlineMs);
     signal?.addEventListener("abort", onAbort, { once: true });
     try {
-      socket = connect(
-        endpoint.kind === "unix_socket" ? endpoint.path : endpoint.name,
-      );
+      const path = endpoint.kind === "unix_socket" ? endpoint.path : endpoint.name;
+      socket = reply.open(path, connect);
       socket.on("connect", () => {
         if (
           endpoint.kind === "unix_socket" &&
           !ownerOnlySocket(endpoint.path, lstat)
         ) {
-          finish({ kind: "peer_untrusted", stdout: Buffer.alloc(0) });
+          finish("peer_untrusted");
           return;
         }
         socket.write(input);
       });
-      socket.on("data", (chunk) => {
-        const bytes = Buffer.from(chunk);
-        size += bytes.byteLength;
-        if (size > maxResponseBytes) {
-          finish({ kind: "output_limit", stdout: Buffer.concat(chunks) });
-          return;
-        }
-        chunks.push(bytes);
-      });
-      socket.on("end", () =>
-        finish({ kind: "success", stdout: Buffer.concat(chunks) }),
-      );
-      socket.on("error", () =>
-        finish({ kind: "unavailable", stdout: Buffer.concat(chunks) }),
-      );
+      socket.on("end", () => finish("success"));
+      socket.on("error", () => finish("unavailable"));
     } catch {
-      finish({ kind: "unavailable", stdout: Buffer.concat(chunks) });
+      finish("unavailable");
     }
   });
 }
@@ -758,6 +742,7 @@ export async function performBackendProfileRequest(
   {
     deadlineMs: requestedDeadlineMs,
     localExchange = exchangeLocalBackendRequest,
+    clearResponse = false,
     maxResponseBytes = MAX_BACKEND_TRANSPORT_RESPONSE_BYTES,
     now = Date.now,
     resolveSshReferences,
@@ -803,6 +788,7 @@ export async function performBackendProfileRequest(
   let exchange;
   if (profile.transport.kind === "local") {
     exchange = await localExchange(profile.transport.endpoint, bytes, {
+      clearResponse,
       deadlineMs,
       maxResponseBytes,
       signal,
@@ -813,11 +799,7 @@ export async function performBackendProfileRequest(
     }
     let references;
     try {
-      references = resolveSshReferences({
-        auth: { ...profile.auth },
-        profileId: profile.id,
-        trust: { ...profile.trust },
-      });
+      references = resolveSshReferences(sshProfileReferences(profile));
     } catch (error) {
       // A profile that pins no host key says so, with the way to pin one
       // again (#2232); any other failure to read its material stays opaque.
@@ -834,20 +816,24 @@ export async function performBackendProfileRequest(
   } else {
     fail("backend_transport_endpoint_unsupported");
   }
-  if (exchange?.kind !== "success") {
-    if (gatewayFoundReplacement(profile, exchange)) failBackendReplaced(profile);
-    mapExchangeFailure(
-      exchange ?? { kind: "unavailable" },
-      profile.transport.kind,
-    );
+  try {
+    if (exchange?.kind !== "success") {
+      if (gatewayFoundReplacement(profile, exchange)) failBackendReplaced(profile);
+      mapExchangeFailure(
+        exchange ?? { kind: "unavailable" },
+        profile.transport.kind,
+      );
+    }
+    return parseBackendTransportResponse(exchange.stdout, {
+      nowMs: now(),
+      profile,
+      requestId: request.requestId,
+      requiredCapabilities,
+      maxResponseBytes,
+    });
+  } finally {
+    if (clearResponse && Buffer.isBuffer(exchange?.stdout)) exchange.stdout.fill(0);
   }
-  return parseBackendTransportResponse(exchange.stdout, {
-    nowMs: now(),
-    profile,
-    requestId: request.requestId,
-    requiredCapabilities,
-    maxResponseBytes,
-  });
 }
 
 export function backendTransportErrorReport(error, profile) {
@@ -872,6 +858,19 @@ export function backendTransportErrorReport(error, profile) {
       ...(validToken(typed.details?.reasonCode)
         ? { reasonCode: typed.details.reasonCode }
         : {}),
+      ...(validToken(typed.details?.reasonCheck)
+        ? { reasonCheck: typed.details.reasonCheck }
+        : {}),
+      ...(validToken(typed.details?.reasonLogin)
+        ? { reasonLogin: typed.details.reasonLogin }
+        : {}),
+      ...(validToken(typed.details?.keptCause)
+        ? { keptCause: typed.details.keptCause }
+        : {}),
+      ...(validToken(typed.details?.pendingCheck)
+        ? { pendingCheck: typed.details.pendingCheck }
+        : {}),
+      ...moveBackgroundDetails(typed.details),
       ...(validToken(typed.details?.providerCode)
         ? { providerCode: typed.details.providerCode }
         : {}),

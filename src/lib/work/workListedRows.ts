@@ -110,6 +110,7 @@ export function readWorkListedRows(limit = Number.POSITIVE_INFINITY): WorkListed
 		// The agent New just started, which Work lists first.
 		useWorkNewStore.getState().started,
 		useFailedStarts.getState().starts,
+		useFailedStarts.getState().waits,
 		currentLang(),
 	];
 	const last = listed.get(limit);

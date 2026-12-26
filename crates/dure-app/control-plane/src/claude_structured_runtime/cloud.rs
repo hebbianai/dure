@@ -29,7 +29,16 @@ mod monitor;
 use monitor::{Monitor, Watch};
 type Journal = ProviderTimelineJournal<SqliteDomainStore>;
 
-pub(crate) async fn checkout(
+/// Whether the project can go to Claude's cloud as it is.
+pub(crate) async fn checkout(cwd: &std::path::Path) -> Result<(), CommandError> {
+    github::verify(cwd, &Forge::on_path(), "main")
+        .await
+        .map(|_| ())
+}
+
+/// Claude sends nothing from a folder it doesn't trust. For a start that nobody
+/// can be asked about in Dure; any other waits for the person's answer.
+pub(crate) async fn trusted(
     cwd: &std::path::Path,
     profile: Option<&std::path::Path>,
 ) -> Result<(), CommandError> {
@@ -50,9 +59,7 @@ pub(crate) async fn checkout(
     ) {
         return Err(failure("cloud_claude_trust"));
     }
-    github::verify(cwd, &Forge::on_path(), "main")
-        .await
-        .map(|_| ())
+    Ok(())
 }
 
 pub(crate) fn diagnostic(code: &str) -> Option<&'static str> {
@@ -66,7 +73,7 @@ pub(crate) fn diagnostic(code: &str) -> Option<&'static str> {
             "Check that GitHub CLI can read this repository and its pull requests."
         }
         "cloud_claude_trust" => {
-            "Open Claude Code in this project and review the folder trust prompt."
+            "Claude doesn't trust this folder, and Dure couldn't ask you about it. Start a Claude agent in this folder, not in the cloud, and answer whether to trust it. Then start the cloud agent again."
         }
         "cloud_claude_login" => "Sign in to Claude Code with a login that can use cloud sessions.",
         "cloud_claude_terminal" => "Could not start Claude Code in a terminal on this backend.",
@@ -158,6 +165,8 @@ impl ClaudeStructuredRuntimeManager<SqliteDomainStore> {
                     .await
                     .map_err(|_| unavailable())?
                     .ok_or_else(conflict)?;
+                self.ready_for_cloud(&agent, &request.execution_profile)
+                    .await?;
                 let proposed =
                     open::initial_binding(&agent, &request, &self.configuration.backend_generation)
                         .map_err(claude_error)?;
@@ -169,6 +178,50 @@ impl ClaudeStructuredRuntimeManager<SqliteDomainStore> {
             _ => return Err(conflict()),
         };
         self.attach_cloud(binding, run).await
+    }
+
+    /// Whether Claude would send the project now. It can have changed since the
+    /// start was planned, above all while the start waited for the person's
+    /// answer about its folder. Once the conversation is recorded, its first
+    /// message can't be sent again.
+    pub(super) async fn ready_for_cloud(
+        &self,
+        agent: &AgentRecordV1,
+        profile: &AgentExecutionProfileV1,
+    ) -> Result<(), Error> {
+        self.registered_login(&agent.provider_id, profile).await?;
+        let workspace = self
+            .store
+            .workspace(&agent.workspace_id)
+            .await
+            .map_err(|_| unavailable())?
+            .ok_or_else(conflict)?;
+        let cwd = std::path::Path::new(&workspace.root_path);
+        let trusted = self
+            .credential_profiles
+            .workspace_trusted(&agent.provider_id, profile, cwd)
+            .await;
+        let ready = if trusted == Ok(true) {
+            checkout(cwd).await
+        } else {
+            Err(failure("cloud_claude_trust"))
+        };
+        ready.map_err(|error| {
+            Error::new(Kind::RuntimeUnavailable, error.code).with_detail(Some(error.detail))
+        })
+    }
+
+    async fn registered_login(
+        &self,
+        provider: &ProviderIdV1,
+        profile: &AgentExecutionProfileV1,
+    ) -> Result<(), Error> {
+        self.credential_profiles
+            .check_launch_links(provider, profile)
+            .await
+            .map_err(|failure| {
+                claude_error(super::map_credential_error(failure.error)).with_detail(failure.detail)
+            })
     }
 
     pub(crate) async fn attach_cloud(
@@ -199,13 +252,8 @@ impl ClaudeStructuredRuntimeManager<SqliteDomainStore> {
             .map_err(|_| unavailable())?
             .is_none()
         {
-            self.credential_profiles
-                .check_launch_links(&binding.provider_id, &binding.execution_profile)
-                .await
-                .map_err(|failure| {
-                    claude_error(super::map_credential_error(failure.error))
-                        .with_detail(failure.detail)
-                })?;
+            self.registered_login(&binding.provider_id, &binding.execution_profile)
+                .await?;
         }
         let slot = self
             .slots

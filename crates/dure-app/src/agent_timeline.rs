@@ -402,7 +402,13 @@ mod prompt_take_up;
 pub use prompt_take_up::waiting_prompts;
 
 mod failed_turn_resend;
-pub use failed_turn_resend::failed_turn_holds_only_its_message;
+pub use failed_turn_resend::{cut_turn_unread_messages, failed_turn_holds_only_its_message};
+
+mod input_shown_once;
+pub use input_shown_once::{InputShownOnce, input_shown_once};
+
+mod cut_notice_message;
+pub use cut_notice_message::{cut_notice_with_message, without_cut_notice};
 
 mod conversation_summary;
 pub use conversation_summary::{
@@ -1006,9 +1012,15 @@ pub enum AgentTimelineMutationV1 {
     AppendText {
         fragment: AgentTimelineTextFragmentV1,
     },
+    /// The provider ended this message: its streamed text becomes its row.
     FinishTextForProviderMessage {
         provider_message_id: AgentProviderMessageIdV1,
         finished_at_ms: i64,
+        /// The answer as the provider recorded it, when what was streamed
+        /// here isn't it, as after a part of it was lost (#3664). The row
+        /// gets this text instead.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        recorded_answer: Option<String>,
     },
     PutPending {
         request: AgentPendingRequestDraftV1,

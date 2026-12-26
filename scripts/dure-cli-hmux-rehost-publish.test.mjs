@@ -445,7 +445,7 @@ it("says a restart whose provider didn't start left nothing running, as a switch
   installNative();
   const output = await runCommand([...textArgs, "--confirm-restart"]);
   expect(output.code).toBe(1);
-  expect(output.stderr).toContain("The restart did not start the provider, so nothing is running now. " +
+  expect(output.stderr).toContain("The restart didn't start the provider, so nothing is running now. " +
     "dure runs resume tries again");
   expect(output.stderr).not.toContain("Restart now");
   expect(output.stderr).not.toContain("Retry the original request");
@@ -467,7 +467,9 @@ it("says a working Agent was not restarted, that nothing waits, and how to resta
   expect(text.code).toBe(1);
   expect(text.stderr).toContain("agent_runtime_source_busy: Dure didn't restart this Agent, and nothing waits to " +
     "try again. The session reports work in progress");
-  expect(text.stderr).toContain("Nothing was stopped or switched.");
+  // A restart is a hibernate that wakes: it says what a hibernate didn't do.
+  expect(text.stderr).toContain("Nothing was stopped. ");
+  expect(text.stderr).not.toContain("switched");
   expect(text.stderr).toContain("Restart now, stopping its current step: dure hmux rehost start runtime-native-1 ");
   expect(text.stderr).toContain("Then publish its new session: dure hmux rehost publish agent-1 ");
   expect(text.stderr).not.toContain("Retry the original request");
@@ -831,7 +833,7 @@ it("does not give local execution commands for a remote native source", async ()
     expect(report.continuation).toBeUndefined();
   }
   expect(operations.map(([, operation]) => operation)).toEqual(
-    ["agent_runtime.projection.inspect", "agent_runtime.projection.inspect"]);
+    ["agent_spawn.list", "agent_runtime.projection.inspect", "agent_spawn.list", "agent_runtime.projection.inspect"]);
 });
 
 it("wakes a sleeping Agent on a remote backend through that backend", async () => {
@@ -843,7 +845,8 @@ it("wakes a sleeping Agent on a remote backend through that backend", async () =
   const woken = await recover(collectManagedRehostNamed, true);
   expect(woken).toMatchObject({ ok: true, state: "completed", backendExecution: "completed" });
   expect(operations.map(([backend, operation]) => `${backend}:${operation}`)).toEqual([
-    "remote:agent_runtime.projection.inspect", "remote:agent_runtime.projection.inspect", "remote:agent_runtime.wake"]);
+    "remote:agent_spawn.list", "remote:agent_runtime.projection.inspect",
+    "remote:agent_spawn.list", "remote:agent_runtime.projection.inspect", "remote:agent_runtime.wake"]);
 });
 
 it("restarts a stopped Chat Agent on a remote backend through that backend's transition", async () => {
@@ -973,11 +976,37 @@ it("says why a restart whose provider did not start failed, and offers no replay
   writeRegistry(root);
   const output = await runCommand([...previewArgs.filter((arg) => arg !== "--json"), "--confirm-restart"]);
   expect(output.code).toBe(1);
-  expect(output.stderr).toContain("The restart did not start the provider " +
+  expect(output.stderr).toContain("The restart didn't start the provider " +
     "(launch_failed (initial_prompt_launch_unsupported)), so nothing is running now.");
   expect(output.stderr).toContain("Backend execution: failed.");
   expect(output.stderr).not.toContain("Retry the original request");
   expect(output.stderr).not.toContain("Restart: dure runtime switch");
   expect(calls.map((request) => request.operation)).toEqual(["agent_runtime.projection.inspect",
     "agent_runtime.transition", "agent_runtime.projection.inspect"]);
+});
+
+it("says what to fix when a restart's login failed a check of its account's folder (#2662)", async () => {
+  const parked = { schemaVersion: 1, state: "transitioning", agentId: "agent-1", operationId: "restart-operation",
+    stage: "repair_required", journalRevision: 2, projectionContext: agentRuntimeProjectionContext(),
+    targetInteractionProfile: "native_cli",
+    targetExecutionProfile: { kind: "credential_reference", reference_id: "home", credential_generation: "generation-1" },
+    targetFailure: { kind: "credential_unavailable", providerCode: "provider_credential_profile_unavailable",
+      check: "credential_overlay_unwritable" } };
+  let restarted = false;
+  const { root, runCommand } = await fixture((request) => {
+    if (request.operation === "agent_runtime.transition") {
+      restarted = true;
+      return { error: { code: "agent_runtime_repair_required", message: "agent_runtime_repair_required",
+        details: { disposition: "terminal" } } };
+    }
+    return { result: restarted ? parked : stoppedProjection() };
+  });
+  writeRegistry(root);
+  const output = await runCommand([...previewArgs.filter((arg) => arg !== "--json"), "--confirm-restart"]);
+  expect(output.code).toBe(1);
+  expect(output.stderr).toContain("The restart didn't start the provider, so nothing is running now. " +
+    "The session's account can't be used on this backend: " +
+    "Dure couldn't write its settings files, so free some disk space or let the backend's user write in the " +
+    "account's folder. Then run dure runs resume again.");
+  expect(output.stderr).not.toContain("dure feedback");
 });

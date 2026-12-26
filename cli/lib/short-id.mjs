@@ -35,6 +35,10 @@ export const shortForm = (text) => {
   return beginning !== null && (beginning.kind === "" || randomPart(text) === null);
 };
 
+/** Whether `text` is a whole generated ID that is neither an Agent's nor a
+ * Run's, so that a command which takes those or a Session means a Session. */
+export const wholeSessionId = (text) => idBeginning(text) !== null && !shortForm(text) && !/^(agent|spawn)-/u.test(text);
+
 /** Whether a generated `id` starts with `beginning` (idBeginning): its random
  * part does, or, when it was typed with its kind, the whole ID does. */
 export function beginsWith(id, beginning) {

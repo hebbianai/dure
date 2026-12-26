@@ -5,9 +5,10 @@ use std::time::Duration;
 
 use dure_app::{
     AgentDispatchStopRecordV1, AgentDispatchStopStateV1, AgentDispatchStopStore, AgentIdV1,
-    AgentInteractionProfileV1, AgentProviderRuntimeFenceV1, AgentRuntimeBindingAuthorityV1,
-    AgentRuntimeCloseStateV1, AgentRuntimeDeferredTargetV1, AgentRuntimeTransitionStateV1,
-    AgentRuntimeTransitionStore, AgentTimelineStore, OperationIdV1,
+    AgentInteractionBindingV1, AgentInteractionProfileV1, AgentProviderRuntimeFenceV1,
+    AgentQueuedTurnStore, AgentRuntimeBindingAuthorityV1, AgentRuntimeCloseStateV1,
+    AgentRuntimeDeferredTargetV1, AgentRuntimeTransitionStateV1, AgentRuntimeTransitionStore,
+    AgentStartCauseV1, AgentTimelineStore, OperationIdV1,
 };
 use futures_util::FutureExt;
 use tokio::sync::watch;
@@ -15,10 +16,17 @@ use tokio::task::JoinSet;
 use tokio::time::Instant;
 
 use crate::ServiceState;
+use crate::agent_conversation::continuation::turn_left_without_provider;
 use crate::agent_runtime_close_apply::CloseDriveOutcome;
 use crate::agent_runtime_projection::{self, AgentRuntimeObservedV1};
 use crate::agent_runtime_transition_apply::TransitionDriveOutcome;
-use crate::structured_provider_runtime::StructuredProviderRuntimeErrorKindV1;
+use crate::claude_structured_runtime::ClaudeStructuredRuntimeErrorV1;
+use crate::runtime_login_failures::WaitsFor;
+use crate::structured_provider_runtime::{
+    StructuredProviderRuntimeErrorKindV1, StructuredProviderRuntimeErrorV1,
+};
+
+mod ended_chat;
 
 const AUTHORITY_RETRY: Duration = Duration::from_millis(100);
 const RECOVERY_RETRY_MIN: Duration = Duration::from_millis(50);
@@ -51,7 +59,8 @@ const UNRECOVERED_RUNTIME_HOLD: Duration = if cfg!(test) {
     RECOVERY_RETRY_MAX
 };
 
-/// Restores selected structured runtimes once at startup, then owns recovery
+/// Restores selected structured runtimes once at startup, except a Chat that
+/// ended with nothing waiting for it (`ended_chat`), then owns recovery
 /// for lifecycle operations admitted during this service lifetime. A converged
 /// runtime is a candidate again only when input waits for it and no provider
 /// takes it (`request_stable`). Dropping the coordinator aborts all child
@@ -64,7 +73,14 @@ pub(crate) async fn run(state: Arc<ServiceState>) {
     let mut workers = JoinSet::new();
     let wakes = RecoveryWakes::default();
     let candidates = wait_for_candidates(&state, &wakes, RecoveryScan::Startup).await;
-    spawn_candidates(&state, &wakes, candidates, &mut active, &mut workers);
+    spawn_candidates(
+        &state,
+        &wakes,
+        RecoveryScan::Startup,
+        candidates,
+        &mut active,
+        &mut workers,
+    );
 
     loop {
         if workers.is_empty() {
@@ -73,19 +89,40 @@ pub(crate) async fn run(state: Arc<ServiceState>) {
                 () = tokio::time::sleep(RECOVERY_RESCAN_INTERVAL) => {}
             }
             let candidates = wait_for_candidates(&state, &wakes, RecoveryScan::Incomplete).await;
-            spawn_candidates(&state, &wakes, candidates, &mut active, &mut workers);
+            spawn_candidates(
+                &state,
+                &wakes,
+                RecoveryScan::Incomplete,
+                candidates,
+                &mut active,
+                &mut workers,
+            );
             continue;
         }
         tokio::select! {
             () = wakes.notified(&state) => {
                 let candidates =
                     wait_for_candidates(&state, &wakes, RecoveryScan::Incomplete).await;
-                spawn_candidates(&state, &wakes, candidates, &mut active, &mut workers);
+                spawn_candidates(
+                    &state,
+                    &wakes,
+                    RecoveryScan::Incomplete,
+                    candidates,
+                    &mut active,
+                    &mut workers,
+                );
             }
             () = tokio::time::sleep(RECOVERY_RESCAN_INTERVAL) => {
                 let candidates =
                     wait_for_candidates(&state, &wakes, RecoveryScan::Incomplete).await;
-                spawn_candidates(&state, &wakes, candidates, &mut active, &mut workers);
+                spawn_candidates(
+                    &state,
+                    &wakes,
+                    RecoveryScan::Incomplete,
+                    candidates,
+                    &mut active,
+                    &mut workers,
+                );
             }
             completed = workers.join_next() => {
                 match completed {
@@ -94,7 +131,14 @@ pub(crate) async fn run(state: Arc<ServiceState>) {
                         state.goal_wakeup.notify_one();
                         let candidates =
                             wait_for_candidates(&state, &wakes, RecoveryScan::Incomplete).await;
-                        spawn_candidates(&state, &wakes, candidates, &mut active, &mut workers);
+                        spawn_candidates(
+                            &state,
+                            &wakes,
+                            RecoveryScan::Incomplete,
+                            candidates,
+                            &mut active,
+                            &mut workers,
+                        );
                     }
                     Some(Err(_)) => {
                         workers.abort_all();
@@ -102,7 +146,14 @@ pub(crate) async fn run(state: Arc<ServiceState>) {
                         active.clear();
                         let candidates =
                             wait_for_candidates(&state, &wakes, RecoveryScan::Startup).await;
-                        spawn_candidates(&state, &wakes, candidates, &mut active, &mut workers);
+                        spawn_candidates(
+                            &state,
+                            &wakes,
+                            RecoveryScan::Startup,
+                            candidates,
+                            &mut active,
+                            &mut workers,
+                        );
                     }
                     None => active.clear(),
                 }
@@ -111,14 +162,189 @@ pub(crate) async fn run(state: Arc<ServiceState>) {
     }
 }
 
+/// A failed restart is a session exit with the provider's last reason.
+/// As on Resume, keep it on one line and within the error message budget.
+/// Only write on the exact runtime the failed launch left behind.
+pub(crate) async fn record_failed_restart(
+    state: &ServiceState,
+    binding: &AgentInteractionBindingV1,
+    runtime: &AgentProviderRuntimeFenceV1,
+    error: &StructuredProviderRuntimeErrorV1,
+) {
+    let code = crate::managed_structured_runtime::LAUNCH_FAILED;
+    // A later switch may give this conversation another provider. Keep
+    // the one that actually spoke alongside its words in the exit reason.
+    let provider = binding.provider_id.as_str();
+    let reason = match error.detail.as_deref().map(str::trim) {
+        Some(detail) if !detail.is_empty() => {
+            crate::wire_error_message(&format!("{code}: {provider}: {detail}"), code)
+        }
+        _ => format!("{code}: {provider}"),
+    };
+    let _ = state
+        .agent_conversations
+        .service()
+        .record_session_ended(&binding.interaction_session_id, runtime, &reason)
+        .await;
+}
+
+/// Records a refusal under the Agent operation lock, for automatic recovery
+/// and explicit Resume alike. A failed launch or login check may already
+/// have replaced the binding. Only the successor may be held. Returns
+/// true if the worker must stop retrying on backoff.
+pub(crate) async fn keep_refusal(
+    state: &ServiceState,
+    asked: &AgentInteractionBindingV1,
+    refused: &StructuredProviderRuntimeErrorV1,
+) -> bool {
+    use StructuredProviderRuntimeErrorKindV1 as Kind;
+    let requests = &state.stable_runtime_requests;
+    if let Some(failed) = refused.failed_relaunch.as_deref() {
+        requests.hold(&asked.agent_id, failed.clone(), Retry::Resume);
+        record_failed_restart(state, asked, failed, refused).await;
+        // The store holds the binding the failed relaunch wrote.
+        if let Some(binding) = stable_structured_binding(state, &asked.agent_id)
+            .await
+            .filter(|binding| &binding.runtime == failed)
+        {
+            keep_park(state, &binding, refused).await;
+        }
+        return true;
+    }
+    match refused.kind {
+        // An unrelated durable refusal keeps its own recovery policy. Its
+        // timed retry may not clear it, so input queued for it waits on a
+        // person too, unless it is the start hold, which ends by itself
+        // (#3099).
+        Kind::ExplicitRecoveryRequired
+            if !matches!(requests.retry(asked), Some(Retry::Resume | Retry::Once)) =>
+        {
+            // A relaunch the attach tried may have written the binding it
+            // refused, as Claude's does before its host attach.
+            if let Some(binding) = stable_structured_binding(state, &asked.agent_id).await {
+                keep_park(state, &binding, refused).await;
+            }
+            return true;
+        }
+        Kind::ExplicitRecoveryRequired
+        | Kind::RequestInvalid
+        | Kind::StopFailed
+        | Kind::SourceBusy => {}
+        kind if kind.is_login_failure() => {}
+        _ => return false,
+    }
+    let binding = match agent_runtime_projection::read_locked(state, &asked.agent_id).await {
+        Ok(AgentRuntimeObservedV1::Stable { authority, .. }) => match *authority {
+            AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding } => binding,
+            AgentRuntimeBindingAuthorityV1::NativeCli { .. } => return true,
+        },
+        Ok(_) => return true,
+        Err(_) => asked.clone(),
+    };
+    if !refused.kind.is_login_failure() {
+        requests.hold(&asked.agent_id, binding.runtime.clone(), Retry::Resume);
+        keep_park(state, &binding, refused).await;
+        return true;
+    }
+    // Signing in again needs no explicit Resume (#670). A failed login
+    // supersedes any park on the previous runtime.
+    requests.hold(
+        &asked.agent_id,
+        binding.runtime.clone(),
+        Retry::After(Instant::now()),
+    );
+    if state.agent_conversation_runtimes.keep_login_failure(
+        &binding,
+        &refused.code,
+        refused_check(refused),
+    ) {
+        let _ = state
+            .agent_conversations
+            .publish_recovery_change(&asked.agent_id)
+            .await;
+    }
+    true
+}
+
+/// Whether a Resume by itself starts a runtime refused with `refused` again
+/// (#3870). It only repeats an invalid request, a creation Hmux refused, and
+/// a refusal whose cause someone must fix first: no room for Claude's
+/// program, that program changed, or the provider's program gone.
+fn waits_for(refused: &StructuredProviderRuntimeErrorV1) -> WaitsFor {
+    let repeated = refused.kind == StructuredProviderRuntimeErrorKindV1::RequestInvalid
+        || [
+            ClaudeStructuredRuntimeErrorV1::RuntimeNoRoom.code(),
+            ClaudeStructuredRuntimeErrorV1::RuntimeChanged.code(),
+            crate::managed_structured_runtime::RECOVERY_REQUIRED,
+            crate::managed_structured_runtime::CREATE_REJECTED,
+        ]
+        .contains(&refused.code.as_str());
+    if repeated {
+        WaitsFor::Person
+    } else {
+        WaitsFor::Resume
+    }
+}
+
+/// Keeps that only a person can start `binding`'s runtime again after its
+/// refusal, so input queued for it waits on that person (#2662), as
+/// [`waits_for`] says, and tells the conversation's readers when that is new.
+/// It writes nothing to the conversation: a session exit there would end an
+/// active goal and read as an ended provider to every other reader, for a
+/// runtime a later attach of the same generation may take again. The start
+/// hold is no such refusal: it ends by itself (#3099), and its own session
+/// exit says so.
+async fn keep_park(
+    state: &ServiceState,
+    binding: &AgentInteractionBindingV1,
+    refused: &StructuredProviderRuntimeErrorV1,
+) {
+    if refused.code == crate::launch_failures::STARTS_FAILED {
+        return;
+    }
+    if state
+        .agent_conversation_runtimes
+        .keep_park(binding, &refused.code, waits_for(refused))
+    {
+        let _ = state
+            .agent_conversations
+            .publish_recovery_change(&binding.agent_id)
+            .await;
+    }
+}
+
+/// The Agent's structured binding, as the store holds it under the Agent
+/// operation lock.
+async fn stable_structured_binding(
+    state: &ServiceState,
+    agent_id: &AgentIdV1,
+) -> Option<AgentInteractionBindingV1> {
+    match agent_runtime_projection::read_locked(state, agent_id).await {
+        Ok(AgentRuntimeObservedV1::Stable { authority, .. }) => match *authority {
+            AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding } => Some(binding),
+            AgentRuntimeBindingAuthorityV1::NativeCli { .. } => None,
+        },
+        _ => None,
+    }
+}
+
+/// The check of the account's folder a login that can't be used failed, as
+/// the runtime's refusal carries it from preparing that folder, when it is
+/// one of the closed list the clients word (#2662).
+pub(crate) fn refused_check(refused: &StructuredProviderRuntimeErrorV1) -> Option<&'static str> {
+    (refused.kind == StructuredProviderRuntimeErrorKindV1::CredentialUnavailable)
+        .then(|| crate::runtime_login_failures::preparation_check(refused.detail.as_deref()))
+        .flatten()
+}
+
 /// Asks for the Agent's selected structured runtime to be relaunched: durable
 /// input waits for it and no provider takes it, as when its provider process
 /// ended (hebbianai/dure#777). The relaunch goes through `attach_existing`,
 /// as a client's recover does, so input reaches an Agent no client watches;
 /// a runtime that hibernated is woken where it stopped instead when its
 /// conversation holds queued input (hebbianai/dure#2071). Its completion
-/// wakes the conversation loop to start the input. The ask is never dropped,
-/// since that wake is the input's only one (hebbianai/dure#670).
+/// wakes the conversation loop to start the input. A timed hold retains
+/// the ask (#670). An explicit Resume wakes the queue by registration.
 pub(crate) async fn request_stable(state: &ServiceState, agent_id: &AgentIdV1) {
     // An Agent without a conversation has no input waiting. A binding that
     // could not be read is asked for without a hold: the worker reads it.
@@ -147,9 +373,17 @@ struct StableRuntimeRequestState {
     /// provider ended.
     asked: BTreeMap<AgentIdV1, Instant>,
     /// The exact runtime an Agent's last answered ask left without a
-    /// provider, and when. An ask for it again is due once
-    /// `UNRECOVERED_RUNTIME_HOLD` has passed.
-    unrecovered: BTreeMap<AgentIdV1, (AgentProviderRuntimeFenceV1, Instant)>,
+    /// provider and when recovery may try it again.
+    unrecovered: BTreeMap<AgentIdV1, (AgentProviderRuntimeFenceV1, Retry)>,
+}
+
+#[derive(Clone, Copy)]
+enum Retry {
+    After(Instant),
+    /// The worker owes one retry on its ordinary backoff.
+    Once,
+    /// Only an explicit Resume may try this runtime again.
+    Resume,
 }
 
 impl StableRuntimeRequestState {
@@ -169,17 +403,46 @@ impl StableRuntimeRequests {
             return false;
         };
         let now = Instant::now();
-        let due = requests
-            .unrecovered
-            .get(agent_id)
-            .filter(|(left, _)| Some(left) == runtime)
-            .map_or(now, |(_, at)| (*at + UNRECOVERED_RUNTIME_HOLD).max(now));
+        let due = match requests.unrecovered.get(agent_id) {
+            Some((left, retry)) if Some(left) == runtime => match retry {
+                Retry::After(at) => (*at + UNRECOVERED_RUNTIME_HOLD).max(now),
+                Retry::Once => now,
+                Retry::Resume => return false,
+            },
+            _ => now,
+        };
         // The worker that would answer this ask answers the outstanding one.
         if requests.answered_by(agent_id, due) {
             return false;
         }
         requests.asked.insert(agent_id.clone(), due);
         due == now
+    }
+
+    fn retry(&self, binding: &AgentInteractionBindingV1) -> Option<Retry> {
+        let mut requests = self.0.lock().ok()?;
+        let (runtime, retry) = requests.unrecovered.get(&binding.agent_id)?;
+        if runtime == &binding.runtime {
+            return Some(*retry);
+        }
+        // Only a worker under the operation lock can confirm a successor.
+        requests.unrecovered.remove(&binding.agent_id);
+        None
+    }
+
+    /// A relaunch can rotate the binding even when it fails. Follow the
+    /// exact successor so neither a new generation nor queued input buys
+    /// another retry. A different selection is free to recover.
+    fn hold(&self, agent: &AgentIdV1, runtime: AgentProviderRuntimeFenceV1, retry: Retry) {
+        if let Ok(mut requests) = self.0.lock() {
+            requests.unrecovered.insert(agent.clone(), (runtime, retry));
+        }
+    }
+
+    pub(crate) fn resumed(&self, agent: &AgentIdV1) {
+        if let Ok(mut requests) = self.0.lock() {
+            requests.unrecovered.remove(agent);
+        }
     }
 
     /// Agents with an ask due now. They stay listed until answered.
@@ -218,11 +481,16 @@ impl StableRuntimeRequests {
             return;
         }
         requests.asked.remove(agent_id);
+        // An answer can race a manual Resume or fail to read the store.
+        // It cannot clear a park the Agent operation lock protects.
+        if matches!(requests.unrecovered.get(agent_id), Some((_, Retry::Resume))) {
+            return;
+        }
         match unrecovered {
             Some(runtime) => {
                 requests
                     .unrecovered
-                    .insert(agent_id.clone(), (runtime, Instant::now()));
+                    .insert(agent_id.clone(), (runtime, Retry::After(Instant::now())));
             }
             None => {
                 requests.unrecovered.remove(agent_id);
@@ -335,6 +603,7 @@ async fn wait_for_candidates(
 fn spawn_candidates(
     state: &Arc<ServiceState>,
     wakes: &RecoveryWakes,
+    scan: RecoveryScan,
     candidates: Vec<AgentIdV1>,
     active: &mut HashSet<String>,
     workers: &mut JoinSet<RecoveryWorkerCompletion>,
@@ -348,7 +617,13 @@ fn spawn_candidates(
         let worker_wakes = wakes.subscribe();
         workers.spawn(async move {
             let started = Instant::now();
-            recover_agent(Arc::clone(&worker_state), agent_id.clone(), worker_wakes).await;
+            recover_agent(
+                Arc::clone(&worker_state),
+                scan,
+                agent_id.clone(),
+                worker_wakes,
+            )
+            .await;
             answer_stable_request(&worker_state, &agent_id, started).await;
             RecoveryWorkerCompletion { agent_id: key }
         });
@@ -357,6 +632,7 @@ fn spawn_candidates(
 
 async fn recover_agent(
     state: Arc<ServiceState>,
+    mut scan: RecoveryScan,
     agent_id: AgentIdV1,
     mut wakes: watch::Receiver<()>,
 ) {
@@ -372,7 +648,7 @@ async fn recover_agent(
             if !state.is_mutation_authority() {
                 Err(None)
             } else {
-                recover_locked(&state, &agent_id, agent_guard).await
+                recover_locked(&state, scan, &agent_id, agent_guard).await
             }
         })
         .catch_unwind()
@@ -380,7 +656,11 @@ async fn recover_agent(
         .unwrap_or(Err(None));
         match outcome {
             Ok(RecoveryStep::Complete) => return,
-            Ok(RecoveryStep::Continue) => backoff = RecoveryBackoff::default(),
+            Ok(RecoveryStep::Continue) => {
+                // What this worker just drove to a start is no leftover.
+                scan = RecoveryScan::Incomplete;
+                backoff = RecoveryBackoff::default();
+            }
             Err(subject) => {
                 let retry_at = Instant::now() + backoff.failed(subject);
                 wait_for_retry(&state, &agent_id, &backoff, &mut wakes, retry_at).await;
@@ -520,18 +800,20 @@ enum RecoveryStep {
 /// could not be read.
 async fn recover_locked(
     state: &ServiceState,
+    scan: RecoveryScan,
     agent_id: &AgentIdV1,
     agent_guard: tokio::sync::OwnedMutexGuard<()>,
 ) -> Result<RecoveryStep, Option<RecoverySubject>> {
     let observation = observe_locked(state, agent_id).await.map_err(|()| None)?;
     let subject = observation.subject();
-    drive_observed(state, agent_id, agent_guard, observation)
+    drive_observed(state, scan, agent_id, agent_guard, observation)
         .await
         .map_err(|()| Some(subject))
 }
 
 async fn drive_observed(
     state: &ServiceState,
+    scan: RecoveryScan,
     agent_id: &AgentIdV1,
     agent_guard: tokio::sync::OwnedMutexGuard<()>,
     observation: RecoveryObservation,
@@ -582,16 +864,31 @@ async fn drive_observed(
             }
         }
         AgentRuntimeObservedV1::Transitioning { transition, .. } => {
-            let transition =
+            let (transition, cause) =
                 super::agent_runtime_transition_apply::deferred::wake_for_queued_input(
                     state,
                     *transition,
                 )
                 .await
                 .map_err(|_| ())?;
-            match super::agent_runtime_transition_apply::drive_locked(state, transition).await {
+            let parked = transition.state == AgentRuntimeTransitionStateV1::RepairRequired;
+            if parked
+                && matches!(
+                    super::agent_runtime_transition_apply::retry_parked_chat(state, &transition)
+                        .await,
+                    Ok(true)
+                )
+            {
+                return Ok(RecoveryStep::Continue);
+            }
+            match super::agent_runtime_transition_apply::drive_locked(state, transition, cause)
+                .await
+            {
                 Ok(TransitionDriveOutcome::Committed(_)) => Ok(RecoveryStep::Continue),
                 Ok(TransitionDriveOutcome::SourceRetained(_)) => Ok(RecoveryStep::Continue),
+                // Observe a newly parked target with its published failure
+                // and exact replacement authority before deciding a retry.
+                Ok(TransitionDriveOutcome::RepairRequired) if !parked => Ok(RecoveryStep::Continue),
                 Ok(TransitionDriveOutcome::RepairRequired)
                 | Ok(TransitionDriveOutcome::Deferred)
                 | Ok(TransitionDriveOutcome::Superseded) => Ok(RecoveryStep::Complete),
@@ -610,33 +907,39 @@ async fn drive_observed(
                     .structured_runtimes
                     .resolve(&selection.provider_id)
                     .ok_or(())?;
+                let retry = state.stable_runtime_requests.retry(&binding);
+                if matches!(retry, Some(Retry::Resume)) {
+                    return Ok(RecoveryStep::Complete);
+                }
+                if matches!(scan, RecoveryScan::Startup)
+                    && ended_chat::stays_ended(state, runtime.as_ref(), &selection, &binding)
+                        .await?
+                {
+                    return Ok(RecoveryStep::Complete);
+                }
+                // Read first: a relaunch closes the turn its provider left.
+                let cause = relaunch_cause(state, &binding).await;
                 let attached = match runtime.attach_existing(&selection, &binding).await {
-                    Ok(attached) => attached,
-                    // Credential authority cannot change on a recovery timer. A
-                    // credential/profile switch re-enters through the journaled
-                    // runtime transition path with its new exact authority.
-                    // Meanwhile nothing takes the input that waits for this
-                    // runtime, so its conversation reads as waiting on that
-                    // login until a runtime registers for it (#2662).
-                    Err(error) if error.kind.is_login_failure() => {
-                        if state
-                            .agent_conversation_runtimes
-                            .keep_login_failure(&binding, &error.code)
+                    Ok(attached) => {
+                        state.stable_runtime_requests.resumed(agent_id);
+                        attached
+                    }
+                    Err(error) => {
+                        if let Some(failed) = error.failed_relaunch.as_deref()
+                            && !matches!(retry, Some(Retry::Once))
                         {
-                            let _ = state
-                                .agent_conversations
-                                .publish_recovery_change(agent_id)
-                                .await;
+                            state.stable_runtime_requests.hold(
+                                agent_id,
+                                failed.clone(),
+                                Retry::Once,
+                            );
+                            return Err(());
                         }
-                        return Ok(RecoveryStep::Complete);
+                        if keep_refusal(state, &binding, &error).await {
+                            return Ok(RecoveryStep::Complete);
+                        }
+                        return Err(());
                     }
-                    Err(error)
-                        if error.kind
-                            == StructuredProviderRuntimeErrorKindV1::ExplicitRecoveryRequired =>
-                    {
-                        return Ok(RecoveryStep::Complete);
-                    }
-                    Err(_) => return Err(()),
                 };
                 if attached == binding {
                     return Ok(RecoveryStep::Complete);
@@ -656,6 +959,14 @@ async fn drive_observed(
                             } if current_binding == &attached
                         ) =>
                     {
+                        if let Some(cause) = cause {
+                            crate::agent_last_start::note_relaunch(
+                                &state.store,
+                                &binding,
+                                &attached,
+                                cause,
+                            );
+                        }
                         Ok(RecoveryStep::Complete)
                     }
                     _ => Err(()),
@@ -668,6 +979,28 @@ async fn drive_observed(
             _ => Err(()),
         },
     }
+}
+
+/// What starts a Chat whose provider is gone, if this attach has to (#3249).
+/// One that ended at rest stays ended until something waits for it, so input in
+/// its queue starts it. A turn its provider left is started again without any.
+async fn relaunch_cause(
+    state: &ServiceState,
+    binding: &AgentInteractionBindingV1,
+) -> Option<AgentStartCauseV1> {
+    if turn_left_without_provider(state, binding).await.ok()? {
+        return Some(AgentStartCauseV1::UnexpectedStop);
+    }
+    let queued = state
+        .store
+        .has_queued_agent_turns(&binding.interaction_session_id)
+        .await
+        .ok()?;
+    Some(if queued {
+        AgentStartCauseV1::Message
+    } else {
+        AgentStartCauseV1::UnexpectedStop
+    })
 }
 
 #[cfg(test)]

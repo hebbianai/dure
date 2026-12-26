@@ -1,3 +1,5 @@
+use std::fs::{DirBuilder, OpenOptions};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use dure_app::AgentIdV1;
@@ -139,16 +141,53 @@ pub(super) fn owned(
     })
 }
 
-/// Called only after the existing Run journal admits the final start.
+/// Creates the agent's own folder, private to the user. Says whether this call
+/// made it: one that was there already, empty or not, is any other folder.
+fn create_owned(root: &Path) -> std::io::Result<bool> {
+    let mut private = DirBuilder::new();
+    private.mode(0o700).recursive(true);
+    if let Some(parent) = root.parent() {
+        private.create(parent)?;
+    }
+    match private.recursive(false).create(root) {
+        Ok(()) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+/// Closes Dure's folder for its agents to others, who could put another folder
+/// in an agent's place: an earlier version left it open to the user's group, by
+/// their umask. The one above only while nothing else is in it. An error where
+/// either is a link.
+pub(super) fn close_to_others(state: &ServiceState) -> std::io::Result<()> {
+    let agents = state.agent_directory_root.as_path();
+    let above = agents.parent().ok_or(std::io::ErrorKind::NotFound)?;
+    let alone = std::fs::read_dir(above)?.count() == 1;
+    for (folder, dures) in [(above, alone), (agents, true)] {
+        let opened = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY)
+            .open(folder)?;
+        let mut permissions = opened.metadata()?.permissions();
+        if dures && permissions.mode() & 0o022 != 0 {
+            permissions.set_mode(permissions.mode() & !0o022);
+            opened.set_permissions(permissions)?;
+        }
+    }
+    Ok(())
+}
+
+/// Called only after the existing Run journal admits the final start. Says
+/// whether it created the agent's own folder just now.
 pub(super) async fn materialize(
     state: &ServiceState,
     resolved: &Resolved,
-) -> Result<(), BackendDispatchError> {
+) -> Result<bool, BackendDispatchError> {
     let project = &resolved.project;
-    if resolved.owned {
-        std::fs::create_dir_all(project.root())
+    let created = resolved.owned
+        && create_owned(project.root())
             .map_err(|_| BackendDispatchError::from("backend_project_root_unavailable"))?;
-    }
     crate::project_catalog::validate_project_root(project)?;
     if resolved.register {
         crate::register_backend_project(
@@ -162,5 +201,5 @@ pub(super) async fn materialize(
         )
         .await?;
     }
-    Ok(())
+    Ok(created)
 }

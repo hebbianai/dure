@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
 	backendProfileDisplayName,
 	liveAgentsByLogin,
@@ -9,7 +9,10 @@ import {
 import type { RecoveryAccount } from "@/lib/agents/accountRecoveryContract";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { providerAccountDirectoryName } from "@/lib/agents/providers";
-import { accountChoices } from "@/lib/agents/registeredLoginAccounts";
+import {
+	accountChoices,
+	loginDirectoryAmong,
+} from "@/lib/agents/registeredLoginAccounts";
 import { t } from "@/lib/i18n";
 import {
 	createAccountRecoveryClient,
@@ -76,6 +79,8 @@ export function useAccountRecoverySettings(
 		() => (backendId ? createAccountRecoveryClient(backendId) : undefined),
 		[backendId],
 	);
+	const viewed = useRef({ client, provider });
+	viewed.current = { client, provider };
 	useEffect(() => {
 		let current = true;
 		void listDureBackendProfiles()
@@ -191,6 +196,22 @@ export function useAccountRecoverySettings(
 		});
 	}
 
+	/** Reads the accounts again and keeps what was changed but not saved, with
+	 * the policy it was changed from: a save still conflicts with a newer one. */
+	async function reloadAccounts() {
+		const view = client;
+		if (!view) return;
+		const shown = () =>
+			viewed.current.client === view && viewed.current.provider === provider;
+		try {
+			const next = await view.get(provider, undefined, { observeLogins: true });
+			if (shown())
+				setSnapshot((held) => (held ? { ...next, policy: held.policy } : held));
+		} catch (reason) {
+			if (shown()) setError(String(reason));
+		}
+	}
+
 	async function save() {
 		if (!client || !snapshot) return;
 		setSaving(true);
@@ -268,7 +289,20 @@ export function useAccountRecoverySettings(
 			setSaving(false);
 		}
 	}
+	const profile = profiles.find((candidate) => candidate.id === backendId);
 	return {
+		/** The viewed server when it is not this computer: its accounts are
+		 * signed in there. */
+		remote:
+			profile && !local && snapshot
+				? {
+						profileId: profile.id,
+						name: profileLabel(profile),
+						loginDirectory: (id: string) =>
+							loginDirectoryAmong(provider, id, snapshot.profiles),
+					}
+				: undefined,
+		reloadAccounts,
 		profiles,
 		profileLabel,
 		backendId,

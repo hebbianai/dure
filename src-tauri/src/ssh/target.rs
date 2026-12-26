@@ -33,7 +33,9 @@ impl SshTargetRequest {
     /// (#2247). Only that key: the pins may file other machines' keys under
     /// the same name. An SSH config alias logs in as no other user: a route
     /// whose `User` differs from the saved one is refused before any login
-    /// (`Destination::require_saved`).
+    /// (`Destination::require_saved`). Only `remote_hmux` reports it, which the
+    /// Windows build leaves out.
+    #[cfg_attr(windows, allow(dead_code))]
     pub(crate) fn account(&self, accepted_key: String) -> dure_hub_protocol::offer::HostMachine {
         dure_hub_protocol::offer::HostMachine {
             user: self.user.clone(),
@@ -46,6 +48,15 @@ impl SshTargetRequest {
         Ok(self.ssh_options())
     }
 
+    /// [`Self::checkout_options`] for what a phone asks for there.
+    #[cfg(unix)]
+    pub(crate) fn phone_options(&self) -> Result<super::SshOptions, String> {
+        Ok(super::SshOptions {
+            for_phone: true,
+            ..self.checkout_options()?
+        })
+    }
+
     pub(crate) fn ssh_options(&self) -> super::SshOptions {
         super::SshOptions {
             host: self.host.clone(),
@@ -55,7 +66,7 @@ impl SshTargetRequest {
             secret_id: self.secret_id.clone(),
             password: None,
             key_path: self.key_path.clone(),
-            passphrase: None,
+            for_phone: false,
             host_key_fingerprints: self.host_key_fingerprints.clone(),
             ssh_config_alias: self.ssh_config_alias.clone(),
             known_hosts_name: self.known_hosts_name.clone(),
@@ -124,7 +135,7 @@ mod tests {
         assert_eq!(options.host_key_fingerprints, target.host_key_fingerprints);
         assert_eq!(options.ssh_config_alias, None);
         assert!(options.password.is_none());
-        assert!(options.passphrase.is_none());
+        assert!(!options.for_phone);
     }
 
     #[test]

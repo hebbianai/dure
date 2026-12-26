@@ -2,11 +2,6 @@
 // invoke 래퍼는 architecture fitness 규칙에 따라 ipc 경계만 소유한다.
 
 import { invoke } from "@tauri-apps/api/core";
-import {
-	isPermissionGranted,
-	requestPermission as requestPluginPermission,
-} from "@tauri-apps/plugin-notification";
-import { isMacPlatform } from "@/lib/workspace/desktop/desktopPlatform";
 
 /** The Host an agent runs on through its own backend (`host_hub.rs`). */
 export interface AlertingHost {
@@ -18,7 +13,7 @@ export interface AlertingHost {
 
 export const pushAgentNotification = (
 	event: {
-		kind: "approval" | "input";
+		kind: "approval" | "failure" | "input";
 		eventId: string;
 		/** The phone's key for the agent, so a tap on the alert opens it. */
 		sessionId?: string;
@@ -63,6 +58,7 @@ export interface RelayedAgentNotice {
 	readonly server: string;
 	/** The server's id of the notice. */
 	readonly notice: string;
+	readonly limitCount?: number;
 	/** The key the phone lists the sender under, when it is an agent. */
 	readonly key?: string;
 	readonly text: string;
@@ -160,12 +156,14 @@ export interface NotificationWorkPlace {
 	conversation: string;
 }
 
-/** The Work conversation of an agent's message, for an agent with no pane
- * to name beside it: such an alert carried no route before (#3105). */
-export interface NotificationWorkTarget extends NotificationWorkPlace {
+/** Work itself for a group, or the conversation of an agent without a pane. */
+export type NotificationWorkTarget = (NotificationWorkPlace | {
+	organization?: never;
+	conversation?: never;
+}) & {
 	/** The window that sent the alert, which opens it while it is there. */
 	windowLabel?: string;
-}
+};
 
 /** A team message a click on its alert opens. */
 export interface NotificationConversationTarget {
@@ -243,32 +241,14 @@ export interface NotificationClickQaObservation {
 export const NOTIFICATION_ACTIVATION_AVAILABLE_EVENT =
 	"notification:activation-available";
 
-export const notificationStatus = async () => {
-	const status = await invoke<NativeNotificationStatus>("notification_status");
-	if (isMacPlatform()) return status;
-	const granted = await isPermissionGranted();
-	return {
-		...status,
-		authorization: granted ? ("authorized" as const) : status.authorization,
-	};
-};
+/** What the system says about Dure's notifications, as the app's own
+ * adapter reads it (`desktop_notification.rs`). */
+export const notificationStatus = () =>
+	invoke<NativeNotificationStatus>("notification_status");
 
-export const notificationRequestAuthorization = async () => {
-	const status = await invoke<NativeNotificationStatus>(
-		"notification_request_authorization",
-	);
-	if (isMacPlatform()) return status;
-	const permission = await requestPluginPermission();
-	return {
-		...status,
-		authorization:
-			permission === "granted"
-				? ("authorized" as const)
-				: permission === "denied"
-					? ("denied" as const)
-					: ("not-determined" as const),
-	};
-};
+/** Asks the system to let Dure notify, where it has that question. */
+export const notificationRequestAuthorization = () =>
+	invoke<NativeNotificationStatus>("notification_request_authorization");
 
 export const notificationDispatch = (
 	title: string,

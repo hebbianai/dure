@@ -13,15 +13,18 @@
 // React, so the phone's build can share it.
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 
+/** The needs of an agent that has not started. The app lists no agent for it,
+ * so only Work adds them (`workNeedsPerson`): its start failed (#3532), or
+ * waits for the person's answer about its folder (#3460). */
+export type StartNeedReason = "start_failed" | "folder_trust";
+
 export type NeedsPersonReason =
+	| StartNeedReason
 	| "approval"
 	| "input"
 	| "sign_in"
 	| "error"
-	| "unexpected_exit"
-	/** It never started (#3532). The app lists no agent for it, so only Work
-	 * adds it (`workNeedsPerson`). */
-	| "start_failed";
+	| "unexpected_exit";
 
 export interface NeedsPerson {
 	readonly reason: NeedsPersonReason;
@@ -56,7 +59,7 @@ export function waitsForPerson(displayState: string | undefined): boolean {
 /** Every display state that needs a person, named for the person. Covering
  * NEEDS_PERSON_DISPLAY_STATES exactly is a tested contract. */
 export const NEEDS_PERSON_REASON_BY_STATE: Readonly<
-	Partial<Record<AgentDisplayState, Exclude<NeedsPersonReason, "unexpected_exit" | "start_failed">>>
+	Partial<Record<AgentDisplayState, Exclude<NeedsPersonReason, "unexpected_exit" | StartNeedReason>>>
 > = { blocked: "approval", input: "input", signedOut: "sign_in", error: "error" };
 
 /** The runtime's typed cause for a managed provider that exited at its
@@ -137,6 +140,11 @@ export function needsPersonOf(input: NeedsPersonInput): NeedsPerson | undefined 
 	return input.waitingSinceMs === undefined
 		? { reason }
 		: { reason, sinceMs: input.waitingSinceMs };
+}
+
+/** The agent has not started, so the app lists none for it. */
+export function neverStarted({ reason }: { readonly reason: string }): boolean {
+	return reason === "start_failed" || reason === "folder_trust";
 }
 
 /** Its provider exited on its own, as its Host recorded, and not at its

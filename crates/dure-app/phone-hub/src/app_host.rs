@@ -22,10 +22,34 @@ pub enum BackendHub {
     Undeclared,
     /// It declares it and does not host yet, or could not say.
     NotYet,
+    /// It tried to host and could not. It goes on trying.
+    CannotHost(CannotHost),
     /// No backend answered, so nobody knows what it declares: it did not start,
     /// or it is gone.
     NoAnswer,
     Status(BackendStatus),
+}
+
+/// What keeps a backend that should host the phones from it. Its refusal of
+/// `phone_hub.*` carries this in its details, under [`CannotHost::DETAIL`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "step", rename_all = "snake_case")]
+pub enum CannotHost {
+    /// The lock that one backend holds can't be taken: `file` is its path.
+    Lock { file: String, reason: String },
+    /// Which Agents are muted can't be read. It would alert about them all.
+    ReadMutes { reason: String },
+}
+
+impl CannotHost {
+    pub const DETAIL: &str = "cannotHost";
+
+    /// What a refusal's details say. None from a backend that says nothing of
+    /// it, or that names a step this app does not know.
+    #[must_use]
+    pub fn from_details(details: &serde_json::Value) -> Option<Self> {
+        Self::deserialize(details.get(Self::DETAIL)?).ok()
+    }
 }
 
 /// `phone_hub.status`, as far as the decision needs it.
@@ -105,6 +129,8 @@ impl AppFacts {
 pub enum Decision {
     /// Keep what is, and ask the backend again soon.
     AskAgain,
+    /// The same, and tell the person what the backend waits for.
+    Blocked(Notice),
     /// The backend hosts this app's phones: attach as its screen.
     Attach,
     /// Move the identity an earlier version hosted in the app to the backend,
@@ -119,7 +145,8 @@ pub enum Decision {
 }
 
 /// What the person is told when the phone connection is off or could not move,
-/// each with one way out ([`Notice::action`]).
+/// each with one way out ([`Notice::action`]), or none where the backend goes
+/// on trying by itself.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "cause", rename_all = "snake_case")]
 pub enum Notice {
@@ -133,6 +160,19 @@ pub enum Notice {
     /// The move failed. The identity stays whole in the app's data, and the
     /// phones are off until it moves.
     HandoverFailed { reason: String },
+    /// The backend can't take the lock at `file`.
+    LockFailed { file: String, reason: String },
+    /// The backend can't read which Agents are muted.
+    MutesUnreadable { reason: String },
+}
+
+impl From<CannotHost> for Notice {
+    fn from(why: CannotHost) -> Self {
+        match why {
+            CannotHost::Lock { file, reason } => Self::LockFailed { file, reason },
+            CannotHost::ReadMutes { reason } => Self::MutesUnreadable { reason },
+        }
+    }
 }
 
 /// The one action of a [`Notice`].
@@ -150,13 +190,15 @@ pub enum Action {
 }
 
 impl Notice {
+    /// None for what ends by itself once the backend can host.
     #[must_use]
-    pub fn action(&self) -> Action {
+    pub fn action(&self) -> Option<Action> {
         match self {
-            Self::Copied => Action::TurnOnHere,
-            Self::Broken { .. } => Action::StartOver,
-            Self::BackendUnsupported => Action::UseThisAppsBackend,
-            Self::HandoverFailed { .. } => Action::TryAgain,
+            Self::Copied => Some(Action::TurnOnHere),
+            Self::Broken { .. } => Some(Action::StartOver),
+            Self::BackendUnsupported => Some(Action::UseThisAppsBackend),
+            Self::HandoverFailed { .. } => Some(Action::TryAgain),
+            Self::LockFailed { .. } | Self::MutesUnreadable { .. } => None,
         }
     }
 }
@@ -195,6 +237,7 @@ pub fn decide(app: &AppFacts, backend: &BackendHub) -> Decision {
         // stands in for it: a second hub would be a second owner of the phones'
         // identity.
         BackendHub::NotYet | BackendHub::NoAnswer => return Decision::AskAgain,
+        BackendHub::CannotHost(why) => return Decision::Blocked(why.clone().into()),
         BackendHub::Status(status) => status,
     };
     if !NEEDED

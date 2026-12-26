@@ -1247,7 +1247,7 @@ describe("public CI workflow wiring", () => {
       env: { CARGO_INCREMENTAL: "0" },
       run: "pnpm app:verify:${{ matrix.part }}",
     });
-    expect(parts).toEqual(["tests", "control-plane", "backends", "backend-replacement", "backend-links"]);
+    expect(parts).toEqual(["tests", "control-plane", "control-plane-programs", "backends", "backend-replacement", "backend-links"]);
     const lints = workflow.jobs["app-lints"];
     expect([lints.needs].flat()).toEqual(["plan"]);
     // A change waits for the lints wherever it touches the app core.
@@ -1256,11 +1256,31 @@ describe("public CI workflow wiring", () => {
     // The whole gate is the lints and every test. Every test, a new one included, runs
     // in one part: the first has every package but the control plane.
     expect(packageScripts["app:verify"]).toBe("pnpm app:verify:lints && pnpm app:test");
-    const [everyTest, hubTests] = packageScripts["app:test"].split(" && ");
-    expect(packageScripts["app:verify:tests"]).toBe(`${everyTest} --exclude dure-control-plane && ${hubTests}`);
-    // The second has each of its programs but the one whose name starts with a d.
-    const plane = everyTest.replace("--workspace", "-p dure-control-plane");
-    expect(packageScripts["app:verify:control-plane"]).toBe(`${plane} --lib --bins --test '[!d]*' && ${plane} --doc`);
+    const cargoTest = "cargo test --locked --manifest-path crates/dure-app/Cargo.toml";
+    // A program that starts or measures a real backend builds it optimized, as
+    // `cargo build` does (#3787); only the library tests, which start none, are too large
+    // to optimize. Each command names the whole workspace, so that no other crate compiles twice.
+    const everyTest = `${cargoTest} --workspace`;
+    const hubTests = `${cargoTest} -p dure-provider-transcript --features hub`;
+    expect(packageScripts["app:test"].split(" && ")).toEqual([
+      `${everyTest} --lib`,
+      `${everyTest} --profile dev --bins --test '*'`,
+      `${everyTest} --profile dev --doc`,
+      hubTests,
+    ]);
+    // It links no control plane, whose size limit is what the members are optimized for,
+    // and unoptimized they compile in a third of the time.
+    const unoptimized = "--config profile.dev.opt-level=0";
+    expect(packageScripts["app:verify:tests"]).toBe(
+      `${everyTest} --exclude dure-control-plane ${unoptimized} && ${hubTests} ${unoptimized}`,
+    );
+    // The second has the control plane's library tests, and the third each of its programs
+    // but the one whose name starts with a d.
+    const plane = `${cargoTest} -p dure-control-plane`;
+    expect(packageScripts["app:verify:control-plane"]).toBe(`${plane} --lib`);
+    expect(packageScripts["app:verify:control-plane-programs"]).toBe(
+      `${plane} --profile dev --bins --test '[!d]*' && ${plane} --profile dev --doc`,
+    );
     // Cargo takes tests/<name>.rs and tests/<name>/main.rs as programs, and what a manifest names.
     const controlPlane = resolve(repositoryRoot, "crates/dure-app/control-plane");
     const programs = readdirSync(join(controlPlane, "tests"), { withFileTypes: true })
@@ -1269,10 +1289,12 @@ describe("public CI workflow wiring", () => {
     expect(programs.filter((name) => name.startsWith("d"))).toEqual(["default_checkpoint.rs"]);
     expect(readFileSync(join(controlPlane, "Cargo.toml"), "utf8")).not.toMatch(/^\s*(?:\[\[test\]\]|autotests\b)/m);
     // Of that one, a part skips exactly the names that the other two select.
-    const backends = `${plane} --test default_checkpoint --`;
-    const selected = ["backend-replacement", "backend-links"].map((part) => packageScripts[`app:verify:${part}`].slice(`${backends} `.length));
-    expect(packageScripts["app:verify:backend-replacement"]).toBe(`${backends} ${selected[0]}`);
-    expect(packageScripts["app:verify:backend-links"]).toBe(`${backends} ${selected[1]}`);
+    const backends = `${plane} --profile dev --test default_checkpoint --`;
+    const selected = ["backend-replacement", "backend-links"].flatMap((part) => {
+      const command = packageScripts[`app:verify:${part}`];
+      expect(command.startsWith(`${backends} `), part).toBe(true);
+      return command.slice(`${backends} `.length).split(" ");
+    });
     expect(packageScripts["app:verify:backends"]).toBe(`${backends} ${selected.map((name) => `--skip ${name}`).join(" ")}`);
     const backendTests = readFileSync(resolve(repositoryRoot, "crates/dure-app/control-plane/tests/default_checkpoint.rs"), "utf8");
     for (const name of selected) expect(backendTests).toMatch(new RegExp(`^mod ${name.replace(/::$/, "")};$`, "m"));
@@ -1395,9 +1417,8 @@ describe("public CI workflow wiring", () => {
     expect(job.if).toBe("${{ needs.plan.outputs.run_windows_checks == 'true' }}");
     expect(job.strategy.matrix.os).toEqual(["windows-2025"]);
     expect(hostedRunner(job, job.strategy.matrix.os[0])).toBe(job.strategy.matrix.os[0]);
-    // PowerShell, a Windows job's default: the vendored OpenSSL's build needs
-    // Strawberry Perl, and Git Bash puts its own perl first. Only the download
-    // of Node, which builds nothing, runs in Git Bash.
+    // PowerShell, a Windows job's default. Only the download of Node runs in
+    // Git Bash.
     expect(job.defaults).toBeUndefined();
     expect(job.steps.filter((step) => step.shell).map((step) => step.run)).toEqual(["bash scripts/fetch-pinned-node.sh"]);
     expect(job.steps.map((step) => step.run).filter(Boolean).at(-1)).toBe("pnpm app:windows:check");
@@ -1460,17 +1481,22 @@ describe("public CI workflow wiring", () => {
 
   const LINUX_LINTS = "sh scripts/ci-rust-linux-lints.sh";
   const { bundle } = JSON.parse(readFileSync(resolve(repositoryRoot, "src-tauri/tauri.conf.json"), "utf8"));
-  const STAND_INS = ["dist/index.html", ...bundle.externalBin.map((binary) => `src-tauri/${binary}-x86_64-unknown-linux-gnu`)];
+  const STAND_INS = [
+    "dist/index.html",
+    ...["x86_64-unknown-linux-gnu", "aarch64-apple-darwin"].flatMap((target) =>
+      bundle.externalBin.map((binary) => `src-tauri/${binary}-${target}`),
+    ),
+    ...bundle.macOS.frameworks.map((framework) => `src-tauri/${framework}`),
+  ];
 
   // Runs the Linux lint script in a fixture whose cargo and rustc only record
   // what they were asked, and whose cargo checks the stand-ins are in place.
-  function runLinuxLints({ windowsTarget = true, existing = {}, failOn = "" } = {}) {
+  function runLinuxLints({ targets = ["x86_64-pc-windows-msvc", "aarch64-apple-darwin"], existing = {}, failOn = "" } = {}) {
     const { cwd } = repositoryFixture();
     const bin = join(cwd, ".stub-bin");
     const log = join(cwd, "commands.log");
-    const windowsLibdir = join(cwd, "windows-libdir");
     mkdirSync(bin);
-    if (windowsTarget) mkdirSync(windowsLibdir);
+    for (const target of targets) mkdirSync(join(cwd, "libdir", target), { recursive: true });
     mkdirSync(join(cwd, "src-tauri"));
     writeFileSync(
       join(cwd, "src-tauri/tauri.conf.json"),
@@ -1482,7 +1508,7 @@ describe("public CI workflow wiring", () => {
     }
     writeFileSync(
       join(bin, "rustc"),
-      `#!/bin/sh\ncase "$1" in\n-vV) echo "host: x86_64-unknown-linux-gnu" ;;\n--print) echo "${windowsLibdir}" ;;\nesac\n`,
+      `#!/bin/sh\ncase "$1" in\n-vV) echo "host: x86_64-unknown-linux-gnu" ;;\n--print) echo "${join(cwd, "libdir")}/$4" ;;\nesac\n`,
       { mode: 0o755 },
     );
     const standInChecks = STAND_INS.map((path) => `[ -e ${path} ] || echo "missing ${path}" >>"${log}"`).join("\n");
@@ -1498,6 +1524,8 @@ describe("public CI workflow wiring", () => {
       env: { ...process.env, HMUX_GHOSTTY_VT_PROOF_PREFIX: join(cwd, "proof"), PATH: `${bin}${posix.delimiter}${process.env.PATH}` },
     });
     const commands = existsSync(log) ? readFileSync(log, "utf8").split("\n").filter(Boolean) : [];
+    // Whatever the script made for itself is gone again.
+    expect(existsSync(join(cwd, "src-tauri/target/macos-lint-tools"))).toBe(false);
     return { cwd, run, commands };
   }
 
@@ -1526,7 +1554,14 @@ describe("public CI workflow wiring", () => {
     const desktop = packageScripts["verify:push:desktop"].split(" && ").find((command) => command.startsWith("cargo clippy"));
     const { run, commands: ran } = runLinuxLints();
     expect(run.status, run.stderr).toBe(0);
-    expect(ran).toEqual([...gate, desktop]);
+    // The lint that a Mac runs, for the target that the job adds: the Mac job
+    // compiles only the unit tests, so nothing else compiles the rest of the app.
+    const macos = desktop.replace(" -- ", " --target aarch64-apple-darwin -- ");
+    expect(desktop).toContain("--all-targets --package dure ");
+    expect(ran).toEqual([...gate, desktop, macos]);
+    const steps = job.steps.map((step) => step.run);
+    expect(steps.indexOf("rustup target add aarch64-apple-darwin")).toBeGreaterThan(-1);
+    expect(steps.indexOf("rustup target add aarch64-apple-darwin")).toBeLessThan(steps.indexOf(LINUX_LINTS));
     const cache = job.steps.find((step) => step.uses?.startsWith("Swatinem/rust-cache@"));
     expect(cache.with.workspaces.trim().split("\n")).toEqual(["hmux", "src-tauri"]);
     expect(cache.with["save-if"]).toBe("${{ github.ref == 'refs/heads/main' }}");
@@ -1547,9 +1582,9 @@ describe("public CI workflow wiring", () => {
   });
 
   it("skips the Windows lints with a note only where the Windows target is missing", () => {
-    const { run, commands } = runLinuxLints({ windowsTarget: false });
+    const { run, commands } = runLinuxLints({ targets: ["aarch64-apple-darwin"] });
     expect(run.status, run.stderr).toBe(0);
-    expect(commands.filter((line) => line.includes("--target"))).toEqual([]);
+    expect(commands.filter((line) => line.includes("--target x86_64-pc-windows-msvc"))).toEqual([]);
     expect(commands.at(-1)).toContain("--package dure");
     expect(run.stdout).toContain(
       "Skipped the Windows lints: the x86_64-pc-windows-msvc target is not installed (rustup target add x86_64-pc-windows-msvc).",
@@ -1559,16 +1594,32 @@ describe("public CI workflow wiring", () => {
     expect(toolchain.targets).toContain("x86_64-pc-windows-msvc");
   });
 
+  it("skips the macOS lint with a note only where the macOS target is missing", () => {
+    const { run, commands } = runLinuxLints({ targets: ["x86_64-pc-windows-msvc"] });
+    expect(run.status, run.stderr).toBe(0);
+    expect(commands.filter((line) => line.includes("--target aarch64-apple-darwin"))).toEqual([]);
+    expect(commands.at(-1)).toContain("--package dure");
+    expect(run.stdout).toContain(
+      "Skipped the macOS lint: the aarch64-apple-darwin target is not installed (rustup target add aarch64-apple-darwin).",
+    );
+  });
+
   it("checks the desktop app in CI with the local gate's commands that need its Mac, and names where the others run", () => {
     const local = packageScripts["verify:push:desktop"].split(" && ");
-    // CI builds the dure crate's tests without debug info. On the 3-core macOS
-    // runner that took its unit-test build from 251 s to 147 s (#1598). Panic
-    // messages keep their file and line; only backtraces of dure frames lose
-    // line numbers (docs/maintainers/ci.md says how to get them back). The
-    // local gate keeps full debug info for a person's debugger.
-    const desktopTests = "cargo test --locked --manifest-path src-tauri/Cargo.toml --all-targets --package dure --package tauri-runtime";
+    // CI builds these tests without debug info. On the 3-core macOS runner that
+    // took the dure crate's unit-test build from 251 s to 147 s (#1598). Panic
+    // messages keep their file and line; only backtraces lose line numbers
+    // (docs/maintainers/ci.md says how to get them back). The local gate keeps
+    // full debug info for a person's debugger. The presence crate's tests run
+    // here because the app's build compiles it anyway.
+    const desktopTests =
+      "cargo test --locked --manifest-path src-tauri/Cargo.toml --all-targets --package dure --package tauri-runtime --package dure-presence";
+    // CI builds only the unit tests. For the program and the examples Cargo
+    // compiles the whole app a second time, and none of them has a test of its
+    // own. The local gate, which also runs every night, builds and links them.
+    const unitTests = desktopTests.replace("--all-targets", "--lib");
     // cargo test builds every unit with the test profile.
-    const withoutDebugInfo = "--config profile.test.package.dure.debug=false";
+    const withoutDebugInfo = "--config profile.test.debug=false";
     const vitest = "pnpm vitest run scripts/linux-desktop-contract.test.mjs src/lib/workspace/window/windows.test.ts";
     const backendClient = "cargo test --locked --manifest-path crates/dure-app/backend-client/Cargo.toml";
     const lints = "cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets --package dure --package tauri-runtime -- -D warnings";
@@ -1597,7 +1648,7 @@ describe("public CI workflow wiring", () => {
     expect(packageScripts["desktop:verify:ci"].split(" && ")).toEqual(
       local
         .filter((command) => !Object.hasOwn(elsewhere, command))
-        .map((command) => (command === desktopTests ? `${desktopTests} ${withoutDebugInfo}` : command)),
+        .map((command) => (command === desktopTests ? `${unitTests} ${withoutDebugInfo}` : command)),
     );
   });
 

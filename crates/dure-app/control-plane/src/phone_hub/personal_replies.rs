@@ -417,6 +417,7 @@ pub(crate) async fn conclude(
                 conversation,
                 seq,
                 answers_the_person: true,
+                secret: false,
             },
         )
         .await;
@@ -486,7 +487,7 @@ pub(crate) async fn answers_a_work_message(
             || input
                 .client_message_id
                 .as_ref()
-                .is_some_and(|id| id.starts_with("team-mention-"))
+                .is_some_and(|id| id.starts_with(super::personal_route::WORK_INPUT_PREFIX))
     }) {
         return Ok(true);
     }

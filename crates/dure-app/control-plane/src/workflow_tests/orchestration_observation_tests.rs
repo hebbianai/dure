@@ -909,6 +909,7 @@ async fn session_start_wait_returns_promptly_when_unbound_failed_or_capped() {
                 failure: dure_app::AgentRuntimeTargetFailureV1 {
                     kind: dure_app::AgentRuntimeTargetFailureKindV1::LaunchFailed,
                     provider_code: "fixture_target_failed".into(),
+                    check: None,
                 },
             },
             advanced_at_ms: 1_020,

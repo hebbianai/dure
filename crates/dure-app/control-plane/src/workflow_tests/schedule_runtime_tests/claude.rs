@@ -46,21 +46,15 @@ async fn prepare(root: &TempDir, state: &mut ServiceState) {
 async fn claude_schedule_run_uses_real_hmux() {
     let (root, mut state, _, _) = fixture(vec![]).await;
     prepare(&root, &mut state).await;
-    let project = root.path().canonicalize().unwrap();
-    fs::write(
-        root.path().join(".claude.json"),
-        serde_json::to_vec(&json!({"projects": {
-            project.to_str().unwrap(): {"hasTrustDialogAccepted": true}
-        }}))
-        .unwrap(),
-    )
-    .unwrap();
+    trust_in_claude(root.path(), root.path());
     let original_trust = fs::read(root.path().join(".claude.json")).unwrap();
     let hmux = real_hmux::RealHmux::install(root, &mut state);
     write_fixture_executable(
         hmux.root.join("codex-fixture"),
         "#!/bin/sh\nexec sleep 60\n",
     );
+    // The fixture only sleeps, and the Host types a brief after Claude's start.
+    hmux.claude_reports_its_start();
     schedule_runtime::tick(&state, 120_000).await.unwrap();
     let occurrences = state.store.schedule_occurrences(None, 10).await.unwrap();
     assert_eq!(
@@ -104,7 +98,9 @@ async fn claude_schedule_run_uses_real_hmux() {
             Attention::ApprovalRequired,
             Attention::ApprovalRequired,
         ),
-        // The shared Host retains attention until provider work resumes.
+        // The shared Host retains attention until provider work resumes: after
+        // Claude's ordered start report, an idle report without an order is
+        // not taken at all.
         (
             Activity::Waiting,
             Attention::None,
@@ -139,19 +135,12 @@ async fn claude_schedule_run_uses_real_hmux() {
                 turn_failure: None,
                 resolved_startup_gate: None,
             },
-            hmux_client::SessionFence {
-                workspace_id: session.workspace_id.clone(),
-                session_id: session.session_id.clone(),
-                runner_principal: session.runner_principal.clone(),
-                runner_instance: session.runner_instance.clone(),
-                channel_epoch: session.channel_epoch.parse().unwrap(),
-                host_instance_id: session.host_instance_id.clone(),
-                terminal_epoch: session.terminal_epoch.clone(),
-            },
+            real_hmux::fence(&session),
         )
         .unwrap();
         let observed = schedule_runtime::invoke(
             &state,
+            schedule_runtime::ScheduleForm::default(),
             "schedule.occurrences",
             &json!({"schemaVersion": 1, "maxItems": 10, "includeRuntime": true}),
         )
@@ -173,6 +162,7 @@ async fn claude_schedule_run_uses_real_hmux() {
     }
     let legacy = schedule_runtime::invoke(
         &state,
+        schedule_runtime::ScheduleForm::default(),
         "schedule.occurrences",
         &json!({"schemaVersion": 1, "maxItems": 10}),
     )
@@ -180,7 +170,7 @@ async fn claude_schedule_run_uses_real_hmux() {
     .unwrap();
     assert!(legacy["occurrences"][0].get("runtime").is_none());
     hmux.stop(&session);
-    let observed = schedule_runtime::invoke(&state, "schedule.inspect", &json!({"schemaVersion": 1, "idempotencyKey": occurrences[0].idempotency_key, "includeRuntime": true})).await.unwrap();
+    let observed = schedule_runtime::invoke(&state, schedule_runtime::ScheduleForm::default(), "schedule.inspect", &json!({"schemaVersion": 1, "idempotencyKey": occurrences[0].idempotency_key, "includeRuntime": true})).await.unwrap();
     assert_ne!(observed["occurrence"]["run"]["completed"], true);
     assert!(observed["resultMarkdown"].is_null());
 }

@@ -9,7 +9,7 @@ impl BrowserService {
         workspace_id: WorkspaceIdV1,
         operation_id: OperationIdV1,
         profile_id: Option<BrowserProfileIdV1>,
-        init_scripts: crate::browser_engine::runtime::BrowserLaunchScripts,
+        init_scripts: dure_browser_engine::runtime::BrowserLaunchScripts,
     ) -> Result<Value, BackendDispatchError> {
         if store
             .workspace(&workspace_id)
@@ -37,7 +37,11 @@ impl BrowserService {
             .root
             .address_for(self.root.durable())
             .map_err(|_| BackendDispatchError::terminal("browser_directory_unavailable"))?;
-        let runtime = Arc::new(BrowserRuntime::new(identity.clone(), &directory));
+        let runtime = Arc::new(BrowserRuntime::new(identity.clone(), &directory, || {
+            crate::backend_log::record(crate::backend_log::event::browser_not_closed(
+                crate::backend_log::event::BrowserMoment::Start,
+            ));
+        }));
         // Source selection and destination admission share the existing resource
         // table lock. A concurrent Create can reuse an owner still starting up.
         let mut resources = self.resources.lock().await;

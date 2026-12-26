@@ -1,9 +1,10 @@
 import { randomUUID } from "node:crypto";
-import { collectAgentRuntimeCommand, restartsAfterStop, runtimeWakeArgs } from "./agent-runtime-command.mjs";
+import { collectAgentRuntimeCommand, inspectRuntimeIntent, restartsAfterStop, runtimeWakeArgs } from "./agent-runtime-command.mjs";
 import { backendRequestFailure } from "./backend-request-failure.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { agentDisplayName, loadSessionClientProjection, matchingAgents } from "./client-registry.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
+import { checkedChoice } from "./run-agent-selection.mjs";
 import { withAgentId } from "./run-reference.mjs";
 import { shortId } from "./short-id.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
@@ -18,11 +19,9 @@ import {
   agentRuntimeRestartableClosedSource,
   agentRuntimeSourceUnavailableReason,
   agentRuntimeWakeTarget,
-  parseAgentRuntimeRepairIntent,
 } from "./contracts/agent-runtime.mjs";
 
 const RUNTIME_TARGETS = { native_cli: "terminal", structured_protocol: "chat" };
-const REPAIR_INTENT_INSPECT = "agent_runtime.repair_intent.inspect.v1";
 const ACCOUNT_LIST_CAPABILITY = "account_recovery.v1";
 
 /** Why a terminal Agent can't restart on its account: its backend no longer
@@ -58,22 +57,6 @@ async function unregisteredAccount({ observation, backend, requestBackend = perf
 export const runtimeRepairCommand = ({ agentId, interactionProfile, sourceRevision, operationId, idempotencyKey, backendId }) => [
   "runtime", "switch", agentId, RUNTIME_TARGETS[interactionProfile], "--expected-revision", String(sourceRevision),
   "--expected-operation-id", operationId, "--idempotency-key", idempotencyKey, "--backend", backendId, "--json"];
-
-/** The source a parked change stopped, read through the same backend intent the app's repair uses. */
-async function inspectRepairIntent({ agentId, target, backend, requestBackend }) {
-  let response;
-  try {
-    response = await requestBackend(backend.profile, {
-      operation: REPAIR_INTENT_INSPECT, requiredCapabilities: [REPAIR_INTENT_INSPECT],
-      body: { schemaVersion: 1, agentId, ...target },
-    }, backend.transportOptions);
-  } catch (error) {
-    return { error: backendRequestFailure(error, backend.profile) };
-  }
-  const intent = parseAgentRuntimeRepairIntent(response?.result, { agentId, ...target });
-  return intent ? { intent } : { error: { code: "agent_runtime_repair_intent_invalid",
-    message: `The backend did not describe the failed change. Inspect it with dure runtime get ${agentId}; nothing was started.` } };
-}
 
 /** Name candidates carry exact selectors: project/name when that is unique,
  * and the Agent ID, which runs resume accepts with or without a Run record. */
@@ -192,13 +175,16 @@ export async function collectManagedRehostPreview({
     return failure({ code: "rehost_name_not_unique", candidates: nameCandidates(matches, name),
       message: `${matches.length} Agents match ${name}. Retry with one exact selector:` });
   }
-  const agentId = matches[0].id;
-  const matchedName = matches[0]?.name ? agentDisplayName(matches[0]) : undefined;
-  if (matchedName) base.agentName = matchedName;
   const backend = await resolveBackend();
   if (!backend?.profile || backend.error) {
-    return failure(backendRequestFailure(backend?.error, backend?.profile), { agentId });
+    return failure(backendRequestFailure(backend?.error, backend?.profile), { agentId: matches[0].id });
   }
+  const choice = durableAgentId !== undefined ? { agent: matches[0] } : await checkedChoice({ selector: name, agent: matches[0],
+    resolveBackend: async () => backend, requestBackend,
+    retry: (id) => ["hmux", "rehost", id, "--backend", backend.profile.id] });
+  if (choice.error) return failure(choice.error);
+  const agentId = choice.agent?.id ?? name;
+  if (choice.agent?.name) base.agentName = agentDisplayName(choice.agent);
   // Wake and restart are backend transitions, so they reach a remote backend
   // too; only a native rehost needs the execution host's own Hmux.
   const report = runtime ?? await collectAgentRuntimeCommand({
@@ -226,7 +212,7 @@ export async function collectManagedRehostPreview({
     // A change whose target never started (an account switch whose provider
     // exited as it started) keeps no provider running. The app's repair
     // replaces that exact change with the stopped source.
-    const { intent, error } = await inspectRepairIntent({ agentId, target: repair, backend, requestBackend });
+    const { intent, error } = await inspectRuntimeIntent({ agentId, target: repair, stage: observation.stage, backend, requestBackend });
     if (error) return failure(error, { agentId, observation });
     const requestId = randomUUID();
     const start = runtimeRepairCommand({ agentId, interactionProfile: intent.sourceInteractionProfile,

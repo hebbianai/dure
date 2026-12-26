@@ -111,13 +111,19 @@ pub fn read_local(path: &str, max_bytes: Option<u64>) -> Result<FileContent, Str
 /// 로컬 텍스트 파일 저장. 같은 디렉토리에 임시 파일을 쓰고 rename 해 부분 기록을
 /// 남기지 않는다(에이전트가 동시에 읽어도 반쪽 파일을 보지 않도록).
 pub fn write_local(path: &str, content: &str) -> Result<u64, String> {
-    write_local_bytes(path, content.as_bytes())
+    write_local_from(path, content.as_bytes(), |_| ())
 }
 
-/// Saves bytes over the local file at `path` the way `write_local` saves
-/// text: whole or not at all, keeping an existing file's permissions.
-pub fn write_local_bytes(path: &str, bytes: &[u8]) -> Result<u64, String> {
-    use std::io::Write;
+/// Saves what `source` reads over the local file at `path` the way
+/// `write_local` saves text: whole or not at all, keeping an existing file's permissions.
+/// `prepare` is given the written file before it takes its place at `path`,
+/// and before it takes the permissions of a file it replaces, which may allow
+/// no change to it.
+pub fn write_local_from(
+    path: &str,
+    mut source: impl std::io::Read,
+    prepare: impl FnOnce(&std::path::Path),
+) -> Result<u64, String> {
     let p = std::path::Path::new(path);
     if p.is_dir() {
         return Err("The path is a directory".into());
@@ -130,18 +136,29 @@ pub fn write_local_bytes(path: &str, bytes: &[u8]) -> Result<u64, String> {
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| "file".into());
-    let tmp = dir.join(format!(".{name}.agent-ide.tmp"));
+    // Its own name for each write: two at once to one path each put a whole
+    // file there.
+    static WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let write = WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = dir.join(format!(
+        ".{name}.{}-{write}.agent-ide.tmp",
+        std::process::id()
+    ));
 
-    let write_result = (|| -> Result<(), String> {
+    let write_result = (|| -> Result<u64, String> {
         let mut f = std::fs::File::create(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
-        f.write_all(bytes).map_err(|e| e.to_string())?;
+        let written = std::io::copy(&mut source, &mut f).map_err(|e| e.to_string())?;
         f.sync_all().map_err(|e| e.to_string())?;
-        Ok(())
+        Ok(written)
     })();
-    if let Err(e) = write_result {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(e);
-    }
+    let written = match write_result {
+        Ok(written) => written,
+        Err(e) => {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e);
+        }
+    };
+    prepare(&tmp);
 
     // 원본 권한 유지 (신규 파일이면 기본 권한 그대로).
     if let Ok(meta) = std::fs::metadata(p) {
@@ -151,7 +168,7 @@ pub fn write_local_bytes(path: &str, bytes: &[u8]) -> Result<u64, String> {
         let _ = std::fs::remove_file(&tmp);
         return Err(format!("{path}: {e}"));
     }
-    Ok(bytes.len() as u64)
+    Ok(written)
 }
 
 /// SSH: 텍스트를 base64로 인코딩해 원격에 저장. 인자 길이 상한(ARG_MAX)에 걸리지
@@ -364,11 +381,9 @@ pub fn find_local_candidates(missing_path: &str, limit: usize) -> Vec<String> {
 
     // git ls-files는 빠르고 .gitignore를 따른다(node_modules/target 제외).
     // 저장소가 아니면 깊이 제한 순회로 대체한다.
-    let listed = std::process::Command::new("git")
-        .arg("-C")
-        .arg(&root)
-        .arg("ls-files")
-        .arg("-z")
+    let mut list = std::process::Command::new("git");
+    list.arg("-C").arg(&root).arg("ls-files").arg("-z");
+    let listed = crate::gitx::unseen(&mut list)
         .output()
         .ok()
         .filter(|o| o.status.success())
@@ -601,6 +616,39 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "# hi");
 
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_write_during_another_to_the_same_path_leaves_both_whole() {
+        /// Writes another file to `path` between its two halves.
+        struct Halves<'a> {
+            path: &'a str,
+            read: usize,
+        }
+        impl std::io::Read for Halves<'_> {
+            fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+                self.read += 1;
+                let half: &[u8] = match self.read {
+                    1 => b"first ",
+                    2 => {
+                        write_local(self.path, "in between").unwrap();
+                        assert_eq!(std::fs::read_to_string(self.path)?, "in between");
+                        b"second"
+                    }
+                    _ => b"",
+                };
+                buffer[..half.len()].copy_from_slice(half);
+                Ok(half.len())
+            }
+        }
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("report.xlsx");
+        let path = path.to_str().unwrap();
+
+        write_local_from(path, Halves { path, read: 0 }, |_| ()).unwrap();
+
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "first second");
+        assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 1);
     }
 
     #[test]

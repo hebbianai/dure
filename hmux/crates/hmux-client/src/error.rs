@@ -1,5 +1,6 @@
 use hmux_host::local_discovery::{DiscoveryError, StaleDiscoveryReason};
-use hmux_session_protocol::{FenceMismatch, FrameCodecError, OperationReceiptReason};
+use hmux_runtime_contract::ManagedStopRefusalReason;
+use hmux_session_protocol::{FenceMismatch, FrameCodecError};
 use serde::Serialize;
 use std::fmt;
 use std::io;
@@ -100,7 +101,7 @@ pub enum ClientError {
     /// accepting any destructive effect. This remains distinct from transport
     /// failures so a runtime broker can terminalize its journaled intent.
     ManagedStopRefused {
-        reason: Option<OperationReceiptReason>,
+        reason: Option<ManagedStopRefusalReason>,
         message: String,
     },
     /// A structured attach received HelloAck, then the transport ended before
@@ -391,6 +392,29 @@ impl ClientError {
         )
     }
 
+    /// True when a request ended without proving that the Host is gone:
+    /// - any connect, write, first-byte, mid-frame or receipt deadline;
+    /// - a Host refusing the connection at its pending or active capacity cap.
+    #[must_use]
+    pub fn host_did_not_answer(&self) -> bool {
+        match self {
+            Self::Io { source, .. } => source.kind() == io::ErrorKind::TimedOut,
+            Self::Transport { code, .. } => matches!(
+                *code,
+                "hmux_attach_deadline_exceeded"
+                    | "hmux_managed_authorization_grant_timeout"
+                    | "hmux_agent_state_report_receipt_timeout"
+            ),
+            Self::WriteNotStarted { .. }
+            | Self::HostRefused {
+                code: HostErrorCode::ResourceLimit,
+                ..
+            } => true,
+            Self::RelayedFailure { code, .. } => code == "hmux_resource_limit",
+            error => error.is_completion_timeout(),
+        }
+    }
+
     /// True when the stream lost frame alignment because a read or write
     /// deadline expired mid-frame, not because the peer closed the transport.
     pub(crate) fn is_completion_timeout(&self) -> bool {
@@ -447,6 +471,9 @@ impl ClientError {
                 code: TRANSPORT_CLOSED_CODE,
                 ..
             } => RetryDirective::Reconnect,
+            // A Host that missed a deadline may only be busy (#4036). A fresh
+            // attach reads nothing of the old stream and sends nothing again.
+            error if error.host_did_not_answer() => RetryDirective::Reconnect,
             _ => RetryDirective::Never,
         }
     }
@@ -477,9 +504,19 @@ impl ClientError {
         )
     }
 
+    /// Why a definitive refusal stopped nothing, when Hmux said.
+    #[must_use]
+    pub fn managed_stop_refusal_reason(&self) -> Option<ManagedStopRefusalReason> {
+        match self {
+            Self::ManagedStopRefused { reason, .. } => *reason,
+            Self::MissingCapability { .. } => Some(ManagedStopRefusalReason::HostLacksCapability),
+            _ => None,
+        }
+    }
+
     #[cfg(feature = "local-runtime")]
     pub(crate) fn managed_stop_refused(
-        reason: Option<OperationReceiptReason>,
+        reason: Option<ManagedStopRefusalReason>,
         message: impl Into<String>,
     ) -> Self {
         Self::ManagedStopRefused {
@@ -616,6 +653,32 @@ mod tests {
         };
 
         assert_eq!(error.retry_directive(), RetryDirective::Never);
+    }
+
+    /// A busy Host can miss a deadline and answer the next attach (#4036).
+    #[test]
+    fn a_host_that_missed_a_deadline_is_worth_another_attach() {
+        use hmux_session_protocol::transport::TransportError;
+
+        for error in [
+            ClientError::from(TransportError::FirstByteTimeout),
+            ClientError::from(TransportError::CompletionTimeout),
+            ClientError::from(TransportError::WriteNotStarted),
+            ClientError::Transport {
+                code: "hmux_attach_deadline_exceeded",
+                message: "fixture deadline".into(),
+            },
+        ] {
+            assert_eq!(
+                error.retry_directive(),
+                RetryDirective::Reconnect,
+                "{error}"
+            );
+        }
+        assert_eq!(
+            ClientError::from(TransportError::Truncated).retry_directive(),
+            RetryDirective::Never,
+        );
     }
 
     #[test]

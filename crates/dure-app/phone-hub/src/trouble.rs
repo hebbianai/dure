@@ -30,6 +30,10 @@ pub enum HubTrouble {
     TeamCallNotJudged,
     /// A team's store that had failed answers again.
     TeamStoreRecovered,
+    /// The push service refused a message that names a notice and no agent,
+    /// as one from before such messages does, so it went once more as the
+    /// service's own sentence: the phone shows no words (#1297).
+    NoticeSentPlain,
 }
 
 /// How far a phone's terminal had come.
@@ -69,6 +73,9 @@ impl fmt::Display for HubTrouble {
             ),
             Self::TeamCallNotJudged => formatter.write_str("A team's device could not be judged"),
             Self::TeamStoreRecovered => formatter.write_str("A team's store works again"),
+            Self::NoticeSentPlain => {
+                formatter.write_str("A command's message went to a phone without its words")
+            }
         }
     }
 }

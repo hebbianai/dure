@@ -264,6 +264,17 @@ describe("Windows desktop build gate", () => {
     expect(backend).not.toContain("dure-backend-windows-preview");
   });
 
+  // A command only one shell registers fails in the other when a person uses
+  // it: Save on a conversation's file did on Windows (#3965).
+  test("offers the same attachment commands and startup check as the other desktops", () => {
+    const attachmentUses = (shell) =>
+      [...new Set(read(shell).match(/\bdropped_files::\w+/g))].sort();
+
+    expect(attachmentUses("src-tauri/src/windows.rs")).toEqual(
+      attachmentUses("src-tauri/src/lib.rs"),
+    );
+  });
+
   test("checks the installed application and its bundled runtime", () => {
     const smoke = read("scripts/qa/windows-desktop-smoke.ps1");
     expect(smoke).toContain('"*-setup.exe"');
@@ -293,6 +304,37 @@ describe("Windows desktop build gate", () => {
     expect(step["timeout-minutes"]).toBe(15);
     expect(read(`${target}.rs`)).toMatch(/^mod session_files;$/m);
     expect(read(guarded)).toMatch(/^#\[test\]$/m);
+  });
+
+  // `pnpm app:windows:verify` runs these on a Windows machine, and no check
+  // did: both went red unseen (#3951). The nightly job runs the same two, after
+  // everything that proves the installer.
+  test("tests and lints the Windows program with the commands of the verify script", () => {
+    const { steps } = YAML.parse(read(".github/workflows/windows-desktop.yml")).jobs.build;
+    const names = steps.map((step) => step.name);
+    const verifyCommands = packageJson.scripts["app:windows:verify"].split(" && ");
+    const commands = [
+      [
+        "Test the desktop app's Windows program",
+        "cargo test --locked --manifest-path src-tauri/Cargo.toml --bin dure",
+      ],
+      [
+        "Lint the desktop app's Windows program",
+        "cargo clippy --locked --manifest-path src-tauri/Cargo.toml --bin dure -- -D warnings",
+      ],
+    ];
+
+    expect(names.slice(-2)).toEqual(commands.map(([name]) => name));
+    for (const [name, command] of commands) {
+      const step = steps.find((step) => step.name === name);
+      expect(step.run).toBe(command);
+      // The whole command, so an argument added to one side shows.
+      expect(verifyCommands).toContain(command);
+      // A step that hangs ends long before the job's own limit.
+      expect(step["timeout-minutes"]).toBeLessThanOrEqual(30);
+      // A dispatched build of an older commit keeps its installer green.
+      expect(step.if).toBe("${{ inputs.ref == '' }}");
+    }
   });
 
   test("builds and smoke-tests a Windows x64 installer in Actions", () => {

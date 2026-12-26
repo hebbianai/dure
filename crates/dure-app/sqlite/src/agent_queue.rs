@@ -72,6 +72,46 @@ fn conflict(id: &AgentClientMessageIdV1, reason: &str) -> DomainStoreErrorV1 {
 }
 
 impl SqliteDomainStore {
+    /// A canceled input (including a refused steer's fallback) stays withdrawn
+    /// unless an edit is in the queue or has reached a turn. Read only indexed
+    /// IDs and states, even when the provider has stopped. Domain IDs cannot
+    /// contain GLOB metacharacters.
+    pub async fn agent_input_withdrawn(
+        &self,
+        agent: &AgentIdV1,
+        original: &AgentClientMessageIdV1,
+    ) -> Result<bool, DomainStoreErrorV1> {
+        sqlx::query_scalar(
+            r#"
+            SELECT EXISTS (
+                SELECT 1 FROM agent_interaction_sessions AS session
+                JOIN agent_queued_turns AS queued USING (interaction_session_id)
+                WHERE session.agent_id = ?1 AND queued.client_message_id IN (?2, ?3)
+                  AND queued.state = 'canceled'
+                  AND NOT EXISTS (
+                      SELECT 1 FROM agent_queued_turns AS edit
+                      WHERE edit.interaction_session_id = session.interaction_session_id
+                        AND edit.client_message_id GLOB ?4 AND edit.state = 'queued'
+                  )
+                  AND NOT EXISTS (
+                      SELECT 1 FROM agent_turn_effects AS effect
+                      WHERE effect.interaction_session_id = session.interaction_session_id
+                        AND effect.client_message_id GLOB ?4
+                        AND (effect.state != 'failed' OR json_extract(effect.provider_receipt_json, '$.errorCode') = ?5)
+                  )
+            )
+            "#,
+        )
+        .bind(agent.as_str())
+        .bind(original.as_str())
+        .bind(dure_app::refused_steer_queue_id(original.as_str()))
+        .bind(format!("{}*", dure_app::edited_input_prefix(original.as_str())))
+        .bind(dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(|error| map_sqlx("read_agent_input_withdrawal", error))
+    }
+
     /// The effect behind an input, including one taken from the queue.
     /// The queue receipt alone proves admission, not provider acceptance.
     pub async fn agent_input_effect(
@@ -111,6 +151,7 @@ const PREVIEW_SOURCE_CHARS: usize = 4096;
 
 /// The beginning of what `text` says to a person.
 fn preview(text: &str) -> String {
+    let text = dure_app::without_cut_notice(text);
     let work = dure_app::work_message_preview(text);
     work.as_deref()
         .unwrap_or(text)
@@ -289,6 +330,42 @@ pub(crate) async fn settle_for_selection_on(
     }
 }
 
+pub(crate) enum DirectInput {
+    Start,
+    Steer(Option<AgentInputOriginV1>),
+}
+
+/// A new client input waits behind earlier inputs eligible for the same
+/// delivery. A person's follow-up may still join a running turn ahead of
+/// background work. Replays always return the original effect.
+pub(crate) async fn ensure_direct_input_order_on(
+    connection: &mut SqliteConnection,
+    intent: &AgentStartTurnIntentV1,
+    delivery: DirectInput,
+) -> Result<(), DomainStoreErrorV1> {
+    let session = &intent.interaction_session_id;
+    let waiting = match delivery {
+        DirectInput::Start => has_pending_on(connection, session).await?,
+        DirectInput::Steer(origin) => {
+            let person = origin == Some(AgentInputOriginV1::Person);
+            crate::agent_queued_steer::next_on(connection, session, person)
+                .await?
+                .is_some()
+        }
+    };
+    if waiting
+        && turn_effect_on(connection, session, &intent.client_message_id)
+            .await?
+            .is_none()
+    {
+        return Err(conflict(
+            &intent.client_message_id,
+            "earlier input is waiting in the conversation queue",
+        ));
+    }
+    Ok(())
+}
+
 pub(crate) async fn ensure_not_queued_on(
     connection: &mut SqliteConnection,
     intent: &AgentStartTurnIntentV1,
@@ -315,6 +392,35 @@ pub(crate) async fn record_state_on(
     intent: &AgentStartTurnIntentV1,
     state: AgentQueuedTurnStateV1,
     at_ms: i64,
+) -> Result<AgentQueuedTurnRecordV1, DomainStoreErrorV1> {
+    record_on(connection, binding, intent, state, at_ms, None).await
+}
+
+/// Queues `intent` at `place`, the sequence at which the conversation
+/// admitted its input before, in place of the queue's end: input the
+/// conversation gives again keeps its turn ahead of what was queued behind
+/// it (#3633).
+pub(crate) async fn queue_at_on(
+    connection: &mut SqliteConnection,
+    binding: &AgentInteractionBindingV1,
+    intent: &AgentStartTurnIntentV1,
+    place: i64,
+    at_ms: i64,
+) -> Result<AgentQueuedTurnRecordV1, DomainStoreErrorV1> {
+    let queued = AgentQueuedTurnStateV1::Queued;
+    record_on(connection, binding, intent, queued, at_ms, Some(place)).await
+}
+
+/// Records `state` of `intent`'s input in the queue and in the timeline. New
+/// input takes `place` in the queue's order, or its end; input the queue
+/// holds keeps the place it has.
+async fn record_on(
+    connection: &mut SqliteConnection,
+    binding: &AgentInteractionBindingV1,
+    intent: &AgentStartTurnIntentV1,
+    state: AgentQueuedTurnStateV1,
+    at_ms: i64,
+    place: Option<i64>,
 ) -> Result<AgentQueuedTurnRecordV1, DomainStoreErrorV1> {
     let token = match state {
         AgentQueuedTurnStateV1::Queued => "queued",
@@ -351,7 +457,7 @@ pub(crate) async fn record_state_on(
         "INSERT INTO agent_queued_turns (interaction_session_id, client_message_id, queued_sequence, record_json) VALUES (?1, ?2, ?3, ?4) \
          ON CONFLICT(interaction_session_id, client_message_id) DO UPDATE SET record_json = excluded.record_json",
     ).bind(intent.interaction_session_id.as_str()).bind(intent.client_message_id.as_str())
-        .bind(receipt.timeline_cursor.sequence).bind(encode(&receipt)?)
+        .bind(place.unwrap_or(receipt.timeline_cursor.sequence)).bind(encode(&receipt)?)
         .execute(&mut *connection).await.map_err(|error| map_sqlx("record_queued_turn", error))?;
     // Who a link's input is from matters only while it waits: a turn that
     // takes it records its notice, and withdrawn it is gone.
@@ -399,6 +505,14 @@ impl AgentQueuedTurnStore for SqliteDomainStore {
                     receipt.intent =
                         crate::child_result_notices::as_it_reads_on(&mut tx, receipt.intent)
                             .await?;
+                } else if receipt.state == AgentQueuedTurnStateV1::Dispatched
+                    && let Some(effect) = turn_effect_on(&mut tx, session, message).await?
+                    && effect.state == dure_app::AgentTurnEffectStateV1::Accepted
+                {
+                    // A queued steer joins an existing turn. Only inspection
+                    // follows its confirmed turn. Keep the stored admission
+                    // intact for retries under the original idempotency key.
+                    receipt.intent.turn_id = effect.intent.turn_id;
                 }
                 Some(AgentInputReceiptV1::Queued { receipt })
             } else {

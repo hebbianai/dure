@@ -19,11 +19,11 @@ impl BrowserService {
         let selected_profile = profile.clone();
         let result = tokio::task::spawn_blocking(move || -> Result<Value, BackendDispatchError> {
             if recover {
-                crate::browser_engine::recover_profile_storage(&directory, &profile)
+                dure_browser_engine::recover_profile_storage(&directory, &profile)
                     .map_err(|error| BackendDispatchError::terminal(error.code))?;
                 Ok(json!({"profile_id":profile,"recovered":true}))
             } else {
-                let state = crate::browser_engine::profile_recovery_status(&directory, &profile);
+                let state = dure_browser_engine::profile_recovery_status(&directory, &profile);
                 Ok(json!({"profile_id":profile,"state":state}))
             }
         })

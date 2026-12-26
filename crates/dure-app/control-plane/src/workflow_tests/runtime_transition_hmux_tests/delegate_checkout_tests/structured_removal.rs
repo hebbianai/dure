@@ -67,6 +67,7 @@ async fn remove_chat_worker(source: RemovalSource) {
                 target_interaction_profile: AgentInteractionProfileV1::StructuredProtocol,
                 expected_source_revision: Some(1),
                 expected_operation_id: None,
+                expected_journal_revision: None,
                 source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
                 only_if_ended: false,
                 share_conversations: false,
@@ -285,7 +286,7 @@ async fn park_failed_replacement(
     // The protocol fixture rejects resume. Production must retire that exact
     // failed driver and retain the stopped source in RepairRequired.
     assert!(matches!(
-        agent_runtime_transition_apply::drive_locked(&fixture.state, admitted)
+        agent_runtime_transition_apply::drive_locked(&fixture.state, admitted, None)
             .await
             .unwrap(),
         agent_runtime_transition_apply::TransitionDriveOutcome::RepairRequired,

@@ -31,17 +31,19 @@ use super::{
 };
 
 impl TerminalReplay {
-    /// Ends the running turn once the program has shown it over for as long
-    /// as the provider's report of it may take. Looks once per periodic tick.
+    /// Ends the running turn (or clears background work once the program says
+    /// `done`) once the program has shown it over for as long as the
+    /// provider's report of it may take. Looks once per periodic tick.
     pub(super) fn settle_unreported_end(
         &mut self,
         now: Instant,
     ) -> Result<Option<AgentRuntimeStateProjection>, TerminalReplayError> {
+        let done = self.program_state() == Some(ProgramStatusState::Done);
         let works = self.running_agent().is_some_and(|state| {
             state.source == AgentRuntimeStateSource::ProviderEvent
                 && state.activity == AgentRuntimeActivity::Working
                 && state.attention == AgentRuntimeAttention::None
-                && !state.background_work
+                && (!state.background_work || done)
         });
         if !works || !self.program_status.ends_turn() {
             self.rest_beside_turn = None;
@@ -52,12 +54,15 @@ impl TerminalReplay {
         if !rest.outlasts_a_report(now) {
             return Ok(None);
         }
+        if done {
+            self.turn_left_work = false;
+        }
         let (activity, background_work) = self.at_rest();
         let published = self.fold_asking_nothing(activity, background_work, now)?;
         self.rest_beside_turn = None;
         // The Escape that may have cancelled the turn has done so.
         self.interrupt_requested = false;
-        self.may_have_left_work = self.program_state() != Some(ProgramStatusState::Done);
+        self.may_have_left_work = !done;
         Ok(published)
     }
 }

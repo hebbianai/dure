@@ -1,5 +1,8 @@
 import { undelivered } from "@/lib/work/failedStart";
 import { useFailedStart } from "@/lib/work/failedStartStore";
+import { WorkAccount } from "@/components/work/WorkAccount";
+import { useClockValue } from "@/components/spaces/useNowTick";
+import { launchAccountNote } from "@/lib/work/launchAccountNotice";
 import { useWorkNewStore } from "@/lib/work/workNewStore";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
 import { PanelRight, SquareTerminal, X } from "lucide-react";
@@ -18,6 +21,7 @@ import {
 	useSyncExternalStore,
 } from "react";
 import { flushSync } from "react-dom";
+import { KeptClear } from "@/components/agents/chat/ChatComposerShell";
 import { ChatFileLinks } from "@/components/agents/chat/ChatFileLinks";
 import { useAgentManagedSummary } from "@/components/agents/useAgentRelations";
 import { useChatContentTypography } from "@/components/agents/chat/useChatContentTypography";
@@ -40,12 +44,15 @@ import { useTellChatView } from "@/components/team/useTellChatView";
 import { IconButton } from "@/components/ui/icon-button";
 import { ToolbarControl } from "@/components/ui/toolbar-control";
 import { useNativeAgentResponseState } from "@/components/agents/useAgentDisplayState";
+import { WorkGiveSecret } from "@/components/work/WorkGiveSecret";
+import { partyAgentId } from "@/lib/work/conversationList";
 import { WorkAgentAsks } from "@/components/work/WorkAgentAsks";
 import { useWorkAgentStepsRow } from "@/components/work/WorkAgentSteps";
 import { WorkBackgroundWork } from "@/components/work/WorkBackgroundWork";
 import { WorkConversation } from "@/components/work/WorkConversation";
 import { WorkConversationArea } from "@/components/work/WorkConversationArea";
 import { WorkConversationAway, WorkConversationWait } from "@/components/work/WorkConversationWait";
+import { WorkScheduleNotice } from "@/components/work/WorkScheduleNotice";
 import { WorkFailedStart } from "@/components/work/WorkFailedStart";
 import { WorkConversationTitle } from "@/components/work/WorkRowMenu";
 import { useWorkReview } from "@/components/work/WorkReview";
@@ -80,7 +87,7 @@ import { followDeliveryWait, hasDeliveryWait, hasUnansweredReceipt } from "@/lib
 import { directConversations } from "@/lib/team/direct/appDirectConversations";
 import { askedProject, type ProjectDecisions } from "@/lib/team/projectDecisions";
 import { shareReadMarks } from "@/lib/team/readMarkSharing";
-import { conversationKey, conversationOf, type TeamListedConversation, type TeamParty } from "@/lib/team/teamModel";
+import { conversationKey, conversationOf, type TeamListedConversation, type TeamParty, type SecretSupport } from "@/lib/team/teamModel";
 import { timelineRows } from "@/lib/team/timelineRows";
 import { directConversationActions } from "@/lib/work/directConversationSource";
 import { grantedBetweenTwo, withAppAgents, withBackend, withParties } from "@/lib/work/directConversationView";
@@ -92,9 +99,9 @@ import type { Agent } from "@/types";
 
 /** The new Work screen's main area (#2651): the person's conversation with
  * the agent of the row the list shows, and its work beside it when asked.
- * Until the agent wrote to the person, a local Claude, Codex or Pi terminal
- * shows its work, with its timeline and its own box; any other agent shows
- * a box whose first send opens their conversation (#3111). */
+ * Until the agent writes to the person, Work shows the agent's own work
+ * where Conversation is offered. Otherwise the first send opens their
+ * conversation (#3111). */
 export function WorkDirectConversation({
 	row,
 	reading = false,
@@ -378,6 +385,8 @@ function AgentWork({
 					rowKey={row.key}
 					agent={agent}
 					personalTerminalTarget={personalTerminalTarget}
+					hasWork={false}
+					hasFiles={false}
 					tab={side.tab}
 					onSelectTab={(tab) => openSideTab(row.key, tab)}
 					onClose={() => closeSide(row.key)}
@@ -415,7 +424,7 @@ function WorkConversationHead({
 	const project = useAgentProjectName(agent);
 	const close = useWorkColumnClose();
 	const working = useAgentManagedSummary(agent?.id ?? "")?.working ?? 0;
-	return (
+	const header = (
 		<header
 			ref={headRef}
 			className="@container/chat flex h-10 shrink-0 items-center gap-2 border-b border-glass-hairline px-2"
@@ -475,6 +484,7 @@ function WorkConversationHead({
 			)}
 		</header>
 	);
+	return <>{header}<WorkScheduleNotice agent={agent} name={name} /></>;
 }
 
 /** Reads the workspace of the conversation shown from the start again, when
@@ -506,7 +516,7 @@ export function WorkConversationSource({ profile, children }: { profile?: string
 			answers={there.answers === true}
 			{...(server === undefined ? {} : { server })}
 			decisions={there.decisions}
-			secrets={there.secrets === true}
+			secrets={there.secrets}
 		>
 			{children}
 		</ClientSource>
@@ -544,7 +554,7 @@ function ClientSource({
 	decisions?: ProjectDecisions;
 	/** That backend, this computer's, takes a value for an agent's command
 	 * (#2843). */
-	secrets: boolean;
+	secrets?: SecretSupport;
 	children: ReactNode;
 }) {
 	const agents = useBackendAgents(profile);
@@ -570,7 +580,7 @@ function ClientSource({
 	const actions = useMemo(
 		() => ({
 			...directConversationActions(store, client, files),
-			...(secrets ? { secrets: createSecretActions(secretCalls) } : {}),
+			...(secrets ? { secrets: createSecretActions(secretCalls, secrets) } : {}),
 		}),
 		[store, client, files, secrets],
 	);
@@ -629,6 +639,8 @@ function DirectTimeline({
 	const readAgain = useContext(ReadAgain);
 	const { fontSize, lineHeight } = useChatContentTypography();
 	const { key } = listed;
+	const recipient = row.direct && partyAgentId(row.direct);
+	const offer = actions.secrets?.offer;
 	const compose = useWorkConversationStore((state) => state.compose);
 	const place = conversationOf(key);
 	const focusRequested = compose?.organization === place.organization && compose.conversation === place.conversation;
@@ -647,7 +659,15 @@ function DirectTimeline({
 	const startedHere =
 		started?.profile === profile &&
 		started.conversation === conversationOf(key).conversation &&
-		!(messages ?? []).some((message) => message.seq > started.seq);
+		!(messages ?? []).some((message) =>
+			message.seq > started.seq && (!started.accountNotice || message.author === snapshot.viewer),
+		);
+	const account = startedHere ? started.accountNotice : undefined;
+	const reset = account?.notice.reason === "limit" ? account.notice.limit.resetsAtMs : undefined;
+	const expired = useClockValue((now) => reset !== undefined && now >= reset, reset !== undefined);
+	const notice = startedHere && account && launchAccountNote(
+		account, (messages ?? []).some((message) => message.seq > started.seq), expired,
+	);
 	const waiting = hasDeliveryWait(messages ?? []) || hasUnansweredReceipt(messages ?? []);
 	useEffect(() => {
 		if (!waiting || !actions.refreshMessages) return;
@@ -698,24 +718,49 @@ function DirectTimeline({
 				line={<WorkFailedStart row={row} name={name} line={<TeamAgentNow listed={listed} sideOpen={sideOpen} />} />}
 				onOpenTerminal={onOpenTerminal}
 			/>
-			{startedHere && <p className="m-0 px-4 pb-2 text-meta text-muted-foreground">{t("work.new.started", { name: started.name, place: started.place })}</p>}
+			{startedHere && (
+				<div className="px-4 pb-2 text-meta text-muted-foreground [overflow-wrap:anywhere]">
+					{t("work.new.started", { name: name || started.name, place: started.place })}
+					{notice && (
+						<div className="mt-1">
+							<span role="status">
+								{notice.text}
+								{notice.warning && <span className="text-status-warn"> {notice.warning}</span>}
+							</span>{" "}
+							{notice.suggestion && row.agent?.app && (
+								<WorkAccount agent={row.agent.app} suggestion={notice.suggestion} />
+							)}
+						</div>
+					)}
+				</div>
+			)}
 			{/* The box comes with the conversation: one that is not read has none,
 			    as one its workspace has yet to list. What was read stays while
 			    its backend is away, and says so over the box. */}
 			{messages !== undefined && (
-				<>
+				<KeptClear className="flex flex-col">
 					<WorkConversationAway profile={profile} onAgain={readAgain} />
 					{reviewAction}
-					<TeamComposer
-						key={String(key)}
-						conversation={key}
-						granted={granted}
-						placeholder={name ? t("team.composer.placeholder", { name }) : t("team.composer.placeholderUnnamed")}
-						focusRequested={focusRequested}
-						onFocusRequestHandled={focusHandled}
-						fileContext={fileContext}
-					/>
-				</>
+					{/* Its start ended with the person's answer: no message reaches it. */}
+					{!failedStart?.folderDeclined && (
+						<TeamComposer
+							key={String(key)}
+							conversation={key}
+							granted={granted}
+							extraControl={offer && recipient && (
+								<WorkGiveSecret
+									key={recipient}
+									prepare={() => offer(key, recipient)}
+									refresh={() => void actions.refreshMessages?.(key)}
+								/>
+							)}
+							placeholder={name ? t("team.composer.placeholder", { name }) : t("team.composer.placeholderUnnamed")}
+							focusRequested={focusRequested}
+							onFocusRequestHandled={focusHandled}
+							fileContext={fileContext}
+						/>
+					)}
+				</KeptClear>
 			)}
 		</FileDropArea>
 	);

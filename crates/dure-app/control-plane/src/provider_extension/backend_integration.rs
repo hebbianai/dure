@@ -19,7 +19,7 @@ use std::{
 };
 
 use dure_app::{
-    MANAGED_HOOK_PROVIDERS_V1, PROVIDER_RUNTIME_INTEGRATIONS_FILE_V1,
+    CodexNotifyConfigErrorV1, MANAGED_HOOK_PROVIDERS_V1, PROVIDER_RUNTIME_INTEGRATIONS_FILE_V1,
     PROVIDER_RUNTIME_INTEGRATIONS_SCHEMA_VERSION_V1, ProviderIdV1, ProviderRuntimeIntegrationV1,
     ProviderRuntimeIntegrationsV1, claude_managed_hook_settings_v1, claude_native_hook_shim_v1,
     codex_native_launcher_v1, codex_notify_chain_v1, codex_user_notify_wrapper_v1,
@@ -30,7 +30,11 @@ use super::{
     ChannelProviderRuntimeIntegrationSource, ProviderRuntimeIntegrationRequirement,
     require_owner_directory,
 };
-use crate::{ControlPlaneError, private_record};
+use crate::{
+    ControlPlaneError,
+    backend_log::event::{SystemCode, SystemRefusal},
+    private_record,
+};
 
 const CLAUDE_SETTINGS_FILE: &str = "managed-claude-backend-settings.json";
 const CLAUDE_HOOK_FILE: &str = "managed-claude-backend-hook.sh";
@@ -42,6 +46,104 @@ const CODEX_USER_NOTIFY_PREFIX: &str = "managed-codex-backend-user-notify-";
 /// channel the channel's directory is the Dure home, so the name must not be
 /// one of the home's own (`backend/` holds the backend's state).
 const HOOKS_DIRECTORY: &str = "managed-backend-hooks";
+
+/// Each provider this backend's start left out because of a file.
+pub(crate) type LeftOutProviders = BTreeMap<ProviderIdV1, FileFault>;
+
+/// The file that kept an integration from being written, and what is wrong
+/// with it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct FileFault {
+    pub(super) file: FaultyFile,
+    pub(super) problem: FileProblem,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) enum FaultyFile {
+    /// The person's own Codex config.
+    CodexConfig,
+    /// One of the backend's, by its path in the channel's directory.
+    Own(String),
+}
+
+impl FaultyFile {
+    pub(super) fn shown(&self, home_relative: impl FnOnce(&str) -> String) -> String {
+        match self {
+            // A provider-default Codex never reads an inherited `CODEX_HOME`.
+            Self::CodexConfig => "~/.codex/config.toml".into(),
+            Self::Own(name) => home_relative(name),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum FileProblem {
+    Unreadable,
+    Unwritable,
+    Invalid,
+    /// It is not a directory only this user can open.
+    Unsafe,
+}
+
+impl FileProblem {
+    pub(super) fn as_str(self) -> &'static str {
+        match self {
+            Self::Unreadable => "unreadable",
+            Self::Unwritable => "unwritable",
+            Self::Invalid => "invalid",
+            Self::Unsafe => "unsafe",
+        }
+    }
+}
+
+/// An integration that was not written: because of which file, when it was
+/// one, and the system's code for it.
+#[derive(Debug, Default)]
+pub(crate) struct NotWritten {
+    fault: Option<FileFault>,
+    errno: Option<SystemCode>,
+}
+
+impl NotWritten {
+    fn because(file: FaultyFile, problem: FileProblem, errno: Option<SystemCode>) -> Self {
+        Self {
+            fault: Some(FileFault { file, problem }),
+            errno,
+        }
+    }
+
+    fn unwritable(name: &str, error: &impl SystemRefusal) -> Self {
+        Self::because(
+            FaultyFile::Own(name.into()),
+            FileProblem::Unwritable,
+            error.system_code(),
+        )
+    }
+}
+
+impl SystemRefusal for NotWritten {
+    fn system_code(&self) -> Option<SystemCode> {
+        self.errno
+    }
+}
+
+impl From<ControlPlaneError> for NotWritten {
+    fn from(error: ControlPlaneError) -> Self {
+        Self {
+            fault: None,
+            errno: error.system_code(),
+        }
+    }
+}
+
+/// Whether `document` is a backend's. Only a backend lists its own Claude
+/// settings file; an app's document never does. The file name decides, so a
+/// home reached by another path, or moved, is still the backend's own.
+pub(super) fn is_backends(document: &ProviderRuntimeIntegrationsV1) -> bool {
+    let claude = ProviderIdV1::new("claude").expect("static provider ID is valid");
+    matches!(document.integration(&claude), Some(ProviderRuntimeIntegrationV1::SettingsFile { path })
+        if Path::new(path).file_name() == Some(OsStr::new(CLAUDE_SETTINGS_FILE)))
+}
 
 /// What a backend's start did about the managed terminal integrations.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -61,16 +163,19 @@ pub(crate) enum BackendIntegration {
 
 /// Publish the managed terminal integrations for this host's channel, as the
 /// backend running `control_plane` and `hmux_runtime`, unless an app has.
+/// `left_out` receives each provider a file kept from being published.
 pub(crate) fn publish_backend_integrations(
     app_root: &Path,
     control_plane: &Path,
     hmux_runtime: &Path,
-) -> Result<BackendIntegration, ControlPlaneError> {
+    left_out: &mut LeftOutProviders,
+) -> Result<BackendIntegration, NotWritten> {
     publish_at(
         &ChannelProviderRuntimeIntegrationSource::new(app_root),
         control_plane,
         hmux_runtime,
         codex_config_root(),
+        left_out,
     )
 }
 
@@ -91,25 +196,60 @@ pub(super) fn publish_at(
     control_plane: &Path,
     hmux_runtime: &Path,
     codex_config_root: Result<PathBuf, String>,
-) -> Result<BackendIntegration, ControlPlaneError> {
+    left_out: &mut LeftOutProviders,
+) -> Result<BackendIntegration, NotWritten> {
+    let published = publish_document(
+        source,
+        control_plane,
+        hmux_runtime,
+        codex_config_root,
+        left_out,
+    );
+    // Without Claude's files or the document, no provider is published.
+    if let Err(NotWritten {
+        fault: Some(fault), ..
+    }) = &published
+    {
+        for provider in ["claude", "codex"]
+            .into_iter()
+            .chain(MANAGED_HOOK_PROVIDERS_V1)
+        {
+            left_out.insert(
+                ProviderIdV1::new(provider).expect("static provider ID is valid"),
+                fault.clone(),
+            );
+        }
+    }
+    published
+}
+
+fn publish_document(
+    source: &ChannelProviderRuntimeIntegrationSource,
+    control_plane: &Path,
+    hmux_runtime: &Path,
+    codex_config_root: Result<PathBuf, String>,
+    left_out: &mut LeftOutProviders,
+) -> Result<BackendIntegration, NotWritten> {
     use BackendIntegration::{AppPublished, Published, Unavailable};
     use ProviderRuntimeIntegrationRequirement as Requirement;
     let (Some(channel), Some(control_dir)) = (&source.channel, &source.control_dir) else {
         return Ok(Unavailable(Requirement::Channel));
     };
-    let claude = ProviderIdV1::new("claude").expect("static provider ID is valid");
-    // Only the backend lists its own Claude settings file; an app's document
-    // never does. The file name decides, so a home reached by another path,
-    // or moved, is still the backend's own.
-    let ours = |integration: Option<&ProviderRuntimeIntegrationV1>| {
-        matches!(integration, Some(ProviderRuntimeIntegrationV1::SettingsFile { path })
-            if Path::new(path).file_name() == Some(OsStr::new(CLAUDE_SETTINGS_FILE)))
-    };
     let published = match source.load() {
-        Ok(document) if ours(document.integration(&claude)) => Some(document),
+        Ok(document) if is_backends(&document) => Some(document),
         Ok(_) => {
-            if control_dir.join(CLAUDE_HOOK_FILE).try_exists()? {
-                write_files(control_dir, control_plane, hmux_runtime, codex_config_root)?;
+            if control_dir
+                .join(CLAUDE_HOOK_FILE)
+                .try_exists()
+                .map_err(ControlPlaneError::from)?
+            {
+                write_files(
+                    control_dir,
+                    control_plane,
+                    hmux_runtime,
+                    codex_config_root,
+                    left_out,
+                )?;
             }
             return Ok(AppPublished);
         }
@@ -121,7 +261,10 @@ pub(super) fn publish_at(
         fs::DirBuilder::new()
             .recursive(true)
             .mode(0o700)
-            .create(control_dir)?;
+            .create(control_dir)
+            .map_err(|error| {
+                NotWritten::unwritable(PROVIDER_RUNTIME_INTEGRATIONS_FILE_V1, &error)
+            })?;
         if require_owner_directory(control_dir).is_err() {
             return Ok(Unavailable(Requirement::Directory));
         }
@@ -129,7 +272,13 @@ pub(super) fn publish_at(
     let document = ProviderRuntimeIntegrationsV1 {
         schema_version: PROVIDER_RUNTIME_INTEGRATIONS_SCHEMA_VERSION_V1,
         channel: channel.clone(),
-        integrations: write_files(control_dir, control_plane, hmux_runtime, codex_config_root)?,
+        integrations: write_files(
+            control_dir,
+            control_plane,
+            hmux_runtime,
+            codex_config_root,
+            left_out,
+        )?,
     };
     if published.as_ref() == Some(&document) {
         return Ok(Published);
@@ -140,23 +289,33 @@ pub(super) fn publish_at(
     let mut contents = serde_json::to_vec_pretty(&document)
         .map_err(|error| ControlPlaneError::Message(error.to_string()))?;
     contents.push(b'\n');
-    let path = control_dir.join(PROVIDER_RUNTIME_INTEGRATIONS_FILE_V1);
     if published.is_some() {
         // The backend's own document, from an earlier start or another path,
         // unless an app published its own while the files above were written.
-        let claude = ProviderIdV1::new("claude").expect("static provider ID is valid");
-        if source
-            .load()
-            .is_ok_and(|current| !ours(current.integration(&claude)))
-        {
+        if source.load().is_ok_and(|current| !is_backends(&current)) {
             return Ok(AppPublished);
         }
-        private_record::replace_bytes(&path, &contents, 0o600)?;
+        replace(
+            control_dir,
+            PROVIDER_RUNTIME_INTEGRATIONS_FILE_V1,
+            &contents,
+            0o600,
+        )?;
         return Ok(Published);
     }
     // An app that published in the meantime keeps its document.
-    let created = private_record::create_bytes(&path, &contents)?;
+    let created = private_record::create_bytes(
+        &control_dir.join(PROVIDER_RUNTIME_INTEGRATIONS_FILE_V1),
+        &contents,
+    )
+    .map_err(|error| NotWritten::unwritable(PROVIDER_RUNTIME_INTEGRATIONS_FILE_V1, &error))?;
     Ok(if created { Published } else { AppPublished })
+}
+
+/// Write the backend's own file `name`, a path in `control_dir`.
+fn replace(control_dir: &Path, name: &str, contents: &[u8], mode: u32) -> Result<(), NotWritten> {
+    private_record::replace_bytes(&control_dir.join(name), contents, mode)
+        .map_err(|error| NotWritten::unwritable(name, &error))
 }
 
 /// Write the backend's own files, all naming this backend's executables, and
@@ -166,16 +325,17 @@ fn write_files(
     control_plane: &Path,
     hmux_runtime: &Path,
     codex_config_root: Result<PathBuf, String>,
-) -> Result<BTreeMap<ProviderIdV1, ProviderRuntimeIntegrationV1>, ControlPlaneError> {
+    left_out: &mut LeftOutProviders,
+) -> Result<BTreeMap<ProviderIdV1, ProviderRuntimeIntegrationV1>, NotWritten> {
     let hook = control_dir.join(CLAUDE_HOOK_FILE);
     let settings = control_dir.join(CLAUDE_SETTINGS_FILE);
     let shim = claude_native_hook_shim_v1(control_plane, hmux_runtime)
         .map_err(|error| ControlPlaneError::Message(error.to_string()))?;
-    private_record::replace_bytes(&hook, &shim, 0o700)?;
+    replace(control_dir, CLAUDE_HOOK_FILE, &shim, 0o700)?;
     let mut contents = serde_json::to_vec_pretty(&claude_managed_hook_settings_v1(&utf8(&hook)?))
         .map_err(|error| ControlPlaneError::Message(error.to_string()))?;
     contents.push(b'\n');
-    private_record::replace_bytes(&settings, &contents, 0o600)?;
+    replace(control_dir, CLAUDE_SETTINGS_FILE, &contents, 0o600)?;
     let mut integrations = BTreeMap::from([(
         ProviderIdV1::new("claude").expect("static provider ID is valid"),
         ProviderRuntimeIntegrationV1::SettingsFile {
@@ -191,15 +351,23 @@ fn write_files(
                 ProviderRuntimeIntegrationV1::CommandWrapper { path },
             );
         }
-        Err(errno) => {
-            crate::backend_log::record_once_open(crate::backend_log::event::provider_left_out(
-                crate::backend_log::event::LeftOut::Codex,
-                errno,
-            ))
-        }
+        Err(why) => leave_out("codex", why, left_out),
     }
-    publish_hooks(control_dir, hmux_runtime, &mut integrations);
+    publish_hooks(control_dir, hmux_runtime, &mut integrations, left_out);
     Ok(integrations)
+}
+
+/// Record why `provider` is left out: its code in the backend's log, and the
+/// file for the launches it refuses.
+fn leave_out(provider: &str, why: NotWritten, left_out: &mut LeftOutProviders) {
+    use crate::backend_log::event::{LeftOut, provider_left_out};
+    crate::backend_log::record_once_open(provider_left_out(LeftOut::named(provider), why.errno));
+    if let Some(fault) = why.fault {
+        left_out.insert(
+            ProviderIdV1::new(provider).expect("static provider ID is valid"),
+            fault,
+        );
+    }
 }
 
 /// Write Codex's launcher, and the wrapper of the person's own `notify`
@@ -209,25 +377,29 @@ fn publish_codex(
     control_plane: &Path,
     hmux_runtime: &Path,
     config_root: Result<PathBuf, String>,
-) -> Result<String, Option<crate::backend_log::event::SystemCode>> {
-    use crate::backend_log::event::SystemRefusal as _;
-    let config_root = config_root.map_err(|_| None)?;
-    let chain = codex_notify_chain_v1(&config_root).map_err(|_| None)?;
+) -> Result<String, NotWritten> {
+    let config_root = config_root.map_err(|_| NotWritten::default())?;
+    let chain = codex_notify_chain_v1(&config_root).map_err(|error| {
+        let (problem, errno) = match error {
+            CodexNotifyConfigErrorV1::Unreadable(_, error) => {
+                (FileProblem::Unreadable, error.system_code())
+            }
+            CodexNotifyConfigErrorV1::Invalid(_) => (FileProblem::Invalid, None),
+        };
+        NotWritten::because(FaultyFile::CodexConfig, problem, errno)
+    })?;
     let notify = if chain.is_empty() {
         None
     } else {
         let (digest, contents) = codex_user_notify_wrapper_v1(&chain);
-        let path = control_dir.join(format!("{CODEX_USER_NOTIFY_PREFIX}{digest}.sh"));
-        private_record::replace_bytes(&path, &contents, 0o700)
-            .map_err(|error| error.system_code())?;
-        Some(path)
+        let name = format!("{CODEX_USER_NOTIFY_PREFIX}{digest}.sh");
+        replace(control_dir, &name, &contents, 0o700)?;
+        Some(control_dir.join(name))
     };
-    let launcher = control_dir.join(CODEX_LAUNCHER_FILE);
     let contents = codex_native_launcher_v1(control_plane, hmux_runtime, notify.as_deref())
-        .map_err(|_| None)?;
-    private_record::replace_bytes(&launcher, &contents, 0o700)
-        .map_err(|error| error.system_code())?;
-    utf8(&launcher).map_err(|_| None)
+        .map_err(|_| NotWritten::default())?;
+    replace(control_dir, CODEX_LAUNCHER_FILE, &contents, 0o700)?;
+    Ok(utf8(&control_dir.join(CODEX_LAUNCHER_FILE))?)
 }
 
 /// Write the integrations of the providers whose hooks are scripts into the
@@ -237,31 +409,42 @@ fn publish_hooks(
     control_dir: &Path,
     hmux_runtime: &Path,
     integrations: &mut BTreeMap<ProviderIdV1, ProviderRuntimeIntegrationV1>,
+    left_out: &mut LeftOutProviders,
 ) {
-    use crate::backend_log::event::{LeftOut, SystemRefusal as _, provider_left_out};
+    use crate::backend_log::event::{LeftOut, provider_left_out};
     let directory = control_dir.join(HOOKS_DIRECTORY);
     let created = match fs::DirBuilder::new().mode(0o700).create(&directory) {
-        Err(error) if error.kind() != std::io::ErrorKind::AlreadyExists => Err(error.system_code()),
+        Err(error) if error.kind() != std::io::ErrorKind::AlreadyExists => {
+            Err(NotWritten::unwritable(HOOKS_DIRECTORY, &error))
+        }
         // It must be a directory only this user can open.
-        _ => require_owner_directory(&directory).map_err(|_| None),
+        _ => require_owner_directory(&directory).map_err(|_| {
+            NotWritten::because(
+                FaultyFile::Own(HOOKS_DIRECTORY.into()),
+                FileProblem::Unsafe,
+                None,
+            )
+        }),
     };
-    if let Err(errno) = created {
+    if let Err(NotWritten { fault, errno }) = created {
         crate::backend_log::record_once_open(provider_left_out(LeftOut::Scripts, errno));
+        for provider in MANAGED_HOOK_PROVIDERS_V1 {
+            left_out.extend(fault.clone().map(|fault| {
+                let provider = ProviderIdV1::new(provider).expect("static provider ID is valid");
+                (provider, fault)
+            }));
+        }
         return;
     }
     for provider in MANAGED_HOOK_PROVIDERS_V1 {
         let written = managed_hook_integration_v1(provider, &directory, hmux_runtime)
             .ok()
             .flatten()
-            .ok_or(None)
+            .ok_or_else(NotWritten::default)
             .and_then(|rendered| {
                 for file in &rendered.files {
-                    private_record::replace_bytes(
-                        &directory.join(file.name),
-                        &file.contents,
-                        file.mode,
-                    )
-                    .map_err(|error| error.system_code())?;
+                    let name = format!("{HOOKS_DIRECTORY}/{}", file.name);
+                    replace(control_dir, &name, &file.contents, file.mode)?;
                 }
                 Ok(rendered.integration)
             });
@@ -272,12 +455,7 @@ fn publish_hooks(
                     integration,
                 );
             }
-            Err(errno) => {
-                crate::backend_log::record_once_open(provider_left_out(
-                    LeftOut::named(provider),
-                    errno,
-                ));
-            }
+            Err(why) => leave_out(provider, why, left_out),
         }
     }
 }
@@ -307,6 +485,7 @@ mod tests {
             control_dir,
             Path::new("/nonexistent/hmux"),
             &mut integrations,
+            &mut LeftOutProviders::new(),
         );
         assert!(integrations.is_empty());
         let events = crate::backend_log::take_recorded();

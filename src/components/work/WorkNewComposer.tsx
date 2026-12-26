@@ -54,9 +54,11 @@ import {
 import { quickDispatchFailureMessage } from "@/lib/agents/quickDispatch/quickDispatchFailure";
 import { startFailureDetails } from "@/lib/agents/startStepFailure";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
+import { MAX_AGENT_DISPLAY_NAME_LENGTH } from "@/lib/agents/agentDisplayName";
 import { useNewAgentName } from "./useNewAgentName";
 import { useWorkNew } from "./useWorkNew";
 import { cloudProblem, cloudProvider } from "@/lib/work/cloudPlace";
+import { WholeWords } from "@/components/ui/whole-words";
 import { WorkNewRunLine } from "./WorkNewRunLine";
 import { directConversations } from "@/lib/team/direct/appDirectConversations";
 import { inspectLocalProject } from "@/lib/spaces/projectAdd";
@@ -166,11 +168,13 @@ function NewComposer({
 		input.current?.focus();
 		attachments.take(files);
 	});
+	// Keep the meter’s warning even on a backend without account previews.
+	const blocked = state.offline || (state.limited && !state.choices.accountChoice);
+	const cannotStart = !state.attempt && (Boolean(problem) || blocked || state.environments?.loading);
 	const submit = async () => {
 		const current = draftAt(useComposerDrafts.getState(), NEW_AGENT_DRAFT);
 		if (
-			(!state.attempt &&
-				(Boolean(problem) || state.limited || state.offline || state.environments?.loading)) ||
+			cannotStart ||
 			current.sending ||
 			folderOpen ||
 			(!shown.body.trim() && !shown.files.length) ||
@@ -187,7 +191,7 @@ function NewComposer({
 		checked.current = attempt.requestId;
 		await sendAttempt(
 			attempt,
-			Boolean(state.attempt && (state.limited || state.offline)),
+			Boolean(state.attempt && blocked),
 		);
 	};
 	const sendAttempt = async (
@@ -317,6 +321,11 @@ function NewComposer({
 								</button>
 							</div>
 						)}
+						{state.folderWaits && (
+							<p role="status" className="m-0 mb-2 px-1 text-meta text-muted-foreground">
+								<WholeWords text={t("work.new.folderWaits")} />
+							</p>
+						)}
 						<WorkNewRecovery
 							state={state}
 							cause={cause}
@@ -407,7 +416,8 @@ function NewComposer({
 						{editingName ? (
 							<Input
 								autoFocus
-								className="h-6 w-44 text-xs"
+								className="h-6 w-96 max-w-full text-xs"
+								maxLength={MAX_AGENT_DISPLAY_NAME_LENGTH}
 								aria-label={t("work.new.name")}
 								value={state.choices.name ?? name}
 								onChange={(event) => state.change({ name: event.target.value })}
@@ -428,7 +438,9 @@ function NewComposer({
 								disabled={draft.sending || Boolean(state.attempt)}
 								onClick={() => setEditingName(true)}
 							>
-								{name ? t("work.new.named", { name }) : t("work.new.name")}
+								{state.choices.name?.trim()
+									? t("work.new.named", { name: state.choices.name })
+									: t(shown.body.trim() ? "work.new.namedAfterTask" : "work.new.name")}
 							</button>
 						)}
 					</div>
@@ -512,8 +524,7 @@ function NewComposer({
 									: undefined
 						}
 						disabled={
-							(!state.attempt &&
-								(Boolean(problem) || state.limited || state.offline || state.environments?.loading)) ||
+							cannotStart ||
 							draft.sending ||
 							(!shown.body.trim() && !shown.files.length)
 						}

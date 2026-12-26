@@ -1119,6 +1119,29 @@ describe("shared account picker with the deferred runtime service", () => {
 		expect(useStore.getState().agents[0].sessionId).toBe("session-old");
 	});
 
+	it("keeps why the account it switches to kept the source, naming it for the menu and the phone (#2662)", async () => {
+		await pickBusyAccount();
+		mocks.switchRuntime.mockRejectedValue(
+			sourceBusy("agent_runtime_source_retained", {
+				reasonCode: "codex_app_server_credential_unavailable",
+				reasonLogin: "target",
+			}),
+		);
+		installWatch();
+		pushSessionRuntime(runtime({ revision: "13", activity: "waiting" }));
+		const sentence = t("agents.accountSwitch.targetSignedOut", {
+			account: "crispy",
+		});
+		await vi.waitFor(() =>
+			expect(pendingSwitch()?.lastError).toBe(
+				`account_switch_target_signed_out: ${sentence}`,
+			),
+		);
+		expect(credentialSwitchFailureDescription(pendingSwitch()?.lastError)).toBe(
+			sentence,
+		);
+	});
+
 	it.each(["working", "approval", "stale-idle"])(
 		"retains a %s source until completion, then preserves its revision",
 		async (state) => {

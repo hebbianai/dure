@@ -134,6 +134,8 @@ pub(super) struct ServedHub<'a> {
     /// backend. None: it keeps nothing, and a phone's question reads as
     /// unknown.
     pub personal: Option<&'a Arc<dyn super::personal::PersonalBackend>>,
+    /// The holder at this TLS endpoint, if installed.
+    pub secrets: Option<&'a dyn super::secret::LocalSecrets>,
     /// The way to the messages servers keep: the open app. None: no server's
     /// are served.
     pub server_messages: Option<&'a Arc<super::screen_link::server_messages::ServerLink>>,
@@ -160,6 +162,9 @@ pub(super) struct ServedHub<'a> {
     /// The server keys that wait on the person, and who answers them. None:
     /// no desktop app publishes any here.
     pub key_asks: Option<&'a super::ssh_key_asks::KeyAsks>,
+    /// The starts that wait for the person to trust their folder, and who
+    /// answers them. None: no desktop app publishes any here.
+    pub folder_questions: Option<&'a super::folder_questions::FolderQuestions>,
 }
 
 impl ServedHub<'_> {
@@ -242,6 +247,7 @@ pub struct HubServices {
     pub(crate) agent_chats: Option<Arc<dyn super::agent_chat::AgentChatSink>>,
     /// The side that keeps what this box's agents say to the person.
     pub(crate) personal: Option<Arc<dyn super::personal::PersonalBackend>>,
+    pub(crate) secrets: Option<Arc<dyn super::secret::LocalSecrets>>,
     pub(crate) server_messages: Option<Arc<super::screen_link::server_messages::ServerLink>>,
     pub(crate) terminal_widths: Option<Arc<TerminalWidths>>,
     /// The home a phone browses and launches agents in.
@@ -260,6 +266,7 @@ pub struct HubServices {
     pub(crate) notices: Option<Arc<super::notice::NoticeStore>>,
     /// The server keys that wait on the person, and who answers them.
     pub(crate) key_asks: Option<super::ssh_key_asks::KeyAsks>,
+    pub(crate) folder_questions: Option<super::folder_questions::FolderQuestions>,
 }
 
 impl HubServices {
@@ -300,6 +307,7 @@ impl HubServices {
             conversations: None,
             agent_chats: None,
             personal: None,
+            secrets: None,
             server_messages: None,
             agent_spawn: None,
             terminal_widths: None,
@@ -311,6 +319,7 @@ impl HubServices {
             untold: None,
             notices: None,
             key_asks: None,
+            folder_questions: None,
         }
     }
 
@@ -350,6 +359,7 @@ impl HubServices {
             conversations: self.conversations.as_deref(),
             agent_chats: self.agent_chats.as_deref(),
             personal: self.personal.as_ref(),
+            secrets: self.secrets.as_deref(),
             server_messages: self.server_messages.as_ref(),
             agent_spawn: self.agent_spawn.as_deref(),
             terminal_widths: self.terminal_widths.as_ref(),
@@ -366,6 +376,7 @@ impl HubServices {
             untold: self.untold.as_deref(),
             notices: self.notices.as_deref(),
             key_asks: self.key_asks.as_ref(),
+            folder_questions: self.folder_questions.as_ref(),
         }
     }
 
@@ -381,6 +392,14 @@ impl HubServices {
     #[must_use]
     pub fn asking_keys(mut self, key_asks: super::ssh_key_asks::KeyAsks) -> Self {
         self.key_asks = Some(key_asks);
+        self
+    }
+
+    /// Show this hub's own paired phones the starts that wait for the person
+    /// to trust their folder, and take their answers to `questions`.
+    #[must_use]
+    pub fn asking_folders(mut self, questions: super::folder_questions::FolderQuestions) -> Self {
+        self.folder_questions = Some(questions);
         self
     }
 
@@ -520,12 +539,17 @@ impl HubServices {
         link: &Arc<super::screen_link::hub::HubLink>,
         offer: Arc<start_agent::LaunchOfferState>,
         key_asks: Arc<super::ssh_key_asks::KeyAskState>,
+        folder_questions: Arc<super::folder_questions::FolderQuestionState>,
     ) -> Self {
         use super::screen_link::hub::ScreenSink;
         let link = || Arc::clone(link);
         self.asking_keys(super::ssh_key_asks::KeyAsks::new(
             key_asks,
             Arc::new(super::screen_link::key_asks::ScreenKeyAnswers::new(link())),
+        ))
+        .asking_folders(super::folder_questions::FolderQuestions::new(
+            folder_questions,
+            Arc::new(super::screen_link::folder_questions::ScreenFolderAnswers::new(link())),
         ))
         .reporting_status(Arc::new(
             ScreenSink::<dure_hub_protocol::HubGitStatusResult>::new(link()),
@@ -566,6 +590,13 @@ impl HubServices {
     #[must_use]
     pub fn serving_personal(mut self, personal: Arc<dyn super::personal::PersonalBackend>) -> Self {
         self.personal = Some(personal);
+        self
+    }
+
+    /// Serve secret cards only from the backend which terminates this session.
+    #[must_use]
+    pub fn serving_local_secrets(mut self, holder: Arc<dyn super::secret::LocalSecrets>) -> Self {
+        self.secrets = Some(holder);
         self
     }
 
@@ -1322,6 +1353,10 @@ impl CatalogSource for LocalSessions {
             rows.asked(rows.now_ms());
         }
         let (mut layout, screen) = self.layout.get_with_screen();
+        if !screen.any() {
+            let agents = layout.agent_ids();
+            layout.name_agents(&self.unplaced.given_names(&agents, UNPLACED_BUDGET));
+        }
         // Chat-owned agents live on the backend, not in Hmux: a census that
         // fails does not take their rows away.
         let chats = self.chats.list(&layout, CHAT_LIST_BUDGET);
@@ -1379,6 +1414,8 @@ impl CatalogSource for LocalSessions {
                 unreachable: Vec::new(),
                 ssh_key_asks: Vec::new(),
                 ssh_key_answer: false,
+                folder_questions: Vec::new(),
+                folder_answer: false,
                 personal: None,
                 agent_spawn: None,
             };
@@ -1604,11 +1641,7 @@ pub(super) fn serve_one(
     if !takes_a_phones_place(connection, registry, hello.device) {
         return;
     }
-    if hello
-        .device
-        .redeemed
-        .is_some_and(|redeemed| !redeemed.connected)
-    {
+    if !hello.device.has_connected() {
         // Once per pairing. A failure keeps no phone out: its next connection
         // records it.
         let _ = registry.record_connection(&hello.device.device_id);
@@ -2254,15 +2287,15 @@ mod tests {
     fn a_phone_removed_while_it_connects_hears_nothing() {
         let hub = crate::test_hub::TestHub::start(|services| services);
         let mut phone = hub.connect();
-        let connections = hub.connections();
-        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while connections.len() == 0 {
-            assert!(std::time::Instant::now() < until, "never accepted");
-            std::thread::sleep(std::time::Duration::from_millis(5));
+        // The hub takes the lock below twice before it answers a handshake: to list the
+        // connection, and to give it its time. Holding it earlier would hold that answer.
+        while phone.conn.is_handshaking() {
+            phone.conn.complete_io(&mut phone.sock).unwrap();
         }
+        let connections = hub.connections();
         let places = connections.entries.lock().unwrap();
         let hello = hello::encode_phone_hello_for(hub.token(), HubRequest::Catalog).unwrap();
-        // The hub answers the handshake, and then nothing while it waits.
+        // The hub reads this, and then answers nothing while it waits.
         phone.write_all(&hello).unwrap();
         phone.flush().unwrap();
         std::thread::sleep(std::time::Duration::from_millis(300));

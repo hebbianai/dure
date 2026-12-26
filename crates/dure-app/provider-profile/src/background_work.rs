@@ -273,6 +273,50 @@ pub fn last_claude_turn_finished_at(conversation_file: &Path) -> Option<u64> {
     .flatten()
 }
 
+/// How much of a conversation file's end usually holds its last message.
+const LAST_MESSAGE_SUFFIX_BYTES: u64 = 1024 * 1024;
+
+/// When the last message `conversation_file` holds from before
+/// `before_unix_ms` was recorded: a prompt, an answer or a tool's result, by
+/// its own time. A session that ended without being asked records no end, so
+/// this is the last time its records show the conversation going on. What a
+/// later process wrote from `before_unix_ms` on does not count, nor does a
+/// record that is no message, which a process can write as it starts. `None`
+/// when the part of the file the other readers scan holds none, or it can't
+/// be read.
+pub fn last_claude_message_before(conversation_file: &Path, before_unix_ms: u64) -> Option<u64> {
+    // A record larger than the usual span, such as a picture's, or many
+    // records that are no message can follow the last one.
+    [LAST_MESSAGE_SUFFIX_BYTES, Limits::default().main_bytes]
+        .into_iter()
+        .find_map(|bytes| last_message_in_suffix(conversation_file, bytes, before_unix_ms))
+}
+
+fn last_message_in_suffix(
+    conversation_file: &Path,
+    bytes: u64,
+    before_unix_ms: u64,
+) -> Option<u64> {
+    let text = bounded_suffix(conversation_file, bytes)?;
+    text.lines()
+        .rev()
+        .filter(|line| line.contains("\"timestamp\""))
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|record| {
+            matches!(
+                record.get("type").and_then(Value::as_str),
+                Some("user" | "assistant")
+            )
+        })
+        .filter_map(|record| {
+            record
+                .get("timestamp")
+                .and_then(Value::as_str)
+                .and_then(parse_unix_ms)
+        })
+        .find(|at| *at < before_unix_ms)
+}
+
 fn now_unix_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)

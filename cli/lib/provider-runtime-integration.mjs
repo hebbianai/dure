@@ -1,4 +1,5 @@
-import { validIntegrationFile } from "./backend-transport-error.mjs";
+import { parseIntegrationFault, validIntegrationFile } from "./backend-transport-error.mjs";
+import { PROVIDERS } from "./contracts/provider-catalog.mjs";
 import { spawnSync } from "./program-launch.mjs";
 
 // Native terminal launches read the Dure-managed integration document. A
@@ -65,13 +66,37 @@ function backendPublishes(request, detail) {
     "that host, or restart its backend if it already runs this release." + leftOut;
 }
 
+const CODEX_CONFIG = "~/.codex/config.toml";
+
+const FAULT_TEXT = Object.freeze({
+  unreadable: "it can't be read. Check its permissions",
+  unwritable: "it can't be written. Check the permissions of its folder and the free disk space",
+  unsafe: "it must be a directory owned by this user and closed to others",
+});
+
+/** The file that made the host's backend leave `providerId` out when it
+ * started, and what is wrong with it. The backend looks again only when it
+ * starts. A newer backend's problem that this CLI has no words for stays in
+ * the JSON report alone. */
+function integrationFaultText(providerId, { file, problem }) {
+  const provider = PROVIDERS[providerId]?.label ?? providerId;
+  const place = file === CODEX_CONFIG ? `${file} on that host` : `${file} in that host's Dure home`;
+  const why = file === CODEX_CONFIG && problem === "invalid"
+    ? "it isn't valid TOML, or its notify isn't a list of strings"
+    : Object.hasOwn(FAULT_TEXT, problem) ? FAULT_TEXT[problem] : "it couldn't be used";
+  return ` When its backend started, it couldn't set up ${provider}'s terminal integration because of ${place}: ${why}. ` +
+    "Fix that, then restart the backend there.";
+}
+
 /** What a refused terminal plan for `request` tells the person: the check
  * the backend named, and how to get a terminal or chat instead. The Dure app
  * publishes every provider's integration, and a backend publishes the same
- * where no app did. */
+ * where no app did. A named file is the whole reason, so it stands alone. */
 export function terminalIntegrationGuidance(request, detail) {
-  const missing = `${TERMINAL_INTEGRATION_MISSING}${terminalIntegrationRequirement(request, detail)}` +
-    backendPublishes(request, detail);
+  const fault = parseIntegrationFault(detail.integrationFault);
+  const missing = TERMINAL_INTEGRATION_MISSING + (fault
+    ? integrationFaultText(request.providerId, fault)
+    : terminalIntegrationRequirement(request, detail) + backendPublishes(request, detail));
   const changes = [
     ...(request.setupCommand === undefined
       ? []
@@ -81,8 +106,9 @@ export function terminalIntegrationGuidance(request, detail) {
       ? ["run it with --runtime chat"]
       : []),
   ];
-  return changes.length > 0
-    ? `${missing} To use chat instead, ${changes.join(" and ")}, then retry this request.`
+  if (changes.length > 0) return `${missing} To use chat instead, ${changes.join(" and ")}, then retry this request.`;
+  return fault
+    ? `${missing} Then retry this request.`
     : `${missing} Open the Dure app on that host once if it can run there, or choose a provider with a chat runtime, then retry this request.`;
 }
 

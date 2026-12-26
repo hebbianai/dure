@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import * as runtime from "@/lib/ipc/dureAgentRuntime";
-import * as exact from "@/lib/hmux/identity/exactHmuxSessionInspection";
+import { hmux } from "@/lib/ipc";
 import * as backend from "@/lib/ipc/dureBackend";
 import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
 import { durableAppStorage, useStore } from "@/store";
@@ -240,10 +240,10 @@ async function backgroundRun(backendProfileId = "local") {
 		} },
 	});
 	vi.spyOn(backend, "createDureBackendRequester").mockReturnValue(request);
-	vi.spyOn(exact, "inspectHmuxSessionExact").mockResolvedValue({
+	vi.spyOn(hmux, "inspectSessionsExact").mockResolvedValue([{ outcome: "found", session: {
 		sessionId, workspaceId, sessionClass: "managed", lifecycle: "ready", stopFence: generation,
 		terminalEpoch: generation.terminalEpoch, outputSeq: "1", capabilities: [],
-	});
+	} }]);
 	const flush = vi.spyOn(durableAppStorage, "flush").mockResolvedValue(undefined);
 	mocks.claim.mockResolvedValue(false);
 	stops.push(await startCliServer());

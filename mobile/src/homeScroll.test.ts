@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { preserveHomeScroll } from "./homeScroll";
+import { preserveHomeScroll, showRequest } from "./homeScroll";
 
 const VIEW = 600;
 
@@ -126,6 +126,20 @@ describe("home's place across a render", () => {
 		// And when it goes again.
 		draw(requests);
 		expect(place(reading)).toBe(before);
+	});
+
+	it("brings a request into view when it isn't whole there", () => {
+		const { body, draw, place } = home();
+		draw([
+			["a", 500],
+			["b", 300],
+		]);
+		expect(showRequest(document.body, "a")).toBe(true);
+		expect(body.scrollTop).toBe(0);
+		expect(showRequest(document.body, "b")).toBe(true);
+		expect(place("b")).toBe(0);
+		expect(showRequest(document.body, "gone")).toBe(false);
+		expect(place("b")).toBe(0);
 	});
 
 	it("stays where it is when the list orders itself anew", () => {

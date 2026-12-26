@@ -25,6 +25,7 @@ import {
 	eligibleExistingDelegateTargets,
 	pendingDelegateOnceIntent,
 } from "@/lib/workflows/delegateOnce";
+import { delegateWaitsForFolder } from "@/lib/ipc/dureWorkflow";
 import { delegateOnceFromAgent } from "@/lib/workflows/delegateOnceRuntime";
 import { subscribeDelegateTaskDialog } from "@/lib/workspace/pane/paneMenuSignals";
 import { useStore } from "@/store";
@@ -208,6 +209,11 @@ export function DelegateTaskControl({
 			});
 			setOpen(false);
 		} catch (cause) {
+			// The card asks the person, and this dialog would cover it.
+			if (delegateWaitsForFolder(cause)) {
+				setOpen(false);
+				return;
+			}
 			try {
 				setLocked(!!pendingDelegateOnceIntent(agent.id));
 			} catch {

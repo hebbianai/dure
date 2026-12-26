@@ -68,8 +68,9 @@ interface DureBackendAuthorityObservation {
 	readonly observationRevision: number;
 }
 
-/** One client-owned ordering fence for selected-route responses. Exact effects
- * are fenced directly by their route authority. */
+/** One client-owned ordering fence for selected-route responses: which route
+ * the client observes, moved only by the newest answer. Exact effects are
+ * fenced directly by their route authority. */
 export class DureBackendAuthorityFence {
 	private observedRoute: DureBackendRouteAuthorityV1 | undefined;
 	private observationRevision = 0;
@@ -90,14 +91,18 @@ export class DureBackendAuthorityFence {
 		routeAuthority: DureBackendRouteAuthorityV1,
 		observation: "strict_effect" | "complete_snapshot" = "strict_effect",
 	): boolean {
+		const sameRoute =
+			this.observedRoute !== undefined &&
+			sameDureBackendRouteAuthority(this.observedRoute, routeAuthority);
+		// An answer that a later request overtook observes nothing. It stands
+		// while it names the route already observed: requests that share a
+		// fence, such as the reads of two conversations, are answered in any
+		// order, and only one from another route is out of date (#3632).
 		if (request.observationRevision < this.acceptedObservationRevision) {
-			return false;
+			return sameRoute;
 		}
-		if (
-			this.observedRoute &&
-			!sameDureBackendRouteAuthority(this.observedRoute, routeAuthority)
-		) {
-			if (observation === "strict_effect") return false;
+		if (this.observedRoute && !sameRoute && observation === "strict_effect") {
+			return false;
 		}
 		this.observedRoute = routeAuthority;
 		this.acceptedObservationRevision = request.observationRevision;

@@ -62,6 +62,7 @@ describe("the ways an approval's answer leaves the phone", () => {
 		[/\bhubAgentQuestionAnswer\b/, "agentPromptCommands.ts"],
 		[/\bhubAgentChatAction\b/, "ipc.ts"],
 		[/\bhubSshKeyAnswer\b/, "keyAskWire.ts"],
+		[/\bhubFolderAnswer\b/, "folderQuestionWire.ts"],
 		[/\bhubRemoveAgent\b/, "agentRemoveWire.ts"],
 	])("calls %s only from the module that takes a gate", (command, wire) => {
 		expect(naming(screen, command)).toEqual([wire, "approvalAnswers.ts"].sort());
@@ -79,6 +80,8 @@ describe("the ways an approval's answer leaves the phone", () => {
 		[/\bsendChatAction\(/, ["chatOnlyScreen.ts", "homeChatRequests.ts"]],
 		// A key's card: home's gate, or for an accept the owner every time.
 		[/\bsendKeyAnswer\(/, ["homeKeyAskAnswer.ts"]],
+		// A folder's card: home's gate, or for a Trust the owner every time.
+		[/\bsendFolderAnswer\(/, ["homeFolderQuestion.ts"]],
 		// Remove from a row's menu or a failed turn, once confirmed: home's gate.
 		[/\bsendAgentRemoval\(/, ["agentRemove.ts"]],
 	])("knows every caller of %s", (sender, callers) => {
@@ -95,9 +98,17 @@ describe("the ways an approval's answer leaves the phone", () => {
 			"hub_agent_approval_answer",
 			"hub_agent_chat_action",
 			"hub_agent_question_answer",
+			"hub_folder_answer",
 			"hub_ssh_key_answer",
 			"plugin:notification|is_permission_granted",
 		]);
+	});
+
+	/** Nor does an alert action, a widget or a link trust a folder (#3460). */
+	it("trusts a folder only from its card", () => {
+		expect(naming(shell, /\bFolderAnswerV1 \{/)).toEqual(["hub_folder_questions.rs"]);
+		expect(naming(shell, /\bfolder_answer_request\(/)).toEqual(["hub_folder_questions.rs"]);
+		expect(naming(screen, /\bhomeFolderQuestion\(/)).toEqual(["homeAsks.ts", "homeFolderQuestion.ts"]);
 	});
 
 	/** Nothing outside the app's own screen removes one: no alert action, widget or link (#3587). */

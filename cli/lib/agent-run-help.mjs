@@ -5,7 +5,7 @@ import { RUN_LAUNCH_SELECTION_HELP } from "./run-launch-selection.mjs";
 
 export const RUN_MESSAGE_OPTIONS = {
   "--project": 1, "-p": 1, "--path": 1, "--provider": 1, "--name": 1, "--worktree": 1,
-  "--base-commit": 1, "--branch": 1, "--setup-command": 1, "--account": 1, "--no-recovery": 0,
+  "--base-commit": 1, "--branch": 1, "--setup-command": 1, "--account": 1, "--no-recovery": 0, "--ephemeral": 0,
   "--cloud": 0, "--env": 1, "--list-environments": 0,
   "--model": 1, "--effort": 1, "--runtime": 1, "--send-delivery": 1,
   "--permission-override": 1, "--skip-permissions": 0, "--space": 1, "--idempotency-key": 1,
@@ -21,7 +21,7 @@ Usage:
   dure run --cloud --list-environments [--account ACCOUNT] [--project PROJECT | --path PATH] [--json]
   dure run [--project PROJECT | --path PATH] [--provider ID] [--name NAME]
            [--cloud [--env NAME|ID|default] | --worktree NAME [--base-commit SHA] [--branch REF]]
-           [--setup-command COMMAND] [--account ACCOUNT_ID|default] [--no-recovery]
+           [--setup-command COMMAND] [--account ACCOUNT_ID|default] [--no-recovery] [--ephemeral]
            [--model MODEL] [--effort EFFORT]
            [--runtime chat|terminal] [--send-delivery inbox]
            [--permission-override require_approvals|auto_edit|bypass_approvals]
@@ -68,9 +68,12 @@ its scope. Omit --env to reuse the last successful choice for this project and l
 Local worktree, setup, permission, model, effort, terminal and inbox options do not apply.
 --worktree NAME starts a new branch in its own checkout: agent/NAME, or the name --branch gives.
 A branch that already exists is refused before anything starts.
---name NAME names the agent, and the app titles its pane and rows with that name ahead of the
-provider's title; --worktree NAME without --name names it the same. Without either, Dure makes a
-short kebab-case name from the note, unique among live agents on that backend.
+--name NAME names the agent, in plain words if you like: "Phone messages" gets the handle
+phone-messages, and a name without Latin letters or digits the handle agent. The app titles its
+pane and rows with that name ahead of the provider's title; --worktree NAME without --name names
+it the same. Without either, Dure makes a
+short kebab-case name from the note, unique among live agents on that backend, and titles the agent
+with the note's first line until someone renames it.
 An agent started by another agent opens no pane and appears in Work under its lead; pass --space to open one. Closing a pane never stops its agent. When a person omits --space inside a plain Hmux terminal pane, the new pane opens in that Space.
 ${RUN_HEADLESS_HELP}
 --runtime chat|terminal chooses the interface wherever the command runs, overriding those defaults.
@@ -88,14 +91,14 @@ With --json the receipt starts with summary: agentId, sessionId, workspaceId, pa
 spaceId, state (the Run receipt state), presentation (the pane outcome),
 interactionProfile, parent, parentAgent, sendDelivery, startupGate (login, workspace_trust, code_mode or hook_review: stopped at
 sign-in, its folder-trust prompt, its one-time Code Mode question or its question about new hooks) and error (stage, code and detail of the
-failure when the Run stopped short, and in message what to do, if known: at a gate, the dure attach and dure runs open commands that
-show a person the waiting terminal, and what becomes of the task once they answer); a value the receipt cannot vouch for is null. The full receipt,
+failure when the Run stopped short, and in message what to do, if known: at a gate, the command that shows
+a person the waiting terminal, and what becomes of the task once they answer); a value the receipt cannot vouch for is null. The full receipt,
 presentation and registration follow unchanged. source.backend carries the backend
 identity, protocol and capabilityCount; --verbose adds its full capabilities list.
 Exit 0 the Run succeeded; 1 its receipt did not succeed; 2 the backend or request failed
 before a receipt confirmed a Run (retry with the same --idempotency-key, which resumes
 that one plan); 3 the Run succeeded but its pane did not open. On 3 the agent keeps
-working headlessly: do not start it again; reopen a pane with dure runs open AGENT_ID --space ID|NAME.
+working headlessly: do not start it again; presentation.error.message gives the command that opens its pane.
 ${RUN_PROMPT_HELP}
 Run from inside an agent's terminal pane on the local backend, the new Run records that
 agent's exact Session as its parent (summary.parent in --json); run from a Chat agent's
@@ -113,5 +116,8 @@ first paragraph. dure runs response CHILD prints the whole answer. A terminal pa
 in its Session's inbox and is woken; a Chat parent gets it as its next input.
 --notify chooses which of those reach the parent: all (default), attention (everything but
 finished turns) or none. all and attention need a parent; dure runs notify CHILD MODE changes it later.
+--ephemeral opts the Agent into automatic cleanup once all observed PRs for it merge and it is
+idle past the grace period (default 30m); workspaces, worktrees and conversation history are kept.
+dure runs lifecycle AGENT [ephemeral|persistent] inspects or changes it later.
 The link grants no control over either Run.
 spawn --reuse reuses an existing Agent without creating a new provider.`;

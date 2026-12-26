@@ -16,7 +16,6 @@ export const workflowsEnglishTranslations: Record<string, string> = {
 	"workflows.delegation.sessionGenerationMultiplePanes": "The selected Session generation is attached to multiple Agent panes.",
 	"workflows.delegation.selectedAgentNotDurableTarget": "The selected existing Agent is not a durable task target.",
 	"workflows.delegation.selectedAgentNotSinglePane": "The selected existing Agent cannot be resolved to a single pane.",
-	"workflows.delegation.completeRequestNotFound": "Could not find the delegation request to complete.",
 	"workflows.delegation.bindingGenerationInvalid": "The delegation binding generation is invalid.",
 	"workflows.delegation.recoveryStoreUnavailable": "The delegation recovery store is unavailable.",
 	"workflows.delegation.receiptNoAttachableWorker": "The delegation receipt has no attachable worker session.",

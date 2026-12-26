@@ -9,19 +9,33 @@ import { emit, emitTo } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { listenWhenReady } from "@/lib/platform/tauriBridge";
 import {
+	type QuickPicture,
+	type QuickPictureOf,
+	type QuickPicturePort,
+	type QuickPictureRefusal,
+	quickPictureRefusal,
+	readQuickPicture,
+	readQuickPictureOf,
+} from "@/lib/quickMessage/quickMessagePicture";
+import {
+	QUICK_MESSAGE_HIDDEN_EVENT,
+	QUICK_MESSAGE_IN_BOX_EVENT,
 	QUICK_MESSAGE_INTENT_EVENT,
 	QUICK_MESSAGE_SHOWN_EVENT,
 	QUICK_MESSAGE_STATE_EVENT,
 	QUICK_MESSAGE_WINDOW,
 	type QuickMessageIntent,
 	type QuickMessageState,
+	readQuickMessageInBox,
 	readQuickMessageIntent,
 	readQuickMessageState,
 } from "@/lib/quickMessage/quickMessageProtocol";
 
-/** Hides the box; its words stay with the main window. From the box or a
+/** Hides the box; its words stay with the main window. `handedOver`: this
+ * app's own window came forward for the person and keeps the front, which
+ * otherwise goes back to the other app that had it last. From the box or a
  * full window. */
-export const quickMessageHide = () => invoke<void>("quick_message_hide");
+export const quickMessageHide = (handedOver = false) => invoke<void>("quick_message_hide", { handedOver });
 
 /** Shows the box, as the person's shortcut does. From a full window. */
 export const quickMessageShow = () => invoke<void>("quick_message_show");
@@ -90,6 +104,59 @@ export function onQuickMessageShortcutState(heard: (state: QuickMessageShortcutS
  * keeps it within what it allows. From the box only. */
 export const quickMessageResize = (height: number) => invoke<void>("quick_message_resize", { height });
 
+/** What a press of the box's picture button would take now, or null where
+ * this system takes no picture: the box then shows no button. It asks the
+ * system for nothing, and never throws. From the box only. */
+async function quickMessageCaptureTarget(): Promise<QuickPictureOf | null> {
+	try {
+		return readQuickPictureOf(await invoke<unknown>("quick_message_capture_target"));
+	} catch (error) {
+		console.warn("[quick-message] could not learn what a picture would be of", error);
+		return null;
+	}
+}
+
+/** Takes the picture, having the system ask the person nothing: where it
+ * has not asked them yet, or has not allowed it, none is taken and the
+ * answer says which. It never throws. From the box only. */
+async function quickMessageCapture(): Promise<QuickPicture | QuickPictureRefusal> {
+	try {
+		const picture = readQuickPicture(await invoke<unknown>("quick_message_capture"));
+		if (!picture) console.warn("[quick-message] the picture reads as none");
+		return picture ?? "failed";
+	} catch (error) {
+		const refusal = quickPictureRefusal(error);
+		if (refusal === "failed") console.warn("[quick-message] the picture was not taken", error);
+		return refusal;
+	}
+}
+
+/** Has the system ask the person to let the app see other apps' windows,
+ * which it does at most once. Whether the app might already. It never
+ * throws. From the box only, when the person pressed for it. */
+async function quickMessageCaptureAsk(): Promise<boolean> {
+	try {
+		return (await invoke<unknown>("quick_message_capture_ask")) === true;
+	} catch (error) {
+		console.warn("[quick-message] the system was not asked", error);
+		return false;
+	}
+}
+
+/** The system's part of the box's picture. The permission the system asks
+ * for it is the one its settings list as screen recording. */
+export const quickMessagePicture: QuickPicturePort = {
+	target: quickMessageCaptureTarget,
+	take: quickMessageCapture,
+	ask: quickMessageCaptureAsk,
+	// The box's own command: the app's general one answers full windows only.
+	openSettings: () => {
+		invoke("quick_message_capture_settings").catch((error) =>
+			console.warn("[quick-message] could not open the system's settings", error),
+		);
+	},
+};
+
 /** The box takes the focus for its own window again. From the box only. */
 export const quickMessageTakeFocus = () => getCurrentWindow().setFocus();
 
@@ -121,4 +188,44 @@ export function onQuickMessageState(heard: (state: QuickMessageState) => void): 
 /** In the box: calls `shown` each time the native side shows it. */
 export function onQuickMessageShown(shown: () => void): Promise<() => void> {
 	return listenWhenReady<unknown>(QUICK_MESSAGE_SHOWN_EVENT, () => shown());
+}
+
+/** In the box, on macOS: calls `hidden` each time the native side hid it. */
+export function onQuickMessageHidden(hidden: () => void): Promise<() => void> {
+	return listenWhenReady<unknown>(QUICK_MESSAGE_HIDDEN_EVENT, () => hidden());
+}
+
+/** Whether the box is on screen, as the native side has it. One that does
+ * not say counts as on screen. From the box only. */
+export async function quickMessageOnScreen(): Promise<boolean> {
+	try {
+		return (await invoke<unknown>("quick_message_in_box")) !== null;
+	} catch (error) {
+		console.warn("[quick-message] could not learn whether the box is on screen", error);
+		return true;
+	}
+}
+
+/** In the box, on macOS: calls `heard` each time the native side says the
+ * person came into the box or left it, and once with where they are now if
+ * the box is on screen: one shown as it is built is told before its page
+ * listens. `false` always means that they were in it. */
+export async function onQuickMessageInBox(heard: (inBox: boolean) => void): Promise<() => void> {
+	let told = false;
+	const stop = await listenWhenReady<unknown>(QUICK_MESSAGE_IN_BOX_EVENT, ({ payload }) => {
+		const inBox = readQuickMessageInBox(payload);
+		if (inBox === undefined) return;
+		told = true;
+		heard(inBox);
+	});
+	invoke<boolean | null>("quick_message_in_box")
+		.then((inBox) => {
+			// What was said since it asked is newer.
+			if (!told && typeof inBox === "boolean") heard(inBox);
+		})
+		.catch((error) => console.warn("[quick-message] could not ask whether the person is in the box", error));
+	return () => {
+		told = true;
+		stop();
+	};
 }

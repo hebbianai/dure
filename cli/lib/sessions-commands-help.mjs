@@ -23,13 +23,13 @@ export const SESSIONS_COMMANDS = Object.freeze({
     },
     {
       name: "show",
-      usage: ["dure sessions show <session-id> [--workspace ID] [--backend ID] [--json]"],
+      usage: ["dure sessions show <agent-or-session> [--workspace ID] [--backend ID] [--json]"],
       summary: ["Inspect the exact session runtime and its Agent/pane projection"],
     },
     {
       name: "show",
-      usage: ["dure inspect <session-id> [--workspace ID] [--backend ID] [--json]"],
-      summary: ["Alias for sessions show; same read-only receipt"],
+      usage: ["dure inspect <agent-or-session> [--workspace ID] [--backend ID] [--json]"],
+      summary: ["Same as sessions show; an Agent's name or ID shows the Session it runs in now"],
     },
     {
       name: "recent",
@@ -40,7 +40,8 @@ export const SESSIONS_COMMANDS = Object.freeze({
   notes: [
     {
       about: ["list", "show"],
-      text: `List and inspect read canonical backend Sessions without requiring a running app.`,
+      text: `List and inspect read canonical backend Sessions without requiring a running app.
+--deadline-ms takes an integer from 1 to 10000 per backend (default 2500).`,
     },
     {
       about: ["show"],
@@ -91,11 +92,14 @@ Claude's question whether to trust the folder, before it read anything.
 folderQuestion ({agentId, name, backendProfileId}) names the agent, from its Run's
 record on this machine's backend; it is null on every other row, for a backend
 reached over SSH and when the backend cannot say, and ACTIVITY then shows
-input_required. A person answers in the agent's pane; Dure never does. The brief
-goes in after that, so don't send it again.
+input_required. Dure asks the person itself while its app is open there, so this shows
+only where it couldn't. They answer in the agent's pane in the app. The brief goes in
+after that, so don't send it again.
 ACTIVITY shows code_mode_question, and runtime.agentRuntimeState.startupGate says
-code_mode, when Claude asks once per account whether to turn on Code Mode, after a
-start, a move or a resume. Only a person answers it, in the agent's terminal.
+code_mode, when Claude asks a new agent whether to turn on Code Mode, at each start
+until the account says yes. Only a person answers it, in the agent's terminal. An
+agent that goes on after a move, a resume or an update is not asked: where the
+account has not said yes, it goes on without Code Mode.
 runtime.agentRuntimeState.inputReason says why the Host itself reports
 input_required when the provider did not ask: terminal_dialog, first_run_prompt or
 held_prompts.`,
@@ -220,9 +224,14 @@ on stderr.`,
                             not hide the others. A backend that two profiles reach
                             with the same host keys is listed once; the other
                             profile is named, with --json as sameBackendAs.
-                            --deadline-ms applies to each backend.
                             Exits 2 only when no backend answered. To page one backend,
                             use --backend ID with --cursor. Not with --backend or --cursor.`,
+    },
+    {
+      about: ["list"],
+      text: `When live agents share a name on a backend, the last lines give their IDs,
+how many failed to start their last turn and a command to remove those IDs.
+--json lists these groups in duplicateAgentNames. An incomplete count says at least.`,
     },
     { about: ["list"], text: "dure list is the same command as dure ls." },
   ],

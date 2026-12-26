@@ -23,6 +23,7 @@ import {
 	remoteHmuxInitialAgentPrompt,
 	remoteHmuxManagedCreateAdvance,
 	remoteHmuxManagedCreateChainStop,
+	remoteHmuxManagedStop,
 	sshCredentialClaimActivate,
 	sshCredentialClaimReconcile,
 	sshCredentialClaimRetire,
@@ -181,7 +182,7 @@ describe("trusted SSH target", () => {
 	});
 
 	it("sends one-shot SSH work with the alias, for the backend to resolve and pin", () => {
-		// No fingerprints: the libssh2 connection pins the endpoint itself,
+		// No fingerprints: the app's connection pins the endpoint itself,
 		// under the name `ssh -G` gives it.
 		expect(hostToOpts(routed)).toEqual({
 			host: "db.corp",
@@ -577,6 +578,36 @@ describe("completed managed close IPC", () => {
 			);
 		},
 	);
+});
+
+describe("remote managed stop IPC", () => {
+	it.each([
+		{ providerId: "codex", conversationId: "conversation-1" },
+		{ providerId: "codex", conversationId: null },
+		undefined,
+	])("tells the Host the conversation it is given (%j)", async (expectedConversation) => {
+		mocks.backendSupports.mockResolvedValue(true);
+		mocks.invoke.mockReset().mockResolvedValue(undefined);
+		const { schemaVersion: _schemaVersion, ...remote } = target;
+		const request = {
+			stopId: "stop-1",
+			sessionId: "session-1",
+			workspaceId: "workspace-1",
+			expectedFence: {
+				runnerPrincipal: "principal-1",
+				runnerInstance: "runner-1",
+				channelEpoch: "7",
+				hostInstanceId: "host-1",
+				terminalEpoch: "terminal-1",
+			},
+			...(expectedConversation ? { expectedConversation } : {}),
+		};
+		await expect(remoteHmuxManagedStop({ ...request, target })).rejects.toThrow();
+		expect(mocks.invoke).toHaveBeenCalledExactlyOnceWith(
+			"remote_hmux_managed_stop",
+			{ request: { ...request, target: remote } },
+		);
+	});
 });
 
 describe("remote managed create chain-stop IPC", () => {

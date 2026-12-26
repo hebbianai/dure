@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import {
+	act,
 	cleanup,
 	fireEvent,
 	render,
@@ -10,11 +11,14 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { WorkSide } from "@/components/work/WorkSide";
+import { WorkSideTeam } from "@/components/work/WorkSideTeam";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
-import { t } from "@/lib/i18n";
+import type { AgentManagerChoiceV1 } from "@/lib/agents/relations/agentManagerChoice";
+import { listOf, t } from "@/lib/i18n";
 import type { ForgeReviewAnswer } from "@/lib/ipc/diffReview";
 import type { WorkClaimListResultV1 } from "@/lib/ipc/dureWorkClaims";
 import type { GitHubIssueSummary } from "@/lib/ipc/github";
+import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
 import { workTeamGithubCache } from "@/lib/work/workTeamGithub";
 import { useStore } from "@/store";
@@ -32,7 +36,30 @@ const mocks = vi.hoisted(() => ({
 		(repo: string, branch: string) => Promise<ForgeReviewAnswer>
 	>(),
 	openExternalUrl: vi.fn(),
+	chooseAgentManager: vi.fn<
+		(
+			profileId: string,
+			agentIds: readonly string[],
+			managerChoice: AgentManagerChoiceV1,
+			managerHere?: boolean,
+		) => Promise<void>
+	>(),
 }));
+
+vi.mock("@/lib/ipc/dureAgentManager", async (importOriginal) => {
+	const actual =
+		await importOriginal<typeof import("@/lib/ipc/dureAgentManager")>();
+	return {
+		...actual,
+		chooseAgentManager: (
+			profileId: string,
+			agentIds: readonly string[],
+			managerChoice: AgentManagerChoiceV1,
+			managerHere?: boolean,
+		) =>
+			mocks.chooseAgentManager(profileId, agentIds, managerChoice, managerHere),
+	};
+});
 
 vi.mock("@/lib/ipc/dureWorkClaims", async (importOriginal) => {
 	const actual =
@@ -364,5 +391,306 @@ describe("WorkSideTeam", () => {
 		await waitFor(() => {
 			expect(within(aside).getByText("old-cleanup")).toBeTruthy();
 		});
+	});
+});
+
+describe("WorkSideTeam across computers", () => {
+	const REPOSITORY = "github.com/hebbianai/dure";
+	const SERVER = "build-box";
+	const PROFILE = "build-backend";
+	const here: Project = { ...project, repositoryKey: REPOSITORY };
+	const there: Project = {
+		id: "proj-dure-server",
+		name: "dure",
+		kind: "ssh",
+		sshHostId: "host-build",
+		path: "/srv/dure",
+		isRepo: true,
+		repositoryKey: REPOSITORY,
+	};
+	const runsHere = {
+		schemaVersion: 1,
+		runtime: "hmux_managed_v1",
+		source: "local",
+		hostId: "local",
+		backendProfileId: "local",
+		workspaceId: "workspace-dure",
+	} as const;
+	const localLead: Agent = {
+		...lead,
+		runtimeBinding: { ...runsHere, sessionId: lead.sessionId },
+	};
+	const localWorker: Agent = {
+		...workerA,
+		runtimeBinding: { ...runsHere, sessionId: workerA.sessionId },
+	};
+	const onServer = (id: string, name: string, extra: Partial<Agent> = {}): Agent => ({
+		id,
+		name,
+		nameSupplied: true,
+		provider: "codex",
+		projectId: there.id,
+		sessionId: `sess-${id}`,
+		sessionKind: "ssh",
+		worktreePath: `/srv/dure/.worktrees/${name}`,
+		branch: "",
+		runtimeBinding: {
+			schemaVersion: 1,
+			runtime: "hmux_managed_v1",
+			source: "ssh",
+			hostId: PROFILE,
+			backendProfileId: PROFILE,
+			sessionId: `sess-${id}`,
+			workspaceId: "workspace-dure-server",
+			createIdempotencyKey: `create-${id}`,
+			commandBridgeNonce: `nonce-${id}`,
+		},
+		...extra,
+	});
+	const renderTeam = (agent: Agent) =>
+		render(
+			<TooltipProvider>
+				<WorkSide
+					agent={agent}
+					tab="team"
+					onSelectTab={() => {}}
+					onClose={() => {}}
+				/>
+			</TooltipProvider>,
+		);
+	const teamPanel = () =>
+		document.querySelector<HTMLElement>('[data-slot="work-side-team"]');
+	const tabs = () => screen.getAllByRole("tab").map((tab) => tab.textContent);
+	const rowOf = (title: string) =>
+		screen.getByRole("button", { name: title }).closest("li");
+
+	beforeEach(() => {
+		workTeamGithubCache.clear();
+		mocks.readWorkClaims.mockReset();
+		mocks.readWorkClaims.mockResolvedValue({ claims: [], complete: true });
+		mocks.chooseAgentManager.mockReset();
+		mocks.chooseAgentManager.mockResolvedValue(undefined);
+		useAgentAttention.setState({ displayStates: {} });
+		useStore.setState({
+			projects: [here, there],
+			sshHosts: [
+				{
+					id: "host-build",
+					name: SERVER,
+					host: "build.example.com",
+					port: 22,
+					user: "dev",
+					auth: "auto",
+				},
+			],
+			agents: [localLead],
+			sessionAgentRuntimeState: {},
+		});
+	});
+
+	afterEach(() => {
+		cleanup();
+		workTeamGithubCache.clear();
+		useBackendCompatibilityStore.setState({ backends: [] });
+		useStore.setState({ sshHosts: [] });
+	});
+
+	it("says which server a managed agent runs on, and nothing for one on this computer", async () => {
+		useStore.setState({
+			agents: [
+				localLead,
+				localWorker,
+				onServer("s-bench", "bench-runner", {
+					managerChoice: { agentId: lead.id },
+				}),
+			],
+		});
+		renderTeam(localLead);
+
+		const place = t("agents.row.runsOn", { location: SERVER });
+		await waitFor(() => {
+			expect(rowOf("bench-runner")?.textContent).toContain(place);
+		});
+		expect(rowOf("login-fix")?.textContent).not.toContain(SERVER);
+
+		// The words follow the backend's reach, as they do on an agent's row.
+		act(() =>
+			useBackendCompatibilityStore.setState({
+				backends: [{ profileId: PROFILE, kind: "unreachable" } as never],
+			}),
+		);
+		expect(rowOf("bench-runner")?.textContent).toContain(
+			t("agents.row.runsOnUnreachable", { location: SERVER }),
+		);
+	});
+
+	it("says the server for the agents of a lead that runs there too", async () => {
+		const serverLead = onServer("s-lead", "server-lead");
+		useStore.setState({
+			agents: [
+				serverLead,
+				onServer("s-bench", "bench-runner", {
+					runParent: { agentId: serverLead.id },
+				}),
+			],
+		});
+		render(<WorkSideTeam agent={serverLead} />);
+
+		await waitFor(() => {
+			expect(rowOf("bench-runner")?.textContent).toContain(
+				t("agents.row.runsOn", { location: SERVER }),
+			);
+		});
+	});
+
+	it("names who is on the server when a job also has an agent on this computer", async () => {
+		const onBench = onServer("s-bench", "bench-runner", {
+			managerChoice: { agentId: lead.id },
+		});
+		const claimOf = (holder: string, sessionId: string) => ({
+			schemaVersion: 1 as const,
+			claimedAtMs: 1,
+			updatedAtMs: 1,
+			claim: {
+				repository: "/work/dure/.git",
+				holder,
+				sessionId,
+				issue: "418",
+				branch: "",
+				paths: [],
+			},
+		});
+		mocks.readWorkClaims.mockResolvedValue({
+			complete: true,
+			claims: [
+				claimOf("h-login", workerA.sessionId),
+				claimOf("h-bench", onBench.sessionId),
+			],
+		});
+		mocks.ghIssueSummaries.mockResolvedValue(null);
+		mocks.agentPullRequest.mockResolvedValue({ kind: "none" });
+		useStore.setState({ agents: [localLead, localWorker, onBench] });
+		renderTeam(localLead);
+
+		const place = t("agents.row.runsOn", { location: SERVER });
+		await waitFor(() => {
+			expect(rowOf("#418")?.textContent).toContain(
+				listOf(["login-fix", "bench-runner"]),
+			);
+		});
+		expect(rowOf("#418")?.textContent).toContain(`bench-runner ${place}`);
+	});
+
+	it("shows the Team tab to an agent that manages nobody when a server's agents have no manager, says so, and puts them under it", async () => {
+		useStore.setState({
+			agents: [
+				localLead,
+				onServer("s-bench", "bench-runner"),
+				onServer("s-train", "gpu-train"),
+			],
+		});
+		renderTeam(localLead);
+
+		expect(tabs()).toEqual([
+			t("work.side.tab.work"),
+			t("work.side.tab.team"),
+			t("work.side.tab.files"),
+			t("work.side.tab.about"),
+		]);
+		expect(teamPanel()?.querySelector("p")?.textContent).toBe(
+			t("work.side.team.unmanagedMany", { n: 2, servers: SERVER }),
+		);
+		// What the move does not do is said under the button.
+		expect(teamPanel()?.textContent).toContain(
+			t("work.side.team.moveUnderNote"),
+		);
+
+		fireEvent.click(
+			screen.getByRole("button", { name: t("work.side.team.moveUnder") }),
+		);
+		expect(mocks.chooseAgentManager).toHaveBeenCalledWith(
+			PROFILE,
+			["s-bench", "s-train"],
+			{ agentId: lead.id },
+			true,
+		);
+		// The tab lists them at once, each on its server.
+		const place = t("agents.row.runsOn", { location: SERVER });
+		await waitFor(() => {
+			expect(rowOf("bench-runner")?.textContent).toContain(place);
+		});
+		expect(rowOf("gpu-train")?.textContent).toContain(place);
+		expect(tabs()).toContain(`${t("work.side.tab.team")}2`);
+	});
+
+	it("names the one agent a server runs without a manager", () => {
+		useStore.setState({
+			agents: [localLead, onServer("s-bench", "bench-runner")],
+		});
+		renderTeam(localLead);
+
+		expect(teamPanel()?.querySelector("p")?.textContent).toBe(
+			t("work.side.team.unmanagedOne", {
+				agent: "bench-runner",
+				server: SERVER,
+			}),
+		);
+	});
+
+	it("offers no Team tab for a server's agents that have a manager, were put at the top level or have ended, nor to an agent under another", () => {
+		useAgentAttention.setState({ displayStates: { "s-old": "exited" } });
+		const onTheServer = [
+			onServer("s-lead", "server-lead"),
+			onServer("s-bench", "bench-runner", {
+				runParent: { agentId: "s-lead" },
+			}),
+			onServer("s-top", "kept-on-top", { managerChoice: { topLevel: true } }),
+			onServer("s-old", "old-run"),
+		];
+		useStore.setState({ agents: [localLead, localWorker, ...onTheServer] });
+		const withoutTeam = [
+			t("work.side.tab.work"),
+			t("work.side.tab.files"),
+			t("work.side.tab.about"),
+		];
+		const { rerender } = renderTeam(localWorker);
+		expect(tabs()).toEqual(withoutTeam);
+
+		// The server's own lead has no manager: only it is offered.
+		act(() => useStore.setState({ agents: [localLead, ...onTheServer] }));
+		rerender(
+			<TooltipProvider>
+				<WorkSide
+					agent={localLead}
+					tab="team"
+					onSelectTab={() => {}}
+					onClose={() => {}}
+				/>
+			</TooltipProvider>,
+		);
+		expect(teamPanel()?.querySelector("p")?.textContent).toBe(
+			t("work.side.team.unmanagedOne", {
+				agent: "server-lead",
+				server: SERVER,
+			}),
+		);
+
+		act(() =>
+			useStore.setState({
+				agents: [
+					localLead,
+					onServer("s-old", "old-run"),
+					onServer("s-bench", "bench-runner", {
+						managerChoice: { agentId: "s-old" },
+					}),
+				],
+			}),
+		);
+		expect(tabs()).toEqual(withoutTeam);
+	});
+
+	it("keeps No jobs yet. where no server's agent lacks a manager", () => {
+		render(<WorkSideTeam agent={localLead} />);
+		expect(teamPanel()?.textContent).toBe(t("work.side.team.empty"));
 	});
 });

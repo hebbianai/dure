@@ -6,7 +6,6 @@ import {
 	inspectManagedRunPresentationBinding,
 	presentManagedRun,
 } from "@/lib/cli/cliManagedRunPresentation";
-import * as exactInspection from "@/lib/hmux/identity/exactHmuxSessionInspection";
 import {
 	CliManagedRunPresentationError,
 	type CliManagedRunPresentationRequest,
@@ -16,6 +15,11 @@ import {
 	projectManagedRunPresentationAgent,
 	requireManagedRunPresentationGeneration,
 } from "@/lib/cli/managedRunPresentationModel";
+import {
+	type HmuxExactSessionInspectionResult,
+	type HmuxSessionSummary,
+	hmux,
+} from "@/lib/ipc";
 import type { DureAgentRuntimeProjectionInspectResultV1 } from "@/lib/ipc/dureAgentRuntime";
 import { hmuxManagedBinding } from "@/lib/terminal/terminalBinding";
 import { WORKER_COLUMN_FULL } from "@/lib/workspace/dock/workerColumnPlacement";
@@ -1257,35 +1261,101 @@ describe("backend-owned Run successor presentation", () => {
 });
 
 describe("inspectManagedRunPresentationBinding", () => {
-	it("distinguishes exited local sessions from unavailable or mismatched generations", async () => {
-		const sessionBase = {
-			sessionId: request.sessionId,
-			workspaceId: request.workspaceId,
-			sessionClass: "managed" as const,
-			stopFence: request.generation,
-		};
-		const spy = vi.spyOn(exactInspection, "inspectHmuxSessionExact");
+	const target = {
+		sessionId: request.sessionId,
+		workspaceId: request.workspaceId,
+	};
+	const found = (fields: Partial<HmuxSessionSummary>) =>
+		({
+			outcome: "found",
+			session: {
+				...target,
+				sessionClass: "managed",
+				stopFence: request.generation,
+				...fields,
+			},
+		}) as HmuxExactSessionInspectionResult;
+	async function inspected(result: HmuxExactSessionInspectionResult) {
+		const spy = vi
+			.spyOn(hmux, "inspectSessionsExact")
+			.mockResolvedValue([result]);
 		try {
-			spy.mockResolvedValueOnce({ ...sessionBase, lifecycle: "exited" } as never);
-			await expect(
-				inspectManagedRunPresentationBinding(request, state()),
-			).rejects.toMatchObject({ code: "managed_session_exited" });
-
-			spy.mockResolvedValueOnce({ ...sessionBase, lifecycle: "unavailable" } as never);
-			await expect(
-				inspectManagedRunPresentationBinding(request, state()),
-			).rejects.toMatchObject({ code: "managed_session_identity_mismatch" });
-
-			spy.mockResolvedValueOnce({
-				...sessionBase,
-				lifecycle: "exited",
-				stopFence: { ...request.generation, terminalEpoch: "other-epoch" },
-			} as never);
-			await expect(
-				inspectManagedRunPresentationBinding(request, state()),
-			).rejects.toMatchObject({ code: "managed_session_generation_mismatch" });
+			return await inspectManagedRunPresentationBinding(request, state());
 		} finally {
 			spy.mockRestore();
 		}
+	}
+
+	it.each<[string, HmuxExactSessionInspectionResult]>([
+		["answered", found({ lifecycle: "ready", health: "current_healthy" })],
+		["was not probed", found({ lifecycle: "unavailable", health: "unprobed" })],
+		[
+			"missed the handshake",
+			found({ lifecycle: "unavailable", health: "stale_transport" }),
+		],
+		["was not looked up in time", { outcome: "unprobed", ...target }],
+	])("binds the Run's exact generation when its Host %s (#4036)", async (_, result) => {
+		await expect(inspected(result)).resolves.toMatchObject({
+			...target,
+			runtime: "hmux_managed_v1",
+			stopFence: request.generation,
+			createIdempotencyKey: request.launchIdempotencyKey,
+		});
+	});
+
+	const otherGeneration = { ...request.generation, terminalEpoch: "other-epoch" };
+	it.each<[string, string, HmuxExactSessionInspectionResult]>([
+		["managed_session_not_found", "a missing session", { outcome: "not_found", ...target }],
+		["managed_session_exited", "an exited session", found({ lifecycle: "exited", health: "exited" })],
+		[
+			"managed_session_identity_mismatch",
+			"a session of another class",
+			found({ lifecycle: "ready", sessionClass: "standalone" }),
+		],
+		[
+			"managed_session_generation_mismatch",
+			"another generation that exited",
+			found({ lifecycle: "exited", stopFence: otherGeneration }),
+		],
+		[
+			"managed_session_generation_mismatch",
+			"another generation that was not probed",
+			found({
+				lifecycle: "unavailable",
+				health: "unprobed",
+				stopFence: otherGeneration,
+			}),
+		],
+		[
+			"managed_session_not_ready",
+			"a Host whose process is dead",
+			found({
+				lifecycle: "unavailable",
+				health: "stale_transport",
+				hostProcessAlive: false,
+			}),
+		],
+		[
+			"managed_session_not_ready",
+			"a Host of another protocol",
+			found({ lifecycle: "unavailable", health: "incompatible_protocol" }),
+		],
+		[
+			"managed_session_not_ready",
+			"a generation that changed under the probe",
+			found({ lifecycle: "unavailable", health: "generation_changed" }),
+		],
+	])("refuses with %s for %s", async (code, _, result) => {
+		await expect(inspected(result)).rejects.toMatchObject({ code });
+	});
+
+	it("keeps a failed lookup an error", async () => {
+		await expect(
+			inspected({
+				outcome: "lookup_failed",
+				...target,
+				errorCode: "worker_failed",
+			} as HmuxExactSessionInspectionResult),
+		).rejects.toThrow("hmux_exact_inspection_lookup_failed");
 	});
 });

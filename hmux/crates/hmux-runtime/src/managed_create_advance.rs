@@ -112,10 +112,13 @@ fn execute_advance(mut current_request: ManagedCreateRequest) -> ManagedCreateAd
                     ManagedCreateAdvanceBrokerResponse::Advanced(Box::new(receipt))
                 };
             }
+            // A change of private input or transport cannot authorize replacing
+            // a live session under the same create key.
             // At a successor this is only a terminal one passed through below;
             // reconciliation decides.
             Err(error)
-                if super::managed_create_failure::canonical_source_changed(error.as_ref()) =>
+                if current_request.private_input().is_none()
+                    && super::managed_create_failure::canonical_source_changed(error.as_ref()) =>
             {
                 canonical_source_changed = true;
             }
@@ -134,7 +137,9 @@ fn execute_advance(mut current_request: ManagedCreateRequest) -> ManagedCreateAd
                     );
                 }
                 Some(MANAGED_CREATE_RETIRED_EXACT_CODE) => {}
-                Some(MANAGED_CONVERSATION_WRITER_CONFLICT_CODE) => {
+                Some(MANAGED_CONVERSATION_WRITER_CONFLICT_CODE)
+                    if current_request.private_input().is_none() =>
+                {
                     writer_conflict = Some(error.to_string());
                 }
                 Some(code) => {

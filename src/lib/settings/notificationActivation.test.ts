@@ -44,6 +44,7 @@ import {
 	registerDockview,
 	unregisterDockview,
 } from "@/lib/workspace/dock/dockRegistry";
+import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import { useStore } from "@/store";
 
 const windowPermissions = new Set(
@@ -213,6 +214,17 @@ describe("focusNotificationActivation", () => {
 			).resolves.toBe(false);
 			expect(openWorkConversation).not.toHaveBeenCalled();
 			expect(show).not.toHaveBeenCalled();
+		});
+
+		it("brings Work forward without choosing one agent for a group", async () => {
+			useWindowSidebarStore.setState({ tab: "channels", open: false });
+			await expect(focusNotificationActivation({
+				activationId: "notify:group", target: { kind: "work", windowLabel: "main" },
+			})).resolves.toBe(true);
+			expect(useWindowSidebarStore.getState()).toMatchObject({ tab: "work", open: true });
+			expect(show).toHaveBeenCalledOnce();
+			expect(openWorkConversation).not.toHaveBeenCalled();
+			expect(navigateToPanel).not.toHaveBeenCalled();
 		});
 
 		it("opens the conversation of an agent with no pane", async () => {

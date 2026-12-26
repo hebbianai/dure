@@ -1,3 +1,4 @@
+import { agentLoginAccount } from "@/lib/agents/agentAccountChoices";
 import { agentCredentialReferenceId } from "@/lib/agents/agentLaunchCredential";
 import { agentRuntimeTransitionBackendProfileId } from "@/lib/agents/agentRuntimeProfileSwitch";
 import { providerAccountDirectoryName } from "@/lib/agents/providers";
@@ -54,9 +55,7 @@ export function agentProviderCatalogSource(
 ): ProviderCatalogSource {
 	const profileId = agentRuntimeTransitionBackendProfileId(agent, project);
 	const referenceId = agentCredentialReferenceId(agent);
-	const account = accounts.find(
-		(entry) => entry.id === referenceId && entry.provider === agent.provider,
-	);
+	const account = agentLoginAccount(agent, project, accounts);
 	if (!profileId || (referenceId && !account)) {
 		return {
 			key: JSON.stringify([agent.id, profileId, referenceId]),

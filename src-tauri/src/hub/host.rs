@@ -181,6 +181,7 @@ fn heard(status: Result<BackendHubStatus, BackendHubError>) -> app_host::Backend
         Ok(status) => app_host::BackendHub::Status(status.hub),
         Err(BackendHubError::Unsupported) => app_host::BackendHub::Undeclared,
         Err(BackendHubError::NotHosted) => app_host::BackendHub::NotYet,
+        Err(BackendHubError::CannotHost(why)) => app_host::BackendHub::CannotHost(why),
         // The hub's own code: a backend that has it answered.
         Err(BackendHubError::Failed { code, .. }) if code.starts_with("phone_hub_") => {
             app_host::BackendHub::NotYet
@@ -194,7 +195,9 @@ fn heard(status: Result<BackendHubStatus, BackendHubError>) -> app_host::Backend
 /// either.
 fn answer_lost(error: &BackendHubError) -> bool {
     match error {
-        BackendHubError::Unsupported | BackendHubError::NotHosted => true,
+        BackendHubError::Unsupported
+        | BackendHubError::NotHosted
+        | BackendHubError::CannotHost(_) => true,
         BackendHubError::Failed { code, .. } => {
             code == super::backend_hub::ANSWER_INVALID || !code.starts_with("phone_hub_")
         }
@@ -246,6 +249,7 @@ fn attach(
                     })
                 },
                 key_answers: Box::new(crate::ssh::phone::AppKeyAnswers { app: app.clone() }),
+                folder_answers: Box::new(crate::folder_trust::phone::AppFolderAnswers { app: app.clone() }),
             },
         }),
         {
@@ -258,9 +262,14 @@ fn attach(
     )
     .map_err(|error| format!("{error:?}"))?;
     let attachment = Arc::new(attachment);
-    state
-        .screen
-        .attached(&attachment, &state.layout, &state.launch, &state.key_asks, takes_alert_rules);
+    state.screen.attached(
+        &attachment,
+        &state.layout,
+        &state.launch,
+        &state.key_asks,
+        &state.folder_questions,
+        takes_alert_rules,
+    );
     Ok(attachment)
 }
 
@@ -365,6 +374,17 @@ mod tests {
     /// Declines each key a phone answers.
     struct DeclinesEveryKey;
 
+    impl dure_phone_hub::folder_questions::FolderAnswers for DeclinesEveryKey {
+        fn answer(
+            &self,
+            _: &dure_hub_protocol::folder_question::FolderAnswer,
+            _: &dure_phone_hub::folder_questions::AnsweringPhone,
+            _: &dure_phone_hub::permission::PhonePermission,
+        ) -> dure_hub_protocol::folder_question::HubFolderAnswerResult {
+            unreachable!("no folder is answered")
+        }
+    }
+
     impl KeyAnswers for DeclinesEveryKey {
         fn answer(
             &self,
@@ -432,6 +452,7 @@ mod tests {
                 servers: Box::new(NoBackend),
                 widths: Box::new(|_| {}),
                 key_answers: Box::new(DeclinesEveryKey),
+                folder_answers: Box::new(DeclinesEveryKey),
             },
         };
         let ask = |serves: &str, question: &[u8]| {

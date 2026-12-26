@@ -23,6 +23,8 @@ export interface FailedStart {
 	/** Nothing can go on with it: its Run was ended, or its first words are kept
 	 * nowhere. */
 	readonly onlyRemove?: true;
+	/** The person didn't trust its folder, which ended its Run (#3460). */
+	readonly folderDeclined?: true;
 	/** The step that failed. A start that was cut off names none. */
 	readonly step?: StartStepFailure;
 	/** Only a login named by the original Run. An absent profile is unknown. */
@@ -34,10 +36,12 @@ export interface FailedStart {
 	readonly note?: { readonly conversation: string; readonly seq: number };
 }
 
-/** `starting`: it may still be at it. `other`: it has, had or will have no
- * agent that this could say anything of. */
+/** `starting`: it may still be at it. `waits`: for the person's answer about its
+ * folder (#3460). `other`: it has, had or will have no agent that this could
+ * say anything of. */
 type StartReading =
 	| { readonly is: "failed"; readonly start: FailedStart }
+	| { readonly is: "waits"; readonly name: string }
 	| { readonly is: "starting" | "other" };
 
 /** A start that recorded nothing for this long was cut off. Its first use of
@@ -100,8 +104,7 @@ function readingOf(
 	let step: StartStepFailure | undefined;
 	if (lifecycle.state === "retry_required") {
 		if (!BEFORE_RUNTIME.has(lifecycle.recovery.stage)) return { is: "other" };
-		// Its card asks the person (#3460), and their answer starts or ends it.
-		if (lifecycle.recovery.errorCode === FOLDER_WAITING) return { is: "starting" };
+		if (lifecycle.recovery.errorCode === FOLDER_WAITING) return { is: "waits", name: request.agentName };
 		step = failedStep(lifecycle.recovery, request);
 	} else if (lifecycle.state === "applying" || lifecycle.state === "inspect_before_retry") {
 		if (nowMs - Number(receipt.updatedAtMs) < CUT_OFF_MS) return { is: "starting" };
@@ -117,6 +120,7 @@ function readingOf(
 		? PROVIDER_IDS.find((id) => id === step.providerId)
 		: undefined;
 	const login = provider && parseAgentExecutionProfileV1(request.executionProfile);
+	const declined = lifecycle.state === "failed" && lifecycle.terminalCode === FOLDER_TRUST_DECLINED;
 	return {
 		is: "failed",
 		start: {
@@ -124,6 +128,7 @@ function readingOf(
 			name: request.agentName,
 			operationId: receipt.operationId,
 			...(lifecycle.state === "failed" || wordsLost ? { onlyRemove: true } : {}),
+			...(declined ? { folderDeclined: true } : {}),
 			...(step ? { step } : {}),
 			...(provider && login && !wordsLost ? {
 				login: { provider, ...(login.kind === "credential_reference" ? { referenceId: login.reference_id } : {}) },

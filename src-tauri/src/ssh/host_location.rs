@@ -21,9 +21,9 @@ fi"#
 /// Location observation never installs, activates or executes a runtime.
 /// A new host still has a usable home when no native session can be launched.
 pub(crate) fn observed_host_location(
-    session: &ssh2::Session,
+    opts: &super::SshOptions,
 ) -> Result<(RemotePosixPath, Option<RemotePosixPath>), String> {
-    let result = crate::ssh::exec_on(session, &host_location_probe())?;
+    let result = super::exec_once(opts, &host_location_probe())?;
     if result.code != 0 {
         return Err(format!(
             "remote_hmux_home_unavailable: {}",
@@ -53,7 +53,8 @@ fn remote_absolute_path_of(line: &str, prefix: &str) -> Option<RemotePosixPath> 
     RemotePosixPath::from_absolute(line.strip_prefix(prefix)?).ok()
 }
 
-#[cfg(test)]
+// The probe is a script for a Host's `sh`; these run it in one.
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::os::unix::fs::{symlink, PermissionsExt};

@@ -301,6 +301,79 @@ function existingTargetDependencies(options?: {
 }
 
 describe("delegate-once runtime", () => {
+	it("follows its backend across an update, and no other backend", async () => {
+		const updated = testDureBackendRouteAuthority("backend-test", "generation-next");
+		const other = testDureBackendRouteAuthority("backend-other", "generation-next");
+		for (const [successor, outcome] of [
+			[updated, "worker"],
+			[other, "refused"],
+		] as const) {
+			const memory = storage();
+			const sent: DureBackendRouteAuthorityV1[] = [];
+			let selected = testRouteAuthority;
+			const run = delegateOnceFromAgent(input, {
+				storage: memory,
+				resolveRouteAuthority: async () => selected,
+				projectWorker: () => projectedWorker,
+				transport: {
+					ensureCoordinatorBinding: async () => ({
+						agentId: coordinator.id,
+						sessionId: "coordinator-session",
+						bindingGeneration: 4,
+					}),
+					delegateOnce: async (authority, request) => {
+						sent.push(authority);
+						if (authority === successor) return receipt(request.idempotencyKey);
+						selected = successor;
+						throw new DureWorkflowError("backend_transport_authority_changed", "changed", {
+							kind: "authority_changed",
+						});
+					},
+				},
+			});
+			if (outcome === "worker") {
+				await expect(run).resolves.toBe(projectedWorker);
+				expect(sent).toEqual([testRouteAuthority, updated]);
+				expect(readDelegateOnceIntents(memory)).toEqual([]);
+			} else {
+				await expect(run).rejects.toThrow("changed");
+				expect(sent).toEqual([testRouteAuthority]);
+				expect(readDelegateOnceIntents(memory)).toHaveLength(1);
+			}
+		}
+	});
+
+	it("sends a request once while the recovery asks for it too", async () => {
+		const memory = storage();
+		let answer: (value: DelegateOnceReceiptV1) => void = () => {};
+		const delegateOnce = vi.fn(
+			(_authority: DureBackendRouteAuthorityV1, _request: { idempotencyKey: string }) =>
+				new Promise<DelegateOnceReceiptV1>((resolve) => {
+					answer = resolve;
+				}),
+		);
+		const dependencies: DelegateOnceRuntimeDependencies = {
+			storage: memory,
+			resolveRouteAuthority: resolveTestRouteAuthority,
+			projectWorker: () => projectedWorker,
+			transport: {
+				ensureCoordinatorBinding: async () => ({
+					agentId: coordinator.id,
+					sessionId: "coordinator-session",
+					bindingGeneration: 4,
+				}),
+				delegateOnce,
+			},
+		};
+		const dialog = delegateOnceFromAgent(input, dependencies);
+		await vi.waitFor(() => expect(delegateOnce).toHaveBeenCalledTimes(1));
+		const recovery = resumeInterruptedDelegateOnceIntents(dependencies);
+		answer(receipt(delegateOnce.mock.calls[0]![1].idempotencyKey));
+		await expect(dialog).resolves.toBe(projectedWorker);
+		await recovery;
+		expect(delegateOnce).toHaveBeenCalledTimes(1);
+	});
+
 	it("keeps one persisted backend route across binding, delegate, and app-resume retry", async () => {
 		const memory = storage();
 		const routeA = testDureBackendRouteAuthority("backend-a", "generation-a");

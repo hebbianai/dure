@@ -48,7 +48,7 @@ import {
 import { recoverExitedManagedConversationPane } from "@/lib/sessions/managed/managedConversationLaunch";
 import {
   managedAgentAwaitsFirstStart,
-  startManagedAgentFirstSession,
+  startAgentFirstSessionInPane,
 } from "@/lib/sessions/launch/managedAgentFirstStart";
 import { convergeManagedAgentRehost } from "@/lib/sessions/managed/managedAgentRehostConvergence";
 import { recoverManagedConversationPane } from "@/lib/sessions/managed/managedConversationRecovery";
@@ -70,6 +70,7 @@ import type {
 } from "@/lib/terminal/terminalAttachRecovery";
 import { evaluateAgentProviderMutation } from "@/lib/agents/agentProviderMutationPolicy";
 import { conversationHistoryCredentialProfile } from "@/lib/agents/agentConversationHistory";
+import { agentLoginAccount } from "@/lib/agents/agentAccountChoices";
 import { agentCredentialReferenceId } from "@/lib/agents/agentLaunchCredential";
 import { revealAgent } from "@/lib/agents/nextUpNavigation";
 import { openConversationInSessions } from "@/lib/sessions/sessionsPaneTarget";
@@ -113,7 +114,7 @@ export function NativeAgentPanel({
   switchCredential: (
     agentId: string,
     targetCredentialId: string | null,
-    options?: { shareConversations?: true },
+    options?: { shareConversations?: true; keepCurrentLogin?: true },
   ) => Promise<AgentCredentialTransitionResult>;
   switchToStructuredChat: (
     agentId: string,
@@ -205,6 +206,7 @@ export function NativeAgentPanel({
     useState(false);
   const [structuredAttachRecoveryVisible, setStructuredAttachRecoveryVisible] =
     useState(false);
+  const currentAccount = agentLoginAccount(agent, project, accounts);
   // This pane owns its launch pills; its large window renders the same ones
   // from what the pane publishes and runs their commands here.
   const launchControls = useAgentLaunchSelectionOwner({
@@ -213,9 +215,7 @@ export function NativeAgentPanel({
     launch: backendManaged ? launchSelection : undefined,
     catalogSource: agentProviderCatalogSource(agent, project, accounts),
     busy: runtimeTransitioning || !!agent.pendingCredentialSwitch,
-    account: accounts.find(
-      (entry) => entry.provider === agent.provider && entry.id === agentCredentialReferenceId(agent),
-    ),
+    account: currentAccount,
   });
   useAgentSessionLaunchSelectionPublication(paneId, launchControls);
   const recoveryRequest = useManagedRecoveryRequest(paneId, binding);
@@ -369,13 +369,7 @@ export function NativeAgentPanel({
   };
 
   // --- 계정 스위처 ---
-  const accountPool = supportsAccounts(agent.provider)
-    ? accounts.filter((a) => a.provider === agent.provider)
-    : [];
   const effectiveAccountId = agentCredentialReferenceId(agent) ?? null;
-  const currentAccount = effectiveAccountId
-    ? accountPool.find((a) => a.id === effectiveAccountId)
-    : undefined;
   // A provider that exited at its sign-in screen recovers the way a chat turn
   // with a sign-in failure does: sign the pane's account in again, or choose
   // another account for this pane.
@@ -414,6 +408,7 @@ export function NativeAgentPanel({
     ownerKey: JSON.stringify([runtimeOwnerKey, recoveryConversationId]),
     transitioning: runtimeTransitioning,
     intent: recoveryConversationId ? "resume" : "start_fresh",
+    remote: binding?.source === "ssh",
     worktree: managedAgentWorktreeRecovery(agent, project),
     ...(signInRecovery ? { signIn: signInRecovery } : {}),
     checkingContinuation: continuation.state === "checking",
@@ -451,6 +446,11 @@ export function NativeAgentPanel({
       setResuming(true);
       try {
         if (recoveryConversationId) {
+          // A fork whose provider takes the new conversation's ID has that ID
+          // before its session: there is nothing to resume until it starts.
+          if (managedAgentAwaitsFirstStart(agent)) {
+            return await startAgentFirstSessionInPane(agent.id, props.api.id);
+          }
           return await recoverManagedConversationPane(
             agent.id,
             props.api.id,
@@ -480,7 +480,7 @@ export function NativeAgentPanel({
     ...(managedAgentAwaitsFirstStart(agent)
       ? {
           startSession: () =>
-            startManagedAgentFirstSession(agent.id).catch(
+            startAgentFirstSessionInPane(agent.id, props.api.id).catch(
               signInOnMissingCredential,
             ),
         }
@@ -525,7 +525,7 @@ export function NativeAgentPanel({
    * legacy PTY/SSH migration 경로는 2026-08-16 은퇴했다. */
   const switchAccount = async (
     accountId: string | null,
-    options?: { shareConversations?: true },
+    options?: { shareConversations?: true; keepCurrentLogin?: true },
   ) => {
     const result = await switchCredential(agent.id, accountId, options);
     setActiveConvId(result.conversationId);

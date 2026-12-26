@@ -1,7 +1,9 @@
 //! A schedule-started agent on the chat runtime sleeps after confirmed idle
 //! and reports its conversation state, like a terminal one (#566).
 use super::*;
-use crate::agent_conversation_outcome::{ConversationActivity, ConversationAttention};
+use crate::agent_conversation_outcome::{
+    ConversationActivity, ConversationAttention, ConversationOutcome,
+};
 use dure_app::{
     AgentClientMessageIdV1, AgentInteractionRequestIdV1, AgentPendingRequestDraftV1,
     AgentPendingRequestKindV1, AgentPendingRequestV1, AgentTimelineActiveTurnV1,
@@ -12,15 +14,15 @@ use schedule_runtime::observation;
 
 const IDLE_AFTER: Duration = Duration::from_secs(30 * 60);
 
-struct ChatAgent {
+pub(super) struct ChatAgent {
     _root: TempDir,
-    state: ServiceState,
-    agent: AgentIdV1,
+    pub(super) state: ServiceState,
+    pub(super) agent: AgentIdV1,
     binding: AgentInteractionBindingV1,
     stops: Arc<AtomicUsize>,
 }
 
-async fn chat_agent() -> ChatAgent {
+pub(super) async fn chat_agent() -> ChatAgent {
     chat_agent_with(Some("conversation-retained")).await
 }
 
@@ -107,7 +109,7 @@ async fn conversation_state_names_work_questions_failures_and_idle() {
             attention: ConversationAttention::None,
             quiescent: true,
             last_activity_ms: chat.binding.updated_at_ms,
-            login_wait: None,
+            person_wait: None,
         }
     );
 
@@ -169,9 +171,10 @@ async fn queued_input_behind_a_failed_login_waits_on_that_error() {
         .await
         .unwrap();
     let login = || {
-        Some(crate::runtime_login_failures::LoginFailure {
+        Some(crate::runtime_login_failures::ReattachFailure {
             reason_code: "managed_provider_credential_unavailable".into(),
-            runtime_generation: chat.binding.runtime.runtime_generation.clone(),
+            check: None,
+            waits_for: crate::runtime_login_failures::WaitsFor::Login,
         })
     };
     let mut queued = idle.clone();
@@ -184,18 +187,17 @@ async fn queued_input_behind_a_failed_login_waits_on_that_error() {
     let before = ConversationActivity::from_page(&queued);
     assert!(before.working && !before.quiescent);
 
-    let waiting = before.clone().waiting_on_login(&queued, login());
+    let waiting = before.clone().waiting_on_person(&queued, login());
     assert_eq!(
         waiting,
         ConversationActivity {
             working: false,
             attention: ConversationAttention::Error,
-            login_wait: Some(crate::runtime_login_failures::LoginWait {
+            person_wait: Some(crate::runtime_login_failures::PersonWait {
                 reason_code: "managed_provider_credential_unavailable".into(),
-                attention_id: format!(
-                    "login:{}:message-2",
-                    chat.binding.runtime.runtime_generation
-                ),
+                check: None,
+                waits_for: crate::runtime_login_failures::WaitsFor::Login,
+                attention_id: "login:managed_provider_credential_unavailable:message-2".into(),
             }),
             ..before.clone()
         }
@@ -205,19 +207,98 @@ async fn queued_input_behind_a_failed_login_waits_on_that_error() {
         waiting.observation(),
         json!({"activity": "waiting", "attention": "error"})
     );
-    // Without the failure, or without input that waits, nothing changes.
-    assert_eq!(before.clone().waiting_on_login(&queued, None), before);
     assert_eq!(
-        ConversationActivity::from_page(&idle).waiting_on_login(&idle, login()),
+        waiting.schedule_observation(),
+        json!({
+            "activity": "waiting",
+            "attention": "error",
+            "reasonCode": "managed_provider_credential_unavailable",
+        })
+    );
+    // Without the failure, or without input that waits, nothing changes.
+    assert_eq!(before.clone().waiting_on_person(&queued, None), before);
+    assert_eq!(
+        ConversationActivity::from_page(&idle).waiting_on_person(&idle, login()),
         ConversationActivity::from_page(&idle)
     );
     // A person's question still outranks it.
     let mut asking = queued;
     asking.pending_requests = vec![pending(AgentPendingRequestKindV1::Question, &chat.binding)];
-    let asked = ConversationActivity::from_page(&asking).waiting_on_login(&asking, login());
+    let asked = ConversationActivity::from_page(&asking).waiting_on_person(&asking, login());
     assert_eq!(
-        (asked.working, asked.attention, asked.login_wait),
+        (asked.working, asked.attention, asked.person_wait),
         (false, ConversationAttention::InputRequired, None)
+    );
+}
+
+/// A scheduled chat whose queued prompt waits on its own login names that
+/// login beside the error in its schedule observation, so a schedule says
+/// it is signed out, not that a turn failed (#2662). Only an own-login code
+/// is named, and `dure wait`'s observation, whose reader takes only the
+/// fields it knows, names none.
+#[tokio::test]
+async fn a_scheduled_chat_waiting_on_its_login_names_it_beside_the_error() {
+    let chat = chat_agent().await;
+    chat.state
+        .agent_conversations
+        .deliver_input(
+            &dure_app::AgentStartTurnIntentV1 {
+                schema_version: dure_app::AGENT_TIMELINE_SCHEMA_VERSION_V1,
+                interaction_session_id: chat.binding.interaction_session_id.clone(),
+                runtime: chat.binding.runtime.clone(),
+                turn_id: AgentTurnIdV1::new("turn-queued").unwrap(),
+                client_message_id: AgentClientMessageIdV1::new("message-queued").unwrap(),
+                input: "continue the work".into(),
+                requested_at_ms: chat.binding.updated_at_ms + 1,
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    let schedule = async || {
+        observation::agent_runtime(&chat.state, &chat.agent)
+            .await
+            .unwrap()["conversation"]
+            .clone()
+    };
+    assert_eq!(
+        schedule().await,
+        json!({"activity": "working", "attention": "none"})
+    );
+
+    assert!(chat.state.agent_conversation_runtimes.keep_login_failure(
+        &chat.binding,
+        "codex_app_server_credential_stale",
+        None
+    ));
+    assert_eq!(
+        schedule().await,
+        json!({
+            "activity": "waiting",
+            "attention": "error",
+            "reasonCode": "codex_app_server_credential_stale",
+        })
+    );
+    let page = conversation::read(&chat.state, &chat.binding)
+        .await
+        .unwrap();
+    let status = ConversationOutcome::read(&page, &chat.state.agent_conversation_runtimes)
+        .observation(&chat.binding, None);
+    assert_eq!(
+        (&status["attention"], status.get("reasonCode")),
+        (&json!("error"), None),
+        "{status}"
+    );
+
+    // A code that isn't an own login is never named.
+    assert!(chat.state.agent_conversation_runtimes.keep_login_failure(
+        &chat.binding,
+        "managed_provider_recovery_required",
+        None
+    ));
+    assert_eq!(
+        schedule().await,
+        json!({"activity": "waiting", "attention": "error"})
     );
 }
 
@@ -449,6 +530,7 @@ async fn a_restart_that_waits_for_scheduled_tasks_leaves_a_chat_with_its_own_cro
             expected_idle: None,
             wake_after_stop: true,
             scheduled_work_holds,
+            stop_background_work: false,
         };
     let unheld = agent_runtime_transition_apply::deferred::hibernate(
         &state,
@@ -484,8 +566,8 @@ async fn a_restart_that_waits_for_scheduled_tasks_leaves_a_chat_with_its_own_cro
 
 /// A Claude Chat on its own account whose records name a recurring job it
 /// scheduled for itself, with a runtime that counts its stops.
-async fn claude_chat_with_its_own_cron_job() -> (TempDir, ServiceState, AgentIdV1, Arc<AtomicUsize>)
-{
+pub(in crate::workflow_tests) async fn claude_chat_with_its_own_cron_job()
+-> (TempDir, ServiceState, AgentIdV1, Arc<AtomicUsize>) {
     let (root, mut state, _, _) = fixture(Vec::new()).await;
     let accounts = root.path().join("accounts");
     fs::create_dir_all(accounts.join("claude-test")).unwrap();
@@ -640,6 +722,7 @@ async fn a_refusal_row_ends_when_the_chat_is_hibernated_by_hand() {
             expected_source_revision: 1,
             wake_after_stop: false,
             scheduled_work_holds: false,
+            stop_background_work: false,
             expected_idle: None,
         },
     )
