@@ -416,8 +416,8 @@ pub(crate) fn exec_once_within(
     run(opts, cmd, stdin, budget)
 }
 
-/// One command that reads `data`, with the time a slow link takes to carry it;
-/// one that is gone ends it by its keepalives.
+/// One command that reads `data`, with the time a slow link (3 kB each second)
+/// takes to carry it; one that is gone ends it by its keepalives.
 pub(crate) fn exec_with_input(
     opts: &SshOptions,
     cmd: &str,
@@ -428,7 +428,7 @@ pub(crate) fn exec_with_input(
 
 pub(super) fn budget_for(data: &[u8]) -> ExecBudget {
     ExecBudget {
-        timeout: Duration::from_secs(60 + data.len() as u64 / 20_000),
+        timeout: Duration::from_secs(60 + data.len() as u64 / 3_000),
         ..DEFAULT_BUDGET
     }
 }

@@ -35,9 +35,10 @@ pub(crate) fn write_remote(
     );
     let script = script(path, &unique, content.len());
     // A shell may read ahead on its own input; `dd` takes the script and no
-    // byte of the content.
+    // byte of the content. Where a login shell's startup files took some of
+    // it, or not all of it arrives, this is not the script, and nothing runs.
     let command = format!(
-        r#"sh -c 'eval "$(dd bs=1 count={} 2>/dev/null)"'"#,
+        r#"sh -c 's=$(dd bs=1 count={} 2>/dev/null); case $s in "save()"*"save {unique}") eval "$s";; esac'"#,
         script.len()
     );
     let printed = exec(&command, &[script.as_bytes(), content.as_bytes()].concat())?;
@@ -51,8 +52,7 @@ pub(crate) fn write_remote(
     }
 }
 
-/// A function that its last word calls: a script that arrives in part runs
-/// nothing.
+/// A function and, at the end, the call that shows the whole of it is there.
 ///
 /// An existing file is first copied with all that `cp -p` keeps, and the copy
 /// then gets the new content, readable to the account alone until it is whole.
@@ -77,7 +77,7 @@ done
 [ ! -d "$file" ]
 part=${{file%/*}}/.dure-save-{unique}
 trap 'rm -f "$part"' EXIT
-trap 'exit 1' HUP INT TERM
+trap 'exit 1' HUP INT PIPE TERM
 (umask 077; set -C; : > "$part")
 mode() {{ ls -ld "$1" | cut -c1-10; }}
 owner() {{ ls -ldn "$1" | awk '{{ print $3, $4 }}'; }}
@@ -85,6 +85,8 @@ kept=
 if [ -e "$file" ]; then
   kept=$(mode "$file")
   cp -p "$file" "$part" || :
+  # A locked file on a Mac gives its copy the lock, which nothing could remove.
+  chflags nouchg "$part" 2>/dev/null || :
   chmod u+rw,go= "$part" || :
 fi
 cat > "$part"
@@ -106,7 +108,7 @@ fi
 mv -f "$part" "$file"
 echo {DONE}
 }}
-save"#,
+save {unique}"#,
         path = quote_remote(path),
     )
 }
@@ -120,6 +122,7 @@ mod tests {
     use std::os::unix::fs::{symlink, PermissionsExt};
     use std::path::Path;
     use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
 
     /// Runs `command` as a server does: as the one argument of the account's
     /// login shell, with `input` in a pipe.
@@ -272,7 +275,7 @@ mod tests {
             let exec = |command: &str, input: &[u8]| {
                 assert!(!command.contains("word"), "{command}");
                 assert!(
-                    command.len() < 100 && !command.contains(['\n', '!']),
+                    command.len() < 200 && !command.contains(['\n', '!']),
                     "{command}"
                 );
                 // Everything but the last byte has arrived: look, then send it.
@@ -285,7 +288,12 @@ mod tests {
                 let mut stdin = child.stdin.take().unwrap();
                 let (last, most) = input.split_last().unwrap();
                 stdin.write_all(most).unwrap();
+                let deadline = Instant::now() + Duration::from_secs(30);
                 let waiting = loop {
+                    assert!(
+                        Instant::now() < deadline,
+                        "no waiting file with the content"
+                    );
                     let mut names = names(root.path()).into_iter();
                     let part = names.find(|name| name.starts_with(".dure-save-"));
                     let part = part.map(|name| root.path().join(name));
@@ -296,7 +304,7 @@ mod tests {
                         {
                             break part;
                         }
-                        _ => std::thread::sleep(std::time::Duration::from_millis(10)),
+                        _ => std::thread::sleep(Duration::from_millis(10)),
                     }
                 };
                 assert_eq!(mode(&waiting), 0o600);
@@ -320,7 +328,14 @@ mod tests {
         let content = long();
         let script = script(path.to_str().unwrap(), "1-2-3", content.len()).len();
         // In the script, right before the content, and in the content.
-        for arrived in [0, script / 2, script - 1, script, script + 60_000] {
+        for arrived in [
+            0,
+            script / 2,
+            script - 2,
+            script - 1,
+            script,
+            script + 60_000,
+        ] {
             let exec = |command: &str, input: &[u8]| sh(root.path(), command, &input[..arrived]);
             let saved = write_remote(exec, path.to_str().unwrap(), &content);
             assert!(saved.is_err(), "{arrived}");
@@ -330,20 +345,71 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_connection_says_so() {
+        let saved = write_remote(|_, _| Err("connection lost".into()), "/a", "x");
+        assert_eq!(saved, Err("connection lost".into()));
+    }
+
+    #[test]
+    fn nothing_of_the_file_runs_where_a_startup_file_reads_the_input() {
+        let root = tempfile::tempdir().unwrap();
+        let path = existing(root.path(), "a", 0o600);
+        let before = std::fs::read_to_string(&path).unwrap();
+        for taken in [1, 9, 40, 5_000] {
+            let exec = |command: &str, input: &[u8]| {
+                let startup = format!("dd bs=1 count={taken} >/dev/null 2>&1; {command}");
+                sh(root.path(), &startup, input)
+            };
+            let content = "\ntouch ran\n".repeat(1_000);
+            assert!(write_remote(exec, path.to_str().unwrap(), &content).is_err());
+            assert_eq!(names(root.path()), ["a"], "{taken}");
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+        }
+    }
+
+    #[test]
     fn two_saves_at_once_each_put_a_whole_file_there() {
         let root = tempfile::tempdir().unwrap();
         let path = existing(root.path(), "a", 0o600);
-        let contents = [long(), "other ".repeat(20_000)];
-        for _ in 0..5 {
-            std::thread::scope(|scope| {
-                for content in &contents {
-                    scope.spawn(|| save(root.path(), &path, content).unwrap());
-                }
-            });
-            let saved = std::fs::read_to_string(&path).unwrap();
-            assert!(contents.contains(&saved));
-            assert_eq!(names(root.path()), ["a"]);
-        }
+        let other = "other ".repeat(20_000);
+        // The other save starts and ends while this one has sent half.
+        let exec = |command: &str, input: &[u8]| {
+            let (first, rest) = input.split_at(input.len() / 2);
+            let mut child = Command::new("sh")
+                .args(["-c", command])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let mut stdin = child.stdin.take().unwrap();
+            stdin.write_all(first).unwrap();
+            save(root.path(), &path, &other).unwrap();
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), other);
+            stdin.write_all(rest).unwrap();
+            drop(stdin);
+            let output = child.wait_with_output().unwrap();
+            Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+        };
+        write_remote(exec, path.to_str().unwrap(), &long()).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), long());
+        assert_eq!(names(root.path()), ["a"]);
+    }
+
+    /// A Mac's "Locked" file: the save is refused and leaves nothing.
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn a_locked_file_stays_as_it_was() {
+        let root = tempfile::tempdir().unwrap();
+        let path = existing(root.path(), "a", 0o644);
+        let flag = |flag: &str| {
+            let done = Command::new("chflags").arg(flag).arg(&path).status();
+            assert!(done.unwrap().success());
+        };
+        flag("uchg");
+        let saved = save(root.path(), &path, "after");
+        flag("nouchg");
+        assert!(saved.is_err());
+        assert_eq!(names(root.path()), ["a"]);
     }
 
     #[test]
