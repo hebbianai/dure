@@ -12,6 +12,7 @@
 import {
 	type AgentRunLead,
 	agentRunParentKey,
+	createAgentRunLeadResolver,
 	createAgentRunLeadsResolver,
 	isAgentRunParentAgent,
 	type RunParentedAgent,
@@ -93,6 +94,18 @@ export function agentRelationEdges(
 		}
 	}
 	return edges;
+}
+
+/** The Agent each of these Agents' Runs reports to: the one that started it,
+ * wherever a person put it since. None for one started from a plain shell. */
+export function runReportsToOf(
+	agents: readonly RunParentedAgent[],
+): (agent: RunParentedAgent) => string | undefined {
+	const sessionLeadOf = createAgentRunLeadResolver(agents);
+	return (agent) =>
+		agent.runParent && isAgentRunParentAgent(agent.runParent)
+			? agent.runParent.agentId
+			: sessionLeadOf(agent)?.id;
 }
 
 /** The manager feed can name a Run this client hasn't listed yet. Include

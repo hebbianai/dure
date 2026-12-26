@@ -18,7 +18,7 @@ import {
 import type { AgentTurns } from "@/lib/agents/agentReadMarks";
 import { onlyPersonResolves } from "@/lib/agents/inputReason";
 import { leadAnswersUntil, waitsForPerson } from "@/lib/agents/needsPerson";
-import { createAgentRunLeadResolver, isAgentRunParentAgent } from "@/lib/agents/agentRunParent";
+import { runReportsToOf } from "@/lib/agents/relations/agentRelationFacts";
 import {
   type AgentDisplayState,
   type AgentTierInputs,
@@ -527,17 +527,14 @@ function collectSources(): AgentAttentionSource[] {
   const st = useStore.getState();
   const { signedOutSwitches, recoveryUnknown, recoveryWaits, restingSince } =
     useAgentAttention.getState();
-  const sessionLeadOf = createAgentRunLeadResolver(st.agents);
+  const reportsTo = runReportsToOf(st.agents);
   const listed = new Set(st.agents.map((agent) => agent.id));
   // The lead is the agent that is told: the one that started this agent,
   // wherever a person put it since. A dispatched worker's requests are told
   // to nobody, nor are those of a Run whose lead asked not to hear of it.
   const leadOf = (agent: Agent): AgentAttentionSource["lead"] => {
-    const { runParent } = agent;
-    if (!runParent || agent.workflowDispatch || agent.leadNotTold) return undefined;
-    const agentId = isAgentRunParentAgent(runParent)
-      ? runParent.agentId
-      : sessionLeadOf(agent)?.id;
+    if (agent.workflowDispatch || agent.leadNotTold) return undefined;
+    const agentId = reportsTo(agent);
     return agentId !== undefined && listed.has(agentId)
       ? {
           agentId,
