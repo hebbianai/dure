@@ -45,6 +45,7 @@ mod agent_queued_steer;
 mod agent_read_marks;
 mod agent_recovery;
 mod agent_recovery_pin;
+mod agent_runtime_at_rest;
 mod agent_runtime_checkout;
 mod agent_runtime_close;
 mod agent_runtime_dispatch;

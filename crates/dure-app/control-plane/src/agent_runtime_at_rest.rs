@@ -1,0 +1,425 @@
+//! Says when to look at the change an Agent keeps for its rest (#3902).
+//!
+//! The change, its request and its try are
+//! [`crate::agent_runtime_transition_apply`]'s. This reader of the shared
+//! [`crate::host_pass`] watches the Agents that keep one: as soon as a Host
+//! reading shows such an Agent at rest at a new revision, the loop tries its
+//! change under the Agent's operation lock. A reading is only when to look:
+//! the try reads the session itself and refuses one that is busy.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use dure_app::{
+    AgentCheckpointBindingAuthorityV1, AgentIdV1, AgentRuntimeAtRestStore,
+    WorkflowSessionGenerationV1,
+};
+use dure_app_sqlite::NativeTerminalAgentV1;
+use tokio::sync::Notify;
+use tokio::time::{Duration, MissedTickBehavior};
+
+use crate::agent_runtime_transition_apply::{Look, Tried, try_at_rest_locked};
+use crate::host_pass::{Between, HostReader, HostReading};
+use crate::interaction_wake::SessionWatchKey;
+use crate::{ServiceState, now_ms};
+
+/// How often the loop reads which changes wait, settles what became of each
+/// one's last try, and tries again the ones last read at rest.
+const TICK: Duration = Duration::from_secs(30);
+
+#[derive(Default)]
+struct Watched {
+    /// The session the Agent ran in when the pass last listed it.
+    session: Option<SessionWatchKey>,
+    /// The Host revision the change was last tried at, so a Host that shows
+    /// the same rest again is not tried at every reading.
+    tried_revision: Option<String>,
+    /// The last reading showed the Agent at rest. What still holds its
+    /// change may be something the Host's revision does not count, such as
+    /// unsent text, so each tick tries it again.
+    rests: bool,
+}
+
+#[derive(Default)]
+struct WatchState {
+    agents: BTreeMap<AgentIdV1, Watched>,
+    due: BTreeSet<AgentIdV1>,
+    /// What the last tick could not read, so each is said once.
+    unread: Vec<String>,
+}
+
+/// The Agents that keep a change for their rest, shared by the loop and its
+/// [`HostReader`].
+#[derive(Default)]
+pub(crate) struct AtRestWatch {
+    state: Mutex<WatchState>,
+    due: Notify,
+}
+
+impl AtRestWatch {
+    fn lock(&self) -> MutexGuard<'_, WatchState> {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Starts watching `agent_id`, whose change was just kept.
+    pub(crate) fn watch(&self, agent_id: &AgentIdV1) {
+        self.lock().agents.entry(agent_id.clone()).or_default();
+    }
+
+    fn forget(&self, agent_id: &AgentIdV1) {
+        let mut state = self.lock();
+        state.agents.remove(agent_id);
+        state.due.remove(agent_id);
+    }
+
+    /// Sets the watch to the Agents whose change still waits, and marks due
+    /// the ones last read at rest. Returns the Agents no longer watched.
+    fn sync(&self, waiting: &BTreeSet<AgentIdV1>) -> Vec<AgentIdV1> {
+        let mut state = self.lock();
+        let dropped: Vec<AgentIdV1> = state
+            .agents
+            .keys()
+            .filter(|agent_id| !waiting.contains(*agent_id))
+            .cloned()
+            .collect();
+        state
+            .agents
+            .retain(|agent_id, _| waiting.contains(agent_id));
+        state.due.retain(|agent_id| waiting.contains(agent_id));
+        for agent_id in waiting {
+            state.agents.entry(agent_id.clone()).or_default();
+        }
+        let resting: Vec<AgentIdV1> = state
+            .agents
+            .iter()
+            .filter(|(_, watched)| watched.rests)
+            .map(|(agent_id, _)| agent_id.clone())
+            .collect();
+        state.due.extend(resting);
+        dropped
+    }
+
+    /// Says what a tick could not read, each once: a row that stays
+    /// unreadable is one log line, not one at every tick.
+    fn says_unread(&self, unread: Vec<String>) {
+        let mut state = self.lock();
+        for error in &unread {
+            if !state.unread.contains(error) {
+                tracing::warn!(error = %error, "a change kept for an Agent's rest was not read and is passed over");
+            }
+        }
+        state.unread = unread;
+    }
+
+    fn take_due(&self) -> BTreeSet<AgentIdV1> {
+        std::mem::take(&mut self.lock().due)
+    }
+
+    fn has_watched(&self) -> bool {
+        !self.lock().agents.is_empty()
+    }
+
+    fn lists(
+        &self,
+        agent_id: &AgentIdV1,
+        authority: Option<&AgentCheckpointBindingAuthorityV1>,
+    ) -> bool {
+        let mut state = self.lock();
+        let Some(watched) = state.agents.get_mut(agent_id) else {
+            return false;
+        };
+        watched.session = authority.map(SessionWatchKey::of_authority);
+        authority.is_some()
+    }
+
+    fn agent_in(&self, session: &SessionWatchKey) -> Option<AgentIdV1> {
+        self.lock()
+            .agents
+            .iter()
+            .find(|(_, watched)| watched.session.as_ref() == Some(session))
+            .map(|(agent_id, _)| agent_id.clone())
+    }
+
+    fn observe(&self, reading: &HostReading) {
+        let mut state = self.lock();
+        let Some(watched) = state.agents.get_mut(&reading.agent_id) else {
+            return;
+        };
+        watched.rests = reading.runtime.may_be_at_rest(reading.terminal_epoch());
+        if !watched.rests {
+            return;
+        }
+        let revision = reading.runtime.revision();
+        if watched.tried_revision.as_deref() == Some(revision) {
+            return;
+        }
+        watched.tried_revision = Some(revision.to_owned());
+        state.due.insert(reading.agent_id.clone());
+        self.due.notify_one();
+    }
+
+    pub(crate) fn reader(self: &Arc<Self>) -> AtRestHostReader {
+        AtRestHostReader {
+            watch: Arc::clone(self),
+        }
+    }
+}
+
+/// Host pass reader for [`AtRestWatch`]. While a change waits, the pass
+/// lists every open terminal Agent, and reads the working ones at its quick
+/// pace, so the change applies as its Agent's turn ends.
+pub(crate) struct AtRestHostReader {
+    watch: Arc<AtRestWatch>,
+}
+
+impl HostReader for AtRestHostReader {
+    fn widens(&mut self, _: &ServiceState) -> bool {
+        self.watch.has_watched()
+    }
+
+    fn wants(
+        &mut self,
+        _: &ServiceState,
+        agent: &NativeTerminalAgentV1,
+        authority: Option<&AgentCheckpointBindingAuthorityV1>,
+    ) -> bool {
+        self.watch.lists(&agent.agent_id, authority)
+    }
+
+    fn read(&mut self, _: &ServiceState, reading: &HostReading) {
+        self.watch.observe(reading);
+    }
+
+    fn finish(&mut self, _: bool) {}
+
+    fn reads_between(&mut self, _: &ServiceState, between: Between) -> bool {
+        matches!(between, Between::Quick | Between::Nudged) && self.watch.has_watched()
+    }
+
+    fn reads_working(&self) -> bool {
+        self.watch.has_watched()
+    }
+}
+
+pub(crate) async fn run_loop(state: Arc<ServiceState>) {
+    let mut interval = tokio::time::interval(TICK);
+    interval.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    loop {
+        let tick = tokio::select! {
+            _ = interval.tick() => true,
+            () = state.at_rest.due.notified() => false,
+        };
+        if state.is_mutation_authority() {
+            round(&state, tick).await;
+        }
+    }
+}
+
+/// One round of the loop. At a tick the watch is set to the changes that
+/// still wait, and every change's last try is settled, which is also how a
+/// backend that restarted finds them. An ended change is settled too: its
+/// try may have stopped its Agent, which then goes back to what it ran on.
+/// Every round tries the changes whose Agent a reading showed at rest.
+pub(crate) async fn round(state: &ServiceState, tick: bool) {
+    let mut settle = BTreeSet::new();
+    if tick {
+        let rows = match state.store.agent_runtime_at_rest_changes().await {
+            Ok(rows) => rows,
+            Err(error) => {
+                state.at_rest.says_unread(vec![error.to_string()]);
+                return;
+            }
+        };
+        let Ok(now) = now_ms() else {
+            return;
+        };
+        // Each row is read by itself. One that can't be read is said once
+        // and passed over: the other Agents' changes go on.
+        let mut held = Vec::with_capacity(rows.len());
+        let mut unread = Vec::new();
+        for row in rows {
+            match row {
+                Ok(change) => held.push(change),
+                Err(error) => unread.push(error.to_string()),
+            }
+        }
+        state.at_rest.says_unread(unread);
+        let waiting: BTreeSet<AgentIdV1> = held
+            .iter()
+            .filter(|change| change.waits_at(now))
+            .map(|change| change.agent_id.clone())
+            .collect();
+        // A change whose deadline passed ends with nothing written, so its
+        // clients are told here to read it again.
+        for agent_id in state.at_rest.sync(&waiting) {
+            crate::agent_runtime_changes::announce(state, &agent_id).await;
+        }
+        settle = held.into_iter().map(|change| change.agent_id).collect();
+    }
+    let due = state.at_rest.take_due();
+    for agent_id in settle.difference(&due) {
+        look(state, agent_id, Look::Settle).await;
+    }
+    for agent_id in &due {
+        look(state, agent_id, Look::AtRest).await;
+    }
+}
+
+/// Looks at one Agent's change, unless someone is changing the Agent just
+/// now: the next tick looks again.
+async fn look(state: &ServiceState, agent_id: &AgentIdV1, look: Look) -> Option<Tried> {
+    let _agent_guard = state.agent_operations.try_acquire(agent_id)?;
+    let tried = try_at_rest_locked(state, agent_id, look).await;
+    if tried != Tried::Waits {
+        state.at_rest.forget(agent_id);
+    }
+    Some(tried)
+}
+
+/// A prompt held for `session` is about to be delivered. A change its Agent
+/// keeps for its rest goes first, and the prompt follows the Agent to the
+/// session the change starts. Returns whether the prompt may be delivered to
+/// `session` now.
+pub(crate) async fn before_prompt(
+    state: &ServiceState,
+    session: &WorkflowSessionGenerationV1,
+) -> bool {
+    let Some(agent_id) = state
+        .at_rest
+        .agent_in(&SessionWatchKey::of_session(session))
+    else {
+        return true;
+    };
+    !matches!(
+        look(state, &agent_id, Look::AtRest).await,
+        None | Some(Tried::Applied)
+    )
+}
+#[cfg(test)]
+mod tests {
+    use serde_json::{Value, json};
+
+    use super::*;
+    use crate::host_pass::HostPass;
+    use crate::host_pass::tests::{FakeHosts, OTHER};
+
+    /// What the Host of `name` shows at `revision`: at rest, but for `shown`.
+    fn state(name: &str, revision: u32, shown: Value) -> Value {
+        let mut state = json!({
+            "terminal_epoch": format!("{name}-terminal"),
+            "revision": revision.to_string(),
+            "observed_through_output_seq": "9",
+            "turn_completed_count": "1",
+            "source": "provider_event",
+            "lifecycle": "running",
+            "activity": "waiting",
+            "attention": "none",
+            "attention_id": null,
+            "background_work": false,
+        });
+        for (field, value) in shown.as_object().unwrap() {
+            state[field] = value.clone();
+        }
+        state
+    }
+
+    async fn read(hosts: &FakeHosts, pass: &mut HostPass, reader: &mut AtRestHostReader) {
+        pass.read(&hosts.state, &mut [reader as &mut dyn HostReader])
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_watched_agent_is_due_when_its_host_shows_it_at_rest() {
+        let mut hosts = FakeHosts::new().await;
+        let agent = hosts.add("a", OTHER).await;
+        hosts.add("b", OTHER).await;
+        hosts.show("a", state("a", 1, json!({"activity": "working"})));
+        hosts.show("b", state("b", 1, json!({})));
+        let watch = Arc::new(AtRestWatch::default());
+        let mut reader = watch.reader();
+        // Nothing waits: the pass is not widened for this reader.
+        assert!(!reader.widens(&hosts.state));
+        watch.watch(&agent);
+        assert!(reader.widens(&hosts.state) && reader.reads_working());
+        let mut pass = HostPass::default();
+
+        // Its turn runs, and the Agent at rest keeps no change.
+        read(&hosts, &mut pass, &mut reader).await;
+        assert!(watch.take_due().is_empty());
+
+        // The turn ends between two passes: the quick read sees it.
+        hosts.show("a", state("a", 2, json!({})));
+        pass.read_working(&hosts.state, &mut [&mut reader as &mut dyn HostReader])
+            .await
+            .unwrap();
+        assert_eq!(watch.take_due(), BTreeSet::from([agent.clone()]));
+        // The same rest is not tried at every reading,
+        read(&hosts, &mut pass, &mut reader).await;
+        assert!(watch.take_due().is_empty());
+        // but each tick tries it again while the change waits.
+        let waiting = BTreeSet::from([agent.clone()]);
+        assert!(watch.sync(&waiting).is_empty());
+        assert_eq!(watch.take_due(), waiting);
+        // The Agent's session is the one a held prompt is asked about.
+        let session = watch.lock().agents[&agent].session.clone().unwrap();
+        assert_eq!(watch.agent_in(&session), Some(agent.clone()));
+
+        // A question on screen is not rest, at any tick.
+        hosts.show(
+            "a",
+            state(
+                "a",
+                3,
+                json!({"attention": "input_required", "attention_id": "question-1"}),
+            ),
+        );
+        read(&hosts, &mut pass, &mut reader).await;
+        assert!(watch.sync(&waiting).is_empty());
+        assert!(watch.take_due().is_empty());
+
+        // The change is gone: the watch says who to tell, and lets go.
+        assert_eq!(watch.sync(&BTreeSet::new()), vec![agent]);
+        assert!(!reader.widens(&hosts.state));
+    }
+
+    #[test]
+    fn rest_is_an_ended_turn_that_left_nothing_running_and_asks_nothing() {
+        let rests = |shown: Value| {
+            let state: crate::hmux_session_inspection::AgentRuntimeState =
+                serde_json::from_value(state("a", 1, shown)).unwrap();
+            state.may_be_at_rest("a-terminal")
+        };
+        assert!(rests(json!({})));
+        // A turn that ended on an error rests too.
+        assert!(rests(
+            json!({"attention": "error", "attention_id": "error-1"})
+        ));
+        // Prompts scheduled for later hold nothing.
+        assert!(rests(
+            json!({"background_work": true, "scheduled_only": true})
+        ));
+        // At its account's limit, whatever the turn left running: a change
+        // to another account goes over it.
+        assert!(rests(
+            json!({"attention": "error", "attention_id": "error-1",
+            "turn_failure": "usage_limit", "background_work": true})
+        ));
+
+        assert!(!rests(json!({"activity": "working"})));
+        assert!(!rests(json!({"background_work": true})));
+        assert!(!rests(
+            json!({"attention": "error", "attention_id": "error-1",
+            "background_work": true})
+        ));
+        for asks in ["input_required", "approval_required"] {
+            assert!(!rests(json!({"attention": asks, "attention_id": "ask-1"})));
+        }
+        assert!(!rests(json!({"lifecycle": "exited"})));
+        assert!(!rests(json!({"lifecycle": "starting"})));
+        // Another generation's state says nothing of this one.
+        assert!(!rests(json!({"terminal_epoch": "other-terminal"})));
+    }
+}

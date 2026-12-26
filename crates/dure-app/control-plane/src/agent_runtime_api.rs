@@ -61,6 +61,19 @@ pub(super) async fn dispatch(
         "agent_runtime.transition" if request.body.get("limitMove").is_some() => {
             boxed_operation(|| state.limit_moves.apply(state, &request.body)).await
         }
+        // A change that waits for its Agent's rest instead of being refused
+        // while it is busy (#3902). A backend that takes the field declares
+        // `agent_runtime.transition.at_rest.v1`.
+        "agent_runtime.transition" if request.body.get("atRest").is_some() => {
+            boxed_operation(|| {
+                agent_runtime_transition_apply::ask_at_rest(
+                    state,
+                    &request.request_id,
+                    &request.body,
+                )
+            })
+            .await
+        }
         "agent_runtime.transition" => {
             let body: agent_runtime_transition_apply::AgentRuntimeTransitionApplyBodyV1 =
                 serde_json::from_value(request.body.clone())

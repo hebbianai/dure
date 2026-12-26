@@ -3,6 +3,7 @@ use real_hmux::RealHmux;
 
 mod delegate_checkout_tests;
 pub(super) mod native_account_recovery_tests;
+mod native_at_rest_tests;
 mod native_binding_conversation_tests;
 mod native_close_retirement_tests;
 mod native_conversation_resume_tests;
