@@ -6,6 +6,7 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
+use hmux_session_protocol::exit::ProviderExitDiagnostic;
 use serde_json::{Value, json};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::process::{Child, Command};
@@ -51,6 +52,48 @@ pub struct CodexConnectionDriverError {
 impl CodexConnectionDriverError {
     fn new(reason: &'static str) -> Self {
         Self { reason }
+    }
+
+    // Hmux keeps this with the exact failed session, visible to `dure sessions
+    // show`. Only the driver's fixed reason goes there, never Codex's stderr.
+    fn report_exit(&self) {
+        let diagnostic =
+            ProviderExitDiagnostic::from_stderr_tail(None, None, self.reason, false, str::to_owned);
+        let _ = hmux_runtime_contract::leave_provider_exit_diagnostic(&diagnostic);
+    }
+
+    // The recorded diagnostic is untrusted. Reconstruct only a known startup
+    // error, even if another program supplied the diagnostic.
+    pub(crate) fn launch_detail(diagnostic: &ProviderExitDiagnostic) -> Option<String> {
+        if diagnostic.stderr_truncated {
+            return None;
+        }
+        [
+            "arguments_invalid",
+            "socket_target_invalid",
+            "socket_parent_invalid",
+            "socket_parent_unsafe",
+            "upstream_launch_failed",
+            "upstream_socket_unsafe",
+            "upstream_readiness_failed",
+            "upstream_exited",
+            "upstream_connect_failed",
+            "upstream_handshake_failed",
+            "upstream_closed",
+            "upstream_read_failed",
+            "upstream_write_failed",
+            "upstream_initialize_invalid",
+            "upstream_initialize_failed",
+            "message_type_invalid",
+            "message_too_large",
+            "message_json_invalid",
+            "endpoint_bind_failed",
+            "endpoint_permissions_failed",
+            "endpoint_accept_failed",
+        ]
+        .into_iter()
+        .find(|reason| *reason == diagnostic.stderr_tail)
+        .map(|reason| Self::new(reason).to_string())
     }
 }
 
@@ -122,11 +165,20 @@ type Socket = WebSocketStream<UnixStream>;
 pub async fn run_from_arguments(
     arguments: impl Iterator<Item = OsString>,
 ) -> Result<(), CodexConnectionDriverError> {
+    run_chat(arguments)
+        .await
+        .inspect_err(CodexConnectionDriverError::report_exit)
+}
+
+async fn run_chat(
+    arguments: impl Iterator<Item = OsString>,
+) -> Result<(), CodexConnectionDriverError> {
     let options = DriverOptions::parse(arguments)?;
     validate_socket_target(&options.endpoint)?;
     validate_socket_target(&options.upstream)?;
     let mut child = Command::new(&options.executable)
         .args(&options.arguments)
+        .env_remove(hmux_runtime_contract::HMUX_PROVIDER_EXIT_DIAGNOSTIC_FILE_ENV)
         .stdin(Stdio::null())
         .kill_on_drop(true)
         .spawn()
@@ -713,46 +765,53 @@ async fn connect_upstream_in(
     daemon_directory: &Path,
     limit: usize,
 ) -> Result<Socket, CodexConnectionDriverError> {
+    use std::io::ErrorKind::{ConnectionRefused, NotFound};
+
     let deadline = Instant::now() + UPSTREAM_READY_TIMEOUT;
-    loop {
-        match fs::symlink_metadata(path) {
+    while Instant::now() < deadline {
+        let connected = match fs::symlink_metadata(path) {
             Ok(metadata)
                 if metadata.file_type().is_socket()
                     && metadata.uid() == unsafe { libc::geteuid() } =>
             {
                 fs::set_permissions(path, fs::Permissions::from_mode(0o600))
                     .map_err(|_| CodexConnectionDriverError::new("upstream_socket_unsafe"))?;
-                return open_upstream_reading(path, limit).await;
+                UnixStream::connect(path).await
             }
             Ok(metadata) if metadata.file_type().is_symlink() => {
                 let socket = codex_rendezvous_socket(path, daemon_directory)?;
-                return open_upstream_reading(&socket, limit).await;
+                UnixStream::connect(socket).await
             }
-            Ok(_) => return Err(CodexConnectionDriverError::new("upstream_socket_unsafe")),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(_) => return Err(CodexConnectionDriverError::new("upstream_socket_unsafe")),
-        }
-        if Instant::now() >= deadline {
-            return Err(CodexConnectionDriverError::new("upstream_readiness_failed"));
+            Err(error) if error.kind() == NotFound => Err(error),
+            _ => return Err(CodexConnectionDriverError::new("upstream_socket_unsafe")),
+        };
+        // bind publishes a path before listen. It may also disappear between
+        // validation and connect. Recheck ownership on every attempt.
+        match connected {
+            Ok(stream) => return handshake_upstream(stream, limit).await,
+            Err(error) if matches!(error.kind(), ConnectionRefused | NotFound) => {}
+            Err(_) => return Err(CodexConnectionDriverError::new("upstream_connect_failed")),
         }
         tokio::select! {
+            biased;
             status = child.wait() => return child_exited(status),
-            _ = tokio::time::sleep(UPSTREAM_READY_INTERVAL) => {}
+            _ = tokio::time::sleep_until(deadline.min(Instant::now() + UPSTREAM_READY_INTERVAL)) => {}
         }
     }
+    Err(CodexConnectionDriverError::new("upstream_readiness_failed"))
 }
 
 async fn open_upstream(path: &Path) -> Result<Socket, CodexConnectionDriverError> {
-    open_upstream_reading(path, MAX_MESSAGE_BYTES).await
-}
-
-async fn open_upstream_reading(
-    path: &Path,
-    limit: usize,
-) -> Result<Socket, CodexConnectionDriverError> {
     let stream = UnixStream::connect(path)
         .await
         .map_err(|_| CodexConnectionDriverError::new("upstream_connect_failed"))?;
+    handshake_upstream(stream, MAX_MESSAGE_BYTES).await
+}
+
+async fn handshake_upstream(
+    stream: UnixStream,
+    limit: usize,
+) -> Result<Socket, CodexConnectionDriverError> {
     enlarge_send_buffer(&stream);
     let request = "ws://localhost/"
         .into_client_request()

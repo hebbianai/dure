@@ -146,6 +146,30 @@ pub(super) fn runtime_files(
     })
 }
 
+/// A failed create has only its request identity. After create we can check
+/// the exact Host generation. Missing diagnostics never change the outcome.
+pub(super) fn codex_driver_detail(
+    configuration: &ManagedStructuredRuntimeConfiguration,
+    workspace_id: &str,
+    session_id: &str,
+    matches_launch: impl FnOnce(&hmux_client::LocalSession) -> bool,
+) -> Option<String> {
+    if configuration.provider.kind != super::ManagedProviderKind::Codex {
+        return None;
+    }
+    let selector = hmux_client::SessionSelector::new(session_id, Some(workspace_id.to_owned()));
+    let session = hmux_client::LocalSessionCatalog::new(&configuration.discovery_root)
+        .open(&selector)
+        .ok()?;
+    if session.descriptor().provider_id != configuration.provider.kind.id()
+        || !matches_launch(&session)
+    {
+        return None;
+    }
+    let diagnostic = session.exact_descriptor().failure?.provider_diagnostic?;
+    crate::codex_connection_driver::CodexConnectionDriverError::launch_detail(&diagnostic)
+}
+
 pub(super) async fn create_managed_connection_driver(
     configuration: &ManagedStructuredRuntimeConfiguration,
     binding: &AgentInteractionBindingV1,
@@ -248,7 +272,17 @@ pub(super) async fn create_managed_connection_driver(
                     ManagedCreateFailureDisposition::Rejected => {
                         error(ErrorKind::ExplicitRecoveryRequired, super::CREATE_REJECTED)
                     }
-                    ManagedCreateFailureDisposition::Retryable => launch_failed(),
+                    ManagedCreateFailureDisposition::Retryable => {
+                        launch_failed().with_detail(codex_driver_detail(
+                            configuration,
+                            workspace_id,
+                            &source_session_id,
+                            |session| {
+                                session.create_idempotency_key()
+                                    == Some(source_idempotency_key.as_str())
+                            },
+                        ))
+                    }
                 });
             }
         };

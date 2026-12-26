@@ -79,6 +79,31 @@ const SETTLE_WINDOW: Duration = Duration::from_secs(1);
 const IDLE_WINDOW: Duration = Duration::from_secs(3);
 const PROCESS_WAIT: Duration = Duration::from_secs(10);
 
+#[tokio::test]
+#[ignore = "requires isolated real Hmux and the control-plane driver"]
+async fn failed_codex_chat_launch_reports_only_the_driver_exit_code() {
+    let root = tempfile::Builder::new().tempdir_in("/tmp").unwrap();
+    let executable = root.path().join("codex");
+    write_fixture_executable(&executable, "#!/bin/sh\necho PRIVATE >&2\nexit 1\n");
+    let (_, _, manager) =
+        conformance_support::fixture(root.path(), false, ManagedProviderKind::Codex, executable)
+            .await;
+    let request = conformance_support::open_request(
+        &AgentIdV1::new("agent-codex-scale-0").unwrap(),
+        None,
+        &ProviderTurnSettings::new(ProviderPermissionModeV1::Default, None, None),
+    );
+    let failure = manager.open(request).await.unwrap_err();
+    // Hmux can report the exit during create or after it returned a ready Host,
+    // while the backend is waiting for the driver's endpoint.
+    assert_eq!(failure.kind, ErrorKind::LaunchFailed, "{failure:?}");
+    assert_eq!(
+        failure.detail.as_deref(),
+        Some("dure_codex_connection_driver_upstream_exited"),
+        "{failure:?}"
+    );
+}
+
 fn installed_codex_wrapper() -> Option<PathBuf> {
     std::env::var_os("PATH")
         .and_then(|path| {
