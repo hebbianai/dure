@@ -1,8 +1,6 @@
-//! Keeps schedule-started agents and their checkouts from piling up, on the
-//! terminal and the chat runtime alike. Nobody is watching these agents, so
-//! this applies whatever the user-facing idle setting says. Every stop goes
-//! through fenced hibernation, and every removal through the Git checkout
-//! authority.
+//! Keeps the checkouts of schedule-started agents from piling up, once the
+//! idle rule (`deferred/idle.rs`) let the agent rest. Every removal goes
+//! through the Git checkout authority.
 use std::path::PathBuf;
 
 use dure_app::{
@@ -18,75 +16,24 @@ use dure_git_checkout::{
 
 use super::*;
 use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_locked};
-use crate::agent_runtime_transition_apply::deferred::idle::hibernate_if_host_idle;
 use crate::workspace_git::{WorkspaceAcquireRequest, restore_owned_checkout};
 
-const IDLE_AFTER: Duration = Duration::from_secs(30 * 60);
-const SCAN_INTERVAL: Duration = Duration::from_secs(30);
-const IDLE_PAGE: usize = 64;
+const SCAN_INTERVAL: Duration = Duration::from_secs(60);
 // A kept checkout is checked again on every cycle, and each check runs Git.
 const CHECKOUT_PAGE: usize = 8;
-const CHECKOUT_SCAN_EVERY: u32 = 2;
 const AUTOMATION_BRANCH_PREFIX: &str = "automation-";
-// The user-facing policy never persists revision 0, so an attempt made here
-// cannot share an identity with one made under that policy.
-const IDLE_POLICY_REVISION: u64 = 0;
 
 pub(crate) async fn run_loop(state: Arc<ServiceState>) {
     let mut timer = tokio::time::interval(SCAN_INTERVAL);
     timer.set_missed_tick_behavior(MissedTickBehavior::Delay);
-    let (mut idle_cursor, mut checkout_cursor) = (None, None);
-    let mut ticks: u32 = 0;
+    let mut checkout_cursor = None;
     loop {
         timer.tick().await;
         if !state.is_mutation_authority() {
-            (idle_cursor, checkout_cursor) = (None, None);
+            checkout_cursor = None;
             continue;
         }
-        idle_cursor = hibernate_idle_page(&state, idle_cursor, IDLE_AFTER).await;
-        if ticks % CHECKOUT_SCAN_EVERY == 0 {
-            checkout_cursor = remove_finished_checkouts_page(&state, checkout_cursor).await;
-        }
-        ticks = ticks.wrapping_add(1);
-    }
-}
-
-pub(crate) async fn hibernate_idle_page(
-    state: &ServiceState,
-    after: Option<OperationIdV1>,
-    idle_after: Duration,
-) -> Option<OperationIdV1> {
-    let page = state
-        .store
-        .scheduled_agent_spawns(after.as_ref(), IDLE_PAGE)
-        .await
-        .ok()?;
-    for (_, agent_id) in &page {
-        // Refusals are retried by interval and recorded by the transition journal.
-        let _ = hibernate_if_idle(state, agent_id, idle_after).await;
-    }
-    next_cursor(page, IDLE_PAGE)
-}
-
-/// A terminal agent is idle by its Host's clock. A chat agent has no Host, so
-/// its conversation is the clock. Each rule re-checks the source under the
-/// Agent's lock; this only picks the rule.
-async fn hibernate_if_idle(
-    state: &ServiceState,
-    agent_id: &AgentIdV1,
-    idle_after: Duration,
-) -> Result<(), String> {
-    let profile = state
-        .store
-        .agent_runtime_selection(agent_id)
-        .await
-        .map_err(|_| "runtime_idle_source_unavailable".to_owned())?
-        .map(|selection| selection.interaction_profile);
-    match profile {
-        Some(AgentInteractionProfileV1::StructuredProtocol) => {
-            super::conversation::hibernate_if_idle(state, agent_id, idle_after).await
-        }
-        _ => hibernate_if_host_idle(state, agent_id, IDLE_POLICY_REVISION, idle_after).await,
+        checkout_cursor = remove_finished_checkouts_page(&state, checkout_cursor).await;
     }
 }
 

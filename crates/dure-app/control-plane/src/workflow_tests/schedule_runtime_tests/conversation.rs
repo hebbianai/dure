@@ -4,15 +4,35 @@ use super::*;
 use crate::agent_conversation_outcome::{
     ConversationActivity, ConversationAttention, ConversationOutcome,
 };
+use agent_runtime_transition_apply::deferred::idle::{IdleRule, IdleScan, Look, pass};
 use dure_app::{
     AgentClientMessageIdV1, AgentInteractionRequestIdV1, AgentPendingRequestDraftV1,
     AgentPendingRequestKindV1, AgentPendingRequestV1, AgentTimelineActiveTurnV1,
-    AgentTimelineFailureV1, AgentTimelineItemIdV1, AgentTurnFailureReasonV1, AgentTurnIdV1,
+    AgentTimelineFailureV1, AgentTimelineItemIdV1, AgentTimelineLifecycleStateV1,
+    AgentTurnFailureReasonV1, AgentTurnIdV1,
 };
 use schedule_runtime::conversation;
 use schedule_runtime::observation;
 
 const IDLE_AFTER: Duration = Duration::from_secs(30 * 60);
+
+/// Holds a Chat that a schedule started to the idle rule; what keeps it awake
+/// is the error.
+async fn rest_if_idle(
+    state: &ServiceState,
+    agent: &AgentIdV1,
+    after: Duration,
+) -> Result<(), String> {
+    let rule = IdleRule {
+        after,
+        revision: 0,
+        scheduled: true,
+    };
+    match conversation::look(state, agent, rule).await? {
+        Look::Held(_, reason) => Err(reason),
+        _ => Ok(()),
+    }
+}
 
 pub(super) struct ChatAgent {
     _root: TempDir,
@@ -318,12 +338,10 @@ async fn an_idle_chat_agent_sleeps_once_and_reports_it() {
 
     // Not idle for long enough yet: nothing is stopped.
     let since = Duration::from_millis(u64::try_from(now_ms().unwrap()).unwrap() * 2);
-    conversation::hibernate_if_idle(&chat.state, &chat.agent, since)
-        .await
-        .unwrap();
+    rest_if_idle(&chat.state, &chat.agent, since).await.unwrap();
     assert_eq!(chat.stops.load(Ordering::SeqCst), 0);
 
-    conversation::hibernate_if_idle(&chat.state, &chat.agent, IDLE_AFTER)
+    rest_if_idle(&chat.state, &chat.agent, IDLE_AFTER)
         .await
         .unwrap();
     assert_eq!(chat.stops.load(Ordering::SeqCst), 1);
@@ -334,10 +352,66 @@ async fn an_idle_chat_agent_sleeps_once_and_reports_it() {
 
     // A sleeping agent is not stopped again.
     assert_eq!(
-        conversation::hibernate_if_idle(&chat.state, &chat.agent, IDLE_AFTER).await,
+        rest_if_idle(&chat.state, &chat.agent, IDLE_AFTER).await,
         Err("runtime_idle_source_not_stable".to_owned())
     );
     assert_eq!(chat.stops.load(Ordering::SeqCst), 1);
+}
+
+/// The Chat's last turn stopped on an error.
+async fn fail_last_turn(chat: &ChatAgent) {
+    let mut conversation = child_result_delivery_tests::ChatConversation {
+        binding: chat.binding.clone(),
+        sequence: 0,
+    };
+    let rows = vec![
+        conversation.lifecycle("started", AgentTimelineLifecycleStateV1::TurnStarted),
+        conversation.lifecycle("failed", AgentTimelineLifecycleStateV1::TurnFailed),
+    ];
+    conversation.commit(&chat.state, rows).await;
+}
+
+/// #3928: with nothing set, an agent that a person started rests after a day,
+/// also as a Chat. A saved `disable` keeps it awake, and so does an error its
+/// person hasn't seen.
+#[tokio::test]
+async fn a_chat_that_nobody_scheduled_rests_by_default() {
+    for (case, rests) in [("nothing set", true), ("disabled", false), ("error", false)] {
+        let chat = chat_agent().await;
+        if case == "disabled" {
+            let off =
+                json!({"schemaVersion": 1, "expectedRevision": 0, "policy": {"mode": "disabled"}});
+            let off = serde_json::from_value(off).unwrap();
+            chat.state
+                .runtime_idle
+                .configure(&chat.state, off)
+                .await
+                .unwrap();
+        }
+        if case == "error" {
+            fail_last_turn(&chat).await;
+        }
+        let mut scan = IdleScan::default();
+        pass(&chat.state, &mut scan, IDLE_AFTER).await;
+        let row = idle_row(&chat.state, &chat.agent).await;
+        assert_eq!(
+            chat.stops.load(Ordering::SeqCst),
+            usize::from(rests),
+            "{case}: {row:?}"
+        );
+        match case {
+            "nothing set" => assert_eq!(row.unwrap()["state"], "hibernate_requested"),
+            "disabled" => assert_eq!(row, None),
+            _ => assert_eq!(row.unwrap()["reasonCode"], "agent_attention_required"),
+        }
+        // It rests, or was just looked at: the next pass asks nothing of it.
+        pass(&chat.state, &mut scan, IDLE_AFTER).await;
+        assert_eq!(
+            chat.stops.load(Ordering::SeqCst),
+            usize::from(rests),
+            "{case}"
+        );
+    }
 }
 
 /// #3928: as set and read back over the wire, for that agent alone.
@@ -364,7 +438,7 @@ async fn an_agent_kept_awake_never_sleeps_until_that_is_lifted() {
     let kept = request("agent_runtime.keep_awake.get", read).await;
     assert_eq!(kept.unwrap(), answer(true));
     assert_eq!(
-        conversation::hibernate_if_idle(&chat.state, &chat.agent, IDLE_AFTER).await,
+        rest_if_idle(&chat.state, &chat.agent, IDLE_AFTER).await,
         Err("runtime_idle_kept_awake".to_owned())
     );
     // Also when a rule had read it as idle just before.
@@ -393,7 +467,7 @@ async fn an_agent_kept_awake_never_sleeps_until_that_is_lifted() {
     );
 
     set(chat.agent.as_str(), false).await.unwrap();
-    conversation::hibernate_if_idle(&chat.state, &chat.agent, IDLE_AFTER)
+    rest_if_idle(&chat.state, &chat.agent, IDLE_AFTER)
         .await
         .unwrap();
     assert_eq!(chat.stops.load(Ordering::SeqCst), 1);
@@ -403,7 +477,7 @@ async fn an_agent_kept_awake_never_sleeps_until_that_is_lifted() {
 async fn a_chat_agent_without_a_conversation_is_not_stopped() {
     let chat = chat_agent_with(None).await;
     assert_eq!(
-        conversation::hibernate_if_idle(&chat.state, &chat.agent, IDLE_AFTER).await,
+        rest_if_idle(&chat.state, &chat.agent, IDLE_AFTER).await,
         Err("agent_runtime_provider_conversation_unavailable".to_owned())
     );
     assert_eq!(chat.stops.load(Ordering::SeqCst), 0);
@@ -531,10 +605,10 @@ async fn chat_with_background_work() -> (ChatAgent, Arc<AtomicUsize>) {
 async fn a_refused_scheduled_chat_says_why_and_is_asked_again_later() {
     let (chat, stops) = chat_with_background_work().await;
 
-    let refused = conversation::hibernate_if_idle(&chat.state, &chat.agent, IDLE_AFTER)
+    let refused = rest_if_idle(&chat.state, &chat.agent, IDLE_AFTER)
         .await
         .unwrap_err();
-    assert_eq!(refused, "agent_runtime_source_busy");
+    assert_eq!(refused, "agent_background_work");
     let row = idle_row(&chat.state, &chat.agent)
         .await
         .expect("a refused scheduled Chat is listed");
@@ -543,8 +617,8 @@ async fn a_refused_scheduled_chat_says_why_and_is_asked_again_later() {
 
     // Asked again at once, it would be refused again; it waits instead.
     assert_eq!(
-        conversation::hibernate_if_idle(&chat.state, &chat.agent, IDLE_AFTER).await,
-        Ok(()),
+        rest_if_idle(&chat.state, &chat.agent, IDLE_AFTER).await,
+        Err("agent_background_work".to_owned()),
         "a refusal that repeats waits for its backoff"
     );
     assert_eq!(stops.load(Ordering::SeqCst), 0, "nothing was stopped");
@@ -559,9 +633,10 @@ async fn a_refused_scheduled_chat_says_why_and_is_asked_again_later() {
 async fn a_chat_with_its_own_cron_job_is_left_running_and_says_why() {
     let (_root, state, agent, stops) = claude_chat_with_its_own_cron_job().await;
 
-    conversation::hibernate_if_idle(&state, &agent, IDLE_AFTER)
-        .await
-        .unwrap();
+    assert_eq!(
+        rest_if_idle(&state, &agent, IDLE_AFTER).await,
+        Err(conversation::SCHEDULED_PROMPTS_REASON.to_owned())
+    );
 
     assert_eq!(
         stops.load(Ordering::SeqCst),
@@ -581,7 +656,7 @@ async fn a_chat_whose_records_cannot_be_read_is_left_running_and_says_why() {
     let records = root.path().join("accounts/claude-test/projects");
     fs::rename(records, root.path().join("records-away")).unwrap();
 
-    let _ = conversation::hibernate_if_idle(&state, &agent, IDLE_AFTER).await;
+    let _ = rest_if_idle(&state, &agent, IDLE_AFTER).await;
 
     assert_eq!(stops.load(Ordering::SeqCst), 0);
     let row = idle_row(&state, &agent).await.expect("it is listed");
@@ -737,7 +812,7 @@ pub(in crate::workflow_tests) async fn claude_chat_with_its_own_cron_job()
 /// A refused scheduled Chat, listed in `dure runtime idle` with its reason.
 async fn refused_chat() -> (ChatAgent, Arc<AtomicUsize>) {
     let (chat, stops) = chat_with_background_work().await;
-    conversation::hibernate_if_idle(&chat.state, &chat.agent, IDLE_AFTER)
+    rest_if_idle(&chat.state, &chat.agent, IDLE_AFTER)
         .await
         .unwrap_err();
     assert!(idle_row(&chat.state, &chat.agent).await.is_some());
@@ -837,7 +912,7 @@ async fn a_scheduled_chat_whose_worktree_is_gone_is_stopped_not_hibernated() {
     let chat = chat_agent().await;
     lose_worktree(&chat).await;
 
-    conversation::hibernate_if_idle(&chat.state, &chat.agent, IDLE_AFTER)
+    rest_if_idle(&chat.state, &chat.agent, IDLE_AFTER)
         .await
         .unwrap();
 
@@ -868,10 +943,10 @@ async fn a_busy_scheduled_chat_whose_worktree_is_gone_is_kept() {
     lose_worktree(&chat).await;
 
     assert_eq!(
-        conversation::hibernate_if_idle(&chat.state, &chat.agent, IDLE_AFTER)
+        rest_if_idle(&chat.state, &chat.agent, IDLE_AFTER)
             .await
             .unwrap_err(),
-        "agent_runtime_source_busy"
+        "agent_background_work"
     );
     assert!(matches!(
         crate::agent_runtime_projection::read_from(&chat.state.store, &chat.agent)

@@ -2,7 +2,7 @@
 //! stop is not a byte measurement or proof that every auxiliary process exited.
 
 use dure_app::{
-    AgentIdV1, AgentRuntimeBindingAuthorityV1, AgentRuntimeDeferredTargetV1,
+    AgentIdV1, AgentRestOutcomeV1, AgentRuntimeBindingAuthorityV1, AgentRuntimeDeferredTargetV1,
     AgentRuntimeTransitionRecordV1, AgentRuntimeTransitionStateV1, OperationIdV1, ProviderIdV1,
 };
 use serde::Serialize;
@@ -70,6 +70,33 @@ impl ReclamationEntry {
                 }),
         })
     }
+}
+
+/// How often Agents rested and were woken in the last seven days, to tell
+/// whether the idle rule's day is right. A rest somebody asked for counts too.
+#[derive(Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct WeekOfRests {
+    rests: usize,
+    wakes: usize,
+    failed_wakes: usize,
+}
+
+/// `None` when the journal can't be read.
+pub(super) async fn last_week(state: &ServiceState) -> Option<WeekOfRests> {
+    const WEEK_MS: i64 = 7 * 24 * 60 * 60 * 1_000;
+    let since = crate::now_ms().ok()?.saturating_sub(WEEK_MS);
+    let outcomes = state.store.agent_rest_outcomes(since).await.ok()?;
+    Some(
+        outcomes
+            .into_iter()
+            .fold(WeekOfRests::default(), |mut week, outcome| {
+                week.rests += 1;
+                week.wakes += usize::from(outcome == AgentRestOutcomeV1::Woken);
+                week.failed_wakes += usize::from(outcome == AgentRestOutcomeV1::WakeFailed);
+                week
+            }),
+    )
 }
 
 fn outcomes(

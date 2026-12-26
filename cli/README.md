@@ -215,7 +215,11 @@ that folder. The selected backend must advertise `schedule.worktree_project_root
 older backends refuse the opt-in before a schedule is changed. Git-specific
 `--base-commit`, `--branch` and `--setup-command` options cannot accompany it.
 
-An agent started by a schedule hibernates after 30 minutes of confirmed idle. Its
+An agent hibernates after one day of confirmed idle, or after 30 minutes if a schedule
+started it. `dure runtime idle set` changes the day, and `dure runtime idle` counts the
+rests and wakes of the last seven days. A person's agent stays awake while a command
+still runs in its terminal, while its last turn stopped on an error, or as an
+Antigravity or Cursor terminal. Its
 conversation is kept and `dure runtime wake` resumes it. `dure ls` and
 `dure runs list` show it as `resting`, and for how long. A `dure send` wakes a
 hibernated terminal agent, and a hibernated chat-runtime agent it reaches through its
