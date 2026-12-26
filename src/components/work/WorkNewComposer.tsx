@@ -115,19 +115,25 @@ function NewComposer({
 	const draft = useComposerDrafts((state) => draftAt(state, NEW_AGENT_DRAFT));
 	const changeDraft = (patch: Partial<typeof draft>) =>
 		useComposerDrafts.getState().change(NEW_AGENT_DRAFT, () => patch);
-	const [cause, setCause] = useState<unknown>();
-	const [error, setError] = useState<string>();
+	const [failed, setCause] = useState<unknown>();
+	const [failure, setError] = useState<string>();
+	const [failedFor, setFailedFor] = useState<Pick<typeof state.choices, "provider" | "hostId">>();
 	// Whose installer finished after a start that missed it, until the next send.
 	const [installed, setInstalled] = useState<Pick<typeof state.choices, "provider" | "hostId">>();
-	// A failed start stands above the box, where its details have room, and so
-	// does a missing CLI with its installer.
-	const failureDetails = startFailureDetails(cause);
 	const hostName =
 		state.hosts.find((host) => host.id === state.choices?.hostId)?.name ?? null;
-	const installOffered = providerInstallGuidanceForRun(cause, {
-		provider: state.choices.provider,
-		source: state.choices.hostId ? "ssh" : "local",
+	// A failed start stands above the box, where its details have room, and so
+	// does a missing CLI with its installer.
+	const installOffered = failedFor && providerInstallGuidanceForRun(failed, {
+		provider: failedFor.provider,
+		source: failedFor.hostId ? "ssh" : "local",
 	}) !== undefined;
+	// A missing CLI says nothing about another provider or machine chosen since.
+	const elsewhere = installOffered &&
+		(failedFor.provider !== state.choices.provider || failedFor.hostId !== state.choices.hostId);
+	const cause = elsewhere ? undefined : failed;
+	const error = elsewhere ? undefined : failure;
+	const failureDetails = startFailureDetails(cause);
 	const [checking, setChecking] = useState(false);
 	const checked = useRef<string | undefined>(undefined);
 	const shown = state.attempt ?? draft;
@@ -237,6 +243,7 @@ function NewComposer({
 			const unwrapped =
 				cause instanceof NewAgentNotStarted ? cause.cause : cause;
 			setCause(unwrapped);
+			setFailedFor(attempt);
 			setError(launchErrorText(unwrapped, hostName));
 			changeDraft({ sending: false });
 		} finally {

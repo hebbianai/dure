@@ -20,6 +20,7 @@ import {
 import { NEW_AGENT_DRAFT } from "@/lib/work/newAgentDraft";
 import { conversationKey } from "@/lib/team/teamModel";
 import { t } from "@/lib/i18n";
+import { DureAgentRunError } from "@/lib/ipc/dureAgentRun";
 import { PROVIDERS } from "@/types";
 
 const fixture = vi.hoisted(() => ({
@@ -63,8 +64,9 @@ vi.mock("./WorkNewRunLine", () => ({
 	}) => <span>{checking ? t("common.checking") : error}</span>,
 }));
 vi.mock("./WorkNewRecovery", () => ({
-	WorkNewRecovery: ({ failure, onInstalled }: { failure?: { text: string; details: string }; onInstalled(): void }) => (
+	WorkNewRecovery: ({ cause, failure, onInstalled }: { cause: unknown; failure?: { text: string; details: string }; onInstalled(): void }) => (
 		<>
+			{cause !== undefined && <p data-testid="cause" />}
 			{failure && <p data-testid="failure">{`${failure.text}|${failure.details}`}</p>}
 			<button type="button" data-testid="installed" onClick={onInstalled} />
 		</>
@@ -162,6 +164,28 @@ describe("New's shared conversation box", () => {
 		const [first, second] = launch.mock.calls.map(([request]) => request);
 		expect(second).toEqual({ ...first, requestId: expect.any(String) });
 		expect(second.requestId).not.toBe(first.requestId);
+	});
+	it("doesn't say a CLI is missing for a provider or a server chosen since", async () => {
+		const missing = new DureAgentRunError("agent_spawn_provider_preflight_failed", "missing", {
+			reasonCode: "provider_executable_unavailable",
+		});
+		const choices = useWorkNewStore.getState().choices!;
+		const choose = (patch: Partial<typeof choices>) =>
+			act(async () => useWorkNewStore.setState({ choices: { ...choices, ...patch } }));
+		await choose({ provider: "kimi" });
+		render(<WorkNewComposer launch={vi.fn(async () => Promise.reject(Object.assign(new NewAgentNotStarted(missing), { cause: missing })))} />);
+		write("Look at the cache");
+		await act(async () => {
+			fireEvent.submit(box().closest("form")!);
+		});
+		expect(screen.queryByTestId("cause")).not.toBeNull();
+		for (const other of [{ provider: "codex" }, { provider: "kimi", hostId: "host-1" }] as const) {
+			await choose(other);
+			expect(screen.queryByTestId("cause")).toBeNull();
+			expect(screen.queryByText(missing.message)).toBeNull();
+		}
+		await choose({ provider: "kimi" });
+		expect(screen.queryByTestId("cause")).not.toBeNull();
 	});
 	it("doesn't put the last start's code beside a file it can't take", async () => {
 		const refused = Object.assign(new Error("a_code"), { code: "a_code" });
