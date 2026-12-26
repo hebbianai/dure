@@ -520,10 +520,7 @@ async fn the_watch_is_held_by_the_rules_and_the_screen_is_not() {
     let hub = Hub::new();
     hub.phone("aa");
     let owner = hub.owner();
-    let muted = AgentFacts {
-        muted: true,
-        ..AgentFacts::default()
-    };
+    let muted = AgentFacts { muted: true };
     assert_eq!(
         hub.raise_as(&owner, finished("1"), Producer::Watch, muted)
             .await,
@@ -1343,10 +1340,7 @@ async fn a_muted_agents_notice_and_a_phone_for_approvals_only_take_none() {
     let owner = hub.owner();
     assert_eq!(hub.notify(&owner, notice("1")).await, Raised::NoPhone);
     hub.phone("bb");
-    let muted = AgentFacts {
-        muted: true,
-        ..AgentFacts::default()
-    };
+    let muted = AgentFacts { muted: true };
     let raised = owner
         .raise_notice(
             Arc::clone(&hub.registry),
@@ -1461,10 +1455,7 @@ async fn notices_leave_the_record_as_it_was() {
         hub.notify(&owner, notice("1")).await,
         Raised::Failed(_)
     ));
-    let muted = AgentFacts {
-        muted: true,
-        ..AgentFacts::default()
-    };
+    let muted = AgentFacts { muted: true };
     let held = owner
         .raise_notice(
             Arc::clone(&hub.registry),

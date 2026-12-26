@@ -14,8 +14,12 @@ export function splitPromptAttachments(text: string): {
   readonly replyTo?: WorkMessageReplyQuote;
 };
 /** What `text` says to a person: the message alone, where `text` is Dure's
- * notice of a cut turn that gives the message again. */
+ * notice of a cut turn that gives the message again, and the words of each,
+ * a blank line between two, where it gives more than one. */
 export function withoutCutNotice(text: string): string;
+/** The messages `text` gives again, each as it was first given, where `text`
+ * is Dure's notice of a cut turn; `text` alone otherwise. */
+export function cutNoticeMessages(text: string): string[];
 
 /** The excerpt recorded for a Work reply, or a reply without an excerpt. */
 export type WorkMessageReplyQuote =

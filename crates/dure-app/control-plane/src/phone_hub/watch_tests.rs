@@ -8,16 +8,23 @@ mod live_states;
 
 use super::*;
 use crate::host_pass::HostPass;
-use crate::host_pass::tests::{FakeHosts, OTHER, RECOVERING};
+use crate::host_pass::tests::{FakeHosts, OTHER, RECOVERING, probed};
 use crate::phone_hub::local_box::NudgedConversations;
 use crate::phone_hub::test_support::{attach_as, operation, relay, turn_on};
 use crate::phone_hub::{ALERT, ALERT_TOLD, DISABLE, PhoneHubService};
 use base64::Engine as _;
 use dure_app::{
-    AgentNativeTurnFailureV1, AgentRecoveryStopV1, AgentTurnFailureReasonV1, ContributionIdV2,
-    DELEGATE_ONCE_SCHEMA_VERSION_V1, DelegateOnceRequestV1, DelegateOnceSessionBindingRequestV1,
-    DelegateOnceTaskSpecV1, ProviderIdV1, ProviderRecoveryPolicyPutV1, ProviderRecoveryStore as _,
+    AGENT_SPAWN_SCHEMA_VERSION_V1, AgentExecutionProfileV1, AgentNativeTurnFailureV1,
+    AgentRecoveryStopV1, AgentSpawnAuthorityV1, AgentSpawnJournalEventBodyV1,
+    AgentSpawnJournalEventV1, AgentSpawnJournalStore as _, AgentSpawnLaunchPlanV1,
+    AgentSpawnParentAgentV1, AgentSpawnPermissionModeV1, AgentSpawnPlanDraftV1,
+    AgentSpawnPreviewRequestV1, AgentSpawnRuntimePlanV1, AgentSpawnWorktreePolicyV1,
+    AgentTurnFailureReasonV1, CapabilityIdV1, ChildResultNotifyV1, ChildResultPolicyV1,
+    ContributionIdV2, DELEGATE_ONCE_SCHEMA_VERSION_V1, DelegateOnceRequestV1,
+    DelegateOnceSessionBindingRequestV1, DelegateOnceTaskSpecV1, OperationEventIdV1, OperationIdV1,
+    ProjectIdV1, ProviderIdV1, ProviderRecoveryPolicyPutV1, ProviderRecoveryStore as _,
     RuntimeKindIdV1, WorkflowCoordinatorBindingV1, WorkflowSessionGenerationV1, WorkflowStore as _,
+    WorkspaceIdV1, create_agent_spawn_plan_v1,
 };
 use dure_hub_protocol::background_work::HubAgentBackgroundWorkResult;
 use dure_hub_protocol::catalog::SessionPresentation;
@@ -1031,9 +1038,257 @@ async fn launch_worker_in(store: &SqliteDomainStore, session: &str, workspace: &
     store.bind_delegate_once_session(&binding).await.unwrap();
 }
 
+/// `child` is the agent of a Run that the agent `lead` started.
+async fn started_by(watched: &Watched, child: &str, lead: &str) {
+    let plan = create_agent_spawn_plan_v1(AgentSpawnPlanDraftV1 {
+        schema_version: AGENT_SPAWN_SCHEMA_VERSION_V1,
+        operation_id: OperationIdV1::new(format!("run-{child}")).unwrap(),
+        authority: AgentSpawnAuthorityV1 {
+            backend_id: "backend".into(),
+            backend_generation: "generation-1".into(),
+            project_id: ProjectIdV1::new("project-1").unwrap(),
+            root_id: "root_0123456789abcdef0123456789abcdef".into(),
+            repository_id: "repo_fedcba9876543210fedcba9876543210".into(),
+        },
+        request: AgentSpawnPreviewRequestV1 {
+            schema_version: AGENT_SPAWN_SCHEMA_VERSION_V1,
+            idempotency_key: format!("run-{child}-key"),
+            project_id: ProjectIdV1::new("project-1").unwrap(),
+            provider_id: ProviderIdV1::new(OTHER).unwrap(),
+            execution_profile: AgentExecutionProfileV1::ProviderDefault,
+            agent_name: child.into(),
+            worktree: AgentSpawnWorktreePolicyV1::ProjectRoot,
+            provider_conversation_ref: Default::default(),
+            permission_mode: AgentSpawnPermissionModeV1::Default,
+            prompt_digest: None,
+            setup_command: None,
+            model: None,
+            effort: None,
+            interaction_preference: None,
+            parent: None,
+            parent_agent: Some(AgentSpawnParentAgentV1 {
+                agent_id: AgentIdV1::new(lead).unwrap(),
+            }),
+            parent_client: None,
+            send_delivery: None,
+            agent_name_supplied: false,
+        },
+        agent_id: AgentIdV1::new(child).unwrap(),
+        workspace_id: WorkspaceIdV1::new("workspace-1").unwrap(),
+        launch: AgentSpawnLaunchPlanV1::NativeCli {
+            session_id: format!("{child}-session"),
+            runtime: AgentSpawnRuntimePlanV1 {
+                runtime_kind_id: RuntimeKindIdV1::new("runtime.hmux").unwrap(),
+                required_capabilities: vec![CapabilityIdV1::new("session.create").unwrap()],
+            },
+        },
+        provider_launch_defaults: None,
+    })
+    .unwrap();
+    let store = &watched.hosts.state.store;
+    store
+        .append_agent_spawn_event(&AgentSpawnJournalEventV1 {
+            event_id: OperationEventIdV1::new(format!("run-{child}-planned")).unwrap(),
+            operation_id: plan.operation_id.clone(),
+            sequence: 1,
+            plan_token: plan.plan_token.clone(),
+            body: AgentSpawnJournalEventBodyV1::Planned {
+                plan: Box::new(plan),
+            },
+            recorded_at_ms: 1,
+        })
+        .await
+        .unwrap();
+}
+
+const SECOND: Duration = Duration::from_secs(1);
+
+impl Watched {
+    /// With the agent `lead` at work, and `worker`, which it started.
+    async fn with_a_worker() -> Self {
+        let mut watched = Self::new().await;
+        for name in ["lead", "worker"] {
+            watched.hosts.add(name, OTHER).await;
+            watched.hosts.show(name, working("e1", 0));
+        }
+        started_by(&watched, "worker", "lead").await;
+        assert_eq!(watched.pass().await, []);
+        watched
+    }
+
+    /// `worker` waits now on `attention` as `id`, as its Host dates it.
+    fn asks(&mut self, attention: &str, id: &str) {
+        let mut state = state("e1", 0, Some((attention, id)));
+        state["attention_since_unix_ms"] = self.clock.load(Ordering::SeqCst).into();
+        self.hosts.show("worker", state);
+    }
+}
+
+/// Ten requests of a worker, each answered after two seconds, alert nobody:
+/// its lead answers them (#4149).
+#[tokio::test(flavor = "multi_thread")]
+async fn requests_a_lead_answers_alert_nobody() {
+    let mut watched = Watched::with_a_worker().await;
+    for number in 0..10 {
+        let kind = ["approval_required", "input_required"][number % 2];
+        watched.asks(kind, &format!("attention-{number}"));
+        assert_eq!(watched.pass().await, []);
+        watched.later(2 * SECOND);
+        watched.hosts.show("worker", working("e1", 0));
+        assert_eq!(watched.pass().await, []);
+    }
+    watched.later(120 * SECOND);
+    assert_eq!(watched.pass().await, []);
+}
+
+/// One left open alerts the person once, a minute after it began. The next
+/// request has a minute of its own.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_a_lead_leaves_open_alerts_once_after_a_minute() {
+    let mut watched = Watched::with_a_worker().await;
+    watched.asks("approval_required", "attention-1");
+    assert_eq!(watched.pass().await, []);
+    watched.later(59 * SECOND);
+    assert_eq!(watched.pass().await, []);
+    watched.later(SECOND);
+    assert_eq!(
+        watched.pass().await,
+        [alert("approval", "worker", "e1:attention:attention-1")]
+    );
+    assert_eq!(watched.pass().await, []);
+
+    watched.asks("input_required", "attention-2");
+    assert_eq!(watched.pass().await, []);
+    watched.later(59 * SECOND);
+    assert_eq!(watched.pass().await, []);
+    watched.later(SECOND);
+    assert_eq!(
+        watched.pass().await,
+        [alert("input", "worker", "e1:attention:attention-2")]
+    );
+}
+
+/// The minute's end is no pass's business: the watch has the Host read then.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_end_of_a_leads_minute_reads_the_worker_between_two_passes() {
+    let mut watched = Watched::with_a_worker().await;
+    watched.asks("approval_required", "attention-1");
+    watched.later(Duration::from_millis(59_900));
+    assert_eq!(watched.pass().await, []);
+    watched.later(Duration::from_millis(100));
+    let nudges = watched.hosts.state.phone_hub.nudges();
+    tokio::time::timeout(Duration::from_secs(10), nudges.nudged())
+        .await
+        .expect("the watch asks for a read");
+    assert_eq!(
+        watched.nudged().await,
+        [alert("approval", "worker", "e1:attention:attention-1")]
+    );
+}
+
+/// A backend that starts again 40 s into a request counts on from when it
+/// began on the Host.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restart_does_not_begin_a_leads_minute_again() {
+    let mut watched = Watched::with_a_worker().await;
+    watched.asks("approval_required", "attention-1");
+    assert_eq!(watched.pass().await, []);
+    watched.later(40 * SECOND);
+    watched.crash(|_| ()).await;
+    assert_eq!(watched.pass().await, []);
+    watched.later(19 * SECOND);
+    assert_eq!(watched.pass().await, []);
+    watched.later(SECOND);
+    assert_eq!(
+        watched.pass().await,
+        [alert("approval", "worker", "e1:attention:attention-1")]
+    );
+}
+
+/// A lead that ended, stands at its sign-in or failed answers nothing: the
+/// person is told as soon as the watch reads it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lead_that_can_not_answer_leaves_the_request_to_the_person() {
+    let mut at_sign_in = state("e1", 0, Some(("input_required", "lead-attention")));
+    at_sign_in["startup_gate"] = "login".into();
+    at_sign_in["revision"] = "2".into();
+    let mut failed = state("e1", 0, Some(("error", "lead-attention")));
+    failed["revision"] = "2".into();
+    for lead in [Some(at_sign_in), Some(failed), None] {
+        let mut watched = Watched::with_a_worker().await;
+        watched.asks("approval_required", "attention-1");
+        assert_eq!(watched.pass().await, []);
+        match &lead {
+            Some(shows) => watched.hosts.show("lead", shows.clone()),
+            // Its exact Host exited, which gives no reading of the agent.
+            None => watched.hosts.answer("lead", probed("lead", "exited")),
+        }
+        let told = watched.pass().await;
+        let worker = alert("approval", "worker", "e1:attention:attention-1");
+        // Which of the two was looked at first is not told.
+        let told = [told, watched.pass().await].concat();
+        assert!(told.contains(&worker), "{lead:?}: {told:?}");
+    }
+}
+
+/// What a lead can't resolve, or is told nothing of, reaches the person at
+/// once: a sign-in, a dialog in the terminal, an error, and any request of a
+/// Run started with `--notify none`.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_is_not_the_leads_alerts_at_once() {
+    let mut watched = Watched::with_a_worker().await;
+    let wait = |id: &str, attention: &str, field: Option<(&str, &str)>| {
+        let mut state = state("e1", 0, Some((attention, id)));
+        if let Some((name, value)) = field {
+            state[name] = value.into();
+        }
+        state
+    };
+    for (id, kind, reading) in [
+        (
+            "a-1",
+            "input",
+            wait("a-1", "input_required", Some(("startup_gate", "login"))),
+        ),
+        (
+            "a-2",
+            "input",
+            wait(
+                "a-2",
+                "input_required",
+                Some(("input_reason", "terminal_dialog")),
+            ),
+        ),
+        ("a-3", "failure", wait("a-3", "error", None)),
+    ] {
+        watched.hosts.show("worker", reading);
+        assert_eq!(
+            watched.pass().await,
+            [alert(kind, "worker", &format!("e1:attention:{id}"))]
+        );
+    }
+    watched
+        .hosts
+        .state
+        .store
+        .put_child_result_policy(&ChildResultPolicyV1 {
+            schema_version: 1,
+            operation_id: OperationIdV1::new("run-worker").unwrap(),
+            notify: ChildResultNotifyV1::None,
+            updated_at_ms: 1,
+        })
+        .await
+        .unwrap();
+    watched.asks("approval_required", "a-4");
+    assert_eq!(
+        watched.pass().await,
+        [alert("approval", "worker", "e1:attention:a-4")]
+    );
+}
+
 /// The person's rules hold back what the desktop holds back from the phone:
-/// everything of a muted agent, and the questions of a dispatched worker.
-/// A finished turn alerts nothing by itself, of any agent (#3124). A held
+/// everything of a muted agent. A dispatched worker's lead is told nothing of
+/// its questions, so the person is, at once (#4149). A finished turn alerts nothing by itself, of any agent (#3124). A held
 /// episode is heard: unmuting does not tell it later (design 3.2, 7.3).
 #[tokio::test(flavor = "multi_thread")]
 async fn the_persons_rules_hold_back_what_the_desktop_holds_back() {
@@ -1090,7 +1345,10 @@ async fn the_persons_rules_hold_back_what_the_desktop_holds_back() {
     }
     assert_eq!(
         watched.pass().await,
-        [alert("input", "plain", "e1:attention:attention-1")]
+        [
+            alert("input", "plain", "e1:attention:attention-1"),
+            alert("input", "worker", "e1:attention:attention-1"),
+        ]
     );
     for name in ruled {
         watched.hosts.show(name, approval("e1", 1, "attention-2"));
