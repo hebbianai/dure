@@ -228,7 +228,7 @@ hibernated terminal agent, and a hibernated chat-runtime agent it reaches throug
 backend, as where no app runs. While the account of a hibernated terminal agent is at
 its usage limit, `dure send` sends nothing and says until when. A message no program
 waits on, such as a mention or a child's result, is kept and wakes the agent after
-the reset. No message wakes an ended agent, or a hibernated Antigravity or Cursor
+the reset. No message wakes an ended agent, or a hibernated Cursor
 terminal. `dure runtime idle disable`
 covers agents a person started, not scheduled ones; `dure runs keep-awake NAME on`
 keeps one agent of either kind awake. Once a scheduled agent has
