@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
 	agentRuntimeTransitionBackendProfileId,
+	agentRuntimeTransitionRoute,
 	assertAgentRuntimeProjectionContext,
 	projectNativeCliTransition,
 	projectRuntimeTransition,
@@ -420,11 +421,15 @@ describe("agent runtime profile switch", () => {
 			canonicalSpawn: { schemaVersion: 1 as const, operationId: "spawn-1", backendProfileId: "local" },
 		};
 		expect(agentRuntimeTransitionBackendProfileId(agent, undefined)).toBe("local");
-		expect(agentRuntimeTransitionBackendProfileId({ ...agent, canonicalSpawn: undefined }, undefined)).toBeUndefined();
-		expect(agentRuntimeTransitionBackendProfileId({ ...agent, projectId: "deleted" }, undefined)).toBeUndefined();
-		expect(agentRuntimeTransitionBackendProfileId({
-			...agent, canonicalSpawn: { ...agent.canonicalSpawn, backendProfileId: "elsewhere" },
-		}, undefined)).toBeUndefined();
+		// Its binding still names the backend (#4225), but without the matching
+		// Run the Agent's own ID is no route to a folder.
+		expect(agentRuntimeTransitionRoute(agent, undefined)?.backendProfileId).toBe("local");
+		for (const changed of [
+			{ ...agent, canonicalSpawn: undefined },
+			{ ...agent, projectId: "deleted" },
+			{ ...agent, canonicalSpawn: { ...agent.canonicalSpawn, backendProfileId: "elsewhere" } },
+		])
+			expect(agentRuntimeTransitionRoute(changed, undefined)).toBeUndefined();
 		const { projectionContext, routeAuthority } = localRecoveryOptions();
 		expect(resolveAgentRuntimeProjectionProject(agent, [], projectionContext, routeAuthority))
 			.toMatchObject({ id: agent.id, path: "/workspace", kind: "local" });
