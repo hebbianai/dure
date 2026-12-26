@@ -53,6 +53,9 @@ export function listedTests(output) {
  * for a run.
  */
 export function selectOnDemandTests(listed, left = NOT_IN_THE_NIGHTLY) {
+  // An exception names no library, so it must not hide a second one's test.
+  const twice = listed.filter((name, at) => listed.indexOf(name) !== at);
+  if (twice.length > 0) throw new Error(`two libraries have an on-demand test of the same name:\n${twice.join("\n")}`);
   const gone = Object.keys(left).filter((name) => !listed.includes(name));
   if (gone.length > 0) {
     throw new Error(`scripts/qa/lib/on-demand-backend-tests.mjs names on-demand tests that don't exist:\n${gone.join("\n")}`);

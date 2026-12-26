@@ -18,4 +18,8 @@ describe("the backend's on-demand tests", () => {
     expect(() => selectOnDemandTests(["a::one"], left)).toThrow("a::needs_an_account");
     expect(() => selectOnDemandTests(["a::needs_an_account"], left)).toThrow("no on-demand test");
   });
+
+  it("stop the run when two libraries have a test of the same name", () => {
+    expect(() => selectOnDemandTests(["a::needs_an_account", "a::one", "a::one"], left)).toThrow("a::one");
+  });
 });

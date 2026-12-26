@@ -1,4 +1,4 @@
-// Runs the on-demand tests of the control plane's library, those marked
+// Runs the on-demand tests of the backend's libraries, those marked
 // `#[ignore]`, on the product Hmux, in a home of their own. Through
 // scripts/run-hmux-tests.mjs:
 //
