@@ -21,6 +21,7 @@ import { type LastConversation, sameConversation } from "./lastConversation";
 import type { NewResult } from "./newAgent";
 import { type OpenProblem, type PersonalTalk, personalCommands, readPersonal } from "./personalCommands";
 import { createPersonalInbox } from "./personalInbox";
+import { unconfirmedTalks } from "./personalKept";
 import { agentPlace, personalPlaces } from "./personalPlaces";
 import { createSecretEnds } from "./secretEnds";
 import { attachPullToRefresh } from "./pullToRefresh";
@@ -156,6 +157,7 @@ export function createHomeListing(
 			layout: mergeLayouts(hubLayouts),
 			arranged: arrangements.current(),
 			firstTalk: first?.key,
+			notSent: unconfirmedTalks(localStorage),
 			said,
 			...(chatRequests ? { chatPending: chatRequests.pending(), chatFailures: chatRequests.failures() } : {}),
 		};

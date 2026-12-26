@@ -805,14 +805,53 @@ describe("the conversations with the person's agents", () => {
 		stop();
 	});
 
+	it("converge on one message time after reading a server 300 ms ahead at different moments", async () => {
+		const real = NOW + 300;
+		const early = backend("early", [{ conversation: "same", atMs: real }]);
+		const late = backend("late", early.rows);
+		early.shownBy = NOW;
+		const { made } = list({ early, late });
+		made.setSources(sources("early"));
+		const stop = made.watch();
+		await settle();
+		const times = () => made.getState().rows.map((row) => row.newest.atMs);
+		expect(times()).toEqual([NOW]);
+		vi.setSystemTime(NOW + 500);
+		late.shownBy = Date.now();
+		made.setSources(sources("early", "late"));
+		await settle();
+		expect(times()).toEqual([real, NOW]);
+		vi.setSystemTime(real + 60_001);
+		early.shownBy = Date.now();
+		await early.tell();
+		expect(times()).toEqual([real, real]);
+		stop();
+	});
+
+	it("keep aging a message still capped at each read for more than a day", async () => {
+		const build = backend("build", [{ conversation: "ahead", atMs: NOW + 3 * 86_400_000 }]);
+		build.shownBy = NOW;
+		const { made } = list({ build });
+		made.setSources(sources("build"));
+		const stop = made.watch();
+		await settle();
+		vi.setSystemTime(NOW + 86_400_000);
+		build.shownBy = Date.now();
+		await build.tell();
+		expect(made.getState().rows[0].newest.atMs).toBe(NOW);
+		stop();
+	});
+
 	it("keep the time a message was first seen with when its server's clock runs ahead", async () => {
 		// Such a server's times are cut to now, so each read says a later one.
+		vi.setSystemTime(100);
 		const build = backend("build", [{ conversation: "ahead", atMs: 100 }]);
 		const here = backend("local", [{ conversation: "a", atMs: 150 }]);
 		const { made } = list({ local: here, build });
 		made.setSources(sources("local", "build"));
 		const stop = made.watch();
 		await settle();
+		vi.setSystemTime(200);
 		build.rows = [{ conversation: "ahead", atMs: 200 }];
 		await build.tell();
 		const seen = () => made.getState().rows.map((row) => [row.conversation, row.newest.atMs]);
