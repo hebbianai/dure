@@ -4,7 +4,7 @@ import { isProviderModelSelection, isProviderEffortSelection } from "./contracts
 import { backendSourceSummary } from "./backend-source.mjs";
 import { createHash } from "node:crypto";
 import { backendCommandErrorReports } from "./backend-request-failure.mjs";
-import { BACKEND_WORKFLOW_DEADLINE_MS, performBackendProfileRequest } from "./backend-transport.mjs";
+import { BACKEND_WORKFLOW_DEADLINE_MS, BackendTransportError, performBackendProfileRequest } from "./backend-transport.mjs";
 import { CLIENT_OUTBOX_CAPABILITY } from "./client-outbox-send.mjs";
 import { isDureDomainIdV1, isDureProviderConversationRefV1, isDureSlugV1 } from "./contracts/protocol-identity.mjs";
 import { boundedText, exactKeys, exactKeysWithOptional, record } from "./contracts/wire-validation.mjs";
@@ -19,9 +19,10 @@ import {
 } from "./contracts/agent-spawn-worktree.mjs";
 
 const AGENT_SPAWN_QUERY_SCHEMA_VERSION = 1;
-const DEFAULT_AGENT_SPAWN_DEADLINE_MS = 2_500;
+const DEFAULT_AGENT_SPAWN_STATUS_DEADLINE_MS = 2_500;
+const DEFAULT_AGENT_SPAWN_PREVIEW_DEADLINE_MS = 15_000;
 export const DEFAULT_AGENT_SPAWN_APPLY_DEADLINE_MS = BACKEND_WORKFLOW_DEADLINE_MS;
-// Preview and status are reads; apply provisions a worktree and launches a
+// Preview can journal a plan. Apply provisions a worktree and launches a
 // provider, and its default must sit under its own cap (e4174111b raised the
 // default above the single 60s cap, refusing every apply before transport).
 const MAX_AGENT_SPAWN_DEADLINE_MS = 60_000;
@@ -1189,7 +1190,7 @@ const { errorReport, backendErrorReport: backendFailureReport } = backendCommand
   schemaVersion: AGENT_SPAWN_QUERY_SCHEMA_VERSION,
   apiVersion: "dure.agent-spawn/v1",
   kind: "dure.agent_spawn.error",
-  defaultDeadlineMs: DEFAULT_AGENT_SPAWN_DEADLINE_MS,
+  defaultDeadlineMs: DEFAULT_AGENT_SPAWN_PREVIEW_DEADLINE_MS,
   limits: { maxOutputBytes: MAX_AGENT_SPAWN_OUTPUT_BYTES },
 });
 
@@ -1318,12 +1319,9 @@ export async function collectAgentSpawnQuery({
             prompt: prompt ?? null,
           }
         : { operationId, idempotencyKey };
-  const effectiveDeadlineMs = deadlineMs ?? (action === "apply"
-    ? DEFAULT_AGENT_SPAWN_APPLY_DEADLINE_MS : DEFAULT_AGENT_SPAWN_DEADLINE_MS);
-  const maxDeadlineMs =
-    action === "apply"
-      ? MAX_AGENT_SPAWN_APPLY_DEADLINE_MS
-      : MAX_AGENT_SPAWN_DEADLINE_MS;
+  const effectiveDeadlineMs = deadlineMs ?? (action === "apply" ? DEFAULT_AGENT_SPAWN_APPLY_DEADLINE_MS
+    : action === "preview" ? DEFAULT_AGENT_SPAWN_PREVIEW_DEADLINE_MS : DEFAULT_AGENT_SPAWN_STATUS_DEADLINE_MS);
+  const maxDeadlineMs = action === "apply" ? MAX_AGENT_SPAWN_APPLY_DEADLINE_MS : MAX_AGENT_SPAWN_DEADLINE_MS;
   const promptRefusal = action === "status" ? undefined : runPromptRefusal(prompt);
   const invalid =
     promptRefusal !== undefined ||
@@ -1347,67 +1345,60 @@ export async function collectAgentSpawnQuery({
     });
   }
   const profile = backend?.profile;
-  if (backend?.error || !profile) {
-    return backendErrorReport(
-      action,
-      backend?.error,
-      profile,
-      startedAt,
-      effectiveDeadlineMs,
-      request,
-    );
-  }
+  const failure = (error) => backendErrorReport(action, error, profile, startedAt, effectiveDeadlineMs, request);
+  if (backend?.error || !profile) return failure(backend?.error);
   const starts = newAgent && action !== "status";
   const { required, unsupported, accountChoice: choice } = starts ? startSupport(profile, request.worktree, request.providerId, accountChoice, request.executionProfile) : {};
   if (unsupported) return errorReport(action, unsupported.code, Date.now(), Date.now() - startedAt, unsupported.details);
-  const newRequest = starts ? startRequest(request, { prompt, implicitProject, accountChoice: choice, name: agentNameSupplied ? agentName : undefined, prepareOnly: action === "preview" }) : null;
+  const operation = starts ? "agent_spawn.start" : `agent_spawn.${action}`;
+  const body = starts
+    ? startRequest(request, { prompt, implicitProject, accountChoice: choice,
+        name: agentNameSupplied ? agentName : undefined, prepareOnly: action === "preview" })
+    : action === "status"
+      ? { schemaVersion: AGENT_SPAWN_QUERY_SCHEMA_VERSION, ...(operationId !== undefined ? { operationId } : { idempotencyKey }) }
+      : request;
+  // Both previews journal at most one plan per key. Only prepareOnly: true
+  // makes start return before it keeps the note, creates a folder or launches.
+  const preview = operation === "agent_spawn.preview" || (operation === "agent_spawn.start" && body.prepareOnly === true);
+  const envelope = {
+    operation,
+    body,
+    requiredCapabilities: starts ? required : action === "preview"
+      ? [
+          "agent_spawn.preview.v2",
+          ...(request.includePresentationProject
+            ? [AGENT_SPAWN_PRESENTATION_PROJECT_CAPABILITY]
+            : []),
+          ...(request.parent ? [AGENT_SPAWN_PARENT_LINK_CAPABILITY] : []),
+          ...(request.parentAgent ? [AGENT_SPAWN_PARENT_AGENT_CAPABILITY] : []),
+          ...(request.parentClaim ? [AGENT_SPAWN_PARENT_CLAIM_CAPABILITY] : []),
+          ...(request.parentClient ? [CLIENT_OUTBOX_CAPABILITY] : []),
+          ...(request.sendDelivery ? [AGENT_SPAWN_SEND_DELIVERY_CAPABILITY] : []),
+          ...(request.agentNameSupplied ? [AGENT_SPAWN_AGENT_NAME_SUPPLIED_CAPABILITY] : []),
+          ...(request.worktree.kind === "existing_checkout_path"
+            ? [AGENT_SPAWN_EXISTING_CHECKOUT_PATH_CAPABILITY]
+            : []),
+        ]
+      : [operation],
+  };
+  // Transport takes the smaller deadline, even on a profile defaulting to 10s.
+  const target = preview ? { ...profile, deadlineMs: effectiveDeadlineMs } : profile;
+  const options = {
+    ...backend.transportOptions,
+    deadlineMs: effectiveDeadlineMs,
+    maxResponseBytes: MAX_AGENT_SPAWN_OUTPUT_BYTES,
+  };
   let response;
-  try {
-    response = await requestBackend(
-      profile,
-      {
-        operation: starts ? "agent_spawn.start" : `agent_spawn.${action}`,
-        requiredCapabilities: starts ? required : action === "preview"
-          ? [
-              "agent_spawn.preview.v2",
-              ...(request.includePresentationProject
-                ? [AGENT_SPAWN_PRESENTATION_PROJECT_CAPABILITY]
-                : []),
-              ...(request.parent ? [AGENT_SPAWN_PARENT_LINK_CAPABILITY] : []),
-              ...(request.parentAgent ? [AGENT_SPAWN_PARENT_AGENT_CAPABILITY] : []),
-              ...(request.parentClaim ? [AGENT_SPAWN_PARENT_CLAIM_CAPABILITY] : []),
-              ...(request.parentClient ? [CLIENT_OUTBOX_CAPABILITY] : []),
-              ...(request.sendDelivery ? [AGENT_SPAWN_SEND_DELIVERY_CAPABILITY] : []),
-              ...(request.agentNameSupplied ? [AGENT_SPAWN_AGENT_NAME_SUPPLIED_CAPABILITY] : []),
-              ...(request.worktree.kind === "existing_checkout_path"
-                ? [AGENT_SPAWN_EXISTING_CHECKOUT_PATH_CAPABILITY]
-                : []),
-            ]
-          : [`agent_spawn.${action}`],
-        body: starts ? newRequest : action === "preview"
-          ? request
-          : action === "apply"
-            ? request
-            : {
-                schemaVersion: AGENT_SPAWN_QUERY_SCHEMA_VERSION,
-                ...(operationId !== undefined ? { operationId } : { idempotencyKey }),
-              },
-      },
-      {
-        ...backend.transportOptions,
-        deadlineMs: effectiveDeadlineMs,
-        maxResponseBytes: MAX_AGENT_SPAWN_OUTPUT_BYTES,
-      },
-    );
-  } catch (error) {
-    return backendErrorReport(
-      action,
-      error,
-      profile,
-      startedAt,
-      effectiveDeadlineMs,
-      request,
-    );
+  const attempts = preview && deadlineMs === undefined ? 2 : 1;
+  for (let attempt = 1; attempt <= attempts; attempt++) {
+    try {
+      response = await requestBackend(target, envelope, options);
+      break;
+    } catch (error) {
+      if (attempt === attempts || !(error instanceof BackendTransportError) || error.code !== "backend_transport_timeout") {
+        return failure(error);
+      }
+    }
   }
   const parsed = starts ? startPayload(response.result, request, agentNameSupplied && request.agentName === agentName, backendPayload, choice) : backendPayload(response.result, action, request);
   const observedAtMs = Date.now();

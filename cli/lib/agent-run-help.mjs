@@ -26,7 +26,7 @@ Usage:
            [--runtime chat|terminal] [--send-delivery inbox]
            [--permission-override require_approvals|auto_edit|bypass_approvals]
            [--skip-permissions]
-           [--space ID|NAME] [--idempotency-key KEY] [--backend ID] [--json] [--verbose]
+           [--space ID|NAME] [--idempotency-key KEY] [--backend ID] [--deadline-ms N] [--json] [--verbose]
            [--lead [--merge-policy auto|review]]
            [--parent AGENT | --parent SESSION_ID --parent-workspace ID | --no-parent]
            [--notify all|attention|none] (<prompt> | --prompt-file PATH | -)
@@ -95,6 +95,9 @@ failure when the Run stopped short, and in message what to do, if known: at a ga
 a person the waiting terminal, and what becomes of the task once they answer); a value the receipt cannot vouch for is null. The full receipt,
 presentation and registration follow unchanged. source.backend carries the backend
 identity, protocol and capabilityCount; --verbose adds its full capabilities list.
+The preview waits up to 15 seconds and retries once on timeout with the same key.
+--deadline-ms N (1 to 60000) sets the preview and launch deadlines and skips that retry.
+The CLI never retries the launch automatically.
 Exit 0 the Run succeeded; 1 its receipt did not succeed; 2 the backend or request failed
 before a receipt confirmed a Run (retry with the same --idempotency-key, which resumes
 that one plan); 3 the Run succeeded but its pane did not open. On 3 the agent keeps

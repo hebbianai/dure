@@ -2098,7 +2098,7 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
     notify, noRecovery: opts.noRecovery === true, ephemeral: opts.ephemeral === true,
     backend,
     deadlineMs,
-    verbose: opts.verbose === true,
+    json: opts.json === true, verbose: opts.verbose === true,
   });
   if (interactionFallback) process.stderr.write(interactionFallbackNotice(interactionFallback, providerId));
   if (report.place?.path) process.stderr.write(`Folder: ${report.place.path}\n`);

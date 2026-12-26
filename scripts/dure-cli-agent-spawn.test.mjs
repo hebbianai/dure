@@ -18,7 +18,7 @@ import { join } from "node:path";
 import { createServer } from "node:http";
 import { createServer as createTcpServer } from "node:net";
 import { fileURLToPath } from "node:url";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   adoptExistingCheckout,
   canonicalNativeReceipt,
@@ -913,7 +913,7 @@ describe("agent spawn query contract", () => {
         requiredCapabilities: ["agent_spawn.preview.v2"],
         body: request(),
       },
-      options: { deadlineMs: 2_500, maxResponseBytes: 262_144, marker: true },
+      options: { deadlineMs: 15_000, maxResponseBytes: 262_144, marker: true },
     });
     expect(JSON.stringify(calls)).not.toContain(prompt);
     expect(JSON.stringify(report)).not.toContain(prompt);
@@ -3483,6 +3483,8 @@ describe("dure run and spawn CLI", () => {
     expect(result.stdout).toContain("dure run");
     expect(result.stdout).toContain("--space");
     expect(result.stdout).toContain("A prompt holds at most 16,384 bytes (16 KiB)");
+    expect(result.stdout).toContain("--deadline-ms");
+    expect(result.stdout).toContain("15 seconds");
     expect(existsSync(join(root, "backend-profiles.json"))).toBe(false);
     expect(existsSync(join(root, "backend"))).toBe(false);
   });
@@ -4353,6 +4355,159 @@ describe("dure run and spawn CLI", () => {
     expect(missing.status).toBe(2);
     expect(JSON.parse(missing.stderr)).toMatchObject({ error: { code: "run_prompt_input_failed" } });
     expect(existsSync(remote.log)).toBe(false);
+  });
+});
+
+describe("Run preview deadlines", () => {
+  afterEach(() => vi.useRealTimers());
+
+  // Exercise the transport's profile cap as well as the command's deadline.
+  async function run(answers, { newAgent = true, ...options } = {}) {
+    vi.useFakeTimers();
+    const capabilities = newAgent ? ["agent_spawn.start.v1"] : ["agent_spawn.preview.v2", "agent_spawn.apply"];
+    const { profile } = managedLocalCatalog(temporaryRoot(), capabilities);
+    profile.deadlineMs = 10_000;
+    const calls = [];
+    const warnings = [];
+    const started = Date.now();
+    const planned = canonicalNativeReceipt(request(newAgent ? { agentNameSupplied: true } : {}));
+    const launched = succeededNativeReceipt();
+    launched.plan = planned.plan;
+    const localExchange = async (_endpoint, input, { deadlineMs }) => {
+      const { operation, body, requestId } = JSON.parse(input);
+      const answer = answers[calls.length];
+      calls.push({ operation, body, deadlineMs });
+      if (answer === "timeout" || answer >= deadlineMs) {
+        vi.advanceTimersByTime(deadlineMs);
+        return { kind: "timeout" };
+      }
+      if (typeof answer === "string") return { kind: answer };
+      vi.advanceTimersByTime(answer ?? 0);
+      const preview = operation === "agent_spawn.preview" || body.prepareOnly;
+      return { kind: "success", stdout: JSON.stringify({
+        schemaVersion: 1, apiVersion: "dure.backend-transport/v1", kind: "dure.backend.response", requestId,
+        backend: { id: profile.expected.backendId, generation: profile.expected.generation,
+          protocol: profile.expected.protocol.minimum, capabilities, observedAtMs: Date.now() },
+        result: { schemaVersion: 1, receipt: preview ? planned : launched,
+          ...(newAgent ? { place: { kind: "project", projectId: "dure", path: "/repo/dure" },
+            conversation: preview ? null : { conversation: "personal-start", seq: 1 } } : {}) },
+      }) };
+    };
+    const { report } = await collectAgentRun({
+      ...request(), prompt, newAgent, agentNameSupplied: true, ...options,
+      warn: (line) => warnings.push({ line, at: Date.now() - started }),
+      backend: { profile, transportOptions: { localExchange } },
+    });
+    expect(vi.getTimerCount()).toBe(0);
+    expect(profile.deadlineMs).toBe(10_000);
+    return { calls, report, warnings };
+  }
+
+  const waiting = [{ line: "Waiting for the backend to preview the Run...\n", at: 3_000 }];
+
+  it("waits 15 seconds for preparation and says so once after three seconds", async () => {
+    const { calls, report, warnings } = await run([8_000]);
+    expect(calls.map(({ deadlineMs }) => deadlineMs)).toEqual([15_000, 10_000]);
+    expect(report.receipt.state).toBe("succeeded");
+    expect(warnings).toEqual(waiting);
+    expect(formatAgentRun(report)).not.toContain("Waiting");
+  });
+
+  it("stays quiet for a quick preview even during a slow start", async () => {
+    const { report, warnings } = await run([2_999, 5_000]);
+    expect(report.receipt.state).toBe("succeeded");
+    expect(warnings).toEqual([]);
+  });
+
+  it("retries only preparation with the same key and starts exactly once", async () => {
+    const { calls, report, warnings } = await run(["timeout", 4_000]);
+    expect(calls.map(({ operation, body }) => [operation, body.prepareOnly, body.idempotencyKey])).toEqual([
+      ["agent_spawn.start", true, "spawn-request-1"],
+      ["agent_spawn.start", true, "spawn-request-1"],
+      ["agent_spawn.start", false, "spawn-request-1"],
+    ]);
+    expect(calls[1]).toEqual(calls[0]);
+    expect(report.receipt.state).toBe("succeeded");
+    expect(warnings).toEqual(waiting);
+  });
+
+  it("retries a legacy preview with the same key and applies the plan once", async () => {
+    const { calls, report, warnings } = await run(["timeout", 4_000], { newAgent: false });
+    expect(calls.map(({ operation }) => operation)).toEqual(["agent_spawn.preview", "agent_spawn.preview", "agent_spawn.apply"]);
+    expect(calls[0]).toMatchObject({ deadlineMs: 15_000, body: { idempotencyKey: "spawn-request-1" } });
+    expect(calls[1]).toEqual(calls[0]);
+    expect(calls[2].body.operationId).toBe(report.receipt.operationId);
+    expect(report.receipt.state).toBe("succeeded");
+    expect(warnings).toEqual(waiting);
+  });
+
+  it.each([false, true])("reports two preview timeouts once and never launches (json %s)", async (json) => {
+    const { calls, report, warnings } = await run(["timeout", "timeout"], { json });
+    expect(calls.map(({ body }) => body.prepareOnly)).toEqual([true, true]);
+    expect(warnings).toEqual(json ? [] : waiting);
+    expect(agentSpawnQueryExitCode(report)).toBe(2);
+    expect(formatAgentRun(report)).toBe("The backend did not answer in time. Nothing was started.");
+    expect(report).toMatchObject({
+      kind: "dure.agent_spawn.error", action: "preview", complete: false, durationMs: 30_000,
+      limits: { deadlineMs: 15_000, maxOutputBytes: 262_144 },
+      error: { code: "backend_transport_timeout", profileId: "local", message: "the backend request exceeded its deadline" },
+    });
+  });
+
+  it.each([1, 15_000, 60_000])("honours an explicit %i ms without retrying", async (deadlineMs) => {
+    const { calls, report } = await run(["timeout"], { deadlineMs });
+    expect(calls.map((call) => call.deadlineMs)).toEqual([deadlineMs]);
+    expect(report.error.code).toBe("backend_transport_timeout");
+  });
+
+  it.each([0, 60_001])("refuses a preview deadline of %i before transport", async (deadlineMs) => {
+    const { calls, report } = await run([], { deadlineMs });
+    expect(calls).toEqual([]);
+    expect(report.error.code).toBe("agent_spawn_request_invalid");
+  });
+
+  it.each([true, false])("never retries a timed-out launch (newAgent %s)", async (newAgent) => {
+    const { calls, report, warnings } = await run([0, "timeout"], { newAgent });
+    expect(calls).toHaveLength(2);
+    expect(calls[1]).toMatchObject(newAgent ? { operation: "agent_spawn.start", body: { prepareOnly: false } }
+      : { operation: "agent_spawn.apply" });
+    expect(warnings).toEqual([]);
+    expect(report).toMatchObject({ action: "apply", error: { code: "backend_transport_timeout" } });
+    expect(formatAgentRun(report)).not.toContain("Nothing was started");
+  });
+
+  it("keeps the status deadline and does not retry a status read", async () => {
+    const requestBackend = vi.fn().mockRejectedValue(new BackendTransportError("backend_transport_timeout"));
+    const report = await collectAgentSpawnQuery({ action: "status", operationId: "spawn-1",
+      backend: { profile: profile() }, requestBackend });
+    expect(requestBackend).toHaveBeenCalledOnce();
+    expect(requestBackend.mock.calls[0][2].deadlineMs).toBe(2_500);
+    expect(report.error.code).toBe("backend_transport_timeout");
+  });
+
+  it("sends only the status selector when given the original Run options", async () => {
+    const requestBackend = vi.fn().mockResolvedValue(backendResult({ schemaVersion: 1, receipt: null }));
+    await collectAgentSpawnQuery({ ...request(), newAgent: true, prompt, action: "status",
+      backend: { profile: profile() }, requestBackend });
+    expect(requestBackend.mock.calls[0][1]).toEqual({
+      operation: "agent_spawn.status", requiredCapabilities: ["agent_spawn.status"],
+      body: { schemaVersion: 1, idempotencyKey: "spawn-request-1" },
+    });
+  });
+
+  it("still refuses New on a backend without start support", async () => {
+    const requestBackend = vi.fn();
+    const { report } = await collectAgentRun({ ...request(), prompt, newAgent: true,
+      backend: { profile: profile() }, requestBackend });
+    expect(requestBackend).not.toHaveBeenCalled();
+    expect(report.error.code).toBe("agent_spawn_start_unsupported");
+  });
+
+  it("returns a different transport failure immediately", async () => {
+    const { calls, report, warnings } = await run(["unavailable"]);
+    expect(calls).toHaveLength(1);
+    expect(warnings).toEqual([]);
+    expect(report.error.code).toBe("backend_transport_unavailable");
   });
 });
 

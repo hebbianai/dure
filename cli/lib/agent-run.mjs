@@ -300,6 +300,7 @@ async function startAgentRun({
   noRecovery = false,
   ephemeral = false,
   verbose = false,
+  json = false,
   introduce = introduceCaller,
   recordRun = recordRunParent,
   warn = (text) => process.stderr.write(text),
@@ -387,13 +388,22 @@ async function startAgentRun({
     requestBackend,
     verbose,
   });
-  let planned = await preview(interactionPreference);
-  // A refused plan records nothing, so the same key can ask the backend for
-  // its default interface: the provider's chat runtime when it has one.
-  const refusal = chatFallback && interactionPreference === "native_cli" && setupCommand === undefined
-    ? terminalOnlyRefusal(planned)
-    : null;
-  if (refusal) planned = await preview(undefined);
+  // One notice covers the whole preview, including a retry or a chat fallback.
+  const timer = json ? undefined : setTimeout(() => warn("Waiting for the backend to preview the Run...\n"), 3_000);
+  timer?.unref();
+  let planned;
+  let refusal;
+  try {
+    planned = await preview(interactionPreference);
+    // A refused plan records nothing, so the same key can ask the backend for
+    // its default interface: the provider's chat runtime when it has one.
+    refusal = chatFallback && interactionPreference === "native_cli" && setupCommand === undefined
+      ? terminalOnlyRefusal(planned)
+      : null;
+    if (refusal) planned = await preview(undefined);
+  } finally {
+    clearTimeout(timer);
+  }
   const interactionFallback = refusal
     ? { from: "native_cli", to: "structured_protocol", reasonCode: refusal }
     : undefined;

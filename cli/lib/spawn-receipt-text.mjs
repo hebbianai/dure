@@ -1,6 +1,7 @@
 // A spawn receipt as text: whole for `dure spawn`, whose next step takes its
 // operation ID and plan token, and with short IDs for `dure run`.
 import { normalizedLaunch } from "./agent-spawn-query.mjs";
+import { BackendTransportError } from "./backend-transport-error.mjs";
 import { shortIds } from "./short-id.mjs";
 import { spawnUnavailableText } from "./spawn-credential-refusal.mjs";
 
@@ -33,7 +34,16 @@ function receiptOutcomeLines(receipt) {
  * which its next step takes, or each Session and Agent ID as `show` gives it.
  * The operation stays whole, as --operation-id takes it. */
 export function formatAgentSpawnQuery(report, show = (id) => id) {
-  if (report.kind === "dure.agent_spawn.error") return spawnUnavailableText(report.error);
+  if (report.kind === "dure.agent_spawn.error") {
+    // A policy write after planning can also fail under "preview". Keep
+    // its recovery advice and replace only the transport's generic message.
+    const { code, message } = report.error;
+    if (report.action === "preview" && code === "backend_transport_timeout" &&
+        message === new BackendTransportError(code).message) {
+      return "The backend did not answer in time. Nothing was started.";
+    }
+    return spawnUnavailableText(report.error);
+  }
   if (!report.found) return "Agent spawn receipt not found.";
   const receipt = report.receipt;
   const launch = normalizedLaunch(receipt.plan);
