@@ -7,7 +7,7 @@ use dure_phone_hub::conversation::{second_look_at_refusal, takes_a_second_look};
 use dure_provider_profile::transcript;
 use hmux_client::{
     AgentRuntimeActivity, AgentRuntimeAttention, AgentRuntimeLifecycle,
-    AgentRuntimeStateDescriptor, ClientError, LocalSessionCatalog, ProgramStatusState,
+    AgentRuntimeStateDescriptor, LocalSessionCatalog, ProgramStatusState,
     ProviderConversationIdentitySeed, SessionFence, SessionSelector, TerminalAgentPromptError,
     TerminalSurfaceAttachment,
 };
@@ -427,18 +427,14 @@ async fn flush_queued_input(
             modifiers,
             std::time::Duration::from_secs(2),
             ANSWER_TIMEOUT,
-            |runtime| {
-                if can_flush_queued_input_runtime(runtime) {
-                    Ok(())
-                } else {
-                    Err(ClientError::transport(
-                        "agent_runtime_native_not_working",
-                        "agent is not working at a clean prompt; nothing was written",
-                    ))
-                }
-            },
+            can_flush_queued_input_runtime,
         )
-        .map_err(|error| BackendDispatchError::from(error.code()))?;
+        .map_err(|error| {
+            BackendDispatchError::from(match error.code() {
+                "hmux_managed_key_not_admitted" => "agent_runtime_native_not_working",
+                code => code,
+            })
+        })?;
         Ok(json!({ "schemaVersion": 1, "receipt": {
             "terminalEpoch": fence.terminal_epoch,
             "state": "written_to_pty",
@@ -773,25 +769,27 @@ mod tests {
 
         let mut runtime = AgentRuntimeStateDescriptor {
             terminal_epoch: "epoch-1".into(),
-            revision: 1,
-            observed_through_output_seq: 1,
-            turn_completed_count: 0,
+            revision: "1".into(),
+            observed_through_output_seq: "1".into(),
+            turn_completed_count: "0".into(),
             lifecycle: AgentRuntimeLifecycle::Running,
             activity: AgentRuntimeActivity::Working,
             attention: AgentRuntimeAttention::None,
             attention_id: None,
-            source: hmux_client::AgentIdentitySource::ProviderEvent,
+            source: hmux_client::AgentRuntimeStateSource::ProviderEvent,
             input_reason: None,
             background_work: false,
-            program_status: Some(hmux_client::ProgramStatusProjection {
+            scheduled_only: false,
+            program_status: Some(Box::new(hmux_client::ProgramStatusProjection {
                 state: ProgramStatusState::Working,
+                blocked_kind: None,
                 app: Some("antigravity".into()),
-                kind: None,
-                title: None,
                 message: None,
-            }),
+            })),
             approval_request: None,
             question_request: None,
+            held_prompts: None,
+            turn_failure: None,
             progress: None,
             startup_gate: None,
         };

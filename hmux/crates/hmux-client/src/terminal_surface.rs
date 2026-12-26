@@ -817,7 +817,7 @@ impl TerminalSurfaceAttachment {
         modifiers: u32,
         draft_wait: Duration,
         timeout: Duration,
-        admit: impl FnOnce(Option<&crate::AgentRuntimeStateDescriptor>) -> Result<(), ClientError>,
+        admit: impl FnOnce(Option<&crate::AgentRuntimeStateDescriptor>) -> bool,
     ) -> Result<InputReceipt, ClientError> {
         let session = open_exact_local_managed(
             catalog,
@@ -834,16 +834,20 @@ impl TerminalSurfaceAttachment {
             modifiers,
             repeat: false,
         }];
-        let result = admit(surface.initial_agent_runtime_state()).and_then(|()| {
-            if !surface.supports_draft_guarded_keys(&keys) {
-                return Err(ClientError::MissingCapability {
-                    capability: "draft_guarded_key_input_v1",
-                });
-            }
+        let result = if !admit(surface.initial_agent_runtime_state()) {
+            Err(ClientError::transport(
+                "hmux_managed_key_not_admitted",
+                "managed key input was not admitted for the current runtime state",
+            ))
+        } else if !surface.supports_draft_guarded_keys(&keys) {
+            Err(ClientError::MissingCapability {
+                capability: "draft_guarded_key_input_v1",
+            })
+        } else {
             surface
                 .send_draft_guarded_keys_confirmed(keys, draft_wait, timeout)
                 .map_err(|error| error.source)
-        });
+        };
         let _ = surface.detach();
         result
     }
