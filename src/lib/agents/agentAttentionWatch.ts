@@ -287,23 +287,23 @@ export function deriveAttentionResolution(
     const called = approvalSignatures.get(source.agentId) === leadRequest?.request;
     const lead = source.lead && sourcesById.get(source.lead.agentId);
     const untilMs =
-      leadRequest &&
-      !called &&
-      leadAnswersUntil({
-        displayState: next,
-        onlyPerson:
-          onlyPersonResolves(source.tiers.hmux?.inputReason) ||
-          source.tiers.hmux?.startupGate !== undefined,
-        beganAtMs: leadRequest.beganAtMs,
-        ...(source.lead && lead
-          ? {
-              lead: {
-                displayState: resolveAgentState(lead.tiers),
-                resting: source.lead.resting,
-              },
-            }
-          : {}),
-      });
+      leadRequest && !called
+        ? leadAnswersUntil({
+            displayState: next,
+            onlyPerson:
+              onlyPersonResolves(source.tiers.hmux?.inputReason) ||
+              source.tiers.hmux?.startupGate !== undefined,
+            beganAtMs: leadRequest.beganAtMs,
+            ...(source.lead && lead
+              ? {
+                  lead: {
+                    displayState: resolveAgentState(lead.tiers),
+                    resting: source.lead.resting,
+                  },
+                }
+              : {}),
+          })
+        : undefined;
     if (untilMs !== undefined && nowMs !== undefined && nowMs < untilMs) {
       waitsForLead[source.agentId] = true;
       recheckAt(untilMs);
