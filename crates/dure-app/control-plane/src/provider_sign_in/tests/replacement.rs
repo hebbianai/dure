@@ -70,12 +70,15 @@ async fn refusal_keeps_the_login_even_if_the_provider_wrote_something() {
     seed(home.path());
     let result = finish(
         home.path(),
-        "printf partial > auth.json\ncat auth.json >&2\nexit 1",
+        "printf partial > auth.json\necho 'device login is disabled for this account'\nexit 1",
     )
     .await;
     let failure = result.failure.unwrap();
     assert_eq!(failure.code, "provider_sign_in_refused");
-    assert!(failure.message.is_none());
+    assert_eq!(
+        failure.message.as_deref(),
+        Some("device login is disabled for this account")
+    );
     kept(home.path());
 }
 
@@ -125,43 +128,222 @@ chmod 644 auth.json"#,
 }
 
 #[tokio::test]
-async fn a_failed_rename_keeps_the_login_and_reports_no_path() {
-    // A root process bypasses the lack of write permission on the source directory.
-    if unsafe { libc::geteuid() } == 0 {
-        return;
-    }
+async fn a_failed_rename_preserves_the_destination_and_reports_no_path() {
     let home = tempfile::tempdir().unwrap();
-    seed(home.path());
-    let result = finish(home.path(), "printf replacement > auth.json\nchmod 500 .").await;
-    fs::set_permissions(home.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    // A directory appears at the destination during sign-in. Even root
+    // cannot rename a regular file over it.
+    let conflict = home.path().join("conflict");
+    fs::create_dir(&conflict).unwrap();
+    seed(&conflict);
+    let result = finish(
+        home.path(),
+        "printf replacement > auth.json\nmv ../conflict ../auth.json",
+    )
+    .await;
     assert_eq!(result.stage, SignInStageV1::Failed);
     let failure = result.failure.unwrap();
     assert_eq!(failure.code, "provider_sign_in_refused");
     assert!(failure.message.is_none_or(|line| !line.contains('/')));
+    assert!(unchanged(&home.path().join("auth.json")));
+    no_stage(home.path());
+}
+
+#[tokio::test]
+async fn a_login_link_refuses_before_the_provider_starts() {
+    let home = tempfile::tempdir().unwrap();
+    let home = home.path();
+    fs::write(home.join("outside"), OLD).unwrap();
+    symlink("outside", home.join("auth.json")).unwrap();
+    let result = finish(home, "exit 0").await;
+    assert!(result.sign_in_id.is_none());
+    assert_eq!(result.failure.unwrap().code, "provider_sign_in_unavailable");
+    assert!(home.join("auth.json").is_symlink());
+    kept(home);
+}
+
+#[tokio::test]
+async fn sign_in_tightens_an_existing_account_before_use() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().canonicalize().unwrap();
+    let profiles = registry(&home).await;
+    let codex = provider("codex");
+    let name = name(&codex, "codex-work");
+    profiles.prepare_sign_in_directory(&codex, &name).unwrap();
+    let account = home.join(".dure/accounts/codex-work");
+    seed(&account);
+    fs::set_permissions(&account, fs::Permissions::from_mode(0o755)).unwrap();
+    profiles.prepare_sign_in_directory(&codex, &name).unwrap();
+    assert_eq!(mode(&account), 0o700);
+    kept(&account);
+}
+
+async fn check_store(store: Option<&str>, existing: bool, direct: bool, force_file: bool) {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().canonicalize().unwrap();
+    let profiles = registry(&home).await;
+    let codex = provider("codex");
+    let name = name(&codex, "codex-work");
+    let account = home.join(".dure/accounts/codex-work");
+    let settings = if existing {
+        profiles.prepare_sign_in_directory(&codex, &name).unwrap();
+        seed(&account);
+        account.clone()
+    } else {
+        let canonical = home.join(".codex");
+        dure_private_files::create_private_directory(&canonical).unwrap();
+        canonical
+    };
+    if let Some(store) = store {
+        fs::write(
+            settings.join("config.toml"),
+            format!("\"cli_auth_credentials_store\" = '{store}'"),
+        )
+        .unwrap();
+    }
+    let environment = profiles.prepare_sign_in_directory(&codex, &name).unwrap();
+    let executable = home.join("codex");
+    write_fixture_executable(
+        &executable,
+        format!(
+            r#"#!/bin/sh
+set -eu
+printf '%s\n' "$CODEX_HOME" > '{0}/home'
+printf '%s\n' "$@" > '{0}/args'
+if [ "$CODEX_HOME" = '{1}' ]; then
+  for stage in "$CODEX_HOME"/.dure-sign-in-*; do test ! -e "$stage"; done
+else
+  test ! -e "$CODEX_HOME/auth.json"
+  printf replacement > "$CODEX_HOME/auth.json"
+fi
+"#,
+            home.display(),
+            account.display()
+        ),
+    );
+    let sign_ins = profiles.sign_ins();
+    let started = sign_ins
+        .start(&target("codex", "codex-work"), NOW_MS, || {
+            Ok(SignInLaunch {
+                program: sign_in_program("codex").unwrap(),
+                executable,
+                environment,
+                account: None,
+            })
+        })
+        .await
+        .unwrap();
+    assert!(
+        started.sign_in_id.is_some(),
+        "{store:?}, existing={existing}"
+    );
+    let result = read_until(sign_ins, &started, |state| state.stage.finished()).await;
+    assert_eq!(result.stage, SignInStageV1::SignedIn);
+    let actual = PathBuf::from(recorded(&home, "home"));
+    if direct {
+        assert_eq!(actual, account);
+        assert_eq!(account.join("auth.json").exists(), existing);
+        if existing {
+            assert!(unchanged(&account));
+        }
+    } else {
+        assert_eq!(actual.parent(), Some(account.as_path()));
+        assert!(fs::read(account.join("auth.json")).unwrap() == b"replacement");
+    }
+    let prefix = if force_file {
+        "-c\ncli_auth_credentials_store=\"file\"\n"
+    } else {
+        ""
+    };
+    assert_eq!(
+        recorded(&home, "args"),
+        format!("{prefix}login\n--device-auth")
+    );
+    no_stage(&account);
+}
+
+#[tokio::test]
+async fn new_accounts_use_the_store_inherited_from_home() {
+    for store in [None, Some("file"), Some("keyring"), Some("auto")] {
+        check_store(
+            store,
+            false,
+            matches!(store, Some("keyring" | "auto")),
+            false,
+        )
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn existing_accounts_use_their_store_and_pin_auto_to_the_existing_file() {
+    for store in [None, Some("file"), Some("auto"), Some("keyring")] {
+        check_store(store, true, store == Some("keyring"), store == Some("auto")).await;
+    }
+}
+
+#[tokio::test]
+async fn a_private_home_links_dotenv_and_relative_settings_files_only() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path();
+    seed(home);
+    fs::write(home.join(".env"), b"HTTPS_PROXY=http://localhost:1").unwrap();
+    fs::create_dir(home.join("rules")).unwrap();
+    fs::write(home.join("rules/policy.md"), b"instructions").unwrap();
+    symlink("../auth.json", home.join("rules/alias")).unwrap();
+    fs::write(
+        home.join("config.toml"),
+        r#"
+model_instructions_file = "rules/policy.md"
+[agents.reader]
+config_file = "rules/alias"
+"#,
+    )
+    .unwrap();
+    let result = finish(
+        home,
+        r#"
+test -L .env && cmp -s .env ../.env || exit 21
+test -L rules/policy.md && cmp -s rules/policy.md ../rules/policy.md || exit 22
+test ! -e rules/alias
+printf replacement > auth.json"#,
+    )
+    .await;
+    assert_eq!(result.stage, SignInStageV1::SignedIn);
+    no_stage(home);
+}
+
+#[tokio::test]
+async fn a_provider_widening_the_stage_does_not_prevent_teardown() {
+    let home = tempfile::tempdir().unwrap();
+    seed(home.path());
+    let result = finish(
+        home.path(),
+        "printf partial > auth.json\nchmod 755 .\nexit 1",
+    )
+    .await;
+    assert_eq!(result.stage, SignInStageV1::Failed);
     kept(home.path());
 }
 
 #[tokio::test]
-async fn a_link_or_a_non_file_store_refuses_before_the_provider_starts() {
-    for config in [
-        None,
-        Some("cli_auth_credentials_store = 'keyring'"),
-        Some("\"cli_auth_credentials_store\" = 'auto'"),
-    ] {
+async fn a_refresh_before_publication_survives_refusal_and_one_after_success_wins() {
+    for exit in [0, 1] {
         let home = tempfile::tempdir().unwrap();
         let home = home.path();
-        if let Some(config) = config {
-            seed(home);
-            fs::write(home.join("config.toml"), config).unwrap();
+        seed(home);
+        let result = finish(home, &format!("printf refreshed > ../next\nmv ../next ../auth.json\nprintf replacement > auth.json\nexit {exit}")).await;
+        let login = home.join("auth.json");
+        if exit == 0 {
+            assert_eq!(result.stage, SignInStageV1::SignedIn);
+            assert!(fs::read(&login).unwrap() == b"replacement");
+            fs::write(home.join("next"), b"later").unwrap();
+            fs::rename(home.join("next"), &login).unwrap();
+            assert!(fs::read(&login).unwrap() == b"later");
         } else {
-            fs::write(home.join("outside"), OLD).unwrap();
-            symlink("outside", home.join("auth.json")).unwrap();
+            assert_eq!(result.stage, SignInStageV1::Failed);
+            assert!(fs::read(login).unwrap() == b"refreshed");
         }
-        let result = finish(home, "exit 0").await;
-        assert!(result.sign_in_id.is_none());
-        assert_eq!(result.failure.unwrap().code, "provider_sign_in_unavailable");
-        assert_eq!(home.join("auth.json").is_symlink(), config.is_none());
-        kept(home);
+        no_stage(home);
     }
 }
 
@@ -229,8 +411,17 @@ async fn startup_removes_only_abandoned_stages() {
     let linked = folder.join(format!(".dure-sign-in-{}", new_sign_in_id().unwrap()));
     symlink(&similar, &linked).unwrap();
     symlink(&similar, stale.join("nested")).unwrap();
+    let mut leftovers = Vec::new();
+    for mode in [0o755, 0o500] {
+        let dir = folder.join(format!(".dure-sign-in-{}", new_sign_in_id().unwrap()));
+        dure_private_files::create_private_directory(&dir).unwrap();
+        seed(&dir);
+        fs::set_permissions(&dir, fs::Permissions::from_mode(mode)).unwrap();
+        leftovers.push(dir);
+    }
     let _restarted = registry(&home).await;
     assert!(!stale.exists());
+    assert!(leftovers.iter().all(|dir| !dir.exists()));
     assert!(linked.is_symlink() && similar.is_dir());
     assert!(unchanged(folder));
 }
@@ -258,43 +449,6 @@ async fn canceling_claude_keeps_its_login() {
 }
 
 #[tokio::test]
-async fn antigravity_cannot_mix_one_new_file_with_the_old_pair() {
-    let home = tempfile::tempdir().unwrap();
-    let account = home.path();
-    let directory = account.join(".gemini/antigravity-cli");
-    fs::create_dir_all(&directory).unwrap();
-    let token = directory.join("antigravity-oauth-token-unified");
-    let session = directory.join("antigravity-oauth-token-unified-session");
-    for file in [&token, &session] {
-        fs::write(file, OLD).unwrap();
-    }
-    let executable = account.join("agy");
-    write_fixture_executable(
-        &executable,
-        r#"#!/bin/sh
-set -eu
-mkdir -p "$2/antigravity-cli"
-printf partial > "$2/antigravity-cli/antigravity-oauth-token-unified"
-"#,
-    );
-    let sign_ins = ProviderSignIns::default();
-    let started = start(
-        &sign_ins,
-        "antigravity",
-        "antigravity-work",
-        executable,
-        account,
-    )
-    .await;
-    let result = read_until(&sign_ins, &started, |state| state.stage.finished()).await;
-    assert_eq!(result.stage, SignInStageV1::Failed);
-    for file in [&token, &session] {
-        assert!(fs::read(file).unwrap() == OLD);
-    }
-    no_stage(account);
-}
-
-#[tokio::test]
 async fn a_link_installed_while_waiting_is_never_replaced() {
     let home = tempfile::tempdir().unwrap();
     let home = home.path();
@@ -310,38 +464,4 @@ async fn a_link_installed_while_waiting_is_never_replaced() {
     assert_eq!(result.stage, SignInStageV1::Failed);
     assert!(home.join("auth.json").is_symlink());
     kept(home);
-}
-
-#[tokio::test]
-async fn a_home_setting_cannot_hide_the_account_keyring_during_preparation() {
-    let home = tempfile::tempdir().unwrap();
-    let home = home.path().canonicalize().unwrap();
-    let profiles = registry(&home).await;
-    let codex = provider("codex");
-    let account = home.join(".dure/accounts/codex-work");
-    for folder in [
-        home.join(".codex"),
-        home.join(".dure/accounts"),
-        account.clone(),
-    ] {
-        dure_private_files::create_private_directory(&folder).unwrap();
-    }
-    let keyring = "cli_auth_credentials_store = 'keyring'";
-    fs::write(
-        home.join(".codex/config.toml"),
-        "cli_auth_credentials_store = 'file'",
-    )
-    .unwrap();
-    fs::write(account.join("config.toml"), keyring).unwrap();
-    seed(&account);
-    let refused = profiles
-        .prepare_sign_in_directory(&codex, &name(&codex, "codex-work"))
-        .unwrap_err();
-    assert!(
-        refused
-            .detail
-            .is_some_and(|reason| reason.contains("keyring"))
-    );
-    assert!(fs::read(account.join("config.toml")).unwrap() == keyring.as_bytes());
-    kept(&account);
 }

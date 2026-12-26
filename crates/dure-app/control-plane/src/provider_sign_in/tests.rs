@@ -79,7 +79,6 @@ IFS= read -r code
 mkdir -p "$2/antigravity-cli"
 chmod 755 "$2" "$2/antigravity-cli"
 printf token > "$2/antigravity-cli/antigravity-oauth-token-unified"
-printf session > "$2/antigravity-cli/antigravity-oauth-token-unified-session"
 chmod 644 "$2/antigravity-cli/antigravity-oauth-token-unified"
 echo 'Signed in.'
 "#
@@ -308,29 +307,14 @@ async fn codex_shows_its_page_and_code_with_the_login_s_environment_until_cancel
 }
 
 #[tokio::test]
-async fn antigravity_publishes_both_private_files_and_preserves_settings_and_links() {
+async fn antigravity_signs_in_on_the_account_s_folder_and_leaves_its_login_owner_only() {
     let root = tempfile::tempdir().unwrap();
     let account = root.path().join("antigravity-work");
     fs::create_dir(&account).unwrap();
     fs::set_permissions(&account, fs::Permissions::from_mode(0o700)).unwrap();
     let sign_ins = ProviderSignIns::default();
     let executable = antigravity_fixture(root.path());
-    let login = account.join(".gemini/antigravity-cli");
-    fs::create_dir_all(&login).unwrap();
-    let settings = login.join("settings.json");
-    fs::write(&settings, b"{}").unwrap();
-    std::os::unix::fs::symlink(root.path(), login.join("brain")).unwrap();
-    for suffix in ["", "-session"] {
-        fs::write(
-            login.join(format!("antigravity-oauth-token-unified{suffix}")),
-            OLD,
-        )
-        .unwrap();
-    }
 
-    dure_app::ANTIGRAVITY_ACCOUNT_INVOCATION_V1
-        .secure_login(&account)
-        .unwrap();
     let started = start(
         &sign_ins,
         "antigravity",
@@ -351,9 +335,7 @@ async fn antigravity_publishes_both_private_files_and_preserves_settings_and_lin
         fs::read_to_string(root.path().join("arguments")).unwrap(),
         format!(
             "--gemini_dir\n{}/.gemini\nlogin\n--no-browser\n",
-            account
-                .join(format!(".dure-sign-in-{sign_in_id}"))
-                .display()
+            account.display()
         )
     );
     assert_eq!(
@@ -367,15 +349,8 @@ async fn antigravity_publishes_both_private_files_and_preserves_settings_and_lin
         .unwrap();
     let signed_in = read_until(&sign_ins, &started, |state| state.stage.finished()).await;
     assert_eq!(signed_in.stage, SignInStageV1::SignedIn);
-    assert!(fs::read(login.join("antigravity-oauth-token-unified")).unwrap() == b"token");
-    assert!(fs::read(login.join("antigravity-oauth-token-unified-session")).unwrap() == b"session");
-    assert_eq!(
-        mode(&login.join("antigravity-oauth-token-unified-session")),
-        0o600
-    );
-    assert_eq!(fs::read(&settings).unwrap(), b"{}");
-    assert_eq!(fs::read_link(login.join("brain")).unwrap(), root.path());
-    no_stage(&account);
+    let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    let login = account.join(".gemini/antigravity-cli");
     assert_eq!(mode(&account.join(".gemini")), 0o700);
     assert_eq!(mode(&login), 0o700);
     assert_eq!(mode(&login.join("antigravity-oauth-token-unified")), 0o600);

@@ -1145,26 +1145,6 @@ where
         provider_id: &ProviderIdV1,
         name: &ProviderCredentialProfileDirectoryNameV1,
     ) -> Result<ProviderStateEnvironment, ProviderCredentialLaunchFailureV1> {
-        // Preparing a folder can refresh its settings from the person's
-        // home. Check the existing account's store before that happens too.
-        let unavailable = ProviderCredentialProfileErrorV1::Unavailable;
-        if provider_id.as_str() == "codex"
-            && self
-                .home
-                .join("accounts")
-                .join(name.as_str())
-                .try_exists()
-                .map_err(|_| unavailable)?
-        {
-            let existing = observe_profile_directory(&self.home, name, unavailable)?;
-            dure_provider_profile::sign_in::codex_file_settings(&existing.canonical_path).map_err(
-                |_| {
-                    ProviderCredentialLaunchFailureV1::unavailable(
-                        crate::provider_sign_in::CODEX_FILE_STORAGE_REQUIRED.into(),
-                    )
-                },
-            )?;
-        }
         let directory = self
             .launch_preparer
             .create_profile_directory(provider_id, name)?;
@@ -2660,6 +2640,29 @@ where
         )
         .ok()
         .map(|folder| folder.canonical_path)
+    }
+
+    /// `profile` with the generation its account is registered with now, where
+    /// it names none: an adopted session knows only its account, not the
+    /// generation its process started on. For what starts next, never as the
+    /// running process's own.
+    pub(crate) async fn with_generation(
+        &self,
+        provider_id: &ProviderIdV1,
+        profile: &AgentExecutionProfileV1,
+    ) -> Result<AgentExecutionProfileV1, ProviderCredentialProfileErrorV1> {
+        let AgentExecutionProfileV1::CredentialReference {
+            reference_id,
+            credential_generation: None,
+        } = profile
+        else {
+            return Ok(profile.clone());
+        };
+        let registered = self.registered_reference(provider_id, reference_id).await?;
+        Ok(AgentExecutionProfileV1::CredentialReference {
+            reference_id: reference_id.clone(),
+            credential_generation: Some(registered.profile().credential_generation.clone()),
+        })
     }
 
     /// Read one public execution-profile reference without accepting private

@@ -1,104 +1,69 @@
-//! The prepared settings a sign-in needs, and publication of a multi-file login.
-//! No operation here reads the contents of a login.
+//! The prepared account settings needed by a private Codex login.
 
-use std::fs;
+use std::collections::BTreeSet;
 use std::io;
-use std::os::unix::fs::{DirBuilderExt, symlink};
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 
-use dure_app::ProviderAccountInvocationV1;
+use super::read_settings_file;
 
-use super::conversation_files::{exchange, rename_noreplace, stamps};
-use super::{create_or_require_owned_directory, lock_profile, read_settings_file};
-
-/// Codex keys a keyring entry by its home. Even "auto" can choose that
-/// store, where a new home would sign in to an unrelated entry.
-pub fn codex_file_settings(account: &Path) -> io::Result<Option<Vec<u8>>> {
-    let Some((bytes, _)) =
-        read_settings_file(&account.join("config.toml")).map_err(|_| io::ErrorKind::InvalidData)?
-    else {
-        return Ok(None);
-    };
-    let settings: toml::Table = toml::from_slice(&bytes).map_err(|_| io::ErrorKind::InvalidData)?;
-    if settings
-        .get("cli_auth_credentials_store")
-        .is_some_and(|mode| mode.as_str() != Some("file"))
-    {
-        return Err(io::ErrorKind::Unsupported.into());
-    }
-    Ok(Some(bytes))
+pub struct CodexFileSettings {
+    pub config: Option<Vec<u8>>,
+    pub force_file: bool,
+    pub inputs: BTreeSet<PathBuf>,
 }
 
-/// Exchange the folder in one operation. A disk without atomic exchange
-/// cannot replace a pair safely. Never fall back to two live renames.
-pub fn publish_login_pair(
-    invocation: &ProviderAccountInvocationV1,
-    staged: &Path,
+/// None means that the provider must address the account's own keyring entry.
+/// Use the prepared config, including settings inherited from the person's home.
+pub fn codex_file_settings(
     account: &Path,
-) -> io::Result<()> {
-    let refused = io::ErrorKind::PermissionDenied;
-    invocation.secure_login(staged).map_err(|_| refused)?;
-    if !invocation.holds_login(staged)? {
-        return Err(io::ErrorKind::InvalidData.into());
+    has_login: bool,
+) -> io::Result<Option<CodexFileSettings>> {
+    let config = read_settings_file(&account.join("config.toml"))
+        .map_err(|_| io::ErrorKind::InvalidData)?
+        .map(|(bytes, _)| bytes);
+    let settings: toml::Table = toml::from_slice(config.as_deref().unwrap_or_default())
+        .map_err(|_| io::ErrorKind::InvalidData)?;
+    let store = settings
+        .get("cli_auth_credentials_store")
+        .map_or(Some("file"), toml::Value::as_str);
+    let force_file = match store {
+        Some("file") => false,
+        Some("auto") if has_login => true,
+        Some("auto" | "keyring") => return Ok(None),
+        _ => return Err(io::ErrorKind::InvalidData.into()),
+    };
+    let mut inputs = BTreeSet::from([PathBuf::from(".env")]);
+    for value in settings.values() {
+        relative_paths(value, &mut inputs);
     }
-    // Take only login files from the CLI, never the settings or empty
-    // conversation folders it might have created alongside them.
-    let ready = staged.join("ready");
-    fs::DirBuilder::new().mode(0o700).create(&ready)?;
-    for file in invocation.login_files(staged)? {
-        if fs::symlink_metadata(&file)?.len() == 0 {
-            return Err(io::ErrorKind::InvalidData.into());
-        }
-        fs::rename(&file, ready.join(file.file_name().ok_or(refused)?))?;
-    }
-
-    let root = account.parent().ok_or(refused)?;
-    let name = account
-        .file_name()
-        .and_then(|s| s.to_str())
-        .ok_or(refused)?;
-    let _lock = lock_profile(root, name).map_err(|_| refused)?;
-    invocation
-        .require_private_login(account)
-        .map_err(|_| refused)?;
-    create_or_require_owned_directory(&invocation.provider_folder(account), "provider", 0o700)
-        .map_err(|_| refused)?;
-    let live = invocation.login_directory(account);
-    match fs::symlink_metadata(&live) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            return rename_noreplace(&ready, &live);
-        }
-        Err(error) => return Err(error),
-        Ok(metadata) if !metadata.is_dir() => return Err(refused.into()),
-        Ok(_) => {}
-    }
-    let before = stamps(&live)?;
-    let old = invocation.login_files(account)?;
-    link_other_entries(&live, &ready, &old)?;
-    if stamps(&live)? != before {
-        return Err(io::ErrorKind::WouldBlock.into());
-    }
-    exchange(&ready, &live)
+    Ok(Some(CodexFileSettings {
+        config,
+        force_file,
+        inputs,
+    }))
 }
 
-/// Preserve open files by inode, and conversation links as links. Never
-/// traverse a shared folder or copy an old login into the replacement.
-fn link_other_entries(from: &Path, to: &Path, skip: &[std::path::PathBuf]) -> io::Result<()> {
-    for entry in fs::read_dir(from)? {
-        let entry = entry?;
-        if skip.contains(&entry.path()) {
-            continue;
+/// Only consider paths within the home. The caller links individual files,
+/// never a whole directory or a login.
+fn relative_paths(value: &toml::Value, inputs: &mut BTreeSet<PathBuf>) {
+    match value {
+        toml::Value::Table(table) => {
+            for value in table.values() {
+                relative_paths(value, inputs);
+            }
         }
-        let target = to.join(entry.file_name());
-        let kind = entry.file_type()?;
-        if kind.is_symlink() {
-            symlink(fs::read_link(entry.path())?, target)?;
-        } else if kind.is_dir() {
-            fs::DirBuilder::new().mode(0o700).create(&target)?;
-            link_other_entries(&entry.path(), &target, &[])?;
-        } else {
-            fs::hard_link(entry.path(), target)?;
+        toml::Value::Array(array) => {
+            for value in array {
+                relative_paths(value, inputs);
+            }
         }
+        toml::Value::String(text) => {
+            let path = Path::new(text);
+            let path = path.strip_prefix(".").unwrap_or(path);
+            if path.components().all(|c| matches!(c, Component::Normal(_))) {
+                inputs.insert(path.to_owned());
+            }
+        }
+        _ => {}
     }
-    Ok(())
 }

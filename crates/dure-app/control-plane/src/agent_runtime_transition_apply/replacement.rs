@@ -188,8 +188,14 @@ async fn corrected_successor_intent(
         ));
     }
     let source = &current.intent.source;
-    let target_execution_profile =
-        target_execution_profile.unwrap_or_else(|| source.execution_profile.clone());
+    let target_execution_profile = match target_execution_profile {
+        Some(requested) => requested,
+        None => state
+            .credential_profiles
+            .with_generation(&source.provider_id, &source.execution_profile)
+            .await
+            .map_err(|error| super::super::BackendDispatchError::from(error.code().to_string()))?,
+    };
     target_execution_profile.validate().map_err(|_| {
         super::super::BackendDispatchError::terminal("agent_runtime_repair_request_invalid")
     })?;

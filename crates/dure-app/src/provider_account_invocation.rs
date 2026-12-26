@@ -229,15 +229,10 @@ impl ProviderAccountInvocationV1 {
         }))
     }
 
-    /// The folder whose login files must change together.
-    pub fn login_directory(&self, account: &Path) -> PathBuf {
-        self.provider_folder(account).join(self.login_directory)
-    }
-
     /// The login files the provider has written in `account`, sorted. Only
     /// their names and metadata may be used: their contents are the login.
     pub fn login_files(&self, account: &Path) -> std::io::Result<Vec<PathBuf>> {
-        let directory = self.login_directory(account);
+        let directory = self.provider_folder(account).join(self.login_directory);
         let entries = match std::fs::read_dir(&directory) {
             Ok(entries) => entries,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -262,7 +257,9 @@ impl ProviderAccountInvocationV1 {
 #[cfg(unix)]
 impl ProviderAccountInvocationV1 {
     fn login_directories(&self, account: &Path) -> [PathBuf; 2] {
-        [self.provider_folder(account), self.login_directory(account)]
+        let folder = self.provider_folder(account);
+        let login = folder.join(self.login_directory);
+        [folder, login]
     }
 
     /// Leaves the login a sign-in wrote in `account` owner-only: its folders
@@ -344,7 +341,7 @@ fn require_owned(
     let expected = if directory {
         kind.is_dir()
     } else {
-        kind.is_file() && metadata.nlink() == 1
+        kind.is_file()
     };
     if !expected || metadata.uid() != owner {
         return Err(ProviderAccountLoginRefusalV1::Untrusted);

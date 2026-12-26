@@ -239,6 +239,22 @@ export function agentRuntimeRestartableClosedSource(value) {
     : undefined;
 }
 
+/** What a restart of a running or stopped Agent starts from: its selection, and
+ * the model, effort and permission mode it was launched with. Undefined while it
+ * rests or its runtime changes, and from a backend that doesn't say them. */
+export function agentRuntimeLaunchSource(value) {
+  const closed = agentRuntimeRestartableClosedSource(value);
+  const receipt = value?.state === "stable" ? value.receipt : undefined;
+  const launch = closed ? value.source.launchSelection : receipt;
+  const interactionProfile = closed?.interactionProfile ?? receipt?.authority?.interactionProfile;
+  return record(launch) && typeof launch.permissionMode === "string" &&
+    ["native_cli", "structured_protocol"].includes(interactionProfile)
+    ? { interactionProfile,
+      selectionRevision: (closed ?? receipt).selectionRevision,
+      launchSelection: { model: launch.model ?? null, effort: launch.effort ?? null, permissionMode: launch.permissionMode } }
+    : undefined;
+}
+
 /** A stable Chat selection names the conversation binding that the backend's
  * recover is fenced to. Selection is not liveness: the backend relaunches only
  * a provider it no longer finds running and leaves a running one alone. */

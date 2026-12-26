@@ -3,11 +3,11 @@
 //! `dure accounts add` signs a provider in where this backend runs agents,
 //! from any computer that reaches it. The backend creates the account folder
 //! in its accounts root as the desktop app does, prepares it as a launch on it
-//! would be, and runs the provider's own sign-in with a private home for
-//! replaceable file logins ([`staging`]). [`prompt`] says which program
-//! and how its output reads. The backend keeps the process and publishes
-//! what the person has to do: the page to open, the code to enter
-//! there, or that the provider waits for the code its
+//! would be, and runs the provider's own sign-in there. Codex file logins
+//! use a private home until success ([`staging`]). [`prompt`] says which
+//! program and how its output reads. The backend keeps the process and
+//! publishes what the person has to do: the page to open, the code to
+//! enter there, or that the provider waits for the code its
 //! page shows, which a client sends back as an answer. A client reads it until
 //! the provider signs in or refuses, or the sign-in expires after
 //! [`SIGN_IN_LIFETIME`], and then registers the folder like any login.
@@ -49,8 +49,6 @@ pub(crate) const CANCEL_OPERATION: &str = "provider_credential_profile.sign_in.c
 /// Removing an account whose login stays in its folder, which the provider
 /// signs out first (`ProviderCredentialProfileRegistry::remove`).
 pub(crate) const REMOVE_OPERATION: &str = "provider_credential_profile.remove";
-
-pub(crate) const CODEX_FILE_STORAGE_REQUIRED: &str = "Codex sign-in needs readable settings and file storage. Dure cannot move a keyring or automatic login between folders.";
 
 /// How long the person has: Codex's device code lasts as long.
 const SIGN_IN_LIFETIME: Duration = Duration::from_secs(15 * 60);

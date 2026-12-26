@@ -1,20 +1,23 @@
-//! A provider that clears a login on entry never runs on the live login.
-//! The stage is inside the prepared account, outside the accounts listing.
+//! Codex removes a login before asking the person to sign in. Use a private
+//! home inside the prepared account for file storage, including auto with an
+//! existing file. Keyring entries depend on the home path, so keyring and
+//! auto without a file run directly in the account, with Codex's own logout
+//! behavior. No temporary keyring entry can replace the account's entry.
 
 use std::fs::{self, File, OpenOptions, Permissions};
 use std::io::{self, Write};
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 
-use dure_app::ProviderAccountInvocationV1;
 use dure_private_files::{
     assert_owner_directory, create_private_directory, create_private_file, owner_only,
 };
-use dure_provider_profile::sign_in::{codex_file_settings, publish_login_pair};
+use dure_provider_profile::sign_in::codex_file_settings;
+use hmux_client::ProviderStateEnvironment;
 use tokio::process::Command;
 
-use super::{SignInFailureV1, SignInLaunch, parse_target, valid_sign_in_id};
+use super::{SignInFailureV1, parse_target, valid_sign_in_id};
 use crate::provider_login_observation::CODEX_CREDENTIAL_FILE;
 
 const PREFIX: &str = ".dure-sign-in-";
@@ -24,35 +27,35 @@ pub(super) struct Stage {
     lock: File,
     path: PathBuf,
     folder: File,
-    invocation: Option<&'static ProviderAccountInvocationV1>,
 }
 
 impl Stage {
     pub(super) fn prepare(
-        launch: &SignInLaunch,
+        environment: &ProviderStateEnvironment,
         id: &str,
         command: &mut Command,
     ) -> Result<Option<Self>, SignInFailureV1> {
         let unavailable = || SignInFailureV1::new("provider_sign_in_unavailable", None);
-        let (account, invocation) = match &launch.account {
-            Some(account) => (account.directory.clone(), Some(account.invocation)),
-            None if launch.program.provider == "codex" => {
-                let home = launch
-                    .environment
-                    .values()
-                    .get("CODEX_HOME")
-                    .ok_or_else(unavailable)?;
-                (PathBuf::from(home), None)
-            }
-            // Claude keeps its identity beside the login and on macOS
-            // addresses the Keychain by this exact account path.
-            None if launch.program.provider == "claude" => return Ok(None),
-            None => return Err(unavailable()),
-        };
+        let account = PathBuf::from(
+            environment
+                .values()
+                .get("CODEX_HOME")
+                .ok_or_else(unavailable)?,
+        );
         let lock = lock_account(&account).map_err(|_| unavailable())?;
+        let has_login = check_destination(&account).map_err(|_| {
+            SignInFailureV1::new(
+                "provider_sign_in_unavailable",
+                Some("The Codex login must be a regular file you own, with no links.".into()),
+            )
+        })?;
+        let Some(settings) = codex_file_settings(&account, has_login).map_err(|_| unavailable())?
+        else {
+            return Ok(None);
+        };
         let path = account.join(format!("{PREFIX}{id}"));
         create_private_directory(&path).map_err(|_| unavailable())?;
-        let folder = open_private(&path).map_err(|_| {
+        let folder = open_owned_directory(&path).map_err(|_| {
             // Nothing has run or written here yet.
             let _ = fs::remove_dir(&path);
             unavailable()
@@ -62,35 +65,21 @@ impl Stage {
             lock,
             path,
             folder,
-            invocation,
         };
-        if let Some(invocation) = invocation {
-            command
-                .args(invocation.arguments(&stage.path))
-                .env(invocation.state_variable(), &stage.path)
-                .envs(invocation.environment().iter().copied());
-        } else {
-            check_destination(&stage.account).map_err(|_| {
-                SignInFailureV1::new(
-                    "provider_sign_in_unavailable",
-                    Some("The Codex login must be a regular file you own, with no links.".into()),
-                )
-            })?;
-            let settings = codex_file_settings(&stage.account).map_err(|_| {
-                SignInFailureV1::new(
-                    "provider_sign_in_unavailable",
-                    Some(super::CODEX_FILE_STORAGE_REQUIRED.into()),
-                )
-            })?;
-            if let Some(bytes) = settings {
-                create_private_file(&stage.path.join("config.toml"))
-                    .and_then(|mut file| file.write_all(&bytes))
-                    .map_err(|_| unavailable())?;
-            }
-            command
-                .env("CODEX_HOME", &stage.path)
-                .env("CODEX_SQLITE_HOME", &stage.path);
+        if let Some(bytes) = settings.config {
+            create_private_file(&stage.path.join("config.toml"))
+                .and_then(|mut file| file.write_all(&bytes))
+                .map_err(|_| unavailable())?;
         }
+        for input in settings.inputs {
+            stage.link_input(&input).map_err(|_| unavailable())?;
+        }
+        if settings.force_file {
+            command.args(["-c", r#"cli_auth_credentials_store="file""#]);
+        }
+        command
+            .env("CODEX_HOME", &stage.path)
+            .env("CODEX_SQLITE_HOME", &stage.path);
         // SAFETY: umask is async-signal-safe and changes only the child.
         unsafe {
             command.pre_exec(|| {
@@ -101,18 +90,46 @@ impl Stage {
         Ok(Some(stage))
     }
 
-    fn still_ours(&self) -> bool {
-        same_directory(&self.account, &self.lock) && same_directory(&self.path, &self.folder)
+    /// Link only files, resolving aliases first. An input directory could
+    /// expose unrelated state or another name for the account's login.
+    fn link_input(&self, relative: &Path) -> io::Result<()> {
+        if relative.as_os_str().eq_ignore_ascii_case("config.toml")
+            || relative
+                .as_os_str()
+                .eq_ignore_ascii_case(CODEX_CREDENTIAL_FILE)
+        {
+            return Ok(());
+        }
+        let Ok(source) = self.account.join(relative).canonicalize() else {
+            return Ok(());
+        };
+        if source
+            .file_name()
+            .is_some_and(|name| name.eq_ignore_ascii_case(CODEX_CREDENTIAL_FILE))
+            || !source.is_file()
+        {
+            return Ok(());
+        }
+        let target = self.path.join(relative);
+        if let Some(parent) = target.parent() {
+            fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(parent)?;
+        }
+        symlink(source, target)
     }
 
-    /// Only after a successful exit. No fallible step after the rename
-    /// may turn a committed login into a reported failure.
+    /// A refresh already at the account path survives failure. On success
+    /// the last writer to that path wins, just as for a direct sign-in.
+    /// No fallible step after the rename may report a committed login as failed.
     pub(super) fn publish(&self) -> io::Result<()> {
-        if !self.still_ours() {
+        if !same_directory(&self.account, &self.lock)
+            || !same_directory(&self.path, &self.folder)
+            || !owner_only(&self.lock.metadata()?)
+            || !owner_only(&self.folder.metadata()?)
+        {
             return Err(io::ErrorKind::PermissionDenied.into());
-        }
-        if let Some(invocation) = self.invocation {
-            return publish_login_pair(invocation, &self.path, &self.account);
         }
         let source = self.path.join(CODEX_CREDENTIAL_FILE);
         let file = OpenOptions::new()
@@ -125,19 +142,27 @@ impl Stage {
         }
         file.set_permissions(Permissions::from_mode(0o600))?;
         file.sync_all()?;
-        codex_file_settings(&self.account)?;
-        check_destination(&self.account)?;
+        let has_login = check_destination(&self.account)?;
+        if codex_file_settings(&self.account, has_login)?.is_none() {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
         fs::rename(source, self.account.join(CODEX_CREDENTIAL_FILE))
     }
 }
 
 impl Drop for Stage {
     fn drop(&mut self) {
-        if self.still_ours() {
-            // The provider may have left its home read-only.
-            let _ = self.folder.set_permissions(Permissions::from_mode(0o700));
-            let _ = fs::remove_dir_all(&self.path);
+        if same_directory(&self.account, &self.lock) {
+            remove_stage(&self.path, &self.folder);
         }
+    }
+}
+
+fn remove_stage(path: &Path, folder: &File) {
+    if same_directory(path, folder) {
+        // A crashed provider may have widened the home or made it read-only.
+        let _ = folder.set_permissions(Permissions::from_mode(0o700));
+        let _ = fs::remove_dir_all(path);
     }
 }
 
@@ -145,20 +170,22 @@ fn owned_file(metadata: &fs::Metadata) -> bool {
     metadata.is_file() && metadata.nlink() == 1 && metadata.uid() == unsafe { libc::geteuid() }
 }
 
-fn check_destination(account: &Path) -> io::Result<()> {
+fn check_destination(account: &Path) -> io::Result<bool> {
     match fs::symlink_metadata(account.join(CODEX_CREDENTIAL_FILE)) {
-        Ok(metadata) if owned_file(&metadata) => Ok(()),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Ok(metadata) if owned_file(&metadata) => Ok(true),
+        // A directory holds no file login and rename cannot replace it.
+        Ok(metadata) if metadata.is_dir() => Ok(false),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
         _ => Err(io::ErrorKind::PermissionDenied.into()),
     }
 }
 
-fn open_private(path: &Path) -> io::Result<File> {
+fn open_owned_directory(path: &Path) -> io::Result<File> {
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
         .open(path)?;
-    if !owner_only(&file.metadata()?) {
+    if file.metadata()?.uid() != unsafe { libc::geteuid() } {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
     Ok(file)
@@ -167,7 +194,7 @@ fn open_private(path: &Path) -> io::Result<File> {
 fn same_directory(path: &Path, file: &File) -> bool {
     fs::symlink_metadata(path).is_ok_and(|current| {
         current.is_dir()
-            && owner_only(&current)
+            && current.uid() == unsafe { libc::geteuid() }
             && file
                 .metadata()
                 .is_ok_and(|opened| current.dev() == opened.dev() && current.ino() == opened.ino())
@@ -177,7 +204,10 @@ fn same_directory(path: &Path, file: &File) -> bool {
 /// Lock before creating a stage so a second backend cannot collect it
 /// between creation and spawn. The kernel releases the lock on a crash.
 fn lock_account(path: &Path) -> io::Result<File> {
-    let file = open_private(path)?;
+    let file = open_owned_directory(path)?;
+    if !owner_only(&file.metadata()?) {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
     // SAFETY: the descriptor remains open for the duration of the lock.
     if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
         return Err(io::Error::last_os_error());
@@ -196,10 +226,7 @@ pub(super) fn remove_abandoned(home: &Path) {
     for account in accounts.flatten() {
         let name = account.file_name();
         let Some(name) = name.to_str() else { continue };
-        let Some((provider @ ("codex" | "antigravity"), _)) = name.split_once('-') else {
-            continue;
-        };
-        if parse_target(1, provider.into(), Some(name.into())).is_err() {
+        if parse_target(1, "codex".into(), Some(name.into())).is_err() {
             continue;
         }
         let Ok(_lock) = lock_account(&account.path()) else {
@@ -209,14 +236,16 @@ pub(super) fn remove_abandoned(home: &Path) {
             continue;
         };
         for entry in entries.flatten() {
-            if entry
+            if !entry
                 .file_name()
                 .to_str()
                 .and_then(|name| name.strip_prefix(PREFIX))
                 .is_some_and(valid_sign_in_id)
-                && assert_owner_directory(&entry.path()).is_ok()
             {
-                let _ = fs::remove_dir_all(entry.path());
+                continue;
+            }
+            if let Ok(folder) = open_owned_directory(&entry.path()) {
+                remove_stage(&entry.path(), &folder);
             }
         }
     }

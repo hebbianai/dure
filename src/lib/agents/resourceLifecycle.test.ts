@@ -1009,6 +1009,68 @@ describe("resource lifecycle for managed Hmux agents", () => {
 		expect(useStore.getState().agents).toEqual([]);
 	});
 
+	describe("an agent whose project this app doesn't have (#3622)", () => {
+		const chat = () => ({ ...structuredAgent(), projectId: "agent-managed" });
+		const terminal = () => ({
+			...managedAgent(),
+			projectId: "agent-managed",
+			canonicalSpawn: {
+				schemaVersion: 1 as const,
+				backendProfileId: "local",
+				operationId: "spawn-canonical",
+			},
+		});
+
+		it("removes a Chat agent through the backend its record names", async () => {
+			const agent = chat();
+			useStore.setState({ agents: [agent] });
+			mocks.inspectRuntime.mockResolvedValue({ state: "stable", routeAuthority: runtimeRouteAuthority });
+
+			await removeAgentWithResources(agent.id);
+
+			expect(mocks.stopStructured).toHaveBeenCalledWith(agent.id, runtimeRouteAuthority);
+			expect(useStore.getState().agents).toEqual([]);
+		});
+
+		it("removes a terminal Run through its own record there and keeps its folder", async () => {
+			const agent = terminal();
+			useStore.setState({ agents: [agent] });
+			mocks.inspectCanonicalStop.mockResolvedValue({
+				receipt: canonicalStopReceipt("workspace_preserved"),
+				routeAuthority: runtimeRouteAuthority,
+			});
+
+			await removeAgentWithResources(agent.id);
+
+			expect(mocks.stopManaged).not.toHaveBeenCalled();
+			expect(useStore.getState().agents).toEqual([]);
+		});
+
+		it("keeps the agent when another backend answers", async () => {
+			const agent = chat();
+			useStore.setState({ agents: [agent] });
+			mocks.inspectRuntime.mockResolvedValue({
+				state: "stable",
+				routeAuthority: { ...runtimeRouteAuthority, profileId: "server" },
+			});
+
+			await expect(removeAgentWithResources(agent.id)).rejects.toThrow("client_backend_profile_mismatch");
+
+			expect(mocks.stopStructured).not.toHaveBeenCalled();
+			expect(useStore.getState().agents).toEqual([agent]);
+		});
+
+		it.each([["Chat", chat], ["terminal", terminal]])("never offers to delete the folder of a %s agent", async (_kind, make) => {
+			const agent = { ...make(), branch: "review", worktreePath: "/elsewhere/review" };
+			useStore.setState({ agents: [agent] });
+
+			await expect(prepareAgentRemoval(agent.id, { deleteWorktree: true })).rejects.toThrow();
+
+			expect(mocks.stopStructured).not.toHaveBeenCalled();
+			expect(useStore.getState().agents).toEqual([agent]);
+		});
+	});
+
   it("preserves a structured Agent when its exact runtime cannot stop", async () => {
     const structured = structuredAgent();
     useStore.setState({ agents: [structured] });

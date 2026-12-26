@@ -1,3 +1,4 @@
+import { keptByPlace } from "@/lib/agents/agentHostReferences";
 import {
 	agentManagerBackendProfileId,
 	managedBackendProfileId,
@@ -309,7 +310,7 @@ export function agentRuntimeTransitionRoute(
 		// Only the Run and its runtime together can identify that route.
 		const backendProfileId = agentManagerBackendProfileId(agent);
 		if (
-			agent.projectId !== agent.id ||
+			!keptByPlace(agent) ||
 			!backendProfileId ||
 			agent.canonicalSpawn?.backendProfileId !== backendProfileId ||
 			(agent.interactionProfile && agent.runtimeBinding)

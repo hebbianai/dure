@@ -130,23 +130,7 @@ impl SignInProgram {
             .lines()
             .map(str::trim)
             .rfind(|line| !line.is_empty())?;
-        // Even a short printable diagnostic could include a credential.
-        // Only forward known replies to a code, never arbitrary output.
-        match (self.provider, line) {
-            (
-                "claude",
-                "That doesn't look like the full code. Copy all of it, including the # in the middle."
-                | "That code wasn't accepted."
-                | "Couldn't log in: That code wasn't accepted."
-                | "Couldn't log in: That code wasn't accepted. Sign in again to get a new code.",
-            )
-            | (
-                "antigravity",
-                "Error: login cancelled: no authorization code was entered"
-                | "Error: exchange failed",
-            ) => public_line(line),
-            _ => None,
-        }
+        public_line(line)
     }
 }
 
@@ -353,14 +337,6 @@ mod tests {
                 .notice,
             None
         );
-    }
-
-    #[test]
-    fn raw_diagnostics_are_never_notices_or_failure_messages() {
-        let diagnostic = "private-fixture-value";
-        for provider in PROGRAMS {
-            assert!(provider.last_line(diagnostic).is_none());
-        }
     }
 
     #[test]

@@ -29,6 +29,8 @@ const OUTPUT_DRAIN: Duration = Duration::from_millis(500);
 /// stops the provider and everything it started.
 pub(super) struct Supervision {
     program: &'static SignInProgram,
+    /// The account folder of a provider whose accounts need an invocation.
+    account: Option<super::SignInAccount>,
     child: Child,
     group: Option<OwnedProcessGroup>,
     stage: Option<Stage>,
@@ -63,8 +65,16 @@ impl Supervision {
         let workspace = tempfile::tempdir().map_err(|_| unavailable())?;
         let mut command = tokio::process::Command::new(&launch.executable);
         crate::provider_executable::apply_provider_environment(&mut command, &launch.environment);
-        let id = initial.sign_in_id.as_deref().ok_or_else(unavailable)?;
-        let stage = Stage::prepare(&launch, id, &mut command)?;
+        if let Some(account) = &launch.account {
+            command.args(account.invocation.arguments(&account.directory));
+            command.envs(account.invocation.environment().iter().copied());
+        }
+        let stage = if launch.program.provider == "codex" {
+            let id = initial.sign_in_id.as_deref().ok_or_else(unavailable)?;
+            Stage::prepare(&launch.environment, id, &mut command)?
+        } else {
+            None
+        };
         command
             .args(launch.program.arguments)
             .current_dir(workspace.path())
@@ -78,6 +88,7 @@ impl Supervision {
         let (control, controls) = mpsc::channel(4);
         Ok(Self {
             program: launch.program,
+            account: launch.account,
             stage,
             child,
             group: Some(group),
@@ -142,7 +153,7 @@ impl Supervision {
         // Nothing the provider started outlives it, and its pipes close.
         let _ = self.child.start_kill();
         drop(self.group.take());
-        if matches!(ending, Ending::Exited(status) if !status.is_some_and(|s| s.success())) {
+        if let Ending::Exited(_) = ending {
             // What the provider printed last says why it stopped.
             let _ = tokio::time::timeout(OUTPUT_DRAIN, async {
                 append(&mut output, &rest_of(stdout).await);
@@ -152,7 +163,7 @@ impl Supervision {
         }
         let _ = self.child.wait().await;
         // A cancel or deadline may have raced a successful process exit.
-        if matches!(ending, Ending::Exited(_)) {
+        if self.stage.is_some() && matches!(ending, Ending::Exited(_)) {
             if expiry.is_elapsed() {
                 ending = Ending::Expired;
             } else if lease.is_elapsed() {
@@ -165,20 +176,35 @@ impl Supervision {
                 }
             }
         }
-        let (stage, failure) = match ending {
-            Ending::Exited(Some(status)) if status.success() => {
-                match self.stage.as_ref().map(Stage::publish) {
-                    Some(Err(_)) => (
+        let (stage, failure) = match (ending, &self.stage) {
+            (Ending::Exited(Some(status)), Some(stage)) if status.success() => {
+                match stage.publish() {
+                    Err(_) => (
                         SignInStageV1::Failed,
                         Some(SignInFailureV1::new(
                             "provider_sign_in_refused",
                             Some("Dure could not safely install the new login.".into()),
                         )),
                     ),
-                    _ => (SignInStageV1::SignedIn, None),
+                    Ok(()) => (SignInStageV1::SignedIn, None),
                 }
             }
-            Ending::Exited(_) => {
+            // A login kept in the account's folder is left owner-only.
+            (Ending::Exited(Some(status)), None) if status.success() => match self
+                .account
+                .as_ref()
+                .map(|account| account.invocation.secure_login(&account.directory))
+            {
+                Some(Err(refusal)) => (
+                    SignInStageV1::Failed,
+                    Some(SignInFailureV1::new(
+                        refusal.code(),
+                        Some(refusal.message().to_owned()),
+                    )),
+                ),
+                _ => (SignInStageV1::SignedIn, None),
+            },
+            (Ending::Exited(_), _) => {
                 let plain = plain_text(&output);
                 let said = answered_at
                     .and_then(|offset| plain.get(offset..))
@@ -189,15 +215,15 @@ impl Supervision {
                     Some(SignInFailureV1::new("provider_sign_in_refused", said)),
                 )
             }
-            Ending::Expired => (
+            (Ending::Expired, _) => (
                 SignInStageV1::Failed,
                 Some(SignInFailureV1::new("provider_sign_in_expired", None)),
             ),
-            Ending::Canceled => (
+            (Ending::Canceled, _) => (
                 SignInStageV1::Failed,
                 Some(SignInFailureV1::new("provider_sign_in_canceled", None)),
             ),
-            Ending::Abandoned => (
+            (Ending::Abandoned, _) => (
                 SignInStageV1::Failed,
                 Some(SignInFailureV1::new("provider_sign_in_abandoned", None)),
             ),
