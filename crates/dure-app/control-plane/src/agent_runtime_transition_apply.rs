@@ -68,7 +68,7 @@ mod workspace;
 use admission::validate_replay;
 use source_background_work::{
     only_scheduled_prompts, recorded_running_work, refuse_busy_structured_source,
-    refuse_recorded_work, shows_structured_rest, source_busy_refusal,
+    refuse_recorded_work, scheduled_work, shows_structured_rest, source_busy_refusal,
     structured_source_busy_reason,
 };
 pub(crate) use workspace::{
@@ -742,21 +742,6 @@ fn structured_stop_failure(
     }
 }
 
-async fn start_target(
-    state: &ServiceState,
-    transition: &AgentRuntimeTransitionRecordV1,
-    prepared_profile: PreparedProviderCredentialLaunchV1,
-) -> Result<AgentRuntimeTransitionRecordV1, TargetStartFailure> {
-    match transition.intent.target_interaction_profile {
-        AgentInteractionProfileV1::NativeCli => {
-            native::start_target(state, transition, prepared_profile).await
-        }
-        AgentInteractionProfileV1::StructuredProtocol => {
-            start_structured_target(state, transition, prepared_profile).await
-        }
-    }
-}
-
 async fn start_structured_target(
     state: &ServiceState,
     transition: &AgentRuntimeTransitionRecordV1,
@@ -839,6 +824,15 @@ async fn start_structured_target(
         }
         (opened.map_err(structured_target_failure)?, None)
     };
+    record_structured_target(state, transition, opened, workspace).await
+}
+
+async fn record_structured_target(
+    state: &ServiceState,
+    transition: &AgentRuntimeTransitionRecordV1,
+    opened: dure_app::AgentInteractionBindingV1,
+    workspace: Option<dure_app::WorkspaceRecordV1>,
+) -> Result<AgentRuntimeTransitionRecordV1, TargetStartFailure> {
     advance(
         state,
         transition,
@@ -1209,6 +1203,9 @@ fn repair_store_error(error: DomainStoreErrorV1) -> super::BackendDispatchError 
     }
 }
 
+/// The refusal of a change whose source is not at rest.
+const SOURCE_BUSY_CODE: &str = "agent_runtime_source_busy";
+
 /// An idle-only stop refused before admission: nothing was stopped, switched
 /// or recorded, so the same request may be retried once the source is idle.
 /// The reason code names the Host evidence; clients own the guidance. The
@@ -1223,7 +1220,7 @@ fn source_busy(
         details["backgroundWork"] = work;
     }
     super::BackendDispatchError {
-        code: "agent_runtime_source_busy".into(),
+        code: SOURCE_BUSY_CODE.into(),
         message: format!(
             "The current session is not idle ({}). Nothing was stopped or changed; retry the same request once it is idle.",
             reason.code()

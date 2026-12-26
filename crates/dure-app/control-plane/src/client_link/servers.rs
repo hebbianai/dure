@@ -22,7 +22,8 @@ use dure_app::{AgentIdV1, AgentManagerChoiceV1, RemoteServerV1};
 use dure_backend_client::profile_removals::profile_removals;
 
 use super::WIRE;
-use super::reach::{Reached, others, profile_now};
+use super::reach::{Reached, account_of, others, profile_now};
+use super::settled_holding_consents;
 use crate::agent_spawn_parents::{RunParent, RunParents};
 use crate::capability_wire::{clock, random_id};
 use crate::{BackendDispatchError, ServiceState};
@@ -111,6 +112,27 @@ pub(crate) async fn managers(
         .client_link_run_parents((profile_id, &now.destination.backend_id), agent_ids)
         .await
         .map_err(|error| WIRE.store_error(error))?;
+    // Only a link brings this computer what a child there reports, and only
+    // under a consent for that server.
+    // While the consents can't be read, none counts, and clients ask again
+    // once they can.
+    let brought = !started.is_empty()
+        && settled_holding_consents(state)
+            .await
+            .unwrap_or_else(|()| {
+                state.client_links.answered_unread();
+                Vec::new()
+            })
+            .iter()
+            .any(|consent| {
+                account_of(&state.home, consent)
+                    .is_ok_and(|account| account.iter().any(|one| one.profile_id == profile_id))
+            });
+    let leads_not_told = if brought {
+        Vec::new()
+    } else {
+        started.keys().cloned().collect()
+    };
     let chosen = match &server {
         Some(server) => chosen(state, server, agent_ids).await?,
         None => BTreeMap::new(),
@@ -128,6 +150,7 @@ pub(crate) async fn managers(
             unread: Vec::new(),
             names: BTreeMap::new(),
             scheduled: Vec::new(),
+            leads_not_told,
         },
     ))
 }

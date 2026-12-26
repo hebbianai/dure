@@ -164,6 +164,47 @@ describe("messages steered into a cut turn", () => {
 		]);
 	});
 
+	it("leave the page once Dure's notice of the cut, which holds them all, runs", () => {
+		const { rows, queued } = page(
+			"the copy is Dure's notice of the cut, which holds each message of the turn",
+		);
+		expect([...showInputOnce(rows, queued).queuedAgainRows]).toEqual([["item-5", 2]]);
+		const notice = rows[9]?.item.body;
+		if (notice?.type !== "message") throw new Error("the notice's row");
+		expect(drawn(rows, queued)).toEqual([
+			"queued again",
+			{ turn: "completed", holds: [notice.markdown, "Paris, and Rome."] },
+		]);
+		// The notice's words are the agent's: the bubble shows the messages.
+		expect(presentUserMessage(notice.markdown).text).toBe(
+			"What is the capital of France?\n\nAnd of Italy?",
+		);
+	});
+
+	it("stays in the cut turn while that notice waits in the queue", () => {
+		const { rows, queued } = page(
+			"while that notice waits in the queue, a message steered into the cut turn stays in it",
+		);
+		expect([...showInputOnce(rows, queued).queuedAgainRows]).toEqual([["item-5", 1]]);
+		expect(drawn(rows, queued)).toEqual(["And of Italy?", "queued again"]);
+	});
+
+	it("count a notice of Dure's own that joined the turn", () => {
+		const { rows, queued } = page(
+			"a notice that joined a cut turn was queued again with the message that began it",
+		);
+		expect([...showInputOnce(rows, queued).queuedAgainRows]).toEqual([["item-6", 2]]);
+	});
+
+	it("leave a notice whose copy left the queue unsent in the turn it began", () => {
+		const { rows, queued } = page(
+			"a notice that began a cut turn stays in it once its copy left the queue unsent",
+		);
+		const once = showInputOnce(rows, queued);
+		expect(once.queuedAgainRows.size).toBe(0);
+		expect(once.rows).toEqual(rows);
+	});
+
 	it("counts the messages whose rows the page holds", () => {
 		const counted = (name: string) => {
 			const { rows, queued } = page(name);

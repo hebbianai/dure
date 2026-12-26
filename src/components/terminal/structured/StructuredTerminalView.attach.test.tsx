@@ -1357,7 +1357,7 @@ describe("StructuredTerminalView resize transaction", () => {
 		expect(resume).toHaveBeenCalledOnce();
 
 		await act(async () => rejectResume(new Error("resume failed")));
-		const retry = await view.findByRole("button", { name: "세션 이어서 재개" });
+		const retry = await view.findByRole("button", { name: "세션 재개" });
 		expect(paneActionSnapshot(paneId)?.actions).toEqual(["resume"]);
 		fireEvent.click(retry);
 		await waitFor(() => expect(resume).toHaveBeenCalledTimes(2));
@@ -1391,7 +1391,7 @@ describe("StructuredTerminalView resize transaction", () => {
 		});
 		await waitFor(() =>
 			expect(
-				view.getByRole("button", { name: "세션 이어서 재개" }),
+				view.getByRole("button", { name: "세션 재개" }),
 			).toBeTruthy(),
 		);
 		expect(onAttachRecoveryPresentationChange).toHaveBeenCalledWith(true);
@@ -1406,7 +1406,7 @@ describe("StructuredTerminalView resize transaction", () => {
 		expect(copied).toContain("agent=a-1 pane=p-1 session=s-1");
 		expect(copied).toContain("Provider has exited");
 
-		fireEvent.click(view.getByRole("button", { name: "세션 이어서 재개" }));
+		fireEvent.click(view.getByRole("button", { name: "세션 재개" }));
 		expect(resume).toHaveBeenCalledTimes(1);
 		await waitFor(() =>
 			expect(view.getByText("세션을 다시 여는 중…")).toBeTruthy(),
@@ -1486,7 +1486,7 @@ describe("StructuredTerminalView resize transaction", () => {
 		});
 
 		const resumeButton = await view.findByRole("button", {
-			name: "세션 이어서 재개",
+			name: "세션 재개",
 		});
 		fireEvent.click(resumeButton);
 		await waitFor(() => expect(resume).toHaveBeenCalledTimes(1));

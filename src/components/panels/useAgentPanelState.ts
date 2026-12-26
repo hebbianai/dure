@@ -2,28 +2,14 @@
 // Runtime transitions themselves live in one provider-neutral action; this
 // hook only projects their committed state into the mounted pane.
 
-import { useCallback, useRef, useState } from "react";
-import { useAgentRuntimeLaunchSelectionHydration } from "@/components/panels/useAgentRuntimeLaunchSelectionHydration";
+import { useCallback } from "react";
+import { useAgentLaunchSelectionView } from "@/components/panels/useAgentLaunchSelectionView";
 import { useStructuredAgentRuntimeInvalidation } from "@/components/panels/useStructuredAgentRuntimeInvalidation";
 import { useConversationContinuation } from "@/components/sessions/useConversationContinuation";
 import { useExitedAtSignIn } from "@/components/sessions/useExitedAtSignIn";
+import { agentBackendProfileId } from "@/lib/agents/agentBackendProfile";
 import { requestAgentCredentialTransition } from "@/lib/agents/agentCredentialTransition";
-import type { AgentRuntimeLaunchPresentation } from "@/lib/agents/agentRuntimeLaunchPresentation";
-import {
-	type AgentRuntimeLaunchExpectation,
-	type AgentRuntimeLaunchFailure,
-	type AgentRuntimeLaunchSelectionUpdateV1,
-	type AgentRuntimeLaunchSelectionView,
-	agentRuntimeLaunchFailure,
-	agentRuntimeLaunchRejected,
-} from "@/lib/agents/agentRuntimeLaunchSelection";
-import {
-	cancelPendingLaunchSelectionChange,
-	pendingLaunchSelectionChange,
-	requestAgentLaunchSelectionChange,
-} from "@/lib/agents/agentRuntimeLaunchSelectionChange";
-import { agentRuntimePaneActionOwnerKey } from "@/lib/agents/agentRuntimePaneAction";
-import { agentRuntimePresentationOwnerKey } from "@/lib/agents/agentRuntimePresentationOwner";
+import { withLaunchPicksHeld } from "@/lib/agents/agentLaunchHolds";
 import {
 	type AgentRuntimeTransitionObserver,
 	type AgentRuntimeTransitionRequest,
@@ -31,9 +17,6 @@ import {
 	transitionAgentRuntime,
 } from "@/lib/agents/agentRuntimeTransitionAction";
 import type { DureAgentRuntimeSourceStopPolicyV1 } from "@/lib/ipc/dureAgentRuntime";
-import { sameDureBackendRouteAuthority } from "@/lib/ipc/dureBackendRoute";
-import { applyDeferredCredentialSwitchNow } from "@/lib/sessions/credentials/deferredCredentialSwitchRuntime";
-import { managedConversationId } from "@/lib/sessions/managed/managedConversationIdentity";
 import { useStore } from "@/store";
 import type { Agent, Provider } from "@/types";
 
@@ -44,56 +27,15 @@ type PanelRuntimeTransitionRequest = Omit<
 	requestedAgentId: string;
 };
 
-interface LaunchActionState {
-	readonly request: number;
-	readonly ownerKey: string | null;
-	readonly boundary?: AgentRuntimeLaunchPresentation;
-	readonly switching: boolean;
-	/** The switch is one the running runtime takes from its next turn. */
-	readonly inPlace?: boolean;
-	readonly error: AgentRuntimeLaunchFailure | null;
-}
-
-function launchActionBoundaryMatches(
-	current: AgentRuntimeLaunchPresentation | undefined,
-	action: LaunchActionState,
-) {
-	if (!action.boundary) {
-		return !current || current.ownerKey !== action.ownerKey;
-	}
-	return (
-		current?.ownerKey === action.boundary.ownerKey &&
-		current.selectionRevision === action.boundary.selectionRevision &&
-		sameDureBackendRouteAuthority(
-			current.routeAuthority,
-			action.boundary.routeAuthority,
-		)
-	);
-}
-
 export function useAgentPanelState(agentId: string, panelId: string) {
 	const agent = useStore((state) =>
 		state.agents.find((candidate) => candidate.id === agentId),
 	);
-	const structuredBackendProfileId =
-		agent?.interactionProfile?.backendProfileId;
-	const structuredInteractionSessionId =
-		agent?.interactionProfile?.interactionSessionId;
-	const runtimePresentationOwnerKey = agent
-		? agentRuntimePresentationOwnerKey(agent)
-		: null;
-	const {
-		launchState,
-		setLaunchState,
-		retryHydration: retryLaunchHydration,
-	} = useAgentRuntimeLaunchSelectionHydration({
+	const { launchSelection, setLaunchState } = useAgentLaunchSelectionView(
+		agent,
 		agentId,
-		ownerKey: runtimePresentationOwnerKey,
-		backendProfileId: structuredBackendProfileId,
-		interactionSessionId: structuredInteractionSessionId,
-		isCurrentSource: isCurrentStructuredLaunchSelectionSource,
-		recoverRuntimeProjection: recoverStructuredAgentRuntimeProjection,
-	});
+		{ paneId: panelId },
+	);
 	const transitionRuntime = useCallback(
 		async (
 			{ requestedAgentId, ...request }: PanelRuntimeTransitionRequest,
@@ -102,7 +44,12 @@ export function useAgentPanelState(agentId: string, panelId: string) {
 			if (requestedAgentId !== agentId) {
 				throw new Error("client_agent_runtime_transition_conflict");
 			}
-			return await transitionAgentRuntime({ ...request, agentId }, observer);
+			const current = getAgentById(agentId);
+			const run = () =>
+				transitionAgentRuntime({ ...request, agentId }, observer);
+			return await (current
+				? withLaunchPicksHeld(agentBackendProfileId(current), agentId, run)
+				: run());
 		},
 		[agentId],
 	);
@@ -170,159 +117,6 @@ export function useAgentPanelState(agentId: string, panelId: string) {
 		},
 		[agentId],
 	);
-	const launchActionRequest = useRef(0);
-	const activeLaunchAction = useRef<LaunchActionState | undefined>(undefined);
-	const [launchActionState, setLaunchActionState] =
-		useState<LaunchActionState>();
-	const switchLaunchSelection = useCallback(
-		(
-			update: AgentRuntimeLaunchSelectionUpdateV1,
-			expected?: AgentRuntimeLaunchExpectation,
-			options?: { readonly inPlace?: boolean },
-		) => {
-			const current = getAgentById(agentId);
-			const actionOwnerKey = current
-				? agentRuntimePresentationOwnerKey(current)
-				: null;
-			const actionRequest = ++launchActionRequest.current;
-			const actionPresentation =
-				useStore.getState().agentRuntimeLaunchPresentation[agentId];
-			const boundary =
-				actionPresentation?.ownerKey === actionOwnerKey
-					? actionPresentation
-					: undefined;
-			const action: LaunchActionState = {
-				request: actionRequest,
-				ownerKey: actionOwnerKey,
-				...(boundary ? { boundary } : {}),
-				switching: true,
-				...(options?.inPlace ? { inPlace: true } : {}),
-				error: null,
-			};
-			activeLaunchAction.current = action;
-			setLaunchActionState(action);
-			const isCurrentAction = () => {
-				const active = activeLaunchAction.current;
-				if (!active || active.request !== actionRequest) return false;
-				const latest = getAgentById(agentId);
-				if (
-					launchActionRequest.current !== actionRequest ||
-					!latest ||
-					agentRuntimePresentationOwnerKey(latest) !== active.ownerKey
-				) {
-					return false;
-				}
-				const presentation =
-					useStore.getState().agentRuntimeLaunchPresentation[agentId];
-				return launchActionBoundaryMatches(presentation, active);
-			};
-			const onSourceProjection = (source: AgentRuntimeLaunchPresentation) => {
-				const active = activeLaunchAction.current;
-				if (!active || active.request !== actionRequest) return;
-				const observed: LaunchActionState = {
-					...active,
-					ownerKey: source.ownerKey,
-					boundary: source,
-				};
-				activeLaunchAction.current = observed;
-				setLaunchActionState(observed);
-			};
-			return requestAgentLaunchSelectionChange(
-				{
-					agentId,
-					panelId,
-					update,
-					expected,
-					isCurrent: isCurrentAction,
-				},
-				{ onSourceProjection },
-			)
-				.catch((error) => {
-					if (!isCurrentAction()) return agentRuntimeLaunchRejected(error);
-					setLaunchActionState((state) => {
-						if (!state || state.request !== actionRequest) return state;
-						const failed = {
-							...state,
-							switching: false,
-							error: agentRuntimeLaunchFailure(error),
-						};
-						activeLaunchAction.current = failed;
-						return failed;
-					});
-					return agentRuntimeLaunchRejected(error);
-				})
-				.finally(() => {
-					if (!isCurrentAction()) return;
-					setLaunchActionState((state) => {
-						if (!state || state.request !== actionRequest || !state.switching) {
-							return state;
-						}
-						const settled = { ...state, switching: false };
-						activeLaunchAction.current = settled;
-						return settled;
-					});
-				});
-		},
-		[agentId, panelId],
-	);
-	const committedLaunchPresentation = useStore(
-		(state) => state.agentRuntimeLaunchPresentation[agentId],
-	);
-	const launchActionIsCurrent =
-		launchActionState?.ownerKey === runtimePresentationOwnerKey &&
-		launchActionBoundaryMatches(committedLaunchPresentation, launchActionState);
-	const dismissLaunchError = useCallback(
-		() =>
-			setLaunchActionState((state) => {
-				if (!state) return state;
-				const dismissed = { ...state, error: null };
-				activeLaunchAction.current = dismissed;
-				return dismissed;
-			}),
-		[],
-	);
-	const pendingLaunch = pendingLaunchSelectionChange(agent);
-	const launchSelection: AgentRuntimeLaunchSelectionView = {
-		...(pendingLaunch
-			? {
-					pending: pendingLaunch,
-					cancelPending: () =>
-						cancelPendingLaunchSelectionChange(
-							agentId,
-							pendingLaunch.requestId,
-						),
-					applyPendingNow: () =>
-						applyDeferredCredentialSwitchNow(agentId, pendingLaunch.requestId),
-				}
-			: {}),
-		ownerKey: agent ? agentRuntimePaneActionOwnerKey(agent) : undefined,
-		paneId: panelId,
-		...(launchState.loaded
-			? { selectionRevision: launchState.selectionRevision }
-			: {}),
-		conversationId: agent ? managedConversationId(agent) : undefined,
-		loaded: launchState.loaded,
-		hydrationError: launchState.hydrationError,
-		model: launchState.model,
-		effort: launchState.effort,
-		permissionMode: launchState.permissionMode,
-		switching: launchActionIsCurrent && launchActionState?.switching === true,
-		...(launchActionIsCurrent &&
-		launchActionState?.switching === true &&
-		launchActionState.inPlace
-			? { switchingInPlace: true }
-			: {}),
-		error: launchActionIsCurrent
-			? (launchActionState?.error?.detail ?? null)
-			: null,
-		errorMessage: launchActionIsCurrent
-			? launchActionState?.error?.message
-			: undefined,
-		switchSelection: switchLaunchSelection,
-		retryHydration: retryLaunchHydration,
-		dismissError: dismissLaunchError,
-	};
-
 	return {
 		agent,
 		backendManaged: agent?.runtimeBinding?.runtime === "hmux_managed_v1",
@@ -362,7 +156,6 @@ export function useNativeAgentPanelState(agent: Agent) {
 		sshHosts,
 		project,
 		getActiveSpaceId,
-		getProjectSshHost,
 	};
 }
 
@@ -405,25 +198,4 @@ function getAgentById(agentId: string) {
 	return useStore
 		.getState()
 		.agents.find((candidate) => candidate.id === agentId);
-}
-
-function isCurrentStructuredLaunchSelectionSource(
-	agentId: string,
-	backendProfileId: string,
-	interactionSessionId: string,
-) {
-	const profile = getAgentById(agentId)?.interactionProfile;
-	return (
-		profile?.kind === "structured_protocol" &&
-		profile.backendProfileId === backendProfileId &&
-		profile.interactionSessionId === interactionSessionId
-	);
-}
-
-function getProjectSshHost(projectId: string | undefined) {
-	const state = useStore.getState();
-	const project = state.projects.find(
-		(candidate) => candidate.id === projectId,
-	);
-	return state.sshHosts.find((host) => host.id === project?.sshHostId);
 }

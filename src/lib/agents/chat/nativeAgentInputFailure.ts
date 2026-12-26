@@ -6,6 +6,7 @@ import {
 	type OlderBackend,
 } from "@/lib/agents/chat/backendFailure";
 import { t } from "@/lib/i18n";
+import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
 
 /** A refused or failed send: the typed token, the message the error carried
  * (already translated for refusals raised in the client), and when it
@@ -80,6 +81,22 @@ const INPUT_ERROR_COPY: Record<string, string> = {
 	hmux_input_draft_pending: "agents.nativeChat.error.terminalDraft",
 };
 
+/** Whether the agent's process runs and rests, as far as the Host can tell,
+ * and its provider has reported nothing since it started. A refusal then may
+ * not end by waiting: a sign-in or another startup question may be open that
+ * nothing reports (#4104). */
+export function nativeAgentUnreportedSinceStart({
+	lifecycle,
+	activity,
+	source,
+}: Pick<HmuxAgentRuntimeState, "lifecycle" | "activity" | "source">): boolean {
+	return (
+		lifecycle === "running" &&
+		activity === "waiting" &&
+		(source === "process_lifecycle" || source === "controller_input")
+	);
+}
+
 /** Whether a failed send may still have reached the terminal: the composer
  * then holds it like a sent prompt, so the provider never queues it twice,
  * and keeps the draft in case it did not. */
@@ -100,6 +117,8 @@ interface NativeAgentInputNotice extends ActionErrorPresentation {
 	readonly startCurrent?: string;
 	/** What failed it is over: sending it again gets through. */
 	readonly over?: true;
+	/** The remedy is to write in the agent's terminal. */
+	readonly inTerminal?: true;
 }
 
 const ACTIVATE_COMMAND = "dure backend activate";
@@ -134,11 +153,13 @@ export function currentBackendNotice(release: string): ActionErrorPresentation {
  * explains as the backend's state, any other token as the message its error
  * carried, and a bare unknown token verbatim. The token stays as the
  * diagnostic detail whenever it is not already the message. `mayStart` says
- * that this window may start this computer's backend: a full one. */
+ * that this window may start this computer's backend: a full one.
+ * `unreported` is `nativeAgentUnreportedSinceStart` of the agent now. */
 export function presentNativeAgentInputFailure(
 	failure: NativeAgentInputFailure,
 	{ older, current }: Pick<BackendFailureContext, "older" | "current"> = {},
 	mayStart = false,
+	unreported = false,
 ): NativeAgentInputNotice {
 	const { code, message, atMs } = failure;
 	const cause = backendFailureCause(code);
@@ -157,6 +178,15 @@ export function presentNativeAgentInputFailure(
 			atMs,
 			retry: true,
 			...(startCurrent && { startCurrent }),
+		};
+	}
+	if (unreported && code === "agent_runtime_native_not_idle") {
+		return {
+			message: t("agents.nativeChat.error.notReported"),
+			detail: code,
+			atMs,
+			retry: false,
+			inTerminal: true,
 		};
 	}
 	const key = INPUT_ERROR_COPY[code];

@@ -19,6 +19,10 @@ import { AgentPanelWindowActions } from "@/components/panels/AgentPanelWindowAct
 import { useNativeAgentToolbarState } from "@/components/panels/useAgentPanelState";
 import type { AgentLaunchSelectionSurface } from "@/lib/agents/agentLaunchSelectionSurface";
 import { readAgentProjectMoveRefusal } from "@/lib/agents/agentProjectMoveRefusalRead";
+import {
+	agentProjectMoveWaits,
+	offersAgentProjectMove,
+} from "@/lib/agents/agentProjectMovePort";
 import type { AgentProjectMovePort } from "@/lib/agents/agentProjectMoveTypes";
 import { agentRuntimePresentationOwnerKey } from "@/lib/agents/agentRuntimePresentationOwner";
 import type { NativeAgentViewPort } from "@/lib/agents/chatHandover";
@@ -176,7 +180,7 @@ function NativeAgentToolbarControls({
 							onSwitchingChange={setTransitioning}
 						/>,
 					)}
-				{structuredRuntimeActionsAvailable &&
+				{offersAgentProjectMove(agent) &&
 					toolbarControls.visible("project-move") &&
 					toolbarControls.slot(
 						"project-move",
@@ -186,8 +190,7 @@ function NativeAgentToolbarControls({
 							disabled={
 								transitioning ||
 								sourceUnavailable ||
-								!!agent.pendingCredentialSwitch ||
-								!!agent.pendingCmd
+								agentProjectMoveWaits(agent)
 							}
 							disabledTitle={sourceUnavailableTitle}
 							readRefusal={() => readAgentProjectMoveRefusal(agent, project)}

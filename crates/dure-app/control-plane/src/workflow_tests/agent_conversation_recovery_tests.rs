@@ -1757,10 +1757,11 @@ async fn provider_acknowledges(state: &ServiceState, input: dure_app::AgentStart
 }
 
 /// A second message joins the turn [`provider_takes_a_message`] began, and
-/// the provider acknowledges it.
+/// the provider acknowledges it, unless `acknowledged` is false.
 async fn provider_takes_a_steered_message(
     state: &ServiceState,
     binding: &AgentInteractionBindingV1,
+    acknowledged: bool,
 ) {
     let steer = dure_app::AgentStartTurnIntentV1 {
         schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
@@ -1776,7 +1777,9 @@ async fn provider_takes_a_steered_message(
         .record_agent_steer_intent(&steer, Some(dure_app::AgentInputOriginV1::Person))
         .await
         .unwrap();
-    provider_acknowledges(state, steer).await;
+    if acknowledged {
+        provider_acknowledges(state, steer).await;
+    }
 }
 
 /// The provider's host records `body` as the next event of `binding`'s
@@ -1985,7 +1988,7 @@ async fn a_message_steered_into_a_turn_its_provider_never_read_is_given_again_be
     let heard = || runtime.commands.inputs.lock().unwrap().clone();
 
     provider_takes_a_message(&state, &binding, true).await;
-    provider_takes_a_steered_message(&state, &binding).await;
+    provider_takes_a_steered_message(&state, &binding, true).await;
     provider_is_killed_and_resumed(&state, &binding, "provider-killed").await;
 
     let given = eventually(async || !heard().is_empty()).await;
@@ -2519,6 +2522,121 @@ async fn a_cut_notice_its_provider_was_killed_before_reading_is_given_again_once
     assert_eq!(all, [NOTICE, NOTICE]);
 }
 
+/// A message from an agent on another backend is input too, and begins a
+/// turn as Dure's notice of who it is from. A provider killed before it read
+/// that message never heard it, so the replacement queues it again as it
+/// does a person's (#3633): the relaunched provider is given the same words
+/// in place of the notice that its turn was cut off, in a turn that records
+/// them as that notice again.
+#[tokio::test]
+async fn a_remote_message_its_provider_was_killed_before_reading_is_given_again_as_its_notice() {
+    let (_root, state, binding, runtime, loops) = headless_chat_fixture(false).await;
+    let heard = || runtime.commands.inputs.lock().unwrap().clone();
+    let sender = dure_app::AgentIdV1::new("agent-remote-1").unwrap();
+    let (title, markdown) = crate::client_link::frame("build-box", &sender, "rebase onto main");
+    let from =
+        agent_orchestration::domain::InteractionSender::remote(crate::client_link::remote_sender(
+            "build-box",
+            &dure_app::ClientOutboxSenderV1::of(sender.clone(), "claude-3"),
+        ));
+    let parent = crate::child_result_delivery::ChildParent::Agent {
+        agent_id: binding.agent_id.clone(),
+        session: None,
+    };
+    let inbox = crate::agent_inbox::AgentInbox::of(&state, &parent)
+        .await
+        .unwrap()
+        .expect("the Chat Agent was given no inbox");
+    let message = crate::agent_inbox::InboxMessage {
+        ids: crate::agent_inbox::InboxMessageIds {
+            interaction_id: "message-remote".into(),
+            input_id: "message-remote".into(),
+        },
+        title,
+        markdown: markdown.clone(),
+        chat_notice: crate::agent_inbox::remote_notice(&from),
+        from: Some(from),
+        hearing: crate::agent_inbox::Hearing::OwnTurn,
+    };
+    inbox.deliver(&state, message).await.unwrap();
+    // The provider takes the message and acknowledges it, and goes no
+    // further. The backend records that acknowledgement right after the
+    // provider takes the message; the same one recorded here repeats it, so
+    // the provider is killed after its acknowledgement and never before.
+    let taken = eventually(async || !heard().is_empty()).await;
+    let input = crate::agent_conversation_outcome::read_tail(&state.store, &binding, 128)
+        .await
+        .unwrap()
+        .and_then(|page| {
+            page.rows.iter().find_map(|row| match &row.item.body {
+                dure_app::AgentTimelineItemBodyV1::Notice { .. } => {
+                    row.item.client_message_id.clone()
+                }
+                _ => None,
+            })
+        });
+    if let Some(input) = input.clone() {
+        provider_acknowledges(
+            &state,
+            dure_app::AgentStartTurnIntentV1 {
+                schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
+                interaction_session_id: binding.interaction_session_id.clone(),
+                runtime: binding.runtime.clone(),
+                turn_id: dure_app::AgentTurnIdV1::new("turn-remote").unwrap(),
+                client_message_id: input,
+                input: markdown.clone(),
+                requested_at_ms: binding.updated_at_ms + 1,
+            },
+        )
+        .await;
+    }
+
+    provider_is_killed_and_resumed(&state, &binding, "provider-killed").await;
+    let again = eventually(async || heard().len() > 1).await;
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    let all = heard();
+    let current = state
+        .store
+        .agent_interaction_for_agent(&binding.agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let page = crate::agent_conversation_outcome::read_tail(&state.store, &current, 128)
+        .await
+        .unwrap()
+        .expect("the conversation reads");
+    for task in loops {
+        task.abort();
+    }
+
+    taken.expect("the provider was never given the message");
+    assert!(
+        input.is_some(),
+        "the message began no turn as Dure's notice"
+    );
+    again.expect("the message its provider never read was not given again");
+    assert_eq!(all, [markdown.clone(), markdown]);
+    let notices: Vec<_> = page
+        .rows
+        .iter()
+        .filter_map(|row| match &row.item.body {
+            dure_app::AgentTimelineItemBodyV1::Notice { notice, .. } => Some((
+                row.item.client_message_id.as_ref()?.to_string(),
+                notice.kind,
+            )),
+            _ => None,
+        })
+        .collect();
+    let [(first, first_kind), (second, second_kind)] = notices.as_slice() else {
+        panic!("the conversation holds the notice and the one given again: {notices:?}");
+    };
+    assert_eq!(second, &dure_app::refused_steer_queue_id(first));
+    assert_eq!(
+        [first_kind, second_kind],
+        [&dure_app::AgentNoticeKindV1::RemoteMessage; 2]
+    );
+}
+
 /// How a cut turn stood whose message is not given again.
 enum NotUnread {
     /// Its provider had begun its answer when it was killed.
@@ -2571,17 +2689,30 @@ async fn a_message_its_provider_had_begun_to_answer_is_not_given_again() {
     a_cut_message_is_not_given_again(NotUnread::Answered).await;
 }
 
-/// Dure only lost the provider of a turn that held nothing but the message
-/// that began it, a message that provider had taken: no exit status says that
-/// it went unread, and nothing shows that the agent began on it. The agent was
-/// told only that its turn was cut off, so the message read as sent and was
-/// never answered. The notice of the cut now holds the message, whole, and
-/// is given under the message's second ID.
-#[tokio::test]
-async fn a_message_whose_provider_dure_only_lost_is_given_again_in_the_notice_of_its_cut() {
+/// What the relaunched provider heard of a cut turn whose provider Dure only
+/// lost, and what the conversation shows of that turn's messages.
+struct ToldOfLostProvider {
+    heard: Vec<String>,
+    /// The ID the notice's turn runs under.
+    turn: Option<String>,
+    /// The person's messages the conversation shows, each under its ID and
+    /// as it reads to a person.
+    shown: Vec<(Option<String>, String)>,
+    /// How many cut turns read as the one line that says their messages were
+    /// queued again.
+    queued_again: usize,
+}
+
+/// Dure only loses the provider of a turn that held nothing but the message
+/// that began it, which that provider had taken, and with `steered` a second
+/// message that joined it: one the provider acknowledged, or not.
+async fn dure_only_loses_the_provider_of_a_turn(steered: Option<bool>) -> ToldOfLostProvider {
     let (_root, state, binding, runtime, loops) = headless_chat_fixture(false).await;
 
     provider_takes_a_message(&state, &binding, true).await;
+    if let Some(acknowledged) = steered {
+        provider_takes_a_steered_message(&state, &binding, acknowledged).await;
+    }
     provider_ends(&state, &binding, false).await;
 
     let told = eventually(async || !runtime.commands.inputs.lock().unwrap().is_empty()).await;
@@ -2603,23 +2734,8 @@ async fn a_message_whose_provider_dure_only_lost_is_given_again_in_the_notice_of
     }
 
     told.expect("the relaunched provider was never told its turn was cut off");
-    assert_eq!(
-        heard,
-        [
-            "Your last turn was cut off before it finished: Dure restarted this conversation's \
-             runtime. Nothing shows that you began on the message that started it, so here it \
-             is again:\n\nwhat is left to do?\n\nIf you had begun on it, check what already \
-             happened before you repeat a step that changes something."
-        ]
-    );
-    assert!(
-        page.active_turn
-            .as_ref()
-            .is_some_and(|turn| turn.client_message_id.as_str() == "message-taken-queued"),
-        "the notice runs under the second ID of the message it holds"
-    );
-    // A conversation shows the message once, alone, in the turn the notice
-    // began: the notice's own words are the agent's.
+    // A conversation shows each message once, in the turn the notice began:
+    // the notice's own words are the agent's.
     let once = dure_app::input_shown_once(
         &page.rows,
         page.queued_inputs
@@ -2627,29 +2743,124 @@ async fn a_message_whose_provider_dure_only_lost_is_given_again_in_the_notice_of
             .iter()
             .map(|input| &input.client_message_id),
     );
-    let shown: Vec<_> = page
-        .rows
-        .iter()
-        .filter(|row| !once.leaves_out(row))
-        .filter_map(|row| match &row.item.body {
-            dure_app::AgentTimelineItemBodyV1::Message {
-                role: dure_app::AgentTimelineMessageRoleV1::User,
-                markdown,
-            } => Some((
-                row.item.client_message_id.as_ref().map(ToString::to_string),
-                dure_app::without_cut_notice(markdown),
-            )),
-            _ => None,
-        })
-        .collect();
+    ToldOfLostProvider {
+        heard,
+        turn: page
+            .active_turn
+            .as_ref()
+            .map(|turn| turn.client_message_id.to_string()),
+        shown: page
+            .rows
+            .iter()
+            .filter(|row| !once.leaves_out(row))
+            .filter_map(|row| match &row.item.body {
+                dure_app::AgentTimelineItemBodyV1::Message {
+                    role: dure_app::AgentTimelineMessageRoleV1::User,
+                    markdown,
+                } => Some((
+                    row.item.client_message_id.as_ref().map(ToString::to_string),
+                    dure_app::without_cut_notice(markdown).to_string(),
+                )),
+                _ => None,
+            })
+            .collect(),
+        queued_again: once.queued_again.len(),
+    }
+}
+
+/// Dure only lost the provider of a turn that held nothing but the message
+/// that began it, a message that provider had taken: no exit status says that
+/// it went unread, and nothing shows that the agent began on it. The agent was
+/// told only that its turn was cut off, so the message read as sent and was
+/// never answered. The notice of the cut now holds the message, whole, and
+/// is given under the message's second ID.
+#[tokio::test]
+async fn a_message_whose_provider_dure_only_lost_is_given_again_in_the_notice_of_its_cut() {
+    let told = dure_only_loses_the_provider_of_a_turn(None).await;
+
     assert_eq!(
-        shown,
+        told.heard,
+        [
+            "Your last turn was cut off before it finished: Dure restarted this conversation's \
+             runtime. Nothing shows that you began on the message that started it, so here it \
+             is again:\n\nwhat is left to do?\n\nIf you had begun on it, check what already \
+             happened before you repeat a step that changes something."
+        ]
+    );
+    assert_eq!(
+        told.turn.as_deref(),
+        Some("message-taken-queued"),
+        "the notice runs under the second ID of the message it holds"
+    );
+    assert_eq!(
+        told.shown,
         [(
             Some("message-taken-queued".to_string()),
-            "what is left to do?"
+            "what is left to do?".to_string()
         )]
     );
-    assert_eq!(once.queued_again.len(), 1);
+    assert_eq!(told.queued_again, 1);
+}
+
+/// A second message had joined that turn, and its provider had taken both.
+/// The notice of the cut held a message only where the turn held one, so the
+/// agent was told of the cut in the plain words: both messages read as sent
+/// and neither was answered (#3633). The notice now holds each, whole and in
+/// the order sent, under the second ID of the first, and the conversation
+/// shows them once, in the turn the notice began.
+#[tokio::test]
+async fn two_messages_whose_provider_dure_only_lost_are_given_again_in_the_notice_of_their_cut() {
+    let told = dure_only_loses_the_provider_of_a_turn(Some(true)).await;
+
+    assert_eq!(
+        told.heard,
+        [
+            "Your last turn was cut off before it finished: Dure restarted this conversation's \
+             runtime. Nothing shows that you began on the messages of that turn, so here they \
+             are again:\n\nwhat is left to do?\n\nThe message sent after it:\n\nand is the \
+             build green?\n\nIf you had begun on them, check what already happened before you \
+             repeat a step that changes something."
+        ]
+    );
+    assert_eq!(
+        told.turn.as_deref(),
+        Some("message-taken-queued"),
+        "the notice runs under the second ID of the first message it holds"
+    );
+    assert_eq!(
+        told.shown,
+        [(
+            Some("message-taken-queued".to_string()),
+            "what is left to do?\n\nand is the build green?".to_string()
+        )]
+    );
+    assert_eq!(told.queued_again, 1);
+}
+
+/// The notice of a cut is one input: it holds every message of the turn or
+/// none. The sender of a steered message its provider never acknowledged was
+/// not told that it was delivered, and decides whether to send it again, so
+/// the agent is told of that cut in the plain words, and the turn stays as
+/// it was.
+#[tokio::test]
+async fn a_turn_with_a_message_its_provider_never_acknowledged_is_told_of_in_the_plain_words() {
+    let told = dure_only_loses_the_provider_of_a_turn(Some(false)).await;
+
+    assert_eq!(
+        told.heard,
+        [
+            "Your last turn was cut off before it finished: Dure restarted this conversation's \
+             runtime, and commands that turn started have ended. Check what already happened \
+             before you repeat a step that changes something. Continue where you left off."
+        ]
+    );
+    assert_eq!(told.queued_again, 0);
+    let shown: Vec<_> = told.shown.iter().map(|(_, text)| text.as_str()).collect();
+    assert_eq!(
+        shown[..2],
+        ["what is left to do?", "and is the build green?"],
+        "the cut turn keeps its messages"
+    );
 }
 
 #[tokio::test]

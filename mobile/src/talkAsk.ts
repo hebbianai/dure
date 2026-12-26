@@ -10,7 +10,7 @@
  * as the row does: nothing here decides that a request was answered.
  */
 
-import type { RecentListRow } from "@/lib/team/recentConversations";
+import { type RecentListRow, recentKey } from "@/lib/team/recentConversations";
 import type { ChatRequestAnswer } from "./agentChatPending";
 import type { AgentChatAnswer } from "./agentChatPendingWire";
 import type { UnifiedSource } from "./allSessions";
@@ -18,6 +18,7 @@ import { type ApprovalAnswer, opensChatOnly } from "./chat";
 import { element } from "./dom";
 import type { HomeAnswer } from "./homeApprovalAnswer";
 import type { NeedsYouCard } from "./homeProjection";
+import { accountId } from "./hostAccounts";
 import { t } from "./i18n";
 import { drawParts } from "./textParts";
 import { projectWork, type WorkList, workItems } from "./workList";
@@ -66,7 +67,17 @@ function asksInTalk(card: NeedsYouCard): boolean {
 /** What the agent of the conversation `talkKey` (`recentKey`) asks there, or
  * nothing. */
 export function talkAsk(list: WorkList, talkKey: string): NeedsYouCard | undefined {
-	const card = workItems(list).find((item) => item.talk?.key === talkKey)?.card;
+	const card = workItems(list).find(({ talk, view }) => {
+		if (!talk) return false;
+		if (talk.key === talkKey) return true;
+		// Another pairing can supply the next inbox read while this talk stays open.
+		if (!view?.pairings) return false;
+		const account = accountId(talk.source.id, view.pairings);
+		for (const [id, holder] of view.pairings) {
+			if (holder.hubId === account && recentKey(id, talk.row.conversation) === talkKey) return true;
+		}
+		return false;
+	})?.card;
 	return card && asksInTalk(card) ? card : undefined;
 }
 
@@ -130,7 +141,7 @@ export function renderTalkAsk(
 }
 
 /** The card above the box of `talk`, as home lists its agent now, or none. */
-export function talkAskCard(app: TalkAskApp, talk: RecentListRow): HTMLElement | undefined {
+export function talkAskCard(app: TalkAskApp, talk: Pick<RecentListRow, "key">): HTMLElement | undefined {
 	const card = talkAsk(workNow(app.listing()), talk.key);
 	return (
 		card &&
