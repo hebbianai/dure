@@ -3,7 +3,7 @@ import { TriangleAlert } from "lucide-react";
 import type { ReactNode } from "react";
 import { cn } from "@/lib/utils";
 
-const BAR = "flex w-full min-w-0 items-center gap-2.5 rounded-lg border px-3 py-2 text-xs text-foreground";
+const BAR = "flex w-full min-w-0 gap-2.5 rounded-lg border px-3 py-2 text-xs text-foreground";
 const TONE = {
 	attention: "border-status-warn/45 bg-status-warn/12",
 	danger: "border-status-error/45 bg-status-error/12",
@@ -16,13 +16,18 @@ export function WaitBar({
 	slot,
 	tone = "attention",
 	action,
+	stacked = false,
 	children,
 }: {
 	slot: string;
 	tone?: keyof typeof TONE;
 	action?: { readonly label: string; run(): void };
+	/** Several lines: the sign stands beside the first, and the caller marks
+	 * which of them is the status. */
+	stacked?: boolean;
 	children: ReactNode;
 }) {
+	const bar = cn(BAR, stacked ? "items-start" : "items-center");
 	const body = (
 		<>
 			<TriangleAlert
@@ -39,13 +44,13 @@ export function WaitBar({
 					type="button"
 					data-tone={tone}
 					aria-label={action.label}
-					className={cn(BAR, TONE.attention, BUTTON)}
+					className={cn(bar, TONE.attention, BUTTON)}
 					onClick={action.run}
 				>
 					{body}
 				</button>
 			) : (
-				<div role="status" data-tone={tone} className={cn(BAR, TONE[tone])}>
+				<div role={stacked ? undefined : "status"} data-tone={tone} className={cn(bar, TONE[tone])}>
 					{body}
 				</div>
 			)}

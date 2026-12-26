@@ -342,30 +342,34 @@ async fn a_newer_read_takes_over_from_the_waiting_one() {
     outbox_request(&state, "client_outbox.read", read_body(0))
         .await
         .unwrap();
-    let started = Instant::now();
-    let ((older, older_elapsed), newer, sent) = tokio::join!(
-        async {
-            let page = outbox_request(&state, "client_outbox.read", read_body(20_000)).await;
-            (page, started.elapsed())
-        },
-        async {
-            tokio::time::sleep(Duration::from_millis(100)).await;
-            outbox_request(&state, "client_outbox.read", read_body(20_000)).await
-        },
-        async {
-            tokio::time::sleep(Duration::from_millis(400)).await;
-            outbox_request(
-                &state,
-                "client_outbox.send",
-                send_body(json!({ "agentId": "agent-work" }), "now"),
-            )
-            .await
+    let older = outbox_request(&state, "client_outbox.read", read_body(20_000));
+    let newer = outbox_request(&state, "client_outbox.read", read_body(20_000));
+    tokio::pin!(older, newer);
+    // The older read waits before the newer one starts.
+    while !state.client_outbox.has_waiting_read() {
+        tokio::select! {
+            page = &mut older => panic!("the older read answered alone: {page:?}"),
+            () = tokio::time::sleep(Duration::from_millis(5)) => {}
         }
-    );
-    assert_eq!(older.unwrap()["entries"], json!([]));
-    assert!(
-        older_elapsed < Duration::from_millis(350),
-        "{older_elapsed:?}"
+    }
+    // Nothing is sent yet, so only the newer read can end the older one
+    // before its own 20 seconds are over.
+    let page = tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::select! {
+            page = &mut older => page,
+            page = &mut newer => panic!("the newer read answered first: {page:?}"),
+        }
+    })
+    .await
+    .expect("the older read gives up its place");
+    assert_eq!(page.unwrap()["entries"], json!([]));
+    let (newer, sent) = tokio::join!(
+        newer,
+        outbox_request(
+            &state,
+            "client_outbox.send",
+            send_body(json!({ "agentId": "agent-work" }), "now"),
+        )
     );
     assert_eq!(
         newer.unwrap()["entries"][0]["entryId"],

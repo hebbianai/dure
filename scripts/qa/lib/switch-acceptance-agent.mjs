@@ -39,11 +39,13 @@ export function messageText(marks) {
 
 /** Shell commands for the job. It writes its result to `file` in one rename,
  * so a read sees all of it or nothing. A detached job runs in its own session
- * and outlives the provider; otherwise it is the provider's background shell. */
+ * and outlives the provider; otherwise it is the provider's background shell.
+ * The command ends only once that session exists: Codex kills what is left in
+ * a finished command's process group. */
 export function jobCommands(marks, file, { seconds, detached }) {
   const job = `: ${marks.start}; sleep ${seconds}; echo ${marks.result} > ${quoted(`${file}.tmp`)} && mv ${quoted(`${file}.tmp`)} ${quoted(file)}; echo ${marks.result}`;
   const start = detached
-    ? `(setsid -f sh -c ${quoted(job)} || nohup sh -c ${quoted(job)} &) >/dev/null 2>&1 </dev/null; echo ${marks.start}`
+    ? `(setsid -w sh -c ${quoted(`(${job}) &`)} || (nohup sh -c ${quoted(job)} &)) >/dev/null 2>&1 </dev/null; echo ${marks.start}`
     : job;
   const read = `: ${marks.read}; cat ${quoted(file)} 2>/dev/null || echo ${marks.pending}`;
   return { start, read, poll: `sleep 5; ${read}` };
