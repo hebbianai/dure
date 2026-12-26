@@ -246,8 +246,10 @@ usage limit or signed out leaves it unread. When you need to know, send with --t
 wake held, or read, and without --timeout 0 it waits until the agent reads it.
 Chat messages go to the conversation on its backend even when the app lists the Agent.
 Only a draft needs the app. Its receipt says drafted.
-If a Chat provider has exited, the conversation can queue the message and restart it; the receipt says
-when it couldn't restart or waits for its sign-in. A message queued for a Chat agent that hibernated wakes it on a current backend.
+A receipt that says queued also says what the message waits for, and prints the command that shows when
+a turn took it (Track:); do not send it again. --json gives both as diagnostic.message and
+diagnostic.follow. If a Chat provider has exited, the conversation can queue the message and restart it;
+the receipt says when it couldn't restart or waits for its sign-in. A message queued for a Chat agent that hibernated wakes it on a current backend.
 With --no-enter, review the structured chat draft and use Send when ready.
 Errors go to stderr with non-zero exit status; uncertain delivery is not retried, only
 checked: a Chat send asks again for the same message, which never arrives twice. With
@@ -377,9 +379,10 @@ export function warnUnguarded(command, agent, input, draftGuard) {
 const receiptName = (agent) => nameOrShortId(qualifiedAgentName(agent), agent.id);
 
 /** The stdout report of one accepted send. A durable message whose wake the
- * Host held, and a Chat message queued behind what only a person ends, carry
- * the diagnostic `dure wait --message` gives. Terminal input carries no read
- * signal, so its receipt names the tracked path when `opts.trackable` says so. */
+ * Host held carries the diagnostic `dure wait --message` gives. A queued Chat
+ * message carries what it waits for and the command that follows it. Terminal
+ * input carries no read signal, so its receipt names the tracked path when
+ * `opts.trackable` says so. */
 export function formatDelivery(agent, input, opts) {
   const diagnostic = input?.receipt?.kind === "durable_message" ? deferredWake(input.receipt.deliveries) : input?.diagnostic;
   if (opts.json) {
@@ -396,7 +399,8 @@ export function formatDelivery(agent, input, opts) {
   if (input?.receipt?.kind === "structured_chat") {
     const woke = input.receipt.woke ? " after waking it" : "";
     const track = input.receipt.receiptPath
-      ? `Track: dure wait --message ${JSON.stringify(input.receipt.receiptPath)} --json\n` : "";
+      ? `Track: dure wait --message ${JSON.stringify(input.receipt.receiptPath)} --json\n`
+      : diagnostic?.follow ? `Track: ${diagnostic.follow}\n` : "";
     return `\x1b[32m✓\x1b[0m ${receiptName(agent)} chat · ${input.receipt.delivery}${woke}\n${diagnostic ? `${diagnostic.message}\n` : ""}${track}`;
   }
   if (input?.receipt?.kind === "resting_agent") {

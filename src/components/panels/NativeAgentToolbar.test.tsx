@@ -95,7 +95,7 @@ function completeRuntime(surface: AgentToolbarSurface): NativeAgentToolbarRuntim
 		history: {
 			actionLease: {
 				busy: false,
-				run: async (action: () => Promise<void>) => {
+				run: async (_target: unknown, action: () => Promise<void>) => {
 					await action();
 					return true;
 				},

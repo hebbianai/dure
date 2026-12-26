@@ -1,5 +1,5 @@
 import { t } from "@/lib/i18n";
-import { DurableRehydrationCoordinator } from "@/lib/persistence/durableRehydrationCoordinator";
+import { followDurableStore } from "@/lib/persistence/followDurableStore";
 import { recoverCurrentDurableStoreProjection } from "@/lib/persistence/currentDurableProjectionRecovery";
 import { DURABLE_APP_STORE_NAME, useStore } from "@/store";
 import { useEffect } from "react";
@@ -26,9 +26,8 @@ import {
   loadShellCornerRadius,
 } from "@/lib/workspace/window/windowShellShape";
 import { subscribeCurrentWindowFocus } from "@/lib/workspace/window/currentWindowFocus";
-import {
-  subscribeDurableStoreChanged,
-} from "@/lib/workspace/window/durableStoreBroadcast";
+import { followHiddenFilePanesOfOtherWindows } from "@/lib/workspace/pane/hiddenFilePanesStore";
+import { followHiddenPanesOfOtherWindows } from "@/lib/workspace/pane/hiddenPanesStore";
 import { subscribeCurrentWindowResize } from "@/lib/workspace/window/currentWindowResize";
 import { WebviewKeyboardFocusRecovery } from "@/lib/workspace/window/webviewKeyboardFocusRecovery";
 import { listenWhenReady } from "@/lib/platform/tauriBridge";
@@ -686,11 +685,6 @@ const MAIN_WINDOW_MIRRORS = [
  * and hold what only the main window knows in every other window.
  * activeSpaceId remains window-local because it is not persisted. */
 export function startWindowSync() {
-	const rehydration = new DurableRehydrationCoordinator(
-		async () => {
-			await recoverCurrentDurableStoreProjection();
-		},
-	);
   const stopAgentSessionCommands = subscribeAgentSessionWindowCommands(
     executeAgentSessionWindowCommand,
   );
@@ -701,34 +695,30 @@ export function startWindowSync() {
   const mirrorSide = isMainWindow() ? "publish" : "follow";
   const stopMirrors = MAIN_WINDOW_MIRRORS.map((mirror) => mirror[mirrorSide]());
   const stopLaunchSettings = shareLaunchPresentations();
-  const onStorage = (event: StorageEvent) => {
-		if (event.key !== DURABLE_APP_STORE_NAME) return;
-		rehydration.request();
-  };
-  window.addEventListener("storage", onStorage);
-  // Tauri WebViews do not share browser storage events. The native event carries
-  // no state; subscribe first, then read the one durable authority.
-  const stopDurableStore = subscribeDurableStoreChanged(
-    DURABLE_APP_STORE_NAME,
-    () => rehydration.request(),
-  );
+  const appStore = followDurableStore(DURABLE_APP_STORE_NAME, async () => {
+    await recoverCurrentDurableStoreProjection();
+  });
+  // Every window hides panes and brings them back.
+  const stopHiddenPanes = [
+    followHiddenPanesOfOtherWindows(),
+    followHiddenFilePanesOfOtherWindows(),
+  ];
   // A delayed receipt may describe a superseded Host. Reuse the durable read;
   // its post-commit invalidation also covers hints delivered before persistence.
   const stopManagedRehost = listenWhenReady(
     MANAGED_AGENT_REHOSTED_EVENT,
-    () => rehydration.request(),
+    () => appStore.request(),
   ).catch((error) => {
     console.warn("[window-sync] managed rehost subscription failed", error);
     return () => {};
   });
   return () => {
-    window.removeEventListener("storage", onStorage);
-		rehydration.dispose();
+    appStore.stop();
+    for (const stopHidden of stopHiddenPanes) stopHidden();
     stopAgentSessionCommands();
     stopRuntimeState();
     for (const stopMirror of stopMirrors) stopMirror();
     stopLaunchSettings();
-    stopDurableStore();
     void stopManagedRehost.then((stop) => stop());
   };
 }

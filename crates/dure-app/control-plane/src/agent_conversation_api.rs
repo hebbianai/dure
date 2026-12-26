@@ -8,9 +8,9 @@ use std::sync::{Arc, Mutex, RwLock};
 use dure_app::{
     AGENT_TIMELINE_SCHEMA_VERSION_V1, AgentIdV1, AgentInputOriginV1, AgentInteractionBindingV1,
     AgentInteractionSessionIdV1, AgentInterruptTurnRequestV1, AgentPendingAnswerIntentV1,
-    AgentProviderRuntimeFenceV1, AgentStartTurnIntentV1, AgentTimelineReadRequestV1,
-    AgentTimelineReadV1, AgentTimelineStore, AgentTurnEffectReceiptV1, DomainStoreErrorV1,
-    OperationIdV1,
+    AgentProviderRuntimeFenceV1, AgentQueuedInputRouteV1, AgentStartTurnIntentV1,
+    AgentTimelineReadRequestV1, AgentTimelineReadV1, AgentTimelineStore, AgentTurnEffectReceiptV1,
+    DomainStoreErrorV1, OperationIdV1,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -826,17 +826,21 @@ where
     {
         let intent: AgentStartTurnIntentV1 = serde_json::from_value(body.clone())
             .map_err(|_| AgentConversationApiErrorV1::RequestInvalid)?;
-        let receipt = self.service.enqueue_turn(&intent, origin, None).await?;
+        let receipt = self
+            .service
+            .enqueue_turn(&intent, origin, AgentQueuedInputRouteV1::Sent)
+            .await?;
         Ok(json!({ "schemaVersion": 1, "receipt": receipt }))
     }
 
     /// Queues input no running turn took. Its input ID is the idempotency key:
     /// input already queued, or taken into a turn, is not queued again.
-    /// `origin` marks what the person wrote themselves.
+    /// `route` says how it came, and `origin` marks what the person wrote
+    /// themselves.
     pub(crate) async fn queue_input(
         &self,
         intent: &AgentStartTurnIntentV1,
-        notice: Option<&dure_app::AgentNoticeV1>,
+        route: AgentQueuedInputRouteV1<'_>,
         origin: Option<AgentInputOriginV1>,
     ) -> Result<(), AgentConversationApiErrorV1>
     where
@@ -848,7 +852,7 @@ where
         if self.intent_state(intent).await? != InputState::Undelivered {
             return Ok(());
         }
-        match self.service.enqueue_turn(intent, origin, notice).await {
+        match self.service.enqueue_turn(intent, origin, route).await {
             Ok(_) => Ok(()),
             // Queued meanwhile under the same ID.
             Err(AgentConversationErrorV1::Store(DomainStoreErrorV1::IdempotencyConflict {
@@ -870,10 +874,12 @@ where
         Ok(())
     }
 
-    /// Delivers input Dure or another agent writes for the agent (such as
-    /// `dure send`, remote relays, schedules, or warnings): into a running
-    /// non-person turn at its next step, or into the queue when no turn runs,
-    /// the running turn carries a person input, or the provider can't take it.
+    /// Delivers input this backend gives the agent itself (such as an inbox
+    /// message, one relayed from another computer, or a warning): into a
+    /// running non-person turn at its next step, or into the queue when no
+    /// turn runs, the running turn carries a person input, or the provider
+    /// can't take it. An agent's `dure send` goes through
+    /// `deliver_client_input`, which joins a person's turn too (#4189).
     /// `intent` is the turn it would start. Its input ID is the idempotency
     /// key: input already delivered is not delivered again. Input that is
     /// Dure's `notice` is kept as it, in the turn that takes it or while it
@@ -887,7 +893,8 @@ where
         S: dure_app::AgentQueuedTurnStore,
     {
         let steered = self.steer_background_input_from(intent, notice).await?;
-        self.queue_unsteered(intent, steered, None, notice)
+        let route = AgentQueuedInputRouteV1::Backend(notice);
+        self.queue_unsteered(intent, steered, None, route)
             .await
             .map(|_| ())
     }
@@ -982,13 +989,13 @@ where
     /// Queues input that no running turn took ([`Self::steer_input`]
     /// says where it stands): under its own ID, or, after its provider
     /// refused the steer, which stays in the timeline without reaching the
-    /// agent, under a second one. Input that is Dure's `notice` waits as it.
+    /// agent, under a second one. It waits as input that came by `route`.
     pub(crate) async fn queue_unsteered(
         &self,
         intent: &AgentStartTurnIntentV1,
         steered: InputState,
         origin: Option<AgentInputOriginV1>,
-        notice: Option<&dure_app::AgentNoticeV1>,
+        route: AgentQueuedInputRouteV1<'_>,
     ) -> Result<HeldInput, AgentConversationApiErrorV1>
     where
         S: dure_app::AgentQueuedTurnStore,
@@ -1004,7 +1011,7 @@ where
             }
             state => return Ok(held(intent, state)),
         };
-        self.queue_input(&intent, notice, origin).await?;
+        self.queue_input(&intent, route, origin).await?;
         Ok(held(&intent, self.intent_state(&intent).await?))
     }
 
