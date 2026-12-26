@@ -995,7 +995,7 @@ pub struct AgentRuntimeTransitionRecordV1 {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ends_at_rest: Option<crate::AgentRuntimeAtRestEndV1>,
     /// Present when the last turn of an Agent that rests had failed: its Host,
-    /// which said so, ends with the rest (#3928). Stores before version 99
+    /// which said so, ends with the rest (#3928). Stores before version 100
     /// have none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rests_after_failure: Option<AgentRestAfterFailureV1>,

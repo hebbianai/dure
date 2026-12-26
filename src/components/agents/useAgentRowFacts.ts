@@ -296,6 +296,7 @@ export function useAgentRowFacts(
 	const promptActivity = useStore((state) => state.sessionActivity[sessionId]);
 	const { continuesAtMs, heldReason, limitResetsAtMs, switchingAccount, restingSinceMs } =
 		useAgentRecovery(agentId);
+	const restsAfterFailure = useAgentAttention((state) => state.restingAfterFailure[agentId]);
 	const heldAccount = useAgentAccountName(agent);
 	const projectName = useAgentProjectName(agentId);
 	const title = useStore((state) =>
@@ -373,5 +374,6 @@ export function useAgentRowFacts(
 		...(switchingAccount ? { switchingAccount } : {}),
 		...(limitResetsAtMs === undefined ? {} : { limitResetsAtMs }),
 		...(restingSinceMs === undefined ? {} : { restingSinceMs }),
+		...(restsAfterFailure ? { restsAfterFailure } : {}),
 	};
 }

@@ -136,8 +136,6 @@ export interface AgentTierInputs {
   /** When the agent's backend recovery continues it by itself after its usage
    * limit resets, while it waits for that. */
   continuesAtMs?: number;
-  /** The agent rests, and its last turn had failed (#3928). */
-  restsAfterFailure?: true;
 }
 
 /** While automatic account recovery waits for a usage limit's reset, an
@@ -159,12 +157,13 @@ export function restingMarkState(
   return restingSinceMs !== undefined && (state === "exited" || state === "unknown") ? "waiting" : state;
 }
 
-/** The state shown for what the resolver read: an agent whose last turn failed
- * still shows that while it rests (#3928). What happened stays the exit, so
- * the rest calls nobody a second time. */
+/** The state that a mark, a list or a count shows for an ended session whose
+ * agent rests after a failed turn (#3928): that failure, as before the rest.
+ * What reads whether a session runs, or tells of a change, reads the session's
+ * own state. */
 export function shownAgentState(
   state: AgentDisplayState,
-  restsAfterFailure: true | undefined,
+  restsAfterFailure: boolean | undefined,
 ): AgentDisplayState {
   return restsAfterFailure && (state === "exited" || state === "unknown") ? "error" : state;
 }

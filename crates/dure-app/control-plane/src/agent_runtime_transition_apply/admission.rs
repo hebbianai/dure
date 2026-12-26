@@ -676,10 +676,11 @@ pub(super) async fn load_or_admit_with_activation(
                 // The Host reports what a turn left only after one that ended
                 // normally. Where it can't say, neither an idle hibernation
                 // nor a restart that waits for scheduled prompts takes the
-                // source: at a turn that settled on an error, which it would
-                // also clear before anyone saw it, and where the records
-                // still name some. Only an idle hibernation, which nobody
-                // asked for, also waits for running work they name.
+                // source while the records still name some. Such a restart
+                // also takes none at a turn that settled on an error, which
+                // it would clear before anyone saw it; a rest keeps the error
+                // (#3928). Only an idle hibernation, which nobody asked for,
+                // also waits for running work the records name.
                 let observed_idle = matches!(
                     body.source_stop_policy,
                     AgentRuntimeSourceStopPolicyV1::PreserveObserved { .. }
@@ -688,7 +689,7 @@ pub(super) async fn load_or_admit_with_activation(
                     && !goes_at_limit
                     && !inspection.is_exited_exact()
                 {
-                    if inspection.is_settled_on_error() {
+                    if !observed_idle && inspection.is_settled_on_error() {
                         return Err(source_busy(AgentBusyReason::AttentionRequired, None));
                     }
                     refuse_recorded_work(

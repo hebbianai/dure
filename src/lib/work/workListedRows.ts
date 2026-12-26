@@ -179,6 +179,7 @@ export function followWorkListedRows(changed: () => void): () => void {
 			if (
 				state.displayStates !== previous.displayStates ||
 				state.restingSince !== previous.restingSince ||
+				state.restingAfterFailure !== previous.restingAfterFailure ||
 				state.recoveryUnknown !== previous.recoveryUnknown ||
 				state.recoveryWaits !== previous.recoveryWaits
 			) {

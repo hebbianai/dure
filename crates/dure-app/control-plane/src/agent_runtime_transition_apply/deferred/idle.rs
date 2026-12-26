@@ -111,8 +111,9 @@ pub(crate) struct IdleRuntime {
     /// refused (#2554). Shown with the policy's own Agents and backed off
     /// while it repeats; memory only, so a backend restart starts over.
     scheduled_refusals: std::sync::Mutex<BTreeMap<AgentIdV1, ScheduledRefusal>>,
-    /// Per terminal Agent, the failure its last turn stopped on and when this
-    /// backend first saw it. A Host counts no idle time after a failed turn.
+    /// Per terminal Agent whose Host doesn't say when its failure began, as
+    /// older ones don't: that failure and when this backend first saw it.
+    /// Memory only, so a backend restart starts over.
     failures: std::sync::Mutex<BTreeMap<AgentIdV1, (String, Instant)>>,
 }
 
@@ -1055,9 +1056,19 @@ async fn capture(state: &ServiceState, agent_id: &AgentIdV1) -> Result<Captured,
         if inspection.controller_input_pending != Some(false) {
             return Err("hmux_semantic_idle_observation_unavailable".into());
         }
-        let failure = inspection.attention_id().unwrap_or_default();
-        let failure = format!("{}:{failure}", inspection.terminal_epoch);
-        state.runtime_idle.failed_for(agent_id, failure)
+        // A Host counts no idle time after a failed turn, but newer ones say
+        // when that failure began.
+        match inspection.attention_since_unix_ms() {
+            Some(since) => Duration::from_millis({
+                let now = crate::now_ms().map_err(|_| "runtime_idle_policy_unavailable")?;
+                now.unsigned_abs().saturating_sub(since)
+            }),
+            None => {
+                let failure = inspection.attention_id().unwrap_or_default();
+                let failure = format!("{}:{failure}", inspection.terminal_epoch);
+                state.runtime_idle.failed_for(agent_id, failure)
+            }
+        }
     } else {
         inspection.semantic_idle_age().map_err(str::to_owned)?
     };

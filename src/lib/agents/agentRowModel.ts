@@ -8,6 +8,7 @@ import {
 	type AgentDisplayState,
 	recoveryAdjustedDisplayState,
 	restingMarkState,
+	shownAgentState,
 } from "@/lib/agents/agentStateModel";
 import type { AgentHostWait } from "@/lib/agents/inputReason";
 import type { NeedsPerson } from "@/lib/agents/needsPerson";
@@ -130,6 +131,8 @@ export interface AgentRowFacts extends AgentRecoveryNote {
 	readonly agentId: string;
 	readonly title: string;
 	readonly state?: AgentDisplayState;
+	/** It rests, and its last turn had failed. */
+	readonly restsAfterFailure?: boolean;
 	/** True when `state` is a quiet fallback mark and nothing reported a state
 	 * (such as a plain shell running no provider). */
 	readonly stateUnreported?: boolean;
@@ -225,7 +228,7 @@ export function agentRowModel(facts: AgentRowFacts): AgentRowModel {
 	const dotState = folderWaits
 		? "input"
 		: facts.state
-			? recoveryAdjustedDisplayState(facts.state, facts.continuesAtMs)
+			? recoveryAdjustedDisplayState(shownAgentState(facts.state, facts.restsAfterFailure), facts.continuesAtMs)
 			: undefined;
 	return {
 		agentId: facts.agentId,

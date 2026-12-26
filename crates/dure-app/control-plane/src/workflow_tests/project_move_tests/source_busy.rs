@@ -1094,11 +1094,21 @@ async fn an_idle_hibernation_after_a_failed_turn_keeps_the_failure() {
         make_fixture_mutation_authority(&mut state);
         write_restart_inspection(&mut state, "claude", attention, false, None);
         let agent_id = AgentIdV1::new("coordinator-1").unwrap();
-        // Its Host says two minutes.
+        // Its Host says two minutes, which count for no failed turn.
         let _ = hibernate_if_host_idle(&state, &agent_id, 1, Duration::from_secs(60)).await;
         if failure.is_some() {
             assert_eq!(active_switch(&state).await, None);
-            let _ = hibernate_if_host_idle(&state, &agent_id, 1, Duration::ZERO).await;
+            // A newer Host says when the failure began.
+            let error = |since: i64| {
+                json!({"attention": "error", "attention_id": "attention-3", "turn_failure": "provider_error",
+                    "attention_since_unix_ms": since})
+            };
+            let now = now_ms().unwrap();
+            write_restart_inspection(&mut state, "claude", error(now - 30_000), false, None);
+            let _ = hibernate_if_host_idle(&state, &agent_id, 1, Duration::from_secs(60)).await;
+            assert_eq!(active_switch(&state).await, None);
+            write_restart_inspection(&mut state, "claude", error(now - 90_000), false, None);
+            let _ = hibernate_if_host_idle(&state, &agent_id, 1, Duration::from_secs(60)).await;
         }
         let admitted = active_switch(&state).await.unwrap();
         assert_eq!(admitted.rests_after_failure, failure);

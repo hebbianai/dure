@@ -12,7 +12,12 @@ describe("agentRowModel", () => {
 		expect(agentRowModel({ ...resting, state: "working" })).not.toHaveProperty("restingSinceMs");
 		// One whose last turn failed keeps that mark, and says that it rests
 		// where nothing else says why it is listed.
-		expect(agentRowModel({ ...resting, state: "error" })).toMatchObject({ restingSinceMs: 5, dot: { state: "error" } });
+		for (const state of ["exited", "unknown"] as const) {
+			expect(agentRowModel({ ...resting, state, restsAfterFailure: true })).toMatchObject({
+				restingSinceMs: 5,
+				dot: { state: "error" },
+			});
+		}
 	});
 
 	it("keeps only the facts it has: every agent still gets a row", () => {

@@ -13,7 +13,7 @@ import {
 	shellNodeKey,
 	shellRelationNodeIndexOf,
 } from "@/lib/agents/relations/shellRelationNodes";
-import { presentedAgentDisplayState, restingMarkState } from "@/lib/agents/agentStateModel";
+import { presentedAgentDisplayState, restingMarkState, shownAgentState } from "@/lib/agents/agentStateModel";
 import { needsPersonReason } from "@/lib/agents/needsPerson";
 import {
 	conversationActivityAt,
@@ -210,6 +210,7 @@ export function useSpaces() {
 		recoveryLimits,
 		switchingAccount,
 		restingSince,
+		restingAfterFailure,
 		waitsForLead,
 	} = useAgentAttention(
 			useMemo(() => createSpacesAttentionSelector(agentIds), [agentIds]),
@@ -352,8 +353,13 @@ export function useSpaces() {
 			});
 			const sessionRuntime = sessionAgentRuntimeState[sessionId];
 			const agentState =
-				agent && presentedAgentDisplayState(displayStates[agent.id], activity[agent.id]);
-			// One that rests is marked, grouped and filtered as an idle one;
+				agent &&
+				shownAgentState(
+					presentedAgentDisplayState(displayStates[agent.id], activity[agent.id]),
+					restingAfterFailure[agent.id],
+				);
+			// One that rests is marked, grouped and filtered as an idle one, or
+			// as failed when its last turn did;
 			// so is one whose request is still its lead's to answer.
 			const displayState = agent && agentState
 				? waitsForLead[agent.id] ? "waiting" : restingMarkState(agentState, restingSince[agent.id])
@@ -536,6 +542,7 @@ export function useSpaces() {
 		accounts,
 		switchingAccount,
 		restingSince,
+		restingAfterFailure,
 		waitsForLead,
 		hostBuildByMetadataKey,
 		sessionNameByMetadataKey,

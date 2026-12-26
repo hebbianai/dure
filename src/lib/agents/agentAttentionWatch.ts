@@ -27,7 +27,6 @@ import {
   hostActivityDisplayState,
   PERSON_WAIT_EPISODES,
   resolveAgentState,
-  shownAgentState,
   SIGN_OUT_RECOVERY_GRACE_MS,
   signOutRecovery,
 } from "@/lib/agents/agentStateModel";
@@ -191,7 +190,7 @@ export function deriveAttentionResolution(
         ? { ...source.tiers, signOutAgeMs: nowMs - sighting.sinceMs }
         : source.tiers;
     const next = resolveAgentState(tiers);
-    displayStates[source.agentId] = shownAgentState(next, tiers.restsAfterFailure);
+    displayStates[source.agentId] = next;
     // A reading that drops out for a moment keeps the count it showed, as
     // the completion counter does.
     const counted = agentTurns(source) ?? options?.turns?.[source.agentId];
@@ -243,7 +242,9 @@ export function deriveAttentionResolution(
     // 시작을 지키고, 새 blocked 에피소드만 다시 잰다(아래 bump 지점).
     if (!PERSON_WAIT_EPISODES.has(episode) && episode !== "working" && episode !== "unknown") {
       approvalSignatures.delete(source.agentId);
-      waitingSince.delete(source.agentId);
+      // An Agent whose last turn failed keeps its time while it rests: its
+      // person is needed since then (#3928). A wait after it begins anew.
+      if (episode !== "exited") waitingSince.delete(source.agentId);
     }
     const leadRequest = leadRequestSighting(
       source,
@@ -526,7 +527,7 @@ function hostObservation(
 
 function collectSources(): AgentAttentionSource[] {
   const st = useStore.getState();
-  const { signedOutSwitches, recoveryUnknown, recoveryWaits, restingSince, restingAfterFailure } =
+  const { signedOutSwitches, recoveryUnknown, recoveryWaits, restingSince } =
     useAgentAttention.getState();
   const reportsTo = runReportsToOf(st.agents);
   const listed = new Set(st.agents.map((agent) => agent.id));
@@ -576,7 +577,6 @@ function collectSources(): AgentAttentionSource[] {
         ...semantic,
         ...(signedOutSwitch ? { signedOutSwitch } : {}),
         ...(continuesAtMs !== undefined ? { continuesAtMs } : {}),
-        ...(restingAfterFailure[agent.id] ? { restsAfterFailure: true as const } : {}),
       },
       ...(recoveryUnknown[agent.id] ? { recoveryUnknown: true as const } : {}),
       ...(lead ? { lead } : {}),
@@ -710,8 +710,7 @@ export function installAgentAttentionWatch(): () => void {
       state.signedOutSwitches !== previous.signedOutSwitches ||
       state.recoveryUnknown !== previous.recoveryUnknown ||
       state.restingSince !== previous.restingSince ||
-      state.recoveryWaits !== previous.recoveryWaits ||
-      state.restingAfterFailure !== previous.restingAfterFailure
+      state.recoveryWaits !== previous.recoveryWaits
     ) {
       recompute();
     }

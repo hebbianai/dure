@@ -185,6 +185,12 @@ impl HmuxSessionInspection {
         self.agent_runtime_state.as_ref()?.attention_id.as_deref()
     }
 
+    /// When the pending question, approval or error began, where the Host
+    /// says it.
+    pub(crate) fn attention_since_unix_ms(&self) -> Option<u64> {
+        self.agent_runtime_state.as_ref()?.attention_since_unix_ms
+    }
+
     /// Whether the provider is stopped at its sign-in now, whatever else is
     /// pending. Senders whose prompts wait are told so.
     pub(crate) fn is_signed_out(&self) -> bool {
@@ -587,6 +593,10 @@ pub(crate) struct AgentRuntimeState {
     pub(crate) activity: AgentRuntimeActivity,
     pub(crate) attention: AgentRuntimeAttention,
     attention_id: Option<String>,
+    /// When that attention began, on its Host's clock in Unix milliseconds.
+    /// Older Hosts never say it.
+    #[serde(default)]
+    attention_since_unix_ms: Option<u64>,
     /// Projected beside `working` by Hosts that negotiate background work:
     /// the turn ended while work the provider started is still running.
     #[serde(default)]

@@ -80,6 +80,7 @@ describe("Spaces runtime record projections", () => {
 			recoveryLimits: {},
 			switchingAccount: {},
 			restingSince: {},
+			restingAfterFailure: {},
 			waitsForLead: {},
 		};
 		const result = select(state);
@@ -105,6 +106,7 @@ describe("Spaces runtime record projections", () => {
 			recoveryLimits: {},
 			switchingAccount: {},
 			restingSince: {},
+			restingAfterFailure: {},
 			waitsForLead: {},
 		};
 		expect(select(empty)).toEqual(empty);

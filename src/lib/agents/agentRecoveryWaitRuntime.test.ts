@@ -10,6 +10,7 @@ import type {
 } from "@/lib/agents/accountRecoveryContract";
 import type { AgentRecoveryFacts } from "@/lib/agents/agentAttentionStore";
 import {
+	endedOnError,
 	type AgentRecoveryWaitRuntimeDependencies,
 	type BackendAgentLists,
 	type BackendRecoveryReport,
@@ -579,4 +580,13 @@ it("offers server groups absent from this window only on a fresh read", () => {
 	expect(facts().limitMoves).toEqual(lists.limitMoves);
 	report.failures++;
 	expect(facts().limitMoves).toBeUndefined();
+});
+
+/** #3928: only its backend's list says that a session ended for a rest. */
+describe("endedOnError", () => {
+	it("asks for a read when a session that showed an error ends, and at no other change", () => {
+		expect(endedOnError({ a: "error" }, { a: "exited" })).toBe(true);
+		expect(endedOnError({ a: "waiting" }, { a: "exited" })).toBe(false);
+		expect(endedOnError({ a: "exited" }, { a: "exited", b: "error" })).toBe(false);
+	});
 });
