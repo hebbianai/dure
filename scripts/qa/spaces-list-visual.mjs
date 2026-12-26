@@ -220,8 +220,11 @@ export async function captureSpacesList(page, capture) {
           const style = getComputedStyle(search);
           const pen = document.createElement("canvas").getContext("2d");
           pen.font = style.font;
+          // Some Chromium versions leave an input's padding out of clientWidth.
           const width =
-            search.clientWidth -
+            search.getBoundingClientRect().width -
+            parseFloat(style.borderLeftWidth) -
+            parseFloat(style.borderRightWidth) -
             parseFloat(style.paddingLeft) -
             parseFloat(style.paddingRight);
           return {
