@@ -1,6 +1,5 @@
 import { Check, Clock3, LogIn, Plus, RotateCw } from "lucide-react";
 import { Fragment, type ReactElement, type ReactNode } from "react";
-import { CopyableCommand } from "@/components/common/CopyableCommand";
 import { KeepWhole } from "@/components/common/KeepWhole";
 import { LoadingRow } from "@/components/common/StatusBlocks";
 import {
@@ -59,10 +58,8 @@ function loginStatus(
  * with the caller. A row a remote backend observed shows that reading, and
  * always a status line; with `localUsage`, every row's usage comes from this
  * computer's collector, and a reading only says whether its login is signed
- * out. `addLogin` is the command that adds a login where the
- * rows' logins live: offered when there are none, and under them when every
- * one is signed out. `signInAgain` answers with the sign-in of a row that is
- * signed out where it lives, offered right under it. */
+ * out. `signInAgain` answers with the sign-in of a row that is signed out
+ * where it lives, offered right under it. */
 export function CredentialAccountMenu({
 	submenu = false,
 	open,
@@ -80,7 +77,6 @@ export function CredentialAccountMenu({
 	loading = false,
 	checking = false,
 	loadFailure,
-	addLogin,
 	signInAgain,
 	header,
 	children,
@@ -105,7 +101,6 @@ export function CredentialAccountMenu({
 	checking?: boolean;
 	/** The rows could not be read; the menu offers to read them again. */
 	loadFailure?: { message: string; retry(): void };
-	addLogin?: string;
 	signInAgain?(account: AccountChoice): (() => void) | undefined;
 	header?: ReactNode;
 	children?: ReactNode;
@@ -138,14 +133,6 @@ export function CredentialAccountMenu({
 		);
 	};
 	const settled = !loading && !loadFailure;
-	const addLoginLine =
-		addLogin && hostName && settled
-			? accounts.length === 0
-				? "empty"
-				: accounts.every((account) => account.reading?.signedIn === false)
-					? "footer"
-					: undefined
-			: undefined;
 	const Menu = submenu ? DropdownMenuSub : DropdownMenu;
 	const Trigger = submenu ? DropdownMenuSubTrigger : DropdownMenuTrigger;
 	const Content = submenu ? DropdownMenuSubContent : DropdownMenuContent;
@@ -242,27 +229,6 @@ export function CredentialAccountMenu({
 						</Fragment>
 					);
 				})}
-				{addLogin && addLoginLine && (
-					<>
-						{addLoginLine === "footer" && <DropdownMenuSeparator />}
-						<div
-							className={
-								addLoginLine === "empty"
-									? "flex flex-col gap-1.5 px-2 py-1.5 text-xs text-muted-foreground"
-									: "flex flex-col gap-1 px-2 py-1 text-meta text-muted-foreground"
-							}
-							data-selectable
-						>
-							<span className="whitespace-normal">
-								<KeepWhole
-									text={t("agents.account.addHostLogin", { host: hostName! })}
-									name={hostName}
-								/>
-							</span>
-							<CopyableCommand command={addLogin} wrap />
-						</div>
-					</>
-				)}
 				{children}
 				{onManageAccounts && (
 					<>

@@ -392,11 +392,13 @@ function changeMessage(
 	};
 }
 
-/** Unread as the core counts it: what came after the read mark, or after
- * what retention removed, whichever is later. */
-function unreadOf(listed: Listed): number {
-	const { lastSeq, purgedThrough = 0 } = listed.conversation;
-	return Math.max(0, lastSeq - Math.max(listed.lastReadSeq, purgedThrough));
+/** A direct conversation can have fewer unread messages than the distance
+ * from its read mark. Keep the prefix the host excluded when replaying
+ * events, without claiming the person has read it. */
+function unreadOf(listed: Listed, before: Listed = listed): number {
+	const { kind, lastSeq, purgedThrough = 0 } = listed.conversation;
+	const excludedThrough = kind === "dm" ? before.conversation.lastSeq - before.unread : 0;
+	return Math.max(0, lastSeq - Math.max(listed.lastReadSeq, purgedThrough, excludedThrough));
 }
 
 /** A message into a window, by seq: a held copy is replaced; a newer one
@@ -450,7 +452,7 @@ function posted(state: WorkspaceState, message: TeamMessage): WorkspaceState {
 			lastReadSeq: own && caughtUp ? message.seq : listed.lastReadSeq,
 			mentions: !own && message.mentions.includes(viewer) ? listed.mentions + 1 : listed.mentions,
 		};
-		next = { ...next, listed: withEntry(next.listed, conversation, { ...moved, unread: unreadOf(moved) }) };
+		next = { ...next, listed: withEntry(next.listed, conversation, { ...moved, unread: unreadOf(moved, listed) }) };
 	}
 	return next;
 }

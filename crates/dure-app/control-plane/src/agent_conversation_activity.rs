@@ -45,6 +45,9 @@ pub const SUBSCRIBE_OPERATION: &str = "agent_conversation.activity.subscribe";
 /// waits on (`wait`), which a subscriber asks for among its required
 /// capabilities (#3475). Other subscribers get today's records.
 pub const WAIT_CAPABILITY: &str = "agent_conversation.activity.wait.v1";
+/// The wait form whose records also say when the open request began
+/// (`attentionSinceUnixMs`, #4149), asked for the same way.
+pub const SINCE_CAPABILITY: &str = "agent_conversation.activity.since.v1";
 /// The longest code a `wait` carries; a longer one is no code the clients
 /// word.
 const WAIT_CODE_BYTES: usize = 128;
@@ -88,8 +91,8 @@ pub(crate) struct AgentActivityV1 {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) attention_id: Option<String>,
     /// When the open request `attention_id` names began, in Unix
-    /// milliseconds. The feed doesn't send it: the released apps refuse a
-    /// record with a field they don't know.
+    /// milliseconds. The feed sends it only in its since form, as it does
+    /// `reason_code` in its wait form.
     #[serde(skip)]
     pub(crate) attention_since_ms: Option<u64>,
     pub(crate) timeline_epoch: AgentTimelineEpochV1,
@@ -481,16 +484,34 @@ struct SubscribeBodyV1 {
     schema_version: u16,
 }
 
+/// What a subscriber's records may say, each form with all of the one
+/// before: an app refuses a record with a field it didn't ask for.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+enum Form {
+    Plain,
+    Wait,
+    Since,
+}
+
+impl Form {
+    fn asked(required: &[String]) -> Self {
+        let asks = |form| required.iter().any(|capability| capability == form);
+        if asks(SINCE_CAPABILITY) {
+            Self::Since
+        } else if asks(WAIT_CAPABILITY) {
+            Self::Wait
+        } else {
+            Self::Plain
+        }
+    }
+}
+
 pub(super) async fn handle_subscription(
     state: Arc<ServiceState>,
     reader: BufReader<UnixStream>,
     request: BackendRequest,
 ) -> io::Result<()> {
-    let wait = request
-        .expected
-        .required_capabilities
-        .iter()
-        .any(|capability| capability == WAIT_CAPABILITY);
+    let form = Form::asked(&request.expected.required_capabilities);
     serve_subscription(
         state,
         reader,
@@ -506,12 +527,12 @@ pub(super) async fn handle_subscription(
             }
             let (feed, snapshot) = ActivityFeed::open(&state).await?;
             Ok((
-                json!({ "schemaVersion": 1, "agents": records(&snapshot, wait) }),
+                json!({ "schemaVersion": 1, "agents": records(&snapshot, form) }),
                 feed,
             ))
         },
         move |state, stream_to, request_id, feed, permit| {
-            stream(state, stream_to, request_id, feed, wait, permit)
+            stream(state, stream_to, request_id, feed, form, permit)
         },
     )
     .await
@@ -522,7 +543,7 @@ async fn stream(
     stream: UnixStream,
     request_id: String,
     mut feed: ActivityFeed,
-    wait: bool,
+    form: Form,
     _subscription_permit: OwnedSemaphorePermit,
 ) -> io::Result<()> {
     let (mut reader, mut writer) = stream.into_split();
@@ -538,39 +559,47 @@ async fn stream(
         let Ok(event) = event else {
             return Ok(());
         };
-        write_subscription_event(&mut writer, &state, event_body(&request_id, event, wait)).await?;
+        write_subscription_event(&mut writer, &state, event_body(&request_id, event, form)).await?;
     }
 }
 
-fn event_body(request_id: &str, event: ActivityEvent, wait: bool) -> Value {
+fn event_body(request_id: &str, event: ActivityEvent, form: Form) -> Value {
     let mut body = json!({
         "schemaVersion": 1,
         "topic": TOPIC,
         "subscriptionRequestId": request_id,
     });
     match event {
-        ActivityEvent::Snapshot(agents) => body["agents"] = records(&agents, wait),
+        ActivityEvent::Snapshot(agents) => body["agents"] = records(&agents, form),
         ActivityEvent::Changes { changes, removed } => {
-            body["changes"] = records(&changes, wait);
+            body["changes"] = records(&changes, form);
             body["removed"] = json!(removed);
         }
     }
     body
 }
 
-fn records(agents: &[AgentActivityV1], wait: bool) -> Value {
-    Value::Array(agents.iter().map(|agent| record(agent, wait)).collect())
+fn records(agents: &[AgentActivityV1], form: Form) -> Value {
+    Value::Array(agents.iter().map(|agent| record(agent, form)).collect())
 }
 
-/// One Agent's record. In the wait form (`wait`), a prompt that waits on a
+/// One Agent's record. From the wait form on, a prompt that waits on a
 /// person also says what on (#3475): its kind (`login`, `resume` or
 /// `person`), the runtime's code and the check of the account's folder that
 /// failed, if one did. A record without it waits on nobody, so a reader
 /// drops the wait it had. A code that isn't a plain token is left out, and
-/// the kind still says the prompt waits.
-fn record(agent: &AgentActivityV1, wait: bool) -> Value {
+/// the kind still says the prompt waits. The since form also says when the
+/// open request began (#4149).
+fn record(agent: &AgentActivityV1, form: Form) -> Value {
     let mut record = json!(agent);
-    if wait && let Some(kind) = agent.wait_kind {
+    if form >= Form::Since
+        && let Some(since) = agent.attention_since_ms
+    {
+        record["attentionSinceUnixMs"] = json!(since);
+    }
+    if form >= Form::Wait
+        && let Some(kind) = agent.wait_kind
+    {
         let mut waiting = json!({ "kind": kind });
         if let Some(code) = agent.reason_code.as_deref().filter(|code| wait_code(code)) {
             waiting["code"] = json!(code);
@@ -615,7 +644,7 @@ mod tests {
             event_body(
                 "request-1",
                 ActivityEvent::Snapshot(vec![activity.clone()]),
-                false
+                Form::Plain,
             ),
             json!({
                 "schemaVersion": 1,
@@ -639,7 +668,7 @@ mod tests {
                 changes: Vec::new(),
                 removed: vec![AgentIdV1::new("agent-2").unwrap()],
             },
-            false,
+            Form::Plain,
         );
         assert_eq!(changes["changes"], json!([]));
         assert_eq!(changes["removed"], json!(["agent-2"]));
@@ -674,7 +703,7 @@ mod tests {
                 changes: vec![activity],
                 removed: Vec::new(),
             },
-            false,
+            Form::Plain,
         );
         let record = body["changes"][0].as_object().unwrap();
         let read = BTreeSet::from([
@@ -716,7 +745,11 @@ mod tests {
             wait_kind,
         };
         let sent = |agent: AgentActivityV1| {
-            event_body("request-1", ActivityEvent::Snapshot(vec![agent]), true)["agents"][0]
+            event_body(
+                "request-1",
+                ActivityEvent::Snapshot(vec![agent]),
+                Form::Wait,
+            )["agents"][0]
                 .get("wait")
                 .cloned()
         };
@@ -771,7 +804,7 @@ mod tests {
                 None,
                 Some("resume"),
             )]),
-            false,
+            Form::Plain,
         );
         assert!(plain["agents"][0].get("wait").is_none(), "{plain}");
         // Changes carry it as a snapshot does.
@@ -785,12 +818,53 @@ mod tests {
                 )],
                 removed: Vec::new(),
             },
-            true,
+            Form::Wait,
         );
         assert_eq!(
             changed["changes"][0]["wait"],
             json!({ "kind": "resume", "code": "managed_provider_stop_failed" })
         );
+    }
+
+    /// A subscriber that asked for the since form is told when an open
+    /// request began, and all of the wait form; one that asked for less is
+    /// not (#4149).
+    #[test]
+    fn the_since_form_says_when_a_request_began() {
+        let asking = AgentActivityV1 {
+            agent_id: AgentIdV1::new("agent-1").unwrap(),
+            interaction_session_id: AgentInteractionSessionIdV1::new("interaction-1").unwrap(),
+            lifecycle: ActivityLifecycle::Running,
+            activity: "waiting",
+            attention: "approval_required",
+            attention_id: Some("permission-1".into()),
+            attention_since_ms: Some(1_700_000_000_000),
+            timeline_epoch: AgentTimelineEpochV1::new("timeline-1").unwrap(),
+            turn_completed_sequence: "0".into(),
+            background_work: None,
+            reason_code: Some("managed_provider_stop_failed".into()),
+            reason_check: None,
+            wait_kind: Some("resume"),
+        };
+        let form = |capabilities: &[&str]| {
+            Form::asked(&capabilities.iter().map(|&it| it.into()).collect::<Vec<_>>())
+        };
+        let asked = record(
+            &asking,
+            form(&["agent_conversation.activity.v1", SINCE_CAPABILITY]),
+        );
+        assert_eq!(asked["attentionSinceUnixMs"], json!(1_700_000_000_000_u64));
+        assert_eq!(asked["wait"]["kind"], "resume");
+        for less in [form(&[WAIT_CAPABILITY]), form(&[])] {
+            let told = record(&asking, less);
+            assert!(told.get("attentionSinceUnixMs").is_none(), "{told}");
+        }
+        let settled = AgentActivityV1 {
+            attention_since_ms: None,
+            ..asking
+        };
+        let told = record(&settled, Form::Since);
+        assert!(told.get("attentionSinceUnixMs").is_none(), "{told}");
     }
 
     #[test]

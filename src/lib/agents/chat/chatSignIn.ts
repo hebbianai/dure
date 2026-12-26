@@ -1,4 +1,4 @@
-import { backendAddLoginCommand } from "@/lib/agents/agentAccountChoices";
+import { canSignInDirectory } from "@/lib/agents/backendSignIn";
 import {
 	providerDefaultRemoteLoginCmd,
 	providerLoginCmd,
@@ -8,12 +8,13 @@ import { PROVIDERS } from "@/lib/agents/providerCatalog";
 import type { AccountChoice } from "@/lib/agents/registeredLoginAccounts";
 import { t } from "@/lib/i18n";
 import type { AccountProfile, Provider, SshHostConfig } from "@/types";
-import { validSignInName } from "../../../../cli/lib/contracts/provider-sign-in.mjs";
 
 /** How a Chat pane signs its Agent's login in again: a command in a pane of
- * this computer, or the provider's own sign-in in a terminal on the Host. */
+ * this computer, the sign-in dialog for a remote backend's named login in
+ * `directory` there, or the provider's own sign-in in a terminal on the Host. */
 export type ChatSignIn =
 	| { readonly kind: "command"; readonly command: string }
+	| { readonly kind: "backend"; readonly directory: string }
 	| {
 			readonly kind: "host_terminal";
 			readonly host: SshHostConfig;
@@ -62,13 +63,12 @@ export function chatSignIn({
 				}
 			: undefined;
 	}
-	const name = remote.loginDirectory?.slice(provider.length + 1);
-	const addLogin =
-		remote.backendProfileId &&
-		backendAddLoginCommand(provider, remote.backendProfileId);
-	if (!name || !validSignInName(name) || !addLogin) return undefined;
-	// Unquoted: the name needs no quotes, and Windows' cmd would pass them on.
-	return { kind: "command", command: `${addLogin} --name ${name}` };
+	const { backendProfileId, loginDirectory } = remote;
+	return backendProfileId &&
+		PROVIDERS[provider].backendSignIn &&
+		canSignInDirectory(provider, loginDirectory)
+		? { kind: "backend", directory: loginDirectory }
+		: undefined;
 }
 
 /** The sign-in's button: whose login it signs in, and on which computer when

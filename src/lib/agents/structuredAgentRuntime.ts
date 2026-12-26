@@ -66,6 +66,9 @@ export function structuredAgentHmuxState(
 		...(activity.attentionId === undefined
 			? {}
 			: { attentionId: activity.attentionId }),
+		...(activity.attentionSinceUnixMs === undefined
+			? {}
+			: { attentionSinceUnixMs: activity.attentionSinceUnixMs }),
 		source: "provider_event",
 		turnCompletedCount: activity.turnCompletedSequence,
 	};
