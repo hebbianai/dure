@@ -510,7 +510,11 @@ describe("what an agent in error stopped on (#4290)", () => {
 		const act = vi.fn<() => Promise<AgentChatActionAnswer>>().mockRejectedValueOnce(new Error("closed"));
 		act.mockResolvedValueOnce({ state: "unknown" });
 		let made = 0;
-		const { requests, card } = requestsOver(async () => failedTimeline(), act, () => `act-${(made += 1)}`);
+		const nextId = () => {
+			made += 1;
+			return `act-${made}`;
+		};
+		const { requests, card } = requestsOver(async () => failedTimeline(), act, nextId);
 		requests.observe(cardsFor(failedSessions));
 		await flush();
 		expect(await requests.retry(card())).toBe(false);
