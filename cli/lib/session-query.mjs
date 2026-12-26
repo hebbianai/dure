@@ -136,7 +136,7 @@ export function sessionIdentity(session) {
     : null;
 }
 
-export const isUnprobed = (session) => session.liveness.health === "unprobed";
+export const isUnprobed = (session) => session?.liveness?.health === "unprobed";
 
 function prioritizeCurrentClientBindings(
   sessions,

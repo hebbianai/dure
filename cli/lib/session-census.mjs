@@ -11,7 +11,7 @@ import {
 // Listings over the whole session census, not only its first bounded page.
 
 const MAX_CENSUS_PAGES = 16;
-const isAlive = (session) => session.liveness.state === "alive";
+const isAlive = (session) => session?.liveness?.state === "alive";
 
 /** Every row of the census: the first page's rows in its order, then each row
  * the later pages add, in census order. A truncated first page is followed by
