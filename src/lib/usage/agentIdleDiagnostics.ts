@@ -42,6 +42,14 @@ export function idleObservationReason(reason: string): string {
 			return t("usage.cleanup.waitsForChild");
 		case "runtime_idle_records_unreadable":
 			return t("usage.cleanup.recordsUnreadable");
+		case "runtime_idle_command_running":
+			return t("usage.cleanup.commandRunning");
+		case "runtime_idle_not_woken_by_message":
+			return t("usage.cleanup.notWokenByMessage");
+		case "runtime_idle_folder_gone":
+			return t("usage.cleanup.folderGone");
+		case "agent_attention_required":
+			return t("usage.cleanup.needsAttention");
 		case "runtime_idle_source_not_stable":
 			return t("usage.cleanup.notStable");
 		case "agent_runtime_provider_conversation_unavailable":
