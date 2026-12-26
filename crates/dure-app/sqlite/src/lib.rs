@@ -110,6 +110,7 @@ pub use agent_runtime_close::RestingTurn;
 pub use agent_runtime_transition::AgentRuntimeStateSnapshotV1;
 pub use agent_spawn::{AgentSpawnListing, RunParentage};
 pub use agent_timeline::{AgentTimelineMark, AgentTimelineRowKey};
+pub use session_agents::sole_lead;
 pub use session_checkout::SessionCheckoutAdmission;
 pub use write_receipts::{KEPT_SOURCE_RECEIPTS, WriteReceiptTrim, WriteReceiptTrimStep};
 
