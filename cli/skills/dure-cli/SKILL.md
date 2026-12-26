@@ -321,10 +321,14 @@ The preview's `source` is `running` or `stopped`. Applying to a `running` Agent
 restarts its provider process, so background work it started (shells, subagents,
 workflows) ends with it and is not resumed. Not every session reports that work
 before a switch, so let it finish before you apply. With `--confirm-restart`,
-`--when-idle` waits for you: it sends the same switch again until the backend
-admits it, up to `--timeout SECONDS` (default a day). Stderr names what it waits on.
+`--when-idle` waits for you: the Agent's backend keeps the switch and makes it as
+soon as the session is idle, up to `--timeout SECONDS` (default a day), and the
+command waits for that. The app shows the switch as waiting. Stderr names what it
+waits on. Ctrl-C, a closed terminal or the timeout takes the switch back, so nothing
+switches later; only a command killed outright leaves it waiting until its timeout.
 It waits only for work the session reports, and it is refused inside the Agent it
-would switch.
+would switch. A preview says what already waits for the Agent; naming the account
+it runs on takes a waiting switch back.
 
 The lower-level equivalent is `dure runtime get AGENT_ID --json`, then:
 

@@ -64,7 +64,7 @@ impl CheckpointedRetryFixture {
         write_json_frame(broker.stdin.as_mut().unwrap(), &request).unwrap();
         drop(broker.stdin.take());
 
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + STATE_WAIT;
         while !cut_marker.exists() || !provider_started(&provider_pids) {
             assert!(
                 Instant::now() < deadline,
@@ -127,7 +127,7 @@ impl CheckpointedRetryFixture {
     /// these tests take or expect a retry to take, so wait for its release.
     fn wait_for_lost_host_lifetime_release(&self) {
         let session = self.discovery_session();
-        let deadline = Instant::now() + Duration::from_secs(3);
+        let deadline = Instant::now() + STATE_WAIT;
         loop {
             match session.acquire_lifetime_lock() {
                 Ok(_released) => return,

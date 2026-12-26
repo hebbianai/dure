@@ -5,12 +5,18 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 
 const mocks = vi.hoisted(() => ({
-	openCommandTerminalPanel: vi.fn(),
+	openStartSignIn: vi.fn(async (_action: unknown) => ({ sessionId: "shell-1", ownerId: "owner-1", close: async () => {} })),
 	refreshInstalledProviders: vi.fn(),
 }));
 
-vi.mock("@/lib/workspace/dock/openCommandTerminal", () => ({
-	openCommandTerminalPanel: mocks.openCommandTerminalPanel,
+vi.mock("@/lib/work/startSignIn", () => ({ openStartSignIn: mocks.openStartSignIn }));
+vi.mock("@/components/terminal/TerminalView", () => ({
+	TerminalView: ({ onHmuxSessionExit }: { onHmuxSessionExit: (receipt: { exitCode?: number }) => void }) => (
+		<>
+			<button type="button" onClick={() => onHmuxSessionExit({ exitCode: 0 })}>exit 0</button>
+			<button type="button" onClick={() => onHmuxSessionExit({ exitCode: 1 })}>exit 1</button>
+		</>
+	),
 }));
 vi.mock("@/lib/agents/agentInstalls", async (importOriginal) => ({
 	...(await importOriginal<typeof import("@/lib/agents/agentInstalls")>()),
@@ -55,7 +61,7 @@ afterEach(() => {
 describe("ProvidersPage 열거", () => {
 	it("설치가 감지된 CLI를 계정 지원 여부와 무관하게 싣는다", async () => {
 		setInstalled(["goose", "amp"]);
-		render(<ProvidersPage onClose={vi.fn()} />);
+		render(<ProvidersPage />);
 		await waitFor(() => expect(screen.getByText(PROVIDERS.goose.label)).toBeTruthy());
 		expect(screen.getByText(PROVIDERS.amp.label)).toBeTruthy();
 		// core 셋은 감지와 무관하게 항상 실린다.
@@ -70,7 +76,7 @@ describe("ProvidersPage 열거", () => {
 	// 있는 것처럼 읽힌다.
 	it("계정 분리를 지원하지 않는 provider에는 활성 계정 행을 그리지 않는다", async () => {
 		setInstalled(["goose"]);
-		render(<ProvidersPage onClose={vi.fn()} />);
+		render(<ProvidersPage />);
 		await waitFor(() => expect(screen.getByText(PROVIDERS.goose.label)).toBeTruthy());
 		const section = screen.getByText(PROVIDERS.goose.label).closest("section") as HTMLElement;
 		expect(within(section).queryByText("활성 계정")).toBeNull();
@@ -82,14 +88,14 @@ describe("ProvidersPage 열거", () => {
 describe("ProvidersPage 능력 표", () => {
 	it("provider마다 능력 점수를 낸다", async () => {
 		setInstalled([]);
-		render(<ProvidersPage onClose={vi.fn()} />);
+		render(<ProvidersPage />);
 		await waitFor(() => expect(screen.getAllByText("이 앱이 쓸 수 있는 것").length).toBeGreaterThan(0));
 		expect(screen.getAllByText("이 앱이 쓸 수 있는 것")).toHaveLength(availableProviders().length);
 	});
 
 	it("지원하는 능력은 그것을 수행하는 명령을 함께 보여준다", async () => {
 		setInstalled([]);
-		render(<ProvidersPage onClose={vi.fn()} />);
+		render(<ProvidersPage />);
 		const claude = await waitFor(
 			() => screen.getByText(PROVIDERS.claude.label).closest("section") as HTMLElement,
 		);
@@ -104,7 +110,7 @@ it("does not expose installed Pro-only provider settings in Basic", async () => 
 		installedAgents: ["gemini"],
 		uiPrefs: { ...useStore.getState().uiPrefs, interfaceMode: "basic" },
 	});
-	render(<ProvidersPage onClose={vi.fn()} />);
+	render(<ProvidersPage />);
 	await waitFor(() =>
 		expect(screen.getByText(PROVIDERS.claude.label)).toBeTruthy(),
 	);
@@ -114,22 +120,20 @@ it("does not expose installed Pro-only provider settings in Basic", async () => 
 describe("ProvidersPage install", () => {
 	beforeEach(() => {
 		setDesktopPlatform("macos");
-		mocks.openCommandTerminalPanel.mockReset();
+		mocks.openStartSignIn.mockClear();
 		mocks.refreshInstalledProviders.mockReset().mockResolvedValue(undefined);
-		useStore.setState({ activeSpaceId: "space-1" });
 		vi.mocked(providerPreflight).mockImplementation(async () => {
 			throw new Error("no backend in test");
 		});
 	});
 
-	it("offers Install where a listed CLI is not installed, and runs it in the active Space", async () => {
+	it("offers Install where a listed CLI is not installed, runs it over the page, and checks that CLI again after", async () => {
 		const notFound = new Set<Provider>(["kimi"]);
 		vi.mocked(providerPreflight).mockImplementation(async ({ provider }) => {
 			if (!notFound.has(provider)) throw new Error("no backend in test");
 			return { provider, ready: false, executable: false, status: "not_found", message: "kimi was not found on PATH." } as never;
 		});
-		const onClose = vi.fn();
-		render(<ProvidersPage onClose={onClose} />);
+		render(<ProvidersPage />);
 		const kimi = screen.getByText(PROVIDERS.kimi.label).closest("section") as HTMLElement;
 		const install = await waitFor(() =>
 			within(kimi).getByRole("button", { name: t("agents.install.action", { provider: "Kimi Code" }) }),
@@ -139,40 +143,51 @@ describe("ProvidersPage install", () => {
 
 		fireEvent.click(install);
 
-		expect(mocks.openCommandTerminalPanel).toHaveBeenCalledExactlyOnceWith("space-1", {
-			title: t("agents.install.running", { provider: "Kimi Code" }),
+		expect(mocks.openStartSignIn).toHaveBeenCalledExactlyOnceWith({
+			kind: "command",
 			command: expect.stringContaining("https://code.kimi.com/kimi-code/install.sh"),
-			closeOnSuccess: true,
-			onExit: expect.any(Function),
 		});
-		// The installer pane takes focus, so Settings gets out of its way.
-		expect(onClose).toHaveBeenCalledOnce();
+		const dialog = await screen.findByRole("dialog", {
+			name: t("agents.install.running", { provider: "Kimi Code" }),
+		});
+		notFound.delete("kimi");
+		vi.mocked(providerPreflight).mockClear();
+		mocks.refreshInstalledProviders.mockClear();
+		fireEvent.click(await within(dialog).findByText("exit 0"));
+
+		// The page is still there, and its row says so by itself.
+		await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+		expect(mocks.refreshInstalledProviders).toHaveBeenCalledOnce();
+		expect(vi.mocked(providerPreflight).mock.calls.map(([{ provider }]) => provider)).toEqual(["kimi"]);
+		await waitFor(() =>
+			expect(within(kimi).queryByRole("button", { name: t("agents.install.action", { provider: "Kimi Code" }) })).toBeNull(),
+		);
 	});
 
 	// #2022: the row showed only the native side's English sentence, in every
 	// language. The app's sentence leads; the native words stay beneath it.
 	it("explains a CLI that is not ready in the app's language, the native words beneath", async () => {
-		const native = "kimi was not found in the login or interactive shell PATH";
+		const native = "kimi --version exited with exit status: 1";
 		const notFound = new Set<Provider>(["kimi"]);
 		vi.mocked(providerPreflight).mockImplementation(async ({ provider, command }) => {
 			if (!notFound.has(provider)) throw new Error("no backend in test");
-			return { provider, command, ready: false, executable: false, status: "not_found", message: native } as never;
+			return { provider, command, ready: false, executable: false, status: "version_failed", message: native } as never;
 		});
-		render(<ProvidersPage onClose={vi.fn()} />);
+		render(<ProvidersPage />);
 		const kimi = screen.getByText(PROVIDERS.kimi.label).closest("section") as HTMLElement;
 		await waitFor(() =>
-			expect(within(kimi).getByText(t("settings.providers.cli.notFound", { command: "kimi" }))).toBeTruthy(),
+			expect(within(kimi).getByText(t("settings.providers.cli.versionFailed", { command: "kimi" }))).toBeTruthy(),
 		);
-		expect(within(kimi).getByText(t("common.notInstalled"))).toBeTruthy();
+		expect(within(kimi).getByText(t("common.unverified"))).toBeTruthy();
 		const words = within(kimi).getByText(native);
 		expect(words.hasAttribute("data-selectable")).toBe(true);
-		const sentence = within(kimi).getByText(t("settings.providers.cli.notFound", { command: "kimi" }));
+		const sentence = within(kimi).getByText(t("settings.providers.cli.versionFailed", { command: "kimi" }));
 		expect(sentence.compareDocumentPosition(words) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 	});
 
 	it("leaves the CLI row's description empty while the check runs", async () => {
 		vi.mocked(providerPreflight).mockImplementation(() => new Promise(() => {}));
-		render(<ProvidersPage onClose={vi.fn()} />);
+		render(<ProvidersPage />);
 		const kimi = screen.getByText(PROVIDERS.kimi.label).closest("section") as HTMLElement;
 		await waitFor(() => expect(within(kimi).getByText(t("common.checking"))).toBeTruthy());
 		const title = within(kimi).getByText("CLI");
@@ -180,7 +195,7 @@ describe("ProvidersPage install", () => {
 	});
 
 	it("does not call an unchecked CLI missing", async () => {
-		render(<ProvidersPage onClose={vi.fn()} />);
+		render(<ProvidersPage />);
 		const kimi = screen.getByText(PROVIDERS.kimi.label).closest("section") as HTMLElement;
 		await waitFor(() => expect(within(kimi).getByText(t("common.unverified"))).toBeTruthy());
 		expect(within(kimi).queryByRole("button", { name: t("agents.install.action", { provider: "Kimi Code" }) })).toBeNull();
@@ -188,8 +203,7 @@ describe("ProvidersPage install", () => {
 
 	it("lists the installable agents that have no section yet, with the npm note", async () => {
 		setInstalled(["gemini"]);
-		const onClose = vi.fn();
-		render(<ProvidersPage onClose={onClose} />);
+		render(<ProvidersPage />);
 		const others = screen.getByText(t("settings.providers.install.title")).closest("section") as HTMLElement;
 		expect(within(others).queryByRole("button", { name: t("agents.install.action", { provider: "Gemini CLI" }) })).toBeNull();
 		expect(within(others).queryByRole("button", { name: t("agents.install.action", { provider: "Claude Code" }) })).toBeNull();
@@ -199,14 +213,14 @@ describe("ProvidersPage install", () => {
 		expect(within(others).getByText(t("onboarding.install.npmRequired", { providers: "Pi, Qwen Code" }))).toBeTruthy();
 
 		fireEvent.click(within(others).getByRole("button", { name: t("agents.install.action", { provider: "Qwen Code" }) }));
-		expect(mocks.openCommandTerminalPanel).toHaveBeenCalledWith("space-1", expect.objectContaining({
+		expect(mocks.openStartSignIn).toHaveBeenCalledExactlyOnceWith({
+			kind: "command",
 			command: expect.stringContaining("npm install -g @qwen-code/qwen-code@latest"),
-		}));
-		expect(onClose).toHaveBeenCalledOnce();
+		});
 	});
 
 	it("checks installed CLIs again when opened and on Check again, so one installed elsewhere joins the list", async () => {
-		render(<ProvidersPage onClose={vi.fn()} />);
+		render(<ProvidersPage />);
 		await waitFor(() => expect(mocks.refreshInstalledProviders).toHaveBeenCalledOnce());
 		fireEvent.click(screen.getByRole("button", { name: t("common.recheck") }));
 		expect(mocks.refreshInstalledProviders).toHaveBeenCalledTimes(2);

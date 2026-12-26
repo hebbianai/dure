@@ -14,11 +14,15 @@ import {
 } from "@/lib/ipc/dureBackendProfiles";
 import { savedForBackend } from "@/lib/sessions/credentials/deferredCredentialSwitch";
 import type { Agent } from "@/types";
-import { parseAgentRuntimeAtRest } from "../../../cli/lib/contracts/agent-runtime.mjs";
+import {
+	AGENT_RUNTIME_AT_REST_CAPABILITY,
+	agentRuntimeLaunchSelectionWith,
+	parseAgentRuntimeAtRest,
+} from "../../../cli/lib/contracts/agent-runtime.mjs";
 
 /** What a backend lists when it keeps a change for the agent's rest instead
  * of refusing it while the agent is busy. */
-export const AT_REST_CAPABILITY = "agent_runtime.transition.at_rest.v1";
+export const AT_REST_CAPABILITY = AGENT_RUNTIME_AT_REST_CAPABILITY;
 
 /** Whether `profileId`'s backend keeps a change for an agent's rest, as this
  * computer pinned that backend. One that can't be told keeps none: it gets
@@ -135,17 +139,12 @@ export function agentChangeWaits(agent: WaitingSource | undefined): boolean {
 	return change !== undefined && change.cause === undefined;
 }
 
-/** The model and effort `source` runs with a waiting choice over them. */
-export function launchSelectionWith(
+/** The model and effort `source` runs with a waiting choice over them, as
+ * the CLI lays them over too. */
+export const launchSelectionWith: (
 	change: Pick<AgentWaitingChange, "model" | "effort"> | undefined,
 	source: DureAgentRuntimeLaunchSelectionV1,
-): DureAgentRuntimeLaunchSelectionV1 {
-	return {
-		...source,
-		...(change?.model && { model: change.model.id }),
-		...(change?.effort && { effort: change.effort.id }),
-	};
-}
+) => DureAgentRuntimeLaunchSelectionV1 = agentRuntimeLaunchSelectionWith;
 
 /** What the person does to the change that waits. A part left out stays as
  * it waits; `"drop"` takes it out. */

@@ -719,7 +719,7 @@ export const settings: Record<string, string> = {
 	"settings.providers.cli.versionTimeout": "{command} --version 명령이 {seconds}초 안에 끝나지 않았습니다. 터미널에서 직접 실행해 원인을 확인하세요.",
 	"settings.providers.cli.versionFailed": "{command} --version 명령이 실패했습니다. 터미널에서 직접 실행해 오류를 확인하세요.",
 	"settings.providers.install.title": "다른 에이전트",
-	"settings.providers.install.desc": "이 컴퓨터에서 찾지 못했습니다. 설치를 누르면 공식 설치 프로그램이 터미널 pane에서 실행됩니다.",
+	"settings.providers.install.desc": "이 컴퓨터에서 찾지 못했습니다. 설치를 누르면 공식 설치 프로그램이 터미널에서 실행됩니다.",
 	"settings.providers.cliUpdate.unknownChannel": "업데이트 가능({version}) — 설치 방식을 인식하지 못해 실행하지 않습니다. 공식 문서로 직접 업데이트하세요:",
 	"settings.providers.cliUpdate.unchanged": "명령은 성공했지만 감지된 버전이 여전히 {version}입니다. 채널에 새 릴리스가 아직 없거나, 다른 설치본이 PATH에서 이걸 가리고 있을 수 있습니다:",
 	"settings.providers.cliUpdate.planChanged": "확인 시점 이후 설치 상태가 바뀌었습니다 — 갱신된 명령을 확인하고 다시 시도하세요.",

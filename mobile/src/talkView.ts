@@ -20,6 +20,8 @@ import { DELIVERY_WAITING, followDeliveryWait, hasDeliveryWait, hasUnansweredRec
  */
 
 import "./talkView.css";
+import { programReport } from "@/lib/agents/programStatus";
+import { followWorkingMinutes, type LiveTurn, setWorkingTime, stateWords, workingWords } from "./workingTurn";
 import { secretGiven } from "@/lib/team/askCard";
 import { readHostAnswer, readHostReply, type TeamMessagePage, type TeamRange } from "@/lib/team/client/contract";
 import { MAX_FILE_BYTES } from "@/lib/team/client/workspaceFiles";
@@ -104,7 +106,7 @@ export interface TalkController {
 	 * changed (`asks`, `unanswered`). */
 	asked(): void;
 	/** Whether its agent works now, as home's row for it says. */
-	agentWorks(works: boolean): void;
+	agentWorks(works: boolean | LiveTurn): void;
 	/** Settles once the answers on their way went, or didn't. None: none is. */
 	sent(): Promise<void> | undefined;
 	dispose(): void;
@@ -179,7 +181,9 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 	/** The last read did not go through. */
 	let stale = false;
 	/** Its agent works now. */
-	let works = false;
+	let works: boolean | LiveTurn = false;
+	let drawnTurn: LiveTurn | undefined;
+	let stopMinutes: (() => void) | undefined;
 	/** The read under way, and the one asked for meanwhile. */
 	let reading: Promise<void> | undefined;
 	let next: Promise<void> | undefined;
@@ -457,19 +461,48 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 		frame.followEnd();
 	}
 
+	function showReport(report: string | undefined) {
+		const previous = status.querySelector(".talk__report");
+		const message = programReport(report);
+		if (!message) return previous?.remove();
+		const text = ` · ${t("agents.row.programQuote", { message })}`;
+		if (!previous) status.append(element("span", "talk__report", text));
+		else if (previous.textContent !== text) previous.textContent = text;
+	}
+
 	function paintStatus(): void {
-		const parts: Node[] = [];
-		if (!pages) {
-			if (!stale) parts.push(loader(12));
-			const said = stale ? t("talk.unreachable", { computer }) : t("chat.loading");
-			parts.push(element("span", undefined, said));
-		} else if (works && !stale) {
-			// Under the last message, as an agent's own chat says it; what a
-			// computer that can't be reached said last is not said of now.
-			parts.push(loader(12), element("span", undefined, t("chat.status.working")));
+		const turn = pages && !stale && typeof works === "object" ? works : undefined;
+		if (turn) {
+			// The status is a live region. Leave its loader and unchanged words
+			// mounted when a different row or just the program's report changed.
+			const words = status.querySelector<HTMLElement>(".working-turn");
+			if (!drawnTurn || !words) {
+				status.replaceChildren(...(turn.progressUnconfirmed ? [] : [loader(12)]), workingWords(turn));
+			} else {
+				if (drawnTurn.progressUnconfirmed !== turn.progressUnconfirmed) {
+					if (turn.progressUnconfirmed) status.querySelector(".dure-loader")?.remove();
+					else status.prepend(loader(12));
+					if (words.firstChild) words.firstChild.nodeValue = stateWords("working", turn);
+				}
+				if (drawnTurn.workingSinceMs !== turn.workingSinceMs || drawnTurn.turnClock !== turn.turnClock)
+					setWorkingTime(words, turn);
+			}
+			if (!drawnTurn || drawnTurn.programReport !== turn.programReport) showReport(turn.programReport);
+		} else {
+			const parts: Node[] = [];
+			if (!pages) {
+				if (!stale) parts.push(loader(12));
+				const said = stale ? t("talk.unreachable", { computer }) : t("chat.loading");
+				parts.push(element("span", undefined, said));
+			} else if (works === true && !stale) {
+				parts.push(loader(12), element("span", undefined, t("chat.status.working")));
+			}
+			status.replaceChildren(...parts);
 		}
-		status.replaceChildren(...parts);
-		status.hidden = parts.length === 0;
+		drawnTurn = turn;
+		stopMinutes?.();
+		stopMinutes = visible && !disposed && turn?.turnClock ? followWorkingMinutes(status) : undefined;
+		status.hidden = status.childElementCount === 0;
 		const old = stale && readAtMs !== undefined ? staleText(computer, readAtMs, now()) : undefined;
 		if (closed) {
 			const said = [t("talk.gone", { agent: agentName }), ...(old ? [old] : [])];
@@ -770,6 +803,7 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 		setVisible(shown) {
 			if (visible === shown) return;
 			visible = shown;
+			paintStatus();
 			if (visible) void refresh();
 			else {
 				secrets?.leave();
@@ -797,6 +831,15 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 		},
 		agentWorks(now) {
 			if (works === now) return;
+			if (typeof works === "object" && typeof now === "object" &&
+				works.workingSinceMs === now.workingSinceMs && works.progressUnconfirmed === now.progressUnconfirmed &&
+				works.programReport === now.programReport) {
+				if (works.turnClock !== now.turnClock) {
+					works = now;
+					if (drawnTurn) paintStatus();
+				}
+				return;
+			}
 			works = now;
 			paintStatus();
 			frame.followEnd();
@@ -808,6 +851,7 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 		dispose() {
 			if (disposed) return;
 			disposed = true;
+			stopMinutes?.();
 			followWait();
 			secrets?.dispose();
 			files.dispose();

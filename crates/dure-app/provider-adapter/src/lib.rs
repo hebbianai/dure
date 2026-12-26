@@ -17,7 +17,9 @@ mod managed_input;
 mod recorded_resume;
 
 pub use managed_input::ManagedInput;
-pub use recorded_resume::native_provider_resume_command_with_selection;
+pub use recorded_resume::{
+    native_provider_resume_command_names_model, native_provider_resume_command_with_selection,
+};
 
 pub use codex_account::{codex_account_confirmed, codex_account_signed_out};
 use launch_features::{CLAUDE_LAUNCH_FEATURES, LaunchFeature};

@@ -7,10 +7,10 @@ import type { UsageRecentReport } from "@/lib/ipc";
 import { codexLogin, servedLogin } from "@/test/loginUsageFixture";
 
 const {
-	addPanel,
 	checkWhenBehindMock,
 	forgetAccountNameMock,
-	openCommandTerminalOn,
+	openStartSignIn,
+	showErrorToast,
 	recoveryGet,
 	recoveryPut,
 	renameAccountMock,
@@ -18,9 +18,7 @@ const {
 	useRecentUsageMock,
 	useRegisteredAccountSyncMock,
 } = vi.hoisted(() => {
-	const addPanel = vi.fn();
 	return {
-		addPanel,
 		recoveryGet: vi.fn(),
 		recoveryPut: vi.fn(),
 		forgetAccountNameMock: vi.fn(
@@ -49,10 +47,8 @@ const {
 			collector: null,
 			setCollector: vi.fn(),
 		})),
-		openCommandTerminalOn: vi.fn(
-			(api: { addPanel: typeof addPanel }, options: unknown) =>
-				api.addPanel(options),
-		),
+		showErrorToast: vi.fn(),
+		openStartSignIn: vi.fn(async (_action: unknown) => ({ sessionId: "shell-1", ownerId: "owner-1", close: async () => {} })),
 	};
 });
 
@@ -66,13 +62,18 @@ vi.mock("@/lib/ipc", async (importOriginal) => ({
 vi.mock("@/lib/agents/accountProfilePreflight", () => ({
 	preflightAccountProfileCreation: vi.fn(async () => {}),
 }));
-vi.mock("@/lib/workspace/dock/dockRegistry", async (importOriginal) => ({
-	...(await importOriginal<typeof import("@/lib/workspace/dock/dockRegistry")>()),
-	getDockview: () => ({ addPanel }),
+vi.mock("@/lib/toast", async (importOriginal) => ({
+	...(await importOriginal<typeof import("@/lib/toast")>()),
+	showErrorToast,
 }));
-vi.mock("@/lib/workspace/dock/openCommandTerminal", async (importOriginal) => ({
-	...(await importOriginal<typeof import("@/lib/workspace/dock/openCommandTerminal")>()),
-	openCommandTerminalOn,
+vi.mock("@/lib/work/startSignIn", () => ({ openStartSignIn }));
+vi.mock("@/components/terminal/TerminalView", () => ({
+	TerminalView: ({ onHmuxSessionExit }: { onHmuxSessionExit: (receipt: { exitCode?: number }) => void }) => (
+		<>
+			<button type="button" onClick={() => onHmuxSessionExit({ exitCode: 0 })}>exit 0</button>
+			<button type="button" onClick={() => onHmuxSessionExit({ exitCode: 1 })}>exit 1</button>
+		</>
+	),
 }));
 vi.mock("@/components/usage/useRecentUsage", () => ({
 	useRecentUsage: (...args: unknown[]) => ({
@@ -104,6 +105,7 @@ vi.mock("@tauri-apps/plugin-opener", () => ({
 
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { AccountsPage } from "@/components/settings/AccountsPage";
+import { signInTitle } from "@/lib/agents/chat/chatSignIn";
 import { availableProviders } from "@/lib/agents/agentInstalls";
 import { preflightAccountProfileCreation } from "@/lib/agents/accountProfilePreflight";
 import { accountProviders, providerLoginCmd } from "@/lib/agents/providers";
@@ -165,8 +167,8 @@ beforeEach(() => {
 afterEach(() => {
 	cleanup();
 	useStore.setState({ accounts: [], activeAccounts: {}, installedAgents: [] });
-	addPanel.mockReset();
-	openCommandTerminalOn.mockClear();
+	openStartSignIn.mockClear();
+	showErrorToast.mockClear();
 	forgetAccountNameMock.mockClear();
 	recoveryGet.mockReset();
 	recoveryPut.mockReset();
@@ -195,26 +197,36 @@ const listedAccountProviders = () =>
 
 describe("AccountsPage", () => {
 	it("checks every provider's account readings again when the page opens behind schedule", () => {
-		render(<AccountsPage onClose={vi.fn()} />);
+		render(<AccountsPage />);
 		expect(checkWhenBehindMock.mock.calls).toEqual([[["codex", "claude", "antigravity"]]]);
 	});
 
-	it("opens a new account login with success-only auto-close", async () => {
-		const onClose = vi.fn();
-		render(<AccountsPage onClose={onClose} />);
+	it("signs a new account in over the page, which reads it anew once that worked", async () => {
+		render(<AccountsPage />);
 		submitFirstProvider("login-close");
 		await waitFor(() =>
-			expect(openCommandTerminalOn).toHaveBeenCalledWith(
-				expect.anything(),
-				expect.objectContaining({ closeOnSuccess: true }),
-			),
+			expect(openStartSignIn).toHaveBeenCalledExactlyOnceWith({
+				kind: "command",
+				command: providerLoginCmd(accountProviders()[0], useStore.getState().accounts[0]),
+			}),
 		);
 		expect(useStore.getState().accounts).toHaveLength(1);
-		expect(onClose).toHaveBeenCalledOnce();
+		const title = signInTitle(accountProviders()[0], "login-close");
+		const dialog = await screen.findByRole("dialog", { name: title });
+		accountLoginIdentityMock.mockClear();
+
+		// One that failed stays to be read.
+		fireEvent.click(await within(dialog).findByText("exit 1"));
+		expect(screen.getByRole("dialog", { name: title })).toBeTruthy();
+		expect(accountLoginIdentityMock).not.toHaveBeenCalled();
+
+		fireEvent.click(within(dialog).getByText("exit 0"));
+		await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+		await waitFor(() => expect(accountLoginIdentityMock).toHaveBeenCalled());
 	});
 
 	it("제공업체마다 헤더 줄에 계정 추가 버튼을 둔다", () => {
-		render(<AccountsPage onClose={() => {}} />);
+		render(<AccountsPage />);
 		const providers = listedAccountProviders();
 		expect(providers.length).toBeGreaterThan(0);
 		expect(screen.getAllByRole("button", { name: /계정 추가/ })).toHaveLength(
@@ -229,7 +241,7 @@ describe("AccountsPage", () => {
 	// would make the mark read as an application icon instead.
 	it("제공업체 심볼 뒤에 틴트 면을 깔지 않는다", () => {
 		setInstalled(accountProviders());
-		render(<AccountsPage onClose={() => {}} />);
+		render(<AccountsPage />);
 		for (const provider of listedAccountProviders()) {
 			const label = screen.getByText(PROVIDERS[provider].label);
 			// Inline marks render as SVG while image-backed providers render as img.
@@ -242,12 +254,12 @@ describe("AccountsPage", () => {
 	});
 
 	it("계정 목록 위의 중복 안내 줄을 더 이상 그리지 않는다", () => {
-		render(<AccountsPage onClose={() => {}} />);
+		render(<AccountsPage />);
 		expect(screen.queryByText("새 계정은 여기에 추가됩니다.")).toBeNull();
 	});
 
 	it("관리 계정이 없으면 시스템 기본값 카드를 활성으로 보여준다", () => {
-		render(<AccountsPage onClose={() => {}} />);
+		render(<AccountsPage />);
 		const providers = listedAccountProviders();
 		expect(screen.getAllByText("시스템 기본값")).toHaveLength(providers.length);
 		expect(screen.getAllByText("활성")).toHaveLength(providers.length);
@@ -311,7 +323,7 @@ describe("AccountsPage", () => {
 			setCollector: vi.fn(),
 		});
 
-		render(<AccountsPage onClose={() => {}} />);
+		render(<AccountsPage />);
 		const codexSection = screen.getByText(PROVIDERS.codex.label).closest("section");
 		const scope = within(codexSection as HTMLElement);
 		expect(scope.getByText("7%")).toBeTruthy();
@@ -357,7 +369,7 @@ describe("AccountsPage", () => {
 			setCollector: vi.fn(),
 		});
 
-		render(<AccountsPage onClose={() => {}} />);
+		render(<AccountsPage />);
 		const section = screen.getByText(PROVIDERS.antigravity.label).closest("section");
 		const scope = within(section as HTMLElement);
 		expect(scope.getByText(/Gemini Models/)).toBeTruthy();
@@ -386,7 +398,7 @@ describe("AccountsPage", () => {
 				],
 			},
 		]);
-		render(<AccountsPage onClose={() => {}} />);
+		render(<AccountsPage />);
 		const notes = document.querySelectorAll('[data-slot="account-note"]');
 		expect(notes).toHaveLength(1);
 		const row = notes[0]?.closest('[role="radio"]') as HTMLElement;
@@ -430,7 +442,7 @@ describe("AccountsPage", () => {
 			setCollector: vi.fn(),
 		});
 
-		render(<AccountsPage onClose={() => {}} />);
+		render(<AccountsPage />);
 		const claudeSection = screen.getByText(PROVIDERS.claude.label).closest("section");
 		const separate = (claudeSection as HTMLElement).querySelectorAll(
 			'[data-slot="account-usage-separate-limit"]',
@@ -478,7 +490,7 @@ describe("AccountsPage", () => {
 			setCollector: vi.fn(),
 		});
 
-		render(<AccountsPage onClose={() => {}} />);
+		render(<AccountsPage />);
 		const at = (sec: number) => momentLabel(sec * 1000, Date.now());
 		const row = screen.getByText("idle").closest('[role="radio"]') as HTMLElement;
 		// The weekly windows reset together, so one line says when.
@@ -498,7 +510,7 @@ describe("AccountsPage", () => {
 	});
 
 	it("계정 추가를 누르면 이름 입력이 같은 섹션에서 열린다", () => {
-		render(<AccountsPage onClose={() => {}} />);
+		render(<AccountsPage />);
 		const [first] = screen.getAllByRole("button", { name: /계정 추가/ });
 		expect(screen.queryByPlaceholderText(/계정 이름/)).toBeNull();
 		fireEvent.click(first);
@@ -511,7 +523,6 @@ describe("AccountsPage", () => {
 		const provider = accountProviders()[0];
 		render(
 			<AccountsPage
-				onClose={() => {}}
 				recovery={{
 					kind: "create_replacement_profile",
 					accountId: "account-1",
@@ -533,23 +544,18 @@ describe("AccountsPage", () => {
 		);
 	});
 
-	// 폼 안에 오류를 두면 이 경로에서 통째로 사라진다: 디렉터리는 만들어졌고
-	// setAdding(null)로 폼이 닫힌 뒤에 로그인 pane 생성이 실패한다.
-	it("폼이 닫힌 뒤에 난 실패도 그 제공업체 섹션에 남는다", async () => {
-		addPanel.mockImplementation(() => {
-			throw new Error("panel id collision");
-		});
-		render(<AccountsPage onClose={() => {}} />);
+	it("says why a sign-in could not open, and keeps the account to sign in later", async () => {
+		openStartSignIn.mockRejectedValueOnce(new Error("no terminal"));
+		render(<AccountsPage />);
 		submitFirstProvider();
-
-		const alert = await screen.findByRole("alert");
-		expect(alert.textContent).toContain("panel id collision");
+		await waitFor(() =>
+			expect(showErrorToast).toHaveBeenCalledExactlyOnceWith(
+				t("terminal.failure.create", { detail: "no terminal" }),
+			),
+		);
+		expect(screen.queryByRole("dialog")).toBeNull();
 		expect(screen.queryByPlaceholderText(/계정 이름/)).toBeNull();
-
-		// 실패한 제공업체 섹션 안에 있어야 한다 — 남의 섹션에 붙으면 오독된다.
-		const section = alert.closest("section");
-		expect(section?.textContent).toContain(PROVIDERS[accountProviders()[0]].label);
-		expect(screen.getAllByRole("alert")).toHaveLength(1);
+		expect(useStore.getState().accounts).toHaveLength(1);
 	});
 
 	// create_account_dir는 같은 이름에 같은 디렉터리를 되돌려 준다 — 두 번 통과하면
@@ -561,7 +567,7 @@ describe("AccountsPage", () => {
 				release = resolve;
 			}),
 		);
-		render(<AccountsPage onClose={() => {}} />);
+		render(<AccountsPage />);
 		submitFirstProvider();
 
 		fireEvent.click(screen.getByRole("button", { name: "추가" }));
@@ -573,7 +579,7 @@ describe("AccountsPage", () => {
 	});
 
 	it("이름 입력의 Escape는 폼만 닫고 위로 새지 않는다", () => {
-		render(<AccountsPage onClose={() => {}} />);
+		render(<AccountsPage />);
 		fireEvent.click(screen.getAllByRole("button", { name: /계정 추가/ })[0]);
 		const input = screen.getByPlaceholderText(/계정 이름/);
 		const seenAtRoot = vi.fn();
@@ -587,7 +593,7 @@ describe("AccountsPage", () => {
 
 	// WKWebView는 한글 조합을 확정하는 Enter도 keydown "Enter"로 보낸다.
 	it("IME 조합을 확정하는 Enter로는 제출하지 않는다", async () => {
-		render(<AccountsPage onClose={() => {}} />);
+		render(<AccountsPage />);
 		fireEvent.click(screen.getAllByRole("button", { name: /계정 추가/ })[0]);
 		const input = screen.getByPlaceholderText(/계정 이름/);
 		fireEvent.change(input, { target: { value: "회사" } });
@@ -626,26 +632,23 @@ describe("AccountsPage sign-in state", () => {
 			],
 		});
 		signOut(`claude|${lapsed.dir}`);
-		const onClose = vi.fn();
-		render(<AccountsPage onClose={onClose} />);
+		render(<AccountsPage />);
 		const signIn = await screen.findByRole("button", {
-			name: t("common.loginWithName", { name: "lapsed" }),
+			name: signInTitle("claude", "lapsed"),
 		});
 		expect(screen.getAllByText(t("agents.status.signedOut"))).toHaveLength(1);
 		expect(screen.queryByText(t("settings.accounts.activeSignedOut"))).toBeNull();
 		expect(
 			screen.queryByRole("button", {
-				name: t("common.loginWithName", { name: "current" }),
+				name: signInTitle("claude", "current"),
 			}),
 		).toBeNull();
 		fireEvent.click(signIn);
-		expect(openCommandTerminalOn).toHaveBeenCalledWith(expect.anything(), {
-			title: t("common.loginWithName", { name: "lapsed" }),
+		expect(openStartSignIn).toHaveBeenCalledExactlyOnceWith({
+			kind: "command",
 			command: providerLoginCmd("claude", lapsed),
-			closeOnSuccess: true,
-			onExit: expect.any(Function),
 		});
-		expect(onClose).toHaveBeenCalledOnce();
+		expect(screen.getByRole("dialog", { name: signInTitle("claude", "lapsed") })).toBeTruthy();
 		// The sign-in is not a click on the row, which would switch accounts.
 		expect(useStore.getState().activeAccounts.claude).toBeUndefined();
 	});
@@ -692,7 +695,7 @@ describe("AccountsPage sign-in state", () => {
 				],
 			]),
 		);
-		render(<AccountsPage onClose={() => {}} />);
+		render(<AccountsPage />);
 		// This computer's backend observes every account provider's logins.
 		expect(useBackendLoginRegistriesMock).toHaveBeenCalledWith(
 			"local",
@@ -700,7 +703,7 @@ describe("AccountsPage sign-in state", () => {
 			{ open: true, observe: true },
 		);
 		const signIn = await screen.findByRole("button", {
-			name: t("common.loginWithName", { name: "refused" }),
+			name: signInTitle("codex", "refused"),
 		});
 		expect(signIn).toBeTruthy();
 		// It is the active login, so the row says what that costs.
@@ -709,26 +712,26 @@ describe("AccountsPage sign-in state", () => {
 		expect(await within(unchecked).findByText("me@example.com · pro")).toBeTruthy();
 		expect(
 			screen.queryByRole("button", {
-				name: t("common.loginWithName", { name: "unchecked" }),
+				name: signInTitle("codex", "unchecked"),
 			}),
 		).toBeNull();
 	});
 
 	it("warns that new agents use the active login when it is signed out", async () => {
 		signOut("codex|");
-		render(<AccountsPage onClose={() => {}} />);
+		render(<AccountsPage />);
 		const name = t("common.systemDefault");
 		const signIn = await screen.findByRole("button", {
-			name: t("common.loginWithName", { name }),
+			name: signInTitle("codex", name),
 		});
 		// Before any account is added, the default login is the active one.
 		expect(screen.getByText(t("settings.accounts.activeSignedOut"))).toBeTruthy();
 		expect(screen.queryByText(t("agents.status.signedOut"))).toBeNull();
 		fireEvent.click(signIn);
-		expect(openCommandTerminalOn).toHaveBeenCalledWith(
-			expect.anything(),
-			expect.objectContaining({ command: providerLoginCmd("codex") }),
-		);
+		expect(openStartSignIn).toHaveBeenCalledExactlyOnceWith({
+			kind: "command",
+			command: providerLoginCmd("codex"),
+		});
 	});
 });
 
@@ -743,7 +746,7 @@ describe("AccountsPage account rows", () => {
 				? { status: "authenticated", email: "row@example.com", plan: "Max" }
 				: login("authenticated"),
 		);
-		render(<AccountsPage onClose={() => {}} />);
+		render(<AccountsPage />);
 		expect(await screen.findByText("row@example.com · Max")).toBeTruthy();
 		expect(screen.queryByText(dir)).toBeNull();
 		fireEvent.pointerDown(screen.getByTitle(t("settings.accounts.actionsMenu")), {
@@ -763,7 +766,7 @@ describe("AccountsPage account rows", () => {
 			],
 		});
 		renameAccountMock.mockResolvedValueOnce("taken");
-		render(<AccountsPage onClose={() => {}} />);
+		render(<AccountsPage />);
 		const [workMenu] = screen.getAllByTitle(t("settings.accounts.actionsMenu"));
 		fireEvent.pointerDown(workMenu, { button: 0, ctrlKey: false });
 		fireEvent.click(
@@ -829,7 +832,7 @@ describe("AccountsPage account rows", () => {
 		const registry = inRecovery();
 		let written: (policy: unknown) => void = () => {};
 		recoveryPut.mockReturnValue(new Promise((resolve) => (written = resolve)));
-		render(<AccountsPage onClose={() => {}} />);
+		render(<AccountsPage />);
 		await confirmRemoval();
 		// The row waits for the backend and says so: neither confirmed twice nor dismissed.
 		const remove = screen.getByRole("button", {
@@ -860,7 +863,7 @@ describe("AccountsPage account rows", () => {
 		useRegisteredAccountSyncMock.mockReturnValue([
 			{ providerId: "claude", agentRan: null, profiles: [] },
 		]);
-		render(<AccountsPage onClose={() => {}} />);
+		render(<AccountsPage />);
 		const [menu] = screen.getAllByTitle(t("settings.accounts.actionsMenu"));
 		fireEvent.pointerDown(menu, { button: 0, ctrlKey: false });
 		fireEvent.click(
@@ -878,7 +881,7 @@ describe("AccountsPage account rows", () => {
 		});
 		inRecovery();
 		recoveryPut.mockRejectedValue(new Error("revision changed"));
-		render(<AccountsPage onClose={() => {}} />);
+		render(<AccountsPage />);
 		await confirmRemoval();
 		const kept = t("settings.accounts.removeKeptInRecovery", { name: "Office" });
 		expect(await screen.findByText(kept)).toBeTruthy();
@@ -896,7 +899,7 @@ describe("AccountsPage account rows", () => {
 		useStore.setState({
 			accounts: [{ id: "acc-work", provider, name: "Work", dir: `/tmp/${provider}-work` }],
 		});
-		render(<AccountsPage onClose={() => {}} />);
+		render(<AccountsPage />);
 		submitFirstProvider("work");
 		expect(
 			await screen.findByText(
@@ -919,7 +922,7 @@ describe("AccountsPage account rows", () => {
 				{ id: "claude-cli", provider: "claude", name: "cli", dir },
 			],
 		});
-		render(<AccountsPage onClose={() => {}} />);
+		render(<AccountsPage />);
 		expect(useRegisteredAccountSyncMock).toHaveBeenCalled();
 		const menus = screen.getAllByTitle(t("settings.accounts.actionsMenu"));
 		expect(menus).toHaveLength(2);
@@ -939,7 +942,7 @@ describe("AccountsPage account rows", () => {
 		useRegisteredAccountSyncMock.mockReturnValue([
 			{ providerId: "claude", agentRan: null, profiles: [] },
 		]);
-		render(<AccountsPage onClose={() => {}} />);
+		render(<AccountsPage />);
 		const [, cli] = screen.getAllByTitle(t("settings.accounts.actionsMenu"));
 		expect(await removable(cli)).toBe(true);
 	});
@@ -950,7 +953,7 @@ describe("AccountsPage 제공업체 열거", () => {
 	// 화면에서 아예 사라져 "인식이 안 된다"로 읽혔다.
 	it("설치가 감지된 제공업체를 계정 지원 여부와 무관하게 싣는다", () => {
 		setInstalled(["gemini", "opencode"]);
-		render(<AccountsPage onClose={() => {}} />);
+		render(<AccountsPage />);
 		for (const provider of [...listedAccountProviders(), "gemini", "opencode"] as Provider[]) {
 			expect(screen.getByText(PROVIDERS[provider].label)).toBeTruthy();
 		}
@@ -960,7 +963,7 @@ describe("AccountsPage 제공업체 열거", () => {
 
 	it("계정 분리를 지원하지 않는 제공업체는 버튼 대신 시스템 기본값 알약만 준다", () => {
 		setInstalled(["gemini"]);
-		render(<AccountsPage onClose={() => {}} />);
+		render(<AccountsPage />);
 		const section = screen.getByText(PROVIDERS.gemini.label).closest("section");
 		expect(section).toBeTruthy();
 		const scope = within(section as HTMLElement);
@@ -993,14 +996,14 @@ describe("AccountsPage 제공업체 열거", () => {
 				{ id: "acc-agy", provider: "antigravity", name: "work", dir: "/tmp/antigravity-work" },
 			],
 		});
-		render(<AccountsPage onClose={() => {}} />);
+		render(<AccountsPage />);
 		const section = screen.getByText(PROVIDERS.antigravity.label).closest("section") as HTMLElement;
 		expect(within(section).getByText("work")).toBeTruthy();
 	});
 
 	it("계정을 지원하는 제공업체는 같은 화면에서 버튼을 그대로 갖는다", () => {
 		setInstalled(["gemini"]);
-		render(<AccountsPage onClose={() => {}} />);
+		render(<AccountsPage />);
 		const section = screen
 			.getByText(PROVIDERS[accountProviders()[0]].label)
 			.closest("section") as HTMLElement;

@@ -3,6 +3,7 @@ import type { RecentListRow } from "@/lib/team/recentConversations";
 import { RESTING, workFixture } from "../qa/workFixture";
 import { hubSessionOrigin } from "./allSessions";
 import { createChatOnlyScreens } from "./chatOnlyScreen";
+import type { agentWay } from "./homeListing";
 import type { TalkController } from "./talkView";
 
 const made = vi.hoisted(() => ({
@@ -38,7 +39,7 @@ const talk = (conversation: string) => ({
 });
 
 describe("the conversation on screen", () => {
-	const open = (agent: () => { works?: true } = () => ({})) =>
+	const open = (agent: () => ReturnType<typeof agentWay> = () => ({})) =>
 		createChatOnlyScreens({ copyText: async () => true, openLink: vi.fn(), holdBack: vi.fn(), agent, talking: vi.fn(), approvalGate: vi.fn() });
 	const show = (screens: ReturnType<typeof open>, conversation: string) => {
 		screens.render(talk(conversation), vi.fn());
@@ -86,6 +87,18 @@ describe("the conversation on screen", () => {
 		works = false;
 		screens.render(talk("cnv-1"), vi.fn());
 		expect(view.agentWorks).toHaveBeenLastCalledWith(false);
+	});
+
+	it("updates the open conversation when only the report changes", () => {
+		let programReport = "Building";
+		const screens = open(() => ({ works: { workingSinceMs: 42, programReport } }));
+		show(screens, "cnv-1");
+		const [{ view }] = made.views;
+		expect(view.agentWorks).toHaveBeenLastCalledWith({ workingSinceMs: 42, programReport });
+		programReport = "Testing";
+		screens.listed();
+		expect(view.agentWorks).toHaveBeenLastCalledWith({ workingSinceMs: 42, programReport });
+		screens.dispose();
 	});
 
 	it("is let go when it is left", () => {

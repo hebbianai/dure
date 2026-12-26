@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import { agentSignIn } from "@/lib/agents/chat/agentSignIn";
-import { chatSignIn, chatSignInLabel } from "@/lib/agents/chat/chatSignIn";
+import { chatSignIn, chatSignInLabel, signInTitle } from "@/lib/agents/chat/chatSignIn";
 import { providerDefaultRemoteLoginCmd, providerLoginCmd } from "@/lib/agents/providers";
 import { t } from "@/lib/i18n";
 import { agentFixture } from "@/test/agentFixtures";
@@ -138,4 +138,11 @@ it("names the login an agent's dialog signs in, on its server", () => {
 	const usual = agentSignIn({ ...agent, credentialId: undefined }, logins, { host });
 	expect(usual?.action.kind).toBe("host_terminal");
 	expect(usual).not.toHaveProperty("login");
+});
+
+it("calls a sign-in by its provider and login, and by its computer when that is another one", () => {
+	const title = (name: string) => t("common.loginWithName", { provider: "Claude Code", name });
+	expect(signInTitle("claude", "Work")).toBe(title("Work"));
+	expect(signInTitle("claude", undefined)).toBe(title(t("common.default")));
+	expect(signInTitle("claude", "Work", "build-box")).toBe(`${title("Work")} · build-box`);
 });

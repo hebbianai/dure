@@ -676,10 +676,14 @@ The preview's `source` is `running` or `stopped`. Applying to a `running` Agent
 restarts its provider process, so background work it started (shells, subagents,
 workflows) ends with it and is not resumed. Not every session reports that work
 before a switch, so let it finish before you apply. With `--confirm-restart`,
-`--when-idle` waits for you: it sends the same switch again until the backend
-admits it, up to `--timeout SECONDS` (default a day). Stderr names what it waits on.
+`--when-idle` waits for you: the Agent's backend keeps the switch and makes it as
+soon as the session is idle, up to `--timeout SECONDS` (default a day), and the
+command waits for that. The app shows the switch as waiting. Stderr names what it
+waits on. Ctrl-C, a closed terminal or the timeout takes the switch back, so nothing
+switches later; only a command killed outright leaves it waiting until its timeout.
 It waits only for work the session reports, and it is refused inside the Agent it
-would switch.
+would switch. A preview says what already waits for the Agent; naming the account
+it runs on takes a waiting switch back.
 
 The lower-level equivalent is `dure runtime get AGENT_ID --json`, then:
 
@@ -1917,8 +1921,10 @@ and 10 a day are kept for questions (`--option` or `--field`): a message that
 asks nothing leaves them, so a question still notifies when reports have used
 the rest. On a server, a question's phone part counts as any other message on
 the person's computer, which passes its servers' messages on only while fewer
-than 70 of its 100 for the day are used, its own included. Never turn a
-report into a question to get past a limit. Past either limit, your message is still kept. A burst over the pace
+than 70 of its 100 for the day are used, its own included.
+It passes on at most 35 messages per UTC day from each server. That server's
+agents and commands share the first 25. Only its agents can use the last 10. Never turn a
+report into a question to get past a limit. Past any of these limits, your message is still kept. A burst over the pace
 limit stays quiet. After
 the daily limit, Dure sends a count of new messages in Work at most once
 every 10 minutes. The receipt's `summary` gives the count, time (`atMs` in

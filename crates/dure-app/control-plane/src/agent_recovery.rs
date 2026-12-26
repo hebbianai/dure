@@ -61,15 +61,21 @@ fn native_continuation(
     cause: Option<AccountRecoveryCauseV1>,
     moved: &AccountMoveV1,
     dropped: Option<String>,
+    shares_parent_account: bool,
 ) -> String {
-    format!(
+    let mut prompt = format!(
         "{} Dure moved this conversation from {} to {}; continue where you left off. \
         {ACCOUNT_MOVE_ENDED}{}",
         dure_app::turn_stopped_by(cause),
         moved.from,
         moved.to,
         dropped.unwrap_or_default()
-    )
+    );
+    if shares_parent_account {
+        prompt.push(' ');
+        prompt.push_str(dure_app_sqlite::SqliteDomainStore::PARENT_ACCOUNT_NOTICE);
+    }
+    prompt
 }
 
 /// The two sides of an account move, as a person reads them.
@@ -1650,7 +1656,11 @@ async fn continue_native(
                 };
                 let dropped = wakeup
                     .map(|wakeup| wakeup_notice(&wakeup, u64::try_from(now).unwrap_or_default()));
-                native_continuation(attempt.cause(), &moved, dropped)
+                let shared = state
+                    .store
+                    .shares_parent_account(&record.agent_id, &target.profile)
+                    .await;
+                native_continuation(attempt.cause(), &moved, dropped, shared)
             }
             _ => NATIVE_RESET_CONTINUATION.to_owned(),
         },
@@ -1688,6 +1698,30 @@ async fn continue_native(
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_terminal_agent_sharing_its_leads_login_hears_why_once() {
+        let moved = AccountMoveV1 {
+            from: MovedAccountV1 {
+                name: "full".into(),
+                organization: None,
+            },
+            to: MovedAccountV1 {
+                name: "shared".into(),
+                organization: None,
+            },
+        };
+        let cause = Some(AccountRecoveryCauseV1::Limit);
+        let plain = native_continuation(cause, &moved, None, false);
+        let shared = native_continuation(cause, &moved, None, true);
+        assert!(!plain.contains("lead"));
+        assert_eq!(
+            shared,
+            format!(
+                "{plain} Dure used the lead’s account because no other eligible account was known to have room."
+            )
+        );
+    }
+
     /// Recovery's move continues the turn with the wakeup Claude Code dropped
     /// on resume, once, and adds nothing when none was pending (#2662).
     #[test]
@@ -1701,7 +1735,7 @@ mod tests {
             to: account("spare"),
         };
         let cause = Some(AccountRecoveryCauseV1::Limit);
-        let plain = native_continuation(cause, &moved, None);
+        let plain = native_continuation(cause, &moved, None, false);
         assert!(plain.ends_with(ACCOUNT_MOVE_ENDED), "{plain}");
         let wakeup = dure_provider_profile::background_work::PendingWakeup {
             prompt: "check the deploy".into(),
@@ -1709,7 +1743,7 @@ mod tests {
             due_unix_ms: 600_000,
         };
         let dropped = wakeup_notice(&wakeup, 0);
-        let told = native_continuation(cause, &moved, Some(dropped.clone()));
+        let told = native_continuation(cause, &moved, Some(dropped.clone()), false);
         assert_eq!(told, plain + &dropped);
         assert_eq!(told.matches("did not carry over").count(), 1);
         assert!(told.contains("check the deploy"), "{told}");

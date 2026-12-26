@@ -31,10 +31,18 @@ function hostName({ id, transport }) {
  * Advice only: a backend that can't check, or doesn't answer in time, gives
  * none, and a warning only a newer CLI can explain is left out.
  */
-export async function readHostWarnings({ backend, requestBackend = performBackendProfileRequest, receipt, deadlineMs }) {
+export async function readHostWarnings({ backend, requestBackend = performBackendProfileRequest, receipt, deadlineMs, accountWarning }) {
   const { providerId } = receipt.plan.request;
-  if (!backend?.profile?.expected?.capabilities?.includes(HOST_CHECK_CAPABILITY) ||
-      !Object.values(HOST_WARNINGS).some((warning) => warning.providerId === providerId)) return [];
+  const check = accountWarning || Object.values(HOST_WARNINGS).some((warning) => warning.providerId === providerId);
+  const findings = check && backend?.profile?.expected?.capabilities?.includes(HOST_CHECK_CAPABILITY)
+    ? await hostFindings(backend, requestBackend, receipt, deadlineMs) : [];
+  const warnings = findings.filter((warning) => Object.hasOwn(HOST_WARNINGS, warning?.code))
+    .map(({ code, cause }) => ({ code, cause, message: HOST_WARNINGS[code].message({ host: hostName(backend.profile), cause }) }));
+  if (accountWarning) warnings.unshift(accountWarning(findings.some((warning) => warning?.code === "parent_account")));
+  return warnings;
+}
+
+async function hostFindings(backend, requestBackend, receipt, deadlineMs) {
   try {
     const { result } = await requestBackend(backend.profile, {
       requestId: randomUUID(),
@@ -43,9 +51,7 @@ export async function readHostWarnings({ backend, requestBackend = performBacken
       body: { schemaVersion: 1, operationId: receipt.operationId },
     }, { ...backend.transportOptions, deadlineMs: Math.min(deadlineMs ?? HOST_CHECK_DEADLINE_MS, HOST_CHECK_DEADLINE_MS) });
     if (result?.schemaVersion !== 1 || result.operationId !== receipt.operationId || !Array.isArray(result.warnings)) return [];
-    const host = hostName(backend.profile);
-    return result.warnings.filter((warning) => Object.hasOwn(HOST_WARNINGS, warning?.code))
-      .map(({ code, cause }) => ({ code, cause, message: HOST_WARNINGS[code].message({ host, cause }) }));
+    return result.warnings;
   } catch {
     return [];
   }

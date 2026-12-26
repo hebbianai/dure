@@ -59,6 +59,8 @@ function createFlight(options: {
 
 /** A Hub asked once: in which order, when, and what it answered. */
 interface HubAsk {
+  /** Only a request begun during this stretch of reading can restart a clock. */
+  reading?: number;
   /** Its place among this epoch's asks: a later ask's answer is the newer one. */
   order: number;
   /** When it began, for joining it. */
@@ -130,6 +132,10 @@ export function createSessionCensus(options: {
   let hubReads = 0;
   /** Since when Home has not been seen, while it is not. */
   let unseenSince: number | undefined;
+  let readingPeriod = 0;
+  function pauseTurns() {
+    for (const hub of Object.values(options.current().hubSessions)) hub.turnClock?.pause();
+  }
   /** This epoch's asks: each Hub's ask still out, and the order of the one shown. */
   let asks = { epoch: 0, next: 0, out: new Map<string, HubAsk>(), shown: new Map<string, number>() };
 
@@ -162,7 +168,9 @@ export function createSessionCensus(options: {
     finishAt(deadline);
     if (!active()) {
       clearTimer();
+      if (unseenSince === undefined) readingPeriod++;
       unseenSince ??= Date.now();
+      pauseTurns();
       return;
     }
     const unseen = unseenSince === undefined ? 0 : Date.now() - unseenSince;
@@ -218,6 +226,7 @@ export function createSessionCensus(options: {
     const age = begun ? Date.now() - begun.at : Number.POSITIVE_INFINITY;
     if (!fresh && begun && age >= 0 && age < JOIN_MS) return begun;
     const next: HubAsk = {
+      reading: active() ? readingPeriod : undefined,
       order: epochAsks.next++,
       at: Date.now(),
       answer: ipc.hubOpen(hubId).then(
@@ -297,11 +306,21 @@ export function createSessionCensus(options: {
       const current = options.current();
       let sessions = current.hubSessions;
       let layouts = current.hubLayouts;
+      const remembered = sessions[hub.id];
+      const readingNow = active() && asking.reading === readingPeriod;
       if (!probe) {
-        const remembered = sessions[hub.id];
+        remembered?.turnClock?.pause();
         if (remembered) sessions = { ...sessions, [hub.id]: { ...remembered, reachable: false } };
       } else {
-        sessions = { ...sessions, [hub.id]: hubListing(hub, probe) };
+        const listed = hubListing(hub, probe);
+        // Keep the same clock on unrelated changes, including a different
+        // agent's report. A late answer cannot restart a paused clock.
+        if (listed.turnClock && remembered?.turnClock) {
+          sessions = { ...sessions, [hub.id]: { ...listed, turnClock: remembered.turnClock } };
+        } else {
+          if (!readingNow) listed.turnClock?.pause();
+          sessions = { ...sessions, [hub.id]: listed };
+        }
         if (probe.layout) layouts = { ...layouts, [hub.id]: probe.layout };
       }
       const hubErrors = { ...current.hubErrors, [hub.id]: lastHubFailure(current.hubErrors[hub.id], failure) };
@@ -315,6 +334,10 @@ export function createSessionCensus(options: {
       if (explicit || hubs || JSON.stringify(patch) !== JSON.stringify({
         hubSessions: current.hubSessions, hubLayouts: current.hubLayouts, hubErrors: current.hubErrors,
       })) publish(patch);
+      // The same list can be the first fresh reply since Search or a return.
+      // Restart only this computer's clock, without publishing a new list.
+      if (probe && readingNow && sessions[hub.id].turnClock === remembered?.turnClock)
+        remembered?.turnClock?.answer(probe.now_unix_ms);
       // Boxes a computer stopped listing go back to the phone's own census now,
       // not at the next pull, in a census that starts after this: one already
       // running left them to the computer.
@@ -378,6 +401,7 @@ export function createSessionCensus(options: {
   if (options.root.parentNode) observer.observe(options.root.parentNode, { childList: true });
   function dispose(): void {
     disposed = true;
+    pauseTurns();
     finishAt(undefined);
     clearTimer();
     observer.disconnect();

@@ -71,6 +71,20 @@ export function chatSignIn({
 		: undefined;
 }
 
+/** What the sign-in's terminal is called, wherever it opens. The provider's
+ * default login goes by "Default". */
+export function signInTitle(
+	provider: Provider,
+	name: string | undefined,
+	hostName?: string,
+): string {
+	const title = t("common.loginWithName", {
+		provider: PROVIDERS[provider].label,
+		name: name ?? t("common.default"),
+	});
+	return hostName ? `${title} · ${hostName}` : title;
+}
+
 /** The sign-in's button: whose login it signs in, and on which computer when
  * that is not this one. The provider's default login goes by its provider. */
 export function chatSignInLabel(

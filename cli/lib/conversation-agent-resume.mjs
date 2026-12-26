@@ -79,8 +79,9 @@ export async function collectConversationAgentResume({
   const switchInstead = ["switch-account", "--account", account ?? "ACCOUNT"];
   const restart = (collect) => collect({ opts: { rest: ["rehost", agentId], confirmRestart }, agentId, onlyIfEnded: true, conversationId,
     resolveBackend: async () => backend, requestBackend, ...native });
+  // An interruption before a switch is sent sends none.
   const switchTo = (options) => collectRunAccountSwitch({ run: { agentId, providerId }, account, backend, requestBackend,
-    native, shareConversations, ...options });
+    native, shareConversations, signal: wait.signal, ...options });
 
   const planned = await restart(collectManagedRehostPreview);
   const { observation, continuation } = planned;
