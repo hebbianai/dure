@@ -91,29 +91,37 @@ printf '%s' '{}' | base64 -d >> "$part""#,
 }
 
 /// Gives the content its place. An existing file is first copied with all that
-/// `cp -p` keeps, and the copy then gets the new content.
+/// `cp -p` keeps, and the copy then gets the new content. `cp` can't read some
+/// files a person may still save, and a write clears the set-ID bits, so the
+/// mode is then set again as `ls` shows it. A set-ID bit belongs to its owner:
+/// where the owner can't be kept, neither can the bit. A drive that knows no
+/// permissions refuses to set them, so only the comparison decides.
 fn finish(size: usize) -> String {
     format!(
         r#"trap 'rm -f "$part" "$whole"' EXIT
 trap 'exit 1' HUP INT TERM
 [ "$(wc -c < "$part")" -eq {size} ]
 if [ -e "$file" ]; then
+  mode() {{ ls -ld "$1" | cut -c1-10; }}
+  owner() {{ ls -ldn "$1" | awk '{{ print $3, $4 }}'; }}
+  kept=$(mode "$file")
+  bits() {{ echo "$kept" | cut -c"$1" | sed 's/-//g; s/s/xs/; s/S/s/; s/t/x/; s/T//'; }}
+  bits=u=$(bits 2-4),g=$(bits 5-7),o=$(bits 8-10)
   (umask 077; set -C; : > "$whole")
-  cp -p "$file" "$whole"
-  if [ -w "$whole" ]; then
-    cat "$part" > "$whole"
-  else
-    chmod u+w "$whole"
-    cat "$part" > "$whole"
-    chmod u-w "$whole"
+  cp -p "$file" "$whole" || :
+  chmod u+rw "$whole" || :
+  cat "$part" > "$whole"
+  if [ "$(owner "$whole")" != "$(owner "$file")" ]; then
+    bits=$(echo "$bits" | tr -d s)
   fi
-  if [ "$(ls -ld "$whole" | cut -c1-10)" != "$(ls -ld "$file" | cut -c1-10)" ]; then
+  chmod "$bits" "$whole" || :
+  if [ "$(mode "$whole")" != "$kept" ]; then
     echo {PERMISSIONS_LOST}
     exit 1
   fi
   mv -f "$whole" "$file"
 else
-  chmod =rw "$part"
+  chmod =rw "$part" || :
   mv -f "$part" "$file"
 fi"#
     )
@@ -169,12 +177,16 @@ mod tests {
 
     #[test]
     fn a_saved_file_keeps_its_permissions() {
-        for wanted in [0o600, 0o644, 0o755, 0o444, 0o640] {
+        for wanted in [
+            0o600, 0o644, 0o755, 0o444, 0o640, 0o200, 0o000, 0o2775, 0o2755, 0o2664, 0o4755,
+        ] {
             let root = tempfile::tempdir().unwrap();
             let path = existing(root.path(), "it's a file.txt", wanted);
-            assert_eq!(save(root.path(), &path, "after\n"), Ok(6));
-            assert_eq!(std::fs::read_to_string(&path).unwrap(), "after\n");
             assert_eq!(mode(&path), wanted, "{wanted:o}");
+            assert_eq!(save(root.path(), &path, "after\n"), Ok(6), "{wanted:o}");
+            assert_eq!(mode(&path), wanted, "{wanted:o}");
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), "after\n");
             assert_eq!(names(root.path()), ["it's a file.txt"]);
         }
     }
@@ -306,10 +318,12 @@ mod tests {
         let tools = tempfile::tempdir().unwrap();
         let path = existing(root.path(), "a", 0o644);
         let before = std::fs::read_to_string(&path).unwrap();
-        // A `cp` that copies the content only.
-        let cp = tools.path().join("cp");
-        std::fs::write(&cp, "#!/bin/sh\ncat \"$2\" > \"$3\"\n").unwrap();
-        std::fs::set_permissions(&cp, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // A server where neither tool sets permissions.
+        for (name, script) in [("cp", "cat \"$2\" > \"$3\""), ("chmod", ":")] {
+            let tool = tools.path().join(name);
+            std::fs::write(&tool, format!("#!/bin/sh\n{script}\n")).unwrap();
+            std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
         let saved = write_remote(
             |command| {
                 let path = shell_words::quote(tools.path().to_str().unwrap());
