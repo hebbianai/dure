@@ -466,7 +466,7 @@ fn live_opencode_tells_only_a_turn_it_gave_up_on_as_a_failure() {
         let chat = fixture_settings();
         select_chat(&store, ManagedProviderKind::OpenCode, &agent, &chat).await;
         let session = SessionId::parse("ses_dure_turn_ends").unwrap();
-        let (mut server, client) = terminal_server(&root.join("workspace-0")).await;
+        let (mut server, _, client) = terminal_server(&root.join("workspace-0")).await;
         client.create(&session).await.unwrap();
         server.kill().await.unwrap();
         let binding = manager
@@ -548,7 +548,7 @@ fn live_opencode_reads_a_large_file_in_the_terminal_and_in_chat() {
         pdf.resize(LARGE_READ_BYTES, b'A');
         std::fs::write(workspace.join("large-read.pdf"), pdf).unwrap();
         let session = SessionId::parse("ses_dure_terminal_large_read").unwrap();
-        let (mut server, client) = terminal_server(&workspace).await;
+        let (mut server, _, client) = terminal_server(&workspace).await;
         client.create(&session).await.unwrap();
         answer_terminal_prompt(
             &client,
@@ -617,7 +617,7 @@ async fn record_terminal_conversation(
     session: &crate::opencode_session_client::SessionId,
     count: usize,
 ) {
-    let (mut server, client) = terminal_server(workspace).await;
+    let (mut server, _, client) = terminal_server(workspace).await;
     client.create(session).await.unwrap();
     // The fixture model answers only the newest prompt, which ends the
     // Terminal's last turn; asking it about each prompt would send it the
@@ -677,22 +677,76 @@ async fn answer_terminal_prompt(
     .expect("the fixture model answers the Terminal's newest prompt");
 }
 
+#[tokio::test]
+#[ignore = "requires isolated OpenCode and fake LLM"]
+async fn live_opencode_exact_session_settings_and_reconnect() {
+    use crate::opencode_session_client::{OpenCodeSessionClient, SessionId};
+    let workspace = env_path("DURE_QA_OPENCODE_RUNTIME_ROOT").join("client");
+    std::fs::create_dir(&workspace).unwrap();
+    let (_server, port, client) = terminal_server(&workspace).await;
+    assert_eq!(client.health().await.unwrap(), "1.18.29");
+    let session = SessionId::parse("ses_dure_rust_conformance").unwrap();
+    let created = client.create(&session).await.unwrap();
+    assert_eq!(client.create(&session).await.unwrap(), created);
+    client.session(&session).await.unwrap();
+    for (message, model, effort) in [
+        ("msg_dure_first", "fixture-model", "low"),
+        ("msg_dure_second", "fixture-alternate", "high"),
+    ] {
+        assert!(client.message(&session, message).await.unwrap().is_none());
+        client
+            .prompt(
+                &session,
+                message,
+                "한글 입력을 유지하고 같은 대화에서 답해 줘.",
+                Some(&AgentSpawnModelSelectionV1::parse(&format!("fixture/{model}")).unwrap()),
+                Some(&AgentSpawnEffortSelectionV1::parse(effort).unwrap()),
+            )
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                let history = client.messages(&session).await.unwrap();
+                if let Some(answer) = history.iter().find(|item| {
+                    item.pointer("/info/parentID").and_then(Value::as_str) == Some(message)
+                        && item.pointer("/info/time/completed").is_some()
+                }) {
+                    assert_eq!(answer["info"]["modelID"], model);
+                    assert_eq!(answer["info"]["variant"], effort);
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(client.message(&session, message).await.unwrap().is_some());
+    }
+    let reconnected =
+        OpenCodeSessionClient::new(port, TERMINAL_PASSWORD.into(), &workspace).unwrap();
+    assert_eq!(reconnected.messages(&session).await.unwrap().len(), 4);
+    assert!(!reconnected.is_busy(&session).await.unwrap());
+    reconnected.abort(&session).await.unwrap();
+}
+
+const TERMINAL_PASSWORD: &str = "terminal-fixture-only";
+
 /// A separate OpenCode server on `workspace`, as a person's Terminal session
-/// runs one beside Chat's, and a client of it.
+/// runs one beside Chat's, its port, and a client of it.
 async fn terminal_server(
     workspace: &Path,
 ) -> (
     tokio::process::Child,
+    u16,
     crate::opencode_session_client::OpenCodeSessionClient,
 ) {
     use crate::opencode_session_client::OpenCodeSessionClient;
     use tokio::io::AsyncBufReadExt;
-    let password = "terminal-fixture-only";
     let mut server = tokio::process::Command::new(env_path("DURE_QA_OPENCODE_BIN"))
         .args(["serve", "--port", "0", "--hostname", "127.0.0.1"])
         .current_dir(workspace)
         .env("OPENCODE_SERVER_USERNAME", "opencode")
-        .env("OPENCODE_SERVER_PASSWORD", password)
+        .env("OPENCODE_SERVER_PASSWORD", TERMINAL_PASSWORD)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .kill_on_drop(true)
@@ -711,6 +765,6 @@ async fn terminal_server(
     .unwrap();
     // The server keeps writing to its output, which stays open and read.
     tokio::spawn(async move { while let Ok(Some(_)) = lines.next_line().await {} });
-    let client = OpenCodeSessionClient::new(port, password.into(), workspace).unwrap();
-    (server, client)
+    let client = OpenCodeSessionClient::new(port, TERMINAL_PASSWORD.into(), workspace).unwrap();
+    (server, port, client)
 }
