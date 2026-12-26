@@ -40,7 +40,7 @@ describe("dure runs show names the model of the latest turn (#4181)", () => {
             case "agent_runtime.projection.inspect":
               return { result: { schemaVersion: 1, state: "unmanaged", agentId: "agent-1" } };
             case "agent_runtime.turn_model.list":
-              expect(body).toEqual({ schemaVersion: 1, agentIds: ["agent-1"] });
+              expect(body).toEqual({ schemaVersion: 1, agents: [{ agentId: "agent-1" }] });
               return { result: { schemaVersion: 1, agents: [answer] } };
             default: throw new Error(`Unexpected operation ${operation}`);
           }
@@ -59,6 +59,6 @@ describe("dure runs show names the model of the latest turn (#4181)", () => {
 
   it("says nothing when the request fails", async () => {
     const backend = { profile: { id: "local", expected: { capabilities: [CAPABILITY] } } };
-    expect(await readTurnModels(backend, ["agent-1"], { requestBackend: async () => { throw new Error("gone"); } })).toBeNull();
+    expect(await readTurnModels(backend, [{ agentId: "agent-1" }], { requestBackend: async () => { throw new Error("gone"); } })).toBeNull();
   });
 });

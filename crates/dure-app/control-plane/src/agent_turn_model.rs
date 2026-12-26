@@ -14,7 +14,6 @@ use futures_util::{StreamExt as _, stream};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::time::Duration;
-use tokio::time::Instant;
 
 use crate::ServiceState;
 use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_unwaited};
@@ -24,14 +23,23 @@ pub(crate) const OPERATION: &str = "agent_runtime.turn_model.list";
 const MAX_AGENTS: usize = 1024;
 /// One Host that doesn't answer must not hold up the others' models.
 const HOST_PATIENCE: Duration = Duration::from_millis(800);
-/// Nor may many such Hosts together use up the time `dure ls` has.
-const ALL_HOSTS_PATIENCE: Duration = Duration::from_millis(1600);
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ListBody {
     schema_version: u16,
-    agent_ids: Vec<AgentIdV1>,
+    agents: Vec<AskedV1>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct AskedV1 {
+    agent_id: AgentIdV1,
+    /// The conversation the Agent's terminal runs, from a caller that has just
+    /// heard it from the Host, which is then not asked again. It is looked for
+    /// only among those of the Agent's own account.
+    #[serde(default)]
+    conversation_id: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -81,11 +89,10 @@ fn unix_ms(recorded: Option<&str>) -> Option<i64> {
 pub(crate) async fn list(state: &ServiceState, body: &Value) -> Result<Value, String> {
     let body: ListBody = serde_json::from_value(body.clone())
         .ok()
-        .filter(|body: &ListBody| body.schema_version == 1 && body.agent_ids.len() <= MAX_AGENTS)
+        .filter(|body: &ListBody| body.schema_version == 1 && body.agents.len() <= MAX_AGENTS)
         .ok_or("agent_runtime_inspect_request_invalid")?;
-    let hosts_until = Instant::now() + ALL_HOSTS_PATIENCE;
-    let agents: Vec<_> = stream::iter(body.agent_ids)
-        .map(|agent_id| read(state, agent_id, hosts_until))
+    let agents: Vec<_> = stream::iter(body.agents)
+        .map(|asked| read(state, asked))
         .buffered(8)
         .filter_map(std::future::ready)
         .collect()
@@ -93,11 +100,11 @@ pub(crate) async fn list(state: &ServiceState, body: &Value) -> Result<Value, St
     Ok(json!({ "schemaVersion": 1, "agents": agents }))
 }
 
-async fn read(
-    state: &ServiceState,
-    agent_id: AgentIdV1,
-    hosts_until: Instant,
-) -> Option<AgentTurnModelV1> {
+async fn read(state: &ServiceState, asked: AskedV1) -> Option<AgentTurnModelV1> {
+    let AskedV1 {
+        agent_id,
+        conversation_id,
+    } = asked;
     let (observed, _) = read_unwaited(state, &agent_id).await.ok()?;
     let rests = observed.resting_since_ms().is_some();
     let (selection, authority, runs) = match observed {
@@ -120,7 +127,7 @@ async fn read(
     if !records_turn_settings(selection.provider_id.as_str()) {
         return None;
     }
-    let run = match conversation(state, &selection, &authority, runs, hosts_until).await {
+    let run = match conversation(state, &selection, &authority, runs, conversation_id).await {
         Some(conversation) => latest_run(state, &selection, conversation).await,
         None => None,
     };
@@ -136,17 +143,21 @@ async fn read(
 }
 
 /// The conversation the Agent runs now: a running terminal's as its Host says,
-/// which follows Claude's `/clear`, and otherwise the recorded one.
+/// which follows Claude's `/clear`, and otherwise the recorded one. `given` is
+/// what its Host has said already.
 async fn conversation(
     state: &ServiceState,
     selection: &AgentRuntimeSelectionV1,
     authority: &AgentRuntimeBindingAuthorityV1,
     runs: bool,
-    hosts_until: Instant,
+    given: Option<String>,
 ) -> Option<String> {
     if let (true, AgentRuntimeBindingAuthorityV1::NativeCli { authority }) = (runs, authority) {
-        let inspection = tokio::time::timeout_at(
-            hosts_until.min(Instant::now() + HOST_PATIENCE),
+        if given.is_some() {
+            return given;
+        }
+        let inspection = tokio::time::timeout(
+            HOST_PATIENCE,
             crate::agent_final_response::inspect_terminal(state, selection, authority),
         )
         .await;
@@ -168,28 +179,33 @@ async fn latest_run(
     let roots = crate::agent_runtime_native_io::native_transcript_roots(state, selection)
         .await
         .ok()?;
-    let provider = selection.provider_id.as_str().to_owned();
+    let selection = selection.clone();
     tokio::task::spawn_blocking(move || {
-        read_latest_turn_run_roots(&roots, &provider, &conversation)
+        let provider = selection.provider_id.as_str();
+        read_latest_turn_run_roots(&roots, provider, &conversation, |run| {
+            ran_another_model(&selection, run)
+        })
     })
     .await
     .ok()?
     .ok()?
 }
 
-/// Whether `run` was on another model than `selection` names. A model asked
-/// before the selection was made, also one that answered after it, says
-/// nothing: a Claude Chat takes a pick while it works, from its next call.
+/// Whether `run` was on another model than `selection` names although the
+/// selection was made before the model was asked. One asked earlier, also when
+/// it answered later, says nothing: a Claude Chat takes a pick while it works,
+/// from its next call.
 fn differs(selection: &AgentRuntimeSelectionV1, run: &ProviderTurnRun) -> bool {
-    let (Some(selected), Some(ran), Some(asked_at_ms)) = (
-        &selection.model,
-        &run.model,
-        unix_ms(run.asked_at.as_deref()),
-    ) else {
+    ran_another_model(selection, run)
+        && unix_ms(run.asked_at.as_deref())
+            .is_some_and(|asked_at_ms| asked_at_ms >= selection.updated_at_ms)
+}
+
+fn ran_another_model(selection: &AgentRuntimeSelectionV1, run: &ProviderTurnRun) -> bool {
+    let (Some(selected), Some(ran)) = (&selection.model, &run.model) else {
         return false;
     };
-    asked_at_ms >= selection.updated_at_ms
-        && !names_model(selection.provider_id.as_str(), selected.as_str(), ran)
+    !names_model(selection.provider_id.as_str(), selected.as_str(), ran)
 }
 
 /// The names Claude Code takes for the newest model of a family. It takes

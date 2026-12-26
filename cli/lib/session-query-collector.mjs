@@ -117,8 +117,9 @@ export function withRestingAgents(collect, {
 
 /** Each live row also says what the latest turn of its Agents ran on
  * (`turnModels`), read once for the whole listing after the Agents are named,
- * within its deadline. It is empty for a row without such an Agent, and null
- * when the backend that owns the listing cannot say. */
+ * within its deadline. The census has asked each row's Host which conversation
+ * it runs, so the request says it. It is empty for a row without such an
+ * Agent, and null when the backend that owns the listing cannot say. */
 export function withTurnModels(collect, {
   localBackend = null,
   readModels = readTurnModels,
@@ -128,8 +129,11 @@ export function withTurnModels(collect, {
   return async (query) => {
     const report = await collect(query);
     const rows = report.sessions ?? (report.session ? [report.session] : []);
-    const asked = [...new Set(rows.flatMap(agentIds))];
-    const models = asked.length === 0 ? [] : await readModels(query.backend ?? localBackend, asked, {
+    const asked = new Map(rows.flatMap((session) => {
+      const conversationId = session.runtime?.conversationIdentity?.conversationId;
+      return agentIds(session).map((agentId) => [agentId, { agentId, ...(conversationId ? { conversationId } : {}) }]);
+    }));
+    const models = asked.size === 0 ? [] : await readModels(query.backend ?? localBackend, [...asked.values()], {
       requestBackend: query.requestBackend,
       deadlineMs: query.deadlineMs ?? DEFAULT_SESSION_QUERY_DEADLINE_MS,
       signal: query.signal,

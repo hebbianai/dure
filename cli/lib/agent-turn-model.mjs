@@ -25,10 +25,11 @@ function parseTurnModel(entry) {
   };
 }
 
-/** What the turns of `agentIds` ran on, without the Agents whose provider
+/** What the turns of `agents` ran on, without the Agents whose provider
  * records no model, or null when the backend cannot say, as one that predates
- * the request. */
-export async function readTurnModels(backend, agentIds, {
+ * the request. Each names its `agentId`, and the `conversationId` its Host
+ * says it runs where the caller knows it: the backend then asks no Host. */
+export async function readTurnModels(backend, agents, {
   requestBackend = performBackendProfileRequest,
   deadlineMs,
   signal,
@@ -38,7 +39,7 @@ export async function readTurnModels(backend, agentIds, {
   try {
     const response = await requestBackend(profile, {
       operation: OPERATION,
-      body: { schemaVersion: 1, agentIds: agentIds.slice(0, MAX_AGENTS) },
+      body: { schemaVersion: 1, agents: agents.slice(0, MAX_AGENTS) },
       requiredCapabilities: [CAPABILITY],
     }, {
       ...backend.transportOptions,

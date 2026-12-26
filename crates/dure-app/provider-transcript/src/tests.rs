@@ -226,7 +226,7 @@ fn the_latest_turn_run_names_the_model_that_answered() {
     fs::create_dir_all(&project).unwrap();
     let file = project.join(format!("{id}.jsonl"));
     let roots = roots(&root.path().join("projects"), &root.path().join("sessions"));
-    let read = || read_latest_turn_run_roots(&roots, "claude", id);
+    let read = || read_latest_turn_run_roots(&roots, "claude", id, |_| true);
     let turn = serde_json::json!({"type":"assistant","timestamp":"2026-12-26T10:00:00.000Z",
         "requestedModel":"claude-fable-5-2[1m]","effort":"xhigh",
         "message":{"model":"claude-opus-5-6","content":"ok"}});
@@ -499,18 +499,18 @@ fn the_latest_turn_run_was_asked_when_its_call_began() {
     fs::create_dir_all(&day).unwrap();
     let roots = roots(&root.path().join("projects"), &root.path().join("sessions"));
     let at = |minute: u32| format!("2026-12-26T10:{minute:02}:00.000Z");
-    let asked = |provider: &str, lines: &[serde_json::Value]| {
+    let read = |provider: &str, lines: &[serde_json::Value], when_asked: bool| {
         let file = match provider {
             "claude" => project.join(format!("{id}.jsonl")),
             _ => day.join(format!("rollout-2026-12-26T00-00-00-{id}.jsonl")),
         };
         let content: String = lines.iter().map(|line| format!("{line}\n")).collect();
         fs::write(file, content).unwrap();
-        read_latest_turn_run_roots(&roots, provider, id)
+        read_latest_turn_run_roots(&roots, provider, id, |_| when_asked)
             .unwrap()
             .unwrap()
-            .asked_at
     };
+    let asked = |provider: &str, lines: &[serde_json::Value]| read(provider, lines, true).asked_at;
     // More than is read first.
     let long = "x".repeat(300 * 1024);
 
@@ -543,25 +543,45 @@ fn the_latest_turn_run_was_asked_when_its_call_began() {
         Some(at(3))
     );
 
+    // Where nobody needs to know, what the turn ran on is all that is read.
+    let run = read("claude", &[user(1, "go"), part(2, "m1")], false);
+    assert_eq!((run.model.is_some(), run.asked_at), (true, None));
+
     let meta = serde_json::json!({"type":"session_meta","payload":{"id":id}});
+    let started = |minute, turn: &str| {
+        serde_json::json!({"type":"event_msg","timestamp":at(minute),
+            "payload":{"type":"task_started","turn_id":turn}})
+    };
     let context = |minute, turn: &str| {
         serde_json::json!({"type":"turn_context","timestamp":at(minute),
             "payload":{"turn_id":turn,"model":"gpt-6-astra","effort":"high"}})
     };
     let output = serde_json::json!({"type":"response_item","payload":{"content":long}});
     for lines in [
-        vec![meta.clone(), context(1, "t1")],
+        vec![
+            meta.clone(),
+            started(1, "t1"),
+            context(2, "t1"),
+            output.clone(),
+        ],
         // Codex records the running turn's again when it compacts.
         vec![
             meta.clone(),
+            started(0, "t0"),
             context(0, "t0"),
-            context(1, "t1"),
+            started(1, "t1"),
+            context(2, "t1"),
+            output,
             context(5, "t1"),
         ],
-        vec![meta, context(1, "t1"), output, context(5, "t1")],
     ] {
         assert_eq!(asked("codex", &lines), Some(at(1)));
+        let run = read("codex", &lines, false);
+        assert_eq!((run.model.is_some(), run.asked_at), (true, None));
     }
+    // A turn whose start was not recorded never stands for another's.
+    let lines = [meta, started(1, "t1"), context(2, "t2")];
+    assert_eq!(asked("codex", &lines), None);
 }
 
 /// A plan-mode turn ran too, though a relaunch doesn't carry its settings.
@@ -590,7 +610,8 @@ fn the_latest_codex_turn_run_counts_a_plan_turn() {
         read_latest_turn_run_roots(
             &roots(&root.path().join("projects"), &root.path().join("sessions")),
             "codex",
-            id
+            id,
+            |_| true
         ),
         Ok(Some(ProviderTurnRun {
             model: Some("gpt-6-astra".into()),

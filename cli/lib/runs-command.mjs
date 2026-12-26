@@ -527,7 +527,7 @@ export async function collectRunsCommand({
       const parent = resolved.run?.parentAgent && withSelector(registry, { agentId: resolved.run.parentAgent.agentId });
       const manager = await collectAgentManager({ agentId: selected.agentId, backend, resolveAppBackend, requestBackend,
         named: (entry) => withSelector(registry, entry) });
-      const [turnModel] = await readTurnModels(backend, [selected.agentId], { requestBackend }) ?? [];
+      const [turnModel] = await readTurnModels(backend, [{ agentId: selected.agentId }], { requestBackend }) ?? [];
       return { ...base, ok: true, ...owner(), ...(parent?.selector ? { parentSelector: parent.selector } : {}),
         ...launch, ...manager, ...(turnModel ? { turnModel } : {}), runtime: runtime.result };
     }

@@ -1538,7 +1538,8 @@ pub struct ProviderTurnRun {
     /// When it was recorded, as the provider wrote it (RFC 3339).
     pub recorded_at: Option<String>,
     /// When the model was asked, likewise. A change of model made later than
-    /// this did not reach it. `None` where the newest records don't say.
+    /// this did not reach it. `None` where the newest records don't say, or
+    /// nobody asked.
     pub asked_at: Option<String>,
 }
 
@@ -1548,21 +1549,32 @@ pub fn records_turn_settings(provider: &str) -> bool {
 }
 
 /// What the conversation's latest main-thread turn ran on, in any mode, or
-/// `None` when its newest records hold no turn.
+/// `None` when its newest records hold no turn. When the model was asked can
+/// lie much further back, so it is looked for only where `when_asked` says of
+/// what the turn ran on that it matters.
 pub fn read_latest_turn_run_roots(
     roots: &TranscriptRoots,
     provider: &str,
     conversation_id: &str,
+    when_asked: impl Fn(&ProviderTurnRun) -> bool,
 ) -> Result<Option<ProviderTurnRun>, String> {
-    let read = match provider {
-        "claude" => claude_latest_run,
-        "codex" => codex_latest_run,
-        _ => return Err(SETTINGS_UNSUPPORTED.to_string()),
-    };
-    read_newest_records(roots, provider, conversation_id, read)
+    match provider {
+        "claude" => read_newest_records(roots, provider, conversation_id, |newest_first| {
+            claude_latest_run(newest_first, &when_asked)
+        }),
+        "codex" => {
+            let path = conversation_path(roots, provider, conversation_id)?;
+            codex_latest_run(&path, when_asked)
+                .map_err(|error| format!("read provider transcript: {error}"))
+        }
+        _ => Err(SETTINGS_UNSUPPORTED.to_string()),
+    }
 }
 
-fn claude_latest_run(mut newest_first: NewestRecords<'_>) -> Option<Found<ProviderTurnRun>> {
+fn claude_latest_run(
+    mut newest_first: NewestRecords<'_>,
+    when_asked: impl Fn(&ProviderTurnRun) -> bool,
+) -> Option<Found<ProviderTurnRun>> {
     let (mut run, reply) = newest_first.find_map(|value| {
         let settings = claude_turn_settings(&value)?;
         let run = ProviderTurnRun {
@@ -1573,6 +1585,9 @@ fn claude_latest_run(mut newest_first: NewestRecords<'_>) -> Option<Found<Provid
         };
         Some((run, recorded_setting(value.pointer("/message/id"))))
     })?;
+    if !when_asked(&run) {
+        return Some(Found::Settled(run));
+    }
     // Claude asks its model with each prompt and each tool's result. It
     // records a reply in parts, and the result of a tool that one part called
     // can stand before the next part: only what is older than the whole reply
@@ -1600,39 +1615,48 @@ fn claude_latest_run(mut newest_first: NewestRecords<'_>) -> Option<Found<Provid
     Some(Found::SoFar(run))
 }
 
-fn codex_latest_run(mut newest_first: NewestRecords<'_>) -> Option<Found<ProviderTurnRun>> {
-    let (mut run, turn) = newest_first.find_map(|value| {
-        let payload = codex_turn_context(&value)?;
-        let settings = codex_recorded_settings(payload);
-        let run = ProviderTurnRun {
-            model: settings.model,
-            effort: settings.effort,
-            recorded_at: recorded_at(&value),
-            asked_at: None,
-        };
-        Some((run, recorded_setting(payload.get("turn_id"))))
+/// Codex records what a turn runs on as it starts, and again when it compacts
+/// the conversation during the turn, which keeps the model it started with. A
+/// long turn leaves megabytes after that, so only the records looked for are
+/// decoded.
+fn codex_latest_run(
+    path: &Path,
+    when_asked: impl Fn(&ProviderTurnRun) -> bool,
+) -> std::io::Result<Option<ProviderTurnRun>> {
+    let mut file = TranscriptFile::open(path)?;
+    let mut latest = None;
+    let context = file.last_record(None, b"turn_context", |_, value| {
+        latest = codex_turn_context(value).map(|payload| {
+            let settings = codex_recorded_settings(payload);
+            let run = ProviderTurnRun {
+                model: settings.model,
+                effort: settings.effort,
+                recorded_at: recorded_at(value),
+                asked_at: None,
+            };
+            (run, recorded_setting(payload.get("turn_id")))
+        });
+        latest.is_some()
     })?;
-    let mut started_at = run.recorded_at.clone();
-    if turn.is_none() {
-        run.asked_at = started_at;
-        return Some(Found::Settled(run));
-    }
-    // Codex records it as the turn starts, and again when it compacts the
-    // conversation during the turn, which keeps the model it started with.
-    for value in newest_first {
-        let before_the_turn = match codex_turn_context(&value) {
-            Some(payload) => recorded_setting(payload.get("turn_id")) != turn,
-            None => value.get("type").and_then(Value::as_str) == Some("session_meta"),
-        };
-        if before_the_turn {
-            run.asked_at = started_at;
-            return Some(Found::Settled(run));
-        }
-        if codex_turn_context(&value).is_some() {
-            started_at = recorded_at(&value);
+    let (Some((offset, _)), Some((mut run, turn))) = (context, latest) else {
+        return Ok(None);
+    };
+    if when_asked(&run) {
+        match turn {
+            // Codex before it named its turns.
+            None => run.asked_at.clone_from(&run.recorded_at),
+            Some(turn) => {
+                file.last_record(Some(offset), b"task_started", |_, value| {
+                    let opened = codex_opened_turn(value);
+                    if opened == Some(turn.as_str()) {
+                        run.asked_at = recorded_at(value);
+                    }
+                    opened.is_some()
+                })?;
+            }
         }
     }
-    Some(Found::SoFar(run))
+    Ok(Some(run))
 }
 
 fn recorded_at(value: &Value) -> Option<String> {

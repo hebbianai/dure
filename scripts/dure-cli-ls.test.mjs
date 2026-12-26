@@ -1624,7 +1624,8 @@ describe("dure ls says which exited Sessions an Agent rests from", () => {
 });
 
 describe("dure ls says what each live Agent's latest turn ran on (#4181)", () => {
-  const row = (id, agents, state = "alive") => ({ sessionId: id, workspaceId: `w-${id}`, provider: { id: "claude", pid: 1 },
+  const row = (id, agents, state = "alive", conversationId = null) => ({ sessionId: id,
+    runtime: conversationId && { conversationIdentity: { conversationId } }, workspaceId: `w-${id}`, provider: { id: "claude", pid: 1 },
     liveness: { state, observedAtMs: 1 }, chatRuntime: null, backendProjection: null,
     clientProjection: { state: "current", agents: agents.map((agentId) => ({ id: agentId })) } });
   const entry = (agentId, model, selected = null) => ({ agentId, selected: { model: selected, effort: null },
@@ -1639,11 +1640,12 @@ describe("dure ls says what each live Agent's latest turn ran on (#4181)", () =>
 
   it("asks once for the Agents of live rows, and names the model an Agent is set to where another ran", async () => {
     const { requestBackend, rows, cells } = await listed(
-      [row("one", ["agent-1"]), row("two", ["agent-2"]), row("three", ["agent-3"]), row("four", ["agent-4"], "exited"), row("five", [])],
+      [row("one", ["agent-1"], "alive", "conversation-1"), row("two", ["agent-2"]), row("three", ["agent-3"]), row("four", ["agent-4"], "exited"), row("five", [])],
       { agents: [entry("agent-1", "claude-opus-5-6"), entry("agent-2", "claude-opus-5-6", "claude-fable-5-2"), entry("agent-3", null)] });
     expect(requestBackend).toHaveBeenCalledTimes(1);
     expect(requestBackend.mock.calls[0][1]).toMatchObject({ operation: "agent_runtime.turn_model.list",
-      body: { schemaVersion: 1, agentIds: ["agent-1", "agent-2", "agent-3"] } });
+      body: { schemaVersion: 1, agents: [
+        { agentId: "agent-1", conversationId: "conversation-1" }, { agentId: "agent-2" }, { agentId: "agent-3" }] } });
     expect(rows[0].turnModels).toEqual([entry("agent-1", "claude-opus-5-6")]);
     expect(cells).toEqual(["claude-opus-5-6/high", "claude-opus-5-6/high (set to claude-fable-5-2)", "-", "-", "-"]);
   });
