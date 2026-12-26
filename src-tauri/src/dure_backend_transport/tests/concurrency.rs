@@ -44,6 +44,8 @@ async fn independent_request_progress(operation: &'static str, ssh: bool) {
     std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o700)).unwrap();
     let socket = root.join("backend.sock");
     let mut profile = local_profile(&socket);
+    // Longer than the three waits below, so that they end a hang first.
+    profile["deadlineMs"] = json!(120_000);
     profile["expected"]["capabilities"]
         .as_array_mut()
         .unwrap()
