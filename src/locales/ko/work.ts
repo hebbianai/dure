@@ -74,6 +74,8 @@ export const work: Record<string, string> = {
 	"work.conversation.resting": "{time}부터 쉬는 중이에요. 메시지를 보내면 깨어나요.",
 	"work.conversation.reading": "읽는 중…",
 	"work.conversation.unreachable": "{server}에 연결할 수 없습니다.",
+	"work.conversation.busyHere": "이 컴퓨터의 Dure 백엔드가 늦게 응답하고 있습니다. 계속 기다리는 중입니다.",
+	"work.conversation.busyServer": "{server}의 Dure 백엔드가 늦게 응답하고 있습니다. 계속 기다리는 중입니다.",
 	"work.conversation.notRead": "이 대화를 읽지 못했습니다.",
 	"work.conversation.copySessionId": "세션 ID 복사",
 	"work.new.greeting": "어떤 작업을 해 볼까요?",

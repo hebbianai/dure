@@ -61,6 +61,7 @@ export function WorkFinishedBand({
 		const byKey = new Map(rows.map((row) => [row.key, row]));
 		const targets = [...byKey.keys()];
 		const remaining = new Set(removableIds);
+		let hideFailed = false;
 		setCleaning(true);
 		setProgress({ done: 0, total: targets.length });
 		try {
@@ -71,11 +72,18 @@ export function WorkFinishedBand({
 					if (row.agent && remaining.delete(row.agent.id)) await removeAgent(row.agent.id);
 					// Removal preserves history. Hide only this message, so a
 					// later one makes the conversation visible again.
-					if (row.direct) await changeWorkRow(row, { operation: "hide" });
+					if (row.direct) {
+						try {
+							await changeWorkRow(row, { operation: "hide" });
+						} catch {
+							hideFailed = true;
+						}
+					}
 				},
 				(done, total) => setProgress({ done, total }),
 				(key) => stillFinished(byKey.get(key)!),
 			);
+			if (hideFailed) showErrorToast(t("work.row.saveFailed"));
 			if (result.failed.length > 0) {
 				showErrorToast(
 					t("work.list.finished.cleanUpPartialFailed", {

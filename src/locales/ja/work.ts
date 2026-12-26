@@ -74,6 +74,8 @@ export const work: Record<string, string> = {
 	"work.conversation.resting": "{time}から休止中です。メッセージを送ると再開します。",
 	"work.conversation.reading": "読み込み中…",
 	"work.conversation.unreachable": "{server} に接続できません。",
+	"work.conversation.busyHere": "このコンピュータの Dure バックエンドの応答が遅れています。Dure は引き続き応答を待っています。",
+	"work.conversation.busyServer": "{server} の Dure バックエンドの応答が遅れています。Dure は引き続き応答を待っています。",
 	"work.conversation.notRead": "この会話を読み込めませんでした。",
 	"work.conversation.copySessionId": "セッションID をコピー",
 	"work.new.greeting": "何に取り組みましょうか？",

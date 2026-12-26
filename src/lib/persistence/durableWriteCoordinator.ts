@@ -283,7 +283,7 @@ export function convergeDurableRecord<T extends Record<string, unknown>>(
 	const local = durableObjectRecord(localValue);
 	const remote = durableObjectRecord(remoteValue);
 	if (!base || !local || !remote) return remoteValue;
-	const merged: Record<string, unknown> = {};
+	const merged: [string, unknown][] = [];
 	for (const key of new Set([
 		...Object.keys(base),
 		...Object.keys(remote),
@@ -294,9 +294,10 @@ export function convergeDurableRecord<T extends Record<string, unknown>>(
 			owns(local, key) ? local[key] : DURABLE_FIELD_MISSING,
 			owns(remote, key) ? remote[key] : DURABLE_FIELD_MISSING,
 		);
-		if (selected !== DURABLE_FIELD_MISSING) merged[key] = selected;
+		if (selected !== DURABLE_FIELD_MISSING) merged.push([key, selected]);
 	}
-	return merged as T;
+	// From entries, so a key such as "__proto__" stays a key of its own.
+	return Object.fromEntries(merged) as T;
 }
 
 export function convergeDurableOrderedStrings(

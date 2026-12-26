@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useMemo, useSyncExternalStore } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { useClockValue } from "@/components/spaces/useNowTick";
 import type { WorkRow } from "@/components/work/useWorkConversations";
@@ -10,7 +10,7 @@ import { workRowName } from "@/lib/work/conversationList";
 import { collectActiveLeadKeys, finishedClock, isFinishedWorkRow } from "@/lib/work/finishedAgents";
 import { useWorkListChoices } from "@/lib/work/workListStore";
 import { readWorkConversationList } from "@/lib/work/workRows";
-import { type CompletedTurns, confirmedTurns, createWorkTurnReader, workTurnReads } from "@/lib/work/workTurnReads";
+import { confirmedTurns, watchWorkTurns, workTurnReads, workTurnVerdicts } from "@/lib/work/workTurnReads";
 import {
 	projectWorkListView,
 	type WorkListViewOptions,
@@ -127,9 +127,10 @@ export function useWorkListProjection(list: WorkListProjectionInput): {
 		() => workTurnReads(every, choices, displayStates, nowMs, runtime, attention),
 		[every, choices, displayStates, nowMs, runtime, attention],
 	);
-	const [completed, setCompleted] = useState<CompletedTurns>(new Map());
-	const [check] = useState(() => createWorkTurnReader(setCompleted));
-	useEffect(() => check(reads), [check, reads]);
+	const completed = useSyncExternalStore(
+		useCallback((notify) => watchWorkTurns(reads, notify), [reads]),
+		workTurnVerdicts,
+	);
 	const finish = useMemo(() => ({ nowMs, turns: confirmedTurns(reads, completed) }), [nowMs, reads, completed]);
 	const projected = useMemo(
 		() =>
@@ -166,7 +167,7 @@ export function useWorkListProjection(list: WorkListProjectionInput): {
 		const states = listedDisplayStates(latest);
 		const nowMs = Date.now();
 		const wanted = workTurnReads(current, prefs, states, nowMs, app, latest);
-		const facts = { nowMs, turns: confirmedTurns(wanted, completed) };
+		const facts = { nowMs, turns: confirmedTurns(wanted, workTurnVerdicts(), completed) };
 		return isFinishedWorkRow(row, prefs, states, collectActiveLeadKeys(current, prefs, states, facts), facts);
 	};
 	return { view, projected, projectOf, nameOf, stillFinished };

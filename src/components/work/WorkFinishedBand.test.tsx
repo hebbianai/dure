@@ -138,6 +138,25 @@ describe("WorkFinishedBand", () => {
 		expect(toastMocks.showErrorToast).not.toHaveBeenCalled();
 	});
 
+	it("reports a list update failure when removal succeeded but hiding history failed", async () => {
+		const row = finishedRow("removed");
+		row.direct = {
+			key: "removed", conversation: "dm", kind: "dm", source: { profile: "local" },
+			with: [{ principal: "a", kind: "agent", agentId: "removed" }],
+			newest: { seq: 1, atMs: 1, author: "a", text: "Done", files: 0 },
+			lastReadSeq: 1, unread: 0, notSent: false,
+		};
+		const remove = vi.fn(async () => {});
+		vi.spyOn(actions, "changeWorkRow").mockRejectedValue(new Error("storage unavailable"));
+		render(<WorkFinishedBand rows={[row]} rowNameOf={(item) => item.key} renderRow={() => null}
+			stillFinished={() => true} removeAgent={remove} />);
+		fireEvent.click(screen.getByRole("button", { name: t("work.list.finished.cleanUpLabel") }));
+		fireEvent.click(screen.getByRole("button", { name: t("work.list.finished.confirmAction") }));
+		await waitFor(() => expect(toastMocks.showErrorToast).toHaveBeenCalledTimes(1));
+		expect(remove).toHaveBeenCalledWith("removed");
+		expect(toastMocks.showErrorToast).toHaveBeenCalledWith(t("work.row.saveFailed"));
+	});
+
 	it("reports partial failures without stopping cleanup of the remaining finished agents", async () => {
 		const removeAgent = vi.fn(async (id: string) => {
 			if (id === "a1") throw new Error("remove failed");

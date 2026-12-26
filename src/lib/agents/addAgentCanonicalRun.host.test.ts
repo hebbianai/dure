@@ -306,6 +306,7 @@ describe("a new agent in an SSH project", () => {
 
 	it.each([
 		["backend_transport_ssh_failed", "agents.hostBackend.unreachable"],
+		["backend_transport_timeout", "agents.hostBackend.unreachable"],
 		["backend_transport_generation_mismatch", "agents.hostBackend.replaced"],
 		["backend_transport_capability_missing", "agents.hostBackend.outdated"],
 	] as const)("names the Host when its backend refuses with %s", async (code, key) => {

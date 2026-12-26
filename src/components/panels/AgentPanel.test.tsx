@@ -2,6 +2,7 @@
 
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { AgentConversationHistoryActionLease } from "@/components/agents/AgentConversationHistoryControl";
 import { AgentPanel } from "@/components/panels/AgentPanel";
 import type { AgentPanelDockProps } from "@/components/panels/agentPanelContract";
 import { t } from "@/lib/i18n";
@@ -222,14 +223,11 @@ describe("AgentPanel", () => {
 	it("owns one history action lease across Native and Structured child replacement", async () => {
 		mocks.agent = agentFixture({ id: "agent-1" });
 		const rendered = render(<AgentPanel {...props()} />);
-		const lease = mocks.nativeProps?.historyActionLease as {
-			readonly busy: boolean;
-			run(action: () => Promise<void>): Promise<boolean>;
-		};
+		const lease = mocks.nativeProps?.historyActionLease as AgentConversationHistoryActionLease;
 		const pending = deferred<void>();
 		let firstRun!: Promise<boolean>;
 		act(() => {
-			firstRun = lease.run(() => pending.promise);
+			firstRun = lease.run({ kind: "fresh" }, () => pending.promise);
 		});
 		await waitFor(() => expect(lease.busy).toBe(true));
 
@@ -237,7 +235,7 @@ describe("AgentPanel", () => {
 		rendered.rerender(<AgentPanel {...props()} />);
 		expect(mocks.structuredProps?.historyActionLease).toBe(lease);
 		const duplicate = vi.fn().mockResolvedValue(undefined);
-		await expect(lease.run(duplicate)).resolves.toBe(false);
+		await expect(lease.run({ kind: "fresh" }, duplicate)).resolves.toBe(false);
 		expect(duplicate).not.toHaveBeenCalled();
 
 		await act(async () => pending.resolve());

@@ -53,6 +53,18 @@ describe("observedProviderExit", () => {
 		expect(observedTurnCompleted(page([]))).toBe(false);
 	});
 
+	it("keeps a background command until its own tool call ends, even after a turn completes", () => {
+		const command = (toolCallId: string, state: "running" | "completed", seq: number) => {
+			const row = lifecycle(`tool-${seq}`, seq, "turn_started");
+			row.item.body = { type: "tool", toolCallId, state, name: "commandExecution", input: null, output: null };
+			return row;
+		};
+		const rows = [command("build", "running", 1), lifecycle("done", 2, "turn_completed"),
+			command("other", "completed", 3)];
+		expect(observedTurnCompleted(page(rows))).toBeUndefined();
+		expect(observedTurnCompleted(page([...rows, command("build", "completed", 4)]))).toBe(true);
+	});
+
 	it("reports the exit when it is the newest session row, with how it ended", () => {
 		expect(
 			observedProviderExit(

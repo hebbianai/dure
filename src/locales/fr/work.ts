@@ -74,6 +74,8 @@ export const work: Record<string, string> = {
 	"work.conversation.resting": "Au repos depuis {time}. Un message le réveille.",
 	"work.conversation.reading": "Lecture…",
 	"work.conversation.unreachable": "Impossible de joindre {server}.",
+	"work.conversation.busyHere": "Le backend de Dure sur cet ordinateur tarde à répondre. Dure attend toujours.",
+	"work.conversation.busyServer": "Le backend de Dure sur {server} tarde à répondre. Dure attend toujours.",
 	"work.conversation.notRead": "Impossible de lire cette conversation.",
 	"work.conversation.copySessionId": "Copier l’ID de la session",
 	"work.new.greeting": "Sur quoi allons-nous travailler ?",

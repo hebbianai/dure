@@ -4,8 +4,9 @@
 //!
 //! - On B, `client_link.relay.deliver` ([`take`]) gives the message to the
 //!   named agent through B's own delivery, as a message from any remote:
-//!   a tracked Message with B's fixed wake for a terminal agent, queued
-//!   input for a Chat agent, never a steer. B takes it as untrusted: it
+//!   a tracked Message with B's fixed wake for a terminal agent, input at
+//!   its next step for a Chat agent, or in its next turn while the running
+//!   one carries the person's message. B takes it as untrusted: it
 //!   filters the text and writes the frame and who it is from itself, keys
 //!   it by the relaying computer and the entry's digest there so it is
 //!   given once, and keeps its own bounds on what waits for that agent. It

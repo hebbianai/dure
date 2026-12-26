@@ -1,7 +1,10 @@
 // @vitest-environment jsdom
 
-import { act, cleanup, renderHook } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, renderHook, screen } from "@testing-library/react";
+import { WorkFinishedBand } from "@/components/work/WorkFinishedBand";
 import { useWorkListProjection } from "@/components/work/useWorkListProjection";
+import { t } from "@/lib/i18n";
+import * as actions from "@/lib/work/workListActions";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
 import * as conversations from "@/lib/ipc/conversations";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -112,29 +115,191 @@ describe("Work conversations with an agent", () => {
 		return { ...useWorkListProjection(list), selected: list.selected };
 	}
 
-	it("checks 300 idle Chats once and discards a late answer after the feed changes", async () => {
-		const agents = Array.from({ length: 300 }, (_, index) => {
-			const id = `chat-${index}`;
+	function chats(prefix: string, count = 1, ended = false) {
+		const agents = Array.from({ length: count }, (_, index) => {
+			const id = count === 1 ? prefix : `${prefix}-${index}`;
 			return agentFixture({ id, sessionId: id, interactionProfile: {
 				schemaVersion: 1, kind: "structured_protocol", backendProfileId: "local", interactionSessionId: id,
 			} });
 		});
 		const local = Object.fromEntries(agents.map(({ id }) => [id, {
 			agentId: id, interactionSessionId: id, timelineEpoch: id, turnCompletedSequence: "1",
-			activity: "waiting", lifecycle: "running", attention: "none",
+			activity: "waiting", lifecycle: ended ? "exited" : "running", attention: "none",
 		} as const]));
 		listed.rows = agents.map(({ id }) => talk(id, `p-${id}`));
 		useStore.setState({ agents, structuredAgentRuntimeTiers: { local } });
-		useAgentAttention.setState({ displayStates: Object.fromEntries(agents.map(({ id }) => [id, "waiting"])) });
+		useAgentAttention.setState({ displayStates: Object.fromEntries(agents.map(({ id }) => [id, ended ? "exited" : "waiting"])) });
+		listed.tail.mockImplementation(async ({ interactionSessionId }) => answer(interactionSessionId));
+		return local;
+	}
+
+	function answer(id: string, state = "turn_completed", detail: string | null = null) {
+		return {
+			binding: { agentId: id, interactionSessionId: id, timelineEpoch: id, providerId: "codex" },
+			rows: [{ item: { body: { type: "lifecycle", state, detail } } }],
+			pendingRequests: [], activeTurn: null, latestFailure: state === "turn_failed" ? { reason: "unknown" } : null,
+		};
+	}
+
+	it("folds an answer read only in Work even when Spaces watched the finish", async () => {
+		chats("watched");
+		useAgentAttention.setState({
+			turns: { watched: { terminalEpoch: "observed", completed: 1 } },
+			watchedFinishes: { watched: "observed" },
+		});
+		const { result, rerender } = renderHook(useList);
+		await act(async () => {});
+		expect(result.current.projected.finished).toHaveLength(1);
+		expect(result.current.stillFinished(result.current.projected.finished[0])).toBe(true);
+		act(() => useAgentAttention.setState({ waitsForLead: { watched: true } }));
+		expect(result.current.projected.finished).toHaveLength(0);
+		listed.rows = [{ ...listed.rows[0], unread: 1 }];
+		act(() => useAgentAttention.setState({ waitsForLead: {} }));
+		rerender();
+		expect(result.current.projected.finished).toHaveLength(0);
+	});
+
+	it.each(["turn_canceled", "turn_failed"])("folds an ended Chat after %s", async (state) => {
+		chats(state, 1, true);
+		listed.tail.mockResolvedValue(answer(state, state));
+		const { result } = renderHook(useList);
+		await act(async () => {});
+		expect(result.current.projected.finished).toHaveLength(1);
+		expect(result.current.stillFinished(result.current.projected.finished[0])).toBe(true);
+	});
+
+	it("protects a result only Spaces can mark read when there is no direct conversation", () => {
+		useStore.setState({ agents: [agentFixture({ id: "alone" })] });
+		useAgentAttention.setState({ displayStates: { alone: "exited" },
+			turns: { alone: { terminalEpoch: "one", completed: 1 } }, watchedFinishes: { alone: "one" } });
+		const { result } = renderHook(useList);
+		expect(result.current.projected.finished).toHaveLength(0);
+		act(() => useAgentAttention.setState({ readMarks: { alone: { one: 1 } } }));
+		expect(result.current.projected.finished).toHaveLength(1);
+	});
+
+	it.each([true, false])("keeps a lost cloud turn after exit and session_ready (direct conversation %s)", async (direct) => {
+		const id = direct ? "lost" : "lost-alone";
+		chats(id, 1, true);
+		if (!direct) listed.rows = [];
+		const lost = answer(id, "session_exited", JSON.stringify({
+			kind: "codex_cloud_contact_lost", reason: "offline", cause: "timeout",
+		}));
+		listed.tail.mockResolvedValue({ ...lost, place: { kind: "cloud" },
+			rows: [...lost.rows, ...answer(id, "session_ready").rows] });
+		const { result } = renderHook(useList);
+		await act(async () => {});
+		expect(result.current.projected.finished).toHaveLength(0);
+	});
+
+	it("keeps the confirmation open and cleans all 300 Chats across equivalent feed snapshots", async () => {
+		const local = chats("snapshot", 300);
+		const snapshot = () => useStore.setState({ structuredAgentRuntimeTiers: { local: structuredClone(local) } });
+		const hide = vi.spyOn(actions, "changeWorkRow").mockResolvedValue();
+		const remove = vi.fn(async () => {
+			if (remove.mock.calls.length === 1) snapshot();
+		});
+		const counts: number[] = [];
+		function List() {
+			const { projected, stillFinished, nameOf } = useList();
+			counts.push(projected.finished.length);
+			return projected.finished.length ? <WorkFinishedBand rows={projected.finished} stillFinished={stillFinished}
+				rowNameOf={nameOf} renderRow={() => null} removeAgent={remove} /> : null;
+		}
+		render(<List />);
+		await act(async () => {});
+		expect(counts[counts.length - 1]).toBe(300);
+		counts.length = 0;
+		fireEvent.click(screen.getByRole("button", { name: t("work.list.finished.cleanUpLabel") }));
+		const dialog = screen.getByRole("dialog");
+		await act(async () => snapshot());
+		expect(counts.every((count) => count === 300)).toBe(true);
+		expect(screen.getByRole("dialog")).toBe(dialog);
+		expect(listed.tail).toHaveBeenCalledTimes(300);
+		await act(async () => fireEvent.click(screen.getByRole("button", { name: t("work.list.finished.confirmAction") })));
+		expect(remove).toHaveBeenCalledTimes(300);
+		expect(hide).toHaveBeenCalledTimes(300);
+		expect(listed.tail).toHaveBeenCalledTimes(300);
+	});
+
+	it("reopens the list with its verdict on the first render and no second read", async () => {
+		chats("reopen");
+		const first = renderHook(useList);
+		await act(async () => {});
+		expect(first.result.current.projected.finished).toHaveLength(1);
+		first.unmount();
+		const second = renderHook(useList);
+		expect(second.result.current.projected.finished).toHaveLength(1);
+		expect(listed.tail).toHaveBeenCalledTimes(1);
+	});
+
+	it("keeps a quiet verdict during a refresh but requires the current turn for removal", async () => {
+		const local = chats("refresh");
+		const { result } = renderHook(useList);
+		await act(async () => {});
+		const row = result.current.projected.finished[0];
+		const check = result.current.stillFinished;
+		let release!: () => void;
+		listed.tail.mockReturnValueOnce(new Promise((resolve) => {
+			release = () => resolve(answer("refresh", "turn_canceled"));
+		}));
+		act(() => useStore.setState({ structuredAgentRuntimeTiers: { local: {
+			refresh: { ...local.refresh, turnCompletedSequence: "2" },
+		} } }));
+		expect(result.current.projected.finished).toEqual([row]);
+		expect(check(row)).toBe(false);
+		expect(result.current.stillFinished(row)).toBe(false);
+		await act(async () => release());
+		expect(result.current.projected.finished).toHaveLength(0);
+	});
+
+	it("retries a failed read on the next list change after a minute", async () => {
+		vi.useFakeTimers();
+		chats("retry");
+		listed.tail.mockRejectedValueOnce(new Error("timeout"));
+		const { result } = renderHook(useList);
+		await act(async () => {});
+		expect(result.current.projected.finished).toHaveLength(0);
+		const update = () => useStore.setState(({ agents }) => ({ agents: [...agents] }));
+		act(() => useAgentAttention.setState({ waitsForLead: { retry: true } }));
+		act(() => useAgentAttention.setState({ waitsForLead: {} }));
+		await act(async () => vi.advanceTimersByTimeAsync(59_999));
+		await act(async () => update());
+		expect(listed.tail).toHaveBeenCalledTimes(1);
+		await act(async () => vi.advanceTimersByTimeAsync(1));
+		expect(listed.tail).toHaveBeenCalledTimes(1);
+		await act(async () => update());
+		expect(listed.tail).toHaveBeenCalledTimes(2);
+		expect(result.current.projected.finished).toHaveLength(1);
+	});
+
+	it("waits for a background command to end even when its turn count stays the same", async () => {
+		vi.useFakeTimers();
+		chats("background");
+		const done = answer("background");
+		const command = (state: string) => ({ item: { body: {
+			type: "tool", name: "commandExecution", toolCallId: "build", state,
+		} } });
+		const rows = [command("running"), ...done.rows];
+		listed.tail.mockResolvedValueOnce({ ...done, rows })
+			.mockResolvedValueOnce({ ...done, rows: [...rows, command("completed")] });
+		const { result } = renderHook(useList);
+		await act(async () => {});
+		expect(result.current.projected.finished).toHaveLength(0);
+		await act(async () => vi.advanceTimersByTimeAsync(60_000));
+		expect(listed.tail).toHaveBeenCalledTimes(1);
+		await act(async () => useStore.setState(({ agents }) => ({ agents: [...agents] })));
+		expect(result.current.projected.finished).toHaveLength(1);
+	});
+
+	it("checks 300 idle Chats once and discards a late answer after the feed changes", async () => {
+		const local = chats("chat", 300);
+		const agents = useStore.getState().agents;
 		let release!: () => void;
 		const response = new Promise<void>((resolve) => { release = resolve; });
 		listed.tail.mockImplementation(async ({ interactionSessionId: id }) => {
 			await response;
-			return {
-				binding: { agentId: id, interactionSessionId: id, timelineEpoch: id, providerId: "codex" },
-				rows: [{ item: { body: { type: "lifecycle", state: "turn_completed" } } }],
-				pendingRequests: [], activeTurn: null, latestFailure: null,
-			};
+			return answer(id);
 		});
 		const { result } = renderHook(useList);
 		expect(listed.tail).toHaveBeenCalledTimes(8);
@@ -192,13 +357,50 @@ describe("Work conversations with an agent", () => {
 		act(() => useAgentAttention.setState({
 			turns: { cloud: { terminalEpoch: "epoch", completed: 1 } }, readMarks: { cloud: { epoch: 0 } },
 		}));
-		expect(finished()).toEqual([]);
+		expect(finished()).toEqual([key]);
 		await act(async () => useAgentAttention.setState({ readMarks: { cloud: { epoch: 1 } } }));
 		expect(finished()).toEqual([key]);
 		listed.rows = [{ ...dm, newest: { ...dm.newest, author: "person", seq: 3, atMs: Date.now() } }];
 		expect(confirmed(row)).toBe(false);
 		rerender();
 		expect(finished()).toEqual([]);
+	});
+
+	it("reads terminal transcripts one at a time after Chats", async () => {
+		chats("priority");
+		const terminals = ["native-a", "native-b"].map((id) => {
+			const identity = {
+				...stopFenceFixture({ terminalEpoch: id }), sessionId: id, workspaceId: "workspace-1",
+				schemaVersion: 1 as const, revision: "1", observedThroughOutputSeq: "1", source: "provider_event" as const,
+				providerId: "codex" as const, conversationId: id,
+			};
+			const agent = managedAgentFixture({ id, sessionId: id, runtimeBinding: managedBindingFixture({ conversationIdentity: identity }) });
+			const host = { ...identity, lifecycle: "running", activity: "waiting", attention: "none", turnCompletedCount: "1" } as const;
+			return { agent, host };
+		});
+		listed.rows = [...terminals.map(({ agent }) => talk(agent.id, `p-${agent.id}`)), ...listed.rows];
+		useStore.setState(({ agents }) => ({
+			agents: [...terminals.map(({ agent }) => agent), ...agents],
+			sessionAgentRuntimeState: Object.fromEntries(terminals.map(({ agent, host }) => [agent.id, host])),
+		}));
+		useAgentAttention.setState({ displayStates: { priority: "waiting", "native-a": "waiting", "native-b": "waiting" } });
+		const events: string[] = [];
+		listed.tail.mockImplementation(async () => {
+			await Promise.resolve();
+			events.push("Chat done");
+			return answer("priority");
+		});
+		vi.spyOn(conversations, "readProviderConversationTranscript").mockImplementation(async (_, conversationId) => {
+			events.push("start");
+			await Promise.resolve();
+			events.push("end");
+			return { schemaVersion: 1, provider: "codex", conversationId, historyComplete: true,
+				entries: [{ role: "agent", text: "Done" }], finalResponse: "Done" };
+		});
+		const { result } = renderHook(useList);
+		await act(async () => {});
+		expect(events).toEqual(["Chat done", "start", "end", "start", "end"]);
+		expect(result.current.projected.finished).toHaveLength(3);
 	});
 
 	it("uses the final native answer through rest, wake, update restart and account move", async () => {

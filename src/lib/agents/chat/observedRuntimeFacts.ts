@@ -13,21 +13,47 @@ export interface ObservedSessionInit {
 
 const EMPTY: ObservedSessionInit = { model: null, permissionMode: null };
 
+/** A session_ready after a lost connection only makes the client available
+ * again. Read back across process restarts to the latest turn boundary. */
+function latestTurnBoundary(page: AgentTimelinePageV1) {
+	for (let at = page.rows.length - 1; at >= 0; at--) {
+		const { body } = page.rows[at].item;
+		if (body.type === "message" && body.role === "user") return "prompt";
+		if (body.type !== "lifecycle") continue;
+		if (cloudContactLost(body)) return "contact_lost";
+		if (body.state.startsWith("turn_")) return body.state;
+	}
+}
+
+/** An exit can end the local client while the cloud turn still runs. */
+export function observedCloudTurnUnconfirmed(page: AgentTimelinePageV1): boolean {
+	return (page.place?.kind === "cloud" && !!page.activeTurn) ||
+		remoteCloudSession(page.place, page)?.status === "unconfirmed" ||
+		latestTurnBoundary(page) === "contact_lost";
+}
+
+/** A tool can outlive its turn. As in the transcript, each call's latest
+ * snapshot wins, including a result that arrived in a later turn. */
+function hasRunningTool(page: AgentTimelinePageV1): boolean {
+	const running = new Set<string>();
+	for (const { item: { body } } of page.rows) {
+		if (body.type !== "tool") continue;
+		if (body.state === "running") running.add(body.toolCallId);
+		else running.delete(body.toolCallId);
+	}
+	return running.size > 0;
+}
+
 /** A completion counter can still name an earlier success after a cut-off
- * turn. Read back to the newest turn boundary, past process restarts only. */
-export function observedTurnCompleted(page: AgentTimelinePageV1): boolean {
+ * turn. A running tool leaves the answer open: it can finish without a
+ * change in the activity feed, so the list can check again later. */
+export function observedTurnCompleted(page: AgentTimelinePageV1): boolean | undefined {
 	if (page.activeTurn || page.latestFailure || page.pendingRequests.length ||
 		page.queuedInputs?.inputs.length || page.goal?.status === "active") return false;
 	const remote = remoteCloudSession(page.place, page);
 	if (remote && remote.status !== "result") return false;
-	for (let at = page.rows.length - 1; at >= 0; at--) {
-		const { body } = page.rows[at].item;
-		if (body.type === "message" && body.role === "user") return false;
-		if (body.type !== "lifecycle") continue;
-		if (cloudContactLost(body)) return false;
-		if (body.state.startsWith("turn_")) return body.state === "turn_completed";
-	}
-	return false;
+	if (latestTurnBoundary(page) !== "turn_completed") return false;
+	return hasRunningTool(page) ? undefined : true;
 }
 
 /** Shared sidebar activity from durable rows and the current live projection.
