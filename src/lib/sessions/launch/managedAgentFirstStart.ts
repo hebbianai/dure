@@ -91,7 +91,9 @@ export async function startManagedAgentFirstSession(
 		const renewed = useStore
 			.getState()
 			.agents.find((candidate) => candidate.id === agentId);
-		if (!renewed || !managedAgentAwaitsFirstStart(renewed)) throw cause;
+		if (!renewed) throw cause;
+		// Another press started it while this one waited for the stop.
+		if (!managedAgentAwaitsFirstStart(renewed)) return true;
 		await beginManagedRuntimeEnsure(renewed, MANAGED_BOOTSTRAP_GEOMETRY)
 			?.receipt;
 	}

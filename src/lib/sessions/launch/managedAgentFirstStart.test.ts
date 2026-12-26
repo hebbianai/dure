@@ -352,6 +352,26 @@ describe("an SSH Agent whose session ended before a conversation", () => {
 			expect((await press()).sessionId).not.toBe(fork.sessionId);
 		});
 
+		it("counts a start that another press finished meanwhile", async () => {
+			mocks.stop.mockReset().mockImplementation(async () => {
+				useStore.setState({
+					agents: [
+						{
+							...fork,
+							sessionId: "session-2",
+							runtimeBinding: {
+								...sshBinding,
+								sessionId: "session-2",
+								stopFence: stopFenceFixture(),
+							},
+						},
+					],
+				});
+			});
+			await expect(press()).resolves.toBeUndefined();
+			expect(mocks.begin).toHaveBeenCalledTimes(1);
+		});
+
 		it("starts nothing while the old one may still run", async () => {
 			mocks.stop.mockReset().mockRejectedValue(new Error("stop_pending"));
 			await expect(press()).rejects.toThrow("stop_pending");
