@@ -212,10 +212,11 @@ fn a_message_an_older_host_refuses_goes_in_draft_guarded() {
     resumed.fixture.stop(label);
 }
 
-/// The person answers the sign-in with Enter. The Host takes any Enter for a
+/// The person answers the sign-in with Enter. The Host takes that Enter for a
 /// turn's start until its lease ends, as this provider reports no turns, and
-/// takes the message after that, still with no report. The sender's own step
-/// does not: an older Host tells it nothing of a report it dropped.
+/// takes the message after that, still with no report. An Enter at the prompt
+/// ends the launch's word instead, and so does any Enter for the sender's own
+/// step, which can't tell the two apart.
 #[test]
 fn a_message_goes_in_after_the_person_answered_a_startup_question() {
     let label = "before-first-report-enter";
@@ -242,7 +243,7 @@ fn a_message_goes_in_after_the_person_answered_a_startup_question() {
         assert!(Instant::now() < deadline, "{:?}", resumed.runtime());
         thread::sleep(Duration::from_millis(200));
     }
-    resumed.asks_the_host("the message", CONVERSATION).unwrap();
+    assert_eq!(resumed.sends("the message", CONVERSATION), Ok(()));
     wait_for_screen_text(resumed.fixture.created.session(), &["RECEIVED:the message"]);
     assert!(!resumed.screen().contains("too early"));
     resumed.fixture.stop(label);

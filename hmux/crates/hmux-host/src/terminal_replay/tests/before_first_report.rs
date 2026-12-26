@@ -142,6 +142,38 @@ fn a_report_that_names_another_conversation_ends_the_launchs_word() {
     assert_eq!(admission(&replay), AgentPromptAdmission::Refused);
 }
 
+/// An Enter at the prompt may have opened another conversation, which this
+/// provider reports only with its first turn there. Text with its Enter too.
+#[test]
+fn an_enter_at_the_prompt_ends_the_launchs_word_and_an_answer_does_not() {
+    let target = existing_conversation_prompt_target();
+    for (submitted_while, write, stands) in [
+        (IDLE, SubmitWrite::OrdinaryEnter, false),
+        (IDLE, SubmitWrite::OrdinaryText, false),
+        (SIGN_IN, SubmitWrite::OrdinaryText, false),
+        (SIGN_IN, SubmitWrite::OrdinaryEnter, true),
+        (IDLE, SubmitWrite::Admitted, true),
+    ] {
+        let mut replay = started_again();
+        program_says(&mut replay, submitted_while);
+        replay
+            .record_controller_submit(write, ProgramStatusRead::Settled)
+            .unwrap();
+        program_says(&mut replay, IDLE);
+        replay
+            .expire_agent_runtime_state(
+                Instant::now() + Duration::from_millis(DEFAULT_WORKING_TTL_MS),
+            )
+            .unwrap();
+        // The rule itself: the person's Enter may hold the prompt besides.
+        assert_eq!(
+            replay.rests_before_its_first_report(&target),
+            stands,
+            "{submitted_while}: {write:?}"
+        );
+    }
+}
+
 /// The person's answer to a startup question, or the prompt just sent, may
 /// have started a turn that this provider has not reported yet.
 #[test]

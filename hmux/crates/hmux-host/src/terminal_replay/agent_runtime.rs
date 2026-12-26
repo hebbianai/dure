@@ -1310,6 +1310,11 @@ impl TerminalReplay {
         read: ProgramStatusRead,
     ) -> Result<Option<AgentRuntimeStateProjection>, TerminalReplayError> {
         let now = Instant::now();
+        self.launch_conversation_in_doubt |= submitted != SubmittedInput::DialogAnswer
+            && matches!(
+                write,
+                Some(SubmitWrite::OrdinaryEnter | SubmitWrite::OrdinaryText)
+            );
         self.person_answered_dialog(now);
         self.program_status.forget_turn();
         let provider_reports_turns = self.pending_turn_completion.is_some()
