@@ -9,10 +9,11 @@ use std::time::Duration;
 
 use objc2::msg_send;
 use objc2::runtime::AnyObject;
-use tauri::{Manager, Runtime, WebviewWindow};
+use tauri::{Manager, Monitor, Runtime, WebviewWindow};
 
 use super::{
-    fit, in_front, may_try, not_taken, out_of_the_way, CaptureTarget, QuickPicture, NOT_TAKEN,
+    fit, in_front, may_try, not_taken, out_of_the_way, CaptureTarget, Display, QuickPicture,
+    NOT_TAKEN,
 };
 use crate::screen_capture::{read_png, window_number, RemoveOnDrop};
 
@@ -47,9 +48,29 @@ fn box_number<R: Runtime>(window: &WebviewWindow<R>) -> Result<u32, String> {
     u32::try_from(window_number(window)?).map_err(|_| "window_not_ordered_in".to_owned())
 }
 
+/// Every display, or none where the system does not say.
+fn displays<R: Runtime>(window: &WebviewWindow<R>) -> Vec<Display> {
+    let known = window.available_monitors().unwrap_or_default();
+    known.iter().map(in_points).collect()
+}
+
+/// A display as `screencapture -R` and the list of windows have it, in points
+/// from the top left of the main one.
+fn in_points(monitor: &Monitor) -> Display {
+    let scale = monitor.scale_factor();
+    let at = monitor.position().to_logical::<f64>(scale);
+    let size = monitor.size().to_logical::<f64>(scale);
+    Display {
+        x: at.x,
+        y: at.y,
+        width: size.width,
+        height: size.height,
+    }
+}
+
 pub(super) fn target<R: Runtime>(window: &WebviewWindow<R>) -> Result<CaptureTarget, String> {
     let windows = under(box_number(window)?);
-    Ok(match in_front(&windows) {
+    Ok(match in_front(&windows, &displays(window)) {
         Some(front) => CaptureTarget::window(&front.app),
         None => CaptureTarget::Screen,
     })
@@ -99,29 +120,27 @@ fn set_alpha<R: Runtime>(window: &WebviewWindow<R>, alpha: f64) -> Result<(), St
     }
 }
 
-/// The box's display as `screencapture -R` reads it, in points from the top
-/// left of the main display, and its long edge in points.
+/// The box's display as `screencapture -R` reads it, and its long edge in
+/// points.
 fn display<R: Runtime>(window: &WebviewWindow<R>) -> Result<(String, f64), String> {
     let monitor = window
         .current_monitor()
         .map_err(|error| format!("monitor_failed: {error}"))?
         .ok_or_else(|| "monitor_missing".to_owned())?;
-    let scale = monitor.scale_factor();
-    let at = monitor.position().to_logical::<f64>(scale);
-    let size = monitor.size().to_logical::<f64>(scale);
+    let it = in_points(&monitor);
     let rect = format!(
         "{},{},{},{}",
-        at.x.round(),
-        at.y.round(),
-        size.width.round(),
-        size.height.round()
+        it.x.round(),
+        it.y.round(),
+        it.width.round(),
+        it.height.round()
     );
-    Ok((rect, size.width.max(size.height)))
+    Ok((rect, it.width.max(it.height)))
 }
 
 pub(super) fn take<R: Runtime>(window: &WebviewWindow<R>) -> Result<QuickPicture, String> {
     let windows = under(box_number(window)?);
-    let front = in_front(&windows);
+    let front = in_front(&windows, &displays(window));
     // The tool is another program: it needs the permission for this app's
     // own windows as for any other's, and for a display, which shows them.
     let said = allowed();
