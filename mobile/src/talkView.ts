@@ -23,9 +23,8 @@ import "./talkView.css";
 import { secretGiven } from "@/lib/team/askCard";
 import { readHostAnswer, readHostReply, type TeamMessagePage, type TeamRange } from "@/lib/team/client/contract";
 import { MAX_FILE_BYTES } from "@/lib/team/client/workspaceFiles";
-import { isSentSecret, type TeamMessage, type TeamRecentConversation } from "@/lib/team/teamModel";
+import { isSentSecret, type TeamMessage } from "@/lib/team/teamModel";
 import { type MessageWindow, withNewest, withPage } from "@/lib/team/client/workspaceState";
-import { recentAgent } from "@/lib/team/recentConversations";
 import { type TimelineRow, timelineRows } from "@/lib/team/timelineRows";
 import { CLOCK, dayLabelIn, formatMomentIn, momentLabelIn } from "@/lib/ui/clockMoment";
 import type { CopyText } from "./chatCodeBlock";
@@ -39,7 +38,7 @@ import { element, loader } from "./dom";
 import { currentLanguage, t } from "./i18n";
 import { newActionId } from "./actionId";
 import { keepReadingCards } from "./requestCardsScroll";
-import { type PersonalCommand, type PersonalOutcome, type PersonalQuery, readPersonal, UNSURE } from "./personalCommands";
+import { type PersonalCommand, type PersonalOutcome, type PersonalQuery, type PersonalTalk, readPersonal, talkAgent, UNSURE } from "./personalCommands";
 import { type Answer, before, type Draft, type Kept } from "./personalKept";
 import { createTalkFiles, type TalkFilesOptions } from "./talkFiles";
 import { createTalkQuestions, type QuestionDraft, type Unanswered } from "./talkQuestion";
@@ -54,7 +53,7 @@ const MOST_FILES = 10;
 
 export interface TalkViewOptions {
 	/** The conversation, as the list had it when it was opened. */
-	readonly row: TeamRecentConversation;
+	readonly row: PersonalTalk["row"];
 	/** What the person calls the computer that keeps it. */
 	readonly computer: string;
 	/** Whether files go with an answer, and open from a message: not yet on a
@@ -159,7 +158,7 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 	const { row, computer } = options;
 	const now = options.now ?? Date.now;
 	const answerId = options.answerId ?? newActionId;
-	const agent = recentAgent(row);
+	const agent = talkAgent(row);
 	const agentName = agent?.name ?? t("talk.agent");
 	const others = new Set(row.with.map((party) => party.principal));
 	const readPage = (answer: unknown): TeamMessagePage | undefined => {
@@ -196,7 +195,7 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 	 * the person sends it without. */
 	let lost = left?.filesLost ?? [];
 	/** How far the computer knows the person read. */
-	let readThrough = row.lastReadSeq;
+	let readThrough = row.lastReadSeq ?? 0;
 	let marking = false;
 	let visible = false;
 	let disposed = false;
@@ -402,7 +401,8 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 		const person = messages.find((message) => !others.has(message.author))?.author ?? "";
 		const rows = timelineRows(messages, [], {
 			kind: "conversation",
-			lastReadSeq: row.lastReadSeq,
+			// Only a known position can put a New line among these messages.
+			lastReadSeq: row.lastReadSeq ?? Number.POSITIVE_INFINITY,
 			viewer: person,
 		});
 		frame.keepPlace(() => {

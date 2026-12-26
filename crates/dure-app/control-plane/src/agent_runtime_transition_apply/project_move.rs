@@ -210,6 +210,7 @@ async fn plan(
         .await?
         .into_explicit_successor_source()
         .map_err(|_| "agent_project_move_source_unavailable".to_string())?;
+    admission::require_local(state, agent_id).await?;
     let mut own_terminal = None;
     let (source_stop_policy, conversation, source_authority) = match &source.authority {
         AgentRuntimeBindingAuthorityV1::NativeCli { authority } => {
