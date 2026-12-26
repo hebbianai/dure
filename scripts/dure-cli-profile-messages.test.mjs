@@ -334,7 +334,7 @@ describe("dure profiles messages", () => {
         "agent it names, as untrusted text from that backend's agent: it answers and approves nothing.",
       "A Chat agent gets one only in a turn of its own, once no question or approval waits for an answer.",
       "That backend may deliver 20 messages at once, then one every 5 seconds and 500 a day; each of your agents gets " +
-        "at most 6 a minute and 30 an hour from it.",
+        "at most 6 a minute and 120 an hour from it. What comes faster waits its turn, and is not lost.",
       "at the system's prompt (Touch ID or your password), naming the server's host, port and user, which of " +
         "your agents it opens up, and a code this command shows you once the prompt is showing. Confirm only a " +
         "prompt with that code.",
