@@ -527,7 +527,6 @@ export const agents: Record<string, string> = {
 	"agents.account.keepOnAccountHint": "사용 한도에 도달하면 옮기지 않고 기다립니다",
 	"agents.account.keepOnAccountFailed": "변경하지 못했습니다. 다시 시도하세요.",
 	"agents.account.interruptAndSwitchNow": "현재 작업 중단 후 지금 전환",
-	"agents.account.addHostLogin": "{host}에 로그인을 추가하려면:",
 	"agents.account.hostLoginsFailed": "{host}의 계정을 읽지 못했습니다.",
 	"agents.account.loginOnHost": "이 호스트에서 로그인",
 	"agents.account.unnamedLogin": "이름 없는 로그인",

@@ -429,8 +429,8 @@ function signOutSighting(
 /** The open request of an agent with a lead. A new request is a new
  *  attention, so each has its own time: the moment this window saw it begin,
  *  or for one already open then, what its Host says, whose clock may differ
- *  from this computer's. One its Host doesn't date (an older Host, a chat
- *  runtime) counts from the round this window first saw it. */
+ *  from this computer's. One its Host doesn't date (an older Host or
+ *  backend) counts from the round this window first saw it. */
 function leadRequestSighting(
   source: AgentAttentionSource,
   state: AgentDisplayState,

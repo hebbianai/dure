@@ -348,7 +348,10 @@ export function installNativeMediaFixtureConfig({
   localStorage.clear();
   localStorage.setItem(
     "agent-ide-main-window-sidebar",
-    JSON.stringify({ state: { open: true, width: 300, tab: "spaces" }, version: 1 }),
+    JSON.stringify({
+      state: { open: true, width: 300, tab: "spaces", spacesTab: "spaces", pluginSelection: null },
+      version: 2,
+    }),
   );
 }
 

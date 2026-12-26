@@ -150,8 +150,8 @@ try {
           "agent-ide-main-window-sidebar",
           ${JSON.stringify(
             JSON.stringify({
-              state: { open: true, width: 320, tab: "spaces" },
-              version: 1,
+              state: { open: true, width: 320, tab: "spaces", spacesTab: "spaces", pluginSelection: null },
+              version: 2,
             }),
           )},
         );

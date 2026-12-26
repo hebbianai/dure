@@ -83,6 +83,8 @@ async fn exchange(
     let phone = phone.clone();
     tokio::task::spawn_blocking(move || {
         let mut stream = phone.connect(HubRequest::SecretV1);
+        // The test, or the hub at the request's deadline, ends the wait.
+        stream.sock.set_read_timeout(Some(HANG_DEADLINE)).unwrap();
         assert!(matches!(read_reply(&mut stream), Ok(Reply::Ready {})));
         ready();
         Outgoing::new(&header, bytes)
@@ -111,6 +113,7 @@ async fn secret_requests_leave_the_workspace_for_the_first_conversation() {
 
     let (_root, state) = backend().await;
     let state = Arc::new(state);
+    computer(&state);
     state.phone_hub.host(Arc::downgrade(&state)).await.unwrap();
     known_agent(&state, LEAD, "project-one").await;
     turn_on(&state.phone_hub, &relay()).await;
@@ -300,7 +303,7 @@ async fn change_permission(before_commit: bool, remove: bool) {
     }
     let id = phone.field("deviceId").to_owned();
     let pending = first(&conversation, "Waiting");
-    let seq = tokio::time::timeout(Duration::from_secs(20), async {
+    let seq = tokio::time::timeout(HANG_DEADLINE, async {
         let attempt = tokio::spawn(async move { call(&phone, pending).await });
         gate.wait().await;
         let parallel = first(&conversation, "Ongoing");
@@ -359,7 +362,7 @@ async fn a_second_phone_can_reinspect_a_card_seen_before_installation() {
     state.phone_hub.secrets.test().pause_install = Some(gate.clone());
     let request = first(&conversation, "Pending");
     let attempt = tokio::spawn(async move { call(&phone, request).await });
-    tokio::time::timeout(Duration::from_secs(8), gate.wait())
+    tokio::time::timeout(HANG_DEADLINE, gate.wait())
         .await
         .unwrap();
     let page = timeline(&state, &json!(conversation)).await;
@@ -391,7 +394,7 @@ async fn a_session_that_stops_during_preparation_cannot_accept_a_give() {
     holder.test().pause_install = Some(gate.clone());
     let request = first(&conversation, "Pending");
     let attempt = tokio::spawn(async move { call(&phone, request).await });
-    tokio::time::timeout(Duration::from_secs(8), gate.wait())
+    tokio::time::timeout(HANG_DEADLINE, gate.wait())
         .await
         .unwrap();
     holder.test().roots.remove(LEAD);
@@ -423,7 +426,7 @@ async fn a_repeat_during_installation_waits_for_the_original_receipt() {
         let original = request.clone();
         let from = phone.clone();
         let attempt = tokio::spawn(async move { call(&from, original).await });
-        tokio::time::timeout(Duration::from_secs(8), gate.wait())
+        tokio::time::timeout(HANG_DEADLINE, gate.wait())
             .await
             .unwrap();
         assert!(matches!(
@@ -497,7 +500,7 @@ async fn answering_an_asked_card_checks_permission_at_installation() {
     holder.test().pause_install = Some(gate.clone());
     let answer = submit(&conversation, "answer", Action::Answer { seq });
     let attempt = tokio::spawn(async move { call(&phone, answer).await });
-    tokio::time::timeout(Duration::from_secs(8), gate.wait())
+    tokio::time::timeout(HANG_DEADLINE, gate.wait())
         .await
         .unwrap();
     assert!(registry.decide_answers(&id, false).unwrap());
@@ -512,29 +515,46 @@ async fn answering_an_asked_card_checks_permission_at_installation() {
     state.phone_hub.shutdown().await;
 }
 
-#[tokio::test(flavor = "multi_thread")]
+/// Lets the deadline of the request that waits at a pause pass.
+async fn deadline_passes() {
+    clock_advances(PHONE_BUDGET).await;
+}
+
+// One thread, whose clock the test can move.
+#[tokio::test]
 async fn a_deadline_before_lookup_or_after_commit_frees_the_slot() {
     let (_root, state, phone, conversation) = paired().await;
     let holder = &state.phone_hub.secrets;
     let request = first(&conversation, "Deploy");
-    holder.test().phone_limit = Some(Duration::from_millis(800));
+    let attempt = || {
+        let (phone, request) = (phone.clone(), request.clone());
+        tokio::spawn(async move { exchange(&phone, request, MARKER.as_bytes(), || {}).await })
+    };
     holder.test().pause_lookup = Some(Arc::new(Barrier::new(2)));
+    let looking_up = attempt();
+    eventually(async || holder.test().pause_lookup.is_none())
+        .await
+        .expect("the request did not reach the lookup");
+    deadline_passes().await;
     assert!(matches!(
-        call(&phone, request.clone()).await,
-        Reply::Refused {
+        looking_up.await.unwrap(),
+        Ok(Reply::Refused {
             reason: Refusal::TargetUnavailable
-        }
+        })
     ));
     assert_eq!(holder.slot_count(), 0);
-    assert!(holder.test().pause_lookup.is_none());
     holder.test().pause_install = Some(Arc::new(Barrier::new(2)));
+    let installing = attempt();
+    eventually(async || holder.test().pause_install.is_none())
+        .await
+        .expect("the request did not reach the installation");
+    assert_eq!(holder.slot_count(), 1);
+    deadline_passes().await;
     assert!(matches!(
-        exchange(&phone, request.clone(), MARKER.as_bytes(), || {}).await,
+        installing.await.unwrap(),
         Err(ReadError::Incomplete)
     ));
-    assert!(holder.test().pause_install.is_none());
     assert_eq!(holder.slot_count(), 0);
-    holder.test().phone_limit = None;
     assert!(matches!(
         call(&phone, request).await,
         Reply::Refused {
@@ -694,7 +714,7 @@ async fn an_answer_sees_its_own_receipt_when_a_repeat_finishes_first() {
     let original = answer.clone();
     let from = phone.clone();
     let attempt = tokio::spawn(async move { call(&from, original).await });
-    tokio::time::timeout(Duration::from_secs(8), gate.wait())
+    tokio::time::timeout(HANG_DEADLINE, gate.wait())
         .await
         .unwrap();
     let accepted = call(&phone, answer).await;
@@ -883,7 +903,7 @@ async fn a_phone_deadline_can_pass_between_reservation_and_installation() {
     state.phone_hub.secrets.test().pause_install = Some(gate.clone());
     let request = timed(first(&conversation, "npm token"), NOW_MS + 2000);
     let attempt = tokio::spawn(async move { call(&phone, request).await });
-    tokio::time::timeout(Duration::from_secs(8), gate.wait())
+    tokio::time::timeout(HANG_DEADLINE, gate.wait())
         .await
         .unwrap();
     later(&state, 2000);
@@ -984,6 +1004,8 @@ async fn an_oversized_name_leaves_the_following_notice_readable() {
         .unwrap();
     db.close().await;
     let state = until::restart(state).await;
+    // The start made the holder anew.
+    computer(&state);
     turn_on(&state.phone_hub, &relay()).await;
     let phone = allow(&state).await;
     for seq in cards {

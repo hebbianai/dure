@@ -8,6 +8,14 @@ use tokio::time::error::Elapsed;
 /// hebbianai/dure#1615).
 pub(super) const HANG_DEADLINE: Duration = Duration::from_secs(30);
 
+/// Moves the clock on by `by`. It runs again at once: the store works on threads
+/// of its own, which a paused clock doesn't wait for.
+pub(super) async fn clock_advances(by: Duration) {
+    tokio::time::pause();
+    tokio::time::advance(by).await;
+    tokio::time::resume();
+}
+
 /// Polls until `condition` holds, for state that background work reaches by
 /// itself. Needs the running clock: under `tokio::time::pause` the sleep
 /// would advance virtual time.

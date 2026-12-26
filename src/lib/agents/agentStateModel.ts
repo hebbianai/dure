@@ -88,7 +88,7 @@ export interface HmuxStateInput {
   /** host가 부여한 attention 식별자 — blocked 에피소드 dedupe 서명에만 쓴다 */
   attentionId?: string;
   /** When that attention began, on the Host's clock (Unix ms). Older Hosts
-   * and chat runtimes omit it. */
+   * and backends omit it. */
   attentionSinceUnixMs?: number;
   /** Host-owned observation authority. */
   source?:
