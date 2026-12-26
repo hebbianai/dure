@@ -3,6 +3,7 @@ import type { Agent, AgentRuntimeBindingV1 } from "@/types";
 
 const mocks = vi.hoisted(() => ({
 	begin: vi.fn(),
+	stop: vi.fn(),
 	openAgentPanel: vi.fn(),
 	getDockview: vi.fn(),
 	openTerminal: vi.fn(),
@@ -20,6 +21,12 @@ vi.mock("@/lib/hmux/remote/remoteHmuxControllerResolution", () => ({
 
 vi.mock("@/lib/sessions/launch/managedRuntimeEnsure", () => ({
 	beginManagedRuntimeEnsure: mocks.begin,
+}));
+vi.mock("@/lib/sessions/managed/managedAgentStop", async (importOriginal) => ({
+	...(await importOriginal<
+		typeof import("@/lib/sessions/managed/managedAgentStop")
+	>()),
+	stopManagedAgentProvider: mocks.stop,
 }));
 vi.mock("@/lib/sessions/managed/managedAgentRuntime", () => ({
 	MANAGED_BOOTSTRAP_GEOMETRY: { columns: 120, rows: 30 },
@@ -52,6 +59,7 @@ import {
 	startAgentFirstSessionInPane,
 	startManagedAgentFirstSession,
 } from "@/lib/sessions/launch/managedAgentFirstStart";
+import { ManagedSessionAbsentError } from "@/lib/sessions/managed/managedAgentStop";
 import { getHmuxPaneHealth } from "@/lib/terminal/hmuxPaneHealthStore";
 import { hmuxPaneHealthId } from "@/lib/terminal/terminalHealth";
 import { useStore } from "@/store";
@@ -298,29 +306,58 @@ describe("an SSH Agent whose session ended before a conversation", () => {
 		expect(managedAgentAwaitsFirstStart(agent)).toBe(true);
 	});
 
-	it("takes another session where the Host closed the failed one's create, and keeps a fork's command", async () => {
+	describe("whose create the Host closed", () => {
+		// A refused native command throws its text, not an Error.
+		const closed =
+			"session_checkout_failed: session_checkout_closing: checkout claim admission is closed";
 		const fork = {
 			...agentWith(sshBinding),
 			pendingCmd: "claude --resume source --fork-session",
 			forkedFromConversationId: "source",
 		};
-		useStore.setState({ agents: [fork] });
-		// A refused native command throws its text, not an Error.
-		const closed =
-			"session_checkout_failed: session_checkout_closing: checkout claim admission is closed";
-		mocks.begin
-			.mockReturnValueOnce({ source: "ssh", receipt: Promise.reject(closed) })
-			.mockReturnValueOnce({ source: "ssh", receipt: Promise.resolve() });
-		await expect(startManagedAgentFirstSession(fork.id)).resolves.toBe(true);
-		const [first, second] = mocks.begin.mock.calls.map(([agent]) => agent);
-		expect(second.sessionId).not.toBe(first.sessionId);
-		expect(second.runtimeBinding.createIdempotencyKey).toBe(second.sessionId);
-		expect(second).toMatchObject({
-			pendingCmd: fork.pendingCmd,
-			forkedFromConversationId: "source",
-			worktreePath: fork.worktreePath,
+		const press = async () => {
+			useStore.setState({ agents: [fork] });
+			mocks.begin
+				.mockReset()
+				.mockReturnValueOnce({ source: "ssh", receipt: Promise.reject(closed) })
+				.mockReturnValueOnce({ source: "ssh", receipt: Promise.resolve() });
+			await startManagedAgentFirstSession(fork.id);
+			return mocks.begin.mock.calls[1]?.[0] as Agent;
+		};
+
+		it("starts another session once the old one is stopped, and keeps a fork's command", async () => {
+			mocks.stop.mockReset().mockImplementation(async () => {
+				expect(mocks.begin).toHaveBeenCalledTimes(1);
+			});
+			const second = await press();
+			expect(mocks.stop).toHaveBeenCalledExactlyOnceWith(fork);
+			expect(second.sessionId).toMatch(/^session_[0-9a-f]{32}$/);
+			expect(second.runtimeBinding).toMatchObject({
+				sessionId: second.sessionId,
+				createIdempotencyKey: second.sessionId,
+			});
+			expect(second).toMatchObject({
+				pendingCmd: fork.pendingCmd,
+				forkedFromConversationId: "source",
+				worktreePath: fork.worktreePath,
+			});
+			// Another window's press names the same session.
+			expect((await press()).sessionId).toBe(second.sessionId);
 		});
-		expect(mocks.begin).toHaveBeenCalledTimes(2);
+
+		it("starts another session when the Host never made the old one", async () => {
+			mocks.stop
+				.mockReset()
+				.mockRejectedValue(new ManagedSessionAbsentError("agent-1", "project-1"));
+			expect((await press()).sessionId).not.toBe(fork.sessionId);
+		});
+
+		it("starts nothing while the old one may still run", async () => {
+			mocks.stop.mockReset().mockRejectedValue(new Error("stop_pending"));
+			await expect(press()).rejects.toThrow("stop_pending");
+			expect(mocks.begin).toHaveBeenCalledTimes(1);
+			expect(useStore.getState().agents).toEqual([fork]);
+		});
 	});
 
 	it("keeps the create of a session a backend placed, closed or not", async () => {

@@ -1,4 +1,5 @@
 import { agentLoginAccount } from "@/lib/agents/agentAccountChoices";
+import { computeTextDigest } from "@/lib/agents/promptIdentity";
 import {
 	isRemoteCredentialUnavailable,
 	prepareRemoteAccountLogin,
@@ -8,6 +9,10 @@ import { resolveRemoteHmuxStandaloneController } from "@/lib/hmux/remote/remoteH
 import { t } from "@/lib/i18n";
 import { beginManagedRuntimeEnsure } from "@/lib/sessions/launch/managedRuntimeEnsure";
 import { MANAGED_BOOTSTRAP_GEOMETRY } from "@/lib/sessions/managed/managedAgentRuntime";
+import {
+	ManagedSessionAbsentError,
+	stopManagedAgentProvider,
+} from "@/lib/sessions/managed/managedAgentStop";
 import { isClosedManagedSourceLineage } from "@/lib/sessions/managed/managedClosedLineageWake";
 import { managedConversationId } from "@/lib/sessions/managed/managedConversationIdentity";
 import { managedCreateSuccessorProjection } from "@/lib/sessions/managed/managedCreateSuccessorProjection";
@@ -71,12 +76,16 @@ export async function startManagedAgentFirstSession(
 	try {
 		await operation?.receipt;
 	} catch (cause) {
-		// The Host closes a create for good once it has proved that nothing
-		// runs, or ever will, under its key: only another session can start.
 		if (!isClosedManagedSourceLineage(cause) || !appKeepsRemoteSession(agent)) {
 			throw cause;
 		}
-		takeNewRemoteSession(agentId, agent.sessionId, (current) => ({
+		// Nothing starts under a closed create again, but the Host closes it
+		// before it stops what runs there. Finishing that stop first is what
+		// keeps two sessions from one conversation.
+		await stopManagedAgentProvider(agent).catch((stopCause: unknown) => {
+			if (!(stopCause instanceof ManagedSessionAbsentError)) throw stopCause;
+		});
+		await takeNewRemoteSession(agentId, agent.sessionId, (current) => ({
 			pendingCmd: current.pendingCmd,
 		}));
 		const renewed = useStore
@@ -90,14 +99,17 @@ export async function startManagedAgentFirstSession(
 }
 
 /** Points an SSH Agent at a session of its own that no create has made yet, on
- * the same Host, folder and account. Does nothing once the Agent has another
- * session than `sessionId`: a second press joins the first one's start. */
-function takeNewRemoteSession(
+ * the same Host, folder and account. The new ID follows from the ended one's,
+ * so presses in two windows ask the Host for one session, not two. Does nothing
+ * once the Agent has another session than `sessionId`: a second press joins the
+ * first one's start. */
+async function takeNewRemoteSession(
 	agentId: string,
 	sessionId: string,
 	carry: (current: Agent) => Partial<Agent>,
-): void {
-	const next = `session_${crypto.randomUUID().replace(/-/g, "")}`;
+): Promise<void> {
+	const digest = await computeTextDigest(`after\0${agentId}\0${sessionId}`);
+	const next = `session_${digest.replace(/^sha256:/, "").slice(0, 32)}`;
 	useStore.setState((state) => {
 		const current = state.agents.find((candidate) => candidate.id === agentId);
 		const binding = current?.runtimeBinding;
@@ -225,7 +237,7 @@ export async function startEndedRemoteAgent(
 			}
 		},
 	);
-	takeNewRemoteSession(agentId, binding.sessionId, () =>
+	await takeNewRemoteSession(agentId, binding.sessionId, () =>
 		conversationId ? { conversationId } : {},
 	);
 	// The pane turns to the new session here, and drops what it said of the
