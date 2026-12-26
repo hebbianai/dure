@@ -161,8 +161,7 @@ async fn keep_current_login(
 pub(super) async fn load_or_admit_with_activation(
     state: &ServiceState,
     body: &AgentRuntimeTransitionApplyBodyV1,
-    operation_id: OperationIdV1,
-    idempotency_key: String,
+    (operation_id, idempotency_key): (OperationIdV1, String),
     fingerprint: &str,
     activation: TargetActivation,
     ended_conversation: Option<&deferred::EndedConversationV1>,

@@ -312,8 +312,7 @@ pub(crate) async fn hibernate_locked(
     let admission = admission::load_or_admit_with_activation(
         state,
         &transition_body,
-        operation_id,
-        idempotency_key,
+        (operation_id, idempotency_key),
         &request_replay::fingerprint(&transition_body)?,
         activation,
         body.ended_conversation.as_ref(),
