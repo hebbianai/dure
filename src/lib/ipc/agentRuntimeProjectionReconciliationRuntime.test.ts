@@ -860,10 +860,15 @@ it("shows on the agent's record the change its backend keeps for its rest, and t
 		origin: "backend",
 	});
 	await vi.runAllTimersAsync();
+	// With what the agent runs with: the change is drawn over it.
 	expect(projectAtRest).toHaveBeenCalledExactlyOnceWith(
 		agent.id,
 		kept,
 		"local",
+		expect.objectContaining({
+			selectionRevision: stable.selectionRevision,
+			launchSelection: stable.launchSelection,
+		}),
 	);
 	// The read changed nothing else this window shows.
 	expect(projectRuntime).not.toHaveBeenCalled();

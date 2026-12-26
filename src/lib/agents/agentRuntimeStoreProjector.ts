@@ -3,7 +3,10 @@ import {
 	resolveBackendAgentTarget,
 } from "@/lib/agents/agentBackendProfile";
 import { sameAgentRuntimeAtRest } from "@/lib/agents/agentRuntimeAtRest";
-import type { AgentRuntimeLaunchPresentation } from "@/lib/agents/agentRuntimeLaunchPresentation";
+import {
+	type AgentRuntimeLaunchPresentation,
+	projectAgentRuntimeLaunchPresentation,
+} from "@/lib/agents/agentRuntimeLaunchPresentation";
 import { agentRuntimePresentationOwnerKey } from "@/lib/agents/agentRuntimePresentationOwner";
 import {
 	type AgentRuntimeActionProjectionV1,
@@ -123,12 +126,15 @@ export function projectAgentRuntimeTransition(
 /** Writes the change an agent's backend keeps for the agent's rest (#3902),
  * or that it keeps none, where nothing else of the runtime changed: from the
  * answer to a request that asked to wait, and from a read of the projection
- * that names the runtime this window already shows. An agent this window
+ * that names the runtime this window already shows. That read also says
+ * what the agent `runsWith`: a waiting change is drawn over it, and a pane
+ * reads a terminal agent's settings from nowhere else. An agent this window
  * does not show, or shows on another backend, is left alone. */
 export function projectAgentRuntimeAtRest(
 	agentId: string,
 	atRest: AgentRuntimeAtRestV1 | undefined,
 	backendProfileId?: string,
+	runsWith?: Omit<AgentRuntimeLaunchPresentation, "ownerKey">,
 ): void {
 	useStore.setState((state) => {
 		const resolved = resolveBackendAgentTarget(
@@ -139,11 +145,31 @@ export function projectAgentRuntimeAtRest(
 		);
 		if (resolved.kind !== "match") return {};
 		const current = resolved.agent;
-		if (sameAgentRuntimeAtRest(current.atRest, atRest)) return {};
+		const shown = state.agentRuntimeLaunchPresentation[agentId];
+		const launch =
+			atRest && runsWith
+				? projectAgentRuntimeLaunchPresentation(shown, {
+						ownerKey: agentRuntimePresentationOwnerKey(current),
+						routeAuthority: runsWith.routeAuthority,
+						selectionRevision: runsWith.selectionRevision,
+						launchSelection: runsWith.launchSelection,
+					})
+				: shown;
+		const same = sameAgentRuntimeAtRest(current.atRest, atRest);
+		if (same && launch === shown) return {};
 		return {
-			agents: state.agents.map((agent) =>
-				agent === current ? { ...agent, atRest } : agent,
-			),
+			...(!same && {
+				agents: state.agents.map((agent) =>
+					agent === current ? { ...agent, atRest } : agent,
+				),
+			}),
+			...(launch &&
+				launch !== shown && {
+					agentRuntimeLaunchPresentation: {
+						...state.agentRuntimeLaunchPresentation,
+						[agentId]: launch,
+					},
+				}),
 		};
 	});
 }

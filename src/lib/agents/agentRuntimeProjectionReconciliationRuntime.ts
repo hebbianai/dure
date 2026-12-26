@@ -93,11 +93,13 @@ interface AgentRuntimeProjectionReconciliationDependencies {
 	): Promise<DureAgentRuntimeInspectResultV1>;
 	project(agentId: string, projection: StableRuntimeProjection): void;
 	/** The change the backend keeps for the agent's rest, where the read
-	 * changes nothing else this window shows (#3902). */
+	 * changes nothing else this window shows (#3902), with what the read
+	 * says the agent runs with. */
 	projectAtRest(
 		agentId: string,
 		atRest: AgentRuntimeAtRestV1 | undefined,
 		backendProfileId: string,
+		runsWith?: StableRuntimeProjection,
 	): void;
 	convergeUnmanaged: typeof convergeUnmanagedAgentSuccessor;
 	warn(error: unknown): void;
@@ -381,6 +383,7 @@ export function installAgentRuntimeProjectionReconciliationRuntime(
 				source.agentId,
 				observation.atRest,
 				source.backendProfileId,
+				observation,
 			);
 			return "unchanged";
 		}
