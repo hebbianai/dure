@@ -196,6 +196,13 @@ useAgentAttention.subscribe(({ displayStates }, previous) => {
 	if (next.size < verdicts.size) publish(next);
 });
 
+/** What the Chat itself answered right before a removal wins over the result
+ * the list showed. */
+export function forgetTurn(key: string) {
+	const next = new Map(verdicts);
+	if (next.delete(key)) publish(next);
+}
+
 /** A list change is the only retry trigger. An idle list never polls. */
 export function watchWorkTurns(reads: WorkTurnReads, notify: () => void) {
 	lists.set(notify, reads);

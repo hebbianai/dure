@@ -10,7 +10,7 @@ import { workRowName } from "@/lib/work/conversationList";
 import { collectActiveLeadKeys, finishedClock, isFinishedWorkRow } from "@/lib/work/finishedAgents";
 import { useWorkListChoices } from "@/lib/work/workListStore";
 import { readWorkConversationList } from "@/lib/work/workRows";
-import { confirmedTurns, watchWorkTurns, workTurnReads, workTurnVerdicts } from "@/lib/work/workTurnReads";
+import { confirmedTurns, forgetTurn, watchWorkTurns, workTurnReads, workTurnVerdicts } from "@/lib/work/workTurnReads";
 import {
 	projectWorkListView,
 	type WorkListViewOptions,
@@ -177,7 +177,9 @@ export function useWorkListProjection(list: WorkListProjectionInput): {
 		const listed = listedFinished(target);
 		if (!listed) return false;
 		if (!listed.read || listed.read.kind !== "chat") return true;
-		return (await listed.read.read()) === true && !!listedFinished(target);
+		if ((await listed.read.read()) === true) return !!listedFinished(target);
+		forgetTurn(target.key);
+		return false;
 	};
 	return { view, projected, projectOf, nameOf, stillFinished };
 }

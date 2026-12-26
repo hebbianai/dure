@@ -255,11 +255,12 @@ describe("Work conversations with an agent", () => {
 		const { result } = renderHook(useList);
 		await act(async () => {});
 		const row = result.current.projected.finished[0];
-		listed.tail.mockResolvedValueOnce(answer("missed", "turn_canceled"));
-		expect(await result.current.stillFinished(row)).toBe(false);
 		listed.tail.mockRejectedValueOnce(new Error("offline"));
 		await expect(result.current.stillFinished(row)).rejects.toThrow("offline");
 		expect(await result.current.stillFinished(row)).toBe(true);
+		listed.tail.mockResolvedValueOnce(answer("missed", "turn_canceled"));
+		await act(async () => expect(await result.current.stillFinished(row)).toBe(false));
+		expect(result.current.projected.finished).toHaveLength(0);
 	});
 
 	it("keeps a quiet verdict during a refresh but requires the current turn for removal", async () => {
