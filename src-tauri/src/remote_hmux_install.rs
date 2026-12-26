@@ -787,6 +787,8 @@ mod macos_ssh_smoke;
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    use crate::fixture_executable::write_fixture_executable;
 
     #[cfg(unix)]
     fn availability_probe(home: &Path) -> Result<crate::ssh::ExecResult, String> {
@@ -804,12 +806,10 @@ mod tests {
 
     #[cfg(unix)]
     fn install_test_command(home: &Path, contents: &str) {
-        use std::os::unix::fs::PermissionsExt;
         let bin = home.join(".local/bin");
         std::fs::create_dir_all(&bin).unwrap();
         let command = bin.join("hmux");
-        std::fs::write(&command, contents).unwrap();
-        std::fs::set_permissions(command, std::fs::Permissions::from_mode(0o700)).unwrap();
+        write_fixture_executable(command, contents);
     }
 
     #[cfg(unix)]
@@ -1093,7 +1093,6 @@ mod tests {
         reported_build_id: &str,
         structured: bool,
     ) {
-        use std::os::unix::fs::PermissionsExt;
         let version = home.join(".local/share/hmux/versions").join(build_id);
         let bin = version.join("bin");
         std::fs::create_dir_all(&bin).unwrap();
@@ -1105,22 +1104,19 @@ mod tests {
         )
         .unwrap();
         let cli = bin.join("hmux");
-        std::fs::write(&cli, format!("#!/bin/sh\necho 'hmux {build_id}'\n")).unwrap();
-        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+        write_fixture_executable(&cli, format!("#!/bin/sh\necho 'hmux {build_id}'\n"));
         let profile = if structured {
             ",\"productProfile\":\"structured-terminal-v1\""
         } else {
             ""
         };
         let runtime = bin.join("hmux-runtime");
-        std::fs::write(
+        write_fixture_executable(
             &runtime,
             format!(
                 "#!/bin/sh\nif [ \"$1\" = \"--no-autostart\" ] && [ \"$2\" = \"hmux-build-info\" ]; then\n  printf '%s\\n' '{{\"schemaVersion\":1,\"buildId\":\"{reported_build_id}\"{profile}}}'\n  exit 0\nfi\nexit 1\n"
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&runtime, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
     }
 
     #[cfg(unix)]

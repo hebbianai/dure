@@ -1027,15 +1027,7 @@ mod tests {
         let script = "#!/bin/sh\nfor argument in \"$@\"; do\n  if [ \"$argument\" = --no-key-check ]; \
                       then\n    echo \"error: unexpected argument '--no-key-check' found\" >&2\n    \
                       exit 2\n  fi\ndone\nprintf '%s' '{\"devices\":[]}'\n";
-        // Written by a process of its own, so no fork of this test binary
-        // holds it open for writing when it runs.
-        let status = Command::new("/bin/sh")
-            .args(["-c", r#"printf '%s' "$1" > "$2" && chmod 700 "$2""#, "writer"])
-            .arg(script)
-            .arg(&hmux)
-            .status()
-            .unwrap();
-        assert!(status.success());
+        crate::fixture_executable::write_fixture_executable(&hmux, script);
 
         let listing = list_pairings(&hmux).unwrap();
 

@@ -658,6 +658,7 @@ const SUITE_OWNS = Object.freeze({
     APP_CORE_TEST_SOURCES_IN_DESKTOP.has(path),
   // Nothing else builds the crate for Touch ID or tests the process sampler on macOS.
   desktop: (path) =>
+    path === FIXTURE_EXECUTABLE_PATH ||
     ["src-tauri/", "plugins/", "crates/dure-app/presence/", "crates/hebbian-process-sampler/"].some((prefix) =>
       path.startsWith(prefix),
     ),

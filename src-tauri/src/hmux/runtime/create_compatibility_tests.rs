@@ -1,5 +1,6 @@
 use super::*;
-use std::os::unix::fs::{symlink, PermissionsExt};
+use crate::fixture_executable::write_fixture_executable;
+use std::os::unix::fs::symlink;
 
 pub(super) const APP_CAPABILITIES: &[&str] = &[
     "managed_create_v6",
@@ -14,15 +15,13 @@ pub(super) fn runtime_script(path: &Path, build_id: &str, capabilities: &[&str])
         "protocol": {"minimum": "1.0", "maximum": "1.0"},
         "capabilities": capabilities,
     });
-    fs::write(
+    write_fixture_executable(
         path,
         format!(
             "#!/bin/sh\n[ \"$1\" = hmux-build-info ] || exit 47\nprintf '%s' '{}'\n",
             info
         ),
-    )
-    .unwrap();
-    fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+    );
 }
 
 fn cli_script(path: &Path, build_id: &str) {
@@ -34,15 +33,13 @@ fn cli_script(path: &Path, build_id: &str) {
         },
         "capabilities": [],
     });
-    fs::write(
+    write_fixture_executable(
         path,
         format!(
             "#!/bin/sh\n[ \"$1 $2\" = 'capabilities --json' ] || exit 47\nprintf '%s' '{}'\n",
             receipt
         ),
-    )
-    .unwrap();
-    fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+    );
 }
 
 /// The app's two sidecars, named as they sit in the bundle.
@@ -477,7 +474,7 @@ fn malformed_runtime_receipt_preserves_current_and_does_not_publish_a_bundle() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("install");
     let current = install(&root, "old-build", &[]);
-    fs::write(&current, "#!/bin/sh\nprintf not-json\n").unwrap();
+    write_fixture_executable(&current, "#!/bin/sh\nprintf not-json\n");
     let source = temp.path().join("bundle");
     runtime_script(&source, "new-build", APP_CAPABILITIES);
     assert!(activate_bundled_runtime_at(&root, &source, BUILD_INFO_TIMEOUT).is_err());
