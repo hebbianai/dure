@@ -1075,7 +1075,7 @@ async fn a_prompt_behind_a_login_recovery_could_not_reattach_on_waits_on_that_er
     listed["attention"] = json!("error");
     listed["attentionId"] = json!(login);
     listed["reasonCode"] = json!("codex_app_server_credential_stale");
-    listed["queuedInputs"] = queued_inputs;
+    listed["queuedInputs"] = queued_inputs.clone();
     assert_eq!(listed_chat_runtime(&state, &relay).await, listed);
     assert_eq!(queued_on(&binding).await, 1);
 
@@ -1159,6 +1159,7 @@ async fn a_prompt_behind_a_login_recovery_could_not_reattach_on_waits_on_that_er
         crate::runtime_login_failures::WaitsFor::Resume,
     ));
     let mut listed = chat_runtime_row(&moved, "waiting");
+    listed["queuedInputs"] = queued_inputs;
     listed["attention"] = json!("error");
     listed["attentionId"] = json!("resume:managed_provider_stop_failed:message-queued");
     assert_eq!(listed_chat_runtime(&state, &relay).await, listed);
