@@ -106,8 +106,10 @@ function stamp(message: LatestMessage): string {
 }
 
 /** The team store can check a saved hide even before Work loads the row. */
-export function hiddenAt(mark: string | undefined, attention: boolean, message: LatestMessage): boolean {
-	return !attention && mark !== undefined && mark === stamp(message);
+export function hiddenAt(mark: string | ReadonlySet<string> | undefined, attention: boolean, message: LatestMessage): boolean {
+	if (attention || mark === undefined) return false;
+	const current = stamp(message);
+	return typeof mark === "string" ? mark === current : mark.has(current);
 }
 
 export function rowChoices(row: WorkConversationRow, choices: WorkListChoices) {

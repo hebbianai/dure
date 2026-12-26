@@ -14,7 +14,7 @@ import { useTeamUnread } from "@/lib/team/teamUnreadStore";
 import { agentKey, partyAgentId } from "@/lib/work/conversationList";
 import { useFailedStarts } from "@/lib/work/failedStartStore";
 import { useWorkListChoices } from "@/lib/work/workListStore";
-import { waitingStarts } from "@/lib/work/workNeedsPerson";
+import { needsPersonOnWork, waitingStarts } from "@/lib/work/workNeedsPerson";
 import { readWorkConversationList, readWorkNeedsPerson } from "@/lib/work/workRows";
 import { hiddenAt, rowChoices, type WorkListChoices } from "@/lib/work/workSections";
 import { useStore } from "@/store";
@@ -33,8 +33,10 @@ export function readLocalUnread(): TeamUnread {
 	if (lastLocal && inputs.every((input, index) => input === lastLocal?.inputs[index])) return lastLocal.counted;
 
 	const attention = new Set<string>();
+	// Without the direct list we can't confirm a waiting message after an
+	// exit, an unsent answer, an open question or a waiting start.
 	for (const agent of agents) {
-		if (needs.has(agent.id)) attention.add(agentKey(agentBackendProfileId(agent), agent.id));
+		if (needsPersonOnWork(needs.get(agent.id), false)) attention.add(agentKey(agentBackendProfileId(agent), agent.id));
 	}
 	const now = visibleLocalUnread(team, hidden, attention);
 	lastLocal = { inputs, counted: lastLocal && sameTeamUnread(lastLocal.counted, now) ? lastLocal.counted : now };
@@ -120,15 +122,21 @@ function visibleLocalUnread(
 	hidden: WorkListChoices["hidden"],
 	attention: ReadonlySet<string>,
 ): TeamUnread {
-	if (!team.personal || !Object.keys(hidden).length) return team;
+	if (!team.personal) return team;
+	// A local mark belongs to an agent row or a direct row without an
+	// agent id. The personal client only lists agents the app still knows.
+	const marks = new Set<string>();
+	for (const [row, mark] of Object.entries(hidden)) {
+		if (!row.startsWith(agentKey(LOCAL_BACKEND_PROFILE, "")) && !row.startsWith(`${LOCAL_BACKEND_PROFILE} `)) continue;
+		if (!attention.has(row)) marks.add(mark);
+	}
+	if (!marks.size) return team;
 	let agents = team.agents;
 	const senders = new Set<string>();
 	for (const [key, { unread, lastSeq, agentId }] of team.personal) {
-		if (agentId === undefined) continue;
-		const row = agentKey(LOCAL_BACKEND_PROFILE, agentId);
-		const mark = hidden[row];
-		if (mark && hiddenAt(mark, attention.has(row), [conversationOf(key).conversation, lastSeq])) agents -= unread;
-		else senders.add(agentId);
+		const needsPerson = agentId !== undefined && attention.has(agentKey(LOCAL_BACKEND_PROFILE, agentId));
+		if (hiddenAt(marks, needsPerson, [conversationOf(key).conversation, lastSeq])) agents -= unread;
+		else if (agentId !== undefined) senders.add(agentId);
 	}
 	return { channels: team.channels, agents: Math.max(0, agents), unreadFrom: [...senders].sort() };
 }

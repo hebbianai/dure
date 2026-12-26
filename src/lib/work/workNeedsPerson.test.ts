@@ -39,6 +39,7 @@ import { accountLoginIdentity } from "@/lib/ipc";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { readNextUp } from "@/lib/agents/nextUpNavigation";
 import { readLocalUnread, readWorkUnread, waitingCount } from "@/lib/agents/waitingCount";
+import { createPersonalTeamClient } from "@/lib/team/client/personalTeamClient";
 import { emptyWorkspace, withAnswer } from "@/lib/team/client/workspaceState";
 import { conversationKey } from "@/lib/team/teamModel";
 import { needYouOnly, teamUnreadCount } from "@/lib/team/teamUnread";
@@ -417,6 +418,64 @@ describe("Work's rows and the counts that lead to them (#3407)", () => {
 		publish(5);
 		expect(waitingCount()).toBe(2);
 		expect(readLocalUnread().agents).toBe(2);
+	});
+
+	it.each(["removed", "unnamed"])("honors a local hide when the personal client omits the %s agent", async (kind) => {
+		const direct = { ...told("mine", "local"), unread: 2, lastReadSeq: 2 };
+		if (kind === "removed") useStore.setState({ agents: [agentFixture({ id: "mine" })] });
+		mocks.rows = [kind === "removed" ? direct : { ...direct, with: [] }];
+		const row = readWorkConversationList().rows[0];
+		const hidden = changeRow(noChoices, row, { operation: "hide" });
+		useWorkListChoices.setState(hidden);
+		useStore.setState({ agents: [] });
+		expect(rowChoices(readWorkConversationList().rows[0], hidden).hidden).toBe(true);
+
+		const client = createPersonalTeamClient(
+			{ organization: "here", person: "me" },
+			{ query: vi.fn(), command: vi.fn(), watch: vi.fn() },
+			{ known: () => [], personName: "Me" },
+		);
+		const people = await client.query("here", { read: "people" });
+		if (!("answer" in people) || people.answer !== "people") throw new Error("Missing people");
+		const listed = (lastSeq: number) => withAnswer(
+			emptyWorkspace({ id: "here", principal: "me", personal: true }),
+			{ answer: "conversations", items: [{
+				conversation: { id: direct.conversation, kind: "dm", visibility: "private", parties: ["me", "p-mine"], lastSeq },
+				lastReadSeq: 2, unread: lastSeq - 2, mentions: 0,
+			}] },
+			{ read: "conversations", replace: true },
+		);
+		const publish = (here: ReturnType<typeof listed>) =>
+			useTeamUnread.setState(teamUnreadCount({ workspaces: new Map([["here", here]]), read: true }, 0), true);
+		publish(withAnswer(listed(4), people, { read: "people" }));
+		expect(useTeamUnread.getState().personal?.get(conversationKey("here", direct.conversation))).toEqual({
+			unread: 2, lastSeq: 4, agentId: undefined,
+		});
+		expect([waitingCount(), readLocalUnread().agents]).toEqual([0, 0]);
+		mocks.rows = [{ ...mocks.rows[0], asking: 1 }];
+		expect(waitingCount()).toBe(2);
+		mocks.rows = [];
+		publish(listed(4));
+		expect([waitingCount(), readLocalUnread().agents]).toEqual([0, 0]);
+		useWorkListChoices.setState(changeRow(noChoices, { ...row, key: "local-server\nmine" }, { operation: "hide" }));
+		expect([waitingCount(), readLocalUnread().agents]).toEqual([2, 2]);
+		useWorkListChoices.setState(hidden);
+		publish(listed(5));
+		expect([waitingCount(), readLocalUnread().agents]).toEqual([3, 3]);
+	});
+
+	it("keeps a hidden reply out of both windows on an unexpected exit", () => {
+		useStore.setState({ agents: [agentFixture({ id: "mine" })] });
+		mocks.rows = [{ ...told("mine", "local"), unread: 2, lastReadSeq: 2 }];
+		useTeamUnread.setState({
+			agents: 2, unreadFrom: ["mine"],
+			personal: new Map([[conversationKey("here", "dm-mine"), { unread: 2, lastSeq: 4, agentId: "mine" }]]),
+		});
+		useWorkListChoices.setState(changeRow(noChoices, readWorkConversationList().rows[0], { operation: "hide" }));
+		mocks.needs = new Map([["mine", EXIT]]);
+		expect([waitingCount(), readLocalUnread().agents]).toEqual([0, 0]);
+		mocks.needs = new Map([["mine", APPROVAL]]);
+		expect([waitingCount(), readLocalUnread().agents]).toEqual([2, 2]);
 	});
 
 	it("keeps the sender when another local conversation with it is still unread", () => {
