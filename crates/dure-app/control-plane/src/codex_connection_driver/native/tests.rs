@@ -393,11 +393,11 @@ fn private_native_endpoint_cannot_be_replaced_by_user_flags() {
 }
 
 /// A driver whose Host takes no report.
-fn managed_lifecycle(directory: &Path, guidance: Option<String>) -> ManagedLifecycle {
+pub(super) fn managed_lifecycle(directory: &Path, guidance: Option<String>) -> ManagedLifecycle {
     ManagedLifecycle {
         guidance,
         resume_permissions: None,
-        reporter: ManagedAgentStateReporter::new("/usr/bin/false", directory)
+        reporter: reporter(Path::new("/usr/bin/false"), directory)
             .with_discovery_root(directory.join("discovery")),
         request: ManagedAttachRequest::new("fixture-session", "fixture-workspace").unwrap(),
         fence: SessionFence {

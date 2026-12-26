@@ -3,6 +3,8 @@
 
 mod descendants;
 mod diagnostics;
+#[cfg(test)]
+mod late_host_tests;
 mod lifecycle;
 mod progress;
 #[cfg(test)]
@@ -10,7 +12,8 @@ mod tests;
 
 use super::*;
 use hmux_client::{
-    AgentStateReportOutcome, ManagedAgentStateReporter, ManagedAttachRequest, SessionFence,
+    AgentStateReportOutcome, ManagedAgentStateReporter, ManagedAttachRequest, ReportWait,
+    SessionFence,
 };
 use lifecycle::Lifecycle;
 use std::sync::Arc;
@@ -34,9 +37,19 @@ struct ManagedLifecycle {
     recovery_changed: Arc<tokio::sync::Notify>,
 }
 
+/// The Host misses a report. Until it takes one again, it is tried once when
+/// `after` has come, by the recovery itself or by an event that arrives then.
 struct Recovery {
     after: Instant,
     delay: Duration,
+}
+
+impl Recovery {
+    /// This try is taken; the one after it comes later.
+    fn put_off(&mut self) {
+        self.delay = (self.delay * 2).min(Duration::from_secs(5));
+        self.after = Instant::now() + self.delay;
+    }
 }
 
 impl Options {
@@ -236,6 +249,13 @@ fn fence() -> Result<SessionFence, CodexConnectionDriverError> {
     })
 }
 
+/// Every connection waits behind a report, and with them what the person
+/// types, an interrupt included. So a report gets one try, and what a Host did
+/// not take in time is for the recovery to tell it (#3588).
+fn reporter(runtime: &Path, cwd: &Path) -> ManagedAgentStateReporter {
+    ManagedAgentStateReporter::new(runtime, cwd, ReportWait::OneTry)
+}
+
 pub async fn run_from_arguments(
     args: impl Iterator<Item = OsString>,
 ) -> Result<(), CodexConnectionDriverError> {
@@ -250,7 +270,7 @@ pub async fn run_from_arguments(
         crate::primary_checkout::PRIMARY_CHECKOUT_QUERY_TIMEOUT,
     )
     .await;
-    let mut reporter = ManagedAgentStateReporter::new(&options.runtime, &cwd);
+    let mut reporter = reporter(&options.runtime, &cwd);
     if let Some(root) = std::env::var_os("HMUX_DISCOVERY_ROOT") {
         reporter = reporter.with_discovery_root(root);
     }
@@ -526,8 +546,7 @@ impl ManagedLifecycle {
         let Some(recovery) = &mut self.recovery else {
             return Ok(None);
         };
-        recovery.delay = (recovery.delay * 2).min(Duration::from_secs(5));
-        recovery.after = Instant::now() + recovery.delay;
+        recovery.put_off();
         if let Some(report) = self.projection.unsettled_hook_review(&self.fence) {
             self.publish(&json!({"method": "hooks/reconciled"}), report)
                 .await?;
@@ -557,14 +576,26 @@ impl ManagedLifecycle {
         Ok(admitted)
     }
 
+    /// Whether the recovery will tell the Host what `report` says. It tells
+    /// where the conversation stands, a finished turn included, or that Codex
+    /// asks about hooks. A sign-in is in neither.
+    fn recovery_covers(&self, report: &hmux_client::AgentStateReport) -> bool {
+        report.conversation_identity.is_some()
+            || (report.startup_gate.is_none() && self.projection.hook_review_is_unsettled())
+    }
+
     async fn provider(
         &mut self,
         connection: u64,
         payload: &Value,
     ) -> Result<(), CodexConnectionDriverError> {
         let report = self.projection.provider(connection, payload, &self.fence)?;
+        let reconciles = payload.get("method").is_none() && Lifecycle::owns_request_id(payload);
+        // An event that reached the Host since the recovery asked left it
+        // nothing to repair.
+        let report = report.filter(|_| !reconciles || self.recovery.is_some());
         let recovery_event;
-        let evidence = if payload.get("method").is_none() && Lifecycle::owns_request_id(payload) {
+        let evidence = if reconciles {
             recovery_event = json!({"method": "thread/reconciled", "params": {
                 "threadId": payload.pointer("/result/thread/id").and_then(lifecycle::identifier),
                 "threadStatus": payload.pointer("/result/thread/status/type").and_then(Value::as_str),
@@ -580,6 +611,25 @@ impl ManagedLifecycle {
             }
             return Ok(());
         };
+        if !reconciles
+            && self.recovery_covers(&report)
+            && let Some(recovery) = &mut self.recovery
+        {
+            // The Host is known to miss a report. Waiting for it again with
+            // each event would hold back the person's input for all of them.
+            if recovery.after > Instant::now() {
+                if let Some(diagnostics) = &mut self.diagnostics {
+                    let _ = diagnostics.record(
+                        evidence,
+                        Some(&report),
+                        &self.fence,
+                        "left_to_recovery",
+                    );
+                }
+                return Ok(());
+            }
+            recovery.put_off();
+        }
         // The sign-in screen is the person's to answer. A Host that cannot
         // record it must not take Codex, and that screen, down with the driver.
         let sign_in = payload.pointer("/result/requiresOpenaiAuth").is_some();
@@ -655,12 +705,14 @@ impl ManagedLifecycle {
             return Err(CodexConnectionDriverError::new(
                 "native_readiness_unavailable",
             ));
-        } else if self.recovery.is_none() {
-            let delay = Duration::from_secs(1);
-            self.recovery = Some(Recovery {
-                after: Instant::now() + delay,
-                delay,
+        } else {
+            // From now and not from the start of a try that took its time, or
+            // the next one would be due at once.
+            let recovery = self.recovery.get_or_insert(Recovery {
+                after: Instant::now(),
+                delay: Duration::from_secs(1),
             });
+            recovery.after = Instant::now() + recovery.delay;
             self.recovery_changed.notify_waiters();
         }
         Ok(available)

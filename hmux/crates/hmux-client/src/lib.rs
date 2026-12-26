@@ -318,12 +318,12 @@ pub use observer::{
     project_agent_identity, project_agent_runtime_state, project_provider_conversation_identity,
     project_working_directory_projection,
 };
-#[cfg(feature = "local-runtime")]
-pub use report_agent_state::ManagedAgentStateReporter;
 pub use report_agent_state::{
     AgentStateReport, AgentStateReportObservationFence, AgentStateReportOutcome,
     ProviderConversationIdentity,
 };
+#[cfg(feature = "local-runtime")]
+pub use report_agent_state::{ManagedAgentStateReporter, ReportWait};
 pub use session::{
     EndpointDescriptor, EndpointKind, ExitDescriptor, ProcessDescriptor, ProtocolVersion,
     SessionClass, SessionDescriptor, SessionFailureDescriptor, SessionLifecycle, SessionSelector,

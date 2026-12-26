@@ -21,7 +21,8 @@ use hmux_client::{
     LocalSessionObserver, ManagedAgentStateReporter, ManagedCreateFailureDisposition,
     ManagedSessionAttacher, ManagedSessionCreator, ManagedSessionStopper,
     ManagedStopQuiescenceFence, ObserverAttachOptions, ProcessDescriptor, ProviderStateEnvironment,
-    SessionLifecycle, SessionSelector, StandaloneSessionCreator, probe_local_process_generation,
+    ReportWait, SessionLifecycle, SessionSelector, StandaloneSessionCreator,
+    probe_local_process_generation,
 };
 use hmux_host::local_discovery::{DiscoveryRoot, LocalEndpoint, LocalEndpointKind};
 use hmux_runtime_contract::{
@@ -491,8 +492,8 @@ fn managed_windows_native_runtime_is_idempotent_attachable_and_stoppable() {
     controller.detach().unwrap();
     wait_for_snapshot(reused.session(), INPUT_MARKER, (25, 90));
 
-    let reporter =
-        ManagedAgentStateReporter::new(runtime, state.path()).with_discovery_root(&discovery_root);
+    let reporter = ManagedAgentStateReporter::new(runtime, state.path(), ReportWait::Patient)
+        .with_discovery_root(&discovery_root);
     let report_waiting = || AgentStateReport {
         progress: None,
         identity_only: false,
@@ -793,7 +794,7 @@ impl WindowsAgentPromptFixture {
 
     fn report_waiting(&self, conversation_id: &str) {
         let descriptor = self.created.session().descriptor();
-        let reported = ManagedAgentStateReporter::new(self.runtime, &self.cwd)
+        let reported = ManagedAgentStateReporter::new(self.runtime, &self.cwd, ReportWait::Patient)
             .with_discovery_root(&self.discovery_root)
             .report_agent_state(
                 ManagedAttachRequest::new(&descriptor.session_id, &descriptor.workspace_id)
