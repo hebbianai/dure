@@ -8,13 +8,16 @@
 //! running now. The answer has the shape a client records as `runParent`.
 use std::collections::{BTreeMap, BTreeSet};
 
-use dure_app::{AgentIdV1, AgentSpawnJournalStore, AgentSpawnParentV1, OperationIdV1};
+use dure_app::{
+    AgentIdV1, AgentSpawnJournalStore, AgentSpawnParentV1, ChildResultNotifyV1, OperationIdV1,
+};
 use dure_app_sqlite::SqliteDomainStore;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::agent_spawn_api::agent_name::agent_name_supplied;
 use crate::agent_spawn_support::store_error;
+use crate::run_links::LinkedParent;
 
 /// Gated by the `agent_spawn.parents.v1` capability the control-plane
 /// identity advertises.
@@ -71,6 +74,8 @@ pub(crate) struct RunParents {
     pub(crate) names: BTreeMap<AgentIdV1, String>,
     /// The operation of each Run whose made-up name says a schedule began it.
     pub(crate) scheduled: Vec<(AgentIdV1, OperationIdV1)>,
+    /// The Agents whose Run tells its parent nothing (`dure run --notify none`).
+    pub(crate) leads_not_told: Vec<AgentIdV1>,
 }
 
 /// The parent of each requested Agent that has a Run record with one, once
@@ -85,6 +90,7 @@ pub(crate) async fn run_parents(
     let mut unread = Vec::new();
     let mut names = BTreeMap::new();
     let mut scheduled = Vec::new();
+    let mut leads_not_told = Vec::new();
     let mut asked = BTreeSet::new();
     for agent_id in agent_ids {
         if !asked.insert(agent_id.as_str().to_owned()) {
@@ -102,6 +108,18 @@ pub(crate) async fn run_parents(
         // delivery reads it; a Session recorded beside it is only where
         // that Agent ran when the Run started.
         let request = receipt.plan.request;
+        if LinkedParent::of(&request).is_some() {
+            match store.child_result_policy(&receipt.operation_id).await {
+                Ok(Some(policy)) if policy.notify == ChildResultNotifyV1::None => {
+                    leads_not_told.push(agent_id.clone());
+                }
+                Ok(_) => {}
+                Err(_) => {
+                    unread.push(agent_id);
+                    continue;
+                }
+            }
+        }
         if agent_name_supplied(&request) {
             names.insert(agent_id.clone(), request.agent_name.clone());
         } else if request.agent_name.starts_with("scheduled-") {
@@ -150,6 +168,7 @@ pub(crate) async fn run_parents(
         unread,
         names,
         scheduled,
+        leads_not_told,
     })
 }
 

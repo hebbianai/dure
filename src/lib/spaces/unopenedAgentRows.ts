@@ -91,7 +91,7 @@ export function unopenedAgentRows(input: UnopenedAgentRowsInput): {
 				sortName: agentDisplayName(agent),
 				conversation,
 				state: input.waitsForLead[agent.id]
-					? "working"
+					? "waiting"
 					: presentedAgentDisplayState(
 							input.displayStates[agent.id],
 							input.activity[agent.id],
@@ -122,6 +122,12 @@ export function unopenedAgentRows(input: UnopenedAgentRowsInput): {
 		);
 	// A hidden row returns on its own once a newer attention episode than the
 	// one observed at hide time arrives.
+	const orderOf = ({ agent, unread, state, sortName }: (typeof rows)[number]) => ({
+		unread,
+		// While its lead may still answer, the row keeps its place among those at work.
+		state: input.waitsForLead[agent.id] ? ("working" as const) : state,
+		name: sortName,
+	});
 	const visible = rows
 		.filter(
 			({ agent }) =>
@@ -130,11 +136,6 @@ export function unopenedAgentRows(input: UnopenedAgentRowsInput): {
 					input.hidden,
 				),
 		)
-		.sort((a, b) =>
-			compareUnopenedAgents(
-				{ unread: a.unread, state: a.state, name: a.sortName },
-				{ unread: b.unread, state: b.state, name: b.sortName },
-			),
-		);
+		.sort((a, b) => compareUnopenedAgents(orderOf(a), orderOf(b)));
 	return { visible, hiddenCount: rows.length - visible.length };
 }

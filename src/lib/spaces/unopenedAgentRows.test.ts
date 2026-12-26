@@ -119,7 +119,7 @@ describe("unopenedAgentRows", () => {
 		expect(visible[0]?.state).toBe("exited");
 	});
 
-	it("keeps an agent whose request is still its lead's to answer where it was at work (#4149)", () => {
+	it("keeps an agent whose request is still its lead's to answer where it was at work, marked as waiting (#4149)", () => {
 		const order = (waitsForLead: Record<string, true>, state: "working" | "blocked") =>
 			unopenedAgentRows(
 				input({
@@ -128,8 +128,10 @@ describe("unopenedAgentRows", () => {
 				}),
 			).visible.map((row) => [row.agent.id, row.state]);
 		const atWork = order({}, "working");
-		expect(order({ "agent-beta": true }, "blocked")).toEqual(atWork);
-		expect(order({}, "blocked")).not.toEqual(atWork);
+		const asksLead = order({ "agent-beta": true }, "blocked");
+		expect(asksLead.map(([id]) => id)).toEqual(atWork.map(([id]) => id));
+		expect(asksLead).toContainEqual(["agent-beta", "waiting"]);
+		expect(order({}, "blocked")[0]).toEqual(["agent-beta", "blocked"]);
 	});
 
 	it("filters by the shared search parts and counts hidden rows only among matches", () => {

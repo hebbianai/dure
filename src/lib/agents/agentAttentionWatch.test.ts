@@ -1032,14 +1032,23 @@ describe("a request of an agent that another agent started goes to its lead firs
     expect(r.bumps).toHaveLength(1);
   });
 
-  it("holds only for an agent another agent started, whoever a person put it under", () => {
-    const parent = (runParent?: ReturnType<typeof agentFixture>["runParent"]) => {
+  it("gives a held start its lead's time: only what the person alone resolves goes past it", () => {
+    const { read } = watcher();
+    read(working, T0, true);
+    const held = { ...hmux({ attention: "input_required", attentionId: "i" }), inputReason: "start_held" as never };
+    expect(read(held, T0).waitsForLead).toEqual({ a: true });
+    expect(read(held, T0 + 60_000).bumps).toHaveLength(1);
+  });
+
+  it("holds only while the agent that started it is told of its requests", () => {
+    type Worker = Partial<ReturnType<typeof agentFixture>>;
+    const held = (patch: Worker, leadsNotTold: Record<string, true> = {}) => {
       const worker = agentFixture({
         id: "a",
         sessionId: "session-a",
-        ...(runParent ? { runParent } : {}),
-        managerChoice: { agentId: "lead" },
+        ...patch,
       });
+      useAgentAttention.setState({ leadsNotTold });
       const lead = agentFixture({ id: "lead", sessionId: "session-lead" });
       useStore.setState({
         agents: [lead, worker],
@@ -1062,12 +1071,29 @@ describe("a request of an agent that another agent started goes to its lead firs
         return useAgentAttention.getState().waitsForLead;
       } finally {
         stop();
+        useAgentAttention.setState({ leadsNotTold: {} });
       }
     };
-    expect(parent({ agentId: "gone" })).toEqual({ a: true });
-    expect(parent({ sessionId: "s", workspaceId: "w", leadAgentId: "gone" })).toEqual({ a: true });
-    // From the person's own shell, and one the person started in the app.
-    expect(parent({ sessionId: "s", workspaceId: "w" })).toEqual({});
-    expect(parent()).toEqual({});
+    const runParent = { agentId: "lead" };
+    const elsewhere = { managerChoice: { topLevel: true } as const };
+    expect(held({ runParent })).toEqual({ a: true });
+    expect(held({ runParent: { sessionId: "s", workspaceId: "w", leadAgentId: "lead" } })).toEqual({ a: true });
+    // Wherever a person put it, the agent that started it still hears of it.
+    expect(held({ runParent, ...elsewhere })).toEqual({ a: true });
+    // Its Run tells its lead nothing (`--notify none`).
+    expect(held({ runParent }, { a: true })).toEqual({});
+    // Nobody tells a coordinator of its dispatched worker's requests.
+    expect(
+      held({
+        runParent,
+        workflowDispatch: { schemaVersion: 1, taskId: "t", dispatchId: "d", generation: 1 },
+      }),
+    ).toEqual({});
+    // The one a person put it under is told nothing, nor is one that is gone.
+    const under = { managerChoice: { agentId: "lead" } };
+    expect(held(under)).toEqual({});
+    expect(held({ runParent: { agentId: "gone" }, ...under })).toEqual({});
+    // From the person's own shell.
+    expect(held({ runParent: { sessionId: "s", workspaceId: "w" } })).toEqual({});
   });
 });

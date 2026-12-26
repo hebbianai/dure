@@ -354,9 +354,9 @@ export function useSpaces() {
 			const agentState =
 				agent && presentedAgentDisplayState(displayStates[agent.id], activity[agent.id]);
 			// One that rests is marked, grouped and filtered as an idle one;
-			// one whose request is still its lead's to answer, as at work.
+			// so is one whose request is still its lead's to answer.
 			const displayState = agent && agentState
-				? waitsForLead[agent.id] ? "working" : restingMarkState(agentState, restingSince[agent.id])
+				? waitsForLead[agent.id] ? "waiting" : restingMarkState(agentState, restingSince[agent.id])
 				: provider
 					? sessionRuntimeDisplayState(sessionRuntime)
 					: undefined;

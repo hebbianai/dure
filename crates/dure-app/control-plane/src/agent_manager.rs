@@ -14,8 +14,8 @@
 //!   Work view's same-project rule) is the client's choice: this backend's
 //!   projects for app-launched Agents follow their runtime workspaces, not
 //!   the app's projects.
-//! - `agent_manager.changes.subscribe` names the Agents whose choice or name
-//!   changed, so a client that did not make the change reads them again.
+//! - `agent_manager.changes.subscribe` names the Agents whose choice, name or
+//!   policy for what their parent is told changed, so a client that did not make the change reads them again.
 //!
 //! Asked with `profileId`, the first two are about the Agents of the server
 //! that profile reaches, and answer only with this computer's own agents as
@@ -140,8 +140,9 @@ async fn own_choices(
 /// listed only in `unread`, so its facts are asked again whole. `names` is
 /// what each Agent this backend knows is called, null for one nobody named,
 /// and `scheduleNames` the schedule that began its Run, for those one did.
-/// Clients that predate them read past both. A server's own backend names its
-/// Agents, so they are left out for those.
+/// `leadsNotTold` lists the Agents whose Run tells its parent nothing, if any
+/// does (#4149). Clients that predate them read past all three. A server's own
+/// backend says them of its Agents, so they are left out for those.
 pub(crate) async fn links(
     state: &ServiceState,
     body: &Value,
@@ -155,6 +156,7 @@ pub(crate) async fn links(
             unread,
             names,
             scheduled,
+            leads_not_told,
         },
     ) = match &body.profile_id {
         Some(profile_id) => client_link::servers::managers(state, profile_id, &agent_ids).await?,
@@ -191,6 +193,9 @@ pub(crate) async fn links(
             .map_err(|_| unavailable())?;
         if !schedules.is_empty() {
             result["scheduleNames"] = json!(schedules);
+        }
+        if !leads_not_told.is_empty() {
+            result["leadsNotTold"] = json!(leads_not_told);
         }
     }
     Ok(result)

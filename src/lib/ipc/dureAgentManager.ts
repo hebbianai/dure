@@ -62,6 +62,9 @@ export interface AgentManagerLinksReadV1 {
 	readonly names?: ReadonlyMap<string, string | null>;
 	/** The schedule that began each Agent's Run, for those one did. */
 	readonly scheduleNames?: ReadonlyMap<string, string>;
+	/** The Agents whose Run tells its parent nothing (`dure run --notify
+	 * none`). Left out by a backend that predates it. */
+	readonly leadsNotTold?: ReadonlySet<string>;
 }
 
 /** Whom to ask about Agents: the backend that runs them, or this computer's
@@ -208,7 +211,15 @@ function parseLinks(
 		}
 		unread.add(agentId);
 	}
-	if (result.names === undefined) return { links, unread };
+	const { leadsNotTold: untold = [] } = result;
+	if (
+		!Array.isArray(untold) ||
+		!untold.every((id): id is string => typeof id === "string" && requested.has(id))
+	) {
+		return undefined;
+	}
+	const leadsNotTold = new Set(untold);
+	if (result.names === undefined) return { links, unread, leadsNotTold };
 	const names = Object.entries(asRecord(result.names) ?? { "": undefined });
 	const schedules = Object.entries(asRecord(result.scheduleNames ?? {}) ?? { "": undefined });
 	return names.every(
@@ -220,7 +231,7 @@ function parseLinks(
 			(entry): entry is [string, string] =>
 				requested.has(entry[0]) && typeof entry[1] === "string",
 		)
-		? { links, unread, names: new Map(names), scheduleNames: new Map(schedules) }
+		? { links, unread, leadsNotTold, names: new Map(names), scheduleNames: new Map(schedules) }
 		: undefined;
 }
 

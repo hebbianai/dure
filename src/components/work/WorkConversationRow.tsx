@@ -154,7 +154,7 @@ export function WorkConversationRow({
 	const session = useAgentAttention((state) =>
 		row.agent ? state.displayStates[row.agent.id] : undefined,
 	);
-	// Its request is still its lead's to answer: the row stays as it works.
+	// Its request is still its lead's to answer: the row stays where it is.
 	const waitsForLead = useAgentAttention((state) =>
 		row.agent !== undefined && state.waitsForLead[row.agent.id] === true,
 	);
@@ -224,7 +224,7 @@ export function WorkConversationRow({
 							agent
 							size={14}
 							provider={row.agent?.app.provider}
-							activity={rowMarkState(waits, failedStart ? "exited" : said.resting ? "waiting" : waitsForLead ? "working" : session)}
+							activity={rowMarkState(waits, failedStart ? "exited" : said.resting ? "waiting" : waitsForLead ? "waiting" : session)}
 							className="h-4 items-center"
 						/>
 						<span className="flex min-w-0 flex-1 flex-col gap-0.5">

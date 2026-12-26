@@ -91,6 +91,27 @@ describe("readAgentManagerLinks", () => {
 		}
 	});
 
+	it("reads whose Run tells its parent nothing, and refuses a malformed list (#4149)", async () => {
+		const read = (leadsNotTold: unknown, names?: unknown) =>
+			readAgentManagerLinks(
+				{ profileId },
+				["worker-1", "worker-2"],
+				vi.fn().mockResolvedValue(
+					answer({ schemaVersion: 1, links: [], unread: [], names, leadsNotTold }),
+				),
+			);
+		for (const names of [undefined, { "worker-1": null }]) {
+			expect((await read(["worker-1"], names)).leadsNotTold).toEqual(new Set(["worker-1"]));
+			// A backend that has none, or predates it, leaves it out.
+			expect((await read(undefined, names)).leadsNotTold).toEqual(new Set());
+		}
+		for (const malformed of [{}, null, [1], ["stranger"]]) {
+			await expect(read(malformed)).rejects.toMatchObject({
+				code: "agent_manager_response_invalid",
+			});
+		}
+	});
+
 	it("reads the schedule that began an Agent's Run beside the names", async () => {
 		const read = (scheduleNames: unknown) =>
 			readAgentManagerLinks(

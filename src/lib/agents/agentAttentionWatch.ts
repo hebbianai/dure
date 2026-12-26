@@ -16,8 +16,9 @@ import {
   useAgentAttention,
 } from "@/lib/agents/agentAttentionStore";
 import type { AgentTurns } from "@/lib/agents/agentReadMarks";
+import { onlyPersonResolves } from "@/lib/agents/inputReason";
 import { leadAnswersUntil, waitsForPerson } from "@/lib/agents/needsPerson";
-import { isAgentRunParentAgent } from "@/lib/agents/agentRunParent";
+import type { AgentRelationSource } from "@/lib/agents/relations/agentRelations";
 import { agentRelationsOfState } from "@/lib/agents/relations/agentRelationFacts";
 import {
   type AgentDisplayState,
@@ -47,7 +48,7 @@ export interface AgentAttentionSource {
   /** This window has not heard from the agent's backend yet, so whether its
    *  recovery moves a sign-out is not known. */
   recoveryUnknown?: true;
-  /** The listed agent that leads this one, which another agent started.
+  /** The listed agent that started this one and is told of its requests.
    *  `resting`: its session may have ended, and a message wakes it. */
   lead?: { readonly agentId: string; readonly resting: boolean };
 }
@@ -291,7 +292,7 @@ export function deriveAttentionResolution(
       leadAnswersUntil({
         displayState: next,
         onlyPerson:
-          source.tiers.hmux?.inputReason !== undefined ||
+          onlyPersonResolves(source.tiers.hmux?.inputReason) ||
           source.tiers.hmux?.startupGate !== undefined,
         beganAtMs: leadRequest.beganAtMs,
         ...(source.lead && lead
@@ -523,21 +524,28 @@ function hostObservation(
     : undefined;
 }
 
+/** The relations that name the agent a Run was started by: the one its
+ *  backend reports the Run to. */
+const TOLD_LEAD_SOURCES: ReadonlySet<AgentRelationSource> = new Set([
+  "run_parent_agent",
+  "run_parent_session",
+  "run_parent_recorded",
+]);
+
 function collectSources(): AgentAttentionSource[] {
   const st = useStore.getState();
-  const { signedOutSwitches, recoveryUnknown, recoveryWaits, restingSince } =
+  const { signedOutSwitches, recoveryUnknown, recoveryWaits, restingSince, leadsNotTold } =
     useAgentAttention.getState();
   const relations = agentRelationsOfState(st);
   const listed = new Set(st.agents.map((agent) => agent.id));
-  // An agent the person started, from their own shell too, asks them,
-  // wherever they put it since.
-  const startedByAgent = ({ id, runParent }: Agent) =>
-    runParent !== undefined &&
-    (isAgentRunParentAgent(runParent) ||
-      runParent.leadAgentId !== undefined ||
-      relations.managersOf(id).some(({ source }) => source === "run_parent_session"));
+  // The lead is the agent that is told: the one that started this agent,
+  // wherever a person put it since. A dispatched worker's requests are told
+  // to nobody, nor are those of a Run whose lead asked not to hear of it.
   const leadOf = (agent: Agent): AgentAttentionSource["lead"] => {
-    const agentId = startedByAgent(agent) ? relations.managerOf(agent.id) : undefined;
+    if (agent.workflowDispatch || leadsNotTold[agent.id]) return undefined;
+    const agentId = relations
+      .managersOf(agent.id)
+      .find(({ source }) => TOLD_LEAD_SOURCES.has(source))?.manager;
     return agentId !== undefined && listed.has(agentId)
       ? {
           agentId,
@@ -709,6 +717,7 @@ export function installAgentAttentionWatch(): () => void {
     if (
       state.armedCompletions !== previous.armedCompletions ||
       state.signedOutSwitches !== previous.signedOutSwitches ||
+      state.leadsNotTold !== previous.leadsNotTold ||
       state.recoveryUnknown !== previous.recoveryUnknown ||
       state.restingSince !== previous.restingSince ||
       state.recoveryWaits !== previous.recoveryWaits

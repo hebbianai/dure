@@ -98,6 +98,9 @@ interface AgentAttentionStore extends AgentReadFacts {
   /** The Agents whose open request is still their lead's to answer
    *  (`leadAnswersUntil`), so it needs no person yet. */
   waitsForLead: Record<string, true>;
+  /** The Agents whose Run tells its parent nothing, as their backend last
+   *  said: no lead hears of their requests. */
+  leadsNotTold: Record<string, true>;
   /** agentId → watcher가 해석한 현재 표시 상태 — dot/정렬의 단일 소스 */
   displayStates: Record<string, AgentDisplayState>;
   /** The agents the watcher reads as connecting because their backend's
@@ -126,6 +129,8 @@ interface AgentAttentionStore extends AgentReadFacts {
   recoveryLimits: Record<string, number>;
   /** agentId → since when it rests, as its backend last listed. */
   restingSince: Record<string, number>;
+  /** Manager link sync only — whether each Agent's lead is told nothing. */
+  setLeadsNotTold: (reported: ReadonlyMap<string, boolean>) => void;
   /** Recovery wait runtime only — the merged facts of every backend. Equal
    *  content keeps the previous records, so readers keyed on them hold. */
   setRecoveryFacts: (facts: AgentRecoveryFacts) => void;
@@ -198,6 +203,7 @@ export const useAgentAttention = create<AgentAttentionStore>()((set) => ({
   episodeAt: {},
   waitingSince: {},
   waitsForLead: {},
+  leadsNotTold: {},
   displayStates: {},
   switchingAccount: {},
   armedCompletions: {},
@@ -351,6 +357,15 @@ export const useAgentAttention = create<AgentAttentionStore>()((set) => ({
       for (const agentId of known) delete readMarksKnown[agentId];
       return { readMarksKnown };
     }),
+  setLeadsNotTold: (reported) =>
+    set((s) => {
+      const leadsNotTold = { ...s.leadsNotTold };
+      for (const [agentId, notTold] of reported) {
+        if (notTold) leadsNotTold[agentId] = true;
+        else delete leadsNotTold[agentId];
+      }
+      return sameRecord(s.leadsNotTold, leadsNotTold) ? s : { leadsNotTold };
+    }),
   armCompletion: (sessionId) =>
     set((s) =>
       s.armedCompletions[sessionId]
@@ -371,6 +386,7 @@ export const useAgentAttention = create<AgentAttentionStore>()((set) => ({
         episodeAt: filterKeys(s.episodeAt, aliveAgentIds),
         waitingSince: filterKeys(s.waitingSince, aliveAgentIds),
         waitsForLead: filterKeys(s.waitsForLead, aliveAgentIds),
+        leadsNotTold: filterKeys(s.leadsNotTold, aliveAgentIds),
         displayStates: filterKeys(s.displayStates, aliveAgentIds),
         switchingAccount: filterKeys(s.switchingAccount, aliveAgentIds),
         recoveryWaits: filterKeys(s.recoveryWaits, aliveAgentIds),
@@ -397,7 +413,7 @@ let listed: (ListedFacts & { readonly states: ListedFacts["displayStates"] }) | 
 /** Each Agent's state for a list that puts ended ones away: one that its
  * backend put to rest (#3928) counts as idle there, since a message wakes it,
  * and an exit counts as one only once its backend said whether it rests.
- * One whose request is still its lead's to answer counts as at work.
+ * One whose request is still its lead's to answer waits, for nobody here.
  * Same facts, same map, so a store selector can return it. */
 export function listedDisplayStates({ displayStates, restingSince, recoveryUnknown, waitsForLead }: ListedFacts): ListedFacts["displayStates"] {
 	if (
@@ -411,7 +427,7 @@ export function listedDisplayStates({ displayStates, restingSince, recoveryUnkno
 			if (states[agentId] === "exited") states[agentId] = "unknown";
 		for (const [agentId, since] of Object.entries(restingSince))
 			states[agentId] = restingMarkState(states[agentId] ?? "unknown", since);
-		for (const agentId of Object.keys(waitsForLead)) states[agentId] = "working";
+		for (const agentId of Object.keys(waitsForLead)) states[agentId] = "waiting";
 		listed = { displayStates, restingSince, recoveryUnknown, waitsForLead, states };
 	}
 	return listed.states;

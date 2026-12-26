@@ -51,6 +51,7 @@ function fixture(agents: Agent[]) {
 	let backstop: (() => void) | undefined;
 	let announce: AgentChangeListener = () => undefined;
 	const recorded: ReadonlyMap<string, AgentManagerLinkV1>[] = [];
+	const told = new Map<string, boolean>();
 	const read = vi.fn<AgentManagerLinkSyncDependencies["read"]>(
 		async (_source, agentIds) => ({
 			links: new Map(agentIds.map((agentId) => [agentId, { runParent: lead }])),
@@ -76,6 +77,9 @@ function fixture(agents: Agent[]) {
 			write(withReportedAgentManagerLinks(current, reported));
 		},
 		names: { ask: () => () => undefined },
+		leadsNotTold: (reported) => {
+			for (const [id, notTold] of reported) told.set(id, notTold);
+		},
 		watch: (listener) => {
 			announce = listener;
 			return () => {
@@ -95,6 +99,7 @@ function fixture(agents: Agent[]) {
 		deps,
 		read,
 		recorded,
+		told,
 		setAgents(next: Agent[]) {
 			current = next;
 			for (const listener of listeners) listener();
@@ -225,6 +230,24 @@ describe("an Agent of a server under one of this computer's", () => {
 		expect(f.agent("lead-here")).not.toHaveProperty("managerChoice");
 		await f.announce("build-box", ["lead-here"]);
 		expect(f.asked().filter(([who]) => who === "local")).toHaveLength(1);
+		stop();
+	});
+
+	it("learns from its server alone that its Run tells its lead nothing, and hears when that changes (#4149)", async () => {
+		const f = fixture(agents());
+		let leadsNotTold = new Set(["worker-there"]);
+		f.read.mockImplementation(async ({ serverProfileId }, ids) => ({
+			links: new Map(ids.map((id) => [id, { managerChoice: null }])),
+			unread: new Set<string>(),
+			// This computer keeps no Run of it, so its silence says nothing.
+			...(serverProfileId ? {} : { leadsNotTold }),
+		}));
+		const stop = installAgentManagerLinkSync(f.deps);
+		await settle();
+		expect(f.told.get("worker-there")).toBe(true);
+		leadsNotTold = new Set();
+		await f.announce("build-box", ["worker-there"]);
+		expect(f.told.get("worker-there")).toBe(false);
 		stop();
 	});
 
