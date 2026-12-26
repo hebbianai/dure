@@ -411,7 +411,7 @@ mod input_shown_once;
 pub use input_shown_once::{InputShownOnce, input_shown_once};
 
 mod cut_notice_message;
-pub use cut_notice_message::{cut_notice_with_messages, without_cut_notice};
+pub use cut_notice_message::{cut_notice_messages, cut_notice_with_messages, without_cut_notice};
 
 mod conversation_summary;
 pub use conversation_summary::{

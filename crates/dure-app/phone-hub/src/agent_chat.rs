@@ -959,9 +959,19 @@ fn project(
                             &failure.item_id,
                         )
                 });
+                // Messages that one notice of a cut gave again were sent
+                // apart, each with what Dure wrote around it: they are not
+                // sent again as one.
+                let user_input =
+                    user_input.and_then(|input| {
+                        match dure_app::cut_notice_messages(input).as_slice() {
+                            [message] => Some((*message).to_owned()),
+                            _ => None,
+                        }
+                    });
                 AgentChatLatestFailure {
                     sequence: sequence(row.cursor.sequence),
-                    user_input: user_input.map(|input| without_cut_notice(input).into_owned()),
+                    user_input,
                 }
             })
     });

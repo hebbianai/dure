@@ -53,10 +53,16 @@ pub fn cut_notice_with_messages<S: AsRef<str>>(messages: &[S]) -> String {
     }
 }
 
-/// The messages `text` gives again, each as it was first given, where `text`
-/// is the notice of a cut turn, and `text` alone otherwise. A preview's
-/// source may be cut anywhere after the words before the first message.
-fn messages(text: &str) -> Vec<&str> {
+/// The messages `text` gives again, each as it was first given and in the
+/// order sent, where `text` is the notice of a cut turn, and `text` alone
+/// otherwise. A preview's source may be cut anywhere after the words before
+/// the first message.
+///
+/// Messages that one notice gave were sent apart, each with what Dure wrote
+/// around it: what sends a failed turn's message again sends a notice's one
+/// message, and never several as one.
+#[must_use]
+pub fn cut_notice_messages(text: &str) -> Vec<&str> {
     if let Some(message) = text.strip_prefix(BEFORE) {
         return vec![message.strip_suffix(AFTER).unwrap_or(message)];
     }
@@ -80,7 +86,7 @@ fn messages(text: &str) -> Vec<&str> {
 /// Dure wrote before the second would otherwise show.
 #[must_use]
 pub fn without_cut_notice(text: &str) -> Cow<'_, str> {
-    match messages(text).as_slice() {
+    match cut_notice_messages(text).as_slice() {
         [message] => Cow::Borrowed(message),
         given => Cow::Owned(
             given
@@ -163,6 +169,11 @@ mod tests {
             without_cut_notice(&cut_notice_with_messages(&[&line])),
             line
         );
+        // Among the messages of a turn it reads as Dure's, and is not shown.
+        assert_eq!(
+            without_cut_notice(&cut_notice_with_messages(&[line.as_str(), "Then lint."])),
+            "Run the tests.\n\nThen push.\n\nThen lint."
+        );
     }
 
     #[test]
@@ -188,6 +199,12 @@ mod tests {
         } in vectors.messages
         {
             let notice = cut_notice_with_messages(&["Run the tests.", &prompt, "Then push."]);
+            // Each as it was first given, for what gives them to an agent.
+            assert_eq!(
+                cut_notice_messages(&notice),
+                ["Run the tests.", prompt.as_str(), "Then push."],
+                "{case}"
+            );
             assert_eq!(
                 without_cut_notice(&notice),
                 format!("Run the tests.\n\n{preview}\n\nThen push."),

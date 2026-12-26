@@ -525,6 +525,27 @@
       "asWritten": {"item-10":"What is the capital of France?\n\nAnd of Italy?"}
     },
     {
+      "case": "the notice that holds one message is the copy of that message alone",
+      "rows": [
+        {"cursor":{"epoch":"timeline-1","sequence":1},"item":{"itemId":"item-1","turnId":null,"clientMessageId":null,"providerMessageId":null,"body":{"type":"lifecycle","state":"session_ready","detail":null},"createdAtMs":1}},
+        {"cursor":{"epoch":"timeline-1","sequence":2},"item":{"itemId":"item-2","turnId":"turn-1","clientMessageId":"m1","providerMessageId":null,"body":{"type":"lifecycle","state":"turn_started","detail":null},"createdAtMs":2}},
+        {"cursor":{"epoch":"timeline-1","sequence":3},"item":{"itemId":"item-3","turnId":"turn-1","clientMessageId":"m1","providerMessageId":null,"body":{"type":"message","role":"user","markdown":"What is the capital of France?"},"createdAtMs":3}},
+        {"cursor":{"epoch":"timeline-1","sequence":4},"item":{"itemId":"item-4","turnId":"turn-1","clientMessageId":"m2","providerMessageId":null,"body":{"type":"message","role":"user","markdown":"And of Italy?"},"createdAtMs":4}},
+        {"cursor":{"epoch":"timeline-1","sequence":5},"item":{"itemId":"item-5","turnId":"turn-1","clientMessageId":"m1","providerMessageId":null,"body":{"type":"lifecycle","state":"turn_failed","detail":"runtime_replaced"},"createdAtMs":5}},
+        {"cursor":{"epoch":"timeline-1","sequence":6},"item":{"itemId":"item-6","turnId":null,"clientMessageId":null,"providerMessageId":null,"body":{"type":"lifecycle","state":"session_ready","detail":null},"createdAtMs":6}},
+        {"cursor":{"epoch":"timeline-1","sequence":7},"item":{"itemId":"item-7","turnId":null,"clientMessageId":"m1-queued","providerMessageId":null,"body":{"type":"queued_input","state":"queued"},"createdAtMs":7}},
+        {"cursor":{"epoch":"timeline-1","sequence":8},"item":{"itemId":"item-8","turnId":null,"clientMessageId":"m1-queued","providerMessageId":null,"body":{"type":"queued_input","state":"dispatched"},"createdAtMs":8}},
+        {"cursor":{"epoch":"timeline-1","sequence":9},"item":{"itemId":"item-9","turnId":"m1-queued","clientMessageId":"m1-queued","providerMessageId":null,"body":{"type":"lifecycle","state":"turn_started","detail":null},"createdAtMs":9}},
+        {"cursor":{"epoch":"timeline-1","sequence":10},"item":{"itemId":"item-10","turnId":"m1-queued","clientMessageId":"m1-queued","providerMessageId":null,"body":{"type":"message","role":"user","markdown":"Your last turn was cut off before it finished: Dure restarted this conversation's runtime. Nothing shows that you began on the message that started it, so here it is again:\n\nWhat is the capital of France?\n\nIf you had begun on it, check what already happened before you repeat a step that changes something."},"createdAtMs":10}},
+        {"cursor":{"epoch":"timeline-1","sequence":11},"item":{"itemId":"item-11","turnId":"m1-queued","clientMessageId":null,"providerMessageId":null,"body":{"type":"message","role":"assistant","markdown":"Paris, and Rome."},"createdAtMs":11}},
+        {"cursor":{"epoch":"timeline-1","sequence":12},"item":{"itemId":"item-12","turnId":"m1-queued","clientMessageId":"m1-queued","providerMessageId":null,"body":{"type":"lifecycle","state":"turn_completed","detail":null},"createdAtMs":12}}
+      ],
+      "queued": [],
+      "leftOut": ["item-2", "item-3"],
+      "queuedAgain": ["item-5"],
+      "asWritten": {"item-10":"What is the capital of France?"}
+    },
+    {
       "case": "while that notice waits in the queue, a message steered into the cut turn stays in it",
       "rows": [
         {"cursor":{"epoch":"timeline-1","sequence":1},"item":{"itemId":"item-1","turnId":null,"clientMessageId":null,"providerMessageId":null,"body":{"type":"lifecycle","state":"session_ready","detail":null},"createdAtMs":1}},

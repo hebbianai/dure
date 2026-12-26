@@ -43,7 +43,8 @@
 //! prompt its provider dropped, is told of in the plain words
 //! ([`dure_app::cut_turn_only_messages`]). A second ID has none of its own,
 //! so the store does not queue this notice again, and when the turn it began
-//! is cut too, the agent is told of that cut in the plain words, once.
+//! or joined is cut too, the agent is told of that cut in the plain words,
+//! once.
 
 use dure_app::{
     AGENT_TIMELINE_SCHEMA_VERSION_V1, AgentClientMessageIdV1, AgentIdV1, AgentInteractionBindingV1,
@@ -78,14 +79,14 @@ pub(crate) struct Cut {
     pub(crate) input_id: String,
     step: Option<(&'static str, String)>,
     since_ms: i64,
-    began: Option<Began>,
+    given_again: Option<GivenAgain>,
 }
 
 /// The messages of a cut turn which held nothing else, oldest first and each
 /// with its ID, and the second ID they are given again under: that of the
 /// first, which began the turn.
 #[derive(Debug, Eq, PartialEq)]
-struct Began {
+struct GivenAgain {
     again: String,
     messages: Vec<(AgentClientMessageIdV1, String)>,
 }
@@ -96,16 +97,16 @@ impl Cut {
     /// second ID of the first. Messages that do not fit beside the notice's
     /// words are never cut: the agent is pointed at the conversation.
     fn input(self) -> (String, String) {
-        let Some(began) = self.began else {
+        let Some(given) = self.given_again else {
             return (self.input_id, text(self.step.as_ref()));
         };
-        let messages: Vec<&str> = began
+        let messages: Vec<&str> = given
             .messages
             .iter()
             .map(|(_, text)| text.as_str())
             .collect();
         match (text_with_messages(&messages), messages.len()) {
-            (Some(text), _) => (began.again, text),
+            (Some(text), _) => (given.again, text),
             (None, 1) => (self.input_id, MESSAGE_TOO_LONG.into()),
             (None, _) => (self.input_id, MESSAGES_TOO_LONG.into()),
         }
@@ -175,7 +176,7 @@ pub(crate) async fn cut_to_tell(
     // turn's messages out, as the store never queues such a message again by
     // itself.
     let mut acknowledged = true;
-    for (id, _) in cut.began.iter().flat_map(|began| &began.messages) {
+    for (id, _) in cut.given_again.iter().flat_map(|given| &given.messages) {
         let effect = store
             .agent_input_effect(&binding.interaction_session_id, id)
             .await
@@ -184,7 +185,7 @@ pub(crate) async fn cut_to_tell(
             effect.is_some_and(|effect| effect.state == AgentTurnEffectStateV1::Accepted);
     }
     if !acknowledged {
-        cut.began = None;
+        cut.given_again = None;
     }
     // A runtime transition replaced the runtime, as a Resume after the
     // person's Stop, or a move to another account or project, does: what the
@@ -393,7 +394,7 @@ fn untold_cut(
         input_id: format!("{INPUT_PREFIX}{digest}"),
         step,
         since_ms,
-        began: began(rows, live_text, end),
+        given_again: given_again(rows, live_text, end),
     })
 }
 
@@ -401,30 +402,33 @@ fn untold_cut(
 /// turn held nothing else ([`dure_app::cut_turn_only_messages`]): no row and
 /// no text of the agent's, so nothing shows that it began on them.
 ///
-/// `None` too for a turn that input under a second ID began, a message given
-/// again before or this notice itself: a provider that ends on a message each
-/// time would otherwise be given it for ever. And for a turn with a message
-/// that says nothing, or whose first message has an ID too long to make a
-/// second ID of.
-fn began(
+/// `None` too for a turn that held input under a second ID, a message given
+/// again before or this notice itself, whether it began the turn or joined
+/// it: a provider that ends on a message each time would otherwise be given
+/// it for ever. And for a turn with a message that says nothing, or whose
+/// first message has an ID too long to make a second ID of.
+fn given_again(
     rows: &[AgentTimelineRowV1],
     live_text: &[AgentTimelineLiveTextV1],
     end: usize,
-) -> Option<Began> {
+) -> Option<GivenAgain> {
     let cut = &rows[end].item;
-    let id = cut.client_message_id.as_ref()?;
-    if dure_app::refused_steer_original_id(id.as_str()).is_some() {
-        return None;
-    }
     // An ID may be too long to make a second ID of.
-    let again = dure_app::refused_steer_queue_id(id.as_str());
+    let again = dure_app::refused_steer_queue_id(cut.client_message_id.as_ref()?.as_str());
     AgentClientMessageIdV1::new(again.clone()).ok()?;
-    let messages: Vec<_> = dure_app::cut_turn_only_messages(rows, live_text, &cut.item_id)
-        .into_iter()
-        .map(|(id, text)| (id.clone(), text.to_owned()))
-        .collect();
-    let said = !messages.is_empty() && messages.iter().all(|(_, text)| !text.trim().is_empty());
-    said.then_some(Began { again, messages })
+    let messages = dure_app::cut_turn_only_messages(rows, live_text, &cut.item_id);
+    let whole = !messages.is_empty()
+        && messages.iter().all(|(message, text)| {
+            dure_app::refused_steer_original_id(message.as_str()).is_none()
+                && !text.trim().is_empty()
+        });
+    whole.then(|| GivenAgain {
+        again,
+        messages: messages
+            .into_iter()
+            .map(|(message, text)| (message.clone(), text.to_owned()))
+            .collect(),
+    })
 }
 
 /// A row that starts or ends a turn.
@@ -867,7 +871,7 @@ mod tests {
     fn a_cut_turn_is_told_with_every_message_it_held_or_in_the_plain_words() {
         let plain = |rows: Vec<AgentTimelineRowV1>| {
             let cut = untold_cut(&rows, &[], &session(), NOW).unwrap();
-            assert_eq!(cut.began, None);
+            assert_eq!(cut.given_again, None);
             let (input_id, told) = cut.input();
             assert!(input_id.starts_with(INPUT_PREFIX));
             assert_eq!(told, text(None));
@@ -882,14 +886,24 @@ mod tests {
             markdown: "Your conversation moved to another account. Continue.".into(),
         };
         plain(rows);
-        // A steered message its provider dropped.
-        let mut rows = cut_turn_of_messages(&["and the linter", "then push"]);
-        rows[3].item.body = AgentTimelineItemBodyV1::ProviderEvidence {
+        // A prompt its provider dropped: a steered message, or the one that
+        // began the turn, which the notice of a turn of one message held
+        // before.
+        let dropped = || AgentTimelineItemBodyV1::ProviderEvidence {
             namespace: "provider.claude".into(),
             kind: dure_app::AGENT_PROMPT_STATE_EVIDENCE_KIND_V1.into(),
             value: json!({ "state": "canceled" }),
         };
+        let mut rows = cut_turn_of_messages(&["and the linter", "then push"]);
+        rows[3].item.body = dropped();
         rows[3].item.client_message_id = Some(AgentClientMessageIdV1::new("message-2").unwrap());
+        plain(rows);
+        plain(cut_turn("message-1", vec![dropped()]));
+        // Input under a second ID that joined the turn was given again
+        // before: a message, or the notice of an earlier cut.
+        let mut rows = cut_turn_of_messages(&["and the linter"]);
+        rows[2].item.client_message_id =
+            Some(AgentClientMessageIdV1::new("message-0-queued").unwrap());
         plain(rows);
     }
 
@@ -951,7 +965,7 @@ mod tests {
             markdown: "Two things are left.".into(),
         };
         let cut = untold_cut(&cut_turn("message-1", vec![answer]), &[], &session(), NOW).unwrap();
-        assert_eq!(cut.began, None);
+        assert_eq!(cut.given_again, None);
         let (input_id, told) = cut.input();
         assert!(input_id.starts_with(INPUT_PREFIX));
         assert_eq!(told, text(None));
@@ -959,7 +973,7 @@ mod tests {
         // A step it ran.
         let step = command("git status", AgentTimelineToolStateV1::Completed);
         let cut = untold_cut(&cut_turn("message-1", vec![step]), &[], &session(), NOW).unwrap();
-        assert_eq!(cut.began, None);
+        assert_eq!(cut.given_again, None);
 
         // The start of an answer the cut left without a row.
         let written = AgentTimelineLiveTextV1 {
@@ -974,11 +988,13 @@ mod tests {
         };
         let rows = cut_turn("message-1", Vec::new());
         let cut = untold_cut(&rows, &[written], &session(), NOW).unwrap();
-        assert_eq!(cut.began, None);
+        assert_eq!(cut.given_again, None);
 
         // Its start is past the rows read: they do not show all it held.
         assert_eq!(
-            untold_cut(&rows[1..], &[], &session(), NOW).unwrap().began,
+            untold_cut(&rows[1..], &[], &session(), NOW)
+                .unwrap()
+                .given_again,
             None
         );
     }
@@ -991,7 +1007,7 @@ mod tests {
 
         let cut = untold_cut(&rows, &[], &session(), NOW).unwrap();
 
-        assert_eq!(cut.began, None);
+        assert_eq!(cut.given_again, None);
         assert_eq!(cut.input().1, text(None));
     }
 
@@ -1000,7 +1016,7 @@ mod tests {
         let mut rows = cut_turn("message-1", Vec::new());
         rows[1].item.body = person(" \n");
         let cut = untold_cut(&rows, &[], &session(), NOW).unwrap();
-        assert_eq!(cut.began, None);
+        assert_eq!(cut.given_again, None);
         assert_eq!(cut.input().1, text(None));
 
         // The longest ID has no second ID.
@@ -1011,7 +1027,7 @@ mod tests {
             .unwrap();
         let rows = cut_turn(&longest, Vec::new());
         let cut = untold_cut(&rows, &[], &session(), NOW).unwrap();
-        assert_eq!(cut.began, None);
+        assert_eq!(cut.given_again, None);
         assert_eq!(cut.input().1, text(None));
     }
 

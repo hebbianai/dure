@@ -11,16 +11,16 @@
 //! Where Dure could not tell whether the agent had begun on a cut turn's
 //! messages, the copy is Dure's notice of the cut with them inside it
 //! ([`crate::cut_notice_with_messages`]), under the second ID of the one
-//! that began the turn. It is the copy of every message of that turn: one
-//! steered into the turn has none of its own. Its row says to a person what
-//! [`crate::without_cut_notice`] reads.
+//! that began the turn. Where it holds more than one message it is the copy
+//! of each: one steered into the turn has none of its own. Its row says to a
+//! person what [`crate::without_cut_notice`] reads.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::{
     AgentTimelineItemBodyV1, AgentTimelineItemIdV1, AgentTimelineLifecycleStateV1,
     AgentTimelineMessageRoleV1, AgentTimelineRowV1, AgentTurnFailureReasonV1,
-    cut_notice_message::without_cut_notice, failed_turn_resend::input_given_again,
+    cut_notice_message::cut_notice_messages, failed_turn_resend::input_given_again,
 };
 use crate::{AgentClientMessageIdV1, AgentQueuedTurnStateV1, refused_steer_original_id};
 
@@ -28,7 +28,9 @@ use crate::{AgentClientMessageIdV1, AgentQueuedTurnStateV1, refused_steer_origin
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct InputShownOnce {
     /// First IDs of all input that waits, or waited, again, less the
-    /// messages of a cut turn whose copy left the queue unsent.
+    /// messages of a cut turn whose copy left the queue unsent. With them
+    /// the messages steered into a cut turn that Dure's notice of the cut
+    /// gives again.
     copies: BTreeSet<String>,
     /// Of those, the messages of turns their runtime's replacement cut, the
     /// one that began each and those steered into it, whose copy, queued
@@ -78,8 +80,9 @@ impl InputShownOnce {
 }
 
 /// The first ID of the message that began a cut turn, where `body`, under
-/// that message's second ID `id`, is Dure's notice of the cut with the
-/// turn's messages inside it.
+/// that message's second ID `id`, is Dure's notice of the cut with more
+/// than one of the turn's messages inside it. The notice that holds one
+/// message is that message's copy alone, as any input under a second ID is.
 fn cut_told_by<'a>(
     body: &AgentTimelineItemBodyV1,
     id: &'a AgentClientMessageIdV1,
@@ -92,7 +95,7 @@ fn cut_told_by<'a>(
     else {
         return None;
     };
-    (without_cut_notice(markdown) != markdown.as_str()).then_some(first)
+    (cut_notice_messages(markdown).len() > 1).then_some(first)
 }
 
 /// What `rows` hold under two IDs. `queued` names the input that waits in the
@@ -138,8 +141,8 @@ pub fn input_shown_once<'a>(
                 }
             }
             body if input_given_again(body) => {
-                // Dure's notice of a cut is the copy of every message of the
-                // turn it tells of.
+                // Dure's notice of a cut that holds more than one message is
+                // the copy of each message of the turn it tells of.
                 let told = cut_told_by(body, id).and_then(|first| failed.get(first).copied());
                 if let Some(failure) = told {
                     for (message, _) in failed.iter().filter(|(_, of)| **of == failure) {

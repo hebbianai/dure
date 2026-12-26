@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
   buildPromptWithAttachments,
+  cutNoticeMessages,
   openWorkMessage,
   splitPromptAttachments,
   WORK_MESSAGE_FORMS,
@@ -196,6 +197,14 @@ describe("a message Dure's notice of a cut turn gives again", () => {
     );
     // The notice that gives one message leaves it as it was given.
     expect(withoutCutNotice(notice(prompt))).toBe(prompt);
+    // Each as it was first given, for what gives them to an agent.
+    expect(cutNoticeMessages(notices(["Run the tests.", prompt, "Then push."]))).toEqual([
+      "Run the tests.",
+      prompt,
+      "Then push.",
+    ]);
+    expect(cutNoticeMessages(notice(prompt))).toEqual([prompt]);
+    expect(cutNoticeMessages(prompt)).toEqual([prompt]);
   });
 
   it("reads a message the person wrote in Work as that message", () => {
@@ -239,5 +248,7 @@ describe("a message Dure's notice of a cut turn gives again", () => {
     }
     // In the notice that gives one message, that line is the person's.
     expect(withoutCutNotice(notice(line))).toBe(line);
+    // Among the messages of a turn it reads as Dure's, and is not shown.
+    expect(withoutCutNotice(notices([line, "Then lint."]))).toBe("Run the tests.\n\nThen push.\n\nThen lint.");
   });
 });

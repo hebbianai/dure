@@ -74,10 +74,16 @@ const CUT_NOTICES = [
 	},
 ];
 
-/** The messages `text` gives again, each as it was first given, where `text`
- * is Dure's notice of a cut turn, and `text` alone otherwise. A preview may
- * be cut anywhere after the words before the first message. */
-function cutNoticeMessages(text) {
+/** The messages `text` gives again, each as it was first given and in the
+ * order sent, where `text` is Dure's notice of a cut turn, and `text` alone
+ * otherwise. A preview may be cut anywhere after the words before the first
+ * message.
+ *
+ * Messages that one notice gave were sent apart, each with what Dure wrote
+ * around it: what sends a failed turn's message again sends a notice's one
+ * message, and never several as one. `dure_app::cut_notice_messages` reads
+ * the same text. */
+export function cutNoticeMessages(text) {
 	const notice = CUT_NOTICES.find(({ before }) => text.startsWith(before));
 	if (!notice) return [text];
 	const given = text.slice(notice.before.length);
@@ -221,8 +227,8 @@ function workMessageFiles(after) {
  * sentence names who wrote it. `dure_app::work_message_preview` reads the same
  * text, and both are held to `crates/dure-app/testdata/work-message-v1.json`.
  *
- * A message Dure gave its agent again is read as it was first given
- * (`withoutCutNotice`). */
+ * A message Dure gave its agent again, alone in its notice, is read as it
+ * was first given (`withoutCutNotice`). */
 export function openWorkMessage(given) {
 	const text = withoutCutNotice(given);
 	const opened = afterWorkInstructions(text);
@@ -290,8 +296,9 @@ function workMessageWords(text) {
  * wrote around it, or a prompt the builder assembled. Of the latter only the
  * trailing reference block is recognized — a lookalike line inside the body
  * stays visible text — so a message that never carried attachments
- * round-trips unchanged. A message Dure gave its agent again is read as it
- * was first given (`withoutCutNotice`). */
+ * round-trips unchanged. What Dure gave its agent again is read as
+ * `withoutCutNotice` reads it: one message as it was first given, the
+ * messages of one notice as their words. */
 export function splitPromptAttachments(given) {
 	const text = withoutCutNotice(given);
 	const work = splitWorkMessage(text);
