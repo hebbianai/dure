@@ -93,7 +93,7 @@ export function ChatComposerShell({
 	const Place = floating ? Fragment : ChatComposerPlace;
 	return (
 		<Place>
-			{/* `w-full`: right inside a flex column, as in the quick message box,
+			{/* `w-full`: directly inside a flex column, as in the quick message box,
 			    the centring margins alone would make it as wide as its words. */}
 			<div className={layout === "centered" ? "mx-auto w-full max-w-3xl" : undefined}>
 				{/* Above the form: a notice may hold a form of its own, such as a
