@@ -310,6 +310,17 @@ async fn operations_restoring_their_own_rows_match_the_whole_history() {
     }
 }
 
+/// When the Dispatch's row last changed.
+async fn updated_at(connection: &mut SqliteConnection, context: &DispatchContextReceipt) -> i64 {
+    sqlx::query_scalar(
+        "SELECT updated_at_ms FROM workflow_interaction_authorities WHERE dispatch_id = ?1",
+    )
+    .bind(context.target.dispatch_id.as_str())
+    .fetch_one(connection)
+    .await
+    .unwrap()
+}
+
 /// Another Dispatch's history, and this one's settled part, can be as long as
 /// it likes: none of it is read, and none of its rows is written.
 #[tokio::test]
@@ -340,14 +351,7 @@ async fn operations_leave_the_rest_of_the_history_alone() {
                 > 0
         );
     }
-    let first_row =
-        "SELECT updated_at_ms FROM workflow_interaction_authorities WHERE dispatch_id = ?1";
-    let updated_at = |connection| {
-        sqlx::query_scalar::<_, i64>(first_row)
-            .bind(first.target.dispatch_id.as_str())
-            .fetch_one(connection)
-    };
-    let before = updated_at(&mut other).await.unwrap();
+    let before = updated_at(&mut other, &first).await;
 
     let service = store.interaction_service();
     service
@@ -367,7 +371,7 @@ async fn operations_leave_the_rest_of_the_history_alone() {
     service.answer(decision_answer(&context, 2)).await.unwrap();
     service.complete(completion(&context, 3)).await.unwrap();
 
-    assert_eq!(updated_at(&mut other).await.unwrap(), before);
+    assert_eq!(updated_at(&mut other, &first).await, before);
     assert!(
         load_state(
             &mut store.pool.acquire().await.unwrap(),
