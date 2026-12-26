@@ -41,7 +41,7 @@ pub(crate) async fn changed(
 async fn queued_activity(state: &ServiceState) -> Result<(), BackendDispatchError> {
     use crate::agent_conversation::AgentConversationNotificationKindV1 as Kind;
     use dure_app::AgentTimelineStore;
-    let mut notifications = state.agent_conversations.notifications();
+    let mut notifications = state.agent_conversations.state_notifications();
     let queued = state
         .store
         .agents_with_queued_turns()
