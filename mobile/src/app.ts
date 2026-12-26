@@ -824,7 +824,7 @@ export function startApp(root: HTMLElement): () => void {
   let chatKey: string | undefined;
   /** The chat-only screen's chat: a chat-owned agent's, or an ended one's. */
   const chatOnly = createChatOnlyScreens({ copyText, openLink: (url) => void openLink(url), holdBack: nativeBack.hold,
-    paired: (id) => home.reach().some((place) => place.id === id),
+    place: (id) => home.reach().find((place) => place.id === id),
     write: async (id, agentId, target) => {
       const from = state.screen, here = trackScreen(), generation = sessionOpenGeneration;
       const talk = await home.openWith(id, agentId, target);
@@ -835,7 +835,8 @@ export function startApp(root: HTMLElement): () => void {
     agent: (id, place) => home.agentWay(id, place, actionsOpenSession), talking: (hubId) => home.showTalk(hubId), approvalGate: homeGate,
     removeAgent: (target) => setState({ rowMenu: undefined, removeConfirm: target }),
     asks: { listing: () => home.current(), answers: () => state.homeApprovals, chatAnswers: () => home.chatAnswers(),
-      open: actionsOpenSession, answer: answerHomeCard, answerChat: (card, id, answer) => home.answerChat(card, id, answer) } });
+      open: (source, intent) => actionsOpenSession(source, intent, intent === "terminal" && state.screen.kind === "talk" ? state.screen : undefined),
+      answer: answerHomeCard, answerChat: (card, id, answer) => home.answerChat(card, id, answer) } });
   let transcriptScroll = { scrollTop: 0, scrollLeft: 0 };
   let sessionOpenGeneration = 0;
   /**
@@ -1216,9 +1217,8 @@ export function startApp(root: HTMLElement): () => void {
     const hasWorkspace = (state.hubs.length > 0 || state.servers.length > 0) &&
       ["home", "sessions", "terminal", "agent-chat", "talk", "source-control", "file-diff"].includes(state.screen.kind);
     let detail = view;
-    // The conversation home stands over as a drawer (#3089), drawn but not
-    // shown: its chat neither reads nor marks anything read.
-    let chatBehind: Extract<Screen, { kind: "agent-chat" | "talk" }> | undefined;
+    // A conversation behind its terminal or the Work drawer keeps its place without reading.
+    let chatBehind: Extract<Screen, { kind: "agent-chat" | "talk" }> | undefined = chatScreen?.returnTo.kind === "talk" ? chatScreen.returnTo : undefined;
     if (hasWorkspace) {
       const home = state.screen.kind === "home" || state.screen.kind === "sessions";
       const under = home ? behind() : undefined;
@@ -2438,13 +2438,13 @@ export function startApp(root: HTMLElement): () => void {
     say: (banner) => setState({ banner }),
   });
 
-  /** Attaching from the list, wherever the press came from. */
-  function actionsOpenSession(source: UnifiedSource, intent: "open" | "terminal" | "reconnect" = "open"): void {
+  /** A terminal opened from a conversation returns there. List actions return to Work. */
+  function actionsOpenSession(source: UnifiedSource, intent: "open" | "terminal" | "reconnect" = "open", returnTo: Screen = { kind: "sessions" }): void {
     const origin: SessionSource =
       source.kind === "ssh"
         ? { kind: "ssh", id: source.serverId, label: source.serverLabel }
         : hubSessionOrigin(source);
-    void openSession(origin, source.session, { kind: "sessions" }, intent);
+    void openSession(origin, source.session, returnTo, intent);
   }
 
   /**

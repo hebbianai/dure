@@ -81,6 +81,7 @@ function computer(personal = true) {
 		answers: true,
 		/** The agent as the computer lists it now. */
 		session: session as Record<string, unknown>,
+		failure: undefined as "hub_refused" | "hub_unreachable" | undefined,
 		/** The approvals answered on the phone, as the computer was told them. */
 		approved: [] as unknown[],
 	};
@@ -91,13 +92,14 @@ function computer(personal = true) {
 		};
 		switch (command) {
 			case "hub_list":
-				return [HUB];
+				return state.failure === "hub_refused" ? [] : [HUB];
 			case "hub_layouts":
 				return {};
 			case "list_servers":
 			case "take_session_census":
 				return [];
 			case "hub_open":
+				if (state.failure) throw { code: state.failure, message: state.failure };
 				return { ...probe(personal), sessions: [state.session] };
 			case "hub_agent_approval_answer":
 				state.approved.push(input);
@@ -211,6 +213,34 @@ describe("a conversation with an agent, from home to the answer", () => {
 		sessionId,
 		talk,
 	});
+
+	it.each(["Chat", "ended", "gone", "hub_unreachable", "hub_refused"])(
+		"withdraws the terminal for a waiting message when the listing changes to %s",
+		async (change) => {
+			const kept = computer();
+			Object.assign(kept.messages[0], {
+				author: "prn-me", body: "Please check", notDelivered: [{ agent: AGENT, limit: "delivery.waiting" }],
+			});
+			dispose = startApp(root);
+			await vi.waitFor(() => expect(kept.notify).toBeDefined());
+			kept.notify?.("changed");
+			await vi.waitFor(() => expect(root.querySelector(".work-row__words")?.textContent).toBe("Please check"));
+			root.querySelector<HTMLButtonElement>(".work-row__open")!.click();
+			const button = () => root.querySelector<HTMLButtonElement>(".talk .chat__meta button");
+			await vi.waitFor(() => expect(button()?.textContent).toBe(t("chat.openTerminal")));
+			const before = button()!;
+			if (change === "Chat") kept.session = { ...session, agent_chat: true };
+			if (change === "ended") kept.session = { ...session, ready: false, last_conversation: true };
+			if (change === "gone") kept.session = { ...session, presentation: { agentId: "another" } };
+			if (change === "hub_unreachable" || change === "hub_refused") kept.failure = change;
+			// An alert for a missing session refreshes the listing without leaving the talk.
+			kept.tap?.({ hub: HUB.id, sessionId: "missing" });
+			await vi.waitFor(() => expect(button()).toBeNull());
+			expect(root.querySelector(".talk")?.textContent).toContain(t("talk.delivery.other", { agent: "login-fix" }));
+			before.click();
+			expect(native.invoke.mock.calls.map(([command]) => command)).not.toContain("attach_hub_session");
+		},
+	);
 
 	it("opens the conversation a tapped alert's message is in, though home doesn't list it yet", async () => {
 		const kept = computer();

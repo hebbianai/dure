@@ -1,4 +1,4 @@
-import { followDeliveryWait, hasDeliveryWait, hasUnansweredReceipt } from "@/lib/team/deliveryWait";
+import { DELIVERY_WAITING, followDeliveryWait, hasDeliveryWait, hasUnansweredReceipt } from "@/lib/team/deliveryWait";
 /**
  * A conversation with one agent (#2824): what it said to the person with
  * `dure notify`, the person's answers, and what became of each.
@@ -40,6 +40,7 @@ import { newActionId } from "./actionId";
 import { keepReadingCards } from "./requestCardsScroll";
 import { type PersonalCommand, type PersonalOutcome, type PersonalQuery, type PersonalTalk, readPersonal, talkAgent, UNSURE } from "./personalCommands";
 import { type Answer, before, type Draft, type Kept } from "./personalKept";
+import { talkOpenButton } from "./talkAsk";
 import { createTalkFiles, type TalkFilesOptions } from "./talkFiles";
 import { createTalkQuestions, type QuestionDraft, type Unanswered } from "./talkQuestion";
 import { createSecretCards, type SecretPort } from "./secretCards";
@@ -86,6 +87,8 @@ export interface TalkViewOptions {
 	/** What the agent asks the person now, drawn above the box (#3113), or
 	 * nothing. Asked again on `asked`. */
 	readonly asks?: () => HTMLElement | undefined;
+	/** Resolve the agent's terminal from the current listing, including at tap time. */
+	readonly terminal?: () => (() => void) | undefined;
 }
 
 export interface TalkController {
@@ -95,6 +98,8 @@ export interface TalkController {
 	setVisible(visible: boolean): void;
 	/** Its computer told of a change, or can be reached again, or no longer. */
 	told(): void;
+	/** The terminal may have appeared or gone away. */
+	listed(): void;
 	/** What its agent asks, or whether its computer takes answers, may have
 	 * changed (`asks`, `unanswered`). */
 	asked(): void;
@@ -304,13 +309,26 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 		paintComposer();
 	}
 
-	/** What stands under a message: the time, after the last of several said
-	 * together. */
+	/** One way to this agent's terminal, under the newest message it hasn't taken. */
+	function terminalWait(): TeamMessage | undefined {
+		if (!agent || closed || stale || !options.terminal) return undefined;
+		const messages = pages?.messages ?? [];
+		for (let i = messages.length - 1; i >= 0; i--) {
+			const message = messages[i];
+			if (message.deletedAtMs !== undefined || others.has(message.author)) continue;
+			if (message.notDelivered?.some((hold) => hold.agent === agent.principal && hold.reason === DELIVERY_WAITING))
+				return message;
+		}
+		return undefined;
+	}
+
+	/** What stands under a message, including the time after a run of messages. */
 	function caption(
 		message: TeamMessage,
+		waiting: TeamMessage | undefined,
 		last: boolean,
 		next?: TeamMessage,
-	): readonly (readonly TextPart[])[] {
+	): { lines: readonly (readonly TextPart[])[]; terminal: boolean } {
 		const lines = (message.notDelivered ?? []).map(({ agent: principal, reason }) =>
 			partsAround(
 				DELIVERY_TEXT.get(reason) ?? "talk.delivery.other",
@@ -333,10 +351,10 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 				formatMomentIn(currentLanguage(), "clock", CLOCK, message.createdAtMs),
 			);
 		if (stamp.length > 0) lines.push([{ text: stamp.join(" · ") }]);
-		return lines;
+		return { lines, terminal: message === waiting && !!options.terminal?.() };
 	}
 
-	function logRow(item: TimelineRow, next: TimelineRow | undefined): LogRow | undefined {
+	function logRow(item: TimelineRow, next: TimelineRow | undefined, waiting: TeamMessage | undefined): LogRow | undefined {
 		switch (item.kind) {
 			case "day": {
 				const label = dayLabelIn(currentLanguage(), item.dayStartMs, now(), {
@@ -349,7 +367,7 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 				return { key: item.key, draw: () => element("p", "talk__line talk__line--new", t("talk.new")) };
 			case "message": {
 				const { message } = item;
-				const meta = caption(message, !(next?.kind === "message" && next.grouped),
+				const meta = caption(message, waiting, !(next?.kind === "message" && next.grouped),
 					next?.kind === "message" ? next.message : undefined);
 				const settled = questions.settled(message, pages?.messages);
 				const role = others.has(message.author) ? "agent" : "user";
@@ -378,14 +396,19 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 						const question = gone || secretGiven(settled) === false ? undefined : secret?.card(message.seq, open, sent) ??
 							(role === "agent" ? questions.card(message, settled) : undefined);
 						if (question) drawn.append(question);
-						if (meta.length === 0) return drawn;
+						if (meta.lines.length === 0) return drawn;
 						const caption = element("div", "chat__meta-text");
-						for (const parts of meta) {
+						for (const parts of meta.lines) {
 							const line = element("span");
 							line.append(...drawParts(parts));
 							caption.append(line);
 						}
-						return withMeta(drawn, caption);
+						if (!meta.terminal) return withMeta(drawn, caption);
+						return withMeta(drawn, caption, talkOpenButton(() => {
+							if (!visible || disposed || terminalWait()?.seq !== message.seq) return;
+							const open = options.terminal?.();
+							open?.();
+						}));
 					},
 				};
 			}
@@ -394,7 +417,7 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 		}
 	}
 
-	function paint(): void {
+	function paintRows(waiting = terminalWait()): void {
 		const messages = pages?.messages ?? [];
 		older.hidden = pages?.older !== true;
 		older.disabled = loadingOlder;
@@ -406,9 +429,13 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 			viewer: person,
 		});
 		frame.keepPlace(() => {
-			frame.showRows(rows.flatMap((item, index) => logRow(item, rows[index + 1]) ?? []));
+			frame.showRows(rows.flatMap((item, index) => logRow(item, rows[index + 1], waiting) ?? []));
 			images.prune();
 		});
+	}
+
+	function paint(): void {
+		paintRows();
 		const mine = ({ text, items }: Said) => {
 			const pictures = items.flatMap((item) => ("picture" in item ? [item.picture] : []));
 			const others = items.flatMap((item) => ("file" in item ? [{ name: item.name, label: item.name }] : []));
@@ -748,6 +775,12 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 		},
 		told() {
 			if (visible) void refresh();
+		},
+		listed() {
+			const waiting = visible && terminalWait();
+			if (!waiting) return;
+			paintRows(waiting);
+			frame.followEnd();
 		},
 		asked() {
 			paintAsks();

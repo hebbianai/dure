@@ -158,6 +158,74 @@ describe("talkView", () => {
 		vi.useRealTimers();
 	});
 
+	describe("the way to a waiting message's terminal", () => {
+		const held = (seq: number, limit = "delivery.waiting", agent = AGENT) =>
+			mine(seq, `Message ${seq}`, { notDelivered: [{ agent, limit }] });
+		const button = () => host.querySelector<HTMLButtonElement>(".chat__meta button");
+		const waiting = () => t("talk.delivery.other", { agent: "login-fix" });
+
+		it("offers only the newest wait for this agent, even beside other holds with the same words", async () => {
+			query.mockResolvedValue(page([
+				held(1), held(2), held(3, "agent.step"), held(4, "agent.approval"), held(5, "agent.question"),
+				held(6, "delivery.unconfirmed"), held(7, "agent.future"), held(8, "delivery.waiting", "another"),
+			]));
+			const openTerminal = vi.fn();
+			open({ terminal: () => openTerminal });
+			await settle();
+			const rows = [...host.querySelectorAll(".chat__row")];
+			expect(rows[0].textContent).toContain(waiting());
+			expect(rows[1].textContent).toContain(waiting());
+			expect(host.querySelectorAll(".chat__meta button")).toHaveLength(1);
+			expect(rows[1].querySelector("button")).toBe(button());
+			expect(button()?.textContent).toBe(t("chat.openTerminal"));
+			button()?.click();
+			expect(openTerminal).toHaveBeenCalledOnce();
+		});
+
+		it("moves the button to the remaining wait and clears it with the sentence when taken", async () => {
+			vi.useFakeTimers();
+			const openTerminal = vi.fn();
+			query.mockResolvedValue(page([held(1), held(2)]));
+			open({ terminal: () => openTerminal });
+			await settle();
+			expect(button()?.closest(".chat__row")?.textContent).toContain("Message 2");
+			const previous = button()!;
+			query.mockResolvedValue(page([held(1), mine(2, "Message 2")]));
+			await vi.advanceTimersByTimeAsync(6_000);
+			expect(button()?.closest(".chat__row")?.textContent).toContain("Message 1");
+			previous.click();
+			expect(openTerminal).not.toHaveBeenCalled();
+			query.mockResolvedValue(page([mine(1, "Message 1"), mine(2, "Message 2")]));
+			view?.told();
+			await settle();
+			expect(host.textContent).not.toContain(waiting());
+			expect(button()).toBeNull();
+		});
+
+		it("keeps only the words while the conversation cannot be reached", async () => {
+			query.mockResolvedValue(page([held(1)]));
+			open({ terminal: () => vi.fn() });
+			await settle();
+			expect(button()).not.toBeNull();
+			query.mockRejectedValueOnce(new Error("offline"));
+			view?.told();
+			await settle();
+			expect(host.textContent).toContain(waiting());
+			expect(button()).toBeNull();
+			view?.told();
+			await settle();
+			expect(button()).not.toBeNull();
+		});
+
+		it("never offers a terminal for a removed agent even with a session still listed", async () => {
+			query.mockResolvedValue(page([held(1)]));
+			open({ row: { ...row, with: [{ ...row.with[0], here: false }] }, terminal: () => vi.fn() });
+			await settle();
+			expect(host.textContent).toContain(waiting());
+			expect(button()).toBeNull();
+		});
+	});
+
 	it.each([
 		["agent.step", "talk.delivery.step"],
 		["delivery.waiting", "talk.delivery.other"],
