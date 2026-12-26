@@ -6,6 +6,7 @@ import { createValueStore } from "@/lib/state/broadcast";
 import { createAutoSaveScheduler, type AutoSaveScheduler } from "@/lib/settings/autoSave";
 import { fileMatchesDeletion, type FileDeletionNotice } from "@/lib/files/fileDeletionEvents";
 import { registerWindowWorkCheckpoint } from "@/lib/persistence/windowWorkCheckpoint";
+import { settleWithin } from "@/lib/scheduling/settleWithin";
 
 export interface FileDocumentIO {
   read(target: FileTarget): Promise<FileContent>;
@@ -58,24 +59,23 @@ export async function fileDraftsSettled(): Promise<void> {
   while (turns.size) await Promise.allSettled(turns.values());
 }
 
-/** What a save wrote, or tried to, and the newest text its document had when it ended. */
-interface Saved { content: string; newest: string }
 /** Saves of one file have a line of their own: a slow one must hold up neither
  * the file's kept copies nor the opening that reads them. */
-const saves = new Map<string, Promise<Saved | null>>();
+const saves = new Map<string, Promise<unknown>>();
+/** Digests of what this window's last save of a file wrote, or tried to, and of
+ * the newest text its document had then. */
+const lastSaved = new Map<string, { content: string; newest: string }>();
 /** Longer than a save on a slow server may take before it is given up there:
  * a minute and the time its bytes need at 3 kB each second. */
 const saveLimitMs = (content: string) => 180_000 + new TextEncoder().encode(content).length / 3;
 /** Resolves when `save` itself has ended. One that never ends gives up its
  * turn after a while, so the file can be saved again. */
-function saveInTurn(key: string, content: string, save: () => Promise<Saved | null>): Promise<void> {
+function saveInTurn(key: string, content: string, save: () => Promise<void>): Promise<void> {
   return new Promise((ended, failed) => {
     void inTurn(key, () => {
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      const givenUp = new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), saveLimitMs(content)); });
-      const saving = save().finally(() => clearTimeout(timer));
-      saving.then(() => ended(), failed);
-      return Promise.race([saving, givenUp]);
+      const saving = save();
+      saving.then(ended, failed);
+      return settleWithin(saving, saveLimitMs(content), undefined);
     }, saves);
   });
 }
@@ -160,7 +160,8 @@ export function createFileDocument(target: FileTarget, io: FileDocumentIO) {
     else scheduler?.cancel();
   }
 
-  function save(): Promise<void> {
+  /** `late`: closed since, and another save of this document ended first. */
+  function save(late = false): Promise<void> {
     if (pendingSave) return pendingSave;
     if (checkpointHolds) return Promise.resolve();
     const current = state.get();
@@ -169,22 +170,24 @@ export function createFileDocument(target: FileTarget, io: FileDocumentIO) {
     let { file } = current;
     const content = current.draft!;
     const key = fileDraftKey(at(path));
-    const ahead = saves.get(key);
     scheduler?.cancel();
     update({ saving: true });
     pendingSave = saveInTurn(key, content, async () => {
       try {
+        // Whoever opened it since has replaced, saved or discarded this edit.
+        if (late && (await inTurn(key, () => io.readDraft(key)))?.token !== copy?.token) return;
         // A file that can't be read, such as a deleted one, is written again.
         const disk = await io.read(at(path)).catch(() => null);
-        if (state.get().file !== file || state.get().path !== path) return null;
+        if (state.get().file !== file || state.get().path !== path) return;
         if (canEditFile(disk) && disk.content !== file.content && disk.content !== content) {
-          const [before, base] = await Promise.all([ahead, digest(file.content)]);
-          if (state.get().file !== file || state.get().path !== path) return null;
-          if (before?.content !== disk.content || before.newest !== restored) {
+          const before = lastSaved.get(key);
+          const [base, found, opened] = await Promise.all([file.content, disk.content, restored ?? ""].map(digest));
+          if (state.get().file !== file || state.get().path !== path) return;
+          if (restored === null || before?.content !== found || before.newest !== opened) {
             startedFrom = base;
             update({ file: disk, diskChanged: true });
             void retainDraft();
-            return null;
+            return;
           }
           // The save before this one wrote an earlier state of the edit this
           // document opened with: no change from outside.
@@ -192,7 +195,7 @@ export function createFileDocument(target: FileTarget, io: FileDocumentIO) {
           update({ file });
         }
         await io.write(at(path), content);
-        if (state.get().file !== file || state.get().path !== path) return null;
+        if (state.get().file !== file || state.get().path !== path) return;
         failedContent = null;
         update({
           file: { ...file, content, size: new TextEncoder().encode(content).length },
@@ -201,7 +204,7 @@ export function createFileDocument(target: FileTarget, io: FileDocumentIO) {
         void retainDraft();
         if (!detached) io.notify("saved");
       } catch (error) {
-        if (state.get().file !== file || state.get().path !== path) return null;
+        if (state.get().file !== file || state.get().path !== path) return;
         failedContent = content;
         if (!detached) io.notify("saveFailed", error);
       } finally {
@@ -210,7 +213,8 @@ export function createFileDocument(target: FileTarget, io: FileDocumentIO) {
         if (detached) void retainDraft();
         else scheduleSave();
       }
-      return { content, newest: state.get().draft ?? content };
+      const [wrote, newest] = await Promise.all([content, state.get().draft ?? content].map(digest));
+      lastSaved.set(key, { content: wrote, newest });
     });
     return pendingSave;
   }
@@ -281,7 +285,7 @@ export function createFileDocument(target: FileTarget, io: FileDocumentIO) {
     getSnapshot: state.get,
     subscribe: state.subscribe,
     load,
-    save,
+    save: () => save(),
     change(draft: string) {
       if (!canEditFile(state.get().file) || state.get().loading || state.get().diskChanged) return;
       update({ draft });
@@ -291,6 +295,7 @@ export function createFileDocument(target: FileTarget, io: FileDocumentIO) {
     /** Goes back to the file on disk, also as the answer to `diskChanged`. */
     revert() {
       failedContent = null;
+      restored = null;
       update({ draft: null, diskChanged: false });
       void retainDraft();
       scheduler?.cancel();
@@ -372,7 +377,7 @@ export function createFileDocument(target: FileTarget, io: FileDocumentIO) {
       if (autoSaveEnabled && (pendingSave || state.get().draft !== failedContent)) {
         await save();
         // No more edits arrive after close; at most one final newer draft remains.
-        if (detached && documentIsDirty(state.get()) && state.get().draft !== failedContent) await save();
+        if (detached && documentIsDirty(state.get()) && state.get().draft !== failedContent) await save(true);
       }
       await retained;
     },
