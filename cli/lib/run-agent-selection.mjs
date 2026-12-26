@@ -12,7 +12,7 @@ import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
 import { listProjects } from "./project-selector.mjs";
 import { backendPlace, formatRunCandidates } from "./run-candidates.mjs";
-import { existsNow, liveFirst, runningAgents } from "./running-agents.mjs";
+import { existsNow, isRemoved, liveFirst, runningAgents } from "./running-agents.mjs";
 import { beginsWith, idBeginning, idFits, shortForm } from "./short-id.mjs";
 
 const MAX_INSPECTED_CANDIDATES = 8;
@@ -163,7 +163,8 @@ async function launchedRunMatches(matches, inspect) {
 
 /** Exact IDs win over name collisions. `live`, when given,
  * picks among the Runs a name selects on a complete page the Agent that runs
- * now (liveMatches), for a command that needs a running one. `inspect` reads an Agent's runtime view for the
+ * now (liveMatches). With `live.includeStopped`, a kept Agent also counts
+ * and the caller's project breaks no tie. `inspect` reads an Agent's runtime view for the
  * whole selection (runtimeReader) and may be shared
  * with the caller's own reads. A partial page cannot establish uniqueness, so
  * each candidate carries its exact `retry(agentId)` command. When a page has
@@ -178,10 +179,11 @@ export async function selectRunRecord({ page, selector, name = selector, retry, 
   const beginning = listAfter && page.runs.length === 0 ? idBeginning(selector) : null;
   // A whole random part fits no other ID than the ones the page has.
   if (beginning && beginning.part.length < RUN_RANDOM_PART) {
-    return selectRunByBeginning({ selector, beginning, retry, backend, workspaceId, listAfter, listed });
+    return selectRunByBeginning({ selector, beginning, retry, backend, workspaceId, listAfter, listed,
+      inspect: live?.includeStopped ? inspect : undefined });
   }
   const exact = page.runs.filter((entry) => entry.agentId === selector || entry.operationId === selector);
-  if (!exact.length && severalMeanings(page.runs, name, calledNow)) {
+  if (!exact.length && !live?.includeStopped && severalMeanings(page.runs, name, calledNow)) {
     const present = (await placeRuns(page.runs, inspect)).filter((run) => !isGone(run));
     const here = live ? await runningAgents(present, { backend, requestBackend }) : present;
     const clash = clashRefusal({ selector, name, placed: here, backend, retry });
@@ -191,10 +193,14 @@ export async function selectRunRecord({ page, selector, name = selector, retry, 
   }
   let matches = exact.length ? exact : page.runs.length > 1 && page.nextCursor === null
     ? await launchedRunMatches(page.runs, inspect) : page.runs;
+  let agents;
   if (!exact.length && matches.length > 1 && page.nextCursor === null && live) {
-    matches = await liveMatches(matches, inspect, { backend, requestBackend, ...live });
+    agents = await liveMatches(matches, inspect, { backend, requestBackend, ...live });
+    matches = agents.map(({ entry, state }) => ({ ...entry, state }));
   }
   if (matches.length > 1 || (matches.length === 1 && page.nextCursor !== null)) {
+    if (live?.includeStopped) return { error: responseAmbiguity({ selector, name, retry, page,
+      placed: agents ?? await placeRuns(matches, inspect) }) };
     return { error: { code: "run_selector_ambiguous",
       message: `${runCount(matches, page)} Runs match ${selector}. Retry with one of them:`,
       candidates: matches.map((entry) => runCandidate(entry, retry)) } };
@@ -204,7 +210,7 @@ export async function selectRunRecord({ page, selector, name = selector, retry, 
 
 /** An Agent that is gone keeps its Run record, and its handle in it. A stopped
  * one is still here, and one whose runtime can't be read may be. */
-export const isGone = ({ entry, observation }) => (observation?.state === "closed" && observation.closedBy === "agent_removal") ||
+export const isGone = ({ entry, observation }) => isRemoved(observation) ||
   (observation?.state === "unmanaged" && STOPPED_LAUNCH_STATES.has(entry.launchState));
 
 /** The refusal of a `name` that is the handle of one of the `placed` Runs'
@@ -222,6 +228,28 @@ export function severalAgents({ selector, placed, backend, retry, why = "" }) {
   return { code: "run_selector_ambiguous",
     candidates: liveFirst(placed).map(({ entry, state }) => runCandidate({ ...entry, state }, retry)),
     message: `${placed.length} Agents on ${backendPlace(backend.profile.id)} match "${selector}"${why}. Retry with one of them:` };
+}
+
+/** A response wait can refer to an ended Agent, even one the app no longer
+ * lists. Give each its exact retry, in the order the selection found them. */
+export function responseAmbiguity({ selector, name, placed, retry, page }) {
+  const clash = severalMeanings(placed.map(({ entry }) => entry), name, calledNow);
+  const reason = clash ? `: ${name} is the handle of one and the name of another` : "";
+  const count = page ? `${runCount(page.nextCursor ? page.runs : placed, page)} Runs` : `${placed.length} Agents`;
+  return { code: "run_selector_ambiguous", candidates: placed.map((run) => responseCandidate(run, retry)),
+    message: `${count} match ${selector}${reason}. Retry with one of them:` };
+}
+
+/** Wait prints these candidates in its error message only. A Run's launch
+ * state says nothing about whether the Agent ended or was removed. */
+function responseCandidate({ entry, observation, state }, retry) {
+  if (isRemoved(observation)) state = "removed";
+  else if (state === "closed:stopped") state = observation.closedBy ? "ended" : "ended (removal unknown)";
+  else if (state === "exited") state = "ended";
+  else if (state === "stable") state = "working";
+  return { ...runCandidate({ ...entry, state }, retry),
+    startedAtMs: entry.createdAtMs ?? entry.startedAtMs ?? observation?.projectionContext?.lastStart?.atMs ?? null,
+    ...(entry.listed ? { project: entry.listed.project, ...candidateDetails(entry.listed) } : {}) };
 }
 
 /** The refusal to act on `agent` by `name` where nothing says whether its
@@ -287,13 +315,12 @@ function runCandidate(entry, retry) {
  * exactly one is there. Projects come from each Agent's runtime view, which
  * follows a move; a Run record keeps the project it launched in. While none
  * exists now, or one can't be read, every Run stays, those that run first. */
-async function liveMatches(runs, inspect, { environment, ...scope }) {
-  const agents = await runningAgents(await placeRuns(runs, inspect), scope);
-  const labelled = ({ entry, state }) => ({ ...entry, state });
-  if (agents.length < 2 || !agents.every(existsNow)) return liveFirst(agents).map(labelled);
+async function liveMatches(runs, inspect, { environment, includeStopped, ...scope }) {
+  const agents = await runningAgents(await placeRuns(runs, inspect), scope, { includeStopped });
+  if (includeStopped || agents.length < 2 || !agents.every(existsNow)) return liveFirst(agents);
   const projectId = await callerProjectId({ ...scope, environment, inspect });
   const own = agents.filter((run) => projectId && run.projectId === projectId);
-  return (own.length === 1 ? own : agents).map(labelled);
+  return own.length === 1 ? own : agents;
 }
 
 /** A runtime label for choosing between candidates, not proof of liveness.
@@ -412,7 +439,7 @@ function outsideWorkspace(selector, backend, workspaceId) {
  * named `qualified.project` now (placeRuns), with the backend's project
  * `names`; or why `selector` selects none. Where it cannot tell whether a Run
  * is in that project, it selects none and lists each Run that may be. */
-async function inNamedProject({ runs, page, qualified, selector, retry, backend, requestBackend, inspect }) {
+async function inNamedProject({ runs, page, qualified, selector, retry, backend, requestBackend, inspect, live }) {
   const backendId = backend.profile.id;
   const { names, error } = await backendProjectNames({ backend, requestBackend });
   if (error) {
@@ -433,8 +460,10 @@ async function inNamedProject({ runs, page, qualified, selector, retry, backend,
       ? `${runCount(runs, page)} Runs are named ${qualified.name}, too many to read which are in project ` +
         `${qualified.project} now.`
       : `Where some Runs named ${qualified.name} are now cannot be read, so ${selector} may select any of these.`;
-    return { error: { code: "run_selector_ambiguous", message: `${unplaced} Retry with one of them:`,
-      candidates: liveFirst(placed).map(({ entry, state }) => runCandidate({ ...entry, state }, retry)) } };
+    const candidates = live?.includeStopped
+      ? liveFirst(partial ? await placeRuns(runs, inspect) : placed).map((run) => responseCandidate(run, retry))
+      : liveFirst(placed).map(({ entry, state }) => runCandidate({ ...entry, state }, retry));
+    return { error: { code: "run_selector_ambiguous", message: `${unplaced} Retry with one of them:`, candidates } };
   }
   const inProject = placed.map(({ entry }) => entry);
   if (inProject.length === 0) {
@@ -474,7 +503,7 @@ async function withProjectNames({ candidates, namesakes, name, names, backend, r
  * Run that fits follows `spawn-<beginning>` on one page. A beginning that fits
  * several Agents of both, or a page that may not hold them all, selects none
  * of them. */
-async function selectRunByBeginning({ selector, beginning, retry, backend, workspaceId, listAfter, listed = [] }) {
+async function selectRunByBeginning({ selector, beginning, retry, backend, workspaceId, listAfter, listed = [], inspect }) {
   const read = await listAfter(`spawn-${beginning.part}`);
   if (read.error) return read;
   const { page } = read;
@@ -489,10 +518,11 @@ async function selectRunByBeginning({ selector, beginning, retry, backend, works
   }
   if (runs.length + others.length > 1 || (runs.length === 1 && !complete)) {
     const count = runCount([...runs, ...others], { nextCursor: complete ? null : page.nextCursor });
+    const candidates = inspect ? (await placeRuns(runs, inspect)).map((run) => responseCandidate(run, retry))
+      : runs.map((entry) => runCandidate(entry, retry));
     return { error: { code: "run_selector_ambiguous",
       message: `${count} ${others.length ? "Agents" : "Runs"} match ${selector}. Retry with one of them:`,
-      candidates: [...runs.map((entry) => runCandidate(entry, retry)),
-        ...others.map((candidate) => ({ ...candidate, retry: retry(candidate.agentId) }))] } };
+      candidates: [...candidates, ...others.map((candidate) => ({ ...candidate, retry: retry(candidate.agentId) }))] } };
   }
   return others.length ? { listed: others[0] } : { run: runs[0] };
 }
@@ -514,7 +544,7 @@ async function selectRecordedRun({ selector, qualified, retry, backend, requestB
   const namesakes = runs.filter((entry) => goesBy(entry, name));
   const inspect = runtimeReader(scope);
   const placed = qualified
-    ? await inNamedProject({ runs: namesakes, page: listed.page, qualified, selector, retry, ...scope, inspect })
+    ? await inNamedProject({ runs: namesakes, page: listed.page, qualified, selector, retry, ...scope, inspect, live })
     : { runs };
   if (placed.error) return placed;
   const selection = await selectRunRecord({ page: { ...listed.page, runs: placed.runs }, selector, name, retry, ...scope,

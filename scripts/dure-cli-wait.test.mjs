@@ -9,6 +9,7 @@ import { collectSessionQuery } from "../cli/lib/session-query.mjs";
 import { AGENT_SPAWN_CONVERSATION_OBSERVATION_CAPABILITY, collectAgentSpawnQuery } from "../cli/lib/agent-spawn-query.mjs";
 import { readDelegatedWorkflow } from "../cli/lib/workflow-completion.mjs";
 import { receipt, succeededNativeReceipt } from "./fixtures/agent-spawn-receipts.mjs";
+import { runOf, runtimeOf, sendBackend } from "./fixtures/send-backend.mjs";
 import { listen, localBackendServer, managedLocalCatalog } from "./fixtures/local-backend.mjs";
 import { hmuxSession, hostGeneration, installHmuxStub, installRemoteBackendFixture, runSessionCliAsync, writeRegistry } from "./lib/dure-session-test-fixture.mjs";
 
@@ -370,6 +371,28 @@ const chatResults = {
 const chatCapabilities = ["sessions.show", "agent_spawn.list", "agent_spawn.status", AGENT_SPAWN_CONVERSATION_OBSERVATION_CAPABILITY];
 const chatBackend = { profile: { id: "local", transport: { kind: "local" },
   expected: { capabilities: [AGENT_SPAWN_CONVERSATION_OBSERVATION_CAPABILITY] } } };
+
+test("wait completes only the replacement's turn when a removed Agent used its name", async () => {
+  const old = runOf({ agentId: "agent-old", name: "worker", updatedAtMs: 3 });
+  const current = runOf({ agentId: "agent-chat", name: "worker", createdAtMs: 2, updatedAtMs: 2 });
+  const f = sendBackend({ runs: [old, current], answers: {
+    "agent_runtime.projection.inspect": ({ body: { agentId } }) => agentId === old.agentId
+      ? { ...runtimeOf(agentId, { state: "closed" }), closedBy: "agent_removal" }
+      : runtimeOf(agentId, { interactionProfile: "structured_protocol" }),
+  } });
+  const observeRun = sequence(["3", "3", "4"].map(chatConversation));
+  const output = vi.fn();
+  const exit = await runWaitCommand(["worker", "--json"], { output, resolveContext: async () => ({
+    backend: chatBackend, requestBackend: f.requestBackend, observeRun, pause: async () => {},
+    listRuns: async ({ selector }) => ({ page: (await f.requestBackend(null, { operation: "agent_spawn.list", body: { selector } })).result }),
+  }) });
+  expect(exit).toBe(0);
+  expect(JSON.parse(output.mock.calls[0][0])).toEqual({ apiVersion: "dure.wait/v1", subject: "response", state: "completed",
+    target: { agentId: current.agentId, operationId: current.operationId, interactionSessionId: "chat-a",
+      timelineEpoch: "timeline-a", afterTurnSequence: "3" },
+    backendId: "local", observation: chatConversation("4"), durationMs: expect.any(Number), exitCode: 0 });
+  expect(observeRun.mock.calls.map(([query]) => query.operationId)).toEqual(Array(3).fill(current.operationId));
+});
 
 test("an exact Session a Chat runtime runs in waits for its agent's next finished turn", async () => {
   const findChatAgent = vi.fn(async () => ({ agentId: "agent-a" }));

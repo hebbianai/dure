@@ -532,4 +532,147 @@ describe("dure wait", () => {
     expect((await wait("worker", named({ gone: [] }))).report.error).toMatchObject({ code: "wait_arguments_invalid",
       message: expect.stringContaining(`dure wait ${LIVE}`) });
   });
+
+  const old = { ...ofId(ENDED[0]), ...endedSession(ENDED[0]), workspaceId: MOVED.workspaceId,
+    createdAtMs: 1000, updatedAtMs: 9000 };
+  const current = { ...ofId(LIVE), ...MOVED, createdAtMs: 2000, updatedAtMs: 2000 };
+  const closed = (entry, closedBy) => ({ ...runtimeOf(entry.agentId, { state: "closed" }), closedBy });
+  const removed = closed(old, "agent_removal");
+  const kept = closed(current, "runtime_stop");
+  const working = runtimeOf(LIVE, terminal(MOVED));
+  const reused = (before, after, runs = [old, current]) => named({ runs, gone: [], answers: {
+    "agent_runtime.projection.inspect": ({ body: { agentId } }) => agentId === old.agentId ? before : after,
+  } });
+
+  it.each(["worker", "fixture/worker"])("waits for the remaining Agent by %s, also when it was stopped and kept", async (word) => {
+    for (const runtime of [working, kept]) {
+      const { report } = await wait(word, reused(removed, runtime));
+      expect(report.target).toEqual(MOVED);
+      expect(report.error.code).toBe("fixture_stops_here");
+    }
+  });
+
+  it.each(["worker", old.agentId, old.operationId])("keeps the recorded outcome for a removed Agent selected by %s", async (word) => {
+    const observeRun = vi.fn(async () => ({ state: "stopped" }));
+    const f = reused(removed, working, word === "worker" ? [old] : [old, { ...current, givenName: word }]);
+    const { report } = await wait(word, f, undefined, { observeRun });
+    expect(report).toMatchObject({ apiVersion: "dure.wait/v1", state: "unknown", exitCode: 2,
+      target: { agentId: old.agentId, operationId: old.operationId }, error: { code: "wait_response_exited" } });
+    expect(observeRun.mock.calls.map(([query]) => query.operationId)).toEqual([old.operationId, old.operationId]);
+  });
+
+  it("keeps distinct removed results addressable by ID and dates each by launch, not last update", async () => {
+    const { report, asked } = await wait("worker", reused(removed, closed(current, "agent_removal")));
+    expect(asked).toEqual([]);
+    expect(JSON.parse(JSON.stringify(report))).toEqual({ apiVersion: "dure.wait/v1", subject: "response", state: "unknown",
+      backendId: "local", durationMs: expect.any(Number), exitCode: 2, target: { sessionId: "worker" }, observation: null,
+      error: { code: "wait_arguments_invalid", message: [
+        "2 Runs match worker. Retry with one of them:",
+        "  worker\tqa\tremoved\tstarted 1970-01-01T00:00:01.000Z", `    dure wait ${old.agentId}`,
+        "  worker\tqa\tremoved\tstarted 1970-01-01T00:00:02.000Z", `    dure wait ${LIVE}`,
+        "No Agent was selected.",
+      ].join("\n") } });
+  });
+
+  it.each([
+    ["was kept", closed(old, "runtime_stop"), "ended"],
+    ["has no close reason", closed(old), "ended (removal unknown)"],
+    ["cannot be read", refusal("backend_busy"), "unavailable"],
+    ["still runs", runtimeOf(old.agentId, terminal(old)), "working"],
+  ])("asks which Agent when the earlier one %s, with or without the app's list", async (_case, before, state) => {
+    for (const agents of [undefined, [listedAs(LIVE, MOVED)]]) {
+      const { report, asked } = await wait("worker", reused(before, working), agents);
+      expect(asked).toEqual([]);
+      expect(report).toMatchObject({ exitCode: 2, error: { code: "wait_arguments_invalid" } });
+      expect(report.error.message).toContain(`\t${state}\tstarted 1970-01-01T00:00:01.000Z\n    dure wait ${old.agentId}`);
+      expect(report.error.message).toContain(`\tworking\tstarted 1970-01-01T00:00:02.000Z\n    dure wait ${LIVE}`);
+    }
+  });
+
+  it("does not resolve a reused name across workspaces, even for a removed Agent", async () => {
+    const f = reused(removed, working, [{ ...old, workspaceId: "workspace-elsewhere" }, current]);
+    const { report } = await wait("worker", f);
+    expect(report.error.code).toBe("wait_arguments_invalid");
+    expect(report.error.message).toContain(`dure wait ${old.agentId}`);
+    expect(report.error.message).toContain(`dure wait ${LIVE}`);
+  });
+
+  it("keeps both Agents when one Session cannot be reached", async () => {
+    const f = named({ runs: [old, current], agents: { [old.agentId]: terminal(old), [LIVE]: terminal(MOVED) },
+      answers: { "sessions.list": listing(MOVED) } });
+    const { report } = await wait("worker", f);
+    expect(report.error.code).toBe("wait_arguments_invalid");
+    expect(report.error.message).toContain(`\tunreachable\tstarted 1970-01-01T00:00:01.000Z\n    dure wait ${old.agentId}`);
+  });
+
+  it("does not guess on a partial page and preserves the backend in each retry", async () => {
+    const f = reused(removed, working);
+    const { report } = await wait("worker", f, undefined, { backend: f.backend, args: ["--backend", "local"],
+      listRuns: async () => ({ page: { runs: [old, current], nextCursor: current.operationId } }) });
+    expect(report.error.code).toBe("wait_arguments_invalid");
+    expect(report.error.message).toContain("More than 2 Runs match worker.");
+    expect(report.error.message).toContain(`\tremoved\tstarted 1970-01-01T00:00:01.000Z\n    dure wait ${old.agentId} --backend local`);
+    expect(report.error.message).toContain(`\tworking\tstarted 1970-01-01T00:00:02.000Z\n    dure wait ${LIVE} --backend local`);
+  });
+
+  it("does not let a listed Agent win on an incomplete page of namesakes", async () => {
+    const earlier = Array.from({ length: 64 }, (_, i) => ({
+      ...ofId(`agent-${hex((i + 128).toString(16))}`), workspaceId: current.workspaceId,
+    }));
+    const f = named({ runs: [current, ...earlier],
+      answers: { "agent_runtime.projection.inspect": ({ body: { agentId } }) => agentId === LIVE
+        ? working : closed({ agentId }, "agent_removal") } });
+    const { report, asked } = await wait("worker", f, [listedAs(LIVE, MOVED)]);
+    expect(asked).toEqual([]);
+    expect(report.error.code).toBe("wait_arguments_invalid");
+    expect(report.error.message).toContain("More than 64 Runs match worker");
+  });
+
+  it("refuses a handle and name clash when both Agents remain", async () => {
+    const f = reused(closed(old, "runtime_stop"), working, [old, { ...current, name: "worker-2", givenName: "worker" }]);
+    const { report } = await wait("worker", f);
+    expect(report.error.message).toContain("worker is the handle of one and the name of another");
+    expect(report.error.message).toContain("worker (handle worker-2)\tqa\tworking\tstarted 1970-01-01T00:00:02.000Z");
+  });
+
+  it("dates the candidates when a project cannot be checked", async () => {
+    const { report } = await wait("fixture/worker", reused(refusal("backend_busy"), working));
+    expect(report.error.code).toBe("wait_arguments_invalid");
+    expect(report.error.message).toContain(`\tunavailable\tstarted 1970-01-01T00:00:01.000Z\n    dure wait ${old.agentId}`);
+    expect(report.error.message).toContain(`\tworking\tstarted 1970-01-01T00:00:02.000Z\n    dure wait ${LIVE}`);
+  });
+
+  it("dates both Runs an ID begins without preferring the one that runs", async () => {
+    const other = { ...old, agentId: `agent-${hex("78cc9aff")}`, operationId: `spawn-${hex("78cc9aff")}` };
+    const f = named({ runs: [other, current], answers: {
+      "agent_runtime.projection.inspect": ({ body: { agentId } }) => agentId === LIVE ? working : closed(other, "agent_removal"),
+    } });
+    const { report } = await wait("78cc9a", f);
+    expect(report.error.code).toBe("wait_arguments_invalid");
+    expect(report.error.message).toContain(`\tremoved\tstarted 1970-01-01T00:00:01.000Z\n    dure wait ${other.agentId}`);
+    expect(report.error.message).toContain(`\tworking\tstarted 1970-01-01T00:00:02.000Z\n    dure wait ${LIVE}`);
+  });
+
+  it("keeps the exact Session of a removed Agent when its name is reused", async () => {
+    const { report, asked } = await wait(old.sessionId, reused(removed, working), undefined,
+      { args: ["--workspace", old.workspaceId] });
+    expect(report.target).toEqual({ sessionId: old.sessionId, workspaceId: old.workspaceId });
+    expect(asked).toHaveLength(1);
+    expect(asked[0].sessionId).toBe(old.sessionId);
+  });
+
+  it("keeps an ended Agent on another backend in the choice", async () => {
+    const remote = listedAs(old.agentId, old);
+    remote.runtimeBinding = { ...remote.runtimeBinding, source: "ssh", backendProfileId: "server" };
+    const local = reused(removed, working, [current]);
+    const server = reused(removed, working, [old]);
+    server.backend.profile = { ...server.backend.profile, id: "server", transport: { kind: "ssh" } };
+    const { report } = await wait("worker", local, [remote, listedAs(LIVE, MOVED)], {
+      agentBackend: async (agent) => agent === remote ? server.backend : local.backend,
+      requestBackend: (profile, request) => (profile.id === "server" ? server : local).requestBackend(profile, request),
+    });
+    expect(report.error.code).toBe("wait_arguments_invalid");
+    expect(report.error.message).toContain(`dure wait ${old.agentId} --backend server`);
+    expect(report.error.message).toContain(`dure wait ${LIVE}`);
+  });
 });

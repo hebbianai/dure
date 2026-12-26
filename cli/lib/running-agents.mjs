@@ -9,6 +9,9 @@ const LIVE_STATES = new Set(["stable", "transitioning"]);
 
 export const existsNow = ({ observation }) => LIVE_STATES.has(observation?.state);
 
+/** Stopping can keep the Agent. Older backends don't say which happened. */
+export const isRemoved = (observation) => observation?.state === "closed" && observation.closedBy === "agent_removal";
+
 /** Whether a placed Agent may run now: it exists, no change of its runtime was
  * left undone, and its Session isn't `silent` (withSessions). */
 export const runsNow = (run) => existsNow(run) && !run.silent && !agentRuntimeRepairTarget(run.observation);
@@ -44,10 +47,23 @@ export async function withSessions(placed, { backend, requestBackend }) {
 /** The `placed` Agents of one backend that a name can mean for a command that
  * needs a running one: those that run now, or, when none does, those that
  * exist, or else all. All of them, too, while one can't be read, since it may
- * be the one meant. */
-export async function runningAgents(placed, scope) {
+ * be the one meant. A response can also belong to a stopped Agent. In that
+ * case only a confirmed removal frees its name, within one workspace, and
+ * all the records remain addressable when every Agent was removed. */
+export async function runningAgents(placed, scope, { includeStopped = false } = {}) {
   if (placed.some(({ observation }) => !observation)) return placed;
+  if (includeStopped) {
+    const workspaces = new Set(placed.map(({ entry }) => entry.workspaceId ?? entry.runtimeBinding?.workspaceId));
+    if (workspaces.size > 1 || placed.some(({ observation }) =>
+      observation.state === "closed" && !observation.closedBy)) return placed;
+    const present = placed.filter(({ observation }) => !isRemoved(observation));
+    if (!present.length) return placed;
+    placed = present;
+  }
   const told = placed.filter(existsNow).length > 1 ? await withSessions(placed, scope) : placed;
+  // A Session known to have exited can yield to a running one. A kept
+  // Agent or a Host that didn't answer can still be the one to wait for.
+  if (includeStopped && told.some((run) => !runsNow(run) && run.state !== "exited")) return told;
   return [runsNow, existsNow].map((test) => told.filter(test)).find((agents) => agents.length > 0) ?? told;
 }
 

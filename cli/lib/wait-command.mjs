@@ -44,8 +44,10 @@ when the condition already holds, otherwise 124 with the observation.
 Response: waits for the next Host-reported completed-turn count after the initial
 snapshot. For a fast response or resuming a wait, use --after-turn and --terminal-epoch
 from an earlier 'dure inspect <session> --workspace ID --json' or wait result.
-Names resolve once, to the agent that runs now. A session ID works alone, whole or
-shortened as dure ls prints it; with --workspace it needs no app registry.
+Names resolve once. A removed agent gives way to its replacement in the same
+workspace. If several removed agents share a name, use an exact Agent or Run ID.
+A session ID works alone, whole or shortened as dure ls prints it.
+With --workspace it needs no app registry.
 One a chat-runtime agent runs in waits for that agent, as its Agent ID does.
 An agent with no terminal Session in the app's list, or any agent without the app,
 is found by its Run record (Agent ID or name) on --backend or else the default
@@ -157,12 +159,12 @@ const runsUnavailable = (error) => Object.assign(
 
 /** The Run record of the agent a selector names, or undefined when none does.
  * The beginning of an Agent or operation ID selects too, and of several Runs
- * of one name the one whose Agent runs now (selectRunRecord). */
-async function agentRun(selector, { backend, listRuns, deadlineMs, environment, requestBackend = performBackendProfileRequest }) {
+ * of one name the one whose Agent remains (selectRunRecord). */
+async function agentRun(selector, { backend, listRuns, deadlineMs, retry, requestBackend = performBackendProfileRequest }) {
   const listed = await listRuns({ backend, selector, deadlineMs });
   if (listed.error) throw runsUnavailable(listed.error);
   const selected = await selectRunRecord({ page: listed.page, selector, backend,
-    requestBackend, live: { environment }, retry: (agentId) => ["wait", agentId],
+    requestBackend, live: { includeStopped: true }, retry: retry ?? ((agentId) => ["wait", agentId]),
     listAfter: (cursor) => listRuns({ backend, cursor, deadlineMs }) });
   // Reading the page a beginning selects on can fail as the first read can.
   if (selected.error && !selected.error.candidates) throw runsUnavailable(selected.error);
@@ -241,7 +243,7 @@ async function responseTarget(options, { registry, backend, readRuns, listRuns, 
     return ["wait", agentId, ...(options.backendSpecified || placed !== backendProfileId(backend) ? ["--backend", placed] : [])];
   };
   const { agent, error } = registryAvailable ? await chooseLiveAgent({ selector: options.query, registry, retry,
-    callerSessionId: environment.HMUX_SESSION_ID, backendOf: agentBackend, requestBackend }) : {};
+    includeStopped: true, backendOf: agentBackend, requestBackend }) : {};
   if (error) invalid(ambiguousSelectionText(error));
   if (agent && boundedString(agent.runtimeBinding?.sessionId) && boundedString(agent.runtimeBinding.workspaceId)) {
     if (agentPlacement(agent) !== backendProfileId(backend)) {
@@ -251,11 +253,11 @@ async function responseTarget(options, { registry, backend, readRuns, listRuns, 
   }
   const runs = await readRuns();
   const searched = backendObservesRunConversations(runs);
-  const scope = { backend: runs, listRuns, observeRun, deadlineMs: options.deadlineMs, environment, requestBackend };
+  const scope = { backend: runs, listRuns, observeRun, deadlineMs: options.deadlineMs, retry, requestBackend };
   let { run, target } = searched ? await runTarget(agent?.id ?? options.query, scope) : {};
   if (searched && !run) {
     // project/name, and an agent no Run started, are the selection's to find.
-    const located = await locateAgent({ selector: agent?.id ?? options.query, backend: runs, environment, retry,
+    const located = await locateAgent({ selector: agent?.id ?? options.query, backend: runs, environment, retry, includeStopped: true,
       requestBackend,
     }).catch(() => ({}));
     if (located.error?.candidates) invalid(ambiguousSelectionText(located.error));

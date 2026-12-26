@@ -1,6 +1,7 @@
 // The candidates of a selector that fits several Agents, as text shows them.
 // A leaf, so a command that prints them needs none of the selection.
 import { dureCommandLine } from "./dure-command-line.mjs";
+import { iso, time } from "./owner-record.mjs";
 import { nameOrShortId, shortIds } from "./short-id.mjs";
 
 /** A backend as text says where an Agent runs. */
@@ -24,7 +25,9 @@ export function formatRunCandidates(candidates = [], { short = false, besides = 
   const several = candidates.some(({ backendId }) => backendId && backendId !== "local");
   return candidates.flatMap((candidate) => [
     `  ${calledWithHandle(candidate)}\t${candidate.project ?? candidate.projectId ?? "-"}\t` +
-      `${candidate.state ?? candidate.launchState ?? "-"}${several && candidate.backendId ? `\ton ${backendPlace(candidate.backendId)}` : ""}`,
+      `${candidate.state ?? candidate.launchState ?? "-"}` +
+      (candidate.startedAtMs === undefined ? "" : `\tstarted ${time(candidate.startedAtMs) === null ? "unknown" : iso(candidate.startedAtMs)}`) +
+      (several && candidate.backendId ? `\ton ${backendPlace(candidate.backendId)}` : ""),
     `    ${dureCommandLine(candidate.retry.map((arg) =>
       arg === candidate.agentId ? nameOrShortId(candidate.selector ?? arg, arg, show) : arg))}`,
   ]);

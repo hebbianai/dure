@@ -14,16 +14,16 @@ const SUCCESSOR_LOOKUP_DEADLINE_MS = 10_000;
  * terminal runs in, which an account move or a restart changes (none for a
  * Chat agent, or one that runs in neither), or the selection's `{ error }`.
  * `unread` says that the Agent was chosen and its runtime could not be read. */
-export async function locateAgent({ selector, retry, backend, requestBackend, registry, workspaceId,
+export async function locateAgent({ selector, retry, backend, requestBackend, registry, workspaceId, includeStopped,
   environment = process.env }) {
   const scope = { backend, requestBackend };
   const here = { state: registry?.state, clientPresentation: registry?.clientPresentation,
     agents: (registry?.agents ?? []).filter((listed) => agentMayRunOn(listed, backend)) };
   const choice = await chooseLiveAgent({ selector, registry: here, callerSessionId: environment.HMUX_SESSION_ID, retry,
-    reaches: () => true, backendOf: () => backend, requestBackend });
+    reaches: () => true, backendOf: () => backend, requestBackend, includeStopped });
   if (choice.error) return { error: choice.error };
   const { run, agent = run, error, ...resolved } = await resolveRunAgent({ selector: choice.agent?.id ?? selector, retry,
-    registry: choice.agent ? here : { ...here, agents: [] }, workspaceId, ...scope, live: { environment } });
+    registry: choice.agent ? here : { ...here, agents: [] }, workspaceId, ...scope, live: { environment, includeStopped } });
   if (error) return { error };
   const { observation, error: unread } = run ? await inspectAgentRuntime(scope, run.agentId) : resolved;
   return unread ? { error: unread, unread: true } : { agent, observation, session: agentRuntimeTerminalSession(observation) };
