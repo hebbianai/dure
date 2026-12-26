@@ -49,3 +49,23 @@ pub fn is_dure(token: &AuditToken) -> bool {
     .join("src-tauri/target");
     program.starts_with(target) && program.file_name() == Some("dure".as_ref())
 }
+
+#[cfg(all(test, not(feature = "development-caller")))]
+mod tests {
+    use std::os::fd::AsFd;
+    use std::os::unix::net::UnixStream;
+
+    use hmux_local_platform::local_peer_identity::socket_peer_audit_token;
+
+    use super::*;
+
+    #[test]
+    fn a_program_that_is_not_the_released_app_is_refused() {
+        let (this, _other) = UnixStream::pair().unwrap();
+        let token = socket_peer_audit_token(this.as_fd()).unwrap();
+        // A rule that did not parse would refuse the released app as well.
+        let dure = DURE.parse().expect("a code requirement");
+        assert!(!dure_code_signature::meets(&token, &dure));
+        assert!(!is_dure(&token));
+    }
+}
