@@ -275,7 +275,10 @@ async fn child_results_that_began_a_cut_turn_wait_again_as_their_notice() {
     assert_eq!(heard.input_id, id("child-results-1-queued"));
 
     // A newer outcome of the same Run comes while the notice waits again.
-    let newer = notice_input("child-results-newer", "newer result");
+    let newer = AgentStartTurnIntentV1 {
+        runtime: runtime(2),
+        ..notice_input("child-results-newer", "newer result")
+    };
     let mut pending = heard;
     pending.input_id = newer.client_message_id.clone();
     pending.marker = "turn_completed:work-5:2".into();
