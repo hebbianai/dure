@@ -540,7 +540,7 @@ pub(super) async fn native_final_response(
     .map_err(|_| "agent_runtime_native_history_unavailable".into())
 }
 
-async fn native_transcript_roots(
+pub(super) async fn native_transcript_roots(
     state: &ServiceState,
     selection: &AgentRuntimeSelectionV1,
 ) -> Result<transcript::TranscriptRoots, BackendDispatchError> {
