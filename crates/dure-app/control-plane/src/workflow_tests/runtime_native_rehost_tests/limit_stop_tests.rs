@@ -1,17 +1,19 @@
 //! A switch at the account's limit never waits for an idle moment (#2662).
+//! Anywhere else its stop takes only an idle session, and one whose input is
+//! held for a moment is still that (#4040).
 
 use super::*;
 use hmux_client::{
     MANAGED_STOP_BROKER_SUBCOMMAND, MANAGED_STOP_RECONCILE_BROKER_SUBCOMMAND,
-    ManagedStopBrokerResponse, ManagedStopConversationFence, ManagedStopOutcome,
-    ManagedStopReceipt, ManagedStopRequest,
+    ManagedStopBrokerResponse, ManagedStopConversationFence, ManagedStopFailure,
+    ManagedStopOutcome, ManagedStopReceipt, ManagedStopRefusalReason, ManagedStopRequest,
 };
 use sha2::{Digest, Sha256};
 
 /// What one account switch of a terminal Agent did to its source, whose Host
-/// reports `agent_runtime_state`. Its Host refuses every stop fenced on an
-/// idle reading, as when input reaches the session meanwhile, and stops it
-/// when only the conversation fences the stop.
+/// reports `agent_runtime_state`. Its Host refuses stops fenced on an idle
+/// reading as [`FencedStops`] says, and stops it when only the conversation
+/// fences the stop.
 struct SwitchedSource {
     retained: bool,
     committed: bool,
@@ -19,9 +21,30 @@ struct SwitchedSource {
     stop_calls: usize,
     fenced_on_quiescence: bool,
     stopped_unfenced: bool,
+    /// What the backend's log says kept it.
+    logged_causes: Vec<Value>,
+}
+
+/// How the Host answers stops fenced on an idle reading: it refuses the first
+/// `refused` of them, and may say why.
+struct FencedStops {
+    refused: usize,
+    reason: Option<ManagedStopRefusalReason>,
 }
 
 async fn switch_source(case: &str, agent_runtime_state: Value) -> SwitchedSource {
+    let refuses_all = FencedStops {
+        refused: usize::MAX,
+        reason: None,
+    };
+    switch_source_answering(case, agent_runtime_state, refuses_all).await
+}
+
+async fn switch_source_answering(
+    case: &str,
+    agent_runtime_state: Value,
+    fenced_stops: FencedStops,
+) -> SwitchedSource {
     let agent_id = AgentIdV1::new(format!("limit-stop-{case}")).unwrap();
     // A switch whose stop went through starts its target on the new account.
     let (root, mut state, _, _, _) = fixture_with_source_launch_authority(
@@ -135,30 +158,32 @@ async fn switch_source(case: &str, agent_runtime_state: Value) -> SwitchedSource
         .await
         .unwrap();
 
-    // The stop a switch takes when it doesn't wait for an idle moment.
-    let stop_digest = Sha256::digest(
-        format!("dure-agent-runtime-stop/v1\0{}\00", operation_id.as_str()).as_bytes(),
-    );
-    let unfenced = ManagedStopRequest::new(
-        format!("runtime-stop-{stop_digest:x}"),
-        &authority.binding.session_id,
-        &authority.runtime_workspace_id,
-    )
-    .and_then(|request| {
-        request.with_expected_fence(
-            &authority.runner_principal,
-            &authority.runner_instance,
-            authority.channel_epoch.parse().unwrap(),
-            &authority.host_instance_id,
-            &authority.terminal_epoch,
+    let stopped = |identity: String| {
+        let request = ManagedStopRequest::new(
+            format!("runtime-stop-{:x}", Sha256::digest(identity.as_bytes())),
+            &authority.binding.session_id,
+            &authority.runtime_workspace_id,
         )
-    })
-    .and_then(|request| {
-        request.with_expected_conversation(
-            ManagedStopConversationFence::new("codex", Some("conversation-1".into())).unwrap(),
-        )
-    })
-    .unwrap();
+        .and_then(|request| {
+            request.with_expected_fence(
+                &authority.runner_principal,
+                &authority.runner_instance,
+                authority.channel_epoch.parse().unwrap(),
+                &authority.host_instance_id,
+                &authority.terminal_epoch,
+            )
+        })
+        .and_then(|request| {
+            request.with_expected_conversation(
+                ManagedStopConversationFence::new("codex", Some("conversation-1".into())).unwrap(),
+            )
+        })
+        .unwrap();
+        ManagedStopBrokerResponse::Completed(Box::new(
+            ManagedStopReceipt::from_request(&request, ManagedStopOutcome::Stopped, "stopped")
+                .unwrap(),
+        ))
+    };
     let runtime = state.hmux_identity.runtime_executable_path.clone();
     for (suffix, response) in [
         (
@@ -170,16 +195,26 @@ async fn switch_source(case: &str, agent_runtime_state: Value) -> SwitchedSource
         ),
         (
             "refused",
-            ManagedStopBrokerResponse::refused(
-                "hmux_managed_stop_quiescence_changed",
-                "input reached the session",
-            ),
+            ManagedStopBrokerResponse::Refused(ManagedStopFailure {
+                code: "hmux_managed_stop_unavailable".into(),
+                message: "input reached the session".into(),
+                reason: fenced_stops.reason,
+            }),
         ),
+        // The stop a switch takes when it doesn't wait for an idle moment.
         (
             "stop",
-            ManagedStopBrokerResponse::Completed(Box::new(
-                ManagedStopReceipt::from_request(&unfenced, ManagedStopOutcome::Stopped, "stopped")
-                    .unwrap(),
+            stopped(format!(
+                "dure-agent-runtime-stop/v1\0{}\00",
+                operation_id.as_str()
+            )),
+        ),
+        // The one fenced on the idle reading its Host reports.
+        (
+            "fenced",
+            stopped(format!(
+                "dure-agent-runtime-quiescent-stop/v1\0{}\01\09",
+                operation_id.as_str()
             )),
         ),
     ] {
@@ -196,10 +231,13 @@ async fn switch_source(case: &str, agent_runtime_state: Value) -> SwitchedSource
              {MANAGED_STOP_RECONCILE_BROKER_SUBCOMMAND}) exec cat \"$0.reconcile\" ;;\n  \
              {MANAGED_STOP_BROKER_SUBCOMMAND})\n    \
              if grep -aq expectedQuiescence \"$0.request\"; then\n      \
-             printf 'quiescence\\n' >> '{calls}'; exec cat \"$0.refused\"\n    fi\n    \
+             printf 'quiescence\\n' >> '{calls}'\n      \
+             [ \"$(grep -c quiescence '{calls}')\" -gt {refused} ] && exec cat \"$0.fenced\"\n      \
+             exec cat \"$0.refused\"\n    fi\n    \
              grep -aq expectedConversation \"$0.request\" && printf 'conversation\\n' >> '{calls}'\n    \
              exec cat \"$0.stop\" ;;\n  *) exit 64 ;;\nesac\n",
             calls = calls.display(),
+            refused = fenced_stops.refused.min(1_000),
         ),
     );
     state.hmux_identity = resolve_hmux_toolchain_identity(
@@ -210,6 +248,7 @@ async fn switch_source(case: &str, agent_runtime_state: Value) -> SwitchedSource
     .unwrap();
     make_fixture_mutation_authority(&mut state);
 
+    let _ = crate::backend_log::take_recorded();
     let outcome = {
         let _guard = state.agent_operations.acquire(&agent_id).await;
         agent_runtime_transition_apply::drive_locked(&state, admitted, None).await
@@ -243,6 +282,11 @@ async fn switch_source(case: &str, agent_runtime_state: Value) -> SwitchedSource
             .count(),
         fenced_on_quiescence: calls.lines().any(|call| call == "quiescence"),
         stopped_unfenced: calls.lines().any(|call| call == "conversation"),
+        logged_causes: crate::backend_log::take_recorded()
+            .iter()
+            .filter(|event| event.name() == "source_kept")
+            .filter_map(|event| event.field("cause").cloned())
+            .collect(),
     }
 }
 
@@ -274,6 +318,13 @@ async fn a_switch_at_the_limit_stops_its_session_without_waiting_for_idle() {
     assert!(idle.fenced_on_quiescence, "idle: {}", idle.outcome);
     assert!(!idle.stopped_unfenced, "idle: {}", idle.outcome);
     assert_eq!(idle.stop_calls, 1, "idle: {}", idle.outcome);
+    // Hmux didn't say why, so the answer and the log say it was Hmux (#4040).
+    assert!(
+        idle.outcome.contains(r#"Some("hmux_declined")"#),
+        "{}",
+        idle.outcome
+    );
+    assert_eq!(idle.logged_causes, ["hmux_declined"]);
 
     // A turn that settled on another provider error is no limit: its error
     // waits for the person, so the session isn't idle and nothing stops it.
@@ -289,4 +340,38 @@ async fn a_switch_at_the_limit_stops_its_session_without_waiting_for_idle() {
         provider_error.outcome,
         r#"Ok(SourceRetained(RetainedReason { code: Some("agent_attention_required"), login: None }))"#
     );
+}
+
+/// A Host refuses an idle-only stop as a changed runtime while it holds the
+/// session's input, which its own output reader does for moments. A fresh
+/// reading that shows nothing changed says it was only that, so the same stop
+/// is tried again rather than the switch refused (#4040).
+#[tokio::test]
+async fn a_switch_tries_its_stop_again_when_a_fresh_reading_shows_no_change() {
+    let held_for_a_moment = FencedStops {
+        refused: 2,
+        reason: Some(ManagedStopRefusalReason::RuntimeChanged),
+    };
+    let switched = switch_source_answering("held-input", json!({}), held_for_a_moment).await;
+    assert!(switched.committed, "{}", switched.outcome);
+    assert_eq!(switched.stop_calls, 3, "{}", switched.outcome);
+    assert!(!switched.stopped_unfenced, "{}", switched.outcome);
+    assert!(switched.logged_causes.is_empty());
+
+    // One that never lets go keeps its session once that time is up,
+    // and the answer and the log name what the Host said.
+    let held_throughout = FencedStops {
+        refused: usize::MAX,
+        reason: Some(ManagedStopRefusalReason::RuntimeChanged),
+    };
+    let kept = switch_source_answering("held-throughout", json!({}), held_throughout).await;
+    assert!(kept.retained, "{}", kept.outcome);
+    assert!(kept.stop_calls > 1, "{}", kept.outcome);
+    assert!(!kept.stopped_unfenced, "{}", kept.outcome);
+    assert!(
+        kept.outcome.contains(r#"Some("host_reports_change")"#),
+        "{}",
+        kept.outcome
+    );
+    assert_eq!(kept.logged_causes, ["host_reports_change"]);
 }

@@ -745,16 +745,12 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn local_advance_never_enters_a_legacy_v2_destructive_route() {
-        use std::os::unix::fs::PermissionsExt;
-
         let state = tempfile::tempdir().unwrap();
         let runtime = state.path().join("legacy-runtime");
-        std::fs::write(
+        crate::fixture_executable::write_fixture_executable(
             &runtime,
             "#!/bin/sh\nif [ \"$2\" = \"internal-hmux-managed-create-advance-v2\" ]; then : > \"$0.destructive\"; fi\ncat >/dev/null\nexit 64\n",
-        )
-        .unwrap();
-        std::fs::set_permissions(&runtime, std::fs::Permissions::from_mode(0o700)).unwrap();
+        );
         let request = ManagedCreateRequest::new(
             "create-local-skew",
             "session-local-skew",

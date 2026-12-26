@@ -204,6 +204,27 @@ describe("Start fresh of a local pane whose session was never created", () => {
 	});
 });
 
+describe("a pane whose session's Host process is gone", () => {
+	it.each([
+		["resume", "terminal.recovery.resume"],
+		["start_fresh", "agents.conversation.startFresh"],
+	] as const)("offers %s, not Reconnect, and doesn't say the session ended", async (intent, label) => {
+		mocks.remoteCatalog.mockResolvedValue(
+			hostCatalog([{ ...createdSession, hostLiveness: "absent" }]),
+		);
+		const view = renderTerminalView({
+			sessionId: "agent-session",
+			binding: started,
+			attachRecovery: { ...paneRecovery(), intent },
+		});
+		await view.findByRole("button", { name: t(label) });
+		expect(
+			view.queryByRole("button", { name: t("terminal.recovery.reconnect") }),
+		).toBeNull();
+		expect(view.queryByText(t("terminal.failure.connection"))).not.toBeNull();
+	});
+});
+
 describe("Reconnect of a pane whose session was never created", () => {
 	beforeEach(() => {
 		mocks.remoteCatalog.mockReset().mockResolvedValue(hostCatalog([]));

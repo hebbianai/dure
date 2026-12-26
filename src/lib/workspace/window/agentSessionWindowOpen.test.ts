@@ -14,6 +14,7 @@ const mocks = vi.hoisted(() => ({
 	thisWindow: undefined as string | undefined,
 	webviewStorageOptions: vi.fn(),
 	openNativeDesktopWindow: vi.fn(),
+	waitForMountedWorkspaceWindow: vi.fn(),
 }));
 
 vi.mock("@/lib/ipc/core", async (importOriginal) => ({
@@ -25,6 +26,10 @@ vi.mock("@/lib/ipc", () => ({ setShellGlass: vi.fn() }));
 vi.mock("@/lib/platform/windowBroadcast", async (importOriginal) => ({
 	...(await importOriginal<typeof import("@/lib/platform/windowBroadcast")>()),
 	currentWindowLabel: () => mocks.thisWindow,
+}));
+vi.mock("@/lib/workspace/window/mountedWorkspaceWindow", async (importOriginal) => ({
+	...(await importOriginal<typeof import("@/lib/workspace/window/mountedWorkspaceWindow")>()),
+	waitForMountedWorkspaceWindow: mocks.waitForMountedWorkspaceWindow,
 }));
 vi.mock("@tauri-apps/api/event", () => ({
 	emitTo: mocks.emitTo,
@@ -64,7 +69,11 @@ import {
 	followedSessionWindowLabel,
 	followSessionWindow,
 } from "@/lib/workspace/window/agentSessionWindowSource";
-import { requestSpaceWindow } from "@/lib/workspace/window/spaceWindow";
+import { LOADING_WINDOW_WAIT_MS } from "@/lib/workspace/window/mountedWorkspaceWindow";
+import {
+	requestSpaceWindow,
+	SPACE_WINDOW_ACTION_EVENT,
+} from "@/lib/workspace/window/spaceWindow";
 import { rememberKeepOnTop } from "@/lib/workspace/window/windowKeepOnTop";
 import { popoutWindowLabel } from "@/lib/workspace/window/windowLabel";
 import { currentWindowRole } from "@/lib/workspace/window/windowRole";
@@ -89,6 +98,7 @@ beforeEach(() => {
 	mocks.thisWindow = undefined;
 	mocks.webviewStorageOptions.mockReset().mockResolvedValue({});
 	mocks.openNativeDesktopWindow.mockReset().mockResolvedValue(undefined);
+	mocks.waitForMountedWorkspaceWindow.mockReset().mockResolvedValue({});
 	localStorage.clear();
 	window.history.replaceState({}, "", "/");
 });
@@ -293,13 +303,106 @@ describe("a popout Space a person goes to from another window", () => {
 	});
 
 	it("opens nothing for a Space without a window of its own, or once stopped", async () => {
-		requestSpaceWindow("home");
+		requestSpaceWindow("home", { kind: "open-mobile-simulator" });
 		requestSpaceWindow("gone");
 		stop();
 		requestSpaceWindow("held");
 		await new Promise((resolve) => setTimeout(resolve, 0));
 		expect(mocks.getByLabel).not.toHaveBeenCalled();
 		expect(mocks.created).toHaveLength(0);
+		expect(mocks.emitTo).not.toHaveBeenCalled();
+	});
+
+	const action = { kind: "focus-pane", panelId: "pane-1" } as const;
+	const sent = () =>
+		(mocks.emitTo.mock.calls as unknown[][]).filter(
+			(call) => call[1] === SPACE_WINDOW_ACTION_EVENT,
+		);
+
+	it("tells its window what to do there, once that window shows the Space", async () => {
+		mocks.getByLabel.mockResolvedValue(existing);
+		let shown = () => {};
+		mocks.waitForMountedWorkspaceWindow.mockReturnValue(
+			new Promise<void>((resolve) => {
+				shown = resolve;
+			}),
+		);
+
+		requestSpaceWindow("held", action);
+		// A window that is still loading its page would hear nothing.
+		await vi.waitFor(() =>
+			expect(mocks.waitForMountedWorkspaceWindow).toHaveBeenCalledExactlyOnceWith(
+				"held",
+				popoutWindowLabel("held"),
+				LOADING_WINDOW_WAIT_MS,
+			),
+		);
+		expect(mocks.setFocus).toHaveBeenCalledOnce();
+		expect(sent()).toEqual([]);
+
+		shown();
+		await vi.waitFor(() =>
+			expect(sent()).toEqual([
+				[
+					{ kind: "WebviewWindow", label: popoutWindowLabel("held") },
+					SPACE_WINDOW_ACTION_EVENT,
+					{ spaceId: "held", action },
+				],
+			]),
+		);
+	});
+
+	it("waits for a window that is already being opened, brings it forward and tells it", async () => {
+		let created = () => {};
+		mocks.once.mockImplementation(async (event, handler) => {
+			if (event === "tauri://created") created = handler;
+			return () => {};
+		});
+		// As the app brings the window back when it starts: without the keyboard.
+		void openPopoutWindow("held", "chat-a", { focus: false });
+		await vi.waitFor(() => expect(mocks.created).toHaveLength(1));
+
+		// That opening is still under way: this one opens no second window.
+		requestSpaceWindow("held", action);
+		await new Promise((resolve) => setTimeout(resolve, 120));
+		expect(mocks.waitForMountedWorkspaceWindow).not.toHaveBeenCalled();
+		expect(sent()).toEqual([]);
+
+		mocks.getByLabel.mockResolvedValue(existing);
+		created();
+		await vi.waitFor(() => expect(mocks.setFocus).toHaveBeenCalledOnce());
+		await vi.waitFor(() =>
+			expect(sent()).toEqual([
+				[
+					{ kind: "WebviewWindow", label: popoutWindowLabel("held") },
+					SPACE_WINDOW_ACTION_EVENT,
+					{ spaceId: "held", action },
+				],
+			]),
+		);
+		expect(mocks.created).toHaveLength(1);
+	});
+
+	it("tells its window nothing more when a person only goes there", async () => {
+		mocks.getByLabel.mockResolvedValue(existing);
+		requestSpaceWindow("held");
+		await vi.waitFor(() => expect(mocks.setFocus).toHaveBeenCalledOnce());
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		expect(mocks.waitForMountedWorkspaceWindow).not.toHaveBeenCalled();
+		expect(sent()).toEqual([]);
+	});
+
+	it("tells its window nothing when that window never shows the Space", async () => {
+		const log = vi.spyOn(console, "error").mockImplementation(() => {});
+		const never = new Error("A destination window has not reported its mounted workspace.");
+		mocks.waitForMountedWorkspaceWindow.mockRejectedValue(never);
+		try {
+			requestSpaceWindow("held", action);
+			await vi.waitFor(() => expect(log).toHaveBeenCalledWith(expect.any(String), never));
+			expect(sent()).toEqual([]);
+		} finally {
+			log.mockRestore();
+		}
 	});
 });
 

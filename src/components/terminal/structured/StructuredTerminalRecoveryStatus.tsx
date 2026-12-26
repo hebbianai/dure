@@ -23,6 +23,7 @@ import {
 import { Alert } from "@/components/ui/alert";
 import { usePaneActionPending } from "@/components/workspace/useNamedPaneAction";
 import { usePaneActions } from "@/components/workspace/usePaneActions";
+import { REMOTE_HMUX_HOST_ABSENT } from "@/lib/hmux/failure/structuredTerminalAttachFailure";
 import { t } from "@/lib/i18n";
 import { sessionRecoveryCopy } from "@/lib/terminal/sessionRecoveryCopy";
 import type { TerminalFailureMessageId } from "@/lib/terminal/state/terminalFailurePresentation";
@@ -397,6 +398,7 @@ export function StructuredTerminalRecoveryStatus({
 			copy={sessionRecoveryCopy(attachRecovery, {
 				worktreeMissing,
 				signInRequired: signInVisible,
+				endUnconfirmed: error.includes(REMOTE_HMUX_HOST_ABSENT),
 			})}
 			instead={
 				continuation ? (

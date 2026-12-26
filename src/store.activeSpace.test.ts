@@ -8,7 +8,10 @@ vi.mock("@/lib/platform/windowBroadcast", async (importOriginal) => ({
 }));
 
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
-import { onSpaceWindowRequest } from "@/lib/workspace/window/spaceWindow";
+import {
+	onSpaceWindowRequest,
+	type SpaceWindowRequest,
+} from "@/lib/workspace/window/spaceWindow";
 import { popoutWindowLabel } from "@/lib/workspace/window/windowLabel";
 import { useStore } from "@/store";
 
@@ -68,7 +71,7 @@ describe("setActiveSpace intent", () => {
 });
 
 describe("a popout Space and the window that shows it", () => {
-	const asked: string[] = [];
+	const asked: SpaceWindowRequest[] = [];
 	let stop = () => {};
 
 	beforeEach(() => {
@@ -85,7 +88,7 @@ describe("a popout Space and the window that shows it", () => {
 		useWindowSidebarStore.getState().setTab("work");
 		current.label = "main";
 		asked.length = 0;
-		stop = onSpaceWindowRequest((id) => asked.push(id));
+		stop = onSpaceWindowRequest((request) => asked.push(request));
 	});
 
 	afterEach(() => {
@@ -102,7 +105,7 @@ describe("a popout Space and the window that shows it", () => {
 			expect(useStore.getState().activeSpaceId).toBe("two");
 			expect(useStore.getState().spaceVisits).toEqual({});
 			expect(useWindowSidebarStore.getState().tab).toBe("work");
-			expect(asked).toEqual(["held"]);
+			expect(asked).toEqual([{ spaceId: "held" }]);
 		},
 	);
 

@@ -1,8 +1,10 @@
-// The on-demand tests of the control plane's library: those `cargo test` leaves
-// out, marked `#[ignore]`. The ones in its `tests/` folder aren't among them.
-// The nightly run of main runs all of them (#4006), so a new one is covered the
-// day it is written. Only what that run can't give a test is named here, by the
+// The on-demand tests of the backend's libraries: those `cargo test` leaves out,
+// marked `#[ignore]`. The ones in a `tests/` folder aren't among them. The
+// nightly run of main runs all of them (#4006), so a new one is covered the day
+// it is written. Only what that run can't give a test is named here, by the
 // test's full name, with the reason.
+export const LIBRARIES = Object.freeze(["dure-control-plane", "dure-session-runtime"]);
+
 const BROWSER = "Dure's browser runs only on a Mac with Apple silicon";
 const OPENCODE = "needs a pinned OpenCode and a stand-in model: pnpm test:hmux-opencode";
 const PI = "needs a pinned Pi and a stand-in model: pnpm test:hmux-pi";
@@ -51,6 +53,9 @@ export function listedTests(output) {
  * for a run.
  */
 export function selectOnDemandTests(listed, left = NOT_IN_THE_NIGHTLY) {
+  // An exception names no library, so it must not hide a second one's test.
+  const twice = listed.filter((name, at) => listed.indexOf(name) !== at);
+  if (twice.length > 0) throw new Error(`two libraries have an on-demand test of the same name:\n${twice.join("\n")}`);
   const gone = Object.keys(left).filter((name) => !listed.includes(name));
   if (gone.length > 0) {
     throw new Error(`scripts/qa/lib/on-demand-backend-tests.mjs names on-demand tests that don't exist:\n${gone.join("\n")}`);

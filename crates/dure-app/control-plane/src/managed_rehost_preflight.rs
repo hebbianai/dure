@@ -70,12 +70,13 @@ fn provider_unavailable(command: &[String]) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fixture_executable::write_fixture_executable;
     use dure_provider_adapter::managed_environment::unix_managed_launch_prefix;
     use hmux_runtime_contract::{
         MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER, MANAGED_STOP_COMPLETE_FENCE_REQUEST_VERSION,
         ManagedCreateRequest, ManagedRehostRecipe, ManagedRehostReplacement, PermissionMode,
     };
-    use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::os::unix::fs::symlink;
     use std::path::PathBuf;
 
     /// The source recipe a control-plane launch records: Dure's launch
@@ -117,8 +118,7 @@ mod tests {
 
     fn executable(path: &Path) {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, "#!/bin/sh\nexit 0\n").unwrap();
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        write_fixture_executable(path, "#!/bin/sh\nexit 0\n");
     }
 
     /// A channel install as `dure install` lays it out, with the version a

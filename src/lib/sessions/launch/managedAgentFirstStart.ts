@@ -5,12 +5,17 @@ import {
 	prepareRemoteAccountLogin,
 } from "@/lib/agents/remoteAccountOverlay";
 import { hmuxStructuredTerminalAttachError } from "@/lib/hmux/failure/structuredTerminalAttachFailure";
+import {
+	hmuxManagedGeneration,
+	sameHmuxManagedGeneration,
+} from "@/lib/hmux/identity/hmuxManagedGeneration";
 import { resolveRemoteHmuxStandaloneController } from "@/lib/hmux/remote/remoteHmuxControllerResolution";
 import { t } from "@/lib/i18n";
 import { beginManagedRuntimeEnsure } from "@/lib/sessions/launch/managedRuntimeEnsure";
 import { MANAGED_BOOTSTRAP_GEOMETRY } from "@/lib/sessions/managed/managedAgentRuntime";
 import {
 	ManagedSessionAbsentError,
+	recordRemoteSessionEnd,
 	stopManagedAgentProvider,
 } from "@/lib/sessions/managed/managedAgentStop";
 import { isClosedManagedSourceLineage } from "@/lib/sessions/managed/managedClosedLineageWake";
@@ -218,13 +223,18 @@ export async function startEndedRemoteAgent(
 	panelId: string,
 	conversationId?: string,
 ): Promise<void> {
-	const binding = useStore
+	const agent = useStore
 		.getState()
-		.agents.find((candidate) => candidate.id === agentId)?.runtimeBinding;
-	if (binding?.runtime !== "hmux_managed_v1" || binding.source !== "ssh") {
+		.agents.find((candidate) => candidate.id === agentId);
+	const binding = agent?.runtimeBinding;
+	if (
+		!agent ||
+		binding?.runtime !== "hmux_managed_v1" ||
+		binding.source !== "ssh"
+	) {
 		throw new Error("agent is not bound to a remote managed Hmux runtime");
 	}
-	await requireRemoteSessionEnded(binding);
+	await requireRemoteSessionEnded(agent, binding);
 	await takeNewRemoteSession(agentId, binding.sessionId, () =>
 		conversationId ? { conversationId } : {},
 	);
@@ -233,26 +243,51 @@ export async function startEndedRemoteAgent(
 	await startAgentFirstSessionInPane(agentId, panelId);
 }
 
-/** Resolves once the Host itself says that this session ended. */
+/** Resolves once the Host itself says that this session ended. A session
+ * whose Host process died, as in a reboot, stays listed as ready: the Host is
+ * then asked to record its end, which it does only when the agent and every
+ * process of its session are gone too. */
 export async function requireRemoteSessionEnded(
+	agent: Agent,
 	binding: RemoteHmuxManagedPaneBindingV1,
 ): Promise<void> {
-	await resolveRemoteHmuxStandaloneController(
+	const listed = await resolveRemoteHmuxStandaloneController(
 		useStore.getState().sshHosts,
 		binding,
-	).then(
-		() => {
-			throw new Error("managed_exited_conversation_recovery_required");
-		},
-		(cause: unknown) => {
-			if (
-				hmuxStructuredTerminalAttachError(cause)?.code !== "hmux_session_exited"
-			) {
-				throw cause;
-			}
-		},
-	);
+	).catch((cause: unknown) => {
+		if (
+			hmuxStructuredTerminalAttachError(cause)?.code !== "hmux_session_exited"
+		) {
+			throw cause;
+		}
+	});
+	if (!listed) return;
+	const { session, target } = listed;
+	const generation = hmuxManagedGeneration(session);
+	// Only the Host's own "absent" counts, for the session this Agent ran. One
+	// whose Host process lives would take the stop as its own and end the agent.
+	if (
+		session.hostLiveness !== "absent" ||
+		!binding.stopFence ||
+		!sameHmuxManagedGeneration(generation, binding.stopFence)
+	) {
+		throw new Error(SESSION_END_UNCONFIRMED);
+	}
+	await recordRemoteSessionEnd(binding, target, generation, {
+		providerId: agent.provider,
+		conversationId: managedConversationId(agent) ?? null,
+	}).catch((cause: unknown) => {
+		// The Host answers the same for an agent that still runs and for one it
+		// can't tell about, so neither is said.
+		throw /managed_stop_outcome_unknown\b/.test(
+			cause instanceof Error ? cause.message : String(cause),
+		)
+			? new Error(SESSION_END_UNCONFIRMED)
+			: cause;
+	});
 }
+
+const SESSION_END_UNCONFIRMED = "managed_exited_conversation_recovery_required";
 
 async function openRemoteSignInForAgent(
 	desktopId: string,

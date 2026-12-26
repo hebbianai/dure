@@ -97,3 +97,6 @@ ts-rs = { version = "12", features = ["serde-compat"] }
 [[bin]]
 name = "export-extension-contracts"
 path = "src/bin/export_extension_contracts.rs"
+
+[dev-dependencies]
+tempfile = "3"

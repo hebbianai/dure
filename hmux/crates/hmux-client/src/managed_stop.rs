@@ -18,7 +18,7 @@ use hmux_runtime_contract::{
     MANAGED_STOP_BROKER_SUBCOMMAND, MANAGED_STOP_RECONCILE_BROKER_SUBCOMMAND,
     ManagedStopBrokerResponse, ManagedStopConversationFence, ManagedStopOutcome,
     ManagedStopQuiescenceFence, ManagedStopReceipt, ManagedStopReconcileRequest,
-    ManagedStopRequest,
+    ManagedStopRefusalReason, ManagedStopRequest,
 };
 use hmux_session_protocol::{
     FrameBody, MANAGED_AUTHORIZATION_GRANT_CAPABILITY,
@@ -266,7 +266,7 @@ fn classify_broker_refusal(failure: hmux_runtime_contract::ManagedStopFailure) -
         "hmux_managed_stop_capacity_exceeded" => {
             ClientError::transport("hmux_managed_stop_capacity_exceeded", message)
         }
-        _ => ClientError::managed_stop_refused(None, message),
+        _ => ClientError::managed_stop_refused(failure.reason, message),
     }
 }
 
@@ -622,8 +622,13 @@ fn stop_outcome(
     match state {
         ManagedProviderStopReceiptState::Accepted => Ok(ManagedStopOutcome::Stopped),
         ManagedProviderStopReceiptState::Refused => Err(ClientError::managed_stop_refused(
-            reason,
-            "the exact Hmux Host refused managed provider stop",
+            Some(match reason {
+                Some(OperationReceiptReason::AgentRuntimeChanged) => {
+                    ManagedStopRefusalReason::RuntimeChanged
+                }
+                _ => ManagedStopRefusalReason::HostRefused,
+            }),
+            format!("the exact Hmux Host refused managed provider stop ({reason:?})"),
         )),
         ManagedProviderStopReceiptState::Failed => {
             if reason == Some(OperationReceiptReason::HostExiting) {
@@ -688,8 +693,8 @@ fn runtime_error(error: impl fmt::Display) -> ClientError {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use crate::fixture_executable::write_fixture_executable;
     use std::fs;
-    use std::os::unix::fs::PermissionsExt;
 
     #[test]
     fn only_host_acceptance_confirms_the_stop_fence() {
@@ -702,11 +707,17 @@ mod tests {
             stop_outcome(Failed, Some(OperationReceiptReason::HostExiting)).unwrap(),
             ManagedStopOutcome::AlreadyExited
         );
-        assert!(
-            stop_outcome(Refused, Some(OperationReceiptReason::AgentRuntimeChanged))
-                .unwrap_err()
-                .is_definitive_managed_stop_refusal()
-        );
+        for (said, reason) in [
+            (
+                Some(OperationReceiptReason::AgentRuntimeChanged),
+                ManagedStopRefusalReason::RuntimeChanged,
+            ),
+            (None, ManagedStopRefusalReason::HostRefused),
+        ] {
+            let refused = stop_outcome(Refused, said).unwrap_err();
+            assert!(refused.is_definitive_managed_stop_refusal());
+            assert_eq!(refused.managed_stop_refusal_reason(), Some(reason));
+        }
         assert!(stop_outcome(Failed, None).is_err());
     }
 
@@ -728,14 +739,12 @@ mod tests {
     fn broker_refusal_preserves_the_typed_definitive_disposition() {
         let state = tempfile::tempdir().unwrap();
         let runtime = state.path().join("refusing-runtime");
-        fs::write(
+        write_fixture_executable(
             &runtime,
             format!(
                 "#!/bin/sh\ncat >/dev/null\ncase \"$2\" in\n  {MANAGED_STOP_RECONCILE_BROKER_SUBCOMMAND}) exec cat \"$0.reconcile\" ;;\n  {MANAGED_STOP_BROKER_SUBCOMMAND}) exec cat \"$0.stop\" ;;\n  *) exit 64 ;;\nesac\n"
             ),
-        )
-        .unwrap();
-        fs::set_permissions(&runtime, fs::Permissions::from_mode(0o700)).unwrap();
+        );
         write_broker_frame(
             &runtime.with_extension("reconcile"),
             &ManagedStopBrokerResponse::refused(
@@ -762,14 +771,12 @@ mod tests {
     fn reconcile_refusal_preserves_the_typed_definitive_disposition() {
         let state = tempfile::tempdir().unwrap();
         let runtime = state.path().join("refusing-runtime");
-        fs::write(
+        write_fixture_executable(
             &runtime,
             format!(
                 "#!/bin/sh\ncat >/dev/null\n[ \"$2\" = {MANAGED_STOP_RECONCILE_BROKER_SUBCOMMAND} ] || exit 97\nexec cat \"$0.reconcile\"\n"
             ),
-        )
-        .unwrap();
-        fs::set_permissions(&runtime, fs::Permissions::from_mode(0o700)).unwrap();
+        );
         write_broker_frame(
             &runtime.with_extension("reconcile"),
             &ManagedStopBrokerResponse::refused(
@@ -782,7 +789,38 @@ mod tests {
             .stop(exact_request())
             .unwrap_err();
 
-        assert!(error.is_definitive_managed_stop_refusal());
+        assert!(error.is_definitive_managed_stop_refusal(), "{error}");
+        assert_eq!(error.managed_stop_refusal_reason(), None);
+    }
+
+    /// The broker says it beside its code, which stays the one every reader
+    /// knows (#4040). An older broker doesn't say it, and a newer one may
+    /// name a reason this client doesn't know.
+    #[test]
+    fn a_refusal_keeps_the_reason_its_broker_names() {
+        for (said, reason) in [
+            (
+                serde_json::json!({ "reason": "still_starting" }),
+                Some(ManagedStopRefusalReason::StillStarting),
+            ),
+            (
+                serde_json::json!({ "reason": "named_later" }),
+                Some(ManagedStopRefusalReason::Other),
+            ),
+            (serde_json::json!({}), None),
+        ] {
+            let mut failure = serde_json::json!({
+                "code": "hmux_managed_stop_unavailable",
+                "message": "refused",
+            });
+            failure
+                .as_object_mut()
+                .unwrap()
+                .extend(said.as_object().unwrap().clone());
+            let error = classify_broker_refusal(serde_json::from_value(failure).unwrap());
+            assert!(error.is_definitive_managed_stop_refusal());
+            assert_eq!(error.managed_stop_refusal_reason(), reason);
+        }
     }
 
     #[test]
@@ -800,6 +838,7 @@ mod tests {
             let error = classify_broker_refusal(hmux_runtime_contract::ManagedStopFailure {
                 code: code.into(),
                 message: "not a definitive pre-effect refusal".into(),
+                reason: None,
             });
             assert_eq!(error.code(), expected);
             assert!(!error.is_definitive_managed_stop_refusal());
@@ -810,8 +849,7 @@ mod tests {
     fn post_write_reconcile_failure_is_an_unknown_stop_outcome() {
         let state = tempfile::tempdir().unwrap();
         let runtime = state.path().join("ambiguous-runtime");
-        fs::write(&runtime, "#!/bin/sh\ncat >/dev/null\nexit 17\n").unwrap();
-        fs::set_permissions(&runtime, fs::Permissions::from_mode(0o700)).unwrap();
+        write_fixture_executable(&runtime, "#!/bin/sh\ncat >/dev/null\nexit 17\n");
         let request = exact_request();
 
         let error = ManagedSessionStopper::new(&runtime, state.path())

@@ -1326,7 +1326,7 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn confirm_target_login_refuses_signed_out_and_wrong_home_retaining_source() {
-        use std::os::unix::fs::PermissionsExt;
+        use crate::fixture_executable::write_fixture_executable;
 
         let temp = tempfile::tempdir().unwrap();
         let write_probe = |name: &str, init_result: &str, account_result: &str| {
@@ -1341,8 +1341,7 @@ mod tests {
                  printf '{{\"id\":2,\"result\":{account_result}}}\\n'\n"
             );
             let tmp = temp.path().join(format!("{name}.tmp"));
-            std::fs::write(&tmp, script).unwrap();
-            std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755)).unwrap();
+            write_fixture_executable(&tmp, script);
             std::fs::rename(&tmp, &script_path).unwrap();
             script_path
         };

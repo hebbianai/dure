@@ -9,7 +9,9 @@ import { parseProgramStatus } from "@/lib/agents/programStatus";
 import { PROVIDER_IDS } from "@/lib/agents/providers";
 import { isCanonicalDecimalString } from "@/lib/decimalString";
 import {
+	HmuxStructuredTerminalAttachError,
 	isRetryDirective,
+	REMOTE_HMUX_HOST_ABSENT,
 	StructuredTerminalAttachRetiredError,
 } from "@/lib/hmux/failure/structuredTerminalAttachFailure";
 import { requireRemoteHmuxAttachGeneration } from "@/lib/hmux/remote/remoteHmuxAttachGeneration";
@@ -122,6 +124,18 @@ export async function attachStructuredTerminalRecords(
 				? request.binding.stopFence
 				: undefined,
 		);
+		if (
+			remote.session.sessionClass === "managed" &&
+			remote.session.hostLiveness === "absent"
+		) {
+			// Its Host process is gone, so no attach can work. The pane offers what
+			// it offers for an ended session; that asks the Host whether it ended.
+			throw new HmuxStructuredTerminalAttachError({
+				code: REMOTE_HMUX_HOST_ABSENT,
+				message: REMOTE_HMUX_HOST_ABSENT,
+				retryDirective: "never",
+			});
+		}
 		request.onNativeAttachStarted?.();
 		receipt = await hmux.attachRemoteStructuredTerminal({
 			observerId: request.observerId,

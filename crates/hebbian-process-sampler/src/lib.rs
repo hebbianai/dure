@@ -20,6 +20,10 @@ compile_error!("hebbian-process-sampler requires Unix process and socket APIs");
 mod agents;
 mod census;
 mod client;
+// The control plane's tests write their fixtures the same way.
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+#[path = "../../dure-app/control-plane/src/fixture_executable.rs"]
+mod fixture_executable;
 mod os;
 mod server;
 #[cfg(test)]

@@ -3043,6 +3043,7 @@ async fn a_failed_chat_wake_on_a_forgotten_account_retries_without_input() {
             operation_id,
             expected_journal_revision: journal.journal_revision,
             expected_provider_conversation_ref: binding.provider_conversation_ref.clone(),
+            message: None,
         },
     )
     .await;
@@ -3189,11 +3190,11 @@ async fn a_schedules_prompt_reaches_and_wakes_a_hibernated_chat() {
 /// Agent asleep in a terminal asks nothing of a hibernated Chat.
 #[tokio::test]
 async fn a_scheduled_prompts_terminal_wake_leaves_a_hibernated_chat_asleep() {
-    use agent_runtime_transition_apply::deferred::wake_for_scheduled_prompt;
+    use agent_runtime_transition_apply::deferred::wake_for_kept_message;
     let (_root, state, binding, runtime, loops) = headless_chat_fixture(false).await;
     let hibernation = hibernate_and_stay_asleep(&state, &binding, &runtime).await;
 
-    wake_for_scheduled_prompt(&state, &binding.agent_id)
+    wake_for_kept_message(&state, &binding.agent_id, AgentStartCauseV1::Message)
         .await
         .unwrap();
 

@@ -20,6 +20,8 @@ export function sessionRecoveryCopy(
 		readonly worktreeMissing: boolean;
 		/** The provider stopped at its sign-in screen. */
 		readonly signInRequired: boolean;
+		/** Its Host process is gone, and nobody asked yet whether it ended. */
+		readonly endUnconfirmed?: boolean;
 	},
 ): SessionRecoveryCopy {
 	if (found.worktreeMissing && recovery.worktree) {
@@ -39,7 +41,7 @@ export function sessionRecoveryCopy(
 			card: t("terminal.recovery.signInTitle"),
 		};
 	}
-	if (recovery.intent === "reconnect") {
+	if (recovery.intent === "reconnect" || found.endUnconfirmed) {
 		return everywhere(t("terminal.failure.connection"));
 	}
 	if (recovery.intent === "start_fresh") {

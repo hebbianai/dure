@@ -25,6 +25,9 @@ vi.mock("@/lib/agents/resourceLifecycle", () => ({
 	planProjectRemoval: removal.plan,
 	executeProjectRemoval: removal.execute,
 }));
+
+// Which window the list is in. A rail that asked the window whether it shows
+// the Space would be empty in the main window.
 const thisWindow = vi.hoisted(() => ({ label: undefined as string | undefined }));
 vi.mock("@/lib/platform/windowBroadcast", async (importOriginal) => ({
 	...(await importOriginal<typeof import("@/lib/platform/windowBroadcast")>()),
@@ -130,28 +133,14 @@ describe("SpacesRepositoryHeader quick-add rail under a Space that is in its own
 	const terminal = () =>
 		screen.queryByRole("button", { name: t("common.openTerminal") });
 
-	it("is not offered in another window", () => {
+	// What it starts under a Space that is in its own window opens in that window.
+	it.each([
+		["under a Space any window shows", "d1"],
+		["under a Space that is in its own window", "held"],
+	])("is offered in the main window %s", (_, desktopId) => {
 		thisWindow.label = "main";
-		renderUnder("held");
+		renderUnder(desktopId);
 		expect(screen.getByRole("heading", { name: "Dure" })).toBeTruthy();
-		expect(terminal()).toBeNull();
-	});
-
-	it("is offered under a Space this window shows", () => {
-		thisWindow.label = "main";
-		renderUnder("d1");
-		expect(terminal()).toBeTruthy();
-	});
-
-	it("is offered in the Space's own window", () => {
-		thisWindow.label = "win-popout-held";
-		renderUnder("held");
-		expect(terminal()).toBeTruthy();
-	});
-
-	it("is offered under a Space the list no longer holds, which nothing can judge", () => {
-		thisWindow.label = "main";
-		renderUnder("gone");
 		expect(terminal()).toBeTruthy();
 	});
 });
