@@ -10,6 +10,11 @@ use tokio_tungstenite::{accept_async, tungstenite::Message};
 
 const VERSION: &str = "codex-cli 0.150.1";
 
+/// The one thread this fixture has saved, as a terminal session leaves the
+/// conversation it ran: a `thread/resume` of it opens it. Of any other
+/// thread it has nothing saved, as Codex has of one without a turn yet.
+const SAVED_THREAD: &str = "019f0000-0000-7000-8000-000000003902";
+
 #[derive(Default)]
 struct FixtureState {
     active_turn: Mutex<Option<Value>>,
@@ -128,7 +133,8 @@ async fn serve_connection(stream: UnixStream, thread_id: Arc<String>, state: Arc
             }));
         }
         let active_turn = state.active_turn.lock().await.clone();
-        let reply = if method == "thread/resume" {
+        let saved = params.get("threadId").and_then(Value::as_str) == Some(SAVED_THREAD);
+        let reply = if method == "thread/resume" && !saved {
             json!({
                 "id": id,
                 "error": {

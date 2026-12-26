@@ -6,8 +6,14 @@ import {
 	agentChatDraftKey,
 	createAgentChatDraftStoreSlice,
 } from "@/lib/agents/chat/agentChatDraftStoreSlice";
-import type { AgentChatDraftTransfer } from "@/lib/agents/chat/agentChatDraftMove";
-import { recoverAgentChatDraftMove } from "@/lib/agents/chat/agentChatDraftMoveRecovery";
+import {
+	type AgentChatDraftTransfer,
+	pendingAgentChatDraftMoves,
+} from "@/lib/agents/chat/agentChatDraftMove";
+import {
+	endAgentChatDraftMoveWithoutDestination,
+	recoverAgentChatDraftMove,
+} from "@/lib/agents/chat/agentChatDraftMoveRecovery";
 import { recoverCurrentDurableStoreProjection } from "@/lib/persistence/currentDurableProjectionRecovery";
 import { DURABLE_APP_STORE_NAME } from "@/lib/persistence/durableAppStoreName";
 import { movePanelsToDesktop } from "@/lib/workspace/dock";
@@ -50,6 +56,13 @@ const context = vi.hoisted(() => ({
 	closedBeforeDraft: false,
 	/** Or its page loads again: the same window with another Dockview. */
 	reloadedBeforeDraft: false,
+	/** The windows that have closed (`closeWindow`), and who hears of it. */
+	closedWindows: new Set<string>(),
+	windowWatchers: new Set<() => void>(),
+	/** The window a draft is sent to closes as this step reaches it, once it
+	 * has taken `closesAfter` commands of that step. */
+	closesAt: "",
+	closesAfter: 0,
 	/** How long each cross-window wait of a move was given. */
 	patience: [] as Array<{ wait: string; windowLabel?: string; ms?: number }>,
 	closed: vi.fn(),
@@ -83,6 +96,20 @@ vi.mock("@/store", async (original) => {
 vi.mock("@tauri-apps/api/webviewWindow", () => ({
 	getCurrentWebviewWindow: () => ({ label: context.label }),
 	getAllWebviewWindows: async () => [{ label: context.label }],
+}));
+// The app's windows as a command's sender sees them: the first window and the
+// one a move opened, until a test closes one.
+vi.mock("./openWindows", () => ({
+	tauriOpenWindows: () => ({
+		labels: async () =>
+			["main", context.destinationLabel].filter(
+				(label) => label && !context.closedWindows.has(label),
+			),
+		listenChanged: async (onChange: () => void) => {
+			context.windowWatchers.add(onChange);
+			return () => context.windowWatchers.delete(onChange);
+		},
+	}),
 }));
 vi.mock("./windows", () => ({
 	openPopoutWindow: context.open,
@@ -141,6 +168,11 @@ vi.mock("./mountedPaneWindow", async (original) => {
 		},
 	};
 });
+/** A window closes: it is no longer listed, and the windows hear of it. */
+function closeWindow(label: string) {
+	context.closedWindows.add(label);
+	for (const heard of [...context.windowWatchers]) heard();
+}
 /** The window that shows a Space: the opened window shows its own, "main"
  * every other one. */
 function mountOf(desktopId: string) {
@@ -180,6 +212,14 @@ vi.mock("@tauri-apps/api/event", () => ({
 			context.commands.push(
 				payload as unknown as (typeof context.commands)[number],
 			);
+			if (
+				context.closesAt === payload.step &&
+				context.commands.filter((command) => command.step === payload.step)
+					.length > context.closesAfter
+			)
+				closeWindow(target.label);
+			// A window that has closed hears nothing.
+			if (context.closedWindows.has(target.label)) return;
 			context.callers.push(context.label);
 			context.label = target.label;
 		}
@@ -188,6 +228,7 @@ vi.mock("@tauri-apps/api/event", () => ({
 			context.label = context.callers.pop() ?? "main";
 			if (context.commands[context.commands.length - 1]?.step === "stage")
 				context.afterStage?.();
+			if (context.closedWindows.has(target.label)) return;
 			if (
 				context.drop === "all" ||
 				context.commands[context.commands.length - 1]?.step === context.drop
@@ -261,6 +302,10 @@ beforeEach(() => {
 	context.mountTakes = 0;
 	context.closedBeforeDraft = false;
 	context.reloadedBeforeDraft = false;
+	context.closedWindows.clear();
+	context.windowWatchers.clear();
+	context.closesAt = "";
+	context.closesAfter = 0;
 	context.listeners.clear();
 	context.drop = "";
 	context.afterStage = null;
@@ -418,6 +463,404 @@ it("a new window closed before the draft is sent ends the move with nothing left
 	).toBe(false);
 	expect(context.closeWindow.mock.calls).toEqual([[context.destinationId]]);
 	expect(failuresSaid().map((toast) => toast.paneId)).toEqual([panelId]);
+});
+
+it("a new window that closes before it takes the draft ends the move at once, with nothing left to settle", async () => {
+	const api = source();
+	const before = context.source.getState().chatDrafts[identity.agentId];
+	context.closesAt = "stage";
+	vi.useFakeTimers();
+	const log = vi.spyOn(console, "error").mockImplementation(() => {});
+	let moved: string | null | undefined;
+	const pending = popOutPanels("source", [panelId]).then((result) => {
+		moved = result;
+	});
+	try {
+		// Not after the two minutes that a window is given to answer, twice.
+		await vi.waitFor(() => expect(moved).toBeNull());
+		expect(String(log.mock.calls[0]?.[1])).toContain("sent to is closed");
+		expect(context.commands.map((command) => command.step)).toEqual([
+			"stage",
+			"abort",
+		]);
+		// The draft stays with its pane, and can be edited again.
+		expect(context.source.getState().chatDraftMoves).toEqual({});
+		expect(context.source.getState().chatDrafts[identity.agentId]).toBe(before);
+		expect(api.getPanel(panelId)).toBeDefined();
+		context.source.getState().updateChatDraft(identity, (draft) => draft);
+		// The Space opened for the move goes, and the pane says that it stayed.
+		expect(
+			context.source
+				.getState()
+				.spaces.some((space) => space.id === context.destinationId),
+		).toBe(false);
+		expect(failuresSaid().map((toast) => toast.paneId)).toEqual([panelId]);
+	} finally {
+		await vi.advanceTimersByTimeAsync(240_001);
+		await pending;
+		log.mockRestore();
+	}
+});
+
+it("a new window that closes with the pane, before it confirmed the draft, leaves no move to settle", async () => {
+	const api = source();
+	context.closesAt = "commit";
+	vi.useFakeTimers();
+	const log = vi.spyOn(console, "error").mockImplementation(() => {});
+	let moved: string | null | undefined;
+	const pending = popOutPanels("source", [panelId]).then((result) => {
+		moved = result;
+	});
+	try {
+		await vi.waitFor(() => expect(moved).toBeNull());
+		expect(context.commands.map((command) => command.step)).toEqual([
+			"stage",
+			"commit",
+		]);
+		// The pane left for that window, and its draft went with it.
+		expect(api.getPanel(panelId)).toBeUndefined();
+		expect(
+			context.source.getState().chatDraftMoves[identity.agentId].role,
+		).toBe("departed");
+		expect(
+			context.source.getState().chatDrafts[identity.agentId],
+		).toBeUndefined();
+		expect(
+			context.source
+				.getState()
+				.spaces.some((space) => space.id === context.destinationId),
+		).toBe(true);
+		expect(context.closeWindow).not.toHaveBeenCalled();
+		expect(failuresSaid()).toEqual([]);
+		const left = context.commands[0]
+			.transfer as unknown as AgentChatDraftTransfer;
+		// Ended once: asked again, it changes nothing.
+		expect(await endAgentChatDraftMoveWithoutDestination(left)).toBeUndefined();
+		// Checking the ended move fails, because the window is closed, and
+		// changes nothing.
+		await expect(
+			recoverAgentChatDraftMove({ transfer: left, intent: "finish" }),
+		).rejects.toThrow("sent to is closed");
+		expect(
+			context.source.getState().chatDraftMoves[identity.agentId].role,
+		).toBe("departed");
+		// So the pane is not refused when it comes back to this window.
+		context.source.getState().applyChatDraftMove({
+			action: "stage",
+			packet: { transfer: { ...left, id: crypto.randomUUID() }, drafts: {} },
+		});
+		expect(
+			context.source.getState().chatDraftMoves[identity.agentId].role,
+		).toBe("destination");
+	} finally {
+		await vi.advanceTimersByTimeAsync(240_001);
+		await pending;
+		log.mockRestore();
+	}
+});
+
+it.each(["finish", "cancel"] as const)(
+	"a move left pending ends at once when asked to %s after its new window closed",
+	async (intent) => {
+		const api = source();
+		const before = context.source.getState().chatDrafts[identity.agentId];
+		context.drop = "all";
+		vi.useFakeTimers();
+		const log = vi.spyOn(console, "error").mockImplementation(() => {});
+		// Who follows this window's store, to see the kept Space's watcher go.
+		const following = new Set<unknown>();
+		const subscribe = context.source.subscribe.bind(context.source);
+		const followed = vi
+			.spyOn(context.source, "subscribe")
+			.mockImplementation((...args: Parameters<typeof subscribe>) => {
+				following.add(args[0]);
+				const stop = subscribe(...args);
+				return () => {
+					following.delete(args[0]);
+					stop();
+				};
+			});
+		const pending = popOutPanels("source", [panelId]);
+		try {
+			await vi.waitFor(() =>
+				expect(context.commands.map((command) => command.step)).toContain(
+					"stage",
+				),
+			);
+			await vi.advanceTimersByTimeAsync(240_002);
+			expect(await pending).toBeNull();
+			// Whatever else changes meanwhile, the Space goes on waiting.
+			context.source.setState({});
+			const whilePending = following.size;
+			const { transfer } =
+				context.source.getState().chatDraftMoves[identity.agentId];
+			closeWindow(context.destinationLabel);
+			let status: string | undefined;
+			void recoverAgentChatDraftMove({ transfer, intent }).then((receipt) => {
+				status = receipt.status;
+			});
+			// Until then the Space opened for the move waits with it.
+			expect(context.closeWindow).not.toHaveBeenCalled();
+			await vi.waitFor(() => expect(status).toBe("aborted"));
+			expect(context.source.getState().chatDraftMoves).toEqual({});
+			expect(context.source.getState().chatDrafts[identity.agentId]).toBe(
+				before,
+			);
+			expect(api.getPanel(panelId)).toBeDefined();
+			context.source.getState().updateChatDraft(identity, (draft) => draft);
+			// The Space was kept for the move only: still empty, it goes with it.
+			expect(
+				context.source
+					.getState()
+					.spaces.some((space) => space.id === context.destinationId),
+			).toBe(false);
+			expect(context.closeWindow.mock.calls).toEqual([[context.destinationId]]);
+			// The Space's watcher stops with the move it waited for.
+			expect(following.size).toBe(whilePending - 1);
+		} finally {
+			await vi.advanceTimersByTimeAsync(240_001);
+			followed.mockRestore();
+			log.mockRestore();
+		}
+	},
+);
+
+it("a pending move whose pane is in neither Space keeps its draft when it is checked after the new window closed", async () => {
+	const api = source();
+	const before = context.source.getState().chatDrafts[identity.agentId];
+	context.drop = "all";
+	vi.useFakeTimers();
+	const log = vi.spyOn(console, "error").mockImplementation(() => {});
+	const pending = popOutPanels("source", [panelId]);
+	try {
+		await vi.waitFor(() =>
+			expect(context.commands.map((command) => command.step)).toContain(
+				"stage",
+			),
+		);
+		await vi.advanceTimersByTimeAsync(240_002);
+		expect(await pending).toBeNull();
+		const { transfer } =
+			context.source.getState().chatDraftMoves[identity.agentId];
+		// The pane was closed meanwhile: it did not go to the new window.
+		const pane = api.getPanel(panelId);
+		if (!pane) throw new Error("the pane left its Space");
+		api.removePanel(pane);
+		context.source.getState().saveLayout("source", api.toJSON());
+		closeWindow(context.destinationLabel);
+		let status: string | undefined;
+		void recoverAgentChatDraftMove({ transfer, intent: "finish" }).then(
+			(receipt) => {
+				status = receipt.status;
+			},
+		);
+		await vi.waitFor(() => expect(status).toBe("aborted"));
+		// The words are not dropped, and the chat takes more of them.
+		expect(context.source.getState().chatDraftMoves).toEqual({});
+		expect(context.source.getState().chatDrafts[identity.agentId]).toBe(before);
+		context.source.getState().updateChatDraft(identity, (draft) => draft);
+	} finally {
+		await vi.advanceTimersByTimeAsync(240_001);
+		log.mockRestore();
+	}
+});
+
+const second = {
+	...identity,
+	agentId: "second-chat",
+	interactionSessionId: "second-conversation",
+};
+const secondPanelId = `agent:${second.agentId}`;
+/** A second chat pane beside the first, with words of its own. */
+function secondChat(api: DockviewApi) {
+	context.source.setState((state) => ({
+		agents: [
+			...state.agents,
+			{
+				...state.agents[0],
+				id: second.agentId,
+				interactionProfile: {
+					schemaVersion: 1,
+					kind: "structured_protocol",
+					backendProfileId: second.backendProfileId,
+					interactionSessionId: second.interactionSessionId,
+				},
+			},
+		],
+	}));
+	api.addPanel({
+		id: secondPanelId,
+		component: "agent",
+		title: "Second",
+		params: { agentRef: { agentId: second.agentId } },
+	});
+	context.source.getState().saveLayout("source", api.toJSON());
+	context.source
+		.getState()
+		.updateChatDraft(second, () => ({ text: "둘째 초안", attachments: [] }));
+}
+
+it("two panes: a new window that closes after it took the first draft leaves each draft with its pane", async () => {
+	const api = source();
+	secondChat(api);
+	const before = context.source.getState().chatDrafts;
+	context.closesAt = "stage";
+	context.closesAfter = 1;
+	vi.useFakeTimers();
+	const log = vi.spyOn(console, "error").mockImplementation(() => {});
+	let moved: string | null | undefined;
+	const pending = popOutPanels("source", [panelId, secondPanelId]).then(
+		(result) => {
+			moved = result;
+		},
+	);
+	try {
+		await vi.waitFor(() => expect(moved).toBeNull());
+		expect(context.commands.map((command) => command.step)).toEqual([
+			"stage",
+			"stage",
+			"abort",
+			"abort",
+		]);
+		// Neither move is left to settle: not the one that window had taken.
+		expect(context.source.getState().chatDraftMoves).toEqual({});
+		expect(context.source.getState().chatDrafts).toEqual(before);
+		expect(api.getPanel(panelId)).toBeDefined();
+		expect(api.getPanel(secondPanelId)).toBeDefined();
+		expect(
+			context.source
+				.getState()
+				.spaces.some((space) => space.id === context.destinationId),
+		).toBe(false);
+	} finally {
+		await vi.advanceTimersByTimeAsync(240_001);
+		await pending;
+		log.mockRestore();
+	}
+});
+
+it("two panes: a new window that closes after it confirmed the first draft leaves no move to settle", async () => {
+	const api = source();
+	secondChat(api);
+	context.closesAt = "commit";
+	context.closesAfter = 1;
+	vi.useFakeTimers();
+	const log = vi.spyOn(console, "error").mockImplementation(() => {});
+	let moved: string | null | undefined;
+	const pending = popOutPanels("source", [panelId, secondPanelId]).then(
+		(result) => {
+			moved = result;
+		},
+	);
+	try {
+		await vi.waitFor(() => expect(moved).toBeNull());
+		expect(context.commands.map((command) => command.step)).toEqual([
+			"stage",
+			"stage",
+			"commit",
+			"commit",
+		]);
+		// Both panes left with their drafts, the second unconfirmed.
+		for (const agentId of [identity.agentId, second.agentId]) {
+			expect(context.source.getState().chatDraftMoves[agentId].role).toBe(
+				"departed",
+			);
+			expect(context.source.getState().chatDrafts[agentId]).toBeUndefined();
+		}
+		expect(api.getPanel(panelId)).toBeUndefined();
+		expect(api.getPanel(secondPanelId)).toBeUndefined();
+		expect(failuresSaid()).toEqual([]);
+	} finally {
+		await vi.advanceTimersByTimeAsync(240_001);
+		await pending;
+		log.mockRestore();
+	}
+});
+
+it("a move whose pane left ends when it is checked after the new window closed", async () => {
+	source();
+	context.drop = "commit";
+	vi.useFakeTimers();
+	const log = vi.spyOn(console, "error").mockImplementation(() => {});
+	const pending = popOutPanels("source", [panelId]);
+	try {
+		await vi.waitFor(() =>
+			expect(context.commands.map((command) => command.step)).toContain(
+				"commit",
+			),
+		);
+		await vi.advanceTimersByTimeAsync(120_001);
+		expect(await pending).toBeNull();
+		const { transfer } =
+			context.source.getState().chatDraftMoves[identity.agentId];
+		closeWindow(context.destinationLabel);
+		let status: string | undefined;
+		void recoverAgentChatDraftMove({ transfer, intent: "finish" }).then(
+			(receipt) => {
+				status = receipt.status;
+			},
+		);
+		await vi.waitFor(() => expect(status).toBe("committed"));
+		expect(
+			context.source.getState().chatDraftMoves[identity.agentId].role,
+		).toBe("departed");
+		expect(
+			context.source.getState().chatDrafts[identity.agentId],
+		).toBeUndefined();
+		// The Space holds the pane: it stays.
+		expect(
+			context.source
+				.getState()
+				.spaces.some((space) => space.id === context.destinationId),
+		).toBe(true);
+		expect(context.closeWindow).not.toHaveBeenCalled();
+	} finally {
+		await vi.advanceTimersByTimeAsync(240_001);
+		log.mockRestore();
+	}
+});
+
+it("a move that another failure left pending still waits to be checked", async () => {
+	source();
+	context.drop = "all";
+	vi.useFakeTimers();
+	const log = vi.spyOn(console, "error").mockImplementation(() => {});
+	const pending = popOutPanels("source", [panelId]);
+	try {
+		await vi.waitFor(() =>
+			expect(context.commands.map((command) => command.step)).toContain(
+				"stage",
+			),
+		);
+		await vi.advanceTimersByTimeAsync(240_002);
+		expect(await pending).toBeNull();
+		const { transfer } =
+			context.source.getState().chatDraftMoves[identity.agentId];
+		// The window is open and does not answer: nothing says the move is over.
+		let failure: unknown;
+		void recoverAgentChatDraftMove({ transfer, intent: "cancel" }).catch(
+			(error) => {
+				failure = error;
+			},
+		);
+		await vi.advanceTimersByTimeAsync(119_000);
+		expect(failure).toBeUndefined();
+		await vi.advanceTimersByTimeAsync(1_001);
+		expect(String(failure)).toContain("response timed out");
+		// Nor is it ended for another transfer of the same chat.
+		expect(
+			await endAgentChatDraftMoveWithoutDestination({
+				...transfer,
+				id: crypto.randomUUID(),
+			}),
+		).toBeUndefined();
+		expect(
+			context.source.getState().chatDraftMoves[identity.agentId].role,
+		).toBe("source");
+	} finally {
+		await vi.advanceTimersByTimeAsync(240_001);
+		log.mockRestore();
+	}
 });
 
 it.each(["pane:opaque", "launcher:slot", "agent:old-owner"])(
@@ -638,6 +1081,8 @@ it("waits for the layout the source saved when the new window's read of the stor
 		expect(await popOutPanels("source", [panelId])).toBe(context.destinationId);
 		expect(log).not.toHaveBeenCalled();
 		expect(looks).toHaveBeenCalledTimes(3);
+		// One reader for every look: the store keeps its answer by reader.
+		expect(new Set(looks.mock.calls.map(([, reader]) => reader)).size).toBe(1);
 	} finally {
 		log.mockRestore();
 		looks.mockRestore();
@@ -714,6 +1159,195 @@ it("refuses at once when the saved layouts hold the moved pane in neither Space"
 		expect(String(log.mock.calls[0]?.[1])).toContain("recipient changed");
 	} finally {
 		looks.mockRestore();
+		log.mockRestore();
+	}
+});
+
+/** A move left pending by a window that answered nothing, which then closed. */
+async function pendingMoveOfClosedWindow() {
+	context.drop = "all";
+	const pending = popOutPanels("source", [panelId]);
+	await vi.waitFor(() =>
+		expect(context.commands.map((command) => command.step)).toContain("stage"),
+	);
+	await vi.advanceTimersByTimeAsync(240_002);
+	expect(await pending).toBeNull();
+	closeWindow(context.destinationLabel);
+	return context.source.getState().chatDraftMoves[identity.agentId].transfer;
+}
+
+it.each(["stage", "commit"] as const)(
+	"a move whose new window closed at %s has ended when the move returns, however slow the look at the saved layouts",
+	async (step) => {
+		source();
+		context.closesAt = step;
+		vi.useFakeTimers();
+		const log = vi.spyOn(console, "error").mockImplementation(() => {});
+		const look = durableAppStorage.read.bind(durableAppStorage);
+		const looks = vi
+			.spyOn(durableAppStorage, "read")
+			.mockImplementation(
+				async (name: string, reader: (current: never) => unknown) => {
+					await new Promise((resolve) => setTimeout(resolve, 300));
+					return look(name, reader as never);
+				},
+			);
+		let moved: string | null | undefined;
+		const pending = popOutPanels("source", [panelId]).then((result) => {
+			moved = result;
+		});
+		try {
+			await vi.waitFor(() => expect(moved).toBeNull());
+			expect(
+				pendingAgentChatDraftMoves(
+					context.source.getState().chatDraftMoves,
+					"source",
+				),
+			).toEqual([]);
+		} finally {
+			looks.mockRestore();
+			await vi.advanceTimersByTimeAsync(240_001);
+			await pending;
+			log.mockRestore();
+		}
+	},
+);
+
+it("a pane saved in a Space this window does not list keeps its draft here", async () => {
+	source();
+	const before = context.source.getState().chatDrafts[identity.agentId];
+	vi.useFakeTimers();
+	const log = vi.spyOn(console, "error").mockImplementation(() => {});
+	const looks = vi.spyOn(durableAppStorage, "read");
+	try {
+		const transfer = await pendingMoveOfClosedWindow();
+		looks.mockImplementation(
+			lookAt(() => ({
+				state: {
+					layouts: {
+						[context.destinationId]: context.source.getState().layouts.source,
+					},
+				},
+			})),
+		);
+		context.source.setState((state) => ({
+			spaces: state.spaces.filter(({ id }) => id !== context.destinationId),
+		}));
+		expect(
+			(await recoverAgentChatDraftMove({ transfer, intent: "finish" })).status,
+		).toBe("aborted");
+		expect(context.source.getState().chatDraftMoves).toEqual({});
+		expect(context.source.getState().chatDrafts[identity.agentId]).toBe(before);
+	} finally {
+		looks.mockRestore();
+		await vi.advanceTimersByTimeAsync(240_001);
+		log.mockRestore();
+	}
+});
+
+it("a move that ended while the saved layouts were read stays as it ended", async () => {
+	source();
+	const before = context.source.getState().chatDrafts[identity.agentId];
+	vi.useFakeTimers();
+	const log = vi.spyOn(console, "error").mockImplementation(() => {});
+	const looks = vi.spyOn(durableAppStorage, "read");
+	try {
+		const transfer = await pendingMoveOfClosedWindow();
+		looks.mockImplementation((name, reader) => {
+			// Ended meanwhile, with the draft kept.
+			context.source.getState().applyChatDraftMove({
+				action: "release",
+				transfer,
+				receipt: {
+					kind: "draft_move",
+					id: transfer.id,
+					digest: transfer.digest,
+					status: "aborted",
+				},
+			});
+			return lookAt(() => ({
+				state: {
+					layouts: {
+						[context.destinationId]: context.source.getState().layouts.source,
+					},
+				},
+			}))(name, reader as never) as never;
+		});
+		expect(
+			await endAgentChatDraftMoveWithoutDestination(transfer),
+		).toBeUndefined();
+		expect(context.source.getState().chatDraftMoves).toEqual({});
+		expect(context.source.getState().chatDrafts[identity.agentId]).toBe(before);
+	} finally {
+		looks.mockRestore();
+		await vi.advanceTimersByTimeAsync(240_001);
+		log.mockRestore();
+	}
+});
+
+it("saved layouts that cannot be read leave the move to be checked again", async () => {
+	source();
+	const before = context.source.getState().chatDrafts[identity.agentId];
+	vi.useFakeTimers();
+	const log = vi.spyOn(console, "error").mockImplementation(() => {});
+	const looks = vi.spyOn(durableAppStorage, "read");
+	try {
+		const transfer = await pendingMoveOfClosedWindow();
+		looks.mockRejectedValueOnce(new Error("not now"));
+		await expect(
+			recoverAgentChatDraftMove({ transfer, intent: "finish" }),
+		).rejects.toThrow("sent to is closed");
+		expect(
+			context.source.getState().chatDraftMoves[identity.agentId].role,
+		).toBe("source");
+		expect(
+			(await recoverAgentChatDraftMove({ transfer, intent: "finish" })).status,
+		).toBe("aborted");
+		expect(context.source.getState().chatDraftMoves).toEqual({});
+		expect(context.source.getState().chatDrafts[identity.agentId]).toBe(before);
+	} finally {
+		looks.mockRestore();
+		await vi.advanceTimersByTimeAsync(240_001);
+		log.mockRestore();
+	}
+});
+
+it("a pane moved into a Space this window can show keeps its draft here when that Space's window closed", async () => {
+	const api = source();
+	context.source.setState((state) => ({
+		spaces: [...state.spaces, { id: "target", name: "Target" }],
+	}));
+	await context.open("target");
+	const before = context.source.getState().chatDrafts[identity.agentId];
+	context.closesAt = "commit";
+	vi.useFakeTimers();
+	const log = vi.spyOn(console, "error").mockImplementation(() => {});
+	let ended = false;
+	const pending = movePanelsToDesktop(
+		[{ panelId, fromDesktopId: "source" }],
+		"target",
+	).finally(() => {
+		ended = true;
+	});
+	try {
+		await vi.waitFor(() => expect(ended).toBe(true));
+		expect(context.commands.map((command) => command.step)).toEqual([
+			"stage",
+			"commit",
+		]);
+		// The pane is in the other Space, which this window shows next: its
+		// words wait there for it, and no move is left to settle.
+		expect(api.getPanel(panelId)).toBeUndefined();
+		expect(context.source.getState().chatDraftMoves).toEqual({});
+		expect(context.source.getState().chatDrafts[identity.agentId]).toEqual(
+			before,
+		);
+		context.source
+			.getState()
+			.updateChatDraft(identity, (draft) => ({ ...draft, text: "이어서" }));
+	} finally {
+		await vi.advanceTimersByTimeAsync(240_001);
+		await pending.catch(() => undefined);
 		log.mockRestore();
 	}
 });
@@ -1011,6 +1645,159 @@ it("return confirms a draft that is still arriving, then moves the pane and the 
 		expect(ids[5]).not.toBe(ids[0]);
 		expect(ids[6]).toBe(ids[5]);
 	} finally {
+		log.mockRestore();
+	}
+});
+
+it("a draft that arrived with its pane becomes this window's when the window it came from has closed", async () => {
+	const log = vi.spyOn(console, "error").mockImplementation(() => {});
+	try {
+		await arrivingDraft();
+		const { transfer } =
+			context.destination.getState().chatDraftMoves[identity.agentId];
+		closeWindow("main");
+		// "Check move", pressed in the new window.
+		context.label = context.destinationLabel;
+		const receipt = await recoverAgentChatDraftMove({
+			transfer,
+			intent: "finish",
+		});
+		expect(receipt.status).toBe("committed");
+		expect(
+			context.destination.getState().chatDrafts[identity.agentId][key],
+		).toEqual({ text: "한글 초안\n ", attachments: [image] });
+		expect(
+			context.destination.getState().chatDraftMoves[identity.agentId],
+		).toBeUndefined();
+		context.destination
+			.getState()
+			.updateChatDraft(identity, (draft) => ({ ...draft, text: "이어서" }));
+	} finally {
+		log.mockRestore();
+	}
+});
+
+it("a draft whose pane this window was given but does not show yet waits, and is not dropped", async () => {
+	const log = vi.spyOn(console, "error").mockImplementation(() => {});
+	try {
+		await arrivingDraft();
+		const { transfer } =
+			context.destination.getState().chatDraftMoves[identity.agentId];
+		closeWindow("main");
+		// "Check move", pressed in the new window while its reads of the store
+		// miss the pane again.
+		context.label = context.destinationLabel;
+		context.staleReads = Number.POSITIVE_INFINITY;
+		const looks = vi
+			.spyOn(durableAppStorage, "query")
+			.mockImplementation(lookAt(() => ({ state: { layouts: {} } })));
+		try {
+			await expect(
+				recoverAgentChatDraftMove({ transfer, intent: "finish" }),
+			).rejects.toThrow("recipient changed");
+		} finally {
+			looks.mockRestore();
+		}
+		expect(
+			context.destination.getState().chatDraftMoves[identity.agentId].role,
+		).toBe("destination");
+		// Once it shows the pane, the same press ends the move.
+		context.staleReads = 0;
+		const receipt = await recoverAgentChatDraftMove({
+			transfer,
+			intent: "finish",
+		});
+		expect(receipt.status).toBe("committed");
+		expect(
+			context.destination.getState().chatDrafts[identity.agentId][key].text,
+		).toBe("한글 초안\n ");
+	} finally {
+		log.mockRestore();
+	}
+});
+
+it("a draft sent to this window before its page loaded again is not ended here", async () => {
+	const log = vi.spyOn(console, "error").mockImplementation(() => {});
+	const flushes = vi.spyOn(durableAppStorage, "flush");
+	try {
+		await arrivingDraft();
+		const { transfer } =
+			context.destination.getState().chatDraftMoves[identity.agentId];
+		closeWindow("main");
+		context.label = context.destinationLabel;
+		flushes.mockClear();
+		await expect(
+			recoverAgentChatDraftMove({
+				transfer: {
+					...transfer,
+					destination: {
+						...transfer.destination,
+						windowGeneration: "before-reload",
+					},
+				},
+				intent: "finish",
+			}),
+		).rejects.toThrow("owner changed");
+		// Refused before the store is read for it.
+		expect(flushes).not.toHaveBeenCalled();
+		expect(
+			context.destination.getState().chatDraftMoves[identity.agentId].role,
+		).toBe("destination");
+	} finally {
+		flushes.mockRestore();
+		log.mockRestore();
+	}
+});
+
+it("a draft whose pane stayed in the window that closed is not kept where it was sent", async () => {
+	source();
+	const layoutBefore = context.source.getState().layouts.source;
+	// The window the draft came from closes once the copy is staged here, and
+	// the saved layouts go on showing the pane in its Space.
+	context.afterStage = () => closeWindow("main");
+	const looks = vi
+		.spyOn(durableAppStorage, "query")
+		.mockImplementation(
+			lookAt(() => ({ state: { layouts: { source: layoutBefore } } })),
+		);
+	vi.useFakeTimers();
+	const log = vi.spyOn(console, "error").mockImplementation(() => {});
+	const pending = popOutPanels("source", [panelId]);
+	try {
+		await vi.waitFor(() =>
+			expect(
+				context.destination.getState().chatDraftMoves[identity.agentId]?.role,
+			).toBe("destination"),
+		);
+		const { transfer } =
+			context.destination.getState().chatDraftMoves[identity.agentId];
+		// "Check move", pressed in the new window.
+		context.label = context.destinationLabel;
+		let status: string | undefined;
+		void recoverAgentChatDraftMove({ transfer, intent: "finish" }).then(
+			(receipt) => {
+				status = receipt.status;
+			},
+		);
+		// A save that shows late still counts, for as long as a commit waits.
+		await vi.advanceTimersByTimeAsync(9_000);
+		expect(status).toBeUndefined();
+		await vi.advanceTimersByTimeAsync(1_100);
+		expect(status).toBe("aborted");
+		expect(
+			context.destination.getState().chatDraftMoves[identity.agentId],
+		).toBeUndefined();
+		expect(context.destination.getState().chatDrafts).toEqual({});
+		// The pane can come here later: a draft sent with it is taken.
+		context.destination.getState().applyChatDraftMove({
+			action: "stage",
+			packet: { transfer: { ...transfer, id: crypto.randomUUID() }, drafts: {} },
+		});
+	} finally {
+		context.label = "main";
+		await vi.advanceTimersByTimeAsync(240_001);
+		await pending;
+		looks.mockRestore();
 		log.mockRestore();
 	}
 });
