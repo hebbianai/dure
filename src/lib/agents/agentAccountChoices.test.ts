@@ -228,4 +228,27 @@ describe("the backend whose logins an agent's account moves take", () => {
 		expect(agentLoginBackendProfileId(chat("ssh-dev"), undefined)).toBe("ssh-dev");
 		expect(agentLoginBackendProfileId(chat("local"), undefined)).toBeUndefined();
 	});
+
+	it("is the one an SSH Terminal without a project records, never one on this computer", () => {
+		const remote = managedAgentFixture({
+			runtimeBinding: {
+				schemaVersion: 1,
+				runtime: "hmux_managed_v1",
+				source: "ssh",
+				hostId: "host-1",
+				sessionId: "session-1",
+				workspaceId: "workspace-1",
+				createIdempotencyKey: "create-1",
+				commandBridgeNonce: "bridge-1",
+				backendProfileId: "ssh-dev",
+			},
+		});
+		expect(agentLoginBackendProfileId(remote, undefined)).toBe("ssh-dev");
+		for (const backendProfileId of [undefined, "local", "this-mac"]) {
+			const local = managedAgentFixture({
+				runtimeBinding: managedBindingFixture({ backendProfileId }),
+			});
+			expect(agentLoginBackendProfileId(local, undefined)).toBeUndefined();
+		}
+	});
 });

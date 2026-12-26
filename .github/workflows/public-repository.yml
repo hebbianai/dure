@@ -511,7 +511,8 @@ jobs:
           CI_FROM_FORK: ${{ github.event.pull_request.head.repo.full_name != github.repository }}
         run: node scripts/public-ci.mjs macos-in-queue
 
-  # The part of the Hmux and desktop checks that needs no Mac: formatting and lints.
+  # The part of the Hmux and desktop checks that needs no Mac: formatting and lints,
+  # with the lint of `hmux-client` as the phone builds it (`pnpm hmux:mobile`, #3449).
   # A pull request leaves those checks to the merge queue, where a failure takes it
   # out and starts everything behind it again. Other runs repeat this job: the
   # release runs this job on its tag, and a lint that only Linux reports must not
@@ -785,7 +786,8 @@ jobs:
     # the lints, which also read that code. The runtime and the Host link the
     # exact-pin Ghostty core, which this job prepares for macOS. `hmux-linux`
     # runs every crate's tests, and `linux-lints` formats the workspace and lints
-    # it for Linux and Windows (#2866).
+    # it for Linux and Windows (#2866), and `hmux-client` as the phone builds it
+    # for iOS (#3449).
     runs-on: macos-15
     # The merge queue merges nothing while the entry at its front waits for
     # this job, so a hang stops here (#1598).

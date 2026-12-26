@@ -6,11 +6,11 @@ import { RELEASE_REPOSITORY, releaseAssetUrl } from "./release-assets.mjs";
 import {
   DURE_UPDATER_PUBLIC_KEY,
   hashFile,
-  verifyUpdaterSignature,
+  verifyUpdaterDigestSignature,
 } from "./updater-signature.mjs";
 
-// One asset of a published Dure release, checked twice before anyone runs it:
-// its bytes match the SHA-256 digest GitHub recorded at upload, and its
+// One asset of a published Dure release, checked twice before anyone runs it,
+// whether it was downloaded here or by the host it is for: its bytes match the SHA-256 digest GitHub recorded at upload, and its
 // updater signature verifies against the key the app's own updates trust,
 // with the asset's name in the signed comment.
 
@@ -108,6 +108,8 @@ async function releaseAssets(fetchImpl, repository, version) {
   return new Map(release.assets.map((asset) => [asset?.name, asset]));
 }
 
+/** Download `url` into `file`, never more than `expectedSize` bytes of it;
+ * resolves how many it had. */
 async function download(fetchImpl, url, file, expectedSize) {
   const response = await request(fetchImpl, url, DOWNLOAD_DEADLINE_MS, "release_download_failed");
   if (!response.ok || !response.body) {
@@ -129,14 +131,17 @@ async function download(fetchImpl, url, file, expectedSize) {
   } catch (error) {
     fail("release_download_failed", { cause: error, detail: error?.message });
   }
-  if (received !== expectedSize) {
-    fail("release_asset_mismatch", { detail: "size differs from the release record" });
-  }
+  return received;
 }
 
-/** Release `v<version>`'s asset `name`, as GitHub recorded it: its size and
- * digest, and that it is signed. */
-async function publishedAsset(fetchImpl, repository, version, name) {
+/** Release `v<version>`'s asset `name`, as GitHub recorded it, and that it is
+ * signed: `{ name, size, sha256, url }`. */
+export async function readReleaseAsset({
+  version,
+  name,
+  fetchImpl = fetch,
+  repository = RELEASE_REPOSITORY,
+}) {
   if (!RELEASE_VERSION.test(version ?? "")) fail("release_version_invalid", { detail: version });
   const assets = await releaseAssets(fetchImpl, repository, version);
   const asset = assets.get(name);
@@ -150,7 +155,7 @@ async function publishedAsset(fetchImpl, repository, version, name) {
   ) {
     fail("release_asset_missing", { detail: name });
   }
-  return { size: asset.size, digest };
+  return { name, size: asset.size, sha256: digest, url: releaseAssetUrl(repository, version, name) };
 }
 
 /**
@@ -167,11 +172,11 @@ export async function readReleaseAssetRange({
   fetchImpl = fetch,
   repository = RELEASE_REPOSITORY,
 }) {
-  const { size } = await publishedAsset(fetchImpl, repository, version, name);
+  const { size, url } = await readReleaseAsset({ version, name, fetchImpl, repository });
   const [start, end] = range(size).map((offset) => Math.min(Math.max(offset, 0), size - 1));
   const response = await request(
     fetchImpl,
-    releaseAssetUrl(repository, version, name),
+    url,
     LOOKUP_DEADLINE_MS,
     "release_download_failed",
     { ...REQUEST_HEADERS, Range: `bytes=${start}-${end}` },
@@ -207,47 +212,66 @@ export async function readReleaseAssetRange({
 }
 
 /**
+ * Read the updater signature of `asset` (`readReleaseAsset`) and resolve the
+ * check of what was downloaded as it, here or on another computer:
+ * `verify({ size, sha256, blake2b512 })` throws unless the size and SHA-256
+ * are the ones the release recorded and Dure's release key signed the
+ * BLAKE2b-512 for the asset's own name.
+ */
+export async function releaseAssetVerifier(
+  asset,
+  { fetchImpl = fetch, publicKey = DURE_UPDATER_PUBLIC_KEY } = {},
+) {
+  const response = await request(
+    fetchImpl,
+    `${asset.url}.sig`,
+    LOOKUP_DEADLINE_MS,
+    "release_download_failed",
+  );
+  if (!response.ok) fail("release_download_failed", { detail: `HTTP ${response.status}` });
+  const signature = (
+    await boundedBytes(response, MAX_SIGNATURE_BYTES, "release_signature_invalid")
+  ).toString("utf8");
+  return ({ size, sha256, blake2b512 }) => {
+    if (size !== asset.size) {
+      fail("release_asset_mismatch", { detail: "size differs from the release record" });
+    }
+    if (sha256 !== asset.sha256) fail("release_asset_mismatch");
+    let signed;
+    try {
+      signed = verifyUpdaterDigestSignature(blake2b512, publicKey, signature.trim());
+    } catch (error) {
+      fail("release_signature_invalid", { cause: error });
+    }
+    if (signed.file !== asset.name) {
+      fail("release_signature_invalid", { detail: "signed for another file" });
+    }
+  };
+}
+
+/**
  * Download one asset of release `v<version>` into `directory` and verify it.
  * Resolves `{ file, name, size, sha256 }` only for bytes that match the
  * release's recorded digest and carry Dure's updater signature for `name`.
- * `onStart({ size })` hears the asset's recorded size once the release names
- * it, before anything of it is downloaded.
+ * `asset` is the release's record of it where `readReleaseAsset` read it
+ * already. `onStart({ size })` hears the asset's recorded size once the
+ * release names it, before anything of it is downloaded.
  */
 export async function downloadVerifiedReleaseAsset({
   version,
   name,
+  asset: known,
   directory,
   fetchImpl = fetch,
   publicKey = DURE_UPDATER_PUBLIC_KEY,
   repository = RELEASE_REPOSITORY,
   onStart = () => {},
 }) {
-  const asset = await publishedAsset(fetchImpl, repository, version, name);
+  const asset = known ?? (await readReleaseAsset({ version, name, fetchImpl, repository }));
   onStart({ size: asset.size });
-  const { digest } = asset;
-  const signatureResponse = await request(
-    fetchImpl,
-    releaseAssetUrl(repository, version, `${name}.sig`),
-    LOOKUP_DEADLINE_MS,
-    "release_download_failed",
-  );
-  if (!signatureResponse.ok) {
-    fail("release_download_failed", { detail: `HTTP ${signatureResponse.status}` });
-  }
-  const signature = (
-    await boundedBytes(signatureResponse, MAX_SIGNATURE_BYTES, "release_signature_invalid")
-  ).toString("utf8");
-  const file = join(directory, name);
-  await download(fetchImpl, releaseAssetUrl(repository, version, name), file, asset.size);
-  if (hashFile(file) !== digest) fail("release_asset_mismatch");
-  let signed;
-  try {
-    signed = verifyUpdaterSignature(file, publicKey, signature.trim());
-  } catch (error) {
-    fail("release_signature_invalid", { cause: error });
-  }
-  if (signed.file !== name) {
-    fail("release_signature_invalid", { detail: "signed for another file" });
-  }
-  return { file, name, size: asset.size, sha256: digest };
+  const verify = await releaseAssetVerifier(asset, { fetchImpl, publicKey });
+  const file = join(directory, asset.name);
+  const size = await download(fetchImpl, asset.url, file, asset.size);
+  verify({ size, sha256: hashFile(file), blake2b512: hashFile(file, "blake2b512") });
+  return { file, name: asset.name, size, sha256: asset.sha256 };
 }

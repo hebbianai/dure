@@ -65,6 +65,7 @@ struct NativeNotificationSettings {
 }
 
 impl NativeNotificationSettings {
+    #[cfg(target_os = "macos")]
     const UNKNOWN: Self = Self {
         authorization: NotificationAuthorization::Unknown,
         presentation: NotificationPresentation::Unknown,
@@ -570,7 +571,7 @@ pub async fn notification_dispatch(
         (NativeNotificationSettings::UNKNOWN, None)
     };
     #[cfg(not(target_os = "macos"))]
-    let settings = NativeNotificationSettings::UNKNOWN;
+    let settings = NativeNotificationSettings::NOTHING_TO_ASK;
     #[cfg(not(target_os = "macos"))]
     let authorization_detail = None;
 

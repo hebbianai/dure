@@ -177,9 +177,14 @@ export function createHomeListing(
 				const { conversation, principal } = opened;
 				if (typeof conversation !== "string" || !conversation) return unavailable;
 				if (typeof principal !== "string" || !principal) return (await talk(id, conversation)) ?? unavailable;
+				const known = listed(id, conversation);
+				if (known) return known;
+				// The computer may have had no conversation until now, and was
+				// set aside: ask it again, so that the answer shows (#4199).
+				void inbox.read(id);
 				// A new conversation, or one outside the recent page, has no
 				// known read position. Open supplies its parties for the screen.
-				return listed(id, conversation) ?? {
+				return {
 					key: recentKey(id, conversation),
 					source: { id, label: target.label },
 					row: { conversation, kind: "dm", with: [{ kind: "agent", agentId, principal, name: target.name }] },

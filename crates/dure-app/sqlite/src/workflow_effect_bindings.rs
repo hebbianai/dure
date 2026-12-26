@@ -11,7 +11,7 @@ pub(crate) async fn bind(
         r#"UPDATE schedule_occurrences SET dispatch_id = ?2
         WHERE schema_version = 2 AND dispatch_id IS NULL AND operation_id IN (
             SELECT operation_id FROM agent_spawn_receipts
-            WHERE json_extract(receipt_json, '$.plan.agentId') = ?1
+            WHERE planned_agent_id = ?1
         )"#,
     )
     .bind(agent_id)
@@ -22,7 +22,7 @@ pub(crate) async fn bind(
         r#"UPDATE workflow_action_effects SET report_dispatch_id = ?2
         WHERE report_dispatch_id IS NULL AND operation_id IN (
             SELECT operation_id FROM agent_spawn_receipts
-            WHERE json_extract(receipt_json, '$.plan.agentId') = ?1
+            WHERE planned_agent_id = ?1
         )"#,
     )
     .bind(agent_id)
