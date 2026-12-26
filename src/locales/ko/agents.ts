@@ -181,9 +181,6 @@ export const agents: Record<string, string> = {
 		"{host}에 파일을 업로드하지 못했습니다. 다시 보내 재시도하세요.",
 	"agents.chat.effortLabel": "추론 강도",
 	"agents.chat.modelLabel": "모델",
-	"agents.chat.launchInPane": "pane에서 모델과 추론 강도 바꾸기",
-	"agents.chat.launchInPaneOpen":
-		"pane을 열어 모델, 추론 강도, 권한 바꾸기",
 	"agents.launch.quotaLimit": "{account} 계정이 {group} 한도에 도달했습니다",
 	"agents.chat.permissionDefault": "기본 권한",
 	"agents.chat.permissionLabel": "권한",

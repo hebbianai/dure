@@ -2,7 +2,6 @@ import {
 	Clock3,
 	Cpu,
 	Gauge,
-	LayoutGrid,
 	Shield,
 	TriangleAlert,
 	X,
@@ -38,10 +37,7 @@ import {
 import { ErrorText } from "@/components/ui/error-text";
 import { IconButton } from "@/components/ui/icon-button";
 import { SelectField, SelectOption } from "@/components/ui/select-field";
-import {
-	ToolbarControl,
-	type ToolbarControlReveal,
-} from "@/components/ui/toolbar-control";
+import type { ToolbarControlReveal } from "@/components/ui/toolbar-control";
 import { usePaneActions } from "@/components/workspace/usePaneActions";
 import {
 	type AgentLaunchSelectionSurface,
@@ -358,24 +354,6 @@ export function useAgentLaunchSelectionOwner({
 			if (failure) setRefusal(failure);
 		},
 	};
-}
-
-/** In the pills' place where none are followed: shows the Agent's pane,
- * which has them (#2718). Show in Space's icon: folded to it alone, the
- * control can't pass for the model pill, and its name is the words it
- * shows. */
-export function AgentLaunchInPaneControl({ onOpen }: { onOpen: () => void }) {
-	return (
-		<ToolbarControl
-			label={t("agents.chat.launchInPane")}
-			title={t("agents.chat.launchInPaneOpen")}
-			icon={<LayoutGrid aria-hidden="true" className="size-3.5 shrink-0" />}
-			reveal={0}
-			onClick={onOpen}
-		>
-			<span className="whitespace-nowrap">{t("agents.chat.launchInPane")}</span>
-		</ToolbarControl>
-	);
 }
 
 /** Renders launch pills from a surface's presentation, wherever its commands

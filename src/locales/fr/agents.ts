@@ -181,9 +181,6 @@ export const agents: Record<string, string> = {
 		"Impossible de transférer les fichiers vers {host}. Renvoyez pour réessayer.",
 	"agents.chat.effortLabel": "Effort de raisonnement",
 	"agents.chat.modelLabel": "Modèle",
-	"agents.chat.launchInPane": "Changer le modèle et l’effort dans son volet",
-	"agents.chat.launchInPaneOpen":
-		"Ouvrez son volet pour changer le modèle, l’effort et les autorisations",
 	"agents.launch.quotaLimit": "{account} a atteint sa limite {group}",
 	"agents.chat.permissionDefault": "Autorisations par défaut",
 	"agents.chat.permissionLabel": "Autorisations",

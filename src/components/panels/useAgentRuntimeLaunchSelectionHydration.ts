@@ -5,7 +5,9 @@ import type {
 	StructuredAgentRuntimeProjectionRecoveryRequestV1,
 } from "@/lib/agents/agentRuntimeStructuredProjectionRecovery";
 import type { DureProviderPermissionModeV1 } from "@/lib/ipc/dureAgentRuntime";
+import { readTerminalLaunchPresentation } from "@/lib/agents/terminalLaunchPresentation";
 import { useStore } from "@/store";
+import type { Agent } from "@/types";
 
 export interface AgentRuntimeLaunchState {
 	loaded: boolean;
@@ -22,6 +24,10 @@ interface AgentRuntimeLaunchSelectionHydrationOptions {
 	ownerKey: string | null;
 	backendProfileId?: string;
 	interactionSessionId?: string;
+	/** The backend a terminal Agent's settings are read from where this
+	 * window has none yet; without it they are not read. */
+	terminalBackendProfileId?: string;
+	getAgent: () => Agent | undefined;
 	isCurrentSource: (
 		agentId: string,
 		backendProfileId: string,
@@ -48,6 +54,8 @@ export function useAgentRuntimeLaunchSelectionHydration({
 	ownerKey,
 	backendProfileId,
 	interactionSessionId,
+	terminalBackendProfileId,
+	getAgent,
 	isCurrentSource,
 	recoverRuntimeProjection,
 }: AgentRuntimeLaunchSelectionHydrationOptions) {
@@ -173,6 +181,33 @@ export function useAgentRuntimeLaunchSelectionHydration({
 		ownerKey,
 		recoverRuntimeProjection,
 	]);
+
+	const terminalSource = projectedLaunchState
+		? undefined
+		: terminalBackendProfileId;
+	useEffect(() => {
+		if (terminalSource === undefined) return;
+		let current = true;
+		const settle = (hydrationError: boolean) =>
+			setLaunchState((state) =>
+				state.ownerKey === ownerKey
+					? state.hydrationError === hydrationError
+						? state
+						: { ...state, hydrationError }
+					: { ...initialLaunchState, hydrationError, ownerKey },
+			);
+		settle(false);
+		void readTerminalLaunchPresentation(
+			{ agentId, backendProfileId: terminalSource },
+			getAgent,
+			() => current,
+		).catch(() => {
+			if (current) settle(true);
+		});
+		return () => {
+			current = false;
+		};
+	}, [agentId, getAgent, hydrationAttempt, ownerKey, terminalSource]);
 
 	const retryHydration = useCallback(
 		() => setHydrationAttempt((attempt) => attempt + 1),

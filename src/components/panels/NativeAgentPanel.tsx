@@ -83,9 +83,8 @@ import { useRemoteAgentCredentialActions } from "@/components/panels/useRemoteAg
 import { useNamedPaneAction } from "@/components/workspace/useNamedPaneAction";
 import { presentForkInAgentPanelDesktop } from "@/components/panels/AgentPanelToolbarFrame";
 import { NativeAgentToolbar } from "@/components/panels/NativeAgentToolbar";
-import { useAgentLaunchSelectionOwner } from "@/components/agents/AgentLaunchSelectionControls";
+import { useTerminalLaunchSelectionOwner } from "@/components/agents/useTerminalLaunchSelectionOwner";
 import { useAgentSessionLaunchSelectionPublication } from "@/components/workspace/useAgentSessionWindowLaunchSelection";
-import { agentProviderCatalogSource } from "@/lib/agents/providerModelCatalogSource";
 import { AgentPluginClaimStatus } from "@/components/plugins/AgentPluginClaimStatus";
 import { DelegateTaskControl } from "@/components/agents/DelegateTaskControl";
 import type { DureAgentRuntimeSourceStopPolicyV1 } from "@/lib/ipc/dureAgentRuntime";
@@ -211,13 +210,11 @@ export function NativeAgentPanel({
   const currentAccount = agentLoginAccount(agent, project, accounts);
   // This pane owns its launch pills; its large window renders the same ones
   // from what the pane publishes and runs their commands here.
-  const launchControls = useAgentLaunchSelectionOwner({
-    provider: agent.provider,
-    runtime: "terminal",
-    launch: backendManaged ? launchSelection : undefined,
-    catalogSource: agentProviderCatalogSource(agent, project, accounts),
-    busy: runtimeTransitioning || !!agent.pendingCredentialSwitch,
-    account: currentAccount,
+  const launchControls = useTerminalLaunchSelectionOwner(agent, {
+    launch: launchSelection,
+    project,
+    accounts,
+    busy: runtimeTransitioning,
   });
   useAgentSessionLaunchSelectionPublication(paneId, launchControls);
   const recoveryRequest = useManagedRecoveryRequest(paneId, binding);

@@ -183,9 +183,6 @@ export const agentsEnglishTranslations: Record<string, string> = {
 		"Couldn't upload the files to {host}. Send again to retry.",
 	"agents.chat.effortLabel": "Reasoning effort",
 	"agents.chat.modelLabel": "Model",
-	"agents.chat.launchInPane": "Change model and effort in its pane",
-	"agents.chat.launchInPaneOpen":
-		"Open its pane to change the model, effort and permissions",
 	"agents.launch.quotaLimit": "{account} is at its {group} limit",
 	"agents.chat.permissionDefault": "Default permissions",
 	"agents.chat.permissionLabel": "Permissions",

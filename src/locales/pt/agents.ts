@@ -181,9 +181,6 @@ export const agents: Record<string, string> = {
 		"Não foi possível enviar os arquivos para {host}. Envie de novo para tentar outra vez.",
 	"agents.chat.effortLabel": "Esforço de raciocínio",
 	"agents.chat.modelLabel": "Modelo",
-	"agents.chat.launchInPane": "Mudar modelo e esforço no painel dele",
-	"agents.chat.launchInPaneOpen":
-		"Abra o painel dele para mudar o modelo, o esforço e as permissões",
 	"agents.launch.quotaLimit": "{account} atingiu o limite de {group}",
 	"agents.chat.permissionDefault": "Permissões padrão",
 	"agents.chat.permissionLabel": "Permissões",

@@ -11,7 +11,6 @@ import {
 import type { AgentSessionWindowRoute } from "@/lib/workspace/window/agentSessionWindowCommand";
 import {
 	type AgentSessionLaunchSelectionMirror,
-	agentPaneLaunchSelection,
 	publishAgentSessionLaunchSelection,
 } from "@/lib/workspace/window/agentSessionWindowLaunchSelection";
 import { agentSessionWindowLaunchSelection } from "@/lib/workspace/window/agentSessionWindowPaneMirrors";
@@ -43,19 +42,6 @@ export function useAgentSessionWindowLaunchSelection(
 				...(sourcePaneOwnerId ? { sourcePaneOwnerId } : {}),
 			}),
 		[agentId, sourceWindowLabel, sourcePaneOwnerId],
-	);
-	return useMirroredLaunchSelection(mirror);
-}
-
-/** Elsewhere in the pane's own window, such as the Work view: the launch
- * pills `paneId` publishes, and every command run on its handlers. None while
- * this window has no such pane or the pane offers none. */
-export function useAgentPaneLaunchSelection(
-	paneId: string | undefined,
-): AgentLaunchSelectionSurface | undefined {
-	const mirror = useMemo(
-		() => (paneId ? agentPaneLaunchSelection(paneId) : undefined),
-		[paneId],
 	);
 	return useMirroredLaunchSelection(mirror);
 }
