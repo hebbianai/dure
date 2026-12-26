@@ -3,26 +3,18 @@
 //! the visible transcript's last user entry is not a turn boundary.
 use std::{
     collections::VecDeque,
-    fs,
+    io::{self, Read as _},
     path::{Path, PathBuf},
     sync::{Mutex, PoisonError},
-    time::SystemTime,
 };
 
 use serde_json::Value;
 
 use crate::{
-    ConversationTurnRole, InboxWake, Limits, MAX_TRANSCRIPT_SOURCE_BYTES, TranscriptRoots,
-    TurnParser, conversation_path, follows_branch, provider_parsers, read_window,
+    ConversationTurnRole, InboxWake, Limits, MAX_TRANSCRIPT_OUTPUT_BYTES,
+    MAX_TRANSCRIPT_SOURCE_BYTES, TranscriptRecord, TranscriptRoots, TurnParser, conversation_path,
+    follows_branch, provider_parsers, read_window, transcript_file::TranscriptFile,
 };
-
-/// How much of a transcript's end is read for its last finished turn, until
-/// a read holds that turn whole. The last is all a read may take.
-const WINDOWS: [u64; 3] = [1024 * 1024, 8 * 1024 * 1024, MAX_TRANSCRIPT_SOURCE_BYTES];
-/// Conversations whose last read is kept, the latest asked about first.
-const MAX_KEPT: usize = 32;
-/// A longer answer is read again rather than kept in memory.
-const MAX_KEPT_RESPONSE_BYTES: usize = 256 * 1024;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum InputOrigin {
@@ -61,103 +53,166 @@ pub fn read(
 /// Prefer the first prompt's answer when the caller still needs it and
 /// identified its record in the decoded prefix. Otherwise return the latest
 /// completion with its own inputs, in the same bounded read.
+///
+/// Whoever waits for an answer asks every few seconds, so this process keeps
+/// where it last read a transcript to and goes on from there.
 pub fn read_for_reply(
     roots: &TranscriptRoots,
     provider: &str,
     conversation: &str,
     initial_prompt_at: Option<u64>,
 ) -> Result<Option<FinalTurn>, String> {
+    static FOLLOWED: Followed = Followed(Mutex::new(VecDeque::new()));
     let (parse, _) = provider_parsers(provider)?;
     let path = conversation_path(roots, provider, conversation)?;
-    KEPT.read(&path, initial_prompt_at, || {
-        // The first prompt and a branch are told only from the whole file.
-        let whole = initial_prompt_at.is_some() || follows_branch(provider);
-        let windows = if whole {
-            &WINDOWS[WINDOWS.len() - 1..]
-        } else {
-            &WINDOWS[..]
-        };
-        let mut turn = None;
-        for source in windows {
-            let window = read_window(
-                &path,
-                provider,
-                conversation,
-                parse,
-                None,
-                Limits {
-                    initial_prompt_at,
-                    source: *source,
-                    ..Limits::DEFAULT
-                },
-                None,
-                0,
-            )?;
-            turn = window.final_turn;
-            if window.final_turn_settled || window.from_start {
-                break;
-            }
-        }
-        Ok(turn)
-    })
+    if follows_branch(provider) {
+        // Only the whole file tells which records are the conversation's.
+        return read_window(
+            &path,
+            provider,
+            conversation,
+            parse,
+            None,
+            Limits {
+                initial_prompt_at,
+                ..Limits::DEFAULT
+            },
+            None,
+            0,
+        )
+        .map(|window| window.final_turn);
+    }
+    FOLLOWED.read(&path, provider, parse, initial_prompt_at)
 }
 
-/// The last finished turns read in this process. Whoever waits for an answer
-/// asks every few seconds, mostly about a file nothing was written to since.
-static KEPT: Kept = Kept(Mutex::new(VecDeque::new()));
+/// How many transcripts are followed: those asked about last.
+const MAX_FOLLOWED: usize = 64;
+/// How much of what was read last must still be there to go on after it.
+const SEAM_BYTES: usize = 256;
 
-struct Kept(Mutex<VecDeque<KeptTurn>>);
+/// The transcripts read here, the one asked about last first.
+struct Followed(Mutex<VecDeque<Follow>>);
 
-struct KeptTurn {
-    path: PathBuf,
-    initial_prompt_at: Option<u64>,
-    len: u64,
-    modified: SystemTime,
-    turn: Option<FinalTurn>,
-}
-
-impl Kept {
+impl Followed {
     fn read(
         &self,
         path: &Path,
+        provider: &str,
+        parse: TurnParser,
         initial_prompt_at: Option<u64>,
-        read: impl FnOnce() -> Result<Option<FinalTurn>, String>,
     ) -> Result<Option<FinalTurn>, String> {
-        // Taken before the read: what is written during it is read next time.
-        let stamp = fs::metadata(path)
-            .and_then(|file| Ok((file.len(), file.modified()?)))
-            .ok();
         let lock = || self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        // Out of the list while it is read: a second reader of the same
+        // transcript starts one of its own rather than wait.
         let earlier = {
-            let mut kept = lock();
-            kept.iter()
+            let mut followed = lock();
+            followed
+                .iter()
                 .position(|it| it.path == path && it.initial_prompt_at == initial_prompt_at)
-                .and_then(|index| kept.remove(index))
+                .and_then(|index| followed.remove(index))
         };
-        let turn = match earlier {
-            Some(it) if Some((it.len, it.modified)) == stamp => it.turn,
-            _ => read()?,
-        };
-        let small = turn
-            .as_ref()
-            .and_then(|turn| turn.response.as_ref())
-            .is_none_or(|text| text.len() <= MAX_KEPT_RESPONSE_BYTES);
-        if let Some((len, modified)) = stamp.filter(|_| small) {
-            let mut kept = lock();
-            kept.push_front(KeptTurn {
-                path: path.to_owned(),
-                initial_prompt_at,
-                len,
-                modified,
-                turn: turn.clone(),
-            });
-            kept.truncate(MAX_KEPT);
-        }
+        let (follow, turn) = Follow::read(earlier, path, provider, parse, initial_prompt_at)?;
+        let mut followed = lock();
+        followed.retain(|it| it.path != path || it.initial_prompt_at != initial_prompt_at);
+        followed.push_front(follow);
+        followed.truncate(MAX_FOLLOWED);
         Ok(turn)
     }
 }
 
-#[derive(Default)]
+/// How far one transcript was read, and what its records said up to there.
+struct Follow {
+    path: PathBuf,
+    initial_prompt_at: Option<u64>,
+    collector: Collector,
+    /// Just past the last record read that has its line break.
+    through: u64,
+    /// The bytes before `through`.
+    seam: Vec<u8>,
+}
+
+impl Follow {
+    /// The transcript's last finished turn, read on from `earlier` when the
+    /// provider only added to the file since, or from the file's bounded end.
+    fn read(
+        earlier: Option<Self>,
+        path: &Path,
+        provider: &str,
+        parse: TurnParser,
+        initial_prompt_at: Option<u64>,
+    ) -> Result<(Self, Option<FinalTurn>), String> {
+        let read_error = |error| format!("read provider transcript: {error}");
+        let mut file = TranscriptFile::open(path).map_err(read_error)?;
+        if !file.metadata().is_file() {
+            return Err("provider transcript is not a regular file".to_string());
+        }
+        let continued = match earlier {
+            Some(follow) => follow.added(&mut file).map_err(read_error)?,
+            None => None,
+        };
+        let (mut follow, bytes) = match continued {
+            Some(continued) => continued,
+            None => {
+                let (start, bytes) = file
+                    .tail(None, 0, MAX_TRANSCRIPT_SOURCE_BYTES, u64::MAX)
+                    .map_err(read_error)?
+                    .ok_or("provider transcript has no end")?
+                    .whole_records();
+                let follow = Self {
+                    path: path.to_owned(),
+                    initial_prompt_at,
+                    collector: Collector::new(start == 0, initial_prompt_at),
+                    through: start,
+                    seam: Vec::new(),
+                };
+                (follow, bytes)
+            }
+        };
+        let whole = bytes
+            .iter()
+            .rposition(|byte| *byte == b'\n')
+            .map_or(0, |index| index + 1);
+        let (records, unterminated) = bytes.split_at(whole);
+        let mut offset = follow.through;
+        follow
+            .collector
+            .read_records(records, &mut offset, provider, parse)?;
+        // The next read begins with a record still being written, so what it
+        // says already is told here and not kept.
+        let turn = if unterminated.is_empty() {
+            follow.collector.last_finished.clone()
+        } else {
+            let mut collector = follow.collector.clone();
+            collector.read_records(unterminated, &mut offset, provider, parse)?;
+            collector.last_finished
+        };
+        follow.through += whole as u64;
+        follow
+            .seam
+            .extend_from_slice(&records[whole.saturating_sub(SEAM_BYTES)..]);
+        let extra = follow.seam.len().saturating_sub(SEAM_BYTES);
+        follow.seam.drain(..extra);
+        Ok((follow, turn))
+    }
+
+    /// This follow with the bytes added after it, or `None` when the file is
+    /// another than the one read, or more was added than one read takes.
+    fn added(self, file: &mut TranscriptFile) -> io::Result<Option<(Self, Vec<u8>)>> {
+        let from = self.through - self.seam.len() as u64;
+        let limit = self.seam.len() as u64 + MAX_TRANSCRIPT_SOURCE_BYTES;
+        let mut bytes = Vec::new();
+        file.records_from(from)?
+            .take(limit + 1)
+            .read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > limit || !bytes.starts_with(&self.seam) {
+            return Ok(None);
+        }
+        bytes.drain(..self.seam.len());
+        Ok(Some((self, bytes)))
+    }
+}
+
+#[derive(Clone, Default)]
 pub(crate) struct Collector {
     initial_prompt_at: Option<u64>,
     turn_key: Option<String>,
@@ -170,10 +225,6 @@ pub(crate) struct Collector {
     first_turn: bool,
     initial_prompt: Option<String>,
     saw_input: bool,
-    /// The turn being read began in these records, after an earlier one: any
-    /// longer read tells the same of it.
-    settled: bool,
-    last_settled: bool,
 }
 
 impl Collector {
@@ -239,7 +290,6 @@ impl Collector {
             if self.turn_key.is_some() || self.after_completion || self.saw_input {
                 self.first_turn = false;
                 self.initial_prompt = None;
-                self.settled = true;
             }
             self.inputs.clear();
             self.started_at = timestamp(value);
@@ -296,7 +346,6 @@ impl Collector {
         }
         if ended(provider, value) {
             self.after_completion = true;
-            self.last_settled = self.settled;
             // A provider can record both a final message and its turn's
             // completion. They describe one turn with the same inputs.
             let Some(key) = self.turn_key.clone() else {
@@ -322,9 +371,41 @@ impl Collector {
         }
     }
 
-    /// The last finished turn, and whether a longer read would tell the same.
-    pub(crate) fn finish(self) -> (Option<FinalTurn>, bool) {
-        (self.last_finished, self.last_settled)
+    pub(crate) fn finish(self) -> Option<FinalTurn> {
+        self.last_finished
+    }
+
+    /// Takes in `records`, whose first starts at `offset`.
+    fn read_records(
+        &mut self,
+        records: &[u8],
+        offset: &mut u64,
+        provider: &str,
+        parse: TurnParser,
+    ) -> Result<(), String> {
+        for raw in records.split_inclusive(|byte| *byte == b'\n') {
+            if self.initial_prompt_at.is_some() && self.has_initial_answer() {
+                break;
+            }
+            let at = *offset;
+            *offset += raw.len() as u64;
+            match TranscriptRecord::decode(raw) {
+                TranscriptRecord::Blank => {}
+                TranscriptRecord::Unreadable => self.unread_record(),
+                TranscriptRecord::Read { value, lossless } => {
+                    if !lossless {
+                        self.unread_record();
+                    }
+                    if provider_final_response(provider, &value)
+                        .is_some_and(|text| text.len() > MAX_TRANSCRIPT_OUTPUT_BYTES)
+                    {
+                        return Err("provider final response exceeds the output limit".to_string());
+                    }
+                    self.record(provider, &value, at, parse);
+                }
+            }
+        }
+        Ok(())
     }
 }
 
@@ -406,13 +487,14 @@ pub fn provider_final_response(provider: &str, value: &Value) -> Option<String> 
 mod tests {
     use super::*;
     use serde_json::json;
+    use std::fs;
 
     fn collect(records: Vec<Value>) -> Option<FinalTurn> {
         let mut collector = Collector::new(true, None);
         for (index, value) in records.iter().enumerate() {
             collector.record("claude", value, index as u64, crate::claude_turn);
         }
-        collector.finish().0
+        collector.finish()
     }
 
     fn input(text: &str) -> Value {
@@ -504,7 +586,7 @@ mod tests {
             120,
             crate::claude_turn,
         );
-        assert!(collector.finish().0.unwrap().inputs_complete);
+        assert!(collector.finish().unwrap().inputs_complete);
     }
 
     #[test]
@@ -567,14 +649,17 @@ mod tests {
     }
 
     /// The last turn as one read of the whole file tells it.
-    fn whole_read(path: &Path) -> Option<FinalTurn> {
+    fn whole_read(path: &Path, at: Option<u64>) -> Option<FinalTurn> {
         read_window(
             path,
             "claude",
             "test",
             crate::claude_turn,
             None,
-            Limits::DEFAULT,
+            Limits {
+                initial_prompt_at: at,
+                ..Limits::DEFAULT
+            },
             None,
             0,
         )
@@ -582,135 +667,103 @@ mod tests {
         .final_turn
     }
 
+    fn followed() -> Followed {
+        Followed(Mutex::new(VecDeque::new()))
+    }
+
+    fn look(followed: &Followed, path: &Path, at: Option<u64>) -> Option<FinalTurn> {
+        followed
+            .read(path, "claude", crate::claude_turn, at)
+            .unwrap()
+    }
+
     #[test]
-    fn a_read_of_the_end_tells_what_the_whole_transcript_does() {
+    fn a_transcript_read_as_it_grows_says_what_a_whole_read_does() {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("test.jsonl");
-        let work =
-            |bytes: usize| json!({"type":"assistant", "message":{"content":"x".repeat(bytes)}});
-        let mib = 1024 * 1024;
-        // How much the first and the last turn write before they end, and
-        // whether another turn began since.
-        for (first, last, open) in [
-            (3 * mib, 10, false),
-            (10, 3 * mib, false),
-            (3 * mib, 3 * mib, true),
-            (10, 9 * mib, true),
-            (9 * mib, 10, true),
-        ] {
-            let mut records = vec![
-                input("One"),
-                work(first),
-                done("one", "First answer"),
-                input("Two"),
-                input("Steered"),
-                work(last),
-                done("two", "Second answer"),
-            ];
-            if open {
-                records.extend([input("Three"), work(2 * mib)]);
-            }
-            let text: String = records.iter().map(|record| format!("{record}\n")).collect();
-            fs::write(&path, text).unwrap();
-            let mut turn = None;
-            for source in WINDOWS {
-                let window = read_window(
-                    &path,
-                    "claude",
-                    "test",
-                    crate::claude_turn,
-                    None,
-                    Limits {
-                        source,
-                        ..Limits::DEFAULT
-                    },
-                    None,
-                    0,
-                )
-                .unwrap();
-                turn = window.final_turn;
-                if window.final_turn_settled {
-                    // The first window that settles it says all of it.
-                    break;
+        let text: String = [
+            input("One").to_string(),
+            "{\"type\":\"assistant\"}".into(),
+            done("one", "First answer").to_string(),
+            String::new(),
+            input("Two").to_string(),
+            input("Steered").to_string(),
+            "not a record".into(),
+            done("two", "Second answer").to_string(),
+            input("Three").to_string(),
+            done("three", "Third answer, é").to_string(),
+            input("Four").to_string(),
+        ]
+        .map(|line| line + "\n")
+        .concat();
+        for step in [1, 7, 150, 400, text.len()] {
+            let followed = followed();
+            let mut end = 0;
+            while end < text.len() {
+                // Any cut, also inside a record or a character.
+                end = (end + step).min(text.len());
+                fs::write(&path, &text.as_bytes()[..end]).unwrap();
+                for at in [None, Some(0)] {
+                    let whole = whole_read(&path, at);
+                    assert_eq!(look(&followed, &path, at), whole, "{step} {end} {at:?}");
+                    // Nothing was written since.
+                    assert_eq!(look(&followed, &path, at), whole, "{step} {end} {at:?}");
                 }
             }
-            let whole = whole_read(&path);
-            assert_eq!(whole.as_ref().unwrap().inputs.len(), 2);
-            assert_eq!(turn, whole, "{first} {last} {open}");
+            let last = look(&followed, &path, None).unwrap();
+            assert_eq!(last.response.as_deref(), Some("Third answer, é"));
         }
     }
 
     #[test]
-    fn a_conversations_only_turn_keeps_its_first_prompt_however_long_it_is() {
-        let root = tempfile::tempdir().unwrap();
-        let roots = TranscriptRoots::in_state_directory(root.path());
-        let project = roots.claude_projects.join("project");
-        fs::create_dir_all(&project).unwrap();
-        let path = project.join("only.jsonl");
-        let work = json!({"type":"assistant", "message":{"content":"x".repeat(3 * 1024 * 1024)}});
-        fs::write(
-            &path,
-            format!("{}\n{work}\n{}\n", input("One"), done("one", "Answer")),
-        )
-        .unwrap();
-        let turn = read(&roots, "claude", "only").unwrap().unwrap();
-        assert_eq!(turn.initial_prompt.as_deref(), Some("One"));
-        assert_eq!(turn.key, "prompt-One");
-    }
-
-    #[test]
-    fn a_transcript_is_read_again_only_once_something_was_written_to_it() {
+    fn only_what_was_added_is_read_and_a_rewritten_file_from_its_end() {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("test.jsonl");
-        let kept = Kept(Mutex::new(VecDeque::new()));
-        let reads = std::cell::Cell::new(0);
-        let look = |at: Option<u64>| {
-            kept.read(&path, at, || {
-                reads.set(reads.get() + 1);
-                Ok(whole_read(&path))
-            })
+        let followed = followed();
+        let turns = |name: &str| {
+            format!(
+                "{}\n{}\n",
+                input(name),
+                done(name, &format!("Answer to {name}"))
+            )
         };
-        fs::write(&path, format!("{}\n", input("One"))).unwrap();
-        // That there is no answer yet is kept too.
-        assert_eq!((look(None).unwrap(), look(None).unwrap()), (None, None));
-        assert_eq!(reads.get(), 1);
-        let answered = format!("{}\n{}\n", input("One"), done("one", "Answer"));
-        fs::write(&path, &answered).unwrap();
-        let turn = look(None).unwrap();
-        assert_eq!(turn.as_ref().unwrap().response.as_deref(), Some("Answer"));
-        assert_eq!(look(None).unwrap(), turn);
-        assert_eq!(reads.get(), 2);
-        // A look for the first prompt's answer is one of its own.
-        look(Some(0)).unwrap();
-        assert_eq!((look(None).unwrap(), reads.get()), (turn, 3));
-        // What can't be read is asked about again.
+        let answer = |turn: Option<FinalTurn>| turn.unwrap().response.unwrap();
+        let first = turns(&"a".repeat(300));
+        fs::write(&path, &first).unwrap();
+        look(&followed, &path, None);
+        // The start is gone, and what was read last is still there: a read
+        // that began again would miss the prompt.
+        let mut later = first.clone().into_bytes();
+        later[..200].fill(b'x');
+        fs::write(&path, &later).unwrap();
+        let kept = look(&followed, &path, None).unwrap();
+        assert_eq!(kept.inputs.len(), 1);
+        assert_ne!(whole_read(&path, None), Some(kept));
+        // Another conversation in its place, longer or shorter.
+        for name in ["b".repeat(900), "c".into()] {
+            fs::write(&path, turns(&name)).unwrap();
+            assert_eq!(
+                answer(look(&followed, &path, None)),
+                format!("Answer to {name}")
+            );
+        }
         fs::remove_file(&path).unwrap();
-        assert!(kept.read(&path, None, || Err("gone".to_owned())).is_err());
-        assert!(kept.read(&path, None, || Err("gone".to_owned())).is_err());
+        assert!(
+            followed
+                .read(&path, "claude", crate::claude_turn, None)
+                .is_err()
+        );
     }
 
     #[test]
-    fn only_so_many_answers_and_no_long_one_are_kept() {
+    fn only_so_many_transcripts_are_followed() {
         let root = tempfile::tempdir().unwrap();
-        let kept = Kept(Mutex::new(VecDeque::new()));
-        for index in 0..=MAX_KEPT {
+        let followed = followed();
+        for index in 0..=MAX_FOLLOWED {
             let path = root.path().join(index.to_string());
             fs::write(&path, "").unwrap();
-            kept.read(&path, None, || Ok(None)).unwrap();
+            assert_eq!(look(&followed, &path, None), None);
         }
-        assert_eq!(kept.0.lock().unwrap().len(), MAX_KEPT);
-        let long = root.path().join("long");
-        let answer = "x".repeat(MAX_KEPT_RESPONSE_BYTES + 1);
-        fs::write(
-            &long,
-            format!("{}\n{}\n", input("One"), done("one", &answer)),
-        )
-        .unwrap();
-        assert!(
-            kept.read(&long, None, || Ok(whole_read(&long)))
-                .unwrap()
-                .is_some()
-        );
-        assert!(kept.0.lock().unwrap().iter().all(|it| it.path != long));
+        assert_eq!(followed.0.lock().unwrap().len(), MAX_FOLLOWED);
     }
 }
