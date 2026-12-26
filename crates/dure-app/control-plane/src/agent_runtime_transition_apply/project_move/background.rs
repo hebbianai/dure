@@ -41,6 +41,8 @@ const MAX_LIST_BYTES: usize = 256 * 1024;
 const MAX_ROSTER_BYTES: usize = 1024 * 1024;
 /// A process's start is read in whole seconds on some systems.
 const START_PRECISION_MS: u64 = 2_000;
+const READS: u32 = 5;
+const READ_PAUSE: Duration = Duration::from_millis(20);
 
 /// One session of `claude agents --json --all`. Only what the answer needs is
 /// read, and only a stop ID ever leaves this module.
@@ -508,23 +510,20 @@ async fn list(
 }
 
 fn running(conversation: &str) -> Result<Vec<Running>, Refusal> {
-    let unreadable = |step: MoveProbe| Refusal::Unchecked(step.failed(ProbeFailure::Unreadable));
     let named = hebbian_process_sampler::processes_naming(&[conversation.to_owned()])
         .map_err(|_| unreadable(MoveProbe::ProcessTable))?;
     let mut running = Vec::new();
     for pid in named.into_values().flatten() {
-        let started = hebbian_process_sampler::process_start_time(pid);
-        let arguments = hebbian_process_sampler::process_argv(pid);
-        let (Some(started), Some(arguments)) = (started, arguments) else {
-            // One that ended since runs nothing any more.
-            if is_gone(pid, None) {
-                continue;
-            }
-            return Err(unreadable(if started.is_none() {
-                MoveProbe::ProcessStart
-            } else {
-                MoveProbe::ProcessArguments
-            }));
+        let read = || {
+            (
+                hebbian_process_sampler::process_start_time(pid),
+                hebbian_process_sampler::process_argv(pid),
+            )
+        };
+        // One that ended since runs nothing any more.
+        let Some((started, arguments)) = until_shown(READ_PAUSE, read, || is_gone(pid, None))?
+        else {
+            continue;
         };
         // Something else can name it too: a tool Claude started, or an editor.
         if is_claude(&arguments) && arguments.iter().any(|one| is_or_opens(one, conversation)) {
@@ -536,6 +535,35 @@ fn running(conversation: &str) -> Result<Vec<Running>, Refusal> {
         }
     }
     Ok(running)
+}
+
+fn unreadable(step: MoveProbe) -> Refusal {
+    Refusal::Unchecked(step.failed(ProbeFailure::Unreadable))
+}
+
+/// When a process started and its arguments, or `None` once it has ended. The
+/// tools Claude starts carry the conversation's ID in their environment, and a
+/// process that is ending or starting a program shows no arguments for a
+/// moment, so one that shows none is read again before it refuses the move.
+fn until_shown(
+    pause: Duration,
+    mut read: impl FnMut() -> (Option<u64>, Option<Vec<String>>),
+    mut ended: impl FnMut() -> bool,
+) -> Result<Option<(u64, Vec<String>)>, Refusal> {
+    let mut reads = 0;
+    loop {
+        let step = match read() {
+            (Some(started), Some(arguments)) => return Ok(Some((started, arguments))),
+            _ if ended() => return Ok(None),
+            (None, _) => MoveProbe::ProcessStart,
+            (Some(_), None) => MoveProbe::ProcessArguments,
+        };
+        reads += 1;
+        if reads == READS {
+            return Err(unreadable(step));
+        }
+        std::thread::sleep(pause);
+    }
 }
 
 fn is_claude(arguments: &[String]) -> bool {
@@ -569,6 +597,29 @@ mod tests {
     const MARKER: &str = "not-for-the-check";
     /// Above every system's highest process ID.
     const GONE: u32 = 999_999_999;
+
+    /// `None` is a read that shows the process but not its arguments.
+    #[test]
+    fn a_process_that_shows_no_arguments_for_a_moment_refuses_nothing() {
+        let looked = |shown_at: u32, ended_at: u32| {
+            let reads = std::cell::Cell::new(0);
+            let read = || {
+                reads.set(reads.get() + 1);
+                let arguments = (reads.get() >= shown_at).then(|| vec!["node".to_owned()]);
+                (Some(7), arguments)
+            };
+            until_shown(Duration::ZERO, read, || reads.get() >= ended_at)
+        };
+
+        assert_eq!(looked(u32::MAX, 3), Ok(None), "it was ending");
+        let shown = Some((7, vec!["node".to_owned()]));
+        assert_eq!(looked(3, u32::MAX), Ok(shown), "it was starting a program");
+        assert_eq!(
+            looked(u32::MAX, u32::MAX),
+            Err(unreadable(MoveProbe::ProcessArguments)),
+            "it runs on and never shows them"
+        );
+    }
 
     fn listed(json: serde_json::Value) -> Vec<Listed> {
         serde_json::from_value(json).unwrap()

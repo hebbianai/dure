@@ -192,8 +192,8 @@ const RECENT_VERSION: std::time::Duration = std::time::Duration::from_secs(60);
 pub(super) const VERSION_UNSUPPORTED: &str = "agent_project_move_provider_version_unsupported";
 pub(super) const VERSION_UNAVAILABLE: &str = "agent_project_move_provider_version_unavailable";
 
-/// Only the final refusal is logged, on the caller's thread even when the
-/// check itself runs on a blocking worker. No provider text crosses here.
+/// Logged on the caller's thread, once for each check that failed, also where
+/// the caller goes on without its answer. No provider text crosses here.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct ProbeError {
     step: MoveProbe,

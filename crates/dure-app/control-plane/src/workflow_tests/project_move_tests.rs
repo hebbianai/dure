@@ -889,10 +889,13 @@ async fn project_move_logs_why_a_probe_failed_without_changing_the_refusal() {
         assert_eq!(refused.disposition, BackendFailureDispositionV1::RetrySame);
         assert_eq!(refused.details, None);
         let events = crate::backend_log::take_recorded();
-        let event = events
+        let failed: Vec<_> = events
             .iter()
-            .find(|event| event.name() == "project_move_probe_failed")
-            .expect("the log must say which probe failed");
+            .filter(|event| event.name() == "project_move_probe_failed")
+            .collect();
+        let [event] = failed[..] else {
+            panic!("the log must say once which probe failed: {failed:?}");
+        };
         assert_eq!(event.field("step"), Some(&json!(step)));
         assert_eq!(event.field("reason"), Some(&json!(reason)));
         assert_eq!(event.field("code"), Some(&json!(code)));
