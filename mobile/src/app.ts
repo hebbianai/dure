@@ -5,6 +5,7 @@ import { createAlertTaps } from "./alertTaps";
 import { syncAlertActions } from "./pushActivation";
 import { conversationOf, loadLastConversation, type LastConversation, saveLastConversation, sameConversation, shownConversation } from "./lastConversation";
 import { projectWork, type WorkSearch, workItems } from "./workList";
+import { talkAsk, workNow } from "./talkAsk";
 import { createIncomingBanner } from "./incomingBanner";
 import { countListBack } from "./listBack";
 import { swipeOpensList } from "./swipeToList";
@@ -1093,7 +1094,7 @@ export function startApp(root: HTMLElement): () => void {
     epoch: () => connectionEpoch,
     home: () => homeVisible() || (state.screen.kind === "agent-chat" && chatOnly.needsListing()) ||
       // Another agent or the computer may answer what the open conversation asks.
-      view.querySelector(".talk__asks:not([hidden])") !== null,
+      (state.screen.kind === "talk" && talkAsk(workNow(home.current()), state.screen.talk.key) !== undefined),
     detached: () => dispose(),
     publish: publishHome,
     reconcile: async (publish) => { await Promise.all([refreshHubs(publish), refresh(publish)]); },
