@@ -105,7 +105,7 @@ function lifecycleLabel(
 /** Quiet centered notice row (history boundary, lifecycle transitions). */
 function CenteredNotice({ children }: { children: ReactNode }) {
 	return (
-		<div className="flex items-center justify-center gap-2 py-0.5 text-center text-[0.85em] text-muted-foreground">
+		<div className="flex flex-wrap items-center justify-center gap-x-2 py-0.5 text-center text-[0.85em] text-muted-foreground">
 			{children}
 		</div>
 	);

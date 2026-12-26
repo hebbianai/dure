@@ -6,9 +6,9 @@ import { cn } from "@/lib/utils";
 /** An action's error as words, with a quiet details line under them: when
  * it failed, where that is known, and the raw backend token, where there is
  * one (`presentActionError`, `presentBackendRefusal`). The token stays out of
- * the sentence, and both can be selected and copied. The details and what
- * the system said about it (`cause`) follow in muted secondary text: only the
- * sentence carries the error colour. */
+ * the sentence, and both can be selected and copied. What the system
+ * said about it (`cause`) and then the details follow in muted secondary text:
+ * only the sentence carries the error colour. */
 export function ActionErrorText({
 	presentation: { message, detail, cause, atMs },
 	className,
@@ -25,16 +25,16 @@ export function ActionErrorText({
 	return (
 		<span data-selectable className={cn("min-w-0 flex-1", className)}>
 			{message}
+			{cause && (
+				<span className="mt-0.5 block text-[0.85em] break-words text-muted-foreground">
+					{cause}
+				</span>
+			)}
 			{(at || detail) && (
 				<span className="mt-0.5 block text-[0.85em] text-muted-foreground">
 					{at}
 					{at && detail && " · "}
 					{detail && <code>{detail}</code>}
-				</span>
-			)}
-			{cause && (
-				<span className="mt-0.5 block text-[0.85em] break-words text-muted-foreground">
-					{cause}
 				</span>
 			)}
 		</span>
