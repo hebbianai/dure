@@ -301,9 +301,11 @@ export class AgentChatSubmissionController {
 	 * Delivers one input where the backend says (`deliver_input`): the
 	 * running turn, a new one or the queue. With `retention` the session
 	 * retains it before it is written, until it is delivered, and Retry asks
-	 * again under the same IDs. Input meant for the queue, and every input to
-	 * a backend without the operation, goes by the client's own rule. Only
-	 * that rule needs `again`. It goes in 0.4.0.
+	 * again under the same IDs (`again`). Where the conversation keeps the
+	 * input as one its provider never confirmed, those IDs get that answer
+	 * for good, so Retry sends the text as a new message (#4301). Input
+	 * meant for the queue, and every input to a backend without the
+	 * operation, goes by the client's own rule, which goes in 0.4.0.
 	 */
 	private async deliver(
 		turn: AgentChatDeliverySubmission,
@@ -334,7 +336,11 @@ export class AgentChatSubmissionController {
 		// Withdrawn: it was queued, and the person took it back. Any other
 		// word is not confirmed, and the input stays offered as Retry.
 		const delivered = delivery === "withdrawn" ? "queued" : DELIVERED[delivery];
-		if (!delivered) throw deliveryUnconfirmed({ delivery });
+		if (!delivered) {
+			if (again && (await this.neverConfirmed(turn)))
+				return this.deliver(await this.asNewMessage(turn), retention);
+			throw deliveryUnconfirmed({ delivery });
+		}
 		if (delivery === "relaunching") this.startsForInput();
 		if (retention) await this.release(turn);
 		return delivered;
@@ -479,6 +485,39 @@ export class AgentChatSubmissionController {
 		this.pendingInputs.delete(agentChatSubmissionKey(turn));
 	}
 
+	/** Whether the conversation keeps `turn` as input its provider never
+	 * confirmed, for good: a turn that failed so, or one that a restart of
+	 * the backend left uncertain. One its provider is still taking is asked
+	 * about again under its IDs. */
+	private async neverConfirmed(
+		turn: AgentChatDeliverySubmission,
+	): Promise<boolean> {
+		const { interactionSessionId, clientMessageId } = turn.request;
+		const kept = await this.client.inspectInput(
+			{ schemaVersion: 1, interactionSessionId, clientMessageId },
+			turn.routeAuthority,
+		);
+		return (
+			kept?.kind === "turn" &&
+			(kept.state === "failed" || kept.state === "uncertain")
+		);
+	}
+
+	/** `turn`'s text as a new message, retained in its place. */
+	private async asNewMessage(
+		turn: AgentChatDeliverySubmission,
+	): Promise<AgentChatDeliverySubmission> {
+		const fresh = this.newTurn(
+			turn.kind,
+			parseAgentChatInput(turn.request.input),
+			turn.inputOrigin,
+			turn.request.clientMessageId,
+		);
+		await this.retain(fresh);
+		await this.release(turn);
+		return fresh;
+	}
+
 	async dequeueMessage(
 		clientMessageId: string,
 		restore?: (input: string) => boolean,
@@ -554,7 +593,9 @@ export class AgentChatSubmissionController {
 	}
 
 	/** Delivers the retained send again by the same rule, unless the
-	 * conversation already took it. */
+	 * conversation already took it. One the conversation keeps as never
+	 * confirmed goes again as a new message (`deliver`): the person was told
+	 * to check the conversation first. */
 	async retryTurn(): Promise<void> {
 		const { routeAuthority } = this.requireConversationAuthority();
 		const turn = this.retryableTurn;

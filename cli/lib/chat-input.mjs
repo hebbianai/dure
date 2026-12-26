@@ -122,7 +122,8 @@ function delivered(answer, body) {
   if (answer.delivery === "refused") return { failed: true, providerReceipt: receipt.providerReceipt };
   if (answer.delivery === "withdrawn") return { withdrawn: true };
   const delivery = DELIVERED[answer.delivery];
-  if (!delivery) return { uncertain: true };
+  // Unconfirmed: asked again under this ID, the backend answers the same.
+  if (!delivery) return { uncertain: true, ...(answer.delivery === "unconfirmed" ? { unconfirmed: true } : {}) };
   // Queued for a provider that isn't running: its sender reports it queued,
   // and reads what the queue waits on (chat-queue-wait.mjs).
   const providerGone = answer.delivery === "relaunching";
@@ -259,15 +260,20 @@ export async function sendChatInput({
   };
   const keyConflict = () => new SendFailure("idempotency_conflict",
     "This key belongs to a different Chat message. Nothing was sent. Check the original message before retrying.");
-  const uncertain = (error, checked = "was not retried", retrySame = false) => {
+  const uncertain = (error, checked = "was not retried", retrySame = false, unconfirmed = false) => {
     const code = error ? backendRefusalCode(error) ?? error.code ?? "request_failed" : "its provider has not confirmed it";
+    // The conversation keeps a message its provider never confirmed as that:
+    // asked again under its key, the backend gives the same answer.
+    const read = unconfirmed
+      ? `Read it with dure transcript ${agentId}. If the message is not there, send it again without ` +
+        "--idempotency-key: the same key gets this answer again."
+      : `Read it with dure transcript ${agentId} before sending again with --idempotency-key ${idempotencyKey}.`;
     const message = retrySame
       ? `The backend is busy or starting (${code}). Dure could not confirm the message to ${agentId}; ` +
         `delivery is uncertain and ${checked}. ${uncertainNext?.() ??
           `Sending again with --idempotency-key ${idempotencyKey} won't deliver it twice.`}`
       : `Dure could not confirm the message to ${agentId} (${code}); ` +
-        `delivery is uncertain and ${checked}. ${uncertainNext?.() ?? `Read it with dure transcript ${agentId} ` +
-          `before sending again with --idempotency-key ${idempotencyKey}.`}`;
+        `delivery is uncertain and ${checked}. ${uncertainNext?.() ?? read}`;
     return new SendFailure("chat_input_uncertain", message, { deliveryState: OUTCOME_UNKNOWN, cause: error });
   };
   const input = (outcome) => {
@@ -320,7 +326,9 @@ export async function sendChatInput({
   const outcome = await deliverInput(call, { schemaVersion: 1, interactionSessionId, ...ids.direct, input: text,
     requestedAtMs: now() }, { pause, checking, nextPauseMs });
   if (outcome.refused === "agent_conversation_conflict") throw keyConflict();
-  if (outcome.uncertain) throw uncertain(outcome.error, "stayed so when Dure checked", outcome.retrySame === true);
+  if (outcome.uncertain) {
+    throw uncertain(outcome.error, "stayed so when Dure checked", outcome.retrySame === true, outcome.unconfirmed === true);
+  }
   return input(outcome);
 }
 

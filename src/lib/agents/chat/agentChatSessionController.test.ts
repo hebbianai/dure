@@ -4717,6 +4717,52 @@ describe("input whose backend decides where it goes (deliver_input)", () => {
 		}
 	});
 
+	it.each(["failed", "uncertain", "prepared"] as const)(
+		"sends the text as a new message on Retry only where the conversation keeps the input as never confirmed: %s",
+		async (state) => {
+			const fixture = client(running());
+			const deliver = vi.mocked(fixture.transport.deliverInput);
+			// Asked again under its IDs, the backend gives the same answer.
+			deliver
+				.mockResolvedValueOnce("unconfirmed")
+				.mockResolvedValueOnce("unconfirmed")
+				.mockResolvedValueOnce("steered");
+			const controller = await started(fixture);
+			await expect(controller.send("hello")).rejects.toThrow();
+			const [request] = deliver.mock.calls[0]!;
+			const [first] = asked(fixture);
+			vi.mocked(fixture.transport.inspectInput).mockImplementation(
+				async ({ clientMessageId }) =>
+					clientMessageId === request.clientMessageId
+						? { kind: "turn", intent: { ...request, turnId: "turn-1" }, state }
+						: null,
+			);
+			if (state === "prepared") {
+				// Its provider may still confirm it: the same IDs look it up.
+				await expect(controller.retryTurn()).rejects.toMatchObject({
+					code: "agent_conversation_turn_unconfirmed",
+				});
+				expect(asked(fixture)).toEqual([first, first]);
+				expect(controller.getSnapshot().retryTurnAvailable).toBe(true);
+				expect(storedSubmissions.size).toBe(1);
+			} else {
+				await controller.retryTurn();
+				const [, again, fresh] = asked(fixture);
+				expect(again).toEqual(first);
+				expect(fresh).toMatchObject({ input: "hello", origin: "person" });
+				expect(fresh?.clientMessageId).not.toBe(first?.clientMessageId);
+				expect(fresh?.turnId).not.toBe(first?.turnId);
+				expect(controller.getSnapshot()).toMatchObject({
+					retryTurnAvailable: false,
+					actionError: undefined,
+				});
+				expect(storedSubmissions.size).toBe(0);
+			}
+			untouched(fixture);
+			controller.stop();
+		},
+	);
+
 	it("settles a lost answer by what the backend kept: a steer, or a copy the person withdrew", async () => {
 		// Steered: the backend keeps it under the running turn's ID.
 		const steered = client(running());
