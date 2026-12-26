@@ -576,21 +576,17 @@ where
             .map(Some)
     }
 
-    /// Queues `intent`; as Dure's `notice` only for input this backend
-    /// itself gives (#1799, #2790).
+    /// Queues `intent`, which came by `route`.
     pub(crate) async fn enqueue_turn(
         &self,
         intent: &AgentStartTurnIntentV1,
         origin: Option<AgentInputOriginV1>,
-        notice: Option<&dure_app::AgentNoticeV1>,
+        route: dure_app::AgentQueuedInputRouteV1<'_>,
     ) -> Result<dure_app::AgentQueuedTurnRecordV1, AgentConversationErrorV1>
     where
         S: dure_app::AgentQueuedTurnStore,
     {
-        let receipt = self
-            .store
-            .enqueue_agent_turn_from(intent, origin, notice)
-            .await?;
+        let receipt = self.store.queue_agent_input(intent, origin, route).await?;
         self.publish_after_commit(
             intent.interaction_session_id.clone(),
             receipt.timeline_cursor.clone(),

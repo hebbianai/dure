@@ -249,7 +249,7 @@ describe("readShown", () => {
 	});
 
 	it("reads the conversations by their newest message, and where the next page goes on", () => {
-		const agent = { principal: "prn-000004", kind: "agent", agentId: "agent-1", name: "Reviewer", here: true };
+		const agent = { principal: "prn-000004", kind: "agent", agentId: "agent-1", name: "Reviewer", here: true, provider: "codex", project: "storefront" };
 		const newest = { seq: 7, atMs: 3000, author: "prn-000004", text: "Which tokens stay?", files: 2 };
 		const dm = { conversation: "cnv-1", kind: "dm", with: [agent], newest, unread: 2, asking: 1, lastReadSeq: 5 };
 		const page = { organizationId: "org-1", items: [dm], next: { atMs: 3000, conversation: "cnv-1" } };
@@ -274,6 +274,14 @@ describe("readShown", () => {
 		const { asking: _asking, ...before } = dm;
 		const gone = { ...before, with: [{ ...agent, here: false }] };
 		expect(recent({ organizationId: "org-1", items: [gone] })).toStrictEqual({ answer: "recent", items: [gone] });
+		// A provider this build has no logo for, and an older computer that names none.
+		const { provider: _provider, project: _project, ...bare } = agent;
+		for (const party of [{ ...bare, provider: "newcomer" }, bare]) {
+			expect(recent({ organizationId: "org-1", items: [{ ...before, with: [party] }] })).toStrictEqual({
+				answer: "recent",
+				items: [{ ...before, with: [bare] }],
+			});
+		}
 	});
 
 	it("leaves out a conversation of a kind it has no words for, or without a newest message", () => {

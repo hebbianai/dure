@@ -841,8 +841,8 @@ test("codex usage explains a full weekly window that keeps working and a failed 
       "check failed 2m ago (codex_usage_unavailable)",
     "  acc-expired     codex-expired     signed out · usage unknown · observed 9d ago · check failed 6m ago (login expired)",
     "A signed-out login stops at the provider's sign-in screen. Sign it in on this computer first:",
-    "  CODEX_HOME=~/.dure/accounts/codex-signed-out codex login",
-    "  CODEX_HOME=~/.dure/accounts/codex-expired codex login",
+    "  CODEX_HOME=~/.dure/accounts/codex-signed-out dure accounts login codex",
+    "  CODEX_HOME=~/.dure/accounts/codex-expired dure accounts login codex",
   ]);
   const accounts = JSON.parse(await run(["--json"])).registeredAccounts;
   assert.deepEqual(accounts.map(({ signedIn }) => signedIn), [null, null, false, null, false]);

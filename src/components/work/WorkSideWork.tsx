@@ -17,7 +17,12 @@ import type { AgentStructuredInteractionProfileV1 } from "@/lib/agents/chat/agen
 import { nativeAgentChatOwnerKey } from "@/lib/agents/chat/nativeAgentChat";
 import type { NativeAgentRequestAnswer } from "@/lib/agents/chat/nativeAgentPendingRequest";
 import { nativeAgentRequests } from "@/lib/agents/chat/nativeAgentRequests";
+import {
+	agentChangeWaits,
+	agentWaitingChange,
+} from "@/lib/agents/agentRuntimeAtRest";
 import type { NativeAgentViewV1 } from "@/lib/agents/chatHandover";
+import { useWaitingChatMove } from "@/lib/agents/chatHandoverRuntime";
 import { t } from "@/lib/i18n";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
 import type { Agent } from "@/types";
@@ -81,6 +86,8 @@ export function WorkSideWorkActions({
 		onSelectNativeView,
 	});
 	const runtimeOwnerKey = agentRuntimePresentationOwnerKey(agent);
+	const changeWaits = agentChangeWaits(agent);
+	const waitingChat = useWaitingChatMove(agent);
 	return (
 		<>
 			{surface.kind === "chat" && surface.canSwitchToTerminal && (
@@ -88,9 +95,9 @@ export function WorkSideWorkActions({
 					key={`work-side-profile:${runtimeOwnerKey}`}
 					target="terminal"
 					reveal={1}
-					disabled={transitioning || !!agent.pendingCredentialSwitch}
+					disabled={transitioning || changeWaits}
 					disabledTitle={
-						agent.pendingCredentialSwitch
+						changeWaits
 							? t("agents.runtime.finishCredentialSwitchFirst")
 							: transitioning
 								? t("common.loading")
@@ -105,7 +112,7 @@ export function WorkSideWorkActions({
 					key={`work-side-view:${runtimeOwnerKey}`}
 					agentId={agent.id}
 					view={terminalAlone ? "terminal" : surface.presentedView}
-					pending={agent.pendingChatHandover}
+					pending={waitingChat}
 					conversationOffered={surface.conversationOffered}
 					conversationAvailable={surface.conversationAvailable && !terminalAlone}
 					chatAvailable={surface.chatAvailable}
@@ -114,7 +121,7 @@ export function WorkSideWorkActions({
 					disabled={transitioning}
 					disabledTitle={transitioning ? t("common.loading") : undefined}
 					chatDisabledTitle={
-						agent.pendingCredentialSwitch
+						agentWaitingChange(agent)?.owner === "app"
 							? t("agents.runtime.finishCredentialSwitchFirst")
 							: undefined
 					}

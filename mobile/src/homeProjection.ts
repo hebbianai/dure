@@ -1,6 +1,6 @@
 import { isRecoveryHold } from "@/lib/agents/accountRecoveryContract";
 import { compareWaitStart } from "@/lib/agents/agentResult";
-import { type AgentRowModel, agentRowModel } from "@/lib/agents/agentRowModel";
+import { type AgentRowModel, agentRowModel, agentRowStatus } from "@/lib/agents/agentRowModel";
 import {
 	type AgentDisplayState,
 	recoveryAdjustedDisplayState,
@@ -27,6 +27,7 @@ import {
 	hubSessionKey,
 	type UnifiedRow,
 } from "./allSessions";
+import type { AgentChatLastFailure } from "./agentChat";
 import { type HomeChatRequest, homeChatRequestFor } from "./agentChatPending";
 import type { AgentChatPending } from "./agentChatPendingWire";
 import type { NeedsPersonStatus } from "./agentRowText";
@@ -87,6 +88,9 @@ export interface HomeRow extends SpacesFacetSource {
 	 * authority; `needsPerson` is its reason, for the list's facets.
 	 */
 	readonly need?: NeedsPerson;
+	/** What it asks while that is still its lead's to answer, as its computer
+	 * says (#4149): no one is needed yet, and the person may answer. */
+	readonly asksLead?: NeedsPerson;
 	/**
 	 * The shared agent row: its needs-person status, the agents above it and
 	 * what it manages. Every row `homeRows` returns has one.
@@ -109,7 +113,8 @@ export interface HubComputer {
 	readonly label: string;
 }
 
-/** One agent only a person can move forward, in home's Needs you section. */
+/** What one agent asks or stopped on (`openRequests`). It needs the person
+ * where its view has a `need`. */
 export interface NeedsYouCard {
 	readonly view: HomeRow;
 	/** Why, as the shared needs-person authority and row model name it. */
@@ -130,6 +135,10 @@ export interface NeedsYouCard {
 	 * a permission request, or a single-choice question.
 	 */
 	readonly chatRequest?: HomeChatRequest;
+	/** The failure a chat-owned agent in error stopped on, read from its
+	 * timeline (`homeChatRequests.ts`): null once that said none, and absent
+	 * until it was read. */
+	readonly failure?: AgentChatLastFailure | null;
 	/**
 	 * The server the agent runs on, as the shared row facets name its machine:
 	 * where the person acts on it. Absent for an agent on the computer and for
@@ -231,7 +240,9 @@ function questionToAnswer(view: HomeRow): PendingQuestion | undefined {
 
 /**
  * Every agent only a person can move forward — an approval, an answer, an
- * error or an unexpected exit — newest wait first.
+ * error or an unexpected exit — and each whose lead may still answer what it
+ * asks (`asksLead`), which a person who opens it sees and may answer too.
+ * Newest first.
  *
  * Membership is the shared needs-person authority's (`homeRows` puts its
  * verdict on each row), read across every group and filter: a wait in another
@@ -240,14 +251,15 @@ function questionToAnswer(view: HomeRow): PendingQuestion | undefined {
  * too, except an unexpected exit: the exit is why it cannot be opened, and its
  * card leads to the session's details instead.
  */
-export function needsYou(
+export function openRequests(
 	rows: readonly HomeRow[],
 	chatPending?: Readonly<Record<string, readonly AgentChatPending[]>>,
+	chatFailures?: Readonly<Record<string, AgentChatLastFailure | null>>,
 ): NeedsYouCard[] {
 	const cards: NeedsYouCard[] = [];
 	for (const view of rows) {
-		const need = view.need;
-		const status = view.agent?.status;
+		const need = view.need ?? view.asksLead;
+		const status = view.need ? view.agent?.status : agentRowStatus(need, undefined);
 		if (
 			!need ||
 			!status ||
@@ -263,6 +275,7 @@ export function needsYou(
 			view.row.source.kind === "hub" && view.row.source.session.agent_chat === true
 				? homeChatRequestFor(status.kind, chatPending?.[view.row.key])
 				: undefined;
+		const failure = status.kind === "error" ? chatFailures?.[view.row.key] : undefined;
 		const { environment, machine } = spacesRowFacets(view);
 		const server = environment === "ssh" ? machine.label : undefined;
 		cards.push({
@@ -271,10 +284,11 @@ export function needsYou(
 			...(approval ? { approval } : {}),
 			...(question ? { question } : {}),
 			...(chatRequest ? { chatRequest } : {}),
+			...(failure === undefined ? {} : { failure }),
 			...(server ? { server } : {}),
 		});
 	}
-	return cards.sort(newestFirst((card) => card.view.need?.sinceMs));
+	return cards.sort(newestFirst((card) => (card.view.need ?? card.view.asksLead)?.sinceMs));
 }
 
 /**
@@ -465,13 +479,16 @@ function homeViews(model: Pick<CensusModel, "census" | "hubs" | "layout" | "held
 		// The phone sees no wait begin, so a wait is dated by the agent's
 		// last activity: the moment it stopped to wait. An exit is dated by
 		// the Host. An error the computer's backend continues by itself after
-		// the limit resets needs no one, as on the desktop.
-		const need = needsPersonOf({
+		// the limit resets needs no one, as on the desktop, and neither does a
+		// request the agent's lead may still answer.
+		const wait = {
 			displayState: presentation?.displayState,
 			failure: failures.get(row.key),
 			waitingSinceMs: presentation?.activityAt,
 			continuesAtMs: presentation?.continuesAtMs,
-		});
+		};
+		const need = needsPersonOf({ ...wait, waitsForLead: presentation?.waitsForLead });
+		const asksLead = need ? undefined : presentation?.waitsForLead && needsPersonOf(wait);
 		return {
 			kind: remote ? "ssh" : "term",
 			hostId: holder
@@ -497,6 +514,7 @@ function homeViews(model: Pick<CensusModel, "census" | "hubs" | "layout" | "held
 						? undefined
 						: source.session.provider_id,
 			...presentation,
+			...(asksLead ? { asksLead, displayState: "waiting" as const } : {}),
 			...lentTo(row, arranged),
 			desktopId: row.hostGroup ? hostGroupId(row.hostGroup) : seat?.desktop,
 			desktopName: row.hostGroup ? row.hostGroup.label : seat?.desktop,

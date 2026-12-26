@@ -1,4 +1,5 @@
 import { supportsStructuredChat } from "@/lib/agents/providers";
+import { agentChangeWaits } from "@/lib/agents/agentRuntimeAtRest";
 import type { Agent } from "@/types";
 import type { AgentProjectMovePort } from "./agentProjectMoveTypes";
 
@@ -11,10 +12,10 @@ export function offersAgentProjectMove(agent: Agent): boolean {
 	);
 }
 
-/** An Agent with a first command or an account switch still to run: a move
- * would lose it. */
+/** An Agent with a first command still to run or a change that waits for its
+ * rest: a move would lose it. */
 export function agentProjectMoveWaits(agent: Agent): boolean {
-	return !!agent.pendingCmd || !!agent.pendingCredentialSwitch;
+	return !!agent.pendingCmd || agentChangeWaits(agent);
 }
 
 /** An Agent's project move prepared in this window, with or without its pane.

@@ -4,11 +4,11 @@ import {
 	sharingNotAgreed,
 	unqueuedSwitchFailure,
 } from "@/lib/agents/accountSwitchFailure";
-import { switchAgentRuntimeCredential } from "@/lib/agents/agentRuntimeTransitionAction";
 import {
-	deferredQueueTakes,
-	resolveTargetAgent,
-} from "@/lib/agents/agentRuntimeTransitionTarget";
+	switchAgentRuntimeCredential,
+	transitionAgentRuntimeAtRest,
+} from "@/lib/agents/agentRuntimeTransitionAction";
+import { resolveTargetAgent } from "@/lib/agents/agentRuntimeTransitionTarget";
 import {
 	managedCredentialSwitchIdentityBlock,
 	usesBackendCredentialSwitch,
@@ -17,10 +17,8 @@ import {
 	DureAgentRuntimeSourceActiveError,
 	type DureAgentRuntimeTransitionResultV1,
 } from "@/lib/ipc/dureAgentRuntime";
-import {
-	requestManagedCredentialSwitch,
-	scheduleBusyAgentCredentialSwitch,
-} from "@/lib/sessions/credentials/deferredCredentialSwitchRuntime";
+import { requestManagedCredentialSwitch } from "@/lib/sessions/credentials/deferredCredentialSwitchRuntime";
+import { managedConversationId } from "@/lib/sessions/managed/managedConversationIdentity";
 import { withManagedCredentialSwitchTransition } from "@/lib/sessions/managed/managedCredentialSwitchTransition";
 import { useStore } from "@/store";
 import type { Agent, Provider } from "@/types";
@@ -31,9 +29,13 @@ export type AgentCredentialTransitionResult =
 			conversationId: string | null;
 			runtime?: DureAgentRuntimeTransitionResultV1;
 	  }
-	| { kind: "scheduled"; conversationId: string };
+	/** It waits for the agent's rest (#3902): its backend keeps it, or this
+	 * app does for a terminal agent with no backend switch. */
+	| { kind: "scheduled"; conversationId: string | null };
 
-/** Route credential changes to the runtime authority owning the Agent. */
+/** Route credential changes to the runtime authority owning the Agent. An
+ * agent's backend applies the switch at once when the agent rests, and
+ * otherwise keeps it for the agent's rest with whatever else waits. */
 export function requestAgentCredentialTransition({
 	agentId,
 	backendProfileId,
@@ -65,7 +67,7 @@ export function requestAgentCredentialTransition({
 		const agent = resolveTargetAgent(agentId, backendProfileId);
 		const movesProvider =
 			targetProviderId !== undefined && targetProviderId !== agent.provider;
-		// A pane is needed only for a native replacement or its deferred queue.
+		// A pane is needed only for the switch this app runs itself.
 		const panel = () =>
 			typeof sourcePanelId === "string" ? sourcePanelId : sourcePanelId(agent);
 		if (usesBackendCredentialSwitch(agent)) {
@@ -79,9 +81,32 @@ export function requestAgentCredentialTransition({
 			) {
 				throw sharingNotAgreed();
 			}
-			let result: Awaited<ReturnType<typeof switchAgentRuntimeCredential>>;
+			// A stop its person confirmed, a move to another provider and keeping
+			// the login a waiting switch left are the requests they were: none
+			// of them waits.
+			const immediate =
+				stopAtRevision !== undefined || movesProvider || keepCurrentLogin;
 			try {
-				result = await switchAgentRuntimeCredential(
+				if (!immediate) {
+					const outcome = await transitionAgentRuntimeAtRest({
+						agentId,
+						...(backendProfileId !== undefined && { backendProfileId }),
+						...(shareConversations && { shareConversations }),
+						edit: { account: { id: targetCredentialId } },
+					});
+					if (outcome.kind === "waits") {
+						return {
+							kind: "scheduled",
+							conversationId: managedConversationId(agent) ?? null,
+						};
+					}
+					return {
+						kind: "completed",
+						conversationId: outcome.result.providerConversationRef,
+						runtime: outcome.result,
+					};
+				}
+				const result = await switchAgentRuntimeCredential(
 					agentId,
 					targetCredentialId,
 					{
@@ -95,36 +120,19 @@ export function requestAgentCredentialTransition({
 						}),
 					},
 				);
+				return {
+					kind: "completed",
+					conversationId: result.providerConversationRef,
+					runtime: result,
+				};
 			} catch (error) {
 				if (!(error instanceof DureAgentRuntimeSourceActiveError)) {
 					throw await accountSwitchFailure(agentId, targetCredentialId, error);
 				}
-				// Never enqueue a confirmed immediate change, or an agent the
-				// deferred queue doesn't take.
-				if (
-					error.waitable &&
-					error.expectedSourceRevision !== undefined &&
-					stopAtRevision === undefined &&
-					deferredQueueTakes(agent)
-				) {
-					const scheduled = await scheduleBusyAgentCredentialSwitch(
-						agentId,
-						targetCredentialId,
-						panel(),
-						error.expectedSourceRevision,
-						undefined,
-						shareConversations,
-					);
-					if (scheduled) return scheduled;
-				}
-				// Selecting an account never authorizes interrupting active work.
+				// Selecting an account never authorizes interrupting active work,
+				// and what a backend can't keep for the agent's rest is refused.
 				throw unqueuedSwitchFailure(error, targetCredentialId);
 			}
-			return {
-				kind: "completed",
-				conversationId: result.providerConversationRef,
-				runtime: result,
-			};
 		}
 		if (
 			targetProviderId ||

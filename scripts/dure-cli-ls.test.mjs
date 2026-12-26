@@ -39,6 +39,7 @@ import {
   withTurnModels,
 } from "../cli/lib/session-query-collector.mjs";
 import { NATIVE_SESSION_RESOLVE_CAPABILITY } from "../cli/lib/run-agent-selection.mjs";
+import { NATIVE_SESSION_LIST_CAPABILITY } from "../cli/lib/session-backend-projection.mjs";
 import { sessionTableRow } from "../cli/lib/session-table.mjs";
 import { shortId } from "../cli/lib/short-id.mjs";
 
@@ -1798,6 +1799,86 @@ describe("dure ls names the Agent of a live Session the app does not list (#1295
     expect(rowOf(table, "session-1")[AGENTS]).toBe("agent-app");
     expect(rowOf(table, "session-2").slice(AGENTS, ACCOUNT + 1)).toEqual(["nightly-refit", "acc-run-2"]);
     expect(operations.filter((operation) => operation === NATIVE_SESSION_RESOLVE_CAPABILITY)).toHaveLength(2);
+  });
+
+  // The same facts as backendResults, as a backend that lists them answers.
+  const listedAgent = (changes = {}) => ({
+    agentId: "agent-run-2", name: "nightly-refit", workspaceId: "workspace-2",
+    executionProfile: { kind: "credential_reference", reference_id: "acc-run-2", credential_generation: "generation-1" },
+    credentialReferenceId: "acc-run-2",
+    generation: { runnerPrincipal: "runner", runnerInstance: "runner-1", channelEpoch: "7",
+      hostInstanceId: "host-1", terminalEpoch: "terminal-1" },
+    ...changes,
+  });
+
+  it("names the Agents of all rows with one request where the backend lists them (#4264)", async () => {
+    const byRow = await listLocal(backendResults());
+    const { sessions, table, operations } = await listLocal({
+      ...backendResults(),
+      "agent_runtime.native_session.list": { schemaVersion: 1, sessions: [{ sessionId: "session-2", agents: [listedAgent()] }] },
+    }, [...LOOKUP_CAPABILITIES, NATIVE_SESSION_LIST_CAPABILITY]);
+
+    expect(sessions.map((session) => session.backendProjection))
+      .toEqual(byRow.sessions.map((session) => session.backendProjection));
+    expect(rowOf(table, "session-2").slice(AGENTS, ACCOUNT + 1)).toEqual(["nightly-refit", "acc-run-2"]);
+    // Once per run, and nothing for one row alone.
+    expect(operations.filter((operation) => operation === "agent_runtime.native_session.list")).toHaveLength(2);
+    for (const operation of LOOKUP_CAPABILITIES.slice(1)) expect(operations).not.toContain(operation);
+  });
+
+  describe("with a backend that lists them", () => {
+    const generation = listedAgent().generation;
+    const row = (number, changes = {}) => ({
+      sessionId: `session-${number}`, workspaceId: `workspace-${number}`, chatRuntime: null, runtime: { generation },
+      liveness: { state: "alive", exactGeneration: true }, clientProjection: { state: "absent", agents: [] }, ...changes,
+    });
+    const listedWith = async (sessions, answer) => {
+      const requestBackend = vi.fn(async (_profile, request) => ({ result: await answer(request) }));
+      const readProjection = vi.fn(async () => ({ state: "absent", agents: [] }));
+      const report = await withBackendProjections(async () => ({ kind: "dure.sessions.list", sessions }), {
+        localBackend: { profile: { id: "local", transport: { kind: "local" },
+          expected: { capabilities: [NATIVE_SESSION_LIST_CAPABILITY] } } },
+        readProjection,
+      })({ requestBackend });
+      return { requestBackend, readProjection, projections: report.sessions.map((session) => session.backendProjection) };
+    };
+
+    it("asks for the rows the app names none for, 256 at a time", async () => {
+      const rows = Array.from({ length: 300 }, (_, index) => row(index));
+      const { requestBackend, readProjection, projections } = await listedWith(
+        [row("named", { clientProjection: { state: "current", agents: [{ id: "agent-app" }] } }), ...rows],
+        ({ body }) => ({ schemaVersion: 1, sessions: body.sessionIds.map((sessionId) => ({ sessionId, agents: [] })) }));
+      expect(requestBackend.mock.calls.map(([, { body }]) => body.sessionIds.length)).toEqual([256, 44]);
+      expect(projections).toEqual([null, ...rows.map(() => ({ state: "absent", agents: [] }))]);
+      expect(readProjection).not.toHaveBeenCalled();
+    });
+
+    it("says null for a row it cannot say, and stale for an earlier runtime", async () => {
+      const earlier = { ...generation, terminalEpoch: "terminal-0" };
+      const { projections } = await listedWith([row(1), row(2), row(3), row(4)], () => ({ schemaVersion: 1, sessions: [
+        { sessionId: "session-1", agents: [{ name: "no ID" }] },
+        { sessionId: "session-2", agents: [listedAgent({ generation: earlier })] },
+        { sessionId: "session-3", agents: [listedAgent({ workspaceId: "another-workspace" })] },
+      ] }));
+      expect(projections).toEqual([null, { state: "stale", agents: [expect.objectContaining({ id: "agent-run-2" })] },
+        { state: "absent", agents: [] }, null]);
+    });
+
+    it("loses only the rows of a request that failed, and doesn't ask for them one by one", async () => {
+      const rows = Array.from({ length: 257 }, (_, index) => row(index));
+      const { readProjection, projections } = await listedWith(rows, ({ body }) => {
+        if (body.sessionIds.length > 1) throw Object.assign(new Error("busy"), { code: "backend_busy" });
+        return { schemaVersion: 1, sessions: body.sessionIds.map((sessionId) => ({ sessionId, agents: [] })) };
+      });
+      expect(projections).toEqual([...rows.slice(1).map(() => null), { state: "absent", agents: [] }]);
+      expect(readProjection).not.toHaveBeenCalled();
+    });
+
+    it("says ambiguous when two Agents are bound to one runtime", async () => {
+      const { projections } = await listedWith([row(2)], () => ({ schemaVersion: 1,
+        sessions: [{ sessionId: "session-2", agents: [listedAgent(), listedAgent({ agentId: "agent-run-3" })] }] }));
+      expect(projections).toMatchObject([{ state: "ambiguous", agents: [{ id: "agent-run-2" }, { id: "agent-run-3" }] }]);
+    });
   });
 
   it("keeps the account unknown when the backend bound the Agent to an earlier runtime", async () => {

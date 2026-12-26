@@ -11,7 +11,7 @@ import type { ApprovalGate } from "./approvalGate";
 import { mergeSessions } from "./census";
 import { opensChatOnly } from "./chat";
 import { createHomeChatRequests } from "./homeChatRequests";
-import { type HomeRow, homeRowDisplayState, homeRows, markedAgentId, needsYou } from "./homeProjection";
+import { type HomeRow, homeRowDisplayState, homeRows, markedAgentId, type NeedsYouCard, openRequests } from "./homeProjection";
 import { accountId, heldAccounts, oneOfEachAccount } from "./hostAccounts";
 import { arrangementsOf, createHostArrangements } from "./hostArrangement";
 import { hubTitle } from "./hubs";
@@ -157,7 +157,7 @@ export function createHomeListing(
 			arranged: arrangements.current(),
 			firstTalk: first?.key,
 			said,
-			...(chatRequests ? { chatPending: chatRequests.pending() } : {}),
+			...(chatRequests ? { chatPending: chatRequests.pending(), chatFailures: chatRequests.failures() } : {}),
 		};
 	};
 	const listed = (id: string, conversation: string) =>
@@ -221,6 +221,8 @@ export function createHomeListing(
 			requestId: string,
 			value: Parameters<NonNullable<typeof chatRequests>["answer"]>[2],
 		) => chatRequests?.answer(card, requestId, value) ?? Promise.resolve(false),
+		/** Sends the message of a chat-owned agent's failed turn once more. */
+		retryTurn: (card: NeedsYouCard) => chatRequests?.retry(card) ?? Promise.resolve(false),
 		/** Whether each place answers (`PersonalInbox.reach`). */
 		reach: () => inbox.reach(),
 		/** The way from a conversation to its agent (`agentWay`). */
@@ -244,7 +246,7 @@ export function createHomeListing(
 			const { hubs, hubSessions, hubErrors } = state();
 			const paired = hubs.map((hub) => ({ id: hub.id, label: hubTitle(hub) }));
 			inbox.observe(personalPlaces(paired, hubSessions, now.held.boxes), hubSessions, hubErrors);
-			chatRequests?.observe(needsYou(homeRows(now).rows, now.chatPending));
+			chatRequests?.observe(openRequests(homeRows(now).rows, now.chatPending, now.chatFailures));
 		},
 		/** A conversation of this computer is open, or none. */
 		showTalk: inbox.show,
