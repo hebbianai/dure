@@ -25,19 +25,20 @@ export interface UpdateNotice {
 }
 
 interface UpdateNoticeProjection extends UpdateNotice {
-	dismissed: boolean;
 	phase: "ready" | "running" | "failed";
 	error?: DeferredText;
 }
 
 export interface UpdateNoticeSnapshot {
+	/** Whether the card is on screen. A new update never opens it: the person
+	 * does, from the side rail's mark or by starting an update. */
+	open: boolean;
 	notices: readonly UpdateNoticeProjection[];
 	unresolvedCount: number;
 }
 
 interface StoredNotice {
 	notice: UpdateNotice;
-	dismissed: boolean;
 	phase: UpdateNoticeProjection["phase"];
 	error?: DeferredText;
 }
@@ -46,26 +47,33 @@ type Listener = () => void;
 
 const changed = createBroadcast<void>();
 const records = new Map<string, StoredNotice>();
-let snapshot: UpdateNoticeSnapshot = { notices: [], unresolvedCount: 0 };
+let open = false;
+let snapshot: UpdateNoticeSnapshot = {
+	open,
+	notices: [],
+	unresolvedCount: 0,
+};
 
 function project(): UpdateNoticeSnapshot {
 	const notices = [...records.values()].sort((a, b) => {
+		// What the person started comes first, its failure too.
 		const rank = (record: StoredNotice) =>
-			(record.phase === "running" ? 2 : 0) +
+			(record.phase === "running" ? 4 : record.phase === "failed" ? 2 : 0) +
 			(record.notice.importance === "application" ? 1 : 0);
 		return rank(b) - rank(a);
 	}).map(
 		(record): UpdateNoticeProjection => ({
 			...record.notice,
-			dismissed: record.dismissed,
 			phase: record.phase,
 			...(record.error ? { error: record.error } : {}),
 		}),
 	);
-	return { notices, unresolvedCount: notices.length };
+	return { open, notices, unresolvedCount: notices.length };
 }
 
 function publish(): void {
+	// Once nothing is left the card is closed, so a later update waits too.
+	if (records.size === 0) open = false;
 	snapshot = project();
 	changed.publish();
 }
@@ -83,8 +91,6 @@ export function upsertUpdateNotice(notice: UpdateNotice): void {
 	const current = records.get(notice.sourceRef);
 	records.set(notice.sourceRef, {
 		notice,
-		dismissed:
-			current?.notice.revision === notice.revision ? current.dismissed : false,
 		phase:
 			current?.notice.revision === notice.revision ? current.phase : "ready",
 		...(current?.notice.revision === notice.revision && current.error
@@ -106,25 +112,23 @@ export function clearUpdateNotice(sourceRef: string, revision?: string): void {
 	publish();
 }
 
-export function dismissUpdateNotice(sourceRef: string): void {
-	const current = records.get(sourceRef);
-	if (!current || current.dismissed) return;
-	records.set(sourceRef, { ...current, dismissed: true });
+/** Puts the card away; its updates stay counted on the mark. */
+export function closeUpdateCard(): void {
+	if (!open) return;
+	open = false;
 	publish();
 }
 
-/** Resurface unresolved records without changing their source-owned revision. */
-export function resurfaceUpdateNotices(): void {
-	let changed = false;
-	for (const [sourceRef, current] of records) {
-		if (!current.dismissed) continue;
-		records.set(sourceRef, { ...current, dismissed: false });
-		changed = true;
-	}
-	if (changed) publish();
+/** Shows the card with every update that waits, if there is one. */
+export function openUpdateCard(): void {
+	if (open || records.size === 0) return;
+	open = true;
+	publish();
 }
 
-/** Invoke the exact revision action and ignore late completion for a replacement. */
+/** Invoke the exact revision action and ignore late completion for a replacement.
+ * The person started it, so the card shows its progress, and its failure even
+ * when they put the card away meanwhile. */
 export async function performUpdateNoticeAction(
 	sourceRef: string,
 ): Promise<void> {
@@ -132,6 +136,7 @@ export async function performUpdateNoticeAction(
 	if (!selected || selected.phase === "running" || selected.notice.primaryAction.disabled) return;
 	const revision = selected.notice.revision;
 	records.set(sourceRef, { ...selected, phase: "running", error: undefined });
+	open = true;
 	publish();
 	try {
 		await selected.notice.primaryAction.run();
@@ -156,6 +161,7 @@ export async function performUpdateNoticeAction(
 						? cause.message
 						: String(cause),
 		});
+		open = true;
 		publish();
 	}
 }

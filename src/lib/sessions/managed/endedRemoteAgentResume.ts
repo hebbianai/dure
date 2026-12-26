@@ -46,7 +46,7 @@ export async function resumeEndedRemoteAgent(
 		// Hibernate, which ends what a wake replaces, never asks whether the
 		// session still runs, so the Host is asked first.
 		await requireRemoteSessionEnded(agent, binding);
-		return resumeThroughBackend(
+		return startThroughBackend(
 			agentId,
 			binding.backendProfileId,
 			binding.sessionId,
@@ -58,11 +58,43 @@ export async function resumeEndedRemoteAgent(
 	return true;
 }
 
-async function resumeThroughBackend(
+/** Start fresh of an SSH Agent that a backend placed and whose session ended
+ * without a conversation (#4047). It goes through that backend, as Resume
+ * does. Resolves false, and does nothing, for any other Agent. */
+export async function startEndedRemoteAgentFresh(
+	agentId: string,
+): Promise<boolean> {
+	const agent = useStore
+		.getState()
+		.agents.find((candidate) => candidate.id === agentId);
+	const binding = agent?.runtimeBinding;
+	if (
+		!agent ||
+		binding?.runtime !== "hmux_managed_v1" ||
+		binding.source !== "ssh" ||
+		!binding.backendProfileId ||
+		managedConversationId(agent)
+	) {
+		return false;
+	}
+	const { requireRemoteSessionEnded } = await import(
+		"@/lib/sessions/launch/managedAgentFirstStart"
+	);
+	await requireRemoteSessionEnded(agent, binding);
+	return startThroughBackend(
+		agentId,
+		binding.backendProfileId,
+		binding.sessionId,
+		null,
+	);
+}
+
+/** `conversationId` is null for a new conversation. */
+async function startThroughBackend(
 	agentId: string,
 	backendProfileId: string,
 	endedSessionId: string,
-	conversationId: string,
+	conversationId: string | null,
 ): Promise<boolean> {
 	try {
 		return (
@@ -84,7 +116,8 @@ async function resumeThroughBackend(
 			now?.state === "stable" &&
 			now.interactionProfile === "native_cli" &&
 			now.sessionId !== endedSessionId &&
-			now.providerConversationRef === conversationId
+			(conversationId === null ||
+				now.providerConversationRef === conversationId)
 		) {
 			followCommittedRuntime(agentId, now, backendProfileId);
 			return true;

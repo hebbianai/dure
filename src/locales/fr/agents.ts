@@ -45,6 +45,8 @@ export const agents: Record<string, string> = {
 	"agents.nextUp.results": "Ont un résultat",
 	"agents.row.result": "A un résultat",
 	"agents.row.continuesAt": "Reprend à {time}",
+	"agents.row.resting": "Au repos",
+	"agents.row.restingFor": "Au repos · {time}",
 	"agents.row.heldOtherOrganization": "En attente jusqu’à {time} sur {account} (aucun autre compte dans son organisation)",
 	"agents.row.heldPinned": "En attente jusqu’à {time} sur {account} (gardé sur ce compte)",
 	"agents.row.heldUnlisted": "En attente jusqu’à {time} sur {account} (ce compte n’est pas dans votre liste de récupération)",

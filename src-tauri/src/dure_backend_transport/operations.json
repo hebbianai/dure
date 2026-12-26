@@ -40,6 +40,7 @@
 		"agent_runtime.projection.inspect": "agent_runtime.projection.inspect",
 		"agent_runtime.remove": "agent_runtime.remove",
 		"agent_runtime.repair_intent.inspect.v1": "agent_runtime.repair_intent.inspect.v1",
+		"agent_runtime.resting.list": "agent_runtime.resting.list.v1",
 		"agent_runtime.stop": "agent_runtime.stop",
 		"agent_runtime.transition": "agent_runtime.transition",
 		"agent_runtime.wake": "agent_runtime.wake",

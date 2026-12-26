@@ -13,7 +13,7 @@ import {
 	shellNodeKey,
 	shellRelationNodeIndexOf,
 } from "@/lib/agents/relations/shellRelationNodes";
-import { presentedAgentDisplayState } from "@/lib/agents/agentStateModel";
+import { presentedAgentDisplayState, restingMarkState } from "@/lib/agents/agentStateModel";
 import { needsPersonReason } from "@/lib/agents/needsPerson";
 import {
 	conversationActivityAt,
@@ -209,6 +209,7 @@ export function useSpaces() {
 		recoveryHeld,
 		recoveryLimits,
 		switchingAccount,
+		restingSince,
 	} = useAgentAttention(
 			useMemo(() => createSpacesAttentionSelector(agentIds), [agentIds]),
 		);
@@ -349,11 +350,11 @@ export function useSpaces() {
 				conversationTitle: explicitAgentTitle ? runtimeTitle : undefined,
 			});
 			const sessionRuntime = sessionAgentRuntimeState[sessionId];
-			const displayState = agent
-				? presentedAgentDisplayState(
-						displayStates[agent.id],
-						activity[agent.id],
-					)
+			const agentState =
+				agent && presentedAgentDisplayState(displayStates[agent.id], activity[agent.id]);
+			// One that rests is marked, grouped and filtered as an idle one.
+			const displayState = agent && agentState
+				? restingMarkState(agentState, restingSince[agent.id])
 				: provider
 					? sessionRuntimeDisplayState(sessionRuntime)
 					: undefined;
@@ -479,8 +480,9 @@ export function useSpaces() {
 								),
 								switchingAccount: switchingAccount[agent.id],
 								limitResetsAtMs: recoveryLimits[agent.id],
+								restingSinceMs: restingSince[agent.id],
 							},
-							displayState,
+							agentState,
 							needsPerson.has(agent.id),
 						)
 					: {}),
@@ -529,6 +531,7 @@ export function useSpaces() {
 		recoveryLimits,
 		accounts,
 		switchingAccount,
+		restingSince,
 		hostBuildByMetadataKey,
 		sessionNameByMetadataKey,
 		endedByMetadataKey,

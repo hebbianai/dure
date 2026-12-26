@@ -238,7 +238,9 @@ function reconcileAgentToolingUpdateNotice(
 					label: { key: "common.openSettings" },
 					progressLabel: { key: "updates.agentTooling.openingSettings" },
 					completion: "retain" as const,
-					run: () => openSettings("agentTooling"),
+					run: () => {
+						openSettings("agentTooling");
+					},
 				};
 	upsertUpdateNotice({
 		sourceRef: AGENT_TOOLING_UPDATE_SOURCE_REF,

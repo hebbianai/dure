@@ -115,13 +115,13 @@ async fn the_person_sends_first_and_only_the_named_agent_can_choose_one_command(
         .unwrap()
         .to_string();
     assert!(!card.contains("npm publish") && !card.contains("secretOffer"));
-    let mut state = Arc::try_unwrap(state).ok().unwrap();
-    state.phone_hub.secrets = Default::default();
+    let state = until::restart(state).await;
     let record = send(&state, "read", read, None).await.unwrap();
     assert!(
         record["offer"]["command"] == "npm publish"
             && record["cards"][0]["endedAtMs"] == NOW_MS + 42
     );
+    state.phone_hub.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -251,8 +251,7 @@ async fn a_simultaneous_retry_creates_one_card_and_a_restart_never_reinstalls_th
     let messages = timeline(&state, &target["conversation"]).await;
     assert_eq!(messages.len(), 1);
     assert!(!messages[0].to_string().contains(id));
-    let mut state = Arc::try_unwrap(state).ok().unwrap();
-    state.phone_hub.secrets = Default::default();
+    let state = until::restart(state).await;
     let retry = send(&state, id, request, None).await.unwrap();
     assert!(retry["unconfirmed"]["seq"] == *seq);
     assert!(
@@ -261,6 +260,7 @@ async fn a_simultaneous_retry_creates_one_card_and_a_restart_never_reinstalls_th
             .unwrap()["cards"]
             == json!([])
     );
+    state.phone_hub.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

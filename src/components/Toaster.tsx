@@ -182,10 +182,7 @@ export function Toaster({ brief = true }: { brief?: boolean } = {}) {
   // bottom edge is not what pulls the eye off a modal (owner report
   // 2026-09-08: the bright notice card and its white button were).
   const modalOpen = useModalOpen();
-  const updateNotices = useUpdateNoticeSnapshot().notices;
-  const updateNotice = updateNotices.find(
-    (notice) => !notice.dismissed,
-  );
+  const updates = useUpdateNoticeSnapshot();
   const mainWindow = isMainWindow();
   // What an agent waits on comes first, a server's key and then a folder to
   // trust: until the person answers, that agent stands still, while an update
@@ -199,7 +196,7 @@ export function Toaster({ brief = true }: { brief?: boolean } = {}) {
   const phonesToAllow = usePhonesToAllow(mainWindow);
   const interruption = useSecretEnd(mainWindow && !modalOpen && !agentWaits && !phonesToAllow.phones.length);
   const personAsked = agentWaits || phonesToAllow.phones.length > 0 || !!interruption;
-  const visibleNotice = modalOpen || personAsked ? undefined : updateNotice;
+  const updateCard = updates.open && !modalOpen && !personAsked;
   // The first-run guide has the corner before the telemetry question does.
   const onboarding = useOnboardingPending();
   // Agents to restore outrank the telemetry question; an update outranks both.
@@ -218,21 +215,21 @@ export function Toaster({ brief = true }: { brief?: boolean } = {}) {
       <RestartPreparationNotice />
       {interruption && <SecretEndNotice notice={interruption} />}
       <SshRefusalStepsDialog />
-      {visibleNotice ? (
+      {updateCard ? (
         <CornerNotice live="polite" className="pointer-events-none">
-          <UpdateNoticeQueue notices={updateNotices} />
+          <UpdateNoticeQueue notices={updates.notices} />
         </CornerNotice>
       ) : null}
       {mainWindow ? (
         <RestoreAllAgentsNotice
-          hidden={modalOpen || personAsked || visibleNotice !== undefined}
+          hidden={modalOpen || personAsked || updateCard}
         />
       ) : null}
       {mainWindow ? (
         <AgentUpdateNotice
           hidden={
             modalOpen ||
-            visibleNotice !== undefined ||
+            updateCard ||
             restoreAll ||
             personAsked ||
             lowDisk
@@ -267,7 +264,7 @@ export function Toaster({ brief = true }: { brief?: boolean } = {}) {
         <LowDiskSpaceNotice
           hidden={
             modalOpen ||
-            visibleNotice !== undefined ||
+            updateCard ||
             restoreAll ||
             personAsked
           }
@@ -280,7 +277,7 @@ export function Toaster({ brief = true }: { brief?: boolean } = {}) {
         <TelemetryNotice
           hidden={
             modalOpen ||
-            visibleNotice !== undefined ||
+            updateCard ||
             onboarding ||
             restoreAll ||
             agentUpdate ||

@@ -3,9 +3,11 @@ import {
 	APP_UPDATE_SOURCE_REF,
 	appUpdateCheckSnapshot,
 	checkForAppUpdates,
+	checkForAppUpdatesInSettings,
 	startUpdateChecks,
 	subscribeAppUpdateChecks,
 } from "@/lib/platform/updater";
+import { onOpenSettings } from "@/lib/settings/settingsBus";
 import {
 	performUpdateNoticeAction,
 	resetUpdateNotices,
@@ -20,7 +22,6 @@ vi.mock("@/lib/ipc/appUpdateFeed", async (original) => ({
 	checkAppUpdateFeed: mocks.check,
 }));
 vi.mock("@tauri-apps/plugin-process", () => ({ relaunch: mocks.relaunch }));
-
 function deferred<T>() {
 	let resolve!: (value: T) => void;
 	let reject!: (error: Error) => void;
@@ -49,6 +50,28 @@ afterEach(() => {
 	vi.resetAllMocks();
 	vi.useRealTimers();
 	vi.unstubAllEnvs();
+});
+
+describe("a check the person asks for outside Settings", () => {
+	it.each([
+		{ window: "with Settings", settings: ["updates"], open: false },
+		{ window: "without Settings or a side rail", settings: [], open: true },
+	])("shows its result in a window $window (#4105)", async ({ settings, open }) => {
+		vi.stubGlobal("window", new EventTarget());
+		const pages: (string | undefined)[] = [];
+		const stop = open ? () => {} : onOpenSettings((page) => pages.push(page));
+		publish("1.0.1");
+		try {
+			checkForAppUpdatesInSettings();
+			await checkForAppUpdates();
+			await Promise.resolve();
+			expect(pages).toEqual(settings);
+			expect(updateNoticeSnapshot()).toMatchObject({ open, unresolvedCount: 1 });
+		} finally {
+			stop();
+			vi.unstubAllGlobals();
+		}
+	});
 });
 
 describe("shared app update checks", () => {

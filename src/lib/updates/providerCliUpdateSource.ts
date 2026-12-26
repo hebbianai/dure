@@ -216,7 +216,9 @@ export function projectProviderCliUpdateNotice(
 			label: { key: "common.openSettings" },
 			progressLabel: { key: "updates.agentTooling.openingSettings" },
 			completion: "retain",
-			run: () => openSettingsPage("providers"),
+			run: () => {
+				openSettingsPage("providers");
+			},
 		},
 	});
 }
