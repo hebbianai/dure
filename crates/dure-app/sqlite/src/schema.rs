@@ -18,6 +18,9 @@ use crate::error::{io, map_sqlx, storage};
 use crate::schedule_schema::*;
 
 const DEFAULT_BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+/// The most all tries of the schema inspection take together: the CLI waits
+/// 15 s for a starting backend, which has to say within that why it failed.
+const INSPECTION_BUDGET: Duration = Duration::from_secs(10);
 pub(crate) const MAX_CONNECTIONS: u32 = 4;
 
 pub(crate) const CREATE_METADATA: &str = r#"
@@ -2393,10 +2396,14 @@ pub(crate) async fn database_needs_schema_upgrade(path: &Path) -> bool {
 async fn inspect_existing_database(path: &Path) -> Result<Option<Metadata>, DomainStoreErrorV1> {
     // Another process may still be closing the last WAL connection. Only
     // repeat the read-only inspection, before any initialization or migration.
-    retry_busy_start(BEGIN_IMMEDIATE_RETRY_DELAYS, || {
+    let inspection = retry_busy_start(BEGIN_IMMEDIATE_RETRY_DELAYS, || {
         inspect_existing_database_once(path)
-    })
-    .await
+    });
+    tokio::time::timeout(INSPECTION_BUDGET, inspection)
+        .await
+        .unwrap_or(Err(DomainStoreErrorV1::Busy {
+            operation: "inspect_schema",
+        }))
 }
 
 async fn inspect_existing_database_once(
@@ -4369,8 +4376,8 @@ pub(crate) async fn begin_immediate(
     Ok(())
 }
 
-/// Delays between write-transaction start attempts once the pool's busy
-/// timeout has already expired. A checkpoint cleanup, a bulk close or a busy
+/// Delays between attempts at a write-transaction start, or at the schema
+/// inspection of an open, once the busy timeout has already expired. A checkpoint cleanup, a bulk close or a busy
 /// background loop that holds the write lock for a few seconds then delays a
 /// write instead of failing it; a lock held past the last delay still
 /// surfaces as `Busy`.
