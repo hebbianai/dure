@@ -1,5 +1,72 @@
-import { describe, expect, it } from "vitest";
-import { normalizeHiddenFilePanes } from "@/lib/workspace/pane/hiddenFilePanesStore";
+// @vitest-environment jsdom
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import {
+	markFilePaneHidden,
+	normalizeHiddenFilePanes,
+	useHiddenFilePanes,
+} from "@/lib/workspace/pane/hiddenFilePanesStore";
+
+const KEY = "agent-ide-hidden-file-panes";
+const hiddenAt = (path: string, desktopId = "desk-1") => ({
+	desktopId,
+	file: { path, source: "local" as const },
+});
+/** What another window hid. */
+const theirs = { desktopId: "desk-2", at: 5, file: { path: "/b.ts", source: "local" } };
+const stored = (): Record<string, unknown> =>
+	JSON.parse(localStorage.getItem(KEY) ?? "null")?.state?.hidden ?? {};
+const here = () => useHiddenFilePanes.getState().hidden;
+/** Another window's write. This window hears of it only when told. */
+function otherWindowWrites(hidden: Record<string, unknown>, heard = true) {
+	localStorage.setItem(KEY, JSON.stringify({ state: { hidden }, version: 1 }));
+	if (heard) window.dispatchEvent(new StorageEvent("storage", { key: KEY }));
+}
+
+describe("hidden file panes in several running windows", () => {
+	beforeEach(async () => {
+		localStorage.clear();
+		useHiddenFilePanes.setState({ hidden: {} });
+		await useHiddenFilePanes.persist.rehydrate();
+	});
+
+	it("shows a pane another window hid, and drops one it brought back, without a reload", async () => {
+		otherWindowWrites({ "pane-b": theirs });
+		await vi.waitFor(() => expect(here()).toEqual({ "pane-b": theirs }));
+		otherWindowWrites({});
+		await vi.waitFor(() => expect(here()).toEqual({}));
+	});
+
+	it("keeps a pane another window hid when this one hides a pane before it heard", async () => {
+		otherWindowWrites({ "pane-b": theirs }, false);
+		markFilePaneHidden("pane-a", hiddenAt("/a.ts"));
+		await expect.poll(() => Object.keys(stored()).sort()).toEqual(["pane-a", "pane-b"]);
+	});
+
+	it("keeps a hide that was still on its way out when another window's arrived", async () => {
+		markFilePaneHidden("pane-a", hiddenAt("/a.ts"));
+		otherWindowWrites({ "pane-b": theirs });
+		await vi.waitFor(() => expect(Object.keys(here()).sort()).toEqual(["pane-a", "pane-b"]));
+		expect(Object.keys(stored()).sort()).toEqual(["pane-a", "pane-b"]);
+	});
+
+	it("reads nothing again for what another window saved under another name", async () => {
+		const reads = vi.spyOn(Storage.prototype, "getItem");
+		localStorage.setItem("agent-ide-something-else", "{}");
+		window.dispatchEvent(new StorageEvent("storage", { key: "agent-ide-something-else" }));
+		await new Promise((resolve) => setTimeout(resolve, 20));
+		expect(reads.mock.calls.filter(([name]) => name === KEY)).toEqual([]);
+		reads.mockRestore();
+	});
+
+	it("keeps the record a click holds when another window hides a different pane", async () => {
+		markFilePaneHidden("pane-a", hiddenAt("/a.ts"));
+		await expect.poll(() => Object.keys(stored())).toEqual(["pane-a"]);
+		const held = here()["pane-a"];
+		otherWindowWrites({ ...stored(), "pane-b": theirs });
+		await vi.waitFor(() => expect(Object.keys(here()).sort()).toEqual(["pane-a", "pane-b"]));
+		expect(here()["pane-a"]).toBe(held);
+	});
+});
 
 describe("normalizeHiddenFilePanes", () => {
 	it("preserves opaque and historical pane IDs with explicit file coordinates", () => {

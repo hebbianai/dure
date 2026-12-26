@@ -2,7 +2,7 @@ import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import { asRecord } from "@/lib/payloadGuards";
 import { convergeDurableRecord, createFieldwiseDurableStateConvergence } from "@/lib/persistence/durableWriteCoordinator";
-import { createReferenceAwareLocalStorage } from "@/lib/persistence/persistStorage";
+import { createReferenceAwareLocalStorage, followOtherWindows } from "@/lib/persistence/persistStorage";
 import { noChoices, sectionName, type WorkListChoices } from "@/lib/work/workSections";
 
 const key = "agent-ide-work-list";
@@ -38,11 +38,4 @@ export const useWorkListChoices = create<WorkListChoices>()(
 	}),
 );
 
-if (typeof window !== "undefined") {
-	window.addEventListener("storage", (event) => {
-		if (event.key === key) void workListStorage.reconcile(key).then(
-			() => useWorkListChoices.persist.rehydrate(),
-			() => undefined,
-		);
-	});
-}
+followOtherWindows(key, workListStorage, () => useWorkListChoices.persist.rehydrate());

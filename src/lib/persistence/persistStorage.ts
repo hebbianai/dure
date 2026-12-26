@@ -88,6 +88,23 @@ export interface ReferenceAwarePersistStorage<S extends Record<string, unknown>>
 	): Promise<R>;
 }
 
+/**
+ * Keeps a persisted store in step with what another window saves under
+ * `name`. This window's own last write may still be on its way: it is merged
+ * with the other's first. A merge that fails leaves this window as it is.
+ */
+export function followOtherWindows(
+	name: string,
+	storage: Pick<ReferenceAwarePersistStorage<never>, "reconcile">,
+	rehydrate: () => unknown,
+): void {
+	if (typeof window === "undefined") return;
+	window.addEventListener("storage", (event) => {
+		if (event.key !== name) return;
+		void storage.reconcile(name).then(rehydrate, () => undefined);
+	});
+}
+
 interface ReferenceAwareLocalStorageOptions<S extends Record<string, unknown>> {
 	readonly coordinator?: DurableWriteCoordinator;
 	readonly storage?: Pick<Storage, "getItem" | "setItem" | "removeItem">;
