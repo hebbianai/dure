@@ -2212,8 +2212,8 @@ mod tests {
         pub(super) static BINDING_READ: Arc<tokio::sync::Barrier>;
     }
 
-    /// Answer the bridge's reconciliation of a Query with no events.
-    async fn answer_reattach(peer: &mut tokio::net::UnixStream) {
+    /// Replay either an empty history or the Query's exit during attachment.
+    async fn answer_reattach(peer: &mut tokio::net::UnixStream, events: &[Value]) {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
         for sequence in 1_u64.. {
@@ -2225,9 +2225,13 @@ mod tests {
             let action = request["action"].as_str().unwrap();
             let result = match action {
                 "snapshot" => json!({"hostGeneration": "host-1", "hostInstanceId": "instance-1"}),
-                "ack_history" => json!({}),
-                "replay" => json!({"events": [], "latestSequence": 0, "hasMore": false}),
-                "pending_snapshot" => json!({"observedThroughSequence": 0, "requests": []}),
+                "ack_history" | "ack" => json!({}),
+                "replay" => {
+                    json!({"events": events, "latestSequence": events.len(), "hasMore": false})
+                }
+                "pending_snapshot" => {
+                    json!({"observedThroughSequence": events.len(), "requests": []})
+                }
                 action => panic!("unexpected request: {action}"),
             };
             let response = serde_json::to_vec(&json!({
@@ -2239,21 +2243,24 @@ mod tests {
             peer.write_all(b"DCH1").await.unwrap();
             peer.write_u32(response.len() as u32).await.unwrap();
             peer.write_all(&response).await.unwrap();
-            if action == "pending_snapshot" {
+            if action == "ack" || (events.is_empty() && action == "pending_snapshot") {
                 break;
             }
         }
     }
 
-    #[tokio::test]
-    async fn a_host_retired_while_attach_reads_the_binding_leaves_no_commands() {
-        use crate::timeline_bridge_test_support::conversation_with_reference;
+    async fn reattachment(
+        root: &Path,
+        service: &Arc<crate::timeline_bridge_test_support::ConversationService>,
+        binding: &AgentInteractionBindingV1,
+        route: &Arc<ConversationRoute<crate::SqliteDomainStore>>,
+    ) -> (
+        ClaudeConversationHost<crate::SqliteDomainStore>,
+        ClaudeConversationAttachmentV1,
+    ) {
         use std::os::unix::fs::PermissionsExt;
 
-        let (home, service, binding) = conversation_with_reference("claude", None).await;
-        let identity = query_of(&binding);
-        let (route, _, mut peer) = route_with_peer(&service, &binding, &identity);
-        let root = home.path();
+        let identity = route.bridge.identity();
         std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o700)).unwrap();
         let shell = std::fs::canonicalize("/bin/sh").unwrap();
         let configuration = ClaudeSdkHostSupervisorConfiguration::new(
@@ -2265,18 +2272,17 @@ mod tests {
             Vec::new(),
         )
         .unwrap();
-        let registry = Arc::new(AgentConversationRuntimeRegistry::default());
         let host = ClaudeConversationHost::new(
             configuration,
             "client-1",
-            Arc::clone(&service),
-            Arc::clone(&registry),
+            Arc::clone(service),
+            Arc::default(),
         )
         .unwrap();
         host.routes
             .write()
             .await
-            .insert(identity.clone(), Arc::clone(&route));
+            .insert(identity.clone(), Arc::clone(route));
         let attachment = ClaudeConversationAttachmentV1 {
             binding: binding.clone(),
             cwd: root.to_owned(),
@@ -2290,13 +2296,54 @@ mod tests {
             replacement_authority: None,
             conversation_observer: None,
         };
+        (host, attachment)
+    }
+
+    #[tokio::test]
+    async fn an_exit_replayed_during_attach_leaves_no_route_or_commands() {
+        use crate::timeline_bridge_test_support::conversation_with_reference;
+
+        let (home, service, binding) = conversation_with_reference("claude", None).await;
+        let identity = query_of(&binding);
+        let (route, _, mut peer) = route_with_peer(&service, &binding, &identity);
+        let (host, attachment) = reattachment(home.path(), &service, &binding, &route).await;
+        let exit = [json!({
+            "sequence": 1,
+            "kind": "query_exited",
+            "payload": { "code": 0, "signal": null }
+        })];
+        let attaching = host.attach(attachment);
+        tokio::pin!(attaching);
+        let result = tokio::select! {
+            result = &mut attaching => result,
+            _ = answer_reattach(&mut peer, &exit) => attaching.await,
+        };
+
+        assert!(route.bridge.query_exited());
+        assert_eq!(
+            result.unwrap_err().attach_effect(),
+            &ClaudeConversationAttachEffectV1::Unknown
+        );
+        assert!(!host.routes.read().await.contains_key(&identity));
+        assert!(host.runtime_registry.for_stop(&binding).is_err());
+    }
+
+    #[tokio::test]
+    async fn a_host_retired_while_attach_reads_the_binding_leaves_no_commands() {
+        use crate::timeline_bridge_test_support::conversation_with_reference;
+
+        let (home, service, binding) = conversation_with_reference("claude", None).await;
+        let identity = query_of(&binding);
+        let (route, _, mut peer) = route_with_peer(&service, &binding, &identity);
+        let (host, attachment) = reattachment(home.path(), &service, &binding, &route).await;
+        let registry = &host.runtime_registry;
         let pause = Arc::new(tokio::sync::Barrier::new(2));
         let attaching = BINDING_READ.scope(Arc::clone(&pause), host.attach(attachment.clone()));
         tokio::pin!(attaching);
         tokio::select! {
             result = &mut attaching => panic!("attach ended before the binding read: {result:?}"),
             _ = async {
-                answer_reattach(&mut peer).await;
+                answer_reattach(&mut peer, &[]).await;
                 pause.wait().await;
             } => {}
         }
@@ -2324,7 +2371,7 @@ mod tests {
         tokio::pin!(retry);
         tokio::select! {
             result = &mut retry => result,
-            _ = answer_reattach(&mut peer) => retry.await,
+            _ = answer_reattach(&mut peer, &[]) => retry.await,
         }
         .unwrap();
         assert!(Arc::ptr_eq(
@@ -2345,11 +2392,8 @@ mod tests {
         ));
     }
 
-    /// hebbianai/dure#3633: an exit that is routed while its Query still
-    /// attaches takes the route out before the commands are registered, and
-    /// the attach's own look comes after. The commands leave then too: left
-    /// registered, they answer for a process that is gone, and input waits
-    /// for a provider that never comes up.
+    /// Even when the route has already left the map, retiring an exited
+    /// Query removes its commands and tells readers the runtime changed (#3633).
     #[tokio::test]
     async fn an_exited_route_that_already_left_still_takes_its_commands_out() {
         use crate::agent_conversation::AgentConversationNotificationKindV1;
