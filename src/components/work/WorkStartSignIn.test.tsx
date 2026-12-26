@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { StrictMode } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { WorkConversationArea } from "@/components/work/WorkConversationArea";
+import { WorkDirectConversation } from "@/components/work/WorkDirectConversation";
 import { WorkFailedStart } from "@/components/work/WorkFailedStart";
 import type { WorkRow } from "@/components/work/useWorkConversations";
 import { t } from "@/lib/i18n";
@@ -13,14 +14,19 @@ import { useStore } from "@/store";
 import type { SshHostConfig } from "@/types";
 
 const calls = vi.hoisted(() => ({
-	confirm: vi.fn(), retry: vi.fn(), remote: vi.fn(), local: vi.fn(), depart: vi.fn(), toast: vi.fn(),
+	exit: (_code: number) => {}, confirm: vi.fn(), retry: vi.fn(), remote: vi.fn(), local: vi.fn(), depart: vi.fn(), toast: vi.fn(),
 }));
 vi.mock("@/lib/work/failedStart", () => ({ confirmStartLogin: calls.confirm, retryStart: calls.retry }));
 vi.mock("@/lib/workspace/dock/standaloneShellTerminal", () => ({ createHmuxStandaloneShellSession: calls.local }));
 vi.mock("@/lib/hmux/remote/remoteHmuxTerminalSession", () => ({ createRemoteHmuxShellSession: calls.remote }));
 vi.mock("@/lib/toast", () => ({ showErrorToast: calls.toast }));
 vi.mock("@/components/terminal/TerminalView", () => ({
-	TerminalView: ({ sessionId }: { sessionId: string }) => <div>{sessionId}</div>,
+	TerminalView: ({ sessionId, onHmuxSessionExit }: {
+		sessionId: string; onHmuxSessionExit?: (receipt: { exitCode: number }) => void;
+	}) => {
+		calls.exit = (exitCode) => onHmuxSessionExit?.({ exitCode });
+		return <div>{sessionId}</div>;
+	},
 }));
 vi.mock("@/lib/team/direct/appDirectConversations", () => {
 	const state = { rows: [], sources: [] };
@@ -62,6 +68,23 @@ afterEach(() => {
 	vi.resetAllMocks();
 });
 
+it("opens the login of a child with no conversation, without offering to retry", async () => {
+	const unlisted = { profile: "build", sinceMs: 1 };
+	useFailedStarts.getState().keep("row", { ...start, unlisted, onlyRemove: true });
+	render(<WorkDirectConversation row={{
+		key: "row", child: { agentId: "agent-a", name: "review", profile: "build" }, waits: true, startWaits: true,
+	}} />);
+	expect(screen.queryByRole("button", { name: t("common.retry") })).toBeNull();
+	click();
+	expect(await screen.findByText("login-1")).toBeTruthy();
+	expect(calls.remote).toHaveBeenCalledOnce();
+	act(() => calls.exit(1));
+	expect(useFailedStarts.getState().starts.has("row")).toBe(true);
+	act(() => calls.exit(0));
+	expect(useFailedStarts.getState().starts.has("row")).toBe(false);
+	expect(calls.retry).not.toHaveBeenCalled();
+});
+
 it("opens one separate terminal beside the conversation on the Run's host and never retries", async () => {
 	show();
 	expect(calls.remote).not.toHaveBeenCalled();
@@ -74,6 +97,8 @@ it("opens one separate terminal beside the conversation on the Run's host and ne
 		hostId: host.id, ownerId: expect.any(String), commandLine: "env -u CODEX_HOME codex login --device-auth",
 	});
 	expect(calls.local).not.toHaveBeenCalled();
+	act(() => calls.exit(0));
+	expect(useFailedStarts.getState().starts.get("row")).toBe(start);
 	fireEvent.click(screen.getByRole("button", { name: t("common.close") }));
 	expect(calls.depart).toHaveBeenCalledOnce();
 	expect(calls.retry).not.toHaveBeenCalled();

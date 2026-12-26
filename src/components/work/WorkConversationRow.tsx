@@ -165,8 +165,14 @@ export function WorkConversationRow({
 	const failedStart = useFailedStart(row);
 	const folderWaits = useStartWaits(row);
 	const retrying = useFailedStarts((state) => state.busy.has(row.key));
+	// A failed child is listed only while it needs a sign-in.
+	const startWords = row.child
+		? "agents.row.signInExit"
+		: row.startWaits
+			? "work.conversations.notStartedMessageWaits"
+			: "work.conversations.notStarted";
 	const words = failedStart
-		? t(row.startWaits ? "work.conversations.notStartedMessageWaits" : "work.conversations.notStarted")
+		? t(startWords)
 		: folderWaits
 			? t("work.conversations.folderWaits")
 			: waitsForLead && !row.waits

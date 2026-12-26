@@ -506,6 +506,13 @@ async fn sweep_blocks_on_active_goal_managed_children_and_working_runtime() {
         )
         .await
         .unwrap();
+    // Not while somebody keeps it awake (#3928).
+    state.store.keep_agent_awake(has_goal, true).await.unwrap();
+    assert_eq!(
+        agent_lifecycle::sweep_candidate_for_test(&state, has_goal, after_grace).await,
+        agent_lifecycle::SweepOutcome::Skipped("kept_awake")
+    );
+    state.store.keep_agent_awake(has_goal, false).await.unwrap();
     let removed_after = agent_lifecycle::sweep_once(&state, after_grace).await;
     assert_eq!(removed_after, vec![has_goal.clone()]);
 }

@@ -38,6 +38,7 @@ import type {
 	DeferredCredentialSwitchIntentV1,
 	Project,
 } from "@/types";
+import { chooseFromSideMore, sideMore } from "@/test/workSideMore";
 
 type ManagedSshBinding = Extract<
 	AgentRuntimeBindingV1,
@@ -408,7 +409,6 @@ describe("WorkSide right panel", () => {
 		expect(tabs.map((tab) => tab.textContent)).toEqual([
 			t("work.side.tab.work"),
 			t("work.side.tab.files"),
-			t("work.side.tab.about"),
 		]);
 		expect(tabs[0].getAttribute("aria-selected")).toBe("true");
 
@@ -420,27 +420,26 @@ describe("WorkSide right panel", () => {
 		expect(session.textContent).toContain("session:agent-a");
 		expect(aside.querySelector('[data-slot="work-agent-card"]')).toBeNull();
 
-		// Work tab header shows the view switch and Open in a large window beside Close.
+		// Work tab header shows the view switch, and the menu with Open in a large
+		// window beside Close.
 		const header = aside.querySelector("header") as HTMLElement;
 		const viewControl = within(header).getByRole("button", {
 			name: t("agents.runtime.viewLabel"),
 		});
-		const largeWindowButton = within(header).getByRole("button", {
-			name: t("terminal.largeView.open"),
-		});
+		const moreButton = sideMore(header);
 		const closeButton = within(header).getByRole("button", {
 			name: t("common.close"),
 		});
 		expect(
-			viewControl.compareDocumentPosition(largeWindowButton) &
+			viewControl.compareDocumentPosition(moreButton) &
 				Node.DOCUMENT_POSITION_FOLLOWING,
 		).toBeTruthy();
 		expect(
-			largeWindowButton.compareDocumentPosition(closeButton) &
+			moreButton.compareDocumentPosition(closeButton) &
 				Node.DOCUMENT_POSITION_FOLLOWING,
 		).toBeTruthy();
 
-		fireEvent.click(largeWindowButton);
+		chooseFromSideMore(header, t("terminal.largeView.open"));
 		expect(mocks.openAgentSessionWindow).toHaveBeenCalledWith(
 			managedA.id,
 			managedA.name,
@@ -451,9 +450,6 @@ describe("WorkSide right panel", () => {
 		fireEvent.click(within(aside).getByRole("tab", { name: t("work.side.tab.files") }));
 		expect(
 			within(header).queryByRole("button", { name: t("agents.runtime.viewLabel") }),
-		).toBeNull();
-		expect(
-			within(header).queryByRole("button", { name: t("terminal.largeView.open") }),
 		).toBeNull();
 
 		// One close button closes the side and restores "Show its work" in the head.
@@ -563,14 +559,17 @@ describe("WorkSide right panel", () => {
 		// One press on the switch goes where its name says, and back.
 		const shown = () => within(returnedAside).getByTestId("work-session").getAttribute("data-force-terminal");
 		const goTo = (name: string) => fireEvent.click(within(returnedAside).getByRole("button", { name }));
-		goTo(t("common.terminal"));
+		goTo(t("agents.runtime.showTerminal"));
 		await waitFor(() => expect(shown()).toBe("true"));
-		expect(within(returnedAside).queryByRole("button", { name: t("common.terminal") })).toBeNull();
-		goTo(t("agents.nativeChat.conversation"));
+		expect(within(returnedAside).queryByRole("button", { name: t("agents.runtime.showTerminal") })).toBeNull();
+		goTo(t("agents.runtime.showConversation"));
 		await waitFor(() => expect(shown()).toBe("false"));
+		expect(within(returnedAside).queryByRole("button", { name: t("agents.runtime.showConversation") })).toBeNull();
 
-		// So does the button above the conversation, pressed while it shows.
+		// So does the button above the conversation, pressed while it shows. It
+		// hears what the side shows one effect after the side shows it.
 		const own = screen.getByRole("button", { name: t("work.conversation.openTerminal") });
+		await waitFor(() => expect(own.getAttribute("aria-pressed")).toBe("false"));
 		fireEvent.click(own);
 		expect([shown(), own.getAttribute("aria-pressed")]).toEqual(["true", "true"]);
 		fireEvent.click(own);
@@ -592,7 +591,7 @@ describe("WorkSide right panel", () => {
 		expect([shown(), own.getAttribute("aria-pressed")]).toEqual(["false", "false"]);
 		reads(false);
 		expect(own.getAttribute("aria-pressed")).toBe("true");
-		expect(within(returnedAside).queryByRole("button", { name: t("common.terminal") })).toBeNull();
+		expect(within(returnedAside).queryByRole("button", { name: t("agents.runtime.showTerminal") })).toBeNull();
 		fireEvent.click(own);
 		expect(screen.queryByRole("complementary", { name: t("work.side.label") })).toBeNull();
 	});
@@ -629,9 +628,8 @@ describe("WorkSide right panel", () => {
 		const switcher = within(header).getByRole("combobox", {
 			name: t("agents.runtime.viewLabel"),
 		});
-		expect(
-			within(header).getByRole("button", { name: t("terminal.largeView.open") }),
-		).toBeTruthy();
+		chooseFromSideMore(header, t("terminal.largeView.open"));
+		expect(mocks.openAgentSessionWindow.mock.lastCall?.[0]).toBe(chatAgent.id);
 
 		openSelect(switcher);
 		fireEvent.click(
@@ -734,10 +732,61 @@ describe("WorkSide right panel", () => {
 		expect(
 			within(header).queryByRole("combobox", { name: t("agents.runtime.viewLabel") }),
 		).toBeNull();
-		expect(
-			within(header).getByRole("button", { name: t("terminal.largeView.open") }),
-		).toBeTruthy();
+		chooseFromSideMore(header, t("terminal.largeView.open"));
+		expect(mocks.openAgentSessionWindow).toHaveBeenCalledTimes(1);
 	});
+
+	it.each([
+		["a scheduled switch", {}, "agents.runtime.switchesWhenIdle"],
+		["one that failed", { lastError: "x" }, "agents.runtime.scheduledSwitchFailedStatus"],
+	])("says %s on a line under the row, never in it", async (_, pending, key) => {
+		const managed: Agent = {
+			...agentA,
+			runtimeBinding: managedBindingFixture({ sessionId: agentA.sessionId }),
+			pendingChatHandover: pending as unknown as Agent["pendingChatHandover"],
+		};
+		useStore.setState({ agents: [managed, agentB] });
+		useWorkSideStore.getState().openTab(directRow(managed).key, "work");
+		renderConversation(directRow(managed));
+		const aside = screen.getByRole("complementary", { name: t("work.side.label") });
+		const words = await within(aside).findByText(t(key));
+		expect(aside.querySelector("header")?.contains(words)).toBe(false);
+	});
+
+	it("says a Chat agent's move to its terminal, and why it failed, under the row too", async () => {
+		const chatAgent: Agent = {
+			...agentA,
+			runtimeBinding: undefined,
+			interactionProfile: {
+				schemaVersion: 1,
+				kind: "structured_protocol",
+				backendProfileId: "local",
+				interactionSessionId: "interaction-a",
+			},
+		};
+		useStore.setState({ agents: [chatAgent, agentB] });
+		useWorkSideStore.getState().openTab(directRow(chatAgent).key, "work");
+		let fail: (cause: Error) => void = () => {};
+		mocks.transitionAgentRuntime.mockReturnValueOnce(
+			new Promise((_, reject) => {
+				fail = reject;
+			}),
+		);
+		renderConversation(directRow(chatAgent));
+		const aside = screen.getByRole("complementary", { name: t("work.side.label") });
+		const header = aside.querySelector("header") as HTMLElement;
+		openSelect(within(header).getByRole("combobox", { name: t("agents.runtime.viewLabel") }));
+		fireEvent.click(await screen.findByRole("option", { name: t("common.terminal") }));
+		const moving = (await within(aside).findAllByText(t("agents.runtime.switchingToTerminal"))).find(
+			(words) => !header.contains(words),
+		);
+		expect(moving?.getAttribute("role")).toBe("status");
+		await act(async () => fail(new Error("no")));
+		const failed = await within(aside).findByRole("alert");
+		expect(failed.textContent).toBe(t("agents.runtime.switchToTerminalFailed"));
+		expect(header.contains(failed)).toBe(false);
+	});
+
 
 	it("pins an answerable approval card at the top of the side panel and routes unanswerable approval / sign-in marks straight to the focused in-place terminal", () => {
 		const managedA: Agent = {
@@ -995,13 +1044,16 @@ describe("WorkSide right panel", () => {
 		const aside = screen.getByRole("complementary", { name: t("work.side.label") });
 		const workTab = within(aside).getByRole("tab", { name: t("work.side.tab.work") });
 		const filesTab = within(aside).getByRole("tab", { name: t("work.side.tab.files") });
-		const aboutTab = within(aside).getByRole("tab", { name: t("work.side.tab.about") });
+		const about = t("work.side.tab.about");
 
 		fireEvent.keyDown(workTab, { key: "ArrowRight" });
 		expect(filesTab.getAttribute("aria-selected")).toBe("true");
-		fireEvent.keyDown(filesTab, { key: "ArrowRight" });
-		expect(aboutTab.getAttribute("aria-selected")).toBe("true");
-		expect(document.activeElement).toBe(aboutTab);
+		expect(document.activeElement).toBe(filesTab);
+		// About stands behind the row's last button, which then says so.
+		chooseFromSideMore(aside, about);
+		expect(sideMore(aside).textContent).toBe(about);
+		expect(within(aside).getByRole("tabpanel", { name: `${t("work.side.more")}: ${about}` })).toBeTruthy();
+		expect(within(aside).getAllByRole("tab").map((tab) => tab.getAttribute("aria-selected"))).toEqual(["false", "false"]);
 		expect(within(aside).getByTestId("account-switcher").textContent).toBe("account:agent-a");
 
 		show(agentB);
@@ -1013,10 +1065,8 @@ describe("WorkSide right panel", () => {
 		show(agentB);
 		expect(screen.getByTestId("work-session").textContent).toBe("session:agent-b");
 		const asideB = screen.getByRole("complementary", { name: t("work.side.label") });
-		fireEvent.click(within(asideB).getByRole("tab", { name: t("work.side.tab.about") }));
-		expect(
-			within(asideB).getByRole("tab", { name: t("work.side.tab.about") }).getAttribute("aria-selected"),
-		).toBe("true");
+		chooseFromSideMore(asideB, about);
+		expect(sideMore(asideB).textContent).toBe(about);
 		expect(within(asideB).getByTestId("account-switcher").textContent).toBe("account:agent-b");
 		expect(within(asideB).getByText("agent/release-notes")).toBeTruthy();
 
@@ -1061,8 +1111,8 @@ describe("WorkSide right panel", () => {
 		expect(screen.queryByRole("menu")).toBeNull();
 		const aside = screen.getByRole("complementary", { name: t("work.side.label") });
 		expect(
-			within(aside).getByRole("tab", { name: t("work.side.tab.about") }).getAttribute("aria-selected"),
-		).toBe("true");
+			sideMore(aside).textContent,
+		).toBe(t("work.side.tab.about"));
 		expect(within(aside).getByTestId("account-switcher").getAttribute("data-variant")).toBe("value");
 	});
 
@@ -1707,7 +1757,6 @@ describe("WorkSide right panel", () => {
 		expect(within(aside).getAllByRole("tab").map((tab) => tab.textContent)).toEqual([
 			t("work.side.tab.work"),
 			t("work.side.tab.files"),
-			t("work.side.tab.about"),
 		]);
 
 		rerender(
@@ -1780,7 +1829,6 @@ describe("WorkSide right panel", () => {
 				.map((tab) => tab.textContent),
 		).toEqual([
 			`${t("work.side.tab.team")}1`,
-			t("work.side.tab.about"),
 		]);
 		expect(
 			within(aside).queryByRole("tab", { name: t("work.side.tab.work") }),
