@@ -14,7 +14,7 @@ use dure_provider_adapter::cli_channel::current_managed_launch;
 use dure_provider_adapter::managed_environment::unix_managed_launch_program;
 use dure_provider_profile::resume_settings::resume_command_with_session_settings;
 use hmux_client::recovery_journal::managed_create_ledger::managed_rehost_recipe;
-use hmux_client::{LocalSessionCatalog, SessionSelector, inspect_local_session};
+use hmux_client::{LocalSessionCatalog, SessionDescriptor, SessionSelector, inspect_local_session};
 use hmux_runtime_contract::ManagedRehostSourceRecipe;
 use serde_json::{Value, json};
 
@@ -37,30 +37,53 @@ pub fn managed_rehost_preflight(
     match managed_rehost_recipe(discovery_root, workspace_id, session_id) {
         Ok(Some(source)) => {
             let home = std::env::var_os("HOME").map(PathBuf::from);
-            let conversation = conversation
-                .or_else(|| session_conversation(discovery_root, workspace_id, session_id));
-            source_preflight(&source, home.as_deref().zip(conversation.as_deref()))
+            let session = recorded_session(discovery_root, workspace_id, session_id);
+            let launched_at_ms = session
+                .as_ref()
+                .and_then(|(_, session)| session.created_unix_ms.parse().ok());
+            let conversation = conversation.or_else(|| {
+                let (catalog, session) = session?;
+                inspect_local_session(&catalog, session)
+                    .provider_conversation_identity
+                    .map(|identity| identity.conversation_id)
+            });
+            let history =
+                home.as_deref()
+                    .zip(conversation.as_deref())
+                    .map(|(home, conversation)| History {
+                        home,
+                        conversation,
+                        launched_at_ms,
+                    });
+            source_preflight(&source, history)
         }
         Ok(None) | Err(_) => json!({ "schemaVersion": 1, "state": "unknown" }),
     }
 }
 
-/// The conversation Hmux says the session runs, or ran last.
-fn session_conversation(
+/// The session as Hmux recorded it, which says when it was created and the
+/// conversation it runs or ran last, with the catalog that holds it.
+fn recorded_session(
     discovery_root: &Path,
     workspace_id: &str,
     session_id: &str,
-) -> Option<String> {
+) -> Option<(LocalSessionCatalog, SessionDescriptor)> {
     let catalog = LocalSessionCatalog::new(discovery_root);
     let selector = SessionSelector::new(session_id, Some(workspace_id.to_owned()));
     let session = catalog.find(&selector).ok()?;
-    inspect_local_session(&catalog, session)
-        .provider_conversation_identity
-        .map(|identity| identity.conversation_id)
+    Some((catalog, session))
 }
 
-/// `history` is the person's home and the conversation the rehost resumes.
-fn source_preflight(source: &ManagedRehostSourceRecipe, history: Option<(&Path, &str)>) -> Value {
+/// The conversation a rehost resumes, in the history under the person's
+/// `home`, and when Hmux created the session, where it says (#2662).
+#[derive(Clone, Copy)]
+struct History<'a> {
+    home: &'a Path,
+    conversation: &'a str,
+    launched_at_ms: Option<u64>,
+}
+
+fn source_preflight(source: &ManagedRehostSourceRecipe, history: Option<History<'_>>) -> Value {
     let command = source.rehost().command_template();
     if let Some(error) = provider_unavailable(command) {
         return json!({ "schemaVersion": 1, "state": "refused", "error": error });
@@ -68,13 +91,14 @@ fn source_preflight(source: &ManagedRehostSourceRecipe, history: Option<(&Path, 
     // A launch recorded before the channel command rule keeps its version's
     // `dure`; its successor resumes the same conversation with the channel's.
     let refreshed = current_managed_launch(command);
-    let selected = history.and_then(|(home, conversation)| {
+    let selected = history.and_then(|history| {
         resume_command_with_session_settings(
             source.provider_id(),
             refreshed.as_deref().unwrap_or(command),
             source.provider_state_environment(),
-            home,
-            conversation,
+            history.home,
+            history.conversation,
+            history.launched_at_ms,
         )
     });
     let replacement = selected
@@ -118,9 +142,19 @@ mod tests {
     /// wrapper with `command_directory` on PATH, then the provider program
     /// and its resume arguments.
     fn recorded_source(program: &Path, command_directory: &Path) -> ManagedRehostSourceRecipe {
+        recorded_source_on(program, command_directory, &[])
+    }
+
+    /// The same, launched with the `selection` options before the resume.
+    fn recorded_source_on(
+        program: &Path,
+        command_directory: &Path,
+        selection: &[&str],
+    ) -> ManagedRehostSourceRecipe {
         let mut command = unix_managed_launch_prefix("stable", Some(command_directory));
+        command.push(program.to_str().unwrap().to_string());
+        command.extend(selection.iter().map(ToString::to_string));
         command.extend([
-            program.to_str().unwrap().to_string(),
             "--resume".into(),
             MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER.into(),
         ]);
@@ -253,7 +287,11 @@ mod tests {
         let program = home.path().join("provider");
         executable(&program);
         let source = recorded_source(&program, Path::new("/cli/bin"));
-        let history = Some((home.path(), "conversation-1"));
+        let history = Some(History {
+            home: home.path(),
+            conversation: "conversation-1",
+            launched_at_ms: None,
+        });
         let ready = json!({ "schemaVersion": 1, "state": "ready" });
         assert_eq!(source_preflight(&source, history), ready, "no turn yet");
 
@@ -278,6 +316,78 @@ mod tests {
         ];
         assert!(command.ends_with(&resume.map(String::from)), "{command:?}");
         assert_eq!(source_preflight(&source, None), ready);
+    }
+
+    /// A session Dure launched on a model, such as the person's pick, runs it
+    /// from its start: turns from before say nothing of it (#2662).
+    #[test]
+    fn a_recipe_launched_on_a_model_keeps_it_until_a_turn_since_says_otherwise() {
+        const LAUNCHED_AT_MS: u64 = 1_798_333_200_000; // 2026-12-27T01:00:00Z
+        let home = tempfile::tempdir().unwrap();
+        let program = home.path().join("provider");
+        executable(&program);
+        let picked = ["--model", "claude-opus-5-6"];
+        let source = recorded_source_on(&program, Path::new("/cli/bin"), &picked);
+        let project = home.path().join(".claude/projects/project");
+        std::fs::create_dir_all(&project).unwrap();
+        let turn = |at: &str| {
+            json!({ "type": "assistant", "timestamp": at, "requestedModel": "claude-fable-5-2",
+                "effort": "xhigh", "message": { "model": "claude-fable-5-2", "content": "ok" } })
+        };
+        let record = |turns: &[Value]| {
+            let lines = turns.iter().map(|turn| format!("{turn}\n"));
+            std::fs::write(
+                project.join("conversation-1.jsonl"),
+                lines.collect::<String>(),
+            )
+            .unwrap();
+        };
+        let history = |launched_at_ms| {
+            Some(History {
+                home: home.path(),
+                conversation: "conversation-1",
+                launched_at_ms,
+            })
+        };
+        let on_fable = |report: Value| {
+            let replacement: ManagedRehostReplacement =
+                serde_json::from_value(report["replacement"].clone()).unwrap();
+            let command = replacement.rehost().command_template().to_vec();
+            let resume = [
+                "--model",
+                "claude-fable-5-2",
+                "--effort",
+                "xhigh",
+                "--resume",
+                MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER,
+            ];
+            command.ends_with(&resume.map(String::from))
+        };
+        let ready = json!({ "schemaVersion": 1, "state": "ready" });
+
+        let before = turn("2026-12-27T00:59:59.999Z");
+        record(&[before.clone()]);
+        assert_eq!(
+            source_preflight(&source, history(Some(LAUNCHED_AT_MS))),
+            ready,
+            "a pick with no turn since stays on --model claude-opus-5-6"
+        );
+        assert!(
+            on_fable(source_preflight(&source, history(None))),
+            "where Hmux doesn't say when the session started, every turn counts"
+        );
+        let unnamed = recorded_source(&program, Path::new("/cli/bin"));
+        assert!(
+            on_fable(source_preflight(&unnamed, history(Some(LAUNCHED_AT_MS)))),
+            "a command that names no model reads every turn"
+        );
+
+        // A turn since, as after a `/model`, is what the session runs now.
+        record(&[before, turn("2026-12-27T01:00:00.000Z")]);
+        assert!(on_fable(source_preflight(
+            &source,
+            history(Some(LAUNCHED_AT_MS))
+        )));
     }
 
     #[test]
