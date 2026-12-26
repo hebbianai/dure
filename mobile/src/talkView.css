@@ -97,6 +97,8 @@
 }
 
 .talk__report {
+  /* Its dot sits one space after the words, not at the row's gap. */
+  margin-left: -4px;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
