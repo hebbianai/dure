@@ -220,7 +220,7 @@ function clashRefusal({ selector, name, placed, backend, retry }) {
  * backend, each retried by its ID. */
 export function severalAgents({ selector, placed, backend, retry, why = "" }) {
   return { code: "run_selector_ambiguous",
-    candidates: liveFirst(placed).map(({ entry, state }) => runCandidate({ ...entry, state }, retry)),
+    candidates: liveFirst(placed).map(({ entry, state, observation }) => runCandidate({ ...entry, state }, retry, observation)),
     message: `${placed.length} Agents on ${backendPlace(backend.profile.id)} match "${selector}"${why}. Retry with one of them:` };
 }
 
@@ -274,11 +274,21 @@ const runCount = (runs, page) => (page.nextCursor === null ? `${runs.length}` : 
 
 /** A Run as a candidate of a selector that names several, with the exact
  * `retry(agentId)` command that selects only it. */
-function runCandidate(entry, retry) {
+function runCandidate(entry, retry, observation) {
+  const argv = retry(entry.agentId);
   return { agentId: entry.agentId, name: entry.name, ...(entry.givenName ? { givenName: entry.givenName } : {}),
     projectId: entry.projectId, providerId: entry.providerId,
     operationId: entry.operationId, launchState: entry.launchState, ...(entry.state ? { state: entry.state } : {}),
-    retry: retry(entry.agentId) };
+    ...(argv[0] === "wait" ? waitDetails({ entry, state: entry.state, observation }) : {}), retry: argv };
+}
+
+/** A wait refusal uses only the observations already made during selection. */
+function waitDetails({ entry, state, observation }) {
+  const closedBy = observation?.closedBy ?? entry.closedBy;
+  if (state === "stable") state = "running";
+  else if (state === "closed:stopped") state = closedBy === "agent_removal" ? "removed" : closedBy ? "stopped" : "ended";
+  else if (!state || state === "unavailable") state = "unknown";
+  return { state, startedAtMs: entry.createdAtMs ?? entry.startedAtMs ?? observation?.projectionContext?.lastStart?.atMs ?? null };
 }
 
 /** The Runs among `runs`, which share a name, whose Agent a command that
@@ -289,7 +299,7 @@ function runCandidate(entry, retry) {
  * exists now, or one can't be read, every Run stays, those that run first. */
 async function liveMatches(runs, inspect, { environment, ...scope }) {
   const agents = await runningAgents(await placeRuns(runs, inspect), scope);
-  const labelled = ({ entry, state }) => ({ ...entry, state });
+  const labelled = ({ entry, state, observation }) => ({ ...entry, state, ...(agents.length > 1 && { closedBy: observation?.closedBy }) });
   if (agents.length < 2 || !agents.every(existsNow)) return liveFirst(agents).map(labelled);
   const projectId = await callerProjectId({ ...scope, environment, inspect });
   const own = agents.filter((run) => projectId && run.projectId === projectId);
@@ -355,11 +365,11 @@ function byIdInClash(candidates, word) {
  * the `candidates`, and lists each with its runtime state, as `inspect` reads
  * the first MAX_INSPECTED_CANDIDATES of them, and the exact `retry(agentId)`
  * command that selects only it (formatRunCandidates). */
-async function ambiguousSelection({ selector, candidates, inspect, retry, bySession = false }) {
+async function ambiguousSelection({ selector, candidates, inspect, retry, bySession = false, known }) {
   const inspected = await Promise.all(candidates.map(async (candidate, index) => ({
     ...candidate,
-    state: index < MAX_INSPECTED_CANDIDATES
-      ? runtimeStateLabel((await inspect(candidate.agentId)).observation) : "not_inspected",
+    ...(known ? waitDetails(known.get(candidate.agentId)) : { state: index < MAX_INSPECTED_CANDIDATES
+      ? runtimeStateLabel((await inspect(candidate.agentId)).observation) : "not_inspected" }),
     retry: retry(candidate.agentId),
   })));
   return { code: "run_selector_ambiguous", candidates: byIdInClash(inspected, selector),
@@ -372,13 +382,15 @@ async function ambiguousSelection({ selector, candidates, inspect, retry, bySess
  * refuses one: each with its runtime state on the backend the list places it
  * on (`backendOf`), since the list itself never says whether an Agent still
  * runs, and named by what selects only it. */
-export function listedAgentsAmbiguity({ selector, registry, agents, retry,
+export function listedAgentsAmbiguity({ selector, registry, agents, retry, placed,
   backendOf = listedAgentBackend, requestBackend = performBackendProfileRequest }) {
   const listed = new Map(agents.map((agent) => [agent.id, agent]));
   const inspect = async (agentId) =>
     inspectAgentRuntime({ backend: await backendOf(listed.get(agentId)), requestBackend }, agentId);
+  const known = placed && retry(agents[0].id)[0] === "wait"
+    ? new Map(placed.map((run) => [run.entry.agentId, run])) : undefined;
   return ambiguousSelection({ selector, candidates: agents.map((agent) => listedCandidate(registry, agent)),
-    inspect, retry });
+    inspect, retry, known });
 }
 
 /** A selector's ambiguity refusal as text, last `closing`, which says that
@@ -436,7 +448,7 @@ async function inNamedProject({ runs, page, qualified, selector, retry, backend,
         `${qualified.project} now.`
       : `Where some Runs named ${qualified.name} are now cannot be read, so ${selector} may select any of these.`;
     return { error: { code: "run_selector_ambiguous", message: `${unplaced} Retry with one of them:`,
-      candidates: liveFirst(placed).map(({ entry, state }) => runCandidate({ ...entry, state }, retry)) } };
+      candidates: liveFirst(placed).map(({ entry, state, observation }) => runCandidate({ ...entry, state }, retry, observation)) } };
   }
   const inProject = placed.map(({ entry }) => entry);
   if (inProject.length === 0) {

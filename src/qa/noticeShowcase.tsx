@@ -17,6 +17,7 @@ import { t } from "@/lib/i18n";
 import { dismissToast, showErrorToast, showToast } from "@/lib/toast";
 import {
 	clearUpdateNotice,
+	openUpdateCard,
 	upsertUpdateNotice,
 } from "@/lib/updates/updateNotice";
 
@@ -50,6 +51,7 @@ function armWindowNotices(): () => void {
 			run: noop,
 		},
 	});
+	openUpdateCard();
 	return () => {
 		for (const id of ids) dismissToast(id);
 		clearUpdateNotice(SOURCE);

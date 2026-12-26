@@ -321,9 +321,10 @@ gate runs there without a change. A part can also run a package script that the
 release does not, after the release's commands, in a row marked night only: the
 Mac part with the app core serves a phone from real Hmux with no app
 (`pnpm test:hmux-phone-hub-native`), and a Linux part of its own runs, on the
-product Hmux, every test marked `#[ignore]` of the control plane's and the session
-runtime's libraries and of the control plane's `tests/claude_*`, then the tests of
-Claude's driver that need the built relay (`pnpm test:hmux-on-demand`). What it
+product Hmux, every test marked `#[ignore]` of the backend's libraries, Claude's
+driver and the SSH route, then the tests of Claude's driver that need the built
+relay, and OpenCode's and Pi's with the provider's own program and a stand-in
+model (`pnpm test:hmux-on-demand`). What it
 leaves out is named with its reason in
 [`on-demand-backend-tests.mjs`](../../scripts/qa/lib/on-demand-backend-tests.mjs).
 The script tests start processes and use the

@@ -6,7 +6,7 @@ import {
 	APP_UPDATE_SOURCE_REF,
 } from "@/lib/platform/updater";
 import {
-	dismissUpdateNotice,
+	closeUpdateCard,
 	performUpdateNoticeAction,
 	resetUpdateNotices,
 	subscribeUpdateNotices,
@@ -185,12 +185,12 @@ describe("user-owned update stages", () => {
 	});
 
 	it.each([null, "0.2.5"])(
-		"retains the verified download when the feed answers %s or the notice is dismissed",
+		"retains the verified download when the feed answers %s or the card is closed",
 		async (version) => {
 			const update = resource();
 			await checkForAppUpdates();
 			await performUpdateNoticeAction(APP_UPDATE_SOURCE_REF);
-			dismissUpdateNotice(APP_UPDATE_SOURCE_REF);
+			closeUpdateCard();
 			const answer = version ? release(version) : null;
 			mocks.check.mockResolvedValueOnce(answer);
 			expect(await checkForAppUpdates()).toBe("available");
