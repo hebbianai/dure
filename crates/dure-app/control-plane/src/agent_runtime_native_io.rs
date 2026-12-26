@@ -581,7 +581,7 @@ pub(super) async fn native_initial_prompt(
             asks_nothing |= transcript::claude_command_caveat(&record);
             if let Some((transcript::ConversationTurnRole::User, text)) = parse(&record) {
                 // Such as `/model`: it starts no turn, so it isn't the first prompt.
-                if std::mem::take(&mut asks_nothing) && transcript::claude_ran_command(&text) {
+                if std::mem::take(&mut asks_nothing) && text.starts_with('/') {
                     continue;
                 }
                 return Some(dure_app::AgentSpawnPromptDigestV1::sha256(text));

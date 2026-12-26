@@ -218,11 +218,12 @@ async fn query_answer(
     mut asked: Decided<Answer>,
 ) -> Result<Value, BackendDispatchError> {
     if let Decided::Done(answer) = &mut asked {
-        // Why a message waits never costs a reader the page or its watch.
+        // The authorized answer already exists. What stands beside a message
+        // never costs a reader the page or its watch.
         super::personal_delivery::annotate(state, opened, answer, Duration::from_secs(1)).await;
         if let Answer::Messages(page) = answer {
-            super::personal_receipts::annotate(state, opened, page).await?;
-            super::personal_progress::annotate(state, opened, page).await?;
+            let _ = super::personal_receipts::annotate(state, opened, page).await;
+            let _ = super::personal_progress::annotate(state, opened, page).await;
         }
     }
     let answer = decided(
