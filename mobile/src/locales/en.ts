@@ -1,5 +1,8 @@
+import sessionExit from "../../../cli/lib/contracts/agent-session-exit.en.json";
+
 /** Canonical English copy. New messages use semantic IDs; legacy source keys remain supported. */
 export const en: Record<string, string> = {
+  ...sessionExit,
   "new.folderWaiting": "The agent waits for you to answer whether to trust its folder, on this phone or in Dure on your computer.",
   "new.folderWaitingServer": "The agent on {server} waits for you to answer, in Dure on your computer, whether to trust its folder.",
   "new.showQuestion": "Show the question",

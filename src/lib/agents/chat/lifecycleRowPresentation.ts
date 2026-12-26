@@ -2,6 +2,7 @@ import { currentLang, t } from "@/lib/i18n";
 import { clockTimeLabel } from "@/lib/ui/clockTime";
 import {
 	parkedLaunchReason,
+	sessionExitCopy,
 	sessionExitReason,
 } from "../../../../cli/lib/contracts/agent-session-exit.mjs";
 
@@ -53,18 +54,30 @@ export function restartDetail(reason: string | null | undefined) {
 		: t("agents.chat.runtimeRepair.startCause");
 }
 
-/** How a session ended, as the transcript and the composer's exit strip
- * both say it: a held session says until when, and a provider diagnosis stays
- * verbatim so an operator never loses the one fact they need. */
+/** The composer keeps an unrecognized code in its selectable details.
+ * The divider only needs the explanation. */
+export function sessionExitNotice(reason: string, heldUntilMs: number | undefined) {
+	if (heldUntilMs !== undefined) {
+		return {
+			detail: t("agents.chat.sessionStartsFailed", {
+				time: clockTimeLabel(heldUntilMs, currentLang()),
+			}),
+		};
+	}
+	const copy = sessionExitCopy(reason);
+	if (!copy) return { detail: restartDetail(reason) ?? reason };
+	return {
+		cause: t(`agents.chat.sessionExit.${copy}`),
+		...(copy === "unknown" && { detail: reason }),
+	};
+}
+
 export function sessionExitDetail(
 	reason: string,
 	heldUntilMs: number | undefined,
 ): string {
-	return heldUntilMs === undefined
-		? (restartDetail(reason) ?? reason)
-		: t("agents.chat.sessionStartsFailed", {
-				time: clockTimeLabel(heldUntilMs, currentLang()),
-			});
+	const notice = sessionExitNotice(reason, heldUntilMs);
+	return "cause" in notice ? notice.cause : notice.detail;
 }
 
 export function presentLifecycleRow(

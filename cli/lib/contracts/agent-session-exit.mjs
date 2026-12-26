@@ -21,6 +21,21 @@ export function sessionExitReason(detail) {
   return detail;
 }
 
+/** The sessionExit catalog entry for a backend reason. Process statuses,
+ * timed holds and provider diagnoses already have their own presentation.
+ * Only the move and stream failures carry a variable diagnostic suffix. */
+export function sessionExitCopy(reason) {
+  if (!reason || /^exit -?\d+$|^signal \S+$/u.test(reason) ||
+      reason === "runtime_start_failed" || parkedLaunchReason(reason)) return undefined;
+  if (reason === "ended_while_backend_was_down") return "backendDown";
+  if (reason.startsWith("chat_move_failed:")) return "moveFailed";
+  if (reason === "chat_move_interrupted") return "moveInterrupted";
+  if (reason.startsWith("sdk_stream_failed:")) return "streamFailed";
+  if (reason === "process_exit_invalid") return "invalidExit";
+  if (reason === "relay_transport_error") return "relayError";
+  return "unknown";
+}
+
 /** The newest observed session lifecycle is an exit. Missing rows say
  * nothing about a process, and a later session_ready ends that episode. */
 export function observedProviderExit(page) {

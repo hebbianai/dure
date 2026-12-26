@@ -90,6 +90,22 @@ afterEach(() => {
 });
 
 describe("the chat of a chat-owned agent", () => {
+  it.each([
+    ["ended_while_backend_was_down", "agents.chat.sessionExit.backendDown"],
+    ["chat_move_failed:agent_runtime_transition_conflict", "agents.chat.sessionExit.moveFailed"],
+    ["chat_move_interrupted", "agents.chat.sessionExit.moveInterrupted"],
+    ["sdk_stream_failed:result_without_turn", "agents.chat.sessionExit.streamFailed"],
+    ["process_exit_invalid", "agents.chat.sessionExit.invalidExit"],
+    ["relay_transport_error", "agents.chat.sessionExit.relayError"],
+    ["future_reason:some_detail", "agents.chat.sessionExit.unknown"],
+    [null, "agentChat.status.sessionExited"],
+  ])("explains a session exit with reason %s when supplied", async (reason, key) => {
+    const items = [{ kind: "status", state: "session_exited", sequence: 3, reason }] as const;
+    const { container } = open({ fetch: async () => answer(timeline({ items: [...items] })) });
+    await flush();
+    expect(container.querySelector(".agent-chat__status-row")?.textContent).toBe(t(key));
+  });
+
   it("draws messages and a tool by name and state", async () => {
     const { container } = open();
     await flush();

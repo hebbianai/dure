@@ -1,4 +1,7 @@
+import sessionExit from "../../../cli/lib/contracts/agent-session-exit.en.json";
+
 export const agentsEnglishTranslations: Record<string, string> = {
+	...sessionExit,
 	"agents.clearName.backendOutdated": "Update Dure on the computer running this agent to clear its name.",
 	"agents.progress.unconfirmed": "Progress unconfirmed",
 	"agents.progress.unconfirmedDescription": "No new activity signal has been received for 5 minutes. The agent may still be thinking or generating a long tool call. This does not confirm a stall. Check its output before deciding to interrupt.",

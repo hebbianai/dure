@@ -1,0 +1,9 @@
+{
+  "agents.chat.sessionExit.backendDown": "It ended while Dure's backend was down.",
+  "agents.chat.sessionExit.moveFailed": "Dure stopped the chat but couldn't move it to the new host, so try resuming it.",
+  "agents.chat.sessionExit.moveInterrupted": "The move to the new host was interrupted, so try resuming the chat.",
+  "agents.chat.sessionExit.streamFailed": "Dure couldn't keep reading Claude's response, so try resuming the chat.",
+  "agents.chat.sessionExit.invalidExit": "Claude stopped without a clear exit status, so try resuming the chat.",
+  "agents.chat.sessionExit.relayError": "Dure lost contact with Claude, so try resuming the chat.",
+  "agents.chat.sessionExit.unknown": "Dure couldn't tell why the chat ended, but you can try resuming it."
+}

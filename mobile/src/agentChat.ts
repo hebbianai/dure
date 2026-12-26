@@ -26,6 +26,7 @@ import {
   type TurnFailurePresentation,
   type TurnFailureRecovery,
 } from "@/lib/agents/chat/turnFailureReason";
+import { sessionExitCopy } from "../../cli/lib/contracts/agent-session-exit.mjs";
 import { summarizedPrompt } from "../../cli/lib/contracts/conversation-summary.mjs";
 import { SILENT_CLOSES_BEFORE_UPDATE } from "./chat";
 import type { ToolRunCall } from "./chatTools";
@@ -452,7 +453,7 @@ export function toolRunCall(item: AgentChatItem): ToolRunCall | undefined {
 }
 
 /** The sentence of a status row. */
-export function statusKey(state: string): string {
+export function statusKey(state: string, reason?: string | null): string {
   switch (state) {
     case "turn_failed":
       return "agentChat.status.turnFailed";
@@ -460,8 +461,10 @@ export function statusKey(state: string): string {
       return "agentChat.status.turnCanceled";
     case "session_failed":
       return "agentChat.status.sessionFailed";
-    case "session_exited":
-      return "agentChat.status.sessionExited";
+    case "session_exited": {
+      const copy = sessionExitCopy(reason);
+      return copy ? `agents.chat.sessionExit.${copy}` : "agentChat.status.sessionExited";
+    }
     default:
       return "agentChat.status.unknown";
   }

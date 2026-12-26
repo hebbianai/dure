@@ -486,7 +486,8 @@ describe("agent transcript policy", () => {
           exited(3, '{"code":null,"signal":"SIGKILL"}'),
           exited(4, '{"code":143,"signal":null}'),
           exited(5, '{"reason":"sdk_stream_failed:result_without_turn"}'),
-          row(6, { type: "lifecycle", state: "session_ready", detail: null }),
+          exited(6, '{"reason":"future_reason:some_detail"}'),
+          row(7, { type: "lifecycle", state: "session_ready", detail: null }),
         ]),
     });
 
@@ -495,10 +496,17 @@ describe("agent transcript policy", () => {
       ["session_exited", "signal SIGKILL"],
       ["session_exited", "exit 143"],
       ["session_exited", "sdk_stream_failed:result_without_turn"],
+      ["session_exited", "future_reason:some_detail"],
     ]);
-    expect(formatAgentTranscript(transcript)).toContain(
-      "## Session ended\n\nsdk_stream_failed:result_without_turn",
-    );
+    const json = JSON.parse(formatAgentTranscript(transcript, { json: true }));
+    expect(json.entries).toEqual(transcript.entries);
+    const text = formatAgentTranscript(transcript);
+    expect(text).toContain("## Session ended\n\nDure couldn't keep reading Claude's response, so try resuming the chat.");
+    expect(text).toContain("## Session ended\n\nDure couldn't tell why the chat ended, but you can try resuming it.");
+    expect(text).toContain("## Session ended\n\nsignal SIGKILL");
+    expect(text).toContain("## Session ended\n\nexit 143");
+    expect(text).not.toMatch(/sdk_stream_failed|future_reason|exit 0/);
+    expect(text.match(/## Session ended/g)).toHaveLength(4);
   });
 
   it("pages backward until it has the requested transcript entries", async () => {
