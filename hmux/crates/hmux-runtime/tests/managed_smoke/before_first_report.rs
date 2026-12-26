@@ -212,11 +212,11 @@ fn a_message_an_older_host_refuses_goes_in_draft_guarded() {
     resumed.fixture.stop(label);
 }
 
-/// The person answers the sign-in with Enter. The Host takes any Enter for a
-/// turn's start until its lease ends, as this provider reports no turns; the
-/// message goes in after that, still with no report.
+/// An Enter of the person's may have opened another conversation, whose report
+/// the Host drops as it names one the launch did not. So the launch's word no
+/// longer counts, also once the Host takes the agent for waiting again.
 #[test]
-fn a_message_goes_in_after_the_person_answered_a_startup_question() {
+fn a_message_never_follows_an_enter_the_provider_has_not_reported_on() {
     let label = "before-first-report-enter";
     let resumed = Resumed::start(label);
     resumed.shows(SIGN_IN);
@@ -241,9 +241,13 @@ fn a_message_goes_in_after_the_person_answered_a_startup_question() {
         assert!(Instant::now() < deadline, "{:?}", resumed.runtime());
         thread::sleep(Duration::from_millis(200));
     }
-    assert_eq!(resumed.sends("the message", CONVERSATION), Ok(()));
-    wait_for_screen_text(resumed.fixture.created.session(), &["RECEIVED:the message"]);
-    assert!(!resumed.screen().contains("too early"));
+    assert_eq!(
+        resumed.sends("still unknown", CONVERSATION),
+        refused("hmux_agent_prompt_runtime_changed")
+    );
+    for unsent in ["too early", "still unknown"] {
+        assert!(!resumed.screen().contains(unsent));
+    }
     resumed.fixture.stop(label);
 }
 

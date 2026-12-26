@@ -2591,10 +2591,11 @@ fn open_exact_local_managed(
 /// Whether the agent rests at its prompt on `expected` though its provider
 /// has reported nothing since it started: the launch named that conversation,
 /// the process runs with nothing to attend to, and the program's own status
-/// says that it rests. The person's Enter, which may only have answered a
-/// startup question, counts as work until the Host lets it go. A program that
-/// says nothing may show a sign-in or a question to trust its folder, so
-/// silence is not rest.
+/// says that it rests. A program that says nothing may show a sign-in or a
+/// question to trust its folder, so silence is not rest. Nothing was
+/// submitted since the start either (`ProcessLifecycle`): an Enter may have
+/// opened another conversation, and the Host drops the provider's report of
+/// one the launch did not name, without a word to this client.
 #[cfg(feature = "local-runtime")]
 fn rests_before_its_first_report(
     identity: Option<&crate::ProviderConversationIdentityDescriptor>,
@@ -2607,11 +2608,8 @@ fn rests_before_its_first_report(
             && identity.provider_id == expected.provider_id()
             && identity.conversation_id == expected.conversation_id()
     }) && runtime.is_some_and(|runtime| {
-        matches!(
-            runtime.source,
-            crate::AgentRuntimeStateSource::ProcessLifecycle
-                | crate::AgentRuntimeStateSource::ControllerInput
-        ) && runtime.lifecycle == crate::AgentRuntimeLifecycle::Running
+        runtime.source == crate::AgentRuntimeStateSource::ProcessLifecycle
+            && runtime.lifecycle == crate::AgentRuntimeLifecycle::Running
             && runtime.activity == crate::AgentRuntimeActivity::Waiting
             && runtime.attention == crate::AgentRuntimeAttention::None
             && runtime.program_status.as_ref().is_some_and(|program| {
