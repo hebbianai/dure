@@ -273,6 +273,10 @@ async fn try_remove_candidate(
         Ok(_) => {}
         Err(_) => return Err(CandidateBlock::Skipped("goal_unreadable")),
     }
+    match state.store.agent_kept_awake(agent_id).await {
+        Ok(false) => {}
+        Ok(true) | Err(_) => return Err(CandidateBlock::Skipped("kept_awake")),
+    }
     match state.store.unread_agent_messages(agent_id).await {
         Ok(0) => {}
         Ok(_) | Err(_) => return Err(CandidateBlock::Skipped("unread_messages")),

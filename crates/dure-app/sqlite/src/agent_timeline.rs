@@ -3089,7 +3089,8 @@ pub(crate) async fn automatic_turn_ready_on(
             &binding.runtime,
         )
         .await?
-        .is_empty())
+        .is_empty()
+        && !provider_process_ended_on(connection, binding).await?)
 }
 
 pub(crate) async fn record_steer_intent(
@@ -3333,6 +3334,13 @@ pub(crate) async fn record_turn_intent_with_body_on(
             entity: "agent_turn",
             id: intent.turn_id.to_string(),
             reason: "another turn is already active in this conversation".into(),
+        });
+    }
+    if provider_process_ended_on(connection, &binding).await? {
+        return Err(DomainStoreErrorV1::IdentityConflict {
+            entity: "agent_turn",
+            id: intent.turn_id.to_string(),
+            reason: "the provider's process has ended".into(),
         });
     }
     clear_other_turns_live_text_on(connection, &binding.interaction_session_id, &intent.turn_id)
@@ -3905,10 +3913,9 @@ pub(crate) async fn latest_turn_boundary_on(
         "SELECT timeline_epoch, sequence, item_id, turn_id, client_message_id, \
          provider_message_id, body_json, created_at_ms FROM agent_timeline_rows \
          WHERE interaction_session_id = ?1 AND timeline_epoch = ?2 \
-         AND ((json_extract(body_json, '$.type') = 'message' \
-               AND json_extract(body_json, '$.role') = 'user') \
-           OR (json_extract(body_json, '$.type') = 'lifecycle' \
-               AND json_extract(body_json, '$.state') IN \
+         AND ((body_type = 'message' AND json_extract(body_json, '$.role') = 'user') \
+           OR (body_type = 'lifecycle' \
+               AND lifecycle_state IN \
                  ('turn_started', 'turn_completed', 'turn_failed', 'turn_canceled'))) \
          ORDER BY sequence DESC LIMIT 1",
     )
@@ -3929,16 +3936,15 @@ pub(crate) async fn only_unwritten_turns_after_on(
     item_id: &AgentTimelineItemIdV1,
 ) -> Result<bool, DomainStoreErrorV1> {
     sqlx::query_scalar::<_, Option<bool>>(
-        "SELECT MIN(COALESCE(json_extract(body_json, '$.state') \
+        "SELECT MIN(COALESCE(lifecycle_state \
              IN ('turn_started', 'turn_completed'), 0)) \
          FROM agent_timeline_rows \
          WHERE interaction_session_id = ?1 AND timeline_epoch = ?2 \
          AND sequence > (SELECT sequence FROM agent_timeline_rows \
              WHERE interaction_session_id = ?1 AND timeline_epoch = ?2 AND item_id = ?3) \
-         AND ((json_extract(body_json, '$.type') = 'message' \
-               AND json_extract(body_json, '$.role') = 'user') \
-           OR (json_extract(body_json, '$.type') = 'lifecycle' \
-               AND json_extract(body_json, '$.state') IN \
+         AND ((body_type = 'message' AND json_extract(body_json, '$.role') = 'user') \
+           OR (body_type = 'lifecycle' \
+               AND lifecycle_state IN \
                  ('turn_started', 'turn_completed', 'turn_failed', 'turn_canceled')))",
     )
     .bind(binding.interaction_session_id.as_str())
@@ -4144,6 +4150,41 @@ pub(crate) async fn active_turn_for_session(
         })
     })
     .transpose()
+}
+
+/// Whether the provider's process has ended and none is up since: the newest
+/// session row of the timeline is the exit status its host recorded
+/// ([`dure_app::provider_process_exited`]). That row ends the running turn
+/// for every reader, and it closes the start too (#3633): the provider's
+/// commands stay registered for a moment after it, and a turn started then is
+/// spent on a process that is gone. The session start that every structured
+/// provider records once it is up opens the conversation again. So a provider
+/// that records its process exit must write its session start at every
+/// launch, or input waits for a provider that is up.
+pub(crate) async fn provider_process_ended_on(
+    connection: &mut SqliteConnection,
+    binding: &AgentInteractionBindingV1,
+) -> Result<bool, DomainStoreErrorV1> {
+    let newest: Option<(String, Option<String>)> = sqlx::query_as(
+        r#"
+        SELECT lifecycle_state, json_extract(body_json, '$.detail')
+        FROM agent_timeline_rows INDEXED BY agent_timeline_rows_lifecycle_sequence
+        WHERE interaction_session_id = ?1
+          AND timeline_epoch = ?2
+          AND body_type = 'lifecycle'
+          AND lifecycle_state IN ('session_ready', 'session_failed', 'session_exited')
+        ORDER BY sequence DESC
+        LIMIT 1
+        "#,
+    )
+    .bind(binding.interaction_session_id.as_str())
+    .bind(binding.timeline_epoch.as_str())
+    .fetch_optional(&mut *connection)
+    .await
+    .map_err(|error| map_sqlx("read_agent_session_lifecycle", error))?;
+    Ok(newest.is_some_and(|(state, detail)| {
+        state == "session_exited" && dure_app::provider_process_exited(detail.as_deref())
+    }))
 }
 
 async fn live_text_for_session(

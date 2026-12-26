@@ -297,3 +297,36 @@ async fn a_batch_waits_until_the_write_ahead_log_is_copied_back() {
     while store.trim_write_receipts(&mut trim, 0).await.unwrap() == WriteReceiptTrimStep::More {}
     assert_eq!(receipts(&store, runtime(1)).await, Vec::<i64>::new());
 }
+
+#[tokio::test]
+async fn an_effectively_stopped_agent_trims_all_current_runtime_receipts() {
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("stopped.sqlite")).await;
+    commit(&store, 1, 1..=10).await;
+    // Record a runtime selection and an effective stopped close matching its revision.
+    sqlx::query(
+        "INSERT INTO agent_runtime_selections (agent_id, schema_version, provider_id, \
+         interaction_profile, revision, selection_json, updated_at_ms) \
+         VALUES ('agent-1', 1, 'codex', 'structured_protocol', 1, '{}', 100)",
+    )
+    .execute(&store.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO agent_runtime_closes (operation_id, idempotency_key, agent_id, state, \
+         journal_revision, record_json, created_at_ms, updated_at_ms) \
+         VALUES ('close-1', 'close-key-1', 'agent-1', 'stopped', 2, \
+                 '{\"intent\":{\"source\":{\"revision\":1}}}', 100, 120)",
+    )
+    .execute(&store.pool)
+    .await
+    .unwrap();
+
+    trim_at(&store, 0).await;
+
+    assert_eq!(
+        receipts(&store, runtime(1)).await,
+        Vec::<i64>::new(),
+        "a settled stopped agent must not keep source receipts indefinitely"
+    );
+}

@@ -139,12 +139,18 @@ impl ClaudeDch1Transport for FakeTransport {
                     .get("sequence")
                     .and_then(Value::as_i64)
                     .ok_or_else(|| ClaudeTimelineBridgeError::new("fixture_ack_invalid"))?;
+                // The Query the conversation is bound to now: a relaunched
+                // one acknowledges its own events.
+                let interaction = AgentInteractionSessionIdV1::new("interaction-claude").unwrap();
+                let bound = self
+                    .store
+                    .agent_interaction(&interaction)
+                    .await
+                    .map_err(|error| ClaudeTimelineBridgeError::new(error.to_string()))?
+                    .ok_or_else(|| ClaudeTimelineBridgeError::new("fixture_binding_missing"))?;
                 let cursor = self
                     .store
-                    .agent_provider_cursor(
-                        &AgentInteractionSessionIdV1::new("interaction-claude").unwrap(),
-                        &runtime(),
-                    )
+                    .agent_provider_cursor(&interaction, &bound.runtime)
                     .await
                     .map_err(|error| ClaudeTimelineBridgeError::new(error.to_string()))?;
                 if cursor.committed_through_sequence < sequence {
@@ -917,6 +923,82 @@ async fn a_launch_bound_without_a_start_starts_at_its_init() {
             AgentTimelineLifecycleStateV1::SessionReady,
         ]
     );
+}
+
+/// The exit status of Claude's process closes the conversation's start: no
+/// turn is spent on a process that is gone (#3633). The relaunched Query
+/// opens it again as its Host binds it, before anything was written to it.
+/// A launch that recorded no start would leave input waiting for a provider
+/// that is up.
+#[tokio::test]
+async fn a_relaunched_query_opens_the_start_its_process_exit_closed() {
+    let temp_dir = TempDir::new().unwrap();
+    let store = fixture(&temp_dir.path().join("domain.sqlite")).await;
+    let interaction = AgentInteractionSessionIdV1::new("interaction-claude").unwrap();
+    let service = Arc::new(AgentConversationService::new(Arc::clone(&store)));
+    let start = |runtime: AgentProviderRuntimeFenceV1| AgentStartTurnIntentV1 {
+        schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
+        interaction_session_id: interaction.clone(),
+        runtime,
+        turn_id: dure_app::AgentTurnIdV1::new("turn-1").unwrap(),
+        client_message_id: AgentClientMessageIdV1::new("message-1").unwrap(),
+        input: "what is left to do?".into(),
+        requested_at_ms: 10,
+    };
+    let no_pending = json!({ "observedThroughSequence": 1, "requests": [] });
+    ClaudeTimelineBridge::new(
+        Arc::clone(&service),
+        FakeTransport::new(Arc::clone(&store), [], [no_pending]),
+        interaction.clone(),
+        identity(),
+    )
+    .unwrap()
+    .ingest_pushed(&claude_event(
+        1,
+        "query_exited",
+        json!({ "code": 1, "signal": null }),
+    ))
+    .await
+    .unwrap();
+    let refused = store
+        .record_agent_turn_intent(&start(runtime()), None)
+        .await
+        .expect_err("a turn started on a Query whose process had ended");
+    assert!(
+        refused
+            .to_string()
+            .contains("the provider's process has ended"),
+        "{refused}"
+    );
+
+    let relaunched = replace_with_second_chat_runtime(&store, &interaction).await;
+    ClaudeTimelineBridge::new(
+        service,
+        FakeTransport::new(Arc::clone(&store), [], []),
+        interaction.clone(),
+        relaunched.clone(),
+    )
+    .unwrap()
+    .ingest_pushed(&ClaudeDch1EventFrame {
+        identity: relaunched.clone(),
+        event: ClaudeDch1ProviderEvent {
+            sequence: 1,
+            kind: "initialized".into(),
+            payload: json!({ "providerSessionId": null }),
+        },
+    })
+    .await
+    .unwrap();
+    store
+        .record_agent_turn_intent(
+            &start(AgentProviderRuntimeFenceV1 {
+                runtime_generation: relaunched.runtime_generation,
+                provider_epoch: relaunched.query_epoch,
+            }),
+            None,
+        )
+        .await
+        .expect("the relaunched Query takes a turn before its first input");
 }
 
 /// hebbianai/dure#942: Claude reports `system:init` at the start of every

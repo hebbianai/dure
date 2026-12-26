@@ -34,8 +34,8 @@ export interface TeamUnread {
 	channels: number;
 	/** In Work: what their agents told them in their personal workspace. */
 	agents: number;
-	/** The agents whose words those are, by their id on this computer's
-	 * backend, sorted. */
+	/** Agent ids for the needs-person count. The team store names local
+	 * agents only. Work matches senders to app agents by backend first. */
 	unreadFrom: readonly string[];
 }
 
@@ -61,6 +61,15 @@ export function teamUnreadCount(state: TeamClientState, nowMs: number): TeamUnre
 		}
 	}
 	return { channels, agents, unreadFrom: [...unreadFrom].sort() };
+}
+
+/** Whether two counts say the same, for whoever keeps the older object. */
+export function sameTeamUnread(one: TeamUnread, other: TeamUnread): boolean {
+	return (
+		one.channels === other.channels &&
+		one.agents === other.agents &&
+		one.unreadFrom.join("\n") === other.unreadFrom.join("\n")
+	);
 }
 
 /** How many of the agents in `needsYou` wait for the person with nothing

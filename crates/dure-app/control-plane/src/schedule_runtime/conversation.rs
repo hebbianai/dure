@@ -11,10 +11,10 @@ use dure_app::{
 
 use super::*;
 use crate::agent_conversation_outcome::{ConversationActivity, read_tail};
+use crate::agent_runtime_transition_apply::deferred::HibernateBodyV1;
 use crate::agent_runtime_transition_apply::deferred::idle::{
-    conversation_position, lock_stable_source,
+    conversation_position, lock_restable_source, rest,
 };
-use crate::agent_runtime_transition_apply::deferred::{HibernateBodyV1, hibernate};
 use crate::agent_runtime_transition_apply::source_background_work::{
     pending_scheduled_prompts, refuse_busy_structured_source,
 };
@@ -46,7 +46,7 @@ pub(crate) async fn hibernate_if_idle(
     idle_after: Duration,
 ) -> Result<(), String> {
     let (selection, binding, page) = {
-        let (_guard, selection, authority) = lock_stable_source(state, agent_id).await?;
+        let (_guard, selection, authority) = lock_restable_source(state, agent_id).await?;
         let AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding } = *authority else {
             return Err("runtime_idle_source_unsupported".into());
         };
@@ -120,7 +120,7 @@ pub(crate) async fn hibernate_if_idle(
         .map_err(|error| error.code);
     }
     // The structured stop refuses a source that became busy after this read.
-    match hibernate(
+    match rest(
         state,
         &attempt,
         HibernateBodyV1 {

@@ -1672,6 +1672,9 @@ fn spawn_event_router<S>(
 /// registry, so the next input finds no runtime and its recovery relaunches
 /// the conversation, and readers are told the runtime changed. Each step is
 /// fenced to this exact route and runtime, so a successor is never touched.
+/// A route that already left still takes its commands out: an exit routed
+/// while its Query attaches removes the route before the commands are
+/// registered, and the attach's own look comes after (#3633).
 async fn retire_exited_route<S>(
     routes: &RwLock<RouteMap<S>>,
     runtime_registry: &AgentConversationRuntimeRegistry,
@@ -1683,13 +1686,14 @@ async fn retire_exited_route<S>(
 {
     {
         let mut routes = routes.write().await;
-        if !routes
-            .get(identity)
-            .is_some_and(|current| Arc::ptr_eq(current, route))
-        {
-            return;
+        match routes.get(identity) {
+            Some(current) if Arc::ptr_eq(current, route) => {
+                routes.remove(identity);
+            }
+            // Another attachment of this Query holds the route now.
+            Some(_) => return,
+            None => {}
         }
-        routes.remove(identity);
     }
     let runtime = AgentProviderRuntimeFenceV1 {
         runtime_generation: identity.runtime_generation.clone(),
@@ -2133,6 +2137,114 @@ mod tests {
             None
         );
         assert!(query_activity_from_snapshot(json!({}), &identity).is_err());
+    }
+
+    /// A route of `binding`'s Query whose host is gone, and the commands it
+    /// would register.
+    fn route_without_a_host(
+        service: &Arc<crate::timeline_bridge_test_support::ConversationService>,
+        binding: &AgentInteractionBindingV1,
+        identity: &ClaudeDch1QueryIdentity,
+    ) -> (
+        Arc<ConversationRoute<crate::SqliteDomainStore>>,
+        Arc<dyn AgentProviderCommands>,
+    ) {
+        let (stream, _) = tokio::net::UnixStream::pair().unwrap();
+        let (client, _events, _terminal) = ClaudeDch1Client::from_stream(stream, "host-1");
+        let bridge = Arc::new(
+            ClaudeTimelineBridge::new(
+                Arc::clone(service),
+                client.clone(),
+                binding.interaction_session_id.clone(),
+                identity.clone(),
+            )
+            .unwrap(),
+        );
+        let route = Arc::new(ConversationRoute {
+            host: ConnectedClaudeSdkHost {
+                client,
+                host_identity: ClaudeDch1HostIdentity {
+                    host_generation: "host-1".into(),
+                    host_instance_id: "instance-1".into(),
+                },
+                process_id: 1,
+            },
+            bridge: Arc::clone(&bridge),
+            interaction_session_id: binding.interaction_session_id.clone(),
+            permission_mode: ProviderPermissionModeV1::Default,
+            turn_settings: Mutex::new((None, None)),
+            reconcile_lock: AsyncMutex::new(()),
+        });
+        let commands: Arc<dyn AgentProviderCommands> = bridge;
+        (route, commands)
+    }
+
+    fn query_of(binding: &AgentInteractionBindingV1) -> ClaudeDch1QueryIdentity {
+        ClaudeDch1QueryIdentity {
+            runtime_generation: binding.runtime.runtime_generation.clone(),
+            query_epoch: binding.runtime.provider_epoch.clone(),
+            relay_id: "relay-1".into(),
+        }
+    }
+
+    /// hebbianai/dure#3633: an exit that is routed while its Query still
+    /// attaches takes the route out before the commands are registered, and
+    /// the attach's own look comes after. The commands leave then too: left
+    /// registered, they answer for a process that is gone, and input waits
+    /// for a provider that never comes up.
+    #[tokio::test]
+    async fn an_exited_route_that_already_left_still_takes_its_commands_out() {
+        use crate::agent_conversation::AgentConversationNotificationKindV1;
+        use crate::timeline_bridge_test_support::conversation_fixture;
+
+        let (_home, service, binding) = conversation_fixture("claude", "session-1").await;
+        let identity = query_of(&binding);
+        let (route, commands) = route_without_a_host(&service, &binding, &identity);
+        let routes = RwLock::new(RouteMap::new());
+        let registry = AgentConversationRuntimeRegistry::default();
+        registry.register(binding.clone(), commands).unwrap();
+        let mut told = service.subscribe();
+
+        retire_exited_route(&routes, &registry, &service, &identity, &route).await;
+
+        assert!(
+            registry.for_stop(&binding).is_err(),
+            "an ended Query's commands stayed registered"
+        );
+        assert!(
+            told.try_recv().is_ok_and(|notification| notification
+                .kinds
+                .contains(&AgentConversationNotificationKindV1::Runtime)),
+            "readers were not told that the runtime changed"
+        );
+    }
+
+    /// The other side of the fence: a route another attachment of the Query
+    /// holds, and the commands it registered, are not this route's to take.
+    #[tokio::test]
+    async fn an_exited_route_leaves_another_attachments_route_and_commands() {
+        use crate::timeline_bridge_test_support::conversation_fixture;
+
+        let (_home, service, binding) = conversation_fixture("claude", "session-1").await;
+        let identity = query_of(&binding);
+        let (exited, _) = route_without_a_host(&service, &binding, &identity);
+        let (current, commands) = route_without_a_host(&service, &binding, &identity);
+        let routes = RwLock::new(RouteMap::from([(identity.clone(), Arc::clone(&current))]));
+        let registry = AgentConversationRuntimeRegistry::default();
+        registry.register(binding.clone(), commands).unwrap();
+        let mut told = service.subscribe();
+
+        retire_exited_route(&routes, &registry, &service, &identity, &exited).await;
+
+        assert!(
+            routes
+                .read()
+                .await
+                .get(&identity)
+                .is_some_and(|held| Arc::ptr_eq(held, &current))
+        );
+        assert!(registry.for_stop(&binding).is_ok());
+        assert!(told.try_recv().is_err());
     }
 
     #[test]

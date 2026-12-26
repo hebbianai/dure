@@ -220,6 +220,23 @@ fn provider_event(
     }
 }
 
+/// A recovery's replacement of runtime `source` by `target`, on the same
+/// conversation.
+fn replacement(source: u32, target: u32, revision: i64, at_ms: i64) -> AgentRuntimeReplacementV1 {
+    AgentRuntimeReplacementV1 {
+        schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
+        interaction_session_id: interaction_binding().interaction_session_id,
+        expected_binding_revision: revision,
+        source: runtime(source),
+        source_execution_profile: interaction_binding().execution_profile,
+        target: runtime(target),
+        target_execution_profile: interaction_binding().execution_profile,
+        provider_conversation_ref: Some("conversation-1".into()),
+        replaced_at_ms: at_ms,
+        target_provider_id: None,
+    }
+}
+
 fn session_lifecycle(
     item_id: &str,
     state: AgentTimelineLifecycleStateV1,

@@ -182,6 +182,7 @@ export const workEnglishTranslations: Record<string, string> = {
 	"work.review.pickLine": "Select a line to quote",
 	"work.review.quote": "Add line {n} to message",
 	"work.side.tab.about": "About",
+	"work.side.more": "More",
 	"work.side.files.empty": "No files yet.",
 	"work.side.files.links": "Links",
 	"work.side.files.goToMessage": "Go to message",

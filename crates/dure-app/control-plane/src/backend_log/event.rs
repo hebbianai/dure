@@ -785,6 +785,30 @@ log_codes! {
         Conversation => "conversation",
     }
 
+    /// What a project move could not establish about the provider.
+    MoveProbe {
+        Version => "version",
+        SessionList => "session_list",
+        ProcessTable => "process_table",
+        ProcessStart => "process_start",
+        ProcessArguments => "process_arguments",
+        WorkerRecord => "worker_record",
+        BackgroundCheck => "background_check",
+    }
+
+    ProbeFailure {
+        Lookup => "lookup",
+        Spawn => "spawn",
+        TimedOut => "timed_out",
+        Exited => "exited",
+        Signaled => "signaled",
+        OutputLimit => "output_limit",
+        Unreadable => "unreadable",
+        MissingSession => "missing_session",
+        MissingFolder => "missing_folder",
+        Join => "join",
+    }
+
     /// Which auxiliary store read fell back during an Agent runtime move.
     MoveReadStep {
         StoppedTurn => "stopped_turn",
@@ -1098,6 +1122,9 @@ log_events! {
         conversation: Option<ConversationId>,
         may_have_read_it: bool,
     );
+
+    /// The system error number, exit status or signal when there is one.
+    project_move_probe_failed(step: MoveProbe, reason: ProbeFailure, code: Option<SystemCode>);
 
     /// An auxiliary store read failed during an Agent runtime move, so the
     /// move fell back safely.
