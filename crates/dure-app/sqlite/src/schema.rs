@@ -2391,6 +2391,17 @@ pub(crate) async fn database_needs_schema_upgrade(path: &Path) -> bool {
 }
 
 async fn inspect_existing_database(path: &Path) -> Result<Option<Metadata>, DomainStoreErrorV1> {
+    // Another process may still be closing the last WAL connection. Only
+    // repeat the read-only inspection, before any initialization or migration.
+    retry_busy_start(BEGIN_IMMEDIATE_RETRY_DELAYS, || {
+        inspect_existing_database_once(path)
+    })
+    .await
+}
+
+async fn inspect_existing_database_once(
+    path: &Path,
+) -> Result<Option<Metadata>, DomainStoreErrorV1> {
     let metadata = match std::fs::metadata(path) {
         Ok(metadata) if metadata.len() > 0 => metadata,
         Ok(_) => return Ok(None),
@@ -4369,10 +4380,9 @@ pub(crate) const BEGIN_IMMEDIATE_RETRY_DELAYS: &[Duration] = &[
     Duration::from_millis(900),
 ];
 
-/// Runs `begin`, a write-transaction start, again after each of `delays`
-/// while it reports `Busy`. Any other error, and a `Busy` after the last
-/// delay, is returned unchanged. Only the start is repeated: no work inside
-/// the transaction has run, so a retried write still applies at most once.
+/// Retry a read-only inspection or write-transaction start after each of
+/// `delays` while it reports `Busy`. Return any other error or the final
+/// `Busy` unchanged. Never include work inside a write transaction.
 pub(crate) async fn retry_busy_start<T, F, Fut>(
     delays: &[Duration],
     mut begin: F,
