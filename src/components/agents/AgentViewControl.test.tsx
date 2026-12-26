@@ -319,16 +319,15 @@ describe("AgentViewControl", () => {
 		render(<Harness />);
 		expect(screen.getByRole("status").className).toContain("text-destructive");
 		openMenu();
-		fireEvent.click(
-			await screen.findByRole("menuitem", {
-				name: t("agents.runtime.endScheduledAndSwitchNow"),
-			}),
-		);
+		const endScheduled = await screen.findByRole("menuitem", {
+			name: t("agents.runtime.endScheduledAndSwitchNow"),
+		});
 		expect(
 			screen.queryByRole("menuitem", {
 				name: t("agents.runtime.interruptAndSwitchNow"),
 			}),
 		).toBeNull();
+		fireEvent.click(endScheduled);
 		const dialog = await screen.findByRole("dialog");
 		expect(
 			within(dialog).getByText(t("agents.runtime.chatWaitsForScheduledTitle")),

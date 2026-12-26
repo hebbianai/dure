@@ -31,6 +31,9 @@ export interface WaitingChangeTarget {
 
 export type WaitingChangePart = "account" | "settings" | "chat";
 
+/** Agents whose waiting change this window is taking a part out of. */
+const removing = new Set<string>();
+
 const WITHOUT: Record<WaitingChangePart, AgentWaitingChangeEdit> = {
 	account: { account: "drop" },
 	settings: { settings: "drop" },
@@ -42,7 +45,8 @@ const WITHOUT: Record<WaitingChangePart, AgentWaitingChangeEdit> = {
  * ended without applying is removed whole: only its cause was left to show.
  * False when no such part waited (the app's own switch is an account alone),
  * and while this window sends a request for the agent: the one that applies
- * the change at once already ends it. */
+ * the change at once already ends it, and a second removal would name a
+ * change the first is ending and be refused for it. */
 export async function removeFromWaitingChange(
 	target: WaitingChangeTarget,
 	part: WaitingChangePart,
@@ -57,8 +61,15 @@ export async function removeFromWaitingChange(
 			part === "account" && cancelDeferredCredentialSwitch(agentId, change.id)
 		);
 	}
-	if (getManagedCredentialSwitchTransition(agentId)) return false;
-	await transitionAgentRuntimeAtRest({ ...target, edit: WITHOUT[part] });
+	if (getManagedCredentialSwitchTransition(agentId) || removing.has(agentId)) {
+		return false;
+	}
+	removing.add(agentId);
+	try {
+		await transitionAgentRuntimeAtRest({ ...target, edit: WITHOUT[part] });
+	} finally {
+		removing.delete(agentId);
+	}
 	return true;
 }
 

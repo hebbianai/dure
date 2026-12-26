@@ -87,6 +87,33 @@ describe("taking a part out of the change that waits for an agent's rest", () =>
 		expect(mocks.atRest).toHaveBeenCalledOnce();
 	});
 
+	// A surface that was closed and opened again has lost its own lock.
+	it("asks nothing while this window already takes a part out, and again once that has answered", async () => {
+		agentWith({ atRest: kept({ effort: { id: "low" } }) });
+		let finish = () => {};
+		mocks.atRest.mockImplementationOnce(
+			() =>
+				new Promise((resolve) => {
+					finish = () => resolve({ kind: "applied", result: {} });
+				}),
+		);
+		const first = removeFromWaitingChange(target, "settings");
+		await expect(removeFromWaitingChange(target, "settings")).resolves.toBe(
+			false,
+		);
+		finish();
+		await expect(first).resolves.toBe(true);
+		expect(mocks.atRest).toHaveBeenCalledOnce();
+		// A removal that was refused leaves the agent open to the next one.
+		mocks.atRest.mockRejectedValueOnce(new Error("refused"));
+		await expect(removeFromWaitingChange(target, "settings")).rejects.toThrow(
+			"refused",
+		);
+		await expect(removeFromWaitingChange(target, "settings")).resolves.toBe(
+			true,
+		);
+	});
+
 	it("cancels the app's own switch by the request that names it", async () => {
 		agentWith({ pendingCredentialSwitch: own });
 		mocks.cancelOwn.mockReturnValue(true);

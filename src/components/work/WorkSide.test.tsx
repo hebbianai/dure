@@ -1430,12 +1430,53 @@ describe("WorkSide right panel", () => {
 		);
 		mocks.transitionAgentRuntimeAtRest.mockClear();
 		// Keeping the current settings removes what is left of the change.
+		// Only the panel's own lock holds the acts then. A refusal is said
+		// under the rows, in place of an older failure of another act.
 		keep(endedChange);
+		mocks.stopAndKeepAgent.mockRejectedValueOnce(new Error("stop refused"));
 		fireEvent.click(
-			await within(aside).findByRole("button", {
-				name: t("agents.runtime.keepCurrentSettings"),
+			within(aside).getByRole("button", { name: t("work.side.about.stop") }),
+		);
+		fireEvent.click(
+			within(within(aside).getByRole("alertdialog")).getByRole("button", {
+				name: t("work.side.about.stop"),
 			}),
 		);
+		expect(await within(aside).findByText("stop refused")).toBeTruthy();
+		let refuse = () => {};
+		mocks.transitionAgentRuntimeAtRest.mockImplementationOnce(
+			() =>
+				new Promise((_, reject) => {
+					refuse = () => reject(new Error("backend unreachable"));
+				}),
+		);
+		fireEvent.click(keepCurrent());
+		await waitFor(() => {
+			expect(
+				mocks.transitionAgentRuntimeAtRest,
+			).toHaveBeenCalledExactlyOnceWith({
+				agentId: agentA.id,
+				backendProfileId: "local",
+				edit: { settings: "drop" },
+			});
+		});
+		expect(within(aside).queryByText("stop refused")).toBeNull();
+		expect(keepCurrent().hasAttribute("disabled")).toBe(true);
+		expect(applyNow().getAttribute("aria-disabled")).toBe("true");
+		fireEvent.click(keepCurrent());
+		expect(mocks.transitionAgentRuntimeAtRest).toHaveBeenCalledTimes(1);
+		await act(async () => {
+			refuse();
+		});
+		expect(
+			await within(aside).findByText(t("agents.runtime.pickFailed")),
+		).toBeTruthy();
+		await waitFor(() =>
+			expect(keepCurrent().hasAttribute("disabled")).toBe(false),
+		);
+		mocks.transitionAgentRuntimeAtRest.mockClear();
+		// Asked again, it goes through.
+		fireEvent.click(keepCurrent());
 		await waitFor(() => {
 			expect(
 				mocks.transitionAgentRuntimeAtRest,

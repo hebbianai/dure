@@ -276,8 +276,15 @@ export function WorkSideAbout({ agent }: { agent: Agent }) {
 						<KeptChange
 							failure={launch.kept.error}
 							busy={launch.keptBusy}
-							onApplyNow={launch.onApplyKept}
-							onCancel={launch.onCancelKept}
+							// Its failure takes the place of another act's older one.
+							onApplyNow={() => {
+								setActionError(null);
+								launch.onApplyKept();
+							}}
+							onCancel={() => {
+								setActionError(null);
+								launch.onCancelKept();
+							}}
 						/>
 					)}
 					<div aria-hidden="true" className="my-2.5 h-px bg-glass-hairline" />
