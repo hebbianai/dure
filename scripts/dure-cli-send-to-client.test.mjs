@@ -52,6 +52,17 @@ describe("dure send --to-client flags", () => {
 });
 
 describe("sendToClient", () => {
+  it.each([[{ agent: "claude-1" }, "claude-1"], [{ parent: true }, "The agent that started this one"],
+    [{ relay: { profileId: "gpu-box", agentId: "claude-7" } }, "claude-7"]])(
+    "leaves no provider command for %j, whose inbox would hand it over as a message", async (to, name) => {
+      const request = vi.fn();
+      await expect(sendToClient({ to, text: "/compact", backend: backend(), environment: insideChatAgent, request }))
+        .rejects.toMatchObject({ code: "dure_send_target_unavailable", deliveryState: "not_sent",
+          message: `${name} would read /compact as a message in its inbox, not run it: a provider command runs only in an ` +
+            "agent's terminal or Chat. Nothing was sent." });
+      expect(request).not.toHaveBeenCalled();
+    });
+
   it("leaves the message with the agent this process runs as", async () => {
     const request = vi.fn(async () => ({ result: receipt }));
     await expect(sendToClient({ to: { agent: "claude-1" }, text: "the build is green", backend: backend(),

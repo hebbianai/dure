@@ -43,8 +43,9 @@ const HOST_REFUSED = "connect to Hmux Host failed: Connection refused (os error 
 /** A registry Agent `lead` on `conversation-1`, beside `others`, whose
  * registered Session answers input as `predecessor` says, an hmux stub that
  * knows the live successor, and an SSH backend stub whose Agent projection
- * names `current`, or is `runtime(agentId)` (runtimeOf) when given. */
-function fixture({ predecessor = "exited", current = SUCCESSOR, backendDown = false, others = [], runtime } = {}) {
+ * names `current`, or is `runtime(agentId)` (runtimeOf) when given. The
+ * successor's agent does what `successorState` says, when given. */
+function fixture({ predecessor = "exited", current = SUCCESSOR, backendDown = false, others = [], runtime, successorState } = {}) {
   const root = mkdtempSync(join(tmpdir(), "dure-send-successor-"));
   roots.push(root);
   const receipt = succeededNativeReceipt();
@@ -55,7 +56,10 @@ function fixture({ predecessor = "exited", current = SUCCESSOR, backendDown = fa
     conversationId: "conversation-1",
     runtimeBinding: { runtime: "hmux_managed_v1", source: "local", hostId: "local", sessionId, workspaceId,
       stopFence: { runnerPrincipal, runnerInstance, channelEpoch, hostInstanceId, terminalEpoch } } }, ...others]);
-  const successor = hmuxSession(1, { session_id: SUCCESSOR, workspace_id: plan.workspaceId });
+  const successor = hmuxSession(1, { session_id: SUCCESSOR, workspace_id: plan.workspaceId,
+    ...(successorState ? { agentRuntimeState: { terminal_epoch: "terminal-1", observed_through_output_seq: "11", revision: "3",
+      turn_completed_count: "1", lifecycle: "running", activity: "working", attention: "none", attention_id: null,
+      source: "provider_event", ...successorState } } : {}) });
   const refusal = {
     exited: { code: "hmux_session_exited", message: "An exited Hmux session can only be inspected", deliveryState: "not_written" },
     // A Host gone without recording an exit: its socket refuses the connection.
@@ -456,6 +460,16 @@ describe("dure send header through the CLI", () => {
     expect(result.status, result.stderr).toBe(0);
     const [input] = f.inputs();
     expect(input[input.indexOf("--text") + 1]).toBe("/compact");
+  });
+
+  it.each([["working", 1], ["waiting", 0]])("reads the Session itself for a provider command: %s", (activity, status) => {
+    const f = fixture({ successorState: { activity } });
+    const result = f.send(["--json", "/compact"]);
+    expect(result.status, result.stderr).toBe(status);
+    const written = f.inputs().filter((args) => args.includes(SUCCESSOR));
+    if (status === 0) return expect(written).toHaveLength(1);
+    expect(written).toEqual([]);
+    expect(JSON.parse(result.stdout).error).toMatchObject({ code: "dure_send_target_unavailable", deliveryState: "not_sent" });
   });
 
   it("refuses a missing sender name before any input", () => {
