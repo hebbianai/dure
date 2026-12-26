@@ -32,6 +32,11 @@ vi.mock("@/lib/ipc/appUpdateFeed", async (original) => ({
 	checkAppUpdateFeed: mocks.check,
 }));
 vi.mock("@tauri-apps/plugin-process", () => ({ relaunch: mocks.relaunch }));
+vi.mock("@/lib/workspace/window/appRestart", async (original) => ({
+	...(await original<typeof import("@/lib/workspace/window/appRestart")>()),
+	withPreparedAppRestart: (commit: (verify: () => Promise<void>) => Promise<void>) =>
+		commit(async () => {}),
+}));
 vi.mock("@/lib/ipc/core", async (original) => ({
 	...(await original<typeof import("@/lib/ipc/core")>()),
 	backendCapabilities: mocks.backendCapabilities,
@@ -185,12 +190,12 @@ describe("General app updates", () => {
 		});
 		await act(async () => {
 			fireEvent.click(
-				within(page.container).getByRole("button", { name: "Download update" }),
+				within(page.container).getByRole("button", { name: "Install and restart" }),
 			);
 		});
 		expect(mocks.download).toHaveBeenCalledOnce();
-		expect(mocks.relaunch).not.toHaveBeenCalled();
-		expect(within(page.container).getByRole("button", { name: "Install and restart" })).toBeTruthy();
+		expect(mocks.relaunch).toHaveBeenCalledOnce();
+		expect(within(page.container).getByRole("button", { name: "Restart Dure" })).toBeTruthy();
 		expect(toolingAction).not.toHaveBeenCalled();
 	});
 

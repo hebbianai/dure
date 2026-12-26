@@ -22,6 +22,8 @@ export interface UpdateNotice {
 	importance?: "application" | "maintenance";
 	progress?: { label: DeferredText; percent?: number };
 	primaryAction: UpdateNoticeAction;
+	/** Stops the running action, while it still can be. */
+	cancel?: () => void;
 }
 
 interface UpdateNoticeProjection extends UpdateNotice {
