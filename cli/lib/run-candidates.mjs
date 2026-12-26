@@ -25,10 +25,11 @@ export function formatRunCandidates(candidates = [], { short = false, besides = 
   const several = candidates.some(({ backendId }) => backendId && backendId !== "local");
   return candidates.flatMap((candidate) => [
     `  ${calledWithHandle(candidate)}\t${candidate.project ?? candidate.projectId ?? "-"}\t` +
-      `${candidate.state ?? candidate.launchState ?? "-"}` +
-      (candidate.startedAtMs === undefined ? "" : `\tstarted ${time(candidate.startedAtMs) === null ? "unknown" : iso(candidate.startedAtMs)}`) +
+      `${candidate.state ?? candidate.launchState ?? "-"}${candidate.startedAtMs === undefined ? "" : started(candidate.startedAtMs)}` +
       (several && candidate.backendId ? `\ton ${backendPlace(candidate.backendId)}` : ""),
     `    ${dureCommandLine(candidate.retry.map((arg) =>
       arg === candidate.agentId ? nameOrShortId(candidate.selector ?? arg, arg, show) : arg))}`,
   ]);
 }
+
+const started = (at) => `\tstarted ${time(at) === null ? "unknown" : iso(at)}`;

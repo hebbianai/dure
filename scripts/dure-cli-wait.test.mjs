@@ -373,7 +373,7 @@ const chatBackend = { profile: { id: "local", transport: { kind: "local" },
   expected: { capabilities: [AGENT_SPAWN_CONVERSATION_OBSERVATION_CAPABILITY] } } };
 
 test("wait completes only the replacement's turn when a removed Agent used its name", async () => {
-  const old = runOf({ agentId: "agent-old", name: "worker", updatedAtMs: 3 });
+  const old = runOf({ agentId: "agent-old", name: "worker", workspaceId: "workspace-old", updatedAtMs: 3 });
   const current = runOf({ agentId: "agent-chat", name: "worker", createdAtMs: 2, updatedAtMs: 2 });
   const f = sendBackend({ runs: [old, current], answers: {
     "agent_runtime.projection.inspect": ({ body: { agentId } }) => agentId === old.agentId
