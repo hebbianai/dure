@@ -375,7 +375,13 @@ glibc, a 32-bit userland, too little free space, or a newer installed release
 (unless `--allow-downgrade`). It then installs this CLI's release there: the
 release's Linux backend payload (the Dure CLI and its backend, without the desktop
 app), checked against the release's recorded digest and Dure's
-release signature, installed in the host user's home without root, and its
+release signature, which this CLI reads and verifies itself. The host downloads the
+payload into a folder only its user can read, with `curl`, over HTTPS alone, and
+reports its size, SHA-256 and BLAKE2b-512 (`sha256sum`, `b2sum`, `od`); it unpacks
+that file only once the CLI has checked them. A file that doesn't match stops the
+install and changes nothing there. A host that can't download it, or has none of
+those programs, gets it over SSH from this computer, which then downloads it. It is
+installed in the host user's home without root, and its
 backend activated in the user's login shell, whose environment it keeps. If activation fails, or the backend then running is not that
 build, the host's previous Dure commands are put back. Once the profile is pinned
 it sets up the systemd user service `dure-backend`, which starts the backend when
