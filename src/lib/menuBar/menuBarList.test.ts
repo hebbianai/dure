@@ -36,6 +36,9 @@ import { installMenuBarItem } from "@/lib/menuBar/menuBarItem";
 import { type MenuBarTarget, menuBarCopy } from "@/lib/menuBar/menuBarModel";
 import { useTeamUnread } from "@/lib/team/teamUnreadStore";
 import { useFailedStarts } from "@/lib/work/failedStartStore";
+import { useWorkListChoices } from "@/lib/work/workListStore";
+import { readWorkConversationList } from "@/lib/work/workRows";
+import { changeRow, noChoices } from "@/lib/work/workSections";
 import { useStore } from "@/store";
 import { agentFixture } from "@/test/agentFixtures";
 import type { Agent } from "@/types";
@@ -88,7 +91,6 @@ function install() {
 			return () => undefined;
 		},
 		draw: async (): Promise<MenuBarPixels> => ({ width: 1, height: 1, rgba: "AAAAAA==" }),
-		follow: () => () => undefined,
 		look: { read: () => ({ dark: false, pixelRatio: 2 }), follow: () => () => undefined },
 		followLanguage: () => () => undefined,
 		copy: menuBarCopy,
@@ -106,7 +108,7 @@ function install() {
 				? [{ id: item.id, text: item.text, picture: item.picture ?? "" }]
 				: [],
 		);
-	return { rows, opened, choose: (id: string) => chosen?.(id) };
+	return { rows, opened, title: () => sent[sent.length - 1]?.title, choose: (id: string) => chosen?.(id) };
 }
 
 /** What the menu calls the lead of the backend `profile`. */
@@ -129,8 +131,25 @@ afterEach(() => {
 	useStore.setState({ agents: initialAgents });
 	useAgentAttention.setState(useAgentAttention.getInitialState(), true);
 	useTeamUnread.setState(useTeamUnread.getInitialState(), true);
+	useWorkListChoices.setState(noChoices);
 	useFailedStarts.setState(useFailedStarts.getInitialState(), true);
 	direct.rows = [];
+});
+
+it("clears the menu bar number when the only unread conversation is hidden and restores it with the row", async () => {
+	direct.rows = [conversation("build", 2)];
+	const row = readWorkConversationList().rows.find((row) => row.direct)!;
+	const menu = install();
+	await settle();
+	expect(menu.title()).toBe("2");
+	useWorkListChoices.setState(changeRow(noChoices, row, { operation: "hide" }));
+	await settle();
+	expect(menu.title()).toBeNull();
+	expect(menu.rows().map(({ text }) => text)).not.toContain(named("build"));
+	useWorkListChoices.setState((choices) => changeRow(choices, row, { operation: "restore" }));
+	await settle();
+	expect(menu.title()).toBe("2");
+	expect(menu.rows().map(({ text }) => text)).toContain(named("build"));
 });
 
 it("distinguishes waiting children of one name by their computers", async () => {
