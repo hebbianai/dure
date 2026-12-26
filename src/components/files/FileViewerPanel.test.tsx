@@ -326,7 +326,7 @@ it("flushes the latest edit after an in-flight autosave finishes on close", asyn
   await act(async () => pending.resolve(5));
   expect(mocks.sshWriteFile).toHaveBeenCalledTimes(2);
   expect(mocks.sshWriteFile).toHaveBeenLastCalledWith(expect.objectContaining({ path: "/notes.txt", content: "last edit before close" }));
-  await waitFor(() => expect(mocks.drafts.has("ssh:ssh-1:/notes.txt")).toBe(false));
+  await vi.waitFor(() => expect(mocks.drafts.has("ssh:ssh-1:/notes.txt")).toBe(false));
 });
 
 it("keeps a deleted remote document closed when its earlier save completes", async () => {
@@ -356,7 +356,7 @@ it("does not queue a close-flush write after the remote file is deleted during a
   act(() => publishFileDeletion({ source: "ssh", hostId: "ssh-1", path: "/notes.txt", isDirectory: false }));
   await act(async () => pending.resolve(5));
   expect(mocks.sshWriteFile).toHaveBeenCalledTimes(1);
-  await waitFor(() => expect(mocks.drafts.has("ssh:ssh-1:/notes.txt")).toBe(false));
+  await vi.waitFor(() => expect(mocks.drafts.has("ssh:ssh-1:/notes.txt")).toBe(false));
 });
 
 it("restores Markdown in source mode and keeps that mode when explicitly discarding edits", async () => {
