@@ -19,12 +19,13 @@
 //! paragraph).
 //!
 //! A cut turn whose provider's process ended with nothing in it but the
-//! message that began it is not told of (#3633): its provider had taken the
-//! message, so it reads as sent, and a provider that froze before it ended
-//! never read it. The store queued that message again under its second ID
-//! in the replacement's own transaction (`requeue_unread_on`), so the new
-//! runtime's next turn begins with it, and that is all the agent hears of
-//! the cut, also once its sender withdrew it from the queue.
+//! message that began it, and messages steered into it since, is not told of
+//! (#3633): its provider had taken them, so they read as sent, and a
+//! provider that froze before it ended never read them. The store queued
+//! each again under its second ID in the replacement's own transaction
+//! (`requeue_unread_on`), so the new runtime's next turn begins with the
+//! first, and that is all the agent hears of the cut, also once its sender
+//! withdrew it from the queue.
 //!
 //! Where the store did not, because no exit status of the provider's process
 //! says that the message went unread, the turn still held nothing but that

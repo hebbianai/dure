@@ -4,8 +4,9 @@
 // `refused` once the backend refused it, as for a Chat its person stopped;
 // `waits` a queued message that waits on a Resume; `unread` a message whose
 // provider ended before reading it, waiting again (#3633), `given` the same
-// Chat once it ran that message, and `told` a Chat whose provider Dure only
-// lost, once it ran Dure's notice of the cut, which holds the message.
+// Chat once it ran that message, `told` a Chat whose provider Dure only
+// lost, once it ran Dure's notice of the cut, which holds the message, and
+// `both` a Chat that ran two messages its provider ended on in one turn.
 // `-narrow` draws it in a narrow pane.
 // The session is a fixture: nothing runs behind it.
 import { useState } from "react";
@@ -39,11 +40,12 @@ const row = (
 	sequence: number,
 	body: AgentTimelineRowV1["item"]["body"],
 	clientMessageId: string | null = null,
+	turnId: string | null = null,
 ): AgentTimelineRowV1 => ({
 	cursor: { epoch: "qa-timeline", sequence },
 	item: {
 		itemId: `qa-${sequence}`,
-		turnId: null,
+		turnId,
 		clientMessageId,
 		providerMessageId: null,
 		createdAtMs: sequence,
@@ -125,20 +127,58 @@ const told = [
 	),
 	...given.slice(-2),
 ];
-const givenAgain = scene === "unread" || scene === "given" || scene === "told";
+// A second message joined the turn while its provider stood frozen: it read
+// neither, both wait again, and the second joins the turn the first begins.
+const ALSO = "And on Linux.";
+const both = [
+	row(4, { type: "lifecycle", state: "turn_started", detail: null }, "qa-message", "qa-turn"),
+	row(5, { type: "message", role: "user", markdown: UNREAD }, "qa-message", "qa-turn"),
+	row(6, { type: "message", role: "user", markdown: ALSO }, "qa-also", "qa-turn"),
+	row(7, {
+		type: "lifecycle",
+		state: "session_exited",
+		detail: '{"code":null,"signal":"SIGKILL"}',
+	}),
+	row(
+		8,
+		{ type: "lifecycle", state: "turn_failed", detail: "runtime_replaced" },
+		"qa-message",
+		"qa-turn",
+	),
+	row(9, { type: "queued_input", state: "queued" }, "qa-message-queued"),
+	row(10, { type: "queued_input", state: "queued" }, "qa-also-queued"),
+	row(11, { type: "lifecycle", state: "session_ready", detail: null }),
+	row(12, { type: "queued_input", state: "dispatched" }, "qa-message-queued"),
+	row(
+		13,
+		{ type: "lifecycle", state: "turn_started", detail: null },
+		"qa-message-queued",
+	),
+	row(14, { type: "message", role: "user", markdown: UNREAD }, "qa-message-queued"),
+	row(15, { type: "queued_input", state: "dispatched" }, "qa-also-queued"),
+	row(16, { type: "message", role: "user", markdown: ALSO }, "qa-also-queued"),
+	row(17, {
+		type: "message",
+		role: "assistant",
+		markdown: "They pass on Windows and on Linux: 212 tests each.",
+	}),
+	row(
+		18,
+		{ type: "lifecycle", state: "turn_completed", detail: null },
+		"qa-message-queued",
+	),
+];
+const SCENES: Record<string, AgentTimelineRowV1[]> = { unread, given, told, both };
+const givenAgain = Object.hasOwn(SCENES, scene);
 const waits = scene === "waits" || scene === "unread";
 const base = qaChatSessionView({
 	identity,
 	rows:
 		scene === "waits"
 			? talk
-			: scene === "unread"
-				? [...talk, ...unread]
-				: scene === "given"
-					? [...talk, ...given]
-					: scene === "told"
-						? [...talk, ...told]
-						: [...talk, exit],
+			: givenAgain
+				? [...talk, ...SCENES[scene]]
+				: [...talk, exit],
 });
 
 function EndedChat() {

@@ -68,7 +68,7 @@ describe("canResumeEndedAgent", () => {
 		).toBe(false);
 	});
 
-	it("rejects legacy non-managed and already-started SSH terminal bindings without exact local resume, while allowing SSH agents awaiting first start", () => {
+	it("rejects legacy non-managed bindings, and allows SSH agents, a backend's too, with a conversation or awaiting first start", () => {
 		expect(
 			canResumeEndedAgent(agentFixture({ conversationId: "conv-1" }), projects),
 		).toBe(false);
@@ -91,7 +91,21 @@ describe("canResumeEndedAgent", () => {
 				}),
 				projects,
 			),
-		).toBe(false);
+		).toBe(true);
+		expect(
+			canResumeEndedAgent(
+				agentFixture({
+					conversationId: "conv-1",
+					sessionKind: "ssh",
+					runtimeBinding: {
+						...sshBinding,
+						backendProfileId: "profile-1",
+						stopFence: stopFenceFixture(),
+					},
+				}),
+				projects,
+			),
+		).toBe(true);
 		expect(
 			canResumeEndedAgent(
 				agentFixture({

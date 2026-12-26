@@ -471,6 +471,9 @@ impl ClientError {
                 code: TRANSPORT_CLOSED_CODE,
                 ..
             } => RetryDirective::Reconnect,
+            // A Host that missed a deadline may only be busy (#4036). A fresh
+            // attach reads nothing of the old stream and sends nothing again.
+            error if error.host_did_not_answer() => RetryDirective::Reconnect,
             _ => RetryDirective::Never,
         }
     }
@@ -650,6 +653,32 @@ mod tests {
         };
 
         assert_eq!(error.retry_directive(), RetryDirective::Never);
+    }
+
+    /// A busy Host can miss a deadline and answer the next attach (#4036).
+    #[test]
+    fn a_host_that_missed_a_deadline_is_worth_another_attach() {
+        use hmux_session_protocol::transport::TransportError;
+
+        for error in [
+            ClientError::from(TransportError::FirstByteTimeout),
+            ClientError::from(TransportError::CompletionTimeout),
+            ClientError::from(TransportError::WriteNotStarted),
+            ClientError::Transport {
+                code: "hmux_attach_deadline_exceeded",
+                message: "fixture deadline".into(),
+            },
+        ] {
+            assert_eq!(
+                error.retry_directive(),
+                RetryDirective::Reconnect,
+                "{error}"
+            );
+        }
+        assert_eq!(
+            ClientError::from(TransportError::Truncated).retry_directive(),
+            RetryDirective::Never,
+        );
     }
 
     #[test]

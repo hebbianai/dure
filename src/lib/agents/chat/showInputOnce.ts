@@ -14,9 +14,10 @@ function firstId(id: string): string | undefined {
 /** A page that shows once the input it holds under two IDs. */
 export interface InputShownOnce {
 	rows: readonly AgentTimelineRowV1[];
-	/** Item IDs of the failure rows that say "its message was queued again":
-	 * each is all that shows of the turn it failed. */
-	queuedAgainRows: ReadonlySet<string>;
+	/** Item IDs of the failure rows that say "its message was queued again",
+	 * each with how many messages of its turn were. Such a row stands for the
+	 * turn's start and for those messages. */
+	queuedAgainRows: ReadonlyMap<string, number>;
 }
 
 /** Shows once the input Dure queued again under its second ID.
@@ -30,6 +31,11 @@ export interface InputShownOnce {
  * shows, below the row of the session's exit. A provider that came back may
  * say again that the turn ended, as stopped: that row leaves too, for nobody
  * stopped it. What else the turn held stays.
+ *
+ * A message steered into that turn went unread with the one that began it,
+ * and Dure queues each again: a steered one whose copy waits or ran leaves
+ * the page as well. The turn is one line only where the copy of the message
+ * that began it does.
  *
  * Dure queues that message as the turn fails, so only a copy queued after
  * the failure counts: an older backend's earlier retry under the same ID is
@@ -45,20 +51,34 @@ export function showInputOnce(
 ): InputShownOnce {
 	// First IDs of all input that waits, or waited, again.
 	const copies = new Set<string>();
-	// The failure row of each turn its runtime's replacement cut, by message.
+	// The failure row of each turn its runtime's replacement cut, by the
+	// message that began it and by each steered into it.
 	const failed = new Map<string, string>();
+	// Those failure rows, with the message that began the turn.
+	const began = new Map<string, string>();
+	// The messages of each turn that has not been cut so far.
+	const messages = new Map<string, string[]>();
 	// Of those messages, the ones whose copy, queued since, still waits or
 	// ran, as its newest queue row says.
 	const given = new Set<string>();
 	for (const { item } of rows) {
-		const { body, clientMessageId } = item;
+		const { body, clientMessageId, turnId } = item;
 		if (!clientMessageId) continue;
 		if (
 			body.type === "lifecycle" &&
 			body.state === "turn_failed" &&
 			body.detail === "runtime_replaced"
 		) {
-			failed.set(clientMessageId, item.itemId);
+			began.set(item.itemId, clientMessageId);
+			const held = (turnId && messages.get(turnId)) || [];
+			if (turnId) messages.delete(turnId);
+			for (const message of [clientMessageId, ...held])
+				failed.set(message, item.itemId);
+		} else if (body.type === "message" && body.role === "user") {
+			if (!turnId) continue;
+			const held = messages.get(turnId);
+			if (held) held.push(clientMessageId);
+			else messages.set(turnId, [clientMessageId]);
 		} else if (body.type === "queued_input") {
 			const first = firstId(clientMessageId);
 			if (first === undefined) continue;
@@ -90,10 +110,12 @@ export function showInputOnce(
 				(body.type === "message" && body.role === "user"))
 		);
 	};
-	return {
-		rows: copies.size === 0 ? rows : rows.filter(shown),
-		queuedAgainRows: new Set(
-			[...given].flatMap((message) => failed.get(message) ?? []),
-		),
-	};
+	// A turn is one line only where the message that began it is given.
+	const queuedAgainRows = new Map<string, number>();
+	for (const message of given) {
+		const failure = failed.get(message);
+		if (failure === undefined || !given.has(began.get(failure) ?? "")) continue;
+		queuedAgainRows.set(failure, (queuedAgainRows.get(failure) ?? 0) + 1);
+	}
+	return { rows: copies.size === 0 ? rows : rows.filter(shown), queuedAgainRows };
 }

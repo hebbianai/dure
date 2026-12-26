@@ -42,7 +42,10 @@ async fn timed(state: &ServiceState) -> (Value, Value) {
     (read, card)
 }
 
-async fn attempt(state: &ServiceState, command: &str) -> Result<Value, BackendDispatchError> {
+pub(super) async fn attempt(
+    state: &ServiceState,
+    command: &str,
+) -> Result<Value, BackendDispatchError> {
     let request = run(LEAD, "NPM_TOKEN", command, "/work/site");
     personal_secret::dispatch(
         state,
@@ -58,7 +61,7 @@ async fn attempt(state: &ServiceState, command: &str) -> Result<Value, BackendDi
     .await
 }
 
-async fn release(state: &ServiceState, command: &str) -> bool {
+pub(super) async fn release(state: &ServiceState, command: &str) -> bool {
     attempt(state, command).await.is_ok_and(|answer| {
         assert!(answer["card"]["untilMs"].is_i64());
         assert!(answer["value"] == MARKER);

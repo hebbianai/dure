@@ -81,6 +81,13 @@ pub struct HubPersonal {
         skip_serializing_if = "std::ops::Not::not"
     )]
     pub secret_v1: bool,
+    /// A phone may opt in to deadlines and early-end notices.
+    #[serde(
+        default,
+        rename = "secretUntilV1",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub secret_until_v1: bool,
 }
 
 impl HubPersonal {
@@ -89,6 +96,7 @@ impl HubPersonal {
         version: HUB_PERSONAL_VERSION,
         answers: true,
         secret_v1: false,
+        secret_until_v1: false,
     };
 
     /// Whether a phone of this build reads what it serves.

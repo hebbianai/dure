@@ -61,7 +61,7 @@ pub fn waiting_prompts(
 }
 
 /// The state a prompt-state row's value (`{"state": ...}`) names, if any.
-fn prompt_state(value: &Value) -> Option<AgentPromptStateV1> {
+pub(super) fn prompt_state(value: &Value) -> Option<AgentPromptStateV1> {
     value
         .get("state")
         .and_then(|state| AgentPromptStateV1::deserialize(state).ok())
