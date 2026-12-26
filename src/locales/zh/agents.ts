@@ -70,6 +70,8 @@ export const agents: Record<string, string> = {
 	"agents.row.terminalWait.auth": "代理终端中的 {app} 正在等待登录",
 	"agents.row.terminalWait.authUnnamed": "代理终端中正在等待登录",
 	"agents.row.terminalWait.codeMode": "Claude 正在询问是否开启 Code Mode，只会问这一次。请在终端中回答。",
+	"agents.row.terminalWait.start": "{app} 尚未启动完成。请查看它的终端。",
+	"agents.row.terminalWait.startUnnamed": "尚未启动完成。请查看它的终端。",
 	"agents.row.programQuote": "“{message}”",
 	"agents.row.manages": "管理 {n} 个",
 	"agents.row.runsOn": "在 {location}",

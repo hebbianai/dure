@@ -15,7 +15,6 @@ mod draft_resolution;
 mod draft_text;
 mod dropped_prompt;
 mod execution_location;
-mod first_run_prompt;
 mod frame_tables;
 mod ghostty_core;
 mod ghostty_state_projection;
@@ -31,6 +30,7 @@ mod program_status;
 mod provider_prompt;
 mod queued_turn;
 mod reported_prompt;
+mod start_hold;
 mod synchronized_update;
 mod terminal_core;
 mod terminal_dialog;
@@ -62,8 +62,6 @@ pub use canonical_snapshot::TerminalProjections;
 pub use draft_resolution::MAX_RESOLVABLE_DRAFT_CHARS;
 pub use draft_text::DraftText;
 pub use execution_location::ExecutionLocationObservation;
-use first_run_prompt::FirstRunPrompt;
-pub use first_run_prompt::FirstRunPromptEnd;
 pub use held_brief::FreshPromptHold;
 use held_prompts::HeldAgentPrompts;
 pub use held_prompts::{AgentPromptKey, HeldAgentPrompt, HeldMessages};
@@ -72,6 +70,8 @@ pub use program_status::ProgramStatusAdapter;
 pub use provider_prompt::{ALWAYS_RULE_SETTLE, APPROVAL_ANSWER_DELAY};
 use provider_prompt::{AlwaysRule, AnswerableSince, AskedRequest, ProviderPrompt};
 use reported_prompt::PromptRequest;
+use start_hold::StartHold;
+pub use start_hold::{ExpectedStart, StartEnd, StartObstacle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use terminal_dialog::SignInConfirmation;
 
@@ -231,7 +231,7 @@ struct TerminalPromptFacts {
     program_working: bool,
     /// A dialog holds the terminal's keys; see
     /// `TerminalReplay::terminal_dialog_open`, or an expected first-run
-    /// question may (`TerminalReplay::first_run_prompt_may_show`).
+    /// question may (`TerminalReplay::start_held`).
     dialog_open: bool,
     /// Key input reached the terminal since the current attention was
     /// raised: a person may have answered it there.
@@ -310,7 +310,7 @@ fn runtime_agent_prompt_admission(
     // So would a dialog that holds the terminal's keys: one the program
     // itself reports open, whether or not its adapter reported it, or the
     // confirmation a provider shows after its sign-in, or a first-run
-    // question that may still be on screen (`first_run_prompt_may_show`). A
+    // question that may still be on screen (`start_held`). A
     // fresh agent's one-shot brief waits for the person to close it, as for a
     // start still converging: a program may open one before its first turn
     // (Claude Code's auto-mode offer). A prompt to a running conversation
@@ -723,12 +723,10 @@ pub struct TerminalReplay {
     // projection raises it as a terminal dialog unless a provider attention
     // stands. See `SignInConfirmation`.
     sign_in_confirmation: SignInConfirmation,
-    // A first-run question the runtime expects from provider state the
-    // provider shows before it reports anything. Host-owned and not on the
-    // wire: once due, the published projection raises it as the person's
-    // wait. See `FirstRunPrompt`.
-    first_run_prompt: FirstRunPrompt,
-    first_run_prompt_end: FirstRunPromptEnd,
+    // The start the runtime expects its provider to report. Host-owned and
+    // not on the wire: once due, the published projection raises it as the
+    // person's wait. See `start_hold`.
+    start_hold: StartHold,
     limits: TerminalReplayLimits,
 }
 
@@ -1050,8 +1048,7 @@ impl TerminalReplay {
             turn_left_work: false,
             may_have_left_work: false,
             sign_in_confirmation: SignInConfirmation::Closed,
-            first_run_prompt: FirstRunPrompt::Unexpected,
-            first_run_prompt_end: FirstRunPromptEnd::ProgramStatus,
+            start_hold: StartHold::default(),
             limits,
         })
     }
@@ -1473,7 +1470,7 @@ impl TerminalReplay {
         TerminalPromptFacts {
             interrupt_requested: self.interrupt_requested,
             program_working: self.program_state() == Some(ProgramStatusState::Working),
-            dialog_open: self.terminal_dialog_open() || self.first_run_prompt_may_show(),
+            dialog_open: self.terminal_dialog_open() || self.start_held(),
             attention_input_since_raised: self.keys_since_raised.any(),
             now_unix_ms: SystemTime::now()
                 .duration_since(UNIX_EPOCH)
@@ -1528,7 +1525,7 @@ impl TerminalReplay {
             // anything else refuses it.
             let waits = if target.is_fresh() {
                 self.terminal_dialog_open()
-                    || self.first_run_prompt_may_show()
+                    || self.start_held()
                     || self.agent_startup_gate().is_some()
                     || (self.provider_start != ProviderStart::Ready && target.started_by_report())
             } else {
@@ -1674,10 +1671,10 @@ impl TerminalReplay {
         if !self.agent_state_report_observation_matches(report.expected_observation.as_ref()) {
             return Ok(AgentStateReportFold::NoOp);
         }
+        self.provider_reported_past_start();
         if report.names_resumed_turn() {
             return self.follow_resumed_turn(&report, now);
         }
-        self.provider_reported_past_first_run_prompt();
         if (report.attention != AgentRuntimeAttention::None
             && report.activity != AgentRuntimeActivity::Waiting)
             || (report.background_work
@@ -2021,6 +2018,7 @@ impl TerminalReplay {
         &mut self,
         now: Instant,
     ) -> Result<Option<AgentRuntimeStateProjection>, TerminalReplayError> {
+        self.refresh_start_obstacle(now);
         // A held end waits for the program (`queued_turn`), while the rest of
         // the Host's time-based steps go on.
         if let Some(pending) = self
@@ -2486,7 +2484,7 @@ impl TerminalReplay {
         } else if agent_started {
             self.program_status.agent_started(now);
             self.forget_queued_prompts();
-            self.first_run_prompt_agent_started(now);
+            self.start_hold_agent_started(now);
         }
         let projection = AgentRuntimeStateProjection {
             progress,

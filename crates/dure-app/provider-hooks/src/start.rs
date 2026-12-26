@@ -1,0 +1,165 @@
+//! A provider's start: whether it reports one, and what its own state says
+//! stands in the way while it is silent.
+//!
+//! Claude Code runs its session-start hook and reports its program status once
+//! its prompt is up, new or resumed. Its onboarding, which ends with the
+//! sign-in, comes before both and says nothing (2.1.358).
+
+use std::path::Path;
+
+use serde_json::Value;
+
+use crate::claude_config::{self, Document, Environment};
+
+/// Whether the provider `provider_id`, started by this command, reports its
+/// own start, so that its silence means something stands in the way.
+///
+/// True for a Claude Code that Dure gives its hooks: every launcher passes them
+/// as `--settings`, straight or in the command line of a shell. A Claude
+/// started without them, the relay of a Chat, which reports for itself, and
+/// every provider that may say nothing until its first turn (Codex,
+/// Antigravity) are not known to.
+#[must_use]
+pub fn reports_start(provider_id: &str, program: &Path, arguments: &[String]) -> bool {
+    if provider_id != "claude" {
+        return false;
+    }
+    let program = program.to_string_lossy();
+    let mut words = std::iter::once(program.as_ref())
+        .chain(arguments.iter().map(String::as_str))
+        .flat_map(str::split_whitespace)
+        .map(|word| word.trim_matches(['\'', '"']));
+    words.any(is_claude) && words.any(|word| word == "--settings")
+}
+
+fn is_claude(word: &str) -> bool {
+    let name = word.rsplit(['/', '\\']).next().unwrap_or(word);
+    name.eq_ignore_ascii_case("claude") || name.eq_ignore_ascii_case("claude.exe")
+}
+
+/// What Claude Code takes in place of a sign-in, from its environment.
+const CLAUDE_CREDENTIAL_VARIABLES: &[&str] = &[
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_AUTH_TOKEN",
+    "CLAUDE_CODE_OAUTH_TOKEN",
+    "CLAUDE_CODE_USE_BEDROCK",
+    "CLAUDE_CODE_USE_VERTEX",
+    "CLAUDE_CODE_USE_FOUNDRY",
+];
+
+/// Whether the account `provider_id` starts on, chosen by `environment`, was
+/// never signed in or was signed out, so its onboarding asks for that first.
+/// `owner` is the user its state must belong to, where the platform has one.
+/// Only a positive reading counts: a state that cannot be read, or a
+/// credential given another way, is not known to lack a sign-in.
+///
+/// Claude Code records a finished onboarding (`hasCompletedOnboarding`) and the
+/// account (`oauthAccount`) in its global config and takes both away on
+/// `/logout`. A login that expired leaves them, and Claude then starts and
+/// reports its sign-in itself.
+#[must_use]
+pub fn sign_in_missing(
+    provider_id: &str,
+    environment: Environment<'_>,
+    owner: Option<u32>,
+) -> bool {
+    if provider_id != "claude"
+        || CLAUDE_CREDENTIAL_VARIABLES
+            .iter()
+            .any(|name| environment(name).is_some_and(|value| !value.is_empty()))
+    {
+        return false;
+    }
+    let Some(path) = claude_config::global_config(environment) else {
+        return false;
+    };
+    match claude_config::read(&path, owner) {
+        Document::Read(config) => {
+            config.get("hasCompletedOnboarding") != Some(&Value::Bool(true))
+                && ["oauthAccount", "primaryApiKey"]
+                    .iter()
+                    .all(|key| config.get(*key).is_none_or(Value::is_null))
+        }
+        Document::Absent => true,
+        Document::Unreadable => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeMap;
+    use std::ffi::OsString;
+
+    fn reports(provider: &str, command: &[&str]) -> bool {
+        let arguments: Vec<String> = command[1..].iter().map(|one| (*one).to_owned()).collect();
+        reports_start(provider, Path::new(command[0]), &arguments)
+    }
+
+    #[test]
+    fn a_claude_with_dures_hooks_reports_its_start_however_it_is_launched() {
+        for command in [
+            &["/opt/bin/claude", "--settings", "/s.json", "--resume", "id"][..],
+            &["claude.exe", "--model", "opus", "--settings", "C:\\s.json"],
+            &["/bin/zsh", "-lc", "exec claude --settings '/a b/s.json'"],
+            &[
+                "/bin/sh",
+                "-lc",
+                "cd /p && exec '/a b/claude' '--settings' '/s.json'",
+            ],
+        ] {
+            assert!(reports("claude", command), "{command:?}");
+        }
+        for (provider, command) in [
+            ("claude", &["/opt/bin/claude", "--resume", "id"][..]),
+            ("claude", &["/opt/dure/relay", "--settings", "/s.json"]),
+            ("claude", &["/bin/zsh", "-l"]),
+            ("codex", &["/opt/bin/codex", "resume"]),
+            ("antigravity", &["agy", "--settings", "{}"]),
+            ("openclaude", &["openclaude", "--settings", "/s.json"]),
+        ] {
+            assert!(!reports(provider, command), "{command:?}");
+        }
+    }
+
+    #[test]
+    fn only_a_known_missing_sign_in_counts() {
+        let root = tempfile::tempdir().unwrap();
+        let missing = |config: Option<&str>, variable: Option<&str>| {
+            let path = root.path().join(".claude.json");
+            let _ = std::fs::remove_file(&path);
+            if let Some(config) = config {
+                std::fs::write(&path, config).unwrap();
+            }
+            let mut values = BTreeMap::from([(
+                "CLAUDE_CONFIG_DIR".to_owned(),
+                root.path().as_os_str().to_owned(),
+            )]);
+            if let Some(name) = variable {
+                values.insert(name.to_owned(), OsString::from("1"));
+            }
+            sign_in_missing("claude", &|name| values.get(name).cloned(), None)
+        };
+        assert!(missing(None, None), "never started");
+        assert!(missing(Some("{}"), None));
+        assert!(missing(
+            Some(r#"{"oauthAccount":null,"numStartups":3}"#),
+            None
+        ));
+        for signed_in in [
+            r#"{"hasCompletedOnboarding":true}"#,
+            r#"{"oauthAccount":{"accountUuid":"a"}}"#,
+            r#"{"primaryApiKey":"k"}"#,
+        ] {
+            assert!(!missing(Some(signed_in), None), "{signed_in}");
+        }
+        assert!(!missing(Some("not json"), None), "unreadable");
+        assert!(!missing(None, Some("ANTHROPIC_API_KEY")));
+        assert!(!missing(None, Some("CLAUDE_CODE_USE_BEDROCK")));
+        assert!(!sign_in_missing("codex", &|_| None, None));
+        assert!(
+            !sign_in_missing("claude", &|_| None, None),
+            "no known place"
+        );
+    }
+}

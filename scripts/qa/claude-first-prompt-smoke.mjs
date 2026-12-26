@@ -10,6 +10,11 @@
 // the receipt must report the brief held and nothing may reach Claude until a
 // person answers the dialog in the terminal; the brief then arrives once.
 //
+// An account that was never signed in stops Claude at its onboarding, which
+// says nothing (#4102). A start with a brief and a resume without one must both
+// say that the agent waits for a sign-in, and a message must not be typed into
+// that screen.
+//
 // Run with run-hmux-tests.mjs, with `claude` on PATH, DURE_QA_HMUX_BIN,
 // DURE_QA_HMUX_RUNTIME and DURE_QA_CONTROL_PLANE_BIN. Arguments name the
 // scenarios to run (default: all of them).
@@ -164,7 +169,7 @@ async function observe({ sessionId, workspaceId }) {
     .replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/gu, " ").replace(/\s+/gu, " ");
   const state = snapshot.agentRuntimeState ?? {};
   return { screen, activity: state.activity, attention: state.attention, inputReason: state.input_reason,
-    program: state.program_status?.state, source: state.source, inputPending: snapshot.controllerInputPending };
+    startupGate: state.startup_gate, program: state.program_status?.state, source: state.source, inputPending: snapshot.controllerInputPending };
 }
 /** Keys a person presses in the agent's terminal, one write each. */
 async function press({ sessionId, workspaceId }, ...keys) {
@@ -186,8 +191,8 @@ async function start(name, { project, account, permission }) {
   const briefPath = path.join(root, `brief-${name}.txt`);
   fs.writeFileSync(briefPath, brief, { mode: 0o600 });
   const started = Date.now();
-  const run = await dure("run", "--project", path.basename(project), "--runtime", "terminal", "--account",
-    `claude-${account}`, "--no-parent", "--name", `qa-${name}`,
+  const run = await dure("run", "--project", path.basename(project), "--runtime", "terminal",
+    ...(account === "default" ? ["--provider", "claude", "--account", "default"] : ["--account", `claude-${account}`]), "--no-parent", "--name", `qa-${name}`,
     ...(permission ? ["--permission-override", permission] : []), "--prompt-file", briefPath);
   const summary = run.summary ?? {};
   agents.push(summary.agentId);
@@ -251,6 +256,28 @@ async function heldBehind(name, options, onScreen, keys) {
     briefTurnsAfterAnswer: briefTurns(agent.marker).length, host: await observe(agent) };
 }
 
+/** An agent on an account never signed in: what its Host and `dure ls` say, and
+ * what becomes of a message sent to it. */
+async function behindSignIn(agent) {
+  const host = await until(async () => {
+    const seen = await observe(agent);
+    return seen.startupGate === "login" && seen;
+  }, "the Host never raised the sign-in", { timeoutMs: 30_000, intervalMs: 300 });
+  const listed = (await dure("ls")).sessions.find(({ sessionId }) => sessionId === agent.sessionId);
+  const sent = await dure("send", agent.summary.agentId, "--draft-wait", "0", "--", "are you there")
+    .catch((error) => ({ ok: false, error: { message: error.message } }));
+  return { host, listedGate: listed?.runtime?.agentRuntimeState?.startupGate, sent: sent.ok !== false,
+    screenKept: (await observe(agent)).screen === host.screen };
+}
+
+/** The provider's own ID of the conversation that carried `marker`. */
+function conversationWith(configDirectory, marker) {
+  const folder = path.join(configDirectory, "projects");
+  const file = fs.readdirSync(folder, { recursive: true }).map(String)
+    .find((name) => name.endsWith(".jsonl") && fs.readFileSync(path.join(folder, name), "utf8").includes(marker));
+  return path.basename(file, ".jsonl");
+}
+
 const SCENARIOS = {
   default: () => takenAtOnce("default", { project: projects.trusted, account: "ada" }),
   accept_edits: () => takenAtOnce("accept-edits", { project: projects.trusted, account: "ada", permission: "auto_edit" }),
@@ -265,6 +292,24 @@ const SCENARIOS = {
   bypass: () => {
     writeSettings({ skipDangerousModePermissionPrompt: true });
     return takenAtOnce("bypass", { project: projects.trusted, account: "ada", permission: "bypass_approvals" });
+  },
+  // The provider's own folder, which nobody signed in.
+  signed_out: async () => {
+    const agent = await start("signed-out", { project: projects.trusted, account: "default" });
+    return { ...agent.receipt, briefTurns: briefTurns(agent.marker).length, ...await behindSignIn(agent) };
+  },
+  signed_out_resume: async () => {
+    const source = await start("source", { project: projects.trusted, account: "ada" });
+    await until(() => briefTurns(source.marker).length > 0, "the source took no turn", { timeoutMs: 60_000, intervalMs: 200 });
+    const conversation = await until(() => {
+      try { return conversationWith(accountFolder("ada"), source.marker); } catch { return undefined; }
+    }, "the source left no conversation", { timeoutMs: 10_000, intervalMs: 200 });
+    await dure("remove", source.summary.agentId, "--yes");
+    const { ok, conversationResume: resumed, startWait } = await dure("runs", "resume", "--conversation", conversation,
+      "--provider", "claude", "--new-agent", "--account", "default", "--path", projects.trusted, "--confirm-restart");
+    agents.push(resumed.agentId);
+    return { ok, startWait, ...await behindSignIn({ summary: { agentId: resumed.agentId }, sessionId: resumed.sessionId,
+      workspaceId: startWait?.workspaceId }) };
   },
   // Claude takes the brief, then ends that turn at sign-in. It asks the API
   // again with the refused login, so its transcript counts what was typed.
@@ -289,6 +334,8 @@ function transcriptPrompts(configDirectory, marker) {
 function failures(name, result) {
   if (result.failed) return [result.failed];
   const held = result.recovery === "do_not_replay_prompt";
+  const unread = [result.listedGate === "login" || `dure ls says ${result.listedGate}`,
+    !result.sent || "a message was sent into the sign-in", result.screenKept || "a message changed the sign-in's screen"];
   const expected = {
     taken: () => [result.state === "succeeded" || "the Run did not succeed",
       result.briefTurns === 1 || `the brief reached Claude ${result.briefTurns} times`],
@@ -298,7 +345,12 @@ function failures(name, result) {
     login: () => [result.error === "agent_spawn_prompt_behind_login" || `the receipt says ${result.error}`,
       held || "the receipt allows sending the brief again",
       result.typed === 1 || `Claude recorded the brief ${result.typed} times`],
-  }[{ untrusted_folder: "held", bypass_warning: "held", code_mode_prompt: "held", login_gate: "login" }[name] ?? "taken"]();
+    signedOut: () => [result.error === "agent_spawn_prompt_behind_login" || `the receipt says ${result.error}`,
+      held || "the receipt allows sending the brief again", result.briefTurns === 0 || "the brief reached Claude", ...unread],
+    signedOutResume: () => [result.ok === true || "the resume did not succeed",
+      result.startWait?.on === "login" || `the resume says it waits on ${result.startWait?.on}`, ...unread],
+  }[{ untrusted_folder: "held", bypass_warning: "held", code_mode_prompt: "held", login_gate: "login", signed_out: "signedOut",
+    signed_out_resume: "signedOutResume" }[name] ?? "taken"]();
   return expected.filter((check) => check !== true);
 }
 

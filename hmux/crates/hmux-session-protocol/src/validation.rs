@@ -3222,10 +3222,10 @@ mod tests {
         }
     }
 
-    /// A reader released before `first_run_prompt`, with the reasons it
-    /// knew then, reads the Host's new wait as a plain input wait.
+    /// A reader released before a reason, with the reasons it knew then, reads
+    /// the Host's new wait as a plain input wait.
     #[test]
-    fn a_reader_that_predates_first_run_prompt_reads_it_as_a_plain_wait() {
+    fn a_reader_that_predates_a_reason_reads_it_as_a_plain_wait() {
         #[derive(Debug, serde::Deserialize, Eq, PartialEq)]
         #[serde(rename_all = "snake_case")]
         enum ReleasedAgentInputReason {
@@ -3234,12 +3234,17 @@ mod tests {
             #[serde(other)]
             Unknown,
         }
-        let published = serde_json::to_value(crate::AgentInputReason::FirstRunPrompt).unwrap();
-        assert_eq!(published, serde_json::json!("first_run_prompt"));
-        assert_eq!(
-            serde_json::from_value::<ReleasedAgentInputReason>(published).unwrap(),
-            ReleasedAgentInputReason::Unknown
-        );
+        for (reason, name) in [
+            (crate::AgentInputReason::FirstRunPrompt, "first_run_prompt"),
+            (crate::AgentInputReason::StartHeld, "start_held"),
+        ] {
+            let published = serde_json::to_value(reason).unwrap();
+            assert_eq!(published, serde_json::json!(name));
+            assert_eq!(
+                serde_json::from_value::<ReleasedAgentInputReason>(published).unwrap(),
+                ReleasedAgentInputReason::Unknown
+            );
+        }
     }
 
     #[test]

@@ -59,7 +59,8 @@ export type TerminalWaitReason =
 	| "permission"
 	| "question"
 	| "auth"
-	| "code_mode";
+	| "code_mode"
+	| "start";
 
 /** The row's activity. It comes only from structured facts: a pending
  * approval or question the Host projected, a program reporting that it waits
@@ -306,10 +307,13 @@ function agentRowActivity(
 		return { kind: "question", question: oneLine(question), more: more.length };
 	}
 	const hostWait = facts.needsPerson ? facts.hostWait : undefined;
-	// Claude draws this question before it reports anything, so a report still
-	// here is older.
+	// Both stand before the agent reports anything, so a report still here is
+	// older.
 	if (hostWait?.reason === "first_run_prompt") {
 		return { kind: "terminal_wait", reason: "code_mode" };
+	}
+	if (hostWait?.reason === "start_held") {
+		return { kind: "terminal_wait", reason: "start" };
 	}
 	// A program's report only ever adds to a wait the authority already
 	// found; on a result it is history. A wait reads in Dure's words with the

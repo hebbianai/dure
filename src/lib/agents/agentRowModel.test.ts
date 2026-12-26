@@ -327,6 +327,14 @@ describe("the activity line", () => {
 				programNotice: { kind: "question", app: "Claude Code" },
 			}).activity,
 		).toEqual({ kind: "terminal_wait", reason: "code_mode" });
+		// So does an agent that has reported nothing since it started.
+		expect(
+			agentRowModel({
+				...input,
+				hostWait: { reason: "start_held" },
+				programNotice: { kind: "question", app: "Claude Code" },
+			}).activity,
+		).toEqual({ kind: "terminal_wait", reason: "start" });
 		// A failure keeps the program's words, attributed.
 		expect(
 			agentRowModel({

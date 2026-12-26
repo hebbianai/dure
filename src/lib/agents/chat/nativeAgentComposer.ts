@@ -7,6 +7,7 @@ import {
 	hostProgramAtRest,
 	hostPromptTakesMessage,
 } from "@/lib/agents/hostPromptAdmission";
+import type { AgentInputReason } from "@/lib/agents/inputReason";
 import type { AgentInputWhileWorking } from "@/lib/agents/providerInputWhileWorking";
 import { t } from "@/lib/i18n";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
@@ -34,6 +35,7 @@ type NativeAgentChatComposerReason =
 	| "unreported"
 	| "attention"
 	| "codeMode"
+	| "startHeld"
 	| "request"
 	| "unavailable";
 
@@ -76,6 +78,15 @@ const COMPOSER_BY_DISPLAY_STATE: Readonly<
 	connecting: "unavailable",
 	unknown: "unavailable",
 	exited: "unavailable",
+};
+
+/** Why the composer is closed for a wait the Host names, where the plain words
+ * for a wait in the terminal would leave the person guessing. */
+const COMPOSER_BY_INPUT_REASON: Readonly<
+	Partial<Record<AgentInputReason, NativeAgentChatComposerReason>>
+> = {
+	first_run_prompt: "codeMode",
+	start_held: "startHeld",
 };
 
 /** Input is offered while the Host reports a prompt that takes it
@@ -126,9 +137,9 @@ export function nativeAgentChatComposerState({
 			kind: "disabled",
 			reason: requestAnswersHere
 				? "request"
-				: runtime.inputReason === "first_run_prompt"
-					? "codeMode"
-					: "attention",
+				: ((runtime.inputReason &&
+						COMPOSER_BY_INPUT_REASON[runtime.inputReason]) ??
+					"attention"),
 		};
 	}
 	// During a turn, a program that reports itself at rest (for example after
@@ -218,6 +229,7 @@ const COMPOSER_REASON: Record<
 	unreported: { copy: "agents.nativeChat.reason.unreported" },
 	attention: { copy: "agents.nativeChat.reason.attention" },
 	codeMode: { copy: "agents.row.terminalWait.codeMode" },
+	startHeld: { copy: "agents.row.terminalWait.startUnnamed" },
 	request: { copy: "agents.nativeChat.reason.request" },
 	unavailable: { copy: "agents.nativeChat.reason.unavailable" },
 };

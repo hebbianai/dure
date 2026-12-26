@@ -194,6 +194,11 @@ time limit`). Claude does not retry it: after someone signs in with `/login` in
 the session, send the prompt again, or remove the Agent (`dure remove`) and
 dispatch the Run on another account.
 
+A Claude account that was never signed in stops Claude at its first-run sign-in,
+before it reads anything. The receipt ends `prompt_delivery_uncertain` with
+`agent_spawn_prompt_behind_login`, and Dure holds the prompt and types it in once
+someone has signed in there, so don't send it again.
+
 A running Claude agent whose sign-in expires mid-conversation stops the same
 way: `dure ls` shows `signed_out` and `agentRuntimeState.startupGate: "login"`.
 It runs nothing, and prompts sent to it (inbox wakes, scheduled prompts) wait;

@@ -2,7 +2,9 @@
 //! Code Mode question, which Claude 2.1.346 draws before it runs any hook or
 //! reports any program status. The runtime reads the provider's own answer
 //! from the account folder the launch selects; the Host raises the person's
-//! wait while the provider stays silent past its grace, and only then.
+//! wait while the provider stays silent past its grace, and only then. So it
+//! does for a Claude that Dure gave its hooks and whose account is not signed
+//! in: its onboarding is as silent, with or without a prompt to deliver.
 
 use hmux_client::FreshAgentPromptDelivery;
 
@@ -13,7 +15,7 @@ use super::held_fresh_prompt::{
 use super::*;
 
 const IDLE: &str = "\\033]7501;state=idle:app=fixture\\007";
-/// The Host's grace (`FIRST_RUN_PROMPT_GRACE`).
+/// The Host's grace (`NAMED_OBSTACLE_GRACE`).
 const GRACE: Duration = Duration::from_secs(8);
 const YES: &str = r#"{"codeModeCaveatsAcceptedV1":true,"codeModeAutoModeCaveatAcceptedV1":true}"#;
 
@@ -70,6 +72,41 @@ fn code_mode_launch(label: &str, account: &std::path::Path) -> UnixAgentPromptFi
     )
 }
 
+/// A Claude launch as Dure composes every one, with its hooks' settings, on the
+/// account folder `account`. It asks for no feature and gets no prompt.
+fn hooked_launch(label: &str, account: &std::path::Path) -> UnixAgentPromptFixture {
+    let bin = account.join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    let provider = bin.join("claude");
+    fs::write(&provider, questioning_provider()).unwrap();
+    UnixAgentPromptFixture::with_launch(
+        label,
+        &format!(
+            "exec /bin/sh '{}' \"$1\" --settings /fixture.json",
+            provider.display()
+        ),
+        std::path::Path::new(env!("CARGO_BIN_EXE_hmux-runtime")),
+        "claude",
+        |request| {
+            request
+                .with_provider_state_environment(account_folder(account))
+                .unwrap()
+        },
+    )
+}
+
+/// The sign-in the published state names, if any.
+fn sign_in_of(fixture: &UnixAgentPromptFixture) -> Option<hmux_client::AgentStartupGate> {
+    observe(
+        &fixture.discovery_root,
+        fixture.created.session().descriptor(),
+    )
+    .agent_runtime_state
+    .as_ref()
+    .unwrap()
+    .startup_gate
+}
+
 /// The published wait: attention and the reason the Host raised it for.
 fn wait_of(
     fixture: &UnixAgentPromptFixture,
@@ -120,6 +157,50 @@ fn a_silent_provider_on_an_unanswered_account_waits_on_the_person_until_it_speak
     wait_for_screen_text(fixture.created.session(), &["ANSWERED"]);
     wait_until_raised(&fixture, false, Duration::from_secs(4));
     fixture.stop("first-run-unanswered");
+}
+
+/// An account never signed in, with no prompt and no feature asked for: the
+/// Host reads that from the account's folder and says that the agent waits for
+/// a sign-in, as it does where the provider reports that itself. A signed-in
+/// account that is as silent is not raised that early, and is never called
+/// signed out.
+#[test]
+fn a_silent_start_on_an_account_never_signed_in_waits_for_the_sign_in() {
+    let signed_out = tempfile::tempdir().unwrap();
+    let signed_in = tempfile::tempdir().unwrap();
+    fs::write(
+        signed_in.path().join(".claude.json"),
+        r#"{"hasCompletedOnboarding":true}"#,
+    )
+    .unwrap();
+    let waiting = hooked_launch("start-signed-out", signed_out.path());
+    let slow = hooked_launch("start-signed-in", signed_in.path());
+    wait_for_screen_text(waiting.created.session(), &["TURN_ON_FEATURE?"]);
+    assert_eq!(sign_in_of(&waiting), None, "not before the grace");
+
+    let deadline = Instant::now() + GRACE + Duration::from_secs(8);
+    while sign_in_of(&waiting) != Some(hmux_client::AgentStartupGate::Login) {
+        assert!(Instant::now() < deadline, "the sign-in was never raised");
+        thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(
+        wait_of(&waiting),
+        (hmux_client::AgentRuntimeAttention::InputRequired, None)
+    );
+    assert_eq!(
+        wait_of(&slow),
+        (hmux_client::AgentRuntimeAttention::None, None),
+        "a slow start is no alarm"
+    );
+
+    answer(&waiting, "answer", "ANSWERED");
+    let deadline = Instant::now() + Duration::from_secs(4);
+    while wait_of(&waiting) != (hmux_client::AgentRuntimeAttention::None, None) {
+        assert!(Instant::now() < deadline, "the start never ended the wait");
+        thread::sleep(Duration::from_millis(100));
+    }
+    waiting.stop("start-signed-out");
+    slow.stop("start-signed-in");
 }
 
 /// No false raise: an account that already said yes, or a program that

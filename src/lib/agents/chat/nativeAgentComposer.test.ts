@@ -54,6 +54,23 @@ describe("native conversation composer", () => {
 		);
 	});
 
+	it("says that an agent held at its start has not started", () => {
+		const state = nativeAgentChatComposerState({
+			runtime: {
+				...idle,
+				attention: "input_required",
+				inputReason: "start_held",
+			},
+			state: "input",
+			sending: false,
+			pending: [],
+		});
+		expect(state).toEqual({ kind: "disabled", reason: "startHeld" });
+		expect(nativeAgentChatComposerReason(state)?.text).toBe(
+			t("agents.row.terminalWait.startUnnamed"),
+		);
+	});
+
 	it("stays open after a turn that ended on a provider error, as the Host admits it", () => {
 		// An API or network error, an overload or a limit ended the turn: the
 		// provider is back at its own prompt, so a message continues it.

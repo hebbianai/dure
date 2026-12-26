@@ -395,39 +395,51 @@ async fn stop_ahead_of_prompt(
                 launch_prompt_carried,
             }))
         }
-        // The Host's first-run wait stands only before the provider's own
-        // report, which a typed prompt needs, and no provider whose launch
-        // carries its prompt names a first-run question.
-        Some(LaunchPromptObservation::TakenUp | LaunchPromptObservation::FirstRunPrompt) | None => {
-            None
-        }
+        // The Host's own waits for a start stand only before the provider's
+        // own report, which a typed prompt needs, and it raises none for a
+        // provider whose launch carries its prompt.
+        Some(
+            LaunchPromptObservation::TakenUp
+            | LaunchPromptObservation::FirstRunPrompt
+            | LaunchPromptObservation::StartHeld,
+        )
+        | None => None,
     }
 }
 
 /// How long after the Host holds a brief the Hub waits for the Host's own
-/// first-run wait. The Host raises it 8 s after the agent starts (Hmux's
-/// `FIRST_RUN_PROMPT_GRACE`) and publishes it on its next process scans,
-/// while it holds a brief 10 s after the delivery began. A setup command
-/// that delays the agent's start by more than this leaves the receipt the
-/// plain hold, which is as safe and names no question.
-const FIRST_RUN_PROMPT_RAISE_WINDOW: Duration = Duration::from_secs(10);
+/// wait for the start. The Host raises one whose reason it knows 8 s after the
+/// agent starts (Hmux's `NAMED_OBSTACLE_GRACE`) and publishes it on its next
+/// process scans, while it holds a brief 10 s after the delivery began. A
+/// setup command that delays the agent's start by more than this, or a start
+/// nothing explains, leaves the receipt the plain hold, which is as safe and
+/// names no gate.
+const START_WAIT_RAISE_WINDOW: Duration = Duration::from_secs(10);
 
-/// The first-run question a brief the Host holds waits behind, when the
-/// Host's own wait names one the launch asked for. Nothing else the Host
-/// shows is read as this question.
-async fn first_run_prompt_holding_brief(
+/// The gate a brief the Host holds waits behind, when the Host's own wait for
+/// the start names one: the account's sign-in, or a first-run question the
+/// launch asked for.
+async fn gate_holding_brief(
     launcher: &dyn CredentialAwareWorkflowSessionLauncher,
     session: &WorkflowSessionGenerationV1,
     first_run_prompts: &[ProviderLaunchFeatureIdV1],
 ) -> Option<AgentSpawnStartupGateV1> {
-    let kind = first_run_gate(first_run_prompts)?;
     let observed = launcher
         .observe_launch_prompt(
             session.clone(),
-            LaunchPromptWatch::FirstRunPromptWithin(FIRST_RUN_PROMPT_RAISE_WINDOW),
+            LaunchPromptWatch::StartWaitWithin(START_WAIT_RAISE_WINDOW),
         )
-        .await;
-    (observed == Some(LaunchPromptObservation::FirstRunPrompt)).then_some(AgentSpawnStartupGateV1 {
+        .await?;
+    let kind = match observed {
+        LaunchPromptObservation::InputRequired(Some(hmux_client::AgentStartupGate::Login)) => {
+            AgentSpawnStartupGateKindV1::Login
+        }
+        LaunchPromptObservation::FirstRunPrompt => first_run_gate(first_run_prompts)?,
+        LaunchPromptObservation::TakenUp
+        | LaunchPromptObservation::InputRequired(None)
+        | LaunchPromptObservation::StartHeld => return None,
+    };
+    Some(AgentSpawnStartupGateV1 {
         kind,
         launch_prompt_carried: false,
     })
@@ -1261,15 +1273,12 @@ async fn execute_prepared_stage(
                 Err(failure) => {
                     let held = failure.code == WORKFLOW_PROMPT_HELD_FOR_START;
                     // No gate was known at launch, yet the Host may hold the
-                    // brief behind a first-run question the launch asked for.
+                    // brief behind a missing sign-in or a first-run question
+                    // the launch asked for.
                     let startup_gate = match startup_gate {
                         None if held => {
-                            first_run_prompt_holding_brief(
-                                *launcher,
-                                &delivery_session,
-                                first_run_prompts,
-                            )
-                            .await
+                            gate_holding_brief(*launcher, &delivery_session, first_run_prompts)
+                                .await
                         }
                         gate => gate,
                     };
@@ -1861,7 +1870,10 @@ fn startup_gate_prompt_failure(
 ) -> (String, String) {
     // Claude read the prompt and failed its turn at sign-in. It does not
     // retry that turn after /login, so the prompt has to be sent again.
-    if gate.kind == AgentSpawnStartupGateKindV1::Login && provider_id == "claude" {
+    if gate.kind == AgentSpawnStartupGateKindV1::Login
+        && provider_id == "claude"
+        && !matches!(prompt, GatedPrompt::Held)
+    {
         return (
             "agent_spawn_prompt_behind_login".into(),
             "Claude Code ended its first turn at sign-in because the selected account's \
@@ -1908,6 +1920,17 @@ fn startup_gate_prompt_failure(
             "the provider",
             "the question is answered in the session",
             "typing the prompt now would answer that question instead, so answer it in the \
+             session and send the prompt there",
+        ),
+        // Its onboarding, which Claude shows before it reads anything.
+        AgentSpawnStartupGateKindV1::Login if provider_id == "claude" => (
+            "agent_spawn_prompt_behind_login",
+            "Claude Code is asking for a sign-in because the selected account was never signed \
+             in or was signed out"
+                .to_string(),
+            "Claude",
+            "someone signs in in the session",
+            "typing the prompt now would answer that screen instead, so sign in in the \
              session and send the prompt there",
         ),
         AgentSpawnStartupGateKindV1::Login => (

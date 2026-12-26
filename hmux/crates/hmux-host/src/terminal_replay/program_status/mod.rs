@@ -466,7 +466,7 @@ impl TerminalReplay {
         if self.program_state() == Some(ProgramStatusState::Working) {
             self.program_works_past_sign_in_confirmation();
         }
-        self.program_reported_past_first_run_prompt();
+        self.program_reported_past_start();
         self.held_brief_start_moved(now);
         self.program_rest_ends_queue(now);
         // The fold that raises a prompt or ends its episode publishes the

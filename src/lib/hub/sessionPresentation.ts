@@ -2,7 +2,7 @@ import type { RecoveryHold } from "@/lib/agents/accountRecoveryContract";
 import type { PendingApproval } from "@/lib/agents/approvalRequest";
 import type { AgentResultRead } from "@/lib/agents/agentReadMarks";
 import type { PendingQuestion } from "@/lib/agents/questionRequest";
-import type { AgentHostWait } from "@/lib/agents/inputReason";
+import { type AgentHostWait, waitsInTerminal } from "@/lib/agents/inputReason";
 import {
 	HUB_AGENT_SETTING_KINDS,
 	type HubAgentSettingKind,
@@ -105,8 +105,8 @@ export interface SessionPresentation
 	readonly switchingAccount?: true;
 	/** The agent waits on a dialog its program shows in its terminal, which
 	 * its provider never asked about (the Host's `input_required` with the
-	 * reason `terminal_dialog` or `first_run_prompt`). It is answered in that terminal, not with a
-	 * reply. Absent otherwise and from older desktops. */
+	 * reason `terminal_dialog`, `first_run_prompt` or `start_held`). It is
+	 * answered in that terminal, not with a reply. Absent otherwise and from older desktops. */
 	readonly terminalDialog?: true;
 	/** How many messages unsent text at the agent's prompt holds, while the
 	 * Host waits on the person for that (`input_required` with the reason
@@ -207,8 +207,7 @@ export function sessionPresentation(
 		...(row.recoveryPinned ? { recoveryPinned: true as const } : {}),
 		...(row.switchingAccount ? { switchingAccount: true as const } : {}),
 		// The question is a dialog in that terminal as well.
-		...(row.hostWait?.reason === "terminal_dialog" ||
-		row.hostWait?.reason === "first_run_prompt"
+		...(waitsInTerminal(row.hostWait)
 			? { terminalDialog: true as const }
 			: {}),
 		...(row.hostWait?.reason === "held_prompts"

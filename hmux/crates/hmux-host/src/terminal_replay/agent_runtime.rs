@@ -676,7 +676,7 @@ impl TerminalReplay {
     /// prompt (`apply_controller_draft_edit`).
     pub fn record_controller_write(&mut self) {
         if self.provider_start == ProviderStart::Ready {
-            if !self.first_run_prompt_may_show() {
+            if !self.start_held() {
                 self.spend_fresh_prompt();
             }
         } else {
@@ -956,7 +956,7 @@ impl TerminalReplay {
     /// reports a question or approval prompt it has not moved past and the
     /// keys still go to it (`has_open_provider_prompt`), a dialog holds them
     /// (`terminal_dialog_open`), a first-run question the provider shows
-    /// before it says anything may be on screen (`first_run_prompt_may_show`),
+    /// before it says anything may be on screen (`start_held`),
     /// what their last Enter opened may stand where the prompt was
     /// (`person_enter_holds_keys`), or the brief they started the agent with is
     /// still on its way (`fresh_prompt_on_its_way`). A write over their draft
@@ -965,7 +965,7 @@ impl TerminalReplay {
     pub(super) fn keys_held_for_person_at(&self, now: Instant) -> bool {
         self.has_open_provider_prompt()
             || self.terminal_dialog_open()
-            || self.first_run_prompt_may_show()
+            || self.start_held()
             || self.person_enter_holds_keys()
             || self.fresh_prompt_on_its_way(now)
     }
@@ -1380,7 +1380,7 @@ impl TerminalReplay {
     /// its dialog yet, or never reports one, leaves the stricter answer.
     fn submitted_input(&self, write: SubmitWrite) -> SubmittedInput {
         if !(write == SubmitWrite::OrdinaryEnter
-            && (self.terminal_dialog_open() || self.first_run_prompt_may_show()))
+            && (self.terminal_dialog_open() || self.start_held()))
         {
             return SubmittedInput::Prompt;
         }

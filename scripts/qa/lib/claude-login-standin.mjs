@@ -7,6 +7,9 @@ import { createServer as createTlsServer } from "node:https";
 import path from "node:path";
 
 const API_HOST = "api.anthropic.com";
+/** Where Claude signs in. Its onboarding asks both hosts for `hello` first and
+ * exits where one doesn't answer. */
+const HOSTS = [API_HOST, "platform.claude.com"];
 
 /** Signed-in Claude Code logins that no real account backs, and the API host
  * they sign in to. Claude Code ties a conversation to its login only on the
@@ -28,7 +31,7 @@ prompt=no
 CN=Dure QA stand-in
 [extensions]
 basicConstraints=critical,CA:TRUE
-subjectAltName=DNS:${API_HOST}
+subjectAltName=${HOSTS.map((host) => `DNS:${host}`).join(",")}
 `);
   execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2",
     "-keyout", key, "-out", certificate, "-config", config], { stdio: "ignore" });
@@ -41,6 +44,7 @@ subjectAltName=DNS:${API_HOST}
     request.on("data", (bytes) => { raw += bytes; });
     request.on("end", () => {
       const login = logins.get((request.headers.authorization ?? "").replace(/^Bearer /u, ""));
+      if (request.url.endsWith("/hello")) return json(response, 200, { message: "hello" });
       if (request.url.startsWith("/api/eval/")) {
         return json(response, 200, { experiments: [], features:
           Object.fromEntries(Object.entries(features).map(([name, value]) => [name, { defaultValue: value }])) });
@@ -54,7 +58,7 @@ subjectAltName=DNS:${API_HOST}
   const proxy = createServer((_, response) => response.writeHead(403).end());
   proxy.on("connect", (request, socket) => {
     socket.on("error", () => socket.destroy());
-    if (request.url !== `${API_HOST}:443`) return socket.end("HTTP/1.1 403 Forbidden\r\n\r\n");
+    if (!HOSTS.some((host) => request.url === `${host}:443`)) return socket.end("HTTP/1.1 403 Forbidden\r\n\r\n");
     socket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
     return api.emit("connection", socket);
   });

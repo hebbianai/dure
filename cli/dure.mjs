@@ -1735,6 +1735,12 @@ async function cmdAgentSpawn(sub, opts) {
     backend, deadlineMs, previewWait,
     verbose: opts.verbose === true,
   });
+  if (action === "apply" && report.receipt?.state === "succeeded") {
+    const { watchStart } = await import("./lib/start-wait.mjs");
+    const startWait = await watchStart({ agentId: report.receipt.plan.agentId,
+      providerId: report.receipt.plan.request.providerId, backend, hmuxCommand: hmuxCommand() });
+    if (startWait) report.startWait = startWait;
+  }
   writeAgentSpawnReport(report, opts, {
     agentSpawnQueryExitCode,
     formatAgentSpawnQuery,
