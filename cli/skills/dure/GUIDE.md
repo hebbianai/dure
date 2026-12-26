@@ -941,7 +941,7 @@ another prompt or to another agent, is not sent; one asked for with
 `dure schedule run` is sent though the schedule is off. A prompt counts as sent
 once the agent's conversation or terminal has it: a turn its provider refused
 shows in the conversation.
-A hibernated agent wakes for it, except an Antigravity or Cursor terminal, whose
+A hibernated agent wakes for it, except a Cursor terminal, whose
 prompt waits until it runs again (`dure runs resume --confirm-restart`). Once the agent was ended
 (`dure stop --keep`) or removed, the schedule turns itself off: a schedule never
 starts an ended agent. `dure schedule runs` shows where each prompt stands, and
@@ -955,8 +955,8 @@ before anything is saved.
 An agent hibernates after one day of confirmed idle, or after 30 minutes if a
 schedule started it (`dure runtime idle` shows the setting and counts the rests and
 wakes of the last seven days; `dure runtime idle set` changes the day). A person's
-agent stays awake while a command still runs in its terminal, while its last turn
-stopped on an error, or as an Antigravity or Cursor terminal. A hibernated agent
+agent stays awake while a command still runs in its terminal, while account recovery
+is going to continue its failed turn, or as a Cursor terminal. A hibernated agent
 keeps its conversation for `dure runtime wake`. `dure ls` and `dure runs list`
 show it as `resting`, and for how long; in `--json`, `resting.sinceMs` on a
 `dure ls` row, and `liveness: "resting"` with `restingSinceMs` on a Run, which
@@ -966,7 +966,7 @@ terminal agent, and a hibernated chat-runtime agent it reaches through its backe
 as where no app runs. While the account of a hibernated terminal agent is at its
 usage limit, `dure send` sends nothing and says until when; a mention or a child's
 result is kept and wakes the agent after the reset. No message wakes an ended agent,
-or a hibernated Antigravity or Cursor terminal. Input queued in a hibernated chat-runtime agent's conversation,
+or a hibernated Cursor terminal. Input queued in a hibernated chat-runtime agent's conversation,
 such as a `dure send` through the app, wakes it where it stopped on a current
 backend, and the input starts there. `dure runs resume --confirm-restart` wakes a
 hibernated agent of either runtime. `dure runtime idle disable` does

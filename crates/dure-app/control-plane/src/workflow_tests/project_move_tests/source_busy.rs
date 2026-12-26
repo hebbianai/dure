@@ -1167,27 +1167,35 @@ async fn an_idle_hibernation_takes_no_agent_whose_records_cannot_be_read() {
     assert!(active_switch(&state).await.is_some());
 }
 
-/// No message can wake an Antigravity terminal, so one that a person started
-/// stays awake (#3928).
+/// No message can wake a Cursor terminal, so one that a person started stays
+/// awake (#3928). An Antigravity terminal rests.
 #[tokio::test]
 async fn an_idle_terminal_that_no_message_wakes_stays_awake() {
     use agent_runtime_transition_apply::deferred::idle::{IdleRule, Look, look_at_terminal};
-    let (_root, _destination, mut state, _launcher) =
-        setup_provider(Vec::new(), "antigravity").await;
-    make_fixture_mutation_authority(&mut state);
-    write_restart_inspection(&mut state, "antigravity", json!({}), false, None);
-    let agent_id = AgentIdV1::new("coordinator-1").unwrap();
-    let rule = IdleRule {
-        after: std::time::Duration::from_secs(60),
-        revision: 1,
-        scheduled: false,
-    };
-    let look = look_at_terminal(&state, &agent_id, rule).await;
-    assert!(
-        matches!(&look, Ok(Look::Held(_, reason)) if reason == "runtime_idle_not_woken_by_message"),
-        "{look:?}"
-    );
-    assert_eq!(active_switch(&state).await, None);
+    for provider in ["cursor", "antigravity"] {
+        let (_root, _destination, mut state, _launcher) =
+            setup_provider(Vec::new(), provider).await;
+        make_fixture_mutation_authority(&mut state);
+        write_restart_inspection(&mut state, provider, json!({}), false, None);
+        let agent_id = AgentIdV1::new("coordinator-1").unwrap();
+        let rule = IdleRule {
+            after: std::time::Duration::from_secs(60),
+            revision: 1,
+            scheduled: false,
+        };
+        let look = look_at_terminal(&state, &agent_id, rule).await;
+        let stopped = active_switch(&state).await;
+        if provider == "cursor" {
+            assert!(
+                matches!(&look, Ok(Look::Held(_, reason)) if reason == "runtime_idle_not_woken_by_message"),
+                "{look:?}"
+            );
+            assert_eq!(stopped, None);
+        } else {
+            assert!(matches!(&look, Ok(Look::Rests(_))), "{look:?}");
+            assert!(stopped.is_some_and(|stopped| stopped.is_resting()));
+        }
+    }
 }
 
 /// An adopted session's account can lack its generation (#3928). Its records

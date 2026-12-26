@@ -96,8 +96,8 @@ there only if that backend runs it in a chat; a conversation the entry names mus
 be its current one.
 An agent that hibernated, in a terminal or in a chat, is woken by its backend for the
 message, with or without --track, and has it once it runs. An account at its usage limit
-wakes no terminal agent: the error says until when. Neither does an older backend, an
-Antigravity or Cursor terminal, a provider command such as /compact, or a message with
+wakes no terminal agent: the error says until when. Neither does an older backend, a
+Cursor terminal, a provider command such as /compact, or a message with
 --no-enter, --window-label or --idempotency-key. If the agent is not woken, nothing is
 sent and the error names why and what to do next. A stopped Agent is refused. A repeated
 send with the same --idempotency-key is not delivered twice.
