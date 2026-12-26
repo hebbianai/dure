@@ -20,7 +20,9 @@ import {
   type DirEntry,
   uploadSshFilesToDirectory,
 } from "@/lib/ipc";
-import { useFileTreeState, findFileHost, discardDeletedFileDrafts } from "@/components/files/useFilesPaneState";
+import { fileDraftKey } from "@/lib/files/fileTarget";
+import { removeFileDraftsUnder } from "@/lib/ipc/fileDrafts";
+import { useFileTreeState, findFileHost } from "@/components/files/useFilesPaneState";
 import { useDirectoryListing } from "@/components/files/useDirectoryListing";
 import { cn } from "@/lib/utils";
 import { t } from "@/lib/i18n";
@@ -429,7 +431,8 @@ export function FileTree({
         ) {
           setFileTreeSelected(expansionKey, "");
         }
-        discardDeletedFileDrafts({ hostId: hostId ?? "", path: entry.path, isDirectory: entry.isDir });
+        void removeFileDraftsUnder(fileDraftKey({ source: "ssh", hostId, path: entry.path })).catch((error: unknown) =>
+          console.warn("[files] unsaved copies of a deleted entry stayed", error));
         setRefreshRevision((revision) => revision + 1);
         showToast(t("sidebar.fileTree.deleteRemote.success", { name: entry.name }));
       } catch (deleteError) {

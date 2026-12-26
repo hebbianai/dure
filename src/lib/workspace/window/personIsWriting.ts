@@ -9,15 +9,12 @@ const TYPING_PAUSE_MS = 10_000;
 
 /** Whether a restart now would cut this window's person off: they typed
  * within the last seconds, or this window holds words or files of theirs that
- * only its memory has. A terminal's text lives in its session, so it does not
- * count. An open file with unsaved edits says so itself when the restart is
- * prepared (`appRestartProtocol.ts`); those of a closed one are here. */
+ * only its memory has. A terminal's text lives in its session, and an unsaved
+ * edit of a file is kept on disk, so neither counts. */
 export function personIsWriting(): boolean {
 	if (msSinceTyping(document) < TYPING_PAUSE_MS || hasUnsentText()) return true;
-	const { chatDraftMoves, chatDrafts, diffComments, fileDrafts } =
-		useStore.getState();
+	const { chatDraftMoves, chatDrafts, diffComments } = useStore.getState();
 	return (
-		Object.keys(fileDrafts).length > 0 ||
 		Object.keys(chatDraftMoves).length > 0 ||
 		Object.values(chatDrafts).some((drafts) =>
 			Object.values(drafts).some(chatDraftHasContent),

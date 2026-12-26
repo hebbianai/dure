@@ -26,6 +26,7 @@ const mocks = vi.hoisted(() => ({
 	publishLayoutPush: vi.fn(),
 	removeLegacyPanels: vi.fn(),
 	removeMountedPanels: vi.fn(),
+	removeFileDraftsUnder: vi.fn(async () => {}),
 	reloadCurrentPage: vi.fn(),
 	sshCredentialClaimRetire: vi.fn(),
 	stopRuntime: vi.fn(),
@@ -34,6 +35,10 @@ const mocks = vi.hoisted(() => ({
 vi.mock("@/lib/ipc", async (importOriginal) => ({
 	...(await importOriginal<typeof import("@/lib/ipc")>()),
 	sshCredentialClaimRetire: mocks.sshCredentialClaimRetire,
+}));
+
+vi.mock("@/lib/ipc/fileDrafts", () => ({
+	removeFileDraftsUnder: mocks.removeFileDraftsUnder,
 }));
 
 vi.mock("@/lib/ssh/sshHostTrust", async (importOriginal) => ({
@@ -611,6 +616,11 @@ describe("durable Project and SSH-host removal", () => {
 		await durableAppStorage.flush();
 
 		const final = readDurableState();
+		// The unsaved edits kept for it go too, except in a project that stays.
+		expect(mocks.removeFileDraftsUnder).toHaveBeenCalledExactlyOnceWith(
+			"local::/repo/remove",
+			["local::/repo/survive", "local::/repo/concurrent"],
+		);
 		// The Git pane of the removed project's checkout stays open.
 		const remaining = [
 			`agent:${successor.id}`,
@@ -1536,6 +1546,10 @@ describe("durable Project and SSH-host removal", () => {
 		const final = readDurableState();
 		expect(final.sshHosts).toEqual([survivorHost]);
 		expect(panelsFromLayout(final.layouts[spaceId])).toEqual([]);
+		expect(mocks.removeFileDraftsUnder).toHaveBeenCalledExactlyOnceWith(
+			`ssh:${targetHost.id}:`,
+			undefined,
+		);
 		expect(
 			panelsFromLayout(final.layouts[collisionSpaceId]).map((pane) => pane.id),
 		).toEqual([panelId]);

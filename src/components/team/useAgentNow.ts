@@ -1,5 +1,6 @@
 // What the agent of a conversation is doing now (#2967), read where the app
 // holds it: the one place the line under its last message reads the store.
+import { agentIndexOf } from "@/components/agents/useAgentIndex";
 import { useClockValue } from "@/components/spaces/useNowTick";
 import { useWorkspaceVisible } from "@/components/workspace/useWorkspaceVisible";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
@@ -18,7 +19,7 @@ export function useAppAgentNow(
 	askedAtMs: number | undefined,
 ): AgentNow | undefined | null {
 	const sessionId = useStore((state) =>
-		id === undefined ? undefined : state.agents.find((agent) => agent.id === id)?.sessionId,
+		id === undefined ? undefined : agentIndexOf(state.agents).get(id)?.sessionId,
 	);
 	const activity = useStore((state) => (id === undefined ? undefined : state.agentActivity[id]));
 	const resolved = useAgentAttention((state) => (id === undefined ? undefined : state.displayStates[id]));
@@ -66,7 +67,7 @@ export function useVerifiedAgentActivityAt(principal: TeamPrincipal | undefined)
 	const id = principal?.kind === "agent" ? principal.agentId : undefined;
 	return useStore((state) => {
 		if (id === undefined) return undefined;
-		const sessionId = state.agents.find((agent) => agent.id === id)?.sessionId;
+		const sessionId = agentIndexOf(state.agents).get(id)?.sessionId;
 		if (sessionId === undefined) return undefined;
 		const runtime = state.sessionAgentRuntimeState[sessionId];
 		const observed = hasSessionAgentRuntimeObservation(

@@ -78,7 +78,19 @@ beforeEach(async () => {
 		],
 		agents: [agent(0)],
 		layouts: {},
-		fileDrafts: { "local:local:/repo/draft.ts": "unsaved work" },
+		// Only this window's memory has it.
+		diffComments: {
+			"agent-draft": [
+				{
+					id: "comment",
+					agentId: "agent-draft",
+					filePath: "draft.ts",
+					line: 1,
+					body: "unsaved work",
+					createdAt: 1,
+				},
+			],
+		},
 		activeSpaceId: "window-local-space",
 	});
 	await durableAppStorage.flush();
@@ -142,9 +154,9 @@ describe("managed rehost window synchronization", () => {
 		await notifyAndRehydrate(MANAGED_AGENT_REHOSTED_EVENT, notification(1));
 		expect(useStore.getState().agents[0]).toEqual(agent(2));
 		expect(durableAgent()).toEqual(agent(2));
-		expect(useStore.getState().fileDrafts).toEqual({
-			"local:local:/repo/draft.ts": "unsaved work",
-		});
+		expect(useStore.getState().diffComments["agent-draft"][0].body).toBe(
+			"unsaved work",
+		);
 		expect(useStore.getState().activeSpaceId).toBe("window-local-space");
 		expect(native.invoke).not.toHaveBeenCalled();
 	});
