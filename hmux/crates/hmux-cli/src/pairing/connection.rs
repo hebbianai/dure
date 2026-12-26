@@ -11,14 +11,14 @@ pub(super) fn handle_connection<I: AuthorizedKeyInstaller>(
     terms: PairingTerms<'_>,
     installer: &I,
     registry_path: &Path,
-    deadline: Instant,
+    deadline: &dyn PairingDeadline,
 ) -> Result<Option<PairedAnswer>, String> {
     stream
         .set_nonblocking(false)
         .map_err(|error| error.to_string())?;
     let raw = exchange_io::read_line(
         &stream,
-        deadline.min(Instant::now() + CONNECTION_TIMEOUT),
+        deadline.instant().min(Instant::now() + CONNECTION_TIMEOUT),
         MAX_REQUEST_BYTES,
     )
     .map_err(|error| error.to_string())?;
@@ -39,7 +39,7 @@ pub(super) fn handle_connection<I: AuthorizedKeyInstaller>(
                     verified,
                     SystemTime::now(),
                 ),
-                Err(_) if pairing_time_remaining(deadline).is_err() => PairingResponse::refused(
+                Err(_) if deadline.remaining().is_err() => PairingResponse::refused(
                     PAIRING_DEADLINE_ELAPSED,
                     "pairing timed out while waiting for the device registry; nothing was installed",
                 ),

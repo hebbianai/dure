@@ -42,6 +42,7 @@ export function sessionStartFailureReason(detail: string): string {
 		// session listed as ready.
 		case "managed_exited_conversation_recovery_required":
 		case "remote_hmux_session_not_found":
+		case "agent_runtime_source_not_ended":
 			return t("terminal.recovery.sessionEndUnconfirmed");
 		default:
 			return detail;

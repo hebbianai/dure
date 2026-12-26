@@ -3,6 +3,7 @@ import type { AgentChatProviderResume } from "@/lib/agents/chat/agentChatSession
 import { sessionExitDetail } from "@/lib/agents/chat/lifecycleRowPresentation";
 import { presentProviderExit } from "@/lib/agents/chat/providerExitPresentation";
 import { t } from "@/lib/i18n";
+import { momentLabel } from "@/lib/ui/moment";
 
 const EXIT = { itemId: "lifecycle-2", reason: "exit 143" };
 const ENDED = { message: t("sessions.recovery.ended"), detail: "exit 143" };
@@ -150,4 +151,12 @@ describe("presentProviderExit", () => {
 			presentProviderExit(exit, undefined, false, 2_000).heldUntilMs,
 		).toBeUndefined();
 	});
+});
+
+it("says a Chat that its backend put to rest rests, unless it ended for a reason or refused a message (#3928)", () => {
+	const ended = (reason: string | null, refused = false) =>
+		presentProviderExit({ itemId: "exit", reason }, undefined, refused, 2_000, 1_000).ended.message;
+	expect(ended(null)).toBe(t("sessions.recovery.resting", { time: momentLabel(1_000, 2_000) }));
+	expect(ended("exit 143")).toBe(t("sessions.recovery.ended"));
+	expect(ended(null, true)).toBe(t("agents.chat.providerExited"));
 });

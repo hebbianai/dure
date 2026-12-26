@@ -8,7 +8,7 @@ import {
 } from "@/components/agents/useAgentRelations";
 import { useNeedsPerson } from "@/components/agents/useNeedsPerson";
 import { Titled } from "@/components/ui/tooltip";
-import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
+import { listedDisplayStates, useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import {
 	type WorkersWithoutPane,
 	workersWithoutPane,
@@ -53,7 +53,7 @@ function WorkersChip({
 	workers: readonly string[];
 	api: DockviewApi;
 }) {
-	const displayStates = useAgentAttention((state) => state.displayStates);
+	const displayStates = useAgentAttention(listedDisplayStates);
 	const needsPerson = useNeedsPerson();
 	const [paneless, setPaneless] = useState<WorkersWithoutPane>(NONE);
 	useEffect(() => {

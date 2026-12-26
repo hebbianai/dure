@@ -335,7 +335,22 @@ pub fn inspect_local_session(
     descriptor: SessionDescriptor,
 ) -> SessionInspection {
     let observation = match descriptor.lifecycle {
-        SessionLifecycle::Exited => Some(SessionProbeStatus::Exited.into()),
+        // Its Host is gone, and its record says which conversation it last had.
+        // One that can't be read any more isn't known to name none.
+        SessionLifecycle::Exited => {
+            match crate::conversation_sessions::exited_conversation(catalog, &descriptor) {
+                Ok(identity) => Some(SessionProbeObservation {
+                    provider_conversation_identity: identity.map(Box::new),
+                    ..SessionProbeStatus::Exited.into()
+                }),
+                Err(_) => {
+                    let mut inspection = SessionInspection::unprobed(descriptor);
+                    inspection.effective_lifecycle = SessionEffectiveLifecycle::Unprobed;
+                    inspection.health = SessionHealth::Unprobed;
+                    return inspection;
+                }
+            }
+        }
         SessionLifecycle::Ready => {
             bounded_probe_observation(try_probe_local_session_observation_until(
                 catalog,

@@ -1,6 +1,7 @@
 import { useAgentAccountName } from "@/components/agents/useAgentRowFacts";
 import { useConversationContinuation } from "@/components/sessions/useConversationContinuation";
 import { useExitedAtSignIn } from "@/components/sessions/useExitedAtSignIn";
+import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { resumeAgentChat } from "@/lib/agents/chat/agentChatSessionRuntime";
 import {
 	managedAgentAwaitsFirstStart,
@@ -67,6 +68,7 @@ export function useEndedSessionRecovery(
 	const conversationId = managedConversationId(agent) ?? "";
 	const panelId = paneId ?? `agent:${agent.id}`;
 	const awaitsFirstStart = managedAgentAwaitsFirstStart(agent);
+	const restingSinceMs = useAgentAttention((state) => state.restingSince[agent.id]);
 	const recovery: TerminalAttachRecovery = {
 		ownerKey: JSON.stringify([agent.id, agent.sessionId, conversationId]),
 		intent: "resume",
@@ -111,6 +113,7 @@ export function useEndedSessionRecovery(
 			: {}),
 		close,
 		resume: () => resumeEndedAgent(agent, panelId),
+		...(restingSinceMs === undefined ? {} : { restingSinceMs }),
 		...(awaitsFirstStart
 			? { startSession: () => startAgentFirstSessionInPane(agent.id, panelId) }
 			: {}),
