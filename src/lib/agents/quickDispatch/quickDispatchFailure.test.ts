@@ -16,19 +16,30 @@ describe("what a person reads about a start that failed", () => {
 		const late = "backend_transport_timeout";
 		const failed = (code: string, details = {}) => Object.assign(new Error("late"), { code, details });
 		for (const host of [null, "build-box"]) {
-			for (const code of [late, "backend_request_deadline_exceeded"]) {
-				expect(quickDispatchFailureMessage(failed(code), host)).toBe(t("agents.quickDispatch.startUnconfirmed"));
-			}
+			const deadline = failed("backend_request_deadline_exceeded");
+			expect(quickDispatchFailureMessage(deadline, host)).toBe(t("agents.quickDispatch.startUnconfirmed"));
+			const applied = failed("agent_run_outcome_unknown", { applyCode: late });
+			expect(quickDispatchFailureMessage(applied, host)).toBe(t("agents.quickDispatch.startUnconfirmed"));
 			const delayed = failed("agent_run_outcome_unknown", { applyCode: late, statusCode: "backend_request_deadline_exceeded" });
 			expect(quickDispatchFailureMessage(delayed, host)).toBe(t("agents.quickDispatch.startUnconfirmed"));
-			const wrapped = new HostBackendUnavailableError({ name: "Build" }, "unreachable", failed(late));
-			expect(quickDispatchFailureMessage(wrapped, host)).toBe(t("agents.quickDispatch.startUnconfirmed"));
+			expect(quickDispatchFailureMessage(failed(late), host)).toBe(
+				host ? t("agents.hostBackend.unreachable", { host }) : t("agents.quickDispatch.unreachableHere"),
+			);
 			const unknown = failed("agent_run_outcome_unknown", { applyCode: late, statusCode: late });
 			expect(quickDispatchFailureMessage(unknown, host)).toBe(
 				host ? t("agents.hostBackend.unreachable", { host }) : t("agents.quickDispatch.unreachableHere"),
 			);
 		}
 	});
+
+	it("preserves the Host and Settings message when preparation times out before a start", () => {
+		const timeout = Object.assign(new Error("late"), { code: "backend_transport_timeout" });
+		const wrapped = new HostBackendUnavailableError({ name: "Build" }, "unreachable", timeout);
+		for (const host of [null, "build-box"]) {
+			expect.soft(quickDispatchFailureMessage(wrapped, host)).toBe(t("agents.hostBackend.unreachable", { host: "Build" }));
+		}
+	});
+
 	it("is the numbers alone for a home without room, with the computer's name", () => {
 		expect(quickDispatchFailureMessage(refused(ROOM), null)).toBe(
 			t("agents.quickDispatch.claudeRoomHere", { needed: "308", free: "205" }),

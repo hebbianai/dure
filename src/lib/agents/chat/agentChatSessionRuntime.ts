@@ -142,7 +142,7 @@ function waitForReady(
 	return new Promise<void>((resolve, reject) => {
 		const settle = (): boolean => {
 			const snapshot = controller.getSnapshot();
-			if (snapshot.phase === "ready" && !snapshot.reconnecting) {
+			if (snapshot.phase === "ready") {
 				resolve();
 				return true;
 			}

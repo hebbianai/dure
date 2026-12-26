@@ -2,7 +2,7 @@ import { HostBackendUnavailableError } from "@/lib/agents/hostBackendFailure";
 import { startStepFailure } from "@/lib/agents/startStepFailure";
 import { startStepSentence } from "@/lib/agents/startStepWords";
 import { t } from "@/lib/i18n";
-import { backendRequestWait, dureBackendReachFailure } from "@/lib/ipc/dureBackend";
+import { dureBackendReachFailure } from "@/lib/ipc/dureBackend";
 
 /** The most specific machine code a spawn failure carries: the backend
  *  stage's own error code (e.g. `claude_conversation_host_attach_failed`)
@@ -55,10 +55,12 @@ export function quickDispatchFailureMessage(cause: unknown, hostName: string | n
 	const code = quickDispatchFailureCode(cause);
 	const { statusCode, applyCode } = startCodes(cause);
 	const last = statusCode ?? applyCode ?? code;
-	// The same intent can be continued even if the Host wrapper translated
-	// a deadline before the start learned what became of its request.
-	const wait = backendRequestWait(last, statusCode !== undefined);
-	if (wait === "waiting" && last !== "backend_transport_queue_timeout")
+	// A transport timeout can also come from resolving the Host or previewing
+	// the run, before there is a start to continue.
+	if (
+		last === "backend_request_deadline_exceeded" ||
+		(applyCode === "backend_transport_timeout" && statusCode === undefined)
+	)
 		return t("agents.quickDispatch.startUnconfirmed");
 	if (cause instanceof HostBackendUnavailableError) return message;
 	if (isNoBackendHere(last)) return t("agents.quickDispatch.unreachableHere");

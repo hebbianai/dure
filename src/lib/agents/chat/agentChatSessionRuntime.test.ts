@@ -61,6 +61,34 @@ describe("sendAgentChatMessage", () => {
 			text,
 		});
 
+	it("sends once from a ready page while its subscription keeps timing out", async () => {
+		vi.useFakeTimers();
+		const page = { ...chatComposerSessionFixture("claude").page!, liveText: [] };
+		const startTurn = vi.fn<DureAgentConversationClient["startTurn"]>().mockResolvedValue("accepted");
+		fixture.client = conversationClientFixture(() => page, { startTurn });
+		const subscribe = vi.spyOn(fixture.client, "subscribe");
+		const lease = acquireAgentChatSession({
+			agentId: "agent-1", backendProfileId: "ready-send", interactionSessionId: "interaction-1",
+		});
+		try {
+			await vi.advanceTimersByTimeAsync(0);
+			const timeout = new DureBackendRequestError("backend_transport_timeout", "late", { kind: "transport" });
+			subscribe.mockRejectedValue(timeout);
+			subscribe.mock.calls[0][1]({ kind: "error", error: timeout });
+			await vi.advanceTimersByTimeAsync(750);
+			expect(subscribe).toHaveBeenCalledTimes(3);
+			expect(lease.controller.getSnapshot()).toMatchObject({ phase: "ready", reconnecting: true });
+			const result = message("Continue", "ready-send").catch((error: Error) => error.message);
+			await vi.advanceTimersByTimeAsync(15_000);
+			expect.soft(await result).toEqual({ delivery: "sent" });
+			expect(startTurn).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ input: "Continue" }), expect.anything(), undefined);
+		} finally {
+			lease.release();
+			await vi.advanceTimersByTimeAsync(5_000);
+			vi.useRealTimers();
+		}
+	});
+
 	it("wakes a hidden transcript for an outside send and retries it once on the same session", async () => {
 		vi.useFakeTimers();
 		const page = { ...chatComposerSessionFixture("claude").page!, liveText: [] };

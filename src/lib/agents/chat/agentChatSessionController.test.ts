@@ -471,6 +471,98 @@ describe("AgentChatSessionController", () => {
 		}
 	});
 
+	it("waits for evidence of a live server after a subscription breaks", async () => {
+		vi.useFakeTimers();
+		const fixture = client(delta(1));
+		const timeout = new DureBackendRequestError("backend_transport_timeout", "late", { kind: "transport" });
+		const status = vi.fn(async () => {
+			await new Promise((resolve) => setTimeout(resolve, 10_000));
+			return { says: "unreachable" } as const;
+		});
+		const controller = new AgentChatSessionController({
+			agentId: "agent-1", interactionSessionId: "interaction-1", client: fixture.transport,
+			backend: { profile: "build", status, serverName: () => "Build room" },
+		});
+		try {
+			controller.start();
+			await vi.advanceTimersByTimeAsync(0);
+			vi.mocked(fixture.transport.inspect).mockImplementationOnce(async () => {
+				await new Promise((resolve) => setTimeout(resolve, 11_000));
+				throw timeout;
+			});
+			fixture.invalidation()?.({ kind: "error", error: timeout });
+			await vi.advanceTimersByTimeAsync(10_250);
+			expect(status).not.toHaveBeenCalled();
+			expect.soft(controller.getSnapshot().backendWait).toBe("waiting");
+			await vi.advanceTimersByTimeAsync(10_999);
+			expect(status).toHaveBeenCalledOnce();
+			expect.soft(controller.getSnapshot().backendWait).toBe("waiting");
+			await vi.advanceTimersByTimeAsync(1);
+			expect(controller.getSnapshot().backendWait).toBe("unreachable");
+			await vi.advanceTimersByTimeAsync(500);
+			expect(controller.getSnapshot().backendWait).toBeUndefined();
+		} finally {
+			controller.stop();
+			vi.useRealTimers();
+		}
+	});
+
+	it("starts the quiet interval at the first successful inspection after a disconnect", async () => {
+		vi.useFakeTimers();
+		const fixture = client(delta(1));
+		const controller = new AgentChatSessionController({
+			agentId: "agent-1", interactionSessionId: "interaction-1", client: fixture.transport,
+		});
+		try {
+			controller.start();
+			await vi.advanceTimersByTimeAsync(0);
+			vi.mocked(fixture.transport.subscribe).mockReturnValueOnce(new Promise(() => {}));
+			fixture.invalidation()?.({
+				kind: "error",
+				error: new DureBackendRequestError("backend_transport_timeout", "late", { kind: "transport" }),
+			});
+			// The first reconnect inspects at 250 ms, then waits on subscribe.
+			await vi.advanceTimersByTimeAsync(10_249);
+			expect(fixture.transport.inspect).toHaveBeenCalledTimes(2);
+			expect(controller.getSnapshot().backendWait).toBe("waiting");
+			await vi.advanceTimersByTimeAsync(1);
+			expect(controller.getSnapshot().backendWait).toBe("busy");
+		} finally {
+			controller.stop();
+			vi.useRealTimers();
+		}
+	});
+
+	it("holds an earlier slow timer until the pending status answers", async () => {
+		vi.useFakeTimers();
+		const fixture = client(delta(1));
+		const timeout = new DureBackendRequestError("backend_transport_timeout", "late", { kind: "transport" });
+		vi.mocked(fixture.transport.subscribe).mockRejectedValueOnce(timeout);
+		const status = vi.fn(async () => {
+			await new Promise((resolve) => setTimeout(resolve, 10_000));
+			return { says: "old" } as const;
+		});
+		const controller = new AgentChatSessionController({
+			agentId: "agent-1", interactionSessionId: "interaction-1", client: fixture.transport,
+			backend: { profile: "build", status, serverName: () => "Build room" },
+		});
+		try {
+			controller.start();
+			await vi.advanceTimersByTimeAsync(0);
+			vi.mocked(fixture.transport.inspect).mockRejectedValueOnce(timeout);
+			await vi.advanceTimersByTimeAsync(10_249);
+			expect(status).toHaveBeenCalledOnce();
+			expect(controller.getSnapshot().backendWait).toBe("waiting");
+			await vi.advanceTimersByTimeAsync(1);
+			expect(controller.getSnapshot().backendWait).toBe("busy");
+			await vi.advanceTimersByTimeAsync(500);
+			expect(controller.getSnapshot().backendWait).toBeUndefined();
+		} finally {
+			controller.stop();
+			vi.useRealTimers();
+		}
+	});
+
 	it("defers a failed delta while hidden and catches an event during resubscription", async () => {
 		vi.useFakeTimers();
 		const fixture = client(delta(1));

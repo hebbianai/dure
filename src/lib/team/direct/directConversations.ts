@@ -38,9 +38,9 @@ const PAGE = 50;
 const MOST = 1_000;
 /** The least time from one watch of a backend to the next. */
 const PACE_MS = 1_000;
-/** Allow a status probe one personal watch interval after a missed call.
+/** Allow the status request its full ten-second deadline after a missed call.
  * Keep the probe in flight so a late answer can still clear the warning. */
-const STATUS_WAIT_MS = 6_000;
+const STATUS_WAIT_MS = 10_000;
 /** How long until a backend that has nothing from its agents yet is asked
  * again. A held watch asks more often than that. */
 const FIRST_MESSAGE_MS = 10_000;
@@ -270,7 +270,8 @@ function createBackendList(profile: string, options: DirectConversationsOptions,
 		const watch = () => {
 			mine.unwatch = asks?.client.watch(organization, ({ gap }) => read(gap));
 		};
-		if (reason === "afterMiss") {
+		// Retry returns the list to reading while it joins this check.
+		if (reason === "afterMiss" && state !== "reading") {
 			mine.busy ??= setTimeout(async () => {
 				// A later miss needs its own answer before we can say it is slow.
 				const timer = mine.busy;

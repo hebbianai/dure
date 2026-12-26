@@ -181,6 +181,23 @@ describe("the conversations with the person's agents", () => {
 		stop();
 	});
 
+	it("never reports an outage across repeated eight-second status replies", async () => {
+		const build = backend("build");
+		vi.spyOn(build.calls, "watch").mockRejectedValueOnce(UNREACHED).mockRejectedValueOnce(UNREACHED);
+		build.status.mockResolvedValueOnce(build.says).mockImplementation(() =>
+			new Promise((resolve) => setTimeout(() => resolve(build.says), 8_000)));
+		const { made } = list({ build });
+		made.setSources(sources("build"));
+		const states: string[] = [];
+		made.subscribe(() => states.push(made.getState().sources[0].state));
+		const stop = made.watch();
+		await vi.advanceTimersByTimeAsync(19_000);
+		expect(build.status).toHaveBeenCalledTimes(3);
+		expect(made.getState().sources[0].state).toBe("ready");
+		expect(states).not.toContain("unreachable");
+		stop();
+	});
+
 	it("does not use an earlier status answer while the next check is silent", async () => {
 		const build = backend("build");
 		build.calls.watch = vi.fn().mockRejectedValueOnce(UNREACHED).mockImplementationOnce(() =>
@@ -193,9 +210,11 @@ describe("the conversations with the person's agents", () => {
 		await vi.advanceTimersByTimeAsync(10_001);
 		expect(build.status).toHaveBeenCalledTimes(3);
 		expect(made.getState().sources[0].state).toBe("waiting");
-		await vi.advanceTimersByTimeAsync(4_000);
+		await vi.advanceTimersByTimeAsync(7_998);
+		expect(made.getState().sources[0].state).toBe("waiting");
+		await vi.advanceTimersByTimeAsync(1);
 		expect(made.getState().sources[0].state).toBe("unreachable");
-		await vi.advanceTimersByTimeAsync(14_000);
+		await vi.advanceTimersByTimeAsync(10_000);
 		expect(made.getState().sources[0].state).toBe("waiting");
 		stop();
 	});
@@ -252,6 +271,28 @@ describe("the conversations with the person's agents", () => {
 		expect(states).not.toContain("busy");
 		host.down = false;
 		await vi.advanceTimersByTimeAsync(1_000);
+		expect(made.getState().sources[0].state).toBe("ready");
+		stop();
+	});
+
+	it("resumes the watch immediately when Retry joins a check after a missed watch", async () => {
+		const build = backend("build");
+		const watch = vi.spyOn(build.calls, "watch").mockRejectedValueOnce(UNREACHED);
+		let answer!: (status: WorkspaceStatus) => void;
+		build.status.mockResolvedValueOnce(build.says).mockImplementationOnce(() =>
+			new Promise((resolve) => { answer = resolve; }));
+		const { made } = list({ build });
+		made.setSources(sources("build"));
+		const stop = made.watch();
+		await vi.advanceTimersByTimeAsync(10_001);
+		expect(made.getState().sources[0].state).toBe("unreachable");
+		made.again("build");
+		expect(made.getState().sources[0].state).toBe("reading");
+		answer(build.says);
+		await settle();
+		expect(build.status).toHaveBeenCalledTimes(2);
+		// The failed watch, the new gap, then a held watch from its cursor.
+		expect(watch.mock.calls.map(([cursor]) => cursor)).toEqual([undefined, undefined, "k1"]);
 		expect(made.getState().sources[0].state).toBe("ready");
 		stop();
 	});
@@ -324,7 +365,7 @@ describe("the conversations with the person's agents", () => {
 	});
 
 	it.each(["local", "build"])(
-		"checks the status after hub_personal loses %s and recovers automatically",
+		"checks status after a watch fails on %s and resumes automatically when the backend returns",
 		async (profile) => {
 			const host = backend(profile);
 			host.calls.watch = vi.fn(host.calls.watch).mockImplementationOnce(async () => {

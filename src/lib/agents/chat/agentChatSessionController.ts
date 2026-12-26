@@ -534,7 +534,7 @@ export class AgentChatSessionController {
 		if (!this.active) return;
 		const attempt = ++this.connectionAttempt;
 		this.loadingOlder = undefined;
-		this.reconnect.cancel();
+		this.reconnect.inspecting();
 		this.update({
 			phase:
 				this.snapshot.page && this.snapshot.phase !== "connecting"
@@ -566,6 +566,7 @@ export class AgentChatSessionController {
 			};
 			if (!this.active || attempt !== this.connectionAttempt) return;
 			if (this.snapshot.backendWait === "unreachable") this.reconnect.answered();
+			if (this.snapshot.backendWait === "waiting") this.reconnect.confirmed();
 			opened = await this.client.subscribe(
 				{
 					schemaVersion: 1,
@@ -628,7 +629,7 @@ export class AgentChatSessionController {
 			}
 			const recoveryRequired = !!recovery;
 			const reconnect = shouldReconnectAgentChat(error);
-			const probe = inspected ? undefined : await this.reconnect.probe(error);
+			const probe = inspected ? "answered" : await this.reconnect.probe(error);
 			if (!this.active || attempt !== this.connectionAttempt) return;
 			const wait = this.reconnect.failed(error, inspected?.routeAuthority ?? this.routeAuthority, probe);
 			this.update({

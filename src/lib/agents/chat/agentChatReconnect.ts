@@ -5,7 +5,7 @@ import type { WorkspaceStatus } from "@/lib/ipc/backendWorkspace";
 import { documentVisibility } from "@/lib/team/client/readMarks";
 
 type TimerHandle = ReturnType<typeof setTimeout> | number;
-type Probe = "deferred" | "silent" | "answered";
+type Probe = "silent" | "answered";
 
 export interface ChatReconnectOptions {
 	backend?: {
@@ -32,7 +32,7 @@ export function createChatReconnect(
 	let replacing = false;
 	const needed = () => actions > 0 || replacing || documentVisibility.visible();
 	let retry: ReturnType<typeof after> | undefined;
-	let busy: ReturnType<typeof after> | undefined;
+	let busy: { timer?: TimerHandle; checking: boolean } | undefined;
 	let stopSeeing: (() => void) | undefined;
 	const cancel = () => {
 		if (retry !== undefined) clear(retry);
@@ -40,13 +40,35 @@ export function createChatReconnect(
 		stopSeeing?.();
 		stopSeeing = undefined;
 	};
-	const answered = () => {
-		if (busy !== undefined) clear(busy);
+	const clearWait = () => {
+		if (busy?.timer !== undefined) clear(busy.timer);
 		busy = undefined;
+	};
+	const answered = () => {
+		clearWait();
 		update({ backendWait: undefined, backendServer: undefined });
 	};
+	// Keep the original interval across retries. If it elapsed during an
+	// inspection or its status probe, only a fresh answer can release it.
+	const confirmed = () => {
+		if (busy) {
+			if (busy.checking && busy.timer === undefined) update({ backendWait: "busy" });
+			busy.checking = false;
+			return;
+		}
+		busy = { checking: false };
+		busy.timer = after(() => {
+			if (!busy) return;
+			busy.timer = undefined;
+			if (!busy.checking) update({ backendWait: "busy" });
+		}, BACKEND_WAIT_MS);
+	};
 	return {
-		cancel,
+		inspecting() {
+			cancel();
+			if (busy?.timer !== undefined) busy.checking = true;
+		},
+		confirmed,
 		answered,
 		// An outside sender can join a pane that is already waiting for visibility.
 		retain() {
@@ -66,16 +88,19 @@ export function createChatReconnect(
 		},
 		async probe(error: unknown): Promise<Probe | undefined> {
 			if (!(error instanceof DureBackendRequestError) || backendRequestWait(error.code) !== "waiting") return;
-			if (!backend || !needed()) return "deferred";
+			if (!backend || !needed()) return;
 			return (await backend.status(backend.profile)).says === "unreachable" ? "silent" : "answered";
 		},
 		failed(error: unknown, route?: DureBackendRouteAuthorityV1, probe?: Probe) {
 			const wait = probe === "silent" ? "unreachable"
 				: error instanceof DureBackendRequestError ? backendRequestWait(error.code) : undefined;
-			const confirmed = wait === "waiting" && probe !== "deferred";
-			if (confirmed && busy !== undefined) return wait;
-			if (busy !== undefined) clear(busy);
-			busy = confirmed ? after(() => update({ backendWait: "busy" }), BACKEND_WAIT_MS) : undefined;
+			if (wait === "waiting" && probe === "answered") {
+				const continuing = !!busy;
+				confirmed();
+				if (continuing) return wait;
+			} else {
+				clearWait();
+			}
 			update({ backendWait: wait, backendServer: wait ? backend?.serverName(route) : undefined });
 			return wait;
 		},
