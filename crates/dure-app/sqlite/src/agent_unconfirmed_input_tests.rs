@@ -109,6 +109,50 @@ async fn a_listing_counts_what_waits_without_an_old_unconfirmed_fallback() {
     );
 }
 
+/// A message whose steer the provider refused has waited since it was first
+/// queued, not since the refusal (#4189).
+#[tokio::test]
+async fn a_refused_steer_keeps_waiting_since_it_was_first_queued() {
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("refused-waits.sqlite")).await;
+    store
+        .record_agent_turn_intent(&start_turn(), None)
+        .await
+        .unwrap();
+    let input = AgentStartTurnIntentV1 {
+        requested_at_ms: 150,
+        ..queued_input(1)
+    };
+    let session = input.interaction_session_id.clone();
+    store.enqueue_agent_turn(&input, None).await.unwrap();
+    store
+        .prepare_queued_agent_steer(&session, &input.runtime, 200)
+        .await
+        .unwrap()
+        .unwrap();
+    let asked = [session.clone()];
+    assert!(store.queued_input_waits(&asked).await.unwrap().is_empty());
+    store
+        .complete_agent_turn_effect(&AgentCompleteTurnEffectV1 {
+            schema_version: 1,
+            interaction_session_id: session.clone(),
+            runtime: input.runtime.clone(),
+            client_message_id: input.client_message_id.clone(),
+            state: AgentTurnEffectStateV1::Failed,
+            provider_receipt: Some(json!({"errorCode": "steer_refused"})),
+            updated_at_ms: 201,
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        store.queued_input_waits(&asked).await.unwrap()[&session],
+        dure_app::AgentQueuedInputWaitV1 {
+            count: 1,
+            since_ms: 150
+        }
+    );
+}
+
 #[tokio::test]
 async fn an_old_unconfirmed_fallback_does_not_hold_the_link_budget() {
     let root = TempDir::new().unwrap();
