@@ -223,7 +223,7 @@ export const en: Record<string, string> = {
   "agentRemove.confirm.verb": "Remove",
   "agentRemove.done": "Agent removed",
   "agentRemove.refused.agentUnknown": "The computer no longer has this agent.",
-  "agentRemove.refused.started": "The agent may be running, so it wasn’t removed. Look at it on the computer.",
+  "agentRemove.refused.started": "The agent may be running, so it wasn’t removed. Check it on the computer.",
   "agentRemove.refused.startChanged": "This start has changed since then, so nothing was removed. Look at it again.",
   "work.failedStart.removeOnComputer": "Remove it in Dure on your computer.",
   "work.failedStart.cutOff": "The start was cut off before the agent ran.",
