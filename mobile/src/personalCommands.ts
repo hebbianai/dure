@@ -6,11 +6,35 @@
  */
 
 import type { TeamQuery, TeamRefused } from "@/lib/team/client/contract";
-import type { TeamAnswerGiven } from "@/lib/team/teamModel";
+import { type RecentListRow, recentAgent } from "@/lib/team/recentConversations";
+import type { TeamAnswerGiven, TeamParty } from "@/lib/team/teamModel";
 import type { Document } from "@/lib/team/client/wireReaders";
 import { readHostDocument } from "@/lib/team/client/hostDocument";
 import { invoke } from "./invokeCommand";
 import { placeOf } from "./personalPlaces";
+
+/** Work can open a direct conversation even when it is absent from recent. */
+export interface PersonalTalk {
+	readonly key: string;
+	readonly source: Pick<RecentListRow["source"], "id" | "label">;
+	readonly row: RecentListRow["row"] | {
+		conversation: string;
+		kind: "dm";
+		with: [TeamParty];
+		lastReadSeq?: never;
+	};
+}
+
+/** Why a conversation did not open. `gone`: the computer no longer has the
+ * agent, so another try can't help. */
+export interface OpenProblem {
+	readonly text: string;
+	readonly gone: boolean;
+}
+
+export function talkAgent(row: PersonalTalk["row"]): TeamParty | undefined {
+	return "newest" in row ? recentAgent(row) : row.with[0];
+}
 
 /** What `hub_open` carries of it. Absent from an older computer. */
 export interface PersonalWire {

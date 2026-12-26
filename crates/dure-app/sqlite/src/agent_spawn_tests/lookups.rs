@@ -4,7 +4,7 @@ use dure_app::{AgentSpawnParentAgentV1, AgentSpawnParentV1, DomainStore as _};
 use sqlx::Row;
 
 use super::*;
-use crate::agent_spawn_lookup::{ALL, CHILDREN_OF_AGENT, CHILDREN_OF_SESSION, SELECTED};
+use crate::agent_spawn_lookup::{ALL, CHILDREN_OF_AGENT, CHILDREN_OF_SESSION};
 
 fn session(id: &str) -> AgentSpawnParentV1 {
     AgentSpawnParentV1 {
@@ -154,7 +154,7 @@ async fn a_run_and_an_agents_children_are_found_among_5000_other_starts() {
 }
 
 #[tokio::test]
-async fn every_run_lookup_reads_its_own_records_by_index() {
+async fn every_listing_reads_its_own_records_by_index() {
     let root = tempfile::tempdir().unwrap();
     let store = full_store(&root).await;
     // The plans hold with and without statistics about the tables.
@@ -164,14 +164,6 @@ async fn every_run_lookup_reads_its_own_records_by_index() {
         }
         for (query, indexes) in [
             (ALL, &["(operation_id>?)"][..]),
-            (
-                SELECTED,
-                &[
-                    "(operation_id=?)",
-                    "agent_spawn_receipts_by_agent (<expr>=?",
-                    "agent_spawn_receipts_by_name (<expr>=?",
-                ][..],
-            ),
             (
                 CHILDREN_OF_SESSION,
                 &["agent_spawn_receipts_by_parent_session (<expr>=? AND <expr>=?"][..],

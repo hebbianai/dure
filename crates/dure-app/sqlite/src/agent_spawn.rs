@@ -23,6 +23,43 @@ use crate::session_checkout::commit_or_rollback;
 pub(crate) const ADD_LAUNCH_FEATURES: &str =
     "ALTER TABLE agent_spawn_events ADD COLUMN launch_features_json TEXT";
 
+/// The Agent and the name each Run was planned with, as columns an index can
+/// hold: a lookup by either would otherwise read every Run's JSON. Virtual, so
+/// the JSON stays the only copy. A row whose JSON is not valid has none.
+pub(crate) const ADD_PLANNED_AGENT_ID: &str = r#"
+ALTER TABLE agent_spawn_receipts ADD COLUMN planned_agent_id TEXT
+GENERATED ALWAYS AS (
+    CASE WHEN json_valid(receipt_json)
+        THEN json_extract(receipt_json, '$.plan.agentId')
+    END
+) VIRTUAL
+"#;
+pub(crate) const ADD_PLANNED_AGENT_NAME: &str = r#"
+ALTER TABLE agent_spawn_receipts ADD COLUMN planned_agent_name TEXT
+GENERATED ALWAYS AS (
+    CASE WHEN json_valid(receipt_json)
+        THEN json_extract(receipt_json, '$.plan.request.agentName')
+    END
+) VIRTUAL
+"#;
+pub(crate) const CREATE_PLANNED_AGENT_ID_INDEX: &str = "CREATE INDEX IF NOT EXISTS \
+    agent_spawn_receipts_planned_agent_id ON agent_spawn_receipts(planned_agent_id)";
+pub(crate) const CREATE_PLANNED_AGENT_NAME_INDEX: &str = "CREATE INDEX IF NOT EXISTS \
+    agent_spawn_receipts_planned_agent_name ON agent_spawn_receipts(planned_agent_name)";
+
+/// The Runs whose operation ID (`?2`), Agent ID (a JSON array, `?3`) or name
+/// (`?2` or `?4`) a selector equals, each found through its index.
+pub(crate) const SELECTED_RECEIPTS: &str = r#"SELECT operation_id FROM agent_spawn_receipts
+    WHERE (?1 IS NULL OR operation_id > ?1) AND operation_id IN (
+        SELECT ?2
+        UNION SELECT operation_id FROM agent_spawn_receipts
+            INDEXED BY agent_spawn_receipts_planned_agent_id
+            WHERE planned_agent_id IN (SELECT value FROM json_each(?3))
+        UNION SELECT operation_id FROM agent_spawn_receipts
+            INDEXED BY agent_spawn_receipts_planned_agent_name
+            WHERE planned_agent_name IN (?2, ?4))
+    ORDER BY operation_id LIMIT 65"#;
+
 /// Plans a Run. Like every journal append, it waits out a write lock held past
 /// the busy timeout on the store's retry schedule; only the start is retried,
 /// so `admit` still runs at most once.
@@ -179,22 +216,33 @@ pub(crate) async fn list_receipts(
     finish_transaction(&mut connection, "list_agent_spawn_receipts", result).await
 }
 
-/// Lightweight change watermark for succeeded Run receipts, allowing periodic
-/// readers to skip scanning `receipt_json` when no succeeded Run was added or
-/// updated since the previous refresh.
-pub(crate) async fn succeeded_watermark(
+/// The Runs whose launch is over and left a child running: every succeeded
+/// one, and one whose child was launched but whose first prompt failed. The
+/// provider refused it, or whether it arrived is not known; the child runs
+/// either way. A Run that is still launching is not one yet.
+const LAUNCHED: &str = "(state = 'succeeded'
+    OR (state = 'prompt_delivery_uncertain'
+        AND json_extract(receipt_json, '$.recovery.error_code') IS NOT NULL)
+    OR (state = 'retry_required'
+        AND json_extract(receipt_json, '$.recovery.stage')
+            IN ('prompt_delivery', 'structured_prompt_delivery')))";
+
+/// Lightweight change watermark for [`LAUNCHED`] Run receipts, allowing
+/// periodic readers to skip listing them when none was added or updated since
+/// the previous refresh.
+pub(crate) async fn launched_watermark(
     pool: &SqlitePool,
 ) -> Result<(i64, i64), DomainStoreErrorV1> {
-    sqlx::query_as::<_, (i64, i64)>(
+    sqlx::query_as::<_, (i64, i64)>(sqlx::AssertSqlSafe(format!(
         "SELECT COUNT(*), COALESCE(MAX(updated_at_ms), 0) \
-         FROM agent_spawn_receipts WHERE state = 'succeeded'",
-    )
+         FROM agent_spawn_receipts WHERE {LAUNCHED}"
+    )))
     .fetch_one(pool)
     .await
     .map_err(|error| map_sqlx("read_agent_spawn_watermark", error))
 }
 
-/// Succeeded Runs that recorded who started them, in operation order: the
+/// [`LAUNCHED`] Runs that recorded who started them, in operation order: the
 /// agent Session or Agent here, or an agent of a computer that uses this
 /// backend. The parent link is part of the Run's immutable request.
 pub(crate) async fn parent_linked_operations(
@@ -202,15 +250,15 @@ pub(crate) async fn parent_linked_operations(
     after: Option<&OperationIdV1>,
     limit: u32,
 ) -> Result<Vec<OperationIdV1>, DomainStoreErrorV1> {
-    let ids: Vec<String> = sqlx::query_scalar(
+    let ids: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         r#"SELECT operation_id FROM agent_spawn_receipts
-           WHERE state = 'succeeded'
+           WHERE {LAUNCHED}
              AND (json_extract(receipt_json, '$.plan.request.parent') IS NOT NULL
                OR json_extract(receipt_json, '$.plan.request.parentAgent') IS NOT NULL
                OR json_extract(receipt_json, '$.plan.request.parentClient') IS NOT NULL)
              AND (?1 IS NULL OR operation_id > ?1)
-           ORDER BY operation_id LIMIT ?2"#,
-    )
+           ORDER BY operation_id LIMIT ?2"#
+    )))
     .bind(after.map(OperationIdV1::as_str))
     .bind(i64::from(limit))
     .fetch_all(pool)

@@ -5,7 +5,7 @@
 use dure_app::{AgentSpawnParentV1, DomainStoreErrorV1, OperationIdV1};
 use sqlx::SqliteConnection;
 
-use crate::agent_spawn::AgentSpawnListing;
+use crate::agent_spawn::{AgentSpawnListing, SELECTED_RECEIPTS};
 use crate::error::map_sqlx;
 
 /// A field of a Run's plan, as the indexes below hold it. SQLite uses such an
@@ -21,16 +21,6 @@ macro_rules! plan_field {
     };
 }
 
-pub(crate) const CREATE_BY_AGENT: &str = concat!(
-    "CREATE INDEX IF NOT EXISTS agent_spawn_receipts_by_agent ON agent_spawn_receipts (",
-    plan_field!("agentId"),
-    ", operation_id)"
-);
-pub(crate) const CREATE_BY_NAME: &str = concat!(
-    "CREATE INDEX IF NOT EXISTS agent_spawn_receipts_by_name ON agent_spawn_receipts (",
-    plan_field!("request.agentName"),
-    ", operation_id)"
-);
 pub(crate) const CREATE_BY_PARENT_SESSION: &str = concat!(
     "CREATE INDEX IF NOT EXISTS agent_spawn_receipts_by_parent_session ON agent_spawn_receipts (",
     plan_field!("request.parent.sessionId"),
@@ -50,21 +40,6 @@ pub(crate) const CREATE_SESSIONS_BY_AGENT: &str = "CREATE INDEX IF NOT EXISTS \
 
 pub(crate) const ALL: &str = "SELECT operation_id FROM agent_spawn_receipts \
     WHERE operation_id > ?1 ORDER BY operation_id LIMIT 65";
-
-/// ?2 the selector, ?3 the same in lower case, ?4 the Agents somebody gave
-/// that name, as a JSON array.
-pub(crate) const SELECTED: &str = concat!(
-    "SELECT operation_id FROM ( \
-        SELECT operation_id FROM agent_spawn_receipts WHERE operation_id = ?2 \
-        UNION SELECT operation_id FROM agent_spawn_receipts WHERE ",
-    plan_field!("agentId"),
-    " = ?2 UNION SELECT operation_id FROM agent_spawn_receipts WHERE ",
-    plan_field!("request.agentName"),
-    " IN (?2, ?3) UNION SELECT operation_id FROM agent_spawn_receipts WHERE ",
-    plan_field!("agentId"),
-    " IN (SELECT value FROM json_each(?4)) \
-    ) WHERE operation_id > ?1 ORDER BY operation_id LIMIT 65"
-);
 
 pub(crate) const CHILDREN_OF_SESSION: &str = concat!(
     "SELECT operation_id FROM agent_spawn_receipts WHERE ",
@@ -91,15 +66,11 @@ pub(crate) const CHILDREN_OF_AGENT: &str = concat!(
     plan_field!("request.parent.workspaceId"),
     " = +mine.runtime_workspace_id AND ",
     plan_field!("request.parentAgent.agentId"),
-    " IS NULL AND ",
-    plan_field!("agentId"),
-    " <> ?2 AND NOT EXISTS ( \
+    " IS NULL AND planned_agent_id <> ?2 AND NOT EXISTS ( \
             SELECT 1 FROM agent_runtime_session_history AS other \
             WHERE other.session_id = mine.session_id \
               AND other.runtime_workspace_id = mine.runtime_workspace_id \
-              AND other.agent_id NOT IN (?2, ",
-    plan_field!("agentId"),
-    ")) \
+              AND other.agent_id NOT IN (?2, planned_agent_id)) \
     ) WHERE operation_id > ?1 ORDER BY operation_id LIMIT 65"
 );
 
@@ -116,12 +87,13 @@ pub(crate) async fn page_on(
     let query = match listing {
         AgentSpawnListing::All => sqlx::query_scalar(ALL).bind(after),
         AgentSpawnListing::Selected(selector) => {
-            let called = crate::agent_names::agents_called_on(connection, selector).await?;
-            sqlx::query_scalar(SELECTED)
+            let mut agents = crate::agent_names::agents_called_on(connection, selector).await?;
+            agents.push(selector.to_owned());
+            sqlx::query_scalar(SELECTED_RECEIPTS)
                 .bind(after)
                 .bind(selector)
+                .bind(serde_json::json!(agents).to_string())
                 .bind(selector.to_lowercase())
-                .bind(serde_json::json!(called).to_string())
         }
         AgentSpawnListing::ChildrenOfSession(AgentSpawnParentV1 {
             session_id,
