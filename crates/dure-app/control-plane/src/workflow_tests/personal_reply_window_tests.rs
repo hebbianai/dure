@@ -220,7 +220,9 @@ fn pad(start: &TerminalStart, after: &str, size: usize) {
 
 async fn quiet(provider: &str, large: bool) {
     let mut start = native(provider).await;
-    start.transcript_at_ms -= 10_000;
+    // The earlier turn ends before the message is written, also when a busy
+    // machine takes long to set the agent up.
+    start.transcript_at_ms -= 60 * 60 * 1000;
     start.turns(&[
         ("Prior input", Some("Previous")),
         ("Write release notes", None),
