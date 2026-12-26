@@ -16,7 +16,7 @@ vi.mock("./talkView", () => ({
 	createTalkView: ({ row, asks }: { row: { conversation: string }; asks?: () => HTMLElement | undefined }) => {
 		let end = () => {};
 		const sent = made.sends ? new Promise<void>((resolve) => (end = resolve)) : undefined;
-		const view = { mount: vi.fn(), setVisible: vi.fn(), told: vi.fn(), agentWorks: vi.fn(), asked: vi.fn(), sent: () => sent, dispose: vi.fn() };
+		const view = { mount: vi.fn(), setVisible: vi.fn(), told: vi.fn(), needsListing: () => false, listed: vi.fn(), agentWorks: vi.fn(), asked: vi.fn(), sent: () => sent, dispose: vi.fn() };
 		made.views.push({ row: row.conversation, view, end: () => end(), asks });
 		return view;
 	},
