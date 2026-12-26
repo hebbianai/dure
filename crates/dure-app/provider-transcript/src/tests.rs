@@ -362,6 +362,12 @@ fn claudes_limit_message_names_the_model_whose_window_the_turn_used_up() {
         model(&[turn("claude-fable-5-2"), limit("Fable")]),
         Ok(SessionModel::LimitHit("Fable".into()))
     );
+    // Another name is reported as Claude wrote it; the switch decides by the
+    // account's windows whether it is a model.
+    assert_eq!(
+        model(&[turn("claude-fable-5-2"), limit("Extra usage")]),
+        Ok(SessionModel::LimitHit("Extra usage".into()))
+    );
     // The person moved to Opus, and the first turn on it ran out of Opus.
     assert_eq!(
         model(&[

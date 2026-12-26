@@ -570,7 +570,8 @@ async fn a_switch_goes_at_once_when_the_reading_says_its_model_is_used_up() {
 /// window of that model counts, and the switch goes at once, its stop too.
 /// Claude's limit message since names the model whose window the turn ran
 /// out of, also after a `/model`; one over every model names none, and the
-/// turn's model counts. A model the agent moved off, a `/model` since its
+/// turn's model counts. A name no window of the account reports, such as
+/// "Extra usage", is no model: the model is unknown, not the turn's. A model the agent moved off, a `/model` since its
 /// latest turn, or no model at all, keep the switch waiting, as another
 /// model's full window does (#2662).
 #[tokio::test]
@@ -610,6 +611,12 @@ async fn a_switch_counts_the_model_its_conversation_runs() {
             None,
             &[fable, Turn::Limit("weekly")][..],
             true,
+        ),
+        (
+            "a limit named after no window the account reports",
+            None,
+            &[fable, Turn::Limit("Extra usage")][..],
+            false,
         ),
         ("it moved to Opus since", None, &[fable, opus][..], false),
         (

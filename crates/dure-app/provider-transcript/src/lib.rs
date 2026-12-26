@@ -1528,7 +1528,9 @@ pub enum SessionModel {
     /// The model its latest main-thread turn ran with.
     Recorded(String),
     /// Claude's limit message since its latest turn names the model whose
-    /// own window that turn ran out of, as Claude shows it: `Fable`.
+    /// own window that turn ran out of, as Claude shows it: `Fable`. Only a
+    /// window the account reports for that name makes it a model; any other
+    /// name, such as `Extra usage`, leaves the model unknown, not the turn's.
     LimitHit(String),
     /// No turn records one: it runs the model it was started with.
     Unrecorded,
