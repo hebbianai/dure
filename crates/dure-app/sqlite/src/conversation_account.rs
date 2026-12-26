@@ -85,3 +85,111 @@ impl SqliteDomainStore {
             .collect()
     }
 }
+
+/// A point in a conversation's history. A later selection supersedes it
+/// only for calls from that instant on.
+pub struct UsageBinding {
+    pub agent_id: String,
+    pub name: String,
+    pub conversation: String,
+    pub account: String,
+    pub at: i64,
+}
+
+impl SqliteDomainStore {
+    /// Current assignments in one read. A closed or sleeping runtime still
+    /// has a selection, but has no agent running on that login.
+    pub async fn login_agent_names(
+        &self,
+        provider: &ProviderIdV1,
+    ) -> Result<Vec<(String, String)>, DomainStoreErrorV1> {
+        let query = sqlx::AssertSqlSafe(format!(
+            r#"
+            SELECT json_extract(selection_json, '$.executionProfile.reference_id'), COALESCE(a.given_name, a.display_name)
+            FROM agent_runtime_selections AS selections JOIN agents a USING (agent_id)
+            WHERE selections.provider_id = ?1
+              AND json_extract(selection_json, '$.executionProfile.kind') = 'credential_reference'
+              AND NOT EXISTS (SELECT 1 FROM agent_runtime_closes AS closes
+                  WHERE {} AND closes.state = 'stopped')
+              AND NOT EXISTS (SELECT 1 FROM agent_runtime_transitions t
+                  WHERE t.agent_id = selections.agent_id AND t.state IN ('source_stopped','repair_required','target_started'))
+            ORDER BY 2, a.agent_id
+        "#,
+            crate::agent_runtime_close::EFFECTIVE_CLOSE
+        ));
+        sqlx::query_as(query)
+            .bind(provider.as_str())
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|error| map_sqlx("login_agent_names", error))
+    }
+
+    /// Read both ends of committed transitions, including the conversation
+    /// left on a provider change. Never use an admitted target as evidence.
+    pub async fn usage_bindings(
+        &self,
+        provider: &ProviderIdV1,
+        limit: i64,
+    ) -> Result<Vec<UsageBinding>, DomainStoreErrorV1> {
+        const HISTORY: &str = r#"
+        WITH history(agent_id, conversation, account, at_ms) AS (
+            SELECT s.agent_id, CASE s.interaction_profile WHEN 'native_cli'
+                THEN b.provider_conversation_id ELSE i.provider_conversation_ref END,
+                json_extract(s.selection_json,'$.executionProfile.reference_id'), s.updated_at_ms
+            FROM agent_runtime_selections s
+            LEFT JOIN session_bindings b USING(agent_id)
+            LEFT JOIN agent_interaction_sessions i USING(agent_id)
+            WHERE s.provider_id = ?1
+            UNION ALL
+            SELECT b.agent_id, b.provider_conversation_id, b.credential_reference_id, b.bound_at_ms
+            FROM session_bindings b JOIN agents a USING(agent_id)
+            WHERE a.provider_id = ?1 AND NOT EXISTS
+                (SELECT 1 FROM agent_runtime_selections s WHERE s.agent_id=b.agent_id)
+            UNION ALL
+            SELECT i.agent_id, i.provider_conversation_ref, json_extract(i.execution_profile_json,'$.reference_id'), i.created_at_ms
+            FROM agent_interaction_sessions i WHERE i.provider_id = ?1 AND NOT EXISTS
+                (SELECT 1 FROM agent_runtime_selections s WHERE s.agent_id=i.agent_id)
+            UNION ALL
+            SELECT agent_id, COALESCE(json_extract(record_json,'$.intent.providerConversationRef'),
+                json_extract(record_json,'$.intent.sourceAuthority.authority.binding.providerConversationId'),
+                json_extract(record_json,'$.intent.sourceAuthority.binding.providerConversationRef')),
+                json_extract(record_json,'$.intent.source.executionProfile.reference_id'),
+                json_extract(record_json,'$.intent.source.updatedAtMs')
+            FROM agent_runtime_transitions WHERE state = 'committed'
+              AND json_extract(record_json,'$.intent.source.providerId') = ?1
+            UNION ALL
+            SELECT agent_id, COALESCE(json_extract(record_json,'$.targetAuthority.authority.binding.providerConversationId'),
+                json_extract(record_json,'$.targetAuthority.binding.providerConversationRef'),
+                CASE WHEN json_extract(record_json,'$.intent.targetProviderId') IS NULL
+                    THEN json_extract(record_json,'$.intent.providerConversationRef') END),
+                json_extract(record_json,'$.intent.targetExecutionProfile.reference_id'), updated_at_ms
+            FROM agent_runtime_transitions WHERE state = 'committed'
+              AND COALESCE(json_extract(record_json,'$.intent.targetProviderId'),
+                  json_extract(record_json,'$.intent.source.providerId')) = ?1
+            UNION ALL
+            SELECT json_extract(receipt_json,'$.plan.agentId'), json_extract(receipt_json,'$.plan.request.providerConversationRef'),
+                json_extract(receipt_json,'$.plan.request.executionProfile.reference_id'), created_at_ms
+            FROM agent_spawn_receipts WHERE state = 'succeeded'
+              AND json_extract(receipt_json,'$.plan.request.providerId') = ?1
+        )
+        SELECT agent_id, COALESCE(a.given_name, a.display_name), conversation, COALESCE(account,'default'), at_ms
+        FROM history JOIN agents a USING(agent_id) WHERE conversation IS NOT NULL LIMIT ?2
+        "#;
+        let rows: Vec<(String, String, String, String, i64)> = sqlx::query_as(HISTORY)
+            .bind(provider.as_str())
+            .bind(limit)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|error| map_sqlx("usage_bindings", error))?;
+        Ok(rows
+            .into_iter()
+            .map(|(agent_id, name, conversation, account, at)| UsageBinding {
+                agent_id,
+                name,
+                conversation,
+                account,
+                at,
+            })
+            .collect())
+    }
+}

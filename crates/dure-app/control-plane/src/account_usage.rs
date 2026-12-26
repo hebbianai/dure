@@ -10,6 +10,7 @@
 //! asks it to check now with [`REFRESH_OPERATION`].
 
 mod antigravity_host;
+pub(crate) mod by_agent;
 mod claude_host;
 mod codex_host;
 mod launch;
@@ -81,6 +82,7 @@ pub(crate) fn checks<R: AccountUsageReader>() -> bool {
 /// refresh asks for too. Each is `None` in a build that does not check that
 /// provider's ([`checks`]).
 pub(crate) struct AccountUsage {
+    calls: Arc<std::sync::Mutex<dure_provider_profile::usage_scan::CallCache>>,
     claude: Option<Arc<ProviderAccounts<ClaudeUsage>>>,
     codex: Option<Arc<ProviderAccounts<CodexUsage>>>,
     /// Registered accounts only: the person's own agy login is in their
@@ -97,6 +99,7 @@ impl AccountUsage {
             person: person_home.clone(),
         });
         Self {
+            calls: Arc::default(),
             claude: accounts_of(&home),
             codex: accounts_of(&home),
             antigravity: accounts_of(&home),

@@ -39,6 +39,7 @@ mod trust_made;
 #[cfg(test)]
 mod trust_project_tests;
 pub mod usage_check;
+pub mod usage_scan;
 
 pub use codex_sandbox::codex_sandboxed_by_settings;
 pub use trust_grants::{

@@ -325,6 +325,10 @@ function summarizeRegisteredAccounts({ providerId, result, local, environment, h
         : typeof login?.signedIn === "boolean" ? login.signedIn : null,
       usage: usageSummary(login?.usage),
       organization: organizationSummary(login?.organization),
+      ...(result.agentNames && { agentNames: ids.flatMap((id) => {
+        const names = result.agentNames[id];
+        return Array.isArray(names) ? names.filter((name) => typeof name === "string" && !/[\p{Cc}/\\]/u.test(name)) : [];
+      }) }),
       agentRan: agentRan ? agentRan.has(credentialGeneration) : null,
       recoveryListed: listed ? ids.every((id) => listed(id, credentialGeneration)) : null,
     };
@@ -496,6 +500,8 @@ export function accountRows({ accounts, boundary }, nowMs) {
       `${boundary ? `${formatOrganization(account.organization)} · ` : ""}${formatUsage(account.usage, nowMs)}`);
     const notes = [
       ...(account.aliasReferenceIds.length ? [`same login, also registered as ${account.aliasReferenceIds.join(", ")}`] : []),
+      ...(account.agentNames?.length ? [`Agents: ${account.agentNames.slice(0, 3).join(", ")}` +
+        (account.agentNames.length > 3 ? ` and ${account.agentNames.length - 3} more` : "")] : []),
       ...(account.agentRan === false ? [NO_AGENT_RAN] : []),
     ];
     lines.push(...notes.map((note) => `${" ".repeat(idWidth + 4)}${note}`));

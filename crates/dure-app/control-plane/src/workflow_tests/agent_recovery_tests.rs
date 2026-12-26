@@ -4552,3 +4552,88 @@ async fn keeping_the_login_replays_without_stopping_or_launching() {
     assert_eq!(runtime.stops.load(Ordering::SeqCst), 0);
     assert_eq!(runtime.opens.load(Ordering::SeqCst), 0);
 }
+
+#[tokio::test]
+async fn agent_usage_follows_a_committed_login_change_and_keeps_unknown_calls_separate() {
+    let (root, state, _, agent) = recovery_pool_fixture(&["work"], &[], |state, home| {
+        state.account_usage = crate::account_usage::AccountUsage::new(home, Some(home.to_owned()));
+        false
+    })
+    .await;
+    let before = now_ms().unwrap() - 1000;
+    crate::agent_recovery::advance(&state, &agent)
+        .await
+        .unwrap();
+    assert_eq!(selected_reference(&state, &agent).await, "work");
+    let after = now_ms().unwrap();
+    let logs = state
+        .descriptor
+        .database_path
+        .parent()
+        .unwrap()
+        .join(".codex/sessions");
+    fs::create_dir_all(&logs).unwrap();
+    for (session, times) in [
+        ("conversation-retained", vec![before, after]),
+        ("outside", vec![after]),
+    ] {
+        let meta = json!({"type":"session_meta","payload":{"id":session}});
+        let mut log = format!("{meta}\n");
+        for (i, time) in times.into_iter().enumerate() {
+            let stamp = chrono::DateTime::from_timestamp_millis(time)
+                .unwrap()
+                .to_rfc3339();
+            let line = json!({"timestamp":stamp,"type":"event_msg","payload":{"type":"token_count",
+                "info":{"total_token_usage":{"input_tokens":10*(i+1),"cached_input_tokens":4*(i+1),"output_tokens":i+1}}}});
+            log.push_str(&format!("{line}\n"));
+        }
+        fs::write(logs.join(format!("{session}.jsonl")), log).unwrap();
+    }
+    let usage = |body| {
+        request_over_test_connection(
+            Arc::clone(&state),
+            "account_usage.by_agent",
+            "account_usage.by_agent.v1",
+            body,
+        )
+    };
+    let answer = usage(json!({"schemaVersion":1,"hours":24})).await;
+    let rows = answer["result"]["rows"].as_array().expect("usage rows");
+    assert_eq!(rows.len(), 3);
+    for (account, at) in [("default", before), ("work", after)] {
+        let row = rows
+            .iter()
+            .find(|r| r["agentId"] == agent.as_str() && r["accountId"] == account)
+            .unwrap();
+        assert_eq!(row["agentName"], "Account recovery");
+        assert_eq!(row["calls"], 1);
+        assert_eq!(row["input"], 6);
+        assert_eq!(row["cached"], 4);
+        assert_eq!(row["output"], 1);
+        assert_eq!(row["firstAtMs"], at);
+        assert_eq!(row["lastAtMs"], at);
+        assert_eq!(row["uncertain"], false);
+    }
+    assert!(
+        rows.iter()
+            .any(|r| r["agentId"].is_null() && r["accountId"].is_null() && r["uncertain"] == true)
+    );
+    assert!(!answer.to_string().contains("conversation-retained"));
+    assert!(!answer.to_string().contains(root.path().to_str().unwrap()));
+    let filtered =
+        usage(json!({"schemaVersion":1,"hours":1,"providerId":"codex","accountId":"work"})).await;
+    assert_eq!(filtered["result"]["rows"].as_array().unwrap().len(), 1);
+    let absent = usage(json!({"schemaVersion":1,"hours":1,"accountId":"missing"})).await;
+    assert_eq!(absent["error"]["code"], "provider_account_not_found");
+    let list = request_over_test_connection(
+        Arc::clone(&state),
+        "provider_recovery.get",
+        "account_recovery.v1",
+        json!({"schemaVersion":1,"providerId":"codex","observeLogins":true}),
+    )
+    .await;
+    assert_eq!(
+        list["result"]["agentNames"]["work"],
+        json!(["Account recovery"])
+    );
+}

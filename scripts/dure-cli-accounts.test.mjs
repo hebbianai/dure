@@ -455,3 +455,75 @@ test("forget takes one provider and one account ID", () => {
   }
   assert.deepEqual(parseAccountsCommand(["forget", "claude", "--help"]), { action: "help" });
 });
+
+const usageCapability = "account_usage.by_agent.v1";
+const sample = { providerId: "claude", accountId: "work", agentId: "worker", agentName: "Worker",
+  calls: 2, input: 12345, cached: 1000000, cacheWrite: 88, output: 12, firstAtMs: NOW - 1000,
+  lastAtMs: NOW, uncertain: false };
+const usageFixture = (rows, complete = true) => fixture(() => ({ result: { schemaVersion: 1,
+  fromMs: NOW - 24 * 60 * MINUTE, toMs: NOW, complete, rows } }), "vm", [usageCapability]);
+
+test("usage requests a bounded backend window and sorts each login by tokens", async () => {
+  const f = usageFixture([{ ...sample, agentName: null, agentId: null, uncertain: true, cached: 0 }, sample,
+    { ...sample, providerId: "codex", accountId: "default", cacheWrite: null }], false);
+  assert.equal(await runAccountsCommand(["usage", "--backend", "vm"], f.options), true);
+  assert.deepEqual(f.routes, [{ backend: "vm", backendSpecified: true }]);
+  assert.deepEqual(f.requests.map(({ request }) => request), [{ operation: "account_usage.by_agent",
+    requiredCapabilities: [usageCapability], body: { schemaVersion: 1, hours: 24 } }]);
+  assert.match(f.output[0], /claude.*work[\s\S]+AGENT\s+CALLS\s+INPUT\s+CACHED\s+OUTPUT[\s\S]+Worker\s+2\s+12\.3K\s+1M\s+12[\s\S]+Unknown agent[\s\S]+codex.*default/u);
+  assert.match(f.output[0], /incomplete/iu);
+  assert.match(f.output[0], /missing logs.*other computers/iu);
+  assert.doesNotMatch(f.output[0], /%/u);
+  for (const hours of ["0", "-1", "1.5", "721", "1e2"]) {
+    assert.throws(() => parseAccountsCommand(["usage", "--hours", hours]));
+  }
+});
+
+test("usage JSON includes only exact usage fields and honors provider and account", async () => {
+  const f = usageFixture([{ ...sample, content: "private message", directory: "/home/example" }]);
+  assert.equal(await runAccountsCommand(["usage", "claude", "--hours", "720", "--account", "work", "--json"], f.options), true);
+  assert.deepEqual(f.requests[0].request.body, { schemaVersion: 1, providerId: "claude", accountId: "work", hours: 720 });
+  assert.deepEqual(JSON.parse(f.output[0]), { schemaVersion: 1, kind: "dure.accounts.usage", backend: "vm",
+    fromMs: NOW - 24 * 60 * MINUTE, toMs: NOW, complete: true, rows: [sample] });
+});
+
+test("usage distinguishes old backends, an unknown account and an empty span", async () => {
+  const old = fixture(succeeds);
+  assert.equal(await runAccountsCommand(["usage"], old.options), false);
+  assert.deepEqual(old.requests, []);
+  assert.match(old.errors[0], /predates dure accounts usage/u);
+  const stale = fixture(() => { throw new BackendTransportError("backend_transport_capability_missing"); }, "vm", [usageCapability]);
+  assert.equal(await runAccountsCommand(["usage"], stale.options), false);
+  assert.match(stale.errors[0], /predates dure accounts usage/u);
+  const missing = fixture(() => { throw remoteError("provider_account_not_found"); }, "vm", [usageCapability]);
+  assert.equal(await runAccountsCommand(["usage", "--account", "gone"], missing.options), false);
+  assert.match(missing.errors[0], /no account.*gone/iu);
+  const empty = usageFixture([]);
+  assert.equal(await runAccountsCommand(["usage"], empty.options), true);
+  assert.match(empty.output[0], /No usage/u);
+});
+
+test("list names current agents across aliases without another request", async () => {
+  const f = fixture(servesListings({ codex: { ...listed("codex", [["work", "same"], ["alias", "same"]]),
+    agentNames: { alias: ["Anne", "Bob", "Cal", "Dee", "Eli"] } } }));
+  assert.equal(await runAccountsCommand(["list", "codex"], f.options), true);
+  assert.equal(f.requests.length, 1);
+  assert.match(f.output[0], /Anne, Bob, Cal and 2 more/u);
+  assert.equal(await runAccountsCommand(["list", "codex", "--json"], f.options), true);
+  assert.deepEqual(JSON.parse(f.output[1]).providers[0].registeredAccounts[0].agentNames, ["Anne", "Bob", "Cal", "Dee", "Eli"]);
+});
+
+test("the local backend advertises the capability usage requests", async () => {
+  const { CONTROL_PLANE_CAPABILITIES } = await import("../cli/lib/control-plane-contract.mjs");
+  const f = fixture(() => ({ result: { schemaVersion: 1, fromMs: 1, toMs: NOW, rows: [], complete: true } }),
+    "local", CONTROL_PLANE_CAPABILITIES);
+  assert.equal(await runAccountsCommand(["usage", "codex"], f.options), true);
+  assert.deepEqual(f.requests[0].request.requiredCapabilities, [usageCapability]);
+});
+
+test("usage rejects figures for a different login without repeating the offending data", async () => {
+  const f = usageFixture([{ ...sample, accountId: "another", content: "private message", agentName: "/home/example" }]);
+  assert.equal(await runAccountsCommand(["usage", "--account", "work", "--json"], f.options), false);
+  assert.equal(JSON.parse(f.output[0]).error.code, "backend_transport_malformed_response");
+  assert.doesNotMatch(f.output[0], /another|private message|home/u);
+});

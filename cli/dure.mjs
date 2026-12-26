@@ -3477,8 +3477,8 @@ ${CLIENT_COMMANDS_HELP}
 ${formatGroupRows(PROJECTS_COMMANDS)}
   dure recovery <get|put|status|observe> [--backend ID] [--json]
                                       Discover registered accounts or configure automatic account recovery
-  dure accounts <add|list|register> [provider] [--name NAME] [--dir NAME] [--backend ID] [--json]
-                                      Sign a provider in on a backend's host, list its logins with sign-in and usage, or register one
+  dure accounts <add|list|usage|register|forget|remove> [provider] [options] [--backend ID] [--json]
+                                      Manage backend logins, list their agents or show calls and tokens per agent
 ${formatGroupRows(PROVIDER_DEFAULTS_COMMANDS)}
   dure providers capabilities [--json]
                                       Read-only bundled provider declarations; no runtime probe

@@ -190,6 +190,20 @@ pub(crate) async fn invoke(
                 "ownConversations": own_conversations,
                 "names": names,
             });
+            if request.observe_logins {
+                let mut agents = std::collections::BTreeMap::<String, Vec<String>>::new();
+                for (account, name) in state
+                    .store
+                    .login_agent_names(&request.provider_id)
+                    .await
+                    .map_err(store_error)?
+                {
+                    if crate::account_usage::by_agent::safe_name(&name) {
+                        agents.entry(account).or_default().push(name);
+                    }
+                }
+                result["agentNames"] = json!(agents);
+            }
             if let Some(logins) = logins {
                 result["logins"] = json!(logins);
             }
