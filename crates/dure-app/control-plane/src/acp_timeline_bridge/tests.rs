@@ -32,6 +32,8 @@ struct Agent {
     sent: Vec<Value>,
     /// The request ID of the prompt the agent runs.
     prompt: Option<Value>,
+    miss_status: bool,
+    miss_setting: bool,
 }
 
 impl Agent {
@@ -68,6 +70,7 @@ impl Agent {
                 self.mode = message["params"]["modeId"].as_str().unwrap().into();
                 json!({})
             }
+            "_dure/prompt_status" if std::mem::take(&mut self.miss_status) => return Vec::new(),
             "_dure/prompt_status" => {
                 let message = message["params"]["clientMessageId"].as_str().unwrap();
                 self.receipts
@@ -152,7 +155,14 @@ impl FakeAcp {
                         },
                         message = socket.next() => match message {
                             Some(Ok(Message::Text(text))) => {
-                                agent.lock().unwrap().handle(serde_json::from_str(&text).unwrap())
+                                let message: Value = serde_json::from_str(&text).unwrap();
+                                if agent.lock().unwrap().miss_setting
+                                    && matches!(message["method"].as_str(), Some("session/set_mode" | "session/set_config_option"))
+                                {
+                                    crate::timeline_bridge_test_support::advance_seconds(31).await;
+                                    continue;
+                                }
+                                agent.lock().unwrap().handle(message)
                             }
                             _ => break,
                         },
@@ -569,6 +579,42 @@ async fn a_stopped_turn_ends_canceled_and_a_failed_one_says_what_the_agent_said(
     assert!(said(&page).contains(&"Error provider_error: Quota exhausted".into()));
 }
 
+#[tokio::test]
+async fn acp_attach_cannot_assume_an_unanswered_mode_was_refused() {
+    unanswered_setting("plan").await;
+}
+
+#[tokio::test]
+async fn acp_attach_cannot_assume_an_unanswered_model_was_refused() {
+    unanswered_setting("default").await;
+}
+
+async fn unanswered_setting(mode: &str) {
+    let (temporary, service, binding) = conversation_fixture("antigravity", SESSION).await;
+    let agent = Agent {
+        miss_setting: true,
+        options: Some(
+            json!([{"id": "model", "category": "model", "currentValue": "gemini-4-neon"}]),
+        ),
+        ..Agent::in_mode(mode)
+    };
+    let model = AgentSpawnModelSelectionV1::parse("gemini-4-carbon").unwrap();
+    let settings = ProviderTurnSettings::new(ProviderPermissionModeV1::Default, Some(model), None);
+    let (_, result) = attach_again(
+        &temporary,
+        &service,
+        &binding,
+        "settings.sock",
+        agent,
+        settings,
+    )
+    .await;
+    assert_eq!(
+        result.err().expect("attach must time out").code,
+        "request_timeout"
+    );
+}
+
 /// The agent must not ask before less than the person chose. It may ask
 /// before more, and a mode it takes is set at launch.
 #[tokio::test]
@@ -920,6 +966,63 @@ async fn an_approval_shown_again_closes_in_words_when_the_load_stops_its_turn() 
             "Error approval_closed: The agent no longer waits for this approval."
         ]
     );
+}
+
+#[tokio::test]
+async fn a_missing_prompt_reply_or_receipt_still_ends_the_turn_without_an_update() {
+    use crate::timeline_bridge_test_support::advance_seconds;
+    for reattach in [true, false] {
+        let (temporary, service, binding, acp, attached) =
+            attach_fake(Agent::in_mode("default"), ProviderPermissionModeV1::Default).await;
+        let attached = attached.unwrap();
+        send(&service, &binding, &attached, 1).await;
+        until_agent(&acp, |agent| agent.prompt.is_some()).await;
+        let (acp, attached) = if reattach {
+            attached.handler.abort();
+            drop(acp);
+            let agent = Agent {
+                receipts: BTreeMap::from([("client-1".into(), json!({"status":"pending"}))]),
+                replay: vec![prompted("Prompt 1")],
+                ..Agent::in_mode("default")
+            };
+            let (acp, attached) = attach_again(
+                &temporary,
+                &service,
+                &binding,
+                "second.sock",
+                agent,
+                settings(ProviderPermissionModeV1::Default),
+            )
+            .await;
+            (acp, attached.unwrap())
+        } else {
+            (acp, attached)
+        };
+        {
+            let mut agent = acp.agent();
+            agent.miss_status = true;
+            agent.receipts.insert(
+                "client-1".into(),
+                json!({"status":"answered","answer":{"result":{"stopReason":"end_turn"}}}),
+            );
+        }
+        if !reattach {
+            advance_seconds(TURN_PATIENCE.as_secs() + 1).await;
+        }
+        until_agent(&acp, |agent| !agent.miss_status).await;
+        advance_seconds(31).await;
+        let page = until(&service, &binding, |page| !turn_ends(page).is_empty()).await;
+        assert_eq!(turn_ends(&page), ["TurnCompleted"]);
+        assert!(attached.connection.is_connected());
+        assert_eq!(
+            acp.agent()
+                .sent
+                .iter()
+                .filter(|msg| msg["method"] == "session/prompt")
+                .count(),
+            usize::from(!reattach)
+        );
+    }
 }
 
 /// A turn whose prompt the driver never received fails, and says to send

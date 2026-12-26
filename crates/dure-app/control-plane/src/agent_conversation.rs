@@ -806,6 +806,48 @@ where
         }
     }
 
+    /// Only a provider lookup can settle a start whose reply was lost.
+    /// Completing the prepared effect also closes a refused turn and
+    /// wakes the queue without resubmitting the prompt.
+    pub(crate) async fn settle_start(
+        &self,
+        binding: &AgentInteractionBindingV1,
+        message: &dure_app::AgentClientMessageIdV1,
+        accepted: Option<Value>,
+    ) -> Result<(), AgentConversationErrorV1>
+    where
+        S: dure_app::AgentSpawnJournalStore,
+    {
+        let effect = self
+            .store
+            .complete_agent_turn_effect(&AgentCompleteTurnEffectV1 {
+                schema_version: 1,
+                interaction_session_id: binding.interaction_session_id.clone(),
+                runtime: binding.runtime.clone(),
+                client_message_id: message.clone(),
+                state: if accepted.is_some() {
+                    AgentTurnEffectStateV1::Accepted
+                } else {
+                    AgentTurnEffectStateV1::Failed
+                },
+                provider_receipt: accepted,
+                updated_at_ms: now_ms()?,
+            })
+            .await?;
+        self.publish_after_commit(
+            binding.interaction_session_id.clone(),
+            effect.timeline_cursor.clone(),
+            vec![AgentConversationNotificationKindV1::Timeline],
+        );
+        crate::agent_spawn_apply::settle_first_prompt(
+            self.store.as_ref(),
+            &binding.agent_id,
+            &effect,
+        )
+        .await?;
+        Ok(())
+    }
+
     /// Mid-turn steering: journal the user row into the running turn, then
     /// hand the message to the provider, which applies it at its next tool
     /// boundary. Same durable effect machinery as start_turn. A provider
@@ -1038,16 +1080,7 @@ where
             }
         };
         let (provider_receipt, ()) = tokio::join!(provider.interrupt_turn(&binding, request), kept);
-        // Stop has no effect state. Keep the recorded request and let the
-        // provider's turn boundary say whether it stopped.
-        let provider_receipt = match provider_receipt {
-            Err(error) if error.delivery_timed_out() => AgentProviderCommandErrorV1::new(
-                dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE,
-                error.detail,
-            )
-            .receipt(),
-            result => result?,
-        };
+        let provider_receipt = provider_receipt?;
         Ok(AgentInterruptTurnReceiptV1 {
             request: request.clone(),
             provider_receipt,

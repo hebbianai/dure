@@ -97,6 +97,37 @@ pub(crate) async fn advance_seconds(seconds: u64) {
     tokio::time::resume();
 }
 
+pub(crate) async fn wait_for_turn_end(
+    service: &ConversationService,
+    binding: &AgentInteractionBindingV1,
+) -> AgentTimelinePageV1 {
+    let mut changed = service.subscribe();
+    tokio::time::timeout(std::time::Duration::from_secs(36), async {
+        loop {
+            let page = newest_page(service, binding).await;
+            if page.active_turn.is_none() && !turn_ends(&page).is_empty() {
+                break page;
+            }
+            changed.recv().await.unwrap();
+        }
+    })
+    .await
+    .expect("the last event should end the turn")
+}
+
+pub(crate) fn assistant_answers(page: &AgentTimelinePageV1) -> Vec<&str> {
+    page.rows
+        .iter()
+        .filter_map(|row| match &row.item.body {
+            AgentTimelineItemBodyV1::Message {
+                role: AgentTimelineMessageRoleV1::Assistant,
+                markdown,
+            } => Some(markdown.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
 /// The newest page of the conversation's timeline.
 pub(crate) async fn newest_page(
     service: &ConversationService,

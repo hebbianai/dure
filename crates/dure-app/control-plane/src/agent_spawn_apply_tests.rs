@@ -773,6 +773,141 @@ async fn codex_an_unconfirmed_first_prompt_keeps_its_prepared_spawn_stage() {
     assert_eq!(run.state, AgentSpawnJournalStateV1::InspectBeforeRetry);
 }
 
+#[tokio::test]
+async fn codex_a_late_first_prompt_found_in_history_finishes_the_spawn() {
+    use crate::json_rpc_socket_client::{HandedOverIncoming, JsonRpcSocketClient};
+    use crate::timeline_bridge_test_support::advance_seconds;
+    use futures_util::{SinkExt, StreamExt};
+    use serde_json::{Value, json};
+    use tokio_tungstenite::{accept_async, tungstenite::Message};
+
+    let root = tempfile::tempdir().unwrap();
+    let store = Arc::new(
+        SqliteDomainStore::open(root.path().join("application-state.sqlite3"))
+            .await
+            .unwrap(),
+    );
+    let run = apply_codex_prompt(&store, request(), 1, AgentTurnEffectStateV1::Uncertain).await;
+    let binding = structured_binding(&run).unwrap().clone();
+    let service = Arc::new(crate::agent_conversation::AgentConversationService::new(
+        store.clone(),
+    ));
+    service.create(&binding).await.unwrap();
+    let endpoint = root.path().join("codex.sock");
+    let listener = tokio::net::UnixListener::bind(&endpoint).unwrap();
+    let read_expired = Arc::new(tokio::sync::Notify::new());
+    let expired = read_expired.clone();
+    let server = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        let mut socket = accept_async(stream).await.unwrap();
+        let mut client = Value::Null;
+        let mut reads = 0;
+        while let Some(Ok(Message::Text(source))) = socket.next().await {
+            let request: Value = serde_json::from_str(&source).unwrap();
+            match request["method"].as_str().unwrap() {
+                "turn/start" => {
+                    assert!(client.is_null());
+                    client = request["params"]["clientUserMessageId"].clone();
+                    advance_seconds(31).await;
+                }
+                "thread/turns/list" => {
+                    reads += 1;
+                    if reads == 1 {
+                        advance_seconds(31).await;
+                        expired.notify_one();
+                        continue;
+                    }
+                    let turn = json!({"id":"accepted", "status":"completed", "items":[
+                        {"type":"userMessage","id":"user","clientId":client,"content":[{"text":"private prompt"}]},
+                        {"type":"agentMessage","id":"reply","text":"Done"}
+                    ]});
+                    let response =
+                        json!({"id":request["id"],"result":{"data":[turn],"nextCursor":null}});
+                    socket
+                        .send(Message::Text(response.to_string().into()))
+                        .await
+                        .unwrap();
+                }
+                _ => panic!("unexpected request {request}"),
+            }
+        }
+    });
+    let (client, incoming) = JsonRpcSocketClient::connect(&endpoint, Default::default())
+        .await
+        .unwrap();
+    let bridge = Arc::new(
+        crate::codex_timeline_bridge::CodexTimelineBridge::new(
+            binding.clone(),
+            client,
+            "thread".into(),
+            root.path().to_owned(),
+            None,
+            crate::provider_turn_settings::ProviderTurnSettings::new(
+                ProviderPermissionModeV1::Default,
+                None,
+                None,
+            ),
+            service.clone(),
+        )
+        .await
+        .unwrap(),
+    );
+    let handler = bridge.spawn(HandedOverIncoming {
+        early: Vec::new(),
+        incoming,
+    });
+    let (turn_id, client_message_id) = structured_prompt_identity(&run.operation_id).unwrap();
+    let intent = dure_app::AgentStartTurnIntentV1 {
+        schema_version: 1,
+        interaction_session_id: binding.interaction_session_id.clone(),
+        runtime: binding.runtime.clone(),
+        turn_id,
+        client_message_id,
+        input: "private prompt".into(),
+        requested_at_ms: clock_ms().unwrap(),
+    };
+    assert_eq!(
+        service
+            .start_turn(bridge.as_ref(), &intent, None)
+            .await
+            .unwrap()
+            .state,
+        AgentTurnEffectStateV1::Uncertain
+    );
+    // No SQLite read should be waiting when the provider's clock advances.
+    tokio::time::timeout(std::time::Duration::from_secs(36), read_expired.notified())
+        .await
+        .unwrap();
+    let page = crate::timeline_bridge_test_support::wait_for_turn_end(&service, &binding).await;
+    assert_eq!(
+        crate::timeline_bridge_test_support::assistant_answers(&page),
+        ["Done"]
+    );
+    assert_eq!(
+        crate::timeline_bridge_test_support::turn_ends(&page),
+        ["TurnCompleted"]
+    );
+    assert_eq!(
+        service
+            .start_turn(bridge.as_ref(), &intent, None)
+            .await
+            .unwrap()
+            .state,
+        AgentTurnEffectStateV1::Accepted
+    );
+    assert_eq!(
+        store
+            .agent_spawn_receipt(&run.operation_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .state,
+        AgentSpawnJournalStateV1::Succeeded
+    );
+    handler.abort();
+    server.abort();
+}
+
 async fn apply_codex(
     store: &SqliteDomainStore,
     intent: AgentSpawnPreviewIntentV1,

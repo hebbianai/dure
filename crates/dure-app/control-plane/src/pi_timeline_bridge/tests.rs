@@ -31,6 +31,9 @@ struct FakeSession {
     /// minute then passes at once.
     hides_models: bool,
     slow_prompt: bool,
+    slow_event_read: bool,
+    hold_status: bool,
+    slow_preflight: bool,
 }
 
 impl FakeSession {
@@ -112,13 +115,16 @@ impl FakeSession {
 
 pub(crate) struct FakePi {
     session: Arc<StdMutex<FakeSession>>,
+    pub(crate) read_clock: Arc<tokio::sync::Barrier>,
     server: tokio::task::JoinHandle<()>,
 }
 
 impl FakePi {
     fn start(listener: UnixListener, transcript: std::path::PathBuf) -> Self {
         let session = Arc::new(StdMutex::new(FakeSession::default()));
+        let read_clock = Arc::new(tokio::sync::Barrier::new(2));
         let server = tokio::spawn({
+            let read_clock = read_clock.clone();
             let session = Arc::clone(&session);
             async move {
                 let (stream, _) = listener.accept().await.unwrap();
@@ -132,6 +138,15 @@ impl FakePi {
                         tokio::time::pause();
                         tokio::time::advance(std::time::Duration::from_secs(31)).await;
                         tokio::time::resume();
+                        continue;
+                    }
+                    if request["method"] == "get_state"
+                        && std::mem::take(&mut session.lock().unwrap().slow_preflight)
+                    {
+                        crate::timeline_bridge_test_support::advance_seconds(31).await;
+                        continue;
+                    }
+                    if request["method"] == "prompt_status" && session.lock().unwrap().hold_status {
                         continue;
                     }
                     let mut reply = json!({"jsonrpc": "2.0", "id": request["id"]});
@@ -150,14 +165,44 @@ impl FakePi {
                     };
                     let reply = Message::Text(reply.to_string().into());
                     if request["method"] == "prompt" && session.lock().unwrap().slow_prompt {
+                        if session.lock().unwrap().refuses {
+                            crate::timeline_bridge_test_support::advance_seconds(31).await;
+                            {
+                                let mut state = session.lock().unwrap();
+                                state.refuses = false;
+                                state.slow_prompt = false;
+                            }
+                            socket.send(reply).await.unwrap();
+                            continue;
+                        }
                         assert!(held_prompt.replace(reply).is_none());
                         socket.send(changed()).await.unwrap();
                         continue;
+                    }
+                    if request["method"] == "prompt" && session.lock().unwrap().slow_event_read {
+                        {
+                            let mut state = session.lock().unwrap();
+                            state.record(json!({"role":"assistant","stopReason":"stop",
+                                "content":[{"type":"text","text":"Final answer"}]}));
+                            state.running = false;
+                        }
+                        socket.send(reply).await.unwrap();
+                        socket.send(changed()).await.unwrap();
+                        continue;
+                    }
+                    if request["method"] == "get_state" && {
+                        let mut state = session.lock().unwrap();
+                        !state.entries.is_empty() && std::mem::take(&mut state.slow_event_read)
+                    } {
+                        read_clock.wait().await;
+                        crate::timeline_bridge_test_support::advance_seconds(31).await;
+                        read_clock.wait().await;
                     }
                     if let Some(prompt) = held_prompt.take() {
                         assert_eq!(request["method"], "get_state");
                         // Both waits are live, and no store operation is waiting on the clock.
                         crate::timeline_bridge_test_support::advance_seconds(31).await;
+                        read_clock.wait().await;
                         socket.send(prompt).await.unwrap();
                         socket.send(reply).await.unwrap();
                         {
@@ -165,14 +210,26 @@ impl FakePi {
                             state.answer("stop");
                             state.running = false;
                         }
-                        socket.send(changed()).await.unwrap();
                     } else {
                         socket.send(reply).await.unwrap();
                     }
                 }
             }
         });
-        Self { session, server }
+        Self {
+            session,
+            server,
+            read_clock,
+        }
+    }
+
+    pub(crate) fn hold_lookup(&self) {
+        self.refuse_late();
+        self.session().hold_status = true;
+    }
+
+    pub(crate) fn refuse_late(&self) {
+        self.session().refuses = true;
     }
 
     fn session(&self) -> std::sync::MutexGuard<'_, FakeSession> {
@@ -325,6 +382,7 @@ async fn attached() -> (
         service: Arc::clone(&service),
         journal,
         projection: Mutex::default(),
+        start_checks: Default::default(),
         established: AtomicBool::new(true),
         connected: AtomicBool::new(true),
         accepting: AtomicBool::new(true),
@@ -409,6 +467,48 @@ async fn stop(
         requested_at_ms: now_ms().unwrap(),
     };
     bridge.interrupt_turn(binding, &request).await.unwrap();
+}
+
+#[tokio::test]
+async fn pi_waits_for_a_slow_state_read_before_sending_once() {
+    let (_temporary, service, binding, pi, bridge) = attached().await;
+    pi.session().slow_preflight = true;
+    send(&service, &binding, &bridge, 1).await.unwrap();
+    assert_eq!(pi.session().entries.len(), 1);
+}
+
+#[tokio::test]
+async fn a_late_last_event_read_needs_no_more_pi_changes() {
+    let (temporary, service, binding) = conversation_fixture("pi", SESSION).await;
+    let (pi, attached) = attach_to_fake(&temporary, &service, &binding, "pi.sock").await;
+    pi.session().slow_event_read = true;
+    let intent = AgentStartTurnIntentV1 {
+        schema_version: 1,
+        interaction_session_id: binding.interaction_session_id.clone(),
+        runtime: binding.runtime.clone(),
+        turn_id: AgentTurnIdV1::new("turn-final").unwrap(),
+        client_message_id: AgentClientMessageIdV1::new("client-final").unwrap(),
+        input: "Prompt".into(),
+        requested_at_ms: now_ms().unwrap(),
+    };
+    service
+        .start_turn(attached.commands.as_ref(), &intent, None)
+        .await
+        .unwrap();
+    // Advance only while the provider read is pending, between SQLite calls.
+    tokio::time::timeout(std::time::Duration::from_secs(36), async {
+        pi.read_clock.wait().await;
+        pi.read_clock.wait().await;
+    })
+    .await
+    .unwrap();
+    let page = crate::timeline_bridge_test_support::wait_for_turn_end(&service, &binding).await;
+    assert_eq!(
+        crate::timeline_bridge_test_support::assistant_answers(&page),
+        ["Final answer"]
+    );
+    assert_eq!(turn_ends(&page), ["TurnCompleted"]);
+    assert!(attached.connection.is_connected());
 }
 
 /// A failed turn tells the person: the conversation's outcome is an error

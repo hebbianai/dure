@@ -173,7 +173,7 @@ async fn attached(fixture: &Fixture) -> AgentInteractionBindingV1 {
     binding
 }
 
-async fn late_prompt(fixture: &Fixture) {
+async fn late_prompt(fixture: &Fixture, read_clock: Option<&tokio::sync::Barrier>) {
     let binding = attached(fixture).await;
     let manager = &fixture.manager;
     let service = &manager.conversation_service;
@@ -190,7 +190,6 @@ async fn late_prompt(fixture: &Fixture) {
         }
     }
     let receipt = start.await;
-    fixture.held.send_replace(None);
     assert!(original.is_connected(), "lost connection: {receipt:?}");
     assert_eq!(receipt.unwrap().state, AgentTurnEffectStateV1::Uncertain);
     assert_eq!(
@@ -201,7 +200,30 @@ async fn late_prompt(fixture: &Fixture) {
             .state,
         AgentTurnEffectStateV1::Uncertain
     );
+    // Only release the provider's reply and the lookup after replaying
+    // the uncertain effect. The lookup can confirm it immediately.
+    if let Some(clock) = read_clock {
+        timeout(Duration::from_secs(5), clock.wait()).await.unwrap();
+    } else {
+        fixture.held.send_replace(None);
+    }
     wait_completed(service, &binding, &intent.turn_id).await;
+    timeout(Duration::from_secs(5), async {
+        let mut updates = service.subscribe();
+        loop {
+            let effect = service
+                .start_turn(commands.as_ref(), &intent, None)
+                .await
+                .unwrap();
+            if effect.state == AgentTurnEffectStateV1::Accepted {
+                break;
+            }
+            assert_eq!(effect.state, AgentTurnEffectStateV1::Uncertain);
+            updates.recv().await.unwrap();
+        }
+    })
+    .await
+    .expect("the provider confirmed the prompt");
     let page = page(service, &binding).await;
     assert!(page.active_turn.is_none());
     assert!(!page.rows.iter().any(|row| matches!(
@@ -219,7 +241,7 @@ async fn late_prompt(fixture: &Fixture) {
 #[tokio::test]
 async fn codex_late_prompt_keeps_the_attached_turn() {
     let fixture = fixture(None, "completed").await;
-    late_prompt(&fixture).await;
+    late_prompt(&fixture, None).await;
     assert_eq!(fixture.asked("turn/start"), 1);
     assert_eq!(fixture.asked("initialize"), 1);
 }
@@ -229,8 +251,8 @@ async fn pi_late_prompt_and_event_read_keep_the_attached_turn() {
     use crate::pi_timeline_bridge::tests::{SESSION, slow_pi};
     let fixture = provider_fixture(ManagedProviderKind::Pi, SESSION, None, "idle").await;
     let files = runtime_files(&fixture.manager.configuration, &fixture.binding).unwrap();
-    let _pi = slow_pi(&files.endpoint, &fixture.base().join("workspace-0"));
-    late_prompt(&fixture).await;
+    let pi = slow_pi(&files.endpoint, &fixture.base().join("workspace-0"));
+    late_prompt(&fixture, Some(&pi.read_clock)).await;
 }
 
 #[tokio::test]
@@ -238,8 +260,8 @@ async fn opencode_late_prompt_and_event_read_keep_the_attached_turn() {
     use crate::opencode_timeline_bridge::tests::{SESSION, slow_opencode};
     let fixture = provider_fixture(ManagedProviderKind::OpenCode, SESSION, None, "idle").await;
     let files = runtime_files(&fixture.manager.configuration, &fixture.binding).unwrap();
-    let _server = slow_opencode(&files.endpoint, &fixture.base().join("workspace-0")).await;
-    late_prompt(&fixture).await;
+    let server = slow_opencode(&files.endpoint, &fixture.base().join("workspace-0")).await;
+    late_prompt(&fixture, Some(&server.read_clock)).await;
 }
 
 #[tokio::test]
@@ -324,10 +346,10 @@ async fn a_late_steer_does_not_prevent_stop_or_replay_the_input() {
         }
     );
     assert_eq!(steered.unwrap().state, AgentTurnEffectStateV1::Uncertain);
-    let receipt = stopped.unwrap();
-    assert!(dure_app::agent_input_is_unconfirmed(Some(
-        &receipt.provider_receipt
-    )));
+    assert!(
+        stopped.is_err(),
+        "an unanswered Stop cannot confirm interruption"
+    );
     assert_eq!(
         service
             .steer_turn(commands.as_ref(), &steer, None)
@@ -337,5 +359,158 @@ async fn a_late_steer_does_not_prevent_stop_or_replay_the_input() {
         AgentTurnEffectStateV1::Uncertain
     );
     assert_eq!(fixture.asked("turn/steer"), 1);
-    assert!(connected(&fixture).await);
+    assert_stopped(&fixture).await;
+}
+
+async fn assert_stopped(fixture: &Fixture) {
+    timeout(Duration::from_secs(5), async {
+        while !fixture.stopped() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the manager stops the provider");
+    assert!(!connected(fixture).await);
+}
+
+#[tokio::test]
+async fn codex_stop_during_an_unanswered_start_lookup_ends_the_provider() {
+    let fixture = fixture(None, "completed").await;
+    stop_during_lookup(&fixture).await;
+}
+
+#[tokio::test]
+async fn pi_stop_during_an_unanswered_start_lookup_ends_the_provider() {
+    use crate::pi_timeline_bridge::tests::{SESSION, slow_pi};
+    let fixture = provider_fixture(ManagedProviderKind::Pi, SESSION, None, "idle").await;
+    let files = runtime_files(&fixture.manager.configuration, &fixture.binding).unwrap();
+    let pi = slow_pi(&files.endpoint, &fixture.base().join("workspace-0"));
+    pi.hold_lookup();
+    stop_during_lookup(&fixture).await;
+}
+
+#[tokio::test]
+async fn opencode_stop_during_an_unanswered_start_lookup_ends_the_provider() {
+    use crate::opencode_timeline_bridge::tests::{SESSION, slow_opencode};
+    let fixture = provider_fixture(ManagedProviderKind::OpenCode, SESSION, None, "idle").await;
+    let files = runtime_files(&fixture.manager.configuration, &fixture.binding).unwrap();
+    let server = slow_opencode(&files.endpoint, &fixture.base().join("workspace-0")).await;
+    server.hold_lookup();
+    stop_during_lookup(&fixture).await;
+}
+
+async fn stop_during_lookup(fixture: &Fixture) {
+    let binding = attached(fixture).await;
+    let service = &fixture.manager.conversation_service;
+    let commands = fixture.manager.runtime_registry.resolve(&binding).unwrap();
+    let intent = turn_intent(&binding, "waiting", "Prompt");
+    let start = service.start_turn(commands.as_ref(), &intent, None);
+    tokio::pin!(start);
+    if binding.provider_id.as_str() == CODEX_PROVIDER_ID {
+        fixture.held.send_replace(Some("turn/start"));
+        tokio::select! {
+            result = &mut start => panic!("start ended early: {result:?}"),
+            () = fixture.wait_asked("turn/start") => advance_seconds(31).await,
+        }
+    }
+    assert_eq!(
+        start.await.unwrap().state,
+        AgentTurnEffectStateV1::Uncertain
+    );
+    assert!(connected(fixture).await);
+    let stop = dure_app::AgentInterruptTurnRequestV1 {
+        schema_version: 1,
+        interaction_session_id: binding.interaction_session_id.clone(),
+        runtime: binding.runtime.clone(),
+        turn_id: intent.turn_id.clone(),
+        client_message_id: intent.client_message_id.clone(),
+        interrupt_request_id: "stop".into(),
+        requested_at_ms: now_ms().unwrap(),
+    };
+    assert!(
+        service
+            .interrupt_turn(commands.as_ref(), &stop)
+            .await
+            .is_err()
+    );
+    assert_stopped(fixture).await;
+}
+
+async fn refused_late(fixture: &Fixture) {
+    let binding = attached(fixture).await;
+    let service = &fixture.manager.conversation_service;
+    let commands = fixture.manager.runtime_registry.resolve(&binding).unwrap();
+    let intent = turn_intent(&binding, "dure", "Prompt");
+    let start = service.start_turn(commands.as_ref(), &intent, None);
+    tokio::pin!(start);
+    if binding.provider_id.as_str() == CODEX_PROVIDER_ID {
+        fixture.refused.send_replace(Some("turn/start"));
+        fixture.held.send_replace(Some("turn/start"));
+        tokio::select! {
+            result = &mut start => panic!("start ended early: {result:?}"),
+            () = fixture.wait_asked("turn/start") => advance_seconds(31).await,
+        }
+    }
+    assert_eq!(
+        start.await.unwrap().state,
+        AgentTurnEffectStateV1::Uncertain
+    );
+    fixture.held.send_replace(None);
+    let page = crate::timeline_bridge_test_support::wait_for_turn_end(service, &binding).await;
+    assert!(
+        page.rows
+            .iter()
+            .any(|row| row.item.turn_id.as_ref() == Some(&intent.turn_id)
+                && matches!(
+                    row.item.body,
+                    AgentTimelineItemBodyV1::Lifecycle {
+                        state: AgentTimelineLifecycleStateV1::TurnFailed,
+                        ..
+                    }
+                ))
+    );
+    let receipt = service
+        .start_turn(commands.as_ref(), &intent, None)
+        .await
+        .unwrap();
+    assert_eq!(receipt.state, AgentTurnEffectStateV1::Failed);
+    assert!(!dure_app::agent_input_is_unconfirmed(
+        receipt.provider_receipt.as_ref()
+    ));
+    fixture.refused.send_replace(None);
+    let next = turn_intent(&binding, "next", "Next");
+    let next = service
+        .start_turn(commands.as_ref(), &next, None)
+        .await
+        .unwrap();
+    assert_eq!(next.state, AgentTurnEffectStateV1::Accepted);
+    assert!(connected(fixture).await);
+    assert!(!fixture.stopped());
+}
+
+#[tokio::test]
+async fn codex_a_late_refusal_releases_the_turn_without_an_event() {
+    let fixture = fixture(None, "completed").await;
+    refused_late(&fixture).await;
+    assert_eq!(fixture.asked("turn/start"), 2);
+}
+
+#[tokio::test]
+async fn pi_a_late_refusal_releases_the_turn_without_an_event() {
+    use crate::pi_timeline_bridge::tests::{SESSION, slow_pi};
+    let fixture = provider_fixture(ManagedProviderKind::Pi, SESSION, None, "idle").await;
+    let files = runtime_files(&fixture.manager.configuration, &fixture.binding).unwrap();
+    let pi = slow_pi(&files.endpoint, &fixture.base().join("workspace-0"));
+    pi.refuse_late();
+    refused_late(&fixture).await;
+}
+
+#[tokio::test]
+async fn opencode_a_missing_message_releases_the_turn_without_an_event() {
+    use crate::opencode_timeline_bridge::tests::{SESSION, slow_opencode};
+    let fixture = provider_fixture(ManagedProviderKind::OpenCode, SESSION, None, "idle").await;
+    let files = runtime_files(&fixture.manager.configuration, &fixture.binding).unwrap();
+    let server = slow_opencode(&files.endpoint, &fixture.base().join("workspace-0")).await;
+    server.refuse_late();
+    refused_late(&fixture).await;
 }

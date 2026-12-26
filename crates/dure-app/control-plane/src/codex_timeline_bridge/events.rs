@@ -194,7 +194,7 @@ where
         Ok(())
     }
 
-    async fn handle_notification(
+    pub(super) async fn handle_notification(
         &self,
         method: &str,
         params: &Value,

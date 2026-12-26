@@ -45,6 +45,7 @@ where
                     if let Some(provider_turn_id) =
                         response.pointer("/turn/id").and_then(Value::as_str)
                         && let Some(turn) = self.active_turn.lock().await.as_mut()
+                        && turn.client_message_id == intent.client_message_id
                     {
                         turn.provider_turn_id = Some(provider_turn_id.into());
                     }
@@ -52,8 +53,13 @@ where
                     Ok(response)
                 }
                 Err(error) => {
-                    if error.code != "request_timeout" {
-                        self.active_turn.lock().await.take();
+                    if error.code == "request_timeout" {
+                        self.start_checks.check(&intent.client_message_id);
+                    } else {
+                        self.active_turn
+                            .lock()
+                            .await
+                            .take_if(|turn| turn.client_message_id == intent.client_message_id);
                     }
                     Err(provider_client_error(error))
                 }
@@ -213,6 +219,9 @@ where
                 ));
             }
             let provider_turn_id = active.provider_turn_id.ok_or_else(|| {
+                // There is no address for an interrupt yet. Stop the provider
+                // through the manager's existing connection-loss path.
+                self.client.disconnect();
                 AgentProviderCommandErrorV1::new("turn_not_ready", "Codex turn has no provider id")
             })?;
             self.client
@@ -221,6 +230,11 @@ where
                     json!({ "threadId": self.thread_id, "turnId": provider_turn_id }),
                 )
                 .await
+                .inspect_err(|error| {
+                    if error.code == "request_timeout" {
+                        self.client.disconnect();
+                    }
+                })
                 .map_err(provider_client_error)
         })
     }

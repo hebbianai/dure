@@ -1412,8 +1412,6 @@ async fn execute_prepared_stage(
                 .ok_or_else(|| "agent_spawn_prompt_mismatch".to_string())?;
             let binding = structured_binding(&receipt)?.clone();
             let AgentSpawnStageInputsV1::StructuredPromptDelivery {
-                interaction_session_id,
-                runtime,
                 turn_id,
                 client_message_id,
                 ..
@@ -1422,55 +1420,14 @@ async fn execute_prepared_stage(
                 return Err("agent_spawn_journal_state_invalid".into());
             };
             let request = StructuredAgentPromptRequest {
-                binding: binding.clone(),
+                binding,
                 turn_id: turn_id.clone(),
                 client_message_id: client_message_id.clone(),
                 input: prompt,
                 requested_at_ms: clock_ms()?,
             };
             match launcher.start_turn(request).await {
-                Ok(effect)
-                    if matches!(
-                        effect.state,
-                        AgentTurnEffectStateV1::Accepted | AgentTurnEffectStateV1::Uncertain
-                    ) && effect.intent.interaction_session_id == *interaction_session_id
-                        && effect.intent.runtime == *runtime
-                        && effect.intent.turn_id == *turn_id
-                        && effect.intent.client_message_id == *client_message_id =>
-                {
-                    if effect.state == AgentTurnEffectStateV1::Uncertain {
-                        // Keep the prepared stage and its message ID for inspection.
-                        return Ok(receipt);
-                    }
-                    append(
-                        store,
-                        &receipt,
-                        AgentSpawnJournalEventBodyV1::StageCommitted {
-                            attempt,
-                            evidence: AgentSpawnStageEvidenceV1::StructuredPromptDelivery {
-                                interaction_session_id: binding.interaction_session_id,
-                                runtime: binding.runtime,
-                                turn_id: turn_id.clone(),
-                                client_message_id: client_message_id.clone(),
-                            },
-                        },
-                    )
-                    .await
-                }
-                Ok(_) => {
-                    append(
-                        store,
-                        &receipt,
-                        AgentSpawnJournalEventBodyV1::StageFailed {
-                            stage: AgentSpawnStageV1::StructuredPromptDelivery,
-                            attempt,
-                            error_code: "agent_spawn_structured_prompt_failed".into(),
-                            error_detail: None,
-                            may_have_written: None,
-                        },
-                    )
-                    .await
-                }
+                Ok(effect) => record_prompt_effect(store, &receipt, attempt, inputs, &effect).await,
                 Err(failure) => {
                     append(
                         store,
@@ -1488,6 +1445,80 @@ async fn execute_prepared_stage(
             }
         }
     }
+}
+
+fn prompt_matches(inputs: &AgentSpawnStageInputsV1, effect: &AgentTurnEffectReceiptV1) -> bool {
+    matches!(inputs, AgentSpawnStageInputsV1::StructuredPromptDelivery {
+        interaction_session_id, runtime, turn_id, client_message_id, ..
+    } if effect.intent.interaction_session_id == *interaction_session_id
+        && effect.intent.runtime == *runtime
+        && effect.intent.turn_id == *turn_id
+        && effect.intent.client_message_id == *client_message_id)
+}
+
+/// The same journal step whether the launch heard the reply or the
+/// connection later found the first prompt in provider history.
+async fn record_prompt_effect(
+    store: &impl AgentSpawnJournalStore,
+    receipt: &AgentSpawnJournalReceiptV1,
+    attempt: u32,
+    inputs: &AgentSpawnStageInputsV1,
+    effect: &AgentTurnEffectReceiptV1,
+) -> Result<AgentSpawnJournalReceiptV1, String> {
+    let matches = prompt_matches(inputs, effect);
+    if matches && effect.state == AgentTurnEffectStateV1::Uncertain {
+        return Ok(receipt.clone());
+    }
+    let event = if matches && effect.state == AgentTurnEffectStateV1::Accepted {
+        AgentSpawnJournalEventBodyV1::StageCommitted {
+            attempt,
+            evidence: AgentSpawnStageEvidenceV1::StructuredPromptDelivery {
+                interaction_session_id: effect.intent.interaction_session_id.clone(),
+                runtime: effect.intent.runtime.clone(),
+                turn_id: effect.intent.turn_id.clone(),
+                client_message_id: effect.intent.client_message_id.clone(),
+            },
+        }
+    } else {
+        AgentSpawnJournalEventBodyV1::StageFailed {
+            stage: AgentSpawnStageV1::StructuredPromptDelivery,
+            attempt,
+            error_code: "agent_spawn_structured_prompt_failed".into(),
+            error_detail: None,
+            may_have_written: None,
+        }
+    };
+    append_event(store, receipt, event).await
+}
+
+pub(crate) async fn settle_first_prompt(
+    store: &impl AgentSpawnJournalStore,
+    agent: &AgentIdV1,
+    effect: &AgentTurnEffectReceiptV1,
+) -> Result<(), DomainStoreErrorV1> {
+    let Some(run) = store.agent_spawn_receipt_by_agent_id(agent).await? else {
+        return Ok(());
+    };
+    let AgentSpawnRecoveryDirectiveV1::InspectBeforeRetry { attempt, inputs } = &run.recovery
+    else {
+        return Ok(());
+    };
+    if !prompt_matches(inputs, effect) {
+        return Ok(());
+    }
+    let failed = |detail| DomainStoreErrorV1::Storage {
+        code: "agent_spawn_store_failed",
+        detail,
+    };
+    let run = record_prompt_effect(store, &run, *attempt, inputs, effect)
+        .await
+        .map_err(failed)?;
+    if matches!(run.recovery, AgentSpawnRecoveryDirectiveV1::Finish) {
+        append_event(store, &run, AgentSpawnJournalEventBodyV1::Succeeded)
+            .await
+            .map_err(failed)?;
+    }
+    Ok(())
 }
 
 /// Keeps what started the Agent, now that its runtime is recorded.
@@ -2052,6 +2083,14 @@ fn delivery_evidence_id(evidence: &dure_app::WorkflowPromptDeliveryEvidenceV1) -
 
 pub(crate) async fn append(
     store: &SqliteDomainStore,
+    receipt: &AgentSpawnJournalReceiptV1,
+    body: AgentSpawnJournalEventBodyV1,
+) -> Result<AgentSpawnJournalReceiptV1, String> {
+    append_event(store, receipt, body).await
+}
+
+async fn append_event(
+    store: &impl AgentSpawnJournalStore,
     receipt: &AgentSpawnJournalReceiptV1,
     body: AgentSpawnJournalEventBodyV1,
 ) -> Result<AgentSpawnJournalReceiptV1, String> {

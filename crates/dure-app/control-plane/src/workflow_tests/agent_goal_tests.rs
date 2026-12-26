@@ -20,6 +20,7 @@ struct GoalCommands {
     hold: Notify,
     held_agent: Option<String>,
     fail: bool,
+    lose_reply: std::sync::atomic::AtomicBool,
 }
 
 impl AgentProviderCommands for GoalCommands {
@@ -36,6 +37,12 @@ impl AgentProviderCommands for GoalCommands {
                 agent.len()
             };
             self.observed.notify_one();
+            if self.lose_reply.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err(crate::agent_conversation::AgentProviderCommandErrorV1::new(
+                    "request_timeout",
+                    "late prompt",
+                ));
+            }
             if self.fail {
                 return Err(crate::agent_conversation::AgentProviderCommandErrorV1::new(
                     "fixture_start_failed",
@@ -137,6 +144,7 @@ async fn goal_fixture(
         hold: Notify::new(),
         held_agent: held_agent.map(Into::into),
         fail,
+        lose_reply: Default::default(),
     });
     for id in ["goal-a", "goal-b"] {
         let agent_id = AgentIdV1::new(id).unwrap();
@@ -1136,6 +1144,25 @@ async fn one_slow_goal_does_not_block_another_and_pause_stops_its_next_segment()
     let calls = commands.calls.lock().unwrap();
     assert_eq!(calls["goal-a"].len(), 1);
     assert_eq!(calls["goal-b"].len(), 3);
+}
+
+#[tokio::test]
+async fn an_uncertain_start_keeps_the_goal_and_waits_for_its_turn() {
+    let (_root, state, commands) = goal_fixture(None, false).await;
+    commands
+        .lose_reply
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    put(&state, "goal-a", 0, "active").await;
+    let id = AgentIdV1::new("goal-a").unwrap();
+    let goal = state.store.agent_goal(&id).await.unwrap().unwrap();
+    for _ in 0..2 {
+        crate::agent_goal::advance(&state, &goal).await.unwrap();
+    }
+    assert_eq!(
+        state.store.agent_goal(&id).await.unwrap().unwrap().status,
+        AgentGoalStatusV1::Active
+    );
+    assert_eq!(commands.calls.lock().unwrap()["goal-a"].len(), 1);
 }
 
 #[tokio::test]

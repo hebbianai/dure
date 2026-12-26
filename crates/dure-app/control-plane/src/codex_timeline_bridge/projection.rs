@@ -558,7 +558,7 @@ impl ProjectedText {
 }
 
 /// The client message id a turn's user message carries, when Codex says.
-fn reported_client_message_id(turn: &Value) -> Option<AgentClientMessageIdV1> {
+pub(super) fn reported_client_message_id(turn: &Value) -> Option<AgentClientMessageIdV1> {
     turn.get("items")
         .and_then(Value::as_array)
         .into_iter()

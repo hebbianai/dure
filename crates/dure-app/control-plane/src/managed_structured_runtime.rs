@@ -167,6 +167,7 @@ where
 impl<S> ManagedStructuredRuntimeManager<S>
 where
     S: AgentTimelineStore
+        + dure_app::AgentSpawnJournalStore
         + AgentRuntimeTransitionStore
         + DomainStore
         + ProviderCredentialProfileStore

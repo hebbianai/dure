@@ -345,16 +345,14 @@ async fn apply_settings(
         ProviderPermissionModeV1::SkipPermissions => None,
     };
     if let Some(chosen) = chosen {
-        if mode.as_deref() != Some(chosen)
-            && client
+        if mode.as_deref() != Some(chosen) {
+            let reply = client
                 .request(
                     "session/set_mode",
                     json!({"sessionId": session, "modeId": chosen}),
                 )
-                .await
-                .is_ok()
-        {
-            mode = Some(chosen.to_owned());
+                .await;
+            mode = setting_result(reply, mode, chosen)?;
         }
         let rank = |mode: &str| MODES.iter().position(|known| *known == mode);
         if let (Some(actual), Some(wanted)) = (mode.as_deref().and_then(rank), rank(chosen))
@@ -372,9 +370,9 @@ async fn apply_settings(
     // agy names models as Dure does in its `model` option; its model IDs
     // carry a thinking level.
     let model = settings.model.as_ref().map(|model| model.as_str());
-    let model = set_option(client, session, opened, "model", model).await;
+    let model = set_option(client, session, opened, "model", model).await?;
     let effort = settings.effort.as_ref().map(|effort| effort.as_str());
-    let effort = set_option(client, session, opened, "thought_level", effort).await;
+    let effort = set_option(client, session, opened, "thought_level", effort).await?;
     Ok(json!({"model": model, "permissionMode": mode, "effort": effort}))
 }
 
@@ -386,19 +384,33 @@ async fn set_option(
     opened: &Value,
     category: &str,
     wanted: Option<&str>,
-) -> Option<String> {
-    let option = opened["configOptions"]
-        .as_array()?
-        .iter()
-        .find(|option| option["category"] == category)?;
+) -> Result<Option<String>, Error> {
+    let Some(option) = opened["configOptions"]
+        .as_array()
+        .and_then(|options| options.iter().find(|option| option["category"] == category))
+    else {
+        return Ok(None);
+    };
     let current = option["currentValue"].as_str().map(str::to_owned);
     let Some(wanted) = wanted else {
-        return current;
+        return Ok(current);
     };
     let set = json!({"sessionId": session, "configId": option["id"], "value": wanted});
-    match client.request("session/set_config_option", set).await {
-        Ok(_) => Some(wanted.to_owned()),
-        Err(_) => current,
+    let reply = client.request("session/set_config_option", set).await;
+    setting_result(reply, current, wanted)
+}
+
+/// An explicit refusal keeps the old value. A missing answer still fails
+/// the attach, since the agent may already be running with the new value.
+fn setting_result(
+    reply: Result<Value, JsonRpcSocketClientError>,
+    current: Option<String>,
+    wanted: &str,
+) -> Result<Option<String>, Error> {
+    match reply {
+        Ok(_) => Ok(Some(wanted.to_owned())),
+        Err(error) if error.code == "request_timeout" => Err(agent_error(error)),
+        Err(_) => Ok(current),
     }
 }
 
@@ -656,6 +668,9 @@ where
                     .await;
                 let (through, answer) = match reply {
                     Ok(reply) => (reply.incoming_before, Ok(reply.result)),
+                    Err(error) if error.code == "request_timeout" => {
+                        return Self::watch_receipt(client, turn).await;
+                    }
                     // An error's place among the updates is unknown: it
                     // waits for every update delivered so far.
                     Err(error) if error.code.starts_with("request_failed_") => {
@@ -665,24 +680,30 @@ where
                 };
                 Some(Ended(turn, through, answer))
             }),
-            Watch::Receipt(turn) => Box::pin(async move {
-                loop {
-                    tokio::time::sleep(RECEIPT_INTERVAL).await;
-                    let reply = client
-                        .request_ordered(
-                            PROMPT_STATUS_METHOD,
-                            json!({"clientMessageId": turn.client_message_id}),
-                        )
-                        .await
-                        .ok()?;
-                    let answer = match reply.result["status"].as_str() {
-                        Some("answered") => receipt_answer(&reply.result["answer"]),
-                        Some("pending") => continue,
-                        _ => Err(lost()),
-                    };
-                    return Some(Ended(turn, reply.incoming_before, answer));
-                }
-            }),
+            Watch::Receipt(turn) => Box::pin(Self::watch_receipt(client, turn)),
+        }
+    }
+
+    async fn watch_receipt(client: JsonRpcSocketClient, turn: TurnContext) -> Option<Ended> {
+        loop {
+            tokio::time::sleep(RECEIPT_INTERVAL).await;
+            let reply = crate::managed_provider_connection::retry_read(
+                || {
+                    client.request_ordered(
+                        PROMPT_STATUS_METHOD,
+                        json!({"clientMessageId": turn.client_message_id}),
+                    )
+                },
+                |error| error.code == "request_timeout",
+            )
+            .await
+            .ok()?;
+            let answer = match reply.result["status"].as_str() {
+                Some("answered") => receipt_answer(&reply.result["answer"]),
+                Some("pending") => continue,
+                _ => Err(lost()),
+            };
+            return Some(Ended(turn, reply.incoming_before, answer));
         }
     }
 

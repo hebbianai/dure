@@ -3,7 +3,10 @@ use std::path::Path;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use dure_app::AgentInteractionBindingV1;
+use dure_app::{
+    AgentClientMessageIdV1, AgentInteractionBindingV1, AgentInterruptTurnRequestV1,
+    AgentStartTurnIntentV1, AgentTurnIdV1,
+};
 use tokio::time::{Duration, Instant};
 
 use crate::agent_conversation::AgentProviderCommands;
@@ -64,6 +67,104 @@ pub(crate) trait ManagedProviderConnection: AgentProviderCommands {
     /// How many incoming messages reached this backend and aren't handled.
     fn unhandled(&self) -> u64 {
         0
+    }
+}
+
+/// Repeat only a read whose answer is still missing. The owner of the
+/// connection drops this future when it leaves. Writes never go through it.
+pub(crate) async fn retry_read<T, E, F: Future<Output = Result<T, E>>>(
+    mut read: impl FnMut() -> F,
+    unanswered: impl Fn(&E) -> bool,
+) -> Result<T, E> {
+    let mut pause = Duration::from_secs(1);
+    loop {
+        match read().await {
+            Err(error) if unanswered(&error) => {
+                tokio::time::sleep(pause).await;
+                pause = (pause * 2).min(Duration::from_secs(30));
+            }
+            answer => return answer,
+        }
+    }
+}
+
+#[cfg(test)]
+#[tokio::test(start_paused = true)]
+async fn json_rpc_read_backoff_grows_to_thirty_seconds_and_stops_on_an_answer() {
+    let began = Instant::now();
+    let mut attempts = Vec::new();
+    let answer = retry_read(
+        || {
+            attempts.push(began.elapsed().as_secs());
+            std::future::ready(if attempts.len() == 8 { Ok(42) } else { Err(()) })
+        },
+        |_| true,
+    )
+    .await;
+    assert_eq!(answer, Ok(42));
+    assert_eq!(attempts, [0, 1, 3, 7, 15, 31, 61, 91]);
+}
+
+/// A timed-out prompt hands its ID to this connection's event handler.
+/// The handler owns the lookup, so it cannot outlive the connection or
+/// hold up the caller of Start.
+#[derive(Default)]
+pub(crate) struct StartChecks {
+    sender: std::sync::OnceLock<tokio::sync::mpsc::UnboundedSender<AgentClientMessageIdV1>>,
+    waiting: std::sync::Mutex<Option<(AgentTurnIdV1, AgentClientMessageIdV1)>>,
+}
+
+impl StartChecks {
+    /// Pi and OpenCode can only abort the current session. Until the
+    /// prompt is confirmed, there may be nothing there to abort.
+    pub(crate) async fn track<T>(
+        &self,
+        intent: &AgentStartTurnIntentV1,
+        send: impl Future<Output = Result<T, crate::agent_conversation::AgentProviderCommandErrorV1>>,
+    ) -> Result<T, crate::agent_conversation::AgentProviderCommandErrorV1> {
+        *self.waiting.lock().unwrap() =
+            Some((intent.turn_id.clone(), intent.client_message_id.clone()));
+        let answer = send.await;
+        if answer
+            .as_ref()
+            .is_err_and(|error| error.code == "request_timeout")
+        {
+            self.check(&intent.client_message_id);
+        } else {
+            self.resolved(&intent.client_message_id);
+        }
+        answer
+    }
+
+    pub(crate) fn waiting_for(&self, request: &AgentInterruptTurnRequestV1) -> bool {
+        self.waiting
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|(turn, message)| {
+                turn == &request.turn_id && message == &request.client_message_id
+            })
+    }
+
+    pub(crate) fn resolved(&self, message: &AgentClientMessageIdV1) {
+        self.waiting
+            .lock()
+            .unwrap()
+            .take_if(|(_, id)| id == message);
+    }
+
+    pub(crate) fn listen(
+        &self,
+    ) -> impl futures_util::Stream<Item = AgentClientMessageIdV1> + use<> {
+        let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
+        self.sender.set(sender).expect("one handler per connection");
+        futures_util::stream::poll_fn(move |cx| receiver.poll_recv(cx))
+    }
+
+    pub(crate) fn check(&self, message: &AgentClientMessageIdV1) {
+        if let Some(sender) = self.sender.get() {
+            let _ = sender.send(message.clone());
+        }
     }
 }
 

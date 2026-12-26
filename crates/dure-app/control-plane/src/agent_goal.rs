@@ -223,10 +223,12 @@ pub(crate) async fn advance(
         }
         Err(error) => return Err(error.code()),
     };
-    if receipt
-        .as_ref()
-        .is_some_and(|receipt| receipt.state != AgentTurnEffectStateV1::Accepted)
-    {
+    if receipt.as_ref().is_some_and(|receipt| {
+        !matches!(
+            receipt.state,
+            AgentTurnEffectStateV1::Accepted | AgentTurnEffectStateV1::Uncertain
+        )
+    }) {
         return Err("agent_goal_start_unconfirmed");
     }
     Ok(())

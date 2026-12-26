@@ -20,6 +20,9 @@ pub(crate) struct FakeOpenCode {
     requests: Arc<StdMutex<Vec<String>>>,
     /// The session's `type` in `/session/status`; `idle` until a test sets it.
     status: Arc<StdMutex<&'static str>>,
+    refuse: Arc<AtomicBool>,
+    hold_lookup: Arc<AtomicBool>,
+    pub(crate) read_clock: Arc<tokio::sync::Barrier>,
     port: u16,
     server: tokio::task::JoinHandle<()>,
 }
@@ -39,13 +42,21 @@ impl FakeOpenCode {
         let messages = Arc::new(StdMutex::new(serialized(messages)));
         let requests = Arc::new(StdMutex::new(Vec::new()));
         let status = Arc::new(StdMutex::new("idle"));
+        let refuse = Arc::new(AtomicBool::new(false));
+        let read_clock = Arc::new(tokio::sync::Barrier::new(2));
+        let hold_lookup = Arc::new(AtomicBool::new(false));
         let server = tokio::spawn({
+            let hold_lookup = hold_lookup.clone();
+            let read_clock = read_clock.clone();
+            let refuse = refuse.clone();
             let messages = Arc::clone(&messages);
             let requests = Arc::clone(&requests);
             let status = Arc::clone(&status);
             async move {
                 let mut events = None;
                 let mut held_prompt = None;
+                let mut refused = false;
+                let mut held_lookup = None;
                 loop {
                     let (mut socket, _) = listener.accept().await.unwrap();
                     let mut head = Vec::new();
@@ -79,13 +90,35 @@ impl FakeOpenCode {
                         assert!(events.replace(socket).is_none());
                         continue;
                     } else if target.ends_with("/prompt_async") {
+                        if refused {
+                            socket
+                                .write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+                                .await
+                                .unwrap();
+                            continue;
+                        }
+                        if refuse.load(Ordering::SeqCst) {
+                            refused = true;
+                            crate::timeline_bridge_test_support::advance_seconds(31).await;
+                            let _ = socket
+                                .write_all(b"HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n")
+                                .await;
+                            continue;
+                        }
                         messages
                             .lock()
                             .unwrap()
                             .extend(serialized(sent_by_dure(turn(1, false))));
-                        assert!(held_prompt.replace(socket).is_none());
+                        if cwd.is_none() {
+                            socket
+                                .write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+                                .await
+                                .unwrap();
+                        } else {
+                            assert!(held_prompt.replace(socket).is_none());
+                        }
                         let (user, _) = dure_turn();
-                        for id in ["msg_slow", &user, "msg_answer0001"] {
+                        for id in [&user, "msg_answer0001"] {
                             let frame = format!("data: {}\n\n", changed(id));
                             events
                                 .as_mut()
@@ -95,15 +128,28 @@ impl FakeOpenCode {
                                 .unwrap();
                         }
                         continue;
-                    } else if target.ends_with("/message/msg_slow") {
+                    } else if refused
+                        && target.contains("/message/")
+                        && hold_lookup.load(Ordering::SeqCst)
+                    {
+                        assert!(held_lookup.replace(socket).is_none());
+                        continue;
+                    } else if target.ends_with("/message/msg_answer0001")
+                        && events.is_some()
+                        && !requests.lock().unwrap().contains(&target)
+                    {
                         // Let the prompt and the event read expire together.
+                        if cwd.is_none() {
+                            read_clock.wait().await;
+                        }
                         crate::timeline_bridge_test_support::advance_seconds(31).await;
-                        let _ = held_prompt
-                            .take()
-                            .unwrap()
-                            .write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
-                            .await;
-                        (404, String::new(), "null".into())
+                        read_clock.wait().await;
+                        if let Some(mut prompt) = held_prompt.take() {
+                            let _ = prompt
+                                .write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+                                .await;
+                        }
+                        answer(&target, &messages.lock().unwrap(), page_size)
                     } else if target == "/session/status" {
                         let status = *status.lock().unwrap();
                         (
@@ -125,9 +171,21 @@ impl FakeOpenCode {
             messages,
             requests,
             status,
+            refuse,
+            hold_lookup,
+            read_clock,
             port,
             server,
         }
+    }
+
+    pub(crate) fn hold_lookup(&self) {
+        self.refuse_late();
+        self.hold_lookup.store(true, Ordering::SeqCst);
+    }
+
+    pub(crate) fn refuse_late(&self) {
+        self.refuse.store(true, Ordering::SeqCst);
     }
 
     fn push(&self, messages: Vec<Value>) {
@@ -148,7 +206,54 @@ impl FakeOpenCode {
     }
 }
 
-/// OpenCode accepts the prompt, but its HTTP answer and the first event read are late.
+#[tokio::test]
+async fn a_late_last_event_read_needs_no_more_opencode_events() {
+    let (_root, service, binding) = conversation_fixture("opencode", SESSION).await;
+    let server = FakeOpenCode::start(Vec::new(), 100).await;
+    let bridge = Arc::new(bridge(&server, &binding, &service).await);
+    let handler = bridge.spawn(bridge.client.events().await.unwrap());
+    let (_, context) = dure_turn();
+    let intent = AgentStartTurnIntentV1 {
+        schema_version: 1,
+        interaction_session_id: binding.interaction_session_id.clone(),
+        runtime: binding.runtime.clone(),
+        turn_id: context.turn_id,
+        client_message_id: context.client_message_id,
+        input: "Prompt".into(),
+        requested_at_ms: now_ms().unwrap(),
+    };
+    service
+        .start_turn(bridge.as_ref(), &intent, None)
+        .await
+        .unwrap();
+    // Advance only while the provider read is pending, between SQLite calls.
+    tokio::time::timeout(std::time::Duration::from_secs(36), async {
+        server.read_clock.wait().await;
+        server.read_clock.wait().await;
+    })
+    .await
+    .unwrap();
+    let page = crate::timeline_bridge_test_support::wait_for_turn_end(&service, &binding).await;
+    assert_eq!(
+        crate::timeline_bridge_test_support::assistant_answers(&page),
+        ["Answer 1"]
+    );
+    assert_eq!(turn_ends(&page), ["TurnCompleted"]);
+    assert_eq!(
+        server
+            .requests
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|path| path.ends_with("/message/msg_answer0001"))
+            .count(),
+        2
+    );
+    assert!(bridge.is_connected());
+    handler.abort();
+}
+
+/// OpenCode accepts the prompt, but its HTTP answer and the last event read are late.
 pub(crate) async fn slow_opencode(endpoint: &Path, cwd: &Path) -> FakeOpenCode {
     let server = FakeOpenCode::serve(Vec::new(), 100, Some(cwd.to_owned())).await;
     let driver = tokio::net::UnixListener::bind(endpoint).unwrap();
@@ -357,6 +462,8 @@ async fn bridge(
             .await
             .unwrap(),
         projection: Mutex::new(Projection::default()),
+        start_checks: Default::default(),
+        stop: Default::default(),
         places: std::sync::Mutex::default(),
         connected: AtomicBool::new(true),
         accepting: AtomicBool::new(true),

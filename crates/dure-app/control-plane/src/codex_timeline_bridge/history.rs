@@ -275,30 +275,7 @@ where
         let mut reached_held_history = false;
         let mut incoming_before = None;
         loop {
-            let (mut page, mut turns, mut snapshot_before) =
-                self.turns_page(cursor.as_deref(), false).await?;
-            match self.read_left_out_items(&mut turns).await {
-                // The newest turn is as new as the last reply that read its
-                // items.
-                Ok(Some(newest_items_before)) => snapshot_before = newest_items_before,
-                Ok(None) => {}
-                // A timeout or a closed socket fails the attach. Neither
-                // means the server lacks item paging (#2977).
-                Err(error)
-                    if matches!(
-                        error.code.as_str(),
-                        "request_timeout" | "connection_closed" | "connection_detached"
-                    ) =>
-                {
-                    return Err(provider_client_error(error));
-                }
-                // A server that pages turns without listing their items:
-                // the page with them, as before.
-                Err(_) => {
-                    (page, turns, snapshot_before) =
-                        self.turns_page(cursor.as_deref(), true).await?
-                }
-            }
+            let (page, turns, snapshot_before) = self.turns_with_items(cursor.as_deref()).await?;
             // The first page holds the newest turn, which alone can still run.
             incoming_before.get_or_insert(snapshot_before);
             for turn in &turns {
@@ -320,6 +297,73 @@ where
             omits_older: cursor.is_some() && !reached_held_history,
             incoming_before: incoming_before.unwrap_or_default(),
         })
+    }
+
+    async fn turns_with_items(
+        &self,
+        cursor: Option<&str>,
+    ) -> Result<(Value, Vec<Value>, u64), AgentProviderCommandErrorV1> {
+        let (mut page, mut turns, mut snapshot_before) = self.turns_page(cursor, false).await?;
+        match self.read_left_out_items(&mut turns).await {
+            // The newest turn is as new as the last reply that read its
+            // items.
+            Ok(Some(newest_items_before)) => snapshot_before = newest_items_before,
+            Ok(None) => {}
+            // Let the caller handle a timeout or closed socket. Neither
+            // means the server lacks item paging (#2977).
+            Err(error)
+                if matches!(
+                    error.code.as_str(),
+                    "request_timeout" | "connection_closed" | "connection_detached"
+                ) =>
+            {
+                return Err(provider_client_error(error));
+            }
+            // A server that pages turns without listing their items:
+            // the page with them, as before.
+            Err(_) => (page, turns, snapshot_before) = self.turns_page(cursor, true).await?,
+        }
+        Ok((page, turns, snapshot_before))
+    }
+
+    /// A start awaiting confirmation holds admission, so its turn, if
+    /// present, is on the newest page. Older servers only read whole threads.
+    pub(super) async fn started_turn(
+        &self,
+        message: &AgentClientMessageIdV1,
+    ) -> Result<Option<Value>, AgentProviderCommandErrorV1> {
+        let turns = match self.turns_with_items(None).await {
+            Ok((_, turns, _)) => turns,
+            Err(error)
+                if matches!(
+                    error.code.as_str(),
+                    "codex_app_server_request_failed_-32601"
+                        | "codex_app_server_request_failed_-32600"
+                ) =>
+            {
+                let mut thread = self
+                    .client
+                    .request(
+                        "thread/read",
+                        json!({"threadId": self.thread_id, "includeTurns": true}),
+                    )
+                    .await
+                    .map_err(provider_client_error)?;
+                let Some(Value::Array(turns)) =
+                    thread.pointer_mut("/thread/turns").map(Value::take)
+                else {
+                    return Err(AgentProviderCommandErrorV1::new(
+                        "event_invalid",
+                        "missing turns page",
+                    ));
+                };
+                turns
+            }
+            Err(error) => return Err(error),
+        };
+        Ok(turns
+            .into_iter()
+            .find(|turn| reported_client_message_id(turn).as_ref() == Some(message)))
     }
 
     /// The page of turns at `cursor`, `with_items` or without them, its turns

@@ -49,7 +49,9 @@ impl ManagedProviderKind {
         }
     }
 
-    pub(super) async fn attach<S: AgentTimelineStore + 'static>(
+    pub(super) async fn attach<
+        S: AgentTimelineStore + dure_app::AgentSpawnJournalStore + 'static,
+    >(
         self,
         binding: &AgentInteractionBindingV1,
         endpoint: &Path,

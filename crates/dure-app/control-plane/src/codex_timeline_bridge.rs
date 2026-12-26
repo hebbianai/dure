@@ -129,6 +129,7 @@ pub(crate) struct CodexTimelineBridge<S> {
     sequence: Mutex<i64>,
     connection_generation: String,
     active_turn: Mutex<Option<ActiveTurn>>,
+    start_checks: crate::managed_provider_connection::StartChecks,
     conversation_established: Mutex<bool>,
     connected: AtomicBool,
     accepting_turns: AtomicBool,
@@ -175,6 +176,7 @@ where
             sequence: Mutex::new(sequence),
             connection_generation: connection_generation()?,
             active_turn: Mutex::new(None),
+            start_checks: Default::default(),
             conversation_established: Mutex::new(conversation_established),
             connected: AtomicBool::new(true),
             accepting_turns: AtomicBool::new(true),
@@ -192,10 +194,12 @@ where
     /// Handles what arrived while the attach waited, in order, then the
     /// rest as it arrives. What arrived before the history snapshot's reply
     /// is handled without the deltas the replay already holds (#2467).
-    pub(crate) fn spawn(
-        self: &Arc<Self>,
-        handed: HandedOverIncoming,
-    ) -> tokio::task::JoinHandle<()> {
+    pub(crate) fn spawn(self: &Arc<Self>, handed: HandedOverIncoming) -> tokio::task::JoinHandle<()>
+    where
+        S: dure_app::AgentSpawnJournalStore,
+    {
+        use futures_util::StreamExt;
+        let starts = self.start_checks.listen();
         let bridge = Arc::clone(self);
         let HandedOverIncoming {
             early,
@@ -219,8 +223,29 @@ where
             }
             let arrived = bridge.replay_cover.lock().await.without_repeats(arrived);
             let mut queued = arrived.into_iter().chain(queued).collect();
+            let connection = &bridge;
+            let checks = starts.then(|message| async move {
+                let result = crate::managed_provider_connection::retry_read(
+                    || connection.started_turn(&message),
+                    |error| error.code == "codex_app_server_request_timeout",
+                )
+                .await;
+                (message, result)
+            });
+            tokio::pin!(checks);
             loop {
-                let Some(event) = next_event(&mut queued, &mut incoming).await else {
+                // Process notifications already delivered before the lookup
+                // reply first. A live turn boundary wins over the snapshot.
+                let event = tokio::select! {
+                    biased;
+                    event = next_event(&mut queued, &mut incoming) => event,
+                    Some((message, result)) = checks.next() => {
+                        let Ok(turn) = result else { break };
+                        if bridge.settle_start(&message, turn).await.is_err() { break; }
+                        continue;
+                    }
+                };
+                let Some(event) = event else {
                     bridge
                         .handled_through
                         .store(bridge.client.delivered(), Ordering::SeqCst);
@@ -246,6 +271,55 @@ where
             bridge.pending_routes.lock().await.clear();
             bridge.finished.send_replace(true);
         })
+    }
+
+    async fn settle_start(
+        &self,
+        message: &AgentClientMessageIdV1,
+        turn: Option<Value>,
+    ) -> Result<(), AgentProviderCommandErrorV1>
+    where
+        S: dure_app::AgentSpawnJournalStore,
+    {
+        let mut active = self.active_turn.lock().await;
+        let current = active
+            .as_mut()
+            .filter(|active| active.client_message_id == *message);
+        let mut completed = false;
+        let receipt = match (current, turn.as_ref()) {
+            (Some(active), Some(turn)) => {
+                active.provider_turn_id = Some(field_string(turn, "id")?.to_owned());
+                completed = terminal_turn_state(turn).is_some();
+                Some(json!({"turn":{"id":active.provider_turn_id}}))
+            }
+            (Some(current), None) if current.provider_turn_id.is_none() => {
+                *active = None;
+                None
+            }
+            // A start or completion notification already identified this turn.
+            _ => Some(json!({})),
+        };
+        drop(active);
+        if receipt.is_some() {
+            self.establish_thread(now_ms()?).await?;
+            self.timeline_projection
+                .lock()
+                .await
+                .client_messages
+                .insert(message.to_string());
+        }
+        self.service
+            .settle_start(&self.binding, message, receipt)
+            .await
+            .map_err(conversation_error)?;
+        if completed {
+            self.handle_notification(
+                "turn/completed",
+                &json!({"threadId": self.thread_id, "turn":turn}),
+            )
+            .await?;
+        }
+        Ok(())
     }
 
     /// Lets go of the app-server as a backend that goes away (#2467): no

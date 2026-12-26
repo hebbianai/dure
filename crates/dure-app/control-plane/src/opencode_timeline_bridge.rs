@@ -14,6 +14,7 @@ use crate::agent_conversation::{
 use crate::hmux_session_inspection::AgentActivityEvidence;
 use crate::managed_provider_connection::{
     ActivityFuture, AttachLogin, AttachedProviderConnection, ManagedProviderConnection,
+    StartChecks, retry_read,
 };
 use crate::opencode_session_client::{
     Error as SessionError, OpenCodeEvents, OpenCodeSessionClient, PendingKind, SessionId,
@@ -48,13 +49,15 @@ pub(crate) struct OpenCodeTimelineBridge<S> {
     service: Arc<AgentConversationService<S>>,
     journal: ProviderTimelineJournal<S>,
     projection: Mutex<Projection>,
+    start_checks: StartChecks,
+    stop: tokio::sync::Notify,
     /// Where the session's older history is read from; see [`history_page`].
     places: std::sync::Mutex<HistoryPlaces>,
     connected: AtomicBool,
     accepting: AtomicBool,
 }
 
-pub(crate) async fn attach<S: AgentTimelineStore + 'static>(
+pub(crate) async fn attach<S: AgentTimelineStore + dure_app::AgentSpawnJournalStore + 'static>(
     binding: &AgentInteractionBindingV1,
     endpoint: &Path,
     cwd: &Path,
@@ -86,6 +89,8 @@ pub(crate) async fn attach<S: AgentTimelineStore + 'static>(
             service: Arc::clone(&service),
             journal,
             projection: Mutex::new(Projection::default()),
+            start_checks: Default::default(),
+            stop: Default::default(),
             places: std::sync::Mutex::default(),
             connected: AtomicBool::new(true),
             accepting: AtomicBool::new(true),
@@ -247,18 +252,108 @@ impl<S: AgentTimelineStore + 'static> OpenCodeTimelineBridge<S> {
         Ok(())
     }
 
-    fn spawn(self: &Arc<Self>, mut events: OpenCodeEvents) -> tokio::task::JoinHandle<()> {
+    async fn check_start(&self, message: &AgentClientMessageIdV1) -> Result<(), CommandError>
+    where
+        S: AgentSpawnJournalStore,
+    {
+        let id = user_message_id(message);
+        let taken = retry_read(
+            || self.client.message(&self.session, &id),
+            |error| *error == SessionError::Timeout,
+        )
+        .await
+        .map_err(provider_error)?
+        .is_some();
+        self.start_checks.resolved(message);
+        if !taken {
+            self.projection
+                .lock()
+                .await
+                .turns
+                .running
+                .take_if(|running| running.context.client_message_id == *message);
+        }
+        self.service
+            .settle_start(
+                &self.binding,
+                message,
+                taken.then(|| json!({"messageID":id})),
+            )
+            .await
+            .map_err(store_error)?;
+        if taken {
+            // The last answer may already be in the session, with no further event.
+            retry_read(
+                || self.catch_up(message),
+                |error| error.code == "read_timeout",
+            )
+            .await?;
+        }
+        Ok(())
+    }
+
+    async fn catch_up(&self, message: &AgentClientMessageIdV1) -> Result<(), CommandError> {
+        let mut projection = self.projection.lock().await;
+        if projection
+            .turns
+            .running
+            .as_ref()
+            .is_none_or(|turn| turn.context.client_message_id != *message)
+        {
+            return Ok(());
+        }
+        let existing = self.journal.existing_rows().await?;
+        let window = history_window(
+            &self.client,
+            &self.session,
+            &mut projection.turns,
+            &HeldTimeline::of(&existing.rows),
+            HistoryWindowBounds::ATTACH,
+            &self.places,
+        )
+        .await?;
+        self.journal.append_once(window.items).await
+    }
+
+    fn spawn(self: &Arc<Self>, mut events: OpenCodeEvents) -> tokio::task::JoinHandle<()>
+    where
+        S: AgentSpawnJournalStore,
+    {
+        use futures_util::StreamExt;
+        let mut starts = self.start_checks.listen();
         let bridge = self.clone();
         tokio::spawn(async move {
-            while let Ok(event) = events.next().await {
-                if let Err(error) = bridge.handle_event(&event).await
-                    && error.code != "read_timeout"
-                {
-                    break;
-                }
+            // Keep observing the stream closing during a repeated GET.
+            let (send, mut incoming) = tokio::sync::mpsc::channel(1);
+            tokio::select! {
+                _ = bridge.stop.notified() => {}
+                _ = async {
+                    while let Ok(event) = events.next().await {
+                        if send.send(event).await.is_err() { break; }
+                    }
+                } => {}
+                _ = async {
+                    while let Some(id) = starts.next().await {
+                        if bridge.check_start(&id).await.is_err() { break; }
+                    }
+                } => {}
+                _ = async {
+                    while let Some(event) = incoming.recv().await {
+                        if retry_read(|| bridge.handle_event(&event), |error| error.code == "read_timeout").await.is_err() {
+                            break;
+                        }
+                    }
+                } => {}
             }
             bridge.connected.store(false, Ordering::SeqCst);
         })
+    }
+
+    fn stop_error(&self, error: SessionError) -> CommandError {
+        if error == SessionError::Timeout {
+            self.stop.notify_one();
+        }
+        command_error(error)
     }
 
     async fn handle_event(&self, event: &Value) -> Result<(), CommandError> {
@@ -366,40 +461,47 @@ impl<S: AgentTimelineStore + 'static> AgentProviderCommands for OpenCodeTimeline
         binding: &'a AgentInteractionBindingV1,
         intent: &'a AgentStartTurnIntentV1,
     ) -> AgentProviderCommandFuture<'a> {
-        Box::pin(async move {
-            self.exact_binding(binding)?;
-            let mut projection = self.projection.lock().await;
-            if !self.accepting.load(Ordering::SeqCst) {
-                return Err(CommandError::new(
-                    "runtime_draining",
-                    "OpenCode is switching runtimes",
-                ));
-            }
-            if projection.turns.running.is_some()
-                || self
-                    .client
-                    .is_busy(&self.session)
-                    .await
-                    .map_err(provider_error)?
-            {
-                return Err(CommandError::new(
-                    "turn_busy",
-                    "OpenCode already has an active turn",
-                ));
-            }
+        Box::pin(self.start_checks.track(intent, async move {
             let id = user_message_id(&intent.client_message_id);
+            let (mut projection, existing) = retry_read(
+                || async {
+                    self.exact_binding(binding)?;
+                    let projection = self.projection.lock().await;
+                    if !self.accepting.load(Ordering::SeqCst) {
+                        return Err(CommandError::new(
+                            "runtime_draining",
+                            "OpenCode is switching runtimes",
+                        ));
+                    }
+                    if projection.turns.running.is_some()
+                        || self
+                            .client
+                            .is_busy(&self.session)
+                            .await
+                            .map_err(provider_error)?
+                    {
+                        return Err(CommandError::new(
+                            "turn_busy",
+                            "OpenCode already has an active turn",
+                        ));
+                    }
+                    let existing = self
+                        .client
+                        .message(&self.session, &id)
+                        .await
+                        .map_err(provider_error)?
+                        .is_some();
+                    Ok((projection, existing))
+                },
+                |error| error.code == "read_timeout",
+            )
+            .await?;
             let context = TurnContext {
                 turn_id: intent.turn_id.clone(),
                 client_message_id: intent.client_message_id.clone(),
             };
             projection.turns.know(id.clone(), context.clone());
-            if self
-                .client
-                .message(&self.session, &id)
-                .await
-                .map_err(provider_error)?
-                .is_some()
-            {
+            if existing {
                 return Ok(json!({"messageID": id}));
             }
             // Events and Stop can arrive before the HTTP response.
@@ -430,7 +532,7 @@ impl<S: AgentTimelineStore + 'static> AgentProviderCommands for OpenCodeTimeline
                 return Err(command_error(error));
             }
             Ok(json!({"messageID": id}))
-        })
+        }))
     }
 
     fn answer_pending<'a>(
@@ -475,6 +577,13 @@ impl<S: AgentTimelineStore + 'static> AgentProviderCommands for OpenCodeTimeline
     ) -> AgentProviderCommandFuture<'a> {
         Box::pin(async move {
             self.exact_binding(binding)?;
+            if self.start_checks.waiting_for(request) {
+                self.stop.notify_one();
+                return Err(CommandError::new(
+                    "turn_not_ready",
+                    "OpenCode has no active Dure turn",
+                ));
+            }
             let projection = self.projection.lock().await;
             let active = projection
                 .turns
@@ -496,7 +605,7 @@ impl<S: AgentTimelineStore + 'static> AgentProviderCommands for OpenCodeTimeline
                 .client
                 .is_busy(&self.session)
                 .await
-                .map_err(provider_error)?
+                .map_err(|error| self.stop_error(error))?
             {
                 return Err(CommandError::new(
                     "turn_not_active",
@@ -506,7 +615,7 @@ impl<S: AgentTimelineStore + 'static> AgentProviderCommands for OpenCodeTimeline
             self.client
                 .abort(&self.session)
                 .await
-                .map_err(command_error)?;
+                .map_err(|error| self.stop_error(error))?;
             Ok(json!({"interrupted": true}))
         })
     }
@@ -518,17 +627,23 @@ impl<S: AgentTimelineStore + 'static> AgentProviderCommands for OpenCodeTimeline
         after: u64,
     ) -> AgentProviderCommandFuture<'a> {
         Box::pin(async move {
-            self.exact_binding(binding)?;
             let place = |value: u64| {
                 i64::try_from(value).map_err(|_| protocol_error("history place is out of range"))
             };
-            let page = history_page(
-                &self.client,
-                self.binding.provider_id.as_str(),
-                &self.session,
-                &self.places,
-                place(before)?,
-                place(after)?,
+            let page = retry_read(
+                || async {
+                    self.exact_binding(binding)?;
+                    history_page(
+                        &self.client,
+                        self.binding.provider_id.as_str(),
+                        &self.session,
+                        &self.places,
+                        place(before)?,
+                        place(after)?,
+                    )
+                    .await
+                },
+                |error| error.code == "read_timeout",
             )
             .await?;
             serde_json::to_value(page).map_err(|error| protocol_error(&error.to_string()))

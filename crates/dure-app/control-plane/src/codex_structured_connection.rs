@@ -69,7 +69,7 @@ fn failed_at(step: &'static str) -> impl Fn(JsonRpcSocketClientError) -> Error {
     move |error| launch_failed().with_detail(Some(format!("{step}: {}", error.detail)))
 }
 
-pub(crate) async fn attach<S: AgentTimelineStore + 'static>(
+pub(crate) async fn attach<S: AgentTimelineStore + dure_app::AgentSpawnJournalStore + 'static>(
     binding: &AgentInteractionBindingV1,
     endpoint: &Path,
     cwd: &Path,
