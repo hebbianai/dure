@@ -534,15 +534,15 @@ async fn record_queued_wake(
 /// signs in or recovery moves the conversation to another account.
 const SIGNED_OUT_WAKE_REASON: &str = "provider_wake_signed_out";
 
-/// Why a backend of 0.3.67 or older queued a wake to an agent that had not run
+/// Why a backend of 0.3.68 or older queued a wake to an agent that had not run
 /// a turn since it started. Now the Host is asked, as for any other agent.
 /// Such wakes are retried for their last day, so this goes with the release
 /// after the next.
 const OLD_FIRST_TURN_WAKE_REASON: &str = "provider_wake_awaits_first_turn";
 
-/// Whether a wake can reach a `provider_id` process that has only just
-/// started and reported nothing yet. Whether agy or Cursor is past its startup
-/// questions shows only once it runs, so no message starts one for itself.
+/// Whether a message may start a `provider_id` agent that sleeps. Whether agy
+/// or Cursor is past its startup questions shows only once it runs, so one
+/// could be started for nothing: its message waits for the person.
 pub(crate) fn reaches_a_fresh_process(provider_id: &str) -> bool {
     !matches!(provider_id, "antigravity" | "cursor")
 }

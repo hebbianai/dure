@@ -218,6 +218,10 @@ test("a deferred wake explains why no prompt was written, without implying a res
   expect(deferredWake(queued("provider_wake_signed_out"))).toMatchObject({ wakeReasonCode: "provider_wake_signed_out", message: expect.stringContaining("signed out") });
   expect(deferredWake(queued("provider_wake_signed_out")).message).toContain("signs in again or account recovery moves it");
   expect(deferredWake(queued("hmux_agent_prompt_runtime_changed")).message).toContain("has not shown since it started that its prompt is ready");
+  // A backend of 0.3.68 or older holds a restarted agy's messages until its first turn.
+  expect(deferredWake(queued("provider_wake_awaits_first_turn"))).toMatchObject({ wakeReasonCode: "provider_wake_awaits_first_turn", message: expect.stringContaining("waits for the agent's next turn") });
+  expect(deferredWake(queued("provider_wake_awaits_first_turn")).message).toContain("nothing is typed");
+  expect(deferredWake(queued("provider_wake_awaits_first_turn")).message).toContain("for up to 24 hours");
   expect(deferredWake(queued("hmux_input_held_at_limit"))).toMatchObject({ wakeReasonCode: "hmux_input_held_at_limit", message: expect.stringContaining("has not reset") });
   expect(deferredWake(queued("hmux_input_held_at_limit")).message).toContain("once the limit resets");
   expect(deferredWake(queued("hmux_input_held_at_limit")).message).toContain("for up to 24 hours after that");

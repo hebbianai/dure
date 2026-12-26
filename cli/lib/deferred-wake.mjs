@@ -10,6 +10,9 @@ const WAKE_WAITS = {
     "The same Agent sent a newer message with the same --replaces key before the target read this one. The newer message carries the wake; this one stays in the inbox and is read with it.",
   provider_wake_signed_out:
     "The target is signed out: its provider account's sign-in expired, so no wake prompt was written yet. Dure retries the wake for up to 24 hours once it signs in again or account recovery moves it to another account; the message stays in the inbox.",
+  // Only from a backend of 0.3.68 or older.
+  provider_wake_awaits_first_turn:
+    "The target is an Antigravity agent that hasn't run a turn since it started, as after a restart: agy doesn't tell Dure when its prompt is ready, and a startup question such as whether to trust the folder can be on screen, so no wake prompt is written and nothing is typed. The message stays in the inbox and waits for the agent's next turn: once it has run one, Dure writes the wake prompt, for up to 24 hours after the message was sent.",
   earlier_wake_unread:
     "An earlier wake prompt to the target was not read yet, and the inbox read it starts returns this message too, so this message gets no wake prompt of its own. Dure writes one only if that read leaves this message unread, or once the earlier wake has gone unread for two minutes; the message stays in the inbox.",
 };

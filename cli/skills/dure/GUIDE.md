@@ -1728,7 +1728,9 @@ Only a provider with Dure's durable inbox takes it (`claude`, `codex` and
 inbox also needs Dure's stable CLI on its host: without it the agent opens
 none, and `--track` is refused. After a restart, an agy agent is woken for a
 tracked message once its terminal says that it rests at its prompt. At its
-sign-in or another startup question the wake waits for up to 24 hours.
+sign-in or another startup question the wake waits for up to 24 hours. Once
+something was entered in its terminal before its first turn, the wake may wait
+for that turn.
 Before a send without `--track`, and before any send to a Chat agent, the CLI
 reads the target's Run records from its backend. A backend that refuses the read
 because it is busy or switching to a new generation is asked again for about four
