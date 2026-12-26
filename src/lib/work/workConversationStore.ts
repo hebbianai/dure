@@ -33,6 +33,12 @@ let answerWait: ReturnType<typeof setTimeout> | undefined;
 /** The open ones of the window's state, for what changes them. */
 const pickOpen = ({ columns, selected }: OpenConversations): OpenConversations => ({ columns, selected });
 
+/** What is open now; an answer asked for ends once another one is selected. */
+const nowOpen = (state: { answerAsked: string | null }, open: OpenConversations) => ({
+	...open,
+	answerAsked: state.answerAsked === open.selected ? state.answerAsked : null,
+});
+
 /** Rows of the list by their keys: the open ones side by side, and the
  * selected one, which a click on a row replaces. None chosen shows the
  * first. */
@@ -96,9 +102,8 @@ export const useWorkConversationStore = create<WorkConversationSelection>()((set
 	// What the person picks comes before what an alert asked for.
 	select: (key) =>
 		set((state) => ({
-			...withShown(pickOpen(state), key),
+			...nowOpen(state, withShown(pickOpen(state), key)),
 			opening: null,
-			answerAsked: state.answerAsked === key ? key : null,
 		})),
 	selectToAnswer: (key) => {
 		get().select(key);
@@ -118,11 +123,11 @@ export const useWorkConversationStore = create<WorkConversationSelection>()((set
 	openBeside: (key, at) =>
 		set((state) =>
 			hasRoomBeside(pickOpen(state), key, state.room)
-				? { ...withOpenedBeside(pickOpen(state), key, at), opening: null }
+				? { ...nowOpen(state, withOpenedBeside(pickOpen(state), key, at)), opening: null }
 				: state,
 		),
 	fits: (room) => set({ room }),
-	close: (key) => set((state) => withClosed(pickOpen(state), key)),
+	close: (key) => set((state) => nowOpen(state, withClosed(pickOpen(state), key))),
 	drag: (dragged) => set({ dragged }),
 	showAll: () => set({ all: true }),
 	search: (query) => set({ query }),

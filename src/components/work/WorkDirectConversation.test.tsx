@@ -535,15 +535,21 @@ describe("the terminal the agent runs in (#4106)", () => {
 			await waitFor(() => expect(document.activeElement).toBe(input()));
 		});
 
-		it("is asked for only until the person picks another conversation, and only a moment", () => {
+		it("is asked for only until the person goes to another conversation, and only a moment", () => {
 			vi.useFakeTimers();
 			try {
-				const { select, selectToAnswer } = useWorkConversationStore.getState();
+				const { close, openBeside, select, selectToAnswer } = useWorkConversationStore.getState();
 				const asked = () => useWorkConversationStore.getState().answerAsked;
 				selectToAnswer("local\nd");
 				select("local\nd");
 				expect(asked()).toBe("local\nd");
 				select("local\nsolo");
+				expect(asked()).toBeNull();
+				selectToAnswer("local\nd");
+				openBeside("local\nsolo");
+				expect(asked()).toBeNull();
+				selectToAnswer("local\nd");
+				close("local\nd");
 				expect(asked()).toBeNull();
 				selectToAnswer("local\nd");
 				vi.advanceTimersByTime(10_000);

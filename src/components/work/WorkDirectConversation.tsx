@@ -233,7 +233,7 @@ function ConversationArea({ row, name }: { row: WorkRow; name: string }) {
 		() => requestInSide({ kind: "terminal", turnsPane: true }),
 		[requestInSide],
 	);
-	useWorkAnswerAsked(row.key, agent, answerInTerminal);
+	useWorkAnswerAsked(row.key, ended ? undefined : agent, answerInTerminal);
 	const openOwnTerminal =
 		agent && runsInTerminal(agent) && !ended ? () => requestInSide({ kind: "terminal" }) : undefined;
 	const hideOwnTerminal = () => {
@@ -421,7 +421,7 @@ function AgentWork({
 		setColumnTerminal(row.key, false);
 		setFocusToken((token) => token + 1);
 	}, [row.key, setColumnTerminal]);
-	useWorkAnswerAsked(row.key, agent, showOwnTerminal);
+	useWorkAnswerAsked(row.key, ended ? undefined : agent, showOwnTerminal);
 	const showTerminal = runsInTerminal(agent) && !ended ? showOwnTerminal : undefined;
 	// With nothing to read yet, the terminal is what the column shows anyway.
 	const showConversation =

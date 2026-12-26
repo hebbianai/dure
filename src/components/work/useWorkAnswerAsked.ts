@@ -5,7 +5,8 @@ import { useStore } from "@/store";
 import type { Agent } from "@/types";
 
 /** Shows the agent's own terminal once, when the person came to answer the
- * agent and only that takes the answer (#4173). */
+ * agent and only that takes the answer (#4173). Without an agent, or with one
+ * whose session ended, what was asked just ends. */
 export function useWorkAnswerAsked(
 	key: string,
 	agent: Agent | undefined,
