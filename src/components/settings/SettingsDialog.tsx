@@ -60,7 +60,7 @@ type Destination = {
 
 export function SettingsDialog({
   onClose,
-  initialPage = "appearance",
+  initialPage,
   initialServer,
   initialProvider,
 }: {
@@ -83,7 +83,7 @@ export function SettingsDialog({
   const [query, setQuery] = useState("");
   const [narrowNavOpen, setNarrowNavOpen] = useState(false);
   const [destination, show] = useState<Destination>({
-    route: initialPage,
+    route: initialPage ?? "appearance",
     server: initialServer,
     provider: initialProvider,
   });
@@ -98,6 +98,9 @@ export function SettingsDialog({
       return;
     }
     previous.current = { initialPage, initialServer, initialProvider };
+    // Opening Settings while it is open, as ⌘, does, keeps the page and
+    // whatever runs in it.
+    if (!initialPage) return;
     show({ route: initialPage, server: initialServer, provider: initialProvider });
     setQuery("");
     setNarrowNavOpen(false);
@@ -321,7 +324,7 @@ export function SettingsDialog({
                   {([
                     ["accounts", t("settings.accounts.title"), () => (
                       <>
-                        <AccountsPage embedded onClose={onClose} />
+                        <AccountsPage embedded />
                         <TrustedFolders />
                         <SettingsSection>
                           <AccountRecoverySettings
@@ -331,7 +334,7 @@ export function SettingsDialog({
                         </SettingsSection>
                       </>
                     )],
-                    ["providers", t("settings.providers.title"), () => <ProvidersPage onClose={onClose} />],
+                    ["providers", t("settings.providers.title"), () => <ProvidersPage />],
                     ["agentTooling", t("settings.agentTooling.title"), () => <AgentToolingPage />],
                     ["usage", t("settings.stats.title"), () => <><UsageIndicators /><StatsPage /></>],
                   ] as const).map(([id, title, body]) => (

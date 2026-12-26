@@ -248,14 +248,15 @@ it("says nothing of a terminal that only took longer to end, and says it of one 
 		await screen.findByText("login-1");
 		fireEvent.click(screen.getByRole("button", { name: t("common.close") }));
 	};
-	calls.end.mockRejectedValueOnce(new Error("session_checkout_close_pending"));
+	const pending = new Error("session_checkout_close_pending");
+	calls.end.mockRejectedValueOnce(pending).mockRejectedValueOnce(pending).mockRejectedValueOnce(pending);
 	await openAndClose();
-	await waitFor(() => expect(calls.end).toHaveBeenCalledTimes(2));
+	await waitFor(() => expect(calls.end).toHaveBeenCalledTimes(4));
 	expect(calls.toast).not.toHaveBeenCalled();
 	calls.end.mockRejectedValue(new Error("no backend"));
 	await openAndClose();
 	await waitFor(() => expect(calls.toast).toHaveBeenCalledExactlyOnceWith(t("terminal.failure.unavailable")));
-	expect(calls.end).toHaveBeenCalledTimes(4);
+	expect(calls.end).toHaveBeenCalledTimes(10);
 });
 
 it("offers Resume again when the sign-in that still runs is asked for again", async () => {
@@ -301,7 +302,7 @@ it("offers the sign-in until one to the login worked, and then the Resume alone"
 	show(ended);
 	fireEvent.click(await signInButton());
 	const aside = (await screen.findByText("login-1")).closest("aside")!;
-	expect(aside.getAttribute("aria-label")).toBe(t("agents.chat.recovery.signInTo", { account: "Team" }).replace("…", ""));
+	expect(aside.getAttribute("aria-label")).toBe(t("common.loginWithName", { provider: "Claude Code", name: "Team" }));
 	act(() => calls.exit(0));
 	const resume = () => screen.findByRole("button", { name: t("terminal.recovery.resume") });
 	expect(await resume()).toBeTruthy();

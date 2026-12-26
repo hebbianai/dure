@@ -722,7 +722,7 @@ export const settingsEnglishTranslations = {
 	"settings.providers.cli.interactiveEnvironmentTimeout": "Your interactive shell took too long to load PATH, so {command} could not be checked.",
 	"settings.providers.cli.interactiveEnvironmentFailed": "Your interactive shell failed to load PATH, so {command} could not be checked.",
 	"settings.providers.install.title": "Other agents",
-	"settings.providers.install.desc": "Not found on this computer. Install runs each one's official installer in a terminal pane.",
+	"settings.providers.install.desc": "Not found on this computer. Install runs each one's official installer in a terminal.",
 	"settings.providers.cliUpdate.unknownChannel": "Update available ({version}), but the install method was not recognized — update manually via the vendor docs:",
 	"settings.providers.cliUpdate.unchanged": "The command succeeded, but the detected version is still {version}. The channel may not have the new release yet, or another install shadows this one on PATH:",
 	"settings.providers.cliUpdate.planChanged": "The install changed since this was checked — review the refreshed command and try again.",

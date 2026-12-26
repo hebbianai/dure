@@ -1,5 +1,4 @@
 use hmux_host::local_protocol::{InputReceiptState, OperationReceiptReason};
-#[cfg(feature = "terminal-state-stream")]
 use terminal_state_protocol::{
     InputFailed, InputFailureReason, InputReceipt, InputRefusalReason, InputRefused,
     InputWrittenToPty, input_receipt,
@@ -26,7 +25,6 @@ pub(crate) fn classic_outcome(
     }
 }
 
-#[cfg(feature = "terminal-state-stream")]
 pub(crate) fn written(
     record_id: u64,
     input_baseline_output_sequence: u64,
@@ -41,7 +39,6 @@ pub(crate) fn written(
     }
 }
 
-#[cfg(feature = "terminal-state-stream")]
 pub(crate) fn refused(
     record_id: u64,
     reason: InputRefusalReason,
@@ -59,7 +56,6 @@ pub(crate) fn refused(
 /// `detail` is the bounded failure class behind a catch-all reason; it is
 /// only forwarded with `ResourceLimit`, the one wire reason that hides its
 /// underlying cause.
-#[cfg(feature = "terminal-state-stream")]
 pub(crate) fn not_written(
     record_id: u64,
     reason: OperationReceiptReason,
@@ -109,7 +105,6 @@ pub(crate) fn not_written(
 /// An after-write failure: at least one byte reached the PTY. `HostExiting`
 /// and the catch-all keep their own wire reason; everything else is the
 /// PTY write itself. `detail` travels only with the catch-all.
-#[cfg(feature = "terminal-state-stream")]
 pub(crate) fn failed(
     record_id: u64,
     reason: OperationReceiptReason,
@@ -129,7 +124,7 @@ pub(crate) fn failed(
     }
 }
 
-#[cfg(all(test, feature = "terminal-state-stream"))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
