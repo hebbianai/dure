@@ -21,31 +21,34 @@ function takeBack(panelId: string): void {
 	stopWatching = undefined;
 }
 
-/** Tells the person that a move they made did not happen, at the first pane
- *  that stayed, for as long as that pane stays in its Space. It says nothing
- *  for a pane that is gone, and nothing for a Chat pane on screen whose draft
- *  is still on its way: its Space shows that move and what to do about it. */
+/** Tells the person that a move they made did not happen, for as long as the
+ *  first pane that stayed is in its Space: at that pane when this window shows
+ *  it, otherwise with the window's own notices. It counts the panes that
+ *  stayed. It says nothing for a pane that is gone, and nothing for a Chat pane
+ *  whose draft is still on its way out of the Space on screen or into it: that
+ *  Space shows the move and what to do about it. */
 export function tellPaneMoveFailed(
 	items: readonly DesktopPaneMoveItem[],
 ): void {
-	const { chatDraftMoves } = useStore.getState();
 	const shown = shownSpaceId();
-	const pane = items.find(
+	const onTheirWay = shown
+		? pendingAgentChatDraftMoves(useStore.getState().chatDraftMoves, shown)
+		: [];
+	const stayed = items.filter(
 		({ panelId, fromDesktopId }) =>
 			isDurablePaneOwned({ desktopId: fromDesktopId, panelId }) &&
-			!(
-				fromDesktopId === shown &&
-				pendingAgentChatDraftMoves(chatDraftMoves, fromDesktopId).some(
-					({ transfer }) => transfer.source.paneId === panelId,
-				)
-			),
+			!onTheirWay.some(({ transfer }) => transfer.source.paneId === panelId),
 	);
+	const pane = stayed[0];
 	if (!pane) return;
 	takeBack(pane.panelId);
 	said.set(pane.panelId, {
-		toast: showErrorToast(t("workspace.paneMove.failed"), {
-			paneId: pane.panelId,
-		}),
+		toast: showErrorToast(
+			stayed.length > 1
+				? t("workspace.paneMove.failedMany")
+				: t("workspace.paneMove.failed"),
+			{ paneId: pane.panelId },
+		),
 		desktopId: pane.fromDesktopId,
 	});
 	// A pane that moved or closed after all is no longer where this says.

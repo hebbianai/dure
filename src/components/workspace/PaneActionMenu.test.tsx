@@ -10,6 +10,9 @@ import {
   type PaneHeaderFold,
 } from "@/components/workspace/PaneActionMenu";
 import { buildPaneActionMenuSections } from "@/components/workspace/PaneActionMenuSections";
+import { t } from "@/lib/i18n";
+import { useStore } from "@/store";
+import { dismissShownToasts, shownToasts } from "@/test/shownToasts";
 
 const sections: PaneActionMenuSection[] = [
   {
@@ -247,6 +250,51 @@ describe("pane action menu basic-mode folding", () => {
 		// Pro mode lists pin as a pane action already.
 		expect(narrow({})?.items.map((item) => item.id)).toEqual(["maximize"]);
 		expect(narrow({})?.hiddenOn).toBe("context");
+	});
+
+	it("says at the pane that its move to another Space did not happen", async () => {
+		const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+		const before = useStore.getState();
+		useStore.setState({
+			spaces: [{ id: "space-1", name: "One" }],
+			layouts: {
+				"space-1": {
+					panels: {
+						"agent:agent-1": {
+							id: "agent:agent-1",
+							contentComponent: "terminal",
+							params: {},
+						},
+					},
+				},
+			},
+		});
+		try {
+			const move = buildPaneActionMenuSections(
+				builderArgs({
+					spaces: [
+						{ id: "space-1", name: "One" },
+						{ id: "removed", name: "Removed" },
+					],
+				}),
+			)
+				.flatMap((section) => section.items)
+				.find((item) => item.id === "move-to-space");
+			// The Space it is sent to was removed while the menu was open.
+			const removed = move && "groups" in move ? move.groups[0]?.items[0] : undefined;
+			expect(removed?.label).toBe("Removed");
+			removed?.onSelect();
+			await waitFor(() =>
+				expect(
+					shownToasts().map((toast) => [toast.text, toast.paneId]),
+				).toEqual([[t("workspace.paneMove.failed"), "agent:agent-1"]]),
+			);
+			expect(logged).toHaveBeenCalledTimes(1);
+		} finally {
+			dismissShownToasts();
+			useStore.setState(before);
+			logged.mockRestore();
+		}
 	});
 
 	it("keeps pin while pinned and the popout return path in a popout window", () => {

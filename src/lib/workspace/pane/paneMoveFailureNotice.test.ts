@@ -90,6 +90,18 @@ it("says nothing for a pane that is gone, and speaks at the first that stayed", 
 	expect(saidAt()).toEqual(["term:b"]);
 });
 
+it("speaks of all of them when several panes stayed, and of the one when the others are gone", () => {
+	const said = () => shownToasts().map((toast) => [toast.text, toast.paneId]);
+	tellPaneMoveFailed([at("term:a"), at("term:closed"), at("term:far", "other")]);
+	expect(said()).toEqual([[t("workspace.paneMove.failedMany"), "term:a"]]);
+	expect(t("workspace.paneMove.failedMany")).not.toBe(
+		"workspace.paneMove.failedMany",
+	);
+	dismissShownToasts();
+	tellPaneMoveFailed([at("term:closed"), at("term:b")]);
+	expect(said()).toEqual([[t("workspace.paneMove.failed"), "term:b"]]);
+});
+
 it("takes it back when the pane leaves its Space after all", () => {
 	tellPaneMoveFailed([at("term:a")]);
 	tellPaneMoveFailed([at("term:far", "other")]);
@@ -145,4 +157,26 @@ it("says nothing for a Chat pane on screen whose draft move its Space shows", ()
 	]);
 	useWindowSidebarStore.getState().setTab("work");
 	expect(tellWith(move("source", "source", "other"))).toEqual(["agent:chat"]);
+});
+
+it("says nothing for a Chat pane dropped in from a Space not on screen, whose arriving draft the Space on screen shows", () => {
+	// The pane is in the other Space, and its draft was sent ahead to this one.
+	useStore.setState((state) => ({
+		layouts: { ...state.layouts, other: layout("term:far", "agent:chat") },
+		chatDraftMoves: {
+			chat: {
+				role: "destination",
+				transfer: {
+					source: { desktopId: "other", paneId: "agent:chat" },
+					destination: { desktopId: "source" },
+				},
+			} as AgentChatDraftMove,
+		},
+	}));
+	tellPaneMoveFailed([at("agent:chat", "other")]);
+	expect(saidAt()).toEqual([]);
+	// The same drop while the window shows another Space gets its answer.
+	useStore.setState({ activeSpaceId: "other" });
+	tellPaneMoveFailed([at("agent:chat", "other")]);
+	expect(saidAt()).toEqual(["agent:chat"]);
 });

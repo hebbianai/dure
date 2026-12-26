@@ -50,10 +50,10 @@ async function placeAgentPane(
 				target.desktopId,
 				target.position,
 			);
+			// A move that failed has said so, and the pane stays where it is.
+			if (receipt.error) return;
 			if (!receipt.movedPanelIds.includes(panelId)) {
-				throw new Error(
-					receipt.error?.code ?? "recent_session_pane_move_was_not_committed",
-				);
+				throw new Error("recent_session_pane_move_was_not_committed");
 			}
 			navigateToPanel(target.desktopId, panelId);
 			return;
