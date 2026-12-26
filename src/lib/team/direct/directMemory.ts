@@ -15,7 +15,7 @@ import {
 	DURABLE_FIELD_MISSING,
 	type DurableFieldConvergence,
 } from "@/lib/persistence/durableWriteCoordinator";
-import { createReferenceAwareLocalStorage, followOtherWindows } from "@/lib/persistence/persistStorage";
+import { createReferenceAwareLocalStorage } from "@/lib/persistence/persistStorage";
 import { readAnswers } from "@/lib/team/client/askContract";
 import { readAttachment } from "@/lib/team/client/contract";
 import type { KeptPost, KeptPosts } from "@/lib/team/client/keptPosts";
@@ -127,7 +127,17 @@ export const useDirectMemory = create<DirectMemory>()(
 	}),
 );
 
-followOtherWindows(STORAGE_KEY, storage, () => useDirectMemory.persist.rehydrate());
+if (typeof window !== "undefined") {
+	window.addEventListener("storage", (event) => {
+		if (event.key !== STORAGE_KEY) return;
+		// This window's own last write may still be on its way: it is merged
+		// with the other's first. One that fails stays as it is here.
+		void storage.reconcile(STORAGE_KEY).then(
+			() => useDirectMemory.persist.rehydrate(),
+			() => undefined,
+		);
+	});
+}
 
 const without = <T>(all: Readonly<Record<string, T>>, key: string): Readonly<Record<string, T>> => {
 	const { [key]: _gone, ...rest } = all;

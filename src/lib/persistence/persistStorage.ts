@@ -89,20 +89,27 @@ export interface ReferenceAwarePersistStorage<S extends Record<string, unknown>>
 }
 
 /**
- * Keeps a persisted store in step with what another window saves under
- * `name`. This window's own last write may still be on its way: it is merged
- * with the other's first. A merge that fails leaves this window as it is.
+ * Reads a store again from storage without dropping what this window changed
+ * and has not saved yet: that is saved first, merged with what is stored. A
+ * change made while one is being saved is saved too; one that cannot be saved
+ * is left. `rehydrate` starts in the same step as the last look for one.
  */
-export function followOtherWindows(
+export async function rehydrateFromDurableStorage(
+	storage: {
+		reconcile(name: string): Promise<void>;
+		pendingProjectionId?(): number | null;
+	},
 	name: string,
-	storage: Pick<ReferenceAwarePersistStorage<never>, "reconcile">,
 	rehydrate: () => unknown,
-): void {
-	if (typeof window === "undefined") return;
-	window.addEventListener("storage", (event) => {
-		if (event.key !== name) return;
-		void storage.reconcile(name).then(rehydrate, () => undefined);
-	});
+): Promise<void> {
+	let previousPendingId: number | null = null;
+	for (;;) {
+		await storage.reconcile(name);
+		const pendingId = storage.pendingProjectionId?.() ?? null;
+		if (pendingId === null || pendingId === previousPendingId) break;
+		previousPendingId = pendingId;
+	}
+	await rehydrate();
 }
 
 interface ReferenceAwareLocalStorageOptions<S extends Record<string, unknown>> {

@@ -1,10 +1,7 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import { asRecord } from "@/lib/payloadGuards";
-import {
-	createReferenceAwareLocalStorage,
-	followOtherWindows,
-} from "@/lib/persistence/persistStorage";
+import { createReferenceAwareLocalStorage } from "@/lib/persistence/persistStorage";
 
 /** A conversation's name on its way from an ended Agent to the one that
  * continues it. */
@@ -31,9 +28,6 @@ export type ContinuedConversationsByEndedAgent = Readonly<
 >;
 
 const STORAGE_KEY = "agent-ide-continued-conversations";
-const storage = createReferenceAwareLocalStorage<{
-	continued: ContinuedConversationsByEndedAgent;
-}>();
 
 function normalizeContinued(value: unknown): ContinuedConversationsByEndedAgent {
 	return Object.fromEntries(
@@ -80,7 +74,7 @@ export const useContinuedConversations = create<{
 		{
 			name: STORAGE_KEY,
 			version: 1,
-			storage,
+			storage: createReferenceAwareLocalStorage(),
 			merge: (persisted, current) => ({
 				...current,
 				continued: normalizeContinued(asRecord(persisted)?.continued),
@@ -89,9 +83,13 @@ export const useContinuedConversations = create<{
 	),
 );
 
-followOtherWindows(STORAGE_KEY, storage, () =>
-	useContinuedConversations.persist.rehydrate(),
-);
+if (typeof window !== "undefined") {
+	window.addEventListener("storage", (event) => {
+		if (event.key === STORAGE_KEY) {
+			void useContinuedConversations.persist.rehydrate();
+		}
+	});
+}
 
 /** Whether the app already acted on this Agent's continuation, as far as this
  * window knows or storage says: a window may not have heard yet of what the

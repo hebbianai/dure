@@ -2531,3 +2531,13 @@ describe("empty-over-non-empty guard during early writes", () => {
 		expect(finalValue).toBe(JSON.stringify(emptyState));
 	});
 });
+
+describe("convergeDurableRecord", () => {
+	it("keeps a key named like a prototype property as a key of its own", () => {
+		const record = { at: 1 };
+		const stored = Object.fromEntries([["__proto__", record]]);
+		const merged = convergeDurableRecord({}, {}, stored) as Record<string, unknown>;
+		expect(Object.entries(merged)).toEqual([["__proto__", record]]);
+		expect(Object.getPrototypeOf(merged)).toBe(Object.prototype);
+	});
+});

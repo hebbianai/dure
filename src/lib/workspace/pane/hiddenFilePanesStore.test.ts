@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
+	clearFilePaneHidden,
 	markFilePaneHidden,
 	normalizeHiddenFilePanes,
 	useHiddenFilePanes,
@@ -25,7 +26,6 @@ function otherWindowWrites(hidden: Record<string, unknown>, heard = true) {
 describe("hidden file panes in several running windows", () => {
 	beforeEach(async () => {
 		localStorage.clear();
-		useHiddenFilePanes.setState({ hidden: {} });
 		await useHiddenFilePanes.persist.rehydrate();
 	});
 
@@ -49,15 +49,6 @@ describe("hidden file panes in several running windows", () => {
 		expect(Object.keys(stored()).sort()).toEqual(["pane-a", "pane-b"]);
 	});
 
-	it("reads nothing again for what another window saved under another name", async () => {
-		const reads = vi.spyOn(Storage.prototype, "getItem");
-		localStorage.setItem("agent-ide-something-else", "{}");
-		window.dispatchEvent(new StorageEvent("storage", { key: "agent-ide-something-else" }));
-		await new Promise((resolve) => setTimeout(resolve, 20));
-		expect(reads.mock.calls.filter(([name]) => name === KEY)).toEqual([]);
-		reads.mockRestore();
-	});
-
 	it("keeps the record a click holds when another window hides a different pane", async () => {
 		markFilePaneHidden("pane-a", hiddenAt("/a.ts"));
 		await expect.poll(() => Object.keys(stored())).toEqual(["pane-a"]);
@@ -65,6 +56,20 @@ describe("hidden file panes in several running windows", () => {
 		otherWindowWrites({ ...stored(), "pane-b": theirs });
 		await vi.waitFor(() => expect(Object.keys(here()).sort()).toEqual(["pane-a", "pane-b"]));
 		expect(here()["pane-a"]).toBe(held);
+	});
+
+	it("brings back no pane this window restored before it heard that another window saved it again", async () => {
+		markFilePaneHidden("pane-a", hiddenAt("/a.ts"));
+		await expect.poll(() => Object.keys(stored())).toEqual(["pane-a"]);
+		/** Another window of this app: its own state over the same storage. */
+		vi.resetModules();
+		const other = await import("@/lib/workspace/pane/hiddenFilePanesStore");
+		await other.useHiddenFilePanes.persist.rehydrate();
+		// It saves this window's record too, as it read it.
+		other.markFilePaneHidden("pane-b", hiddenAt("/b.ts", "desk-2"));
+		await expect.poll(() => Object.keys(stored()).sort()).toEqual(["pane-a", "pane-b"]);
+		clearFilePaneHidden("pane-a");
+		await expect.poll(() => Object.keys(stored())).toEqual(["pane-b"]);
 	});
 });
 

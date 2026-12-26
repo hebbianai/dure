@@ -20,7 +20,10 @@ import {
 } from "@/lib/persistence/persistedAppState";
 import { nanoid } from "nanoid";
 import type { Space } from "@/types";
-import { createReferenceAwareLocalStorage } from "@/lib/persistence/persistStorage";
+import {
+  createReferenceAwareLocalStorage,
+  rehydrateFromDurableStorage,
+} from "@/lib/persistence/persistStorage";
 import { convergePersistedAppState } from "@/lib/persistence/persistedAppStateConvergence";
 import { publishDurableStoreChanged } from "@/lib/workspace/window/durableStoreBroadcast";
 import { requestSpaceWindow, thisWindowShows } from "@/lib/workspace/window/spaceWindow";
@@ -388,17 +391,14 @@ export const useStore = create<AppState>()(
 
 /** Reconcile this realm's dirty projection before replacing it from storage. */
 export async function rehydrateAppStoreFromDurableStorage(): Promise<void> {
-	let previousPendingId: number | null = null;
-	for (;;) {
-		await durableAppStorage.reconcile(DURABLE_APP_STORE_NAME);
-		const pendingId = durableAppStorage.pendingProjectionId?.() ?? null;
-		if (pendingId === null || pendingId === previousPendingId) break;
-		previousPendingId = pendingId;
-	}
 	const persistence = useStore as unknown as {
 		persist: { rehydrate: () => Promise<void> | void };
 	};
-	await Promise.resolve(persistence.persist.rehydrate());
+	await rehydrateFromDurableStorage(
+		durableAppStorage,
+		DURABLE_APP_STORE_NAME,
+		() => persistence.persist.rehydrate(),
+	);
 }
 
 useStore.subscribe(() => {

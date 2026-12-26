@@ -5,12 +5,12 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import { type FileTarget, fileTargetFromParams } from "@/lib/files/fileTarget";
+import { followDurableStore } from "@/lib/persistence/followDurableStore";
+import { createHiddenPaneStorage } from "@/lib/workspace/pane/hiddenPaneStorage";
 import {
-	createHiddenPaneStorage,
 	type HiddenPaneAnchor,
 	normalizeHiddenPaneAnchor,
 } from "@/lib/workspace/pane/hiddenPanesStore";
-import { followOtherWindows } from "@/lib/persistence/persistStorage";
 
 export interface HiddenFilePaneRecord {
 	desktopId: string;
@@ -81,7 +81,7 @@ function savedHiddenFilePanes(
 }
 
 const STORAGE_KEY = "agent-ide-hidden-file-panes";
-const storage = createHiddenPaneStorage<HiddenFilePaneRecord>();
+const storage = createHiddenPaneStorage(normalizeHiddenFilePanes);
 
 export const useHiddenFilePanes = create<HiddenFilePanesStore>()(
 	persist(
@@ -114,7 +114,7 @@ export const useHiddenFilePanes = create<HiddenFilePanesStore>()(
 	),
 );
 
-followOtherWindows(STORAGE_KEY, storage, () =>
+followDurableStore(STORAGE_KEY, storage, () =>
 	useHiddenFilePanes.persist.rehydrate(),
 );
 

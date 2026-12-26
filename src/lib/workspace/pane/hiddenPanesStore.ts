@@ -6,14 +6,8 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import { track } from "@/lib/ipc/telemetry";
-import {
-	convergeDurableRecord,
-	createFieldwiseDurableStateConvergence,
-} from "@/lib/persistence/durableWriteCoordinator";
-import {
-	createReferenceAwareLocalStorage,
-	followOtherWindows,
-} from "@/lib/persistence/persistStorage";
+import { followDurableStore } from "@/lib/persistence/followDurableStore";
+import { createHiddenPaneStorage } from "@/lib/workspace/pane/hiddenPaneStorage";
 
 /** 원래 자리 복원 힌트.
  *  - grid: 이웃 pane과 그 이웃 기준 방향 — 구 저장분/stacked-group 폴백용.
@@ -102,19 +96,8 @@ export function normalizeHiddenPanes(
 	return entries;
 }
 
-/** Where a map of hidden panes is saved. Every window hides panes and brings
- *  them back: each pane has a key of its own, and what two windows changed is
- *  merged key by key. */
-export function createHiddenPaneStorage<R>() {
-	return createReferenceAwareLocalStorage<{ hidden: Record<string, R> }>({
-		convergeState: createFieldwiseDurableStateConvergence<{
-			hidden: Record<string, R>;
-		}>({ hidden: convergeDurableRecord }),
-	});
-}
-
 const STORAGE_KEY = "agent-ide-hidden-panes";
-const storage = createHiddenPaneStorage<HiddenPaneRecord>();
+const storage = createHiddenPaneStorage(normalizeHiddenPanes);
 
 export const useHiddenPanes = create<HiddenPanesStore>()(
 	persist(
@@ -161,7 +144,7 @@ export const useHiddenPanes = create<HiddenPanesStore>()(
 	),
 );
 
-followOtherWindows(STORAGE_KEY, storage, () =>
+followDurableStore(STORAGE_KEY, storage, () =>
 	useHiddenPanes.persist.rehydrate(),
 );
 

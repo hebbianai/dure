@@ -22,7 +22,6 @@ function otherWindowWrites(hidden: Record<string, unknown>, heard = true) {
 describe("hidden agent panes in several running windows", () => {
 	beforeEach(async () => {
 		localStorage.clear();
-		useHiddenPanes.setState({ hidden: {} });
 		await useHiddenPanes.persist.rehydrate();
 	});
 
