@@ -12,38 +12,21 @@ fn notice() -> Occasion {
 /// (`agentAttentionNotifier.ts`, `NOTIFICATION_POLICY`).
 #[test]
 fn the_rules_hold_back_what_the_desktop_holds_back() {
-    let muted = AgentFacts {
-        muted: true,
-        ..AgentFacts::default()
-    };
-    let worker = AgentFacts {
-        dispatched_worker: true,
-        ..AgentFacts::default()
-    };
+    let muted = AgentFacts { muted: true };
     let off = AlertRules {
         agent_messages: true,
     };
     let rows = [
-        (approval(), [Some(Held::Muted), None]),
-        (Occasion::Failure, [Some(Held::Muted), None]),
-        (
-            Occasion::Question,
-            [Some(Held::Muted), Some(Held::DispatchedWorker)],
-        ),
-        (Occasion::SignIn, [Some(Held::Muted), None]),
-        // A worker's notices reach the person, as on the desktop
-        // (`agentAttentionNotifier.ts`, `notify`).
-        (notice(), [Some(Held::Muted), None]),
+        approval(),
+        Occasion::Failure,
+        Occasion::Question,
+        Occasion::SignIn,
+        notice(),
     ];
-    for (occasion, [when_muted, when_worker]) in rows {
+    for occasion in rows {
         assert_eq!(
             held_by_rules(&occasion, muted, off),
-            when_muted,
-            "{occasion:?}"
-        );
-        assert_eq!(
-            held_by_rules(&occasion, worker, off),
-            when_worker,
+            Some(Held::Muted),
             "{occasion:?}"
         );
         assert_eq!(held_by_rules(&occasion, AgentFacts::default(), off), None);
