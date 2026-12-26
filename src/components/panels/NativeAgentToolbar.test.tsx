@@ -86,7 +86,7 @@ function completeRuntime(surface: AgentToolbarSurface): NativeAgentToolbarRuntim
 		},
 		view: {
 			setView: vi.fn(async () => {}),
-			requestChat: vi.fn(async () => {}),
+			requestChat: vi.fn(async () => "completed" as const),
 			applyChatNow: vi.fn(async () => {}),
 			cancelChat: vi.fn(async () => {}),
 		},

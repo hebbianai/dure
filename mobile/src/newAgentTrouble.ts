@@ -1,5 +1,6 @@
 /** What New says of a start that needs the person, with its facts behind a fold. */
 import { asRecord } from "@/lib/payloadGuards";
+import { givingMessage } from "@/lib/work/startOutcome";
 import { FOLDER_WAITING, startStepDetails, startStepSentence } from "@/lib/agents/startStepWords";
 import iconChevronRight from "./assets/icon-chevron-right.svg";
 import { element, glyph } from "./dom";
@@ -56,9 +57,9 @@ export function newAgentTrouble(
 	};
 }
 
-/** What New says of a start that has no conversation yet. */
+/** What New says of a start whose conversation it can't open yet. */
 export function startNotice(receipt: NewResult["receipt"], computer: string): NewTrouble {
-	return receipt && !inProgress(receipt)
+	return receipt && !inProgress(receipt) && !givingMessage(receipt)
 		? newAgentTrouble(receipt, computer)
 		: { next: t("new.pending"), starting: true };
 }

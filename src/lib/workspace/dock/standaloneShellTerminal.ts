@@ -3,6 +3,7 @@ import { nanoid } from "nanoid";
 import { t } from "@/lib/i18n";
 import { backendSupports, hmux, homeDir } from "@/lib/ipc";
 import { BACKEND_FEATURES } from "@/lib/platform/backendCompatibility";
+import { utf16LeBase64 } from "@/lib/platform/shell";
 import {
 	hmuxStandaloneBinding,
 	hmuxStandalonePaneParams,
@@ -38,15 +39,6 @@ import type { TerminalEnvironment } from "@/types";
 export interface StandalonePaneExtras {
 	readonly title?: string;
 	readonly closeOnSuccess?: boolean;
-}
-
-function utf16LeBase64(value: string): string {
-	let bytes = "";
-	for (let index = 0; index < value.length; index += 1) {
-		const codeUnit = value.charCodeAt(index);
-		bytes += String.fromCharCode(codeUnit & 0xff, codeUnit >>> 8);
-	}
-	return btoa(bytes);
 }
 
 function powershellSingleQuote(value: string): string {

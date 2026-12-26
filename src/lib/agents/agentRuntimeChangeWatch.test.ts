@@ -253,6 +253,7 @@ async function resyncFortyAgents(backend: ReturnType<typeof busyBackend>) {
 		snapshot: () => useStore.getState(),
 		inspect: backend.inspect,
 		project,
+		projectAtRest: vi.fn(),
 		convergeUnmanaged: vi.fn(),
 		warn,
 	});
@@ -306,4 +307,21 @@ it("checks a restarted terminal once on opening because the census cannot report
 	const { hints } = install();
 	await flush();
 	expect(hinted(hints)).toEqual(["moved"]);
+});
+
+it("reads an agent again on opening while its record shows a change kept for its rest", async () => {
+	const waiting: Agent = {
+		...nativeAgent("waiting"),
+		atRest: {
+			changeId: "change-1",
+			askedRevision: 7,
+			choice: { model: { id: "opus" } },
+			askedAtMs: 1,
+			deadlineMs: 2,
+		},
+	};
+	useStore.setState({ agents: [waiting, nativeAgent("ordinary")] });
+	const { hints } = install();
+	await flush();
+	expect(hinted(hints)).toEqual(["waiting"]);
 });

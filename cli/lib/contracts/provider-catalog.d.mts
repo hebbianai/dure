@@ -75,6 +75,8 @@ export interface ProviderSpec {
   skipPermFlag?: string;
   /** 계정 로그인 명령 (없으면 cmd를 그냥 실행 — claude처럼 실행 시 로그인하는 CLI) */
   loginCmd?: string;
+  /** Interactive sign-in on this computer when the installed Dure CLI supports it. */
+  localLoginCmd?: string;
   /** Login without a browser or localhost callback on the provider host. */
   remoteLoginCmd?: string;
   /** A backend signs this provider in on its own host (`dure accounts add`);

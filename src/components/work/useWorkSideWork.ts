@@ -6,7 +6,6 @@ import { hostWaitOf, waitsInTerminal } from "@/lib/agents/inputReason";
 import { hasSessionAgentRuntimeObservation } from "@/lib/sessions/runtime/sessionRuntimeStoreSlice";
 import { agentNow } from "@/lib/work/agentNow";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
-import { agentCredentialReferenceId } from "@/lib/agents/agentLaunchCredential";
 import { agentRuntimeTransitionBackendProfileId } from "@/lib/agents/agentRuntimeProfileSwitch";
 import { transitionAgentRuntime } from "@/lib/agents/agentRuntimeTransitionAction";
 import {
@@ -145,21 +144,10 @@ export function useWorkSideWork({
 			agent,
 			project,
 		);
-		const base = localNativeAgentViewPort(
-			agent.id,
-			async (sourceStopPolicy, expectedSourceRevision) => {
-				await transitionAgentRuntime({
-					agentId: agent.id,
-					...(backendProfileId !== undefined ? { backendProfileId } : {}),
-					targetInteractionProfile: "structured_protocol",
-					sourceStopPolicy,
-					expectedSourceRevision,
-					credentialAction: {
-						targetCredentialId: agentCredentialReferenceId(agent) ?? null,
-					},
-				});
-			},
-		);
+		const base = localNativeAgentViewPort({
+			agentId: agent.id,
+			...(backendProfileId !== undefined && { backendProfileId }),
+		});
 		return {
 			...base,
 			setView: async (next) => {

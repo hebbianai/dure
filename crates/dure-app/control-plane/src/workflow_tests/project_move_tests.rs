@@ -45,11 +45,13 @@ pub(super) async fn setup_provider_running(
         },
     )
     .await;
-    state.agent_providers = Arc::new(provider_extension::test_bundled_provider_registry(
-        provider,
-        root.path().join("codex-fixture").to_str().unwrap(),
-        false,
-    ));
+    let executable = root.path().join("codex-fixture");
+    let executable = executable.to_str().unwrap();
+    state.agent_providers = Arc::new(if provider == "antigravity" {
+        provider_extension::test_launcher_provider_registry(provider, executable)
+    } else {
+        provider_extension::test_bundled_provider_registry(provider, executable, false)
+    });
     let accounts = root.path().join("accounts");
     fs::create_dir(&accounts).unwrap();
     fs::set_permissions(&accounts, fs::Permissions::from_mode(0o700)).unwrap();

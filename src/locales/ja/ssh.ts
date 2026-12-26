@@ -135,6 +135,8 @@ export const ssh: Record<string, string> = {
 	"ssh.remoteExplorer.title": "リモートエクスプローラー",
 	"ssh.removeHost.action": "ホストを削除",
 	"ssh.removeHost.cleanupFailed": "SSH ホストを安全にクリーンアップできなかったため、ホストを維持しました。\n{error}",
+	"ssh.removeHost.linksUnread": "各バックエンドがどのサーバーにあるかを記録した backend-hosts.json を読み取れませんでした。",
+	"ssh.removeHost.profilesUnread": "このコンピューターのバックエンドの一覧を記録した backend-profiles.json を読み取れませんでした。",
 	"ssh.removeHost.cleanupSummary": "リモートプロジェクト {projects} 個、エージェント {agents} 個、開いている SSH セッション {sessions} 個を整理します。",
 	"ssh.removeHost.confirm": "ホスト '{name}' を削除しますか？",
 	"ssh.removeHost.confirmNamed": "'{name}' を削除しますか？",

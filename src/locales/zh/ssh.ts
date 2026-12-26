@@ -135,6 +135,8 @@ export const ssh: Record<string, string> = {
 	"ssh.remoteExplorer.title": "远程资源管理器",
 	"ssh.removeHost.action": "移除主机",
 	"ssh.removeHost.cleanupFailed": "无法安全清理该 SSH 主机，因此已保留它。\n{error}",
+	"ssh.removeHost.linksUnread": "无法读取 backend-hosts.json，该文件记录了每个后端所在的服务器。",
+	"ssh.removeHost.profilesUnread": "无法读取 backend-profiles.json，该文件列出了这台电脑的后端。",
 	"ssh.removeHost.cleanupSummary": "将清理 {projects} 个远程项目、{agents} 个代理以及 {sessions} 个已打开的 SSH 会话。",
 	"ssh.removeHost.confirm": "要移除主机“{name}”吗？",
 	"ssh.removeHost.confirmNamed": "要移除“{name}”吗？",

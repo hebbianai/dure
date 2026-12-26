@@ -4,7 +4,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { BackendTransportError } from "../cli/lib/backend-transport.mjs";
 import { chatInputObserver, sendTrackedChatInput } from "../cli/lib/chat-input-tracking.mjs";
-import { DELIVER_INPUT_CAPABILITY, chatInputIds, sendChatInput } from "../cli/lib/chat-input.mjs";
+import { DELIVER_INPUT_CAPABILITY, READ, chatInputIds, sendChatInput } from "../cli/lib/chat-input.mjs";
 import { SendFailure } from "../cli/lib/send-failure.mjs";
 import { readMessageTracking } from "../cli/lib/tracked-message.mjs";
 import { binding, refusal, sendBackend } from "./fixtures/send-backend.mjs";
@@ -144,7 +144,6 @@ describe("chat input to a backend that delivers it", () => {
   });
 
   it.each([
-    ["the provider never confirmed it", answering("unconfirmed", { state: "uncertain" })],
     ["every answer was lost", LOST],
     ["the store could not say", refusal("agent_conversation_store_failed")],
     ["the answer is for another conversation", answering("started", { state: "accepted",
@@ -161,6 +160,40 @@ describe("chat input to a backend that delivers it", () => {
     expect(error.message).toContain("delivery is uncertain and stayed so when Dure checked. Read it with dure transcript " +
       "agent-chat before sending again with --idempotency-key key-1.");
     expect(new Set(f.writes().map(({ body }) => body.clientMessageId)).size).toBe(1);
+  });
+
+  it.each(["uncertain", "failed"])("says to send again without the key when the message's turn ended without a " +
+    "confirmation (%s)", async (state) => {
+    const f = delivering({ answers: { [DELIVER]: answering("unconfirmed", { state }) } });
+    const error = await sender(f).send().catch((caught) => caught);
+    expect(error).toBeInstanceOf(SendFailure);
+    expect(error).toMatchObject({ code: "chat_input_uncertain", deliveryState: "outcome_unknown" });
+    // Asked again under the same key, the backend gives this answer again.
+    expect(error.message).toContain("delivery is uncertain and stayed so when Dure checked. Read dure transcript " +
+      "agent-chat to see whether the agent answered it; the message shows there either way. If it did not, send it " +
+      "again without --idempotency-key: the same key gets this answer again.");
+    expect(error.message).not.toContain("key-1");
+    expect(new Set(f.writes().map(({ body }) => body.clientMessageId)).size).toBe(1);
+  });
+
+  const same = (response) => response;
+  it.each([
+    // Its provider may still confirm it under this key.
+    ["is still being handed the message", "prepared", same],
+    // Its cloud may hold a message this conversation does not show (#4205, #4324).
+    ["runs in a cloud", "failed", (response) => ({ ...response, result: { ...response.result, place: { kind: "cloud" } } })],
+    ["could not be asked where it runs", "failed", () => { throw LOST; }],
+  ])("keeps the key's advice for a message never confirmed whose agent %s", async (_, state, reading) => {
+    const f = delivering({ answers: { [DELIVER]: answering("unconfirmed", { state }) } });
+    const request = f.requestBackend;
+    f.requestBackend = async (...args) => {
+      const response = await request(...args);
+      return args[1].operation === READ ? reading(response) : response;
+    };
+    const error = await sender(f).send().catch((caught) => caught);
+    expect(error).toMatchObject({ code: "chat_input_uncertain", deliveryState: "outcome_unknown" });
+    expect(error.message).toContain("delivery is uncertain and stayed so when Dure checked. Read it with dure transcript " +
+      "agent-chat before sending again with --idempotency-key key-1.");
   });
 
   it.each(["backend_busy", "agent_conversation_not_found"])(

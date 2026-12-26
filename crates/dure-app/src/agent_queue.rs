@@ -1,5 +1,7 @@
 //! Accepted future input belongs to the conversation, independently of its views.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -58,6 +60,15 @@ pub struct AgentQueuedInputPageV1 {
     pub interaction_session_id: AgentInteractionSessionIdV1,
     pub inputs: Vec<AgentQueuedInputV1>,
     pub next_after: Option<i64>,
+}
+
+/// How many inputs wait in one conversation's queue, and since when the
+/// oldest does (#4189).
+#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentQueuedInputWaitV1 {
+    pub count: i64,
+    pub since_ms: i64,
 }
 
 impl AgentQueuedInputPageV1 {
@@ -271,6 +282,13 @@ pub trait AgentQueuedTurnStore: Send + Sync {
     ) -> DomainStoreFuture<'a, bool>;
 
     fn agents_with_queued_turns(&self) -> DomainStoreFuture<'_, Vec<AgentIdV1>>;
+
+    /// What waits in the queue of each of `sessions`, read at once for a
+    /// listing. A conversation in which nothing waits is left out.
+    fn queued_input_waits<'a>(
+        &'a self,
+        sessions: &'a [AgentInteractionSessionIdV1],
+    ) -> DomainStoreFuture<'a, BTreeMap<AgentInteractionSessionIdV1, AgentQueuedInputWaitV1>>;
 
     /// Atomically claims the oldest input and prepares its existing turn effect.
     /// A replay never obtains permission to execute that effect again.

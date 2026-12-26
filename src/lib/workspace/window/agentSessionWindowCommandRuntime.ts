@@ -211,24 +211,31 @@ export async function executeAgentSessionWindowCommand(
 		command.action === "set_native_view" ||
 		command.action === "chat_handover"
 	) {
-		// The same handover runtime and shared Chat transition the source pane's
-		// own View control uses; its in-flight guard and the durable intent fence
-		// a move started from the pane and one started from its large window.
+		// The same handover runtime the source pane's own View control uses: its
+		// in-flight guard fences a move started from the pane and one started
+		// from its large window, and the agent's backend keeps the one that waits.
 		const handover = await import("@/lib/agents/chatHandoverRuntime");
 		requireSourceAgent(command, presentationRuntime);
 		if (command.action === "set_native_view") {
 			handover.setNativeAgentView(command.agentId, command.view);
 			return { kind: "view_set" };
 		}
+		const port = handover.localNativeAgentViewPort({
+			agentId: command.agentId,
+		});
 		if (command.step === "request") {
-			const result = await handover.requestChatHandover(command.agentId);
-			return { kind: "chat_handover", outcome: result.kind };
+			return {
+				kind: "chat_handover",
+				outcome: await handover.requestChatHandover({
+					agentId: command.agentId,
+				}),
+			};
 		}
 		if (command.step === "apply_now") {
-			await handover.applyChatHandoverNow(command.agentId);
+			await port.applyChatNow();
 			return { kind: "chat_handover", outcome: "applied" };
 		}
-		handover.cancelChatHandover(command.agentId);
+		await port.cancelChat();
 		return { kind: "chat_handover", outcome: "cancelled" };
 	}
 
@@ -272,18 +279,17 @@ export async function executeAgentSessionWindowCommand(
 		});
 	}
 
-	const credentialRuntime = await import(
-		"@/lib/sessions/credentials/deferredCredentialSwitchRuntime"
-	);
+	// The account control's waiting switch: applied with whatever else
+	// waits, or taken out alone.
+	const waiting = await import("@/lib/agents/agentRuntimeAtRestActions");
 	requireSourceAgent(command, presentationRuntime);
+	const target = { agentId: command.agentId };
 	if (command.action === "apply_pending") {
-		await credentialRuntime.applyDeferredCredentialSwitchNow(command.agentId);
+		await waiting.applyWaitingChangeNow(target);
 		return { kind: "applied" };
 	}
 	return {
 		kind: "cancelled",
-		cancelled: credentialRuntime.cancelDeferredCredentialSwitch(
-			command.agentId,
-		),
+		cancelled: await waiting.removeFromWaitingChange(target, "account"),
 	};
 }

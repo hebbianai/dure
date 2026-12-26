@@ -18,9 +18,10 @@ import {
 	useAgentAttention,
 } from "@/lib/agents/agentAttentionStore";
 import { agentRuntimeTransitionBackendProfileId } from "@/lib/agents/agentRuntimeProfileSwitch";
+import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import { recoveryMovesAccounts } from "@/lib/agents/providers";
 import { createAccountRecoveryClient, type RecoverySnapshot } from "@/lib/ipc/dureAccountRecovery";
-import { readRestingAgents } from "@/lib/ipc/dureAgentResting";
+import { type RestingAgents, readRestingAgents } from "@/lib/ipc/dureAgentResting";
 import { noticeProfiles } from "@/lib/agents/agentBackendProfile";
 import { directConversations } from "@/lib/team/direct/appDirectConversations";
 import { type AppState, useStore } from "@/store";
@@ -41,7 +42,7 @@ export const RECOVERY_FAILED_READS_KEPT = 2;
 /** What one read asks a backend: its recovery's lists, and since when each of
  * its Agents rests (#3928), absent where the backend can't say. */
 export interface BackendAgentLists extends RecoverySnapshot {
-	readonly restingSince?: Readonly<Record<string, number>>;
+	readonly resting?: RestingAgents;
 }
 
 /** What this window last heard from one backend. */
@@ -65,6 +66,16 @@ const refreshListeners = new Set<RefreshListener>();
  * show it without waiting for the next refresh. */
 export function refreshAgentRecovery(backendProfileId?: string): void {
 	for (const listener of refreshListeners) listener(backendProfileId);
+}
+
+/** Whether a session ended that showed an error. Its backend may have put it
+ * to rest, and only its list says so and that its last turn had failed: read
+ * that at once, so the Agent is not away from the person's lists meanwhile. */
+export function endedOnError(
+	previous: Readonly<Record<string, AgentDisplayState>>,
+	next: Readonly<Record<string, AgentDisplayState>>,
+): boolean {
+	return previous !== next && Object.keys(next).some((id) => next[id] === "exited" && previous[id] === "error");
 }
 
 export interface AgentRecoveryWaitRuntimeDependencies {
@@ -98,18 +109,24 @@ const defaultDependencies: AgentRecoveryWaitRuntimeDependencies = {
 			}
 		}),
 	readWaits: async (backendProfileId) => {
-		const [lists, restingSince] = await Promise.all([
+		const [lists, resting] = await Promise.all([
 			createAccountRecoveryClient(backendProfileId).waits(),
 			// A failed read fails both, so who rests is kept as long as the
 			// waits are, and no resting Agent reads as ended meanwhile.
 			readRestingAgents(backendProfileId),
 		]);
-		return { ...lists, ...(restingSince ? { restingSince } : {}) };
+		return { ...lists, ...(resting ? { resting } : {}) };
 	},
 	publish: (facts) => useAgentAttention.getState().setRecoveryFacts(facts),
 	subscribeRefresh: (listener) => {
 		refreshListeners.add(listener);
-		return () => refreshListeners.delete(listener);
+		const stopEnds = useAgentAttention.subscribe((state, previous) => {
+			if (endedOnError(previous.displayStates, state.displayStates)) listener();
+		});
+		return () => {
+			refreshListeners.delete(listener);
+			stopEnds();
+		};
 	},
 	setInterval: (listener, intervalMs) => setInterval(listener, intervalMs),
 	clearInterval: (timer) => clearInterval(timer),
@@ -158,6 +175,7 @@ export function mergeRecoveryWaits(
 	const kept: Record<string, boolean> = {};
 	const limitsReached: Record<string, number> = {};
 	const restingSince: Record<string, number> = {};
+	const restingAfterFailure: Record<string, true> = {};
 	for (const [agentId, profileId] of agentProfiles(state)) {
 		const report = reported.get(profileId);
 		// A backend that keeps failing reports nothing.
@@ -166,8 +184,9 @@ export function mergeRecoveryWaits(
 			facts.unknown[agentId] = true;
 			continue;
 		}
-		const since = report.lists.restingSince?.[agentId];
+		const since = report.lists.resting?.since[agentId];
 		if (since !== undefined) restingSince[agentId] = since;
+		if (report.lists.resting?.afterFailure[agentId]) restingAfterFailure[agentId] = true;
 		const wait = report.lists.waits.find((entry) => entry.agentId === agentId);
 		if (wait) facts.waits[agentId] = wait.resumeAtMs;
 		const hold = report.lists.held?.find((entry) => entry.agentId === agentId);
@@ -201,6 +220,7 @@ export function mergeRecoveryWaits(
 		...(Object.keys(kept).length ? { kept } : {}),
 		...(Object.keys(limitsReached).length ? { limitsReached } : {}),
 		...(Object.keys(restingSince).length ? { restingSince } : {}),
+		...(Object.keys(restingAfterFailure).length ? { restingAfterFailure } : {}),
 	};
 }
 

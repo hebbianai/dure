@@ -1474,7 +1474,7 @@ async fn an_entry_for_a_launching_agent_waits_in_its_lane() {
 
 /// Records `agent`, as it is or like the coordinator, under the
 /// coordinator's name.
-async fn namesake(state: &ServiceState, agent: &str) -> AgentIdV1 {
+pub(super) async fn namesake(state: &ServiceState, agent: &str) -> AgentIdV1 {
     let agent_id = AgentIdV1::new(agent).unwrap();
     let coordinator = state.store.agent(&coordinator()).await.unwrap().unwrap();
     let name = coordinator.display_name.clone();
