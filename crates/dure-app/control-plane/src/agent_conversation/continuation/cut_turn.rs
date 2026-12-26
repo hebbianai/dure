@@ -795,6 +795,34 @@ mod tests {
         );
     }
 
+    /// A cut turn that held the message that began it and `steered`, each a
+    /// message that joined it since under an ID of its own.
+    fn cut_turn_of_messages(steered: &[&str]) -> Vec<AgentTimelineRowV1> {
+        let mut rows = cut_turn("message-1", steered.iter().copied().map(person).collect());
+        for (index, row) in rows[2..2 + steered.len()].iter_mut().enumerate() {
+            row.item.client_message_id =
+                Some(AgentClientMessageIdV1::new(format!("message-{}", index + 2)).unwrap());
+        }
+        rows
+    }
+
+    #[test]
+    fn a_cut_turn_that_held_only_messages_is_told_with_each_under_the_second_id_of_the_first() {
+        let rows = cut_turn_of_messages(&["and the linter", "then push"]);
+
+        let (input_id, text) = untold_cut(&rows, &[], &session(), NOW).unwrap().input();
+
+        assert_eq!(input_id, "message-1-queued");
+        assert_eq!(
+            text,
+            "Your last turn was cut off before it finished: Dure restarted this conversation's \
+             runtime. Nothing shows that you began on the messages of that turn, so here they \
+             are again:\n\nrun the tests\n\nThe message sent after it:\n\nand the linter\n\nThe \
+             message sent after it:\n\nthen push\n\nIf you had begun on them, check what already \
+             happened before you repeat a step that changes something."
+        );
+    }
+
     #[test]
     fn the_message_is_given_whole_with_the_lines_that_name_its_attached_files() {
         let message = "Compare the two screens.\n\n```rust\nfn main() {}\n```\n\n\
