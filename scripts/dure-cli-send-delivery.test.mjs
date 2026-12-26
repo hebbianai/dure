@@ -132,6 +132,59 @@ describe("dure send to an Agent whose Run chose inbox delivery", () => {
     expect(c.sendTracked).not.toHaveBeenCalled();
   });
 
+  it("refuses a provider command with --track, which the agent would read as a message", async () => {
+    quiet();
+    for (const target of [agent, "session-9"]) {
+      const c = collaborators({ target, delivery: null });
+      await runSendCommand(["worker", "--track", "/model opus"], c);
+      expect(c.failures).toEqual([`${target === agent ? "worker" : target} would read /model as a message in its inbox, not run it: ` +
+        "a provider command runs only in an agent's terminal or Chat. Nothing was sent."]);
+      nothingSent(c);
+    }
+  });
+
+  const turn = (provider, state = {}) => ({ sessionId: "session-1", provider: { id: provider },
+    runtime: { agentRuntimeState: { lifecycle: "running", activity: "working", ...state } } });
+
+  it.each([["an Agent", agent, "send"], ["an exact Session", "session-1", "sendExactSession"]])(
+    "refuses a provider command to %s in a turn during which its provider may drop it", async (_case, target, route) => {
+      quiet();
+      const c = { ...collaborators({ target, delivery: null }), readSession: vi.fn(async () => turn("codex")) };
+      await runSendCommand(["session-1", "--workspace", "workspace-1", "/compact"], c);
+      expect(c.failures).toEqual(["Session session-1 is in a turn, during which codex may drop /compact. " +
+        "Send it again when the turn ends: dure wait session-1. Nothing was sent."]);
+      expect(c.readSession.mock.calls[0]).toEqual([expect.objectContaining({ sessionId: "session-1", workspaceId: "workspace-1" }), null]);
+      nothingSent(c);
+      // What it left at the prompt, and a message, are no command to run now.
+      await runSendCommand(["session-1", "--workspace", "workspace-1", "--no-enter", "/compact"], c);
+      await runSendCommand(["session-1", "--workspace", "workspace-1", "hello"], c);
+      expect(c.failures).toHaveLength(1);
+      expect(c[route]).toHaveBeenCalledTimes(2);
+      expect(c.readSession).toHaveBeenCalledTimes(1);
+    });
+
+  it("leaves a keyed provider command to the app, which may hold its receipt", async () => {
+    quiet();
+    const c = { ...collaborators({ delivery: null }), readSession: async () => turn("codex") };
+    await runSendCommand(["worker", "--idempotency-key", "key-1", "/review"], c);
+    expect(c.failures).toEqual([]);
+    expect(c.send.mock.calls[0][5]).toBe("key-1");
+  });
+
+  it.each([
+    ["Claude Code, which runs it itself, is in a turn", turn("claude")],
+    ["the agent rests at its prompt", turn("codex", { activity: "waiting" })],
+    ["only background work runs", turn("codex", { backgroundWork: true })],
+    ["what the agent does is not known", { ...turn("codex"), runtime: { agentRuntimeState: null } }],
+    ["the Session cannot be read", undefined],
+  ])("sends a provider command when %s", async (_case, session) => {
+    quiet();
+    const c = { ...collaborators({ delivery: null }), readSession: async () => session };
+    await runSendCommand(["worker", "/compact"], c);
+    expect(c.failures).toEqual([]);
+    expect(c.send.mock.calls[0][2]).toBe("/compact");
+  });
+
   it("needs no Run answer for --track, which refuses the same options", async () => {
     quiet();
     const c = collaborators();

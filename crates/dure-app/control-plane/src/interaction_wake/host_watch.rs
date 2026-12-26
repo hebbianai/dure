@@ -1,8 +1,7 @@
 //! Host pass watcher for queued orchestration wakes (#2410).
 //!
 //! When a wake is held because its target Session was busy, had unsent text,
-//! was signed out, was held at a limit, had not reported its first turn yet,
-//! or just moved to a new Session (#2429), this reader watches that Session
+//! was signed out, was held at a limit, or just moved to a new Session (#2429), this reader watches that Session
 //! through the shared [`crate::host_pass`]. Working Sessions are probed at
 //! the 5 s quick pace (and at once when nudged), and as soon as a Host
 //! reading shows the Session ready to take a prompt at a new revision, the
@@ -46,8 +45,8 @@ impl SessionWatchKey {
     }
 }
 
+#[derive(Default)]
 struct WatchedSession {
-    provider_id: String,
     /// The Host runtime revision we last requested a flush for, so an
     /// unchanged Host that still refuses a wake (for example, due to a draft
     /// the Host reports only on write) does not tight-loop.
@@ -82,13 +81,7 @@ impl QueuedWakeWatch {
         if state.sessions.contains_key(&key) {
             return false;
         }
-        state.sessions.insert(
-            key,
-            WatchedSession {
-                provider_id: session.provider_id.as_str().to_owned(),
-                last_flushed_revision: None,
-            },
-        );
+        state.sessions.insert(key, WatchedSession::default());
         true
     }
 
@@ -97,22 +90,14 @@ impl QueuedWakeWatch {
     /// Sessions already watched and dropping those whose wakes settled.
     pub(crate) fn sync_sessions(&self, sessions: &[&WorkflowSessionGenerationV1]) {
         let mut state = self.lock();
-        let active: BTreeMap<SessionWatchKey, String> = sessions
+        let active: BTreeSet<SessionWatchKey> = sessions
             .iter()
-            .map(|session| {
-                (
-                    SessionWatchKey::of_session(session),
-                    session.provider_id.as_str().to_owned(),
-                )
-            })
+            .map(|session| SessionWatchKey::of_session(session))
             .collect();
-        state.sessions.retain(|key, _| active.contains_key(key));
-        state.flush_due.retain(|key| active.contains_key(key));
-        for (key, provider_id) in active {
-            state.sessions.entry(key).or_insert(WatchedSession {
-                provider_id,
-                last_flushed_revision: None,
-            });
+        state.sessions.retain(|key, _| active.contains(key));
+        state.flush_due.retain(|key| active.contains(key));
+        for key in active {
+            state.sessions.entry(key).or_default();
         }
     }
 
@@ -121,13 +106,7 @@ impl QueuedWakeWatch {
     pub(crate) fn request_flush_session(&self, session: &WorkflowSessionGenerationV1) {
         let key = SessionWatchKey::of_session(session);
         let mut state = self.lock();
-        state
-            .sessions
-            .entry(key.clone())
-            .or_insert_with(|| WatchedSession {
-                provider_id: session.provider_id.as_str().to_owned(),
-                last_flushed_revision: None,
-            });
+        state.sessions.entry(key.clone()).or_default();
         state.flush_due.insert(key);
         self.flush.notify_one();
     }
@@ -163,9 +142,7 @@ impl QueuedWakeWatch {
         let Some(entry) = state.sessions.get_mut(&key) else {
             return;
         };
-        if !reading.runtime.ready_for_wake(reading.terminal_epoch())
-            || super::awaits_first_turn(&entry.provider_id, reading.runtime.provider_reported())
-        {
+        if !reading.runtime.ready_for_wake(reading.terminal_epoch()) {
             return;
         }
         let revision = reading.runtime.revision();
@@ -309,36 +286,28 @@ mod tests {
         );
     }
 
+    /// agy reports nothing before its first turn (#4104). The Host decides
+    /// whether its prompt takes the wake, so a changed state asks again.
     #[tokio::test]
-    async fn antigravity_session_waits_for_first_provider_report_before_flushing() {
+    async fn a_session_that_has_not_reported_is_flushed_as_its_state_changes() {
         let mut hosts = FakeHosts::new().await;
         hosts.add("g", "antigravity").await;
-        hosts.show("g", state("g", 1, "waiting", 0, None));
-
         let watch = Arc::new(QueuedWakeWatch::default());
         let mut reader = watch.reader();
         let target = session("g", "antigravity");
         watch.watch_session(&target);
 
         let mut host_pass = HostPass::default();
-        host_pass
-            .read(&hosts.state, &mut [&mut reader as &mut dyn HostReader])
-            .await
-            .unwrap();
-        assert!(!notified(&watch).await);
-        assert!(watch.take_flush_due().is_empty());
-
-        // First turn finishes with provider_event: flushed immediately.
-        hosts.show("g", state("g", 2, "waiting", 1, Some("provider_event")));
-        host_pass
-            .read(&hosts.state, &mut [&mut reader as &mut dyn HostReader])
-            .await
-            .unwrap();
-        assert!(notified(&watch).await);
-        assert_eq!(
-            watch.take_flush_due(),
-            BTreeSet::from([SessionWatchKey::of_session(&target)])
-        );
+        for (revision, flushes) in [(1, true), (1, false), (2, true)] {
+            let shown = state("g", revision, "waiting", 0, Some("process_lifecycle"));
+            hosts.show("g", shown);
+            host_pass
+                .read(&hosts.state, &mut [&mut reader as &mut dyn HostReader])
+                .await
+                .unwrap();
+            assert_eq!(notified(&watch).await, flushes, "revision {revision}");
+            assert_eq!(!watch.take_flush_due().is_empty(), flushes);
+        }
     }
 
     #[tokio::test]

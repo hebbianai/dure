@@ -47,10 +47,23 @@ export function accountAtLimit(
 	);
 }
 
+/** Where in its folder's repository a new agent works: a worktree of its own,
+ * from the current commit or a branch's; the folder's own checkout; or a
+ * worktree that is there already. */
+export type NewAgentCheckout =
+	| { kind: "new"; baseBranch?: string }
+	| { kind: "own" }
+	| { kind: "existing"; path: string; branch: string };
+
+/** Each project's or picked folder's checkout, by `checkoutKey` (newAgentCheckout.ts). */
+export type NewAgentCheckouts = Readonly<Record<string, NewAgentCheckout>>;
+
 export interface NewAgentChoices {
 	projectId: string | null;
 	folderPath?: string;
-	useWorktree?: boolean;
+	/** Whether the picked folder itself holds a repository, as its picker saw. */
+	folderIsRepo?: boolean;
+	checkouts?: NewAgentCheckouts;
 	hostId: string | null;
 	cloud?: CloudPlace;
 	provider: Provider;
@@ -79,7 +92,6 @@ export function changeNewAgentChoices(
 					projectId: null,
 					folderPath: undefined,
 					reportsTo: null,
-					useWorktree: undefined,
 				}
 			: {}),
 		...(moved || providerChanged
@@ -100,6 +112,7 @@ export function changeNewAgentChoices(
 						("folderPath" in patch && patch.folderPath !== current.folderPath))
 				? { cloud: { kind: "cloud" as const } }
 				: {}),
+		...("folderPath" in patch ? { folderIsRepo: undefined } : {}),
 		...patch,
 		...(patch.accountId !== undefined || moved || providerChanged
 			? { accountChoice: "fixed" as const }

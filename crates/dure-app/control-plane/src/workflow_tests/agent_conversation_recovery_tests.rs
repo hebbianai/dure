@@ -2519,6 +2519,121 @@ async fn a_cut_notice_its_provider_was_killed_before_reading_is_given_again_once
     assert_eq!(all, [NOTICE, NOTICE]);
 }
 
+/// A message from an agent on another backend is input too, and begins a
+/// turn as Dure's notice of who it is from. A provider killed before it read
+/// that message never heard it, so the replacement queues it again as it
+/// does a person's (#3633): the relaunched provider is given the same words
+/// in place of the notice that its turn was cut off, in a turn that records
+/// them as that notice again.
+#[tokio::test]
+async fn a_remote_message_its_provider_was_killed_before_reading_is_given_again_as_its_notice() {
+    let (_root, state, binding, runtime, loops) = headless_chat_fixture(false).await;
+    let heard = || runtime.commands.inputs.lock().unwrap().clone();
+    let sender = dure_app::AgentIdV1::new("agent-remote-1").unwrap();
+    let (title, markdown) = crate::client_link::frame("build-box", &sender, "rebase onto main");
+    let from =
+        agent_orchestration::domain::InteractionSender::remote(crate::client_link::remote_sender(
+            "build-box",
+            &dure_app::ClientOutboxSenderV1::of(sender.clone(), "claude-3"),
+        ));
+    let parent = crate::child_result_delivery::ChildParent::Agent {
+        agent_id: binding.agent_id.clone(),
+        session: None,
+    };
+    let inbox = crate::agent_inbox::AgentInbox::of(&state, &parent)
+        .await
+        .unwrap()
+        .expect("the Chat Agent was given no inbox");
+    let message = crate::agent_inbox::InboxMessage {
+        ids: crate::agent_inbox::InboxMessageIds {
+            interaction_id: "message-remote".into(),
+            input_id: "message-remote".into(),
+        },
+        title,
+        markdown: markdown.clone(),
+        chat_notice: crate::agent_inbox::remote_notice(&from),
+        from: Some(from),
+        hearing: crate::agent_inbox::Hearing::OwnTurn,
+    };
+    inbox.deliver(&state, message).await.unwrap();
+    // The provider takes the message and acknowledges it, and goes no
+    // further. The backend records that acknowledgement right after the
+    // provider takes the message; the same one recorded here repeats it, so
+    // the provider is killed after its acknowledgement and never before.
+    let taken = eventually(async || !heard().is_empty()).await;
+    let input = crate::agent_conversation_outcome::read_tail(&state.store, &binding, 128)
+        .await
+        .unwrap()
+        .and_then(|page| {
+            page.rows.iter().find_map(|row| match &row.item.body {
+                dure_app::AgentTimelineItemBodyV1::Notice { .. } => {
+                    row.item.client_message_id.clone()
+                }
+                _ => None,
+            })
+        });
+    if let Some(input) = input.clone() {
+        provider_acknowledges(
+            &state,
+            dure_app::AgentStartTurnIntentV1 {
+                schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
+                interaction_session_id: binding.interaction_session_id.clone(),
+                runtime: binding.runtime.clone(),
+                turn_id: dure_app::AgentTurnIdV1::new("turn-remote").unwrap(),
+                client_message_id: input,
+                input: markdown.clone(),
+                requested_at_ms: binding.updated_at_ms + 1,
+            },
+        )
+        .await;
+    }
+
+    provider_is_killed_and_resumed(&state, &binding, "provider-killed").await;
+    let again = eventually(async || heard().len() > 1).await;
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    let all = heard();
+    let current = state
+        .store
+        .agent_interaction_for_agent(&binding.agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let page = crate::agent_conversation_outcome::read_tail(&state.store, &current, 128)
+        .await
+        .unwrap()
+        .expect("the conversation reads");
+    for task in loops {
+        task.abort();
+    }
+
+    taken.expect("the provider was never given the message");
+    assert!(
+        input.is_some(),
+        "the message began no turn as Dure's notice"
+    );
+    again.expect("the message its provider never read was not given again");
+    assert_eq!(all, [markdown.clone(), markdown]);
+    let notices: Vec<_> = page
+        .rows
+        .iter()
+        .filter_map(|row| match &row.item.body {
+            dure_app::AgentTimelineItemBodyV1::Notice { notice, .. } => Some((
+                row.item.client_message_id.as_ref()?.to_string(),
+                notice.kind,
+            )),
+            _ => None,
+        })
+        .collect();
+    let [(first, first_kind), (second, second_kind)] = notices.as_slice() else {
+        panic!("the conversation holds the notice and the one given again: {notices:?}");
+    };
+    assert_eq!(second, &dure_app::refused_steer_queue_id(first));
+    assert_eq!(
+        [first_kind, second_kind],
+        [&dure_app::AgentNoticeKindV1::RemoteMessage; 2]
+    );
+}
+
 /// How a cut turn stood whose message is not given again.
 enum NotUnread {
     /// Its provider had begun its answer when it was killed.

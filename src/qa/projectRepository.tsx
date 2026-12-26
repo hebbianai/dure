@@ -3,6 +3,7 @@ import type { Root } from "react-dom/client";
 import { WorkNewComposer } from "@/components/work/WorkNewComposer";
 import { useWorkNewStore } from "@/lib/work/workNewStore";
 import { useComposerDrafts } from "@/lib/team/composerDrafts";
+import { chosenCheckout } from "@/lib/work/newAgentCheckout";
 import { NEW_AGENT_DRAFT } from "@/lib/work/newAgentDraft";
 
 import { t } from "@/lib/i18n";
@@ -20,8 +21,14 @@ async function wait(check: () => boolean) {
 		await pause();
 	}
 }
-const toggle = () =>
-	document.querySelector<HTMLButtonElement>('[role="switch"]');
+const press = (target: Element | null | undefined, key: string) =>
+	flushSync(() => target?.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true })));
+/** The run menu's "Works in", there only for a repository. */
+const place = () =>
+	[...document.querySelectorAll('[role="menuitem"]')].find((item) =>
+		item.textContent?.startsWith(t("work.new.worksIn")),
+	);
+const placeChoices = () => [...document.querySelectorAll('[role="menuitemradio"]')];
 
 /** Real native Git, persistence and the shared New composer, in a disposable offscreen
  * WebView. No provider starts, worktrees, or user input/focus are involved. */
@@ -51,17 +58,23 @@ export async function runProjectRepositoryFixture(root: Root, proof: string) {
 		});
 		await durableAppStorage.flush();
 		const showQuick = (projectId: string, key: string) => {
-      useWorkNewStore.setState({ open: true, choices: { projectId, hostId: null, provider: "codex", accountId: null, model: null, effort: null, permission: "inherit", name: null, reportsTo: null, useWorktree: false } });
+      useWorkNewStore.setState({ open: true, choices: { projectId, hostId: null, provider: "codex", accountId: null, model: null, effort: null, permission: "inherit", name: null, reportsTo: null } });
       useComposerDrafts.getState().change(NEW_AGENT_DRAFT, () => ({ body: "Keep this draft" }));
       flushSync(() => root.render(<WorkNewComposer key={key} autoFocus={false} />));
-      flushSync(() => document.querySelector<HTMLButtonElement>(`button[aria-label="${t("work.new.runSettings")}"]`)?.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
+      press(document.querySelector(`button[aria-label="${t("work.new.runSettings")}"]`), "Enter");
     };
 		showQuick(project.id, "stale");
-		const beforeDisabled = toggle()?.disabled === true;
-		await wait(() => toggle()?.disabled === false);
+		const hiddenBefore = !place();
+		await wait(() => Boolean(place()));
 		const recovered = useStore.getState().projects[0];
-		toggle()!.click();
-		await wait(() => toggle()?.getAttribute("aria-checked") === "true");
+		// The worktree that setup made is read from the real repository.
+		press(place(), "Enter");
+		const worktree = () =>
+			placeChoices().find((item) => item.textContent?.startsWith("qa/linked"));
+		await wait(() => Boolean(worktree()));
+		press(worktree(), "Enter");
+		const worktreeChosen =
+			chosenCheckout(useWorkNewStore.getState().choices!).kind === "existing";
 		const draftPreserved =
 			document.querySelector("textarea")?.value === "Keep this draft";
 		await durableAppStorage.flush();
@@ -75,13 +88,7 @@ export async function runProjectRepositoryFixture(root: Root, proof: string) {
 		useStore.setState({ projects: [project] });
 		await durableAppStorage.flush();
 		showQuick(project.id, "second-entry");
-		await wait(() =>
-			Boolean(
-				document.querySelector(
-					`button[role="switch"][aria-label="${t("agents.worktree.isolateDedicated")}"]`,
-				),
-			),
-		);
+		await wait(() => Boolean(place()));
 		const fullFormRecovered = useStore.getState().projects[0]?.isRepo === true;
 
 		const plain: Project = {
@@ -97,7 +104,7 @@ export async function runProjectRepositoryFixture(root: Root, proof: string) {
 				document.body.textContent?.includes(t("agents.worktree.notGitRepo")) ===
 				true,
 		);
-		const plainDisabled = toggle()?.disabled === true;
+		const plainHidden = !place();
 		const initialized = await gitExecLocal(plain.path, ["init", "--quiet"]);
 		if (initialized.code !== 0) throw new Error(initialized.stderr);
 		const retry = [...document.querySelectorAll("button")].find(
@@ -105,7 +112,7 @@ export async function runProjectRepositoryFixture(root: Root, proof: string) {
 		);
 		if (!retry) throw new Error("Missing repository retry action");
 		retry.click();
-		await wait(() => toggle()?.disabled === false);
+		await wait(() => Boolean(place()));
 		const retryRecovered = useStore.getState().projects[0]?.isRepo === true;
 
 		const missing = {
@@ -126,23 +133,25 @@ export async function runProjectRepositoryFixture(root: Root, proof: string) {
 			t("agents.worktree.notGitRepo"),
 		);
 		const passed =
-			beforeDisabled &&
+			hiddenBefore &&
 			recovered?.id === project.id &&
 			recovered.isRepo &&
 			persisted?.isRepo &&
 			draftPreserved &&
+			worktreeChosen &&
 			fullFormRecovered &&
-			plainDisabled &&
+			plainHidden &&
 			retryRecovered &&
 			unknownDistinct &&
 			useStore.getState().agents.length === 0;
 		qaLog("project-repository", {
 			proof,
 			passed,
-			beforeDisabled,
+			hiddenBefore,
 			draftPreserved,
+			worktreeChosen,
 			fullFormRecovered,
-			plainDisabled,
+			plainHidden,
 			retryRecovered,
 			unknownDistinct,
 			persisted: persisted?.isRepo,

@@ -4,6 +4,9 @@
 use super::*;
 use dure_app::{AgentQueuedTurnStateV1, AgentQueuedTurnStore};
 
+#[path = "agent_unread_notice_tests.rs"]
+mod notices;
+
 fn session() -> AgentInteractionSessionIdV1 {
     interaction_binding().interaction_session_id
 }

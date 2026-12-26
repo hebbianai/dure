@@ -38,6 +38,8 @@ use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_unwaited};
 use crate::agent_runtime_transition_apply::deferred;
 use crate::child_result_delivery::ChildParent;
 use crate::hmux_session_inspection::HmuxSessionInspection;
+use crate::phone_hub::personal_route::Typing;
+use crate::workflow_launch::WORKFLOW_PROMPT_HELD_FOR_START;
 use crate::{
     BackendDispatchError, ExactSessionMessageOpenBody, ServiceState, SessionDispatch,
     dispatch_of_session, exact_orchestration_context, interaction_wake, now_ms,
@@ -263,6 +265,18 @@ impl AgentInbox {
         state: &ServiceState,
         message: InboxMessage,
     ) -> Result<(), BackendDispatchError> {
+        self.deliver_with(state, message, false, None).await
+    }
+
+    /// A Work delivery carries its receipt through a possible wake. Only
+    /// the terminal fallback needs it: the other inboxes persist the IDs.
+    pub(crate) async fn deliver_with(
+        self,
+        state: &ServiceState,
+        message: InboxMessage,
+        at_start: bool,
+        typing: Option<Typing<'_>>,
+    ) -> Result<(), BackendDispatchError> {
         match self {
             Self::Session(session) => {
                 if message.hearing == Hearing::NextTurn {
@@ -271,10 +285,10 @@ impl AgentInbox {
                 open_message(state, session, message).await
             }
             Self::Terminal(session) => {
-                if message.hearing == Hearing::NextTurn {
+                if !at_start && message.hearing == Hearing::NextTurn {
                     own_turn::admits(state, &session).await?;
                 }
-                type_message(state, session, message, false).await
+                type_message(state, session, message, at_start, typing).await
             }
             Self::Conversation(binding) => {
                 give_input(
@@ -287,7 +301,7 @@ impl AgentInbox {
                 )
                 .await
             }
-            Self::Resting(resting) => wake_and_deliver(state, resting, message).await,
+            Self::Resting(resting) => wake_and_deliver(state, resting, message, typing).await,
         }
     }
 
@@ -300,10 +314,7 @@ impl AgentInbox {
         state: &ServiceState,
         message: InboxMessage,
     ) -> Result<(), BackendDispatchError> {
-        match self {
-            Self::Terminal(session) => type_message(state, session, message, true).await,
-            inbox => inbox.deliver(state, message).await,
-        }
+        self.deliver_with(state, message, true, None).await
     }
 
     /// [`Self::deliver`], then where the Message stands. Only a
@@ -342,11 +353,12 @@ impl AgentInbox {
 /// journal and the Message with its sender.
 ///
 /// Boxed: starting an agent delivers Messages of its own through this inbox.
-fn wake_and_deliver(
-    state: &ServiceState,
+fn wake_and_deliver<'a>(
+    state: &'a ServiceState,
     resting: Resting,
     message: InboxMessage,
-) -> BoxFuture<'_, Result<(), BackendDispatchError>> {
+    typing: Option<Typing<'a>>,
+) -> BoxFuture<'a, Result<(), BackendDispatchError>> {
     Box::pin(async move {
         let given = state
             .store
@@ -368,7 +380,7 @@ fn wake_and_deliver(
         AgentInbox::of(state, &recipient)
             .await?
             .ok_or(RECIPIENT_UNAVAILABLE)?
-            .deliver_at_start(state, message)
+            .deliver_with(state, message, true, typing)
             .await
     })
 }
@@ -537,6 +549,7 @@ async fn type_message(
     session: WorkflowSessionGenerationV1,
     message: InboxMessage,
     at_start: bool,
+    typing: Option<Typing<'_>>,
 ) -> Result<(), BackendDispatchError> {
     let key = message.ids.input_id;
     let claim = match state.typed_messages.claim(&key) {
@@ -561,13 +574,30 @@ async fn type_message(
             .await
             .map_err(BackendDispatchError::from)?
     };
-    match state.workflow_prompt_deliverer.deliver(request).await {
-        Err(failure) if !failure.may_have_written => Err(failure.code.into()),
-        _ => {
-            claim.keep();
-            Ok(())
-        }
+    if let Some(typing) = &typing {
+        typing.record(true).await?;
     }
+    let outcome = match state.workflow_prompt_deliverer.deliver(request).await {
+        Ok(_) => TypingOutcome::Accepted,
+        // The Host owns this prompt and will type it at start. Unlike a
+        // launch note, a Work follow-up has no spawn journal to follow.
+        Err(failure) if failure.code == WORKFLOW_PROMPT_HELD_FOR_START => TypingOutcome::Accepted,
+        Err(failure) if !failure.may_have_written => {
+            if let Some(typing) = typing {
+                typing.record(false).await?;
+            }
+            return Err(failure.code.into());
+        }
+        // The Host may have written it. Keep Work's notice for the person.
+        Err(_) => TypingOutcome::Uncertain,
+    };
+    if matches!(outcome, TypingOutcome::Accepted)
+        && let Some(typing) = typing
+    {
+        typing.confirmed();
+    }
+    claim.keep(outcome);
+    Ok(())
 }
 
 /// `text` as it is typed: lines, without what could steer a terminal.
@@ -589,15 +619,30 @@ const TYPED_MESSAGES_KEPT: usize = 4096;
 /// typed, the oldest first, and those being typed now. A sender hands a
 /// Message on again until all of its Messages are handed on, as an inbox's
 /// idempotency keys allow; a typed one must not be typed twice. Kept while
-/// the backend runs: one typed just before a restart that its sender had not
-/// yet recorded as handed on is typed once more.
+/// the backend runs. Work also records each attempt on the message itself
+/// before typing, so a new backend will not repeat it (#4108).
 #[derive(Default)]
 pub(crate) struct TypedMessages(Mutex<Keys>);
 
 #[derive(Default)]
 struct Keys {
-    typed: VecDeque<String>,
+    typed: VecDeque<(String, TypingOutcome)>,
     typing: HashSet<String>,
+}
+
+/// Neither result allows a retry, but only acceptance rules out a lost receipt.
+enum TypingOutcome {
+    Accepted,
+    Uncertain,
+}
+
+/// What this process knows of one attempt to type a Message.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Attempt {
+    Typing,
+    Accepted,
+    /// It ended without a receipt, or another process made it.
+    Unknown,
 }
 
 /// What [`TypedMessages::claim`] found for one key.
@@ -611,9 +656,26 @@ enum Claim<'a> {
 }
 
 impl TypedMessages {
+    /// An unsettled Work delivery can still be waiting for the Host or for
+    /// the rest of the same release to finish before its receipt is kept.
+    pub(crate) fn attempt(&self, key: &str) -> Attempt {
+        let keys = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let accepted = keys
+            .typed
+            .iter()
+            .any(|(typed, result)| typed == key && matches!(result, TypingOutcome::Accepted));
+        if accepted {
+            Attempt::Accepted
+        } else if keys.typing.contains(key) {
+            Attempt::Typing
+        } else {
+            Attempt::Unknown
+        }
+    }
+
     fn claim(&self, key: &str) -> Claim<'_> {
         let mut keys = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        if keys.typed.iter().any(|typed| typed == key) {
+        if keys.typed.iter().any(|(typed, _)| typed == key) {
             return Claim::Typed;
         }
         if !keys.typing.insert(key.to_owned()) {
@@ -622,7 +684,7 @@ impl TypedMessages {
         Claim::Held(TypedClaim {
             typed: self,
             key: key.to_owned(),
-            kept: false,
+            kept: None,
         })
     }
 }
@@ -631,13 +693,13 @@ impl TypedMessages {
 struct TypedClaim<'a> {
     typed: &'a TypedMessages,
     key: String,
-    kept: bool,
+    kept: Option<TypingOutcome>,
 }
 
 impl TypedClaim<'_> {
     /// The Message was typed, or may have been.
-    fn keep(mut self) {
-        self.kept = true;
+    fn keep(mut self, outcome: TypingOutcome) {
+        self.kept = Some(outcome);
     }
 }
 
@@ -645,11 +707,12 @@ impl Drop for TypedClaim<'_> {
     fn drop(&mut self) {
         let mut keys = self.typed.0.lock().unwrap_or_else(PoisonError::into_inner);
         keys.typing.remove(&self.key);
-        if self.kept {
+        if let Some(outcome) = self.kept.take() {
             if keys.typed.len() == TYPED_MESSAGES_KEPT {
                 keys.typed.pop_front();
             }
-            keys.typed.push_back(std::mem::take(&mut self.key));
+            keys.typed
+                .push_back((std::mem::take(&mut self.key), outcome));
         }
     }
 }
@@ -741,7 +804,7 @@ fn already_opened(error: &BackendDispatchError) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{Claim, TypedMessages};
+    use super::{Claim, TypedMessages, TypingOutcome};
 
     /// A Message being typed is busy to its other sender, never done: only
     /// one typed, or that may have been, is done. A typing that failed lets
@@ -757,7 +820,7 @@ mod tests {
         let Claim::Held(again) = typed.claim("m") else {
             panic!("a failed typing lets the next try type it");
         };
-        again.keep();
+        again.keep(TypingOutcome::Accepted);
         assert!(matches!(typed.claim("m"), Claim::Typed));
         assert!(matches!(typed.claim("n"), Claim::Held(_)));
     }
