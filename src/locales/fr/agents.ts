@@ -677,6 +677,7 @@ export const agents: Record<string, string> = {
 	"agents.conversation.sessionEnded": "La session s'est terminée. Son historique de conversation est conservé.",
 	"agents.conversation.sshFailed": "La connexion SSH a échoué",
 	"agents.conversation.startFresh": "Recommencer",
+	"agents.conversation.serverEnded": "Cet agent s'est terminé sur {server} et ne peut donc que poursuivre sa propre conversation. Pour une autre, démarrez un nouvel agent sur {server}.",
 	"agents.delegate.assignExisting": "Attribuer à un agent existant",
 	"agents.delegate.assignExistingDescription": "Attribuez la tâche à un volet d’agent existant via sa boîte de réception durable.",
 	"agents.delegate.createWorker": "Créer un nouveau worker",
