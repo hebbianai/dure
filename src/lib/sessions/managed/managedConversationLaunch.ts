@@ -43,6 +43,7 @@ import {
 	resolveManagedConversationOwnership,
 	revalidateManagedConversationLaunchPermit,
 } from "@/lib/sessions/managed/managedConversationOwnership";
+import { managedConversationId } from "@/lib/sessions/managed/managedConversationIdentity";
 import { admitManagedCreateRegistration } from "@/lib/sessions/managed/managedCreateRegistrationAdmission";
 import {
 	resumeEndedRemoteAgent,
@@ -117,8 +118,9 @@ export async function launchManagedConversationTargetInSibling(input: {
 }
 
 /** Persist exact launch input before the Host side effect, but commit a pane
- * only after managed create admission succeeds; without a desktop, none. A rejected create rolls back
- * only this transaction's registration; it never stops or mutates a source. */
+ * only after managed create admission succeeds; without a desktop, none. A
+ * rejected create rolls back only this transaction's registration; it never
+ * stops or mutates a source. */
 export async function launchPreparedManagedConversationPane(
 	agent: Agent,
 	desktopId: string | null,
@@ -348,6 +350,19 @@ export async function launchManagedConversationPane(input: {
 				]),
 			)
 		: null;
+	// No Hmux session writes a Chat agent's conversation, so there is none to
+	// prove: the agent that keeps it is its owner.
+	const chat =
+		conversationId && input.existingOwner === "return"
+			? initialState.agents.find(
+					(agent) =>
+						agent.interactionProfile?.kind === "structured_protocol" &&
+						agent.provider === initialSource.provider &&
+						agent.projectId === initialProject.id &&
+						managedConversationId(agent) === conversationId,
+				)
+			: undefined;
+	if (chat) return chat;
 	const ownership = conversationId
 		? await resolveManagedConversationOwnership({
 				providerId: initialSource.provider,

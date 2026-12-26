@@ -65,7 +65,7 @@ export function useWorkConversationHistory(
 		mutationAllowed: evaluateAgentProviderMutation(binding, "conversation").allowed,
 		mutationDisabledTitle: t("common.standaloneProviderSwapBlocked"),
 		onError: (error) =>
-			showErrorToast(ended ? resumeFailureText(agent, error) : errorText(error)),
+			showErrorToast(ended ? resumeFailureText(error, true) : errorText(error)),
 		onSwitchExisting: async (target) => {
 			// Its pane's usual ID stands for it where it has none.
 			const ended = { agentId: agent.id, panelId: `agent:${agent.id}` };

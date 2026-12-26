@@ -467,6 +467,20 @@ describe("managed conversation history launch", () => {
 		expect(mocks.openAgentPanel).not.toHaveBeenCalled();
 	});
 
+	it("shows the Chat agent that keeps the conversation where its owner is asked for (#4172)", async () => {
+		const chat = structuredSource({ id: "agent-chat", conversationId: "conversation-history" });
+		useStore.setState((state) => ({ agents: [...state.agents, chat] }));
+		const input = {
+			sourceAgentId: "agent-source",
+			desktopId: null,
+			target: { kind: "id", id: "conversation-history" },
+		} as const;
+		await expect(
+			launchManagedConversationTargetInSibling({ ...input, existingOwner: "return" }),
+		).resolves.toBe(chat);
+		expect(mocks.runCanonicalAddAgentPresenting).not.toHaveBeenCalled();
+	});
+
 	it("does not alias different exact conversations before either projects", async () => {
 		mocks.runCanonicalAddAgentPresenting.mockRejectedValue(
 			new Error("launch unavailable"),
@@ -909,6 +923,8 @@ describe("managed conversation history launch", () => {
 		);
 		expect(message).toContain("exact discovery was unprobed");
 		expect(message).toMatch(/그대로|unchanged/);
+		// Work, which has no panes, says it too.
+		expect(message).not.toMatch(/pane/);
 	});
 
 	it("explains every provider preflight refusal in the app's language with the native diagnostic beneath", () => {

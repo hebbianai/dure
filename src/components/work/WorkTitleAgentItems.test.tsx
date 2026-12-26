@@ -4,6 +4,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { WorkRow } from "@/components/work/useWorkConversations";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
+import { useAgentProjectMoveRequest } from "@/lib/agents/agentProjectMoveRequest";
 import { t } from "@/lib/i18n";
 import { NONE_OPEN } from "@/lib/work/openConversations";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
@@ -33,6 +34,7 @@ vi.mock("@/lib/toast", async (original) => ({
 }));
 vi.mock("@/lib/agents/agentInstalls", () => ({ useAvailableProviders: () => [], useVisibleProviders: () => [] }));
 
+import { AgentProjectMoveDialogHost } from "@/components/agents/AgentProjectMove";
 import { WorkConversationTitle } from "@/components/work/WorkRowMenu";
 
 const project: Project = { id: "project-1", name: "dure", kind: "local", path: "/repo", isRepo: true };
@@ -49,10 +51,17 @@ const rowOf = (app: Agent) =>
 const HISTORY = "panels.agent.toolbar.control.conversationHistory";
 const MOVE = "agents.projectMove.title";
 
+const titleIn = (column: string, app: Agent) => (
+	<>
+		<WorkConversationTitle key={column} row={rowOf(app)} name="Docs" />
+		<AgentProjectMoveDialogHost />
+	</>
+);
 function openMenu(app: Agent = agent) {
 	useStore.setState({ agents: [app], projects: [project] });
-	render(<WorkConversationTitle row={rowOf(app)} name="Docs" />);
+	const { rerender } = render(titleIn("before", app));
 	fireEvent.keyDown(screen.getByRole("button", { name: "Docs" }), { key: "Enter" });
+	return { remountColumn: () => rerender(titleIn("after", app)) };
 }
 async function openHistory(app?: Agent) {
 	openMenu(app);
@@ -76,6 +85,7 @@ afterEach(() => {
 	useWorkConversationStore.setState(NONE_OPEN);
 	useAgentAttention.setState({ displayStates: {} });
 	useStore.setState({ agents: [], projects: [] });
+	useAgentProjectMoveRequest.setState({ agentId: null });
 });
 
 describe("a Work title's Move to another project (#4172)", () => {
@@ -86,6 +96,15 @@ describe("a Work title's Move to another project (#4172)", () => {
 			t("agents.projectMove.description"),
 		);
 		await waitFor(() => expect(mocks.prepare).toHaveBeenCalledExactlyOnceWith("mine"));
+	});
+
+	it("keeps its dialog when the column is mounted anew, as at the agent's first message", async () => {
+		const { remountColumn } = openMenu();
+		fireEvent.click(screen.getByRole("menuitem", { name: t(MOVE) }));
+		await screen.findByRole("dialog", { name: t(MOVE) });
+		remountColumn();
+		expect(screen.getByRole("dialog", { name: t(MOVE) })).toBeTruthy();
+		await waitFor(() => expect(mocks.prepare).toHaveBeenCalledOnce());
 	});
 
 	it("says in the menu why a move can't work, in the pane's words, and opens nothing", async () => {
@@ -135,6 +154,15 @@ describe("a Work title's Conversation history (#4172)", () => {
 		);
 		expect(mocks.launch).not.toHaveBeenCalled();
 		expect(useWorkConversationStore.getState().columns).toEqual(["other", "local\nmine"]);
+	});
+
+	it("says why an ended agent couldn't be taken to it", async () => {
+		useAgentAttention.setState({ displayStates: { mine: "exited" } });
+		mocks.recover.mockRejectedValue(new Error("no login"));
+		fireEvent.click(await openHistory());
+		await waitFor(() =>
+			expect(mocks.toast).toHaveBeenCalledExactlyOnceWith(`${t("terminal.recovery.startFailed")} no login`),
+		);
 	});
 
 	it("says why a conversation didn't open and leaves the column as it is", async () => {

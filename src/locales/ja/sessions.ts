@@ -80,10 +80,10 @@ export const sessions: Record<string, string> = {
 	"sessions.identity.timeout": "会話の識別情報を制限時間内に確認できませんでした — もう一度メッセージを送信してから再試行してください",
 	"sessions.identity.unknownCode": "会話の識別情報を確認できません（{code}）",
 	"sessions.launch.projectMoveUnsupported": "この会話はすでに別の作業フォルダーに関連付けられています。Dureではまだ会話を別のプロジェクトに移動できません。既存のエージェントを開いて続行するか、移動先のプロジェクトで新しい会話を開始してください。",
-	"sessions.launch.ownershipUnavailable": "この会話の現在のライブ世代を確認できなかったため、ペインは作成されませんでした。セッションと作業フォルダーは変更されていません。最近のセッションを更新して再試行してください。理由: {reason}",
+	"sessions.launch.ownershipUnavailable": "この会話の現在のライブ世代を確認できなかったため、開きませんでした。セッションと作業フォルダーは変更されていません。再試行してください。理由: {reason}",
 	"sessions.launch.presentedInBackground":
 		"会話は開始されましたが、ペインを開けませんでした。エージェントは「未オープンのエージェント」から引き続き利用できます。",
-	"sessions.launch.recoveryRefused": "安全な復旧が拒否されたため、新しいペインは作成されませんでした。元のセッションは変更されていません。最近のセッションを更新して再試行するか、セッション復旧で診断情報を確認してください。理由: {reason}",
+	"sessions.launch.recoveryRefused": "安全な復旧が拒否されたため、新しく開きませんでした。元のセッションは変更されていません。再試行するか、セッション復旧で診断情報を確認してください。理由: {reason}",
 	"sessions.list.searchEmpty": "作業セッションの検索結果はありません",
 	"sessions.list.searchPlaceholder": "セッション名・ID・フォルダを検索",
 	"sessions.placement.desktopNewPane": "{desktop} · 新しいペイン",

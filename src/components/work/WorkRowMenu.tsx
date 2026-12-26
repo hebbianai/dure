@@ -14,7 +14,8 @@ import {
 import { DropdownMenuItem, DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
 import { setWorkRowPinned, type WorkRow, useRowName, workRowKeyOf } from "@/components/work/useWorkConversations";
 import { WorkSectionDialog, WorkSectionMenu } from "@/components/work/WorkSectionMenu";
-import { useWorkTitleAgentItems } from "@/components/work/WorkTitleAgentItems";
+import { useWorkConversationHistory } from "@/components/work/useWorkConversationHistory";
+import { WorkTitleAgentItems } from "@/components/work/WorkTitleAgentItems";
 import { useAgentNotificationsMute } from "@/lib/agents/agentNotificationMute";
 import { openAgentRemovalDialog } from "@/lib/agents/agentRemovalDialog";
 import { agentSourcePaneOwnerId } from "@/lib/agents/nextUpNavigation";
@@ -72,21 +73,24 @@ export function WorkConversationTitle({ row, name, ...actions }: { row: WorkRow;
 }
 
 function AgentTitle({ row, agent, name, ...actions }: { row: WorkRow; agent: Agent; name: string } & WorkTitleActions) {
-	const { items, dialog } = useWorkTitleAgentItems(agent, row.key);
+	// Here, not in the menu: a chosen conversation opens after the menu closed.
+	const history = useWorkConversationHistory(agent, row.key);
 	return (
-		<>
-			<WorkRowMenu row={row} title={name} agentItems={items} {...actions}>
-				<button
-					type="button"
-					className="flex h-7 max-w-full items-center gap-1.5 rounded-full px-2 hover:bg-glass-tint-hover focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring data-[state=open]:bg-glass-tint-selected"
-				>
-					<ProviderGlyph provider={agent.provider} className="size-3.5" />
-					<span className="truncate">{name}</span>
-					<ChevronDown aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
-				</button>
-			</WorkRowMenu>
-			{dialog}
-		</>
+		<WorkRowMenu
+			row={row}
+			title={name}
+			agentItems={<WorkTitleAgentItems agent={agent} history={history} />}
+			{...actions}
+		>
+			<button
+				type="button"
+				className="flex h-7 max-w-full items-center gap-1.5 rounded-full px-2 hover:bg-glass-tint-hover focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring data-[state=open]:bg-glass-tint-selected"
+			>
+				<ProviderGlyph provider={agent.provider} className="size-3.5" />
+				<span className="truncate">{name}</span>
+				<ChevronDown aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+			</button>
+		</WorkRowMenu>
 	);
 }
 

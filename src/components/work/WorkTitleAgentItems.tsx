@@ -1,53 +1,51 @@
 import { History } from "lucide-react";
-import type { ReactNode } from "react";
-import { AgentConversationItems } from "@/components/agents/AgentConversationControls";
-import { AgentProjectMoveItem, useAgentProjectMove } from "@/components/agents/AgentProjectMove";
+import { useEffect, useRef } from "react";
+import { type AgentConversationList, AgentConversationItems } from "@/components/agents/AgentConversationControls";
+import { AgentProjectMoveItem } from "@/components/agents/AgentProjectMove";
 import {
 	DropdownMenuSub,
 	DropdownMenuSubContent,
 	DropdownMenuSubTrigger,
 } from "@/components/ui/dropdown-menu";
-import { useWorkConversationHistory } from "@/components/work/useWorkConversationHistory";
+import type { useWorkConversationHistory } from "@/components/work/useWorkConversationHistory";
 import { useWorkAgentProject } from "@/components/work/useWorkConversations";
-import {
-	agentProjectMoveWaits,
-	localAgentProjectMovePort,
-	offersAgentProjectMove,
-} from "@/lib/agents/agentProjectMovePort";
+import { agentProjectMoveWaits, offersAgentProjectMove } from "@/lib/agents/agentProjectMovePort";
 import { readAgentProjectMoveRefusal } from "@/lib/agents/agentProjectMoveRefusalRead";
+import { agentRuntimePresentationOwnerKey } from "@/lib/agents/agentRuntimePresentationOwner";
 import { t } from "@/lib/i18n";
 import type { Agent } from "@/types";
 
-/** The entries only the title menu has of what an agent's pane has in its
- * toolbar (#4172), and the dialog that stays once the menu closes. */
-export function useWorkTitleAgentItems(agent: Agent, rowKey: string): { items: ReactNode; dialog: ReactNode } {
+/** The entries the title menu shares with the toolbar of the agent's pane
+ * (#4172), whether it has a pane or not. */
+export function WorkTitleAgentItems({ agent, history }: { agent: Agent; history: ReturnType<typeof useWorkConversationHistory> }) {
 	const project = useWorkAgentProject(agent);
-	const history = useWorkConversationHistory(agent, rowKey);
-	const move = useAgentProjectMove({
-		port: localAgentProjectMovePort(agent.id),
-		disabled: agentProjectMoveWaits(agent),
-		disabledTitle: agent.pendingCredentialSwitch
-			? t("agents.runtime.finishCredentialSwitchFirst")
-			: undefined,
-		readRefusal: () => readAgentProjectMoveRefusal(agent, project),
-	});
-	const moves = offersAgentProjectMove(agent);
-	return {
-		items: (
-			<>
-				{history && (
-					<DropdownMenuSub onOpenChange={(open) => open && history.load()}>
-						<DropdownMenuSubTrigger>
-							<History /> {t("panels.agent.toolbar.control.conversationHistory")}
-						</DropdownMenuSubTrigger>
-						<DropdownMenuSubContent className="max-h-[min(24rem,var(--radix-dropdown-menu-content-available-height))] w-80 max-w-[calc(100vw-1rem)] overflow-y-auto">
-							<AgentConversationItems {...history.list} />
-						</DropdownMenuSubContent>
-					</DropdownMenuSub>
-				)}
-				{moves && <AgentProjectMoveItem move={move} />}
-			</>
-		),
-		dialog: moves && move.dialog,
-	};
+	return (
+		<>
+			{history && (
+				<DropdownMenuSub>
+					<DropdownMenuSubTrigger>
+						<History /> {t("panels.agent.toolbar.control.conversationHistory")}
+					</DropdownMenuSubTrigger>
+					<DropdownMenuSubContent className="max-h-[min(24rem,var(--radix-dropdown-menu-content-available-height))] w-80 max-w-[calc(100vw-1rem)] overflow-y-auto">
+						<HistoryItems key={agentRuntimePresentationOwnerKey(agent)} {...history} />
+					</DropdownMenuSubContent>
+				</DropdownMenuSub>
+			)}
+			{offersAgentProjectMove(agent) && (
+				<AgentProjectMoveItem
+					agentId={agent.id}
+					disabled={agentProjectMoveWaits(agent)}
+					disabledTitle={agent.pendingCredentialSwitch ? t("agents.runtime.finishCredentialSwitchFirst") : undefined}
+					readRefusal={() => readAgentProjectMoveRefusal(agent, project)}
+				/>
+			)}
+		</>
+	);
+}
+
+/** Reads the conversations as they show, for each runtime anew. */
+function HistoryItems({ list, load }: { list: AgentConversationList; load(): void }) {
+	const first = useRef(load);
+	useEffect(() => first.current(), []);
+	return <AgentConversationItems {...list} />;
 }

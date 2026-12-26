@@ -12,12 +12,11 @@ import {
 import { showErrorToast } from "@/lib/toast";
 import type { Agent } from "@/types";
 
-/** Why an ended agent didn't come back, in the end bar's words, which name the
- * reason for an agent on another computer. */
-export function resumeFailureText(agent: Agent, cause: unknown): string {
+/** Why an ended agent didn't come back, in the end bar's words; `named` says
+ * the reason too, where nothing else shows it. */
+export function resumeFailureText(cause: unknown, named: boolean): string {
 	const failure = terminalRecoveryFailure("resume", cause);
-	const remote = agent.runtimeBinding?.source === "ssh";
-	return remote && !failure.busy && !failure.heldElsewhere
+	return named && !failure.busy && !failure.heldElsewhere
 		? `${t("terminal.recovery.startFailed")} ${sessionStartFailureReason(failure.detail)}`
 		: t(terminalRecoveryFailureMessageId(failure, false));
 }
@@ -48,7 +47,7 @@ export function useWorkResume(agent: Agent | undefined): { resume?: () => void; 
 				}
 				await resumeEndedAgent(agent);
 			} catch (cause) {
-				showErrorToast(resumeFailureText(agent, cause));
+				showErrorToast(resumeFailureText(cause, agent.runtimeBinding?.source === "ssh"));
 			} finally {
 				setResuming(false);
 			}

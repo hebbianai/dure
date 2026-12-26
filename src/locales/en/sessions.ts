@@ -80,10 +80,10 @@ export const sessionsEnglishTranslations: Record<string, string> = {
 	"sessions.identity.timeout": "The conversation identity was not confirmed in time — send another message, then try again",
 	"sessions.identity.unknownCode": "Cannot confirm the conversation identity ({code})",
 	"sessions.launch.projectMoveUnsupported": "This conversation is already associated with a different working folder. Dure cannot move it to another project yet. Open its existing agent to continue, or start a new conversation in the target project.",
-	"sessions.launch.ownershipUnavailable": "The current live generation for this conversation could not be verified, so no pane was created. The session and working folder are unchanged. Refresh Recent Sessions and try again. Reason: {reason}",
+	"sessions.launch.ownershipUnavailable": "The current live generation for this conversation could not be verified, so it was not opened. The session and working folder are unchanged. Try again. Reason: {reason}",
 	"sessions.launch.presentedInBackground":
 		"The conversation started, but its pane could not open. The agent remains available under Unopened agents.",
-	"sessions.launch.recoveryRefused": "Recovery was refused, so no new pane was created. The source session is unchanged. Refresh Recent Sessions and try again, or inspect diagnostics in Session Recovery. Reason: {reason}",
+	"sessions.launch.recoveryRefused": "Recovery was refused, so nothing new was opened. The source session is unchanged. Try again, or inspect diagnostics in Session Recovery. Reason: {reason}",
 	"sessions.list.searchEmpty": "No work sessions match your search",
 	"sessions.list.searchPlaceholder": "Search session name, ID, or folder",
 	"sessions.placement.desktopNewPane": "{desktop} · new pane",
