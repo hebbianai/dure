@@ -255,11 +255,12 @@ describe("a Work row whose agent never started (#3532)", () => {
 		expect(retry).toHaveBeenCalledExactlyOnceWith("lost", "local");
 	});
 
-	it("does not say a message waits for a child that needs a login", () => {
+	it("names the sign-in a child waits for, not a message or a bare failure", () => {
 		listed.rows = [{ key: "login", child: { agentId: "login", name: "review", profile: "local" }, waits: true, startWaits: true }];
 		useFailedStarts.setState({ starts: new Map([["login", { onlyRemove: true } as FailedStart]]) });
 		render(<WorkConversationList />);
-		expect(screen.getByText(t("work.conversations.notStarted"))).toBeTruthy();
+		expect(screen.getByText(t("agents.row.signInExit"))).toBeTruthy();
+		expect(screen.queryByText(t("work.conversations.notStarted"))).toBeNull();
 		expect(screen.queryByText(t("work.conversations.notStartedMessageWaits"))).toBeNull();
 	});
 

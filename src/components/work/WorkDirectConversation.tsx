@@ -115,7 +115,9 @@ export function WorkDirectConversation({
 	const agent = row.agent;
 	if (row.child) return (
 		<WorkConversationArea>
-			<section className="min-w-0 flex-1"><WorkFailedStart row={row} name={name} line={null} /></section>
+			<section className="flex min-w-0 flex-1 flex-col overflow-y-auto">
+				<div className="m-auto w-full max-w-lg py-4"><WorkFailedStart row={row} name={name} line={null} /></div>
+			</section>
 		</WorkConversationArea>
 	);
 	if (!row.direct && agent) return <NotWrittenYet row={row} agent={agent.app} name={name} />;

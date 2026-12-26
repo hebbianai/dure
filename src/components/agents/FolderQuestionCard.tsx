@@ -1,5 +1,7 @@
 import { FolderKey } from "lucide-react";
-import { Fragment, useId, useState } from "react";
+import { Fragment, useCallback, useId, useState } from "react";
+import { createPortal } from "react-dom";
+import { create } from "zustand";
 import { useFolderQuestionNames } from "@/components/agents/useFolderQuestionNames";
 import { CornerNotice } from "@/components/common/CornerNotice";
 import { FilePath } from "@/components/common/FilePath";
@@ -266,10 +268,29 @@ function listStarted(agentId: string, profile: string): void {
 	}).catch((error) => console.error("[folder questions]", agentId, error));
 }
 
+/** Where the main area shows the agent it has selected, whose start waits. */
+const useQuestionPlace = create<{ place?: { profile: string; agentId: string; element: HTMLElement } }>()(() => ({}));
+
+/** The question of the start of this agent stands here instead of in the
+ *  corner while this is shown (#4086). Only the corner asks and answers. */
+export function FolderQuestionPlace({ profile, agentId }: { profile: string; agentId: string }) {
+	const ref = useCallback(
+		(element: HTMLElement | null) => {
+			if (!element) return;
+			useQuestionPlace.setState({ place: { profile, agentId, element } });
+			return () => {
+				if (useQuestionPlace.getState().place?.element === element) useQuestionPlace.setState({ place: undefined });
+			};
+		},
+		[profile, agentId],
+	);
+	return <div ref={ref} />;
+}
+
 /** The corner's card for the oldest question, one at a time. `hidden` keeps
  *  the corner for a modal or a card that outranks it; the card is mounted
  *  again when it comes back, or when its start asks about another folder, and
- *  holds again. */
+ *  holds again. A question whose agent is open in the main area is asked there. */
 export function FolderQuestionCorner({
 	waiting,
 	hidden,
@@ -277,15 +298,21 @@ export function FolderQuestionCorner({
 	waiting: readonly FolderQuestion[];
 	hidden: boolean;
 }) {
-	const first = waiting[0];
-	if (hidden || !first) return null;
+	const { place } = useQuestionPlace();
+	const placed =
+		place && waiting.find(({ server, agentId }) => agentId === place.agentId && (server ?? "local") === place.profile);
+	const first = waiting.find((question) => question !== placed);
+	const card = (question: FolderQuestion) => (
+		<FolderQuestionCard
+			key={`${question.server ?? ""} ${question.operationId} ${question.folder}`}
+			question={question}
+			waiting={waiting}
+		/>
+	);
 	return (
-		<CornerNotice>
-			<FolderQuestionCard
-				key={`${first.server ?? ""} ${first.operationId} ${first.folder}`}
-				question={first}
-				waiting={waiting}
-			/>
-		</CornerNotice>
+		<>
+			{placed && createPortal(card(placed), place.element)}
+			{first && !hidden && <CornerNotice>{card(first)}</CornerNotice>}
+		</>
 	);
 }

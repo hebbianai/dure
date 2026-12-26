@@ -18,7 +18,9 @@ vi.mock("@/lib/team/direct/appDirectConversations", () => {
 	return { directConversations: () => ({ subscribe: () => () => {}, getState: () => state }) };
 });
 
+import { FolderQuestionCorner } from "@/components/agents/FolderQuestionCard";
 import { WorkFailedStart } from "@/components/work/WorkFailedStart";
+import type { FolderQuestion } from "@/lib/ipc/dureFolderQuestions";
 import { useFailedStarts } from "@/lib/work/failedStartStore";
 
 const row = { key: "row", waits: true, direct: { conversation: "dm-a", source: { profile: "local" } } } as unknown as WorkRow;
@@ -69,6 +71,47 @@ describe("the line of a start that failed (#3532)", () => {
 		cleanup();
 		render(<WorkFailedStart row={{ ...there, agent: {} } as WorkRow} name="review" line={<p>agent line</p>} />);
 		expect(screen.getByText("agent line")).toBeTruthy();
+	});
+
+	it("asks a child's question about its folder under the bar, and in the corner again once it is left (#4086)", () => {
+		const child = { key: "row", child: { agentId: "agent-a", name: "review", profile: "local" }, waits: true } as WorkRow;
+		const asked = (agentId: string, at: number) =>
+			({
+				operationId: agentId, agentId, agentName: agentId, folder: "/work/" + agentId, provider: "codex",
+				account: null, askedBy: null, schedule: null, askedAtMs: at, accountGone: false,
+			}) satisfies FolderQuestion;
+		const waiting = [asked("agent-a", 1), asked("agent-b", 2)];
+		useFailedStarts.setState({ starts: new Map(), waits: new Map([["row", start]]) });
+		const view = (open: boolean, hidden = false) => (
+			<>
+				<main>{open && <WorkFailedStart row={child} name="review" line={null} />}</main>
+				<FolderQuestionCorner waiting={waiting} hidden={hidden} />
+			</>
+		);
+		const folders = (within: Element) =>
+			[...within.querySelectorAll('[data-slot="folder-question"] code')].map(({ textContent }) => textContent);
+		const { container, rerender } = render(view(true));
+		const main = container.querySelector("main") as HTMLElement;
+		expect(folders(main)).toEqual(["/work/agent-a"]);
+		expect(folders(container)).toEqual(["/work/agent-a", "/work/agent-b"]);
+		// What outranks the corner doesn't cover the main area.
+		rerender(view(true, true));
+		expect(folders(container)).toEqual(["/work/agent-a"]);
+		rerender(view(false));
+		expect(folders(main)).toEqual([]);
+		expect(folders(container)).toEqual(["/work/agent-a"]);
+	});
+
+	it("stacks a child's failure and its ways out, whatever the words are (#4086)", () => {
+		const child = { key: "row", child: { agentId: "agent-a", name: "review", profile: "local" }, waits: true } as WorkRow;
+		useFailedStarts.setState({ starts: new Map([["row", { ...start, onlyRemove: true }]]) });
+		render(<WorkFailedStart row={child} name="review" line={null} />);
+		const bar = screen.getByRole("status");
+		expect(bar.dataset.tone).toBe("attention");
+		expect(bar.textContent).toContain(t("agents.startFailure.chatHere", { provider: "Claude Code" }));
+		expect(bar.contains(screen.getByRole("button", { name: t("common.remove") }))).toBe(false);
+		press("common.remove");
+		expect(question()).toBeTruthy();
 	});
 
 	it("shows nothing of it once the agent is listed", () => {

@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import { useSyncExternalStore } from "react";
+import { FolderQuestionPlace } from "@/components/agents/FolderQuestionCard";
 import { QuickDispatchFailureText } from "@/components/agents/quickDispatch/QuickDispatchFailureText";
 import { FailureLine } from "@/components/common/FailureLine";
 import { WaitBar } from "@/components/team/WaitBar";
@@ -35,15 +36,65 @@ export function WorkFailedStart({ row, name, line }: { row: WorkRow; name: strin
 	const answersHere = useBackendCompatibilityStore((state) => folderAnswersHere(profile, state));
 	if (folderWaits)
 		return (
-			<WaitBar slot="work-start-waits">
-				<span className="min-w-0 flex-1">
-					<WholeWords text={t(answersHere ? "work.new.folderWaits" : "agents.startFailure.folderWaiting")} />
-				</span>
-			</WaitBar>
+			<>
+				<WaitBar slot="work-start-waits">
+					<span className="min-w-0 flex-1">
+						<WholeWords text={t(answersHere ? "work.new.folderWaits" : "agents.startFailure.folderWaiting")} />
+					</span>
+				</WaitBar>
+				{row.child && (
+					<div className="px-2.5 @2xl/chat:px-4">
+						<FolderQuestionPlace profile={row.child.profile} agentId={row.child.agentId} />
+					</div>
+				)}
+			</>
 		);
 	if (!start || profile === undefined) return line;
 	const server = sources.find((each) => each.profile === profile)?.server ?? null;
 	const { step } = start;
+	const why = step ? (
+		<FailureLine
+			text={<QuickDispatchFailureText text={startStepSentence(step, server, t)} />}
+			details={startStepDetails(step)}
+			stacked={row.child !== undefined}
+		/>
+	) : (
+		<span className={start.folderDeclined ? "text-muted-foreground" : "text-status-warn"}>
+			{t(
+				start.folderDeclined
+					? "agents.startFailure.folderNotTrusted"
+					: start.onlyRemove
+						? "work.failedStart.onlyRemove"
+						: "work.failedStart.cutOff",
+			)}
+		</span>
+	);
+	const ways = (
+		<>
+			{start.login && (
+				<WorkStartSignIn key={JSON.stringify([row.key, start.operationId, start.authority.revision])}
+					start={start} profile={profile} busy={busy} />
+			)}
+			{!start.onlyRemove && (
+				<Button size="xs" variant="outline" disabled={busy} aria-busy={busy || undefined} onClick={() => void retry(row.key, profile)}>
+					{t("common.retry")}
+				</Button>
+			)}
+			{!removed && (
+				<Button size="xs" variant="ghost" disabled={busy} onClick={() => ask(row.key)}>
+					{t("common.remove")}
+				</Button>
+			)}
+		</>
+	);
+	// Alone in the middle of its area, with the same bar as a folder's question.
+	if (row.child && !confirming)
+		return (
+			<div data-slot="work-failed-start" className="flex flex-col gap-2">
+				<WaitBar slot="work-start-waits"><span className="min-w-0 flex-1">{why}</span></WaitBar>
+				<div className="flex flex-wrap justify-center gap-2 px-2.5 text-xs">{ways}</div>
+			</div>
+		);
 	return (
 		<div data-slot="work-failed-start" role="status" className="shrink-0 px-2.5 pt-1 pb-1.5 text-xs @2xl/chat:px-4">
 			{confirming ? (
@@ -68,40 +119,8 @@ export function WorkFailedStart({ row, name, line }: { row: WorkRow; name: strin
 				/>
 			) : (
 				<div className="flex flex-wrap items-start gap-2">
-					<span className="min-w-48 flex-1 py-0.5">
-						{step ? (
-							<FailureLine
-								text={<QuickDispatchFailureText text={startStepSentence(step, server, t)} />}
-								details={startStepDetails(step)}
-							/>
-						) : (
-							<span className={start.folderDeclined ? "text-muted-foreground" : "text-status-warn"}>
-								{t(
-									start.folderDeclined
-										? "agents.startFailure.folderNotTrusted"
-										: start.onlyRemove
-											? "work.failedStart.onlyRemove"
-											: "work.failedStart.cutOff",
-								)}
-							</span>
-						)}
-					</span>
-					<span className="flex min-w-0 flex-wrap items-center gap-2">
-						{start.login && (
-							<WorkStartSignIn key={JSON.stringify([row.key, start.operationId, start.authority.revision])}
-								start={start} profile={profile} busy={busy} />
-						)}
-						{!start.onlyRemove && (
-							<Button size="xs" variant="outline" disabled={busy} aria-busy={busy || undefined} onClick={() => void retry(row.key, profile)}>
-								{t("common.retry")}
-							</Button>
-						)}
-						{!removed && (
-							<Button size="xs" variant="ghost" disabled={busy} onClick={() => ask(row.key)}>
-								{t("common.remove")}
-							</Button>
-						)}
-					</span>
+					<span className="min-w-48 flex-1 py-0.5">{why}</span>
+					<span className="flex min-w-0 flex-wrap items-center gap-2">{ways}</span>
 				</div>
 			)}
 		</div>
