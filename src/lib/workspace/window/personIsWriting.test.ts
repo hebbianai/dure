@@ -31,7 +31,7 @@ describe("whether a restart would cut the person off (#4105)", () => {
 	afterEach(() => {
 		document.body.replaceChildren();
 		useComposerDrafts.setState({ drafts: new Map() });
-		useStore.setState({ chatDrafts: {}, diffComments: {}, fileDrafts: {} });
+		useStore.setState({ chatDrafts: {}, diffComments: {} });
 		vi.restoreAllMocks();
 	});
 
@@ -73,12 +73,7 @@ describe("whether a restart would cut the person off (#4105)", () => {
 		expect(personIsWriting()).toBe(false);
 	});
 
-	it("is yes for the unsaved edits of a closed file and for review comments not sent yet", () => {
-		useStore.getState().setFileDraft("local:local:/repo/a.ts", "edited");
-		expect(personIsWriting()).toBe(true);
-		useStore.getState().setFileDraft("local:local:/repo/a.ts", null);
-		expect(personIsWriting()).toBe(false);
-
+	it("is yes for review comments not sent yet", () => {
 		const comment = { id: "c", body: "why?" };
 		useStore.setState({ diffComments: { agent: [comment as never] } });
 		expect(personIsWriting()).toBe(true);

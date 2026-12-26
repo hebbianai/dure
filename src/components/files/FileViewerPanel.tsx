@@ -1,5 +1,5 @@
 import type { FileTarget } from "@/lib/files/fileTarget";
-import { Suspense, useCallback, useEffect, useMemo, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import type { IDockviewPanelProps } from "dockview-react";
 import { applyAutomaticPaneTitle } from "@/lib/workspace/pane/paneTitleOverrideStore";
 import Markdown, { type Components } from "react-markdown";
@@ -31,6 +31,11 @@ import { IconButton } from "@/components/ui/icon-button";
 import { RefreshButton } from "@/components/ui/refresh-button";
 export type FileViewerParams = FileTarget;
 
+/** Rare, and its marks bring the editor's code with them. */
+const FileVersionChoice = lazy(() =>
+  import("@/components/files/FileVersionChoice").then((module) => ({ default: module.FileVersionChoice })),
+);
+
 function fmtSize(n: number): string {
   if (n >= 1 << 20) return `${(n / (1 << 20)).toFixed(1)} MB`;
   if (n >= 1 << 10) return `${(n / (1 << 10)).toFixed(1)} KB`;
@@ -46,8 +51,8 @@ export function FileViewerPanel(
   const { source } = props.params;
   const readOnly = props.readOnly === true;
   const { autoSaveDelayMs, autoSaveEnabled, minimap } = useFileViewerPanelState();
-  const { path: activePath, file, error, candidates, loading, saving, draft, restoredDraft, document } = useFileDocument(props.params, autoSaveEnabled && !readOnly, autoSaveDelayMs);
-  const dirty = !readOnly && documentIsDirty({ file, draft });
+  const { path: activePath, file, error, candidates, loading, saving, draft, restoredDraft, diskChanged, document } = useFileDocument(props.params, autoSaveEnabled && !readOnly, autoSaveDelayMs, readOnly);
+  const dirty = documentIsDirty({ file, draft });
   // Markdown and HTML open rendered; this toggles them to their source.
   const [sourceMode, setSourceMode] = useState(false);
   const [cursor, setCursor] = useState<{ line: number; col: number }>({ line: 1, col: 1 });
@@ -77,7 +82,7 @@ export function FileViewerPanel(
   }, [file, dirty, props.api]);
 
   const showEditor = textual && (!renderedView || (editable && sourceMode));
-  const body = (readOnly ? null : draft) ?? file?.content ?? "";
+  const body = draft ?? file?.content ?? "";
   const kindLabel = file && (showEditor || isHtmlFileName(file.name)) ? languageLabel(file.name) : file?.kind;
 
   return (
@@ -97,14 +102,14 @@ export function FileViewerPanel(
             {t("panels.fileViewer.tooLargeToEdit")}
           </span>
         )}
-        {showEditor && (
+        {showEditor && !diskChanged && (
           <span className="text-[10px] text-muted-foreground/70">
             {t("{line}:{col}", { line: cursor.line, col: cursor.col })}
           </span>
         )}
 
         <div className="ml-auto flex items-center gap-0.5">
-          {dirty && (
+          {dirty && !diskChanged && (
             <>
               <Button
                 type="button"
@@ -137,10 +142,10 @@ export function FileViewerPanel(
             </IconButton>
           )}
           <RefreshButton
-            title={dirty ? t("panels.fileViewer.reloadDiscardEdits") : t("common.refresh")}
+            title={dirty && !diskChanged ? t("panels.fileViewer.reloadDiscardEdits") : t("common.refresh")}
             aria-label={t("common.refresh")}
             busy={loading}
-            onClick={() => void document.load(activePath, true)}
+            onClick={() => void document.load(activePath, !diskChanged)}
           />
         </div>
       </div>
@@ -180,6 +185,18 @@ export function FileViewerPanel(
           </PanelStatus>
         ) : loading || !file ? (
           <div className="p-4 text-sm text-muted-foreground">{t("common.loading")}</div>
+        ) : diskChanged ? (
+          <Suspense
+            fallback={<div className="p-4 text-sm text-muted-foreground">{t("common.loading")}</div>}
+          >
+            <FileVersionChoice
+              fileName={file.name}
+              disk={file.content}
+              edit={draft ?? ""}
+              onUseDisk={document.revert}
+              onKeepEdit={document.keepEdit}
+            />
+          </Suspense>
         ) : showEditor ? (
           <Suspense
             fallback={<div className="p-4 text-sm text-muted-foreground">{t("common.loading")}</div>}

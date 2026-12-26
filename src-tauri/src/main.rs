@@ -22,6 +22,8 @@ mod durable_window_exit;
 #[cfg(windows)]
 mod durable_writes;
 #[cfg(windows)]
+mod file_drafts;
+#[cfg(windows)]
 mod files;
 #[cfg(windows)]
 #[allow(

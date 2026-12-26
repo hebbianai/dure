@@ -1,6 +1,10 @@
 import { afterEach, expect, it, vi } from "vitest";
 vi.mock("@/lib/ipc", () => ({ readFile: vi.fn(), readPresentedFile: vi.fn(), sshReadFile: vi.fn(), writeFile: vi.fn(), sshWriteFile: vi.fn(), findFileCandidates: vi.fn(), sshFindFileCandidates: vi.fn(), hostToOpts: vi.fn((host) => ({ host: host.host })) }));
 vi.mock("@/lib/toast", () => ({ showToast: vi.fn(), showErrorToast: vi.fn() }));
+vi.mock("@/lib/ipc/fileDrafts", () => ({ readFileDraft: vi.fn(), writeFileDraft: vi.fn(), removeFileDraft: vi.fn() }));
+import { t } from "@/lib/i18n";
+import { readFileDraft, removeFileDraft, writeFileDraft } from "@/lib/ipc/fileDrafts";
+import { showErrorToast } from "@/lib/toast";
 import { readFile, readPresentedFile, writeFile, findFileCandidates, sshReadFile, sshWriteFile, sshFindFileCandidates } from "@/lib/ipc";
 import { useStore } from "@/store";
 import { fileDocumentIO, presentedFileDocumentIO } from "./fileDocumentIO";
@@ -19,7 +23,7 @@ it("routes local reads, candidate search and writes without altering path or con
 });
 
 it("retains session-only SSH routing and resolves edited hosts at each submission", async () => {
-  useStore.setState({ sshHosts: [], fileDrafts: {} });
+  useStore.setState({ sshHosts: [] });
   const target = { source: "ssh" as const, path: "/repo/file", hostId: "remote", sessionId: "session" };
   await fileDocumentIO.read(target);
   expect(sshReadFile).toHaveBeenCalledWith({ id: "session", connectOpts: undefined, path: target.path });
@@ -30,10 +34,13 @@ it("retains session-only SSH routing and resolves edited hosts at each submissio
   expect(sshWriteFile).toHaveBeenCalledWith({ id: "session", connectOpts: { host: "current" }, path: target.path, content: "new" });
   const key = fileDraftKey(target);
   expect(fileDraftKey({ ...target, sessionId: "reconnected" })).toBe(key);
-  fileDocumentIO.writeDraft(key, "retained");
-  expect(fileDocumentIO.readDraft(key)).toBe("retained");
-  fileDocumentIO.writeDraft(key, null);
-  expect(fileDocumentIO.readDraft(key)).toBeUndefined();
+  const draft = { content: "retained", base: "base", token: "token" };
+  await fileDocumentIO.writeDraft(key, draft);
+  await fileDocumentIO.readDraft(key);
+  await fileDocumentIO.removeDraft(key, "token");
+  expect(writeFileDraft).toHaveBeenCalledWith(key, draft);
+  expect(readFileDraft).toHaveBeenCalledWith(key);
+  expect(removeFileDraft).toHaveBeenCalledWith(key, "token");
   expect(writeFile).not.toHaveBeenCalled();
 });
 
@@ -46,9 +53,16 @@ it("reads presented local files through the streaming read and leaves everything
   await presentedFileDocumentIO.write(local, "text");
   expect(findFileCandidates).toHaveBeenCalledWith(local.path);
   expect(writeFile).toHaveBeenCalledWith(local.path, "text");
-  useStore.setState({ sshHosts: [], fileDrafts: {} });
+  useStore.setState({ sshHosts: [] });
   const remote = { source: "ssh" as const, path: "/srv/clip.mp4", hostId: "remote", sessionId: "session" };
   await presentedFileDocumentIO.read(remote);
   expect(sshReadFile).toHaveBeenCalledWith({ id: "session", connectOpts: undefined, path: remote.path });
   expect(readPresentedFile).toHaveBeenCalledTimes(1);
+});
+
+it("says why an unsaved edit can't be kept, and that one is too large, with what to do (#4123)", () => {
+  fileDocumentIO.notify("notKept", "file_draft_too_large");
+  expect(showErrorToast).toHaveBeenLastCalledWith(t("panels.fileViewer.draftTooLarge"));
+  fileDocumentIO.notify("notKept", "No space left on device");
+  expect(showErrorToast).toHaveBeenLastCalledWith(t("panels.fileViewer.draftNotKept", { error: "No space left on device" }));
 });
