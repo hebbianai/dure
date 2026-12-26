@@ -115,6 +115,16 @@ fn a_senders_enter_that_came_before_the_prompt_is_written_again_once() {
     assert!(!replay.claim_brief_resubmit(start + LONG), "claimed once");
 }
 
+/// Text another sender typed before the prompt would join the message's line.
+#[test]
+fn another_sender_waits_behind_a_message_typed_before_the_prompt() {
+    let mut replay = reported_ready();
+    types_a_message(&mut replay);
+    let start = Instant::now();
+    assert!(replay.input_reserved_for_person_at(start + BRIEF_ENTER_HOLD / 2));
+    assert!(!replay.input_reserved_for_person_at(start + BRIEF_ENTER_HOLD));
+}
+
 /// Past its start, a sender's Enter is read: nothing is written again.
 #[test]
 fn a_senders_enter_after_the_start_is_never_written_again() {

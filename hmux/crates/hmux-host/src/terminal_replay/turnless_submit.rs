@@ -234,7 +234,11 @@ impl TerminalReplay {
                 brief_at: brief.then_some(now),
             })
         } else if unread {
-            Some(Standing::BeforeItsPrompt(UnreadBrief::noted(now)))
+            let holds_senders = brief || pressed_at.is_none();
+            Some(Standing::BeforeItsPrompt(UnreadBrief::noted(
+                now,
+                holds_senders,
+            )))
         } else if self.rests_beside_its_work() {
             self.report_causality
                 .as_ref()

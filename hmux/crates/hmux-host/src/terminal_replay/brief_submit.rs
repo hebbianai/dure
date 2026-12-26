@@ -44,7 +44,8 @@
 //! for it, such as one that rested in its conversation (#3928): the provider
 //! reports itself ready, the message is typed, and the program drops its
 //! Enter. An Enter admitted for a sender while the program still starts
-//! (`program_still_starts`) is followed as a brief's.
+//! (`program_still_starts`) is followed as a brief's. Other senders wait
+//! behind it only where no prompt was on the screen yet.
 //!
 //! A brief that reached the program in the moment after its line editor
 //! took keys but before it reported its rest, and that opened a picker of
@@ -84,15 +85,18 @@ pub(super) struct UnreadBrief {
     rested_since: Option<Instant>,
     /// The Host's own Enter for it is on its way (`claim_brief_resubmit`).
     claimed: bool,
+    /// Whether other senders wait behind it (`brief_enter_untaken`).
+    holds_senders: bool,
 }
 
 impl UnreadBrief {
     /// A brief's Enter that reached the program `now`.
-    pub(super) fn noted(now: Instant) -> Self {
+    pub(super) fn noted(now: Instant, holds_senders: bool) -> Self {
         Self {
             moved_at: now,
             rested_since: None,
             claimed: false,
+            holds_senders,
         }
     }
 }
@@ -190,6 +194,7 @@ impl TerminalReplay {
                 brief_at: Some(brief_at),
                 ..
             }) => *brief_at,
+            Some(Standing::BeforeItsPrompt(brief)) if !brief.holds_senders => return false,
             Some(Standing::BeforeItsPrompt(brief)) => match brief.rested_since {
                 None => brief.moved_at,
                 Some(rested_since) if self.unread_brief().is_some() => rested_since,
