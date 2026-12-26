@@ -321,7 +321,7 @@ gate runs there without a change. A part can also run a package script that the
 release does not, after the release's commands, in a row marked night only: the
 Mac part with the app core serves a phone from real Hmux with no app
 (`pnpm test:hmux-phone-hub-native`), and a Linux part of its own runs every
-on-demand test of the control plane's library, those marked `#[ignore]`, on the
+on-demand test of the control plane's and the session runtime's libraries, those marked `#[ignore]`, on the
 product Hmux (`pnpm test:hmux-on-demand`). What it can't run is named with its reason in
 [`on-demand-backend-tests.mjs`](../../scripts/qa/lib/on-demand-backend-tests.mjs).
 The script tests start processes and use the

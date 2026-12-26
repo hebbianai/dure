@@ -3,12 +3,14 @@
 // nightly run of main runs all of them (#4006), so a new one is covered the day
 // it is written. Only what that run can't give a test is named here, by the
 // test's full name, with the reason.
+export const LIBRARIES = Object.freeze(["dure-control-plane", "dure-session-runtime"]);
+
 const BROWSER = "Dure's browser runs only on a Mac with Apple silicon";
 const OPENCODE = "needs a pinned OpenCode and a stand-in model: pnpm test:hmux-opencode";
 const PI = "needs a pinned Pi and a stand-in model: pnpm test:hmux-pi";
 const ACCOUNT = "needs a signed-in provider account";
 
-const CONTROL_PLANE = Object.freeze({
+export const NOT_IN_THE_NIGHTLY = Object.freeze({
   "browser_service::construction_tests::deletion::canceled_profile_delete_retains_pending_native_owner_and_resumes_after_exit": BROWSER,
   "browser_service::construction_tests::failed_initial_browser_cleanup_remains_reachable_for_service_close_retry": BROWSER,
   "browser_service::construction_tests::init_scripts::launch_init_scripts_execute_before_first_navigation_in_owned_and_shared_initialization": BROWSER,
@@ -37,12 +39,6 @@ const CONTROL_PLANE = Object.freeze({
   "workflow_tests::spawn_host_check_tests::live_codex_sandbox": "needs an installed Codex and the answer expected of its sandbox",
 });
 
-/** Each library's package, with the tests left out of the nightly. */
-export const NOT_IN_THE_NIGHTLY = Object.freeze({
-  "dure-control-plane": CONTROL_PLANE,
-  "dure-session-runtime": Object.freeze({}),
-});
-
 /** The test names in what `--ignored --list --format terse` prints. */
 export function listedTests(output) {
   return output
@@ -56,7 +52,7 @@ export function listedTests(output) {
  * no longer a test, or no test at all, is an error, so that neither can pass
  * for a run.
  */
-export function selectOnDemandTests(listed, left) {
+export function selectOnDemandTests(listed, left = NOT_IN_THE_NIGHTLY) {
   const gone = Object.keys(left).filter((name) => !listed.includes(name));
   if (gone.length > 0) {
     throw new Error(`scripts/qa/lib/on-demand-backend-tests.mjs names on-demand tests that don't exist:\n${gone.join("\n")}`);

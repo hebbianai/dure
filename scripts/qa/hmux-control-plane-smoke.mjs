@@ -4,9 +4,8 @@
 //
 //   hmux-control-plane-smoke.mjs <part of a test name>   the tests it matches
 //   hmux-control-plane-smoke.mjs --all                   every one the nightly
-//     can run, and those of the backend's other libraries that
-//     lib/on-demand-backend-tests.mjs has. Linux only: on a Mac one of them
-//     opens the system's own prompt.
+//     can run, of each library in lib/on-demand-backend-tests.mjs. Linux only:
+//     on a Mac one of them opens the system's own prompt.
 import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, statSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
@@ -14,7 +13,7 @@ import { isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { runWithBuildStorage } from "../run-with-build-storage.mjs";
 import { hmuxTestBinaries, linuxTestRunnerVariable } from "../run-hmux-tests.mjs";
-import { listedTests, NOT_IN_THE_NIGHTLY, selectOnDemandTests } from "./lib/on-demand-backend-tests.mjs";
+import { LIBRARIES, listedTests, selectOnDemandTests } from "./lib/on-demand-backend-tests.mjs";
 
 const test = process.argv[2];
 if (!test || !process.env.DURE_HMUX_TEST_STATE_ROOT) {
@@ -56,10 +55,12 @@ if (!suppliedCli) {
     "--manifest-path", "hmux/Cargo.toml", "--package", "hmux-cli", "--package", "hmux-runtime"]);
 }
 const buildSlot = [process.execPath, join(root, "scripts/lib/native-build-slot.mjs"), "--"];
-const backend = ["--locked", "--manifest-path", "crates/dure-app/Cargo.toml", "--package"];
+// All in one command, so that they share one build.
+const backend = ["--locked", "--manifest-path", "crates/dure-app/Cargo.toml",
+  ...(all ? LIBRARIES : ["dure-control-plane"]).flatMap((library) => ["--package", library])];
 const testCommand = suppliedTest
   ? [suppliedTest]
-  : [...buildSlot, "cargo", "test", ...backend, "dure-control-plane", "--lib"];
+  : [...buildSlot, "cargo", "test", ...backend, "--lib"];
 const environment = {
   ...process.env,
   CARGO_HOME: process.env.CARGO_HOME ?? join(homedir(), ".cargo"),
@@ -84,7 +85,7 @@ function runAll() {
   native[linuxTestRunnerVariable()] = process.env[guarded];
   const claudeDriver = "crates/dure-app/control-plane/provider-drivers/claude";
   run("cli", ["corepack", "pnpm", "--dir", claudeDriver, "install", "--frozen-lockfile", "--ignore-scripts"]);
-  run("cli", [...buildSlot, "cargo", "build", ...backend, "dure-control-plane", "--bin", "dure-control-plane",
+  run("cli", [...buildSlot, "cargo", "build", ...backend, "--bin", "dure-control-plane",
     "--bin", "dure-claude-process-relay", "--example", "codex_app_server_fixture"], native);
   const programs = resolve(root, process.env.CARGO_TARGET_DIR ?? "crates/dure-app/target", "debug");
   Object.assign(native, {
@@ -94,26 +95,12 @@ function runAll() {
     DURE_QA_CONTROL_PLANE_BIN: join(programs, "dure-control-plane"),
     DURE_CODEX_APP_SERVER_FIXTURE_BIN: join(programs, "examples/codex_app_server_fixture"),
   });
-  const failed = [];
-  for (const [library, left] of Object.entries(NOT_IN_THE_NIGHTLY)) {
-    // A red library doesn't keep the next one from running.
-    try {
-      runLibrary(library, left, native);
-    } catch (error) {
-      failed.push(`${library}: ${error.message}`);
-    }
-  }
-  if (failed.length > 0) throw new Error(failed.join("\n"));
-}
-
-function runLibrary(library, left, native) {
-  const command = [...buildSlot, "cargo", "test", ...backend, library, "--lib"];
-  run("cli", [...command, "--no-run"], native);
-  const [program, ...args] = [...command, "--", "--ignored", "--list", "--format", "terse"];
+  run("cli", [...testCommand, "--no-run"], native);
+  const [program, ...args] = [...testCommand, "--", "--ignored", "--list", "--format", "terse"];
   const listed = listedTests(execFileSync(program, args, {
     cwd: root, encoding: "utf8", env: native, maxBuffer: 16 * 1024 * 1024, stdio: ["ignore", "pipe", "inherit"],
   }));
-  const selected = selectOnDemandTests(listed, left);
-  console.log(`on-demand tests of ${library}: ${selected.length} of ${listed.length}`);
-  run("cli", [...command, "--", "--ignored", "--exact", "--test-threads=3", ...selected], native);
+  const selected = selectOnDemandTests(listed);
+  console.log(`on-demand backend tests: ${selected.length} of ${listed.length}`);
+  run("cli", [...testCommand, "--no-fail-fast", "--", "--ignored", "--exact", "--test-threads=3", ...selected], native);
 }

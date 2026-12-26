@@ -46,7 +46,7 @@ async fn standalone_close_reaches_a_compatibility_root_when_the_primary_root_is_
 #[ignore = "requires DURE_QA_HMUX_RUNTIME and the isolated Hmux process guardian"]
 async fn compatibility_close_finishes_the_binding_in_its_source_namespace() {
     let fixture = NativeFixture::new().await;
-    std::fs::create_dir(&fixture.primary).unwrap();
+    create_discovery_root(&fixture.primary);
     let binding = fixture.bind().await;
     let result = fixture.close().await;
     let after_close = fixture
@@ -77,7 +77,7 @@ async fn absent_compatibility_root_closes_a_created_target_after_reopen() {
 
 async fn absent_compatibility_root_resumes_close(admit_before_retirement: bool) {
     let fixture = NativeFixture::new().await;
-    std::fs::create_dir(&fixture.primary).unwrap();
+    create_discovery_root(&fixture.primary);
     let binding = fixture.bind().await;
     let descriptor = fixture.source.descriptor();
     let request = StandaloneCloseRequest {
@@ -137,6 +137,12 @@ async fn absent_compatibility_root_resumes_close(admit_before_retirement: bool) 
     assert!(!fixture.compatibility.exists());
 }
 
+/// Hmux refuses a discovery root that others can read.
+fn create_discovery_root(path: &std::path::Path) {
+    use std::os::unix::fs::DirBuilderExt;
+    std::fs::DirBuilder::new().mode(0o700).create(path).unwrap();
+}
+
 struct NativeFixture {
     root: PathBuf,
     store: SqliteDomainStore,
@@ -156,11 +162,8 @@ impl NativeFixture {
         // removal after reconciling every exact Host/provider generation.
         let root = temporary.keep();
         let runtime = PathBuf::from(std::env::var_os("DURE_QA_HMUX_RUNTIME").unwrap());
-        let compatibility = tempfile::Builder::new()
-            .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
-            .tempdir_in(&root)
-            .unwrap()
-            .keep();
+        let compatibility = root.join("compatibility");
+        create_discovery_root(&compatibility);
         let primary = root.join("never-created-primary");
         let request = StandaloneCreateRequest::new(
             &root,
