@@ -71,8 +71,10 @@ export const personalCalls = {
  * this computer's backend alone takes it, and holds it in memory. */
 export const secretCalls = {
 	preview: (preview) => askWorkspace(HERE, "secret", { schemaVersion: 1, preview }),
-	sendFirst: (target, label, value) => askWorkspace(HERE, "secret", { schemaVersion: 1, sendFirst: { target, label, value } }),
-	offer: (conversation, seq) => askWorkspace(HERE, "secret", { schemaVersion: 1, offer: { conversation, seq } }),
+	sendFirst: (target, label, value, deadlineMs) =>
+		askWorkspace(HERE, "secret", { schemaVersion: 1, sendFirst: { target, label, value, ...(deadlineMs !== undefined ? { deadlineMs } : {}) } }),
+	offer: (conversation, seq, until) =>
+		askWorkspace(HERE, "secret", { schemaVersion: 1, offer: { conversation, seq, ...(until ? { until } : {}) } }),
 	give: (conversation, seq, value, deadlineMs) =>
 		askWorkspace(HERE, "secret", { schemaVersion: 1, give: { conversation, seq, value, ...(deadlineMs !== undefined ? { deadlineMs } : {}) } }),
 	takeBack: (conversation: string, seq: number) =>

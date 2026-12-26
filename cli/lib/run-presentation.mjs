@@ -7,7 +7,7 @@ import {
 import { backendHostLinksOrNone } from "./backend-host-links.mjs";
 import { profileHostLink } from "./backend-profiles.mjs";
 import { AGENT_SPAWN_SEND_DELIVERIES, agentSpawnLaunchProjection } from "./agent-spawn-query.mjs";
-import { folderTrustGuidance, startupGateGuidance, stoppedAtStartupGate } from "./run-startup-gate.mjs";
+import { folderTrustGuidance, openInApp, startupGateGuidance, stoppedAtStartupGate } from "./run-startup-gate.mjs";
 import { runLoginGuidance } from "./spawn-credential-refusal.mjs";
 import { validSpawnParent, validSpawnParentAgent } from "./contracts/spawn-parent.mjs";
 export {
@@ -744,7 +744,10 @@ export async function presentAgentRunRuntime({
   };
 }
 
-export function failedRunPresentation(error, requested = true) {
+/** What `dure run` reports when the pane of the started Run in `report` did
+ * not open in `target`: why, and the command that opens it. */
+export function failedRunPresentation(error, { report, target }) {
+  const requested = target.state === "requested";
   return {
     schemaVersion: 1,
     apiVersion: API_VERSION,
@@ -757,6 +760,11 @@ export function failedRunPresentation(error, requested = true) {
               typeof error?.code === "string"
                 ? error.code
                 : "client_presentation_failed",
+            message: `Open its pane with ${openInApp({
+              agentId: report.receipt.plan.agentId,
+              backendProfileId: report.source?.profileId,
+              spaceId: target.spaceId,
+            })}.`,
           },
         }
       : {}),
@@ -783,7 +791,7 @@ export function formatRunPresentation(presentation) {
     return `pane\t${presentation.pane.spaceId}/${presentation.pane.panelId}`;
   }
   if (presentation.state === "failed") {
-    return `pane\tfailed (${presentation.error.code}); the Run continues headlessly.`;
+    return `pane\tfailed (${presentation.error.code}); the Run continues headlessly. ${presentation.error.message}`;
   }
   if (presentation.state === "background" && presentation.reason) {
     return `pane\tbackground (${presentation.reason}); the Run continues without a pane.`;

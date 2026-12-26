@@ -124,8 +124,8 @@ of creating a second agent. Exit 0 succeeded, 1 the receipt is not `succeeded`,
 2 the backend or request failed before a receipt confirmed a Run (retry with the
 same key), 3 the Run succeeded but its pane did not open. On 3 the agent is
 already working headlessly (`summary.state` is `succeeded`, `summary.presentation`
-is `failed`): never start it again; `dure runs open AGENT_ID --space ID` reopens
-a pane. Exit 0 with `summary.presentation` `background` and
+is `failed`): never start it again; `presentation.error.message` gives the
+`dure runs open` command that opens its pane. Exit 0 with `summary.presentation` `background` and
 `presentation.reason` `worker_column_full` means the lead's worker column had
 no readable cell left, so the worker runs without a pane: track it like any
 other, and `dure runs open AGENT_ID --space ID` gives it one when wanted.

@@ -98,7 +98,7 @@ identity, protocol and capabilityCount; --verbose adds its full capabilities lis
 Exit 0 the Run succeeded; 1 its receipt did not succeed; 2 the backend or request failed
 before a receipt confirmed a Run (retry with the same --idempotency-key, which resumes
 that one plan); 3 the Run succeeded but its pane did not open. On 3 the agent keeps
-working headlessly: do not start it again; reopen a pane with dure runs open AGENT_ID --space ID|NAME.
+working headlessly: do not start it again; presentation.error.message gives the command that opens its pane.
 ${RUN_PROMPT_HELP}
 Run from inside an agent's terminal pane on the local backend, the new Run records that
 agent's exact Session as its parent (summary.parent in --json); run from a Chat agent's

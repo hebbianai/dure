@@ -10,7 +10,7 @@ import { ChatAlert } from "@/components/agents/chat/ChatAlert";
 import { ChatComposerAttachments } from "@/components/agents/chat/ChatAttachments";
 import { ChatComposerPalette } from "@/components/agents/chat/ChatComposerPalette";
 import {
-	CHAT_COMPOSER_INSET,
+	ChatComposerPlace,
 	ChatComposerSendButton,
 	ChatComposerShell,
 } from "@/components/agents/chat/ChatComposerShell";
@@ -264,19 +264,19 @@ export function MessageComposer({
 	);
 	if (!controls.write) {
 		return (
-			<div className={CHAT_COMPOSER_INSET}>
+			<ChatComposerPlace>
 				{unsettled(false)}
 				<p className="m-0 pb-3 text-center text-meta text-muted-foreground">
 					{t("team.composer.readOnly")}
 				</p>
-			</div>
+			</ChatComposerPlace>
 		);
 	}
 
 	// The same component as the composer, so a draft stays behind it.
 	if (place === "closed" && actions && conversation) {
 		return (
-			<div className={CHAT_COMPOSER_INSET}>
+			<ChatComposerPlace>
 				{unsettled(false)}
 				<TeamComposerClosed
 					onWriteAnyway={() => {
@@ -284,7 +284,7 @@ export function MessageComposer({
 						actions.writeAnyway(conversation);
 					}}
 				/>
-			</div>
+			</ChatComposerPlace>
 		);
 	}
 

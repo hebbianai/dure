@@ -4,6 +4,7 @@ import {
 	isClosedManagedSourceLineage,
 	wakeClosedManagedLineage,
 } from "@/lib/sessions/managed/managedClosedLineageWake";
+import { resumeEndedRemoteAgent } from "@/lib/sessions/managed/endedRemoteAgentResume";
 import { resumeExactManagedAgentPane } from "@/lib/sessions/managed/managedExactConversationResume";
 import { recordManagedRecoveryFailure } from "@/lib/sessions/managed/managedRecoveryDiagnostics";
 import {
@@ -12,7 +13,9 @@ import {
 } from "@/lib/sessions/recovery/conversationWriterCheck";
 import { useStore } from "@/store";
 
+/** Undefined for an SSH Agent: its binding already names the new session. */
 type RecoveryReceipt =
+	| undefined
 	| Awaited<ReturnType<typeof resumeExactManagedAgentPane>>
 	| Exclude<Awaited<ReturnType<typeof wakeClosedManagedLineage>>, undefined>;
 
@@ -49,6 +52,9 @@ export async function recoverManagedConversationPane(
 	}
 	const recovery = (async () => {
 		try {
+			if (await resumeEndedRemoteAgent(agentId, panelId, conversationId)) {
+				return undefined;
+			}
 			return await resumeExactManagedAgentPane(
 				agentId,
 				panelId,
