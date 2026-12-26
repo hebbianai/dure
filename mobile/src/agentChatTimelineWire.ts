@@ -11,7 +11,7 @@ import type { AgentChatPending } from "./agentChatPendingWire";
  * started since. `user_input`: the person's message that opened it, whole,
  * which the phone may send again. Absent unless the turn, as shown here,
  * holds only that message: the agent had not begun. Absent too while input
- * waits in the queue.
+ * Dure queued again waits in the queue.
  */
 export interface AgentChatLatestFailure {
   sequence: number;

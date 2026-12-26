@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "about": "Whether a failed turn holds only the message that opened it, so sending that message again repeats no work. Read by dure-app's failed_turn_only_message, by which the phone hub offers it, and by the desktop chat's projectAgentChatTranscript. Each case lists the rows of a page that ends at the turn's failure. Both read the rows a reader shows: without those that input-shown-once-v1.json leaves out, with nothing in the queue but what the rows say. What still waits in the queue is not this rule's: the hub and the desktop each hold the offer while anything does.",
+  "about": "Whether a failed turn holds only the message that opened it, so sending that message again repeats no work. Read by dure-app's failed_turn_only_message, by which the phone hub offers it, and by the desktop chat's projectAgentChatTranscript. Each case lists the rows of a page that ends at the turn's failure. Both read the rows a reader shows: without those that input-shown-once-v1.json leaves out, with nothing in the queue but what the rows say. What still waits in the queue is not this rule's: each reader holds the offer by its own rule then.",
   "cases": [
     {
       "case": "the cloud environment refused this message",

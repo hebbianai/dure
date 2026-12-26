@@ -1325,14 +1325,15 @@ fn a_failed_turn_a_refused_follow_up_had_joined_names_its_message() {
         let waiting = waits("message-b-queued", "Also run lint");
         assert_eq!(latest(rows, waiting, "Fix the build"), failure(None));
     }
-    // Nor while anything else waits.
+    // A message of the person's own that waits holds nothing back on the
+    // phone, as before.
     assert_eq!(
         latest(
             turn(left()),
             waits("message-c", "Then the docs"),
             "Fix the build"
         ),
-        failure(None)
+        failure(Some("Fix the build"))
     );
     // The store names the newest message under the turn's ID: the follow-up,
     // where the failure's row carries that ID. It did not open the turn.

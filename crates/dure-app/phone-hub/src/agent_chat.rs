@@ -929,22 +929,26 @@ fn project(
     // The store's latest failure, by the row the phone shows it as: none
     // while that row stays here. A phone offers to send the message again
     // whenever it is given one, so it gets the message only while that would
-    // repeat nothing the agent did, and never while input waits in the queue,
-    // whatever failed: the desktop holds its Retry then too, and a copy of
-    // the message itself would give it to the agent twice. The turn is read
-    // as the phone shows it, as the desktop reads its own: a follow-up the
-    // provider refused as a steer is not in it.
+    // repeat nothing the agent did, and never while input Dure queued again
+    // waits in the queue, whatever failed: a copy of the message itself would
+    // give it to the agent twice, and the desktop holds its Retry while a
+    // follow-up the turn's provider refused waits. The turn is read as the
+    // phone shows it, as the desktop reads its own: that follow-up is not in
+    // it.
     let latest_failure = page.latest_failure.as_ref().and_then(|failure| {
         page.rows
             .iter()
             .find(|row| row.item.item_id == failure.item_id)
             .filter(|row| !once.queued_again.contains(&row.item.item_id))
             .map(|row| {
+                let waits_again = page.queued_inputs.inputs.iter().any(|input| {
+                    dure_app::refused_steer_original_id(input.client_message_id.as_str()).is_some()
+                });
                 // The store names the newest message under the failed turn.
                 // Where that is a follow-up the turn never took, it is not
                 // the message that opened the turn, and none crosses.
                 let user_input = failure.user_input.as_deref().filter(|named| {
-                    page.queued_inputs.inputs.is_empty()
+                    !waits_again
                         && failed_turn_only_message(
                             &page.rows,
                             &page.live_text,
