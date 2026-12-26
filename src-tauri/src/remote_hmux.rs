@@ -8,29 +8,24 @@ use dure_session_runtime::host_command::{CheckoutHostCommandV1, HelperCallErrorV
 use dure_session_runtime::ManagedCreateRetrySameReason;
 use hmux_client::{
     interactive_shell_with_command_bridge, ManagedCreateChainStopReceiptV2, ManagedCreateOutcome,
-    ManagedCreateReconcileRequest,
-    ManagedCreateRequest, ManagedRehostReceipt, ManagedRehostRecipe,
+    ManagedCreateReconcileRequest, ManagedCreateRequest, ManagedRehostReceipt, ManagedRehostRecipe,
     ManagedRehostReconcileRequest, ManagedRehostReplacement, ManagedRehostRequest,
-    ManagedStopOutcome, ManagedStopQuiescenceFence, ManagedStopReceipt, ManagedStopReconcileRequest,
-    ManagedStopRequest,
-    PermissionMode, ProviderConversationIdentitySeed, ProviderStateEnvironment,
-    TerminalEnvironment, TerminalSurfaceAccess, MANAGED_STOP_CONVERSATION_FENCE_REQUEST_VERSION,
+    ManagedStopOutcome, ManagedStopQuiescenceFence, ManagedStopReceipt,
+    ManagedStopReconcileRequest, ManagedStopRequest, PermissionMode,
+    ProviderConversationIdentitySeed, ProviderStateEnvironment, TerminalEnvironment,
+    TerminalSurfaceAccess, MANAGED_STOP_CONVERSATION_FENCE_REQUEST_VERSION,
 };
 use hmux_ssh_transport::{
-    GatewayLogin,
     abandon_unpresented_creation_over_ssh, attach_agent_prompt_over_ssh,
-    attach_terminal_surface_over_ssh,
-    list_sessions_over_ssh, list_sessions_with_facts_over_ssh,
-    reconcile_managed_rehost_over_ssh, reconcile_managed_stop_over_ssh, rehost_managed_over_ssh,
-    stop_managed_over_ssh,
-    RemoteCatalogSession, RemoteCommandIntercept, RemoteHostLiveness,
-    RemoteManagedRehostError,
-    RemoteManagedStopError, RemoteProtocolVersion, RemoteSessionClass, RemoteSessionLifecycle,
+    attach_terminal_surface_over_ssh, file_diff_over_ssh, list_sessions_over_ssh,
+    list_sessions_with_facts_over_ssh, reconcile_managed_rehost_over_ssh,
+    reconcile_managed_stop_over_ssh, rehost_managed_over_ssh, source_control_status_over_ssh,
+    stop_managed_over_ssh, FileDiffDocument, GatewayLogin, RemoteCatalogSession,
+    RemoteCommandIntercept, RemoteHostLiveness, RemoteManagedRehostError, RemoteManagedStopError,
+    RemoteProtocolVersion, RemoteSessionClass, RemoteSessionLifecycle,
     RemoteStandaloneCreateRequest, RemoteUnpresentedCreationAbandonRequest, RemoteVersionRange,
-    FileDiffDocument, SessionFence, SessionRetirementPolicy, SourceControlDocument,
-    SourceControlFileDiffRequest, SourceControlStatusRequest, SourceControlWant,
-    SshEndpoint, SshExecConfig, file_diff_over_ssh,
-    source_control_status_over_ssh,
+    SessionFence, SessionRetirementPolicy, SourceControlDocument, SourceControlFileDiffRequest,
+    SourceControlStatusRequest, SourceControlWant, SshEndpoint, SshExecConfig,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -1000,7 +995,10 @@ pub(crate) fn hub_remote_target(
     host: &dure_phone_hub::layout::RemoteHost,
 ) -> Result<RemoteHmuxTargetRequest, String> {
     let Some(ssh) = &host.ssh else {
-        return Err(format!("This computer has no SSH address for {}", host.name));
+        return Err(format!(
+            "This computer has no SSH address for {}",
+            host.name
+        ));
     };
     let endpoint = SshEndpoint {
         host: ssh.host.clone(),
@@ -1040,19 +1038,15 @@ pub(crate) async fn remote_hmux_command_input(
     let host_id = request.target.host_id.clone();
     let session_id = request.session.session_id.clone();
     let workspace_id = request.session.workspace_id.clone();
-    let ssh = build_config(&request.target).map_err(|message| {
-        HmuxInputFailure::not_written("remote_hmux_target_invalid", message)
-    })?;
+    let ssh = build_config(&request.target)
+        .map_err(|message| HmuxInputFailure::not_written("remote_hmux_target_invalid", message))?;
     let fence = remote_session_fence(&request.session).map_err(|message| {
         HmuxInputFailure::not_written("remote_hmux_input_identity_invalid", message)
     })?;
     let input = tauri::async_runtime::spawn_blocking(move || {
-        let mut surface = attach_terminal_surface_over_ssh(
-            ssh,
-            fence,
-            TerminalSurfaceAccess::Writer,
-        )
-        .map_err(|error| HmuxInputFailure::not_written(error.code(), error.to_string()))?;
+        let mut surface =
+            attach_terminal_surface_over_ssh(ssh, fence, TerminalSurfaceAccess::Writer)
+                .map_err(|error| HmuxInputFailure::not_written(error.code(), error.to_string()))?;
         let projected = send_command_input(
             &mut surface,
             request.text,
@@ -1088,9 +1082,8 @@ pub(crate) async fn remote_hmux_initial_agent_prompt(
     let host_id = request.target.host_id.clone();
     let session_id = request.session.session_id.clone();
     let workspace_id = request.session.workspace_id.clone();
-    let ssh = build_config(&request.target).map_err(|message| {
-        HmuxInputFailure::not_written("remote_hmux_target_invalid", message)
-    })?;
+    let ssh = build_config(&request.target)
+        .map_err(|message| HmuxInputFailure::not_written("remote_hmux_target_invalid", message))?;
     let fence = remote_session_fence(&request.session).map_err(|message| {
         HmuxInputFailure::not_written("remote_hmux_input_identity_invalid", message)
     })?;
@@ -1163,7 +1156,10 @@ fn remote_managed_rehost_recipe(
         Some(hmux_client::MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER),
     )?;
     let command_template = crate::remote_provider_runtime::launch_command(
-        provider_id, plan, integration, github_directory,
+        provider_id,
+        plan,
+        integration,
+        github_directory,
     )?;
     ManagedRehostRecipe::new(command_template, launch_reference)
         .map_err(|error| format!("remote_hmux_managed_rehost_invalid: {error}"))
@@ -1328,62 +1324,61 @@ fn prepare_remote_managed_create(
 ) -> Result<PreparedRemoteManagedCreate, String> {
     let account_ssh = request.target.checkout_options()?;
     let catalog_target = request.target.clone();
-    let (launch_plan, initial_prompt_accepted) = if let Some(source) =
-        &request.fork_source_conversation_id
-    {
-        let plan = crate::managed_provider_launch::fork_plan(
-            &request.provider_id,
-            request.permission_mode,
-            source,
-            request.conversation_id.as_deref(),
-        )
-        .ok_or_else(|| {
-            format!(
-                "remote_hmux_fork_unsupported: {} cannot fork this conversation",
-                request.provider_id
+    let (launch_plan, initial_prompt_accepted) =
+        if let Some(source) = &request.fork_source_conversation_id {
+            let plan = crate::managed_provider_launch::fork_plan(
+                &request.provider_id,
+                request.permission_mode,
+                source,
+                request.conversation_id.as_deref(),
             )
-        })?;
-        // A first prompt is typed once the fork is ready.
-        (plan, false)
-    } else if let Some(options) = &request.launch_options {
-        use dure_provider_adapter::NativeProviderConversationReference;
-        let conversation = request
-            .conversation_id
-            .as_deref()
-            .map(NativeProviderConversationReference::Exact)
-            .unwrap_or(NativeProviderConversationReference::Fresh);
-        match options.plan(
-            &request.provider_id,
-            request.permission_mode,
-            conversation,
-            request.initial_prompt.as_deref(),
-        ) {
-            Ok(plan) => (plan, request.initial_prompt.is_some()),
-            Err(_) if request.initial_prompt.is_some() => (
-                options.plan(
-                    &request.provider_id,
-                    request.permission_mode,
-                    conversation,
-                    None,
-                )?,
-                false,
-            ),
-            Err(error) => return Err(error),
-        }
-    } else {
-        crate::managed_provider_launch::create_plan(
-            &request.provider_id,
-            request.permission_mode,
-            request.conversation_id.as_deref(),
-            request.initial_prompt.as_deref(),
-        )
-        .ok_or_else(|| {
-            format!(
-                "remote_hmux_provider_unsupported: {} has no reviewed launch plan",
-                request.provider_id
+            .ok_or_else(|| {
+                format!(
+                    "remote_hmux_fork_unsupported: {} cannot fork this conversation",
+                    request.provider_id
+                )
+            })?;
+            // A first prompt is typed once the fork is ready.
+            (plan, false)
+        } else if let Some(options) = &request.launch_options {
+            use dure_provider_adapter::NativeProviderConversationReference;
+            let conversation = request
+                .conversation_id
+                .as_deref()
+                .map(NativeProviderConversationReference::Exact)
+                .unwrap_or(NativeProviderConversationReference::Fresh);
+            match options.plan(
+                &request.provider_id,
+                request.permission_mode,
+                conversation,
+                request.initial_prompt.as_deref(),
+            ) {
+                Ok(plan) => (plan, request.initial_prompt.is_some()),
+                Err(_) if request.initial_prompt.is_some() => (
+                    options.plan(
+                        &request.provider_id,
+                        request.permission_mode,
+                        conversation,
+                        None,
+                    )?,
+                    false,
+                ),
+                Err(error) => return Err(error),
+            }
+        } else {
+            crate::managed_provider_launch::create_plan(
+                &request.provider_id,
+                request.permission_mode,
+                request.conversation_id.as_deref(),
+                request.initial_prompt.as_deref(),
             )
-        })?
-    };
+            .ok_or_else(|| {
+                format!(
+                    "remote_hmux_provider_unsupported: {} has no reviewed launch plan",
+                    request.provider_id
+                )
+            })?
+        };
     let expected = RemoteManagedCreateProjection {
         idempotency_key: request.idempotency_key.clone(),
         bridge_nonce: request.bridge_nonce.clone(),
@@ -1438,9 +1433,8 @@ fn ready_remote_managed_create<R: tauri::Runtime>(
         ),
         launch_settings,
     )?;
-    let github_directory = crate::remote_github::prepare(
-        &account_ssh, provisioned.runtime().home(), &request.cwd,
-    );
+    let github_directory =
+        crate::remote_github::prepare(&account_ssh, provisioned.runtime().home(), &request.cwd);
     let command = crate::remote_provider_runtime::launch_command(
         &request.provider_id,
         launch_plan,
@@ -1552,8 +1546,7 @@ fn project_remote_managed_create_receipt(
     let sessions = list_sessions_over_ssh(catalog_ssh, CATALOG_TIMEOUT)
         .map_err(|error| format!("{}: {error}", error.code()))?;
     let mut matches = sessions.into_iter().filter(|session| {
-        session.session_id == receipt.session_id()
-            && session.workspace_id == expected.workspace_id
+        session.session_id == receipt.session_id() && session.workspace_id == expected.workspace_id
     });
     let session = matches.next().ok_or_else(|| {
         "remote_hmux_managed_receipt_invalid: created session is absent from catalog".to_string()
@@ -1688,15 +1681,12 @@ pub(crate) async fn remote_hmux_managed_rehost_reconcile(
     tauri::async_runtime::spawn_blocking(move || {
         let reconcile = remote_managed_rehost_reconcile_request(&request)?;
         crate::remote_hmux_install::ensure(&app, &account_ssh)?;
-        let receipt = match reconcile_managed_rehost_over_ssh(
-            reconcile_ssh,
-            reconcile,
-            CREATE_TIMEOUT,
-        ) {
-            Ok(receipt) => receipt,
-            Err(RemoteManagedRehostError::IntentNotFound(_)) => return Ok(None),
-            Err(error) => return Err(format!("{}: {error}", error.code())),
-        };
+        let receipt =
+            match reconcile_managed_rehost_over_ssh(reconcile_ssh, reconcile, CREATE_TIMEOUT) {
+                Ok(receipt) => receipt,
+                Err(RemoteManagedRehostError::IntentNotFound(_)) => return Ok(None),
+                Err(error) => return Err(format!("{}: {error}", error.code())),
+            };
         resolve_remote_managed_rehost_receipt(receipt, request.bridge_nonce).map(Some)
     })
     .await
@@ -1985,8 +1975,8 @@ pub(crate) async fn remote_hmux_known_host_fingerprints(
             saved_alias(&known_hosts_name, &route_digest),
         )
     })
-        .await
-        .map_err(|error| format!("remote_hmux_known_host_task_failed: {error}"))?
+    .await
+    .map_err(|error| format!("remote_hmux_known_host_task_failed: {error}"))?
 }
 
 #[tauri::command]
@@ -2001,25 +1991,14 @@ pub(crate) async fn remote_hmux_structured_terminal_attach(
         .claim_observer_webview(&window, &webview_instance_id)
         .await?;
     let hmux = Arc::clone(&state.hmux);
-    tauri::async_runtime::spawn_blocking(
-        move || -> Result<_, StructuredTerminalAttachFailure> {
-            let ssh = build_config(&request.target)?;
-            let host_id = request.target.host_id;
-            let session = request.session.into();
-            let reservation = hmux.reserve_structured_terminal(
-                request.observer_id,
-                request.surface_id,
-                webview,
-            )?;
-            hmux.attach_remote_pane(
-                reservation,
-                host_id,
-                session,
-                ssh,
-                request.access,
-            )
-        },
-    )
+    tauri::async_runtime::spawn_blocking(move || -> Result<_, StructuredTerminalAttachFailure> {
+        let ssh = build_config(&request.target)?;
+        let host_id = request.target.host_id;
+        let session = request.session.into();
+        let reservation =
+            hmux.reserve_structured_terminal(request.observer_id, request.surface_id, webview)?;
+        hmux.attach_remote_pane(reservation, host_id, session, ssh, request.access)
+    })
     .await
     .map_err(|error| {
         StructuredTerminalAttachFailure::adapter(
@@ -2288,10 +2267,9 @@ mod tests {
 
     #[test]
     fn fresh_remote_managed_create_deserializes_without_conversation_identity() {
-        let request = serde_json::from_value::<RemoteHmuxManagedCreateCommand>(
-            managed_create_json(),
-        )
-        .unwrap();
+        let request =
+            serde_json::from_value::<RemoteHmuxManagedCreateCommand>(managed_create_json())
+                .unwrap();
         let create = remote_managed_create_request(&request, vec!["codex".into()]).unwrap();
         assert!(create.conversation_identity().is_none());
         assert_eq!(
@@ -2317,7 +2295,8 @@ mod tests {
                 "channelEpoch": "1", "hostInstanceId": "host-1", "terminalEpoch": "terminal-1"
             }),
         );
-        let decode = |value| serde_json::from_value::<RemoteHmuxManagedRehostCommand>(value).unwrap();
+        let decode =
+            |value| serde_json::from_value::<RemoteHmuxManagedRehostCommand>(value).unwrap();
         assert!(decode(value.clone()).source_guard().is_err());
         value["freshSourceGuard"] =
             serde_json::json!({ "runtimeRevision": "7", "outputSequence": "19" });
@@ -2377,7 +2356,11 @@ mod tests {
         }
         for nested in [false, true] {
             let mut extra = vector.clone();
-            let object = if nested { &mut extra["target"] } else { &mut extra };
+            let object = if nested {
+                &mut extra["target"]
+            } else {
+                &mut extra
+            };
             object
                 .as_object_mut()
                 .unwrap()
@@ -2569,22 +2552,18 @@ mod tests {
             .rehost_plan("opencode", PermissionMode::Default)
             .unwrap();
         assert!(!recipe.arguments.iter().any(|arg| arg == "--model"));
-        assert!(
-            recipe
-                .arguments
-                .iter()
-                .any(|arg| arg == hmux_client::MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER)
-        );
+        assert!(recipe
+            .arguments
+            .iter()
+            .any(|arg| arg == hmux_client::MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER));
         let recipe = options
             .rehost_plan("claude", PermissionMode::Default)
             .unwrap();
         assert!(recipe.arguments.iter().any(|arg| arg == "claude-opus"));
-        assert!(
-            !recipe
-                .arguments
-                .iter()
-                .any(|arg| arg.contains("do-not-repeat"))
-        );
+        assert!(!recipe
+            .arguments
+            .iter()
+            .any(|arg| arg.contains("do-not-repeat")));
     }
 
     #[test]
@@ -2644,13 +2623,9 @@ mod tests {
 
     #[test]
     fn ssh_reconcile_uses_only_the_durable_operation_and_source_identity() {
-        let original = remote_managed_rehost_reconcile_request(
-            &managed_rehost_reconcile_command(managed_rehost_legacy_hints(
-                "7",
-                "codex",
-                "conversation-1",
-            )),
-        )
+        let original = remote_managed_rehost_reconcile_request(&managed_rehost_reconcile_command(
+            managed_rehost_legacy_hints("7", "codex", "conversation-1"),
+        ))
         .unwrap();
         let changed_hints = remote_managed_rehost_reconcile_request(
             &managed_rehost_reconcile_command(managed_rehost_changed_legacy_hints()),
@@ -2743,7 +2718,10 @@ mod tests {
             .as_deref(),
             Some("account-b")
         );
-        assert_eq!(remote_profile_launch_reference("codex", None, None).unwrap(), None);
+        assert_eq!(
+            remote_profile_launch_reference("codex", None, None).unwrap(),
+            None
+        );
         assert!(remote_profile_launch_reference(
             "codex",
             Some("account-b"),
@@ -2751,13 +2729,11 @@ mod tests {
         )
         .unwrap_err()
         .starts_with("remote_credential_directory_untrusted:"));
-        assert!(remote_profile_launch_reference(
-            "codex",
-            Some("account-b"),
-            None,
-        )
-        .unwrap_err()
-        .starts_with("remote_hmux_credential_selection_invalid:"));
+        assert!(
+            remote_profile_launch_reference("codex", Some("account-b"), None,)
+                .unwrap_err()
+                .starts_with("remote_hmux_credential_selection_invalid:")
+        );
     }
 
     #[test]
@@ -2989,5 +2965,4 @@ mod tests {
         assert!(error.contains("symlink"));
         assert!(!outside.path().join("ssh").exists());
     }
-
 }
