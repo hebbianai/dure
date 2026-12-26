@@ -1257,6 +1257,57 @@ fn a_failed_turn_crosses_with_its_reason_and_cause() {
     assert_eq!(timeline.latest_failure, None);
 }
 
+/// A follow-up that its provider refused as a steer never was in the failed
+/// turn it had joined: it waits under its second ID. The turn holds only its
+/// message, so the phone may send that again, as the desktop offers to retry
+/// it (#3633).
+#[test]
+fn a_failed_turn_a_refused_follow_up_had_joined_names_its_message() {
+    let rows = |queued: bool| {
+        let mut rows = vec![
+            of_prompt(
+                3,
+                "message-a",
+                json!({"type": "lifecycle", "state": "turn_started", "detail": null}),
+            ),
+            of_prompt(4, "message-a", said("user", "Fix the build")),
+            of_prompt(5, "message-b", said("user", "Also run lint")),
+        ];
+        if queued {
+            let mut copy = row(6, json!({"type": "queued_input", "state": "queued"}));
+            copy["item"]["clientMessageId"] = json!("message-b-queued");
+            rows.push(copy);
+        }
+        rows.push(of_prompt(
+            7,
+            "message-a",
+            json!({"type": "lifecycle", "state": "turn_failed", "detail": "provider_error"}),
+        ));
+        rows
+    };
+    let latest = |rows: Vec<Value>, waiting: Option<&'static str>| {
+        let backend = backend_with_page(rows, json!([]), waiting, Some("item-7"));
+        shown(read(&chats(&backend), "agent-1", None, None)).latest_failure
+    };
+    let named = Some(AgentChatLatestFailure {
+        sequence: 7,
+        user_input: Some("Fix the build".to_string()),
+    });
+    // The journal says that the follow-up was queued, or the queue holds it.
+    assert_eq!(latest(rows(true), Some("message-b-queued")), named);
+    assert_eq!(latest(rows(true), None), named);
+    assert_eq!(latest(rows(false), Some("message-b-queued")), named);
+    // A follow-up the turn took is the turn's: sent again alone, the message
+    // would leave it out.
+    assert_eq!(
+        latest(rows(false), None),
+        Some(AgentChatLatestFailure {
+            sequence: 7,
+            user_input: None,
+        })
+    );
+}
+
 /// A message its provider never read waits again under its second ID
 /// (#3633), and crosses once: among the queued inputs while it waits, then in
 /// the turn that runs it. Of the turn that was cut, the session's end crosses.
