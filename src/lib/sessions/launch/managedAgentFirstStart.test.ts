@@ -90,6 +90,13 @@ function agentWith(runtimeBinding?: AgentRuntimeBindingV1): Agent {
 	});
 }
 
+/** A create that fails when it is asked for. A receipt rejected in advance
+ * would count as unhandled while the start is still on its way to it. */
+const createFails = (cause: unknown) => () => ({
+	source: "ssh",
+	receipt: Promise.reject(cause),
+});
+
 const neverStarted = agentWith(sshBinding);
 const started = agentWith({ ...sshBinding, stopFence: stopFenceFixture() });
 
@@ -289,10 +296,7 @@ describe("an SSH Agent whose session ended before a conversation", () => {
 
 	it("resumes the conversation it is given in the new session, and keeps it for the next try", async () => {
 		mocks.resolveRemoteSession.mockRejectedValue(exited);
-		mocks.begin.mockReturnValue({
-			source: "ssh",
-			receipt: Promise.reject(new Error("ssh: timed out")),
-		});
+		mocks.begin.mockImplementation(createFails(new Error("ssh: timed out")));
 		await expect(
 			startEndedRemoteAgent(ended.id, "agent:agent-1", "conversation-1"),
 		).rejects.toThrow("timed out");
@@ -319,7 +323,7 @@ describe("an SSH Agent whose session ended before a conversation", () => {
 			useStore.setState({ agents: [fork] });
 			mocks.begin
 				.mockReset()
-				.mockReturnValueOnce({ source: "ssh", receipt: Promise.reject(closed) })
+				.mockImplementationOnce(createFails(closed))
 				.mockReturnValueOnce({ source: "ssh", receipt: Promise.resolve() });
 			await startManagedAgentFirstSession(fork.id);
 			return mocks.begin.mock.calls[1]?.[0] as Agent;
@@ -383,10 +387,9 @@ describe("an SSH Agent whose session ended before a conversation", () => {
 	it("keeps the create of a session a backend placed, closed or not", async () => {
 		const placed = agentWith({ ...sshBinding, backendProfileId: "profile-1" });
 		useStore.setState({ agents: [placed] });
-		mocks.begin.mockReturnValue({
-			source: "ssh",
-			receipt: Promise.reject(new Error("session_checkout_closing: closed")),
-		});
+		mocks.begin.mockImplementation(
+			createFails(new Error("session_checkout_closing: closed")),
+		);
 		await expect(startManagedAgentFirstSession(placed.id)).rejects.toThrow("closing");
 		expect(useStore.getState().agents).toEqual([placed]);
 	});
@@ -395,7 +398,7 @@ describe("an SSH Agent whose session ended before a conversation", () => {
 		mocks.resolveRemoteSession.mockRejectedValue(exited);
 		const health = () => getHmuxPaneHealth(hmuxPaneHealthId("desktop-1", "agent:agent-1"));
 		const refuse = (message: string) =>
-			mocks.begin.mockReturnValue({ source: "ssh", receipt: Promise.reject(new Error(message)) });
+			mocks.begin.mockImplementation(createFails(new Error(message)));
 		refuse("no CLI");
 		await expect(startEndedRemoteAgent(ended.id, "agent:agent-1", "conversation-1")).rejects.toThrow("no CLI");
 		refuse("no credential");
@@ -452,10 +455,9 @@ describe("an SSH Agent whose session ended before a conversation", () => {
 
 	it("leaves a start that failed to be tried again", async () => {
 		mocks.resolveRemoteSession.mockRejectedValue(exited);
-		mocks.begin.mockReturnValue({
-			source: "ssh",
-			receipt: Promise.reject(new Error("claude is not installed on the Host")),
-		});
+		mocks.begin.mockImplementation(
+			createFails(new Error("claude is not installed on the Host")),
+		);
 		await expect(startEndedRemoteAgent(ended.id, "agent:agent-1")).rejects.toThrow(
 			"not installed",
 		);
