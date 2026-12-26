@@ -7,7 +7,7 @@ import {
 import { backendHostLinksOrNone } from "./backend-host-links.mjs";
 import { profileHostLink } from "./backend-profiles.mjs";
 import { AGENT_SPAWN_SEND_DELIVERIES, agentSpawnLaunchProjection } from "./agent-spawn-query.mjs";
-import { folderTrustGuidance, openInApp, startupGateGuidance, stoppedAtStartupGate } from "./run-startup-gate.mjs";
+import { folderTrustGuidance, openInApp, startupGateGuidance, stoppedAtStartupGate, watchedStartupGate } from "./run-startup-gate.mjs";
 import { runLoginGuidance } from "./spawn-credential-refusal.mjs";
 import { validSpawnParent, validSpawnParentAgent } from "./contracts/spawn-parent.mjs";
 export {
@@ -285,7 +285,8 @@ export function hasPresentableAgentRuntime(report) {
  * Hmux session, so it is `null` for a structured-protocol Run, which has
  * no PTY session — `interactionProfile` says which case this is.
  * `startupGate` names the first-run gate an unfinished Run is stopped at,
- * so a `prompt_delivery_uncertain` head says why the prompt is undelivered.
+ * so a `prompt_delivery_uncertain` head says why the prompt is undelivered, or
+ * the one its agent's start was seen to wait on (`startWait`).
  */
 export function runReceiptSummary(report, presentation = null) {
   const receipt = report?.receipt ?? null;
@@ -324,7 +325,7 @@ export function runReceiptSummary(report, presentation = null) {
     ...(plan?.request?.worktree?.kind === "cloud" && plan.request.providerId === "antigravity" && receipt?.state === "succeeded"
       ? { cloud: { provider: "antigravity", delivery: "sent", read: `dure read ${plan.agentId} --json` } }
       : {}),
-    startupGate: stoppedAtStartupGate(receipt),
+    startupGate: stoppedAtStartupGate(receipt) ?? watchedStartupGate(report?.startWait),
     error: runReceiptError(report, token, presentation),
   };
 }
