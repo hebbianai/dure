@@ -1,5 +1,7 @@
 // Read-only Run observations. Launch receipts never prove current liveness.
-import { agentRuntimeChatBinding, agentRuntimeTerminalSession, agentRuntimeWakeTarget, sameAgentRuntimeFence } from "./contracts/agent-runtime.mjs";
+import {
+  agentRuntimeChatBinding, agentRuntimeRestingSinceMs, agentRuntimeTerminalSession, agentRuntimeWakeTarget, sameAgentRuntimeFence,
+} from "./contracts/agent-runtime.mjs";
 import { observedProviderExit } from "./contracts/agent-session-exit.mjs";
 import { READ, READ_CAPABILITY } from "./chat-input.mjs";
 import { requestRecoveryPin } from "./recovery-pin.mjs";
@@ -9,10 +11,20 @@ import { sameGeneration } from "./session-runtime-projection.mjs";
 
 const unknown = { recovery: "unknown", liveness: "unknown" };
 
-async function liveness(scope, agentId, census) {
+/** What a Run's Agent is now, with `restingSinceMs` for one that its backend
+ * says rests. Any other that waits to be woken, such as a Chat that ended at
+ * its limit, has exited. */
+async function livenessNow(scope, agentId, census) {
   const { observation } = await inspectAgentRuntime(scope, agentId);
-  if (!observation) return "unknown";
-  if ((observation.state === "closed" && observation.stage === "stopped") || agentRuntimeWakeTarget(observation)) return "exited";
+  if (!observation) return { liveness: "unknown" };
+  const restingSinceMs = agentRuntimeRestingSinceMs(observation);
+  if (restingSinceMs !== undefined) return { liveness: "resting", restingSinceMs };
+  if (agentRuntimeWakeTarget(observation)) return { liveness: "exited" };
+  return { liveness: await liveness(scope, agentId, observation, census) };
+}
+
+async function liveness(scope, agentId, observation, census) {
+  if (observation.state === "closed" && observation.stage === "stopped") return "exited";
   const session = agentRuntimeTerminalSession(observation);
   const chat = agentRuntimeChatBinding(observation);
   const rows = census?.kind === "dure.sessions.list" ? census.sessions : [];
@@ -50,13 +62,13 @@ export async function observeRunStatuses(runs, scope, collect = collectFilteredS
     result.push(...await Promise.all(runs.slice(start, start + 8).map(async (run) => {
       const [pin, live] = await Promise.allSettled([
         requestRecoveryPin({ ...scope, agentId: run.agentId }),
-        liveness(scope, run.agentId, census),
+        livenessNow(scope, run.agentId, census),
       ]);
       const status = { ...unknown };
       if (pin.status === "fulfilled" && pin.value.pin) {
         status.recovery = pin.value.pin.pinned || pin.value.pin.kept ? "off" : "on";
       }
-      if (live.status === "fulfilled") status.liveness = live.value;
+      if (live.status === "fulfilled") Object.assign(status, live.value);
       return { ...run, ...status };
     })));
   }

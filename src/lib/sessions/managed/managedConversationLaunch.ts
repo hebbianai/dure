@@ -44,7 +44,10 @@ import {
 	revalidateManagedConversationLaunchPermit,
 } from "@/lib/sessions/managed/managedConversationOwnership";
 import { admitManagedCreateRegistration } from "@/lib/sessions/managed/managedCreateRegistrationAdmission";
-import { resumeEndedRemoteAgent } from "@/lib/sessions/managed/endedRemoteAgentResume";
+import {
+	resumeEndedRemoteAgent,
+	startEndedRemoteAgentFresh,
+} from "@/lib/sessions/managed/endedRemoteAgentResume";
 import { resumeExactManagedAgentPane } from "@/lib/sessions/managed/managedExactConversationResume";
 import { recordManagedRecoveryFailure } from "@/lib/sessions/managed/managedRecoveryDiagnostics";
 import { useContinuedConversations } from "@/lib/sessions/recovery/continuedConversations";
@@ -514,6 +517,7 @@ export async function recoverExitedManagedConversationPane(
 			"@/lib/sessions/managed/managedAgentFreshStart"
 		);
 		lease?.checkpoint();
+		if (await startEndedRemoteAgentFresh(input.agentId)) return null;
 		await startFreshManagedAgentPane(input.agentId, input.panelId);
 		return null;
 	}

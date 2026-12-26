@@ -3,6 +3,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
   attentionSubscribe: vi.fn(),
   ownsLimit: vi.fn(),
+  inspect: vi.fn(),
+  refreshAgentRecovery: vi.fn(),
   getCurrentWebviewWindow: vi.fn(() => ({ label: "main" })),
   getDockview: vi.fn(),
   isAlertingWindow: vi.fn(async () => true),
@@ -30,6 +32,10 @@ vi.mock("@tauri-apps/api/webviewWindow", () => ({
 }));
 vi.mock("@/lib/agents/agentRecoveryWaitRuntime", () => ({
   agentRecoveryBackendProfileId: () => "local",
+  refreshAgentRecovery: mocks.refreshAgentRecovery,
+}));
+vi.mock("@/lib/ipc/dureAgentRuntime", () => ({
+  createDureAgentRuntimeClient: () => ({ inspect: mocks.inspect }),
 }));
 vi.mock("@/lib/ipc/dureAccountRecovery", () => ({
   createAccountRecoveryClient: () => ({ ownsLimit: mocks.ownsLimit }),
@@ -95,6 +101,7 @@ beforeEach(() => {
   useWindowSidebarStore.getState().setTab("spaces");
   vi.stubGlobal("document", { hasFocus: () => true });
   mocks.isAlertingWindow.mockResolvedValue(true);
+  mocks.inspect.mockRejectedValue(new Error("backend unavailable"));
   const api = mountedPane("agent:agent-a");
   mocks.getDockview.mockReturnValue(api);
   mocks.mountedDockviewEntries.mockReturnValue([["desktop-a", api]]);
@@ -236,12 +243,21 @@ describe("phone push delivery", () => {
 });
 
 describe("notifyAgentExited", () => {
+  it.each(["dormant", "transitioning"])("tells nothing of an agent its backend stopped, now %s, and reads who rests", async (state) => {
+    mocks.inspect.mockResolvedValue({ state });
+    await notifyAgentExited("agent-a");
+    expect(mocks.systemNotify).not.toHaveBeenCalled();
+    expect(mocks.refreshAgentRecovery).toHaveBeenCalledTimes(2);
+  });
+
   it("tells an exit from the window that shows the app's alerts only", async () => {
     mocks.isAlertingWindow.mockResolvedValueOnce(false);
     await notifyAgentExited("agent-a");
     mocks.isAlertingWindow.mockRejectedValueOnce(new Error("windows unavailable"));
     await notifyAgentExited("agent-a");
     expect(mocks.systemNotify).not.toHaveBeenCalled();
+    // Every window lists its agents itself, so each asks who rests now.
+    expect(mocks.refreshAgentRecovery).toHaveBeenCalledTimes(2);
 
     await notifyAgentExited("agent-a");
     expect(mocks.systemNotify).toHaveBeenCalledOnce();

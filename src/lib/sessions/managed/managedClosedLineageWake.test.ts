@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { ManagedCreateRetrySameError } from "@/lib/hmux/managed/managedCreateResolution";
+import { t } from "@/lib/i18n";
+import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 import { agentFixture, managedBindingFixture } from "@/test/agentFixtures";
 import type { Project } from "@/types";
 import {
@@ -30,7 +32,12 @@ const STABLE = {
 };
 
 function dependencies(
-	responses: { inspect?: unknown; hibernate?: unknown; wake?: unknown } = {},
+	responses: {
+		inspect?: unknown;
+		hibernate?: unknown;
+		wake?: unknown;
+		snapshot?: ReturnType<ManagedClosedLineageWakeDependencies["snapshot"]>;
+	} = {},
 ) {
 	const client = {
 		inspect: vi.fn().mockResolvedValue(responses.inspect ?? STABLE),
@@ -53,6 +60,7 @@ function dependencies(
 		snapshot: () => ({
 			agents: [agentFixture({ runtimeBinding: managedBindingFixture() })],
 			projects: [project],
+			...responses.snapshot,
 		}),
 		client: () => client as never,
 		project: project_,
@@ -167,12 +175,168 @@ describe("closed managed source lineage", () => {
 		},
 	);
 
-	it("wakes a Session whose conversation the backend has not recorded", async () => {
+	it("wakes a Session on this computer whose conversation the backend has not recorded", async () => {
 		const { deps, client } = dependencies({
 			inspect: { ...STABLE, providerConversationRef: null },
 		});
 		await wakeClosedManagedLineage("agent-1", "conversation-1", FAILED, deps);
-		expect(client.hibernate).toHaveBeenCalledOnce();
+		expect(client.hibernate).toHaveBeenCalledExactlyOnceWith({
+			agentId: "agent-1",
+			expectedSourceRevision: 3,
+			routeAuthority,
+		});
+		expect(client.wake).toHaveBeenCalledOnce();
+	});
+
+	describe("an SSH Session whose conversation the backend has not recorded", () => {
+		const snapshot = {
+			agents: [
+				agentFixture({
+					runtimeBinding: {
+						schemaVersion: 1,
+						runtime: "hmux_managed_v1",
+						source: "ssh",
+						hostId: "host-1",
+						sessionId: FAILED,
+						workspaceId: "workspace-1",
+						createIdempotencyKey: "create-1",
+						commandBridgeNonce: "bridge-1",
+						backendProfileId: "profile-1",
+					},
+				}),
+			],
+			projects: [{ ...project, kind: "ssh" as const, sshHostId: "host-1" }],
+		};
+		const unrecorded = { ...STABLE, providerConversationRef: null };
+		const started = { state: "stable", sessionId: "session-2" };
+
+		it.each([
+			["the conversation this app recorded", "conversation-1"],
+			["a new one", null],
+		])("starts on %s, in one request", async (_name, conversationId) => {
+			const {
+				deps,
+				client,
+				project: projectRuntime,
+			} = dependencies({ inspect: unrecorded, hibernate: started, snapshot });
+			await expect(
+				wakeClosedManagedLineage("agent-1", conversationId, FAILED, deps),
+			).resolves.toBe(started);
+			expect(client.hibernate).toHaveBeenCalledExactlyOnceWith({
+				agentId: "agent-1",
+				expectedSourceRevision: 3,
+				routeAuthority,
+				wakeAfterStop: true,
+				endedConversation: { id: conversationId },
+			});
+			expect(client.wake).not.toHaveBeenCalled();
+			expect(projectRuntime).toHaveBeenCalledExactlyOnceWith(
+				"agent-1",
+				started,
+			);
+		});
+
+		const refusal = (code: string) =>
+			new DureBackendRequestError(code, "Refused", {
+				kind: "operation",
+				disposition: "terminal",
+			} as never);
+		const STALE = "agent_runtime_provider_conversation_stale";
+		const recorded = { ...STABLE, providerConversationRef: "conversation-2" };
+		const ordinary = {
+			agentId: "agent-1",
+			expectedSourceRevision: 3,
+			routeAuthority,
+		};
+
+		it.each([
+			["another conversation than this app", "conversation-1"],
+			["one where this app knows none", null],
+		])(
+			"goes on with what its Host names: %s",
+			async (_name, conversationId) => {
+				const { deps, client } = dependencies({ snapshot });
+				client.inspect
+					.mockResolvedValueOnce(unrecorded)
+					.mockResolvedValueOnce(recorded);
+				client.hibernate.mockRejectedValueOnce(refusal(STALE));
+				await wakeClosedManagedLineage("agent-1", conversationId, FAILED, deps);
+				expect(client.hibernate).toHaveBeenCalledTimes(2);
+				expect(client.hibernate).toHaveBeenLastCalledWith(ordinary);
+				expect(client.wake).toHaveBeenCalledExactlyOnceWith(
+					expect.objectContaining({ state: "dormant" }),
+					"conversation-2",
+				);
+			},
+		);
+
+		it("goes on with the conversation the backend already recorded for it", async () => {
+			const { deps, client } = dependencies({ inspect: recorded, snapshot });
+			await wakeClosedManagedLineage("agent-1", "conversation-1", FAILED, deps);
+			expect(client.hibernate).toHaveBeenCalledExactlyOnceWith(ordinary);
+			expect(client.wake).toHaveBeenCalledExactlyOnceWith(
+				expect.objectContaining({ state: "dormant" }),
+				"conversation-2",
+			);
+		});
+
+		it.each([
+			["another refusal", "agent_runtime_source_not_ended", recorded],
+			["no conversation to go on with", STALE, unrecorded],
+			[
+				"a Session that isn't the ended one",
+				STALE,
+				{ ...recorded, sessionId: "session-2" },
+			],
+		])("starts nothing after %s", async (_name, code, then) => {
+			const { deps, client } = dependencies({ snapshot });
+			client.inspect
+				.mockResolvedValueOnce(unrecorded)
+				.mockResolvedValueOnce(then);
+			const cause = refusal(code);
+			client.hibernate.mockRejectedValueOnce(cause);
+			await expect(
+				wakeClosedManagedLineage("agent-1", "conversation-1", FAILED, deps),
+			).rejects.toBe(cause);
+			expect(client.hibernate).toHaveBeenCalledOnce();
+			expect(client.wake).not.toHaveBeenCalled();
+		});
+
+		it("says that an older backend needs an update, and asks it nothing else", async () => {
+			const {
+				deps,
+				client,
+				project: projectRuntime,
+			} = dependencies({ inspect: unrecorded, snapshot });
+			client.hibernate.mockRejectedValue(
+				new DureBackendRequestError(
+					"backend_transport_capability_missing",
+					"Unsupported",
+					{ kind: "transport" } as never,
+					{
+						capability:
+							"agent_runtime.hibernate.wake_after_stop.ended_conversation.v1",
+					},
+				),
+			);
+			await expect(
+				wakeClosedManagedLineage("agent-1", null, FAILED, deps),
+			).rejects.toThrow(t("terminal.recovery.backendOlder"));
+			expect(client.hibernate).toHaveBeenCalledOnce();
+			expect(client.wake).not.toHaveBeenCalled();
+			expect(projectRuntime).not.toHaveBeenCalled();
+		});
+	});
+
+	it("starts the conversation the backend knows when this app knows none", async () => {
+		const { deps, client } = dependencies();
+		await wakeClosedManagedLineage("agent-1", null, FAILED, deps);
+		expect(client.hibernate).toHaveBeenCalledExactlyOnceWith({
+			agentId: "agent-1",
+			expectedSourceRevision: 3,
+			routeAuthority,
+		});
+		expect(client.wake).toHaveBeenCalledOnce();
 	});
 
 	it("uses the retained dormant operation without hibernating again", async () => {

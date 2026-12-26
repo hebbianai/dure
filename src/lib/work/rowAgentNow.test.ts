@@ -50,6 +50,24 @@ describe("rowAgentNow (#3407)", () => {
 		});
 	});
 
+	it("says since when an agent rests, also where its state isn't known yet, unless its provider then exited on its own (#3928)", () => {
+		for (const display of ["exited", "unknown"] as const) {
+			expect(rowAgentNow(agentNow(display, { restingSinceMs: 5 }), idle)).toEqual({
+				kind: "notRunning",
+				messageWaits: false,
+				inPlace: false,
+				restingSinceMs: 5,
+			});
+			expect(rowAgentNow(agentNow(display, { restingSinceMs: 5 }), { ...idle, exitedAlone: true })).toEqual({
+				kind: "exitedUnexpectedly",
+				messageWaits: false,
+				inPlace: false,
+			});
+		}
+		// Awake again before the list is read anew.
+		expect(rowAgentNow(agentNow("working", { restingSinceMs: 5 }), idle)).toEqual({ kind: "responding", display: "working" });
+	});
+
 	it("says a working agent works unless its own words wait for the person, and nothing for a wait its mark names, a turn at rest or an agent this app doesn't run", () => {
 		expect(rowAgentNow(agentNow("working", { askedAtMs: 1_000 }), idle)).toEqual({ kind: "responding", display: "working", sinceMs: 1_000 });
 		expect(rowAgentNow(agentNow("working"), { ...idle, wordsWait: true })).toBeUndefined();

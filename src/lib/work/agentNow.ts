@@ -22,8 +22,9 @@ export type AgentNow =
 	 * program's own words for it when they say something. */
 	| { kind: "waits"; display: AgentDisplayState; reported?: string }
 	/** Its session ended, or this window can't reach it: each as its mark
-	 * names it, so one that can't be reached is never called ended. */
-	| { kind: "away"; display: "exited" | "unknown" };
+	 * names it, so one that can't be reached is never called ended. One that
+	 * its backend lists as resting ended, and says since when it rests. */
+	| { kind: "away"; display: "exited" | "unknown"; restingSinceMs?: number };
 
 /** What the app holds of the agent. */
 export interface AgentNowFacts {
@@ -38,6 +39,8 @@ export interface AgentNowFacts {
 	 * for a session its Host runs, when this window saw its turn start or end
 	 * (`hostTurnMoved`). A Chat's moves while its words arrive. */
 	activityAtMs?: number;
+	/** Since when its backend says that it rests (#3928). */
+	restingSinceMs?: number;
 }
 
 /** Since when a working agent works: the person's message it has yet to
@@ -111,6 +114,9 @@ export function agentNow(
 			...(message && readableProgramMessage(message) ? { reported: message } : {}),
 		};
 	}
-	if (display === "exited" || display === "unknown") return { kind: "away", display };
+	if (display === "exited" || display === "unknown") {
+		const { restingSinceMs } = facts;
+		return restingSinceMs === undefined ? { kind: "away", display } : { kind: "away", display: "exited", restingSinceMs };
+	}
 	return undefined;
 }

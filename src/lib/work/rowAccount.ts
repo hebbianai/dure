@@ -94,7 +94,8 @@ export function rowAccount({
 		};
 	}
 	const note = agentRecoveryNote(
-		{ ...recovery, heldAccount: current },
+		// That it rests is its row's to say, not its account's.
+		{ ...recovery, restingSinceMs: undefined, heldAccount: current },
 		state,
 		false,
 	);

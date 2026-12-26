@@ -1,3 +1,5 @@
+import { sessionExitEnglish } from "../../../cli/lib/contracts/agent-session-exit.mjs";
+
 export const agentsEnglishTranslations: Record<string, string> = {
 	"agents.clearName.backendOutdated": "Update Dure on the computer running this agent to clear its name.",
 	"agents.progress.unconfirmed": "Progress unconfirmed",
@@ -45,6 +47,8 @@ export const agentsEnglishTranslations: Record<string, string> = {
 	"agents.nextUp.results": "Has a result",
 	"agents.row.result": "Has a result",
 	"agents.row.continuesAt": "Continues at {time}",
+	"agents.row.resting": "Resting",
+	"agents.row.restingFor": "Resting · {time}",
 	"agents.row.heldOtherOrganization": "Waiting until {time} on {account} (no other account in its organization)",
 	"agents.row.heldPinned": "Waiting until {time} on {account} (kept on this account)",
 	"agents.row.heldUnlisted": "Waiting until {time} on {account} (this account isn't on your recovery list)",
@@ -455,6 +459,13 @@ export const agentsEnglishTranslations: Record<string, string> = {
 	"agents.chat.editUncertainSend": "Edit original message",
 	"agents.chat.providerExited": "This session ended. What you write stays here as a draft until you resume it.",
 	"agents.chat.sessionStartsFailed": "This session couldn't start three times in a row, so Dure stopped trying until {time}.",
+	"agents.chat.sessionExit.backendDown": sessionExitEnglish.backendDown,
+	"agents.chat.sessionExit.moveFailed": sessionExitEnglish.moveFailed,
+	"agents.chat.sessionExit.moveInterrupted": sessionExitEnglish.moveInterrupted,
+	"agents.chat.sessionExit.streamFailed": sessionExitEnglish.streamFailed,
+	"agents.chat.sessionExit.invalidExit": sessionExitEnglish.invalidExit,
+	"agents.chat.sessionExit.relayError": sessionExitEnglish.relayError,
+	"agents.chat.sessionExit.unknown": sessionExitEnglish.unknown,
 	"agents.chat.runtimeRepair.account": "The account switch didn't start this session, so nothing is running.",
 	"agents.chat.runtimeRepair.view": "The View switch didn't start this session, so nothing is running.",
 	"agents.chat.runtimeRepair.settings": "The model or effort change didn't start this session, so nothing is running.",

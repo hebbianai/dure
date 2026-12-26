@@ -4,6 +4,7 @@ import { useClockValue } from "@/components/spaces/useNowTick";
 import { useWorkspaceVisible } from "@/components/workspace/useWorkspaceVisible";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { presentedAgentDisplayState } from "@/lib/agents/agentStateModel";
+import { restingText } from "@/lib/agents/restingWords";
 import { hasSessionAgentRuntimeObservation } from "@/lib/sessions/runtime/sessionRuntimeStoreSlice";
 import type { TeamPrincipal } from "@/lib/team/teamModel";
 import { agentDisplayState } from "@/lib/team/teamNotices";
@@ -35,8 +36,15 @@ export function useAppAgentNow(
 					state.sessionAgentRuntimeObservers[sessionId],
 				),
 	);
+	const restingSinceMs = useAgentAttention((state) => (id === undefined ? undefined : state.restingSince[id]));
 	if (sessionId === undefined) return null;
-	return agentNow(presentedAgentDisplayState(resolved, activity), { runtime, observed, askedAtMs, activityAtMs });
+	return agentNow(presentedAgentDisplayState(resolved, activity), {
+		runtime,
+		observed,
+		askedAtMs,
+		activityAtMs,
+		restingSinceMs,
+	});
 }
 
 /** An agent this app runs is read as `useAppAgentNow` reads it; one it
@@ -83,6 +91,16 @@ export function useVerifiedAgentActivityAt(principal: TeamPrincipal | undefined)
 export function useWorkedFor(sinceMs: number | undefined): string {
 	const visible = useWorkspaceVisible();
 	return useClockValue((nowMs) => workedFor(sinceMs, nowMs), sinceMs !== undefined && visible);
+}
+
+/** What a list says of an agent that rests (`restingText`), off the same
+ * clock; empty for one that doesn't. */
+export function useRestingText(sinceMs: number | undefined): string {
+	const visible = useWorkspaceVisible();
+	return useClockValue(
+		(nowMs) => (sinceMs === undefined ? "" : restingText(sinceMs, nowMs)),
+		sinceMs !== undefined && visible,
+	);
 }
 
 /** Current clock value shared with `useWorkedFor`, ticking only while active

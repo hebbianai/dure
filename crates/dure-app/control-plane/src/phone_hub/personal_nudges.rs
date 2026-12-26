@@ -210,6 +210,7 @@ pub(crate) async fn give_at(
         "The person is still waiting for your answer to these Work messages. Answer them together. \
          {how} This reminder approves nothing and answers no question you asked.\n\n{quoted}"
     );
+    let _delivery = opened.begin_work()?;
     inbox
         .deliver(
             state,

@@ -2438,7 +2438,7 @@ async function cmdHmux(sub, opts) {
     process.stdout.write(
       "dure hmux attach --name <exact-name> [--space-id ID] [--desktop-id ID (deprecated)] [--target-panel-id ID]\n" +
         "dure hmux upgrade --name <exact-name> --target-panel-id ID --confirm-restart\n" +
-        "dure hmux rehost --name <project/agent> [--backend ID] [--confirm-restart] [--json]  # local preview; confirmation wakes a dormant runtime, restarts a running one between turns (refused while it works; at once on an older backend), or rehosts an ended native source and publishes the binding\n" +
+        "dure hmux rehost --name <project/agent> [--backend ID] [--confirm-restart] [--json]  # local preview; confirmation wakes a resting runtime, restarts a running one between turns (refused while it works; at once on an older backend), or rehosts an ended native source and publishes the binding\n" +
         "dure hmux rehost --name <project/agent> [--target-panel-id ID] [--conversation-id ID | --fresh] [--permission-mode <default|skip_permissions>] [--existing-session ID | --operation-id ID] [--confirm-restart] [--json]  # legacy app-owned execution/recovery\n" +
         "dure hmux rehost status [<original-session-id> --workspace ID] --operation-id ID [--json]  # local, read-only; no app required\n" +
         "dure hmux rehost start <original-session-id> --workspace ID --operation-id ID --confirm-restart [--json]  # local, same conversation and settings\n" +
@@ -3443,7 +3443,7 @@ ${BACKEND_MODULE_HELP}
   dure hmux upgrade --name <name> --target-panel-id <pane> --confirm-restart
                                       Restart on the current Hmux build and update the existing pane
   dure hmux rehost --name <project/agent> [--backend ID] [--confirm-restart] [--json]
-                                       Preview local recovery; confirmation wakes a dormant runtime or rehosts its native source
+                                       Preview local recovery; confirmation wakes a resting runtime or rehosts its native source
                                        Keeps the original folder; --project, --path and --cwd are unsupported
   dure hmux rehost --name <project/agent> [--target-panel-id <pane>] [--conversation-id <id> | --fresh] [--permission-mode <default|skip_permissions>] [--existing-session <session>] [--confirm-restart] [--json]
                                       Preview or apply a managed Agent rehost or permission-mode change

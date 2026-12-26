@@ -228,6 +228,38 @@ async fn a_busy_agent_keeps_the_change_and_takes_it_once_at_rest() {
     stop(&state, &agent_id, "kept-close").await;
 }
 
+/// Starting an ended session again (#4047) is no use of a running one's rest:
+/// the waiting change would restart it.
+#[tokio::test]
+#[ignore = "requires isolated real Hmux binaries; run pnpm test:hmux-at-rest"]
+async fn a_start_of_an_ended_session_applies_no_waiting_change_to_one_that_runs() {
+    let Terminal {
+        hmux,
+        state,
+        agent_id,
+        source,
+    } = working_terminal("at-rest-ended", SLEEPS).await;
+    let wanted = change(&agent_id, Some(model(MODEL)));
+    ask(&state, "ended-kept", &wanted, json!({})).await.unwrap();
+    rests(&hmux, &source);
+    let original = hmux.session(&source);
+    let mut request = orchestration_backend_request(&state, "ended-asks", "", Value::Null);
+    request.operation = "agent_runtime.hibernate".into();
+    request.expected.required_capabilities.clear();
+    request.body = json!({ "schemaVersion": 1, "agentId": agent_id,
+        "expectedSourceRevision": 1, "wakeAfterStop": true,
+        "endedConversation": { "id": CONVERSATION } });
+    let refused = dispatch(&state, &request).await.unwrap_err();
+    assert_eq!(refused.code, "agent_runtime_source_not_ended");
+    assert!(hmux.session(&source).same_generation(&original));
+    assert_eq!(hmux.requests().len(), 1);
+    assert!(
+        held(&state, &agent_id).await.is_some(),
+        "it goes on waiting"
+    );
+    stop(&state, &agent_id, "ended-close").await;
+}
+
 #[tokio::test]
 #[ignore = "requires isolated real Hmux binaries; run pnpm test:hmux-at-rest"]
 async fn a_request_without_the_field_is_refused_as_before_and_one_that_commits_ends_the_wait() {

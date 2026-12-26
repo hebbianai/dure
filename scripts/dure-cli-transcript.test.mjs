@@ -431,7 +431,7 @@ const remoteBinding = {
 /** An SSH backend that ran one Chat worker, work-3, and answers each request
  * for the Agent or Run it names, as the control plane does: an Agent ID it
  * does not know has no conversation binding. */
-function remoteWorkerBackend({ cloud = false, providerId = "codex", result = false } = {}) {
+function remoteWorkerBackend({ cloud = false, providerId = "codex", result = false, exitReason } = {}) {
   const root = mkdtempSync(join(tmpdir(), "dure-remote-transcript-"));
   temporaryRoots.push(root);
   const worker = cloud ? { ...remoteWorker, providerId } : remoteWorker;
@@ -469,6 +469,11 @@ function remoteWorkerBackend({ cloud = false, providerId = "codex", result = fal
     finalCursor: { epoch: "timeline-1", sequence: 1 },
     hasMore: false,
   };
+  if (exitReason) {
+    page.rows[0].item.body = {
+      type: "lifecycle", state: "session_exited", detail: JSON.stringify({ reason: exitReason }),
+    };
+  }
   writeFileSync(
     join(fixture.bin, "ssh"),
     `#!/usr/bin/env node
@@ -535,6 +540,18 @@ process.stdout.write(JSON.stringify({
 }
 
 describe("dure transcript on a backend", () => {
+  it("explains an ended Chat in text and preserves its reason in --json", async () => {
+    const exitReason = "ended_while_backend_was_down";
+    const { environment } = remoteWorkerBackend({ exitReason });
+    const text = await runCli(["transcript", "work-3"], environment);
+    expect(text.code, text.stderr).toBe(0);
+    expect(text.stdout).toContain("## Session ended\n\nIt ended while Dure's backend was down.");
+    expect(text.stdout).toContain(`It ended while Dure's backend was down.\n\n    ${exitReason}`);
+    const json = await runCli(["transcript", "work-3", "--json"], environment);
+    expect(json.code, json.stderr).toBe(0);
+    expect(JSON.parse(json.stdout).entries).toMatchObject([{ kind: "session_exited", text: exitReason }]);
+  });
+
   it("uses only remote evidence from this turn and never calls a stop request a cancellation", () => {
     const place = { kind: "cloud" };
     const row = (body) => ({ item: { turnId: "current", body } });

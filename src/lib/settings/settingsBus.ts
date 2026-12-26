@@ -20,10 +20,11 @@ export interface OpenSettingsTarget {
   readonly provider?: Provider;
 }
 
-/** 설정을 특정 페이지로 열도록 요청한다(page 미지정 시 기본 페이지). */
-export function openSettingsPage(page?: string, target?: OpenSettingsTarget): void {
-  window.dispatchEvent(
-    new CustomEvent(OPEN_SETTINGS_EVENT, { detail: { page, target } }),
+/** Asks this window to open Settings on a page, the default one without a
+ * name. False when the window has no Settings, as a separate session window. */
+export function openSettingsPage(page?: string, target?: OpenSettingsTarget): boolean {
+  return !window.dispatchEvent(
+    new CustomEvent(OPEN_SETTINGS_EVENT, { detail: { page, target }, cancelable: true }),
   );
 }
 
@@ -33,6 +34,8 @@ export function onOpenSettings(
 ): () => void {
   const handler = (e: Event) => {
     const detail = (e as CustomEvent<{ page?: string; target?: OpenSettingsTarget }>).detail;
+    // Answered: openSettingsPage reads this as "this window has Settings".
+    e.preventDefault();
     cb(detail?.page, detail?.target);
   };
   window.addEventListener(OPEN_SETTINGS_EVENT, handler);

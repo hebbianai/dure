@@ -1152,6 +1152,36 @@ describe("AgentChatSurface", () => {
 		).toBe("");
 	});
 
+	it.each([
+		["ended_while_backend_was_down", "backendDown"],
+		["chat_move_failed:agent_runtime_transition_conflict", "moveFailed"],
+		["chat_move_interrupted", "moveInterrupted"],
+		["sdk_stream_failed:result_without_turn", "streamFailed"],
+		["sdk_stream_failed:initialize_cwd_mismatch", "streamFailed"],
+		["process_exit_invalid", "invalidExit"],
+		["relay_transport_error", "relayError"],
+		["future_reason:some_detail", "unknown"],
+	])("explains %s in the exit notice and divider", (reason, copy) => {
+		const value = session();
+		value.page!.rows[0].item.body = {
+			type: "lifecycle",
+			state: "session_exited",
+			detail: JSON.stringify({ reason }),
+		};
+		render(<AgentChatSurface session={value} />);
+		const sentence = t(`agents.chat.sessionExit.${copy}`);
+		const divider = screen.getByText(
+			t("agents.chat.lifecycle.session_exited"),
+		).parentElement!;
+		expect(within(divider).getByText(sentence).title).toBe(reason);
+		expect(divider.textContent).not.toContain(reason);
+		const notice = screen
+			.getByRole("button", { name: t("agents.chat.resumeSession") })
+			.closest("[data-slot=alert]")!;
+		expect(notice.textContent).toContain(sentence);
+		expect(notice.querySelector("[data-selectable] code")?.textContent).toBe(reason);
+	});
+
 	it("quiets expected lifecycle rows and humanizes exit payloads", () => {
 		const value = session();
 		if (!value.page) throw new Error("expected a timeline page");
@@ -1182,7 +1212,9 @@ describe("AgentChatSurface", () => {
 		expect(
 			screen.queryByText(t("agents.chat.lifecycle.session_ready")),
 		).toBeNull();
-		// A clean exit is the norm — not announced at all.
+		// A clean exit adds no explanation to the notice and no divider.
+		const ended = t("sessions.recovery.ended");
+		expect(screen.getByText(ended).textContent).toBe(ended);
 		expect(
 			screen.queryByText(t("agents.chat.lifecycle.session_exited")),
 		).toBeNull();

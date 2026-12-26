@@ -40,6 +40,7 @@ mod agent_runtime_projection;
 mod agent_runtime_projection_context;
 mod agent_runtime_recovery;
 mod agent_runtime_remove_apply;
+mod agent_runtime_resting;
 mod agent_runtime_session_lookup;
 mod agent_runtime_stake;
 mod agent_runtime_stop_boundary;
@@ -4733,6 +4734,7 @@ async fn dispatch_authorized(
         | "agent_runtime.remove"
         | "agent_runtime.hibernate"
         | "agent_runtime.idle.inspect"
+        | agent_runtime_resting::OPERATION
         | "agent_runtime.idle.configure"
         | "agent_runtime.wake" => {
             boxed_operation(|| agent_runtime_api::dispatch(state, request)).await

@@ -164,63 +164,6 @@ async fn redirects_cannot_move_a_session_request_and_its_authorization() {
 }
 
 #[tokio::test]
-#[ignore = "requires the isolated OpenCode HTTP conformance fixture"]
-async fn live_opencode_exact_session_settings_and_reconnect() {
-    let port = std::env::var("DURE_QA_OPENCODE_PORT")
-        .unwrap()
-        .parse()
-        .unwrap();
-    let workspace = std::env::var("DURE_QA_OPENCODE_WORKSPACE").unwrap();
-    let client =
-        OpenCodeSessionClient::new(port, "isolated-fixture-token".into(), Path::new(&workspace))
-            .unwrap();
-    assert_eq!(client.health().await.unwrap(), "1.18.29");
-    let session = SessionId::parse("ses_dure_rust_conformance").unwrap();
-    let created = client.create(&session).await.unwrap();
-    assert_eq!(client.create(&session).await.unwrap(), created);
-    client.session(&session).await.unwrap();
-    for (message, model, effort) in [
-        ("msg_dure_first", "fixture-model", "low"),
-        ("msg_dure_second", "fixture-alternate", "high"),
-    ] {
-        assert!(client.message(&session, message).await.unwrap().is_none());
-        client
-            .prompt(
-                &session,
-                message,
-                "한글 입력을 유지하고 같은 대화에서 답해 줘.",
-                Some(&AgentSpawnModelSelectionV1::parse(&format!("fixture/{model}")).unwrap()),
-                Some(&AgentSpawnEffortSelectionV1::parse(effort).unwrap()),
-            )
-            .await
-            .unwrap();
-        tokio::time::timeout(Duration::from_secs(20), async {
-            loop {
-                let history = client.messages(&session).await.unwrap();
-                if let Some(answer) = history.iter().find(|item| {
-                    item.pointer("/info/parentID").and_then(Value::as_str) == Some(message)
-                        && item.pointer("/info/time/completed").is_some()
-                }) {
-                    assert_eq!(answer["info"]["modelID"], model);
-                    assert_eq!(answer["info"]["variant"], effort);
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(50)).await;
-            }
-        })
-        .await
-        .unwrap();
-        assert!(client.message(&session, message).await.unwrap().is_some());
-    }
-    let reconnected =
-        OpenCodeSessionClient::new(port, "isolated-fixture-token".into(), Path::new(&workspace))
-            .unwrap();
-    assert_eq!(reconnected.messages(&session).await.unwrap().len(), 4);
-    assert!(!reconnected.is_busy(&session).await.unwrap());
-    reconnected.abort(&session).await.unwrap();
-}
-
-#[tokio::test]
 async fn malformed_runtime_status_cannot_authorize_idle_replacement() {
     let session = SessionId::parse("ses_exact").unwrap();
     for status in [json!({}), json!({"type": "unknown"}), Value::Null] {

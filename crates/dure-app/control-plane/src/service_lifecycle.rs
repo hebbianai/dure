@@ -1396,6 +1396,14 @@ mod tests {
         );
 
         drop(source_process);
+        // A child forked by another test can still hold the source lock
+        // when activation tries to take it again.
+        crate::await_generation_stopped(crate::AwaitGenerationStoppedOptions {
+            home: options.home.clone(),
+            generation: options.source_generation.clone(),
+            timeout: Duration::from_secs(10),
+        })
+        .unwrap();
         activate_staged(options).unwrap();
         assert_eq!(read_descriptor(&canonical_path).unwrap(), Some(target));
         assert!(generation_lock::released(&root, source_generation));

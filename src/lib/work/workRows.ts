@@ -4,7 +4,7 @@
 // here.
 import { agentsActivityAt } from "@/lib/agents/agentActivityTimes";
 import { agentBackendProfileId } from "@/lib/agents/agentBackendProfile";
-import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
+import { listedDisplayStates, useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { agentTitle } from "@/lib/agents/agentTitle";
 import { type NeedsPersonMap, sameNeedsPersonMap } from "@/lib/agents/needsPerson";
 import { readNeedsPerson } from "@/lib/agents/needsPersonFacts";
@@ -39,7 +39,7 @@ export function readWorkConversationList(
 			state.agents,
 			agentRelationsOfState(state),
 			readWorkNeedsPerson(),
-			useAgentAttention.getState().displayStates,
+			listedDisplayStates(useAgentAttention.getState()),
 			agentsActivityAt(state.agents, state.sessionActivity),
 			state.pinnedPanes,
 		),
