@@ -4,7 +4,7 @@ use dure_app::{AgentSpawnParentAgentV1, AgentSpawnParentV1, DomainStore as _};
 use sqlx::Row;
 
 use super::*;
-use crate::agent_spawn_lookup::{ALL, CHILDREN_OF_AGENT, CHILDREN_OF_SESSION};
+use crate::agent_spawn_lookup::{ALL, CHILDREN_OF_AGENT, CHILDREN_OF_SESSION, page_on};
 
 fn session(id: &str) -> AgentSpawnParentV1 {
     AgentSpawnParentV1 {
@@ -39,6 +39,8 @@ async fn full_store(root: &TempDir) -> SqliteDomainStore {
         child("run-by-own-session", Some("lead-session"), None),
         child("run-by-shared-session", Some("shared-session"), None),
         child("run-of-another", Some("lead-session"), Some("agent-other")),
+        // The lead's own Run, which names the Session it runs in itself.
+        child("lead", Some("lead-session"), None),
     ] {
         for event in successful_events(&plan) {
             store.append_agent_spawn_event(&event).await.unwrap();
@@ -149,8 +151,31 @@ async fn a_run_and_an_agents_children_are_found_among_5000_other_starts() {
     let lead_session = session("lead-session");
     assert_eq!(
         found(AgentSpawnListing::ChildrenOfSession(&lead_session)).await,
-        ["run-by-own-session", "run-of-another"]
+        ["lead", "run-by-own-session", "run-of-another"]
     );
+}
+
+#[tokio::test]
+async fn children_past_one_page_follow_after_its_last() {
+    let root = tempfile::tempdir().unwrap();
+    let store = full_store(&root).await;
+    let agent = AgentIdV1::new("agent-lead-0").unwrap();
+    let parent = session("session-1");
+    let mut connection = store.pool.acquire().await.unwrap();
+    for listing in [
+        AgentSpawnListing::ChildrenOfAgent(&agent),
+        AgentSpawnListing::ChildrenOfSession(&parent),
+    ] {
+        let mut found = page_on(&mut connection, None, listing).await.unwrap();
+        assert_eq!(found.len(), 65, "{listing:?}");
+        let last = OperationIdV1::new(found[64].clone()).unwrap();
+        let rest = page_on(&mut connection, Some(&last), listing)
+            .await
+            .unwrap();
+        assert_eq!(rest.len(), 35, "{listing:?}");
+        found.extend(rest);
+        assert!(found.is_sorted_by(|one, next| one < next), "{found:?}");
+    }
 }
 
 #[tokio::test]

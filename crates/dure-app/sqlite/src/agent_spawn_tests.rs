@@ -1316,7 +1316,7 @@ async fn a_selected_run_is_found_without_reading_the_others() {
         "EXPLAIN QUERY PLAN {}",
         super::agent_spawn::SELECTED_RECEIPTS
     )))
-    .bind(None::<&str>)
+    .bind("")
     .bind("name")
     .bind("[\"name\"]")
     .bind("name")
