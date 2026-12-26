@@ -29,6 +29,7 @@ mod screen_capture;
 mod webview_storage;
 mod desktop_notification;
 mod diff;
+mod remote_save;
 mod review_budget;
 mod forge;
 mod diff_review_store;
@@ -1305,7 +1306,7 @@ fn ssh_write_file(
     content: String,
 ) -> Result<u64, String> {
     if let Some(opts) = opts {
-        files::write_remote(|cmd| ssh::exec_once(&opts, cmd).map(|r| r.stdout), &path, &content)
+        remote_save::write_remote(|cmd| ssh::exec_once(&opts, cmd).map(|r| r.stdout), &path, &content)
     } else {
         Err("An SSH session or connection options are required".into())
     }

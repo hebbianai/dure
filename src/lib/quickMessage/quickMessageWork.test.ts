@@ -53,6 +53,7 @@ import { useQuickPrompt } from "@/lib/quickMessage/quickMessagePrompt";
 import { followQuickTargets, openAgentPane, readQuickTargets } from "@/lib/quickMessage/quickMessageWork";
 import { draftPlace } from "@/lib/team/composerDrafts";
 import { conversationKey } from "@/lib/team/teamModel";
+import { useFailedStarts } from "@/lib/work/failedStartStore";
 import { useWorkListChoices } from "@/lib/work/workListStore";
 import { useStore } from "@/store";
 import { agentFixture, managedAgentFixture, managedBindingFixture, stopFenceFixture } from "@/test/agentFixtures";
@@ -140,10 +141,22 @@ afterEach(() => {
 	useAgentAttention.setState({ displayStates: {} });
 	useQuickPrompt.setState(useQuickPrompt.getInitialState(), true);
 	useWorkListChoices.setState(useWorkListChoices.getInitialState(), true);
+	useFailedStarts.setState(useFailedStarts.getInitialState(), true);
 	direct.rows = [];
 });
 
 describe("the quick message box's recipients (#3098)", () => {
+	it("keeps a waiting child's server before it has a conversation", () => {
+		for (const profile of ["local", "build"]) {
+			useFailedStarts.getState().keep(`${profile}\nchild`, undefined, {
+				agentId: "child", name: "Review", unlisted: { profile, sinceMs: 1 },
+			});
+		}
+		expect(readQuickTargets().find(({ recipient }) => recipient.id === "build\nchild")).toMatchObject({
+			profile: "build", recipient: { detail: "Build server" },
+		});
+	});
+
 	it("are two for two agents of one id on two backends, each with its name, its draft and its way to send", () => {
 		const leads = readQuickTargets().filter((each) => each.agentId === "lead");
 		const [app] = useStore.getState().agents;

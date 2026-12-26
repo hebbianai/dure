@@ -97,6 +97,18 @@ afterEach(() => {
 	useStore.setState({ agents: [], projects: [] });
 });
 
+it("passes named runtime changes to child discovery even before the child is listed", async () => {
+	const { feeds, subscribe } = fakeBackends();
+	const changed = vi.fn();
+	const refresh = vi.fn();
+	cleanups.push(installAgentRuntimeChangeWatch(refresh, subscribe, changed));
+	await flush();
+	feeds.get("local")?.emit({ kind: "changed", agentIds: ["child"] });
+	feeds.get("local")?.emit({ kind: "resync" });
+	expect(changed).toHaveBeenCalledExactlyOnceWith("local", ["child"]);
+	expect(hinted(refresh.mock.calls.map(([hint]) => hint))).toEqual(["agent-1", "agent-2"]);
+});
+
 it("hints each Agent the backend names, as new evidence from the backend each time", async () => {
 	const { feeds, hints, subscribe } = install();
 	await flush();
