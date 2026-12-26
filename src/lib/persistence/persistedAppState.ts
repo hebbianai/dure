@@ -7,7 +7,11 @@ import { normalizeAgentUpdateAsks } from "@/lib/agents/agentUpdateAsk";
 // 구버전 스키마일 수도 있다. 여기서 한 번 걸러 store가 항상 온전한 모양으로
 // 시작하게 한다. zustand·Tauri를 몰라 vitest에서 그대로 검증할 수 있다.
 
-import { DEFAULT_SPACE, migrateLegacyDesktopName } from "@/lib/workspace/desktop/desktopNames";
+import {
+  DEFAULT_SPACE,
+  hasRegularSpace,
+  migrateLegacyDesktopName,
+} from "@/lib/workspace/desktop/desktopNames";
 import { detectDesktopPlatform } from "@/lib/workspace/desktop/desktopPlatform";
 import {
   normalizePersistedAccountsToForget,
@@ -220,7 +224,8 @@ function normalizeSpaces(raw: Record<string, unknown>): Space[] {
         return [space];
       })
     : [];
-  return spaces.length > 0 ? spaces : [DEFAULT_SPACE];
+  // The main window needs a Space it can show, and a popout Space is not one.
+  return hasRegularSpace(spaces) ? spaces : [...spaces, DEFAULT_SPACE];
 }
 
 export type HydratedPersistedAppState = PersistedAppState & {

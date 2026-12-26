@@ -172,6 +172,18 @@ describe("migratePersistedState — v6 Space 저장 모델", () => {
     expect(runtime.spaceVisits).toEqual({ "space-canonical": 7 });
   });
 
+  it("adds a Space for the main window when only popout Spaces were saved", () => {
+    const popout = {
+      id: "desk-popout",
+      name: "chat-a",
+      kind: "popout" as const,
+      originSpaceId: "desk-gone",
+    };
+    const runtime = normalizePersistedState({ spaces: [popout] });
+
+    expect(runtime.spaces).toEqual([popout, { id: "desk-1", name: "Main" }]);
+  });
+
   it("손상된 canonical 키가 있으면 stale legacy authority로 되돌아가지 않는다", () => {
     const runtime = normalizePersistedState({
       spaces: "corrupt",

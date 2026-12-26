@@ -23,8 +23,10 @@ import type { Space } from "@/types";
 import { createReferenceAwareLocalStorage } from "@/lib/persistence/persistStorage";
 import { convergePersistedAppState } from "@/lib/persistence/persistedAppStateConvergence";
 import { publishDurableStoreChanged } from "@/lib/workspace/window/durableStoreBroadcast";
+import { requestSpaceWindow, thisWindowShows } from "@/lib/workspace/window/spaceWindow";
 import {
   DEFAULT_SPACE,
+  hasRegularSpace,
   nextSpaceName,
 } from "@/lib/workspace/desktop/desktopNames";
 import { withDesktopStateCompatibility } from "@/lib/workspace/desktop/desktopStateCompatibility";
@@ -152,6 +154,13 @@ function withAgentPinsLoaded<Kept extends Pick<PersistedAppState, "pinnedPanes" 
   };
 }
 
+/** The Space a window goes to when the one it shows is removed: the last one
+ *  it can show. Removal keeps a regular Space, which every window can show. */
+function lastSpaceShownHere(spaces: Space[]): Space {
+  const shown = spaces.filter(thisWindowShows);
+  return shown[shown.length - 1];
+}
+
 const INITIAL_SPACES: Space[] = [DEFAULT_SPACE];
 const INITIAL_SPACE_VISITS: Record<string, number> = {};
 
@@ -222,13 +231,15 @@ export const useStore = create<AppState>()(
         if (opts?.kind) space.kind = opts.kind;
         if (opts?.originSpaceId) space.originSpaceId = opts.originSpaceId;
         if (opts?.returnLayout !== undefined) space.returnLayout = opts.returnLayout;
-        // Making the new Space active is a reveal, like setActiveSpace's.
-        if (opts?.activate !== false) useWindowSidebarStore.getState().showSpaces();
+        // Making the new Space active is a reveal, like setActiveSpace's, and
+        // like it never of a Space this window cannot show.
+        const activate = opts?.activate !== false && thisWindowShows(space);
+        if (activate) useWindowSidebarStore.getState().showSpaces();
         // Space creation can carry one atomic set of initial layout updates.
         // Popout stages an empty Space; its move commits after native creation.
         set((s) => ({
           spaces: [...s.spaces, space],
-          ...(opts?.activate === false ? {} : { activeSpaceId: space.id }),
+          ...(activate ? { activeSpaceId: space.id } : {}),
           ...(opts?.initialLayout !== undefined || opts?.layoutUpdates
             ? {
                 layouts: {
@@ -248,7 +259,9 @@ export const useStore = create<AppState>()(
       removeSpace: (id) => {
         set((s) => {
           const spaces = s.spaces.filter((d) => d.id !== id);
-          if (spaces.length === 0) {
+          // The main window needs a Space it can show, and a popout Space
+          // is not one.
+          if (!hasRegularSpace(spaces)) {
             spaces.push({ ...DEFAULT_SPACE, id: `desk-${nanoid(6)}` });
           }
           const layouts = { ...s.layouts };
@@ -260,7 +273,7 @@ export const useStore = create<AppState>()(
             pinnedPanes: dropPinnedPanesForDesktop(s.pinnedPanes, id),
             activeSpaceId:
 							s.activeSpaceId === id
-								? spaces[spaces.length - 1].id
+								? lastSpaceShownHere(spaces).id
 								: s.activeSpaceId,
           };
         });
@@ -295,7 +308,14 @@ export const useStore = create<AppState>()(
       // A reveal is a person going to the Space, so it also brings the Spaces
       // deck forward from Work, even for the Space already active; a mount
       // only makes the Space's Dockview exist and leaves the view alone.
+      // A Space that only another window shows (thisWindowShows) stays there:
+      // a person who goes to it from this window is taken to that window.
       setActiveSpace: (id, intent) => {
+        const space = get().spaces.find((candidate) => candidate.id === id);
+        if (space && !thisWindowShows(space)) {
+          if (intent === "reveal") requestSpaceWindow(id);
+          return;
+        }
         if (intent === "reveal") useWindowSidebarStore.getState().showSpaces();
         set((s) =>
           (s.uiPrefs?.tabOrder ?? DEFAULT_UI_PREFS.tabOrder) !== "recent"
