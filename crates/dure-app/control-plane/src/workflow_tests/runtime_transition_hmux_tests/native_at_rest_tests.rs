@@ -1192,6 +1192,44 @@ async fn naming_the_login_an_agent_runs_on_keeps_only_what_its_person_chose() {
     stop(&state, &agent_id, "own-login-close").await;
 }
 
+/// An Agent adopted by its login's ID alone goes back too (#3902). The way
+/// back names that login with the generation it has now, as the request
+/// that applied the change did: no successor starts on a login nobody
+/// claimed.
+#[tokio::test]
+#[ignore = "requires isolated real Hmux binaries; run pnpm test:hmux-at-rest"]
+async fn a_target_that_does_not_start_sends_an_agent_on_an_unclaimed_login_back() {
+    let NativeRecovery {
+        hmux,
+        state,
+        agent_id,
+        source,
+        accounts,
+        ..
+    } = native_recovery_adopted("at-rest-back-unclaimed", Adopted::ByItsIdAlone).await;
+    works(&hmux, &source);
+    let original = hmux.session(&source);
+    let mut wanted = change(&agent_id, Some(model(MODEL)));
+    wanted.target_execution_profile = Some(accounts[0].execution_profile());
+    ask(&state, "unclaimed-back-kept", &wanted, json!({}))
+        .await
+        .unwrap();
+
+    rests(&hmux, &source);
+    hmux.refuse_next_launch("qa_target_rejected");
+    assert_eq!(look(&state, &agent_id).await, Tried::Ended);
+    RealHmux::assert_exited(&original).await;
+    let current = projection(&state, &agent_id).await;
+    assert_eq!(current["state"], "stable", "{current}");
+    assert!(current["atRest"]["cause"].is_string(), "{current}");
+    let back = selection(&state, &agent_id).await;
+    assert_eq!(back.execution_profile, accounts[0].execution_profile());
+    assert_eq!((back.model, back.effort), (None, None));
+    // The ended change is not tried again.
+    assert_eq!(look(&state, &agent_id).await, Tried::Nothing);
+    stop(&state, &agent_id, "unclaimed-back-close").await;
+}
+
 /// The identity of the first try of the change `attempt` asked for.
 fn held_try(attempt: &str) -> (OperationIdV1, String) {
     dure_app::agent_runtime_transition_identity(&format!(

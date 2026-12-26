@@ -4,6 +4,7 @@
 
 use super::native_at_rest_tests::{ask, held};
 use super::*;
+use dure_app::AgentRuntimeAtRestStore;
 use hmux_client::{AgentRuntimeActivity, AgentRuntimeAttention};
 
 const AGY: &str = "antigravity";
@@ -481,6 +482,76 @@ async fn an_agreement_holds_for_the_account_that_waits_uses_real_hmux() {
     agent_runtime_close_apply::apply(
         &accounts.state,
         "close-agreed-fixture",
+        agent_runtime_close_apply::AgentRuntimeStopBodyV1 {
+            schema_version: 1,
+            agent_id,
+        },
+    )
+    .await
+    .unwrap();
+}
+
+/// Only a change that still waits lends its agreement (#3902). One that
+/// ended shows why and no more: its person agrees again for the next.
+#[tokio::test]
+#[ignore = "requires isolated real Hmux binaries; run pnpm test:hmux-shared-conversations"]
+async fn an_ended_change_lends_no_agreement_uses_real_hmux() {
+    let accounts = Accounts::new().await;
+    let (agent_id, source) = accounts.agent("ended").await;
+    let original = accounts.hmux.session(&source);
+    state_reporter::report_conversation(
+        &accounts.hmux,
+        &source,
+        AgentRuntimeActivity::Working,
+        AgentRuntimeAttention::None,
+        false,
+        Some(CONVERSATION),
+    );
+    let waits = ask(
+        &accounts.state,
+        "ended-agreed",
+        &accounts.to_home(&agent_id, true),
+        json!({}),
+    )
+    .await
+    .unwrap();
+    let change_id = waits["atRest"]["changeId"].as_str().unwrap();
+    accounts
+        .state
+        .store
+        .end_agent_runtime_at_rest_change(&agent_id, change_id, "qa_target_rejected")
+        .await
+        .unwrap();
+
+    // The request that replaces it has to carry the agreement itself.
+    let refused = ask(
+        &accounts.state,
+        "ended-again",
+        &accounts.to_home(&agent_id, false),
+        json!({"replaces": change_id}),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(refused.code, "account_switch_shares_conversations");
+
+    // So does the same change asked at once, and the turn goes on.
+    let mut at_once = accounts.to_home(&agent_id, false);
+    at_once.source_stop_policy = dure_app::AgentRuntimeSourceStopPolicyV1::Discard;
+    let refused = agent_runtime_transition_apply::apply(&accounts.state, "ended-at-once", at_once)
+        .await
+        .map(|receipt| serde_json::to_value(&receipt).unwrap())
+        .unwrap_err();
+    assert_eq!(refused.code, "account_switch_shares_conversations");
+    assert!(accounts.hmux.session(&source).same_generation(&original));
+
+    // The ended change stays to be read, with why it ended.
+    let kept = held(&accounts.state, &agent_id).await.unwrap();
+    assert_eq!(kept.change_id, change_id);
+    assert_eq!(kept.cause.as_deref(), Some("qa_target_rejected"));
+
+    agent_runtime_close_apply::apply(
+        &accounts.state,
+        "close-ended-fixture",
         agent_runtime_close_apply::AgentRuntimeStopBodyV1 {
             schema_version: 1,
             agent_id,

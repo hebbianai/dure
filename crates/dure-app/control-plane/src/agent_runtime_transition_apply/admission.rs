@@ -316,7 +316,7 @@ pub(super) async fn load_or_admit_with_activation(
                     &transition,
                     operation_id,
                     idempotency_key,
-                    at_rest.mark(),
+                    at_rest,
                 )
                 .await;
             }

@@ -81,7 +81,7 @@ pub(super) async fn admit_replacement(
     current: &AgentRuntimeTransitionRecordV1,
     operation_id: OperationIdV1,
     idempotency_key: String,
-    ends_at_rest: Option<&dure_app::AgentRuntimeAtRestEndV1>,
+    at_rest: &super::at_rest::AtRest,
 ) -> Result<AdmissionOutcome, super::super::BackendDispatchError> {
     if body
         .expected_source_revision
@@ -112,9 +112,13 @@ pub(super) async fn admit_replacement(
         target_provider,
     )
     .await?;
-    account_conversations::admit_stopped(state, &successor_intent, body.share_conversations)
-        .await?;
-    supersede(state, current, successor_intent, None, ends_at_rest).await
+    account_conversations::admit_stopped(
+        state,
+        &successor_intent,
+        at_rest.shares_conversations(body),
+    )
+    .await?;
+    supersede(state, current, successor_intent, None, at_rest.mark()).await
 }
 
 pub(super) async fn supersede(
