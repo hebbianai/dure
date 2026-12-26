@@ -2287,15 +2287,15 @@ mod tests {
     fn a_phone_removed_while_it_connects_hears_nothing() {
         let hub = crate::test_hub::TestHub::start(|services| services);
         let mut phone = hub.connect();
-        let connections = hub.connections();
-        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while connections.len() == 0 {
-            assert!(std::time::Instant::now() < until, "never accepted");
-            std::thread::sleep(std::time::Duration::from_millis(5));
+        // The hub takes the lock below twice before it answers a handshake: to list the
+        // connection, and to give it its time. Holding it earlier would hold that answer.
+        while phone.conn.is_handshaking() {
+            phone.conn.complete_io(&mut phone.sock).unwrap();
         }
+        let connections = hub.connections();
         let places = connections.entries.lock().unwrap();
         let hello = hello::encode_phone_hello_for(hub.token(), HubRequest::Catalog).unwrap();
-        // The hub answers the handshake, and then nothing while it waits.
+        // The hub reads this, and then answers nothing while it waits.
         phone.write_all(&hello).unwrap();
         phone.flush().unwrap();
         std::thread::sleep(std::time::Duration::from_millis(300));

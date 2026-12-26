@@ -109,10 +109,14 @@ impl Receipt {
 
 /// Queue the write from any thread. A take-back waits for its receipt only
 /// after both the holder and the device registry have let go.
-pub(super) fn record(opened: &crate::team::Opened, message: super::ResourceId) -> OnEnd {
+pub(super) fn recorder(
+    opened: &crate::team::Opened,
+) -> impl FnOnce(super::ResourceId) -> OnEnd + use<> {
     let workspace = opened.clone();
     let runtime = tokio::runtime::Handle::current();
-    Box::new(move |end, at| {
-        runtime.spawn(async move { workspace.end_wait(message, end, at).await })
-    })
+    move |message| {
+        Box::new(move |end, at| {
+            runtime.spawn(async move { workspace.end_wait(message, end, at).await })
+        })
+    }
 }

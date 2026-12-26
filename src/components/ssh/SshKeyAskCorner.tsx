@@ -1,4 +1,5 @@
 import { useMemo } from "react";
+import { CornerNotice } from "@/components/common/CornerNotice";
 import { SshKeyAskCard } from "@/components/ssh/SshKeyAskCard";
 import type { SshKeyAsk } from "@/lib/ipc";
 import { useSshKeyAskHosts } from "@/components/ssh/useSshKeyAskState";
@@ -32,7 +33,7 @@ export function SshKeyAskCorner({
 	const host = first && hosts.find((candidate) => candidate.id === first.hostId);
 	if (hidden || !first || !host) return null;
 	return (
-		<div className="fixed right-5 bottom-5 z-[100] w-[min(24rem,calc(100vw-2.5rem))]">
+		<CornerNotice>
 			<SshKeyAskCard
 				// A new key, or another Host's, is a new card with its own hold.
 				key={`${first.hostId}\n${first.fingerprint}`}
@@ -40,6 +41,6 @@ export function SshKeyAskCorner({
 				host={host}
 				more={waiting.length - 1}
 			/>
-		</div>
+		</CornerNotice>
 	);
 }

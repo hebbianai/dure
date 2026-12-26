@@ -490,13 +490,23 @@ export async function recoverExitedManagedConversationPane(
 		const agent = useStore.getState().agents.find(
 			(candidate) => candidate.id === input.agentId,
 		);
-		const { managedAgentAwaitsFirstStart, startManagedAgentFirstSession } =
-			await import("@/lib/sessions/launch/managedAgentFirstStart");
+		const {
+			managedAgentAwaitsFirstStart,
+			remoteAgentStartsFreshHere,
+			startEndedRemoteAgentFresh,
+			startManagedAgentFirstSession,
+		} = await import("@/lib/sessions/launch/managedAgentFirstStart");
 		if (agent && managedAgentAwaitsFirstStart(agent)) {
 			// A start that never reached the Host (a failed preflight, a login
 			// it waited for) still owns its original Agent and create key.
 			lease?.checkpoint();
 			await startManagedAgentFirstSession(agent.id);
+			return null;
+		}
+		// The journaled replacement below is for this computer's sessions.
+		if (agent && remoteAgentStartsFreshHere(agent)) {
+			lease?.checkpoint();
+			await startEndedRemoteAgentFresh(agent.id, input.panelId);
 			return null;
 		}
 		const { startFreshManagedAgentPane } = await import(

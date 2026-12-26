@@ -21,6 +21,7 @@ mod agent_provider_registry;
 mod agent_queue;
 mod agent_read_mark;
 mod agent_recovery;
+mod agent_runtime_at_rest;
 mod agent_runtime_close;
 mod agent_runtime_rehost;
 mod agent_runtime_transition;
@@ -121,6 +122,7 @@ pub use agent_provider_registry::{
 pub use agent_queue::*;
 pub use agent_read_mark::*;
 pub use agent_recovery::*;
+pub use agent_runtime_at_rest::*;
 pub use agent_runtime_close::*;
 pub use agent_runtime_rehost::*;
 pub use agent_runtime_transition::*;

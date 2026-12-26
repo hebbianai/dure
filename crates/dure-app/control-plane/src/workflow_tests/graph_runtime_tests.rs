@@ -474,6 +474,11 @@ async fn workflow_graph_uses_real_hmux() {
     schedule_runtime_tests::prepare_project(&root, &state).await;
     make_fixture_mutation_authority(&mut state);
     let hmux = real_hmux::RealHmux::install(root, &mut state);
+    // The step's agent has to live to take its prompt and report.
+    write_fixture_executable(
+        hmux.root.join("codex-fixture"),
+        "#!/bin/sh\nexec sleep 60\n",
+    );
     let id = admit_agent_graph(&state, &hmux.root).await;
     crate::workflow_graph::runtime::advance(&state, &id, "executor")
         .await

@@ -1,6 +1,7 @@
 import { FolderKey } from "lucide-react";
 import { Fragment, useId, useState } from "react";
 import { useFolderQuestionNames } from "@/components/agents/useFolderQuestionNames";
+import { CornerNotice } from "@/components/common/CornerNotice";
 import { FilePath } from "@/components/common/FilePath";
 import { KeepWhole } from "@/components/common/KeepWhole";
 import { useHeldAnswers } from "@/components/common/useHeldAnswers";
@@ -279,12 +280,12 @@ export function FolderQuestionCorner({
 	const first = waiting[0];
 	if (hidden || !first) return null;
 	return (
-		<div className="fixed right-5 bottom-5 z-[100] w-[min(24rem,calc(100vw-2.5rem))]">
+		<CornerNotice>
 			<FolderQuestionCard
 				key={`${first.server ?? ""} ${first.operationId} ${first.folder}`}
 				question={first}
 				waiting={waiting}
 			/>
-		</div>
+		</CornerNotice>
 	);
 }

@@ -7,6 +7,11 @@ const mocks = vi.hoisted(() => ({
 	getDockview: vi.fn(),
 	openTerminal: vi.fn(),
 	prepareRemoteAccountLogin: vi.fn(),
+	resolveRemoteSession: vi.fn(),
+}));
+
+vi.mock("@/lib/hmux/remote/remoteHmuxControllerResolution", () => ({
+	resolveRemoteHmuxStandaloneController: mocks.resolveRemoteSession,
 }));
 
 vi.mock("@/lib/sessions/launch/managedRuntimeEnsure", () => ({
@@ -17,6 +22,10 @@ vi.mock("@/lib/sessions/managed/managedAgentRuntime", () => ({
 }));
 vi.mock("@/lib/workspace/dock", () => ({
 	openAgentPanel: mocks.openAgentPanel,
+	resolvePaneById: async (panelId: string) => ({
+		desktopId: "desktop-1",
+		panelId,
+	}),
 }));
 vi.mock("@/lib/workspace/dock/dockRegistry", () => ({
 	getDockview: mocks.getDockview,
@@ -33,9 +42,12 @@ vi.mock("@/lib/agents/remoteAccountOverlay", async (importOriginal) => {
 	};
 });
 
+import { HmuxStructuredTerminalAttachError } from "@/lib/hmux/failure/structuredTerminalAttachFailure";
 import {
 	managedAgentAwaitsFirstStart,
+	remoteAgentStartsFreshHere,
 	resumeAgentPanel,
+	startEndedRemoteAgentFresh,
 	startManagedAgentFirstSession,
 } from "@/lib/sessions/launch/managedAgentFirstStart";
 import { getHmuxPaneHealth } from "@/lib/terminal/hmuxPaneHealthStore";
@@ -204,6 +216,119 @@ describe("an Agent whose session was never created", () => {
 		useStore.setState({ agents });
 		await expect(startManagedAgentFirstSession("agent-1")).resolves.toBe(false);
 		expect(mocks.begin).not.toHaveBeenCalled();
+	});
+});
+
+describe("an SSH Agent whose session ended before a conversation", () => {
+	const exited = new HmuxStructuredTerminalAttachError({
+		code: "hmux_session_exited",
+		message: "remote_hmux_session_exited",
+		retryDirective: "never",
+	});
+	const ended = agentWith({
+		...sshBinding,
+		stopFence: stopFenceFixture(),
+		credentialId: "acct-work",
+		credentialProfileDirectory: ".dure/accounts/acct-work",
+	});
+
+	beforeEach(() => {
+		mocks.begin.mockReset();
+		mocks.resolveRemoteSession.mockReset();
+		useStore.setState({ agents: [ended] });
+	});
+
+	it("starts a session of its own, on the same Host, folder and account, each time", async () => {
+		mocks.resolveRemoteSession.mockRejectedValue(exited);
+		mocks.begin.mockReturnValue({ source: "ssh", receipt: Promise.resolve() });
+		const seen = new Set<string>(["agent-1"]);
+		for (let press = 0; press < 2; press++) {
+			await startEndedRemoteAgentFresh(ended.id, "agent:agent-1");
+			const [agent] = useStore.getState().agents;
+			const binding = agent.runtimeBinding;
+			if (binding?.runtime !== "hmux_managed_v1" || binding.source !== "ssh")
+				throw new Error("binding changed its kind");
+			expect(seen).not.toContain(binding.sessionId);
+			seen.add(binding.sessionId);
+			expect(agent.sessionId).toBe(binding.sessionId);
+			expect(agent.worktreePath).toBe(ended.worktreePath);
+			expect(binding).toEqual({
+				...sshBinding,
+				credentialId: "acct-work",
+				credentialProfileDirectory: ".dure/accounts/acct-work",
+				sessionId: binding.sessionId,
+				createIdempotencyKey: binding.sessionId,
+				commandBridgeNonce: `bridge_${binding.sessionId}`,
+			});
+			expect(mocks.begin).toHaveBeenLastCalledWith(agent, {
+				columns: 120,
+				rows: 30,
+			});
+			// That session starts, and ends too.
+			useStore.setState({
+				agents: [
+					{
+						...agent,
+						runtimeBinding: { ...binding, stopFence: stopFenceFixture() },
+					},
+				],
+			});
+		}
+		expect(mocks.begin).toHaveBeenCalledTimes(2);
+	});
+
+	it("starts one session for two presses", async () => {
+		mocks.resolveRemoteSession.mockRejectedValue(exited);
+		mocks.begin.mockReturnValue({ source: "ssh", receipt: Promise.resolve() });
+		await Promise.all([
+			startEndedRemoteAgentFresh(ended.id, "agent:agent-1"),
+			startEndedRemoteAgentFresh(ended.id, "agent:agent-1"),
+		]);
+		const sessions = mocks.begin.mock.calls.map(([agent]) => agent.sessionId);
+		expect(new Set(sessions).size).toBe(1);
+	});
+
+	it.each([
+		["the Host says it still runs", () => Promise.resolve({})],
+		["the Host can't be reached", () => Promise.reject(new Error("ssh: timed out"))],
+	])("keeps the session when %s", async (_name, answer) => {
+		mocks.resolveRemoteSession.mockImplementation(answer);
+		await expect(startEndedRemoteAgentFresh(ended.id, "agent:agent-1")).rejects.toThrow();
+		expect(mocks.begin).not.toHaveBeenCalled();
+		expect(useStore.getState().agents).toEqual([ended]);
+	});
+
+	it("leaves a start that failed to be tried again", async () => {
+		mocks.resolveRemoteSession.mockRejectedValue(exited);
+		mocks.begin.mockReturnValue({
+			source: "ssh",
+			receipt: Promise.reject(new Error("claude is not installed on the Host")),
+		});
+		await expect(startEndedRemoteAgentFresh(ended.id, "agent:agent-1")).rejects.toThrow(
+			"not installed",
+		);
+		expect(managedAgentAwaitsFirstStart(useStore.getState().agents[0])).toBe(
+			true,
+		);
+		expect(
+			getHmuxPaneHealth(hmuxPaneHealthId("desktop-1", "agent:agent-1")),
+		).toMatchObject({
+			state: "error",
+			reason: "claude is not installed on the Host",
+		});
+	});
+
+	it.each([
+		["one only this app keeps", true, ended],
+		[
+			"one a backend placed",
+			false,
+			agentWith({ ...sshBinding, backendProfileId: "profile-1" }),
+		],
+		["one with a conversation", false, { ...ended, conversationId: "c-1" }],
+		["a local one", false, agentWith(managedBindingFixture())],
+	])("starts fresh here: %s, %s", (_name, here, agent) => {
+		expect(remoteAgentStartsFreshHere(agent)).toBe(here);
 	});
 });
 

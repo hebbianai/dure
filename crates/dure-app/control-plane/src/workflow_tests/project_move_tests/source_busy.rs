@@ -565,6 +565,70 @@ async fn a_switch_goes_at_once_when_the_reading_says_its_model_is_used_up() {
     assert_eq!(active_switch(&state).await, None);
 }
 
+/// A change asked to wait for rest ends no work (#3902). Another model on
+/// the account the Agent runs on is no way past that account's limit, so it
+/// waits at the dialog whatever the reading says. A change to another
+/// account goes at once, as a person's switch does (#2662).
+#[tokio::test]
+async fn a_change_that_waits_for_rest_goes_over_a_used_up_reading_only_to_another_account() {
+    use dure_app::AgentRuntimeAtRestStore;
+
+    let dialog = json!({"attention": "input_required", "attention_id": "dialog-1",
+        "input_reason": "terminal_dialog"});
+    let every_model_full: [(&str, Option<&str>, f64); 1] = [("weekly", None, 100.0)];
+    let agent = AgentIdV1::new("coordinator-1").unwrap();
+    for (label, to_another_account) in [("its own account", false), ("another account", true)] {
+        let (_root, _destination, mut state, launcher) = setup_provider(Vec::new(), "claude").await;
+        make_fixture_mutation_authority(&mut state);
+        write_restart_inspection(&mut state, "claude", dialog.clone(), false, None);
+        read_login(&state, &every_model_full);
+        let mut body = switch_to(AgentInteractionProfileV1::NativeCli);
+        if !to_another_account {
+            body.target_execution_profile = None;
+            body.target_launch_selection = Some(dure_app::AgentRuntimeLaunchSelectionV1 {
+                model: Some(
+                    dure_app::AgentSpawnModelSelectionV1::parse("claude-sonnet-5-5").unwrap(),
+                ),
+                effort: None,
+                permission_mode: None,
+            });
+        }
+        let mut request = orchestration_backend_request(&state, "used-up-at-rest", "", Value::Null);
+        request.operation = "agent_runtime.transition".into();
+        request.expected.required_capabilities.clear();
+        request.body = serde_json::to_value(&body).unwrap();
+        request.body["atRest"] = json!({});
+        let answer = dispatch(&state, &request).await;
+        assert!(launcher.requests().is_empty(), "{label}");
+        let waits = state
+            .store
+            .agent_runtime_at_rest_change(&agent)
+            .await
+            .unwrap();
+        if to_another_account {
+            // The fake Host stops nothing, so the switch goes no further.
+            let admitted = active_switch(&state)
+                .await
+                .unwrap_or_else(|| panic!("{label}: {answer:?}"));
+            assert_eq!(
+                admitted.intent.continues_turn_stopped_by,
+                Some(dure_app::AgentTurnFailureReasonV1::UsageLimit),
+                "{label}"
+            );
+            assert_eq!(waits, None, "{label}");
+            continue;
+        }
+        let answer = answer.unwrap_or_else(|error| panic!("{label}: {error:?}"));
+        assert_eq!(
+            answer["reasonCode"], "agent_attention_required",
+            "{label}: {answer}"
+        );
+        assert!(answer.get("receipt").is_none(), "{label}: {answer}");
+        assert!(waits.is_some(), "{label}");
+        assert_eq!(active_switch(&state).await, None, "{label}");
+    }
+}
+
 /// An update's restart, asked to wait for scheduled tasks or not.
 fn update_request(
     state: &ServiceState,

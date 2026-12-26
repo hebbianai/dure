@@ -21,8 +21,9 @@ use tokio::time::Instant;
 
 use super::{
     HmuxSessionInspection, RuntimeWorkspaceError, ServiceState, TargetStartFailure, advance,
-    clock_at_least, inspect_native_source, is_fresh_restart, quiescent_stop_identity,
-    runtime_workspace, stop_identity, store_error, validate_source_observation,
+    clock_at_least, inspect_native_source, is_fresh_restart, is_source_stop_identity,
+    quiescent_stop_identity, runtime_workspace, stop_identity, store_error,
+    validate_source_observation,
 };
 use crate::agent_runtime_stop_boundary::{KeptCause, SourceStopFailure};
 use crate::hmux_session_inspection::{AgentBusyReason, HmuxSessionInspectionFailure};
@@ -88,12 +89,18 @@ pub(super) async fn stop_source(
     .map_err(|_| KeptCause::RequestNotFormed)?;
     let operation_id = &transition.intent.operation_id;
     let mut observed = observe_source(state, &transition.intent.source, authority).await?;
+    keep_ended_source(state, transition, authority, &observed).await?;
     // At the limit, the exact stop a discarding change takes: fenced to the
     // conversation, which the target resumes. A legacy move keeps its plan.
     // A change that continues a turn asks the login's reading again, as
     // admission did where nothing typed the limit.
+    // A change asked to wait for rest ends no work, so on its own account it
+    // waits at the limit too (#3902). The journal alone says so here.
+    let waits_on_its_account = transition.never_ends_work() && !transition.intent.moves_account();
     let at_limit = match &observed {
-        SourceObservation::Inspected(inspection) if transition.intent.workspace_move.is_none() => {
+        SourceObservation::Inspected(inspection)
+            if transition.intent.workspace_move.is_none() && !waits_on_its_account =>
+        {
             let policy = &transition.intent.source_stop_policy;
             let starts_now = transition.deferred_target.is_none();
             limit_change_goes_over(policy, starts_now, inspection).is_some()
@@ -178,14 +185,15 @@ pub(super) async fn stop_source(
         {
             Ok(_) => break,
             Err(ExactStopFailure::Refused(cause)) if Instant::now() < deadline => {
-                let refreshed =
-                    match observe_source(state, &transition.intent.source, authority).await? {
-                        SourceObservation::Inspected(refreshed) => refreshed,
-                        unreachable => {
-                            observed = unreachable;
-                            continue;
-                        }
-                    };
+                let refreshed = observe_source(state, &transition.intent.source, authority).await?;
+                keep_ended_source(state, transition, authority, &refreshed).await?;
+                let refreshed = match refreshed {
+                    SourceObservation::Inspected(refreshed) => refreshed,
+                    unreachable => {
+                        observed = unreachable;
+                        continue;
+                    }
+                };
                 admit_stop(transition, &refreshed)?;
                 if refreshed.is_exited_exact() {
                     break;
@@ -214,6 +222,31 @@ pub(super) async fn stop_source(
         }
     }
     finish_source_stop(state, transition, authority).await
+}
+
+/// A waiting change applying itself takes only a source that still runs
+/// (#3902): nobody asked just then, so a provider that exited by itself, or
+/// whose Host is gone, is not started again. Its own stop is the exception,
+/// when a backend quit before recording it: the retirement ledger names the
+/// managed stop that ended this exact generation. Any stop retires it, so
+/// only a transition's stop of its own source counts, and no other
+/// transition ran since the admission that saw the provider running: a
+/// person's stop or a Host's own `kill` leaves the Agent stopped.
+async fn keep_ended_source(
+    state: &ServiceState,
+    transition: &AgentRuntimeTransitionRecordV1,
+    authority: &AgentCheckpointBindingAuthorityV1,
+    observed: &SourceObservation,
+) -> Result<(), SourceStopFailure> {
+    let runs = matches!(observed, SourceObservation::Inspected(inspection)
+        if !inspection.is_exited_exact());
+    if !transition.applies_at_rest() || runs {
+        return Ok(());
+    }
+    match stop::retired_by(state, authority).await? {
+        Some(stop_id) if is_source_stop_identity(&stop_id) => Ok(()),
+        _ => Err(KeptCause::SourceEnded.into()),
+    }
 }
 
 /// The limit a change goes over at once (#2662): the session's turn settled
@@ -451,6 +484,23 @@ async fn source_stop_fence(
     inspection: &HmuxSessionInspection,
 ) -> Result<ManagedStopQuiescenceFence, SourceStopFailure> {
     let intent = &transition.intent;
+    // A change asked to wait for rest ends no work (#3902). A turn that
+    // settled on an error tells the Host nothing of what it left, so the
+    // records decide here as they did at admission: a backend that quit in
+    // between may meet a shell a later turn started.
+    if transition.never_ends_work()
+        && inspection.is_settled_on_error()
+        && super::recorded_running_work(
+            state,
+            &intent.source,
+            inspection,
+            intent.provider_conversation_ref.as_option(),
+        )
+        .await
+        .is_some()
+    {
+        return Err(kept_busy(AgentBusyReason::BackgroundWork));
+    }
     let Some(admitted) = &intent.pending_scheduled_prompts else {
         return inspection
             .managed_stop_quiescence_fence()

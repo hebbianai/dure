@@ -1,5 +1,12 @@
 import type { DockviewApi } from "dockview-react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+
+const current = vi.hoisted(() => ({ label: undefined as string | undefined }));
+vi.mock("@/lib/platform/windowBroadcast", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/platform/windowBroadcast")>()),
+  currentWindowLabel: () => current.label,
+}));
+
 import { registerDockview, unregisterDockview } from "@/lib/workspace/dock/dockRegistry";
 import {
   applyPendingPanelFocus,
@@ -7,6 +14,7 @@ import {
 } from "@/lib/workspace/dock/panelFocusHandoff";
 import { currentPaneContentFocus } from "@/lib/workspace/pane/paneContentFocusHandoff";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
+import { onSpaceWindowRequest } from "@/lib/workspace/window/spaceWindow";
 import { useStore } from "@/store";
 
 /** visibility 복원과 setActive 호출을 관측하는 최소 dockview. */
@@ -87,6 +95,32 @@ describe("navigateToPanel", () => {
     );
     expect(applyPendingPanelFocus(here)).toBe(false);
     expect(setActive).toHaveBeenCalledTimes(1);
+  });
+
+  // A click on its row in the Space list arrives here too.
+  it("takes a person to the window of a pane that is in its own window", () => {
+    const home = nextDesktopId();
+    const held = nextDesktopId();
+    const spaces = useStore.getState().spaces;
+    useStore.setState({
+      spaces: [
+        { id: home, name: "Home" },
+        { id: held, name: "chat-a", kind: "popout", originSpaceId: home },
+      ],
+      activeSpaceId: home,
+    });
+    current.label = "main";
+    const asked: string[] = [];
+    const stop = onSpaceWindowRequest((id) => asked.push(id));
+    try {
+      navigateToPanel(held, "pane-1");
+      expect(useStore.getState().activeSpaceId).toBe(home);
+      expect(asked).toEqual([held]);
+    } finally {
+      stop();
+      current.label = undefined;
+      useStore.setState({ spaces });
+    }
   });
 
   // Next up, a notification click, the team line and Show in Space all

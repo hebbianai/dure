@@ -660,6 +660,26 @@ impl AgentRuntimeState {
             }
     }
 
+    /// Whether this Host reading may show the Agent at rest (#3902): its
+    /// turn is over, nothing it started still runs but prompts it scheduled
+    /// for later, and it asks nothing. A turn that ended on an error rests
+    /// too, and one that ended on its account's limit whatever it left
+    /// running, which a change to another account goes over (#2662). Only
+    /// when to look: the change's admission reads the session itself.
+    pub(crate) fn may_be_at_rest(&self, terminal_epoch: &str) -> bool {
+        let asks_nothing = matches!(
+            self.attention,
+            AgentRuntimeAttention::None | AgentRuntimeAttention::Error
+        );
+        self.is_well_formed(terminal_epoch)
+            && self.lifecycle == AgentRuntimeLifecycle::Running
+            && ((self.activity == AgentRuntimeActivity::Waiting
+                && !self.background_work
+                && asks_nothing)
+                || self.is_settled_with_scheduled_work()
+                || self.limit_failure().is_some())
+    }
+
     /// The turn ended, nothing runs, and only prompts the provider scheduled
     /// keep the session busy: no attention is open.
     fn is_settled_with_scheduled_work(&self) -> bool {

@@ -32,6 +32,11 @@ use super::{
 
 mod account_conversations;
 mod admission;
+mod at_rest;
+pub(crate) use at_rest::{
+    AgentRuntimeAtRestProjectionV1, Look, Tried, ask as ask_at_rest,
+    try_locked as try_at_rest_locked,
+};
 mod inspection;
 pub(crate) mod project_move;
 mod provider_handover;
@@ -62,8 +67,8 @@ pub(crate) use successor_prompt::tell_restored_session;
 mod workspace;
 use admission::validate_replay;
 use source_background_work::{
-    only_scheduled_prompts, refuse_busy_structured_source, refuse_recorded_work,
-    source_busy_refusal, structured_source_busy_reason,
+    only_scheduled_prompts, recorded_running_work, refuse_busy_structured_source,
+    refuse_recorded_work, source_busy_refusal, structured_source_busy_reason,
 };
 pub(crate) use workspace::{
     RuntimeWorkspaceError, WORKSPACE_UNAVAILABLE, is_workspace_unavailable, runtime_workspace,
@@ -224,6 +229,12 @@ enum AdmissionOutcome {
         Option<Box<PreparedProviderCredentialLaunchV1>>,
     ),
     Replayed(Box<AgentRuntimeTransitionRecordV1>),
+    /// A request that asked to wait for its Agent's rest found the source
+    /// busy, after its target passed every check (#3902).
+    Kept(Box<at_rest::KeptSource>),
+    /// A waiting change applying itself found its target refused (#3902):
+    /// the source is at rest, and the change can't apply as things are.
+    TargetRefused(Box<super::BackendDispatchError>),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1120,6 +1131,16 @@ fn runtime_operation_identity(
     Ok((operation_id, idempotency_key))
 }
 
+/// What the ID of every stop a transition takes of its own source starts
+/// with. A person's stop, a target's cleanup and a Host's own `kill` name
+/// theirs otherwise.
+const SOURCE_STOP_PREFIX: &str = "runtime-stop-";
+
+/// Whether `stop_id` names a transition's stop of its own source.
+pub(super) fn is_source_stop_identity(stop_id: &str) -> bool {
+    stop_id.starts_with(SOURCE_STOP_PREFIX)
+}
+
 pub(super) fn stop_identity(operation_id: &OperationIdV1, runtime_revision: u64) -> String {
     let digest = Sha256::digest(
         format!(
@@ -1128,7 +1149,7 @@ pub(super) fn stop_identity(operation_id: &OperationIdV1, runtime_revision: u64)
         )
         .as_bytes(),
     );
-    format!("runtime-stop-{digest:x}")
+    format!("{SOURCE_STOP_PREFIX}{digest:x}")
 }
 
 pub(super) fn quiescent_stop_identity(
@@ -1143,7 +1164,7 @@ pub(super) fn quiescent_stop_identity(
         )
         .as_bytes(),
     );
-    format!("runtime-stop-{digest:x}")
+    format!("{SOURCE_STOP_PREFIX}{digest:x}")
 }
 
 fn update_digest_field(digest: &mut Sha256, value: &[u8]) {
@@ -1461,6 +1482,24 @@ mod tests {
             quiescent_stop_identity(&operation, 3, 9),
             "a refused quiescence CAS must retry under a fresh exact request identity"
         );
+    }
+
+    #[test]
+    fn only_a_transitions_stop_of_its_own_source_reads_as_one() {
+        let operation = OperationIdV1::new("runtime-transition-1").unwrap();
+        let exact = stop_identity(&operation, 0);
+        assert!(is_source_stop_identity(&exact));
+        assert!(is_source_stop_identity(&quiescent_stop_identity(
+            &operation, 3, 8
+        )));
+        // A person's stop, a target's cleanup and a Host's own kill.
+        for other in [
+            format!("close-{exact}"),
+            format!("target-{exact}"),
+            "cli_stop_0f8fad5b".to_owned(),
+        ] {
+            assert!(!is_source_stop_identity(&other), "{other}");
+        }
     }
 
     #[test]

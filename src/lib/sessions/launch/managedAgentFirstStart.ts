@@ -3,12 +3,15 @@ import {
 	isRemoteCredentialUnavailable,
 	prepareRemoteAccountLogin,
 } from "@/lib/agents/remoteAccountOverlay";
+import { hmuxStructuredTerminalAttachError } from "@/lib/hmux/failure/structuredTerminalAttachFailure";
+import { resolveRemoteHmuxStandaloneController } from "@/lib/hmux/remote/remoteHmuxControllerResolution";
 import { t } from "@/lib/i18n";
 import { beginManagedRuntimeEnsure } from "@/lib/sessions/launch/managedRuntimeEnsure";
 import { MANAGED_BOOTSTRAP_GEOMETRY } from "@/lib/sessions/managed/managedAgentRuntime";
 import { managedConversationId } from "@/lib/sessions/managed/managedConversationIdentity";
+import { managedCreateSuccessorProjection } from "@/lib/sessions/managed/managedCreateSuccessorProjection";
 import { recoverPanesInTurn } from "@/lib/sessions/managed/recoverPanesInTurn";
-import { openAgentPanel } from "@/lib/workspace/dock";
+import { openAgentPanel, resolvePaneById } from "@/lib/workspace/dock";
 import { getDockview } from "@/lib/workspace/dock/dockRegistry";
 import { openTerminal } from "@/lib/workspace/dock/terminalOpen";
 import { useStore } from "@/store";
@@ -68,6 +71,99 @@ export async function startManagedAgentFirstSession(
 	return operation !== undefined;
 }
 
+/** An SSH Agent only this app keeps the session of. One a backend placed is
+ * also in that backend's records: it would bring the ended session back over a
+ * new one, and stop the ended one when the Agent is removed. */
+export function remoteAgentStartsFreshHere(agent: Agent): boolean {
+	const binding = agent.runtimeBinding;
+	return (
+		binding?.runtime === "hmux_managed_v1" &&
+		binding.source === "ssh" &&
+		!binding.backendProfileId &&
+		!agent.canonicalSpawn &&
+		!managedConversationId(agent) &&
+		!agent.conversationId?.trim()
+	);
+}
+
+/** Runs a start while its pane shows it, and leaves a failure's cause there. */
+async function startShownInPane(
+	desktopId: string,
+	panelId: string,
+	start: () => Promise<boolean>,
+): Promise<void> {
+	await recoverPanesInTurn(
+		[{ desktopId, panelId }],
+		"first_start",
+		async (_pane, fail) => {
+			try {
+				return await start();
+			} catch (error) {
+				fail(error instanceof Error ? error.message : String(error));
+				throw error;
+			}
+		},
+	);
+}
+
+/** Starts an SSH Agent again after its session ended before it had a
+ * conversation (#4032). It gets a session of its own, and the first start
+ * creates it: the ended one's create key can't be used again, since Hmux
+ * continues a chain of sessions only from its first create. Only the Host's
+ * word that the session ended counts, so none is left running unseen. A start
+ * that fails is one that never happened, which the pane offers again. */
+export async function startEndedRemoteAgentFresh(
+	agentId: string,
+	panelId: string,
+): Promise<void> {
+	const { agents, sshHosts } = useStore.getState();
+	const binding = agents.find(
+		(candidate) => candidate.id === agentId,
+	)?.runtimeBinding;
+	if (binding?.runtime !== "hmux_managed_v1" || binding.source !== "ssh") {
+		throw new Error("agent is not bound to a remote managed Hmux runtime");
+	}
+	const ended = await resolveRemoteHmuxStandaloneController(
+		sshHosts,
+		binding,
+	).then(
+		() => false,
+		(cause: unknown) => {
+			if (
+				hmuxStructuredTerminalAttachError(cause)?.code === "hmux_session_exited"
+			) {
+				return true;
+			}
+			throw cause;
+		},
+	);
+	if (!ended) throw new Error("managed_exited_conversation_recovery_required");
+	const { desktopId } = await resolvePaneById(panelId);
+	const sessionId = `session_${crypto.randomUUID().replace(/-/g, "")}`;
+	useStore.setState((state) => {
+		const current = state.agents.find((candidate) => candidate.id === agentId);
+		// A second press finds the first one's session and joins its start.
+		if (!current || current.sessionId !== binding.sessionId) return {};
+		const {
+			stopFence: _stopFence,
+			initialPromptDigest: _initialPromptDigest,
+			conversationIdentity: _conversationIdentity,
+			...kept
+		} = binding;
+		return managedCreateSuccessorProjection(state, current, {
+			...kept,
+			sessionId,
+			createIdempotencyKey: sessionId,
+			commandBridgeNonce: `bridge_${sessionId}`,
+		});
+	});
+	// The pane turns to the new session here, and drops what it said of the
+	// ended one: the start speaks through the pane's health from now on.
+	await startShownInPane(desktopId, panelId, () =>
+		startManagedAgentFirstSession(agentId),
+	);
+}
+
 async function openRemoteSignInForAgent(
 	desktopId: string,
 	agent: Agent,
@@ -103,19 +199,11 @@ export async function resumeAgentPanel(
 ): Promise<void> {
 	const panelId = openAgentPanel(desktopId, agent);
 	if (!panelId || !managedAgentAwaitsFirstStart(agent)) return;
-	await recoverPanesInTurn(
-		[{ desktopId, panelId }],
-		"first_start",
-		async (_pane, fail) => {
-			try {
-				return await startManagedAgentFirstSession(agent.id);
-			} catch (error) {
-				fail(error instanceof Error ? error.message : String(error));
-				if (isRemoteCredentialUnavailable(error)) {
-					await openRemoteSignInForAgent(desktopId, agent).catch(() => {});
-				}
-				return false;
-			}
-		},
-	);
+	await startShownInPane(desktopId, panelId, () =>
+		startManagedAgentFirstSession(agent.id),
+	).catch(async (error: unknown) => {
+		if (isRemoteCredentialUnavailable(error)) {
+			await openRemoteSignInForAgent(desktopId, agent).catch(() => {});
+		}
+	});
 }

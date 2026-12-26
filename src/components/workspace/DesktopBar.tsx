@@ -524,7 +524,7 @@ export function DesktopBar() {
                     to its right (owner report 2026-09-10). Hidden by visibility, not
                     display — the box keeps its width at rest. */}
                 <span className="ml-0.5 flex min-w-3.5 shrink-0 items-center gap-1">
-                  {spaces.length > 1 && (
+                  {visibleDesktops.length > 1 && (
                     <Titled title={t("common.closeDesktop")}>
                       <button
                         type="button"
@@ -577,7 +577,7 @@ export function DesktopBar() {
               >
                 {t("workspace.desktopBar.balancePanes")}
               </ContextMenuItem>
-              {spaces.length > 1 && (
+              {visibleDesktops.length > 1 && (
                 <>
                   <ContextMenuSeparator />
                   <ContextMenuItem

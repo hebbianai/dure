@@ -21,6 +21,7 @@ import {
 	useSyncExternalStore,
 } from "react";
 import { flushSync } from "react-dom";
+import { KeptClear } from "@/components/agents/chat/ChatComposerShell";
 import { ChatFileLinks } from "@/components/agents/chat/ChatFileLinks";
 import { useAgentManagedSummary } from "@/components/agents/useAgentRelations";
 import { useChatContentTypography } from "@/components/agents/chat/useChatContentTypography";
@@ -43,7 +44,7 @@ import { useTellChatView } from "@/components/team/useTellChatView";
 import { IconButton } from "@/components/ui/icon-button";
 import { ToolbarControl } from "@/components/ui/toolbar-control";
 import { useNativeAgentResponseState } from "@/components/agents/useAgentDisplayState";
-import { WorkGiveOnce } from "@/components/work/WorkGiveOnce";
+import { WorkGiveSecret } from "@/components/work/WorkGiveSecret";
 import { partyAgentId } from "@/lib/work/conversationList";
 import { WorkAgentAsks } from "@/components/work/WorkAgentAsks";
 import { useWorkAgentStepsRow } from "@/components/work/WorkAgentSteps";
@@ -737,7 +738,7 @@ function DirectTimeline({
 			    as one its workspace has yet to list. What was read stays while
 			    its backend is away, and says so over the box. */}
 			{messages !== undefined && (
-				<>
+				<KeptClear className="flex flex-col">
 					<WorkConversationAway profile={profile} onAgain={readAgain} />
 					{reviewAction}
 					{/* Its start ended with the person's answer: no message reaches it. */}
@@ -747,7 +748,7 @@ function DirectTimeline({
 							conversation={key}
 							granted={granted}
 							extraControl={offer && recipient && (
-								<WorkGiveOnce
+								<WorkGiveSecret
 									key={recipient}
 									prepare={() => offer(key, recipient)}
 									refresh={() => void actions.refreshMessages?.(key)}
@@ -759,7 +760,7 @@ function DirectTimeline({
 							fileContext={fileContext}
 						/>
 					)}
-				</>
+				</KeptClear>
 			)}
 		</FileDropArea>
 	);

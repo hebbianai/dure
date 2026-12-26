@@ -15,6 +15,8 @@ pub(crate) const SOURCE_RETAINED_CODE: &str = "agent_runtime_source_retained";
 pub(crate) enum KeptCause {
     /// The Agent is bound to another session, or is gone.
     AgentMovedOn,
+    /// The source had already ended, and the change takes only a running one.
+    SourceEnded,
     /// Another session took the source's place.
     AnotherSession,
     /// The source is not what the change was planned for.
@@ -41,8 +43,9 @@ pub(crate) enum KeptCause {
 }
 
 impl KeptCause {
-    const ALL: [Self; 12] = [
+    const ALL: [Self; 13] = [
         Self::AgentMovedOn,
+        Self::SourceEnded,
         Self::AnotherSession,
         Self::NotAsPlanned,
         Self::StateNotReported,
@@ -59,6 +62,7 @@ impl KeptCause {
     pub(crate) fn code(self) -> &'static str {
         match self {
             Self::AgentMovedOn => "agent_moved_on",
+            Self::SourceEnded => "session_had_ended",
             Self::AnotherSession => "another_session_in_place",
             Self::NotAsPlanned => "session_not_as_planned",
             Self::StateNotReported => "session_state_not_reported",
