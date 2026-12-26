@@ -314,7 +314,7 @@ describe("the Beta and Stable feeds (#2865)", () => {
 			...publish("1.0.3", vi.fn(() => stopped.promise)),
 			cancelDownload: vi.fn(async () => stopped.reject(new Error("app_update_cancelled"))),
 		};
-		mocks.check.mockReset().mockResolvedValue(beta);
+		mocks.check.mockReset().mockResolvedValueOnce(beta).mockImplementation(async () => release("1.0.3"));
 		await checkForAppUpdates();
 		const action = performUpdateNoticeAction(APP_UPDATE_SOURCE_REF);
 		await vi.waitFor(() => expect(beta.download).toHaveBeenCalledOnce());

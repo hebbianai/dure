@@ -54,11 +54,13 @@ describe("the app's update feed (#2865)", () => {
 		await update?.download(vi.fn());
 		await update?.cancelDownload();
 		await update?.install();
+		await update?.close();
 		vi.unstubAllGlobals();
 		expect(mocks.invoke.mock.calls).toEqual([
 			["app_update_download", { rid: 7, onEvent: expect.anything() }],
 			["app_update_cancel", { rid: 7 }],
 			["app_update_install", { rid: 7 }],
+			["plugin:resources|close", { rid: 7 }],
 		]);
 	});
 

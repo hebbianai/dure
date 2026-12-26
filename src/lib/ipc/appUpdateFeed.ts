@@ -25,13 +25,14 @@ interface AppUpdateOffer {
 
 /** One offered release. The Tauri adapter holds it and its package, which
  * `close()` lets go of too (`src-tauri/src/app_update.rs`). */
-export class AppUpdate extends Resource {
+export class AppUpdate {
+	private readonly rid: number;
 	readonly currentVersion: string;
 	readonly version: string;
 	readonly body?: string;
 
 	constructor(offer: AppUpdateOffer) {
-		super(offer.rid);
+		this.rid = offer.rid;
 		this.currentVersion = offer.currentVersion;
 		this.version = offer.version;
 		this.body = offer.body ?? undefined;
@@ -55,6 +56,10 @@ export class AppUpdate extends Resource {
 
 	async install(): Promise<void> {
 		await invoke("app_update_install", { rid: this.rid });
+	}
+
+	async close(): Promise<void> {
+		await new Resource(this.rid).close();
 	}
 }
 
