@@ -144,6 +144,7 @@ function chatOf(screen: ChatOnlyScreen, deps: ChatOnlyDeps): ChatOnlyController 
     copyText: deps.copyText,
     holdBack: deps.holdBack,
     ...(offers.presentation?.activityAt === undefined ? {} : { activityAt: offers.presentation.activityAt }),
+    ...(offers.presentation?.restingSinceMs === undefined ? {} : { restingSinceMs: offers.presentation.restingSinceMs }),
   });
 }
 

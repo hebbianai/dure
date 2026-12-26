@@ -24,6 +24,8 @@ interface Agent {
 	/** Its usage limit stopped it, and resets in this many minutes. */
 	readonly resetsIn?: number;
 	readonly ended?: boolean;
+	/** Its computer stopped it while it was idle, this many minutes ago. */
+	readonly restedFor?: number;
 	/** Its provider exited on its own, as its Host recorded. */
 	readonly crashed?: boolean;
 	readonly detail?: string;
@@ -269,6 +271,7 @@ function session(agent: Agent, now: number, ko: boolean): HubProbeSession {
 			displayState: agent.state,
 			...(agent.manager ? { managerAgentId: agent.manager } : {}),
 			...(agent.resetsIn ? { limitResetsAtMs: now + agent.resetsIn * MINUTE } : {}),
+			...(agent.restedFor ? { restingSinceMs: now - agent.restedFor * MINUTE } : {}),
 			...(agent.detail ? { detail: agent.detail, detailSource: "location" } : {}),
 			...(question
 				? {
@@ -325,6 +328,14 @@ export const LIMITED: Readonly<Record<string, Partial<Agent>>> = {
 	"login-fix": { state: "error", resetsIn: 95 },
 	"token-tests": { state: "error", resetsIn: 95 },
 	"search-index": { state: "error", resetsIn: -5 },
+};
+
+/** Agents that rest (#3928): one that said something, one that said nothing,
+ * and one that has just begun to. */
+export const RESTING: Readonly<Record<string, Partial<Agent>>> = {
+	"docs-lead": { state: "exited", ended: true, minutes: 3 * 24 * 60, restedFor: 2 * 24 * 60 },
+	"search-index": { state: "exited", ended: true, minutes: 27 * 60, restedFor: 3 * 60 },
+	"certificate-check": { state: "exited", ended: true, minutes: 24 * 60, restedFor: 0.5 },
 };
 
 /** An agent that asks a question its phone answers (#2011). */

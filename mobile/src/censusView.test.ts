@@ -925,19 +925,25 @@ describe("a row whose agent isn't running (#3407)", () => {
   });
 
   it("says so in place of the person's message, and how it ended, as the desktop's row does", () => {
+    const asleep = agent("resting", "exited", 9, { ready: false });
+    const rests = (row: ReturnType<typeof agent>) => ({ ...row, presentation: { ...row.presentation, restingSinceMs: NOW - MINUTE } });
+    const resting = rests(asleep);
     const screen = renderHomeScreen(
       model({
         ...onLaptop([
           agent("stopped", "exited", 9, { ready: false }),
+          resting,
           agent("crashed", "exited", 9, exit("crashed")),
           agent("signin", "exited", 9, exit("signin", "provider_exited_at_sign_in")),
-          agent("done", "exited", 9, exit("done")),
+          // Dure put it to rest before that, and its exit wins.
+          rests(agent("done", "exited", 9, { ...exit("done"), lifecycle: "exited" })),
           agent("works", "working", 1),
           // Its last state still read working when its provider exited.
           agent("midturn", "working", 1, { ...exit("midturn"), ready: true }),
         ]),
         said: inbox([
           mine("stopped", "Rebase it, please.", 5),
+          mine("resting", "Publish it.", 5),
           mine("crashed", "Can you rerun the build?", 4),
           mine("signin", "Try again.", 3),
           said("done", "The export is done.", 6),
@@ -948,6 +954,9 @@ describe("a row whose agent isn't running (#3407)", () => {
       noActions,
     );
     expect(words(screen, "stopped")).toBe(t("work.row.notRunningMessageWaits"));
+    // One that rests has yet to wake for it (#3928).
+    expect(words(screen, "resting")).toContain(t("work.row.notRunningMessageWaits"));
+    expect(words(screen, "resting")).not.toContain("Publish it.");
     expect(words(screen, "crashed")).toBe(t("work.row.unexpectedExitMessageWaits"));
     // Stopped at its sign-in screen: signing in again is what it needs.
     expect(words(screen, "signin")).toBe(t("work.row.notRunningMessageWaits"));

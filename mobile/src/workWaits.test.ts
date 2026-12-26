@@ -108,6 +108,13 @@ function session(
 	};
 }
 
+/** The Host's exit record, as the computer copies it to the catalog. */
+const exitOf = (id: string, code = "provider_exited", epoch = `epoch-${id}`) => ({
+	code,
+	terminal_epoch: epoch,
+	occurred_unix_ms: String(now - 5_000),
+});
+
 function model(sessions: HubProbeSession[], reachable = true): CensusModel {
 	return {
 		census: [],
@@ -195,13 +202,6 @@ describe("needsYou", () => {
 		expect(agentOf("later")?.continuesAtMs).toBe(now + 600_000);
 		expect(agentOf("later")).not.toHaveProperty("heldReason");
 		expect(agentOf("later")).not.toHaveProperty("heldAccount");
-	});
-
-	/** The Host's exit record, as the computer copies it to the catalog. */
-	const exitOf = (id: string, code = "provider_exited", epoch = `epoch-${id}`) => ({
-		code,
-		terminal_epoch: epoch,
-		occurred_unix_ms: String(now - 5_000),
 	});
 
 	it("lists an agent that exited on its own even though its session cannot be opened", () => {
@@ -443,6 +443,26 @@ describe("what waits on the Work list", () => {
 		const state = row("moving").querySelector(".work-row__state");
 		expect(state?.firstElementChild?.textContent).toBe(t("home.row.switchingAccount"));
 	});
+
+	/** #3928: its session exited, but a message wakes it, so it isn't one that
+	 * ended. A Chat's session reads ready, and its computer may say no state. */
+	it("says on the agent's row that it rests and since when, and never of one that ended, crashed or woke", () => {
+		const since = Date.now() - 50 * 3_600_000;
+		const exited = { ready: false, lifecycle: "exited" };
+		const resting = { presentation: { restingSinceMs: since } };
+		const chat = session("chat", "exited", resting);
+		draw([
+			session("terminal", "exited", { ...exited, ...resting }),
+			{ ...chat, presentation: { ...chat.presentation, displayState: undefined } },
+			session("ended", "exited", exited),
+			session("crashed", "exited", { ...exited, ...resting, failure: exitOf("crashed") }),
+			session("woken", "working", resting),
+		]);
+		for (const id of ["terminal", "chat"]) {
+			expect(words(id)).toContain(recoveryText({ restingSinceMs: since }, Date.now()));
+			expect(words(id)).not.toContain(t("common.exited"));
+		}
+		for (const id of ["ended", "crashed", "woken"]) expect(words(id) ?? "").not.toContain(t("home.row.resting"));	});
 
 	it("says on the agent's row when its limit is reached, only while the reset is in the future (#2170)", () => {
 		const future = Date.now() + 600_000;

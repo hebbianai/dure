@@ -68,13 +68,16 @@ export function rowStateWords(
 	current = false,
 ): { readonly fields: HTMLElement[]; readonly namesState: boolean } {
 	const fields: HTMLElement[] = [];
-	const state = homeRowDisplayState(view);
+	// One whose provider exited on its own ended, whatever its last state read.
+	const state = view.need?.reason === "unexpected_exit" ? "exited" : homeRowDisplayState(view);
 	if (view.notificationsMuted) fields.push(mutedMarker());
 	// A session that cannot be attached yet — starting, restoring, degraded —
 	// leads with its lifecycle word, not a sentence (2026-09-15 승연, 안 3):
 	// it is why the row does not open, so a long line never cuts it off. An
 	// ended one needs no word: its hollow mark says it.
-	const lifecycleWord = !current && isUnattachable(view) && state !== "exited";
+	// One that rests says that instead (`recoveryText`, #3928).
+	const rests = view.agent?.restingSinceMs !== undefined;
+	const lifecycleWord = !current && isUnattachable(view) && state !== "exited" && !rests;
 	if (lifecycleWord)
 		fields.push(infoText(view.row.source.session.lifecycle, false, "session-row__field"));
 	// An agent whose state is not known leads with the words its mark is

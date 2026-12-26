@@ -279,12 +279,16 @@ export function workItemAway(item: WorkItem): WorkItemAway | undefined {
 	if (!talk) return undefined;
 	const view = item.view;
 	const session = view ? sessionOf(view) : "unreached";
-	if (session === "live") return undefined;
+	const restingSinceMs = view?.agent?.restingSinceMs;
+	const messageWaits = readerMessageWaits(talk.row);
+	// One that rests says so before its words (`rowStateWords`, #3928); while
+	// the person's message waits for it, the row says that it isn't running.
+	if (session === "live" && !(restingSinceMs !== undefined && messageWaits)) return undefined;
 	const now = rowAgentNow(
-		{ kind: "away", display: session === "ended" ? "exited" : "unknown" },
+		{ kind: "away", display: session === "unreached" ? "unknown" : "exited" },
 		{
 			words: true,
-			messageWaits: readerMessageWaits(talk.row),
+			messageWaits,
 			wordsWait: waitsForPerson(talk.row),
 			unreachable: !(view ? view.row.source.reachable : talk.source.reachable),
 			exitedAlone: exitedOnItsOwn(view?.need),

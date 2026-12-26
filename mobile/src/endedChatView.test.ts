@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { recoveryText } from "./agentRowText";
 import { type EndedChatController, type EndedChatOptions, createEndedChatView } from "./endedChatView";
 import { t } from "./i18n";
 import type { ConversationTranscriptAnswer } from "./ipc";
@@ -83,6 +84,14 @@ describe("an ended agent's last conversation", () => {
   it("says only that the session ended when no time is known", () => {
     const { container } = open({ activityAt: undefined });
     expect(container.querySelector(".chat__closed")?.textContent).toBe(t("chat.ended"));
+  });
+
+  /** #3928: its computer put it to rest, so it didn't just end. */
+  it("says that the agent rests, and for how long", () => {
+    const { container } = open({ restingSinceMs: NOW - 50 * HOUR });
+    expect(container.querySelector(".chat__closed")?.textContent).toBe(
+      recoveryText({ restingSinceMs: NOW - 50 * HOUR }, NOW),
+    );
   });
 
   it("says there is no record to show when the computer recorded none", async () => {

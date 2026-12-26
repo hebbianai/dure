@@ -85,6 +85,11 @@ export interface SessionPresentation
 	 * `limitsReached`). Shown on the phone only while in the future. Absent
 	 * otherwise and from older desktops. */
 	readonly limitResetsAtMs?: number;
+	/** Since when the Agent rests (`agent_runtime.resting.list`, #3928): its
+	 * backend stopped it while it was idle, and a message wakes it. Its
+	 * `displayState` still says what its session does. Absent for one that
+	 * ended or runs and from older desktops. */
+	readonly restingSinceMs?: number;
 	/** Why recovery keeps that waiting Agent on its own account instead of
 	 * moving it, beside `continuesAtMs`. A word on the wire: a phone reads
 	 * one a newer desktop adds as a plain wait (`isRecoveryHold`). */
@@ -143,6 +148,7 @@ type PresentationRow = SpacesFacetSource & {
 	readonly titleGiven?: boolean;
 	readonly continuesAtMs?: number;
 	readonly limitResetsAtMs?: number;
+	readonly restingSinceMs?: number;
 	readonly heldReason?: RecoveryHold;
 	readonly heldAccount?: string;
 	/** Undefined while the Agent's backend has not listed its pins. */
@@ -202,6 +208,7 @@ export function sessionPresentation(
 			: {}),
 		...(row.continuesAtMs === undefined ? {} : { continuesAtMs: row.continuesAtMs }),
 		...(row.limitResetsAtMs === undefined ? {} : { limitResetsAtMs: row.limitResetsAtMs }),
+		...(row.restingSinceMs === undefined ? {} : { restingSinceMs: row.restingSinceMs }),
 		...(row.heldReason ? { heldReason: row.heldReason } : {}),
 		...(row.heldReason && row.heldAccount ? { heldAccount: row.heldAccount } : {}),
 		...(row.recoveryPinned ? { recoveryPinned: true as const } : {}),

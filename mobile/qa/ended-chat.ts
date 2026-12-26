@@ -3,6 +3,7 @@
  * design captures (`ended-chat.html`, #844): `&lang=en|ko` as the other
  * pages, and `?case=` what the computer answers:
  * - `few` (default): a short conversation, ended 22 hours ago;
+ * - `resting`: the same one, of an agent that rests (#3928);
  * - `many`: a long one, which leaves its earliest messages out;
  * - `none`: the computer recorded no conversation for the agent;
  * - `unread`: the computer could not answer, which offers Try again.
@@ -66,6 +67,7 @@ const chat = createEndedChatView({
   },
   copyText: async () => true,
   activityAt: Date.now() - 22 * HOUR,
+  ...(shown === "resting" ? { restingSinceMs: Date.now() - 50 * HOUR } : {}),
 });
 document.querySelector("#root")?.replaceChildren(
   renderAgentChatScreen(

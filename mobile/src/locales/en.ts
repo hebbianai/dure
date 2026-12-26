@@ -856,6 +856,8 @@ export const en: Record<string, string> = {
   "home.row.heldPinned": "Waiting until {time} on {account}",
   "home.row.heldUnlisted": "Waiting until {time} on {account} (this account isn't on your recovery list)",
   "home.row.switchingAccount": "Switching account",
+  "home.row.resting": "Resting",
+  "home.row.restingFor": "Resting · {time}",
   "home.keyAsk.ask": "Trust this server's key?",
   "home.keyAsk.keyType": "{type} key",
   "home.keyAsk.askedBy": "Asked by {name}",

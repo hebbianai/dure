@@ -557,6 +557,8 @@ export const ko: Record<string, string> = {
   "home.row.heldPinned": "{time}까지 {account} 계정에서 대기",
   "home.row.heldUnlisted": "{time}까지 {account} 계정에서 대기 (이 계정은 복구 목록에 없음)",
   "home.row.switchingAccount": "계정 전환 중",
+  "home.row.resting": "쉬는 중",
+  "home.row.restingFor": "쉬는 중 · {time}",
   "chat.composer.label": "에이전트에게 보낼 프롬프트",
   "chat.composer.placeholder": "에이전트에게 메시지",
   "chat.composer.send": "보내기",
