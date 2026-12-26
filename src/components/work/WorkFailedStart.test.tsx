@@ -9,8 +9,9 @@ import type { FailedStart } from "@/lib/work/failedStart";
 import { useWorkListChoices } from "@/lib/work/workListStore";
 import { noChoices } from "@/lib/work/workSections";
 
-const calls = vi.hoisted(() => ({ retry: vi.fn(), remove: vi.fn(), change: vi.fn(), toast: vi.fn() }));
+const calls = vi.hoisted(() => ({ retry: vi.fn(), remove: vi.fn(), change: vi.fn(), toast: vi.fn(), answer: vi.fn() }));
 vi.mock("@/lib/work/failedStart", () => ({ retryStart: calls.retry, removeStart: calls.remove }));
+vi.mock("@/lib/agents/folderQuestions", async (original) => ({ ...(await original<object>()), answerFolderQuestion: calls.answer }));
 vi.mock("@/lib/work/workListActions", () => ({ changeWorkRow: calls.change }));
 vi.mock("@/lib/toast", () => ({ showErrorToast: calls.toast }));
 vi.mock("@/lib/team/direct/appDirectConversations", () => {
@@ -100,6 +101,41 @@ describe("the line of a start that failed (#3532)", () => {
 		rerender(view(false));
 		expect(folders(main)).toEqual([]);
 		expect(folders(container)).toEqual(["/work/agent-a"]);
+	});
+
+	it("asks each open child's own question, and keeps an answer on its way when a card moves (#4086)", async () => {
+		const child = (id: string) => ({ key: id, child: { agentId: id, name: id, profile: "local" }, waits: true }) as WorkRow;
+		const asked = (agentId: string) =>
+			({
+				operationId: agentId, agentId, agentName: agentId, folder: "/work/" + agentId, provider: "codex",
+				account: null, askedBy: null, schedule: null, askedAtMs: 1, accountGone: false,
+			}) satisfies FolderQuestion;
+		const waiting = [asked("agent-a"), asked("agent-b")];
+		useFailedStarts.setState({ starts: new Map(), waits: new Map([["agent-a", start], ["agent-b", start]]) });
+		const view = (open: string[]) => (
+			<>
+				{open.map((id) => <main key={id}><WorkFailedStart row={child(id)} name={id} line={null} /></main>)}
+				<FolderQuestionCorner waiting={waiting} hidden={false} />
+			</>
+		);
+		const { container, rerender } = render(view(["agent-a", "agent-b"]));
+		const folders = () => [...container.querySelectorAll("main")].map((main) => main.querySelector("code")?.textContent);
+		expect(folders()).toEqual(["/work/agent-a", "/work/agent-b"]);
+		rerender(view(["agent-a"]));
+		expect(folders()).toEqual(["/work/agent-a"]);
+
+		let finish!: (outcome: unknown) => void;
+		calls.answer.mockReturnValue(new Promise((resolve) => { finish = resolve; }));
+		const buttons = () =>
+			[...(container.querySelector('main [data-slot="folder-question"]') as HTMLElement).querySelectorAll("button")];
+		await new Promise((resolve) => setTimeout(resolve, 600));
+		fireEvent.click(buttons()[1] as HTMLElement);
+		expect(calls.answer).toHaveBeenCalledOnce();
+		rerender(view([]));
+		rerender(view(["agent-a"]));
+		expect(buttons().every(({ disabled }) => disabled)).toBe(true);
+		await act(async () => finish({ kind: "other_app" }));
+		expect(buttons().map(({ textContent }) => textContent)).toEqual([t("common.cancel"), t("agents.folderTrust.replace")]);
 	});
 
 	it("stacks a child's failure and its ways out, whatever the words are (#4086)", () => {

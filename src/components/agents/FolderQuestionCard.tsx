@@ -47,6 +47,12 @@ function trustEffect(
 /** Long enough to read a whole path. */
 export const FOLDER_NOTE_MS = 6_000;
 
+/** How far the answer to one question is: it is on its way, or the server went
+ *  by another computer's app. Kept outside the card, which is mounted anew
+ *  when it moves between the corner and the main area. */
+type AnswerProgress = { busy: boolean; taken: boolean };
+const UNANSWERED: AnswerProgress = { busy: false, taken: false };
+
 /** The corner card that asks the person whether a provider may trust the
  *  folder a start waits on. It never takes the focus, and Don't trust comes
  *  before Trust, so a key pressed for something else can't trust a folder; nor
@@ -58,13 +64,17 @@ export const FOLDER_NOTE_MS = 6_000;
 function FolderQuestionCard({
 	question,
 	waiting,
+	progress: { busy, taken },
+	onProgress,
 }: {
 	question: FolderQuestion;
 	/** Every question that waits, this one included. */
 	waiting: readonly FolderQuestion[];
+	progress: AnswerProgress;
+	onProgress: (next: Partial<AnswerProgress>) => void;
 }) {
-	const [busy, setBusy] = useState(false);
-	const [taken, setTaken] = useState(false);
+	const setBusy = (busy: boolean) => onProgress({ busy });
+	const setTaken = (taken: boolean) => onProgress({ taken });
 	const { answers, pressHandlers } = useHeldAnswers(undefined, taken);
 	const titleId = useId();
 	const effectId = useId();
@@ -268,8 +278,10 @@ function listStarted(agentId: string, profile: string): void {
 	}).catch((error) => console.error("[folder questions]", agentId, error));
 }
 
-/** Where the main area shows the agent it has selected, whose start waits. */
-const useQuestionPlace = create<{ place?: { profile: string; agentId: string; element: HTMLElement } }>()(() => ({}));
+const placeKey = (profile: string, agentId: string) => `${profile}\n${agentId}`;
+
+/** Where the main area shows agents whose start waits; it can show several. */
+const useQuestionPlaces = create<{ places: ReadonlyMap<string, HTMLElement> }>()(() => ({ places: new Map() }));
 
 /** The question of the start of this agent stands here instead of in the
  *  corner while this is shown (#4086). Only the corner asks and answers. */
@@ -277,10 +289,15 @@ export function FolderQuestionPlace({ profile, agentId }: { profile: string; age
 	const ref = useCallback(
 		(element: HTMLElement | null) => {
 			if (!element) return;
-			useQuestionPlace.setState({ place: { profile, agentId, element } });
-			return () => {
-				if (useQuestionPlace.getState().place?.element === element) useQuestionPlace.setState({ place: undefined });
-			};
+			const key = placeKey(profile, agentId);
+			const change = (edit: (places: Map<string, HTMLElement>) => void) =>
+				useQuestionPlaces.setState(({ places }) => {
+					const next = new Map(places);
+					edit(next);
+					return { places: next };
+				});
+			change((places) => places.set(key, element));
+			return () => change((places) => places.get(key) === element && places.delete(key));
 		},
 		[profile, agentId],
 	);
@@ -290,7 +307,7 @@ export function FolderQuestionPlace({ profile, agentId }: { profile: string; age
 /** The corner's card for the oldest question, one at a time. `hidden` keeps
  *  the corner for a modal or a card that outranks it; the card is mounted
  *  again when it comes back, or when its start asks about another folder, and
- *  holds again. A question whose agent is open in the main area is asked there. */
+ *  holds again. Questions whose agents are open in the main area are asked there. */
 export function FolderQuestionCorner({
 	waiting,
 	hidden,
@@ -298,20 +315,33 @@ export function FolderQuestionCorner({
 	waiting: readonly FolderQuestion[];
 	hidden: boolean;
 }) {
-	const { place } = useQuestionPlace();
-	const placed =
-		place && waiting.find(({ server, agentId }) => agentId === place.agentId && (server ?? "local") === place.profile);
-	const first = waiting.find((question) => question !== placed);
-	const card = (question: FolderQuestion) => (
-		<FolderQuestionCard
-			key={`${question.server ?? ""} ${question.operationId} ${question.folder}`}
-			question={question}
-			waiting={waiting}
-		/>
-	);
+	const { places } = useQuestionPlaces();
+	const [answers, setAnswers] = useState<Readonly<Record<string, AnswerProgress>>>({});
+	const placeOf = ({ server, agentId }: FolderQuestion) => places.get(placeKey(server ?? "local", agentId));
+	const first = waiting.find((question) => !placeOf(question));
+	const card = (question: FolderQuestion) => {
+		const key = `${question.server ?? ""} ${question.operationId} ${question.folder}`;
+		return (
+			<FolderQuestionCard
+				key={key}
+				question={question}
+				waiting={waiting}
+				progress={answers[key] ?? UNANSWERED}
+				onProgress={(next) =>
+					setAnswers(({ [key]: before = UNANSWERED, ...others }) => {
+						const after = { ...before, ...next };
+						return after.busy || after.taken ? { ...others, [key]: after } : others;
+					})
+				}
+			/>
+		);
+	};
 	return (
 		<>
-			{placed && createPortal(card(placed), place.element)}
+			{waiting.map((question) => {
+				const place = placeOf(question);
+				return place && createPortal(card(question), place, placeKey(question.server ?? "", question.operationId));
+			})}
 			{first && !hidden && <CornerNotice>{card(first)}</CornerNotice>}
 		</>
 	);

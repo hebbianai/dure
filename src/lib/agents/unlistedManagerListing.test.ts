@@ -167,6 +167,34 @@ describe("installUnlistedManagerListing", () => {
 		}
 	});
 
+	it("finds a child that came back while the feed was down, with one more reading", async () => {
+		let lives = false;
+		const h = harness(async (_, scope) => {
+			if (!lives) scope?.child?.absent("ended");
+			return lives;
+		});
+		let announce!: NamedChildren;
+		const named = new Map([["child", hint("local")]]);
+		const stop = installUnlistedManagerListing(h.deps, (tell) => { announce = tell; });
+		try {
+			announce(named);
+			await settle();
+			lives = true;
+			h.at(5 * 60_000);
+			announce(new Map());
+			announce(named);
+			await settle();
+			expect(h.deps.list).toHaveBeenCalledTimes(1);
+			expect(h.pendingAt()).toBe(16 * 60_000);
+			h.fire();
+			await settle();
+			expect(h.deps.list).toHaveBeenCalledTimes(2);
+			expect(h.pendingAt()).toBeUndefined();
+		} finally {
+			stop();
+		}
+	});
+
 	it("lists 300 children once, one at a time on each backend, even after a reconnect", async () => {
 		const named = new Map(Array.from({ length: 300 }, (_, i) => [String(i), hint(i % 2 ? "local" : "build")] as const));
 		const active = new Set<string>();

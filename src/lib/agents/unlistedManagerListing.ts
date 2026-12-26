@@ -243,8 +243,11 @@ export function installUnlistedManagerListing(
 			const last = lastEnded.get(key);
 			const replay = last && deps.now() - last.at < LAST_WAIT_MS &&
 				(hint.change === undefined || hint.change === last.change);
-			if (!replay) lastEnded.delete(key);
-			children.set(id, { ...hint, settled: !!replay });
+			// It may have come back while the feed was down, and nothing names
+			// it again: look once when its last reading has grown old.
+			if (replay) waits.set(id, { attempts: 0, dueAt: last.at + LAST_WAIT_MS });
+			else lastEnded.delete(key);
+			children.set(id, { ...hint, settled: false });
 		}
 		sync();
 	};
