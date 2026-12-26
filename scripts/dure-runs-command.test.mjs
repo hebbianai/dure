@@ -258,6 +258,19 @@ describe("durable Run commands", () => {
     expect(formatRunsCommand(report)).toContain(`\tunknown\t${live}\t`);
     expect(operations(f)).not.toContain("agent_runtime.wake");
   });
+  it.each([
+    ["as resting where its backend says since when", { restingSinceMs: 1_000_000 }, "resting", "resting 2d 3h"],
+    // Such as a Chat that ended at its limit, or any on an older backend.
+    ["as exited where its backend does not say that it rests", {}, "exited", "exited"],
+  ])("lists a Run whose agent waits to be woken %s, without waking it", async (_, since, liveness, cell) => {
+    const f = dormantFixture();
+    Object.assign(f.asleep, since);
+    const report = await collectRunsCommand({ ...f, opts: { rest: ["list"] } });
+    expect(report.runs[0]).toMatchObject({ liveness, ...since });
+    expect(Object.hasOwn(report.runs[0], "restingSinceMs")).toBe(Object.hasOwn(since, "restingSinceMs"));
+    expect(formatRunsCommand(report, 1_000_000 + 51 * 3_600_000)).toContain(`\tunknown\t${cell}\t`);
+    expect(operations(f)).not.toContain("agent_runtime.wake");
+  });
   it("keeps a Run visible with unknown facts when observation fails", async () => {
     const f = fixture();
     f.backend.profile.expected = { capabilities: ["account_recovery.boundary.v1"] };
@@ -4623,6 +4636,36 @@ describe("Resume from a provider conversation ID", () => {
       name: "claude-resume", idempotencyKey: "resume-key-1" };
     return { planned, requestBackend, backend, resolveBackend: async () => backend, opts, currentDirectory: () => "/work/dure" };
   }
+
+  it.each([false, true])("announces a slow conversation preview just once across its retry (json %s)", async (json) => {
+    vi.useFakeTimers();
+    try {
+      const f = conversationFixture();
+      const errors = [];
+      f.requestBackend.mockImplementationOnce(async () => {
+        vi.advanceTimersByTime(15_000);
+        throw new BackendTransportError("backend_transport_timeout");
+      });
+      const report = await collectRunsCommand({ ...f, opts: { ...f.opts, json }, errorOutput: (line) => errors.push(line) });
+      expect(report.ok).toBe(true);
+      expect(f.requestBackend).toHaveBeenCalledTimes(2);
+      expect(errors.filter((line) => line.includes("Waiting"))).toEqual(json ? [] : ["Waiting for the backend to preview the Run..."]);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("stops resume before planning if the project lookup times out", async () => {
+    const f = conversationFixture();
+    f.backend.profile.expected.capabilities.push("projects.list");
+    f.requestBackend.mockRejectedValue(new BackendTransportError("backend_transport_timeout"));
+    const report = await collectRunsCommand(f);
+    expect(f.requestBackend).toHaveBeenCalledOnce();
+    const [profile, request, options] = f.requestBackend.mock.calls[0];
+    expect([request.operation, profile.deadlineMs, options.deadlineMs]).toEqual(["projects.list", 15_000, 15_000]);
+    expect(report.error.code).toBe("backend_transport_timeout");
+    expect(formatRunsCommand(report)).toContain("This command started nothing. Retry with the same --idempotency-key.");
+    expect(runsCommandExitCode(report)).not.toBe(0);
+  });
 
   it("previews a new terminal Agent on the exact conversation without launching it", async () => {
     const f = conversationFixture();

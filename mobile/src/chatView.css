@@ -389,6 +389,12 @@ h2.chat__heading {
   margin-top: 8px;
 }
 
+.chat__row--user .chat__quote {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .chat__rule {
   height: 0;
   margin: 12px 0 4px;

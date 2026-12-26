@@ -1036,7 +1036,9 @@ describe("agent chat projection", () => {
 			| "session_failed"
 			| "session_exited"
 			| "turn_started"
-			| "turn_completed",
+			| "turn_completed"
+			| "turn_failed"
+			| "turn_canceled",
 		ids: { turnId?: string; clientMessageId?: string } = {},
 		detail: string | null = null,
 	): AgentTimelinePageV1["rows"][number] {
@@ -1143,6 +1145,48 @@ describe("agent chat projection", () => {
 		expect(
 			projectAgentChatTranscript(rows).find((block) => block.kind === "turn"),
 		).toMatchObject({ state: "interrupted" });
+	});
+
+	// Its person pressed Stop and the provider ended without acting on it:
+	// Dure ends the turn as stopped when it replaces the runtime (#3633).
+	it("shows a turn as stopped when the row that ends it after its session says so", () => {
+		const ids = { turnId: "turn-1", clientMessageId: "message-1" };
+		const ended = [
+			lifecycleRow(1, "session_ready"),
+			lifecycleRow(2, "turn_started", ids),
+			lifecycleRow(3, "session_exited", {}, '{"code":null,"signal":"SIGKILL"}'),
+		];
+		const turns = (rows: AgentTimelinePageV1["rows"]) =>
+			projectAgentChatTranscript(rows).filter((block) => block.kind === "turn");
+
+		expect(
+			turns([
+				...ended,
+				lifecycleRow(4, "turn_canceled", ids),
+				lifecycleRow(5, "session_ready"),
+			]),
+		).toMatchObject([{ turnId: "turn-1", state: "canceled", workedMs: null }]);
+		// Until the runtime is replaced, and for a turn the replacement cut,
+		// whatever a provider says of that turn later.
+		expect(turns(ended)).toMatchObject([{ state: "interrupted" }]);
+		expect(
+			turns([
+				...ended,
+				lifecycleRow(4, "turn_failed", ids, "runtime_replaced"),
+				lifecycleRow(5, "session_ready"),
+				lifecycleRow(6, "turn_canceled", ids),
+			]),
+		).toMatchObject([{ state: "interrupted" }]);
+		// And for a turn its next runtime ran again, which the person then
+		// stopped there.
+		expect(
+			turns([
+				...ended,
+				lifecycleRow(4, "session_ready"),
+				lifecycleRow(5, "turn_started", ids),
+				lifecycleRow(6, "turn_canceled", ids),
+			]),
+		).toMatchObject([{ state: "interrupted" }, { state: "canceled" }]);
 	});
 });
 

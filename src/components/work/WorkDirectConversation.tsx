@@ -590,8 +590,8 @@ function ClientSource({
 		[store, client, files, secrets],
 	);
 	const read = useMemo(() => channelsSnapshot(state, organization, files !== undefined), [state, organization, files]);
-	// The same snapshot while the people hold every party: the list changes
-	// more often than who is in.
+	// The same snapshot while the people hold every party by its name in the
+	// list: the list changes more often than who is in or what they are called.
 	const named = useMemo(() => withParties(read, parties), [read, parties]);
 	const snapshot = useMemo(
 		() => withBackend(withAppAgents(named, agents), { answers, ...(server === undefined ? {} : { server }) }),

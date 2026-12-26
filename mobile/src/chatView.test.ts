@@ -7,6 +7,7 @@ import { type ChatController, type ChatViewOptions, createChatView } from "./cha
 import { t } from "./i18n";
 import type { PromptPicture } from "./promptPictures";
 import { buildPromptWithAttachments } from "@/lib/agents/attachmentPrompt";
+import workMessages from "../../crates/dure-app/testdata/work-message-v1.json";
 import { NEW_CARD_HOLD_MS } from "./requestPress";
 import { relativeTime } from "./relativeTime";
 import type { ConversationImage, InboxMessage } from "./conversationEntryWire";
@@ -365,6 +366,23 @@ describe("images in the person's messages", () => {
 });
 
 describe("the chat view", () => {
+  it("keeps the agent's quote separate in an older Work reply from the transcript", async () => {
+    const reply = workMessages.messages.find((message) => message.case === "a reply, whose quoted message is not the person's words now");
+    if (!reply) throw new Error("Missing Work reply");
+    const { container } = open({
+      fetch: async () => ({
+        ...TRANSCRIPT,
+        entries: [{ role: "user", text: reply.prompt }],
+      }),
+    });
+    controller?.setVisible(true);
+    await flush();
+    const bubble = container.querySelector(".chat__row--user .chat__bubble");
+    expect(bubble?.querySelector("blockquote.chat__quote + .chat__p")?.textContent).toBe("Yes.");
+    expect(bubble?.firstElementChild?.textContent).toBe("The release can go out tomorrow");
+    expect(bubble?.textContent).not.toContain("personal workspace");
+  });
+
   it("shows the conversation as messages once visible, agent text as markdown", async () => {
     const { options, container } = open();
     controller?.setVisible(true);

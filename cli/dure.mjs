@@ -1707,8 +1707,13 @@ async function cmdAgentSpawn(sub, opts) {
       return;
     }
   }
-  const project = action === "preview" ? await wholeProjectId(opts.project || undefined, { backend }) : {};
-  const report = project.error ? agentSpawnErrorReport(action, project.error.code, Date.now(), 0, project.error) : await collectAgentSpawnQuery({
+  const { createPreviewWait } = await import("./lib/agent-spawn-preview.mjs");
+  const deadlineMs = opts.deadlineMs === undefined ? undefined : Number(opts.deadlineMs);
+  const previewWait = createPreviewWait({ deadlineMs, json: opts.json });
+  const startedAt = Date.now();
+  const project = action === "preview" ? await wholeProjectId(opts.project || undefined, { backend, previewWait }) : {};
+  const report = project.error ? agentSpawnErrorReport(action, project.error.code, Date.now(),
+    Date.now() - startedAt, { deadlineMs, ...project.error }) : await collectAgentSpawnQuery({
     action,
     projectId: project.projectId,
     projectPath: backendProjectPathSelector(opts, backend),
@@ -1725,14 +1730,9 @@ async function cmdAgentSpawn(sub, opts) {
     prompt: opts.prompt || undefined,
     operationId,
     planToken: opts.planToken,
-    expectedLastSequence:
-      opts.expectedSequence === undefined
-        ? undefined
-        : Number(opts.expectedSequence),
+    expectedLastSequence: opts.expectedSequence === undefined ? undefined : Number(opts.expectedSequence),
     idempotencyKey,
-    backend,
-    deadlineMs:
-      opts.deadlineMs === undefined ? undefined : Number(opts.deadlineMs),
+    backend, deadlineMs, previewWait,
     verbose: opts.verbose === true,
   });
   writeAgentSpawnReport(report, opts, {
@@ -2036,7 +2036,7 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
     agentName,
     agentNameSupplied: Boolean(suppliedName),
     prompt: runPrompt,
-    idempotencyKey,
+    idempotencyKey, generatedKey: !opts.idempotencyKey,
     worktree,
     permissionOverride: opts.skipPermissions
       ? "bypass_approvals"
@@ -2050,7 +2050,7 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
     notify, noRecovery: opts.noRecovery === true, ephemeral: opts.ephemeral === true,
     backend,
     deadlineMs,
-    verbose: opts.verbose === true,
+    json: opts.json === true, verbose: opts.verbose === true,
   });
   if (interactionFallback) process.stderr.write(interactionFallbackNotice(interactionFallback, providerId));
   if (report.place?.path) process.stderr.write(`Folder: ${report.place.path}\n`);
@@ -2438,7 +2438,7 @@ async function cmdHmux(sub, opts) {
     process.stdout.write(
       "dure hmux attach --name <exact-name> [--space-id ID] [--desktop-id ID (deprecated)] [--target-panel-id ID]\n" +
         "dure hmux upgrade --name <exact-name> --target-panel-id ID --confirm-restart\n" +
-        "dure hmux rehost --name <project/agent> [--backend ID] [--confirm-restart] [--json]  # local preview; confirmation wakes a dormant runtime, restarts a running one between turns (refused while it works; at once on an older backend), or rehosts an ended native source and publishes the binding\n" +
+        "dure hmux rehost --name <project/agent> [--backend ID] [--confirm-restart] [--json]  # local preview; confirmation wakes a resting runtime, restarts a running one between turns (refused while it works; at once on an older backend), or rehosts an ended native source and publishes the binding\n" +
         "dure hmux rehost --name <project/agent> [--target-panel-id ID] [--conversation-id ID | --fresh] [--permission-mode <default|skip_permissions>] [--existing-session ID | --operation-id ID] [--confirm-restart] [--json]  # legacy app-owned execution/recovery\n" +
         "dure hmux rehost status [<original-session-id> --workspace ID] --operation-id ID [--json]  # local, read-only; no app required\n" +
         "dure hmux rehost start <original-session-id> --workspace ID --operation-id ID --confirm-restart [--json]  # local, same conversation and settings\n" +
@@ -3443,7 +3443,7 @@ ${BACKEND_MODULE_HELP}
   dure hmux upgrade --name <name> --target-panel-id <pane> --confirm-restart
                                       Restart on the current Hmux build and update the existing pane
   dure hmux rehost --name <project/agent> [--backend ID] [--confirm-restart] [--json]
-                                       Preview local recovery; confirmation wakes a dormant runtime or rehosts its native source
+                                       Preview local recovery; confirmation wakes a resting runtime or rehosts its native source
                                        Keeps the original folder; --project, --path and --cwd are unsupported
   dure hmux rehost --name <project/agent> [--target-panel-id <pane>] [--conversation-id <id> | --fresh] [--permission-mode <default|skip_permissions>] [--existing-session <session>] [--confirm-restart] [--json]
                                       Preview or apply a managed Agent rehost or permission-mode change

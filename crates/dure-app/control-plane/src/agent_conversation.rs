@@ -115,6 +115,13 @@ pub trait AgentProviderCommands: Send + Sync {
         request: &'a AgentPendingRequestV1,
     ) -> AgentProviderCommandFuture<'a>;
 
+    /// Whether the provider has a Stop at all ([`Self::interrupt_turn`]). One
+    /// without refuses each, and its turn stays open to what the person sends
+    /// next: a Stop asked of it is not kept (#3633).
+    fn stops(&self) -> bool {
+        true
+    }
+
     fn interrupt_turn<'a>(
         &'a self,
         binding: &'a AgentInteractionBindingV1,
@@ -993,12 +1000,32 @@ where
         let binding = self
             .exact_binding(&request.interaction_session_id, &request.runtime)
             .await?;
-        let provider_receipt = provider.interrupt_turn(&binding, request).await?;
+        // Kept while the provider is asked: a Stop does not wait for the
+        // store, and one a frozen provider never answers is kept all the
+        // same. Where the provider ends the turn first, nothing is left to
+        // keep.
+        let kept = async {
+            if provider.stops() {
+                self.keep_stop_asked(request).await;
+            }
+        };
+        let (provider_receipt, ()) = tokio::join!(provider.interrupt_turn(&binding, request), kept);
+        let provider_receipt = provider_receipt?;
         Ok(AgentInterruptTurnReceiptV1 {
             request: request.clone(),
             provider_receipt,
             completed_at_ms: now_ms()?,
         })
+    }
+
+    /// Keeps that the person asked the running turn to stop: the replacement
+    /// of its runtime then ends the turn as stopped instead of giving its
+    /// messages again (#3633). A store that cannot keep it does not hold the
+    /// Stop back.
+    pub async fn keep_stop_asked(&self, request: &AgentInterruptTurnRequestV1) {
+        if let Err(error) = self.store.record_agent_turn_stop_asked(request).await {
+            tracing::warn!(error = %error, "a turn's Stop was not kept");
+        }
     }
 
     async fn exact_binding(

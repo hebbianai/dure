@@ -194,7 +194,7 @@ describe("dure send to a Chat agent whose runtime is dormant", () => {
   ])("sends nothing when its backend %s, and names why and what to do next", async (_case, answer, after, tail) => {
     const f = wakeLeaves(answer, after);
     const { refusal: refused } = await unlisted("chatty", [], f);
-    expect(refused).toBe(`chatty was dormant, and its backend did not wake it ${tail}`);
+    expect(refused).toBe(`chatty was not running, and its backend did not wake it ${tail}`);
     expect(f.writes()).toEqual([]);
   });
 

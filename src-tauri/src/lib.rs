@@ -45,6 +45,10 @@ mod existing_worktree;
 mod external_workspace;
 mod feedback_capture;
 mod files;
+// The control plane's tests write their fixtures the same way.
+#[cfg(all(test, unix))]
+#[path = "../../crates/dure-app/control-plane/src/fixture_executable.rs"]
+mod fixture_executable;
 mod folder_trust;
 #[cfg(not(target_os = "macos"))]
 mod freedesktop_notifications;

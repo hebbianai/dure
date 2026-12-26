@@ -345,7 +345,7 @@ mod tests {
         ask(&state, home.path()).await.unwrap();
         let ssh = home.path().join("ssh-fixture");
         let script = std::fs::read_to_string(&ssh).unwrap();
-        std::fs::write(&ssh, script.replace(FIRST, SECOND)).unwrap();
+        crate::fixture_executable::write_fixture_executable(&ssh, script.replace(FIRST, SECOND));
         ask(&state, home.path()).await.unwrap();
         assert_eq!(proven(&state), None);
         assert_eq!(tried(home.path()), [FIRST, FIRST, FIRST, SECOND]);
@@ -362,7 +362,7 @@ mod tests {
         state.close().await;
         let ssh = home.path().join("ssh-fixture");
         let script = std::fs::read_to_string(&ssh).unwrap();
-        std::fs::write(&ssh, script.replace(FIRST, "AAAAnobody")).unwrap();
+        crate::fixture_executable::write_fixture_executable(&ssh, script.replace(FIRST, "AAAAnobody"));
         ask(&state, home.path()).await.unwrap_err();
         assert_eq!(proven(&state).as_deref(), Some(FIRST));
 
