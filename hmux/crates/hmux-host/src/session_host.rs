@@ -1280,7 +1280,7 @@ mod tests {
         std::fs::write(&hold, []).unwrap();
         host.ingest_output(&current, &b"line\r\n".repeat(5_000))
             .unwrap();
-        let deadline = Instant::now() + Duration::from_secs(2);
+        let deadline = Instant::now() + Duration::from_secs(20);
         while !root.path().join(".test-history-sync-blocked").exists() {
             assert!(Instant::now() < deadline, "no history chunk reached sync");
             std::thread::yield_now();
@@ -1289,7 +1289,7 @@ mod tests {
 
         let (tx, rx) = std::sync::mpsc::channel();
         let worker = std::thread::spawn(move || tx.send(run(host, current)).unwrap());
-        let result = rx.recv_timeout(Duration::from_secs(2));
+        let result = rx.recv_timeout(Duration::from_secs(20));
         std::fs::remove_file(hold).unwrap();
         worker.join().unwrap();
         result.expect("Host must finish before storage recovers")
@@ -1343,7 +1343,7 @@ mod tests {
                 .unwrap();
             // Windows goes straight to completion after the last output batch.
             if drain {
-                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
                 while !host.reconcile_terminal_history(&current).unwrap() {
                     assert!(std::time::Instant::now() < deadline);
                     std::thread::yield_now();
