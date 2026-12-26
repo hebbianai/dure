@@ -248,7 +248,7 @@ function ConversationArea({ row, name }: { row: WorkRow; name: string }) {
 		openSideTab(row.key, tab);
 	};
 	const openAttention = useMemo(() => {
-		if (!agent || attentionRoute.kind === "none") return undefined;
+		if (!agent || attentionRoute.kind === "none" || (attentionRoute.kind === "terminal" && terminalShown)) return undefined;
 		return (clickedDisplay: AgentDisplayState) => {
 			const route = attentionRouteFor(clickedDisplay);
 			if (route.kind === "work_card") {
@@ -265,7 +265,7 @@ function ConversationArea({ row, name }: { row: WorkRow; name: string }) {
 		};
 	}, [
 		agent,
-		attentionRoute.kind,
+		attentionRoute.kind, terminalShown,
 		attentionRouteFor,
 		requestInSide,
 		answerInTerminal,
