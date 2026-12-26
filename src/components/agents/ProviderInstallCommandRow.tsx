@@ -10,7 +10,6 @@ import {
 	type ProviderInstallCommand,
 	providerInstallUsesNpm,
 } from "@/lib/agents/providerInstallCommand";
-import { Disclosure } from "@/components/ui/disclosure";
 import { t } from "@/lib/i18n";
 import { errorMessage } from "@/lib/payloadGuards";
 import { openExternalUrl } from "@/lib/platform/externalOpen";
@@ -22,6 +21,11 @@ export interface ProviderSetupFailure {
 	cause: unknown;
 	guide?: ProviderInstallCommand;
 }
+
+const missingText = ({ provider }: ProviderInstallCommand, server?: string) =>
+	server
+		? t("agents.install.missingOn", { provider: PROVIDERS[provider].label, server })
+		: t("agents.install.missingHere", { provider: PROVIDERS[provider].label });
 
 /** `hostName` names the SSH Host a guide installs on; without it, this computer. */
 export function ProviderInstallGuidance({
@@ -36,6 +40,7 @@ export function ProviderInstallGuidance({
 	onInstall?: (entry: ProviderInstallCommand) => void;
 }) {
 	if (!failure) return null;
+	const { guide } = failure;
 	const preflight =
 		failure.cause instanceof ProviderPreflightError
 			? preflightDisplay(failure.cause.preflight)
@@ -47,7 +52,7 @@ export function ProviderInstallGuidance({
 				hostId={hostId}
 				className="max-w-none"
 			>
-				{preflight?.detail ? (
+				{!guide && preflight?.detail ? (
 					<div className="space-y-0.5">
 						<p className="text-meta break-words text-destructive">
 							{preflight.detail}
@@ -63,24 +68,11 @@ export function ProviderInstallGuidance({
 					</div>
 				) : (
 					<p className="text-meta break-words text-destructive">
-						<KeepWhole text={errorMessage(failure.cause)} name={hostName} />
+						<KeepWhole text={guide ? missingText(guide, hostName) : errorMessage(failure.cause)} name={hostName} />
 					</p>
 				)}
 			</SshFailure>
-			{failure.guide && (
-				<Disclosure
-					size="meta"
-					label={t("agents.add.installationGuide")}
-					bodyClassName="mt-1.5 space-y-2"
-				>
-					<p className="text-muted-foreground">
-						{hostName
-							? t("agents.add.installationGuideHintHost", { host: hostName })
-							: t("agents.add.installationGuideHint")}
-					</p>
-					<ProviderInstallList entries={[failure.guide]} onInstall={onInstall} />
-				</Disclosure>
-			)}
+			{guide && <ProviderInstallList entries={[guide]} onInstall={onInstall} />}
 		</div>
 	);
 }
@@ -140,27 +132,23 @@ function ProviderInstallCommandRow({
 	entry: ProviderInstallCommand;
 	onInstall?: (entry: ProviderInstallCommand) => void;
 }) {
-	const label = (
-		<>
-			<ProviderGlyph provider={entry.provider} className="size-3.5" />
-			<span>{PROVIDERS[entry.provider].label}</span>
-		</>
-	);
+	const { label } = PROVIDERS[entry.provider];
+	const glyph = <ProviderGlyph provider={entry.provider} className="size-3.5" />;
 	return (
 		<div className="contents">
 			{onInstall ? (
 				<Button
 					type="button"
 					variant="outline"
-					aria-label={`${PROVIDERS[entry.provider].label} ${t("common.install")}`}
 					className="h-8 justify-start gap-1.5 rounded-sm px-2.5 text-xs"
 					onClick={() => onInstall(entry)}
 				>
-					{label}
-					<span className="text-muted-foreground">{t("common.install")}</span>
+					{glyph}
+					{t("agents.install.action", { provider: label })}
 				</Button>
 			) : (
 				<span className="flex items-center gap-1.5 text-xs">
+					{glyph}
 					{label}
 				</span>
 			)}

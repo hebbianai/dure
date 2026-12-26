@@ -5,6 +5,7 @@ pub(crate) async fn admit(
     intent: &AgentRuntimeTransitionIntentV1,
     deferred: Option<AgentRuntimeDeferredTargetV1>,
     ends_at_rest: Option<&dure_app::AgentRuntimeAtRestEndV1>,
+    rests_after_failure: Option<dure_app::AgentRestAfterFailureV1>,
 ) -> Result<AgentRuntimeTransitionRecordV1, DomainStoreErrorV1> {
     let mut connection = pool
         .acquire()
@@ -80,6 +81,7 @@ pub(crate) async fn admit(
             None => {
                 AgentRuntimeTransitionRecordV1::admitted_with_activation(intent.clone(), deferred)?
                     .ending_at_rest(ends_at_rest)
+                    .resting_after(rests_after_failure)
             }
         };
         workspace_move::prepare(&mut connection, intent).await?;

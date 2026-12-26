@@ -40,6 +40,17 @@ impl AgentRuntimeObservedV1 {
         }
     }
 
+    /// The failure the last turn of an Agent that rests stopped on.
+    pub(super) fn resting_failure(&self) -> Option<dure_app::AgentRestAfterFailureV1> {
+        match self {
+            Self::Transitioning {
+                transition,
+                source_close: None,
+            } => transition.resting_failure(),
+            _ => None,
+        }
+    }
+
     /// Whether nothing runs the Agent until something other than a message
     /// starts it: a runtime change stopped for repair, or it waits for its
     /// account's limit. One that rests is not parked.

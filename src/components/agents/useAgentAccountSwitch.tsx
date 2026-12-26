@@ -25,6 +25,7 @@ import {
 } from "@/lib/agents/accountSwitchFailure";
 import { accountChoiceLabel } from "@/lib/agents/agentAccountChoices";
 import { agentCredentialReferenceId } from "@/lib/agents/agentLaunchCredential";
+import { pendingAccountSwitch } from "@/lib/agents/agentRuntimeAtRest";
 import { evaluateAgentProviderMutation } from "@/lib/agents/agentProviderMutationPolicy";
 import { agentRuntimePresentationOwnerKey } from "@/lib/agents/agentRuntimePresentationOwner";
 import { agentRuntimeTransitionBackendProfileId } from "@/lib/agents/agentRuntimeProfileSwitch";
@@ -188,15 +189,9 @@ export function useAgentAccountSwitch({
 
 	const effectiveAccountId = agentCredentialReferenceId(agent) ?? null;
 	const currentAccount = accountChoices.current(effectiveAccountId);
-	// A launch-selection-only intent keeps its credential; the launch pills
-	// present it, not the account switcher.
-	const pendingCredentialSwitch =
-		binding?.runtime === "hmux_managed_v1" &&
-		(!agent.pendingCredentialSwitch?.targetLaunchSelection ||
-			agent.pendingCredentialSwitch.targetCredentialId !==
-				agent.pendingCredentialSwitch.sourceCredentialId)
-			? agent.pendingCredentialSwitch
-			: undefined;
+	// A change that keeps its account is not drawn here: the launch pills and
+	// the View control present those.
+	const pendingCredentialSwitch = pendingAccountSwitch(agent);
 	// Over SSH without a backend a provider with Chat still moves its
 	// conversation; one that finds it by its account can't, Chat or not.
 	const identityBlock =

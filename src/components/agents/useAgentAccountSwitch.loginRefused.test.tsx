@@ -25,8 +25,22 @@ import type { AccountProfile, Project } from "@/types";
 const switchRuntime = vi.hoisted(() => vi.fn());
 // The runtime action's own tests read the runtime after a refusal; here it
 // answers as it does once that read found the agent as it was.
+// A pick asks through the request that may wait for the agent's rest (#3902).
+// This backend keeps no change, so the pick is the switch it always was.
 vi.mock("@/lib/agents/agentRuntimeTransitionAction", () => ({
 	switchAgentRuntimeCredential: switchRuntime,
+	transitionAgentRuntimeAtRest: async (request: {
+		agentId: string;
+		backendProfileId?: string;
+		shareConversations?: true;
+		edit: { account: { id: string | null } };
+	}) => ({
+		kind: "applied",
+		result: await switchRuntime(request.agentId, request.edit.account.id, {
+			shareConversations: request.shareConversations,
+			backendProfileId: request.backendProfileId,
+		}),
+	}),
 }));
 const get = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/ipc/dureAccountRecovery", async (original) => ({

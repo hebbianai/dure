@@ -1,11 +1,13 @@
+use std::collections::{BTreeMap, BTreeSet};
+
 use dure_app::{
     AgentCancelQueuedTurnV1, AgentClientMessageIdV1, AgentIdV1, AgentInputOriginV1,
     AgentInputReceiptV1, AgentInteractionBindingV1, AgentInteractionProfileV1,
     AgentInteractionSessionIdV1, AgentNoticeKindV1, AgentProviderRuntimeFenceV1,
-    AgentQueuedInputPageV1, AgentQueuedInputRouteV1, AgentQueuedInputV1, AgentQueuedTurnRecordV1,
-    AgentQueuedTurnStateV1, AgentQueuedTurnStore, AgentRuntimeSelectionV1, AgentStartTurnIntentV1,
-    AgentTimelineItemBodyV1, AgentTimelineItemDraftV1, AgentTimelineItemIdV1,
-    AgentTurnEffectReceiptV1, DomainStoreErrorV1, DomainStoreFuture,
+    AgentQueuedInputPageV1, AgentQueuedInputRouteV1, AgentQueuedInputV1, AgentQueuedInputWaitV1,
+    AgentQueuedTurnRecordV1, AgentQueuedTurnStateV1, AgentQueuedTurnStore, AgentRuntimeSelectionV1,
+    AgentStartTurnIntentV1, AgentTimelineItemBodyV1, AgentTimelineItemDraftV1,
+    AgentTimelineItemIdV1, AgentTurnEffectReceiptV1, DomainStoreErrorV1, DomainStoreFuture,
 };
 use sha2::{Digest, Sha256};
 use sqlx::{Row, SqliteConnection};
@@ -53,6 +55,18 @@ pub(crate) fn next_input_sql() -> String {
         "SELECT queued.record_json FROM agent_queued_turns AS queued \
         WHERE queued.interaction_session_id = ?1 AND queued.state = 'queued' \
           AND {eligible} ORDER BY queued.queued_sequence LIMIT 1"
+    )
+}
+
+/// What waits in each conversation of ?1, a JSON array of their IDs.
+pub(crate) fn input_waits_sql() -> String {
+    let eligible = not_unconfirmed_fallback_sql(2);
+    format!(
+        "SELECT queued.interaction_session_id, COUNT(*), \
+            MIN(json_extract(queued.record_json, '$.intent.requestedAtMs')) \
+        FROM json_each(?1) AS asked CROSS JOIN agent_queued_turns AS queued \
+        WHERE queued.interaction_session_id = asked.value AND queued.state = 'queued' \
+          AND {eligible} GROUP BY queued.interaction_session_id"
     )
 }
 
@@ -724,6 +738,31 @@ impl AgentQueuedTurnStore for SqliteDomainStore {
                 .bind(dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
                 .fetch_all(&self.pool).await.map_err(|error| map_sqlx("read_queued_agents", error))?
                 .into_iter().map(|id| AgentIdV1::new(id).map_err(|error| corrupt_identifier("queued agent", error))).collect()
+        })
+    }
+
+    fn queued_input_waits<'a>(
+        &'a self,
+        sessions: &'a [AgentInteractionSessionIdV1],
+    ) -> DomainStoreFuture<'a, BTreeMap<AgentInteractionSessionIdV1, AgentQueuedInputWaitV1>> {
+        Box::pin(async move {
+            // One conversation named twice counts once.
+            let asked: BTreeSet<&str> = sessions.iter().map(|session| session.as_str()).collect();
+            let asked = serde_json::to_string(&asked)
+                .map_err(|error| serialization("listed conversations", error))?;
+            sqlx::query_as::<_, (String, i64, i64)>(sqlx::AssertSqlSafe(input_waits_sql()))
+                .bind(asked)
+                .bind(dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
+                .fetch_all(&self.pool)
+                .await
+                .map_err(|error| map_sqlx("read_queued_input_waits", error))?
+                .into_iter()
+                .map(|(session, count, since_ms)| {
+                    AgentInteractionSessionIdV1::new(session)
+                        .map(|session| (session, AgentQueuedInputWaitV1 { count, since_ms }))
+                        .map_err(|error| corrupt_identifier("queued conversation", error))
+                })
+                .collect()
         })
     }
 

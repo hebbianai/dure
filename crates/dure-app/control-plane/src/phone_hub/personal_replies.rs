@@ -18,6 +18,11 @@ use crate::{ServiceState, agent_start, caller_agent_claim::CallerAgentClaimV1};
 use super::personal_direct::KeptAt;
 use super::personal_route::mention_ids;
 
+#[cfg(test)]
+tokio::task_local! {
+    pub(crate) static BEFORE_ALERT: std::time::Duration;
+}
+
 /// How the person's words are answered, as the agent that received them or
 /// is reminded of them is told. Being kept is not being notified: an agent
 /// that takes one for the other reports it wrongly, or sends it again.
@@ -46,9 +51,12 @@ pub(crate) async fn discover(
     home: &HomeId,
 ) -> Result<BTreeSet<AgentRef>, PersonalError> {
     let mut agents = BTreeSet::new();
+    // A recoverable answer must end before the next turn starts and
+    // that turn must start before the notice. Older notices stand.
+    let cutoff = opened.reply_cutoff();
     for agent in recent_agents(opened, home).await? {
         if !opened
-            .reply_candidates(home.clone(), agent.clone())
+            .reply_window(home.clone(), agent.clone(), Some(cutoff))
             .await?
             .is_empty()
         {
@@ -94,12 +102,28 @@ pub(crate) async fn recent_agents(
     Ok(agents)
 }
 
+#[derive(Debug)]
+pub(crate) enum Failure {
+    Unreadable,
+    Post(String),
+}
+
+impl From<PersonalError> for Failure {
+    fn from(_: PersonalError) -> Self {
+        Self::Unreadable
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Finished {
     pub posted: bool,
     pub waiting: bool,
     /// This completed turn took Work input but supplied no final text.
     pub unanswered: bool,
+    pub(super) missing: bool,
+    pub(super) limited: bool,
+    pub(super) expired: Vec<String>,
+    pub(super) skipped: Vec<String>,
 }
 
 pub(crate) async fn finish(
@@ -108,12 +132,36 @@ pub(crate) async fn finish(
     home: &HomeId,
     agent: &AgentIdV1,
     may_have_finished: bool,
-) -> Result<Finished, PersonalError> {
+) -> Result<Finished, Failure> {
+    finish_with_read_limit(state, opened, home, agent, may_have_finished, None).await
+}
+
+// Share the notice's deadline across source lookups and the transcript
+// read. No settlement, post or alert is cancelled when it expires.
+async fn read_before<T>(
+    deadline: Option<tokio::time::Instant>,
+    read: impl Future<Output = T>,
+) -> Result<T, Failure> {
+    match deadline {
+        Some(end) => tokio::time::timeout_at(end, read)
+            .await
+            .map_err(|_| Failure::Unreadable),
+        None => Ok(read.await),
+    }
+}
+
+pub(super) async fn finish_with_read_limit(
+    state: &ServiceState,
+    opened: &Opened,
+    home: &HomeId,
+    agent: &AgentIdV1,
+    may_have_finished: bool,
+    limit: Option<std::time::Duration>,
+) -> Result<Finished, Failure> {
+    let agent_ref = AgentRef::new(agent.as_str()).map_err(unavailable)?;
+    let cutoff = opened.reply_cutoff();
     let candidates = opened
-        .reply_candidates(
-            home.clone(),
-            AgentRef::new(agent.as_str()).map_err(unavailable)?,
-        )
+        .reply_window(home.clone(), agent_ref.clone(), Some(cutoff))
         .await?;
     let Some(first) = candidates.first() else {
         return Ok(Finished::default());
@@ -124,42 +172,123 @@ pub(crate) async fn finish(
             candidates.iter().map(|message| message.seq).collect(),
         )
         .await?;
-    // A running first turn can already prove receipt. Only a held note
-    // needs its transcript prefix read while the count is still zero.
-    let initial = held_start(state, agent, &deliveries, may_have_finished).await?;
-    let read = if !may_have_finished {
-        Ok(None)
-    } else if let Some((source, at)) = initial {
-        source.read(state, Some(at)).await
-    } else if deliveries.iter().any(|delivery| {
-        delivery.agent.as_str() == agent.as_str() && delivery.state == DeliveryState::Taken
-    }) {
-        turn::read(state, agent).await
-    } else {
-        Ok(None)
-    };
-    let completed = match read {
-        Ok(Some(completed)) => completed,
-        Ok(None) => {
-            return Ok(Finished {
-                waiting: true,
-                ..Finished::default()
-            });
-        }
-        Err(error) if error.code == "agent_runtime_native_history_unsupported" => {
-            return finish_unsupported_native(state, opened, home, agent, &candidates, &deliveries)
-                .await;
-        }
-        Err(error) => return Err(unavailable(error.code)),
-    };
-    let answer = conclude(state, opened, home, agent, &completed).await?;
-    // The next pass verifies the remaining cutoff, including any later
-    // input, without another discovery query in the person's name.
-    Ok(Finished {
-        posted: answer == TurnAnswer::Posted,
+    let mut result = Finished {
         waiting: true,
-        unanswered: answer == TurnAnswer::NoText,
-    })
+        ..Finished::default()
+    };
+    let deadline = limit.map(|limit| tokio::time::Instant::now() + limit);
+    // Receipt can be proven even while a first turn is still running.
+    let initial = held_start(state, agent, &deliveries, may_have_finished, deadline).await?;
+    if !may_have_finished {
+        return Ok(result);
+    }
+    let (source, at) = if let Some((source, at)) = initial {
+        (source, Some(at))
+    } else if deliveries
+        .iter()
+        .any(|delivery| delivery.agent == agent_ref && delivery.state == DeliveryState::Taken)
+    {
+        match read_before(deadline, turn::source(state, agent)).await? {
+            Ok(Some(source)) => (source, None),
+            Ok(None) => {
+                result.missing = true;
+                return Ok(result);
+            }
+            Err(error) if error.code == "agent_runtime_native_history_unsupported" => {
+                return Ok(finish_unsupported_native(
+                    state,
+                    opened,
+                    home,
+                    agent,
+                    &candidates,
+                    &deliveries,
+                )
+                .await?);
+            }
+            Err(_) => return Err(Failure::Unreadable),
+        }
+    } else {
+        return Ok(result);
+    };
+    let history = read_before(
+        deadline,
+        source.read(state, at, first.created_at_ms.max(cutoff)),
+    )
+    .await?
+    .map_err(|_| Failure::Unreadable)?;
+    let turns = history.turns;
+    result.limited = history.limited;
+    result.missing = turns.is_empty() && history.preceding_ms.is_none() && !history.limited;
+    let latest = turns
+        .last()
+        .and_then(|turn| turn.finished_at_ms)
+        .or(history.preceding_ms);
+    if let Some(end) = history.preceding_ms
+        && end >= first.created_at_ms
+        && end < cutoff
+        && !turns.iter().any(|turn| turn.finished_at_ms == Some(end))
+    {
+        result.expired.push(end.to_string());
+    }
+    // An unchanged, exhausted history cannot improve on a timed retry.
+    // New input, a workspace wake or a running turn can reopen the search.
+    if history.limited
+        || latest
+            .is_some_and(|end| end < cutoff && candidates.iter().all(|m| m.created_at_ms <= end))
+    {
+        result.waiting = false;
+    }
+    // The existing transaction advances a high-water mark. A failed
+    // earlier post must therefore stop this pass before any later one.
+    for (index, completed) in turns.iter().enumerate() {
+        if let Some(end) = completed.finished_at_ms {
+            if end < first.created_at_ms {
+                continue;
+            }
+            if end < cutoff {
+                result.expired.push(completed.key.clone());
+                continue;
+            }
+        } else if history.limited || first.created_at_ms < cutoff {
+            // No timestamp proves that a partial or old history is recent.
+            if !history.limited {
+                result.skipped.push(completed.key.clone());
+            }
+            continue;
+        }
+        let next = turns.get(index + 1).and_then(|turn| turn.started_at_ms);
+        match conclude(state, opened, home, agent, completed, next).await {
+            Ok(TurnAnswer::Posted) => {
+                result.posted = true;
+                if opened
+                    .reply_window(home.clone(), agent_ref.clone(), Some(cutoff))
+                    .await?
+                    .is_empty()
+                {
+                    break;
+                }
+            }
+            Ok(TurnAnswer::NoText) => result.unanswered = true,
+            Ok(TurnAnswer::Skipped) => result.skipped.push(completed.key.clone()),
+            Err(_) => return Err(Failure::Post(completed.key.clone())),
+        }
+    }
+    if result.posted {
+        // Recheck what still needs a reply before sending any reminder.
+        result.unanswered = false;
+    } else if opened
+        .reply_window(home.clone(), agent_ref, latest)
+        .await?
+        .is_empty()
+    {
+        // The notice preceded the last known end. Only a later notice
+        // could still need another turn to disambiguate it.
+        return Ok(Finished {
+            limited: result.limited,
+            ..Finished::default()
+        });
+    }
+    Ok(result)
 }
 
 /// Recover the first answer before a later one advances the reply cutoff.
@@ -170,7 +299,8 @@ async fn held_start(
     agent: &AgentIdV1,
     deliveries: &[Delivery],
     may_have_finished: bool,
-) -> Result<Option<(turn::Source, u64)>, PersonalError> {
+    deadline: Option<tokio::time::Instant>,
+) -> Result<Option<(turn::Source, u64)>, Failure> {
     let Some(note) = deliveries.iter().find(|delivery| {
         delivery.agent.as_str() == agent.as_str()
             && agent_start::is_note_delivery(&delivery.id)
@@ -179,7 +309,9 @@ async fn held_start(
     }) else {
         return Ok(None);
     };
-    let Some(receipt) = agent_start::terminal_note(state, agent, &note.id).await else {
+    let Some(receipt) =
+        read_before(deadline, agent_start::terminal_note(state, agent, &note.id)).await?
+    else {
         return Ok(None);
     };
     if note.state == DeliveryState::Taken
@@ -187,11 +319,11 @@ async fn held_start(
     {
         return Ok(None);
     }
-    let source = match turn::source(state, agent).await {
+    let source = match read_before(deadline, turn::source(state, agent)).await? {
         Ok(Some(source)) => source,
         Ok(None) => return Ok(None),
         Err(error) if error.code == "agent_runtime_native_history_unsupported" => return Ok(None),
-        Err(error) => return Err(unavailable(error.code)),
+        Err(_) => return Err(Failure::Unreadable),
     };
     let turn::Source::Native {
         selection,
@@ -200,8 +332,11 @@ async fn held_start(
     else {
         return Ok(None);
     };
-    let Some((digest, at)) =
-        crate::agent_runtime_native_io::native_initial_prompt(state, selection, conversation).await
+    let Some((digest, at)) = read_before(
+        deadline,
+        crate::agent_runtime_native_io::native_initial_prompt(state, selection, conversation),
+    )
+    .await?
     else {
         return Ok(None);
     };
@@ -211,7 +346,7 @@ async fn held_start(
     if note.state == DeliveryState::Held {
         agent_start::finish_note(state, &receipt)
             .await
-            .map_err(|error| unavailable(error.code))?;
+            .map_err(|_| Failure::Unreadable)?;
     }
     Ok(Some((source, at)))
 }
@@ -259,7 +394,7 @@ async fn finish_unsupported_native(
         return Ok(Finished {
             posted: false,
             waiting: has_inbox_record,
-            unanswered: false,
+            ..Finished::default()
         });
     };
     let Decided::Done(_) = opened
@@ -280,6 +415,7 @@ async fn finish_unsupported_native(
         posted: false,
         waiting: !nudged,
         unanswered: !nudged,
+        ..Finished::default()
     })
 }
 
@@ -298,7 +434,7 @@ pub(crate) async fn answer(
     agent: &AgentIdV1,
     turn: &turn::Completed,
 ) -> Result<bool, PersonalError> {
-    Ok(conclude(state, opened, home, agent, turn).await? == TurnAnswer::Posted)
+    Ok(conclude(state, opened, home, agent, turn, None).await? == TurnAnswer::Posted)
 }
 
 pub(crate) async fn conclude(
@@ -307,6 +443,7 @@ pub(crate) async fn conclude(
     home: &HomeId,
     agent: &AgentIdV1,
     turn: &turn::Completed,
+    next_started: Option<i64>,
 ) -> Result<TurnAnswer, PersonalError> {
     let Some(started_at_ms) = turn.started_at_ms else {
         return Ok(TurnAnswer::Skipped);
@@ -322,8 +459,11 @@ pub(crate) async fn conclude(
         return Ok(TurnAnswer::Skipped);
     }
     let agent_ref = AgentRef::new(agent.as_str()).map_err(unavailable)?;
+    // A direct notice suppresses this answer unless a later turn
+    // demonstrably started after this end and before the notice.
+    let next = next_started.filter(|start| turn.finished_at_ms.is_some_and(|end| end <= *start));
     let candidates = opened
-        .reply_candidates(home.clone(), agent_ref.clone())
+        .reply_window(home.clone(), agent_ref.clone(), next)
         .await?;
     let Some(first) = candidates.first() else {
         return Ok(TurnAnswer::Skipped);
@@ -433,7 +573,7 @@ pub(crate) async fn conclude(
         )
         .await?
     else {
-        return Ok(TurnAnswer::Skipped);
+        return Err(unavailable("reply_post_failed"));
     };
     let Some(text) = turn
         .response
@@ -451,11 +591,18 @@ pub(crate) async fn conclude(
             (conversation.clone(), received),
             text.to_owned(),
             client_id,
+            next,
         )
         .await?;
-    let Decided::Done(Some(seq)) = posted else {
-        return Ok(TurnAnswer::Skipped);
+    let seq = match posted {
+        Decided::Done(Some(seq)) => seq,
+        Decided::Done(None) => return Ok(TurnAnswer::Skipped),
+        _ => return Err(unavailable("reply_post_failed")),
     };
+    #[cfg(test)]
+    if let Ok(delay) = BEFORE_ALERT.try_with(|delay| *delay) {
+        tokio::time::sleep(delay).await;
+    }
     state
         .phone_hub
         .personal_progress
@@ -554,6 +701,9 @@ pub(crate) async fn answers_a_work_message(
                 .is_some_and(|id| id.starts_with(super::personal_route::WORK_INPUT_PREFIX))
     }) {
         return Ok(true);
+    }
+    if turn.chat_turn_id.is_none() && turn.initial_prompt_digest.is_none() {
+        return Ok(false);
     }
     let Some(receipt) = state
         .store

@@ -5,6 +5,7 @@ import {
 	type AgentDisplayState,
 	recoveryAdjustedDisplayState,
 	restingMarkState,
+	shownAgentState,
 } from "@/lib/agents/agentStateModel";
 import {
 	type PendingApproval,
@@ -27,6 +28,7 @@ import {
 	hubSessionKey,
 	type UnifiedRow,
 } from "./allSessions";
+import type { AgentChatLastFailure } from "./agentChat";
 import { type HomeChatRequest, homeChatRequestFor } from "./agentChatPending";
 import type { AgentChatPending } from "./agentChatPendingWire";
 import type { NeedsPersonStatus } from "./agentRowText";
@@ -134,6 +136,10 @@ export interface NeedsYouCard {
 	 * a permission request, or a single-choice question.
 	 */
 	readonly chatRequest?: HomeChatRequest;
+	/** The failure a chat-owned agent in error stopped on, read from its
+	 * timeline (`homeChatRequests.ts`): null once that said none, and absent
+	 * until it was read. */
+	readonly failure?: AgentChatLastFailure | null;
 	/**
 	 * The server the agent runs on, as the shared row facets name its machine:
 	 * where the person acts on it. Absent for an agent on the computer and for
@@ -249,6 +255,7 @@ function questionToAnswer(view: HomeRow): PendingQuestion | undefined {
 export function openRequests(
 	rows: readonly HomeRow[],
 	chatPending?: Readonly<Record<string, readonly AgentChatPending[]>>,
+	chatFailures?: Readonly<Record<string, AgentChatLastFailure | null>>,
 ): NeedsYouCard[] {
 	const cards: NeedsYouCard[] = [];
 	for (const view of rows) {
@@ -261,7 +268,7 @@ export function openRequests(
 			!view.row.source.reachable
 		)
 			continue;
-		if (need.reason !== "unexpected_exit" && !view.row.source.session.ready)
+		if (need.reason !== "unexpected_exit" && !view.row.source.session.ready && !restsAfterFailure(view))
 			continue;
 		const approval = need.reason === "approval" ? answerableApproval(view) : undefined;
 		const question = status.kind === "input" ? questionToAnswer(view) : undefined;
@@ -269,6 +276,7 @@ export function openRequests(
 			view.row.source.kind === "hub" && view.row.source.session.agent_chat === true
 				? homeChatRequestFor(status.kind, chatPending?.[view.row.key])
 				: undefined;
+		const failure = status.kind === "error" ? chatFailures?.[view.row.key] : undefined;
 		const { environment, machine } = spacesRowFacets(view);
 		const server = environment === "ssh" ? machine.label : undefined;
 		cards.push({
@@ -277,6 +285,7 @@ export function openRequests(
 			...(approval ? { approval } : {}),
 			...(question ? { question } : {}),
 			...(chatRequest ? { chatRequest } : {}),
+			...(failure === undefined ? {} : { failure }),
 			...(server ? { server } : {}),
 		});
 	}
@@ -306,6 +315,12 @@ function currentFailure(session: RemoteSession): NeedsPersonFailure | undefined 
 	});
 }
 
+/** The agent rests, and its last turn had failed (#3928): it needs its person
+ * as it did before the rest, and writing to it wakes it. */
+export function restsAfterFailure(view: Pick<HomeRow, "displayState" | "restingSinceMs">): boolean {
+	return view.restingSinceMs !== undefined && view.displayState === "error";
+}
+
 /**
  * The state a row's computer reported for it while it answers: ended when
  * it lists the session as ended, whatever was said of it before (the Host's
@@ -315,11 +330,12 @@ function currentFailure(session: RemoteSession): NeedsPersonFailure | undefined 
  * quiet: it no longer vouches for cached work.
  */
 function reportedDisplayState(
-	view: Pick<HomeRow, "row" | "displayState" | "continuesAtMs">,
+	view: Pick<HomeRow, "row" | "displayState" | "continuesAtMs" | "restingSinceMs">,
 ): AgentDisplayState | undefined {
 	const source = view.row.source;
 	if (!source.reachable) return undefined;
-	if (lifecycleDisplayState(source.session.lifecycle) === "exited") return "exited";
+	if (lifecycleDisplayState(source.session.lifecycle) === "exited")
+		return shownAgentState("exited", restsAfterFailure(view) || undefined);
 	return view.displayState
 		? recoveryAdjustedDisplayState(view.displayState, view.continuesAtMs)
 		: undefined;
@@ -359,9 +375,8 @@ export function homeRowDisplayState(
 ): AgentDisplayState {
 	const lifecycle = lifecycleDisplayState(view.row.source.session.lifecycle);
 	const state =
-		lifecycle === "exited"
-			? "exited"
-			: (reportedDisplayState(view) ?? (unreported(view) ? "unknown" : lifecycle));
+		reportedDisplayState(view) ??
+		(lifecycle !== "exited" && unreported(view) ? "unknown" : lifecycle);
 	return restingMarkState(state, view.row.source.reachable ? view.restingSinceMs : undefined);
 }
 

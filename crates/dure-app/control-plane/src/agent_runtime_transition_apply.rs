@@ -1,14 +1,14 @@
 use dure_app::{
     AGENT_RUNTIME_TRANSITION_SCHEMA_VERSION_V1, AgentExecutionProfileV1, AgentIdV1,
-    AgentInteractionProfileV1, AgentProviderConversationPlanV1, AgentRuntimeBindingAuthorityV1,
-    AgentRuntimeLaunchSelectionV1, AgentRuntimeReplacementAuthorityUpdateV1,
-    AgentRuntimeReplacementAuthorityV1, AgentRuntimeSelectionV1, AgentRuntimeSourceStopPolicyV1,
-    AgentRuntimeTargetFailureKindV1, AgentRuntimeTargetFailureV1,
-    AgentRuntimeTransitionAdvanceRequestV1, AgentRuntimeTransitionAdvanceV1,
-    AgentRuntimeTransitionEffectAuthorizationV1, AgentRuntimeTransitionIntentV1,
-    AgentRuntimeTransitionRecordV1, AgentRuntimeTransitionStateV1, AgentRuntimeTransitionStore,
-    AgentRuntimeTransitionSupersedeRequestV1, DomainStore, DomainStoreErrorV1, OperationIdV1,
-    ProviderIdV1,
+    AgentInteractionProfileV1, AgentProviderConversationPlanV1, AgentRestAfterFailureV1,
+    AgentRuntimeBindingAuthorityV1, AgentRuntimeLaunchSelectionV1,
+    AgentRuntimeReplacementAuthorityUpdateV1, AgentRuntimeReplacementAuthorityV1,
+    AgentRuntimeSelectionV1, AgentRuntimeSourceStopPolicyV1, AgentRuntimeTargetFailureKindV1,
+    AgentRuntimeTargetFailureV1, AgentRuntimeTransitionAdvanceRequestV1,
+    AgentRuntimeTransitionAdvanceV1, AgentRuntimeTransitionEffectAuthorizationV1,
+    AgentRuntimeTransitionIntentV1, AgentRuntimeTransitionRecordV1, AgentRuntimeTransitionStateV1,
+    AgentRuntimeTransitionStore, AgentRuntimeTransitionSupersedeRequestV1, DomainStore,
+    DomainStoreErrorV1, OperationIdV1, ProviderIdV1,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};

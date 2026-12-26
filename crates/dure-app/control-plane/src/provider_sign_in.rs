@@ -3,10 +3,11 @@
 //! `dure accounts add` signs a provider in where this backend runs agents,
 //! from any computer that reaches it. The backend creates the account folder
 //! in its accounts root as the desktop app does, prepares it as a launch on it
-//! would be, and runs the provider's own sign-in there with that launch's
-//! environment ([`prompt`] says which program and how its output reads). It
-//! keeps the process and publishes what the person has to do: the page to
-//! open, the code to enter there, or that the provider waits for the code its
+//! would be, and runs the provider's own sign-in there. Codex file logins
+//! use a private home until success ([`staging`]). [`prompt`] says which
+//! program and how its output reads. The backend keeps the process and
+//! publishes what the person has to do: the page to open, the code to
+//! enter there, or that the provider waits for the code its
 //! page shows, which a client sends back as an answer. A client reads it until
 //! the provider signs in or refuses, or the sign-in expires after
 //! [`SIGN_IN_LIFETIME`], and then registers the folder like any login.
@@ -24,6 +25,7 @@
 //! `provider_credential_profile.sign_in.v1` in its build identity.
 
 mod prompt;
+mod staging;
 mod supervision;
 
 use std::path::PathBuf;
@@ -367,6 +369,11 @@ fn valid_sign_in_id(id: &str) -> bool {
 }
 
 impl ProviderSignIns {
+    pub(crate) fn at_startup(home: &std::path::Path) -> Self {
+        staging::remove_abandoned(home);
+        Self::default()
+    }
+
     /// Starts the provider's sign-in in `name` unless one runs there already,
     /// whose state it then returns, or refuses as `NameTaken` when the target
     /// does not join one. `launch` prepares the folder and finds the

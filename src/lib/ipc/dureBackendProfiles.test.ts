@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
 	type DureBackendProfileSummary,
 	listDureBackendProfiles,
+	listDureBackendProfilesIfAny,
 	hostBackend,
 	resolveSshHostDureBackendRouteAuthority,
 	sshHostIdsByProfile,
@@ -419,6 +420,33 @@ describe("listDureBackendProfiles", () => {
 		await expect(listDureBackendProfiles()).rejects.toMatchObject({
 			code: "backend_transport_profile_unavailable",
 		});
+	});
+
+	it("is empty only for a computer without a catalog, never for one that can't be read (#4302)", async () => {
+		vi.mocked(invoke).mockRejectedValueOnce({
+			code: "backend_transport_profile_unavailable",
+			message: "missing",
+		});
+		await expect(listDureBackendProfilesIfAny()).resolves.toEqual([]);
+
+		const unreadable = {
+			code: "backend_transport_profile_unreadable",
+			message: "the backend profile catalog could not be read",
+		};
+		vi.mocked(invoke).mockClear().mockRejectedValueOnce(unreadable);
+		await expect(listDureBackendProfilesIfAny()).rejects.toBe(unreadable);
+		expect(invoke).toHaveBeenCalledTimes(1);
+	});
+
+	it("says of a profile when its link to a Host was not read (#4302)", async () => {
+		vi.mocked(invoke).mockResolvedValueOnce({
+			schemaVersion: 1,
+			profiles: [{ ...entry, hostLinkUnread: true }, { ...entry, id: "linked" }],
+		});
+		await expect(listDureBackendProfiles()).resolves.toEqual([
+			{ ...entry, hostLinkUnread: true },
+			{ ...entry, id: "linked" },
+		]);
 	});
 
 	it("refuses a list that does not say it", async () => {

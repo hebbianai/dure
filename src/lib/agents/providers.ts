@@ -13,7 +13,8 @@ import {
 	PROVIDERS,
 } from "@/lib/agents/providerCatalog";
 import defaultLaunchArguments from "@/contracts/generated/providerDefaultLaunchArguments.json";
-import { shellQuote } from "@/lib/platform/shell";
+import { shellQuote, utf16LeBase64 } from "@/lib/platform/shell";
+import { detectDesktopPlatform } from "@/lib/workspace/desktop/desktopPlatform";
 import { useStore } from "@/store";
 import type { AccountProfile, Agent, Provider, ProviderSpec } from "@/types";
 
@@ -364,6 +365,36 @@ export class ProviderExplicitResumeUnsupportedError extends Error {
 	}
 }
 
+// A standalone pane uses the login shell's PATH, which can lack dure or
+// select an older installation. Probe before login: never retry a canceled
+// or failed sign-in against the original home.
+function localDureLogin(provider: Provider, login: string, account?: AccountProfile): string {
+	const fallback = loginBase(provider);
+	const args = login.slice("dure ".length);
+	const warning = "Update Dure to protect the previous login on cancel.";
+	if (detectDesktopPlatform() === "windows") {
+		// ConPTY backslash-escapes inner quotes before cmd /C. Encode the
+		// whole script so PowerShell executes it instead of printing it.
+		const encoded = account && btoa(String.fromCharCode(...new TextEncoder().encode(account.dir)));
+		const setup = account
+			? `$env:${spec(provider).configEnv} = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${encoded}')); $env:CODEX_SQLITE_HOME = Join-Path $HOME '.codex'; `
+			: "";
+		// Resolve applications explicitly so npm's .ps1 shims cannot block
+		// the .cmd launchers on machines with restricted script execution.
+		const [program, ...options] = fallback.split(" ");
+		const script = setup +
+			"$cli = Get-Command dure -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1; " +
+			`if ($cli -and ((& $cli accounts help 2>$null) -match '${login}')) { & $cli ${args} } ` +
+			`else { [Console]::Error.WriteLine('${warning}'); $LASTEXITCODE = 2; ` +
+			`& (Get-Command ${program} -CommandType Application | Select-Object -First 1) ${options.join(" ")} }; exit $LASTEXITCODE`;
+		return `powershell.exe -NoProfile -EncodedCommand ${utf16LeBase64(script)}`;
+	}
+	const script = 'trap "exit 2" INT TERM HUP; for cli in dure "$HOME/.local/bin/dure"; do ' +
+		`if "$cli" accounts help 2>/dev/null | grep -Fq "${login}"; then exec "$cli" ${args}; fi; done; ` +
+		`echo "${warning}" >&2; exec ${fallback}`;
+	return `${localAccountPrefix(provider, account)}sh -c ${shellQuote(script)}`;
+}
+
 /** Provider login command for either the system credential or one profile.
  * An account of a provider whose accounts reach it only through Dure signs
  * in through the backend, which runs the provider on the account's folder. */
@@ -371,6 +402,8 @@ export function providerLoginCmd(
 	provider: Provider,
 	account?: AccountProfile,
 ): string {
+	const login = spec(provider).localLoginCmd;
+	if (login) return localDureLogin(provider, login, account);
 	if (account && spec(provider).accountsThroughDure) {
 		const name = providerAccountDirectoryName(account).slice(provider.length + 1);
 		// The app's own backend, which holds its accounts, whatever the
@@ -427,7 +460,13 @@ export function providerDefaultRemoteLoginCmd(provider: Provider): string {
 }
 
 function remoteLoginBase(provider: Provider): string {
-	return spec(provider).remoteLoginCmd ?? loginBase(provider);
+	const { localLoginCmd, remoteLoginCmd } = spec(provider);
+	if (localLoginCmd && remoteLoginCmd) {
+		const script = `trap "exit 2" INT TERM HUP; if dure accounts help 2>/dev/null | grep -Fq "${localLoginCmd}"; ` +
+			`then exec ${localLoginCmd} --device-auth; else exec ${remoteLoginCmd}; fi`;
+		return `sh -c ${shellQuote(script)}`;
+	}
+	return remoteLoginCmd ?? loginBase(provider);
 }
 
 function loginBase(provider: Provider): string {

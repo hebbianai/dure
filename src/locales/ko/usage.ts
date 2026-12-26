@@ -26,7 +26,7 @@ export const usage: Record<string, string> = {
 	"usage.cleanup.commandRunning": "터미널에서 명령이 아직 실행 중입니다.",
 	"usage.cleanup.notWokenByMessage": "쉬고 나면 메시지로 다시 깨울 수 없습니다.",
 	"usage.cleanup.folderGone": "폴더가 없어져 다시 시작할 수 없습니다.",
-	"usage.cleanup.lastTurnFailed": "마지막 작업이 오류로 멈췄습니다.",
+	"usage.cleanup.recoveryContinues": "자동 복구가 이 에이전트를 이어갈 예정입니다.",
 	"usage.cleanup.waitsForAnswer": "답을 기다리고 있습니다.",
 	"usage.cleanup.noConversation": "재개에 필요한 대화가 확인되지 않았습니다.",
 	"usage.cleanup.unavailable": "필요한 런타임 근거를 확인할 수 없습니다.",

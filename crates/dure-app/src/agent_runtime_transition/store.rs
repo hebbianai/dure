@@ -86,6 +86,16 @@ pub trait AgentRuntimeTransitionStore: Send + Sync {
     fn admit_deferred_agent_runtime_transition<'a>(
         &'a self,
         intent: &'a AgentRuntimeTransitionIntentV1,
+    ) -> DomainStoreFuture<'a, AgentRuntimeTransitionRecordV1> {
+        self.admit_agent_rest(intent, None)
+    }
+
+    /// Admits a rest that keeps the `failure` its Agent's last turn stopped
+    /// on, if it did (#3928).
+    fn admit_agent_rest<'a>(
+        &'a self,
+        intent: &'a AgentRuntimeTransitionIntentV1,
+        failure: Option<AgentRestAfterFailureV1>,
     ) -> DomainStoreFuture<'a, AgentRuntimeTransitionRecordV1>;
 
     /// As `admit_deferred_agent_runtime_transition`, for a hibernation whose

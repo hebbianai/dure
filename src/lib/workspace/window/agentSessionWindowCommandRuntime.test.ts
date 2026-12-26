@@ -1,12 +1,20 @@
 import { describe, expect, it, vi } from "vitest";
 import { t } from "@/lib/i18n";
 
-const handover = vi.hoisted(() => ({
-	setNativeAgentView: vi.fn(),
-	requestChatHandover: vi.fn(async () => ({ kind: "scheduled" as const })),
-	applyChatHandoverNow: vi.fn(async () => {}),
-	cancelChatHandover: vi.fn(() => true),
-}));
+const handover = vi.hoisted(() => {
+	const port = {
+		applyChatNow: vi.fn(async () => {}),
+		cancelChat: vi.fn(async () => {}),
+	};
+	return {
+		port,
+		setNativeAgentView: vi.fn(),
+		requestChatHandover: vi.fn(
+			async (): Promise<"scheduled" | "busy"> => "scheduled",
+		),
+		localNativeAgentViewPort: vi.fn(() => port),
+	};
+});
 vi.mock("@/lib/agents/chatHandoverRuntime", () => handover);
 const projectMove = vi.hoisted(() => {
 	const prepared = () => ({
@@ -27,6 +35,11 @@ const projectMove = vi.hoisted(() => {
 vi.mock("@/lib/agents/agentProjectMove", () => ({
 	prepareAgentProjectMove: projectMove.prepareAgentProjectMove,
 }));
+const waiting = vi.hoisted(() => ({
+	applyWaitingChangeNow: vi.fn(async () => {}),
+	removeFromWaitingChange: vi.fn(async () => true),
+}));
+vi.mock("@/lib/agents/agentRuntimeAtRestActions", () => waiting);
 import { agentFixture } from "@/test/agentFixtures";
 import {
 	type AgentSessionWindowCommandRuntime,
@@ -172,11 +185,65 @@ describe("Agent session window command runtime", () => {
 			"agent-source",
 			"conversation",
 		);
-		// The shared Chat transition: no pane-specific switch is passed, so the
-		// source runs exactly what its own View control and idle watcher run.
-		expect(handover.requestChatHandover).toHaveBeenCalledWith("agent-source");
-		expect(handover.applyChatHandoverNow).toHaveBeenCalledWith("agent-source");
-		expect(handover.cancelChatHandover).toHaveBeenCalledWith("agent-source");
+		// The source runs exactly what its own View control runs: the one
+		// request to the agent's backend, which keeps the move that waits.
+		const target = { agentId: "agent-source" };
+		expect(handover.requestChatHandover).toHaveBeenCalledWith(target);
+		expect(handover.localNativeAgentViewPort).toHaveBeenCalledWith(target);
+		expect(handover.port.applyChatNow).toHaveBeenCalledOnce();
+		expect(handover.port.cancelChat).toHaveBeenCalledOnce();
+	});
+
+	// A backend that keeps no move refuses a working agent's: the large
+	// window gets that as the answer, to say that the agent is busy (#3902).
+	it("answers a large window that the agent is busy, as the source pane's control is answered", async () => {
+		const { runtime } = presentationRuntime();
+		handover.requestChatHandover.mockResolvedValueOnce("busy");
+		await expect(
+			executeAgentSessionWindowCommand(
+				{
+					agentId: "agent-source",
+					desktopId: "desktop-source",
+					panelId: "agent:agent-source",
+					action: "chat_handover",
+					step: "request",
+				},
+				runtime,
+			),
+		).resolves.toEqual({ kind: "chat_handover", outcome: "busy" });
+	});
+
+	it("applies the account control's waiting switch with whatever else waits, and takes it out alone", async () => {
+		const { runtime } = presentationRuntime();
+		const source = {
+			agentId: "agent-source",
+			desktopId: "desktop-source",
+			panelId: "agent:agent-source",
+		};
+		await expect(
+			executeAgentSessionWindowCommand(
+				{ ...source, action: "apply_pending" },
+				runtime,
+			),
+		).resolves.toEqual({ kind: "applied" });
+		expect(waiting.applyWaitingChangeNow).toHaveBeenCalledExactlyOnceWith({
+			agentId: "agent-source",
+		});
+
+		waiting.removeFromWaitingChange.mockResolvedValueOnce(false);
+		for (const cancelled of [false, true]) {
+			await expect(
+				executeAgentSessionWindowCommand(
+					{ ...source, action: "cancel_pending" },
+					runtime,
+				),
+			).resolves.toEqual({ kind: "cancelled", cancelled });
+		}
+		expect(waiting.removeFromWaitingChange).toHaveBeenCalledTimes(2);
+		expect(waiting.removeFromWaitingChange).toHaveBeenLastCalledWith(
+			{ agentId: "agent-source" },
+			"account",
+		);
 	});
 
 	it("refuses a View move when the source pane now holds another Agent", async () => {
