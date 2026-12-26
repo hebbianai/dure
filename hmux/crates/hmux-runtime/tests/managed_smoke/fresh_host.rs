@@ -145,12 +145,16 @@ fn fresh_start_after_listener_loss(reconcile_pending: bool, guarded: bool) {
     fs::create_dir(&sockets).unwrap();
     let quote =
         |path: &std::path::Path| format!("'{}'", path.display().to_string().replace('\'', "'\\''"));
-    fs::write(&runtime, format!(
-        "#!/bin/sh\nexport HOME={home} DURE_HOME={home} ZDOTDIR={home}\nexport HMUX_RUNTIME_ROOT={sockets} HMUX_RUNTIME_TEST_LISTENER_EXIT={fault}\nexec {runtime} \"$@\"\n",
-        home = quote(&home), sockets = quote(&sockets), fault = quote(&fault),
-        runtime = quote(std::path::Path::new(env!("CARGO_BIN_EXE_hmux-runtime"))),
-    )).unwrap();
-    fs::set_permissions(&runtime, fs::Permissions::from_mode(0o700)).unwrap();
+    write_fixture_executable(
+        &runtime,
+        format!(
+            "#!/bin/sh\nexport HOME={home} DURE_HOME={home} ZDOTDIR={home}\nexport HMUX_RUNTIME_ROOT={sockets} HMUX_RUNTIME_TEST_LISTENER_EXIT={fault}\nexec {runtime} \"$@\"\n",
+            home = quote(&home),
+            sockets = quote(&sockets),
+            fault = quote(&fault),
+            runtime = quote(std::path::Path::new(env!("CARGO_BIN_EXE_hmux-runtime"))),
+        ),
+    );
     let source_request = ManagedCreateRequest::new(
         "fresh-unreachable-create",
         "fresh-unreachable-source",

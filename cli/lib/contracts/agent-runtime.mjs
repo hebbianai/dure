@@ -364,7 +364,7 @@ export function agentRuntimeHibernateBody({
 }
 
 export function agentRuntimeWakeBody({
-  agentId, operationId, expectedJournalRevision, expectedProviderConversationRef,
+  agentId, operationId, expectedJournalRevision, expectedProviderConversationRef, message,
 }) {
   return isDureDomainIdV1(agentId) && isDureDomainIdV1(operationId) &&
     Number.isSafeInteger(expectedJournalRevision) && expectedJournalRevision > 0 &&
@@ -373,7 +373,8 @@ export function agentRuntimeWakeBody({
         expectedProviderConversationRef.trim().length > 0 &&
         expectedProviderConversationRef.trim() === expectedProviderConversationRef))
     ? { schemaVersion: 1, agentId, operationId, expectedJournalRevision,
-        ...(expectedProviderConversationRef === undefined ? {} : { expectedProviderConversationRef }) }
+        ...(expectedProviderConversationRef === undefined ? {} : { expectedProviderConversationRef }),
+        ...(message === undefined ? {} : { message }) }
     : undefined;
 }
 

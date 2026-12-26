@@ -71,6 +71,7 @@
       "agent_runtime.transition.provider_move.v1",
       "agent_runtime.transition.keep_current_login.v1",
       "agent_runtime.wake",
+      "agent_runtime.wake.message.v1",
       "agent_secret.release_once.v1",
       "agent_secret.send_first.v1",
       "agent_secret.until.v1",

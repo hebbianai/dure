@@ -72,6 +72,7 @@ vi.mock("@/lib/workspace/dock", async (importOriginal) => {
 			void movePanelsToDesktop([drag], targetDesktopId);
 		}),
 		openAgentPanel: vi.fn(),
+		openAgentPanelOnDesktop: vi.fn(),
 		withDesktopDockview: vi.fn(),
 	};
 });
@@ -135,7 +136,12 @@ import {
 	DEFAULT_SPACES_VIEW_OPTIONS,
 	type SpacesGrouping,
 } from "@/lib/spaces/spacesViewOptions";
-import { movePanelsToDesktop, withDesktopDockview } from "@/lib/workspace/dock";
+import {
+	movePanelsToDesktop,
+	openAgentPanelOnDesktop,
+	withDesktopDockview,
+} from "@/lib/workspace/dock";
+import { navigateToPanel } from "@/lib/workspace/dock/panelFocusHandoff";
 import { useUnopenedAgentVisibilityStore } from "@/lib/spaces/unopenedAgentVisibilityStore";
 import { useHiddenPanes } from "@/lib/workspace/pane/hiddenPanesStore";
 import { useHiddenFilePanes } from "@/lib/workspace/pane/hiddenFilePanesStore";
@@ -145,6 +151,7 @@ import {
 } from "@/lib/workspace/pane/paneDragState";
 import { useStore } from "@/store";
 import { agentPinKey } from "@/lib/agents/agentPin";
+import { buttonDisabled } from "@/qa/buttonDisabled";
 
 const remoteHostIdCalls = () =>
 	vi.mocked(repositoryRemoteHostId).mock.calls.length;
@@ -504,7 +511,10 @@ describe("SpacesPane hierarchy", () => {
 			expect.objectContaining({ path: "/work/dure-internal", kind: "local" }),
 		]);
 		fireEvent.click(within(local).getByRole("button", { name: t("common.openTerminal") }));
-		expect(withDesktopDockview).toHaveBeenCalledWith("desk-1", expect.any(Function));
+		expect(withDesktopDockview).toHaveBeenCalledWith("desk-1", expect.any(Function), {
+			kind: "open-terminal",
+			terminal: { kind: "local", cwd: "/work/dure-internal" },
+		});
 		expect(container.querySelectorAll('[data-space-desktop-section="desk-1"]')).toHaveLength(1);
 	});
 
@@ -1973,9 +1983,9 @@ describe("SpacesPane unopened agents by repository", () => {
         agent.id, { deleteWorktree: false, expectedIdentity: agentRemovalRegistrationIdentity(agent) },
       ]),
     );
-    expect((clear as HTMLButtonElement).disabled).toBe(true);
+    expect(clear.getAttribute("aria-disabled")).toBe("true");
     await act(async () => finish());
-    expect((clear as HTMLButtonElement).disabled).toBe(false);
+    expect(buttonDisabled(clear)).toBe(false);
   });
 
   it("skips an agent whose pane opens while removal is being prepared", async () => {
@@ -2417,6 +2427,56 @@ describe("SpacesPane pane movement", () => {
 		expect(movePanelsToDesktop).toHaveBeenCalledWith(
 			[{ panelId: "agent:agent-a", fromDesktopId: "desk-1" }],
 			"desk-2",
+		);
+	});
+});
+
+describe("SpacesPane row of a hidden agent pane", () => {
+	it("reopens the pane on its Space, which need not be the one this window shows", () => {
+		seedStore();
+		act(() =>
+			useHiddenPanes.getState().markHidden("agent-b", "desk-2", "agent:agent-b"),
+		);
+		render(<SpacesPane />);
+
+		fireEvent.click(screen.getByText("Bravo Open"));
+
+		expect(openAgentPanelOnDesktop).toHaveBeenCalledExactlyOnceWith(
+			"desk-2",
+			expect.objectContaining({ id: "agent-b" }),
+		);
+		expect(navigateToPanel).not.toHaveBeenCalled();
+	});
+
+	it("goes to a pane that is shown, as any row does", () => {
+		seedStore();
+		render(<SpacesPane />);
+
+		fireEvent.click(screen.getByText("Bravo Open"));
+
+		expect(navigateToPanel).toHaveBeenCalledExactlyOnceWith("desk-2", "agent:agent-b");
+		expect(openAgentPanelOnDesktop).not.toHaveBeenCalled();
+	});
+});
+
+describe("SpacesPane add menu of a Space", () => {
+	it("opens a terminal on the Space whose heading was used", async () => {
+		seedStore();
+		setGroupBy("space");
+		render(<SpacesPane />);
+
+		fireEvent.pointerDown(
+			screen.getByRole("button", { name: t("spaces.desktop.addTo", { name: "Two" }) }),
+			{ button: 0, ctrlKey: false },
+		);
+		fireEvent.click(
+			await screen.findByRole("menuitem", { name: t("common.openTerminal") }),
+		);
+
+		expect(withDesktopDockview).toHaveBeenCalledExactlyOnceWith(
+			"desk-2",
+			expect.any(Function),
+			{ kind: "open-terminal", terminal: { kind: "inherited" } },
 		);
 	});
 });

@@ -23,6 +23,7 @@ vi.mock("@/lib/workspace/window/windows", async (importOriginal) => ({
 vi.mock("@/lib/quickMessage/quickMessageSettings", () => ({ readSavedSettings: async () => {} }));
 
 import { QuickMessageRoot } from "@/components/quickMessage/QuickMessageRoot";
+import { buttonDisabled } from "@/qa/buttonDisabled";
 
 const lead: QuickRecipient = { id: "local\nlead", name: "lead", waits: true, kind: "message", files: true };
 const near: QuickRecipient = { id: "local\nfixer", name: "fixer", detail: "This computer", waits: false, kind: "message", files: true };
@@ -58,6 +59,7 @@ async function show(first: QuickMessageState = state()) {
 
 const field = (name = "lead") =>
 	screen.getByPlaceholderText(t("team.composer.placeholder", { name })) as HTMLTextAreaElement;
+const sendDisabled = () => buttonDisabled(screen.getByRole("button", { name: t("agents.chat.send") }));
 const search = () => screen.getByRole("combobox", { name: t("app.quickMessage.findAgent") });
 const options = () => screen.getAllByRole("option").map((each) => each.textContent);
 const toButton = () => document.querySelector('button[aria-haspopup="listbox"]') as HTMLButtonElement;
@@ -243,7 +245,6 @@ describe("the quick message box (#3098)", () => {
 	it("takes keys at once for the one just chosen, tells none of them and sends nothing until the main window said what that one's draft holds, then writes them after it", async () => {
 		vi.useFakeTimers();
 		await show(state({ draft: draft({ body: "For the lead" }) }));
-		const send = () => screen.getByRole("button", { name: t("agents.chat.send") }) as HTMLButtonElement;
 		fireEvent.keyDown(field(), { key: "Tab" });
 		fireEvent.change(search(), { target: { value: "fix" } });
 		fireEvent.keyDown(search(), { key: "ArrowDown" });
@@ -254,7 +255,7 @@ describe("the quick message box (#3098)", () => {
 		fireEvent.change(field("fixer"), { target: { value: "Hello" } });
 		expect(field("fixer")).toHaveProperty("value", "Hello");
 		// The box does not know the draft these words would be written over.
-		expect(send().disabled).toBe(true);
+		expect(sendDisabled()).toBe(true);
 		fireEvent.keyDown(field("fixer"), { key: "Enter" });
 		act(() => void vi.advanceTimersByTime(1_000));
 		await settleQuickWindow();
@@ -268,7 +269,7 @@ describe("the quick message box (#3098)", () => {
 			state({ chosen: far.id, draft: draft({ body: "Fixer's own" }), applied: { from: quickBoxRun(), seq: 1 } }),
 		);
 		expect(field("fixer")).toHaveProperty("value", "Fixer's own\nHello");
-		expect(send().disabled).toBe(false);
+		expect(sendDisabled()).toBe(false);
 		await settleQuickWindow();
 		expect(quickAsks()).toEqual([
 			{ kind: "choose", seq: 1, id: far.id },
@@ -337,14 +338,13 @@ describe("the quick message box (#3098)", () => {
 		// Typed on before the main window answered this showing: Send is off
 		// until the box shows what that draft holds.
 		fireEvent.change(field("fixer"), { target: { value: "there" } });
-		const send = () => screen.getByRole("button", { name: t("agents.chat.send") }) as HTMLButtonElement;
-		expect(send().disabled).toBe(true);
+		expect(sendDisabled()).toBe(true);
 		fireEvent.keyDown(field("fixer"), { key: "Enter" });
 		await answerQuickWindow(
 			state({ chosen: far.id, draft: draft({ body: "Fixer's own\nHello" }), applied: { from: quickBoxRun(), seq: 2 } }),
 		);
 		expect(field("fixer")).toHaveProperty("value", "Fixer's own\nHello\nthere");
-		expect(send().disabled).toBe(false);
+		expect(sendDisabled()).toBe(false);
 		await settleQuickWindow();
 		expect(quickAsks().slice(2)).toEqual([{ kind: "write", seq: 4, to: far.id, body: "Fixer's own\nHello\nthere" }]);
 	});
@@ -383,8 +383,7 @@ describe("the quick message box (#3098)", () => {
 			state({ chosen: far.id, draft: draft({ body: "Fixer's own" }), applied: { from: quickBoxRun(), seq: 1 } }),
 		);
 		expect(field("fixer")).toHaveProperty("value", "Fixer's own");
-		const send = screen.getByRole("button", { name: t("agents.chat.send") }) as HTMLButtonElement;
-		expect(send.disabled).toBe(false);
+		expect(sendDisabled()).toBe(false);
 		expect(quickAsks()).toEqual([{ kind: "choose", seq: 1, id: far.id }]);
 	});
 
@@ -482,7 +481,7 @@ describe("the quick message box (#3098)", () => {
 		);
 		expect(screen.queryByRole("button", { name: t("team.composer.replyDrop") })).toBeNull();
 		expect(screen.queryByRole("button", { name: t("agents.chat.attachmentRemove") })).toBeNull();
-		expect(screen.getByRole("button", { name: t("team.composer.attach") })).toHaveProperty("disabled", true);
+		expect(screen.getByRole("button", { name: t("team.composer.attach") }).getAttribute("aria-disabled")).toBe("true");
 	});
 
 	it("shows a file it adds at once, and sends it from an empty field once it is read", async () => {
@@ -563,11 +562,10 @@ describe("the quick message box (#3098)", () => {
 		const shown = (held?: string) =>
 			state({ recipients: [lead, codex], chosen: codex.id, draft: draft({ body: "Next, the tests", ...(held === undefined ? {} : { held }) }) });
 		await show(shown(working));
-		const send = () => screen.getByRole("button", { name: t("agents.chat.send") }) as HTMLButtonElement;
 		const reason = screen.getByRole("status");
 		expect(reason.textContent).toBe(working);
 		expect(field("codex").getAttribute("aria-describedby")).toBe(reason.id);
-		expect(send().disabled).toBe(true);
+		expect(sendDisabled()).toBe(true);
 		// The words stay to be changed, and Enter sends none of them.
 		expect(field("codex")).toHaveProperty("readOnly", false);
 		fireEvent.keyDown(field("codex"), { key: "Enter" });
@@ -578,10 +576,10 @@ describe("the quick message box (#3098)", () => {
 		// elsewhere.
 		await answerQuickWindow(shown(""));
 		expect(screen.queryByRole("status")).toBeNull();
-		expect(send().disabled).toBe(true);
+		expect(sendDisabled()).toBe(true);
 		// It takes a prompt again: Send is back by itself.
 		await answerQuickWindow(shown());
-		expect(send().disabled).toBe(false);
+		expect(sendDisabled()).toBe(false);
 		fireEvent.keyDown(field("codex"), { key: "Enter" });
 		await settleQuickWindow();
 		expect(quickAsks()).toEqual([{ kind: "send", seq: 1, to: codex.id, body: "Next, the tests" }]);
@@ -592,11 +590,10 @@ describe("the quick message box (#3098)", () => {
 		const chatty: QuickRecipient = { id: "local\nchatty", name: "chatty", waits: false, kind: "prompt", files: true };
 		const shown = (more: Partial<NonNullable<QuickMessageState["draft"]>> = {}) =>
 			state({ recipients: [lead, chatty], chosen: chatty.id, draft: draft(more) });
-		const send = () => screen.getByRole("button", { name: t("agents.chat.send") }) as HTMLButtonElement;
 		// One of Dure's own commands: Send is off for those words.
 		const command = { body: "/clear", held: "", heldForWords: "/clear", inDure: t("app.quickMessage.commandInDure", { command: "/clear" }) };
 		await show(shown(command));
-		expect(send().disabled).toBe(true);
+		expect(sendDisabled()).toBe(true);
 		fireEvent.keyDown(field("chatty"), { key: "Enter" });
 		await settleQuickWindow();
 		expect(quickAsks()).toEqual([]);
@@ -604,9 +601,9 @@ describe("the quick message box (#3098)", () => {
 		// to the composer with the Send, which answers for them.
 		fireEvent.change(field("chatty"), { target: { value: "Ship it" } });
 		// The button says the same as Enter does.
-		expect(send().disabled).toBe(false);
+		expect(sendDisabled()).toBe(false);
 		fireEvent.change(field("chatty"), { target: { value: "/clear" } });
-		expect(send().disabled).toBe(true);
+		expect(sendDisabled()).toBe(true);
 		fireEvent.change(field("chatty"), { target: { value: "Ship it" } });
 		fireEvent.keyDown(field("chatty"), { key: "Enter" });
 		await settleQuickWindow();
@@ -633,7 +630,6 @@ describe("the quick message box (#3098)", () => {
 		const chatty: QuickRecipient = { id: "local\nchatty", name: "chatty", waits: true, kind: "prompt", files: true };
 		const shown = (more: Partial<NonNullable<QuickMessageState["draft"]>> = {}) =>
 			state({ recipients: [lead, chatty], chosen: chatty.id, draft: draft({ body: "Ship it", ...more }) });
-		const send = () => screen.getByRole("button", { name: t("agents.chat.send") }) as HTMLButtonElement;
 		const open = () => screen.queryByRole("button", { name: t("app.menuBar.open") }) as HTMLButtonElement | null;
 		// It waits for an approval: Send stays on, beside what it waits for.
 		const waits = t("agents.chat.permissionRequired");
@@ -641,7 +637,7 @@ describe("the quick message box (#3098)", () => {
 		const line = screen.getByRole("status");
 		expect(line.textContent).toBe(waits);
 		expect(field("chatty").getAttribute("aria-describedby")).toBe(line.id);
-		expect(send().disabled).toBe(false);
+		expect(sendDisabled()).toBe(false);
 		// The button stands in the line's own row, the composer's controls: no
 		// row is added to the box for it. It is no Send.
 		expect(open()?.parentElement).toBe(line.parentElement);
@@ -657,7 +653,7 @@ describe("the quick message box (#3098)", () => {
 		const failed = t("agents.chat.loadFailed");
 		await answerQuickWindow(shown({ held: "", inDure: failed }));
 		expect(screen.getByRole("status").textContent).toBe(failed);
-		expect(send().disabled).toBe(true);
+		expect(sendDisabled()).toBe(true);
 		expect(open()).not.toBeNull();
 		expect(field("chatty")).toHaveProperty("readOnly", false);
 		fireEvent.keyDown(field("chatty"), { key: "Enter" });
@@ -668,7 +664,7 @@ describe("the quick message box (#3098)", () => {
 		await answerQuickWindow(shown());
 		expect(screen.queryByRole("status")).toBeNull();
 		expect(open()).toBeNull();
-		expect(send().disabled).toBe(false);
+		expect(sendDisabled()).toBe(false);
 	});
 
 	it("says a rule that holds Send for now in the composer's words alone, with no button, and what waits again once it has passed", async () => {
@@ -681,7 +677,7 @@ describe("the quick message box (#3098)", () => {
 		await show(shown({ held: t("agents.chat.reconnecting"), inDure: waits }));
 		expect(screen.getByRole("status").textContent).toBe(t("agents.chat.reconnecting"));
 		expect(open()).toBeNull();
-		expect((screen.getByRole("button", { name: t("agents.chat.send") }) as HTMLButtonElement).disabled).toBe(true);
+		expect(sendDisabled()).toBe(true);
 		await answerQuickWindow(shown({ inDure: waits }));
 		expect(screen.getByRole("status").textContent).toBe(waits);
 		expect(open()).not.toBeNull();
@@ -703,9 +699,8 @@ describe("the quick message box (#3098)", () => {
 		// Its draft is on its way between windows.
 		vi.useFakeTimers();
 		await show(shown(true));
-		const send = () => screen.getByRole("button", { name: t("agents.chat.send") }) as HTMLButtonElement;
 		expect(field("codex")).toHaveProperty("readOnly", true);
-		expect(send().disabled).toBe(true);
+		expect(sendDisabled()).toBe(true);
 		// A move that is over at once says nothing; one that lasts says so, in
 		// the composer's words.
 		act(() => void vi.advanceTimersByTime(CHAT_COMPOSER_REASON_SHOW_MS - 1));
@@ -718,7 +713,7 @@ describe("the quick message box (#3098)", () => {
 		await settleQuickWindow();
 		expect(quickAsks()).toEqual([]);
 		expect(screen.queryByRole("button", { name: t("agents.chat.attachmentRemove") })).toBeNull();
-		expect(screen.getByRole("button", { name: t("team.composer.attach") })).toHaveProperty("disabled", true);
+		expect(screen.getByRole("button", { name: t("team.composer.attach") }).getAttribute("aria-disabled")).toBe("true");
 		// Nothing is on its way: another can be written to.
 		expect(toButton()).toHaveProperty("disabled", false);
 		fireEvent.click(toButton());
@@ -728,7 +723,7 @@ describe("the quick message box (#3098)", () => {
 		// line is gone.
 		await answerQuickWindow(shown());
 		expect(field("codex")).toHaveProperty("readOnly", false);
-		expect(send().disabled).toBe(false);
+		expect(sendDisabled()).toBe(false);
 		expect(screen.queryByRole("status")).toBeNull();
 		expect(screen.getByRole("button", { name: t("agents.chat.attachmentRemove") })).toBeTruthy();
 	});
@@ -736,7 +731,6 @@ describe("the quick message box (#3098)", () => {
 	it("shows the draft that took none of its last words, so what another surface sent of it is not left in the box to send again", async () => {
 		vi.useFakeTimers();
 		await show(state({ draft: draft({ body: "Ship it" }) }));
-		const send = () => screen.getByRole("button", { name: t("agents.chat.send") }) as HTMLButtonElement;
 		fireEvent.change(field(), { target: { value: "Ship it now" } });
 		act(() => vi.advanceTimersByTime(150));
 		await settleQuickWindow();
@@ -748,7 +742,7 @@ describe("the quick message box (#3098)", () => {
 		await answerQuickWindow(state({ applied: { from: quickBoxRun(), seq: 1 } }));
 		expect(field()).toHaveProperty("value", "");
 		expect(field()).toHaveProperty("readOnly", false);
-		expect(send().disabled).toBe(true);
+		expect(sendDisabled()).toBe(true);
 		fireEvent.keyDown(field(), { key: "Enter" });
 		await settleQuickWindow();
 		expect(quickAsks()).toEqual([{ kind: "write", seq: 1, to: lead.id, body: "Ship it now" }]);
@@ -1141,6 +1135,21 @@ describe("the quick message box (#3098)", () => {
 		expect(document.activeElement).toBe(search());
 	});
 
+	it("takes a letter typed after a press on the disabled Send into the field, and leaves Tab and Space to the button", async () => {
+		await show();
+		const send = screen.getByRole("button", { name: t("agents.chat.send") });
+		fireEvent.pointerDown(send, { button: 0 });
+		expect(document.activeElement).toBe(send);
+		for (const key of ["Tab", " "]) {
+			fireEvent.keyDown(send, { key });
+			expect(document.activeElement).toBe(send);
+		}
+		fireEvent.keyDown(send, { key: "h", metaKey: true });
+		expect(document.activeElement).toBe(send);
+		expect(fireEvent.keyDown(send, { key: "h" })).toBe(true);
+		expect(document.activeElement).toBe(field());
+	});
+
 	it("says what the agent's composer says of a send that failed, with its token", async () => {
 		const codex: QuickRecipient = { id: "local\ncodex", name: "codex", waits: false, kind: "prompt", files: true };
 		await show(
@@ -1158,6 +1167,6 @@ describe("the quick message box (#3098)", () => {
 		expect(alert.textContent).toContain("The agent's terminal did not take the message.");
 		expect(alert.textContent).toContain("hmux_agent_prompt_refused");
 		expect(field("codex")).toHaveProperty("value", "Ship it");
-		expect((screen.getByRole("button", { name: t("agents.chat.send") }) as HTMLButtonElement).disabled).toBe(true);
+		expect(sendDisabled()).toBe(true);
 	});
 });

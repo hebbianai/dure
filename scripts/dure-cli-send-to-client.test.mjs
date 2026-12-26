@@ -202,12 +202,7 @@ describe("dure send --to-client", () => {
   function collaborators() {
     const failures = [];
     return {
-      parseOptions: (args) => {
-        const terminator = args.indexOf("--");
-        const options = terminator < 0 ? args : args.slice(0, terminator);
-        return { rest: [...options.filter((arg) => !arg.startsWith("--")), ...(terminator < 0 ? [] : args.slice(terminator + 1))],
-          json: options.includes("--json") };
-      },
+      parseOptions: parseOpts,
       loadRegistry: vi.fn(),
       resolveAgent: vi.fn(),
       send: vi.fn(),
@@ -239,7 +234,7 @@ describe("dure send --to-client", () => {
   it("reports a failed --parent send as JSON when --json follows it", async () => {
     const output = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
     // The CLI's own parser, which takes a value after `--parent` for dure run.
-    const c = { ...collaborators(), parseOptions: parseOpts };
+    const c = collaborators();
     c.sendToClient = vi.fn(async () => {
       throw Object.assign(new Error("no parent"), { code: "client_outbox_no_parent_client" });
     });
@@ -251,7 +246,7 @@ describe("dure send --to-client", () => {
   it("leaves it for the computer to relay with --via, and says one that doesn't relay settles it unsupported", async () => {
     const output = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
     // The CLI's own parser: --via and its two words never reach it.
-    const c = { ...collaborators(), parseOptions: parseOpts };
+    const c = collaborators();
     await runSendCommand(["--to-client", "--via", "gpu-box", "claude-7", "tests", "pass"], c);
     expect(c.failures).toEqual([]);
     expect(c.sendToClient).toHaveBeenCalledWith({ to: { relay: { profileId: "gpu-box", agentId: "claude-7" } },
@@ -288,6 +283,11 @@ describe("dure send --to-client", () => {
     ["--to-client", "--via", "gpu-box", "claude-7"],
   ])("checks message options before the outbox for %j", async (...target) => {
     vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    const typo = collaborators();
+    await runSendCommand([...target, "hello", "--jsn"], typo);
+    expect(typo.failures[0]).toContain("Unknown flag --jsn. Did you mean --json?");
+    expect(typo.targetBackend).not.toHaveBeenCalled();
+    expect(typo.sendToClient).not.toHaveBeenCalled();
     for (const message of [["--", "hello"], ["hello", "--"]]) {
       const c = collaborators();
       c.fail = vi.fn();

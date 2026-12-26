@@ -41,7 +41,7 @@ function useFocusTopCard(
 			return;
 		}
 		const target = ref.current?.querySelector<HTMLElement>(
-			'button:not([disabled]), [role="radio"]:not([aria-disabled="true"]), input:not([disabled])',
+			'button:not([disabled]):not([aria-disabled="true"]), [role="radio"]:not([aria-disabled="true"]), input:not([disabled])',
 		);
 		if (!target) return;
 		focusedToken.current = token;

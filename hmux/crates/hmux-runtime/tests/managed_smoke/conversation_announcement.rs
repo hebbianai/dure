@@ -35,8 +35,7 @@ impl ClaudeHookFixture {
         let runtime = serde_json::to_string(env!("CARGO_BIN_EXE_hmux-runtime")).unwrap();
         let source = source.replacen("\"__DURE_HMUX_RUNTIME_EXECUTABLE__\"", &runtime, 1);
         assert!(!source.contains("__DURE_HMUX_RUNTIME_EXECUTABLE__"));
-        fs::write(&hook, source).unwrap();
-        fs::set_permissions(&hook, fs::Permissions::from_mode(0o700)).unwrap();
+        write_fixture_executable(&hook, source);
         let cwd = std::env::current_dir().unwrap().canonicalize().unwrap();
         let created = ManagedSessionCreator::new(env!("CARGO_BIN_EXE_hmux-runtime"))
             .with_discovery_root(&discovery_root)

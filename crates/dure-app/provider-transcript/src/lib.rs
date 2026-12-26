@@ -1516,6 +1516,49 @@ pub fn read_session_settings_roots(
     provider: &str,
     conversation_id: &str,
 ) -> Result<ProviderSessionSettings, String> {
+    Ok(latest_turn(roots, provider, conversation_id, |_| false)?
+        .flatten()
+        .unwrap_or_default())
+}
+
+/// What a conversation's records say of the model it runs now.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum SessionModel {
+    /// The model its latest main-thread turn ran with.
+    Recorded(String),
+    /// No turn records one: it runs the model it was started with.
+    Unrecorded,
+    /// The person ran `/model` in Claude Code after its latest turn. The
+    /// change is recorded only with the next turn, so the model is unknown.
+    ChangedSince,
+}
+
+/// The model the conversation runs now: [`read_session_settings_roots`]'s,
+/// unless a `/model` since its latest turn makes it unknown (#2662).
+pub fn read_session_model_roots(
+    roots: &TranscriptRoots,
+    provider: &str,
+    conversation_id: &str,
+) -> Result<SessionModel, String> {
+    let model_command = |value: &Value| provider == "claude" && claude_model_command(value);
+    Ok(
+        match latest_turn(roots, provider, conversation_id, model_command)? {
+            None => SessionModel::ChangedSince,
+            Some(settings) => settings
+                .and_then(|settings| settings.model)
+                .map_or(SessionModel::Unrecorded, SessionModel::Recorded),
+        },
+    )
+}
+
+/// The settings of the latest turn in the conversation's records, or `None`
+/// when a record `stops` the search before it does.
+fn latest_turn(
+    roots: &TranscriptRoots,
+    provider: &str,
+    conversation_id: &str,
+    stops: impl Fn(&Value) -> bool,
+) -> Result<Option<Option<ProviderSessionSettings>>, String> {
     let parse = match provider {
         "claude" => claude_turn_settings as fn(&Value) -> Option<ProviderSessionSettings>,
         "codex" => codex_turn_settings,
@@ -1524,12 +1567,32 @@ pub fn read_session_settings_roots(
     let path = conversation_path(roots, provider, conversation_id)?;
     let content = bounded_suffix(&path, MAX_SESSION_SETTINGS_SOURCE_BYTES)
         .ok_or_else(|| "read provider transcript".to_string())?;
-    Ok(content
+    for value in content
         .lines()
         .rev()
         .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-        .find_map(|value| parse(&value))
-        .unwrap_or_default())
+    {
+        if stops(&value) {
+            return Ok(None);
+        }
+        if let Some(settings) = parse(&value) {
+            return Ok(Some(Some(settings)));
+        }
+    }
+    Ok(Some(None))
+}
+
+/// Whether `value` records a `/model` the person ran in Claude Code.
+fn claude_model_command(value: &Value) -> bool {
+    value.get("type").and_then(Value::as_str) == Some("user")
+        && value
+            .pointer("/message/content")
+            .and_then(text_content)
+            .and_then(|text| claude_local_command(&text))
+            .is_some_and(|command| {
+                matches!(command, ClaudeLocalCommand::Input(line)
+                    if line == "/model" || line.starts_with("/model "))
+            })
 }
 
 /// The whole records in the last `max_bytes` of a transcript, plain or

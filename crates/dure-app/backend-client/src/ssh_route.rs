@@ -431,6 +431,7 @@ pub(crate) async fn proxy_command_for(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fixture_executable::write_fixture_executable;
     use serde_json::Value;
 
     /// Cases the CLI's `backend-ssh-routes.mjs` is held to as well.
@@ -612,33 +613,15 @@ mod tests {
         assert!(reported_refusal(&directory.path().join("missing.json")).is_none());
     }
 
-    /// Writes a stand-in `hmux` through a short-lived writer process. A child
-    /// that another test thread forks meanwhile would otherwise inherit this
-    /// process's writable descriptor, and Linux refuses to run a file that is
-    /// open for writing (`ETXTBSY`).
-    fn write_stand_in(path: &Path, script: &str) {
-        let status = std::process::Command::new("/bin/sh")
-            .args([
-                "-c",
-                r#"printf '%s' "$1" > "$2" && chmod 700 "$2""#,
-                "writer",
-            ])
-            .arg(script)
-            .arg(path)
-            .status()
-            .unwrap();
-        assert!(status.success(), "write the hmux stand-in: {status}");
-    }
-
     #[tokio::test]
     async fn an_hmux_without_the_route_command_is_refused_and_asked_once_per_file() {
         let directory = tempfile::tempdir().unwrap();
         let hmux = directory.path().join("hmux");
         let asked = directory.path().join("asked");
         let write = |capabilities: &str| {
-            write_stand_in(
+            write_fixture_executable(
                 &hmux,
-                &format!(
+                format!(
                     "#!/bin/sh\necho asked >> '{}'\nprintf '%s' '{{\"schemaVersion\":2,\"capabilities\":[{capabilities}]}}'\n",
                     asked.display()
                 ),
@@ -667,9 +650,9 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let hmux = directory.path().join("hmux");
         let asked = directory.path().join("asked");
-        write_stand_in(
+        write_fixture_executable(
             &hmux,
-            &format!(
+            format!(
                 "#!/bin/sh\necho asked >> '{}'\nexec sleep 5\n",
                 asked.display()
             ),

@@ -3,17 +3,9 @@ import { RUN_HEADLESS_HELP } from "./run-headless-help.mjs";
 import { RUN_PROMPT_HELP } from "./run-prompt.mjs";
 import { RUN_LAUNCH_SELECTION_HELP } from "./run-launch-selection.mjs";
 
-export const RUN_MESSAGE_OPTIONS = {
-  "--project": 1, "-p": 1, "--path": 1, "--provider": 1, "--name": 1, "--worktree": 1,
-  "--base-commit": 1, "--branch": 1, "--setup-command": 1, "--account": 1, "--no-recovery": 0, "--ephemeral": 0,
-  "--cloud": 0, "--env": 1, "--list-environments": 0,
-  "--model": 1, "--effort": 1, "--runtime": 1, "--send-delivery": 1,
-  "--permission-override": 1, "--skip-permissions": 0, "--space": 1, "--idempotency-key": 1,
-  "--backend": 1, "--json": 0, "--verbose": 0, "--lead": 0, "--merge-policy": 1,
-  "--parent": 1, "--parent-workspace": 1, "--no-parent": 0, "--notify": 1, "--deadline-ms": 1,
-  "--prompt-file": 1,
-  "--credential-reference": 1, "--credential-generation": 1, "--no-worktree": 0, "--help": 0, "-h": 0,
-};
+export const SPAWN_USAGE = `Usage: dure spawn preview (--project PROJECT | --path PATH) --provider ID --name NAME --idempotency-key KEY (--no-worktree | --worktree NAME [--base-commit SHA] [--branch REF] | --base-commit SHA --branch REF) [--account ACCOUNT_ID|default] [--model MODEL] [--effort EFFORT] [--setup-command COMMAND] [--prompt TEXT | --prompt-file PATH] [--permission-override require_approvals|auto_edit|bypass_approvals] [--skip-permissions] [--parent AGENT | --parent SESSION_ID --parent-workspace ID | --no-parent] [--backend ID] [--json] [--verbose]
+        dure spawn apply --operation-id ID --plan-token TOKEN --expected-sequence N [--prompt TEXT | --prompt-file PATH] [--backend ID] [--json] [--verbose]
+        dure spawn status (--operation-id ID | --idempotency-key KEY) [--backend ID] [--json] [--verbose]`;
 
 export const RUN_HELP = `dure run — backend-owned Run + optional connected-client pane
 
@@ -36,8 +28,8 @@ Usage:
              [--prompt TEXT | --prompt-file PATH] [--window-label LABEL]
              [--idempotency-key KEY] [--json]
 
-Options may follow the prompt before --. After --, a separate own option
-following prompt text is refused; put options before -- or quote them inside the prompt.
+Options may follow the prompt before --. Unknown flags must go after -- or inside
+a quoted prompt, and a separate command option after -- cannot follow prompt text.
 
 --project selects a registered backend project by name or ID, or by 6+ characters of an ID
 dure projects list shows short. --path selects the registered project containing the

@@ -16,6 +16,7 @@ import { SelectField, SelectOption } from "@/components/ui/select-field";
 import type { AgentRuntimeLaunchSelectionView } from "@/lib/agents/agentRuntimeLaunchSelection";
 import type { AgentChatSessionView } from "@/lib/agents/chat/agentChatSessionView";
 import type { DureAgentRuntimeLaunchSelectionV1 } from "@/lib/ipc/dureAgentRuntime";
+import { buttonDisabled } from "@/qa/buttonDisabled";
 import { useStore } from "@/store";
 import { managedAgentFixture } from "@/test/agentFixtures";
 import { codexModelCatalog } from "@/test/providerModelCatalogFixtures";
@@ -26,6 +27,7 @@ declare global {
 	interface Window {
 		__PANE_TOOLBAR_FIXTURE__: {
 			dock?: DockviewApi;
+			buttonDisabled: typeof buttonDisabled;
 			selections: number;
 			switches: number;
 		};
@@ -34,6 +36,7 @@ declare global {
 
 // Real pane controls and Dockview geometry, disposable data and no runtime operations.
 const evidence = (window.__PANE_TOOLBAR_FIXTURE__ = {
+	buttonDisabled,
 	selections: 0,
 	switches: 0,
 } as Window["__PANE_TOOLBAR_FIXTURE__"]);

@@ -10,6 +10,7 @@ import type { DirectConversationsState } from "@/lib/team/direct/directConversat
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
 import { useWorkNewStore } from "@/lib/work/workNewStore";
 import { getDockview } from "@/lib/workspace/dock/dockRegistry";
+import { buttonDisabled } from "@/qa/buttonDisabled";
 import { useStore } from "@/store";
 import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
 import "dockview-react/dist/styles/dockview.css";
@@ -110,7 +111,7 @@ const qa = {
   ready: false,
   snapshot() {
     const store = useStore.getState();
-    return { instance: qa.instance, starts, tab: useWindowSidebarStore.getState().tab, selected: useWorkConversationStore.getState().selected, newOpen: useWorkNewStore.getState().open, space: store.activeSpaceId, panel: getDockview(store.activeSpaceId)?.activePanel?.title ?? null, heading: document.querySelector('[data-slot="work-main"] h1')?.textContent ?? null, backDisabled: document.querySelector<HTMLButtonElement>('button[aria-label="Back"]')?.disabled, forwardDisabled: document.querySelector<HTMLButtonElement>('button[aria-label="Forward"]')?.disabled };
+    return { instance: qa.instance, starts, tab: useWindowSidebarStore.getState().tab, selected: useWorkConversationStore.getState().selected, newOpen: useWorkNewStore.getState().open, space: store.activeSpaceId, panel: getDockview(store.activeSpaceId)?.activePanel?.title ?? null, heading: document.querySelector('[data-slot="work-main"] h1')?.textContent ?? null, backDisabled: buttonDisabled(document.querySelector<HTMLButtonElement>('button[aria-label="Back"]')), forwardDisabled: buttonDisabled(document.querySelector<HTMLButtonElement>('button[aria-label="Forward"]')) };
   },
   diagnostics() { const s = useStore.getState(); return { scrolled: [...document.querySelectorAll<HTMLElement>("*")].filter((el) => el.scrollTop > 0 || el.scrollLeft > 0).map((el) => ({ tag: el.tagName, id: el.id, class: el.className, top: el.scrollTop, left: el.scrollLeft, box: el.getBoundingClientRect().toJSON() })), spaces: s.spaces, layout: s.layouts[s.activeSpaceId], live: getDockview(s.activeSpaceId)?.toJSON() }; },
   reorder() { newest.set("a", { ...newest.get("a")!, createdAtMs: Date.now() + 5000 }); publish(); },

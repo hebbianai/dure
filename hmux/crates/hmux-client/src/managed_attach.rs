@@ -234,7 +234,6 @@ mod tests {
         ScreenSnapshot, ScreenSnapshotEncoding, SessionFence, VersionRange, WireFrame,
     };
     use std::io::Cursor;
-    use std::os::unix::fs::PermissionsExt;
     use std::os::unix::net::UnixListener;
     use std::sync::mpsc;
     use std::thread;
@@ -510,14 +509,10 @@ mod tests {
         std::fs::write(response_path, response_bytes).unwrap();
 
         let runtime = root.join("fake-hebbian");
-        std::fs::write(
+        crate::fixture_executable::write_fixture_executable(
             &runtime,
             "#!/bin/sh\nruntime_dir=${0%/*}\ncat \"$runtime_dir/response.bin\"\ncat > \"$runtime_dir/input.bin\"\n",
-        )
-        .unwrap();
-        let mut permissions = runtime.metadata().unwrap().permissions();
-        permissions.set_mode(0o700);
-        std::fs::set_permissions(&runtime, permissions).unwrap();
+        );
         runtime
     }
 

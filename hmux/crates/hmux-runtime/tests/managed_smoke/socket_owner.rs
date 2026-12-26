@@ -31,12 +31,17 @@ fn socket_owner_guard_preserves_live_listener_and_recovers_orphan_once() {
     fs::create_dir(&sampler).unwrap();
     let quote =
         |path: &std::path::Path| format!("'{}'", path.display().to_string().replace('\'', "'\\''"));
-    fs::write(&runtime, format!(
-        "#!/bin/sh\nexport HOME={home} DURE_HOME={home} ZDOTDIR={home} XDG_RUNTIME_DIR={sampler}\nexport HMUX_RUNTIME_ROOT={sockets} HMUX_RUNTIME_TEST_LISTENER_EXIT={fault}\nexec {runtime} \"$@\"\n",
-        home = quote(&home), sockets = quote(&sockets), fault = quote(&fault), sampler = quote(&sampler),
-        runtime = quote(std::path::Path::new(env!("CARGO_BIN_EXE_hmux-runtime"))),
-    )).unwrap();
-    fs::set_permissions(&runtime, fs::Permissions::from_mode(0o700)).unwrap();
+    write_fixture_executable(
+        &runtime,
+        format!(
+            "#!/bin/sh\nexport HOME={home} DURE_HOME={home} ZDOTDIR={home} XDG_RUNTIME_DIR={sampler}\nexport HMUX_RUNTIME_ROOT={sockets} HMUX_RUNTIME_TEST_LISTENER_EXIT={fault}\nexec {runtime} \"$@\"\n",
+            home = quote(&home),
+            sockets = quote(&sockets),
+            fault = quote(&fault),
+            sampler = quote(&sampler),
+            runtime = quote(std::path::Path::new(env!("CARGO_BIN_EXE_hmux-runtime"))),
+        ),
+    );
     let created = ManagedSessionCreator::new(&runtime)
         .with_discovery_root(&discovery)
         .create(rehostable_create_request(&home, &marker, "socket-owner"))

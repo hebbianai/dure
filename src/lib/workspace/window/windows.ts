@@ -4,6 +4,7 @@ import { recoverCurrentDurableStoreProjection } from "@/lib/persistence/currentD
 import { DURABLE_APP_STORE_NAME, useStore } from "@/store";
 import { useEffect } from "react";
 import { create } from "zustand";
+import { emitTo } from "@tauri-apps/api/event";
 import {
   currentMonitor,
   getCurrentWindow,
@@ -67,7 +68,15 @@ import {
 	currentWindowRole,
 	windowRoleUrl,
 } from "@/lib/workspace/window/windowRole";
-import { onSpaceWindowRequest } from "@/lib/workspace/window/spaceWindow";
+import {
+	LOADING_WINDOW_WAIT_MS,
+	waitForMountedWorkspaceWindow,
+} from "@/lib/workspace/window/mountedWorkspaceWindow";
+import {
+	onSpaceWindowRequest,
+	SPACE_WINDOW_ACTION_EVENT,
+	type SpaceWindowAction,
+} from "@/lib/workspace/window/spaceWindow";
 import type { Space } from "@/types";
 
 export { SECONDARY_WINDOW_LABEL_PREFIX } from "@/lib/workspace/window/windowLabel";
@@ -536,13 +545,45 @@ export async function openPopoutWindow(
   });
 }
 
+/** Brings the window of a popout Space forward, or opens it when it is not
+ *  there. An opening of it that is already under way, such as the one that
+ *  brings it back without the keyboard when the app starts, is waited for;
+ *  that window then comes forward too. */
+async function goToPopoutWindow(spaceId: string, name: string) {
+	if (await openPopoutWindow(spaceId, name)) return;
+	const label = popoutWindowLabel(spaceId);
+	const { WebviewWindow } = await import("@tauri-apps/api/webviewWindow");
+	const late = await pollForWindow(
+		() => WebviewWindow.getByLabel(label).catch(() => null),
+		LATE_WINDOW_MS,
+		200,
+	);
+	if (late) await revealSecondaryWindow(late);
+}
+
+/** Tells the window of a popout Space what to do there. A window hears
+ *  nothing while its page loads, so this waits until it shows the Space. */
+async function sendSpaceWindowAction(spaceId: string, action: SpaceWindowAction) {
+	const label = popoutWindowLabel(spaceId);
+	await waitForMountedWorkspaceWindow(spaceId, label, LOADING_WINDOW_WAIT_MS);
+	await emitTo({ kind: "WebviewWindow", label }, SPACE_WINDOW_ACTION_EVENT, {
+		spaceId,
+		action,
+	});
+}
+
 /** Takes a person to the window of a popout Space that they went to from
  *  this window (`requestSpaceWindow`): it comes forward, or opens when it is
- *  not there, and takes the keyboard. */
+ *  not there, and takes the keyboard. What they started there, it then does. */
 export function startSpaceWindowRequests(): () => void {
-	return onSpaceWindowRequest((spaceId) => {
+	return onSpaceWindowRequest(({ spaceId, action }) => {
 		const space = useStore.getState().spaces.find(({ id }) => id === spaceId);
-		if (space?.kind === "popout") void openPopoutWindow(space.id, space.name);
+		if (space?.kind !== "popout") return;
+		void goToPopoutWindow(space.id, space.name)
+			.then(() => action && sendSpaceWindowAction(space.id, action))
+			.catch((error) =>
+				console.error("Failed to reach the popout window:", error),
+			);
 	});
 }
 

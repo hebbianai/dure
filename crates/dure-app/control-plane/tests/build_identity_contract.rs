@@ -82,6 +82,9 @@ fn runtime_lifecycle_is_fully_advertised() {
         "agent_runtime.idle.configure",
         "agent_runtime.idle.inspect",
         "agent_runtime.wake",
+        // A sender's message wakes an Agent that rests in its terminal and is
+        // given to it in the same request (#3928).
+        "agent_runtime.wake.message.v1",
         "agent_runtime.native_rehost.reconcile",
         "agent_runtime.native_resume.publish",
         "agent_runtime.projection.inspect",

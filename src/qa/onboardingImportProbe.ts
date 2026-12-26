@@ -26,6 +26,7 @@ import { createSshHostDurably } from "@/lib/ssh/sshCredentialLifecycle";
 import { waitForDesktopDockview } from "@/lib/workspace/dock/dockRegistry";
 import { agentIdFromPane } from "@/lib/workspace/layout/agentPaneParameters";
 import { panelsFromLayout } from "@/lib/workspace/layout/layoutLifecycle";
+import { buttonDisabled } from "@/qa/buttonDisabled";
 import { useStore } from "@/store";
 import type { Agent } from "@/types";
 
@@ -273,7 +274,7 @@ export async function runOnboardingImportProbe(
 			return;
 		}
 		const button = setupButton();
-		if (!button || button.disabled) {
+		if (!button || buttonDisabled(button)) {
 			log("onboarding-import", { ok: false, phase: "button_disabled" });
 			return;
 		}

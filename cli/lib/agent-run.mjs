@@ -25,6 +25,7 @@ import { dureCommandLine } from "./dure-command-line.mjs";
 import { shortId } from "./short-id.mjs";
 import { validSpawnParentClient } from "./contracts/spawn-parent.mjs";
 import { introduceCaller, recordRunParent } from "./client-introduction.mjs";
+import { limitResetTime } from "./usage-pace.mjs";
 
 export function defaultAgentRunName(providerId, idempotencyKey) {
   const suffix = createHash("sha256")
@@ -253,9 +254,7 @@ function launchAccountWarning({ receipt, accountNotice }, selectedProfile, fixed
   }
   const window = limit.window === "5h" ? "5-hour" : limit.window;
   const scope = limit.scope ? ` for ${limit.scope}` : "";
-  const reset = new Date(limit.resetsAtMs).toLocaleString("en-GB", {
-    weekday: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
-  });
+  const reset = limitResetTime(limit.resetsAtMs);
   const reasonKept = worktree?.kind === "cloud" && worktree.environmentId
     ? ", because this cloud environment belongs to it"
     : fixed ? ", as you chose it" : "";

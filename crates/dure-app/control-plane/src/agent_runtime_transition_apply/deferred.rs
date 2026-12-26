@@ -1,5 +1,7 @@
 //! Headless entry points reuse transition admission, fenced stop, and recovery.
 use super::*;
+use crate::agent_inbox::{AgentInbox, Hearing, InboxMessage, InboxMessageIds, Resting};
+use crate::child_result_delivery::ChildParent;
 use dure_app::{AgentQueuedTurnStore, AgentRuntimeTransitionWakeRequestV1, AgentStartCauseV1};
 
 pub(crate) mod idle;
@@ -132,6 +134,21 @@ pub(crate) struct WakeBodyV1 {
     pub(crate) expected_journal_revision: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) expected_provider_conversation_ref: Option<String>,
+    /// Wake it for this Message (`agent_runtime.wake.message.v1`). Left out when there is none, so
+    /// that a plain wake keeps the identity it had.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) message: Option<WakeMessageV1>,
+}
+
+/// What a sender has for an Agent that rests in its terminal.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum WakeMessageV1 {
+    /// A Message the backend gives it.
+    Given { title: String, text: String },
+    /// One the sender opens itself, in the inbox of the Session the answer
+    /// names, to follow it there (`dure send --track`).
+    Follows,
 }
 
 pub(crate) async fn hibernate(
@@ -411,6 +428,22 @@ pub(crate) async fn wake(
     {
         return Err("agent_runtime_transition_conflict".into());
     }
+    if let Some(message) = body.message.clone() {
+        let given = matches!(message, WakeMessageV1::Given { .. });
+        wake_with_message_locked(state, attempt_id, &body, message).await?;
+        return inspect_projection_locked(state, body.agent_id)
+            .await
+            .map_err(|error| {
+                // Any other refusal says that the Message went nowhere.
+                if given {
+                    crate::BackendDispatchError::terminal(GIVEN_UNREAD).with_message(
+                        "the agent has the message, but its runtime could not be read",
+                    )
+                } else {
+                    error.into()
+                }
+            });
+    }
     // Bind replay to the exact journal cycle and revision, as repair does. An
     // earlier input cannot authorize a later hibernation of this same Agent.
     let canonical = serde_json::to_string(&body)
@@ -468,25 +501,211 @@ pub(crate) async fn wake_for_queued_input(
     Ok((woken, Some(AgentStartCauseV1::Message)))
 }
 
-/// Wakes a terminal Agent that hibernated, where it stopped, for the prompt
-/// its schedule keeps for it (#3508). A terminal has no queue whose input
-/// wakes it, as a Chat's does ([`wake_for_queued_input`]), so the schedule
-/// wakes it as `wake` does when a person opens the Agent, and is what started
-/// it. Runtime recovery finishes a start that breaks off here. The schedule
-/// hands its prompt on once the Agent runs. Only a runtime that hibernated
-/// while it ran is woken: an Agent that was ended stays its person's to start
-/// (#3249), and nothing is asked of one that runs, is changing runtime or
-/// needs repair. One whose provider takes no typed prompt before its first
-/// turn sleeps on, since it would be started for nothing, and so does one
-/// whose login is at its usage limit, until that limit resets or account
-/// recovery may move it ([`scheduled_wake`]). An Agent another operation
-/// holds is left to it: the schedule asks again at its next tick.
-pub(crate) async fn wake_for_scheduled_prompt(
+/// Gives a sender's Message to the terminal Agent that rests at `body`'s
+/// operation, which wakes it (#3928). The sender waits for the answer, so
+/// what keeps the Agent asleep is refused at once with its reason, and
+/// nothing is kept. Of two Messages to one sleep, the second finds the Agent
+/// the first woke, starts nothing and is given to it too. The Message goes to
+/// the inbox of the Session the Agent runs in now, under `attempt_id`, so an
+/// attempt asked again gives it once.
+async fn wake_with_message_locked(
+    state: &ServiceState,
+    attempt_id: &str,
+    body: &WakeBodyV1,
+    message: WakeMessageV1,
+) -> Result<(), crate::BackendDispatchError> {
+    use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_locked};
+
+    // Before the start: an inbox that refused it later would have woken the
+    // Agent for nothing.
+    if let WakeMessageV1::Given { title, text } = &message
+        && (title.trim().is_empty()
+            || text.trim().is_empty()
+            || title.len() > agent_orchestration::domain::MAX_TITLE_BYTES
+            || title.len() + text.len() > agent_orchestration::domain::MAX_MARKDOWN_BYTES)
+    {
+        return Err("agent_runtime_wake_request_invalid".into());
+    }
+    let started = match read_locked(state, &body.agent_id).await? {
+        AgentRuntimeObservedV1::Stable { selection, .. }
+            if selection.selected_by_operation_id.as_ref() == Some(&body.operation_id) =>
+        {
+            false
+        }
+        AgentRuntimeObservedV1::Transitioning {
+            transition,
+            source_close: None,
+        } if transition.intent.operation_id == body.operation_id => {
+            if transition.is_dormant()
+                && transition.journal_revision != body.expected_journal_revision
+            {
+                return Err("agent_runtime_transition_conflict".into());
+            }
+            // Nothing could follow a Message there.
+            if matches!(message, WakeMessageV1::Follows)
+                && !rested_with_an_inbox(state, &transition).await
+            {
+                return Err(crate::BackendDispatchError::terminal(WITHOUT_INBOX)
+                    .with_message("the agent rests and has no inbox to follow a message in"));
+            }
+            start_for_message_locked(state, *transition, AgentStartCauseV1::Message).await?;
+            true
+        }
+        _ => return Err("agent_runtime_transition_conflict".into()),
+    };
+    let WakeMessageV1::Given { title, text } = message else {
+        return Ok(());
+    };
+    let (operation_id, _) = runtime_operation_identity(
+        b"dure-agent-runtime-wake-message/v1\0",
+        &[body.operation_id.as_str().as_bytes(), attempt_id.as_bytes()],
+    )?;
+    let recipient = ChildParent::Agent {
+        agent_id: body.agent_id.clone(),
+        session: None,
+    };
+    let ids = || InboxMessageIds {
+        interaction_id: format!("message.wake.{}", operation_id.as_str()),
+        input_id: format!("wake-{}", operation_id.as_str()),
+    };
+    let mut tries = 0;
+    loop {
+        let inbox = AgentInbox::of(state, &recipient)
+            .await?
+            .ok_or("agent_runtime_transition_conflict")?;
+        // A terminal that just started takes no typed Message until its
+        // provider is up, and nothing else keeps this one: the Host keeps
+        // only the first one, and not for every provider.
+        let typed = matches!(inbox, AgentInbox::Terminal(_));
+        let message = InboxMessage {
+            ids: ids(),
+            title: title.clone(),
+            markdown: text.clone(),
+            from: None,
+            hearing: Hearing::OwnTurn,
+            chat_notice: None,
+        };
+        let given = if started && tries == 0 {
+            inbox.deliver_at_start(state, message).await
+        } else {
+            inbox.deliver(state, message).await
+        };
+        tries += 1;
+        if given.is_ok() || !typed || tries == TYPED_TRIES {
+            return given;
+        }
+        tokio::time::sleep(TYPED_RETRY).await;
+    }
+}
+
+/// How often, and how far apart, a Message is typed into a terminal that just
+/// started, before its sender is told that it wasn't.
+const TYPED_TRIES: u32 = 40;
+const TYPED_RETRY: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// Starts the terminal Agent in `transition` for a Message, or finishes the
+/// start an earlier one asked for.
+async fn start_for_message_locked(
+    state: &ServiceState,
+    transition: AgentRuntimeTransitionRecordV1,
+    cause: AgentStartCauseV1,
+) -> Result<(), crate::BackendDispatchError> {
+    let woken = if transition.is_dormant() {
+        match message_wake(state, &transition).await {
+            MessageWake::Wakes => {}
+            MessageWake::WaitsUntil(resets_at_ms) => {
+                return Err(crate::BackendDispatchError::terminal(AT_LIMIT)
+                    .with_message("the agent rests and its account is at its usage limit")
+                    .with_details(serde_json::json!({ "limitResetsAtMs": resets_at_ms })));
+            }
+            MessageWake::Never => {
+                return Err(crate::BackendDispatchError::terminal(NOT_BY_MESSAGE)
+                    .with_message("the agent rests and a message can't wake it"));
+            }
+        }
+        let cause = b"dure-agent-runtime-message-wake/v1\0";
+        wake_once(state, &transition, cause).await?
+    } else {
+        transition
+    };
+    state.agent_runtime_recovery_wake.notify_one();
+    let start = || drive_locked(state, woken, Some(cause));
+    drive_outcome(crate::boxed_operation(start).await?)?;
+    Ok(())
+}
+
+/// The Agent's account is at its usage limit, so a Message leaves it asleep.
+const AT_LIMIT: &str = "agent_runtime_wake_at_limit";
+/// A followed Message has no inbox to be opened in.
+const WITHOUT_INBOX: &str = "agent_runtime_wake_without_inbox";
+/// The Message was given, but the answer that says so could not be read.
+const GIVEN_UNREAD: &str = "agent_runtime_wake_outcome_unknown";
+/// No Message wakes this Agent.
+const NOT_BY_MESSAGE: &str = "agent_runtime_wake_not_by_message";
+
+/// `agent_id` when it rests in its terminal and a Message wakes it now, by the
+/// records alone.
+pub(crate) async fn rests_for_a_message(
     state: &ServiceState,
     agent_id: &AgentIdV1,
-) -> Result<(), crate::BackendDispatchError> {
+) -> Option<Resting> {
+    use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_from};
+
+    let Ok(AgentRuntimeObservedV1::Transitioning {
+        transition,
+        source_close: None,
+    }) = read_from(&state.store, agent_id).await
+    else {
+        return None;
+    };
+    let MessageWake::Wakes = message_wake(state, &transition).await else {
+        return None;
+    };
+    Some(Resting {
+        agent_id: agent_id.clone(),
+        provider_id: transition.intent.target_provider_id().clone(),
+        has_inbox: rested_with_an_inbox(state, &transition).await,
+    })
+}
+
+/// Whether a Dispatch binds the Session `transition` rests from, whose inbox
+/// its next Session takes over. A store that can't say leaves it to the
+/// delivery.
+async fn rested_with_an_inbox(
+    state: &ServiceState,
+    transition: &AgentRuntimeTransitionRecordV1,
+) -> bool {
+    let AgentRuntimeBindingAuthorityV1::NativeCli { authority } =
+        &transition.intent.source_authority
+    else {
+        return false;
+    };
+    let session = dure_app::WorkflowSessionGenerationV1::from_checkpoint_authority(
+        authority,
+        &transition.intent.source.provider_id,
+    );
+    let bound = state.store.inspect_orchestration_dispatch_session(&session);
+    bound.await.map_or(true, |bound| bound.target.is_some())
+}
+
+/// Wakes a terminal Agent that hibernated, where it stopped, for a Message
+/// its sender keeps for it: a schedule's prompt (#3508), a child's result, a
+/// mention or a message from another computer (#3928). A terminal has no
+/// queue whose input wakes it, as a Chat's does ([`wake_for_queued_input`]).
+/// Runtime recovery finishes a start that breaks off here. The sender hands
+/// its Message on once the Agent runs. Only a runtime that hibernated while
+/// it ran is woken: an Agent that was ended stays its person's to start
+/// (#3249), and nothing is asked of one that runs, is changing runtime or
+/// needs repair, nor of one that [`message_wake`] leaves asleep. An Agent
+/// another operation holds is left to it: the sender asks again. Whether it
+/// was started here.
+pub(crate) async fn wake_for_kept_message(
+    state: &ServiceState,
+    agent_id: &AgentIdV1,
+    cause: AgentStartCauseV1,
+) -> Result<bool, crate::BackendDispatchError> {
     let Some(_guard) = state.agent_operations.try_acquire(agent_id) else {
-        return Ok(());
+        return Ok(false);
     };
     if !state.is_mutation_authority() {
         return Err("recovering: backend authority is switching generations".into());
@@ -496,25 +715,17 @@ pub(crate) async fn wake_for_scheduled_prompt(
         source_close: None,
     } = crate::agent_runtime_projection::read_locked(state, agent_id).await?
     else {
-        return Ok(());
+        return Ok(false);
     };
-    let ScheduledWake::Wakes = scheduled_wake(state, &transition).await else {
-        return Ok(());
+    let MessageWake::Wakes = message_wake(state, &transition).await else {
+        return Ok(false);
     };
-    let woken = wake_once(
-        state,
-        &transition,
-        b"dure-agent-runtime-scheduled-prompt-wake/v1\0",
-    )
-    .await?;
-    state.agent_runtime_recovery_wake.notify_one();
-    let start = || drive_locked(state, woken, Some(AgentStartCauseV1::Schedule));
-    drive_outcome(crate::boxed_operation(start).await?)?;
-    Ok(())
+    start_for_message_locked(state, *transition, cause).await?;
+    Ok(true)
 }
 
-/// What a schedule's prompt does with an Agent whose runtime is changing.
-pub(crate) enum ScheduledWake {
+/// What a Message does with an Agent whose runtime is changing.
+pub(crate) enum MessageWake {
     /// It wakes the Agent now.
     Wakes,
     /// It wakes the Agent once the usage limit of its login has reset, at
@@ -524,20 +735,21 @@ pub(crate) enum ScheduledWake {
     Never,
 }
 
-/// What a schedule's prompt does with the Agent in `transition`. It wakes
+/// What a Message, such as a schedule's prompt, does with the Agent in
+/// `transition`. It wakes
 /// one that hibernated while it ran in a terminal, on a provider that takes
 /// a typed prompt before its first turn. One whose login this host's latest
 /// usage reading found used up sleeps on until that window resets (#4000):
-/// started now, its turn would only stop at the limit. Each tick of the
-/// schedule reads the limit again. Where account recovery would move the
+/// started now, its turn would only stop at the limit. Each try of its
+/// sender reads the limit again. Where account recovery would move the
 /// Agent to another login at that limit, it is woken all the same: only
 /// recovery ranks the logins, and it takes the Agent from the limit its turn
 /// stops at. A clock, a reading or a policy that cannot be read holds
 /// nothing.
-pub(crate) async fn scheduled_wake(
+pub(crate) async fn message_wake(
     state: &ServiceState,
     transition: &AgentRuntimeTransitionRecordV1,
-) -> ScheduledWake {
+) -> MessageWake {
     let intent = &transition.intent;
     let provider_id = intent.target_provider_id();
     let in_a_terminal = matches!(
@@ -546,10 +758,10 @@ pub(crate) async fn scheduled_wake(
     );
     let prompted_at_start = crate::interaction_wake::reaches_a_fresh_process(provider_id.as_str());
     if !transition.is_dormant() || !in_a_terminal || !prompted_at_start {
-        return ScheduledWake::Never;
+        return MessageWake::Never;
     }
     let Ok(now) = now_ms() else {
-        return ScheduledWake::Wakes;
+        return MessageWake::Wakes;
     };
     let launch = intent.effective_launch_selection();
     let model = launch.model.as_ref().map(|model| model.as_str());
@@ -557,12 +769,12 @@ pub(crate) async fn scheduled_wake(
     let logins = &state.credential_profiles;
     let reset = logins.observe_launch_limit_reset(provider_id, login, model, now);
     let Some(resets_at_ms) = reset.await else {
-        return ScheduledWake::Wakes;
+        return MessageWake::Wakes;
     };
     let agent_id = &intent.source.agent_id;
     match crate::agent_recovery::moves_at_a_limit(state, agent_id, provider_id, now).await {
-        Some(false) => ScheduledWake::WaitsUntil(resets_at_ms),
-        _ => ScheduledWake::Wakes,
+        Some(false) => MessageWake::WaitsUntil(resets_at_ms),
+        _ => MessageWake::Wakes,
     }
 }
 

@@ -1,9 +1,19 @@
 import type { DockviewApi } from "dockview-react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { withDesktopDockview } from "@/lib/workspace/dock";
+import { restoreHiddenFilePaneOnDesktop } from "@/lib/files/fileViewerPane";
+import { openAgentPanelOnDesktop, withDesktopDockview } from "@/lib/workspace/dock";
 import { registerDockview, unregisterDockview } from "@/lib/workspace/dock/dockRegistry";
-import { onSpaceWindowRequest } from "@/lib/workspace/window/spaceWindow";
+import { openBrowserPanelOnDesktop } from "@/lib/workspace/dock/openBrowserPanel";
+import { openMobileSimulatorPanelOnDesktop } from "@/lib/workspace/dock/openMobileSimulatorPanel";
+import { openTerminalOnDesktop } from "@/lib/workspace/dock/terminalOpen";
+import type { HiddenFilePaneRecord } from "@/lib/workspace/pane/hiddenFilePanesStore";
+import {
+  onSpaceWindowRequest,
+  type SpaceWindowAction,
+  type SpaceWindowRequest,
+} from "@/lib/workspace/window/spaceWindow";
 import { useStore } from "@/store";
+import type { Agent } from "@/types";
 
 const thisWindow = vi.hoisted(() => ({ label: "main" as string | undefined }));
 vi.mock("@/lib/platform/windowBroadcast", async (importOriginal) => ({
@@ -14,7 +24,7 @@ vi.mock("@/lib/platform/windowBroadcast", async (importOriginal) => ({
 const spacesAtStart = useStore.getState().spaces;
 const activeAtStart = useStore.getState().activeSpaceId;
 const mounted = {} as DockviewApi;
-const asked: string[] = [];
+const asked: SpaceWindowRequest[] = [];
 let stopListening = () => {};
 
 beforeEach(() => {
@@ -27,7 +37,7 @@ beforeEach(() => {
     ],
     activeSpaceId: "one",
   });
-  stopListening = onSpaceWindowRequest((spaceId) => asked.push(spaceId));
+  stopListening = onSpaceWindowRequest((request) => asked.push(request));
 });
 
 afterEach(() => {
@@ -63,7 +73,29 @@ describe("an action on a Space", () => {
 
     expect(action).not.toHaveBeenCalled();
     expect(useStore.getState().activeSpaceId).toBe("one");
-    expect(asked).toEqual(["held"]);
+    expect(asked).toEqual([{ spaceId: "held" }]);
+  });
+
+  it("asks the window of a popout Space to do it, as the caller describes it", () => {
+    registerDockview("held", mounted);
+    const action = vi.fn();
+    const described: SpaceWindowAction = { kind: "open-browser", url: "" };
+
+    withDesktopDockview("held", action, described);
+
+    expect(action).not.toHaveBeenCalled();
+    expect(useStore.getState().activeSpaceId).toBe("one");
+    expect(asked).toEqual([{ spaceId: "held", action: described }]);
+  });
+
+  it("does it here, and asks no window, where this window shows the Space", () => {
+    registerDockview("two", mounted);
+    const action = vi.fn();
+
+    withDesktopDockview("two", action, { kind: "open-mobile-simulator" });
+
+    expect(action.mock.calls).toEqual([[mounted]]);
+    expect(asked).toEqual([]);
   });
 
   it("does not wait in another window for a popout Space to be mounted", () => {
@@ -87,5 +119,66 @@ describe("an action on a Space", () => {
 
     expect(action.mock.calls).toEqual([[mounted]]);
     expect(asked).toEqual([]);
+  });
+});
+
+describe("what opens on a Space that is in its own window", () => {
+  const agent = { id: "agent-1" } as Agent;
+  const record = { desktopId: "held" } as HiddenFilePaneRecord;
+  const opened: ReadonlyArray<readonly [string, () => void, SpaceWindowAction]> = [
+    [
+      "an agent's pane",
+      () => openAgentPanelOnDesktop("held", agent),
+      { kind: "open-agent", agentId: "agent-1" },
+    ],
+    [
+      "a terminal where the person last was",
+      () => openTerminalOnDesktop("held", { kind: "inherited" }),
+      { kind: "open-terminal", terminal: { kind: "inherited" } },
+    ],
+    [
+      "a terminal in a folder on a host",
+      () => openTerminalOnDesktop("held", { kind: "ssh", hostId: "host-1", cwd: "/srv" }),
+      { kind: "open-terminal", terminal: { kind: "ssh", hostId: "host-1", cwd: "/srv" } },
+    ],
+    [
+      "the browser",
+      () => openBrowserPanelOnDesktop("held"),
+      { kind: "open-browser", url: "" },
+    ],
+    [
+      "the browser at an address",
+      () => openBrowserPanelOnDesktop("held", "https://example.com/"),
+      { kind: "open-browser", url: "https://example.com/" },
+    ],
+    [
+      "the mobile simulator",
+      () => openMobileSimulatorPanelOnDesktop("held"),
+      { kind: "open-mobile-simulator" },
+    ],
+    [
+      "a hidden file pane",
+      () => restoreHiddenFilePaneOnDesktop("held", "file-1", record),
+      { kind: "restore-file-pane", panelId: "file-1" },
+    ],
+  ];
+
+  it.each(opened)("asks that window for %s", (_, open, action) => {
+    // A pane lookup can leave this window a copy of the Space that it never shows.
+    const panels = vi.fn(() => []);
+    const copy = {
+      get panels() {
+        return panels();
+      },
+    } as unknown as DockviewApi;
+    registerDockview("held", copy);
+    try {
+      open();
+      expect(asked).toEqual([{ spaceId: "held", action }]);
+      expect(panels).not.toHaveBeenCalled();
+      expect(useStore.getState().activeSpaceId).toBe("one");
+    } finally {
+      unregisterDockview("held", copy);
+    }
   });
 });
