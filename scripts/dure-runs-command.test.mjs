@@ -4097,12 +4097,30 @@ describe("Closed Agents", () => {
       const f = fixture();
       f.runtime.receipt.permissionMode = "auto_edit";
       const hmux = fakeHmuxJournal();
-      const same = await resume(f, "auto_edit", { confirmRestart: true, command: "hmux", run: hmux.run });
+      const watch = vi.fn();
+      const same = await resume({ ...f, watch }, "auto_edit", { confirmRestart: true, command: "hmux", run: hmux.run });
       expect(same).toMatchObject({ ok: true, recovery: { state: "unchanged" } });
+      expect(watch).not.toHaveBeenCalled();
       expect(runsCommandExitCode(same)).toBe(0);
       expect(formatRunsCommand(same)).toContain("It already runs in this permission mode, so nothing was restarted.");
       expect(operations(f)).toEqual(["agent_spawn.list", "agent_runtime.projection.inspect", "agent_spawn.status"]);
       expect(hmux.calls.every((argv) => readOnlyNative(["hmux", ...argv]))).toBe(true);
+    });
+
+    it.each([
+      ["Hmux doesn't answer", "local", "rehost_source_unobserved", "so nothing was stopped or started"],
+      ["it runs on another host", "ssh", "rehost_preview_local_only", "already set to this permission mode"],
+    ])("restarts nothing in that mode while %s", async (_name, kind, code, says) => {
+      const f = fixture();
+      f.runtime.receipt.permissionMode = "auto_edit";
+      f.backend.profile = { ...f.backend.profile, transport: { kind } };
+      const hmux = fakeHmuxJournal();
+      const run = vi.fn(async (argv) => argv[3] === "show" ? { kind: "timeout" } : hmux.run(argv));
+      const refused = await resume(f, "auto_edit", { confirmRestart: true, command: "hmux", run });
+      expect(refused).toMatchObject({ ok: false, error: { code } });
+      expect(refused.error.message).toContain(says);
+      expect(run.mock.calls.every(([argv]) => readOnlyNative(argv))).toBe(true);
+      expect(transitions(f)).toEqual([]);
     });
 
     it("says that a working Agent was refused, with nothing stopped", async () => {

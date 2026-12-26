@@ -318,7 +318,9 @@ export async function collectManagedRehostPreview({
   }
   if (backend.profile.transport.kind !== "local") {
     return failure({ code: "rehost_preview_local_only",
-      message: "This Agent's native source runs on its backend's host, where Hmux starts and observes the " +
+      message: permissionOverride !== undefined
+        ? "This Agent is already set to this permission mode. Only its backend's host can show whether it runs. Nothing was restarted."
+        : "This Agent's native source runs on its backend's host, where Hmux starts and observes the " +
         `restart. Run dure runs resume ${agentId} on that host. Nothing was started.` }, { agentId, observation });
   }
   const sourceSessionId = binding.sessionId;
@@ -349,14 +351,14 @@ export async function collectManagedRehostPreview({
         (resume ? ` Continue its conversation in a new Agent with ${dureCommandLine(resume)}` : "") },
     { agentId, observation });
   }
-  if (onlyIfEnded && ["running", "unobserved"].includes(sourceHost?.state)) {
-    return failure(notEnded(sourceHost.state, agentId), { agentId, observation });
-  }
   // It runs in the permission mode asked for, so repeating that restart does
   // nothing.
   if (permissionOverride !== undefined && sourceHost?.state === "running") {
     return { ...base, ok: true, state: "unchanged", backendExecution: "not_requested",
       agentId, backend: report.backend, observation };
+  }
+  if ((onlyIfEnded || permissionOverride !== undefined) && ["running", "unobserved"].includes(sourceHost?.state)) {
+    return failure(notEnded(sourceHost.state, agentId), { agentId, observation });
   }
   const revision = observation.receipt?.selectionRevision;
   if (sourceHost?.state === "running" && Number.isSafeInteger(revision) && revision > 0 &&

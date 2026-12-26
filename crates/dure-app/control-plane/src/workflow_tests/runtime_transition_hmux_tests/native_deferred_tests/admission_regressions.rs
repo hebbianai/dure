@@ -344,6 +344,39 @@ async fn runtime_legacy_credential_restarts_in_another_permission_mode_real_hmux
     );
 }
 
+/// Its start failed after the old session had stopped: the repair, which names
+/// no account either, starts it on the same one.
+#[tokio::test]
+#[ignore = "requires isolated real Hmux; use scripts/qa/hmux-control-plane-smoke.mjs"]
+async fn runtime_legacy_credential_repairs_a_failed_permission_restart_real_hmux() {
+    let LegacyTerminal {
+        state,
+        hmux,
+        agent_id,
+        generation,
+        ..
+    } = legacy_terminal(&CredentialState::Current).await;
+    let body = json!({
+        "schemaVersion": 1, "agentId": agent_id, "expectedSourceRevision": 1,
+        "targetInteractionProfile": "native_cli",
+        "targetLaunchSelection": { "permissionMode": "auto_edit" },
+    });
+    hmux.refuse_next_launch("qa_target_rejected");
+    let failed = call(&state, "transition", "legacy-failed", body.clone()).await;
+    assert_eq!(failed.unwrap_err().code, "agent_runtime_repair_required");
+
+    call(&state, "transition", "legacy-repair", body)
+        .await
+        .unwrap();
+    let receipt = inspect(&state, &agent_id).await["receipt"].clone();
+    assert_eq!(receipt["permissionMode"], "auto_edit");
+    assert_eq!(receipt["providerConversationRef"], CONVERSATION);
+    assert_eq!(
+        receipt["executionProfile"]["credential_generation"],
+        json!(generation)
+    );
+}
+
 async fn legacy_credential_target(credential: CredentialState) {
     let LegacyTerminal {
         state,

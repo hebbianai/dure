@@ -516,7 +516,7 @@ export async function collectRunsCommand({
         agentId: selected.agentId, runtime: resolved.runtime, resolveBackend: async () => backend, requestBackend,
         command, run, settle, permissionOverride }));
       const report = { ...base, ok: recovery.ok, ...owner(), recovery, ...(!recovery.ok ? { error: recovery.error } : {}) };
-      return opts.confirmRestart ? withStartWait(report, selected, backend) : report;
+      return opts.confirmRestart && recovery.state !== "unchanged" ? withStartWait(report, selected, backend) : report;
     }
     const app = action === "open" ? (typeof descriptor === "function" ? descriptor() : descriptor) : undefined;
     if (action === "open" && !selected.operationId && !appPresentsAgentRuntime(app)) {
