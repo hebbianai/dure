@@ -4,7 +4,8 @@
 //! The desktop chat reads the same rule from what it shows: the turn's rows
 //! (`onlyItsMessage` in `src/lib/agents/chat/agentChatProjection.ts`, held
 //! with this one to `testdata/failed-turn-resend-v1.json`) and an answer the
-//! failure cut off (`src/lib/agents/chat/failedTurnResend.ts`). The store
+//! failure cut off (`src/lib/agents/chat/failedTurnResend.ts`). Both read
+//! the rows a reader shows once ([`InputShownOnce`]). The store
 //! gives messages again by what a turn held too, when it replaces a runtime
 //! whose provider ended in the turn ([`cut_turn_unread_messages`]).
 //! Where no exit status says that they went unread, Dure's notice of the cut
@@ -16,7 +17,7 @@ use super::{
     AGENT_PROMPT_STATE_EVIDENCE_KIND_V1, AGENT_PROVIDER_ERROR_CODE_V1, AgentConversationSummaryV1,
     AgentPromptStateV1, AgentTimelineItemBodyV1, AgentTimelineItemIdV1,
     AgentTimelineLifecycleStateV1, AgentTimelineLiveTextV1, AgentTimelineMessageRoleV1,
-    AgentTimelineRowV1, prompt_take_up::prompt_state,
+    AgentTimelineRowV1, InputShownOnce, prompt_take_up::prompt_state,
 };
 use crate::AgentClientMessageIdV1;
 
@@ -28,11 +29,16 @@ use crate::AgentClientMessageIdV1;
 /// `live_text` is the page's: a failure that cuts an answer off leaves what
 /// was written of it there, with no row. What the provider said about the
 /// failure itself is not work; any body this does not name is.
+///
+/// `shown` is what a reader shows of `rows` once. A row it leaves out is not
+/// the turn's: a follow-up whose steer its provider refused stands in the
+/// journal of the turn it joined, and waits in the queue instead.
 #[must_use]
 pub fn failed_turn_holds_only_its_message(
     rows: &[AgentTimelineRowV1],
     live_text: &[AgentTimelineLiveTextV1],
     failure: &AgentTimelineItemIdV1,
+    shown: &InputShownOnce,
 ) -> bool {
     if !live_text.is_empty() {
         return false;
@@ -42,7 +48,11 @@ pub fn failed_turn_holds_only_its_message(
     };
     let prompt = rows[end].item.client_message_id.as_ref();
     let mut message = false;
-    for row in rows[..end].iter().rev() {
+    for row in rows[..end]
+        .iter()
+        .rev()
+        .filter(|row| !shown.leaves_out(row))
+    {
         match &row.item.body {
             // The store writes the start before the message. One a runtime
             // repeats after it does not open the turn.
@@ -299,8 +309,11 @@ mod tests {
         assert!(!vectors.cases.is_empty());
         for case in &vectors.cases {
             let failure = &case.rows.last().expect("a failure row").item.item_id;
+            // As the desktop's test reads them: nothing waits in the queue
+            // but what the rows say.
+            let shown = crate::input_shown_once(&case.rows, std::iter::empty());
             assert_eq!(
-                failed_turn_holds_only_its_message(&case.rows, &[], failure),
+                failed_turn_holds_only_its_message(&case.rows, &[], failure, &shown),
                 case.only_its_message,
                 "{}",
                 case.case

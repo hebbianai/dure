@@ -371,7 +371,8 @@ fn assert_cloud_detail(page: &AgentTimelinePageV1, expected_code: &str, words: &
     assert!(failed_turn_holds_only_its_message(
         &page.rows,
         &[],
-        &failed.item.item_id
+        &failed.item.item_id,
+        &dure_app::InputShownOnce::default()
     ));
 }
 

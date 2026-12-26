@@ -931,6 +931,8 @@ fn project(
     // whenever it is given one, so it gets the message only while that would
     // repeat nothing the agent did, and never while a copy of it waits in the
     // queue, whatever failed: sent again, the agent would be given it twice.
+    // The turn is read as the phone shows it, as the desktop reads its own:
+    // a follow-up the provider refused as a steer is not in it.
     let latest_failure = page.latest_failure.as_ref().and_then(|failure| {
         page.rows
             .iter()
@@ -950,6 +952,7 @@ fn project(
                             &page.rows,
                             &page.live_text,
                             &failure.item_id,
+                            &once,
                         )
                 });
                 // Messages that one notice of a cut gave again were sent
