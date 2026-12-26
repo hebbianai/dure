@@ -115,6 +115,12 @@ fn note(key: &str, place: Value) -> Value {
         "worktree":{"kind":"project_root"}})
 }
 
+fn child_note(key: &str) -> Value {
+    let mut request = note(key, json!({"kind":"no_project"}));
+    request["parentClaim"] = json!({"agentId":"agent-lead"});
+    request
+}
+
 async fn start(state: &ServiceState, body: Value) -> Result<Value, BackendDispatchError> {
     let mut wire = orchestration_backend_request(state, "start", "", Value::Null);
     wire.operation = agent_start::OPERATION.into();
@@ -238,6 +244,12 @@ async fn a_name_in_plain_words_is_kept_and_makes_the_handle() {
         let sent = start(&state, request.clone()).await.unwrap();
         let plan = &sent["receipt"]["plan"];
         assert_eq!(plan["request"]["agentName"], handle);
+        assert_eq!(sent["conversation"].is_object(), by_person, "{words}");
+        if by_person {
+            let kept = messages(&state, sent["conversation"]["conversation"].clone()).await;
+            assert_eq!(kept.len(), 1);
+            assert_eq!(kept[0]["body"], "Write release notes");
+        }
         let agent = dure_app::AgentIdV1::new(plan["agentId"].as_str().unwrap()).unwrap();
         let named = state
             .store
@@ -247,6 +259,7 @@ async fn a_name_in_plain_words_is_kept_and_makes_the_handle() {
 
         let again = start(&state, request).await.unwrap();
         assert_eq!(again["receipt"], sent["receipt"]);
+        assert_eq!(again["conversation"], sent["conversation"]);
 
         let other = dure_app::AgentNameInputV1::new("Other").unwrap();
         let by_agent = dure_app::AgentNamedByV1::Agent;
@@ -676,6 +689,46 @@ async fn a_current_directory_under_a_linked_agents_folder_stays_no_project() {
             .unwrap()
             .projections()
             .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn a_client_child_receives_the_original_file_without_a_work_note() {
+    let (root, state, launcher, _) = backend().await;
+    let file = root.path().join("notes.txt");
+    fs::write(&file, b"release context\n").unwrap();
+    let mut request = note("client-file", json!({"kind":"no_project"}));
+    request["parentClient"] = json!({
+        "clientId":super::client_outbox_tests::COMPUTER,"agentId":"agent-on-the-computer"
+    });
+    request["attachments"] = json!([file]);
+    let sent = start(&state, request.clone()).await.unwrap();
+    assert_eq!(sent["receipt"]["state"], "succeeded");
+    let run = recorded(&state, "client-file").await;
+    assert!(run.plan.request.parent_client.is_some());
+    assert!(run.plan.request.parent_agent.is_none());
+    let prompt = launcher.requests()[0].initial_prompt.clone().unwrap();
+    assert!(prompt.contains(file.to_str().unwrap()));
+    assert_eq!(fs::read(file).unwrap(), b"release context\n");
+    assert_eq!(sent.get("conversation"), Some(&Value::Null));
+    let again = start(&state, request).await.unwrap();
+    assert_eq!(again, sent);
+    assert_eq!(launcher.requests().len(), 1);
+    let status = show_agent_spawn(
+        &state,
+        serde_json::from_value(json!({
+            "schemaVersion":1,"idempotencyKey":"client-file","includeStart":true
+        }))
+        .unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(status.get("conversation"), Some(&Value::Null));
+    assert!(
+        crate::phone_hub::personal_ops::existing(&state)
+            .await
+            .unwrap()
+            .is_none()
     );
 }
 
@@ -1127,10 +1180,12 @@ async fn a_person_names_a_planned_agent_that_reports_to_another() {
     }
 
     on_store(&state, NO_REGISTRATION).await;
-    let failed = start(&state, request).await.unwrap();
+    let failed = start(&state, request.clone()).await.unwrap();
     assert_eq!(failed["receipt"]["state"], "retry_required", "{failed}");
+    assert_eq!(failed.get("conversation"), Some(&Value::Null));
     on_store(&state, "DROP TRIGGER no_registration").await;
-    let (again, _) = again_from_work(&state, &failed).await;
+    // Only the original caller has this child's prompt to retry with.
+    let again = start(&state, request).await.unwrap();
     assert_eq!(again["receipt"]["state"], "succeeded", "{again}");
     let asked = std::slice::from_ref(agent);
     let named = state.store.given_agent_names(asked).await.unwrap();
@@ -1186,6 +1241,29 @@ async fn an_abandoned_start_leaves_no_name() {
         .pass(&state)
         .await;
     assert_eq!(kept_names(&state).await, [waiting.as_str()]);
+}
+
+#[tokio::test]
+async fn a_failed_child_can_be_discarded_without_a_work_note() {
+    let (_root, state, launcher, _) =
+        backend_launching(vec![LaunchOutcome::Fail("launch_failed")]).await;
+    let request = child_note("discard-child");
+    let failed = start(&state, request.clone()).await.unwrap();
+    assert_eq!(failed["receipt"]["state"], "retry_required");
+    let operation = &failed["receipt"]["operationId"];
+    let ended = discard(&state, operation).await.unwrap();
+    assert_eq!(ended["receipt"]["state"], "failed");
+    assert_eq!(discard(&state, operation).await.unwrap(), ended);
+    let again = start(&state, request).await.unwrap();
+    assert_eq!(again["receipt"], ended["receipt"]);
+    assert_eq!(again.get("conversation"), Some(&Value::Null));
+    assert_eq!(launcher.requests().len(), 1);
+    assert!(
+        crate::phone_hub::personal_ops::existing(&state)
+            .await
+            .unwrap()
+            .is_none()
+    );
 }
 
 #[tokio::test]

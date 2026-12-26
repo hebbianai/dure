@@ -249,6 +249,31 @@ async fn a_start_that_broke_off_keeps_its_question_until_it_is_over() {
 }
 
 #[tokio::test]
+async fn a_child_waits_for_folder_trust_and_resumes_without_a_work_note() {
+    let on = untrusting().await;
+    let state = &on.state;
+    let mut changes = state.folder_questions.changes().feed();
+    let mut request = claude("child-folder", &on.folder);
+    request["parentClaim"] = json!({"agentId":"agent-lead"});
+    let waiting = start(state, request).await.unwrap();
+    assert_eq!(waiting["receipt"]["recovery"]["error_code"], WAITING);
+    assert!(changes.queued().is_some());
+    let asked = questions(state).await;
+    assert_eq!(asked[0]["agentId"], waiting["receipt"]["plan"]["agentId"]);
+    on.given.store(true, Ordering::SeqCst);
+    let started = settle(state, &asked[0], "go_on").await.unwrap();
+    assert_eq!(started["receipt"]["state"], "succeeded");
+    assert!(state.store.held_agent_starts().await.unwrap().is_empty());
+    assert_eq!(waiting.get("conversation"), Some(&Value::Null));
+    assert!(
+        crate::phone_hub::personal_ops::existing(state)
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[tokio::test]
 async fn a_start_in_an_untrusted_folder_waits_until_the_folder_is_trusted() {
     let Untrusting {
         _root,

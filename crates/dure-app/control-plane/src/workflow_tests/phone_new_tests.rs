@@ -131,6 +131,24 @@ async fn a_same_key_retry_returns_the_same_agent_and_conversation() {
 }
 
 #[tokio::test]
+async fn a_phone_can_start_a_child_and_read_its_status_without_a_note() {
+    let (_root, state, launcher) = backend().await;
+    let mut body = note();
+    body["parentClaim"] = json!({"agentId":"coordinator-1"});
+    let sent = ask(&state, Ask::Start, body, PhonePermission::always())
+        .await
+        .unwrap();
+    assert_eq!(sent["receipt"]["state"], "succeeded");
+    assert_eq!(sent.get("conversation"), Some(&Value::Null));
+    let read = ask(&state, Ask::Status, status(), PhonePermission::always())
+        .await
+        .unwrap();
+    assert_eq!(read["receipt"], sent["receipt"]);
+    assert_eq!(read.get("conversation"), Some(&Value::Null));
+    assert_eq!(launcher.requests().len(), 1);
+}
+
+#[tokio::test]
 async fn status_before_and_after_first_note_commit_keeps_its_identity() {
     let (_root, state, _) = backend().await;
     let before = ask(&state, Ask::Status, status(), PhonePermission::always())

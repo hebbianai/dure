@@ -2542,7 +2542,9 @@ async fn apply_agent_spawn_once(
     }
     let _agent_guards = state.agent_operations.acquire_all(locked_agent_ids).await;
     let receipt = agent_spawn_apply::authorize(&state.store, &authority.backend_id, &body).await?;
-    if agent_start::is_start(&receipt) && !agent_start::note_exists(state, &receipt).await? {
+    let start = agent_start::is_start(&receipt);
+    let has_note = start && agent_start::note_exists(state, &receipt).await?;
+    if start && !has_note && !agent_start::started_by_agent(&receipt) {
         return Err(
             BackendDispatchError::terminal("agent_spawn_request_invalid")
                 .with_message("Complete this New request through agent_spawn.start."),
@@ -2690,8 +2692,8 @@ async fn apply_agent_spawn_once(
     let applied = applied?;
     folder_questions::settle_held(state, &applied).await?;
     if applied.state == dure_app::AgentSpawnJournalStateV1::Succeeded {
-        // Only New's deterministic identities have a first-note claim.
-        if agent_start::is_start(&applied) {
+        // A child started before the update can still have a held note.
+        if has_note {
             agent_start::finish_note(state, &applied).await?;
         }
         state.pull_requests.run_changed();
