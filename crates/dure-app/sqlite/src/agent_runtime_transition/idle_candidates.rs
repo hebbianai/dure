@@ -5,6 +5,12 @@ use crate::SqliteDomainStore;
 use crate::agent_runtime_close::EFFECTIVE_CLOSE;
 use crate::error::{corrupt_row, map_sqlx, storage};
 
+/// The first condition is `agent_runtime_transitions_active_idx`'s own, so
+/// SQLite walks that index, in Agent order, and not the whole journal.
+const DEFERRED_AGENTS: &str = "SELECT agent_id FROM agent_runtime_transitions \
+     WHERE state NOT IN ('committed', 'source_retained', 'superseded') \
+     AND state = 'source_stopped' ORDER BY agent_id";
+
 impl SqliteDomainStore {
     /// Bounded journal read in admission order, not a fleet census or a new
     /// cleanup ledger. Read before filtering so old history cannot make a
@@ -27,6 +33,23 @@ impl SqliteDomainStore {
             .map(super::transition_from_row)
             .collect::<Result<Vec<_>, _>>()?;
         Ok((records, partial))
+    }
+
+    /// The Agents whose runtime stopped for a change that nothing has carried
+    /// on, in Agent order. Whether one rests is its projection's to say.
+    pub async fn deferred_agent_runtime_agents(
+        &self,
+    ) -> Result<Vec<AgentIdV1>, DomainStoreErrorV1> {
+        let rows = sqlx::query_scalar::<_, String>(DEFERRED_AGENTS)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|error| map_sqlx("read_deferred_runtime_agents", error))?;
+        rows.into_iter()
+            .map(|id| {
+                AgentIdV1::new(id)
+                    .map_err(|error| storage("corrupt_deferred_runtime_agent", error.to_string()))
+            })
+            .collect()
     }
 
     /// Candidate enumeration only: the native terminal Agents that are not
@@ -56,5 +79,32 @@ impl SqliteDomainStore {
                     .map_err(|error| storage("corrupt_runtime_idle_candidate", error.to_string()))
             })
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn deferred_agents_are_read_from_the_index_of_active_changes() {
+        let root = tempfile::tempdir().unwrap();
+        let store = SqliteDomainStore::open(root.path().join("store.sqlite"))
+            .await
+            .unwrap();
+        let rows = sqlx::query(AssertSqlSafe(format!(
+            "EXPLAIN QUERY PLAN {DEFERRED_AGENTS}"
+        )))
+        .fetch_all(&store.pool)
+        .await
+        .unwrap();
+        let plan: Vec<String> = rows.iter().map(|row| row.get("detail")).collect();
+        let plan = plan.join("\n");
+        assert!(
+            plan.contains("USING INDEX agent_runtime_transitions_active_idx"),
+            "{plan}"
+        );
+        // The index is in Agent order already, so nothing is sorted.
+        assert!(!plan.contains("TEMP B-TREE"), "{plan}");
     }
 }
