@@ -104,6 +104,7 @@ describe("what the host says about itself", () => {
     const [, script] = /^\/bin\/sh -c '([^'\\\n]*)' (.*)$/.exec(command);
 
     expect(command).toBe(`/bin/sh -c '${script}' dure-backend-install ${RUN} dure-cli '' '${url}' '7'`);
+    expect(command.length).toBeLessThan(4_096);
     expect(hostDownloadCommand(RUN, { ...given, allowDowngrade: true })).toMatch(/ dure-cli 'allow-downgrade' 'https:/);
     for (const wrong of [
       "http://github.com/a", "https://github.com/a'b", "https://github.com/$(reboot)", "https://github.com/a b",

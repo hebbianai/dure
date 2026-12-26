@@ -8,6 +8,7 @@ import {
   readdirSync,
   readFileSync,
   readlinkSync,
+  realpathSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -1289,10 +1290,37 @@ describe("dure backend install", () => {
         for (const close of closing.splice(0)) await close();
       });
 
+      /** This computer's shells that a Linux host can have as its /bin/sh. */
+      const SHELLS = ["dash", "bash", "busybox"].flatMap((name) => {
+        const path = ["/usr/bin", "/bin"].map((folder) => join(folder, name)).find((file) => existsSync(file));
+        return path === undefined ? [] : [[name, path]];
+      });
+      /** `command` as a host runs it whose /bin/sh is `shell`, which goes by
+       * the name it is started with. */
+      const under = (shell, command) => {
+        if (shell === "/bin/sh") return command;
+        const named = join(scratch("dure-backend-install-shell-"), "sh");
+        symlinkSync(shell, named);
+        return command.replace(/^\/bin\/sh/, named);
+      };
+
+      /** The processes of the script that runs in `home`, each with the files
+       * it has open, from the environment they inherit. */
+      const processesOf = (home) => readdirSync("/proc").filter((name) => /^\d+$/.test(name)).flatMap((pid) => {
+        try {
+          if (!readFileSync(`/proc/${pid}/environ`, "utf8").split("\0").includes(`HOME=${home}`)) return [];
+          const open = readdirSync(`/proc/${pid}/fd`).map((fd) => readlinkSync(`/proc/${pid}/fd/${fd}`));
+          return [{ command: readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0"), open }];
+        } catch {
+          return []; // It ended meanwhile.
+        }
+      });
+
       /** A home that has an older Dure, on a host whose curl reaches a server
        * that `serve(response, request)` answers for the package, after GitHub's
-       * redirect. `environment` replaces the login's. */
-      async function realHost({ serve, redirect = REDIRECTED, environment } = {}) {
+       * redirect. `environment` replaces the login's, `shell` its /bin/sh, and
+       * `login` runs before the command. */
+      async function realHost({ serve, redirect = REDIRECTED, environment, shell = "/bin/sh", login = "" } = {}) {
         const root = scratch("dure-backend-install-download-");
         const home = hostHome(root);
         const payload = packageData(root);
@@ -1314,7 +1342,7 @@ describe("dure backend install", () => {
         const ended = [];
         const host = linuxHost({
           download: async ({ command, input, options }) => {
-            const exchange = await exchangeSshBackendRequest(["/bin/sh", "-c", command], input, {
+            const exchange = await exchangeSshBackendRequest(["/bin/sh", "-c", `${login}${under(shell, command)}`], input, {
               ...options,
               spawnProcess: (file, args, given) =>
                 spawn(file, args, { ...given, env: environment?.(home, server.environment) ?? server.environment }),
@@ -1482,6 +1510,112 @@ describe("dure backend install", () => {
         expect(await closed).not.toBe(0);
         host.untouched();
       });
+
+      it.each(SHELLS)("stops the download when the client is gone, and lets it try again at once, under %s", async (_name, shell) => {
+        let arrived;
+        const waiting = new Promise((resolve) => { arrived = resolve; });
+        const slow = [];
+        const host = await realHost({
+          shell,
+          // A little at a time and never all of it, the first time only.
+          serve: (response, payload) => {
+            if (slow.length > 0) return void response.end(payload);
+            response.writeHead(200, { "Content-Length": payload.length });
+            let sent = 0;
+            slow.push(setInterval(() => {
+              response.write(payload.subarray(sent, sent + 1));
+              sent += 1;
+              if (sent === 3) arrived();
+            }, 50));
+            return undefined;
+          },
+        });
+        closing.push(() => clearInterval(slow[0]));
+        const command = hostDownloadCommand("0".repeat(32), { root: BACKEND_PAYLOAD_ROOT, url: URL_OF_PAYLOAD, size: host.payload.length });
+        const script = spawn("/bin/sh", ["-c", under(shell, command)], { env: host.environment, stdio: ["pipe", "pipe", "ignore"] });
+        const closed = new Promise((resolve) => script.once("exit", resolve));
+        await waiting;
+
+        const running = processesOf(host.home);
+        expect(running.some(({ command: [program] }) => /curl$/.test(program))).toBe(true);
+        // Only the script itself holds the lock, nothing it started.
+        const lock = realpathSync(join(cacheOf(host.home), "dure-backend-install.lock"));
+        expect(running.filter(({ open }) => open.includes(lock))).toHaveLength(1);
+
+        // As sshd leaves the command when the connection is gone.
+        const left = performance.now();
+        script.stdin.destroy();
+        script.stdout.destroy();
+
+        while (processesOf(host.home).length > 0 && performance.now() - left < 4_000) {
+          await new Promise((resolve) => setTimeout(resolve, 20));
+        }
+        expect(performance.now() - left).toBeLessThan(4_000);
+        expect(processesOf(host.home)).toEqual([]);
+        expect(await closed).not.toBe(0);
+        host.untouched();
+        expect(spawnSync("flock", ["-n", lock, "true"]).status).toBe(0);
+
+        expect((await machine(host, { release: host.release }).run()).cli.buildId).toBe("new");
+        expect(host.streamed).toEqual([]);
+      });
+
+      it.each(SHELLS)("leaves nothing running that could take the client's answer, under %s", async (_name, shell) => {
+        const host = await realHost();
+        const command = under(shell, hostDownloadCommand("0".repeat(32), { root: BACKEND_PAYLOAD_ROOT, url: URL_OF_PAYLOAD, size: host.payload.length }));
+        const script = spawn("/bin/sh", ["-c", command], { env: host.environment, stdio: ["pipe", "pipe", "ignore"] });
+        const closed = new Promise((resolve) => script.once("exit", resolve));
+        let said = "";
+        for await (const chunk of script.stdout.iterator({ destroyOnReturn: false })) {
+          said += chunk;
+          if (said.endsWith("step approve\n")) break;
+        }
+
+        // The script's own shell alone: whatever it forked goes by its name too.
+        const [named] = command.split(" ", 1);
+        expect(processesOf(host.home).filter(({ command: [program] }) => program === named)).toHaveLength(1);
+
+        script.stdin.end("no\n");
+        expect(await closed).not.toBe(0);
+        host.untouched();
+      });
+
+      /** Runs the install on a host whose download fails for its own reason,
+       * which no copy from here would help, and gives back what it says. */
+      async function failsThere(host) {
+        const { run, requests, profiles } = machine(host, { release: host.release });
+        const error = await refusal(run());
+        expect(error.code).toBe("backend_install_host_failed");
+        expect(askedHere(requests)).toEqual(NOTHING_BUT_THE_RECORD);
+        expect(host.streamed).toEqual([]);
+        expect(host.calls).toEqual(["facts"]);
+        expect(profiles()).toEqual(["other"]);
+        host.untouched();
+        return error.message;
+      }
+
+      it.each(SHELLS)("fails, and sends nothing, when the host can't keep the file, under %s", async (_name, shell) => {
+        const host = await realHost({
+          shell,
+          // No file grows past a few blocks, and the write says so.
+          login: 'trap "" XFSZ; ulimit -f 8; ',
+          serve: (response) => response.end(Buffer.alloc(64 * 1024)),
+        });
+        host.release = { ...host.release, bytes: Buffer.alloc(64 * 1024) };
+
+        expect(await failsThere(host)).toMatch(/download step: .*it could not keep the package/s);
+      });
+
+      // A busybox can prefer its own sha256sum, which doesn't fail; it has no b2sum.
+      it.each([["sha256sum", "sh", "/bin/sh"], ...SHELLS.map((shell) => ["b2sum", ...shell])])(
+        "fails, and sends nothing, when the host's %s fails, under %s",
+        async (program, _name, shell) => {
+          const host = await realHost({ shell });
+          writeFileSync(join(host.home, "bin", program), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+
+          expect(await failsThere(host)).toContain(`download step: its ${program} failed`);
+        },
+      );
     });
   });
 });

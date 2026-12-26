@@ -379,8 +379,11 @@ release signature, which this CLI reads and verifies itself. The host downloads 
 payload into a folder only its user can read, with `curl`, over HTTPS alone, and
 reports its size, SHA-256 and BLAKE2b-512 (`sha256sum`, `b2sum`, `od`); it unpacks
 that file only once the CLI has checked them. A file that doesn't match stops the
-install and changes nothing there. A host that can't download it, or has none of
-those programs, gets it over SSH from this computer, which then downloads it. It is
+install and changes nothing there. A host that can't get it from that address, or
+lacks one of those programs, gets it over SSH from this computer, which then
+downloads it. A host that can't keep the file or work out its digests stops the
+install with the reason, and nothing is sent. When this computer is gone during the
+download, the host ends it and removes what it has. The payload is
 installed in the host user's home without root, and its
 backend activated in the user's login shell, whose environment it keeps. If activation fails, or the backend then running is not that
 build, the host's previous Dure commands are put back. Once the profile is pinned

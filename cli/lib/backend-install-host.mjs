@@ -38,8 +38,9 @@ const PAYLOAD_ENTRY = /^(\.\/)?[A-Za-z0-9_-][A-Za-z0-9._-]*(\/[A-Za-z0-9_-][A-Za
 /** How the install's lock step exits while another computer holds the host
  * lock. flock's own errors exit otherwise, and read as a plain failure. */
 export const HOST_BUSY_EXIT = 75;
-/** How the install's download step exits when this host can't download the
- * package itself, after the reason: only then is it sent from the client. */
+/** How the install's download step exits when this host can't get the package
+ * from its address, or lacks a program for it, after the reason: only then is
+ * it sent from the client. */
 const HOST_CANNOT_DOWNLOAD_EXIT = 76;
 /** How long the host's download may take. */
 export const HOST_DOWNLOAD_SECONDS = 600;
@@ -292,11 +293,11 @@ const UNPACKED_STEPS = Object.freeze([
     name: "backup",
     rollsBack: false,
     commands: [
-      `rm -rf "${ROLLBACK}"`,
-      `mkdir -p "${ROLLBACK}"`,
+      `rm -rf "${ROLLBACK}" 9>&-`,
+      `mkdir -p "${ROLLBACK}" 9>&-`,
       `echo "$1" > "${ROLLBACK}/run"`,
       "i=0",
-      `for path in ${REPLACED_PATHS.map((path) => `"${path}"`).join(" ")}; do i=$((i + 1)); echo "$path" >> "${ROLLBACK}/paths"; if [ -e "$path" ] || [ -L "$path" ]; then cp -P "$path" "${ROLLBACK}/$i"; fi; done`,
+      `for path in ${REPLACED_PATHS.map((path) => `"${path}"`).join(" ")}; do i=$((i + 1)); echo "$path" >> "${ROLLBACK}/paths"; if [ -e "$path" ] || [ -L "$path" ]; then cp -P "$path" "${ROLLBACK}/$i" 9>&-; fi; done`,
     ],
   },
   {
@@ -314,7 +315,7 @@ const UNPACKED_STEPS = Object.freeze([
     rollsBack: true,
     commands: [
       "tries=0",
-      `while :; do tries=$((tries + 1)); status=0; answer=$("\${SHELL:-/bin/sh}" -lc "${ACTIVATE_COMMAND} --json\${3:+ --allow-downgrade}" </dev/null 2>&1 9>&-) || status=$?; if [ "$status" -ne 0 ] && [ "$tries" -lt ${ACTIVATE_TRIES} ]; then case "$answer" in *recovering*) sleep ${ACTIVATE_REST_SECONDS}; continue;; esac; fi; break; done`,
+      `while :; do tries=$((tries + 1)); status=0; answer=$("\${SHELL:-/bin/sh}" -lc "${ACTIVATE_COMMAND} --json\${3:+ --allow-downgrade}" </dev/null 2>&1 9>&-) || status=$?; if [ "$status" -ne 0 ] && [ "$tries" -lt ${ACTIVATE_TRIES} ]; then case "$answer" in *recovering*) sleep ${ACTIVATE_REST_SECONDS} 9>&-; continue;; esac; fi; break; done`,
       'printf %s "$answer"',
       "echo",
       '[ "$status" -eq 0 ]',
@@ -323,13 +324,13 @@ const UNPACKED_STEPS = Object.freeze([
   {
     name: "running",
     rollsBack: true,
-    commands: ['cat "$HOME/.dure/backend/control-plane.json"'],
+    commands: ['cat "$HOME/.dure/backend/control-plane.json" 9>&-'],
   },
 ]);
 
 const INSTALL_STEPS = Object.freeze([
   LOCK_STEP,
-  { name: "extract", rollsBack: false, commands: ['tar -xzf - -C "$staging" "$2" 2>&1'] },
+  { name: "extract", rollsBack: false, commands: ['tar -xzf - -C "$staging" "$2" 2>&1 9>&-'] },
   ...UNPACKED_STEPS,
 ]);
 
@@ -348,6 +349,17 @@ const INSTALL_STEPS = Object.freeze([
  * no .curlrc, and gives up on an address that doesn't answer, a transfer that
  * stalls, and one that takes longer than its limit. The package is removed
  * once unpacked, so the install needs the room `installSpace` counts.
+ *
+ * Only a package this host can't get ends with HOST_CANNOT_DOWNLOAD_EXIT. One it
+ * can't keep or can't digest fails the step: a copy sent from the client would
+ * need the same room and the same host.
+ *
+ * The client says nothing until it is asked, so while curl runs a second
+ * process reads its end of stdin: it wakes only when the client is gone, and
+ * ends curl, and with it the step. It is ended before the step reports, so the
+ * answer is left for `approve`. Both are ended with KILL, which a process that
+ * has only just started can't miss. The step runs in a subshell without the
+ * lock's descriptor, so the lock is the script's own and goes with it.
  */
 const DOWNLOAD_STEPS = Object.freeze([
   LOCK_STEP,
@@ -355,20 +367,29 @@ const DOWNLOAD_STEPS = Object.freeze([
     name: "download",
     rollsBack: false,
     commands: [
-      `cannot() { echo "$1"; exit ${HOST_CANNOT_DOWNLOAD_EXIT}; }`,
-      'for program in curl sha256sum b2sum od; do command -v "$program" >/dev/null || cannot "it has no $program"; done',
       'package="$staging/package"',
-      `{ ended=0; curl -q --silent --show-error --fail --location --max-redirs 5 --proto "=https" --proto-redir "=https" --connect-timeout 15 --speed-limit 10000 --speed-time 30 --max-time ${HOST_DOWNLOAD_SECONDS} --url "$4" </dev/null 2>"$staging/said" 9>&- || ended=$?; echo "$ended" >"$staging/ended"; } | head -c "$(($5 + 1))" >"$package" || cannot "it could not keep the package"`,
+      "(exec 9>&- 3<&0",
+      `cannot() { echo "$1"; exit ${HOST_CANNOT_DOWNLOAD_EXIT}; }`,
+      'failed() { echo "$1"; exit 1; }',
+      'for program in curl sha256sum b2sum od head; do command -v "$program" >/dev/null || cannot "it has no $program"; done',
+      `{ curl -q --silent --show-error --fail --location --max-redirs 5 --proto "=https" --proto-redir "=https" --connect-timeout 15 --speed-limit 10000 --speed-time 30 --max-time ${HOST_DOWNLOAD_SECONDS} --url "$4" </dev/null 2>"$staging/said" 3<&- & curl=$!`,
+      '{ read -r gone || :; kill -9 "$curl"; } <&3 >/dev/null & watch=$!',
+      "ended=0",
+      'wait "$curl" || ended=$?',
+      'kill -9 "$watch" || :',
+      'wait "$watch" || :',
+      'echo "$ended" >"$staging/ended"; } 2>/dev/null | head -c "$(($5 + 1))" 2>&1 >"$package" || failed "it could not keep the package"',
       'size=$(($(wc -c <"$package")))',
       'ended=$(cat "$staging/ended")',
+      '[ -n "$ended" ] || failed "it could not keep the package"',
       'if [ "$ended" != 0 ] && [ "$size" -le "$5" ]; then said=$(head -n 1 "$staging/said"); cannot "${said:-curl exited with $ended}"; fi',
-      'sha256=$(sha256sum <"$package") || cannot "its sha256sum failed"',
-      'blake2b512=$(b2sum <"$package") || cannot "its b2sum failed"',
+      'sha256=$(sha256sum <"$package") || failed "its sha256sum failed"',
+      'blake2b512=$(b2sum <"$package") || failed "its b2sum failed"',
       'echo "size=$size"',
       'echo "sha256=${sha256%% *}"',
       'echo "blake2b512=${blake2b512%% *}"',
       'echo "head=$(head -c 2 "$package" | od -An -tx1 | tr -dc 0-9a-f)"',
-      'echo "trailer=$(tail -c 4 "$package" | od -An -tx1 | tr -dc 0-9a-f)"',
+      'echo "trailer=$(tail -c 4 "$package" | od -An -tx1 | tr -dc 0-9a-f)")',
     ],
   },
   {
@@ -379,7 +400,7 @@ const DOWNLOAD_STEPS = Object.freeze([
   {
     name: "extract",
     rollsBack: false,
-    commands: ['tar -xzf "$package" -C "$staging" "$2" 2>&1', 'rm -f "$package"'],
+    commands: ['tar -xzf "$package" -C "$staging" "$2" 2>&1 9>&-', 'rm -f "$package" 9>&-'],
   },
   ...UNPACKED_STEPS,
 ]);
@@ -391,14 +412,14 @@ const DOWNLOAD_STEPS = Object.freeze([
  * `$2` the payload's tar entry; `$3`, when not empty, allows the activation to
  * downgrade; `$4` and `$5` are the address and size of a package the host
  * downloads.
- * What the install starts keeps no copy of the lock's descriptor.
+ * What the script starts keeps no copy of the lock's descriptor.
  */
 const installScript = (steps) => [
   "set -eu",
   "umask 022",
   'mkdir -p "$HOME/.cache"',
   `staging=$(mktemp -d "${INSTALL_CACHE}.XXXXXX")`,
-  'cleanup() { rm -rf "$staging"; }',
+  'cleanup() { rm -rf "$staging" 9>&-; }',
   "trap cleanup EXIT",
   // PIPE: the client is gone, which a script that prints learns no other way.
   'trap "exit 129" HUP INT TERM PIPE',
