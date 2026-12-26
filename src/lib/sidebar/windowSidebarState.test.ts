@@ -343,6 +343,32 @@ describe("window main view", () => {
 		expect(store.getState().tab).toBe("spaces");
 	});
 
+	it("keeps a person in place whose saved tabs this build doesn't know", () => {
+		const saved = JSON.stringify({
+			state: { open: true, width: 300, tab: "later", spacesTab: "later" },
+			version: 2,
+		});
+		expect(initialWindowSidebarState("main", saved, null)).toMatchObject({
+			tab: "spaces",
+			spacesTab: "spaces",
+		});
+	});
+	it("opens on Work once more after an older version rewrote the record", () => {
+		const { spacesTab: _, ...older } = MAIN_WINDOW_SIDEBAR_DEFAULT;
+		const saved = JSON.stringify({
+			state: { ...older, tab: "files" },
+			version: 2,
+		});
+		const next = initialWindowSidebarState("main", saved, null);
+		expect(next).toMatchObject({ tab: "work", spacesTab: "files" });
+		expect(
+			initialWindowSidebarState(
+				"main",
+				serializeWindowSidebarState({ ...next, tab: "files" }),
+				null,
+			).tab,
+		).toBe("files");
+	});
 	it("starts a window restored on Work with Spaces to return to", () => {
 		const store = createWindowSidebarStore({
 			...MAIN_WINDOW_SIDEBAR_DEFAULT,

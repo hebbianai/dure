@@ -11,6 +11,8 @@ import {
 
 export type WindowSidebarScope = "main" | "auxiliary";
 
+/** A tab the Spaces deck shows under: every one but those with a main view
+ * of their own. */
 type DeckTab = Exclude<SidebarTab, "work" | "channels">;
 
 export function spacesTabOf(
@@ -29,6 +31,8 @@ export interface WindowSidebarSnapshot {
 	pluginSelection: PluginSidebarSelection | null;
 }
 
+/** A main window with no saved presentation opens on Work, the overview of
+ * every agent. */
 export const MAIN_WINDOW_SIDEBAR_DEFAULT: WindowSidebarSnapshot = {
 	open: true,
 	width: 300,
@@ -111,7 +115,7 @@ function parseStoredState(
 		// of Work. Keep the previous tab behind Work, even across an immediate quit.
 		const remembered = legacy ? undefined : state.spacesTab;
 		const deck = spacesTabOf(normalizeSidebarTab(remembered));
-		const marked = remembered === deck;
+		const marked = typeof remembered === "string";
 		return {
 			open: typeof open === "boolean" ? open : fallback.open,
 			width:
