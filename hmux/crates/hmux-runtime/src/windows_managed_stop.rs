@@ -1,7 +1,5 @@
 use super::{WindowsServerState, lock};
-use hmux_host::local_protocol::{
-    ManagedProviderStop, OperationReceiptReason, ScreenSnapshotProfile,
-};
+use hmux_host::local_protocol::{ManagedProviderStop, OperationReceiptReason};
 use std::sync::atomic::Ordering;
 
 /// Admits one Host-local stop only after the selected Windows generation proves
@@ -37,10 +35,10 @@ pub(super) fn admit(
         }
     }
     if let Some(expected) = request.expected_conversation.as_ref() {
-        let snapshot = host
-            .current_snapshot(ScreenSnapshotProfile::ViewportOnly)
+        let (metadata, _) = host
+            .inspect_metadata(&state.fence)
             .map_err(|_| OperationReceiptReason::AgentRuntimeChanged)?;
-        let actual = snapshot.provider_conversation_identity.as_deref();
+        let actual = metadata.provider_conversation_identity;
         if !super::managed_stop_fence::matches_provider_conversation(
             &state.common.provider_id,
             expected,

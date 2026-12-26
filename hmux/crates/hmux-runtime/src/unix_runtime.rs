@@ -2648,6 +2648,8 @@ fn run_host(mut packet: HostLaunchPacket) -> Result<()> {
         reserved_priority_connections: HOST_RESERVED_PRIORITY_CONNECTIONS,
         max_queued_bytes: HOST_MAX_SUBSCRIBER_QUEUED_BYTES,
     });
+    #[cfg(feature = "terminal-state-stream")]
+    session_host.activate_durable_terminal_history(&fence)?;
     let state = Arc::new(ServerState {
         common: common.clone(),
         discovery: discovery.clone(),
@@ -2729,8 +2731,6 @@ fn run_host(mut packet: HostLaunchPacket) -> Result<()> {
         )),
         state.diagnostics.clone(),
     )?;
-    #[cfg(feature = "terminal-state-stream")]
-    lock(&state.host)?.activate_durable_terminal_history(&fence)?;
     discovery.publish_ready(&lifetime_lock, ready)?;
     pause_at_guardian_cut_for_test(TestGuardianCutPhase::HostReadyPublished)?;
     state.diagnostics.record_with_resources(
@@ -2833,20 +2833,23 @@ fn run_host(mut packet: HostLaunchPacket) -> Result<()> {
             || discovery_root_generation.is_retired(&packet.discovery_root)
     };
     let host = provider_exit::step("host_lock", state.host.lock());
-    let snapshot = host.as_ref().ok().and_then(|host| {
-        exit.best_effort(
-            "identity_snapshot",
-            host.current_snapshot(ScreenSnapshotProfile::ViewportOnly),
-        )
-    });
+    // Identity is independent of any history commit still in progress.
+    let identity = host
+        .as_ref()
+        .ok()
+        .and_then(|host| exit.best_effort("identity_snapshot", host.inspect_metadata(&fence)))
+        .map(|(metadata, _)| {
+            metadata
+                .provider_conversation_identity
+                .cloned()
+                .map(Box::new)
+        });
     status.failure = managed_session_failure(
         packet.session_class,
         &fence,
         &status,
         completion.terminated,
-        snapshot
-            .as_ref()
-            .map(|s| s.provider_conversation_identity.is_some()),
+        identity.as_ref().map(Option::is_some),
         host.as_ref()
             .ok()
             .and_then(|host| host.current_agent_startup_gate()),
@@ -2925,8 +2928,7 @@ fn run_host(mut packet: HostLaunchPacket) -> Result<()> {
         exit.degraded(code);
         let mut tombstone =
             provider_exit::fallback(fence, provider_process, status, final_output_seq);
-        tombstone.provider_conversation_identity =
-            snapshot.and_then(|s| s.provider_conversation_identity);
+        tombstone.provider_conversation_identity = identity.flatten();
         if !recorded {
             record_exit(&tombstone);
         }
@@ -3447,10 +3449,10 @@ impl ServerState {
             }
         }
         if let Some(expected) = expected_conversation {
-            let snapshot = host
-                .current_snapshot(ScreenSnapshotProfile::ViewportOnly)
+            let (metadata, _) = host
+                .inspect_metadata(&self.fence)
                 .map_err(|_| OperationReceiptReason::AgentRuntimeChanged)?;
-            let actual = snapshot.provider_conversation_identity.as_deref();
+            let actual = metadata.provider_conversation_identity;
             if !managed_stop_fence::matches_provider_conversation(
                 &self.common.provider_id,
                 expected,

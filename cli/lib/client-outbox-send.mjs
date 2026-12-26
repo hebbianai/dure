@@ -17,6 +17,7 @@
 import { BackendTransportError, backendTransportErrorReport, performBackendProfileRequest } from "./backend-transport.mjs";
 import { callerClaim } from "./contracts/caller-agent-environment.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
+import { inboxCommandRefusal, providerCommandName } from "./provider-command.mjs";
 import { requireSendBackend } from "./send-backend-refusal.mjs";
 import { SendFailure } from "./send-failure.mjs";
 import { beginsWith, idBeginning, shortForm, shortId, shortIds } from "./short-id.mjs";
@@ -237,6 +238,8 @@ export async function sendToClient({
   if (!text.trim() || Buffer.byteLength(text, "utf8") > MAX_TEXT_BYTES) {
     throw refusal("A message to a computer holds 1 to 16384 bytes of text.", "dure_send_to_client_invalid");
   }
+  const command = providerCommandName(text);
+  if (command) throw inboxCommandRefusal(relay?.agentId ?? agent ?? "The agent that started this one", command);
   // Tab and newline are kept. Other control characters, line and paragraph
   // separators and direction controls are refused, as the backend refuses
   // them: they would break the computer's quoting of the message.

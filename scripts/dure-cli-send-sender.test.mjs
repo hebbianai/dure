@@ -115,8 +115,8 @@ describe("dure send header", () => {
     expect(opts.messageTitle).toBe("[dure send · from Review worker · label ci-bot]");
     expect(opts.messageSender).toEqual({ session: { sessionId: "session-2", workspaceId: "workspace-1" }, label: "ci-bot" });
     const outside = collaborators();
-    await runSendCommand(["lead", "--track", "/compact"], outside);
-    expect(outside.sendTracked.mock.calls[0][1]).toBe("/compact");
+    await runSendCommand(["lead", "--track", "hello"], outside);
+    expect(outside.sendTracked.mock.calls[0][1]).toBe("hello");
     expect(outside.sendTracked.mock.calls[0][2].messageTitle).toBe("[dure send · unregistered]");
     expect(outside.sendTracked.mock.calls[0][2].messageSender).toEqual({ session: null, label: undefined });
   });

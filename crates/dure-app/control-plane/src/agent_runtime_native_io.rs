@@ -558,6 +558,42 @@ async fn native_transcript_roots(
     Ok(transcript::TranscriptRoots::in_state_directory(&home))
 }
 
+/// Read the beginning, never a tail that could mistake a later prompt for
+/// the first. Use only this binding's account and the provider's own parser
+/// so context the CLI injects isn't counted as the person's message.
+pub(super) async fn native_initial_prompt(
+    state: &ServiceState,
+    selection: &AgentRuntimeSelectionV1,
+    conversation: String,
+) -> Option<dure_app::AgentSpawnPromptDigestV1> {
+    let roots = native_transcript_roots(state, selection).await.ok()?;
+    let provider = selection.provider_id.clone();
+    tokio::task::spawn_blocking(move || {
+        let parse = transcript::turn_parser(provider.as_str())?;
+        let path =
+            transcript::newest_conversation_file(&roots, &[], provider.as_str(), &conversation)
+                .ok()?;
+        let prefix = transcript::bounded_prefix(&path, 512 * 1024)?;
+        let mut asks_nothing = false;
+        for line in prefix.lines().filter(|line| !line.trim().is_empty()) {
+            // An unreadable earlier record may itself have been the prompt.
+            let record = serde_json::from_str(line).ok()?;
+            asks_nothing |= transcript::claude_command_caveat(&record);
+            if let Some((transcript::ConversationTurnRole::User, text)) = parse(&record) {
+                // Such as `/model`: it starts no turn, so it isn't the first prompt.
+                if std::mem::take(&mut asks_nothing) && text.starts_with('/') {
+                    continue;
+                }
+                return Some(dure_app::AgentSpawnPromptDigestV1::sha256(text));
+            }
+        }
+        None
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
 pub(super) async fn native_final_turn(
     state: &ServiceState,
     selection: &AgentRuntimeSelectionV1,

@@ -1,5 +1,8 @@
 #![cfg(unix)]
 
+#[path = "support/exit_evidence.rs"]
+mod exit_evidence;
+
 // The control plane's tests write their fixtures the same way.
 #[path = "../../../../crates/dure-app/control-plane/src/fixture_executable.rs"]
 mod fixture_executable;
@@ -294,9 +297,15 @@ fn stop_fixture(
             .stop(request)
             .expect("exact fixture managed stop");
     } else {
+        let catalog = LocalSessionCatalog::new(discovery);
         session
-            .terminate_standalone(&LocalSessionCatalog::new(discovery), WAIT)
-            .expect("exact fixture standalone stop");
+            .terminate_standalone(&catalog, WAIT)
+            .unwrap_or_else(|error| {
+                panic!(
+                    "exact fixture standalone stop: {error:?}\n{}",
+                    exit_evidence::report(&catalog, descriptor)
+                )
+            });
     }
     let deadline = Instant::now() + WAIT;
     for process in [&descriptor.host_process, &descriptor.provider_process] {
