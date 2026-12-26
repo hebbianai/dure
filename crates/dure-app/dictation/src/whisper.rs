@@ -8,16 +8,16 @@ use crate::{DictationError, Engine, ModelDescriptor, Speech, Transcriber, Transc
 /// which language is spoken, so Korean and English need no switch.
 pub struct WhisperEngine;
 
-/// The models whisper.cpp publishes, with the digests its `models/README.md`
-/// lists. The first is the default: the turbo model reads Korean about as
+/// The models whisper.cpp publishes, each at one revision of its repository.
+/// The first is the default: the turbo model reads Korean about as
 /// well as the full large one at a fraction of its time, and its 5-bit
 /// quantization brings 1.5 GiB down to what a person will wait for.
 const MODELS: [ModelDescriptor; 1] = [ModelDescriptor {
     id: "large-v3-turbo-q5_0",
     file_name: "ggml-large-v3-turbo-q5_0.bin",
-    url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin",
-    sha1: "e050f7970618a659205450ad97eb95a18d69c9ee",
-    about_bytes: 547 * 1024 * 1024,
+    url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-large-v3-turbo-q5_0.bin",
+    sha256: "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2",
+    bytes: 574_041_195,
 }];
 
 /// More threads than this stop helping whisper.cpp and take the machine

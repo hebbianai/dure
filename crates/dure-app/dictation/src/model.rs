@@ -2,7 +2,7 @@ use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use sha1::{Digest, Sha1};
+use sha2::{Digest, Sha256};
 
 use crate::DictationError;
 
@@ -12,13 +12,14 @@ pub struct ModelDescriptor {
     /// Stable across releases: settings name a model by it.
     pub id: &'static str,
     pub file_name: &'static str,
+    /// Names one fixed revision, so that the publisher's next upload is
+    /// not what a person downloads.
     pub url: &'static str,
-    /// Lowercase hex SHA-1 of the file, the digest its publisher lists.
-    pub sha1: &'static str,
-    /// About how long the file is, as its publisher rounds it: what a person
-    /// is told before the download, and the scale of its progress. The digest
-    /// decides whether the file is the model, not this.
-    pub about_bytes: u64,
+    /// Lowercase hex SHA-256 of the file.
+    pub sha256: &'static str,
+    /// The file's length: what a person is told before the download, the
+    /// scale of its progress, and where a longer body is cut off.
+    pub bytes: u64,
 }
 
 /// How a model's bytes arrive: HTTPS in the app, a fixture in a test.
@@ -95,13 +96,12 @@ fn fetch_checked(
 ) -> Result<(), DictationError> {
     let failed = |error: std::io::Error| DictationError::ModelDownloadFailed(error.to_string());
     let mut file = File::create(partial).map_err(failed)?;
-    let mut digest = Sha1::new();
+    let mut digest = Sha256::new();
     let mut received = 0u64;
     fetch.fetch(model.url, &mut |chunk| {
         received += chunk.len() as u64;
-        // Far more than the model's length is not the model: stop before
-        // the disk fills with it.
-        if received > model.about_bytes.saturating_mul(2) {
+        // A longer body is not the model: stop before the disk fills with it.
+        if received > model.bytes {
             return Err(DictationError::ModelCorrupt);
         }
         digest.update(chunk);
@@ -115,7 +115,7 @@ fn fetch_checked(
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect();
-    if hex != model.sha1 {
+    if hex != model.sha256 {
         return Err(DictationError::ModelCorrupt);
     }
     Ok(())
@@ -132,9 +132,9 @@ mod tests {
         id: "test",
         file_name: "test.bin",
         url: "https://models.invalid/test.bin",
-        // `printf "hello dictation" | sha1sum`
-        sha1: "0d6aef81ab95d8ef2b0d49c5b1d5e0fd2da58ec9",
-        about_bytes: BODY.len() as u64,
+        // `printf "hello dictation" | sha256sum`
+        sha256: "bd5cd9f3d688aa07c8d1800eddc68c1ad73a67816bbfeb6ed4509d749ddc6d19",
+        bytes: BODY.len() as u64,
     };
 
     struct Serves(&'static [u8]);
@@ -208,7 +208,7 @@ mod tests {
     fn a_cut_body_and_one_that_never_ends_are_refused() {
         let root = tempfile::tempdir().unwrap();
         let store = ModelStore::new(root.path());
-        // The second is past twice the model's length before it ends.
+        // The second is past the model's length before it ends.
         for body in [
             &b"hello"[..],
             &b"hello dictation and a great deal more than that"[..],

@@ -1685,7 +1685,7 @@ name = "dure-dictation"
 version = "0.1.0"
 dependencies = [
  "cpal",
- "sha1",
+ "sha2 0.10.9",
  "whisper-rs",
 ]
 

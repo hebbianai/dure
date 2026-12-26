@@ -85,7 +85,7 @@ fn model_store() -> Result<ModelStore, String> {
 pub(crate) struct DictationStatus {
     /// `missing`, `downloading` or `ready`.
     model: &'static str,
-    /// About how long the model's file is, for the person who is asked to
+    /// How long the model's file is, for the person who is asked to
     /// download it and for the progress of the download.
     model_bytes: u64,
     received_bytes: u64,
@@ -124,7 +124,7 @@ pub(crate) fn dictation_status(
                 (false, true) => "downloading",
                 (false, false) => "missing",
             },
-            model_bytes: model.about_bytes,
+            model_bytes: model.bytes,
             received_bytes,
             download_failure,
             recording: dictation.recording(),
@@ -225,7 +225,8 @@ pub(crate) async fn dictation_finish<R: tauri::Runtime>(
     .map_err(|error| error.to_string())?
 }
 
-/// The model's file over HTTPS, following its publisher's redirects.
+/// The model's file over HTTPS, following its publisher's redirects as long
+/// as each of them stays on HTTPS.
 struct Https;
 
 impl Fetch for Https {
@@ -235,33 +236,48 @@ impl Fetch for Https {
         sink: &mut dyn FnMut(&[u8]) -> Result<(), DictationError>,
     ) -> Result<(), DictationError> {
         let failed = |detail: String| DictationError::ModelDownloadFailed(detail);
-        // reqwest is built without a TLS provider of its own; a second
-        // install is a harmless Err.
-        let _ = rustls::crypto::ring::default_provider().install_default();
-        let client = reqwest::Client::builder()
-            .connect_timeout(CONNECT_TIMEOUT)
-            // No limit on the whole file, which takes as long as the line
-            // allows: only on how long the line may stay silent.
-            .read_timeout(READ_TIMEOUT)
+        let client = client()
+            .https_only(true)
             .build()
             .map_err(|error| failed(error.to_string()))?;
-        tauri::async_runtime::block_on(async {
-            let mut response = client
-                .get(url)
-                .send()
-                .await
-                .and_then(reqwest::Response::error_for_status)
-                .map_err(|error| failed(error.without_url().to_string()))?;
-            while let Some(chunk) = response
-                .chunk()
-                .await
-                .map_err(|error| failed(error.without_url().to_string()))?
-            {
-                sink(&chunk)?;
-            }
-            Ok(())
-        })
+        receive(&client, url, sink)
     }
+}
+
+fn client() -> reqwest::ClientBuilder {
+    // reqwest is built without a TLS provider of its own; a second install is
+    // a harmless Err.
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    reqwest::Client::builder()
+        .connect_timeout(CONNECT_TIMEOUT)
+        // No limit on the whole file, which takes as long as the line allows:
+        // only on how long the line may stay silent.
+        .read_timeout(READ_TIMEOUT)
+}
+
+/// Hands the body at `url` to `sink` as it arrives.
+fn receive(
+    client: &reqwest::Client,
+    url: &str,
+    sink: &mut dyn FnMut(&[u8]) -> Result<(), DictationError>,
+) -> Result<(), DictationError> {
+    let failed = |detail: String| DictationError::ModelDownloadFailed(detail);
+    tauri::async_runtime::block_on(async {
+        let mut response = client
+            .get(url)
+            .send()
+            .await
+            .and_then(reqwest::Response::error_for_status)
+            .map_err(|error| failed(error.without_url().to_string()))?;
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(|error| failed(error.without_url().to_string()))?
+        {
+            sink(&chunk)?;
+        }
+        Ok(())
+    })
 }
 
 #[cfg(test)]
@@ -281,38 +297,52 @@ mod tests {
         port
     }
 
+    /// What `Https` does once a connection stands, without the TLS a local
+    /// server doesn't have.
+    fn fetch_locally(
+        port: u16,
+        sink: &mut dyn FnMut(&[u8]) -> Result<(), DictationError>,
+    ) -> Result<(), DictationError> {
+        let client = client().build().expect("a client");
+        receive(&client, &format!("http://127.0.0.1:{port}/model.bin"), sink)
+    }
+
     #[test]
     fn a_models_file_arrives_whole_and_in_order() {
         let body: Vec<u8> = (0..600_000u32).map(|i| (i % 251) as u8).collect();
         let port = serve(200, body.clone());
         let mut received = Vec::new();
-        Https
-            .fetch(
-                &format!("http://127.0.0.1:{port}/model.bin"),
-                &mut |chunk| {
-                    received.extend_from_slice(chunk);
-                    Ok(())
-                },
-            )
-            .expect("the file is fetched");
+        fetch_locally(port, &mut |chunk| {
+            received.extend_from_slice(chunk);
+            Ok(())
+        })
+        .expect("the file is fetched");
         assert_eq!(received, body);
     }
 
     #[test]
     fn a_refusing_server_and_a_refusing_sink_both_stop_the_fetch() {
         let port = serve(404, b"gone".to_vec());
-        let refused = Https.fetch(&format!("http://127.0.0.1:{port}/model.bin"), &mut |_| {
-            Ok(())
-        });
+        let refused = fetch_locally(port, &mut |_| Ok(()));
         assert!(
             matches!(refused, Err(DictationError::ModelDownloadFailed(_))),
             "{refused:?}"
         );
 
         let port = serve(200, vec![7; 1024]);
-        let stopped = Https.fetch(&format!("http://127.0.0.1:{port}/model.bin"), &mut |_| {
-            Err(DictationError::ModelCorrupt)
-        });
+        let stopped = fetch_locally(port, &mut |_| Err(DictationError::ModelCorrupt));
         assert_eq!(stopped, Err(DictationError::ModelCorrupt));
+    }
+
+    #[test]
+    fn a_model_is_never_fetched_over_plain_http() {
+        let port = serve(200, vec![7; 1024]);
+        let refused = Https.fetch(&format!("http://127.0.0.1:{port}/model.bin"), &mut |_| {
+            panic!("nothing may arrive")
+        });
+        assert!(
+            matches!(refused, Err(DictationError::ModelDownloadFailed(_))),
+            "{refused:?}"
+        );
     }
 }

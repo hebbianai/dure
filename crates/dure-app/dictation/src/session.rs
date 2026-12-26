@@ -189,15 +189,15 @@ mod tests {
             id: "small",
             file_name: "small.bin",
             url: "",
-            sha1: "",
-            about_bytes: 5,
+            sha256: "",
+            bytes: 5,
         },
         ModelDescriptor {
             id: "large",
             file_name: "large.bin",
             url: "",
-            sha1: "",
-            about_bytes: 7,
+            sha256: "",
+            bytes: 7,
         },
     ];
 

@@ -10,7 +10,7 @@ description = "Speech to text on this computer: an engine, an audio source and a
 # Three parts, each replaceable alone: what turns speech into words
 # (`Engine`), where the speech comes from (`AudioSource`) and how a model's
 # file arrives (`Fetch`). With no feature this crate is those traits, the model
-# store and the session that ties them, on the standard library and SHA-1.
+# store and the session that ties them, on the standard library and SHA-256.
 # The parts that link native code are opt-in, so the backend workspace and its
 # tests build none of it.
 [features]
@@ -21,8 +21,7 @@ whisper = ["dep:whisper-rs"]
 microphone = ["dep:cpal"]
 
 [dependencies]
-# The digest whisper.cpp publishes for its model files is SHA-1.
-sha1 = "0.11"
+sha2 = "0.10"
 cpal = { version = "0.18", optional = true }
 whisper-rs = { version = "0.16", optional = true }
 
