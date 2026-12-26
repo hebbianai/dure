@@ -1,13 +1,15 @@
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
 import fs from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, relative, resolve, sep, win32 } from "node:path";
 import { createPrivateFolder, ownsFolder } from "./app-control-location.mjs";
 import { ownerAbsent } from "./dure-cli-mutation-lock.mjs";
 import { programCandidates, spawn } from "./program-launch.mjs";
 import { tomlStatements } from "./toml-statements.mjs";
 
 const STAGE = /^\.dure-codex-login-([1-9]\d{0,9})-[a-f0-9]{24}$/u;
+const MIN_AGE_MS = 60 * 60 * 1000;
+const PUT_FAILED = "Dure couldn't put the new login in place. An earlier login, if there was one, is unchanged. Sign in again.";
 const REMOVE = { recursive: true, force: true, maxRetries: 3, retryDelay: 50 };
 const PRIVATE = { mode: 0o600, flag: "wx" };
 
@@ -19,7 +21,8 @@ function reap(home) {
     const folder = join(home, name);
     try {
       const stat = fs.lstatSync(folder);
-      if (!stat.isDirectory() || !ownsFolder(folder, stat)) continue;
+      // A container sharing this home may not see a recent host PID.
+      if (!stat.isDirectory() || Date.now() - stat.mtimeMs < MIN_AGE_MS || !ownsFolder(folder, stat)) continue;
       const marker = join(folder, "child.pid");
       const child = fs.lstatSync(marker, { throwIfNoEntry: false });
       if (child) {
@@ -34,12 +37,56 @@ function reap(home) {
   }
 }
 
-function setting(home, name) {
+// A Windows short name can survive path normalization. Compare file
+// identities too, before reading or sharing any settings.
+function isLogin(stat, login) {
+  return login && stat.dev === login.dev && stat.ino === login.ino;
+}
+
+// Auto reads the keyring first even if a login file exists. Other stores
+// may also depend on the home path. Leave them and user-created login
+// links (which Dure itself never creates) to Codex in the original home.
+function fileSettings(home, existing) {
+  if (existing?.isSymbolicLink()) return;
+  const inputs = new Set([".env"]);
+  const path = join(home, "config.toml");
+  let config;
   try {
-    return fs.readFileSync(join(home, name));
-  } catch (error) {
-    if (error.code !== "ENOENT") throw error;
-    return undefined;
+    const stat = fs.statSync(path, { throwIfNoEntry: false });
+    if (stat) {
+      if (!stat.isFile() || isLogin(stat, existing)) return;
+      config = fs.readFileSync(path);
+    }
+    const { tables } = tomlStatements(config?.toString() ?? "", value => inputs.add(value));
+    const store = tables[0].statements.find(({ path }) =>
+      path.length === 1 && path[0] === "cli_auth_credentials_store");
+    if (!store || store.value === "file") return { config, inputs };
+  } catch {
+    // Let Codex read and diagnose a configuration we cannot interpret.
+  }
+}
+
+// A string anywhere in the config may name an input. Never expose a
+// directory, a login (including aliases), or files outside the real home.
+function linkInput(home, folder, input, existing) {
+  const parts = input.split(/[\\/]/u);
+  if (parts[0] === ".") parts.shift();
+  if (!parts.length || parts.some(part => !part || part === "." || part === ".." ||
+    /^(auth\.json|config\.toml|child\.pid)$/iu.test(part) || STAGE.test(part) ||
+    (process.platform === "win32" && /:|[. ]$/u.test(part)))) return;
+  try {
+    const source = fs.realpathSync.native(join(home, ...parts));
+    const resolved = relative(home, source);
+    if (!resolved || resolved.split(sep).some(part =>
+      part === ".." || STAGE.test(part) || part.toLowerCase() === "auth.json") || win32.isAbsolute(resolved)) return;
+    const stat = fs.statSync(source);
+    if (!stat.isFile() || stat.nlink !== 1 || isLogin(stat, existing)) return;
+    const target = join(folder, ...parts);
+    fs.mkdirSync(dirname(target), { recursive: true, mode: 0o700 });
+    if (process.platform === "win32") fs.copyFileSync(source, target, fs.constants.COPYFILE_EXCL);
+    else fs.symlinkSync(source, target);
+  } catch {
+    // Optional or unavailable inputs are for Codex to diagnose.
   }
 }
 
@@ -54,9 +101,15 @@ function startCodex(args, env) {
       for (const path of programCandidates("codex.exe", { env })) {
         const bin = dirname(path);
         const script = join(bin, "node_modules/@openai/codex/bin/codex.js");
-        if (fs.existsSync(join(bin, "codex.cmd")) && fs.existsSync(script)) {
-          return spawn(process.execPath, [script, ...args], options);
-        }
+        const shim = join(bin, "codex.cmd");
+        if (!fs.existsSync(shim)) continue;
+        if (fs.existsSync(script)) return spawn(process.execPath, [script, ...args], options);
+        // pnpm and other layouts only expose the batch launcher. Pass its
+        // absolute path as data. The arguments are fixed login flags.
+        const cmd = win32.join(env.SystemRoot || "C:\\Windows", "System32", "cmd.exe");
+        return spawn(cmd, ["/D", "/V:OFF", "/S", "/C", `""%DURE_CODEX_CMD%" ${args.join(" ")}"`], {
+          ...options, env: { ...env, DURE_CODEX_CMD: shim }, windowsVerbatimArguments: true,
+        });
       }
     }
     throw error;
@@ -64,12 +117,14 @@ function startCodex(args, env) {
 }
 
 function syncLogin(path) {
-  const stat = fs.lstatSync(path);
+  const stat = fs.lstatSync(path, { throwIfNoEntry: false });
+  if (!stat) return false;
   if (!stat.isFile() || !stat.size || stat.nlink !== 1) throw new Error("Invalid login file.");
   const fd = fs.openSync(path, fs.constants.O_RDWR | fs.constants.O_NOFOLLOW);
   try {
     if (process.platform !== "win32") fs.fchmodSync(fd, 0o600);
     fs.fsyncSync(fd);
+    return true;
   } finally {
     fs.closeSync(fd);
   }
@@ -77,11 +132,14 @@ function syncLogin(path) {
 
 // Windows may deny replacement while an agent has the file open. Never
 // unlink the destination, even briefly. Keep listening for cancellation.
-async function publish(folder, auth, canceled, sleep) {
+async function publish(folder, auth, canceled, sleep, errorOutput) {
   const next = join(folder, "auth.json");
-  syncLogin(next);
+  if (!syncLogin(next)) {
+    errorOutput("Codex finished without a login file. If your system uses the keyring, run codex login directly in the original CODEX_HOME.");
+    return false;
+  }
   for (let attempt = 0; !canceled(); attempt++) {
-    if (fs.lstatSync(auth, { throwIfNoEntry: false })?.isSymbolicLink()) return false;
+    if (fs.lstatSync(auth, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error(PUT_FAILED);
     try {
       fs.renameSync(next, auth);
       return true;
@@ -103,30 +161,29 @@ export async function loginCodex({ deviceAuth }, { environment, homeDirectory, e
   let child;
   let canceled = false;
   let timer;
+  // A forced stop may kill only a launcher, leaving the real Codex alive.
+  // Keep its private folder for age- and PID-checked recovery next time.
+  let forced = false;
+  const forceStop = () => { forced = child.kill("SIGKILL"); };
   const stop = onInterrupt((signal) => {
+    if (canceled) return;
     canceled = true;
-    if (child?.kill(process.platform === "win32" ? "SIGTERM" : signal)) {
-      timer = setTimeout(() => child.kill("SIGKILL"), 1500).unref();
-    }
-  });
+    if (!child) return;
+    if (process.platform === "win32") forceStop();
+    else if (child.kill(signal)) timer = setTimeout(forceStop, 1500).unref();
+  }, { repeat: true });
   try {
     fs.mkdirSync(home, { recursive: true, mode: 0o700 });
     reap(home);
     const existing = fs.lstatSync(auth, { throwIfNoEntry: false });
-    const config = setting(home, "config.toml");
-    const store = tomlStatements(config?.toString() ?? "").tables[0].statements.find(
-      ({ path }) => path.length === 1 && path[0] === "cli_auth_credentials_store")?.value;
-    // Keyring entries are keyed by the real home. Dure never links auth.json
-    // in an account overlay, but leave a user's own link to Codex as before.
-    const direct = existing?.isSymbolicLink() || store === "keyring" || (store === "auto" && !existing);
-    if (!direct) {
+    const settings = fileSettings(home, existing);
+    if (settings) {
       const stage = join(home, `.dure-codex-login-${process.pid}-${randomBytes(12).toString("hex")}`);
       createPrivateFolder(stage);
       folder = stage;
-      if (config) fs.writeFileSync(join(folder, "config.toml"), config, PRIVATE);
-      const dotenv = setting(home, ".env");
-      if (dotenv) fs.writeFileSync(join(folder, ".env"), dotenv, PRIVATE);
-      if (store === "auto") args.unshift("-c", 'cli_auth_credentials_store="file"');
+      if (settings.config) fs.writeFileSync(join(folder, "config.toml"), settings.config, PRIVATE);
+      const root = fs.realpathSync.native(home);
+      for (const input of settings.inputs) linkInput(root, folder, input, existing);
     }
     child = startCodex(args, { ...environment, CODEX_HOME: folder ?? home });
     const closed = once(child, "close");
@@ -134,27 +191,28 @@ export async function loginCodex({ deviceAuth }, { environment, homeDirectory, e
       try {
         fs.writeFileSync(join(folder, "child.pid"), String(child.pid), PRIVATE);
       } catch (error) {
-        child.kill("SIGKILL");
+        forceStop();
         await closed;
         throw error;
       }
     }
     const [code] = await closed;
+    clearTimeout(timer);
     if (canceled || code !== 0) return false;
-    return direct || await publish(folder, auth, () => canceled, sleep);
+    return !folder || await publish(folder, auth, () => canceled, sleep, errorOutput);
   } catch {
-    errorOutput(folder && child?.pid ? "Could not save the Codex login. The previous login is unchanged."
+    errorOutput(folder && child?.pid ? PUT_FAILED
       : "Could not start Codex sign-in. Check that Codex is installed and the folder is accessible.");
     return false;
   } finally {
     clearTimeout(timer);
-    stop();
-    if (folder) {
+    if (folder && !forced) {
       try {
         fs.rmSync(folder, REMOVE);
       } catch {
         errorOutput("Could not remove the temporary Codex folder. Dure will try again at the next sign-in.");
       }
     }
+    stop();
   }
 }

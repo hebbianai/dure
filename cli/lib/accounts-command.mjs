@@ -28,9 +28,10 @@ export const ACCOUNTS_HELP = `dure accounts — sign in, list, register, forget 
 
 login runs Codex interactively on this computer, in CODEX_HOME or ~/.codex.
 It opens a browser, or uses a device code with --device-auth or on a headless
-host. For file storage it replaces the login only after success. Keyring
-logins and linked auth.json files use Codex directly. No backend is contacted
-and no account is registered.
+host. When cli_auth_credentials_store is "file" or unset, Dure replaces the
+file only after success. With "auto", "keyring", any other store or a linked
+auth.json, Codex signs in directly and canceling may lose the previous login.
+No backend is contacted and no account is registered.
 
 add signs ${wordList(SIGN_IN_PROVIDERS, "or")} in on the backend's host, also over --backend from
 another computer. The backend makes the folder PROVIDER-NAME under that host's

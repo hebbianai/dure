@@ -11,6 +11,7 @@ import {
 } from "@testing-library/react";
 import type { ComponentProps, ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { providerDefaultRemoteLoginCmd } from "@/lib/agents/providers";
 import type { BackendSignInActions } from "@/components/agents/useBackendSignIn";
 import type { AgentPanelDockProps } from "@/components/panels/agentPanelContract";
 import { StructuredAgentPanel as StructuredAgentPanelImpl } from "@/components/panels/StructuredAgentPanel";
@@ -1572,7 +1573,7 @@ describe("StructuredAgentPanel mount", () => {
 					kind: "ssh",
 					hostId: "host-1",
 					hostName: "devbox",
-					commandLine: "env -u CODEX_HOME codex login --device-auth",
+					commandLine: providerDefaultRemoteLoginCmd("codex"),
 					title: label,
 				},
 			);
