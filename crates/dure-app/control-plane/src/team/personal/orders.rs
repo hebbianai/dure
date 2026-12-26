@@ -32,8 +32,8 @@ struct Order {
     child: PrincipalId,
     lead: Party,
     waiting: bool,
-    /// The uninterrupted prefix of the order and its automatic replies.
-    through: u64,
+    /// Replies to the lead can follow a notice for the person.
+    reports: BTreeSet<u64>,
     /// Invalidate open timelines on every client when the person joins.
     joined: Option<u64>,
 }
@@ -53,13 +53,12 @@ impl Orders {
                 };
                 if message.author != order.child {
                     order.joined.get_or_insert(message.seq);
-                } else if message.seq == order.through + 1
-                    && message.ask.is_none()
+                } else if message.ask.is_none()
                     && message.answers.is_none()
                     && message.signed.is_none()
                     && automatic_reply_to(&message.client_id) == Some(1)
                 {
-                    order.through = message.seq;
+                    order.reports.insert(message.seq);
                 }
             }
             Change::SettleDelivery { id, .. } if agent_start::is_note_delivery(id) => {
@@ -146,12 +145,12 @@ impl Home<'_> {
                     child: m.principal,
                     lead,
                     waiting: m.held,
-                    through: m.last_seq,
+                    reports: BTreeSet::new(),
                     joined: None,
                 }
             });
-            if m.seq > 1 && (m.question || automatic_reply_to(&m.client_id) != Some(1)) {
-                order.through = order.through.min(m.seq - 1);
+            if m.seq > 1 && !m.question && automatic_reply_to(&m.client_id) == Some(1) {
+                order.reports.insert(m.seq);
             }
         }
         found
@@ -210,12 +209,9 @@ impl Opened {
         seq: u64,
     ) -> bool {
         self.orders_ready(state, home).await
-            && self
-                .orders
-                .lock()
-                .by_dm
-                .get(dm)
-                .is_some_and(|order| order.joined.is_none() && seq <= order.through)
+            && self.orders.lock().by_dm.get(dm).is_some_and(|order| {
+                order.reports.contains(&seq) && order.joined.is_none_or(|joined| seq < joined)
+            })
     }
 
     pub(crate) async fn project_orders(
@@ -313,6 +309,12 @@ impl Opened {
 impl Order {
     /// Only opening the conversation should advance its real read mark.
     fn unread(&self, last: u64, read: u64) -> u64 {
-        last.saturating_sub(read.max(self.through))
+        let read = read.max(1);
+        if last <= read {
+            return 0;
+        }
+        // Exclude the lead's reports individually. A notice between the
+        // order and a delayed report stays unread until the person reads it.
+        last - read - self.reports.range(read + 1..=last).count() as u64
     }
 }

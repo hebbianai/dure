@@ -1894,6 +1894,65 @@ async fn old_order_and_report_are_the_agents_on_desktop_and_phone() {
 }
 
 #[tokio::test]
+async fn an_old_order_report_after_a_notice_does_not_alert_the_person() {
+    recovered_order(false).await;
+}
+
+#[tokio::test]
+async fn an_old_order_report_after_a_notice_leaves_only_the_notice_unread() {
+    recovered_order(true).await;
+}
+
+async fn recovered_order(check_unread: bool) {
+    let (root, mut state, _, _) = backend().await;
+    state.phone_hub.notices = crate::phone_hub::notices::Notices::new(root.path(), true);
+    let state = Arc::new(state);
+    let (run, dm) = old_order(&state, child_note("run-abcdef012345", &root)).await;
+    let (opened, home) = personal_ops::opened(&state, None).await.unwrap();
+    let agent = &run.plan.agent_id;
+    let mut first = first_turn(&run);
+    let next = crate::now_ms().unwrap();
+    first.finished_at_ms = Some(next);
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    let sent = kept_notice_tests::notify(
+        &state,
+        json!({
+            "schemaVersion": 1, "text":"Agent notice", "sender":{"agentId":agent}
+        }),
+    )
+    .await;
+    assert_eq!(sent["result"]["kept"]["seq"], 2, "{sent}");
+    assert_eq!(
+        kept_notice_tests::recent(&state).await["items"][0]["unread"],
+        1
+    );
+    let (_subscriber, mut alerts) = state.phone_hub.notices.join().unwrap();
+    assert_eq!(
+        personal_replies::conclude(&state, &opened, &home, agent, &first, Some(next))
+            .await
+            .unwrap(),
+        personal_replies::TurnAnswer::Posted
+    );
+    let page = messages(&state, json!(dm)).await;
+    assert_eq!(page.len(), 3);
+    assert_eq!(page[2]["body"], "The release notes are ready.");
+    if check_unread {
+        for _ in 0..2 {
+            let row = &kept_notice_tests::recent(&state).await["items"][0];
+            assert_eq!(row["unread"], 1);
+            assert_eq!(row["lastReadSeq"], 1);
+            state.phone_hub.shutdown().await;
+            state.phone_hub.host(Weak::new()).await.unwrap();
+        }
+    } else {
+        assert!(matches!(
+            alerts.try_recv(),
+            Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+        ));
+    }
+}
+
+#[tokio::test]
 async fn old_order_reverts_to_the_original_conversation_when_the_person_writes() {
     use team_personal_tests::{command, post};
     let (root, state, _, _) = backend().await;
