@@ -5,7 +5,6 @@ import {
 } from "@/components/spaces/SpacesRows";
 import type { PaneRow } from "./spacesRowTypes";
 import { InlineConfirmRow } from "@/components/ui/inline-confirm";
-import { t } from "@/lib/i18n";
 import {
 	availableStandaloneDiff,
 	type DiffReviewCapability,
@@ -15,6 +14,7 @@ import { type PickRunLine, pickedRuns } from "@/lib/ui/rowPicks";
 interface SpacesCloseConfirm {
 	readonly anchorKey: string;
 	readonly question: string;
+	readonly confirmLabel: string;
 	readonly destructive?: boolean;
 	readonly busy: boolean;
 }
@@ -116,7 +116,7 @@ export function SpacesOpenRowList({
 						wholeQuestion
 						confirmVariant={confirm.destructive ? "destructive" : "default"}
 						question={confirm.question}
-						confirmLabel={t("spaces.actions.confirm")}
+						confirmLabel={confirm.confirmLabel}
 						busy={confirm.busy}
 						onConfirm={onCloseConfirm}
 						onCancel={onCloseCancel}

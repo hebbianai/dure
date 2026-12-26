@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import { t } from "@/lib/i18n";
-import { paneRemovalLabel } from "./spacesRemovalAction";
+import { paneRemovalLabel, paneRemovalQuestion } from "./spacesRemovalAction";
 
 it("distinguishes closing views from stopping terminal programs", () => {
 	expect(paneRemovalLabel(1, 0)).toBe(t("common.closePane"));
@@ -10,7 +10,24 @@ it("distinguishes closing views from stopping terminal programs", () => {
 		t("spaces.actions.endTerminals", { n: 3 }),
 	);
 	expect(paneRemovalLabel(3, 2)).toBe(
-		t("spaces.actions.closeMixed", { panes: 1, terminals: 2 }),
+		t("spaces.actions.closePanes", { n: 3 }),
+	);
+});
+
+it("says which programs stop when a mixed selection closes", () => {
+	const one = paneRemovalQuestion(3, 1, 1);
+	expect(one).toBe(
+		[
+			t("spaces.actions.confirmClosePanes", { n: 3 }),
+			t("spaces.actions.terminalsStop.one"),
+			t("spaces.actions.agentsContinue"),
+		].join(" "),
+	);
+	expect(paneRemovalQuestion(4, 2, 0)).toContain(
+		t("spaces.actions.terminalsStop.other", { n: 2 }),
+	);
+	expect(paneRemovalQuestion(2, 2, 0)).toContain(
+		t("spaces.actions.terminalWarning"),
 	);
 });
 

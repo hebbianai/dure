@@ -86,9 +86,10 @@ describe("useSpacesSelection agent removal", () => {
       result.current.onSpaceClick(click, "two", "d2");
     });
     act(() => result.current.menuHandlers.onClose("one"));
-    expect(result.current.closeConfirm?.question).toContain("pane 1개");
+    expect(result.current.closeConfirm?.question).toContain("pane 2개");
+    expect(result.current.closeConfirm?.confirmLabel).toBe("pane 2개 닫기");
     expect(result.current.closeConfirm?.question).toContain("터미널 1개");
-    expect(result.current.closeConfirm?.question).toContain("되돌릴 수 없");
+    expect(result.current.closeConfirm?.question).toContain("프로그램이 멈춥니다");
     expect(result.current.closeConfirm?.question).toContain("에이전트는 계속 실행");
     act(() => result.current.clearSelection());
     mocks.closeSpacePanes.mockResolvedValue({ failed: [] });

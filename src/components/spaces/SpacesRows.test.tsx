@@ -444,7 +444,7 @@ describe("OpenSpaceRow managed promotion", () => {
         container.querySelector(`[data-space-key="${space.key}"]`) as Element,
       );
       const subTrigger = await screen.findByRole("menuitem", {
-        name: "데스크탑으로 이동",
+        name: "Space로 이동",
       });
       subTrigger.focus();
       fireEvent.keyDown(subTrigger, { key: "ArrowRight" });

@@ -318,17 +318,25 @@ export async function captureSpacesList(page, capture) {
           } else if (kind === "terminal")
             assert.match(text, /End terminal|터미널 종료/);
           else
-            assert.match(
-              text,
-              /Close panes \(2\) and end terminals \(1\)|pane 2개 닫고 터미널 1개 종료/,
-            );
+            assert.match(text, /Close 3 panes|pane 3개 닫기/);
           const box = await menu.boundingBox();
           await capture(name + "-" + kind, {
             ...clip,
             width: Math.ceil(box.x + box.width + 24),
           });
-          await page.keyboard.press("Escape");
-          await menu.waitFor({ state: "hidden" });
+          if (kind === "agent") {
+            await page.keyboard.press("Escape");
+            await menu.waitFor({ state: "hidden" });
+          } else {
+            // The question, whose button repeats the menu's words.
+            await menu.getByRole("menuitem").last().click();
+            await menu.waitFor({ state: "hidden" });
+            await settle();
+            await capture(name + "-" + kind + "-question", clip);
+            await page
+              .getByRole("button", { name: /^(Cancel|취소)$/ })
+              .click();
+          }
           if (kind === "mixed") await toggleMixed();
         }
       }

@@ -192,7 +192,7 @@ function moveEntry(context: SpaceMenuContext): SpaceMenuEntry {
     return {
       kind: "submenu",
       id: "move",
-      label: t("spaces.desktop.moveToDesktop"),
+      label: t("workspace.paneMenu.moveToSpace"),
       entries: [
         ...moveTargets.map(
           (desktop): SpaceMenuEntry => ({
@@ -206,7 +206,7 @@ function moveEntry(context: SpaceMenuContext): SpaceMenuEntry {
         {
           kind: "item",
           id: "move-new",
-          label: t("common.newDesktop"),
+          label: t("spaces.desktop.moveToNew"),
           action: { type: "move-to-new-desktop" },
         },
       ],

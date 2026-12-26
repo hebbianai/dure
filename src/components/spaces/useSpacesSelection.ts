@@ -46,7 +46,10 @@ import {
   rowPicksWithin,
 } from "@/lib/ui/rowPicks";
 import { DEFAULT_UI_PREFS } from "@/lib/settings/uiPrefs";
-import { paneRemovalQuestion } from "@/lib/spaces/spacesRemovalAction";
+import {
+  paneRemovalLabel,
+  paneRemovalQuestion,
+} from "@/lib/spaces/spacesRemovalAction";
 import type { SpaceMenuHandlers } from "@/components/spaces/SpacesRows";
 import type { PaneRow as SpaceRow } from "./spacesRowTypes";
 import type { useDiffReviewCapabilities } from "@/components/scm/useDiffReviewCapabilities";
@@ -105,6 +108,7 @@ export function useSpacesSelection({
   const [closeConfirm, setCloseConfirm] = useState<{
     readonly anchorKey: string;
     readonly question: string;
+    readonly confirmLabel: string;
     readonly destructive: boolean;
     readonly items: readonly PaneCloseTarget[];
     readonly busy: boolean;
@@ -381,6 +385,7 @@ export function useSpacesSelection({
           anchorKey: key,
           destructive: terminals > 0,
           question,
+          confirmLabel: paneRemovalLabel(items.length, terminals),
           items,
           busy: false,
         });

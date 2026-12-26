@@ -166,6 +166,7 @@ describe("picked rows", () => {
 				closeConfirm={{
 					anchorKey: "agent:work-551",
 					question: "End it?",
+					confirmLabel: "End",
 					busy: false,
 				}}
 			/>,

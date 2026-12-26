@@ -191,8 +191,8 @@ describe("pane ownership", () => {
     expect(ids(entries).includes("promote-managed")).toBe(cli);
     expect(entries.slice(-1)[0]).toMatchObject({ label: t("spaces.actions.endTerminal") });
   });
-  it("names both effects of a mixed selection", () => {
+  it("names a mixed selection by everything it closes", () => {
     expect(buildSpaceMenu({ count: 5, terminalCount: 2 }).slice(-1)[0])
-      .toMatchObject({ label: t("spaces.actions.closeMixed", { panes: 3, terminals: 2 }) });
+      .toMatchObject({ label: t("spaces.actions.closePanes", { n: 5 }) });
   });
 });
