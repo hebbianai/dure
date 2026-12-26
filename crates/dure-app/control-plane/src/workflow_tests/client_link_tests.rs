@@ -1654,6 +1654,27 @@ async fn parked_after(state: &ServiceState, log: &Mutex<RemoteLog>, opens: usize
     now().expect("the link tried again after it had parked")
 }
 
+/// Checks that `remote-a`'s parked link tries nothing before the keeper's next
+/// sweep under [`FAST`] is due, which is a minute after the clock stops here.
+/// The short real wait only lets a try that shouldn't be there show: a slow
+/// machine can miss one, and never fails without one.
+async fn stays_parked(state: &ServiceState, log: &Mutex<RemoteLog>) {
+    let opens = log.lock().unwrap().opens.len();
+    tokio::time::pause();
+    tokio::time::advance(FAST.sweep - Duration::from_secs(60)).await;
+    tokio::time::resume();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(
+        log.lock().unwrap().opens.len(),
+        opens,
+        "a parked link tried before the sweep was due"
+    );
+    assert_eq!(
+        state.client_links.state("remote-a").unwrap().phase,
+        crate::client_link::LinkPhase::Parked
+    );
+}
+
 /// A message that waits unsettled is fetched once: the link reads on from
 /// where the last read ended, so each later read waits on the remote for
 /// the read's whole wait instead of coming back at once. Only consents that
@@ -1759,8 +1780,8 @@ async fn an_unreachable_backend_is_tried_less_often_then_left() {
         state.client_links.state("remote-a").unwrap().last_failure,
         Some(crate::client_link::LinkFailure::Unreachable)
     );
-    // Its next tries are the eight of a consent change: one it had made by
-    // itself would add to them.
+    stays_parked(&state, &log).await;
+    // Its next tries are the eight of a consent change.
     state.client_links.consents_changed();
     assert_eq!(parked_after(&state, &log, 8).await, (16, 8));
     keeper.abort();
@@ -1777,8 +1798,8 @@ async fn an_unsupported_backend_parks_at_once() {
         state.client_links.state("remote-a").unwrap().last_failure,
         Some(crate::client_link::LinkFailure::Unsupported)
     );
-    // Its next try is a consent change's: one it had made by itself would add
-    // to it.
+    stays_parked(&state, &log).await;
+    // Its next try is a consent change's.
     state.client_links.consents_changed();
     assert_eq!(parked_after(&state, &log, 1).await, (2, 1));
     keeper.abort();
@@ -1870,8 +1891,10 @@ async fn a_sweep_gives_a_parked_link_one_try() {
     let (_root, state, log) = linked(Remote::Unreachable).await;
     let keeper = tokio::spawn(crate::client_link::keep_links(Arc::clone(&state)));
     assert_eq!(parked_after(&state, &log, 0).await, (8, 8));
+    stays_parked(&state, &log).await;
     sweep().await;
     assert_eq!(parked_after(&state, &log, 8).await, (9, 9));
+    stays_parked(&state, &log).await;
     sweep().await;
     assert_eq!(parked_after(&state, &log, 9).await, (10, 10));
     // A second try of a sweep would come before the eight of this consent
