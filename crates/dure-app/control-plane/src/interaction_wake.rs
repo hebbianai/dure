@@ -269,11 +269,6 @@ pub(crate) async fn prepare_wake_request(
     {
         return Err(SIGNED_OUT_WAKE_REASON);
     }
-    if observed.as_ref().is_some_and(|observed| {
-        awaits_first_turn(&observed.provider_id, observed.provider_reported())
-    }) {
-        return Err(FIRST_TURN_WAKE_REASON);
-    }
     let limit_resets_at_ms = match &observed {
         Some(observed) => recorded_limit_reset(state, &runtime_kind_id, session, observed).await,
         None => None,
@@ -539,31 +534,17 @@ async fn record_queued_wake(
 /// signs in or recovery moves the conversation to another account.
 const SIGNED_OUT_WAKE_REASON: &str = "provider_wake_signed_out";
 
-/// The provider has not reported from this process yet. agy (1.5.32) says
-/// nothing when it resumes a conversation, and its startup questions, such as
-/// whether to trust the folder, can be on screen while it already runs its
-/// servers; it reports nothing while one is open. So until its first report,
-/// as a turn's start or end gives, nothing proves its prompt is ready: the
-/// Host would refuse the prompt, and typing could answer such a question. The
-/// wake waits for the agent's next turn without a prompt attempt; the message
-/// stays in the inbox (#1925). Cursor's session-start hook reports identity
-/// only; its first activity report likewise proves it passed startup (#3110).
-const FIRST_TURN_WAKE_REASON: &str = "provider_wake_awaits_first_turn";
-
-/// Whether a wake to an observed `provider_id` session must wait for its
-/// first turn: a provider whose prompt Dure can't see ready until it reports,
-/// with no report from this process yet. However that turn ended, finished,
-/// cancelled, at a limit or on an error, its report proves the prompt was
-/// past any startup question.
-fn awaits_first_turn(provider_id: &str, provider_reported: bool) -> bool {
-    matches!(provider_id, "antigravity" | "cursor") && !provider_reported
-}
+/// Why a backend of 0.3.67 or older queued a wake to an agent that had not run
+/// a turn since it started. Now the Host is asked, as for any other agent.
+/// Such wakes are retried for their last day, so this goes with the release
+/// after the next.
+const OLD_FIRST_TURN_WAKE_REASON: &str = "provider_wake_awaits_first_turn";
 
 /// Whether a wake can reach a `provider_id` process that has only just
-/// started and reported nothing yet: not one that waits for its first turn
-/// ([`awaits_first_turn`]).
+/// started and reported nothing yet. Whether agy or Cursor is past its startup
+/// questions shows only once it runs, so no message starts one for itself.
 pub(crate) fn reaches_a_fresh_process(provider_id: &str) -> bool {
-    !awaits_first_turn(provider_id, false)
+    !matches!(provider_id, "antigravity" | "cursor")
 }
 
 /// The Host held the wake: the provider is stopped at a usage or rate limit
@@ -579,9 +560,7 @@ const RETRYABLE_WAKE_REASONS: &[&str] = &[
     UNREAD_WAKE_REASON,
     SESSION_REBOUND_WAKE_REASON,
     person::UNAVAILABLE,
-    // Retried with a look at the Session only: no prompt is attempted until
-    // the provider has reported from its process.
-    FIRST_TURN_WAKE_REASON,
+    OLD_FIRST_TURN_WAKE_REASON,
     "hmux_agent_prompt_runtime_changed",
     "hmux_input_draft_pending",
     HELD_AT_LIMIT_WAKE_REASON,
@@ -596,7 +575,7 @@ const RETRYABLE_WAKE_REASONS: &[&str] = &[
 const IMMEDIATE_FLUSH_WAKE_REASONS: &[&str] = &[
     SESSION_REBOUND_WAKE_REASON,
     person::UNAVAILABLE,
-    FIRST_TURN_WAKE_REASON,
+    OLD_FIRST_TURN_WAKE_REASON,
     "hmux_agent_prompt_runtime_changed",
     "hmux_input_draft_pending",
     HELD_AT_LIMIT_WAKE_REASON,
@@ -885,18 +864,18 @@ mod tests {
     }
 
     #[test]
-    fn a_wake_without_a_ready_prompt_waits_for_its_process_to_report() {
+    fn a_message_starts_no_agent_whose_startup_questions_show_only_once_it_runs() {
         for provider in ["antigravity", "cursor"] {
-            // A session-start identity alone does not prove prompt readiness.
-            assert!(awaits_first_turn(provider, false));
-            assert!(!awaits_first_turn(provider, true));
             assert!(!reaches_a_fresh_process(provider));
         }
-        // Other providers report their prompt themselves.
-        assert!(!awaits_first_turn("claude", false));
-        assert!(!awaits_first_turn("codex", false));
         assert!(reaches_a_fresh_process("claude") && reaches_a_fresh_process("codex"));
-        assert!(RETRYABLE_WAKE_REASONS.contains(&FIRST_TURN_WAKE_REASON));
+    }
+
+    #[test]
+    fn a_wake_an_older_backend_queued_until_the_first_turn_is_still_retried() {
+        for reasons in [RETRYABLE_WAKE_REASONS, IMMEDIATE_FLUSH_WAKE_REASONS] {
+            assert!(reasons.contains(&OLD_FIRST_TURN_WAKE_REASON));
+        }
     }
 
     #[test]
