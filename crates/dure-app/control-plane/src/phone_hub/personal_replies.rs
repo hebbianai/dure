@@ -21,20 +21,23 @@ use super::personal_route::mention_ids;
 /// How the person's words are answered, as the agent that received them or
 /// is reminded of them is told. Being kept is not being notified: an agent
 /// that takes one for the other reports it wrongly, or sends it again.
-pub(super) const HOW_TO_ANSWER: &str = "Your final response returns to this conversation \
-    automatically unless you already wrote to the person after their latest message. You can \
-    write directly with `dure notify -- <text>`. If you do after their latest message, send your \
-    final answer with it too. An answer kept in this conversation is there for the person to \
-    read, even when no app or phone could be notified: the command's receipt says both, and a \
-    kept answer is never sent again.";
-
-/// How a native provider whose transcript Dure cannot read answers the
-/// person's words. Keeps the same kept-vs-notified distinction as
-/// [`HOW_TO_ANSWER`].
-pub(super) const HOW_TO_ANSWER_MANUALLY: &str = "Your terminal response is not sent to this \
-    conversation automatically. To answer the user, run `dure notify -- <text>`. An answer kept in \
-    this conversation is there for the person to read, even when no app or phone could be \
-    notified: the command's receipt says both, and a kept answer is never sent again.";
+pub(super) fn how_to_answer(auto_reply: bool) -> String {
+    let delivery = if auto_reply {
+        "Your final response returns to this conversation automatically unless you already wrote \
+         to the person after their latest message. You can write directly with `dure notify -- \
+         <text>`. If you do after their latest message, send your final answer with it too."
+    } else {
+        // Dure cannot read this provider's transcript.
+        "Your terminal response is not sent to this conversation automatically. To answer the \
+         user, run `dure notify -- <text>`."
+    };
+    format!(
+        "{delivery} An answer kept in this conversation is there for the person to read, even \
+         when no app or phone could be notified: the command's receipt says both, and a kept \
+         answer is never sent again. Give a command the person should run in a fenced code block \
+         of its own: the exact text to paste, without `$`. Say why first."
+    )
+}
 
 /// Recovery discovery runs only at route startup or a workspace wake.
 /// These queries never mark a message read or write as the person.

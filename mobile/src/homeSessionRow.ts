@@ -60,21 +60,27 @@ function recoveryField(text: string, pinned: boolean): HTMLElement {
  * line; the lifecycle word of a session that cannot be attached yet; the
  * words an unknown state is named by; and what the agent's recovery does on
  * its own. `namesState` says the words name the state, so its mark is not
- * named again. The open row (`current`) is not called unattachable.
+ * named again. The open row (`current`) is not called unattachable. While the
+ * person's message waits (`messageWaits`), the row's other words say that its
+ * agent rests, so these don't.
  */
 export function rowStateWords(
 	view: HomeRow,
 	now: number,
 	current = false,
+	messageWaits = false,
 ): { readonly fields: HTMLElement[]; readonly namesState: boolean } {
 	const fields: HTMLElement[] = [];
-	const state = homeRowDisplayState(view);
+	// One whose provider exited on its own ended, whatever its last state read.
+	const state = view.need?.reason === "unexpected_exit" ? "exited" : homeRowDisplayState(view);
 	if (view.notificationsMuted) fields.push(mutedMarker());
 	// A session that cannot be attached yet — starting, restoring, degraded —
 	// leads with its lifecycle word, not a sentence (2026-09-15 승연, 안 3):
 	// it is why the row does not open, so a long line never cuts it off. An
 	// ended one needs no word: its hollow mark says it.
-	const lifecycleWord = !current && isUnattachable(view) && state !== "exited";
+	// One that rests says that instead (`recoveryText`, #3928).
+	const rests = view.agent?.restingSinceMs !== undefined;
+	const lifecycleWord = !current && isUnattachable(view) && state !== "exited" && !rests;
 	if (lifecycleWord)
 		fields.push(infoText(view.row.source.session.lifecycle, false, "session-row__field"));
 	// An agent whose state is not known leads with the words its mark is
@@ -84,7 +90,8 @@ export function rowStateWords(
 	const namesState = !lifecycleWord && state === "unknown" && !view.computerSilent;
 	if (namesState)
 		fields.push(infoText(t(AGENT_STATUS_MARK.unknown.labelKey), false, "session-row__field"));
-	const recovery = view.agent && recoveryText(view.agent, now);
+	const agent = messageWaits && rests ? { ...view.agent, restingSinceMs: undefined } : view.agent;
+	const recovery = agent && recoveryText(agent, now);
 	if (recovery) fields.push(recoveryField(recovery, view.agent?.heldReason === "pinned"));
 	return { fields, namesState };
 }

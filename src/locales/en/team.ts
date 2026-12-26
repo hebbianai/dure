@@ -484,4 +484,5 @@ export const teamEnglishTranslations: Record<string, string> = {
 	"team.message.receipt.answered": "Answered",
 	"team.message.receipt.waits": "Your message waits",
 	"team.notDelivered.unconfirmed": "{agent} may not have received this. You can send it again.",
+	"team.notDelivered.waiting": "{agent} hasn't taken this yet.",
 };

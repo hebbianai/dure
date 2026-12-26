@@ -580,9 +580,12 @@ async fn a_switch_goes_at_once_when_the_reading_says_its_model_is_used_up() {
 /// An agent runs the model its conversation's latest turn records, as its
 /// successor would launch with it, else the one its selection names: a full
 /// window of that model counts, and the switch goes at once, its stop too.
-/// Claude's own limit message records none, and a model the agent moved
-/// off, a `/model` since its latest turn, or no model at all, keep the
-/// switch waiting, as another model's full window does (#2662).
+/// Claude's limit message since names the model whose window the turn ran
+/// out of, also after a `/model`; one over every model names none, and the
+/// turn's model counts. A name no window of the account reports, such as
+/// "Extra usage", is no model: the model is unknown, not the turn's. A model the agent moved off, a `/model` since its
+/// latest turn, or no model at all, keep the switch waiting, as another
+/// model's full window does (#2662).
 #[tokio::test]
 async fn a_switch_counts_the_model_its_conversation_runs() {
     let dialog = json!({"attention": "input_required", "attention_id": "dialog-1",
@@ -598,7 +601,13 @@ async fn a_switch_counts_the_model_its_conversation_runs() {
         (
             "Claude's limit message since",
             None,
-            &[fable, Turn::LimitMessage][..],
+            &[fable, Turn::Limit("Fable")][..],
+            true,
+        ),
+        (
+            "Fable's own limit message after a /model to it",
+            None,
+            &[opus, Turn::ModelCommand, Turn::Limit("Fable")][..],
             true,
         ),
         (
@@ -609,6 +618,18 @@ async fn a_switch_counts_the_model_its_conversation_runs() {
         ),
         ("its selection names Fable", Some("fable"), &[][..], true),
         ("its turns ran Opus", None, &[opus][..], false),
+        (
+            "a weekly limit message after turns on Fable",
+            None,
+            &[fable, Turn::Limit("weekly")][..],
+            true,
+        ),
+        (
+            "a limit named after no window the account reports",
+            None,
+            &[fable, Turn::Limit("Extra usage")][..],
+            false,
+        ),
         ("it moved to Opus since", None, &[fable, opus][..], false),
         (
             "a /model since its latest turn",
@@ -670,8 +691,9 @@ async fn a_switch_counts_the_model_its_conversation_runs() {
 enum Turn {
     /// A reply of the model it ran.
     Reply(&'static str),
-    /// Its own limit message, which no model wrote.
-    LimitMessage,
+    /// Its own message that a turn ran out of the named limit, which no
+    /// model wrote.
+    Limit(&'static str),
     /// The person running `/model`.
     ModelCommand,
 }
@@ -693,10 +715,11 @@ fn record_turns(root: &std::path::Path, turns: &[Turn]) {
                 Turn::Reply(model) => json!({"type": "assistant", "timestamp": at,
                     "requestedModel": model, "message": {"role": "assistant", "model": model,
                         "content": [{"type": "text", "text": "Done"}]}}),
-                Turn::LimitMessage => json!({"type": "assistant", "timestamp": at,
-                    "isApiErrorMessage": true, "message": {"role": "assistant",
-                        "model": "<synthetic>", "content": [{"type": "text",
-                            "text": "You've hit your Fable limit"}]}}),
+                Turn::Limit(name) => json!({"type": "assistant", "timestamp": at,
+                    "isApiErrorMessage": true, "error": "rate_limit", "isSidechain": false,
+                    "message": {"role": "assistant", "model": "<synthetic>",
+                        "content": [{"type": "text", "text": format!(
+                            "You've hit your {name} limit · resets Dec 28 at 4pm (Asia/Seoul)")}]}}),
                 Turn::ModelCommand => json!({"type": "user", "timestamp": at,
                     "message": {"role": "user", "content": "<command-name>/model</command-name>\n\
                         <command-message>model</command-message>\n<command-args></command-args>"}}),
@@ -1253,6 +1276,63 @@ async fn a_restart_stopping_background_work_rejects_invalid_and_conflicting_atte
         "agent_runtime_transition_idempotency_conflict"
     );
     assert_eq!(active_switch(&state).await, Some(admitted));
+}
+
+/// `endedConversation` goes with `wakeAfterStop` alone, and always says
+/// whether there is a conversation. A session that runs is refused.
+#[tokio::test]
+async fn a_start_of_an_ended_session_rejects_other_options_and_a_missing_answer() {
+    let (_root, _destination, mut state, launcher) = setup_provider(Vec::new(), "claude").await;
+    make_fixture_mutation_authority(&mut state);
+    write_restart_inspection(&mut state, "claude", json!({}), false, None);
+    let ask = |attempt: &str, ended: Value| {
+        let mut request = update_request(&state, attempt, false);
+        request.body["endedConversation"] = ended;
+        request
+    };
+    let mut without_wake = ask("no-wake", json!({ "id": null }));
+    without_wake
+        .body
+        .as_object_mut()
+        .unwrap()
+        .remove("wakeAfterStop");
+    let mut invalid = vec![
+        without_wake,
+        ask("no-id", json!({})),
+        ask("empty-id", json!({ "id": "" })),
+        ask("unknown", json!({ "id": null, "force": true })),
+    ];
+    let authority = state
+        .store
+        .agent_checkpoint_binding_authority(&AgentIdV1::new("coordinator-1").unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    let mut observed_idle = ask("expectedIdle", json!({ "id": null }));
+    observed_idle.body["expectedIdle"] = json!({
+        "sourceAuthority": AgentRuntimeBindingAuthorityV1::NativeCli { authority },
+        "runtimeRevision": 1, "observedThroughOutputSeq": 1,
+    });
+    invalid.push(observed_idle);
+    for option in ["scheduledWorkHolds", "stopBackgroundWork"] {
+        let mut request = ask(option, json!({ "id": null }));
+        request.body[option] = json!(true);
+        invalid.push(request);
+    }
+    for request in invalid {
+        assert_eq!(
+            dispatch(&state, &request).await.unwrap_err().code,
+            "agent_runtime_hibernate_request_invalid",
+            "{}",
+            request.body
+        );
+    }
+    let running = dispatch(&state, &ask("running", json!({ "id": null })))
+        .await
+        .unwrap_err();
+    assert_eq!(running.code, "agent_runtime_source_not_ended");
+    assert_eq!(active_switch(&state).await, None);
+    assert!(launcher.requests().is_empty());
 }
 
 /// Even after admission with `stopBackgroundWork: true`, if a foreground turn

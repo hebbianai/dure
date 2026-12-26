@@ -45,6 +45,8 @@ export const agents: Record<string, string> = {
 	"agents.nextUp.results": "결과 있음",
 	"agents.row.result": "결과 있음",
 	"agents.row.continuesAt": "{time}에 이어서 진행",
+	"agents.row.resting": "쉬는 중",
+	"agents.row.restingFor": "쉬는 중 · {time}",
 	"agents.row.heldOtherOrganization": "{time}까지 {account}에서 대기 (같은 조직 계정 없음)",
 	"agents.row.heldPinned": "{time}까지 {account}에서 대기 (이 계정에 고정됨)",
 	"agents.row.heldUnlisted": "{time}까지 {account}에서 대기 (이 계정은 복구 목록에 없음)",

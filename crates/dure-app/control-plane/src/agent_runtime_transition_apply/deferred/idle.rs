@@ -632,6 +632,7 @@ async fn capture(
             wake_after_stop: false,
             scheduled_work_holds: false,
             stop_background_work: false,
+            ended_conversation: None,
             expected_idle: Some(ObservedIdleV1 {
                 source_authority: *authority,
                 runtime_revision: fence.runtime_revision(),
@@ -733,6 +734,7 @@ mod tests {
             wake_after_stop: false,
             scheduled_work_holds: false,
             stop_background_work: false,
+            ended_conversation: None,
             expected_idle: Some(ObservedIdleV1 {
                 source_authority: source.1.clone(),
                 runtime_revision: source.2,

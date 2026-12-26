@@ -53,6 +53,8 @@ import {
 	lookupSecondaryWindow,
 	pollForWindow,
 	revealSecondaryWindow,
+	SECONDARY_WINDOW_OPEN_TIMEOUT_MS,
+	secondaryWindowOpening,
 	SecondaryWindowOperationTimeout,
 	waitForSecondaryWindowCreation,
 } from "@/lib/workspace/window/secondaryWindowOperation";
@@ -358,11 +360,12 @@ async function revealOrCreateSecondaryWindow({
   // "없음"을 보고 같은 label로 생성하면 두 번째가 거부된다. 진행 중 표시로 막는다.
   if (openingSecondaryWindows.has(label)) return "busy";
   openingSecondaryWindows.add(label);
+  const opening = secondaryWindowOpening();
   try {
     const { WebviewWindow } = await import("@tauri-apps/api/webviewWindow");
-    const existing = await lookupSecondaryWindow(() => WebviewWindow.getByLabel(label));
+    const existing = await opening.lookup(() => WebviewWindow.getByLabel(label));
     if (existing) {
-      if (focus) await revealSecondaryWindow(existing);
+      if (focus) await opening.reveal(existing);
       return "revealed";
     }
     const w = new WebviewWindow(label, {
@@ -375,8 +378,8 @@ async function revealOrCreateSecondaryWindow({
       focus,
       backgroundThrottling: "disabled" as BackgroundThrottlingPolicy,
     });
-    const created = await waitForSecondaryWindowCreation(w, () => WebviewWindow.getByLabel(label));
-    if (focus) await revealSecondaryWindow(created);
+    const created = await opening.creation(w, () => WebviewWindow.getByLabel(label));
+    if (focus) await opening.reveal(created);
     return "created";
   } finally {
     openingSecondaryWindows.delete(label);
@@ -438,20 +441,19 @@ export async function openAgentSessionWindow(
 	rememberAgentSessionSource(agentId, source);
   if (openingSecondaryWindows.has(ownLabel)) return;
   openingSecondaryWindows.add(ownLabel);
+  const opening = secondaryWindowOpening();
   try {
     const { WebviewWindow } = await import("@tauri-apps/api/webviewWindow");
 		// A large window that followed a conversation to this Agent keeps the
 		// label it was opened with.
 		const followedLabel = followedSessionWindowLabel(agentId);
 		const followed = followedLabel
-			? await lookupSecondaryWindow(() =>
-					WebviewWindow.getByLabel(followedLabel),
-				)
+			? await opening.lookup(() => WebviewWindow.getByLabel(followedLabel))
 			: null;
 		const label = followedLabel && followed ? followedLabel : ownLabel;
 		const existing =
 			followed ??
-			(await lookupSecondaryWindow(() => WebviewWindow.getByLabel(label)));
+			(await opening.lookup(() => WebviewWindow.getByLabel(label)));
     if (existing) {
 			uncertainSessionWindows.delete(label);
 			void publishAgentSessionSource(
@@ -459,11 +461,13 @@ export async function openAgentSessionWindow(
 				agentId,
 				source,
 			).catch(() => {});
-      await revealSecondaryWindow(existing);
+      await opening.reveal(existing);
       return;
     }
 		const uncertain = uncertainSessionWindows.get(label);
 		if (uncertain && uncertain.expiresAt > Date.now()) {
+			// The opening that gave this window up waited its whole time for
+			// it; this one only looks whether it has come since.
 			const recovered = await waitForSecondaryWindowCreation(
 				uncertain.window,
 				() => WebviewWindow.getByLabel(label),
@@ -474,7 +478,7 @@ export async function openAgentSessionWindow(
 				agentId,
 				source,
 			).catch(() => {});
-			await revealSecondaryWindow(recovered);
+			await opening.reveal(recovered);
 			return;
 		}
 		uncertainSessionWindows.delete(label);
@@ -499,7 +503,7 @@ export async function openAgentSessionWindow(
     });
 		let created: CreatedSecondaryWindow;
 		try {
-			created = await waitForSecondaryWindowCreation(w, () =>
+			created = await opening.creation(w, () =>
 				WebviewWindow.getByLabel(label),
 			);
 		} catch (error) {
@@ -512,7 +516,7 @@ export async function openAgentSessionWindow(
 			throw error;
 		}
 		uncertainSessionWindows.delete(label);
-    await revealSecondaryWindow(created);
+    await opening.reveal(created);
   } catch (e) {
     console.error("Failed to open the session window:", e);
   } finally {
@@ -558,7 +562,7 @@ async function goToPopoutWindow(spaceId: string, name: string) {
 		LATE_WINDOW_MS,
 		200,
 	);
-	if (late) await revealSecondaryWindow(late);
+	if (late) await revealSecondaryWindow(late, SECONDARY_WINDOW_OPEN_TIMEOUT_MS);
 }
 
 /** Tells the window of a popout Space what to do there. A window hears

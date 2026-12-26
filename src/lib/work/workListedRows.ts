@@ -2,7 +2,7 @@
 // menu bar item and the quick message box. Read outside React from the app's
 // stores, as Work shows them and named as Work names them, so both list the
 // same rows the same way.
-import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
+import { listedDisplayStates, useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { followWaitingCount } from "@/lib/agents/waitingCount";
 import {
 	conversationPresentationRevision,
@@ -100,7 +100,7 @@ export function readWorkListedRows(limit = Number.POSITIVE_INFINITY): WorkListed
 		choices,
 		agentRelationsOfState(state),
 		readNeedsPerson(),
-		useAgentAttention.getState().displayStates,
+		listedDisplayStates(useAgentAttention.getState()),
 		state.sessionActivity,
 		state.sessionTitle,
 		state.sessionCwd,
@@ -176,7 +176,12 @@ export function followWorkListedRows(changed: () => void): () => void {
 			}
 		}),
 		useAgentAttention.subscribe((state, previous) => {
-			if (state.displayStates !== previous.displayStates || state.recoveryWaits !== previous.recoveryWaits) {
+			if (
+				state.displayStates !== previous.displayStates ||
+				state.restingSince !== previous.restingSince ||
+				state.recoveryUnknown !== previous.recoveryUnknown ||
+				state.recoveryWaits !== previous.recoveryWaits
+			) {
 				changed();
 			}
 		}),
