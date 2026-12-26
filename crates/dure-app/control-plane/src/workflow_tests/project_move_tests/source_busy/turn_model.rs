@@ -136,17 +136,20 @@ async fn the_conversation_a_caller_names_is_read_without_asking_the_host() {
         ".dure/accounts/claude-other/projects/original-project",
         elsewhere,
     );
-    for (conversation, ran) in [
-        (None, json!("claude-opus-5-6")),
-        (Some(named), json!("claude-sonnet-5-6")),
-        (Some(elsewhere), Value::Null),
-        (Some("../original-project/x"), Value::Null),
+    let own = "coordinator-session";
+    for (session, conversation, ran) in [
+        (own, named, json!("claude-sonnet-5-6")),
+        // The Agent runs in another Session, so its own Host is asked.
+        ("another-session", named, json!("claude-opus-5-6")),
+        (own, elsewhere, Value::Null),
+        (own, "../original-project/x", Value::Null),
     ] {
-        let agent = json!({"agentId": "coordinator-1", "conversationId": conversation});
+        let running = json!({"sessionId": session, "conversationId": conversation});
+        let agent = json!({"agentId": "coordinator-1", "running": running});
         let answer = listed(&state, json!([agent])).await.unwrap();
         assert_eq!(
             answer["agents"][0]["latestTurn"]["model"], ran,
-            "{conversation:?}"
+            "{session} {conversation}"
         );
     }
 }

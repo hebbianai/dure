@@ -1645,9 +1645,15 @@ describe("dure ls says what each live Agent's latest turn ran on (#4181)", () =>
     expect(requestBackend).toHaveBeenCalledTimes(1);
     expect(requestBackend.mock.calls[0][1]).toMatchObject({ operation: "agent_runtime.turn_model.list",
       body: { schemaVersion: 1, agents: [
-        { agentId: "agent-1", conversationId: "conversation-1" }, { agentId: "agent-2" }, { agentId: "agent-3" }] } });
+        { agentId: "agent-1", running: { sessionId: "one", conversationId: "conversation-1" } }, { agentId: "agent-2" }, { agentId: "agent-3" }] } });
     expect(rows[0].turnModels).toEqual([entry("agent-1", "claude-opus-5-6")]);
     expect(cells).toEqual(["claude-opus-5-6/high", "claude-opus-5-6/high (set to claude-fable-5-2)", "-", "-", "-"]);
+  });
+
+  it("leaves it to the backend which of two Sessions an Agent runs in, and never sends an unusable ID", async () => {
+    const { requestBackend } = await listed([row("old", ["agent-1"], "alive", "conversation-old"),
+      row("new", ["agent-1", null], "alive", "conversation-new")]);
+    expect(requestBackend.mock.calls[0][1].body.agents).toEqual([{ agentId: "agent-1" }]);
   });
 
   it("says unknown where the backend cannot say, and asks nothing when no row names a live Agent", async () => {

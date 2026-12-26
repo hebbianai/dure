@@ -1,6 +1,7 @@
 import { backendReleaseCurrency, observeBackendRelease } from "./backend-release.mjs";
 import { runBoundedCommand } from "./bounded-command.mjs";
 import { readTurnModels } from "./agent-turn-model.mjs";
+import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { readRecoveryWaits } from "./recovery-waits.mjs";
 import { readRestingAgents, restingAgentOf } from "./resting-agents.mjs";
 import { asksBackendForAgents, readBackendProjection } from "./session-backend-projection.mjs";
@@ -125,14 +126,19 @@ export function withTurnModels(collect, {
   readModels = readTurnModels,
 } = {}) {
   const agentIds = (session) => session.liveness.state === "alive"
-    ? namingProjection(session).agents.map(({ id }) => id) : [];
+    ? namingProjection(session).agents.map(({ id }) => id).filter(isDureDomainIdV1) : [];
   return async (query) => {
     const report = await collect(query);
     const rows = report.sessions ?? (report.session ? [report.session] : []);
-    const asked = new Map(rows.flatMap((session) => {
+    const asked = new Map();
+    for (const session of rows) {
       const conversationId = session.runtime?.conversationIdentity?.conversationId;
-      return agentIds(session).map((agentId) => [agentId, { agentId, ...(conversationId ? { conversationId } : {}) }]);
-    }));
+      for (const agentId of agentIds(session)) {
+        // Two Sessions can name one Agent; only the backend knows which it runs in.
+        const known = conversationId && !asked.has(agentId);
+        asked.set(agentId, { agentId, ...(known ? { running: { sessionId: session.sessionId, conversationId } } : {}) });
+      }
+    }
     const models = asked.size === 0 ? [] : await readModels(query.backend ?? localBackend, [...asked.values()], {
       requestBackend: query.requestBackend,
       deadlineMs: query.deadlineMs ?? DEFAULT_SESSION_QUERY_DEADLINE_MS,

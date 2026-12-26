@@ -27,8 +27,9 @@ function parseTurnModel(entry) {
 
 /** What the turns of `agents` ran on, without the Agents whose provider
  * records no model, or null when the backend cannot say, as one that predates
- * the request. Each names its `agentId`, and the `conversationId` its Host
- * says it runs where the caller knows it: the backend then asks no Host. */
+ * the request. Each names its `agentId`, and where the caller knows it the
+ * Session it runs in and the conversation that Session's Host says it runs
+ * (`running`): the backend then asks no Host. */
 export async function readTurnModels(backend, agents, {
   requestBackend = performBackendProfileRequest,
   deadlineMs,

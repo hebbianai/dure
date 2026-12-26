@@ -91,11 +91,20 @@ struct ListBody {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct AskedV1 {
     agent_id: AgentIdV1,
-    /// The conversation the Agent's terminal runs, from a caller that has just
-    /// heard it from the Host, which is then not asked again. It is looked for
-    /// only among those of the Agent's own account.
+    /// From a caller that has just heard it from the Agent's Host, which is
+    /// then not asked again.
     #[serde(default)]
-    conversation_id: Option<String>,
+    running: Option<RunningV1>,
+}
+
+/// The conversation a terminal Session runs, as its Host says. It counts only
+/// while the Agent is bound to that Session, and is looked for only among the
+/// conversations of the Agent's own account.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RunningV1 {
+    session_id: String,
+    conversation_id: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -157,10 +166,7 @@ pub(crate) async fn list(state: &ServiceState, body: &Value) -> Result<Value, St
 }
 
 async fn read(state: &ServiceState, asked: AskedV1) -> Option<AgentTurnModelV1> {
-    let AskedV1 {
-        agent_id,
-        conversation_id,
-    } = asked;
+    let AskedV1 { agent_id, running } = asked;
     let (observed, _) = read_unwaited(state, &agent_id).await.ok()?;
     let rests = observed.resting_since_ms().is_some();
     let (selection, authority, runs) = match observed {
@@ -183,7 +189,7 @@ async fn read(state: &ServiceState, asked: AskedV1) -> Option<AgentTurnModelV1> 
     if !records_turn_settings(selection.provider_id.as_str()) {
         return None;
     }
-    let run = match conversation(state, &selection, &authority, runs, conversation_id).await {
+    let run = match conversation(state, &selection, &authority, runs, running).await {
         Some(conversation) => latest_run(state, &selection, conversation).await,
         None => None,
     };
@@ -206,11 +212,12 @@ async fn conversation(
     selection: &AgentRuntimeSelectionV1,
     authority: &AgentRuntimeBindingAuthorityV1,
     runs: bool,
-    given: Option<String>,
+    given: Option<RunningV1>,
 ) -> Option<String> {
     if let (true, AgentRuntimeBindingAuthorityV1::NativeCli { authority }) = (runs, authority) {
-        if given.is_some() {
-            return given;
+        if let Some(given) = given.filter(|given| given.session_id == authority.binding.session_id)
+        {
+            return Some(given.conversation_id);
         }
         let inspection = tokio::time::timeout(
             HOST_PATIENCE,
