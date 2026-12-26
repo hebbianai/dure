@@ -7,10 +7,10 @@ import { attachChatRuntimes } from "./session-chat-runtime.mjs";
 import { collectAliveSessionQuery, collectLiveFirstSessionQuery } from "./session-census.mjs";
 import { namingProjection } from "./session-naming.mjs";
 import {
-  DEFAULT_SESSION_QUERY_DEADLINE_MS,
   capabilitiesManifestOf,
   preserveCapabilitiesManifest,
-} from "./session-query.mjs";
+} from "./hmux-capabilities-cache.mjs";
+import { DEFAULT_SESSION_QUERY_DEADLINE_MS } from "./session-query.mjs";
 import { attachFolderQuestions } from "./session-folder-question.mjs";
 import { installedHostBuild, sessionHostBuild } from "./session-host-build.mjs";
 

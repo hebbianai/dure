@@ -3,6 +3,12 @@ import { backendReleaseNotice } from "./backend-release.mjs";
 import { backendRequestFailure } from "./backend-request-failure.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { runBoundedCommand } from "./bounded-command.mjs";
+import {
+  applySelectedProbeReceipts,
+  attachCapabilitiesManifest,
+  readHmuxCapabilitiesManifest,
+  selectProbeTargets,
+} from "./hmux-capabilities-cache.mjs";
 import { exactKeys, record } from "./contracts/wire-validation.mjs";
 import {
   MAX_SESSIONS_LIST_ITEMS,
@@ -62,7 +68,6 @@ const PROBE_RECEIPT_KEY_VALID = Object.freeze({
   processLoad: (receipt) => record(receipt.processLoad),
   providerConversationIdentity: (receipt) => record(receipt.providerConversationIdentity),
 });
-const HMUX_CAPABILITY_OUTPUT_BYTES = 64 * 1024;
 const LOCAL_HMUX_PROBE_PROCESS_GRACE_MS = 100;
 const MAX_SESSION_QUERY_TRANSPORT_BYTES =
   MAX_SESSION_QUERY_OUTPUT_BYTES + 64 * 1024;
@@ -483,22 +488,6 @@ function backendErrorReport(action, error, profile, startedAt, limits) {
   );
 }
 
-const reportCapabilitiesManifest = new WeakMap();
-
-/** Returns the Hmux capabilities manifest read while collecting `report`, if any. */
-export function capabilitiesManifestOf(report) {
-  return report && typeof report === "object" ? reportCapabilitiesManifest.get(report) : undefined;
-}
-
-/** Propagates a cached Hmux capabilities manifest onto a derived report object. */
-export function preserveCapabilitiesManifest(source, derived) {
-  const manifest = capabilitiesManifestOf(source);
-  if (manifest !== undefined && derived && typeof derived === "object") {
-    reportCapabilitiesManifest.set(derived, manifest);
-  }
-  return derived;
-}
-
 export async function collectSessionQuery({
   action,
   hmuxCommand = "hmux",
@@ -629,39 +618,19 @@ export async function collectSessionQuery({
           )).slice(0, MAX_SESSION_QUERY_ITEMS)
         : [];
     if (action === "list") {
-      let manifest = hmuxCapabilitiesCache?.get(hmuxCommand);
-      let capabilityObservedAtMs = Date.now();
-      let capabilityDurationMs = 0;
-      if (manifest === undefined) {
-        const capability = await execute(
-          [hmuxCommand, "capabilities", "--json"],
-          {
-            timeoutMs: deadline,
-            maxCaptureBytes: HMUX_CAPABILITY_OUTPUT_BYTES,
-            signal,
-          },
+      const capabilityRead = await readHmuxCapabilitiesManifest({
+        hmuxCommand, deadline, startedAt, signal, execute, hmuxCapabilitiesCache,
+      });
+      if (!capabilityRead.ok) {
+        return errorReport(
+          action,
+          commandErrorCode(capabilityRead.capability),
+          capabilityRead.observedAtMs,
+          capabilityRead.durationMs,
+          limits,
         );
-        capabilityObservedAtMs = Date.now();
-        capabilityDurationMs = Math.max(
-          0,
-          capabilityObservedAtMs - startedAt,
-        );
-        if (capability.kind !== "success") {
-          return errorReport(
-            action,
-            commandErrorCode(capability),
-            capabilityObservedAtMs,
-            capabilityDurationMs,
-            limits,
-          );
-        }
-        try {
-          manifest = JSON.parse(capability.stdout || "");
-        } catch {}
-        if (manifest !== undefined && hmuxCapabilitiesCache) {
-          hmuxCapabilitiesCache.set(hmuxCommand, manifest);
-        }
       }
+      const { manifest, observedAtMs: capabilityObservedAtMs, durationMs: capabilityDurationMs } = capabilityRead;
       capabilitiesManifest = manifest;
       if (
         !supportsHmuxCapability(
@@ -755,17 +724,9 @@ export async function collectSessionQuery({
         parsed = { error: "hmux_session_payload_invalid" };
       } else {
         const selected = prioritized.slice(0, MAX_SESSION_QUERY_ITEMS);
-        const toProbeIndices = [];
-        const targets = [];
-        for (let index = 0; index < selected.length; index += 1) {
-          const session = selected[index];
-          if (skipProbeIdentities?.has(sessionIdentity(session))) continue;
-          toProbeIndices.push(index);
-          targets.push({
-            sessionId: session.session_id,
-            workspaceId: session.workspace_id,
-          });
-        }
+        const { indices: toProbeIndices, targets } = selectProbeTargets(
+          selected, skipProbeIdentities, sessionIdentity,
+        );
         const remainingMs = Math.max(0, deadline - durationMs);
         const probeWindowMs = Math.min(
           probeBudget,
@@ -797,15 +758,10 @@ export async function collectSessionQuery({
             if (!receipts) {
               parsed = { ...parsed, sessions: prioritized };
             } else {
-              const applied = [...selected];
-              for (let i = 0; i < toProbeIndices.length; i += 1) {
-                const slot = toProbeIndices[i];
-                applied[slot] = applyProbeReceipt(applied[slot], receipts[i]);
-              }
               parsed = {
                 ...parsed,
                 sessions: [
-                  ...applied,
+                  ...applySelectedProbeReceipts(selected, toProbeIndices, receipts, applyProbeReceipt),
                   ...prioritized.slice(MAX_SESSION_QUERY_ITEMS),
                 ],
               };
@@ -932,10 +888,7 @@ export async function collectSessionQuery({
       source.kind,
     );
   }
-  if (capabilitiesManifest !== undefined) {
-    reportCapabilitiesManifest.set(report, capabilitiesManifest);
-  }
-  return report;
+  return attachCapabilitiesManifest(report, capabilitiesManifest);
 }
 
 export function sessionQueryExitCode(report) {

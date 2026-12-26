@@ -1,8 +1,10 @@
 import {
   capabilitiesManifestOf,
+  preserveCapabilitiesManifest,
+} from "./hmux-capabilities-cache.mjs";
+import {
   collectSessionQuery,
   isUnprobed,
-  preserveCapabilitiesManifest,
   sessionIdentity,
 } from "./session-query.mjs";
 
