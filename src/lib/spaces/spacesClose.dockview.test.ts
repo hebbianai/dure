@@ -13,6 +13,7 @@ import {
 	registerDockview,
 	unregisterDockview,
 } from "@/lib/workspace/dock/dockRegistry";
+import { useHiddenPanes } from "@/lib/workspace/pane/hiddenPanesStore";
 import { useStore } from "@/store";
 import type { Agent } from "@/types";
 
@@ -59,6 +60,54 @@ it("closes only the agent view and leaves its running session and registration a
 		unregisterDockview("here", api);
 		api.dispose();
 		vi.restoreAllMocks();
+	}
+});
+
+it("drops a hidden pane's entry although another window's save rebuilt it meanwhile", async () => {
+	const agent = { id: "kept", sessionId: "running" } as Agent;
+	const reread = (at?: number) =>
+		useHiddenPanes.setState(({ hidden }) => ({
+			hidden: { kept: { ...hidden.kept, at: at ?? hidden.kept.at } },
+		}));
+	const pane = {
+		panelId: "slot",
+		desktopId: "saved",
+		kind: "agent",
+		agentId: agent.id,
+		hidden: true,
+	};
+	const layouts = {
+		saved: {
+			panels: {
+				slot: {
+					contentComponent: "agent",
+					params: { agentRef: { agentId: agent.id } },
+				},
+			},
+		},
+	};
+	const seed = () => {
+		useStore.setState({ agents: [agent], layouts });
+		useHiddenPanes.setState({
+			hidden: { kept: { paneId: "slot", desktopId: "saved", at: 1 } },
+		});
+	};
+	let stop = () => {};
+	try {
+		seed();
+		stop = useStore.subscribe(() => reread());
+		expect((await closeSpacePanes([pane])).failed).toEqual([]);
+		expect(useHiddenPanes.getState().hidden).toEqual({});
+		stop();
+
+		// Hidden again while the first close ran: that entry is a new one.
+		seed();
+		stop = useStore.subscribe(() => reread(2));
+		await closeSpacePanes([pane]);
+		expect(useHiddenPanes.getState().hidden.kept?.at).toBe(2);
+	} finally {
+		stop();
+		useHiddenPanes.setState({ hidden: {} });
 	}
 });
 

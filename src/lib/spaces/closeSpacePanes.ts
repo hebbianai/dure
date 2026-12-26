@@ -118,6 +118,17 @@ async function endLocalShell(item: PaneCloseTarget) {
 	return true;
 }
 
+/** Another window's save rebuilds these records, so they are compared by what
+ * they say. A pane hidden again in the meantime keeps its new record. */
+function sameHiding(
+	now: { desktopId: string; at: number } | undefined,
+	then: { desktopId: string; at: number } | undefined,
+) {
+	return (
+		now !== undefined && now.at === then?.at && now.desktopId === then.desktopId
+	);
+}
+
 async function closeView(item: PaneCloseTarget) {
 	const { panelId, desktopId, agentId } = item;
 	const agents = useHiddenPanes.getState();
@@ -136,9 +147,12 @@ async function closeView(item: PaneCloseTarget) {
 	);
 	// A hidden floating view may have only its restore record left.
 	if (item.hidden) {
-		if (agentId && useHiddenPanes.getState().hidden[agentId] === hidden)
+		if (agentId && sameHiding(useHiddenPanes.getState().hidden[agentId], hidden))
 			agents.clearHidden(agentId);
-		if (!agentId && useHiddenFilePanes.getState().hidden[panelId] === hidden)
+		if (
+			!agentId &&
+			sameHiding(useHiddenFilePanes.getState().hidden[panelId], hidden)
+		)
 			files.clearHidden(panelId);
 		return true;
 	}
