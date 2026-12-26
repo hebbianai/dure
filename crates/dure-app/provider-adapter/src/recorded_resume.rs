@@ -1,0 +1,246 @@
+//! The model and effort in a resume command recorded with a session.
+//!
+//! Hmux replays that command when it restarts the session, so it names the
+//! model and effort of the launch, or none, whatever the person chose since.
+
+use dure_app::{
+    AgentSpawnEffortSelectionV1, AgentSpawnModelSelectionV1, ProviderIdV1, shell_words,
+};
+use hmux_runtime_contract::MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER;
+
+use crate::{EffortArgument, NativeProviderAdapter, ResumeArgument, adapter, selection_options};
+
+/// The recorded resume `command` on `model` and `effort`, otherwise as
+/// recorded; one that is not given keeps what `command` says. A backend
+/// records the provider's arguments one by one, the app as one shell line.
+/// `None` when `command` already runs on them, or is not a resume of
+/// `provider_id` that can take them.
+pub fn native_provider_resume_command_with_selection(
+    provider_id: &ProviderIdV1,
+    command: &[String],
+    model: Option<&AgentSpawnModelSelectionV1>,
+    effort: Option<&AgentSpawnEffortSelectionV1>,
+) -> Option<Vec<String>> {
+    let adapter = adapter(provider_id)?;
+    let ResumeArgument::Adjacent([resume]) = adapter.resume else {
+        return None;
+    };
+    let placeholder = MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER;
+    let selection =
+        selection_options(provider_id, adapter, Some(placeholder), model, effort).ok()?;
+    let selected = if let Some(at) = command
+        .windows(2)
+        .position(|pair| pair[0] == *resume && pair[1] == placeholder)
+    {
+        let mut arguments = command[..at].to_vec();
+        select(&mut arguments, selection);
+        arguments.extend_from_slice(&command[at..]);
+        arguments
+    } else {
+        let (script, shell) = command.split_last()?;
+        let at = script.find(&format!(" {resume} {placeholder}"))?;
+        let (launch, mut arguments) = split_trailing_selection(adapter, &script[..at]);
+        select(&mut arguments, selection);
+        let words = arguments.iter().map(|argument| shell_words::word(argument));
+        let line = std::iter::once(launch.into())
+            .chain(words)
+            .collect::<Vec<_>>()
+            .join(" ");
+        let mut selected = shell.to_vec();
+        selected.push(line + &script[at..]);
+        selected
+    };
+    (selected != command).then_some(selected)
+}
+
+/// Gives each option its new value where `arguments` has it, or adds it.
+fn select(arguments: &mut Vec<String>, selection: Vec<[String; 2]>) {
+    for [flag, value] in selection {
+        let recorded = arguments.windows(2).position(|pair| {
+            pair[0] == flag && config_key(&flag, &pair[1]) == config_key(&flag, &value)
+        });
+        match recorded {
+            Some(at) => arguments[at + 1] = value,
+            None => arguments.extend([flag, value]),
+        }
+    }
+}
+
+/// What tells one `-c key=value` from another. Any other flag is one option.
+fn config_key<'a>(flag: &str, value: &'a str) -> Option<&'a str> {
+    (flag == "-c").then(|| value.split_once('=').map_or(value, |(key, _)| key))
+}
+
+/// The shell text before the model and effort options that end `launch`,
+/// where an earlier selection put them, and those options. No selection has
+/// a space or a `'` in it.
+fn split_trailing_selection<'a>(
+    adapter: &NativeProviderAdapter,
+    mut launch: &'a str,
+) -> (&'a str, Vec<String>) {
+    let mut arguments = Vec::new();
+    while let Some((rest, value)) = launch.rsplit_once(' ')
+        && let Some((rest, flag)) = rest.rsplit_once(' ')
+    {
+        let value = value
+            .strip_prefix('\'')
+            .and_then(|value| value.strip_suffix('\''))
+            .unwrap_or(value);
+        if !selects(adapter, flag, value) {
+            break;
+        }
+        arguments.splice(0..0, [flag.to_owned(), value.to_owned()]);
+        launch = rest;
+    }
+    (launch, arguments)
+}
+
+fn selects(adapter: &NativeProviderAdapter, flag: &str, value: &str) -> bool {
+    let model = adapter
+        .model_argument
+        .and_then(|model| model.resolve(Some(MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER)));
+    let effort = match adapter.effort_argument {
+        Some(EffortArgument::Flag(effort, _)) => Some(effort),
+        Some(EffortArgument::CodexConfig) | None => None,
+    };
+    let config = matches!(
+        config_key(flag, value),
+        Some("model_reasoning_effort" | "notice.model_migrations")
+    );
+    Some(flag) == model || Some(flag) == effort || config
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PLACEHOLDER: &str = MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER;
+
+    fn on(
+        provider: &str,
+        command: &[&str],
+        model: Option<&str>,
+        effort: Option<&str>,
+    ) -> Option<Vec<String>> {
+        native_provider_resume_command_with_selection(
+            &ProviderIdV1::new(provider).unwrap(),
+            &command.iter().map(ToString::to_string).collect::<Vec<_>>(),
+            model
+                .map(|model| AgentSpawnModelSelectionV1::parse(model).unwrap())
+                .as_ref(),
+            effort
+                .map(|effort| AgentSpawnEffortSelectionV1::parse(effort).unwrap())
+                .as_ref(),
+        )
+    }
+
+    #[test]
+    fn separate_arguments_take_the_selection_in_place_or_before_the_resume() {
+        let recorded = [
+            "/bin/claude",
+            "--model",
+            "opus",
+            "--settings",
+            "{}",
+            "--resume",
+            PLACEHOLDER,
+        ];
+        assert_eq!(
+            on(
+                "claude",
+                &recorded,
+                Some("claude-fable-5-2[1m]"),
+                Some("low")
+            )
+            .unwrap(),
+            [
+                "/bin/claude",
+                "--model",
+                "claude-fable-5-2[1m]",
+                "--settings",
+                "{}",
+                "--effort",
+                "low",
+                "--resume",
+                PLACEHOLDER,
+            ]
+        );
+        assert_eq!(on("claude", &recorded, Some("opus"), None), None);
+        assert_eq!(on("claude", &recorded, None, None), None);
+    }
+
+    #[test]
+    fn codex_settings_replace_only_their_own_configuration() {
+        let recorded = [
+            "/bin/codex",
+            "-c",
+            "check_for_update_on_startup=false",
+            "-c",
+            "model_reasoning_effort=high",
+            "resume",
+            PLACEHOLDER,
+        ];
+        assert_eq!(
+            on("codex", &recorded, Some("gpt-5.5"), Some("low")).unwrap(),
+            [
+                "/bin/codex",
+                "-c",
+                "check_for_update_on_startup=false",
+                "-c",
+                "model_reasoning_effort=low",
+                "--model",
+                "gpt-5.5",
+                "-c",
+                "notice.model_migrations={\"gpt-5.5\"=\"gpt-6-sol\"}",
+                "resume",
+                PLACEHOLDER,
+            ]
+        );
+    }
+
+    /// The app records `$SHELL -lc "exec …"`, and each restart records the
+    /// command it ran, which the next one selects over again.
+    #[test]
+    fn a_shell_line_keeps_one_selection_across_restarts() {
+        let line = |selection: &str| {
+            format!(
+                "PATH='/a b':$PATH exec claude --settings '{{\"a\": 1}}' \
+                 --dangerously-skip-permissions{selection} --resume {PLACEHOLDER}"
+            )
+        };
+        let mut recorded = vec!["/bin/zsh".to_owned(), "-lc".to_owned(), line("")];
+        for (model, effort, selection) in [
+            (Some("claude-fable-5-2"), None, " --model claude-fable-5-2"),
+            (
+                Some("opus[1m]"),
+                Some("low"),
+                " --model 'opus[1m]' --effort low",
+            ),
+            (Some("sonnet"), None, " --model sonnet --effort low"),
+        ] {
+            let command = recorded.iter().map(String::as_str).collect::<Vec<_>>();
+            let selected = on("claude", &command, model, effort).unwrap();
+            assert_eq!(selected[..2], recorded[..2]);
+            assert_eq!(selected[2], line(selection));
+            recorded = selected;
+            let command = recorded.iter().map(String::as_str).collect::<Vec<_>>();
+            assert_eq!(on("claude", &command, model, effort), None);
+        }
+    }
+
+    #[test]
+    fn a_command_that_cannot_take_the_selection_is_left_as_recorded() {
+        for (provider, command) in [
+            ("claude", vec!["claude", "--session-id", PLACEHOLDER]),
+            ("claude", vec!["claude"]),
+            ("opencode", vec!["opencode", "--session", PLACEHOLDER]),
+            ("unknown", vec!["unknown", "--resume", PLACEHOLDER]),
+        ] {
+            assert_eq!(
+                on(provider, &command, Some("model"), None),
+                None,
+                "{provider}"
+            );
+        }
+    }
+}

@@ -59,6 +59,18 @@ describe("agentUsesBackendLogins (#3901)", () => {
 			} as Agent["runtimeBinding"],
 		});
 
+	it("uses the runtime host for a Run without an IDE project", () => {
+		const agent = onHost("remote-box");
+		const child = {
+			...agent, projectId: agent.id,
+			canonicalSpawn: { schemaVersion: 1 as const, operationId: "spawn", backendProfileId: "remote-box" },
+		};
+		expect(agentLoginBackendProfileId(child, undefined)).toBe("remote-box");
+		expect(agentLoginBackendProfileId({
+			...child, runtimeBinding: managedBindingFixture({ backendProfileId: "remote-box" }),
+		}, undefined)).toBeUndefined();
+	});
+
 	it("is true only for an agent a remote backend runs", () => {
 		expect(agentUsesBackendLogins(onHost("remote-box"), remote)).toBe(true);
 		// Its project names another Host, so no route to its backend is known.
@@ -215,5 +227,28 @@ describe("the backend whose logins an agent's account moves take", () => {
 	it("is the one a Chat without a project names, unless that is this computer's", () => {
 		expect(agentLoginBackendProfileId(chat("ssh-dev"), undefined)).toBe("ssh-dev");
 		expect(agentLoginBackendProfileId(chat("local"), undefined)).toBeUndefined();
+	});
+
+	it("is the one an SSH Terminal without a project records, never one on this computer", () => {
+		const remote = managedAgentFixture({
+			runtimeBinding: {
+				schemaVersion: 1,
+				runtime: "hmux_managed_v1",
+				source: "ssh",
+				hostId: "host-1",
+				sessionId: "session-1",
+				workspaceId: "workspace-1",
+				createIdempotencyKey: "create-1",
+				commandBridgeNonce: "bridge-1",
+				backendProfileId: "ssh-dev",
+			},
+		});
+		expect(agentLoginBackendProfileId(remote, undefined)).toBe("ssh-dev");
+		for (const backendProfileId of [undefined, "local", "this-mac"]) {
+			const local = managedAgentFixture({
+				runtimeBinding: managedBindingFixture({ backendProfileId }),
+			});
+			expect(agentLoginBackendProfileId(local, undefined)).toBeUndefined();
+		}
 	});
 });

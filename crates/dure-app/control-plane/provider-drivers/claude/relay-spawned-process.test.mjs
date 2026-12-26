@@ -554,6 +554,99 @@ test(
 	},
 );
 
+// The relay owns the order in which Claude's output and its exit reach the
+// host: the end of the output only after the host acknowledged the last
+// bytes, the exit only after that end. The driver relies on it (#3633): it
+// records Claude's exit the moment it hears of it, so an exit that overtook
+// output would leave that output out of the turn. A relay that sends them
+// out of that order is a failed transport here, and never an exit.
+test(
+	"the host's side refuses the end of Claude's output and its exit out of the relay's order",
+	{ timeout: 5_000 },
+	async () => {
+		// As many bytes as stdout holds: with no reader, their
+		// acknowledgement waits.
+		const held = { kind: RelayFrameKind.stdout, payload: Buffer.alloc(64 * 1024, 0x62) };
+		const line = { kind: RelayFrameKind.stdout, payload: Buffer.from("{}\n") };
+		const end = { kind: RelayFrameKind.stdoutEof };
+		const exit = {
+			kind: RelayFrameKind.exit,
+			metadata: { code: 0, signal: null, stderrTruncated: false },
+		};
+		for (const [name, frames, refusal] of [
+			["the end before the last bytes are acknowledged", [held, end, exit], /stdout_eof_invalid/u],
+			["the exit before the last bytes are acknowledged", [held, exit], /exit_invalid/u],
+			["the exit before the end", [line, exit], /exit_invalid/u],
+			["more bytes before the last are acknowledged", [held, line], /stdout_flow_control_invalid/u],
+		]) {
+			const root = fs.mkdtempSync(path.join(os.tmpdir(), "dure-claude-relay-order-"));
+			fs.chmodSync(root, 0o700);
+			const endpoint = path.join(root, "relay.sock");
+			let peer;
+			const server = net.createServer((socket) => {
+				peer = socket;
+				const decoder = new RelayFrameDecoder();
+				let relaySequence = 1;
+				socket.on("error", () => {});
+				socket.on("data", (chunk) => {
+					for (const frame of decoder.push(chunk)) {
+						if (frame.kind !== RelayFrameKind.hello) continue;
+						socket.write(
+							encodeRelayFrame({
+								kind: RelayFrameKind.ready,
+								sequence: relaySequence++,
+								identity,
+								metadata: { helloSequence: frame.sequence, pid: process.pid },
+							}),
+						);
+						for (const sent of frames) {
+							socket.write(encodeRelayFrame({ ...sent, sequence: relaySequence++, identity }));
+						}
+					}
+				});
+			});
+			server.listen(endpoint);
+			await once(server, "listening");
+			fs.chmodSync(endpoint, 0o600);
+			try {
+				const spawn = createClaudeRelaySpawner({
+					endpoint,
+					identity,
+					launchCapability: "order-capability-0123456789",
+				});
+				const child = spawn({
+					command: process.execPath,
+					commandIdentity: nodeExecutableIdentity,
+					args: ["fake-claude"],
+					cwd: process.cwd(),
+					env: { DURE_RELAY_TEST: "1" },
+					signal: new AbortController().signal,
+				});
+				child.stdin.on("error", () => {});
+				let exited = false;
+				// What the process reports first: the refusal, or the exit
+				// a relay out of order must not get through.
+				const first = await new Promise((resolve) => {
+					child.on("error", (error) => resolve(error.message));
+					child.on("exit", () => {
+						exited = true;
+						resolve("exit");
+					});
+				});
+				assert.match(first, refusal, name);
+				await delay(20);
+				assert.equal(exited, false, name);
+				assert.equal(child.exitCode, null, name);
+			} finally {
+				peer?.destroy();
+				server.close();
+				await once(server, "close");
+				fs.rmSync(root, { recursive: true, force: true });
+			}
+		}
+	},
+);
+
 test(
 	"virtual process exit settles an unacknowledged stdin write",
 	{ timeout: 2_000 },

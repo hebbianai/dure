@@ -30,7 +30,7 @@ vi.mock("@tauri-apps/api/webviewWindow", () => ({
   getCurrentWebviewWindow: mocks.getCurrentWebviewWindow,
 }));
 vi.mock("@/lib/agents/agentRecoveryWaitRuntime", () => ({
-  agentRecoveryBackendProfileId: () => "local",
+  agentRecoveryBackendProfileId: vi.fn(() => "local"),
   refreshAgentRecovery: mocks.refreshAgentRecovery,
 }));
 vi.mock("@/lib/ipc/dureAgentRuntime", () => ({
@@ -85,6 +85,8 @@ import {
   notifyAgentExited,
 } from "@/lib/agents/agentAttentionNotifier";
 import type { useAgentAttention } from "@/lib/agents/agentAttentionStore";
+import { agentRecoveryBackendProfileId } from "@/lib/agents/agentRecoveryWaitRuntime";
+import { managedAgentFixture } from "@/test/agentFixtures";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import { windowChatViews } from "@/lib/team/chatViews";
 
@@ -239,6 +241,23 @@ describe("phone push delivery", () => {
 });
 
 describe("notifyAgentExited", () => {
+  it("checks a live child in an unregistered folder for rest before announcing its exit", async () => {
+    const actual = await vi.importActual<typeof import("@/lib/agents/agentRecoveryWaitRuntime")>(
+      "@/lib/agents/agentRecoveryWaitRuntime",
+    );
+    vi.mocked(agentRecoveryBackendProfileId).mockImplementationOnce(actual.agentRecoveryBackendProfileId);
+    mocks.storeState.agents = [{
+      ...managedAgentFixture({ id: "child", provider: "codex" }),
+      projectId: "child", runParent: { agentId: "lead" },
+      canonicalSpawn: { schemaVersion: 1, operationId: "run-child", backendProfileId: "local" },
+    }];
+    mocks.inspect.mockResolvedValue({ state: "dormant", restingSinceMs: 5 });
+    await notifyAgentExited("child");
+    expect(mocks.inspect).toHaveBeenCalledWith("child");
+    expect(mocks.systemNotify).not.toHaveBeenCalled();
+    expect(mocks.refreshAgentRecovery).toHaveBeenCalledTimes(2);
+  });
+
   it.each(["dormant", "transitioning"])("tells nothing of an agent its backend stopped, now %s, and reads who rests", async (state) => {
     mocks.inspect.mockResolvedValue({ state });
     await notifyAgentExited("agent-a");

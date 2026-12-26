@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import ts from "typescript";
+import * as ts from "typescript/ast";
 import { describe, expect, it } from "vitest";
 import {
   LINUX_NATIVE_PROVIDER_CONTAINMENT_CAPABILITY_SCHEMA,
@@ -18,6 +18,7 @@ import {
   parseLinuxNativeProviderContainmentCapabilityV1,
   serializeLinuxNativeProviderContainmentCapabilityV1,
 } from "./plugin-native-linux-containment-capability.mjs";
+import { forEachChild, isStringLiteralLike, parseSource, syntaxErrorOf } from "./typescript-source.mjs";
 
 const TARGET = Object.freeze({ os: "linux", arch: "x86_64" });
 const EXPECTED_REASON_CODES = Object.freeze({
@@ -333,20 +334,14 @@ describe("Linux native-provider containment authority-none capability v1", () =>
       ),
       "utf8",
     );
-    const parsed = ts.createSourceFile(
-      "plugin-native-linux-containment-capability.mjs",
-      source,
-      ts.ScriptTarget.Latest,
-      true,
-      ts.ScriptKind.JS,
-    );
+    const parsed = parseSource("plugin-native-linux-containment-capability.mjs", source, ts.ScriptKind.JS);
     const dependencies = [];
     const dynamicLoaders = [];
     const visit = (node) => {
       if (
         (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) &&
         node.moduleSpecifier &&
-        ts.isStringLiteralLike(node.moduleSpecifier)
+        isStringLiteralLike(node.moduleSpecifier)
       ) {
         dependencies.push(node.moduleSpecifier.text);
       }
@@ -371,10 +366,10 @@ describe("Linux native-provider containment authority-none capability v1", () =>
       ) {
         dynamicLoaders.push(node.getText(parsed));
       }
-      ts.forEachChild(node, visit);
+      forEachChild(node, visit);
     };
     visit(parsed);
-    expect(parsed.parseDiagnostics).toEqual([]);
+    expect(syntaxErrorOf("plugin-native-linux-containment-capability.mjs", source)).toBeNull();
     expect(dependencies).toEqual(["node:crypto"]);
     expect(dynamicLoaders).toEqual([]);
   });
