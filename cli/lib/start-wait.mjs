@@ -62,6 +62,19 @@ export async function watchStart({ agentId, providerId, backend, requestBackend,
   }
 }
 
+/** `report`, a Run's or spawn's, with what its agent's start waits on where its
+ * receipt can't say: the agent started without a brief, or the backend stopped
+ * waiting before the Host named what holds the brief. A delivered brief was
+ * read, and a receipt that names a gate says it already. */
+export async function withReceiptStartWait(report, watch, watchOne = watchStart) {
+  const { receipt } = report;
+  const unsaid = receipt?.state === "succeeded" ? !receipt.completed?.some(({ stage }) => stage === "prompt_delivery")
+    : receipt?.recovery?.error_code === "agent_spawn_prompt_held";
+  const startWait = unsaid
+    ? await watchOne({ agentId: receipt.plan.agentId, providerId: receipt.plan.request.providerId, ...watch }) : null;
+  return startWait ? { ...report, startWait } : report;
+}
+
 /** What to say of a start that waits, after the lines that say it was made. */
 export const startWaitLines = (wait, backendProfileId) => (wait
   ? [`It runs, but it is not working yet. ${gateGuidance({ ...wait, gate: wait.on, backendProfileId })}`,

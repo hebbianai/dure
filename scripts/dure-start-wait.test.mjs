@@ -1,6 +1,7 @@
 // What a command that started an agent says of a start that waits on a person.
 import { describe, expect, it, vi } from "vitest";
-import { startWait, startWaitLines, watchStart } from "../cli/lib/start-wait.mjs";
+import { runReceiptSummary } from "../cli/lib/run-presentation.mjs";
+import { startWait, startWaitLines, watchStart, withReceiptStartWait } from "../cli/lib/start-wait.mjs";
 import { succeededNativeReceipt } from "./fixtures/agent-spawn-receipts.mjs";
 
 const running = { lifecycle: "running", activity: "waiting", attention: "none", source: "process_lifecycle" };
@@ -78,6 +79,36 @@ describe("watchStart", () => {
     expect(silent.time).toBeLessThanOrEqual(45_000);
     expect(await watched([undefined])).toMatchObject({ wait: null, looks: 1 });
     expect(await watched([waiting], { providerId: "codex" })).toMatchObject({ wait: null, looks: 0 });
+  });
+});
+
+describe("withReceiptStartWait", () => {
+  const seen = { on: "login", agentId: "agent-1", sessionId: "session-1", workspaceId: "workspace-1" };
+  const receipt = succeededNativeReceipt();
+  const undelivered = receipt.completed.filter(({ stage }) => stage !== "prompt_delivery");
+  const held = { ...receipt, state: "prompt_delivery_uncertain", completed: undelivered,
+    recovery: { kind: "do_not_replay_prompt", error_code: "agent_spawn_prompt_held" } };
+
+  it("watches a start without a brief and one whose brief is held for a reason not named yet", async () => {
+    for (const each of [{ ...receipt, completed: undelivered }, held]) {
+      const watchOne = vi.fn(async () => seen);
+      const report = await withReceiptStartWait({ receipt: each }, { within: 5 }, watchOne);
+      expect(watchOne).toHaveBeenCalledWith({ agentId: receipt.plan.agentId, providerId: receipt.plan.request.providerId, within: 5 });
+      expect(report.startWait).toEqual(seen);
+      expect(runReceiptSummary(report).startupGate).toBe("login");
+    }
+    expect(runReceiptSummary({ receipt: held, startWait: { ...seen, on: "terminal" } }).startupGate).toBeNull();
+  });
+
+  it("asks nothing of a delivered brief, a gate the receipt names or a start that failed", async () => {
+    const watchOne = vi.fn(async () => seen);
+    const delivered = { ...receipt, completed: [...undelivered, { stage: "prompt_delivery" }] };
+    const named = { ...held, recovery: { ...held.recovery, error_code: "agent_spawn_prompt_behind_login" } };
+    for (const each of [delivered, named, { ...held, state: "failed", recovery: { kind: "none" } }, undefined]) {
+      const report = { receipt: each };
+      expect(await withReceiptStartWait(report, {}, watchOne)).toBe(report);
+    }
+    expect(watchOne).not.toHaveBeenCalled();
   });
 });
 

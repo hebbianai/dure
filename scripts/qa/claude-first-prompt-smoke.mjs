@@ -197,7 +197,7 @@ async function start(name, { project, account, permission }) {
   const summary = run.summary ?? {};
   agents.push(summary.agentId);
   return { marker, started, summary, sessionId: summary.sessionId, workspaceId: summary.workspaceId,
-    receipt: { state: run.receipt?.state, recovery: run.receipt?.recovery?.kind,
+    receipt: { startWait: run.startWait?.on, state: run.receipt?.state, recovery: run.receipt?.recovery?.kind,
       error: run.error ?? run.receipt?.recovery?.error_code, startupGate: summary.startupGate } };
 }
 
@@ -345,7 +345,7 @@ function failures(name, result) {
     login: () => [result.error === "agent_spawn_prompt_behind_login" || `the receipt says ${result.error}`,
       held || "the receipt allows sending the brief again",
       result.typed === 1 || `Claude recorded the brief ${result.typed} times`],
-    signedOut: () => [result.error === "agent_spawn_prompt_behind_login" || `the receipt says ${result.error}`,
+    signedOut: () => [result.startupGate === "login" || `the start's answer names ${result.startupGate}`,
       held || "the receipt allows sending the brief again", result.briefTurns === 0 || "the brief reached Claude", ...unread],
     signedOutResume: () => [result.ok === true || "the resume did not succeed",
       result.startWait?.on === "login" || `the resume says it waits on ${result.startWait?.on}`, ...unread],

@@ -50,6 +50,10 @@ export function stoppedAtStartupGate(receipt) {
   return receipt?.state === "succeeded" ? null : recordedStartupGate(receipt);
 }
 
+/** The first-run gate a start's Host named after its receipt (`startWait` of
+ * start-wait.mjs), or null for a wait that names none. */
+export const watchedStartupGate = (startWait) => (STARTUP_GATES.includes(startWait?.on) ? startWait.on : null);
+
 /** The first-run gate a Run's receipt names, answered since or not: a Run
  * without a prompt succeeds while its provider still stands at one. */
 export function recordedStartupGate(receipt) {

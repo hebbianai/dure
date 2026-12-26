@@ -1735,14 +1735,10 @@ async function cmdAgentSpawn(sub, opts) {
     backend, deadlineMs, previewWait,
     verbose: opts.verbose === true,
   });
-  if (action === "apply" && report.receipt?.state === "succeeded") {
-    const { watchStart } = await import("./lib/start-wait.mjs");
-    const startWait = await watchStart({ agentId: report.receipt.plan.agentId,
-      providerId: report.receipt.plan.request.providerId, backend, hmuxCommand: hmuxCommand(),
-      ...(deadlineMs === undefined ? {} : { within: startedAt + deadlineMs - Date.now() }) });
-    if (startWait) report.startWait = startWait;
-  }
-  writeAgentSpawnReport(report, opts, {
+  const { withReceiptStartWait } = await import("./lib/start-wait.mjs");
+  const answer = action !== "apply" ? report : await withReceiptStartWait(report, { backend, hmuxCommand: hmuxCommand(),
+    ...(deadlineMs === undefined ? {} : { within: startedAt + deadlineMs - Date.now() }) });
+  writeAgentSpawnReport(answer, opts, {
     agentSpawnQueryExitCode,
     formatAgentSpawnQuery,
   });
@@ -2090,24 +2086,20 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
   } catch (error) {
     presentation = failedRunPresentation(error, { report, target: presentationTarget });
   }
-  // A brief's delivery already says what the start waits on; without one, look.
-  if (!runPrompt && runExitCode === 0) {
-    const { watchStart } = await import("./lib/start-wait.mjs");
-    const startWait = await watchStart({ agentId: report.receipt.plan.agentId, providerId, backend, hmuxCommand: hmuxCommand() });
-    if (startWait) report.startWait = startWait;
-  }
+  const { withReceiptStartWait } = await import("./lib/start-wait.mjs");
+  const watched = await withReceiptStartWait(report, { backend, hmuxCommand: hmuxCommand() });
   // The summary leads the receipt so agentId/sessionId/panelId/state are the
   // first keys an agent reads; every existing key keeps its name and place.
   const output = {
-    summary: runReceiptSummary(report, presentation),
-    ...report,
+    summary: runReceiptSummary(watched, presentation),
+    ...watched,
     presentation,
     ...(registration ? { registration } : {}),
   };
   process.stdout.write(
     opts.json
       ? `${JSON.stringify(output)}\n`
-      : `${formatAgentRun(report, { presentation, registration })}\n`,
+      : `${formatAgentRun(watched, { presentation, registration })}\n`,
   );
   process.exitCode = runCommandExitCode(runExitCode, presentation);
 }

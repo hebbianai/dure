@@ -85,7 +85,8 @@ interactionProfile, parent, parentAgent, sendDelivery, startupGate (login, works
 sign-in, its folder-trust prompt, its one-time Code Mode question or its question about new hooks) and error (stage, code and detail of the
 failure when the Run stopped short, and in message what to do, if known: at a gate, the command that shows
 a person the waiting terminal, and what becomes of the task once they answer); a value the receipt cannot vouch for is null. The full receipt,
-presentation and registration follow unchanged. source.backend carries the backend
+presentation and registration follow unchanged. startWait is there when the CLI saw Claude wait for a person
+at its start and the receipt did not say so yet: on is login, code_mode, approval or terminal (something else in its terminal). source.backend carries the backend
 identity, protocol and capabilityCount; --verbose adds its full capabilities list.
 The preview waits up to 15 seconds and retries once on timeout with the same key.
 --deadline-ms N (1 to 60000) limits project lookup, preview and launch to N milliseconds
