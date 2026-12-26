@@ -166,6 +166,9 @@ pub(crate) async fn run_loop(state: Arc<ServiceState>) {
 /// parent's notice.
 pub(crate) struct ChildResultDeliveries {
     children: BTreeMap<OperationIdV1, LinkedChild>,
+    /// Settled children already finished and evicted from `children` so the
+    /// 5-second pass iterates only active runs.
+    finished: BTreeSet<OperationIdV1>,
     /// How many of the backend's Run links this has taken up.
     seen_links: usize,
     /// Which chat conversations changed since they were last read.
@@ -181,8 +184,9 @@ impl ChildResultDeliveries {
     pub(crate) fn new(state: &ServiceState) -> Self {
         Self {
             children: BTreeMap::new(),
+            finished: BTreeSet::new(),
             seen_links: 0,
-            changes: state.agent_conversations.notifications(),
+            changes: state.agent_conversations.state_notifications(),
             lead_changes: state
                 .agent_runtime_changes
                 .feed_with_coalesce(Duration::ZERO),
@@ -551,6 +555,16 @@ async fn deliver_outcomes(
             }
         }
     }
+    let settled: Vec<OperationIdV1> = deliveries
+        .children
+        .iter()
+        .filter(|(_, child)| child.finished && child.waiting_in.is_none())
+        .map(|(operation_id, _)| operation_id.clone())
+        .collect();
+    for operation_id in settled {
+        deliveries.children.remove(&operation_id);
+        deliveries.finished.insert(operation_id);
+    }
     Ok(())
 }
 
@@ -643,6 +657,9 @@ async fn refresh_children(
     }
     deliveries.seen_links = seen;
     for (link, part) in links.into_iter().zip(parts) {
+        if deliveries.finished.contains(&link.operation_id) {
+            continue;
+        }
         let std::collections::btree_map::Entry::Vacant(entry) =
             deliveries.children.entry(link.operation_id)
         else {
@@ -2981,6 +2998,7 @@ mod tests {
                 .into_iter()
                 .map(|id| (OperationIdV1::new(format!("run-{id}")).unwrap(), child(id)))
                 .collect(),
+            finished: BTreeSet::new(),
             seen_links: 0,
             changes,
             lead_changes: crate::agent_runtime_changes::topic().feed_with_coalesce(Duration::ZERO),
