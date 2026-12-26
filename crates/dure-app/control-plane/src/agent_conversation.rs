@@ -1000,11 +1000,17 @@ where
         let binding = self
             .exact_binding(&request.interaction_session_id, &request.runtime)
             .await?;
-        // Kept before the provider is asked: one that froze never answers.
-        if provider.stops() {
-            self.keep_stop_asked(request).await;
-        }
-        let provider_receipt = provider.interrupt_turn(&binding, request).await?;
+        // Kept while the provider is asked: a Stop does not wait for the
+        // store, and one a frozen provider never answers is kept all the
+        // same. Where the provider ends the turn first, nothing is left to
+        // keep.
+        let kept = async {
+            if provider.stops() {
+                self.keep_stop_asked(request).await;
+            }
+        };
+        let (provider_receipt, ()) = tokio::join!(provider.interrupt_turn(&binding, request), kept);
+        let provider_receipt = provider_receipt?;
         Ok(AgentInterruptTurnReceiptV1 {
             request: request.clone(),
             provider_receipt,
