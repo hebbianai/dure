@@ -15,6 +15,7 @@ import {
 	useAgentNow,
 	useQuietProgressNowMs,
 	useVerifiedAgentActivityAt,
+	useRestingText,
 	useWorkedFor,
 } from "@/components/team/useAgentNow";
 import { useWorkResume } from "@/components/work/useWorkResume";
@@ -104,6 +105,7 @@ export function TeamAgentNow({
 	const stretchSinceMs = unansweredStretchSinceMs(messages, snapshot.viewer);
 	const now = useAgentNow(partner, stretchSinceMs ?? unansweredSinceMs(messages, snapshot.viewer));
 	const worked = useWorkedFor(now?.kind === "responding" ? now.sinceMs : undefined);
+	const resting = useRestingText(now?.kind === "away" ? now.restingSinceMs : undefined);
 	const progress = snapshot.progress?.get(listed.key);
 	const liveActivityAtMs = useVerifiedAgentActivityAt(partner);
 	const nowMs = useQuietProgressNowMs(
@@ -126,21 +128,21 @@ export function TeamAgentNow({
 	if (now === undefined) return null;
 	if (now.kind === "waits") return <AgentWaitBar display={now.display} reported={now.reported} />;
 	// An ended session reads as its Work row says it (#3407).
-	const away =
-		partner?.kind === "agent" && exitedOnItsOwn(needs.get(partner.agentId ?? ""))
-			? "agents.row.unexpectedExit"
-			: "work.conversations.notRunning";
+	const crashed = partner?.kind === "agent" && exitedOnItsOwn(needs.get(partner.agentId ?? ""));
+	const away = crashed ? "agents.row.unexpectedExit" : "work.conversations.notRunning";
 	const said =
 		now.kind === "responding" ? null : (
 			<>
 				<span className="shrink-0">
-					{t(now.display === "exited" ? away : AGENT_STATUS_MARK[now.display].labelKey)}
+					{resting && !crashed
+						? resting
+						: t(now.display === "exited" ? away : AGENT_STATUS_MARK[now.display].labelKey)}
 				</span>
 				{resume && (
 					<Button
 						type="button"
 						size="xs"
-						variant="attention"
+						variant={resting && !crashed ? "outline" : "attention"}
 						className="shrink-0"
 						disabled={resuming}
 						aria-busy={resuming || undefined}

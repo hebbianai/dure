@@ -500,6 +500,23 @@ describe("useHubSidebarLayout — mobile presentation", () => {
 		expect(wait("hmux-1")).toBeUndefined();
 	});
 
+	/** #3928: this desktop marks a resting agent idle in its own lists; the
+	 * phone is told what its session does. */
+	it("tells the phone that a resting Agent's session ended, open or unopened", () => {
+		useAgentAttention.setState({ displayStates: { [agent.id]: "exited" }, restingSince: { [agent.id]: 5 } });
+		const send = vi.fn();
+		renderHook(() => useHubSidebarLayout(send));
+		const state = () => lastSent(send).placements["hmux-1"].presentation?.displayState;
+		expect(state()).toBe("exited");
+		mocks.spaces = [{
+			key: "agent:one", kind: "term", desktopId: "work", projectName: "Dure", displayState: "waiting",
+			title: "Open agent", hmuxSessionId: "hmux-1", agentId: agent.id,
+		} as (typeof mocks.spaces)[number]];
+		act(() => useStore.setState({ desktops: [{ id: "work", name: "Work" }] }));
+		expect(state()).toBe("exited");
+		useAgentAttention.setState({ restingSince: {} });
+	});
+
 	/** #2056: a result read on the desktop leaves the phone's Has a result:
 	 * each Agent row carries its backend's read mark in the turn count its
 	 * runtime counts now, open or unopened, once that mark is known here. */

@@ -130,6 +130,7 @@ pub(crate) async fn hibernate_if_idle(
             wake_after_stop: false,
             scheduled_work_holds: false,
             stop_background_work: false,
+            ended_conversation: None,
             expected_idle: None,
         },
     )

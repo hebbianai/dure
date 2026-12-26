@@ -337,11 +337,11 @@ async fn a_lost_reply_still_spends_the_approval_and_a_fresh_holder_reads_the_tim
     drop(served);
     let next = secret(&state, Some(300), lead_run()).await.unwrap();
     assert!(next["asked"].is_object() && next.get("value").is_none());
-    let mut state = Arc::try_unwrap(state).ok().unwrap();
-    state.phone_hub.secrets = Default::default();
+    let state = until::restart(state).await;
     let cards = held_in(&state, &card).await;
     assert_eq!(cards[0]["state"], "used");
     assert_eq!(cards[0]["endedAtMs"], NOW_MS + 3_600_000 - 1);
+    state.phone_hub.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
