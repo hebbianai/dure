@@ -77,7 +77,8 @@ pub(crate) const CHILDREN_OF_SESSION: &str = concat!(
 /// The second half starts from the Sessions this Agent ran in, and takes a Run
 /// only where no Agent but this one and the Run's own ran in its parent's.
 /// Its index is named: "names no parent Agent" fits most records, and SQLite
-/// would read those instead.
+/// would read those instead. The `+` takes the columns' text affinity away:
+/// with it, SQLite can't compare them through an index of expressions.
 pub(crate) const CHILDREN_OF_AGENT: &str = concat!(
     "SELECT operation_id FROM ( \
         SELECT operation_id FROM agent_spawn_receipts WHERE ",
@@ -86,9 +87,9 @@ pub(crate) const CHILDREN_OF_AGENT: &str = concat!(
         CROSS JOIN agent_spawn_receipts INDEXED BY agent_spawn_receipts_by_parent_session \
         WHERE mine.agent_id = ?2 AND ",
     plan_field!("request.parent.sessionId"),
-    " = mine.session_id AND ",
+    " = +mine.session_id AND ",
     plan_field!("request.parent.workspaceId"),
-    " = mine.runtime_workspace_id AND ",
+    " = +mine.runtime_workspace_id AND ",
     plan_field!("request.parentAgent.agentId"),
     " IS NULL AND ",
     plan_field!("agentId"),
