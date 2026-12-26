@@ -610,9 +610,10 @@ pub struct TerminalReplay {
     /// The agent may be in another conversation than the one the launch named,
     /// so the launch's word no longer counts (`rests_before_its_first_report`).
     /// The provider named another one, in a report that is refused as a whole
-    /// but for this; or the person pressed Enter at the prompt, where a
-    /// command opens another one that a provider may not report before its
-    /// first turn there.
+    /// but for this; or something was submitted at the prompt, by the person or
+    /// a sender, where a command opens another one that a provider may not
+    /// report before its first turn there. A message begins the turn that
+    /// brings the provider's report, so it needs the launch's word only once.
     launch_conversation_in_doubt: bool,
     process_load: Option<ProcessLoadObservation>,
     recovered_presentation: Option<RecoveredPresentation>,
@@ -1644,11 +1645,11 @@ impl TerminalReplay {
     /// with their first turn, which the prompt is to begin, so waiting for
     /// that report never ends. The program's own status then has to say that
     /// it rests at its prompt: one that says nothing may show a sign-in or a
-    /// question to trust its folder. An Enter that answered such a question,
-    /// and a prompt sent this way, count as work until their lease ends. Once
-    /// the agent may be in another conversation, only the provider's report
-    /// says which (`launch_conversation_in_doubt`). A fresh brief still waits
-    /// for that report.
+    /// question to trust its folder. An Enter that answered such a question
+    /// counts as work until its lease ends. Once the agent may be in another
+    /// conversation, only the provider's report says which
+    /// (`launch_conversation_in_doubt`). A fresh brief still waits for that
+    /// report.
     fn rests_before_its_first_report(&self, target: &AgentPromptTarget) -> bool {
         !target.is_fresh()
             && !self.launch_conversation_in_doubt

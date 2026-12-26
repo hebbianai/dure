@@ -142,24 +142,28 @@ fn a_report_that_names_another_conversation_ends_the_launchs_word() {
     assert_eq!(admission(&replay), AgentPromptAdmission::Refused);
 }
 
-/// An Enter at the prompt may have opened another conversation, which this
-/// provider reports only with its first turn there. Text with its Enter too.
+/// What is submitted at the prompt may open another conversation, as a command
+/// does, which this provider reports only with its first turn there. The
+/// answer to a startup question opens none; it counts as work until its lease
+/// ends.
 #[test]
-fn an_enter_at_the_prompt_ends_the_launchs_word_and_an_answer_does_not() {
+fn the_launchs_word_ends_with_the_first_submit_that_answers_no_question() {
     let target = existing_conversation_prompt_target();
     for (submitted_while, write, stands) in [
         (IDLE, SubmitWrite::OrdinaryEnter, false),
         (IDLE, SubmitWrite::OrdinaryText, false),
+        (IDLE, SubmitWrite::Admitted, false),
         (SIGN_IN, SubmitWrite::OrdinaryText, false),
         (SIGN_IN, SubmitWrite::OrdinaryEnter, true),
-        (IDLE, SubmitWrite::Admitted, true),
     ] {
+        let case = format!("{submitted_while}: {write:?}");
         let mut replay = started_again();
         program_says(&mut replay, submitted_while);
         replay
             .record_controller_submit(write, ProgramStatusRead::Settled)
             .unwrap();
         program_says(&mut replay, IDLE);
+        assert_eq!(admission(&replay), AgentPromptAdmission::Refused, "{case}");
         replay
             .expire_agent_runtime_state(
                 Instant::now() + Duration::from_millis(DEFAULT_WORKING_TTL_MS),
@@ -169,39 +173,10 @@ fn an_enter_at_the_prompt_ends_the_launchs_word_and_an_answer_does_not() {
         assert_eq!(
             replay.rests_before_its_first_report(&target),
             stands,
-            "{submitted_while}: {write:?}"
+            "{case}"
         );
-    }
-}
-
-/// The person's answer to a startup question, or the prompt just sent, may
-/// have started a turn that this provider has not reported yet.
-#[test]
-fn a_submit_counts_as_work_until_its_lease_ends() {
-    for (submitted_while, write) in [
-        (SIGN_IN, SubmitWrite::OrdinaryEnter),
-        (IDLE, SubmitWrite::Admitted),
-    ] {
-        let mut replay = started_again();
-        program_says(&mut replay, submitted_while);
-        replay
-            .record_controller_submit(write, ProgramStatusRead::Settled)
-            .unwrap();
-        program_says(&mut replay, IDLE);
-        assert_eq!(
-            admission(&replay),
-            AgentPromptAdmission::Refused,
-            "{write:?}"
-        );
-        replay
-            .expire_agent_runtime_state(
-                Instant::now() + Duration::from_millis(DEFAULT_WORKING_TTL_MS),
-            )
-            .unwrap();
-        assert_eq!(
-            admission(&replay),
-            AgentPromptAdmission::Eligible,
-            "{write:?}"
-        );
+        if stands {
+            assert_eq!(admission(&replay), AgentPromptAdmission::Eligible, "{case}");
+        }
     }
 }
