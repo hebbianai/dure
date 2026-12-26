@@ -9,6 +9,7 @@ import {
 import type { AgentChatProviderResume } from "@/lib/agents/chat/agentChatSessionView";
 import { sessionExitNotice } from "@/lib/agents/chat/lifecycleRowPresentation";
 import { t } from "@/lib/i18n";
+import { momentLabel } from "@/lib/ui/moment";
 
 /** How the composer presents an exited provider and its Resume. */
 export interface ProviderExitNotice {
@@ -29,6 +30,8 @@ export interface ProviderExitNotice {
 	/** Until when the backend starts nothing for the session, so Resume
 	 * waits too: the detail names the time. Absent once it has passed. */
 	readonly heldUntilMs?: number;
+	/** The Agent rests: nothing went wrong. */
+	readonly resting?: true;
 }
 
 /** A `relaunched` Resume whose exit is still current is waiting for the
@@ -65,6 +68,9 @@ export function presentProviderExit(
 	/** The backend refused a message for this ended session. */
 	sendRefused = false,
 	nowMs: number = Date.now(),
+	/** Since when the Agent rests (#3928): its backend ended the session, and
+	 * a message or Resume starts it again. */
+	restingSinceMs?: number,
 ): ProviderExitNotice {
 	// A Resume answers only the exit it was asked for.
 	const answered = resume?.exitItemId === exit.itemId ? resume : undefined;
@@ -82,13 +88,17 @@ export function presentProviderExit(
 			: answered.refusal.check
 				? { message: answered.refusal.message }
 				: presentBackendRefusal(answered.refusal);
+	const resting = restingSinceMs !== undefined && !sendRefused && !exit.reason && !exit.wait;
 	return {
 		ended: {
-			message: t(
-				sendRefused ? "agents.chat.providerExited" : "sessions.recovery.ended",
-			),
+			message: sendRefused
+				? t("agents.chat.providerExited")
+				: resting
+					? t("sessions.recovery.resting", { time: momentLabel(restingSinceMs, nowMs) })
+					: t("sessions.recovery.ended"),
 			...(exit.reason && sessionExitNotice(exit.reason, exit.heldUntilMs)),
 		},
+		...(resting ? { resting } : {}),
 		action: t(presentation.action),
 		pending: presentation.pending,
 		...(exit.heldUntilMs !== undefined &&

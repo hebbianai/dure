@@ -11,6 +11,7 @@ import type {
 import type { AgentRecoveryFacts } from "@/lib/agents/agentAttentionStore";
 import {
 	type AgentRecoveryWaitRuntimeDependencies,
+	type BackendAgentLists,
 	type BackendRecoveryReport,
 	installAgentRecoveryWaitRuntime,
 	mergeRecoveryWaits,
@@ -75,7 +76,7 @@ function lists(
 }
 
 function report(
-	reported: RecoveryWaits,
+	reported: RecoveryWaits & Pick<BackendAgentLists, "restingSince">,
 	covers: readonly string[],
 ): BackendRecoveryReport {
 	return { lists: reported, covers: new Set(covers), failures: 0 };
@@ -126,15 +127,20 @@ describe("recovery waits", () => {
 					],
 					[
 						"team",
-						report(lists([wait("c", 30), wait("unknown", 40)], [move("b")]), [
-							"b",
-							"c",
-						]),
+						report(
+							{
+								...lists([wait("c", 30), wait("unknown", 40)], [move("b")]),
+								// Another backend's rest never speaks for its Agent.
+								restingSince: { a: 5, b: 7 },
+							},
+							["b", "c"],
+						),
 					],
 				]),
 			),
 		).toEqual({
 			waits: { a: 10, c: 30 },
+			restingSince: { b: 7 },
 			signedOutSwitches: { a: move("a"), b: move("b") },
 			unknown: {},
 		});

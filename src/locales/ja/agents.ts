@@ -45,6 +45,8 @@ export const agents: Record<string, string> = {
 	"agents.nextUp.results": "結果あり",
 	"agents.row.result": "結果あり",
 	"agents.row.continuesAt": "{time} に続行",
+	"agents.row.resting": "休止中",
+	"agents.row.restingFor": "休止中 · {time}",
 	"agents.row.heldOtherOrganization": "{time} まで {account} で待機（同じ組織のアカウントなし）",
 	"agents.row.heldPinned": "{time} まで {account} で待機（このアカウントに固定）",
 	"agents.row.heldUnlisted": "{time} まで {account} で待機（このアカウントは復旧リストにありません）",
