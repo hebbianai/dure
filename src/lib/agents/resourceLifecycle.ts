@@ -842,14 +842,15 @@ export async function executeSshHostRemoval(
 			),
 		"durable SSH Host removal scope changed",
 	);
-	// Its key accepted in Dure goes first: a key that stayed would be trusted
-	// for a Host the list no longer shows. If it can't go, nothing else does.
-	await takeBackSshHostKeys(plan.hostId, { removed: true });
 	try {
 		const authority = useStore.getState();
 		const stopped = await onSshHostServer(plan, () =>
 			executeAgentRemovalDispatches(dispatches),
 		);
+		// Its key accepted in Dure goes before the Host does: a key that stayed
+		// would be trusted for one the list no longer shows. If it can't go, the
+		// Host stays. A server that couldn't be asked to stop leaves both.
+		await takeBackSshHostKeys(plan.hostId, { removed: true });
 		const targets = await durableAgentTargets(stopped, authority);
 		const applied = await removeAgentProjectionDurably({
 			mode: "batch",

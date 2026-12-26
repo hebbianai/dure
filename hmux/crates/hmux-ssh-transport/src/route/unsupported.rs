@@ -6,6 +6,7 @@
 use super::resolve::{JumpHost, Proxy, Questions};
 use super::{OpenSsh, ProxyRoute, route_error};
 use crate::error::SshTransportError;
+use crate::host_key::ServerConnection;
 use crate::session::SshEndpoint;
 use std::convert::Infallible;
 use std::ffi::OsStr;
@@ -101,11 +102,7 @@ impl RouteProcess {
         match self.0 {}
     }
 
-    pub(crate) fn has_jump_hosts(&self) -> bool {
-        match self.0 {}
-    }
-
-    pub(crate) fn ended(&self, _target: String) -> SshTransportError {
+    pub(crate) fn connection(&self, _waiting: bool) -> ServerConnection {
         match self.0 {}
     }
 }

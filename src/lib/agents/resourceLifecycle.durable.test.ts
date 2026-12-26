@@ -1941,6 +1941,26 @@ describe("durable Project and SSH-host removal", () => {
 			).rejects.toBeInstanceOf(SshHostUnreachedError);
 			expect(mocks.markSshHostRegistered).toHaveBeenCalledWith(gone.id);
 			expect(readDurableState().agents).toHaveLength(1);
+			// The Host stays, and so do the keys accepted for it.
+			expect(mocks.takeBackSshHostKeys).not.toHaveBeenCalled();
+		});
+
+		it("asks the server after a stop refused for a missing key, and says so only if it is gone", async () => {
+			const plan = await install();
+			const refused = new DureBackendRequestError(
+				"backend_transport_host_key_not_pinned",
+				"the backend profile pins no host key",
+				{ kind: "transport" },
+			);
+			mocks.inspectRuntime.mockRejectedValue(refused);
+			await expect(executeSshHostRemoval(plan)).rejects.toBeInstanceOf(
+				SshHostUnreachedError,
+			);
+
+			mocks.sshHostUnreached.mockResolvedValue(false);
+			await expect(executeSshHostRemoval(plan)).rejects.toBe(refused);
+			expect(mocks.sshHostUnreached).toHaveBeenCalledTimes(2);
+			expectAllKept();
 		});
 
 		it("doesn't when the server answers, or the failure is another", async () => {

@@ -15,6 +15,7 @@ use super::process::{self, POLL_INTERVAL};
 use super::resolve::{JumpHost, Proxy, Questions};
 use super::{OpenSsh, ProxyRoute, route_error};
 use crate::error::SshTransportError;
+use crate::host_key::ServerConnection;
 use crate::session::SshEndpoint;
 use std::ffi::{OsStr, OsString};
 use std::fmt;
@@ -419,24 +420,10 @@ impl RouteProcess {
         }
     }
 
-    /// Whether the route goes through jump hosts, whose logs say where it
-    /// stopped. What a `ProxyCommand` reaches, nothing says.
-    pub(crate) fn has_jump_hosts(&self) -> bool {
-        !self.0.hops.is_empty()
-    }
-
-    /// [`Self::never_reached`] of a route that ended, once it has.
-    pub(crate) fn ended(&self, target: String) -> SshTransportError {
-        self.never_reached(target, !self.has_ended())
-    }
-
-    /// Whether the proxy is gone, given a moment to go.
-    fn has_ended(&self) -> bool {
-        let deadline = Instant::now() + EXIT_GRACE;
-        while !self.0.stderr_reader.is_finished() && Instant::now() < deadline {
-            thread::sleep(POLL_INTERVAL);
-        }
-        self.0.stderr_reader.is_finished()
+    /// What the hops' logs say of a connection to the server, over a route that
+    /// is still `waiting` or ended.
+    pub(crate) fn connection(&self, waiting: bool) -> ServerConnection {
+        hop_log::connection(&self.0.hops, waiting)
     }
 
     /// Where the route stopped. One without jump hosts has none to stop at.
@@ -448,11 +435,14 @@ impl RouteProcess {
     /// `ProxyCommand` wrote to its standard error. Why a route ended is only
     /// ever there: the SSH client over it can only see that its stream closed.
     pub fn explain(&self, failure: impl fmt::Display) -> String {
-        let ended = self.has_ended();
-        let why = if self.has_jump_hosts() {
-            self.stopped(!ended).why()
-        } else {
+        let deadline = Instant::now() + EXIT_GRACE;
+        while !self.0.stderr_reader.is_finished() && Instant::now() < deadline {
+            thread::sleep(POLL_INTERVAL);
+        }
+        let why = if self.0.hops.is_empty() {
             self.last_words()
+        } else {
+            self.stopped(!self.0.stderr_reader.is_finished()).why()
         };
         self.with_reason(failure, why)
     }

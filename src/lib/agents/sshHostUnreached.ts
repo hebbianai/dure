@@ -6,6 +6,9 @@ import { DureBackendRequestError, dureBackendGatewayNotFound } from "@/lib/ipc/d
 import { errorMessage } from "@/lib/payloadGuards";
 import { sshHostUnreached } from "@/lib/ssh/sshHostTrust";
 
+/** The app's native refusal begins with it, and its own check throws it alone. */
+const HOST_UNTRUSTED = "remote_hmux_host_untrusted";
+
 /** Failures of a stop after which its server may be gone. None proves it:
  * `ssh` ends the same way for a server it can't reach and for one that refuses
  * the key or the login, and a request that ran out of time may have arrived.
@@ -21,6 +24,9 @@ const MAY_NOT_HAVE_REACHED: ReadonlySet<string> = new Set([
 	"hmux_ssh_unreachable",
 	"hmux_ssh_timed_out",
 	"hmux_ssh_jump_host_failed",
+	// No key is trusted for the server, so nothing was dialled.
+	"backend_transport_host_key_not_pinned",
+	HOST_UNTRUSTED,
 ]);
 
 /** The code a native refusal begins with, as `hmux_ssh_unreachable: …`. */
@@ -34,6 +40,7 @@ export function stopMayNotHaveReached(error: unknown): boolean {
 		const code = NATIVE_CODE.exec(error)?.[0];
 		return code === undefined || MAY_NOT_HAVE_REACHED.has(code);
 	}
+	if (error instanceof Error && error.message === HOST_UNTRUSTED) return true;
 	return (
 		error instanceof DureBackendRequestError &&
 		MAY_NOT_HAVE_REACHED.has(error.code) &&

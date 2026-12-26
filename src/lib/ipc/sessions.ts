@@ -889,7 +889,7 @@ export type SshKeyCheck =
 			reason: "changed" | "revoked" | "moved";
 			advice: string;
 	  }
-	/** `unreached` only where the server gave no answer at all; without it,
+	/** `unreached` only where no TCP connection to the server stood; without it,
 	 *  something else kept the key from being read, or nothing says what. */
 	| { state: "unchecked"; advice: string; detail: string | null; unreached?: true };
 
