@@ -19,6 +19,7 @@ import type { AgentTimelinePageV1 } from "@/lib/agents/chat/agentConversationCon
 import { formatWorkedDuration, opaqueJsonText } from "@/lib/agents/chat/chatFormat";
 import { t } from "@/lib/i18n";
 import { TerminalPresentationRoleStore } from "@/lib/terminal/presentation/terminalPresentationRoleStore";
+import queuedAgainVectors from "../../../../crates/dure-app/testdata/input-shown-once-v1.json";
 
 const mocks = vi.hoisted(() => ({
 	renderMarkdown: vi.fn(),
@@ -807,10 +808,27 @@ describe("TranscriptContents", () => {
 		);
 
 		expect(view.getAllByText(question)).toHaveLength(1);
-		expect(view.getByText(t("agents.chat.messageQueuedAgain"))).toBeTruthy();
+		expect(view.getByText(t("agents.chat.messageQueuedAgainOne"))).toBeTruthy();
 		expect(view.container.querySelector(".text-destructive")).toBeNull();
 		expect(view.queryByText(t("agents.chat.turnFailure.runtimeReplaced"))).toBeNull();
 		expect(view.queryByText(t("agents.chat.lifecycle.turn_interrupted"))).toBeNull();
+	});
+
+	it("says in one line that two messages of a cut turn were queued again", () => {
+		const value = page();
+		const vector = queuedAgainVectors.cases.find(
+			(entry) => entry.case === "two messages of one cut turn were queued again",
+		);
+		value.rows = (vector?.rows ?? []) as AgentTimelinePageV1["rows"];
+		value.finalCursor = { epoch: "timeline-1", sequence: value.rows.length };
+		const view = render(
+			<TranscriptContents page={value} loadingOlder={false} onLoadOlder={async () => {}} />,
+		);
+
+		expect(view.getAllByText("What is the capital of France?")).toHaveLength(1);
+		expect(view.getAllByText("And of Italy?")).toHaveLength(1);
+		expect(view.getByText(t("agents.chat.messageQueuedAgainMany"))).toBeTruthy();
+		expect(view.queryByText(t("agents.chat.messageQueuedAgainOne"))).toBeNull();
 	});
 
 	it("shows no empty hint over a first message that waits", () => {

@@ -170,6 +170,38 @@ describe("remote Hmux broker boundary", () => {
 		).toThrow("remote_hmux_session_exited");
 	});
 
+	it("says an ended Agent session is over by the code a pane ends on", () => {
+		const catalog = receipt();
+		const refusal = (sessionClass: "managed" | "standalone"): unknown => {
+			try {
+				return selectRemoteHmuxSession(
+					{
+						...catalog,
+						sessions: [
+							{ ...catalog.sessions[0], sessionClass, lifecycle: "exited" },
+						],
+					} as typeof catalog,
+					{
+						hostId: "host-1",
+						sessionId: "session-1",
+						workspaceId: "workspace-1",
+					},
+				);
+			} catch (cause) {
+				return cause;
+			}
+		};
+		expect(refusal("managed")).toMatchObject({
+			code: "hmux_session_exited",
+			retryDirective: "never",
+			message: "remote_hmux_session_exited",
+		});
+		// A shell has no other way back than to connect again.
+		expect(refusal("standalone")).toEqual(
+			new Error("remote_hmux_session_exited"),
+		);
+	});
+
 	it("never copies a legacy password or transport capability into the request", () => {
 		const target = planRemoteHmuxCatalogTarget([host], "host-1", trust);
 		expect(target).not.toHaveProperty("password");

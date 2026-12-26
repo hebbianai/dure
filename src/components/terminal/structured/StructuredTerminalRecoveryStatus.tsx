@@ -32,6 +32,7 @@ import type {
 } from "@/lib/terminal/terminalAttachRecovery";
 import {
 	type TerminalRecoveryFailure,
+	sessionStartFailureReason,
 	terminalRecoveryFailure,
 	terminalRecoveryFailureMessageId,
 } from "@/lib/terminal/terminalRecoveryFailure";
@@ -326,8 +327,10 @@ export function StructuredTerminalRecoveryStatus({
 		setActionFailure(undefined);
 	}, [answered, clearedAfterRefusal]);
 
-	const firstStart = attachRecovery?.startSession !== undefined;
-	const failedFirstStartCause = firstStart
+	const namesCause =
+		attachRecovery?.startSession !== undefined ||
+		attachRecovery?.remote === true;
+	const failedStartCause = namesCause
 		? resumeState === "failed" && actionFailure && !actionFailure.heldElsewhere
 			? actionFailure.detail
 			: resumeState === "idle"
@@ -403,19 +406,19 @@ export function StructuredTerminalRecoveryStatus({
 					/>
 				) : heldElsewhere ? (
 					t("terminal.recovery.heldElsewhere")
-				) : failedFirstStartCause ? (
+				) : failedStartCause ? (
 					<>
 						<span>
 							{t(
-								resumeState === "failed"
+								reconnects ||
+									actionFailure?.busy ||
+									actionFailure?.operation === "recreate"
 									? terminalRecoveryFailureMessageId(actionFailure, reconnects)
-									: reconnects
-										? "terminal.recovery.reconnectFailed"
-										: "terminal.recovery.resumeFailed",
+									: "terminal.recovery.startFailed",
 							)}
 						</span>
 						<span className="mt-0.5 block text-[0.92em] break-words text-muted-foreground/80">
-							{failedFirstStartCause}
+							{sessionStartFailureReason(failedStartCause)}
 						</span>
 					</>
 				) : resumeState === "failed" ? (

@@ -1,7 +1,10 @@
 //! Desktop answers with a deadline, through the same local holder as Once.
 use super::*;
 
-async fn request(state: &ServiceState, body: &Value) -> Result<Value, BackendDispatchError> {
+pub(super) async fn request(
+    state: &ServiceState,
+    body: &Value,
+) -> Result<Value, BackendDispatchError> {
     personal_secret::dispatch(
         state,
         None,
@@ -12,7 +15,7 @@ async fn request(state: &ServiceState, body: &Value) -> Result<Value, BackendDis
     .await
 }
 
-fn answer(card: &Value, deadline: i64) -> Value {
+pub(super) fn answer(card: &Value, deadline: i64) -> Value {
     let mut body = give(card, MARKER);
     body["give"]["deadlineMs"] = json!(deadline);
     body
@@ -80,19 +83,20 @@ async fn a_workspace_reopens_with_a_live_wait_and_take_back_then_survives_a_rest
     state.phone_hub.shutdown().await;
 }
 
-fn system_now() -> i64 {
+pub(super) fn system_now() -> i64 {
     (crate::team::system_clock())()
 }
 
-async fn restart(state: Arc<ServiceState>) -> Arc<ServiceState> {
+pub(super) async fn restart(state: Arc<ServiceState>) -> Arc<ServiceState> {
     state.phone_hub.shutdown().await;
     let mut state = Arc::try_unwrap(state).ok().unwrap();
     state.phone_hub.secrets = Default::default();
-    state.phone_hub.host(std::sync::Weak::new()).await.unwrap();
-    Arc::new(state)
+    let state = Arc::new(state);
+    state.phone_hub.host(Arc::downgrade(&state)).await.unwrap();
+    state
 }
 
-async fn notices(state: &ServiceState) -> Value {
+pub(super) async fn notices(state: &ServiceState) -> Value {
     let body = json!({"schemaVersion":1,"notices":true});
     assert!(secret(state, None, body.clone()).await.is_err());
     request(state, &body).await.unwrap()["notices"].clone()
@@ -153,7 +157,7 @@ async fn a_week_old_notice_is_retired_even_if_the_clock_then_moves_back() {
 }
 
 /// The store owns an exclusive connection while the workspace is open.
-async fn closed_workspace_db(state: &ServiceState) -> sqlx::SqlitePool {
+pub(super) async fn closed_workspace_db(state: &ServiceState) -> sqlx::SqlitePool {
     let (opened, _) = crate::phone_hub::personal_ops::opened(state, None)
         .await
         .unwrap();

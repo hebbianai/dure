@@ -16,7 +16,9 @@
 //! pending, which is the Host's fact too: the provider said that nothing runs.
 //! The records then only name them, for the restarted conversation. A restart
 //! asked to wait for them, and an idle hibernation, read the records too, for
-//! the work the Host can't report (`refuse_recorded_work`).
+//! the work the Host can't report (`refuse_recorded_work`). So does a change
+//! that waits for its Agent's rest, where the turn settled on an error
+//! (`recorded_running_work`).
 
 use std::path::Path;
 
@@ -146,6 +148,36 @@ pub(super) async fn refuse_recorded_work(
     work.map_or(Ok(()), |work| {
         Err(source_busy(AgentBusyReason::BackgroundWork, Some(&work)))
     })
+}
+
+/// The busy refusal of a change that waits for its Agent's rest (#3902), when
+/// the records of the account `source` runs on name work the conversation
+/// started in this session and has not ended. Its Host can't report what a
+/// turn that settled on an error left. Prompts scheduled for later hold no
+/// such change, and records that can't be read hold nothing.
+pub(super) async fn recorded_running_work(
+    state: &ServiceState,
+    source: &AgentRuntimeSelectionV1,
+    inspection: &HmuxSessionInspection,
+    bound_conversation: Option<&str>,
+) -> Option<crate::BackendDispatchError> {
+    let conversation = claude_conversation(inspection, bound_conversation)?.to_owned();
+    let since = inspection.created_unix_ms()?;
+    let work = read_records(state, source, move |projects| {
+        running_work_in_projects(projects, &conversation, since)
+    })
+    .await?;
+    Some(source_busy(AgentBusyReason::BackgroundWork, Some(&work)))
+}
+
+/// What `recorded_running_work` holds a change for, or `None`.
+fn running_work_in_projects(
+    projects: &Path,
+    conversation_id: &str,
+    since_unix_ms: u64,
+) -> Option<SourceBackgroundWork> {
+    background_work_in_projects(projects, conversation_id, Some(since_unix_ms))
+        .filter(|work| !work.running.items.is_empty())
 }
 
 /// The work `refuse_recorded_work` holds a source for, or `None`. A wakeup
@@ -833,6 +865,29 @@ mod tests {
         );
         let encoded = serde_json::to_string(&list).unwrap();
         assert!(!encoded.contains("secret"), "{encoded}");
+    }
+
+    #[test]
+    fn a_change_that_waits_is_held_by_running_work_and_not_by_a_scheduled_prompt() {
+        let home = tempfile::tempdir().unwrap();
+        let projects = home.path().join("projects");
+        let mut lines = Vec::new();
+        cron_job(&mut lines, STARTED, "e5a8992b", "41 12 2 11 *");
+        write_conversation(&projects, &lines);
+        assert_eq!(
+            running_work_in_projects(&projects, CONVERSATION, STARTED),
+            None
+        );
+
+        background_shell(&mut lines, STARTED + 1_000, 1, "Run the release checks");
+        write_conversation(&projects, &lines);
+        let held = running_work_in_projects(&projects, CONVERSATION, STARTED).unwrap();
+        assert_eq!(held.running.items.len(), 1);
+        // A shell an earlier process of the conversation left can't run here.
+        assert_eq!(
+            running_work_in_projects(&projects, CONVERSATION, STARTED + 60_000),
+            None
+        );
     }
 
     #[test]

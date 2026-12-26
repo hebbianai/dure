@@ -3,20 +3,37 @@ import type { Agent, AgentRuntimeBindingV1 } from "@/types";
 
 const mocks = vi.hoisted(() => ({
 	begin: vi.fn(),
+	stop: vi.fn(),
 	openAgentPanel: vi.fn(),
 	getDockview: vi.fn(),
 	openTerminal: vi.fn(),
 	prepareRemoteAccountLogin: vi.fn(),
+	resolveRemoteSession: vi.fn(),
+	resolvePane: vi.fn(async (panelId: string) => ({
+		desktopId: "desktop-1",
+		panelId,
+	})),
+}));
+
+vi.mock("@/lib/hmux/remote/remoteHmuxControllerResolution", () => ({
+	resolveRemoteHmuxStandaloneController: mocks.resolveRemoteSession,
 }));
 
 vi.mock("@/lib/sessions/launch/managedRuntimeEnsure", () => ({
 	beginManagedRuntimeEnsure: mocks.begin,
+}));
+vi.mock("@/lib/sessions/managed/managedAgentStop", async (importOriginal) => ({
+	...(await importOriginal<
+		typeof import("@/lib/sessions/managed/managedAgentStop")
+	>()),
+	stopManagedAgentProvider: mocks.stop,
 }));
 vi.mock("@/lib/sessions/managed/managedAgentRuntime", () => ({
 	MANAGED_BOOTSTRAP_GEOMETRY: { columns: 120, rows: 30 },
 }));
 vi.mock("@/lib/workspace/dock", () => ({
 	openAgentPanel: mocks.openAgentPanel,
+	resolvePaneById: mocks.resolvePane,
 }));
 vi.mock("@/lib/workspace/dock/dockRegistry", () => ({
 	getDockview: mocks.getDockview,
@@ -33,11 +50,16 @@ vi.mock("@/lib/agents/remoteAccountOverlay", async (importOriginal) => {
 	};
 });
 
+import { HmuxStructuredTerminalAttachError } from "@/lib/hmux/failure/structuredTerminalAttachFailure";
 import {
 	managedAgentAwaitsFirstStart,
+	remoteAgentStartsFreshHere,
 	resumeAgentPanel,
+	startEndedRemoteAgent,
+	startAgentFirstSessionInPane,
 	startManagedAgentFirstSession,
 } from "@/lib/sessions/launch/managedAgentFirstStart";
+import { ManagedSessionAbsentError } from "@/lib/sessions/managed/managedAgentStop";
 import { getHmuxPaneHealth } from "@/lib/terminal/hmuxPaneHealthStore";
 import { hmuxPaneHealthId } from "@/lib/terminal/terminalHealth";
 import { useStore } from "@/store";
@@ -67,6 +89,13 @@ function agentWith(runtimeBinding?: AgentRuntimeBindingV1): Agent {
 		runtimeBinding,
 	});
 }
+
+/** A create that fails when it is asked for. A receipt rejected in advance
+ * would count as unhandled while the start is still on its way to it. */
+const createFails = (cause: unknown) => () => ({
+	source: "ssh",
+	receipt: Promise.reject(cause),
+});
 
 const neverStarted = agentWith(sshBinding);
 const started = agentWith({ ...sshBinding, stopFence: stopFenceFixture() });
@@ -204,6 +233,256 @@ describe("an Agent whose session was never created", () => {
 		useStore.setState({ agents });
 		await expect(startManagedAgentFirstSession("agent-1")).resolves.toBe(false);
 		expect(mocks.begin).not.toHaveBeenCalled();
+	});
+});
+
+describe("an SSH Agent whose session ended before a conversation", () => {
+	const exited = new HmuxStructuredTerminalAttachError({
+		code: "hmux_session_exited",
+		message: "remote_hmux_session_exited",
+		retryDirective: "never",
+	});
+	const ended = agentWith({
+		...sshBinding,
+		stopFence: stopFenceFixture(),
+		credentialId: "acct-work",
+		credentialProfileDirectory: ".dure/accounts/acct-work",
+	});
+
+	beforeEach(() => {
+		mocks.begin.mockReset();
+		mocks.resolveRemoteSession.mockReset();
+		useStore.setState({ agents: [ended] });
+	});
+
+	it("starts a session of its own, on the same Host, folder and account, each time", async () => {
+		mocks.resolveRemoteSession.mockRejectedValue(exited);
+		mocks.begin.mockReturnValue({ source: "ssh", receipt: Promise.resolve() });
+		const seen = new Set<string>(["agent-1"]);
+		for (let press = 0; press < 2; press++) {
+			await startEndedRemoteAgent(ended.id, "agent:agent-1");
+			const [agent] = useStore.getState().agents;
+			const binding = agent.runtimeBinding;
+			if (binding?.runtime !== "hmux_managed_v1" || binding.source !== "ssh")
+				throw new Error("binding changed its kind");
+			expect(seen).not.toContain(binding.sessionId);
+			seen.add(binding.sessionId);
+			expect(agent.sessionId).toBe(binding.sessionId);
+			expect(agent.worktreePath).toBe(ended.worktreePath);
+			expect(binding).toEqual({
+				...sshBinding,
+				credentialId: "acct-work",
+				credentialProfileDirectory: ".dure/accounts/acct-work",
+				sessionId: binding.sessionId,
+				createIdempotencyKey: binding.sessionId,
+				commandBridgeNonce: `bridge_${binding.sessionId}`,
+			});
+			expect(mocks.begin).toHaveBeenLastCalledWith(agent, {
+				columns: 120,
+				rows: 30,
+			});
+			// That session starts, and ends too.
+			useStore.setState({
+				agents: [
+					{
+						...agent,
+						runtimeBinding: { ...binding, stopFence: stopFenceFixture() },
+					},
+				],
+			});
+		}
+		expect(mocks.begin).toHaveBeenCalledTimes(2);
+	});
+
+	it("resumes the conversation it is given in the new session, and keeps it for the next try", async () => {
+		mocks.resolveRemoteSession.mockRejectedValue(exited);
+		mocks.begin.mockImplementation(createFails(new Error("ssh: timed out")));
+		await expect(
+			startEndedRemoteAgent(ended.id, "agent:agent-1", "conversation-1"),
+		).rejects.toThrow("timed out");
+		const [agent] = useStore.getState().agents;
+		expect(agent).toMatchObject({
+			conversationId: "conversation-1",
+			worktreePath: ended.worktreePath,
+		});
+		expect(agent.sessionId).not.toBe(ended.sessionId);
+		expect(mocks.begin.mock.calls[0][0]).toBe(agent);
+		expect(managedAgentAwaitsFirstStart(agent)).toBe(true);
+	});
+
+	describe("whose create the Host closed", () => {
+		// A refused native command throws its text, not an Error.
+		const closed =
+			"session_checkout_failed: session_checkout_closing: checkout claim admission is closed";
+		const fork = {
+			...agentWith(sshBinding),
+			pendingCmd: "claude --resume source --fork-session",
+			forkedFromConversationId: "source",
+		};
+		const press = async () => {
+			useStore.setState({ agents: [fork] });
+			mocks.begin
+				.mockReset()
+				.mockImplementationOnce(createFails(closed))
+				.mockReturnValueOnce({ source: "ssh", receipt: Promise.resolve() });
+			await startManagedAgentFirstSession(fork.id);
+			return mocks.begin.mock.calls[1]?.[0] as Agent;
+		};
+
+		it("starts another session once the old one is stopped, and keeps a fork's command", async () => {
+			mocks.stop.mockReset().mockImplementation(async () => {
+				expect(mocks.begin).toHaveBeenCalledTimes(1);
+			});
+			const second = await press();
+			expect(mocks.stop).toHaveBeenCalledExactlyOnceWith(fork);
+			expect(second.sessionId).toMatch(/^session_[0-9a-f]{32}$/);
+			expect(second.runtimeBinding).toMatchObject({
+				sessionId: second.sessionId,
+				createIdempotencyKey: second.sessionId,
+			});
+			expect(second).toMatchObject({
+				pendingCmd: fork.pendingCmd,
+				forkedFromConversationId: "source",
+				worktreePath: fork.worktreePath,
+			});
+			// Another window's press names the same session.
+			expect((await press()).sessionId).toBe(second.sessionId);
+		});
+
+		it("starts another session when the Host never made the old one", async () => {
+			mocks.stop
+				.mockReset()
+				.mockRejectedValue(new ManagedSessionAbsentError("agent-1", "project-1"));
+			expect((await press()).sessionId).not.toBe(fork.sessionId);
+		});
+
+		it("counts a start that another press finished meanwhile", async () => {
+			mocks.stop.mockReset().mockImplementation(async () => {
+				useStore.setState({
+					agents: [
+						{
+							...fork,
+							sessionId: "session-2",
+							runtimeBinding: {
+								...sshBinding,
+								sessionId: "session-2",
+								stopFence: stopFenceFixture(),
+							},
+						},
+					],
+				});
+			});
+			await expect(press()).resolves.toBeUndefined();
+			expect(mocks.begin).toHaveBeenCalledTimes(1);
+		});
+
+		it("starts nothing while the old one may still run", async () => {
+			mocks.stop.mockReset().mockRejectedValue(new Error("stop_pending"));
+			await expect(press()).rejects.toThrow("stop_pending");
+			expect(mocks.begin).toHaveBeenCalledTimes(1);
+			expect(useStore.getState().agents).toEqual([fork]);
+		});
+	});
+
+	it("keeps the create of a session a backend placed, closed or not", async () => {
+		const placed = agentWith({ ...sshBinding, backendProfileId: "profile-1" });
+		useStore.setState({ agents: [placed] });
+		mocks.begin.mockImplementation(
+			createFails(new Error("session_checkout_closing: closed")),
+		);
+		await expect(startManagedAgentFirstSession(placed.id)).rejects.toThrow("closing");
+		expect(useStore.getState().agents).toEqual([placed]);
+	});
+
+	it("shows the newest failure in the pane, and none once the start works", async () => {
+		mocks.resolveRemoteSession.mockRejectedValue(exited);
+		const health = () => getHmuxPaneHealth(hmuxPaneHealthId("desktop-1", "agent:agent-1"));
+		const refuse = (message: string) =>
+			mocks.begin.mockImplementation(createFails(new Error(message)));
+		refuse("no CLI");
+		await expect(startEndedRemoteAgent(ended.id, "agent:agent-1", "conversation-1")).rejects.toThrow("no CLI");
+		refuse("no credential");
+		await expect(startAgentFirstSessionInPane(ended.id, "agent:agent-1")).rejects.toThrow("no credential");
+		expect(health()).toMatchObject({ state: "error", reason: "no credential" });
+		mocks.begin.mockReturnValue({ source: "ssh", receipt: Promise.resolve() });
+		await expect(startAgentFirstSessionInPane(ended.id, "agent:agent-1")).resolves.toBe(true);
+		expect(health()).toBeUndefined();
+	});
+
+	it("starts an Agent that has no pane here", async () => {
+		mocks.resolveRemoteSession.mockRejectedValue(exited);
+		mocks.resolvePane.mockRejectedValueOnce(new Error("pane_not_found"));
+		mocks.begin.mockReturnValue({ source: "ssh", receipt: Promise.resolve() });
+		await startEndedRemoteAgent(ended.id, "agent:agent-1", "conversation-1");
+		expect(mocks.begin).toHaveBeenCalledOnce();
+	});
+
+	it("starts one session for two presses", async () => {
+		mocks.resolveRemoteSession.mockRejectedValue(exited);
+		mocks.begin.mockReturnValue({ source: "ssh", receipt: Promise.resolve() });
+		await Promise.all([
+			startEndedRemoteAgent(ended.id, "agent:agent-1"),
+			startEndedRemoteAgent(ended.id, "agent:agent-1"),
+		]);
+		const sessions = mocks.begin.mock.calls.map(([agent]) => agent.sessionId);
+		expect(new Set(sessions).size).toBe(1);
+	});
+
+	it.each([
+		[
+			"the Host says it still runs",
+			() => Promise.resolve({}),
+			"managed_exited_conversation_recovery_required",
+		],
+		[
+			"the Host can't be reached",
+			() => Promise.reject(new Error("ssh: timed out")),
+			"ssh: timed out",
+		],
+		[
+			"the Host's listing leaves it out",
+			() => Promise.reject(new Error("remote_hmux_session_not_found")),
+			"remote_hmux_session_not_found",
+		],
+	])("keeps the session when %s", async (_name, answer, reason) => {
+		mocks.resolveRemoteSession.mockImplementation(answer);
+		await expect(startEndedRemoteAgent(ended.id, "agent:agent-1")).rejects.toThrow(
+			reason,
+		);
+		expect(mocks.begin).not.toHaveBeenCalled();
+		expect(useStore.getState().agents).toEqual([ended]);
+	});
+
+	it("leaves a start that failed to be tried again", async () => {
+		mocks.resolveRemoteSession.mockRejectedValue(exited);
+		mocks.begin.mockImplementation(
+			createFails(new Error("claude is not installed on the Host")),
+		);
+		await expect(startEndedRemoteAgent(ended.id, "agent:agent-1")).rejects.toThrow(
+			"not installed",
+		);
+		expect(managedAgentAwaitsFirstStart(useStore.getState().agents[0])).toBe(
+			true,
+		);
+		expect(
+			getHmuxPaneHealth(hmuxPaneHealthId("desktop-1", "agent:agent-1")),
+		).toMatchObject({
+			state: "error",
+			reason: "claude is not installed on the Host",
+		});
+	});
+
+	it.each([
+		["one only this app keeps", true, ended],
+		[
+			"one a backend placed",
+			false,
+			agentWith({ ...sshBinding, backendProfileId: "profile-1" }),
+		],
+		["one with a conversation", false, { ...ended, conversationId: "c-1" }],
+		["a local one", false, agentWith(managedBindingFixture())],
+	])("starts fresh here: %s, %s", (_name, here, agent) => {
+		expect(remoteAgentStartsFreshHere(agent)).toBe(here);
 	});
 });
 

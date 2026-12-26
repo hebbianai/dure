@@ -29,7 +29,7 @@ import { hasLaunchSelection, invalidLaunchSelection } from "./lib/run-launch-sel
 import { CHILD_RESULT_NOTIFY_MODES, runNotifyPolicy } from "./lib/run-child-results.mjs";
 import { assertNoConversationProjectOptions } from "./lib/conversation-project-options.mjs";
 import { appControlDirectory, appRootDirectory, loadAppControlDescriptor } from "./lib/app-control-location.mjs";
-import { appBackendContext, backendProfileQueryContext, listedAgentBackend, recordedLocalBackend } from "./lib/backend-query-context.mjs";
+import { appBackendContext, backendProfileQueryContext, listedAgentBackend, recordedLocalBackend, requestWithin } from "./lib/backend-query-context.mjs";
 import { readAgentRegistryFile } from "./lib/agent-registry-file.mjs";
 import { loadSessionClientProjection } from "./lib/client-registry.mjs";
 import { hmuxSessionUnavailable } from "./lib/send-target-session.mjs";
@@ -211,11 +211,11 @@ function groupSubcommand(group, args, runs, literalStart) {
   return args[0];
 }
 
-/** The one registered Agent a name selects for `dure <command>`. */
-async function resolve(reg, query, command) {
+/** The one registered Agent whose logs `query` selects. */
+async function resolveLogsAgent(reg, query) {
   if (!query) fail("An agent name is required.");
   const { callerScopedAgent } = await import("./lib/live-agent-choice.mjs");
-  const agent = await callerScopedAgent(reg, query, command, fail, { listedOnly: true });
+  const agent = await callerScopedAgent(reg, query, "logs", fail, { listedOnly: true });
   if (!agent)
     fail(
       `Agent '${query}' was not found in channel '${APP_CHANNEL}'. List agents with: ${CLI_COMMAND} ls. ` +
@@ -229,9 +229,9 @@ async function resolve(reg, query, command) {
 async function resolveReadTarget(reg, query, opts) {
   if (!query) fail("An Agent name or Hmux session identity is required.");
   // The app's list can answer alone, so a busy backend doesn't hold it up.
-  const [{ callerScopedAgent }, { readRequest }] =
-    await Promise.all([import("./lib/live-agent-choice.mjs"), import("./lib/read-command.mjs")]);
-  return await callerScopedAgent(reg, query, "read", fail, { requestBackend: readRequest(opts, { deadlineMs: 5_000 }) }) ?? query;
+  const { callerScopedAgent } = await import("./lib/live-agent-choice.mjs");
+  return await callerScopedAgent(reg, query, "read", fail,
+    { requestBackend: requestWithin({ deadlineMs: Number(opts.deadlineMs ?? 5_000) }) }) ?? query;
 }
 
 function run(argv, { capture = false, timeoutMs } = {}) {
@@ -1448,8 +1448,8 @@ async function emitSessionQuery(action, opts) {
     return;
   }
   const { registry, backend } = await sessionQueryContext(opts, loadSessionClientProjection);
-  // Expanding a short Session ID can itself read the backend census.
-  const target = await sessionPairOptions("sessions", opts, () => ({ registry, backend }), fail);
+  const { sessionQueryTarget } = await import("./lib/agent-terminal.mjs");
+  const target = await sessionQueryTarget(opts, { registry, backend, deadlineMs, fail });
   const query = {
     action,
     hmuxCommand: hmuxCommand(),
@@ -2129,10 +2129,7 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
       descriptor: loadServer(), workerColumnFloor: true,
     });
   } catch (error) {
-    presentation = failedRunPresentation(
-      error,
-      presentationTarget.state === "requested",
-    );
+    presentation = failedRunPresentation(error, { report, target: presentationTarget });
   }
   // The summary leads the receipt so agentId/sessionId/panelId/state are the
   // first keys an agent reads; every existing key keeps its name and place.
@@ -3945,13 +3942,11 @@ async function main() {
     });
   }
   if (cmd === "enter" || (cmd === "help" && rest[0] === "enter")) {
-    const { runEnterCommand } = await import("./lib/send-command.mjs");
+    const { runEnterCommand } = await import("./lib/enter-command.mjs");
     return await runEnterCommand(cmd === "help" ? ["--help"] : rest, {
       parseOptions: parseOpts,
-      loadRegistry,
-      resolveAgent: (registry, query) => resolve(registry, query, "enter"),
-      send: sendText,
-      fail,
+      loadRegistry: () => loadRegistryOptional() ?? { agents: [] },
+      send: sendText, sendExactSession, targetBackend: listedAgentBackend, findSuccessor: findAgentSessionSuccessor, fail,
     });
   }
   if ((cmd === "help" && rest[0] === "logs") ||
@@ -4150,7 +4145,7 @@ async function main() {
   if (cmd === "whoami" || cmd === "name") return await runWhoamiCommand(opts, { loadRegistry, fail });
   if (cmd === "logs") {
     const reg = loadRegistry();
-    return await cmdLogs(reg, await resolve(reg, opts.rest[0], "logs"), opts.lines || 2000);
+    return await cmdLogs(reg, await resolveLogsAgent(reg, opts.rest[0]), opts.lines || 2000);
   }
   fail(`Unknown command: ${cmd}\n\n${HELP}`);
 }

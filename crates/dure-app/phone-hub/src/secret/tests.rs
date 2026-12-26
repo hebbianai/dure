@@ -34,12 +34,12 @@ impl LocalSecrets for Holder {
         phone.at_write(|origin| {
             let mut state = self.state.lock().unwrap();
             match request {
-            Request::Inspect { conversation, agent_id, seq } if conversation == "direct" && agent_id == "local" => {
+            Request::Inspect { conversation, agent_id, seq, until } if conversation == "direct" && agent_id == "local" => {
                 let card = match seq {
                     None => Preview::Offer {},
                     Some(9) if state.held => Preview::Held {
                         label: "Example".into(),
-                        source: Source::Phone { name: state.last.as_ref().unwrap().2.clone() },
+                        source: Source::Phone { name: state.last.as_ref().unwrap().2.clone() }, deadline_ms:None, repeated:false,
                     },
                     Some(9) if state.last.is_none() => Preview::Asked {
                         label: "Example".into(), name: "EXAMPLE".into(),
@@ -47,7 +47,7 @@ impl LocalSecrets for Holder {
                     },
                     _ => return refused(Refusal::SettledCard),
                 };
-                Reply::Preview { agent: "Builder".into(), card, now_ms: NOW, until: true }
+                Reply::Preview { agent: "Builder".into(), card, now_ms: NOW, until }
             }
             Request::TakeBack { conversation, seq: 9 } if conversation == "direct" && state.held => {
                 state.held = false;
@@ -153,6 +153,7 @@ fn card_details_and_named_source_only_on_the_session_and_same_id_only_once() {
         conversation: "direct".into(),
         agent_id: "local".into(),
         seq: Some(9),
+        until: true,
     };
     assert!(
         matches!(call(inspect()),Reply::Preview { agent, card: Preview::Asked { name, command, folder, .. }, .. }
@@ -197,6 +198,7 @@ fn backend_time_and_capacity_decide_send_first() {
             conversation: "direct".into(),
             agent_id: "local".into(),
             seq: None,
+            until: true,
         },
     );
     assert!(

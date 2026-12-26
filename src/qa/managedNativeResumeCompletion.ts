@@ -190,7 +190,7 @@ export async function probeNativeResumeCompletion() {
 					),
 				);
 				const [first, second] = await Promise.all(attempts);
-				if (first !== second || !("projection" in first)) {
+				if (!first || first !== second || !("projection" in first)) {
 					throw new Error("Concurrent Resume/Refresh did not share a receipt");
 				}
 				return first;

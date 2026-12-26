@@ -84,6 +84,18 @@ describe("the phone's native entry", () => {
 		expect(secretPort(remote, () => [hub])).toBeUndefined();
 	});
 
+	it("asks for the timed preview only on the paired computer that offers it", async () => {
+		const timed = secretPort(talk, () => [{ ...hub, secretUntilV1: true }])!;
+		for (const client of [port, timed]) {
+			await client.inspect(7);
+			await client.give();
+			for (const [, args] of invokeNative.mock.calls.slice(-2)) {
+				if (client === timed) expect(args).toHaveProperty("input.until", true);
+				else expect(args).not.toHaveProperty("input.until");
+			}
+		}
+	});
+
 	it("leaves the recipient name to the computer for both ways of giving", async () => {
 		invokeNative.mockResolvedValue({ result: "cancelled" });
 		await port.give(7);
@@ -179,6 +191,64 @@ describe("the phone's native entry", () => {
 		expect(invokeNative.mock.calls[1]?.[1]).toMatchObject({ input: { op: "inspect", seq: 7 } });
 		expect(host.textContent).toContain(t("team.secret.takeBack"));
 		expect(host.textContent).not.toContain(t("talk.secret.review"));
+	});
+
+	it.each([true, false])("keeps the full local time together on a sent card, repeated %s", async (repeated) => {
+		const deadlineMs = 1800000000000;
+		invokeNative.mockResolvedValue({ result: "held", label: "Example", source: { kind: "computer" }, deadlineMs, repeated });
+		await open();
+		await sentRow();
+		const time = host.querySelector(".talk-question time")!;
+		expect(time.getAttribute("datetime")).toBe(new Date(deadlineMs).toISOString());
+		expect(time.parentElement?.textContent).toBe(t(repeated ? "team.secret.waitingUntil" : "team.secret.waitingOnce", { time: time.textContent! }));
+	});
+
+	it("rechecks an answer at the computer's deadline and retires take-back", async () => {
+		invokeNative.mockResolvedValueOnce({ result: "held", label: "Example", source: { kind: "computer" }, deadlineMs: 1800000000000, nowMs: 1799999999970 })
+			.mockResolvedValue({ result: "expired" });
+		await open("answered");
+		expect(host.textContent).toContain(t("team.secret.held", { time: host.querySelector(".talk-question time")!.textContent! }));
+		await vi.waitFor(() => expect(host.textContent).toContain(t("team.secret.expired")));
+		expect(host.textContent).not.toContain(t("team.secret.takeBack"));
+	});
+
+	it("reads the end reason when the deadline passes just before take-back", async () => {
+		invokeNative.mockResolvedValueOnce({ result: "held", label: "Example", source: { kind: "computer" }, deadlineMs: 1800000000000 })
+			.mockResolvedValueOnce({ result: "refused", reason: "settled_card" })
+			.mockResolvedValue({ result: "expired" });
+		await open("answered", secretPort(talk, () => [{ ...hub, secretUntilV1: true }]));
+		press();
+		await settle();
+		expect(invokeNative.mock.calls[2]?.[1]).toMatchObject({ input: { op: "inspect", seq: 7, until: true } });
+		expect(host.textContent).toContain(t("team.secret.expired"));
+		expect(host.textContent).not.toContain(t("team.secret.gone"));
+		expect(host.textContent).not.toContain(t("team.secret.takeBack"));
+	});
+
+	it("acknowledges a stopped card only once it is in the viewport", async () => {
+		let target!: HTMLElement;
+		let seen!: (entries: { isIntersecting: boolean }[]) => void;
+		vi.stubGlobal("IntersectionObserver", class {
+			constructor(callback: typeof seen) { seen = callback; }
+			observe(node: HTMLElement) { target = node; }
+			disconnect() {}
+		});
+		const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+		try {
+			const stopped = { agent: "Mint", label: "Example" };
+			invokeNative.mockResolvedValue({ result: "stopped", ...stopped });
+			await open("answered", secretPort(talk, () => [{ ...hub, secretUntilV1: true }]));
+			expect(host.textContent).toContain(t("team.secret.stopped", stopped));
+			expect(target.textContent).toBe(t("team.secret.stopped", stopped));
+			expect(target.className).toBe("talk-question__note");
+			seen([{ isIntersecting: false }]);
+			expect(invokeNative).toHaveBeenCalledOnce();
+			seen([{ isIntersecting: true }]);
+			expect(invokeNative).toHaveBeenLastCalledWith("hub_secret", { id: source.id, input: { op: "told", conversation: "direct", seq: 7 } });
+		} finally {
+			visibility.mockRestore();
+			vi.unstubAllGlobals();
+		}
 	});
 
 	it("shows the paired source and takes back with just the card identity", async () => {

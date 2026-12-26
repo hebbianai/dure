@@ -5,8 +5,15 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { SpacesGroupHeader } from "@/components/spaces/SpacesGroupHeader";
 import { t } from "@/lib/i18n";
 
+const thisWindow = vi.hoisted(() => ({ label: undefined as string | undefined }));
+vi.mock("@/lib/platform/windowBroadcast", async (importOriginal) => ({
+	...(await importOriginal<typeof import("@/lib/platform/windowBroadcast")>()),
+	currentWindowLabel: () => thisWindow.label,
+}));
+
 afterEach(() => {
 	cleanup();
+	thisWindow.label = undefined;
 });
 
 function header(attentionCount?: number, programStatusCount?: number) {
@@ -58,5 +65,42 @@ describe("SpacesGroupHeader attention rollup", () => {
 		expect(
 			screen.queryByLabelText(t("spaces.group.programStatusCount", { n: 0 })),
 		).toBeNull();
+	});
+});
+
+describe("SpacesGroupHeader add menu", () => {
+	const HELD = { id: "held", name: "chat-a", kind: "popout" } as const;
+	const addMenu = (name: string) =>
+		screen.queryByRole("button", { name: t("spaces.desktop.addTo", { name }) });
+	function heading(desktop: { id: string; name: string; kind?: "popout" }) {
+		return (
+			<SpacesGroupHeader
+				desktop={desktop}
+				isDropTarget={false}
+				canClose
+				onActivate={vi.fn()}
+				onAddAgent={vi.fn()}
+				onAddTerminal={vi.fn()}
+			/>
+		);
+	}
+
+	it("is offered on the heading of a Space this window shows", () => {
+		thisWindow.label = "main";
+		render(heading({ id: "desktop-1", name: "Main" }));
+		expect(addMenu("Main")).toBeTruthy();
+	});
+
+	it("is not offered in another window on the heading of a Space that is in its own window", () => {
+		thisWindow.label = "main";
+		render(heading(HELD));
+		expect(screen.getByText("chat-a")).toBeTruthy();
+		expect(addMenu("chat-a")).toBeNull();
+	});
+
+	it("is offered on that heading in the Space's own window", () => {
+		thisWindow.label = "win-popout-held";
+		render(heading(HELD));
+		expect(addMenu("chat-a")).toBeTruthy();
 	});
 });

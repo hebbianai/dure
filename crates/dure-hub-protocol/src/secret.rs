@@ -61,6 +61,13 @@ pub enum Header {
         agent_id: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         seq: Option<u64>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        until: bool,
+    },
+    Notice {},
+    Told {
+        conversation: String,
+        seq: u64,
     },
     Give(Submission),
     TakeBack {
@@ -74,6 +81,12 @@ pub enum Request {
         conversation: String,
         agent_id: String,
         seq: Option<u64>,
+        until: bool,
+    },
+    Notice,
+    Told {
+        conversation: String,
+        seq: u64,
     },
     Give(Submission, SecretValue),
     TakeBack {
@@ -112,10 +125,31 @@ pub enum Preview {
         command: String,
         folder: String,
     },
+    Stopped {
+        label: String,
+    },
+    Expired {},
     Held {
         label: String,
         source: Source,
+        #[serde(
+            rename = "deadlineMs",
+            default,
+            skip_serializing_if = "Option::is_none"
+        )]
+        deadline_ms: Option<i64>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        repeated: bool,
     },
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Notice {
+    pub conversation: String,
+    pub seq: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -139,6 +173,10 @@ pub enum Reply {
         conversation: String,
         seq: u64,
     },
+    Notice {
+        notice: Option<Notice>,
+    },
+    Told {},
     TakenBack {},
     Refused {
         reason: Refusal,
@@ -289,12 +327,20 @@ pub fn value_ok(value: &[u8]) -> bool {
 // Do not truncate the statement of who receives the value or what runs.
 // Even when every byte needs JSON escaping, the longest asked card fits:
 // 2 * (256 + 80 * 4 + 128 + 1536 + 1536) leaves 636 bytes for the envelope.
-fn preview_ok(reply: &Reply) -> bool {
+fn reply_ok(reply: &Reply) -> bool {
+    if let Reply::Notice {
+        notice: Some(notice),
+    } = reply
+    {
+        return id(&notice.conversation)
+            && notice.seq > 0
+            && notice.agent.as_deref().is_none_or(agent_ok);
+    }
     let Reply::Preview {
         agent,
         card,
         now_ms,
-        ..
+        until,
     } = reply
     else {
         return true;
@@ -304,14 +350,24 @@ fn preview_ok(reply: &Reply) -> bool {
         && agent_ok(agent)
         && match card {
             Preview::Offer {} => true,
+            Preview::Stopped { label } => *until && label_ok(label),
+            Preview::Expired {} => *until,
             Preview::Asked {
                 label,
                 name,
                 command,
                 folder,
             } => label_ok(label) && command_ok(name, command, folder),
-            Preview::Held { label, source } => {
+            Preview::Held {
+                label,
+                source,
+                deadline_ms,
+                repeated,
+            } => {
                 label_ok(label)
+                    && (!repeated || deadline_ms.is_some())
+                    && deadline_ms
+                        .is_none_or(|end| *until && (1..=253_402_300_799_999).contains(&end))
                     && match source {
                         Source::Computer {} => true,
                         Source::Phone { name } => field(name, 256),
@@ -326,8 +382,12 @@ fn valid(header: &Header, value: &[u8]) -> bool {
             conversation,
             agent_id,
             seq,
+            ..
         } => value.is_empty() && id(conversation) && id(agent_id) && *seq != Some(0),
-        Header::TakeBack { conversation, seq } => value.is_empty() && id(conversation) && *seq > 0,
+        Header::Notice {} => value.is_empty(),
+        Header::Told { conversation, seq } | Header::TakeBack { conversation, seq } => {
+            value.is_empty() && id(conversation) && *seq > 0
+        }
         Header::Give(give) => {
             id(&give.conversation)
                 && id(&give.agent_id)
@@ -359,18 +419,22 @@ pub fn read_request(input: &mut impl Read) -> Result<Request, ReadError> {
             conversation,
             agent_id,
             seq,
+            until,
         } => Request::Inspect {
             conversation,
             agent_id,
             seq,
+            until,
         },
+        Header::Notice {} => Request::Notice,
+        Header::Told { conversation, seq } => Request::Told { conversation, seq },
         Header::TakeBack { conversation, seq } => Request::TakeBack { conversation, seq },
         Header::Give(give) => Request::Give(give, frame),
     })
 }
 
 pub fn write_reply(out: &mut impl Write, reply: &Reply) -> io::Result<()> {
-    let reply = if preview_ok(reply) {
+    let reply = if reply_ok(reply) {
         reply
     } else {
         &Reply::Refused {
@@ -387,7 +451,7 @@ pub fn write_reply(out: &mut impl Write, reply: &Reply) -> io::Result<()> {
 pub fn read_reply(input: &mut impl Read) -> Result<Reply, ReadError> {
     let frame = SecretValue::read(input, true)?;
     let reply = serde_json::from_slice(frame.metadata(FRAME)?).map_err(|_| ReadError::Invalid)?;
-    if !preview_ok(&reply) {
+    if !reply_ok(&reply) {
         return Err(ReadError::Invalid);
     }
     Ok(reply)

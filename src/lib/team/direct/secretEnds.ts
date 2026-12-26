@@ -30,13 +30,12 @@ export function useSecretEnd(available: boolean) {
 			const { conversation, seq, agent } = record(notices[0]) ?? {};
 			if (!text(conversation) || !count(seq) || !text(agent)) return;
 			let told: Promise<unknown> | undefined;
+			const acknowledge = () => told ??= secretCalls.told(conversation, seq).catch(() => undefined);
 			show({
 				agent,
-				shown() {
-					told ??= secretCalls.told(conversation, seq).catch(() => undefined);
-				},
+				shown: acknowledge,
 				async dismiss() {
-					const acknowledged = await told;
+					const acknowledged = await acknowledge();
 					if (mine !== turn) return;
 					show(undefined);
 					if (record(acknowledged)?.schemaVersion === 1) void read();
@@ -58,10 +57,13 @@ export function useSecretEnd(available: boolean) {
 export function whenShown(tell: () => void) {
 	return (node: HTMLElement | null) => {
 		if (!node) return;
+		// A workspace can reopen unattended. Wheel and touch are input,
+		// while scrolling to restore the conversation is automatic.
+		const inputs = ["keydown", "click", "wheel", "touchmove"];
 		let visible = false;
 		const stop = () => {
 			observer.disconnect();
-			document.removeEventListener("visibilitychange", check);
+			for (const input of inputs) window.removeEventListener(input, check, true);
 		};
 		const check = () => {
 			if (visible && document.visibilityState === "visible") {
@@ -71,9 +73,8 @@ export function whenShown(tell: () => void) {
 		};
 		const observer = new IntersectionObserver(([entry]) => {
 			visible = entry.isIntersecting;
-			check();
 		});
-		document.addEventListener("visibilitychange", check);
+		for (const input of inputs) window.addEventListener(input, check, { capture: true, passive: true });
 		observer.observe(node);
 		return stop;
 	};

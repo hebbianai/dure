@@ -71,7 +71,7 @@ pub(super) async fn give_value(
 
 pub(super) enum From<'a> {
     Desktop(Option<i64>),
-    Phone(&'a AgentRef, protocol::Source),
+    Phone(&'a AgentRef, protocol::Source, Option<i64>),
 }
 
 pub(super) async fn stage(
@@ -84,7 +84,7 @@ pub(super) async fn stage(
 ) -> Result<Answer, BackendDispatchError> {
     let (expected, source, deadline_ms) = match from {
         From::Desktop(at) => (None, protocol::Source::Computer {}, at),
-        From::Phone(agent, source) => (Some(agent), source, None),
+        From::Phone(agent, source, at) => (Some(agent), source, at),
     };
     let read_card = async || {
         opened
@@ -122,7 +122,7 @@ pub(super) async fn stage(
         return Err(refused("settled"));
     }
     #[cfg(test)]
-    secrets.pause_give().await;
+    secrets.pause(|test| test.pause_give.take()).await;
     let deadline = match deadline_ms
         .map(|at| waiting::Deadline::new(&secrets.0, at))
         .transpose()
@@ -145,7 +145,7 @@ pub(super) async fn stage(
         },
         given_at_ms: 0,
         deadline,
-        record_end: deadline.map(|_| waiting::record(opened, card.message.clone())),
+        record_end: deadline.map(|_| waiting::recorder(opened)(card.message.clone())),
         state: Holding::Pending(client_id.clone()),
     };
     let slot = match secrets.reserve(given) {

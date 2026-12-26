@@ -254,7 +254,7 @@ function commandErrorCode(result) {
   return "hmux_session_query_failed";
 }
 
-function errorReport(
+export function errorReport(
   action,
   code,
   observedAtMs,

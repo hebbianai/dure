@@ -404,6 +404,7 @@ impl PreparedControlPlane {
         let mut background_tasks = JoinSet::new();
         background_tasks.spawn(crate::dispatch_deadlines::run_loop(Arc::clone(&state)));
         background_tasks.spawn(crate::interaction_wake::retry_loop(Arc::clone(&state)));
+        background_tasks.spawn(crate::agent_runtime_at_rest::run_loop(Arc::clone(&state)));
         background_tasks.spawn(crate::child_result_delivery::run_loop(Arc::clone(&state)));
         background_tasks.spawn(crate::storage_warning::run_loop(Arc::clone(&state)));
         background_tasks.spawn(crate::pull_requests::run_loop(Arc::clone(&state)));
@@ -959,6 +960,7 @@ pub async fn prepare_with_agent_conversation_runtimes(
         run_links: Default::default(),
         child_hosts: Default::default(),
         wake_watch: Default::default(),
+        at_rest: Default::default(),
         agent_runtime_changes: crate::agent_runtime_changes::topic(),
         agent_manager_changes: crate::agent_manager::changes_topic(),
         agent_read_changes: crate::agent_read::changes_topic(),

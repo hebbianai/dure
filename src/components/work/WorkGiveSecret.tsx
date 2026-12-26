@@ -1,6 +1,7 @@
 import { KeyRound } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { FormField } from "@/components/common/FormField";
+import { SecretLifetime } from "@/components/team/SecretLifetime";
 import { SecretForm } from "@/components/team/SecretForm";
 import { TeamInlineNotice, TeamNoticeText } from "@/components/team/TeamNotice";
 import { Button } from "@/components/ui/button";
@@ -11,12 +12,14 @@ import { t } from "@/lib/i18n";
 import { useChannelsView } from "@/lib/team/channelsViewStore";
 import { secretLabelProblem } from "@/lib/team/askCard";
 import type { SecretOffer, TeamNotice, TeamOutcome } from "@/lib/team/teamModel";
+import { CLOCK } from "@/lib/ui/clockMoment";
+import { formatMoment } from "@/lib/ui/moment";
 import { settle } from "@/lib/team/teamNotices";
 
 type Preview = TeamOutcome<SecretOffer>;
 
 /** A check belongs to one opening. Closing or switching conversation discards it. */
-export function WorkGiveOnce({ prepare, refresh }: {
+export function WorkGiveSecret({ prepare, refresh }: {
 	prepare: () => Promise<Preview>;
 	refresh: () => void;
 }) {
@@ -26,12 +29,22 @@ export function WorkGiveOnce({ prepare, refresh }: {
 			<IconButton title={t("team.secret.sendFirst")} onClick={() => setCheck(settle(prepare))}>
 				<KeyRound aria-hidden="true" />
 			</IconButton>
-			{check && <GiveOnceDialog check={check} close={() => setCheck(undefined)} refresh={refresh} />}
+			{check && <GiveSecretDialog check={check} close={() => setCheck(undefined)} refresh={refresh} />}
 		</>
 	);
 }
 
-function GiveOnceDialog({ check, close, refresh }: {
+function giveUntil(deadline?: number) {
+	const then = t("team.secret.giveUntilThen");
+	if (deadline === undefined) return then;
+	const time = formatMoment("dateClock", { month: "short", day: "numeric", ...CLOCK }, deadline);
+	return <>
+		<span className="@max-[18rem]:hidden">{t("team.secret.giveUntil", { time })}</span>
+		<span className="@min-[18rem]:hidden">{then}</span>
+	</>;
+}
+
+function GiveSecretDialog({ check, close, refresh }: {
 	check: Promise<Preview>;
 	close: () => void;
 	refresh: () => void;
@@ -47,7 +60,7 @@ function GiveOnceDialog({ check, close, refresh }: {
 		return () => { current = false; };
 	}, [check]);
 	const card = preview && !preview.taken && preview.notice.card;
-	const give = async (value: string) => {
+	const give = async (value: string, deadline?: number) => {
 		const name = label.current?.value.trim() ?? "";
 		if (!preview?.taken || busy || secretLabelProblem(name)) return;
 		if (name === value) {
@@ -57,23 +70,42 @@ function GiveOnceDialog({ check, close, refresh }: {
 			return;
 		}
 		setBusy(true);
-		const outcome = await settle(() => preview.give(name, value));
+		const outcome = await settle(() => preview.give(name, value, deadline));
 		refresh();
 		setBusy(false);
 		if (outcome.taken) close();
 		else if (outcome.notice.reason === "unavailable") setPreview({ taken: false, notice: { reason: "secret.unknown" } });
 		else setPreview(outcome);
 	};
+	const fields = (ready: boolean, deadline?: number) => (
+		<>
+			<FormField label={t("team.secret.visibleLabel")} error={problem === "long" ? t("team.secret.labelLong") : undefined}>
+				<Input
+					ref={label}
+					disabled={busy}
+					autoComplete="off"
+					onChange={(event) => {
+						setNotice(undefined);
+						setProblem(secretLabelProblem(event.target.value));
+					}}
+				/>
+			</FormField>
+			<SecretForm label={t("team.secret.value")} off={busy} ready={!problem && ready}
+				giveText={ready && deadline === undefined ? undefined : giveUntil(deadline)}
+				give={(value) => give(value, deadline)} cancel={close} cancelText={t("common.cancel")} />
+			{notice && <TeamInlineNotice notice={notice} />}
+		</>
+	);
 	return (
 		<Dialog open onOpenChange={(open) => { if (!open && !busy) close(); }}>
-			<DialogContent className="sm:max-w-sm" showCloseButton={!busy} dismiss={busy ? "none" : "all"}>
+			<DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-sm" showCloseButton={!busy} dismiss={busy ? "none" : "all"}>
 				<DialogHeader>
 					<DialogTitle>{t("team.secret.sendFirst")}</DialogTitle>
-					<DialogDescription className="break-words">
+					{!(preview?.taken && preview.clock) && <DialogDescription className="break-words">
 						{card ? t("team.secret.checkMessage") : preview?.taken ? t("team.secret.onceFor", { agent: preview.agent }) : preview ? (
 							<TeamNoticeText notice={preview.notice} />
 						) : t("common.loading")}
-					</DialogDescription>
+					</DialogDescription>}
 				</DialogHeader>
 				{card && (
 					<Button type="button" onClick={() => {
@@ -81,24 +113,11 @@ function GiveOnceDialog({ check, close, refresh }: {
 						useChannelsView.getState().goToMessage(card.conversation, card.seq);
 					}}>{t("work.side.files.goToMessage")}</Button>
 				)}
-				{preview?.taken && (
-					<>
-						<FormField label={t("team.secret.visibleLabel")} error={problem === "long" ? t("team.secret.labelLong") : undefined}>
-							<Input
-								ref={label}
-								disabled={busy}
-								autoComplete="off"
-								onChange={(event) => {
-									setNotice(undefined);
-									setProblem(secretLabelProblem(event.target.value));
-								}}
-							/>
-						</FormField>
-						<SecretForm label={t("team.secret.value")} off={busy} ready={!problem}
-							give={give} cancel={close} cancelText={t("common.cancel")} />
-						{notice && <TeamInlineNotice notice={notice} />}
-					</>
-				)}
+				{preview?.taken && (preview.clock ? (
+					<fieldset disabled={busy} className="flex min-w-0 flex-col gap-3">
+						<SecretLifetime clock={preview.clock} scope="offer" agent={preview.agent}>{fields}</SecretLifetime>
+					</fieldset>
+				) : fields(true))}
 			</DialogContent>
 		</Dialog>
 	);

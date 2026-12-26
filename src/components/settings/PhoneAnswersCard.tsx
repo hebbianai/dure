@@ -1,5 +1,6 @@
 import { Smartphone } from "lucide-react";
 import { Fragment, useId, useState } from "react";
+import { CornerNotice } from "@/components/common/CornerNotice";
 import { KeepWhole } from "@/components/common/KeepWhole";
 import { useHeldAnswers } from "@/components/common/useHeldAnswers";
 import { useClockValue } from "@/components/spaces/useNowTick";
@@ -189,7 +190,7 @@ export function PhoneAnswersCorner({
 	const first = waiting[0];
 	if (hidden || !first) return null;
 	return (
-		<div className="fixed right-5 bottom-5 z-[100] w-[min(24rem,calc(100vw-2.5rem))]">
+		<CornerNotice>
 			<PhoneAnswersCard
 				key={`${first.server?.profileId ?? ""} ${first.device_id}`}
 				phone={first}
@@ -197,6 +198,6 @@ export function PhoneAnswersCorner({
 				onAnswered={onAnswered}
 				onFailed={onFailed}
 			/>
-		</div>
+		</CornerNotice>
 	);
 }

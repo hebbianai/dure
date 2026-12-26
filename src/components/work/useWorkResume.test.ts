@@ -71,6 +71,29 @@ describe("Resume away from an agent's own view (#3407)", () => {
 		);
 	});
 
+	it("says why an SSH agent didn't start", async () => {
+		const remote = agentFixture({
+			id: "agent-1",
+			runtimeBinding: {
+				schemaVersion: 1,
+				runtime: "hmux_managed_v1",
+				source: "ssh",
+				hostId: "host-1",
+				sessionId: "session-1",
+				workspaceId: "workspace-1",
+				createIdempotencyKey: "create-1",
+				commandBridgeNonce: "bridge-1",
+			},
+		});
+		// A refused native command throws its text, not an Error.
+		mocks.resume.mockRejectedValue("hmux_ssh_timed_out: no answer");
+		const { result } = renderHook(() => useWorkResume(remote));
+		await act(async () => result.current.resume?.());
+		expect(mocks.toast).toHaveBeenCalledExactlyOnceWith(
+			`${t("terminal.recovery.startFailed")} hmux_ssh_timed_out: no answer`,
+		);
+	});
+
 	it("says a failure in the end bar's words, not the error's", async () => {
 		mocks.resume.mockRejectedValue(new Error("managed exact resume launch target is unavailable"));
 		const { result } = renderHook(() => useWorkResume(agent));

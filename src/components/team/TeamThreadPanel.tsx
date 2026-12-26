@@ -1,5 +1,5 @@
 import { useEffect, useMemo } from "react";
-import { CHAT_COMPOSER_INSET } from "@/components/agents/chat/ChatComposerShell";
+import { ChatComposerPlace } from "@/components/agents/chat/ChatComposerShell";
 import { useTeamChannels } from "@/components/team/TeamChannelsContext";
 import { TeamComposer } from "@/components/team/TeamComposer";
 import { TeamSidePanel } from "@/components/team/TeamSidePanel";
@@ -58,9 +58,9 @@ export function TeamThreadPanel({
 				{removed ? (
 					// Nothing is answered here any more, but what the person wrote
 					// and is not out stays theirs.
-					<div className={CHAT_COMPOSER_INSET}>
+					<ChatComposerPlace>
 						<TeamUnsettledPosts conversation={key} threadRoot={root} onGone={() => {}} />
-					</div>
+					</ChatComposerPlace>
 				) : (
 					<TeamComposer
 						key={`${key}:${root}`}

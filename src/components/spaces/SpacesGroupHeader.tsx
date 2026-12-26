@@ -31,6 +31,8 @@ import { useIsActiveDesktop } from "@/components/spaces/useSpacesPaneState";
 import { DisclosureChevron } from "@/components/ui/disclosure-chevron";
 import { OverflowRevealText } from "@/components/ui/overflow-reveal-text";
 import { Titled } from "@/components/ui/tooltip";
+import { thisWindowShows } from "@/lib/workspace/window/spaceWindow";
+import type { Space } from "@/types";
 
 /** Where a heading stands: top of the list (`group`) or nested one level
  *  down (`sub`) — the space heading under a repository in the project-first
@@ -38,7 +40,7 @@ import { Titled } from "@/components/ui/tooltip";
 export type SpacesGroupLevel = "group" | "sub";
 
 export interface SpacesGroupHeaderProps {
-  desktop: { readonly id: string; readonly name: string };
+  desktop: Pick<Space, "id" | "name" | "kind">;
   /** 행 드래그가 이 섹션 위에 있을 때 한 단 진한 하이라이트 */
   isDropTarget: boolean;
   onActivate: (desktopId: string) => void;
@@ -256,7 +258,10 @@ export function SpacesGroupHeader({
           </span>
         )}
       </button>
-      {level === "group" && (
+      {/* Not on the heading of a Space that only another window shows
+          (`thisWindowShows`): what the menu starts could not open in that
+          window, so the person adds from there. */}
+      {level === "group" && thisWindowShows(desktop) && (
         <DesktopAddMenuButton
           desktop={desktop}
           onAddAgent={onAddAgent}

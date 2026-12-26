@@ -143,6 +143,19 @@ describe("the parts of the full verification", () => {
     expect(test[1]).not.toContain("#[cfg");
   });
 
+  it("run the backend's on-demand tests at night, in a part of its own on Linux (#4006)", () => {
+    const part = PARTS["backend-on-demand"];
+    expect(part).toEqual({ runner: "linux", gates: [], nightly: { "real Hmux": ["test:hmux-on-demand"] } });
+    // A Linux host links the product Hmux's terminal core only for this target.
+    expect(scripts["test:hmux-on-demand"]).toBe(
+      "CARGO_BUILD_TARGET=x86_64-unknown-linux-musl node scripts/run-hmux-tests.mjs -- node scripts/qa/hmux-control-plane-smoke.mjs --all",
+    );
+    const misspelt = { ...part, nightly: { "real Hmux": ["test:nothing-of-the-kind"] } };
+    expect(checkParts({ ...PARTS, "backend-on-demand": misspelt })).toEqual([
+      "part backend-on-demand runs test:nothing-of-the-kind, which package.json has not",
+    ]);
+  });
+
   it("find out when the gate no longer runs a suite once", () => {
     const twice = { ...scripts, test: `${scripts.test} && corepack pnpm test:src` };
     expect(() => javascriptCommands(twice)).toThrow("runs `vitest run --project src` 2 times");

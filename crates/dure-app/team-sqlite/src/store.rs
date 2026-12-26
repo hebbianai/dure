@@ -106,6 +106,21 @@ pub struct SecretOffer {
     pub phone_name: Option<String>,
     pub command: Option<String>,
     pub used_at_ms: Option<i64>,
+    #[serde(default)]
+    pub uses: Vec<SecretUse>,
+    #[serde(default)]
+    pub earlier: u64,
+    #[serde(skip)]
+    pub wait: Option<SecretWait>,
+}
+
+const KEPT_USES: i64 = 32;
+
+#[derive(serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SecretUse {
+    pub at_ms: i64,
+    pub command: String,
 }
 
 /// What became of a given card's value.
@@ -474,13 +489,15 @@ impl TeamStore {
     ) -> Result<Option<SecretOffer>, StoreError> {
         self.on_connection(move |connection| {
             sql::SECRET_OFFER.one(connection, [message.as_str()], |row| {
-                row::decoded(row, "secret_offer")
+                let mut offer: SecretOffer = row::decoded(row, "secret_offer")?;
+                offer.wait = row::maybe_decoded(row, "secret_wait")?;
+                Ok(offer)
             })
         })
         .await
     }
 
-    /// Spend an offer, recording what requested it in the same synced write.
+    /// Record what requested the offer and spend Once in the same synced write.
     pub async fn release_offer(
         &self,
         message: ResourceId,
@@ -490,7 +507,7 @@ impl TeamStore {
         self.on_connection(move |connection| {
             sql::RELEASE_OFFER.write_one(
                 connection,
-                rusqlite::params![message.as_str(), at_ms, command],
+                rusqlite::params![message.as_str(), at_ms, command, KEPT_USES],
             )
         })
         .await

@@ -91,15 +91,7 @@ async fn schedule_starts_on_the_chat_runtime_wherever_the_provider_has_one() {
         prepare_project(&root, &state).await;
         state.agent_providers = Arc::new(registry());
         // Folder trust is a scheduled Claude requirement on either runtime.
-        let project = root.path().canonicalize().unwrap();
-        fs::write(
-            root.path().join(".claude.json"),
-            serde_json::to_vec(&json!({"projects": {
-                project.to_str().unwrap(): {"hasTrustDialogAccepted": true}
-            }}))
-            .unwrap(),
-        )
-        .unwrap();
+        trust_in_claude(root.path(), root.path());
         let request: SchedulePutRequestV1 = serde_json::from_value(json!({
             "schemaVersion": 1, "scheduleId": "headless", "expectedRevision": 0,
             "idempotencyKey": "schedule-create", "name": "Headless", "enabled": true,

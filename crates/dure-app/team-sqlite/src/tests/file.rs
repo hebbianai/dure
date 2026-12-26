@@ -1048,3 +1048,60 @@ async fn the_private_deadline_survives_reopening_and_goes_with_its_message() {
         .unwrap();
     assert!(store.secret_wait(conversation, 1).await.unwrap().is_none());
 }
+
+#[tokio::test]
+async fn a_timed_offer_keeps_the_latest_release_readable_by_the_first_step_18_build() {
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Before {
+        label: String,
+        source: String,
+        phone_name: Option<String>,
+        command: Option<String>,
+        used_at_ms: Option<i64>,
+    }
+    let directory = tempfile::tempdir().unwrap();
+    let (store, conversation) = harbor_saying(&directory, &["card"]).await;
+    let id = look(&store, move |facts| {
+        facts.message(&conversation, 1).unwrap().id
+    })
+    .await
+    .unwrap();
+    store.with(|org| {
+        org.connection.execute("UPDATE message SET secret_offer=json_object('source','computer','label','deploy'), secret_wait=json_object('deadlineMs',?1) WHERE seq=1",[NOW+20]).unwrap();
+    }).await;
+    for i in 1..=2 {
+        store
+            .release_offer(id.clone(), NOW + i, format!("publish {i}"))
+            .await
+            .unwrap();
+    }
+    let old: Before = store
+        .with(|org| {
+            let text: String = org
+                .connection
+                .query_row("SELECT secret_offer FROM message WHERE seq=1", [], |row| {
+                    row.get(0)
+                })
+                .unwrap();
+            serde_json::from_str(&text).unwrap()
+        })
+        .await;
+    assert_eq!(old.label, "deploy");
+    assert_eq!(old.source, "computer");
+    assert!(old.phone_name.is_none());
+    assert_eq!(old.command.as_deref(), Some("publish 2"));
+    assert_eq!(old.used_at_ms, Some(NOW + 2));
+    assert!(
+        store
+            .end_wait(id.clone(), crate::SecretEnd::TakenBack, NOW + 3)
+            .await
+            .unwrap()
+    );
+    assert!(
+        store
+            .release_offer(id, NOW + 4, "third".into())
+            .await
+            .is_err()
+    );
+}

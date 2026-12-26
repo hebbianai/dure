@@ -107,7 +107,7 @@ describe("input the journal holds under two IDs", () => {
 		expect(
 			rows.filter((row) => !once.rows.includes(row)).map((row) => row.item.itemId),
 		).toEqual(vector.leftOut);
-		expect([...once.queuedAgainRows].sort()).toEqual(vector.queuedAgain);
+		expect([...once.queuedAgainRows.keys()].sort()).toEqual(vector.queuedAgain);
 		// What each message of a person says to them: the message alone, where
 		// its row holds Dure's notice of a cut turn around it.
 		const { asWritten = {} } = vector as { asWritten?: Record<string, string> };
@@ -117,6 +117,66 @@ describe("input the journal holds under two IDs", () => {
 				asWritten[item.itemId] ?? item.body.markdown,
 			);
 		}
+	});
+});
+
+describe("messages steered into a cut turn", () => {
+	const page = (name: string) => {
+		const vector = vectors.cases.find((entry) => entry.case === name);
+		if (!vector) throw new Error(`no case "${name}"`);
+		return {
+			rows: vector.rows as unknown as AgentTimelineRowV1[],
+			queued: vector.queued.map((clientMessageId) => ({ clientMessageId })),
+		};
+	};
+
+	it("leave the page with the one that began it, under one line for both", () => {
+		const { rows, queued } = page("two messages of one cut turn were queued again");
+		expect([...showInputOnce(rows, queued).queuedAgainRows]).toEqual([["item-6", 2]]);
+		expect(drawn(rows, queued)).toEqual([
+			"session_exited",
+			"queued again",
+			{
+				turn: "completed",
+				holds: ["What is the capital of France?", "And of Italy?", "Paris, and Rome."],
+			},
+		]);
+	});
+
+	it("stays where its own copy left the queue unsent, and the line counts one", () => {
+		const { rows, queued } = page(
+			"of two messages of a cut turn, the steered one's copy left the queue unsent",
+		);
+		expect([...showInputOnce(rows, queued).queuedAgainRows]).toEqual([["item-6", 1]]);
+		// The message its person took back shows nowhere else.
+		expect(drawn(rows, queued)).toEqual(["And of Italy?", "session_exited", "queued again"]);
+	});
+
+	it("leaves a turn whose own message does not wait again as it failed", () => {
+		const { rows, queued } = page(
+			"of two messages of a cut turn, the first one's copy left the queue unsent",
+		);
+		expect(showInputOnce(rows, queued).queuedAgainRows.size).toBe(0);
+		expect(drawn(rows, queued)).toEqual([
+			{ turn: "interrupted", holds: ["What is the capital of France?"] },
+			"session_exited",
+			"turn_failed",
+		]);
+	});
+
+	it("counts the messages whose rows the page holds", () => {
+		const counted = (name: string) => {
+			const { rows, queued } = page(name);
+			return [...showInputOnce(rows, queued).queuedAgainRows.values()];
+		};
+		expect(
+			counted("a page begins between two messages of a cut turn that were queued again"),
+		).toEqual([2]);
+		// A page that begins below the second message cannot tell that it was
+		// one of the turn's: the line says one until the older rows load.
+		expect(
+			counted("a page begins below two messages of a cut turn that were queued again"),
+		).toEqual([1]);
 	});
 });
 

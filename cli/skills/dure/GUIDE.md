@@ -463,8 +463,8 @@ is visible in multiple Spaces, specify `--space`; Dure will not guess. A pane
 failure never replays or stops a successful Run: `dure run` exits 3 with
 `presentation.state: failed`, and the agent keeps working headlessly, so do not
 start it again. Exit 2 is reserved for a backend failure before any receipt
-confirmed a Run. Use `dure runs open <agent-id> --space <space-id>` after
-correcting client state.
+confirmed a Run. `presentation.error.message` gives the `dure runs open` command
+that opens its pane.
 
 A headless Run asks for approvals as any other does, and waits until a person
 answers. `dure transcript <agent-id>` ends with what a chat agent waits for. A
@@ -1836,16 +1836,18 @@ to spend money, delete, publish, give access or sign in with `--permission`,
 which always goes out and is answered each time.
 
 When a command needs a password, a key or a code, run it from your own shell
-with `dure secret run NAME=LABEL -- <command...>`. The first run asks the person
-and ends at once with exit 75: run the same command in the same folder again
-when their answer comes. The command then gets the value in `NAME`, and what it
+with `dure secret run NAME=LABEL -- <command...>`. If the person sent one first,
+use its exact label. They may allow one release or repeated use in any command
+until a time they chose. Otherwise the first run asks the person and exits 75.
+Run the same command in the same folder when their answer comes. An answer is
+for one release. The command gets the value in `NAME`, and what it
 prints comes back with `[NAME]` in its place. The command runs as written,
 without a shell: use a variable the program reads itself, such as `NPM_TOKEN` or
 `PGPASSWORD`, or a script that reads `NAME`. Never put the value, or `"$NAME"`,
-in its arguments: your own shell expands `"$NAME"` first. Dure releases it once.
-If the command fails or the reply is lost, run it again to ask for a new
-approval. Older backends allow retries until success. Unused values expire
-after one hour. Run it in your terminal pane or the shell a Chat agent runs
+in its arguments. Your own shell expands `"$NAME"` first. Check the result before
+retrying, since the command may run again. Older backends allow retries until
+success. The default time limit is one hour. A take-back, agent removal or a
+backend restart ends it sooner. Run it in your terminal pane or the shell a Chat agent runs
 its commands in (macOS and Linux). Keep the command in the agent's process tree.
 
 ```sh

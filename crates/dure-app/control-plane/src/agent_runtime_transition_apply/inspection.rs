@@ -84,12 +84,20 @@ pub(crate) enum AgentRuntimeProjectionInspectObservationV1 {
         deferred_target: Option<dure_app::AgentRuntimeDeferredTargetV1>,
         #[serde(skip_serializing_if = "Option::is_none")]
         provider_conversation_ref: Option<String>,
+        /// The change the Agent keeps for its rest, or the one that ended
+        /// without applying (#3902). The backend's own change carries it.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        at_rest: Option<Box<AgentRuntimeAtRestProjectionV1>>,
     },
     Stable {
         schema_version: u16,
         projection_context:
             Box<crate::agent_runtime_projection_context::AgentRuntimeProjectionContextV1>,
         receipt: Box<AgentRuntimeTransitionApplyReceiptV1>,
+        /// The change the Agent keeps for its rest, or the one that ended
+        /// without applying (#3902).
+        #[serde(skip_serializing_if = "Option::is_none")]
+        at_rest: Option<Box<AgentRuntimeAtRestProjectionV1>>,
     },
 }
 
@@ -238,6 +246,7 @@ async fn project_inspection(
             );
             Ok(AgentRuntimeProjectionInspectObservationV1::Transitioning {
                 schema_version,
+                at_rest: at_rest::projected(state, &agent_id).await?,
                 agent_id,
                 projection_context,
                 operation_id,
@@ -264,6 +273,7 @@ async fn project_inspection(
                 )
                 .await?,
             ),
+            at_rest: at_rest::projected(state, &receipt.agent_id).await?,
             receipt,
         }),
     }

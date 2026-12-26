@@ -76,6 +76,9 @@ export interface TerminalAttachRecovery {
 	 * Resolves true once the pane's binding names the started generation,
 	 * which attaches by itself; false when there was nothing to start. */
 	readonly startSession?: () => Promise<boolean>;
+	/** The session runs on another computer: a failed start names its reason,
+	 * which is usually about that computer. */
+	readonly remote?: boolean;
 }
 
 /** What a pane's Reconnect runs: a session that was never created is started
