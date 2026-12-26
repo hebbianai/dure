@@ -1,8 +1,12 @@
 import { pendingPresentation, pendingRequestText, permissionFilesText, presentPendingAnswer } from "./contracts/agent-pending-presentation.mjs";
 import { waitingPrompts } from "./contracts/agent-prompt-take-up.mjs";
 import { commandWithInstructions, readConversationSummary, summarizedPrompt } from "./contracts/conversation-summary.mjs";
-import sessionExit from "./contracts/agent-session-exit.en.json" with { type: "json" };
-import { sessionExitCopy, sessionExitReason } from "./contracts/agent-session-exit.mjs";
+import {
+  parkedLaunchReason,
+  sessionExitCopy,
+  sessionExitEnglish,
+  sessionExitReason,
+} from "./contracts/agent-session-exit.mjs";
 import { splitPromptAttachments } from "./contracts/prompt-attachments.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { record } from "./contracts/wire-validation.mjs";
@@ -764,6 +768,25 @@ function formatMessageText(entry) {
   return [body, `### Attached files\n\n${files}`].filter(Boolean).join("\n\n");
 }
 
+/** A historical exit has no live restart countdown. Keep the exact reason
+ * as an indented code block, even when a provider's words contain backticks. */
+function formatSessionExit(reason) {
+  const copy = sessionExitCopy(reason);
+  let sentence;
+  if (copy) {
+    sentence = sessionExitEnglish[copy];
+  } else if (reason === "runtime_start_failed") {
+    sentence = "This session couldn't start several times in a row.";
+  } else {
+    const restart = parkedLaunchReason(reason);
+    if (!restart) return reason;
+    sentence = restart.detail
+      ? `${restart.provider} couldn't restart the session and reported “${restart.detail}”.`
+      : `${restart.provider} couldn't restart the session.`;
+  }
+  return `${sentence}\n\n    ${reason.replaceAll("\n", "\n    ")}`;
+}
+
 function formatEntry(entry) {
   switch (entry.kind) {
     case "message":
@@ -802,11 +825,8 @@ function formatEntry(entry) {
       return `## Error · ${entry.code}\n\n${entry.text}`;
     case "history_boundary":
       return `## History boundary\n\n> ${entry.text.replaceAll("\n", "\n> ")}`;
-    case "session_exited": {
-      const copy = sessionExitCopy(entry.text);
-      const detail = copy ? sessionExit[`agents.chat.sessionExit.${copy}`] : entry.text;
-      return `## Session ended\n\n${detail}`;
-    }
+    case "session_exited":
+      return `## Session ended\n\n${formatSessionExit(entry.text)}`;
     default:
       fail(
         "agent_transcript_serialization_failed",

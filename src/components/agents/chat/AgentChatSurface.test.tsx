@@ -1157,6 +1157,7 @@ describe("AgentChatSurface", () => {
 		["chat_move_failed:agent_runtime_transition_conflict", "moveFailed"],
 		["chat_move_interrupted", "moveInterrupted"],
 		["sdk_stream_failed:result_without_turn", "streamFailed"],
+		["sdk_stream_failed:initialize_cwd_mismatch", "streamFailed"],
 		["process_exit_invalid", "invalidExit"],
 		["relay_transport_error", "relayError"],
 		["future_reason:some_detail", "unknown"],
@@ -1172,15 +1173,13 @@ describe("AgentChatSurface", () => {
 		const divider = screen.getByText(
 			t("agents.chat.lifecycle.session_exited"),
 		).parentElement!;
-		expect(within(divider).getByText(sentence)).toBeTruthy();
+		expect(within(divider).getByText(sentence).title).toBe(reason);
 		expect(divider.textContent).not.toContain(reason);
 		const notice = screen
 			.getByRole("button", { name: t("agents.chat.resumeSession") })
 			.closest("[data-slot=alert]")!;
 		expect(notice.textContent).toContain(sentence);
-		expect(notice.querySelector("code")?.textContent).toBe(
-			copy === "unknown" ? reason : undefined,
-		);
+		expect(notice.querySelector("[data-selectable] code")?.textContent).toBe(reason);
 	});
 
 	it("quiets expected lifecycle rows and humanizes exit payloads", () => {

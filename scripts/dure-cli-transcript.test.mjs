@@ -546,7 +546,7 @@ describe("dure transcript on a backend", () => {
     const text = await runCli(["transcript", "work-3"], environment);
     expect(text.code, text.stderr).toBe(0);
     expect(text.stdout).toContain("## Session ended\n\nIt ended while Dure's backend was down.");
-    expect(text.stdout).not.toContain(exitReason);
+    expect(text.stdout).toContain(`It ended while Dure's backend was down.\n\n    ${exitReason}`);
     const json = await runCli(["transcript", "work-3", "--json"], environment);
     expect(json.code, json.stderr).toBe(0);
     expect(JSON.parse(json.stdout).entries).toMatchObject([{ kind: "session_exited", text: exitReason }]);

@@ -54,30 +54,24 @@ export function restartDetail(reason: string | null | undefined) {
 		: t("agents.chat.runtimeRepair.startCause");
 }
 
-/** The composer keeps an unrecognized code in its selectable details.
- * The divider only needs the explanation. */
-export function sessionExitNotice(reason: string, heldUntilMs: number | undefined) {
-	if (heldUntilMs !== undefined) {
-		return {
-			detail: t("agents.chat.sessionStartsFailed", {
-				time: clockTimeLabel(heldUntilMs, currentLang()),
-			}),
-		};
-	}
-	const copy = sessionExitCopy(reason);
-	if (!copy) return { detail: restartDetail(reason) ?? reason };
-	return {
-		cause: t(`agents.chat.sessionExit.${copy}`),
-		...(copy === "unknown" && { detail: reason }),
-	};
-}
-
+/** The same explanation in the composer and the timeline. */
 export function sessionExitDetail(
 	reason: string,
 	heldUntilMs: number | undefined,
 ): string {
-	const notice = sessionExitNotice(reason, heldUntilMs);
-	return "cause" in notice ? notice.cause : notice.detail;
+	if (heldUntilMs !== undefined) {
+		return t("agents.chat.sessionStartsFailed", {
+			time: clockTimeLabel(heldUntilMs, currentLang()),
+		});
+	}
+	const copy = sessionExitCopy(reason);
+	return copy ? t(`agents.chat.sessionExit.${copy}`) : (restartDetail(reason) ?? reason);
+}
+
+/** Keep the original reason selectable. A process status already says it all. */
+export function sessionExitNotice(reason: string, heldUntilMs: number | undefined) {
+	const cause = sessionExitDetail(reason, heldUntilMs);
+	return cause === reason ? { detail: reason } : { detail: reason, cause };
 }
 
 export function presentLifecycleRow(

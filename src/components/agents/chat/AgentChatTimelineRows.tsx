@@ -364,7 +364,10 @@ function TimelineRow({
 						{reason ? t(presentTurnFailure(reason).copy) : lifecycleLabel(body)}
 					</span>
 					{!reason && lifecycle.detail && (
-						<span data-selectable>
+						<span
+							data-selectable
+							title={body.state === "session_exited" ? lifecycle.detail : undefined}
+						>
 							{body.state === "session_exited"
 								? sessionExitDetail(
 										lifecycle.detail,

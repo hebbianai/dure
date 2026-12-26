@@ -501,12 +501,37 @@ describe("agent transcript policy", () => {
     const json = JSON.parse(formatAgentTranscript(transcript, { json: true }));
     expect(json.entries).toEqual(transcript.entries);
     const text = formatAgentTranscript(transcript);
-    expect(text).toContain("## Session ended\n\nDure couldn't keep reading Claude's response, so try resuming the chat.");
-    expect(text).toContain("## Session ended\n\nDure couldn't tell why the chat ended, but you can try resuming it.");
+    expect(text).toContain("## Session ended\n\nDure lost track of Claude.\n\n    sdk_stream_failed:result_without_turn");
+    expect(text).toContain("## Session ended\n\nDure couldn't tell why the chat ended.\n\n    future_reason:some_detail");
     expect(text).toContain("## Session ended\n\nsignal SIGKILL");
     expect(text).toContain("## Session ended\n\nexit 143");
-    expect(text).not.toMatch(/sdk_stream_failed|future_reason|exit 0/);
+    expect(text).not.toContain("exit 0");
     expect(text.match(/## Session ended/g)).toHaveLength(4);
+  });
+
+  it.each([
+    ["chat_move_failed:agent_runtime_transition_conflict", "Dure stopped the chat to update it but couldn't start it again."],
+    ["chat_move_interrupted", "The chat update was interrupted."],
+    ["sdk_stream_failed:initialize_cwd_mismatch", "Dure lost track of Claude."],
+    ["process_exit_invalid", "Claude stopped without a clear exit status."],
+    ["relay_transport_error", "Dure lost contact with Claude."],
+    ["runtime_start_failed", "This session couldn't start several times in a row."],
+    ["managed_provider_launch_failed: codex", "Codex couldn't restart the session."],
+    ["managed_provider_launch_failed: codex: thread/resume refused", "Codex couldn't restart the session and reported “thread/resume refused”."],
+  ])("prints the cause followed by the complete reason for %s", async (reason, sentence) => {
+    const transcript = await collectAgentTranscript({
+      agentId: "agent-1",
+      providerId: "codex",
+      interactionSessionId: "interaction-1",
+      entryLimit: null,
+      readPage: async () => page([row(1, {
+        type: "lifecycle", state: "session_exited", detail: JSON.stringify({ reason }),
+      })]),
+    });
+    expect(formatAgentTranscript(transcript)).toContain(`## Session ended\n\n${sentence}\n\n    ${reason}`);
+    expect(JSON.parse(formatAgentTranscript(transcript, { json: true })).entries).toMatchObject([
+      { kind: "session_exited", text: reason },
+    ]);
   });
 
   it("pages backward until it has the requested transcript entries", async () => {

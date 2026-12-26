@@ -214,7 +214,7 @@ function itemRow(item: AgentChatItem, context: ItemRowContext): LogRow | undefin
     }
     case "status":
       return row(() =>
-        failure ? failureRow(failure, recover, onRemove) : element("p", "agent-chat__status-row", t(statusKey(item.state, item.reason))),
+        failure ? failureRow(failure, recover, onRemove) : element("p", "agent-chat__status-row", t(statusKey(item.state))),
       );
     case "error":
       return row(() => element("p", "agent-chat__error-row", item.message));

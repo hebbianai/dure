@@ -21,6 +21,17 @@ export function sessionExitReason(detail) {
   return detail;
 }
 
+/** English shared by the desktop catalog and the standalone CLI. */
+export const sessionExitEnglish = Object.freeze({
+  backendDown: "It ended while Dure's backend was down.",
+  moveFailed: "Dure stopped the chat to update it but couldn't start it again.",
+  moveInterrupted: "The chat update was interrupted.",
+  streamFailed: "Dure lost track of Claude.",
+  invalidExit: "Claude stopped without a clear exit status.",
+  relayError: "Dure lost contact with Claude.",
+  unknown: "Dure couldn't tell why the chat ended.",
+});
+
 /** The sessionExit catalog entry for a backend reason. Process statuses,
  * timed holds and provider diagnoses already have their own presentation.
  * Only the move and stream failures carry a variable diagnostic suffix. */
