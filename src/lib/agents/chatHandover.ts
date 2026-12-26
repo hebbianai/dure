@@ -9,10 +9,15 @@ export type { NativeAgentViewV1, PendingChatHandoverV1 } from "@/types";
  * window that owns the source pane, so both surfaces change one runtime. */
 export interface NativeAgentViewPort {
 	setView(view: NativeAgentViewV1): Promise<void>;
-	requestChat(): Promise<unknown>;
+	requestChat(): Promise<ChatMoveOutcome>;
 	applyChatNow(): Promise<void>;
 	cancelChat(): Promise<void>;
 }
+
+/** What asking for the move into Chat came to: the agent moved, its backend
+ * keeps the move for the agent's rest, or the agent is busy and its backend
+ * keeps no move, so nothing waits. */
+export type ChatMoveOutcome = "completed" | "scheduled" | "busy";
 
 /** The move into Chat as the View control shows it while it waits for the
  * agent's rest. One with a `cause` ended without applying. */

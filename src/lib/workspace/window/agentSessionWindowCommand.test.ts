@@ -218,11 +218,18 @@ describe("large-view source command routing", () => {
 
 	it("runs the large window's View moves in the exact source pane", async () => {
 		const backend = transport();
-		const execute = vi.fn(async (command: { action: string }) =>
-			command.action === "set_native_view"
-				? { kind: "view_set" as const }
-				: { kind: "chat_handover" as const, outcome: "scheduled" as const },
-		);
+		type Outcome = "scheduled" | "busy" | "completed" | "applied";
+		const answers: Outcome[] = ["scheduled", "busy"];
+		const execute = vi.fn(async (command: { action: string; step?: string }) => {
+			if (command.action === "set_native_view") {
+				return { kind: "view_set" as const };
+			}
+			const outcome: Outcome =
+				command.step === "request"
+					? (answers.shift() ?? "completed")
+					: "applied";
+			return { kind: "chat_handover" as const, outcome };
+		});
 		const stop = subscribeAgentSessionWindowCommands(execute, backend);
 		await vi.waitFor(() =>
 			expect(backend.listenCommand).toHaveBeenCalledOnce(),
@@ -237,10 +244,10 @@ describe("large-view source command routing", () => {
 		);
 
 		await port.setView("conversation");
-		await expect(port.requestChat()).resolves.toEqual({
-			kind: "chat_handover",
-			outcome: "scheduled",
-		});
+		// The View control is answered as the source pane's own is.
+		await expect(port.requestChat()).resolves.toBe("scheduled");
+		await expect(port.requestChat()).resolves.toBe("busy");
+		await expect(port.requestChat()).resolves.toBe("completed");
 		await port.applyChatNow();
 		await port.cancelChat();
 
@@ -252,7 +259,9 @@ describe("large-view source command routing", () => {
 				panelId: "agent:agent-1",
 				view: "conversation",
 			},
-			...(["request", "apply_now", "cancel"] as const).map((step) => ({
+			...(
+				["request", "request", "request", "apply_now", "cancel"] as const
+			).map((step) => ({
 				action: "chat_handover",
 				agentId: "agent-1",
 				desktopId: "desktop-2",

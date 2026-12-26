@@ -6,16 +6,14 @@ import {
 	type WaitingChangeTarget,
 } from "@/lib/agents/agentRuntimeAtRestActions";
 import type {
+	ChatMoveOutcome,
 	NativeAgentViewPort,
 	NativeAgentViewV1,
 	WaitingChatMove,
 } from "@/lib/agents/chatHandover";
+import { DureAgentRuntimeSourceActiveError } from "@/lib/ipc/dureAgentRuntime";
 import { useStore } from "@/store";
 import type { Agent } from "@/types";
-
-export type ChatHandoverRequestResult =
-	| { kind: "completed" }
-	| { kind: "scheduled" };
 
 /** The pane's View port: every move runs in this window. */
 export function localNativeAgentViewPort(
@@ -109,20 +107,27 @@ async function runExclusive<T>(
 
 /** Chat is the primary move. A Terminal at rest moves now; a busy one keeps
  * working, and its backend keeps the move for its rest with whatever else
- * waits (#3902). Nothing is discarded. A backend that keeps no move answers
- * that the agent is busy, and nothing waits. */
+ * waits (#3902). Nothing is discarded. A backend that keeps no move refuses
+ * a working agent's: that is the answer `busy`, and nothing waits. */
 export function requestChatHandover(
 	target: WaitingChangeTarget,
-): Promise<ChatHandoverRequestResult> {
+): Promise<ChatMoveOutcome> {
 	return runExclusive(target.agentId, async () => {
 		const { transitionAgentRuntimeAtRest } = await import(
 			"@/lib/agents/agentRuntimeTransitionAction"
 		);
-		const outcome = await transitionAgentRuntimeAtRest({
-			...target,
-			edit: { chat: true },
-		});
-		return { kind: outcome.kind === "waits" ? "scheduled" : "completed" };
+		try {
+			const outcome = await transitionAgentRuntimeAtRest({
+				...target,
+				edit: { chat: true },
+			});
+			return outcome.kind === "waits" ? "scheduled" : "completed";
+		} catch (error) {
+			if (error instanceof DureAgentRuntimeSourceActiveError && error.waitable) {
+				return "busy";
+			}
+			throw error;
+		}
 	});
 }
 

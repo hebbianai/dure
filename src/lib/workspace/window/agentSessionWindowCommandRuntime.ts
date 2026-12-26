@@ -224,10 +224,12 @@ export async function executeAgentSessionWindowCommand(
 			agentId: command.agentId,
 		});
 		if (command.step === "request") {
-			const result = await handover.requestChatHandover({
-				agentId: command.agentId,
-			});
-			return { kind: "chat_handover", outcome: result.kind };
+			return {
+				kind: "chat_handover",
+				outcome: await handover.requestChatHandover({
+					agentId: command.agentId,
+				}),
+			};
 		}
 		if (command.step === "apply_now") {
 			await port.applyChatNow();

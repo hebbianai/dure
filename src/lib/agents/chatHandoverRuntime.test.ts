@@ -77,9 +77,7 @@ beforeEach(() => {
 describe("a terminal agent's move into Chat", () => {
 	it("moves an agent at rest at once", async () => {
 		mocks.atRest.mockResolvedValue({ kind: "applied", result: {} });
-		await expect(requestChatHandover(target)).resolves.toEqual({
-			kind: "completed",
-		});
+		await expect(requestChatHandover(target)).resolves.toBe("completed");
 		expect(mocks.atRest).toHaveBeenCalledExactlyOnceWith({
 			agentId: AGENT_ID,
 			edit: { chat: true },
@@ -88,9 +86,7 @@ describe("a terminal agent's move into Chat", () => {
 
 	it("waits at a busy agent's backend, and ends nothing", async () => {
 		mocks.atRest.mockResolvedValue({ kind: "waits", atRest: move });
-		await expect(requestChatHandover(target)).resolves.toEqual({
-			kind: "scheduled",
-		});
+		await expect(requestChatHandover(target)).resolves.toBe("scheduled");
 		expect(mocks.atRest).toHaveBeenCalledExactlyOnceWith({
 			agentId: AGENT_ID,
 			edit: { chat: true },
@@ -107,12 +103,27 @@ describe("a terminal agent's move into Chat", () => {
 		});
 	});
 
-	it("is refused as busy by a backend that keeps no move, and nothing waits", async () => {
+	// The answer crosses to a large window as it is, where an error's class
+	// would not.
+	it("answers busy when the agent works and its backend keeps no move", async () => {
 		mocks.atRest.mockRejectedValue(sourceBusy());
-		await expect(requestChatHandover(target)).rejects.toBeInstanceOf(
-			DureAgentRuntimeSourceActiveError,
+		await expect(requestChatHandover(target)).resolves.toBe("busy");
+		expect(mocks.atRest).toHaveBeenCalledOnce();
+	});
+
+	it("keeps a refusal that waiting can't help as the failure it is", async () => {
+		const kept = new DureAgentRuntimeSourceActiveError(
+			new DureBackendRequestError(
+				"agent_runtime_source_retained",
+				"kept",
+				{ kind: "operation", disposition: "terminal" },
+				{ reasonCode: "provider_credential_profile_unavailable" },
+			),
+			7,
 		);
-		expect(waitingChatMove(current())).toBeUndefined();
+		expect(kept.waitable).toBe(false);
+		mocks.atRest.mockRejectedValue(kept);
+		await expect(requestChatHandover(target)).rejects.toBe(kept);
 	});
 
 	it("is asked for once at a time", async () => {

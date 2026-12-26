@@ -26,6 +26,7 @@ import {
 } from "@/lib/files/externalFileDrop";
 import type { AgentProjectMovePort } from "@/lib/agents/agentProjectMoveTypes";
 import type {
+	ChatMoveOutcome,
 	NativeAgentViewPort,
 	NativeAgentViewV1,
 } from "@/lib/agents/chatHandover";
@@ -140,7 +141,7 @@ type AgentSessionViewCommandResult =
 	| { kind: "view_set" }
 	| {
 			kind: "chat_handover";
-			outcome: "completed" | "scheduled" | "applied" | "cancelled";
+			outcome: ChatMoveOutcome | "applied" | "cancelled";
 	  };
 
 export type AgentSessionWindowCommandResult =
@@ -563,7 +564,13 @@ export function agentSessionWindowViewPort(
 		setView: async (view) => {
 			await send({ action: "set_native_view", view });
 		},
-		requestChat: () => send({ action: "chat_handover", step: "request" }),
+		requestChat: async () => {
+			const result = await send({ action: "chat_handover", step: "request" });
+			return result.kind === "chat_handover" &&
+				(result.outcome === "scheduled" || result.outcome === "busy")
+				? result.outcome
+				: "completed";
+		},
 		applyChatNow: async () => {
 			await send({ action: "chat_handover", step: "apply_now" });
 		},

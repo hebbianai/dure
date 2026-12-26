@@ -320,7 +320,7 @@ const runtime: NativeAgentToolbarRuntime = {
 	},
 	view: {
 		setView: async (view) => setNativeAgentView(agent.id, view),
-		requestChat: async () => {},
+		requestChat: async () => "completed",
 		applyChatNow: async () => {},
 		cancelChat: async () => {},
 	},

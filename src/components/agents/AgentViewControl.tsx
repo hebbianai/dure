@@ -43,20 +43,11 @@ import { credentialSwitchFailureDescription } from "@/lib/agents/credentialSwitc
 import { t } from "@/lib/i18n";
 import {
 	agentRuntimeTransitionFailure,
-	DureAgentRuntimeSourceActiveError,
 	type DureAgentRuntimeTransitionFailureV1,
 } from "@/lib/ipc/dureAgentRuntime";
 import { cn } from "@/lib/utils";
 
 type ViewChoice = NativeAgentViewV1 | "chat";
-
-/** A backend that keeps no move for an agent's rest refuses a working
- * agent's: that is said as busy, and nothing is shown waiting (#3902). */
-function moveFailure(cause: unknown): DureAgentRuntimeTransitionFailureV1 {
-	return cause instanceof DureAgentRuntimeSourceActiveError && cause.waitable
-		? { sentence: t("agents.runtime.busyRefusedDetail") }
-		: agentRuntimeTransitionFailure(cause);
-}
 
 function failureText(failure: DureAgentRuntimeTransitionFailureV1): string {
 	if (failure.sentence) return failure.sentence;
@@ -115,14 +106,14 @@ export function AgentViewControl({
 	const [confirmDiscard, setConfirmDiscard] = useState(false);
 	const switching = requesting || inFlight;
 
-	const run = (action: () => Promise<unknown>, onDone?: () => void) => {
+	const run = <T,>(action: () => Promise<T>, onDone?: (result: T) => void) => {
 		if (switching) return;
 		setRequesting(true);
 		onSwitchingChange?.(true);
 		setFailure(null);
 		void action()
-			.then(() => onDone?.())
-			.catch((cause) => setFailure(moveFailure(cause)))
+			.then((result) => onDone?.(result))
+			.catch((cause) => setFailure(agentRuntimeTransitionFailure(cause)))
 			.finally(() => {
 				setRequesting(false);
 				onSwitchingChange?.(false);
@@ -132,7 +123,16 @@ export function AgentViewControl({
 	const choose = (next: ViewChoice) => {
 		if (next === "chat") {
 			if (pending && pending.cause === undefined) return;
-			run(() => port.requestChat());
+			// A backend that keeps no move refuses a working agent's: that is
+			// said as busy, and nothing is shown waiting (#3902).
+			run(
+				() => port.requestChat(),
+				(outcome) => {
+					if (outcome === "busy") {
+						setFailure({ sentence: t("agents.runtime.busyRefusedDetail") });
+					}
+				},
+			);
 			return;
 		}
 		// Choosing a terminal view again is the user changing their mind about
@@ -140,7 +140,7 @@ export function AgentViewControl({
 		setFailure(null);
 		void (pending ? port.cancelChat() : Promise.resolve())
 			.then(() => port.setView(next))
-			.catch((cause) => setFailure(moveFailure(cause)));
+			.catch((cause) => setFailure(agentRuntimeTransitionFailure(cause)));
 	};
 
 	const viewLabel = t("agents.runtime.viewLabel");
@@ -314,7 +314,7 @@ export function AgentViewControl({
 										void port
 											.cancelChat()
 											.catch((cause) =>
-												setFailure(moveFailure(cause)),
+												setFailure(agentRuntimeTransitionFailure(cause)),
 											);
 									}}
 								>
