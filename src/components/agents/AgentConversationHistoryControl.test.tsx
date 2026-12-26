@@ -257,15 +257,18 @@ describe("AgentConversationHistoryControl", () => {
 		const reopenedFresh = await rendered.findByRole("menuitem", {
 			name: /새 pane에서 새 대화/,
 		});
-		expect(reopenedFresh.hasAttribute("data-disabled")).toBe(true);
+		expect(reopenedFresh.getAttribute("aria-busy")).toBe("true");
 		fireEvent.click(reopenedFresh);
 		expect(mocks.launchSibling).toHaveBeenCalledTimes(1);
 
 		await act(async () => firstLaunch.resolve());
-		await waitFor(() =>
-			expect(reopenedFresh.hasAttribute("data-disabled")).toBe(false),
+		await waitFor(() => expect(rendered.queryByRole("menu")).toBeNull());
+		act(() => requestConversationHistoryMenu("agent:agent-action-lease"));
+		fireEvent.click(
+			await rendered.findByRole("menuitem", {
+				name: /새 pane에서 새 대화/,
+			}),
 		);
-		fireEvent.click(reopenedFresh);
 		await waitFor(() => expect(mocks.launchSibling).toHaveBeenCalledTimes(2));
 	});
 
@@ -316,7 +319,7 @@ describe("AgentConversationHistoryControl", () => {
 		const remountedAction = await rendered.findByRole("menuitem", {
 			name: /새 pane에서 새 대화/,
 		});
-		expect(remountedAction.hasAttribute("data-disabled")).toBe(true);
+		expect(remountedAction.getAttribute("aria-busy")).toBe("true");
 		fireEvent.click(remountedAction);
 
 		expect(mocks.launchSibling).toHaveBeenCalledTimes(1);
