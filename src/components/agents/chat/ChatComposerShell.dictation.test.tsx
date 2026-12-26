@@ -21,10 +21,9 @@ vi.mock("@/lib/ipc/dictation", () => ({
 		ended: false,
 	}),
 	dictationModelDownload: async () => undefined,
-	dictationStart: async () => {
+	dictationStart: async (turn: number) => {
 		ipc.calls.push("start");
-		ipc.recording = 1;
-		return 1;
+		ipc.recording = turn;
 	},
 	dictationCancel: async () => {
 		ipc.calls.push("cancel");

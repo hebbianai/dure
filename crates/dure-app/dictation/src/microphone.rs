@@ -7,7 +7,7 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, Sample, SampleFormat, SizedSample};
 
 use crate::heard::Heard;
-use crate::{AudioSource, Captured, DictationError, Format, Listener, Meter, Recording};
+use crate::{AudioSource, Captured, DictationError, Format, Listener, Meter, Recording, Stop};
 
 /// The system's default input device, opened by this process.
 pub struct Microphone;
@@ -16,7 +16,7 @@ pub struct Microphone;
 const OPEN_TIMEOUT: Duration = Duration::from_secs(10);
 
 impl AudioSource for Microphone {
-    fn start(&mut self) -> Result<Box<dyn Recording>, DictationError> {
+    fn start(&mut self, _: &Stop) -> Result<Box<dyn Recording>, DictationError> {
         let (opened, opening) = mpsc::channel();
         let (stop, stopped) = mpsc::channel::<()>();
         // The stream lives and dies on one thread: on some systems it may not

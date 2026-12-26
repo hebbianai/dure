@@ -1,24 +1,24 @@
+use std::ffi::c_void;
 use std::path::Path;
 
 use whisper_rs::{FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters};
 
-use crate::{DictationError, Engine, ModelDescriptor, Speech, Transcriber, Transcript};
+use crate::{DictationError, Engine, ModelDescriptor, Speech, Stop, Transcriber, Transcript};
 
 /// OpenAI's Whisper run by whisper.cpp: one multilingual model that hears
 /// which language is spoken, so Korean and English need no switch.
 pub struct WhisperEngine;
 
-/// The models whisper.cpp publishes, each at one revision of its repository.
-/// The first is the default: the turbo model reads Korean about as
+/// One of the models whisper.cpp publishes, at one revision of its repository.
+/// The turbo model reads Korean about as
 /// well as the full large one at a fraction of its time, and its 5-bit
 /// quantization brings 1.5 GiB down to what a person will wait for.
-const MODELS: [ModelDescriptor; 1] = [ModelDescriptor {
-    id: "large-v3-turbo-q5_0",
+const MODEL: ModelDescriptor = ModelDescriptor {
     file_name: "ggml-large-v3-turbo-q5_0.bin",
     url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-large-v3-turbo-q5_0.bin",
     sha256: "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2",
     bytes: 574_041_195,
-}];
+};
 
 /// More threads than this stop helping whisper.cpp and take the machine
 /// from the agents that are running on it.
@@ -29,22 +29,23 @@ impl Engine for WhisperEngine {
         "whisper"
     }
 
-    fn models(&self) -> &'static [ModelDescriptor] {
-        &MODELS
+    fn model(&self) -> &'static ModelDescriptor {
+        &MODEL
+    }
+
+    /// What .cargo/config.toml builds whisper.cpp for. Without these it would
+    /// end the whole app at its first instruction of the kind.
+    #[cfg(target_arch = "x86_64")]
+    fn supported(&self) -> bool {
+        is_x86_feature_detected!("avx2")
+            && is_x86_feature_detected!("bmi2")
+            && is_x86_feature_detected!("f16c")
+            && is_x86_feature_detected!("fma")
     }
 
     fn load(&self, model: &Path) -> Result<Box<dyn Transcriber>, DictationError> {
-        // What .cargo/config.toml builds whisper.cpp for. Without these it
-        // would end the whole app at its first instruction of the kind.
-        #[cfg(target_arch = "x86_64")]
-        if !(is_x86_feature_detected!("avx2")
-            && is_x86_feature_detected!("bmi2")
-            && is_x86_feature_detected!("f16c")
-            && is_x86_feature_detected!("fma"))
-        {
-            return Err(DictationError::EngineFailed(
-                "this processor has no AVX2".into(),
-            ));
+        if !self.supported() {
+            return Err(DictationError::EngineUnsupported);
         }
         // whisper.cpp otherwise writes its loading report to the app's stderr.
         whisper_rs::install_logging_hooks();
@@ -62,7 +63,7 @@ struct WhisperTranscriber {
 }
 
 impl Transcriber for WhisperTranscriber {
-    fn transcribe(&mut self, speech: &Speech) -> Result<Transcript, DictationError> {
+    fn transcribe(&mut self, speech: &Speech, stop: &Stop) -> Result<Transcript, DictationError> {
         let failed =
             |error: whisper_rs::WhisperError| DictationError::EngineFailed(error.to_string());
         let mut state = self.context.create_state().map_err(failed)?;
@@ -85,6 +86,11 @@ impl Transcriber for WhisperTranscriber {
             .map_or(4, usize::from)
             .min(MOST_THREADS);
         params.set_n_threads(threads as i32);
+        // SAFETY: `stop` outlives `state`, the only one that asks it.
+        unsafe {
+            params.set_abort_callback(Some(stopped));
+            params.set_abort_callback_user_data(std::ptr::from_ref(stop).cast_mut().cast());
+        }
         state.full(params, speech.samples()).map_err(failed)?;
         let mut text = String::new();
         for segment in state.as_iter() {
@@ -94,4 +100,10 @@ impl Transcriber for WhisperTranscriber {
             whisper_rs::get_lang_str(state.full_lang_id_from_state()).map(str::to_string);
         Ok(Transcript { text, language })
     }
+}
+
+/// Asked by whisper.cpp between its steps, with the `Stop` it was given.
+unsafe extern "C" fn stopped(stop: *mut c_void) -> bool {
+    // SAFETY: `transcribe` hands over a live `Stop`.
+    unsafe { &*stop.cast::<Stop>() }.stopped()
 }

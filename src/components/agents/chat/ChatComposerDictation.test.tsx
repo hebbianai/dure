@@ -36,19 +36,19 @@ function fakeProvider(initial: Partial<DictationStatus> = {}) {
 			calls.push("prepare");
 			state.status = { ...state.status, model: "downloading" };
 		},
-		start: async () => {
+		start: async (turn) => {
 			calls.push("start");
 			if (state.refuse) throw state.refuse;
-			state.status = { ...state.status, recording: 7, level: 0.6 };
-			return 7;
+			state.status = { ...state.status, recording: turn, level: 0.6 };
 		},
 		cancel: async (turn) => {
-			expect(turn).toBe(7);
 			calls.push("cancel");
-			state.status = { ...state.status, recording: null };
+			// One that is not open is no recording of this number.
+			if (state.status.recording === turn) state.status = { ...state.status, recording: null };
 		},
-		finish: async () => {
+		finish: async (turn) => {
 			calls.push("finish");
+			expect(turn).toBe(state.status.recording);
 			state.status = { ...state.status, recording: null };
 			return { text: state.said, language: "ko" };
 		},
@@ -182,6 +182,17 @@ describe("composer dictation", () => {
 		expect(calls).toEqual([]);
 	});
 
+	it("tells only the composer in sight that the model is ready", async () => {
+		const { provider, state } = fakeProvider({ model: "downloading" });
+		const view = render(<Composer provider={provider} />);
+		await press();
+		view.rerender(<Composer provider={provider} onScreen={false} />);
+		state.status = { ...state.status, model: "ready" };
+		await wait(600);
+		expect(line()).toBeUndefined();
+		expect(toasts).toEqual([]);
+	});
+
 	it("says why a download stopped", async () => {
 		const { provider, state } = fakeProvider({ model: "downloading" });
 		render(<Composer provider={provider} />);
@@ -222,25 +233,45 @@ describe("composer dictation", () => {
 	});
 
 	it("closes the microphone when the composer went away while it was opening", async () => {
-		const { provider, calls } = fakeProvider();
+		const { provider, state, calls } = fakeProvider();
 		let open = () => {};
 		const slow: DictationProvider = {
 			...provider,
-			start: () => new Promise((resolve) => (open = () => void provider.start().then(resolve))),
+			start: (turn) => new Promise((resolve) => (open = () => void provider.start(turn).then(resolve))),
 		};
 		const view = render(<Composer provider={slow} />);
 		await press();
 		view.unmount();
-		expect(calls).toEqual([]);
-		await act(async () => {
-			open();
-			await vi.advanceTimersByTimeAsync(0);
-		});
-		expect(calls).toEqual(["start", "cancel"]);
+		expect(calls).toEqual(["cancel"]);
+		// It opened before the app heard of that: closed again.
+		open();
+		await wait(0);
+		expect(calls).toEqual(["cancel", "start", "cancel"]);
+		expect(state.status.recording).toBeNull();
+	});
+
+	it("says that the microphone is opening, and a second press leaves it", async () => {
+		const { provider, calls } = fakeProvider();
+		let refuse = (_: unknown) => {};
+		const asking: DictationProvider = {
+			...provider,
+			// The person's answer to the system is still out.
+			start: () => new Promise((_, reject) => (refuse = reject)),
+		};
+		render(<Composer provider={asking} />);
+		await press();
+		expect(line()).toBe(t("agents.chat.dictation.opening"));
+		expect(button()?.getAttribute("aria-label")).toBe(t("common.cancel"));
+		await press();
+		refuse("not_recording");
+		await wait(0);
+		expect(calls).toEqual(["cancel"]);
+		expect(line()).toBeUndefined();
+		expect(toasts).toEqual([]);
 	});
 
 	it("closes the microphone when nobody sees the composer any more, also while it opens", async () => {
-		const { provider, calls } = fakeProvider();
+		const { provider, state, calls } = fakeProvider();
 		const view = render(<Composer provider={provider} />);
 		await press();
 		view.rerender(<Composer provider={provider} onScreen={false} />);
@@ -251,14 +282,15 @@ describe("composer dictation", () => {
 		let open = () => {};
 		const slow: DictationProvider = {
 			...provider,
-			start: () => new Promise((resolve) => (open = () => void provider.start().then(resolve))),
+			start: (turn) => new Promise((resolve) => (open = () => void provider.start(turn).then(resolve))),
 		};
 		view.rerender(<Composer provider={slow} />);
 		await press();
 		view.rerender(<Composer provider={slow} onScreen={false} />);
 		open();
 		await wait(0);
-		expect(calls).toEqual(["start", "cancel", "start", "cancel"]);
+		expect(calls).toEqual(["start", "cancel", "cancel", "start", "cancel"]);
+		expect(state.status.recording).toBeNull();
 	});
 
 	it("can be stopped in a composer that takes no message now, and the words wait until it does", async () => {

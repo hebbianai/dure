@@ -478,7 +478,12 @@ pub fn run() {
     crate::ssh::accepted::tell_windows_of_changes(app.handle());
     crate::ssh::route::tell_windows_of_learned_routes(app.handle());
     let mut durable_exit = crate::durable_window_exit::DurableWindowExitCoordinator::default();
-    app.run(move |app, event| durable_exit.handle(app, event));
+    app.run(move |app, event| {
+        if matches!(event, tauri::RunEvent::Exit) {
+            crate::dictation::end(app);
+        }
+        durable_exit.handle(app, event);
+    });
 }
 
 #[cfg(test)]

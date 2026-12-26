@@ -6,6 +6,7 @@ import { useDictation } from "@/components/agents/chat/useDictation";
 import { Button } from "@/components/ui/button";
 import { TextShimmer } from "@/components/ui/text-shimmer";
 import { Textarea } from "@/components/ui/textarea";
+import { useShownToPerson } from "@/components/workspace/PaneShownContext";
 import { useWorkspaceRuntimeActive } from "@/components/workspace/WorkspaceRuntimeContext";
 import { t } from "@/lib/i18n";
 import { noteUserInput } from "@/lib/scheduling/interactionSignals";
@@ -102,7 +103,7 @@ export function ChatComposerShell({
 	draft.current = value;
 	const locked = Boolean(textarea.disabled || textarea.readOnly);
 	const dictation = useDictation({
-		onScreen: useWorkspaceRuntimeActive(),
+		onScreen: useShownToPerson(),
 		locked,
 		onText: (said) => {
 			noteUserInput();
@@ -110,7 +111,7 @@ export function ChatComposerShell({
 		},
 	});
 	const stopOnEscape = (event: KeyboardEvent<HTMLElement>) => {
-		if (event.key !== "Escape" || event.defaultPrevented || dictation.phase !== "listening") return;
+		if (event.key !== "Escape" || event.defaultPrevented || !dictation.open) return;
 		event.preventDefault();
 		dictation.cancel();
 	};

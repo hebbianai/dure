@@ -19,15 +19,16 @@ export function ChatComposerDictationButton({
 	disabled?: boolean;
 }) {
 	if (!dictation.available) return null;
+	const { open } = dictation;
 	const listening = dictation.phase === "listening";
 	const level = listening ? (dictation.status?.level ?? 0) : 0;
 	return (
 		<IconButton
 			data-slot="chat-composer-dictation"
-			title={t(listening ? "agents.chat.dictation.stop" : "agents.chat.dictation.start")}
-			pressed={listening}
-			// Never off while it listens: this is what closes the microphone.
-			disabled={!listening && (disabled || dictation.phase !== "idle")}
+			title={t(listening ? "agents.chat.dictation.stop" : open ? "common.cancel" : "agents.chat.dictation.start")}
+			pressed={open}
+			// Never off while the microphone is open or opening: this closes it.
+			disabled={!open && (disabled || dictation.phase !== "idle")}
 			// The cursor stays in the draft: Escape and Enter are for it, and the
 			// words land there.
 			onMouseDown={(event) => {
@@ -35,14 +36,14 @@ export function ChatComposerDictationButton({
 				event.currentTarget.form?.querySelector("textarea")?.focus();
 			}}
 			onClick={dictation.toggle}
-			className={cn("size-7 rounded-full", listening && "text-destructive hover:text-destructive")}
+			className={cn("size-7 rounded-full", open && "text-destructive hover:text-destructive")}
 			style={
 				listening
 					? { boxShadow: `0 0 0 ${1 + Math.round(level * 5)}px color-mix(in oklab, var(--destructive) 28%, transparent)` }
 					: undefined
 			}
 		>
-			{listening ? <Square aria-hidden="true" /> : <Mic aria-hidden="true" />}
+			{open ? <Square aria-hidden="true" /> : <Mic aria-hidden="true" />}
 		</IconButton>
 	);
 }
@@ -69,7 +70,7 @@ export function ChatComposerDictationLine({ dictation }: { dictation: Dictation 
 			? t("agents.chat.dictation.downloading", { percent: status ? downloadPercent(status) : 0 })
 			: phase === "listening"
 				? t("agents.chat.dictation.listening")
-				: t("agents.chat.dictation.reading");
+				: t(phase === "opening" ? "agents.chat.dictation.opening" : "agents.chat.dictation.reading");
 	return (
 		<TextShimmer
 			role="status"

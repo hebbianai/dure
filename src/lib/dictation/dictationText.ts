@@ -46,6 +46,8 @@ export function dictationFailure(
 		case "microphone_unavailable":
 		case "recording_failed":
 			return { text: t("agents.chat.dictation.failure.microphone") };
+		case "engine_unsupported":
+			return { text: t("agents.chat.dictation.failure.unsupported") };
 		case "model_download_failed":
 			return { text: t("agents.chat.dictation.failure.download") };
 		case "model_corrupt":

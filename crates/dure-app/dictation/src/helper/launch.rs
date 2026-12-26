@@ -1,3 +1,4 @@
+use std::net::Shutdown;
 use std::os::fd::AsFd;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
@@ -10,7 +11,7 @@ use hmux_local_platform::local_peer_identity::socket_peer_audit_token;
 use super::handover::Counter;
 use super::wire::Key;
 use super::{copy::placed, recording::follow};
-use crate::{AudioSource, DictationError, Recording};
+use crate::{AudioSource, DictationError, Recording, Stop};
 
 /// A helper that has not connected by now will not.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -58,10 +59,16 @@ impl HelperMicrophone {
 }
 
 impl AudioSource for HelperMicrophone {
-    fn start(&mut self) -> Result<Box<dyn Recording>, DictationError> {
-        let (stream, key) = self.connect().map_err(|error| {
+    fn start(&mut self, stop: &Stop) -> Result<Box<dyn Recording>, DictationError> {
+        let failed = |error: std::io::Error| {
             DictationError::MicrophoneUnavailable(format!("the microphone's helper: {error}"))
-        })?;
+        };
+        let (stream, key) = self.connect().map_err(failed)?;
+        // A helper that loses Dure ends, also while its question is open.
+        let ends = stream.try_clone().map_err(failed)?;
+        stop.on_stop(move || {
+            let _ = ends.shutdown(Shutdown::Both);
+        });
         follow(stream, &key)
     }
 }

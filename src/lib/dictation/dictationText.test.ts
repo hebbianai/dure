@@ -47,7 +47,8 @@ describe("dictationFailure", () => {
 		const download = dictationFailure("model_download_failed");
 		const corrupt = dictationFailure("model_corrupt");
 		const reading = dictationFailure("engine_failed");
-		expect(new Set([microphone, permission.text, download.text, corrupt.text, reading.text]).size).toBe(5);
+		const unsupported = dictationFailure("engine_unsupported");
+		expect(new Set([unsupported.text, microphone, permission.text, download.text, corrupt.text, reading.text]).size).toBe(6);
 	});
 
 	it("offers the system's settings for a permission, and for nothing else", () => {

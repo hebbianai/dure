@@ -31,8 +31,9 @@ export const dictationStatus = () => invoke<DictationStatusWire>("dictation_stat
 /** Starts the download and returns at once; `dictationStatus` says how far it is. */
 export const dictationModelDownload = () => invoke<void>("dictation_model_download");
 
-/** Opens the microphone and resolves with the recording's number. */
-export const dictationStart = () => invoke<number>("dictation_start");
+/** Opens the microphone and resolves once it listens. The caller makes up the
+ * recording's number, `turn`, and can end it by that at any moment. */
+export const dictationStart = (turn: number) => invoke<void>("dictation_start", { turn });
 
 export const dictationCancel = (turn: number) => invoke<void>("dictation_cancel", { turn });
 

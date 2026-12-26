@@ -23,8 +23,9 @@ export interface DictationProvider {
 	/** Starts fetching what `status` reports as missing and resolves at
 	 * once; `status` says how far it is. */
 	prepare(): Promise<void>;
-	/** Opens the microphone; the number names this recording to the others. */
-	start(): Promise<number>;
+	/** Opens the microphone, for a recording the others name by the same
+	 * number. A cancel ends it also while this has not resolved. */
+	start(turn: number): Promise<void>;
 	cancel(turn: number): Promise<void>;
 	finish(turn: number): Promise<DictationTranscriptWire>;
 }

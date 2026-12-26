@@ -1,9 +1,10 @@
 //! The helper itself. Dure opens it for one recording and names a service
-//! and a socket. It checks who gives it the recording's key, asks the person for the microphone where the
-//! system wants that, and hands the sound over until Dure closes its side. It
-//! writes no file and keeps nothing.
+//! and a socket. It checks who gives it the recording's key, asks the person
+//! for the microphone where the system wants that, and hands the sound over
+//! until Dure closes its side. It writes no file and keeps nothing.
 
 use std::io::Read;
+use std::os::fd::AsFd;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::sync::Arc;
@@ -12,6 +13,7 @@ use std::sync::mpsc::{self, Sender};
 use std::time::Duration;
 
 use block2::RcBlock;
+use hmux_local_platform::local_peer_identity::socket_peer_audit_token;
 use objc2::runtime::{AnyObject, Bool};
 use objc2::{class, msg_send};
 
@@ -53,8 +55,12 @@ pub fn serve(service: &str, socket: &Path) -> std::io::Result<bool> {
     let Some(key) = handover::ask(service, is_dure, DURE_TIMEOUT)? else {
         return Ok(false);
     };
-    // Whoever reads at the other end, only Dure has the key.
+    // Only Dure has the key, whoever reads at the other end. But another one
+    // there could open the microphone for nobody.
     let stream = UnixStream::connect(socket)?;
+    if !socket_peer_audit_token(stream.as_fd()).is_ok_and(|token| is_dure(&token)) {
+        return Ok(false);
+    }
     stream.set_write_timeout(Some(DURE_TIMEOUT))?;
     let mut dure = wire::Teller::new(stream.try_clone()?, &key);
     let (events, happened) = mpsc::channel();

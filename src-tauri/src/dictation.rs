@@ -2,7 +2,7 @@
 //! `dure-dictation`.
 //!
 //! Which engine hears, which device listens and how a model arrives are
-//! chosen in `parts` and nowhere else; the commands below know only the
+//! chosen in `shelf`, `microphone` and `Https` and nowhere else; the commands below know only the
 //! traits. Speech is read on this computer and is never sent anywhere: the
 //! one request this module makes is the download of the model's file.
 
@@ -11,8 +11,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, TryLockError};
 use std::time::{Duration, Instant};
 
 use dure_dictation::{
-    AudioSource, Dictation, DictationError, Engine, Fetch, Meter, ModelDescriptor, ModelStore,
-    WhisperEngine,
+    AudioSource, Dictation, DictationError, Engine, Fetch, Meter, ModelStore, Stop, WhisperEngine,
 };
 use tauri::{AppHandle, Manager, Runtime};
 
@@ -22,33 +21,28 @@ const MODEL_IDLE: Duration = Duration::from_secs(5 * 60);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 /// A download that hears nothing for this long has stalled.
 const READ_TIMEOUT: Duration = Duration::from_secs(60);
-/// How long the app's end waits for speech that is still being read.
+/// How long the app's end waits for a turn it has stopped.
 const EXIT_TIMEOUT: Duration = Duration::from_secs(3);
 
-/// The parts dictation runs on. To change the engine, the device or the way
-/// models arrive, change what this returns.
-fn parts<R: Runtime>(app: &AppHandle<R>) -> Result<Dictation, String> {
-    let home = home()?;
-    let engines: Vec<Arc<dyn Engine>> = vec![Arc::new(WhisperEngine)];
-    let source = microphone(app, &home)?;
-    Ok(Dictation::new(
-        engines,
-        source,
-        ModelStore::new(home.join("models")),
-    ))
+/// What dictation reads with, and where that is kept. To change the engine,
+/// change what `shelf` returns.
+#[derive(Clone)]
+struct Shelf {
+    engine: Arc<dyn Engine>,
+    store: ModelStore,
+}
+
+fn shelf() -> Result<Shelf, String> {
+    Ok(Shelf {
+        engine: Arc::new(WhisperEngine),
+        store: ModelStore::new(home()?.join("models")),
+    })
 }
 
 fn home() -> Result<std::path::PathBuf, String> {
     let (root, _) = crate::app_home::app_root_resolution()?;
     crate::app_home::ensure_app_root(&root).map_err(|error| error.to_string())?;
     Ok(root.join("dictation"))
-}
-
-/// The model dictation reads with, and where it is kept.
-struct Shelf {
-    engine: &'static str,
-    model: &'static ModelDescriptor,
-    store: ModelStore,
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -84,10 +78,6 @@ fn microphone<R: Runtime>(
     )))
 }
 
-fn fetcher() -> impl Fetch {
-    Https
-}
-
 #[derive(Default)]
 pub(crate) struct DictationState {
     /// Held while a recording starts and while speech is read, for seconds or
@@ -101,50 +91,73 @@ pub(crate) struct DictationState {
 /// Whose turn it is to dictate. A turn begins with the press, before anything
 /// is waited for, so it can end while its microphone is still opening.
 #[derive(Default)]
-struct Turns {
-    last: u64,
-    now: Option<Turn>,
-}
+struct Turns(Option<Turn>);
 
 struct Turn {
+    /// The box that dictates chose it, so it can end the turn at any moment.
     id: u64,
     window: String,
-    /// While the microphone is open for it.
-    meter: Option<Arc<dyn Meter>>,
+    stop: Arc<Stop>,
+    now: Now,
+}
+
+enum Now {
+    Opening,
+    Listening(Arc<dyn Meter>),
+    /// The microphone is closed. The turn stays until its words are read, so
+    /// that no other takes its place.
+    Reading,
 }
 
 impl Turns {
-    fn begin(&mut self, window: &str) -> Option<u64> {
-        if self.now.is_some() {
+    fn begin(&mut self, window: &str, id: u64) -> Option<Arc<Stop>> {
+        if self.0.is_some() {
             return None;
         }
-        self.last += 1;
-        self.now = Some(Turn {
-            id: self.last,
+        let stop = Arc::new(Stop::default());
+        self.0 = Some(Turn {
+            id,
             window: window.into(),
-            meter: None,
+            stop: Arc::clone(&stop),
+            now: Now::Opening,
         });
-        Some(self.last)
+        Some(stop)
     }
 
-    /// Notes that the turn's microphone is open, or that it closed. False when
-    /// the turn has ended.
-    fn listen(&mut self, id: u64, meter: Option<Arc<dyn Meter>>) -> bool {
-        match self.now.as_mut().filter(|turn| turn.id == id) {
-            Some(turn) => {
-                turn.meter = meter;
-                true
-            }
-            None => false,
+    fn of(&mut self, id: u64) -> Option<&mut Turn> {
+        self.0.as_mut().filter(|turn| turn.id == id)
+    }
+
+    /// False when the turn has ended.
+    fn listen(&mut self, id: u64, meter: Arc<dyn Meter>) -> bool {
+        self.of(id)
+            .map(|turn| turn.now = Now::Listening(meter))
+            .is_some()
+    }
+
+    fn read(&mut self, id: u64) -> Option<Arc<Stop>> {
+        let turn = self
+            .of(id)
+            .filter(|turn| matches!(turn.now, Now::Listening(_)))?;
+        turn.now = Now::Reading;
+        Some(Arc::clone(&turn.stop))
+    }
+
+    /// The turn is over by itself.
+    fn end(&mut self, id: u64) {
+        self.0.take_if(|turn| turn.id == id);
+    }
+
+    /// Ends a turn whose microphone is open or opening. What was said to the
+    /// end is still read, also for a box that has left the screen since.
+    fn stop(&mut self, which: impl Fn(&Turn) -> bool) -> bool {
+        let stopped = self
+            .0
+            .take_if(|turn| which(turn) && !matches!(turn.now, Now::Reading));
+        if let Some(turn) = &stopped {
+            turn.stop.stop();
         }
-    }
-
-    fn end(&mut self, id: u64) -> bool {
-        self.now.take_if(|turn| turn.id == id).is_some()
-    }
-
-    fn end_of(&mut self, window: &str) -> bool {
-        self.now.take_if(|turn| turn.window == window).is_some()
+        stopped.is_some()
     }
 }
 
@@ -170,15 +183,10 @@ fn refused(error: DictationError) -> String {
 
 impl DictationState {
     fn shelf(&self) -> Result<&Shelf, String> {
-        if let Some(shelf) = self.shelf.get() {
-            return Ok(shelf);
+        if self.shelf.get().is_none() {
+            let _ = self.shelf.set(shelf()?);
         }
-        let store = ModelStore::new(home()?.join("models"));
-        Ok(self.shelf.get_or_init(|| Shelf {
-            engine: WhisperEngine.id(),
-            model: &WhisperEngine.models()[0],
-            store,
-        }))
+        Ok(self.shelf.get().expect("set above"))
     }
 
     /// Runs `f` on the one dictation, made on first use: the app's home may
@@ -191,7 +199,8 @@ impl DictationState {
     ) -> Result<T, String> {
         let mut slot = lock(&self.dictation);
         if slot.is_none() {
-            *slot = Some(parts(app)?);
+            let Shelf { engine, store } = self.shelf()?.clone();
+            *slot = Some(Dictation::new(engine, microphone(app, &home()?)?, store));
         }
         f(slot.as_mut().expect("made above")).map_err(refused)
     }
@@ -234,7 +243,7 @@ pub(crate) fn end_recording_of<R: Runtime>(app: &AppHandle<R>, window: &str) {
     let Some(state) = app.try_state::<DictationState>() else {
         return;
     };
-    if lock(&state.turns).end_of(window) {
+    if lock(&state.turns).stop(|turn| turn.window == window) {
         tauri::async_runtime::spawn(close(app.clone()));
     }
 }
@@ -244,10 +253,7 @@ pub(crate) fn end_recording_of<R: Runtime>(app: &AppHandle<R>, window: &str) {
 async fn close<R: Runtime>(app: AppHandle<R>) -> Result<(), String> {
     let state_of = app.clone();
     aside(app, move |dictation| {
-        if lock(&state_of.state::<DictationState>().turns)
-            .now
-            .is_none()
-        {
+        if lock(&state_of.state::<DictationState>().turns).0.is_none() {
             dictation.cancel();
         }
         Ok(())
@@ -259,7 +265,9 @@ async fn close<R: Runtime>(app: AppHandle<R>) -> Result<(), String> {
 /// model that is still there when the process ends can stop it with a crash.
 pub(crate) fn end<R: Runtime>(app: &AppHandle<R>) {
     let state = app.state::<DictationState>();
-    lock(&state.turns).now = None;
+    if let Some(turn) = lock(&state.turns).0.take() {
+        turn.stop.stop();
+    }
     let until = Instant::now() + EXIT_TIMEOUT;
     loop {
         match state.dictation.try_lock() {
@@ -296,23 +304,27 @@ pub(crate) async fn dictation_status<R: Runtime>(
     app: AppHandle<R>,
 ) -> Result<DictationStatus, String> {
     let state = app.state::<DictationState>();
-    let shelf = state.shelf()?;
+    let Shelf { engine, store } = state.shelf()?;
+    if !engine.supported() {
+        return Err(refused(DictationError::EngineUnsupported));
+    }
     let downloading = *lock(&state.download.running);
     let download_failure = *lock(&state.download.failure);
-    let open = lock(&state.turns)
-        .now
-        .as_ref()
-        .and_then(|turn| Some((turn.id, turn.meter.clone()?)));
+    let open = match &lock(&state.turns).0 {
+        Some(Turn {
+            id,
+            now: Now::Listening(meter),
+            ..
+        }) => Some((*id, Arc::clone(meter))),
+        _ => None,
+    };
     Ok(DictationStatus {
-        model: match (
-            shelf.store.installed(shelf.engine, shelf.model),
-            downloading,
-        ) {
+        model: match (store.installed(engine.as_ref()), downloading) {
             (true, _) => "ready",
             (false, true) => "downloading",
             (false, false) => "missing",
         },
-        model_bytes: shelf.model.bytes,
+        model_bytes: engine.model().bytes,
         received_bytes: state.download.received.load(Ordering::Relaxed),
         download_failure,
         recording: open.as_ref().map(|(id, _)| *id),
@@ -321,13 +333,12 @@ pub(crate) async fn dictation_status<R: Runtime>(
     })
 }
 
-/// Starts fetching the default model and returns at once; `dictation_status`
+/// Starts fetching the model and returns at once; `dictation_status`
 /// says how far it is. A download that is already going on is left alone.
 #[tauri::command]
 pub(crate) async fn dictation_model_download<R: Runtime>(app: AppHandle<R>) -> Result<(), String> {
     let state = app.state::<DictationState>();
-    let shelf = state.shelf()?;
-    let (engine, model, store) = (shelf.engine, shelf.model, shelf.store.clone());
+    let Shelf { engine, store } = state.shelf()?.clone();
     let download = Arc::clone(&state.download);
     {
         let mut running = lock(&download.running);
@@ -343,7 +354,7 @@ pub(crate) async fn dictation_model_download<R: Runtime>(app: AppHandle<R>) -> R
         .spawn({
             let download = Arc::clone(&download);
             move || {
-                let result = store.install(engine, model, &fetcher(), &|received| {
+                let result = store.install(engine.as_ref(), &Https, &|received| {
                     download.received.store(received, Ordering::Relaxed)
                 });
                 if let Err(error) = result {
@@ -362,32 +373,35 @@ pub(crate) async fn dictation_model_download<R: Runtime>(app: AppHandle<R>) -> R
     Ok(())
 }
 
-/// Opens the microphone and answers with the turn that `dictation_finish` and
-/// `dictation_cancel` name.
+/// Opens the microphone for `turn`, a number the caller makes up and names to
+/// `dictation_finish` and `dictation_cancel`.
 #[tauri::command]
 pub(crate) async fn dictation_start<R: Runtime>(
     app: AppHandle<R>,
     webview: tauri::Webview<R>,
-) -> Result<u64, String> {
+    turn: u64,
+) -> Result<(), String> {
     let state = app.state::<DictationState>();
-    let turn = lock(&state.turns)
-        .begin(webview.label())
+    let stop = lock(&state.turns)
+        .begin(webview.label(), turn)
         .ok_or_else(|| refused(DictationError::AlreadyRecording))?;
     let state_of = app.clone();
     let started = aside(app.clone(), move |dictation| {
-        let turns = &state_of.state::<DictationState>().turns;
-        // It may have ended while this waited.
-        if !lock(turns).listen(turn, None) {
-            return Err(DictationError::NotRecording);
-        }
         // One whose turn has ended and that nobody closed yet.
         dictation.cancel();
-        let meter = dictation.start(None, None)?;
-        if !lock(turns).listen(turn, Some(meter)) {
+        // The turn may have ended while this waited, and while it opens.
+        let opened = if stop.stopped() {
+            Err(DictationError::NotRecording)
+        } else {
+            dictation.start(&stop)
+        };
+        let turns = &state_of.state::<DictationState>().turns;
+        let opened = opened.map(|meter| lock(turns).listen(turn, meter));
+        if stop.stopped() {
             dictation.cancel();
             return Err(DictationError::NotRecording);
         }
-        Ok(turn)
+        opened.map(drop)
     })
     .await;
     if started.is_err() {
@@ -401,10 +415,11 @@ pub(crate) async fn dictation_cancel<R: Runtime>(
     app: AppHandle<R>,
     turn: u64,
 ) -> Result<(), String> {
-    if !lock(&app.state::<DictationState>().turns).end(turn) {
-        return Ok(());
+    let stopped = lock(&app.state::<DictationState>().turns).stop(|open| open.id == turn);
+    if stopped {
+        close(app).await?;
     }
-    close(app).await
+    Ok(())
 }
 
 #[derive(serde::Serialize)]
@@ -420,11 +435,10 @@ pub(crate) async fn dictation_finish<R: Runtime>(
     turn: u64,
 ) -> Result<DictationTranscript, String> {
     let state = app.state::<DictationState>();
-    // The turn goes on until its speech is read, so no other takes its place.
-    if !lock(&state.turns).listen(turn, None) {
-        return Err(refused(DictationError::NotRecording));
-    }
-    let read = aside(app.clone(), |dictation| dictation.finish(None, None)).await;
+    let stop = lock(&state.turns)
+        .read(turn)
+        .ok_or_else(|| refused(DictationError::NotRecording))?;
+    let read = aside(app.clone(), move |dictation| dictation.finish(&stop)).await;
     lock(&state.turns).end(turn);
     let transcript = read?;
     let _ = std::thread::Builder::new()
@@ -513,25 +527,33 @@ mod tests {
     }
 
     #[test]
-    fn a_turn_that_ended_while_it_waited_never_opens_the_microphone() {
+    fn a_turn_can_be_stopped_while_its_microphone_opens_and_then_never_listens() {
         let mut turns = Turns::default();
-        let turn = turns.begin("main").expect("the first turn");
-        assert!(turns.end_of("main"));
-        assert!(!turns.listen(turn, Some(Arc::new(Open))));
+        let stop = turns.begin("main", 7).expect("the first turn");
+        assert!(turns.stop(|turn| turn.window == "main"));
+        assert!(stop.stopped());
+        assert!(!turns.listen(7, Arc::new(Open)));
         // Its late calls do nothing to the next one.
-        let next = turns.begin("quick").expect("a turn after it");
-        assert!(!turns.end(turn));
-        assert!(turns.listen(next, Some(Arc::new(Open))));
+        let next = turns.begin("quick", 8).expect("a turn after it");
+        turns.end(7);
+        assert!(!turns.stop(|turn| turn.id == 7));
+        assert!(turns.read(7).is_none());
+        assert!(turns.listen(8, Arc::new(Open)));
+        assert!(!next.stopped());
     }
 
     #[test]
-    fn one_turn_at_a_time_and_only_its_own_window_ends_it() {
+    fn what_was_said_is_read_for_a_box_that_has_gone_and_before_another_turn() {
         let mut turns = Turns::default();
-        let turn = turns.begin("main").expect("the first turn");
-        assert_eq!(turns.begin("quick"), None);
-        assert!(!turns.end_of("quick"));
-        assert!(turns.end(turn));
-        assert!(turns.begin("quick").is_some());
+        let stop = turns.begin("quick", 7).expect("the first turn");
+        assert!(turns.read(7).is_none());
+        assert!(turns.listen(7, Arc::new(Open)));
+        assert!(turns.read(7).is_some());
+        assert!(!turns.stop(|turn| turn.window == "quick"));
+        assert!(!stop.stopped());
+        assert!(turns.begin("main", 8).is_none());
+        turns.end(7);
+        assert!(turns.begin("main", 8).is_some());
     }
 
     /// Serves `body` once on a local port and gives the port.

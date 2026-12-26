@@ -4,13 +4,11 @@ use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 
-use crate::DictationError;
+use crate::{DictationError, Engine};
 
-/// One model file an engine can run, and how to tell it arrived whole.
+/// The model file an engine runs, and how to tell it arrived whole.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ModelDescriptor {
-    /// Stable across releases: settings name a model by it.
-    pub id: &'static str,
     pub file_name: &'static str,
     /// Names one fixed revision, so that the publisher's next upload is
     /// not what a person downloads.
@@ -43,14 +41,14 @@ impl ModelStore {
         Self { root: root.into() }
     }
 
-    pub fn path(&self, engine: &str, model: &ModelDescriptor) -> PathBuf {
-        self.root.join(engine).join(model.file_name)
+    pub fn path(&self, engine: &dyn Engine) -> PathBuf {
+        self.root.join(engine.id()).join(engine.model().file_name)
     }
 
     /// A file takes its final name only once its digest matched, so its
     /// presence is the whole question.
-    pub fn installed(&self, engine: &str, model: &ModelDescriptor) -> bool {
-        self.path(engine, model).is_file()
+    pub fn installed(&self, engine: &dyn Engine) -> bool {
+        self.path(engine).is_file()
     }
 
     /// Fetches the model beside its final place, checks its digest, and only
@@ -58,13 +56,13 @@ impl ModelStore {
     /// received so far. A file that fails the check is removed.
     pub fn install(
         &self,
-        engine: &str,
-        model: &ModelDescriptor,
+        engine: &dyn Engine,
         fetch: &dyn Fetch,
         progress: &dyn Fn(u64),
     ) -> Result<PathBuf, DictationError> {
-        let path = self.path(engine, model);
-        if self.installed(engine, model) {
+        let model = engine.model();
+        let path = self.path(engine);
+        if self.installed(engine) {
             return Ok(path);
         }
         let failed = |error: std::io::Error| DictationError::ModelDownloadFailed(error.to_string());
@@ -77,14 +75,6 @@ impl ModelStore {
             let _ = fs::remove_file(&partial);
         }
         result.map(|()| path)
-    }
-
-    pub fn remove(&self, engine: &str, model: &ModelDescriptor) -> Result<(), DictationError> {
-        match fs::remove_file(self.path(engine, model)) {
-            Ok(()) => Ok(()),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(error) => Err(DictationError::ModelDownloadFailed(error.to_string())),
-        }
     }
 }
 
@@ -129,13 +119,26 @@ mod tests {
 
     const BODY: &[u8] = b"hello dictation";
     const MODEL: ModelDescriptor = ModelDescriptor {
-        id: "test",
         file_name: "test.bin",
         url: "https://models.invalid/test.bin",
         // `printf "hello dictation" | sha256sum`
         sha256: "bd5cd9f3d688aa07c8d1800eddc68c1ad73a67816bbfeb6ed4509d749ddc6d19",
         bytes: BODY.len() as u64,
     };
+
+    struct Fake;
+
+    impl Engine for Fake {
+        fn id(&self) -> &'static str {
+            "fake"
+        }
+        fn model(&self) -> &'static ModelDescriptor {
+            &MODEL
+        }
+        fn load(&self, _: &Path) -> Result<Box<dyn crate::Transcriber>, DictationError> {
+            unreachable!("a store loads nothing")
+        }
+    }
 
     struct Serves(&'static [u8]);
 
@@ -176,22 +179,17 @@ mod tests {
     fn a_model_that_arrives_whole_is_installed_under_its_engine() {
         let root = tempfile::tempdir().unwrap();
         let store = ModelStore::new(root.path());
-        assert!(!store.installed("fake", &MODEL));
+        assert!(!store.installed(&Fake));
         let seen = RefCell::new(Vec::new());
         let path = store
-            .install("fake", &MODEL, &Serves(BODY), &|n| {
-                seen.borrow_mut().push(n)
-            })
+            .install(&Fake, &Serves(BODY), &|n| seen.borrow_mut().push(n))
             .unwrap();
         assert_eq!(path, root.path().join("fake").join("test.bin"));
         assert_eq!(fs::read(&path).unwrap(), BODY);
-        assert!(store.installed("fake", &MODEL));
+        assert!(store.installed(&Fake));
         assert_eq!(*seen.borrow(), vec![4, 8, 12, 15]);
         // Installed already: nothing is fetched again.
-        store.install("fake", &MODEL, &Refuses, &|_| {}).unwrap();
-        store.remove("fake", &MODEL).unwrap();
-        assert!(!store.installed("fake", &MODEL));
-        store.remove("fake", &MODEL).unwrap();
+        store.install(&Fake, &Refuses, &|_| {}).unwrap();
     }
 
     #[test]
@@ -199,7 +197,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let store = ModelStore::new(root.path());
         // Same length, other bytes.
-        let result = store.install("fake", &MODEL, &Serves(b"HELLO DICTATION"), &|_| {});
+        let result = store.install(&Fake, &Serves(b"HELLO DICTATION"), &|_| {});
         assert_eq!(result, Err(DictationError::ModelCorrupt));
         assert!(files_in(&root.path().join("fake")).is_empty());
     }
@@ -213,7 +211,7 @@ mod tests {
             &b"hello"[..],
             &b"hello dictation and a great deal more than that"[..],
         ] {
-            let result = store.install("fake", &MODEL, &Serves(body), &|_| {});
+            let result = store.install(&Fake, &Serves(body), &|_| {});
             assert_eq!(result, Err(DictationError::ModelCorrupt));
             assert!(files_in(&root.path().join("fake")).is_empty());
         }
@@ -223,12 +221,12 @@ mod tests {
     fn a_fetch_that_fails_says_so_and_leaves_nothing() {
         let root = tempfile::tempdir().unwrap();
         let store = ModelStore::new(root.path());
-        let result = store.install("fake", &MODEL, &Refuses, &|_| {});
+        let result = store.install(&Fake, &Refuses, &|_| {});
         assert_eq!(
             result,
             Err(DictationError::ModelDownloadFailed("offline".into()))
         );
         assert!(files_in(&root.path().join("fake")).is_empty());
-        assert!(!store.installed("fake", &MODEL));
+        assert!(!store.installed(&Fake));
     }
 }

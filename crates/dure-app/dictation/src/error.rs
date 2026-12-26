@@ -22,8 +22,8 @@ pub enum DictationError {
     ModelCorrupt,
     /// The engine could not load the model or read the speech.
     EngineFailed(String),
-    /// No engine has the id that was asked for.
-    UnknownEngine(String),
+    /// This computer cannot run the engine.
+    EngineUnsupported,
 }
 
 impl DictationError {
@@ -40,7 +40,7 @@ impl DictationError {
             Self::ModelDownloadFailed(_) => "model_download_failed",
             Self::ModelCorrupt => "model_corrupt",
             Self::EngineFailed(_) => "engine_failed",
-            Self::UnknownEngine(_) => "unknown_engine",
+            Self::EngineUnsupported => "engine_unsupported",
         }
     }
 }
@@ -51,8 +51,7 @@ impl fmt::Display for DictationError {
             Self::MicrophoneUnavailable(detail)
             | Self::RecordingFailed(detail)
             | Self::ModelDownloadFailed(detail)
-            | Self::EngineFailed(detail)
-            | Self::UnknownEngine(detail) => write!(f, "{}: {detail}", self.code()),
+            | Self::EngineFailed(detail) => write!(f, "{}: {detail}", self.code()),
             _ => f.write_str(self.code()),
         }
     }

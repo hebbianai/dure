@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use crate::{DictationError, ModelDescriptor, Speech};
+use crate::{DictationError, ModelDescriptor, Speech, Stop};
 
 /// What was said.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -10,18 +10,22 @@ pub struct Transcript {
     pub language: Option<String>,
 }
 
-/// One way of turning speech into words. An engine names the models it can
-/// run and loads one of them; it does not record, download or keep files.
+/// One way of turning speech into words. An engine names the model it
+/// runs and loads it; it does not record, download or keep files.
 pub trait Engine: Send + Sync {
-    /// Stable across releases: settings and the model directory use it.
+    /// Stable across releases: the model directory uses it.
     fn id(&self) -> &'static str;
-    /// The models this engine runs, the one to use by default first.
-    fn models(&self) -> &'static [ModelDescriptor];
+    fn model(&self) -> &'static ModelDescriptor;
+    /// Whether this computer can run it at all.
+    fn supported(&self) -> bool {
+        true
+    }
     fn load(&self, model: &Path) -> Result<Box<dyn Transcriber>, DictationError>;
 }
 
 /// A loaded model. The language is the speaker's to choose by speaking: an
 /// implementation detects it and never takes it from the keyboard layout.
 pub trait Transcriber: Send {
-    fn transcribe(&mut self, speech: &Speech) -> Result<Transcript, DictationError>;
+    /// Gives up with an error soon after `stop`.
+    fn transcribe(&mut self, speech: &Speech, stop: &Stop) -> Result<Transcript, DictationError>;
 }
