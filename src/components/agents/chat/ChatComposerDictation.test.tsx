@@ -205,6 +205,24 @@ describe("composer dictation", () => {
 		expect(calls).toEqual(["start", "cancel"]);
 	});
 
+	it("closes the microphone when the composer went away while it was opening", async () => {
+		const { provider, calls } = fakeProvider();
+		let open = () => {};
+		const slow: DictationProvider = {
+			...provider,
+			start: () => new Promise((resolve) => (open = () => void provider.start().then(resolve))),
+		};
+		const view = render(<Composer provider={slow} />);
+		await press();
+		view.unmount();
+		expect(calls).toEqual([]);
+		await act(async () => {
+			open();
+			await vi.advanceTimersByTimeAsync(0);
+		});
+		expect(calls).toEqual(["start", "cancel"]);
+	});
+
 	it("stays out of another composer's recording", async () => {
 		const { provider, state } = fakeProvider();
 		state.refuse = "already_recording";

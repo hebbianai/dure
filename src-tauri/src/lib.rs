@@ -2242,7 +2242,6 @@ pub fn run() {
         .manage(diff_review_store::ReviewStoreState::default())
         .manage(account_usage_collector::AccountUsageCollector::default())
         .manage(usage_recent_runtime::UsageRecentRuntime::default())
-        .manage(dictation::DictationState::default())
         .manage(plugin_state)
         .manage(plugin_permission_commands::DurePluginPermissionRuntime::default())
         .manage(plugin_issue_tracker::DureIssueTrackerState::default())
@@ -2268,6 +2267,7 @@ pub fn run() {
     let builder = builder.plugin(team::commands::plugin());
     let builder = presented_media::configure(builder);
     let builder = full_window::configure(builder);
+    let builder = dictation::configure(builder);
     let builder = quick_message::configure(builder);
     let builder = server::launch_queries::configure(builder);
     let builder = webview_recovery::configure(builder);

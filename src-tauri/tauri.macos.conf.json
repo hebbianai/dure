@@ -31,6 +31,7 @@
         "applicationFolderPosition": { "x": 500, "y": 200 }
       },
       "files": {
+        "Resources/resources/dictation": "resources/dictation",
         "Resources/resources/dure-cli": "resources/dure-cli"
       }
     },

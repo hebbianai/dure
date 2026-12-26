@@ -366,6 +366,12 @@ from source, which needs CMake; the Command Line Tools do not bring it:
 brew install cmake
 ```
 
+On macOS a small app of its own, "Dure Dictation", opens the microphone, because
+the system gives Dure's permissions to every program in its terminals too. App
+packaging builds it; for `pnpm tauri dev`, build it once with
+`node scripts/stage-dictation-helper.mjs`. Its permission is separate from a
+release's.
+
 Use the [official Node macOS binary](https://nodejs.org/download/release/)
 matching `.node-version` for app packaging; the bundled executable must depend
 only on macOS system libraries (on Linux, the official Node Linux binary, which

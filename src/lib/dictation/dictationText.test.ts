@@ -25,7 +25,6 @@ describe("downloadPercent", () => {
 		expect(downloadPercent({ modelBytes: 200, receivedBytes: 0 })).toBe(0);
 		expect(downloadPercent({ modelBytes: 200, receivedBytes: 101 })).toBe(50);
 		expect(downloadPercent({ modelBytes: 200, receivedBytes: 200 })).toBe(99);
-		// The file can be a little longer than its publisher's round figure.
 		expect(downloadPercent({ modelBytes: 200, receivedBytes: 230 })).toBe(99);
 	});
 
@@ -41,16 +40,25 @@ describe("modelSize", () => {
 });
 
 describe("dictationFailure", () => {
-	it("names the microphone, the download and the file apart", () => {
-		const microphone = dictationFailure("microphone_unavailable");
-		expect(dictationFailure("recording_failed")).toBe(microphone);
+	it("names the microphone, the permission, the download and the file apart", () => {
+		const { text: microphone } = dictationFailure("microphone_unavailable");
+		expect(dictationFailure("recording_failed").text).toBe(microphone);
+		const permission = dictationFailure("microphone_needs_permission");
 		const download = dictationFailure("model_download_failed");
 		const corrupt = dictationFailure("model_corrupt");
 		const reading = dictationFailure("engine_failed");
-		expect(new Set([microphone, download, corrupt, reading]).size).toBe(4);
+		expect(new Set([microphone, permission.text, download.text, corrupt.text, reading.text]).size).toBe(5);
+	});
+
+	it("offers the system's settings for a permission, and for nothing else", () => {
+		const { text, action } = dictationFailure("microphone_needs_permission");
+		// The name the system lists, which is not Dure's own.
+		expect(text).toContain("Dure Dictation");
+		expect(action).toBeDefined();
+		expect(dictationFailure("microphone_unavailable").action).toBeUndefined();
 	});
 
 	it("has words for a failure with no code", () => {
-		expect(dictationFailure(new Error("boom"))).toBe(dictationFailure("engine_failed"));
+		expect(dictationFailure(new Error("boom"))).toEqual(dictationFailure("engine_failed"));
 	});
 });

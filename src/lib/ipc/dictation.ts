@@ -6,7 +6,7 @@ import { invoke } from "@tauri-apps/api/core";
 
 export interface DictationStatusWire {
 	model: "missing" | "downloading" | "ready";
-	/** About how long the model's file is. */
+	/** How long the model's file is. */
 	modelBytes: number;
 	receivedBytes: number;
 	/** The code of what stopped the last download. */

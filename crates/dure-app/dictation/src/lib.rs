@@ -10,6 +10,10 @@
 mod audio;
 mod engine;
 mod error;
+#[cfg(any(feature = "microphone", all(unix, feature = "helper")))]
+mod heard;
+#[cfg(all(unix, feature = "helper"))]
+pub mod helper;
 #[cfg(feature = "microphone")]
 mod microphone;
 mod model;
@@ -21,6 +25,8 @@ mod whisper;
 pub use audio::{SPEECH_RATE, Speech};
 pub use engine::{Engine, Transcriber, Transcript};
 pub use error::DictationError;
+#[cfg(any(feature = "microphone", all(unix, feature = "helper")))]
+pub use heard::{Format, Listener};
 #[cfg(feature = "microphone")]
 pub use microphone::Microphone;
 pub use model::{Fetch, ModelDescriptor, ModelStore};

@@ -1667,6 +1667,7 @@ version = "0.1.0"
 dependencies = [
  "core-foundation",
  "dure-app-protocol",
+ "dure-code-signature",
  "dure-private-files",
  "getrandom 0.4.3",
  "hmux-client",
@@ -1681,11 +1682,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "dure-code-signature"
+version = "0.1.0"
+dependencies = [
+ "core-foundation",
+ "security-framework",
+]
+
+[[package]]
 name = "dure-dictation"
 version = "0.1.0"
 dependencies = [
  "cpal",
+ "dure-code-signature",
+ "hmux-local-platform",
  "sha2 0.10.9",
+ "tempfile",
  "whisper-rs",
 ]
 

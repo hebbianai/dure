@@ -1,4 +1,6 @@
 import { t } from "@/lib/i18n";
+import { openPrivacyPane } from "@/lib/ipc/system";
+import type { ToastAction } from "@/lib/toast";
 import type { DictationStatus } from "@/lib/dictation/dictationProvider";
 
 /** The draft with what was said at its end: on the same line after a space,
@@ -10,8 +12,8 @@ export function withDictation(draft: string, said: string): string {
 	return `${draft} ${text}`;
 }
 
-/** How far the model's download is, 0 to 100. The length is the publisher's
- * round figure, so the last percent waits for the file to be checked. */
+/** How far the model's download is, 0 to 100. The last percent waits for the
+ * file to be checked. */
 export function downloadPercent(status: Pick<DictationStatus, "modelBytes" | "receivedBytes">): number {
 	if (!(status.modelBytes > 0)) return 0;
 	return Math.min(99, Math.max(0, Math.floor((status.receivedBytes / status.modelBytes) * 100)));
@@ -22,17 +24,27 @@ export function modelSize(bytes: number): string {
 	return `${Math.round(bytes / (1024 * 1024))} MB`;
 }
 
-/** What to tell the person for a code dictation failed with. */
-export function dictationFailure(code: unknown): string {
+/** What to tell the person for a code dictation failed with, and what they can
+ * do about it from here. */
+export function dictationFailure(code: unknown): { text: string; action?: ToastAction } {
 	switch (typeof code === "string" ? code : "") {
+		// Only macOS tells the app so.
+		case "microphone_needs_permission":
+			return {
+				text: t("agents.chat.dictation.failure.permission"),
+				action: {
+					label: t("app.quickMessage.picture.openSystemSettings"),
+					run: () => void openPrivacyPane("Privacy_Microphone").catch(() => undefined),
+				},
+			};
 		case "microphone_unavailable":
 		case "recording_failed":
-			return t("agents.chat.dictation.failure.microphone");
+			return { text: t("agents.chat.dictation.failure.microphone") };
 		case "model_download_failed":
-			return t("agents.chat.dictation.failure.download");
+			return { text: t("agents.chat.dictation.failure.download") };
 		case "model_corrupt":
-			return t("agents.chat.dictation.failure.corrupt");
+			return { text: t("agents.chat.dictation.failure.corrupt") };
 		default:
-			return t("agents.chat.dictation.failure.reading");
+			return { text: t("agents.chat.dictation.failure.reading") };
 	}
 }

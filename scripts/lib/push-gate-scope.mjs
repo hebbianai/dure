@@ -671,6 +671,7 @@ const SUITE_OWNS = Object.freeze({
       "src-tauri/",
       "plugins/",
       "crates/dure-app/presence/",
+      "crates/dure-app/code-signature/",
       "crates/dure-app/dictation/",
       "crates/hebbian-process-sampler/",
     ].some((prefix) =>

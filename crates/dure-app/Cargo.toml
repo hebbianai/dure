@@ -12,6 +12,7 @@ members = [
     "agent-transcripts",
     "backend-client",
     "browser-engine",
+    "code-signature",
     "control-plane",
     "dictation",
     "git-checkout",

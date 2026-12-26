@@ -47,10 +47,12 @@ export function useDictation({
 	deliver.current = onText;
 	// A second press while the first is still on its way does nothing.
 	const moving = useRef(false);
+	const gone = useRef(false);
 
 	const failed = useCallback((code: unknown) => {
 		setPhase("idle");
-		showErrorToast(dictationFailure(code));
+		const { text, action } = dictationFailure(code);
+		showErrorToast(text, { action });
 	}, []);
 
 	const toggle = useCallback(() => {
@@ -62,6 +64,8 @@ export function useDictation({
 				if (read.model === "missing") return setPhase("asking");
 				if (read.model === "downloading") return setPhase("downloading");
 				await provider.start();
+				// The composer went away while the microphone was opening.
+				if (gone.current) return provider.cancel();
 				setPhase("listening");
 			} else if (current.current === "listening") {
 				setPhase("reading");
@@ -115,12 +119,13 @@ export function useDictation({
 	}, [phase, provider, failed]);
 
 	// A composer that goes away while it listens leaves no microphone open.
-	useEffect(
-		() => () => {
+	useEffect(() => {
+		gone.current = false;
+		return () => {
+			gone.current = true;
 			if (current.current === "listening") void provider.cancel().catch(() => undefined);
-		},
-		[provider],
-	);
+		};
+	}, [provider]);
 
 	return { available: provider.available(), phase, status, toggle, download, cancel };
 }

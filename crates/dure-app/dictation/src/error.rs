@@ -4,8 +4,10 @@ use std::fmt;
 /// the detail is for a log.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DictationError {
-    /// No microphone, or the system refused it.
+    /// No microphone, or it did not open.
     MicrophoneUnavailable(String),
+    /// The person has not allowed the microphone in the system's settings.
+    MicrophoneNotAllowed,
     /// The microphone stopped while it was being recorded.
     RecordingFailed(String),
     /// `start` while a recording is going on.
@@ -30,6 +32,7 @@ impl DictationError {
             // The system's report that no device opened, not a stop of ours.
             // Not a refusal: microphone_unavailable
             Self::MicrophoneUnavailable(_) => "microphone_unavailable",
+            Self::MicrophoneNotAllowed => "microphone_needs_permission",
             Self::RecordingFailed(_) => "recording_failed",
             Self::AlreadyRecording => "already_recording",
             Self::NotRecording => "not_recording",
