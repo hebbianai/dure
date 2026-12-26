@@ -24,10 +24,10 @@ export function sessionExitReason(detail) {
 /** English shared by the desktop catalog and the standalone CLI. */
 export const sessionExitEnglish = Object.freeze({
   backendDown: "It ended while Dure's backend was down.",
-  moveFailed: "Dure stopped the chat to update it but couldn't start it again.",
-  moveInterrupted: "The chat update was interrupted.",
+  moveFailed: "Dure restarted the chat after an update, but it didn't start again.",
+  moveInterrupted: "Restarting the chat after a Dure update was interrupted.",
   streamFailed: "Dure lost track of Claude.",
-  invalidExit: "Claude stopped without a clear exit status.",
+  invalidExit: "Claude stopped without saying why.",
   relayError: "Dure lost contact with Claude.",
   unknown: "Dure couldn't tell why the chat ended.",
 });

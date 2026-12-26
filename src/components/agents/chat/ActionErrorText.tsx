@@ -1,7 +1,23 @@
+import { Fragment } from "react";
 import type { ActionErrorPresentation } from "@/lib/agents/chat/actionErrorPresentation";
 import { currentLang } from "@/lib/i18n";
 import { clockTimeLabel } from "@/lib/ui/clockTime";
 import { cn } from "@/lib/utils";
+
+/** A backend code, which wraps only after ":" or "_". */
+function Code({ children }: { children: string }) {
+	return (
+		<code>
+			{children.split(/(?<=[:_])/).map((part, at) => (
+				// The parts never move: their place is their identity.
+				<Fragment key={at}>
+					{at > 0 && <wbr />}
+					{part}
+				</Fragment>
+			))}
+		</code>
+	);
+}
 
 /** An action's error as words, with a quiet details line under them: when
  * it failed, where that is known, and the raw backend token, where there is
@@ -34,7 +50,7 @@ export function ActionErrorText({
 				<span className="mt-0.5 block text-[0.85em] text-muted-foreground">
 					{at}
 					{at && detail && " · "}
-					{detail && <code>{detail}</code>}
+					{detail && <Code>{detail}</Code>}
 				</span>
 			)}
 		</span>
