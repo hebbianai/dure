@@ -151,7 +151,7 @@ describe("dure wait --message on a tracked Chat input", () => {
     expect(input.receipt).toMatchObject({ delivery: "queued", inputId: tracking.messageIds.queued });
     const wait = waiter(c, tracking);
     expect(await wait()).toMatchObject({ exitCode: 124, observation: { state: "queued" },
-      diagnostic: { message: "Queued in agent-chat's conversation until its current turn ends." } });
+      diagnostic: { message: "Queued in agent-chat's conversation until a turn can take it." } });
     // The running turn ends; the queue starts the message's own turn.
     append(c.f, turnEnded("prompt-9", "turn_completed"));
     const queued = c.f.inputs.get(tracking.messageIds.queued);
@@ -237,7 +237,7 @@ describe("dure wait --message on a tracked Chat input", () => {
     ])("keeps waiting on a queued message when the listing names %s", async (_case, rows) => {
       const { wait } = await queuedBehindLogin(rows);
       expect(await wait()).toMatchObject({ exitCode: 124, observation: { state: "queued" },
-        diagnostic: { message: "Queued in agent-chat's conversation until its current turn ends." } });
+        diagnostic: { message: "Queued in agent-chat's conversation until a turn can take it." } });
     });
 
     it("reads the backend's own listing, Claude's code included, and a code only beside an error", async () => {

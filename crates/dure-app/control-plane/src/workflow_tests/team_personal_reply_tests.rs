@@ -315,6 +315,27 @@ async fn a_later_message_after_an_earlier_agent_post_still_gets_its_automatic_re
     assert_eq!(list[3]["body"], "The final answer");
 }
 
+/// Another agent's `dure send` that joined the person's turn changes neither
+/// where its answer goes nor how often (#4189).
+#[tokio::test]
+async fn a_turn_an_agents_send_joined_still_answers_the_person_once() {
+    let mentioned = Mentioned::start().await;
+    let conversation = direct(&mentioned).await;
+    let seq = post(&mentioned, &conversation, None, "first", "A question").await;
+    let mut turn = completed(&mentioned, &conversation, vec![seq], "provider-turn-1").await;
+    turn.inputs.push(Input {
+        taken: true,
+        client_message_id: Some("dure-send-1".into()),
+        origin: InputOrigin::Unattributed,
+    });
+    assert!(reply(&mentioned, &turn).await);
+    assert!(!reply(&mentioned, &turn).await);
+    let posted = messages(&mentioned, &conversation).await;
+    let posted = posted.as_array().unwrap();
+    assert_eq!(posted.len(), 2);
+    assert_eq!(posted[1]["body"], "The final answer");
+}
+
 #[tokio::test]
 async fn an_empty_final_response_posts_nothing() {
     let mentioned = Mentioned::start().await;

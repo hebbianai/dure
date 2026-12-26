@@ -2486,3 +2486,11 @@ CREATE INDEX IF NOT EXISTS agent_runtime_session_history_by_agent ON agent_runti
 CREATE INDEX IF NOT EXISTS agent_timeline_rows_user_messages
 ON agent_timeline_rows (interaction_session_id, timeline_epoch, sequence, turn_id, client_message_id)
 WHERE body_type = 'message' AND json_extract(body_json, '$.role') = 'user';
+
+-- step 101 -> 102 (oldest reader 53, oldest writer 53)
+CREATE TABLE IF NOT EXISTS agent_sent_inputs (
+    interaction_session_id TEXT NOT NULL
+        REFERENCES agent_interaction_sessions(interaction_session_id) ON DELETE CASCADE,
+    client_message_id TEXT NOT NULL,
+    PRIMARY KEY (interaction_session_id, client_message_id)
+);

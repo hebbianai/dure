@@ -11,8 +11,8 @@
 
 use dure_app::{
     AgentDeliverInputV1, AgentInputDeliveryV1, AgentInputOriginV1, AgentInputReceiptV1,
-    AgentQueuedTurnStateV1, AgentQueuedTurnStore, AgentStartTurnIntentV1, AgentTimelineStore,
-    AgentTurnEffectStateV1,
+    AgentQueuedInputRouteV1, AgentQueuedTurnStateV1, AgentQueuedTurnStore, AgentStartTurnIntentV1,
+    AgentTimelineStore, AgentTurnEffectStateV1,
 };
 use serde_json::{Value, json};
 
@@ -84,7 +84,9 @@ where
                 Standing::Undelivered => InputState::Undelivered,
                 Standing::SteerRefused => InputState::SteerRefused,
             };
-            let queued = self.queue_unsteered(&intent, state, origin, None).await;
+            let queued = self
+                .queue_unsteered(&intent, state, origin, AgentQueuedInputRouteV1::Sent)
+                .await;
             match self.standing(&intent).await? {
                 Standing::Kept(kept) => return self.answer(&intent, &kept).await,
                 // Another attempt recorded its refused steer meanwhile: one

@@ -2,15 +2,16 @@ use dure_app::{
     AgentCancelQueuedTurnV1, AgentClientMessageIdV1, AgentIdV1, AgentInputOriginV1,
     AgentInputReceiptV1, AgentInteractionBindingV1, AgentInteractionProfileV1,
     AgentInteractionSessionIdV1, AgentNoticeKindV1, AgentProviderRuntimeFenceV1,
-    AgentQueuedInputPageV1, AgentQueuedInputV1, AgentQueuedTurnRecordV1, AgentQueuedTurnStateV1,
-    AgentQueuedTurnStore, AgentRuntimeSelectionV1, AgentStartTurnIntentV1, AgentTimelineItemBodyV1,
-    AgentTimelineItemDraftV1, AgentTimelineItemIdV1, AgentTurnEffectReceiptV1, DomainStoreErrorV1,
-    DomainStoreFuture,
+    AgentQueuedInputPageV1, AgentQueuedInputRouteV1, AgentQueuedInputV1, AgentQueuedTurnRecordV1,
+    AgentQueuedTurnStateV1, AgentQueuedTurnStore, AgentRuntimeSelectionV1, AgentStartTurnIntentV1,
+    AgentTimelineItemBodyV1, AgentTimelineItemDraftV1, AgentTimelineItemIdV1,
+    AgentTurnEffectReceiptV1, DomainStoreErrorV1, DomainStoreFuture,
 };
 use sha2::{Digest, Sha256};
 use sqlx::{Row, SqliteConnection};
 
 use crate::SqliteDomainStore;
+use crate::agent_queued_steer::{Waiting, next_for_person_turn_on, next_on};
 use crate::agent_runtime_transition::{active_transition_on, selection_on};
 use crate::agent_timeline::{
     active_turn_for_session, append_item_on, binding_for_agent_on, binding_on, pending_for_runtime,
@@ -335,9 +336,11 @@ pub(crate) enum DirectInput {
     Steer(Option<AgentInputOriginV1>),
 }
 
-/// A new client input waits behind earlier inputs eligible for the same
-/// delivery. A person's follow-up may still join a running turn ahead of
-/// background work. Replays always return the original effect.
+/// What a new client input waits behind: a start behind anything queued, the
+/// person's steer behind the person's input, and what was sent to the agent
+/// behind the person's input and what was sent before it, as the drain takes
+/// them (#4189). Neither steer waits for the backend's own deliveries.
+/// Replays always return the original effect.
 pub(crate) async fn ensure_direct_input_order_on(
     connection: &mut SqliteConnection,
     intent: &AgentStartTurnIntentV1,
@@ -346,12 +349,14 @@ pub(crate) async fn ensure_direct_input_order_on(
     let session = &intent.interaction_session_id;
     let waiting = match delivery {
         DirectInput::Start => has_pending_on(connection, session).await?,
-        DirectInput::Steer(origin) => {
-            let person = origin == Some(AgentInputOriginV1::Person);
-            crate::agent_queued_steer::next_on(connection, session, person)
+        DirectInput::Steer(Some(AgentInputOriginV1::Person)) => {
+            next_on(connection, session, Waiting::Person)
                 .await?
                 .is_some()
         }
+        DirectInput::Steer(None) => next_for_person_turn_on(connection, session)
+            .await?
+            .is_some(),
     };
     if waiting
         && turn_effect_on(connection, session, &intent.client_message_id)
@@ -468,6 +473,7 @@ async fn record_on(
             &intent.client_message_id,
         )
         .await?;
+        crate::agent_sent_inputs::drop_on(connection, intent).await?;
     }
     Ok(receipt)
 }
@@ -527,11 +533,11 @@ impl AgentQueuedTurnStore for SqliteDomainStore {
         })
     }
 
-    fn enqueue_agent_turn_from<'a>(
+    fn queue_agent_input<'a>(
         &'a self,
         intent: &'a AgentStartTurnIntentV1,
         origin: Option<AgentInputOriginV1>,
-        notice: Option<&'a dure_app::AgentNoticeV1>,
+        route: AgentQueuedInputRouteV1<'a>,
     ) -> DomainStoreFuture<'a, AgentQueuedTurnRecordV1> {
         Box::pin(async move {
             intent.validate()?;
@@ -577,14 +583,23 @@ impl AgentQueuedTurnStore for SqliteDomainStore {
             )
             .await?;
             crate::agent_person_inputs::record_on(&mut tx, intent, origin).await?;
-            if let Some(notice) = notice {
-                crate::remote_message_notices::put_on(
-                    &mut tx,
-                    &intent.interaction_session_id,
-                    &intent.client_message_id,
-                    notice,
-                )
-                .await?;
+            match route {
+                // The person's own input has its mark already.
+                AgentQueuedInputRouteV1::Sent => {
+                    if origin.is_none() {
+                        crate::agent_sent_inputs::record_on(&mut tx, intent).await?;
+                    }
+                }
+                AgentQueuedInputRouteV1::Backend(Some(notice)) => {
+                    crate::remote_message_notices::put_on(
+                        &mut tx,
+                        &intent.interaction_session_id,
+                        &intent.client_message_id,
+                        notice,
+                    )
+                    .await?;
+                }
+                AgentQueuedInputRouteV1::Backend(None) => {}
             }
             tx.commit()
                 .await

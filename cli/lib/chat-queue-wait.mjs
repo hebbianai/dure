@@ -43,6 +43,27 @@ export async function readQueueWait({ agentId, interactionSessionId }, {
   return restart ? { reason: "restart_failed", ...restart } : {};
 }
 
+/** What a queued message waits on when no person has to end the wait. */
+export const queuedForTurn = (agentId) => `Queued in ${agentId}'s conversation until a turn can take it.`;
+
+/**
+ * What the receipt of a queued message says (#4189): `{ reason, message,
+ * follow }`, where `message` says what the message waits for and that it must
+ * not be sent again, and `follow` is the command that shows when a turn took
+ * it. `wait` is what only a person ends (queueWaitNotice), if anything.
+ * `providerGone` says that the agent's provider isn't running, and
+ * `dispatched` that a turn already took the message from the queue.
+ */
+export function queuedReceiptNotice({ wait, providerGone, dispatched, agentId, follow }) {
+  if (wait) return { ...wait, follow };
+  if (dispatched) {
+    return { reason: "chat_input_dispatched", message: `A turn of ${agentId} took it from the queue. Don't send it again.`, follow };
+  }
+  const waits = providerGone
+    ? `Queued in ${agentId}'s conversation until its provider runs again.` : queuedForTurn(agentId);
+  return { reason: "chat_input_queued", message: `${waits} Don't send it again.`, follow };
+}
+
 /**
  * What a sender is told of `wait` (readQueueWait): `{ reason, message }`,
  * where the message says why the message stays queued and what ends the

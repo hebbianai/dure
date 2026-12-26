@@ -674,7 +674,9 @@ with `dure wait --message <receiptPath> --timeout 0 --json` and do not resend.
 A Chat agent, whether the app lists it or only its backend names it, has no
 inbox, so `--replaces` and a Run's inbox delivery refuse it, with or without
 `--track`. A plain send's receipt says sent, steered or queued; read the reply with
-`dure transcript AGENT_ID`. A message queued for an agent that couldn't restart, or
+`dure transcript AGENT_ID`. A queued one says what the message waits for and
+prints the command that shows when a turn took it (`Track:`, or
+`diagnostic.follow` with `--json`): do not send it again. A message queued for an agent that couldn't restart, or
 that waits for its account to be signed in again, says so under the receipt
 (`diagnostic` with `--json`), and one that couldn't restart names the command that
 resumes it: it stays queued, so do not resend it. `--track` sends it the same conversation input through
@@ -683,7 +685,7 @@ is sent when that backend cannot be reached or holds another conversation), and 
 receipt adds the input's `inputId` and `receiptPath`. `dure wait --message` on it
 completes once a turn takes the input up: the provider said it started it, its
 turn completed, or the provider has had it for a few seconds without saying it
-holds it. Until then `diagnostic` says it is queued behind the current turn or
+holds it. Until then `diagnostic` says it is queued until a turn can take it, or
 held by the provider. It fails with `wait_message_dropped` when the queue or the
 provider dropped it; a turn that ended failed first leaves it unknown
 (`wait_message_turn_ended`): read `dure transcript` before sending it again.
