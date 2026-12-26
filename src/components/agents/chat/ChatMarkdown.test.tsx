@@ -50,7 +50,8 @@ describe("ChatMarkdown", () => {
 		expect(screen.getByRole("heading", { name: "Section 40" })).toBeTruthy();
 	});
 
-	it("processes each changed streaming snapshot without reprocessing retained text", () => {
+	// Counts renders, not time: 40 of a long answer take seconds on a busy machine.
+	it("processes each changed streaming snapshot without reprocessing retained text", { timeout: 30_000 }, () => {
 		const view = render(<Transcript live={longAnswer} revision={0} />);
 		vi.mocked(Markdown).mockClear();
 		let live = longAnswer;

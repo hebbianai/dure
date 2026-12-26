@@ -934,12 +934,13 @@ async fn a_schedules_prompt_wakes_an_agent_that_hibernated_in_its_terminal() {
     );
 }
 
-/// An agent that may stop at a startup question could be started for nothing:
-/// it sleeps on, and the prompt waits for the person who wakes it.
+/// An agent whose program doesn't say before its first turn that it rests at
+/// its prompt could be started for nothing: it sleeps on, and the prompt waits
+/// for the person who wakes it.
 #[tokio::test]
 async fn a_schedules_prompt_leaves_asleep_an_agent_it_could_not_prompt_at_once() {
     let (_root, mut state, _launcher, asleep, _worktree) =
-        hibernated_native("check-in-antigravity", "antigravity").await;
+        hibernated_native("check-in-cursor", "cursor").await;
     make_fixture_mutation_authority(&mut state);
     check_in(&state, &asleep.intent.source.agent_id).await;
 

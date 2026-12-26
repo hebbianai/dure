@@ -39,7 +39,7 @@ export interface WorkFinishFacts {
 	readonly turns: ReadonlyMap<string, boolean>;
 }
 
-function quietAt(row: WorkConversationRow): number {
+export function quietAt(row: WorkConversationRow): number {
 	return row.agent?.session === "live" && row.direct && row.atMs !== undefined
 		? row.atMs + 24 * 60 * 60 * 1000
 		: Infinity;

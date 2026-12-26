@@ -18,6 +18,7 @@ interface Agent {
 	readonly hub: "laptop" | "studio";
 	readonly minutes: number;
 	readonly state: string;
+	readonly settled?: "terminal" | "chat" | "cloud";
 	readonly project: string;
 	readonly pinned?: boolean;
 	readonly manager?: string;
@@ -249,6 +250,7 @@ function session(agent: Agent, now: number, ko: boolean): HubProbeSession {
 		terminal_epoch: "t",
 		capabilities: [],
 		ready: !agent.ended,
+		...(agent.settled && agent.settled !== "terminal" ? { agent_chat: true } : {}),
 		box_id: "this-laptop",
 		box_label: COMPUTERS[agent.hub],
 		...(agent.approval?.answer ? { approval_answer: true } : {}),
@@ -270,6 +272,7 @@ function session(agent: Agent, now: number, ko: boolean): HubProbeSession {
 			projectId: agent.project,
 			projectName: agent.project,
 			activityAt: now - agent.minutes * MINUTE,
+			...(agent.settled ? { settledAtMs: now - agent.minutes * MINUTE } : {}),
 			displayState: agent.state,
 			...(agent.manager ? { managerAgentId: agent.manager } : {}),
 			...(agent.resetsIn ? { limitResetsAtMs: now + agent.resetsIn * MINUTE } : {}),
