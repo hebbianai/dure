@@ -4140,6 +4140,21 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                 )
                 .await?;
             }
+            101 => {
+                // A rest keeps the failure its Agent's last turn stopped on
+                // (#3928). An older host would reject that transition on load:
+                // it refuses this store.
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    101,
+                    102,
+                    &[],
+                    "migrate_v101_to_v102",
+                )
+                .await?;
+            }
             version => {
                 return Err(DomainStoreErrorV1::Compatibility {
                     code: "unsupported_migration_source",

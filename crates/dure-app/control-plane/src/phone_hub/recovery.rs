@@ -15,7 +15,7 @@ use dure_app_sqlite::SqliteDomainStore;
 use dure_phone_hub::host::AgentRecovery;
 use dure_phone_hub::row_state::SignOutMove;
 use dure_phone_hub::seats::SessionKey;
-use dure_phone_hub::watched_rows::Recovery;
+use dure_phone_hub::watched_rows::{Recovery, Rest};
 use std::collections::HashMap;
 use std::time::Duration;
 
@@ -68,21 +68,12 @@ pub(super) async fn recovery(store: &SqliteDomainStore, now_ms: u64) -> Recovery
     }
 }
 
-/// The terminal Sessions whose Agent rests, and since when. Empty when the
-/// store cannot be read now.
-pub(crate) async fn resting_sessions(store: &SqliteDomainStore) -> HashMap<SessionKey, u64> {
-    let resting = crate::agent_runtime_resting::listed_sessions(store).await;
-    resting
+/// The terminal Sessions whose Agent rests. Empty when the store cannot be
+/// read now.
+pub(crate) async fn resting_sessions(store: &SqliteDomainStore) -> HashMap<SessionKey, Rest> {
+    crate::agent_runtime_resting::listed_sessions(store)
+        .await
         .unwrap_or_default()
-        .into_iter()
-        .filter_map(|(session_id, workspace_id, since_ms)| {
-            let key = SessionKey {
-                session_id,
-                workspace_id,
-            };
-            Some((key, u64::try_from(since_ms).ok()?))
-        })
-        .collect()
 }
 
 /// The move `switch` lists, as a row's rule reads it.

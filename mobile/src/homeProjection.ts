@@ -5,6 +5,7 @@ import {
 	type AgentDisplayState,
 	recoveryAdjustedDisplayState,
 	restingMarkState,
+	shownAgentState,
 } from "@/lib/agents/agentStateModel";
 import {
 	type PendingApproval,
@@ -255,7 +256,7 @@ export function needsYou(
 			!view.row.source.reachable
 		)
 			continue;
-		if (need.reason !== "unexpected_exit" && !view.row.source.session.ready)
+		if (need.reason !== "unexpected_exit" && !view.row.source.session.ready && !restsAfterFailure(view))
 			continue;
 		const approval = need.reason === "approval" ? answerableApproval(view) : undefined;
 		const question = status.kind === "input" ? questionToAnswer(view) : undefined;
@@ -300,6 +301,12 @@ function currentFailure(session: RemoteSession): NeedsPersonFailure | undefined 
 	});
 }
 
+/** The agent rests, and its last turn had failed (#3928): it needs its person
+ * as it did before the rest, and writing to it wakes it. */
+export function restsAfterFailure(view: Pick<HomeRow, "displayState" | "restingSinceMs">): boolean {
+	return view.restingSinceMs !== undefined && view.displayState === "error";
+}
+
 /**
  * The state a row's computer reported for it while it answers: ended when
  * it lists the session as ended, whatever was said of it before (the Host's
@@ -309,11 +316,12 @@ function currentFailure(session: RemoteSession): NeedsPersonFailure | undefined 
  * quiet: it no longer vouches for cached work.
  */
 function reportedDisplayState(
-	view: Pick<HomeRow, "row" | "displayState" | "continuesAtMs">,
+	view: Pick<HomeRow, "row" | "displayState" | "continuesAtMs" | "restingSinceMs">,
 ): AgentDisplayState | undefined {
 	const source = view.row.source;
 	if (!source.reachable) return undefined;
-	if (lifecycleDisplayState(source.session.lifecycle) === "exited") return "exited";
+	if (lifecycleDisplayState(source.session.lifecycle) === "exited")
+		return shownAgentState("exited", restsAfterFailure(view) || undefined);
 	return view.displayState
 		? recoveryAdjustedDisplayState(view.displayState, view.continuesAtMs)
 		: undefined;
@@ -353,9 +361,8 @@ export function homeRowDisplayState(
 ): AgentDisplayState {
 	const lifecycle = lifecycleDisplayState(view.row.source.session.lifecycle);
 	const state =
-		lifecycle === "exited"
-			? "exited"
-			: (reportedDisplayState(view) ?? (unreported(view) ? "unknown" : lifecycle));
+		reportedDisplayState(view) ??
+		(lifecycle !== "exited" && unreported(view) ? "unknown" : lifecycle);
 	return restingMarkState(state, view.row.source.reachable ? view.restingSinceMs : undefined);
 }
 

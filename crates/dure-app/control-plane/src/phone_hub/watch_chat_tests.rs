@@ -838,7 +838,7 @@ impl dure_phone_hub::host::ChatAgents for ChatList {
                     backend_profile_id: "local".into(),
                     provider_id: OTHER.into(),
                     name: None,
-                    resting_since_ms: None,
+                    rest: None,
                 })
                 .collect(),
             unread: None,

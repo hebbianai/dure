@@ -19,6 +19,7 @@ use dure_phone_hub::agent_chat::{BackendFailure, ChangeTeller, ChatBackend, Chat
 use dure_phone_hub::host::{ChatAgents, LOCAL_PROFILE, ListedChats};
 use dure_phone_hub::layout::{ChatAgent, SidebarLayout};
 use dure_phone_hub::permission::{Asks, ENDED};
+use dure_phone_hub::watched_rows::Rest;
 use serde_json::Value;
 use std::future::Future;
 use std::sync::{Arc, Weak};
@@ -188,8 +189,15 @@ async fn all(backend: &ServiceState) -> ListedChats {
             )) => listed.agents.push(chat_agent(agent)),
             Ok(Some(ChatRuntime::Dormant {
                 resting_since_ms: Some(since_ms),
+                after_failure,
                 ..
-            })) => resting.push((agent, since_ms)),
+            })) => resting.push(ChatAgent {
+                rest: u64::try_from(since_ms).ok().map(|since_ms| Rest {
+                    since_ms,
+                    after_failure,
+                }),
+                ..chat_agent(agent)
+            }),
             Ok(Some(ChatRuntime::Stopped(_) | ChatRuntime::Dormant { .. }) | None) => {}
             // The others are still listed, and the phone is told that this
             // list may be short.
@@ -200,15 +208,11 @@ async fn all(backend: &ServiceState) -> ListedChats {
         return listed;
     }
     match backend.store.scheduled_agents().await {
-        Ok(scheduled) => listed.agents.extend(
-            resting
-                .into_iter()
-                .filter(|(agent, _)| !scheduled.contains(&agent.agent_id))
-                .map(|(agent, since_ms)| ChatAgent {
-                    resting_since_ms: u64::try_from(since_ms).ok(),
-                    ..chat_agent(agent)
-                }),
-        ),
+        Ok(scheduled) => listed.agents.extend(resting.into_iter().filter(|agent| {
+            !scheduled
+                .iter()
+                .any(|scheduled| scheduled.as_str() == agent.agent_id)
+        })),
         Err(_) => listed.unread = Some(UNREADABLE.to_string()),
     }
     listed
@@ -236,7 +240,7 @@ fn chat_agent(agent: AgentRecordV1) -> ChatAgent {
         backend_profile_id: LOCAL_PROFILE.to_string(),
         provider_id: agent.provider_id.as_str().to_string(),
         name: Some(agent.display_name),
-        resting_since_ms: None,
+        rest: None,
     }
 }
 

@@ -26,7 +26,7 @@ export const usage: Record<string, string> = {
 	"usage.cleanup.commandRunning": "ターミナルでコマンドがまだ実行中です。",
 	"usage.cleanup.notWokenByMessage": "休止した後、メッセージでは再び起動できません。",
 	"usage.cleanup.folderGone": "フォルダーがなくなり、再び起動できません。",
-	"usage.cleanup.lastTurnFailed": "最後の作業がエラーで止まりました。",
+	"usage.cleanup.recoveryContinues": "自動復旧がこのエージェントの作業を続ける予定です。",
 	"usage.cleanup.waitsForAnswer": "回答を待っています。",
 	"usage.cleanup.noConversation": "再開に必要な会話が確認されていません。",
 	"usage.cleanup.unavailable": "必要なランタイムの情報を取得できません。",

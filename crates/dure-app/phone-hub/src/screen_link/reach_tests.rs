@@ -385,7 +385,7 @@ fn agent(agent_id: &str, profile_id: &str) -> ChatAgent {
         backend_profile_id: profile_id.into(),
         provider_id: "claude".into(),
         name: None,
-        resting_since_ms: None,
+        rest: None,
     }
 }
 

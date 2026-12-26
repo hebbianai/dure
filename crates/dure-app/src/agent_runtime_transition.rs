@@ -20,8 +20,8 @@ mod advance;
 pub use advance::advance_agent_runtime_transition_v1;
 mod deferred;
 pub use deferred::{
-    AgentRestOutcomeV1, AgentRuntimeDeferredTargetV1, AgentRuntimeTransitionWakeRequestV1,
-    authorize_agent_runtime_transition_wake_v1,
+    AgentRestAfterFailureV1, AgentRestOutcomeV1, AgentRuntimeDeferredTargetV1,
+    AgentRuntimeTransitionWakeRequestV1, authorize_agent_runtime_transition_wake_v1,
 };
 mod history;
 mod store;
@@ -994,6 +994,11 @@ pub struct AgentRuntimeTransitionRecordV1 {
     /// Stores before version 97 have none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ends_at_rest: Option<crate::AgentRuntimeAtRestEndV1>,
+    /// Present when the last turn of an Agent that rests had failed: its Host,
+    /// which said so, ends with the rest (#3928). Stores before version 102
+    /// have none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rests_after_failure: Option<AgentRestAfterFailureV1>,
     /// The repair that started the target again in this same journal. Backends
     /// up to v135 wrote it (`agent_runtime.repair`); their journals still read,
     /// and a target such a repair started keeps the identity it launched with.
@@ -1080,6 +1085,7 @@ impl AgentRuntimeTransitionRecordV1 {
             retained_reason: None,
             retained_login: None,
             ends_at_rest: None,
+            rests_after_failure: None,
             journal_revision: 1,
             post_start_rejections: 0,
             created_at_ms: requested_at_ms,
@@ -1117,6 +1123,7 @@ impl AgentRuntimeTransitionRecordV1 {
             retained_reason: None,
             retained_login: None,
             ends_at_rest: None,
+            rests_after_failure: None,
             journal_revision: COMPLETED_JOURNAL_REVISION,
             post_start_rejections: 0,
             created_at_ms: requested_at_ms,
@@ -1189,6 +1196,7 @@ impl AgentRuntimeTransitionRecordV1 {
             retained_reason: None,
             retained_login: None,
             ends_at_rest: None,
+            rests_after_failure: None,
             journal_revision: 1,
             post_start_rejections: 0,
             created_at_ms: requested_at_ms,

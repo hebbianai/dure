@@ -3,7 +3,7 @@ import { recoveryText } from "./agentRowText";
 import iconBellOff from "./assets/icon-bell-off.svg";
 import iconLock from "./assets/icon-lock.svg";
 import { agentDot, element, glyph } from "./dom";
-import { type HomeRow, type HubComputer, homeRowDisplayState } from "./homeProjection";
+import { type HomeRow, type HubComputer, homeRowDisplayState, restsAfterFailure } from "./homeProjection";
 import { t } from "./i18n";
 
 /** Reachable computer, session that cannot be attached. */
@@ -79,7 +79,7 @@ export function rowStateWords(
 	// it is why the row does not open, so a long line never cuts it off. An
 	// ended one needs no word: its hollow mark says it.
 	// One that rests says that instead (`recoveryText`, #3928).
-	const rests = view.agent?.restingSinceMs !== undefined;
+	const rests = view.agent?.restingSinceMs !== undefined || restsAfterFailure(view);
 	const lifecycleWord = !current && isUnattachable(view) && state !== "exited" && !rests;
 	if (lifecycleWord)
 		fields.push(infoText(view.row.source.session.lifecycle, false, "session-row__field"));

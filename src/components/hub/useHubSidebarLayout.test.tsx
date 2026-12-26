@@ -514,7 +514,11 @@ describe("useHubSidebarLayout — mobile presentation", () => {
 		} as (typeof mocks.spaces)[number]];
 		act(() => useStore.setState({ desktops: [{ id: "work", name: "Work" }] }));
 		expect(state()).toMatchObject({ displayState: "exited", restingSinceMs: 5 });
-		act(() => useAgentAttention.setState({ restingSince: {} }));
+		// After a failed turn the phone shows and counts it as before the rest.
+		act(() => useAgentAttention.setState({ restingAfterFailure: { [agent.id]: true } }));
+		expect(state()).toMatchObject({ displayState: "error", restingSinceMs: 5 });
+		act(() => useAgentAttention.setState({ restingSince: {}, restingAfterFailure: {} }));
+		expect(state()).toMatchObject({ displayState: "exited" });
 		expect(state()).not.toHaveProperty("restingSinceMs");
 	});
 

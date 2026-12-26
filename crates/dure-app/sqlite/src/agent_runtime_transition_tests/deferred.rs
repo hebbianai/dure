@@ -120,6 +120,86 @@ async fn stopped_deferred(store: &SqliteDomainStore) -> dure_app::AgentRuntimeTr
         .unwrap()
 }
 
+/// A rest says for as long as it lasts that its Agent's last turn had failed,
+/// also where nothing said why, and a store from the step before reads on.
+#[tokio::test]
+async fn a_rest_keeps_the_failure_of_the_last_turn_until_the_wake() {
+    use dure_app::{AgentRestAfterFailureV1, AgentTurnFailureReasonV1};
+    for reason in [None, Some(AgentTurnFailureReasonV1::ProviderError)] {
+        let failure = Some(AgentRestAfterFailureV1 { reason });
+        let root = TempDir::new().unwrap();
+        let store = initialized_store(&database_path(&root)).await;
+        let plan = deferred_plan();
+        store
+            .initialize_agent_runtime_selection(&plan.source)
+            .await
+            .unwrap();
+        let admitted = store.admit_agent_rest(&plan, failure).await.unwrap();
+        assert_eq!(admitted.rests_after_failure, failure);
+        assert_eq!(admitted.resting_failure(), None, "it still runs");
+        let stopped = store
+            .advance_agent_runtime_transition(&advance(
+                &plan.operation_id,
+                1,
+                AgentRuntimeTransitionAdvanceV1::SourceStopped,
+                120,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(stopped.resting_failure(), failure);
+        store.close().await;
+
+        let reopened = SqliteDomainStore::open(database_path(&root)).await.unwrap();
+        let read = reopened
+            .agent_runtime_transition(&plan.operation_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(read.resting_failure(), failure);
+        reopened
+            .authorize_agent_runtime_transition_wake(&wake(&plan))
+            .await
+            .unwrap();
+        let woken = reopened
+            .agent_runtime_transition(&plan.operation_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(woken.resting_failure(), None, "it wakes");
+    }
+}
+
+/// The rests of a store from the step before say nothing of a failure and
+/// still wake.
+#[tokio::test]
+async fn schema_one_hundred_one_keeps_its_rests() {
+    let root = TempDir::new().unwrap();
+    let store = initialized_store(&database_path(&root)).await;
+    let stopped = stopped_deferred(&store).await;
+    sqlx::query(
+        "UPDATE store_metadata SET schema_version = 101, min_reader_version = 101, \
+         min_writer_version = 101",
+    )
+    .execute(&store.pool)
+    .await
+    .unwrap();
+    store.close().await;
+
+    let migrated = SqliteDomainStore::open(database_path(&root)).await.unwrap();
+    assert_eq!(
+        migrated.schema_info.schema_version,
+        dure_app::CURRENT_STORE_SCHEMA_VERSION
+    );
+    let read = migrated
+        .agent_runtime_transition(&stopped.intent.operation_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(read, stopped);
+    assert!(read.is_resting());
+    assert_eq!(read.resting_failure(), None);
+}
+
 #[tokio::test]
 async fn deferred_target_refuses_replacement_binding_before_wake() {
     let root = TempDir::new().unwrap();

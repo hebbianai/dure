@@ -48,8 +48,8 @@ export function idleObservationReason(reason: string): string {
 			return t("usage.cleanup.notWokenByMessage");
 		case "runtime_idle_folder_gone":
 			return t("usage.cleanup.folderGone");
-		case "runtime_idle_last_turn_failed":
-			return t("usage.cleanup.lastTurnFailed");
+		case "runtime_idle_recovery_continues":
+			return t("usage.cleanup.recoveryContinues");
 		case "runtime_idle_waits_for_answer":
 			return t("usage.cleanup.waitsForAnswer");
 		case "runtime_idle_source_not_stable":

@@ -149,6 +149,28 @@ impl Writer {
     }
 }
 
+/// That an agent rests, by its backend's records (#3928).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Rest {
+    /// Since when, in Unix milliseconds.
+    pub since_ms: u64,
+    /// Its last turn had failed, which its row goes on saying.
+    pub after_failure: bool,
+}
+
+impl Rest {
+    /// The state its row shows, in a word every phone knows: a phone that
+    /// doesn't know rests reads the agent as ended, or as failed.
+    #[must_use]
+    pub fn display_state(self) -> &'static str {
+        if self.after_failure {
+            "error"
+        } else {
+            "exited"
+        }
+    }
+}
+
 /// What the backend's account recovery does for this box's agents, by its own
 /// records and by Agent id, and which of them rest: what a row says beside its
 /// state (`row_state`). Empty where they were not read.
@@ -159,9 +181,9 @@ pub struct Recovery {
     /// When the same account continues the Agent after its usage limit
     /// resets, in Unix milliseconds, while recovery waits for that.
     pub continues_at_ms: HashMap<String, u64>,
-    /// The terminal Sessions whose Agent rests, and since when, in Unix
-    /// milliseconds (#3928). A chat agent's own listing says it.
-    pub resting_sessions: HashMap<SessionKey, u64>,
+    /// The terminal Sessions whose Agent rests (#3928). A chat agent's own
+    /// listing says it.
+    pub resting_sessions: HashMap<SessionKey, Rest>,
 }
 
 /// The readings, by the agent's phone key. The pass's readers write it and
@@ -568,7 +590,10 @@ impl WatchedRows {
             let presentation = row
                 .presentation
                 .get_or_insert_with(SessionPresentation::default);
-            presentation.display_state = Some(shows.display_state.as_str().to_owned());
+            // One that rests after a failure still says so (`Rest`).
+            if presentation.resting_since_ms.is_none() {
+                presentation.display_state = Some(shows.display_state.as_str().to_owned());
+            }
             presentation.signed_out = None;
             presentation.switching_account = None;
             presentation.terminal_dialog = None;
@@ -712,14 +737,16 @@ impl WatchedRows {
 }
 
 /// Says on a row since when its Agent rests, or that it doesn't.
-fn rests(presentation: &mut Option<SessionPresentation>, since_ms: Option<u64>) {
-    if let Some(presentation) = presentation {
-        presentation.resting_since_ms = since_ms;
-    } else if since_ms.is_some() {
-        presentation
-            .get_or_insert_with(SessionPresentation::default)
-            .resting_since_ms = since_ms;
-    }
+fn rests(presentation: &mut Option<SessionPresentation>, rest: Option<Rest>) {
+    let Some(rest) = rest else {
+        if let Some(presentation) = presentation {
+            presentation.resting_since_ms = None;
+        }
+        return;
+    };
+    let shown = presentation.get_or_insert_with(SessionPresentation::default);
+    shown.resting_since_ms = Some(rest.since_ms);
+    shown.display_state = Some(rest.display_state().to_owned());
 }
 
 /// The request `reading` holds that a person can answer now, under its
