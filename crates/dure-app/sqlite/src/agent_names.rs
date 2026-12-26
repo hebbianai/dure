@@ -3,8 +3,8 @@
 //! delivery and the client outbox take it as a token.
 
 use dure_app::{
-    AgentIdV1, AgentNameInputV1, AgentNamedByV1, AgentRenameV1, DomainStoreErrorV1, ProviderIdV1,
-    agent_name_key,
+    AgentIdV1, AgentNameInputV1, AgentNamedByV1, AgentRenameV1, DomainStoreErrorV1, ProjectIdV1,
+    ProviderIdV1, agent_name_key, is_agent_bootstrap_project,
 };
 use sqlx::{QueryBuilder, Row, Sqlite};
 
@@ -22,7 +22,7 @@ pub(crate) const ADD_NAMED_BY: &str =
 pub struct AgentOriginV1 {
     pub agent_id: AgentIdV1,
     pub provider_id: ProviderIdV1,
-    /// None for one that works in a folder of its own.
+    /// None for one in a folder of its own, or in a project nobody named.
     pub project_name: Option<String>,
 }
 
@@ -124,16 +124,20 @@ impl SqliteDomainStore {
                     row.try_get::<String, _>(column)
                         .map_err(|error| corrupt_row("agents", error))
                 };
+                let project = ProjectIdV1::new(text("project_id")?)
+                    .map_err(|error| corrupt_identifier("project", error))?;
                 Ok(AgentOriginV1 {
                     agent_id: AgentIdV1::new(text("agent_id")?)
                         .map_err(|error| corrupt_identifier("agent", error))?,
                     provider_id: ProviderIdV1::new(text("provider_id")?)
                         .map_err(|error| corrupt_identifier("agent provider", error))?,
                     // A folder of the agent's own is no project of anyone's:
-                    // its record goes by the agent's ID.
-                    project_name: (text("project_id")? != text("agent_id")?)
-                        .then(|| text("display_name"))
-                        .transpose()?,
+                    // its record goes by the agent's ID. A bootstrap project's
+                    // name is a runtime workspace ID.
+                    project_name: (project.as_str() != text("agent_id")?
+                        && !is_agent_bootstrap_project(&project))
+                    .then(|| text("display_name"))
+                    .transpose()?,
                 })
             })
             .collect()
