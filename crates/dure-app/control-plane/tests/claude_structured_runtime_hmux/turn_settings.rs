@@ -2,7 +2,7 @@ use super::*;
 
 fn selection(
     binding: &dure_app::AgentInteractionBindingV1,
-    revision: u64,
+    revision: i64,
     model: &str,
     effort: &str,
 ) -> AgentRuntimeSelectionV1 {
@@ -49,8 +49,9 @@ async fn expect_flag_settings(
 }
 
 /// hebbianai/dure#3902 on the real stack: a live Claude takes a pick of its
-/// model and effort without a restart. Its SDK session is told the pick, the
-/// manager holds the same runtime for the selection that names it, and a
+/// model and effort without a restart. Its SDK session is told the pick, and
+/// the manager holds the same runtime for the selection that names it. A
+/// session that refuses a pick is told again when its next turn starts. A
 /// control plane that starts later gives the Claude it adopts its selection
 /// again, as after a backend that ended between the commit and the pick.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -147,6 +148,33 @@ async fn a_live_claude_takes_a_pick_of_its_model_and_effort_without_a_restart() 
         "no replacement relay was started"
     );
 
+    // The fake Claude refuses the first change to low effort. The pick is
+    // the selection's all the same: the manager holds the runtime for it, and
+    // the session is told again when its next turn starts.
+    let refused = selection(&binding, 3, "claude-sonnet-4-6", "low");
+    assert!(
+        !manager
+            .take_turn_settings(&binding, &refused.model, &refused.effort)
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        manager
+            .attach_existing(&refused, &binding)
+            .await
+            .unwrap()
+            .runtime,
+        opened.binding.runtime
+    );
+    expect_flag_settings(
+        &api,
+        &service,
+        &binding,
+        "pick-told-again",
+        r#"{"effortLevel":"low","model":"claude-sonnet-4-6","ultracode":null}"#,
+    )
+    .await;
+
     // The control plane exits; the next one adopts the running Claude for a
     // selection whose pick never reached it, and gives it that pick.
     drop(api);
@@ -156,7 +184,7 @@ async fn a_live_claude_takes_a_pick_of_its_model_and_effort_without_a_restart() 
     tokio::time::sleep(Duration::from_millis(100)).await;
     let (registry, host, manager) = stack.controller("backend-pick-2");
     let api = AgentConversationApi::new(Arc::clone(&service), Arc::clone(&registry));
-    let missed = selection(&binding, 3, "claude-opus-4-6", "max");
+    let missed = selection(&binding, 4, "claude-opus-4-6", "max");
     let reattached = manager
         .attach_existing(&missed, &binding)
         .await

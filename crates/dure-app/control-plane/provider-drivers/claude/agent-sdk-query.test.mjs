@@ -1511,11 +1511,11 @@ test("a session that never answers a pick does not hold it, and is asked again",
 	const prepared = Object.freeze({ ...binding(), model: "claude-sonnet-4-6" });
 	const observed = observations(prepared);
 	const scripted = scriptedQuery(observed);
-	let asked = 0;
+	const asked = [];
 	const silent = (input) => ({
 		...scripted(input),
-		applyFlagSettings() {
-			asked += 1;
+		applyFlagSettings(settings) {
+			asked.push(settings);
 			return new Promise(() => {});
 		},
 	});
@@ -1525,7 +1525,42 @@ test("a session that never answers a pick does not hold it, and is asked again",
 	const pick = { effort: null, model: "claude-opus-4-6" };
 	await assert.rejects(controller.takeTurnSettings(pick), /turn_settings_timeout/u);
 	await assert.rejects(controller.takeTurnSettings(pick), /turn_settings_timeout/u);
-	assert.equal(asked, 2);
+	assert.deepEqual(asked, [{ model: "claude-opus-4-6" }, { model: "claude-opus-4-6" }]);
+	// It may have taken either or neither, so the next pick names all it was
+	// told, and so does the start of its next turn.
+	await assert.rejects(
+		controller.takeTurnSettings({ effort: "high", model: "claude-opus-4-6" }),
+		/turn_settings_timeout/u,
+	);
+	assert.deepEqual(asked.at(-1), { effortLevel: "high", model: "claude-opus-4-6" });
+	const turn = controller.startTurn({ clientMessageId: "owed-turn-1", input: "go on" });
+	assert.equal(asked.length, 4);
+	assert.deepEqual(asked.at(-1), { effortLevel: "high", model: "claude-opus-4-6" });
+	await turn;
+	await controller.close();
+});
+
+test("a pick decides whether the session's next turn is put into ultracode", async () => {
+	const prepared = Object.freeze({ ...binding(21, null), effort: "ultracode" });
+	const observed = observations(prepared);
+	const controller = await createController(
+		prepared,
+		observed,
+		scriptedQuery(observed, { initializationAfterInput: true }),
+		{ initializationTimeoutMs: 20 },
+	);
+	await controller.takeTurnSettings({ effort: "high", model: null });
+	await controller.startTurn({ clientMessageId: "left-ultracode-1", input: "go on" });
+	await new Promise((resolve) => setTimeout(resolve, 5));
+	assert.deepEqual(observed.flagSettings, [{ effortLevel: "high", ultracode: false }]);
+
+	await controller.takeTurnSettings({ effort: "ultracode", model: null });
+	await controller.startTurn({ clientMessageId: "into-ultracode-1", input: "go on" });
+	await waitForCondition(() => observed.flagSettings.length === 3);
+	assert.deepEqual(observed.flagSettings.slice(1), [
+		{ effortLevel: "xhigh", ultracode: true },
+		{ ultracode: true },
+	]);
 	await controller.close();
 });
 

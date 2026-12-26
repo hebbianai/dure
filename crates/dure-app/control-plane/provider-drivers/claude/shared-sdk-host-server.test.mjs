@@ -267,6 +267,10 @@ test("DCH1 carries a fresh Query replay base without reseeding an existing Query
 
 test("DCH1 carries a pick of a Query's model and effort and lists who takes one", async () => {
 	const taken = [];
+	let answerSlow;
+	const slowAnswered = new Promise((resolve) => {
+		answerSlow = resolve;
+	});
 	const boundary = createBoundary();
 	const server = await startSharedClaudeSdkHostServer({
 		...boundary,
@@ -274,6 +278,7 @@ test("DCH1 carries a pick of a Query's model and effort and lists who takes one"
 			...(await createQueryFactory()(options)),
 			async takeTurnSettings(pick) {
 				taken.push(pick);
+				if (pick.model === "claude-slow-1") await slowAnswered;
 			},
 			takesTurnSettings: () => true,
 		}),
@@ -295,6 +300,19 @@ test("DCH1 carries a pick of a Query's model and effort and lists who takes one"
 			client.takeTurnSettings(queryIdentity, { effort: "high" }),
 			/turn_settings_unsupported/u,
 		);
+		// A session that is slow to answer holds up no request behind its pick.
+		const slow = client.takeTurnSettings(queryIdentity, { effort: "high", model: "claude-slow-1" });
+		let heldUp;
+		const snapshot = await Promise.race([
+			client.snapshot(),
+			new Promise((_, reject) => {
+				heldUp = setTimeout(() => reject(new Error("the pick held up the snapshot")), 2_000);
+			}),
+		]);
+		clearTimeout(heldUp);
+		assert.equal(snapshot.queries.length, 1);
+		answerSlow();
+		assert.deepEqual(await slow, { effort: "high", model: "claude-slow-1" });
 		await client.detach();
 	} finally {
 		await server.close();
