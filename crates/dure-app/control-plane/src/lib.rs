@@ -2741,6 +2741,13 @@ async fn apply_agent_spawn_once(
             agent_start::finish_note(state, &applied).await?;
         }
         state.pull_requests.run_changed();
+    } else if has_note
+        && applied.state == dure_app::AgentSpawnJournalStateV1::PromptDeliveryUncertain
+        && let Ok(wake) = state.phone_hub.personal_route_wake().await
+    {
+        // Discovery may have run before launch. If hosting already stopped,
+        // the next host discovers the note on startup.
+        wake.notify_one();
     }
     Ok(json!({ "schemaVersion": 1, "receipt": applied }))
 }
