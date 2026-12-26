@@ -7,6 +7,7 @@
 //! [`dure_alert_text`], which asks that computer over the same pinned
 //! channel the screen uses. Its catalog names the agent, its project and its
 //! pending approval or question, and its transcript carries a finished turn's answer.
+//! For an agent in a Chat, both come from the newest page of its timeline.
 //! Anything missing, refused or late keeps the alert as the relay sent it.
 //!
 //! A message from a command on a server names its computer and its notice,
@@ -21,12 +22,16 @@
 //! an action is pressed.
 
 use crate::{
-    alert_line::{first_line, notice_body, request_line, whole_request},
+    alert_line::{first_line, notice_body, request_line, tool_request, whole_request},
     hub_store,
     push::{alerted_request, AlertActions},
     HubProbe, HubProbeSession,
 };
 use dure_hub_protocol::{
+    agent_chat::{
+        AgentChatItem, AgentChatPendingKind, AgentChatRole, AgentChatStatus, AgentChatTimeline,
+        AgentChatTimelineOutcome,
+    },
     hello::HubRequest,
     notice::{HubNoticeAnswer, NoticeStatus},
     push::{
@@ -71,7 +76,10 @@ const ANSWER_BUDGET: Duration = Duration::from_secs(12);
 /// an older relay, alerts kept generic, an unknown computer or agent, or a
 /// computer that did not answer.
 pub fn read(payload: &[u8], root: &Path) -> Option<AlertText> {
-    let started = Instant::now();
+    read_before(payload, root, Instant::now() + ANSWER_BUDGET)
+}
+
+fn read_before(payload: &[u8], root: &Path, deadline: Instant) -> Option<AlertText> {
     let context = PushAlertContext::from_payload(payload);
     let command = command_notice(&context);
     let hub = match command {
@@ -90,7 +98,6 @@ pub fn read(payload: &[u8], root: &Path) -> Option<AlertText> {
         .hubs
         .into_iter()
         .find(|entry| entry.id == hub)?;
-    let deadline = started + ANSWER_BUDGET;
     if let Some((_, notice)) = command {
         let answer = ask_notice(&entry, notice.as_str(), deadline)?;
         return command_alert(answer, &actions);
@@ -108,8 +115,11 @@ pub fn read(payload: &[u8], root: &Path) -> Option<AlertText> {
         return message_alert(&probe, row, &context, generic, said);
     }
     let detail = match kind {
+        PushKind::Approval | PushKind::Input | PushKind::Done if row.agent_chat => {
+            chat_detail(&entry, row, kind, deadline)
+        }
         PushKind::Approval => approval_detail(row, context.approval.as_ref(), actions.more()),
-        PushKind::Done if row.conversation && started.elapsed() < ANSWER_BUDGET => {
+        PushKind::Done if row.conversation && Instant::now() < deadline => {
             final_response(&entry, row).as_deref().and_then(answer_line)
         }
         PushKind::Failure => {
@@ -119,6 +129,116 @@ pub fn read(payload: &[u8], root: &Path) -> Option<AlertText> {
         PushKind::Done | PushKind::Message => None,
     };
     compose(&probe, row, context.approval.as_ref(), generic, detail)
+}
+
+/// Read only the newest page, with what remains of the alert's time after
+/// the catalog. Keep the deadline on the stream through the last byte.
+fn chat_detail(
+    entry: &hub_store::HubEntry,
+    row: &HubProbeSession,
+    kind: PushKind,
+    deadline: Instant,
+) -> Option<String> {
+    let relay = entry
+        .relay_endpoint
+        .as_deref()
+        .zip(entry.server_id.as_deref());
+    let left = deadline.checked_duration_since(Instant::now())?;
+    let mut stream = crate::hub_client::dial_within(relay, &entry.fingerprint, left).ok()?;
+    let request = HubRequest::AgentChatTimelineV1 {
+        box_id: row.box_id.clone(),
+        agent_id: row.session.session_id.clone(),
+        before: None,
+        limit: Some(8),
+    };
+    let answer =
+        crate::hub_conversation::agent_chat_timeline_on_stream(&mut stream, &entry.token, request)
+            .ok()?;
+    if answer.outcome != AgentChatTimelineOutcome::Timeline || Instant::now() >= deadline {
+        return None;
+    }
+    let page = answer.timeline?;
+    if page.provider_id != row.session.provider_id {
+        return None;
+    }
+    // If the catalog already saw a different state, the timeline may
+    // describe a later turn that finished between the two reads.
+    let state = row
+        .presentation
+        .as_ref()
+        .and_then(|p| p.display_state.as_deref());
+    match (kind, state) {
+        (PushKind::Done, None | Some("waiting" | "exited")) => chat_answer(&page),
+        (PushKind::Approval, None | Some("blocked")) | (PushKind::Input, None | Some("input")) => {
+            chat_request(&page, kind)
+        }
+        _ => None,
+    }
+}
+
+/// The push names no Chat request. Only one current wait of the right
+/// kind can speak for it. A request whole only beside a file list cannot
+/// be shown on one line.
+fn chat_request(page: &AgentChatTimeline, kind: PushKind) -> Option<String> {
+    let [pending] = page.pending.as_slice() else {
+        return None;
+    };
+    match &pending.kind {
+        AgentChatPendingKind::Permission {
+            tool_name,
+            display_name,
+            summary,
+            whole,
+            allow_scope,
+            ..
+        } if kind == PushKind::Approval
+            && matches!(allow_scope.as_deref(), None | Some("once" | "turn")) =>
+        {
+            let name = tool_name
+                .iter()
+                .chain(display_name)
+                .map(|name| name.trim())
+                .find(|name| !name.is_empty());
+            let (line, whole) = tool_request(name, summary.as_deref(), *whole)?;
+            whole.then_some(line)
+        }
+        AgentChatPendingKind::Question { questions } if kind == PushKind::Input => {
+            first_line(&questions.first()?.question)
+        }
+        _ => None,
+    }
+}
+
+/// A done alert has no turn id. As in the Chat card's finalAnswer, stop at
+/// the newest message or turn boundary, even if that message has no text.
+fn chat_answer(page: &AgentChatTimeline) -> Option<String> {
+    if page.turn.is_some()
+        || page.live_text.is_some()
+        || page.latest_failure.is_some()
+        || !page.queued.is_empty()
+        || !page.pending.is_empty()
+    {
+        return None;
+    }
+    for item in page.items.iter().rev() {
+        match item {
+            AgentChatItem::Message {
+                role: AgentChatRole::Agent,
+                text,
+                notice: None,
+                held: false,
+                ..
+            } => return answer_line(text),
+            AgentChatItem::ConversationSummary { .. }
+            | AgentChatItem::SkippedHooks { .. }
+            | AgentChatItem::Status {
+                state: AgentChatStatus::SessionExited,
+                ..
+            } => continue,
+            _ => return None,
+        }
+    }
+    None
 }
 
 /// The notice `notice` as the computer that keeps it answers, asked by its
@@ -481,10 +601,12 @@ pub unsafe extern "C" fn dure_alert_text_free(text: *mut std::ffi::c_char) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dure_hub_protocol::agent_chat::{self, AgentChatRefusal, HubAgentChatTimelineResult};
     use dure_hub_protocol::catalog::{
         HubCatalog, HubCatalogEntry, SessionApproval, SessionApprovalRequest, SessionPresentation,
         HUB_CATALOG_VERSION,
     };
+    use serde_json::{json, Value};
 
     fn entry(
         session: &str,
@@ -1158,7 +1280,21 @@ mod tests {
         notice: HubNoticeAnswer,
         connections: usize,
     ) -> (String, String, std::thread::JoinHandle<Vec<String>>) {
-        use dure_hub_protocol::{frame, hello, notice as said, relay};
+        serve(catalog, connections, move |request| match request {
+            HubRequest::NoticeV1 { notice: id } => (
+                format!("notice {id}"),
+                dure_hub_protocol::notice::encode(&notice).unwrap(),
+            ),
+            _ => ("other".into(), Vec::new()),
+        })
+    }
+
+    fn serve(
+        catalog: Value,
+        connections: usize,
+        answer: impl Fn(HubRequest) -> (String, Vec<u8>) + Send + 'static,
+    ) -> (String, String, std::thread::JoinHandle<Vec<String>>) {
+        use dure_hub_protocol::{frame, hello, relay};
         use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
         use std::io::Write as _;
         let certified = rcgen::generate_simple_self_signed(vec!["hub.invalid".into()]).unwrap();
@@ -1199,11 +1335,11 @@ mod tests {
                         let list = frame::encode(&catalog, frame::MAX_CATALOG_BYTES);
                         tls.write_all(&list.unwrap()).unwrap();
                     }
-                    HubRequest::NoticeV1 { notice: id } => {
-                        asked.push(format!("notice {id}"));
-                        tls.write_all(&said::encode(&notice).unwrap()).unwrap();
+                    request => {
+                        let (name, bytes) = answer(request);
+                        asked.push(name);
+                        tls.write_all(&bytes).unwrap();
                     }
-                    _ => asked.push("other".to_string()),
                 }
                 tls.flush().unwrap();
             }
@@ -1251,6 +1387,285 @@ mod tests {
             .unwrap(),
         )
         .unwrap();
+    }
+
+    fn timeline(mut page: Value) -> Vec<u8> {
+        page["provider_id"] = "codex".into();
+        page["latest"] = 9.into();
+        let result = HubAgentChatTimelineResult::timeline(serde_json::from_value(page).unwrap());
+        agent_chat::encode_timeline(&result).unwrap()
+    }
+
+    fn chat_alert(kind: &str, answer: Vec<u8>, expected: Option<&str>) {
+        check_chat(kind, answer, expected, Duration::ZERO, None);
+    }
+
+    fn check_chat(
+        kind: &str,
+        answer: Vec<u8>,
+        expected: Option<&str>,
+        delay: Duration,
+        catalog_state: Option<&str>,
+    ) {
+        let (state, generic) = match kind {
+            "approval" => ("blocked", "An agent is waiting for your approval."),
+            "input" => ("input", ANSWER_WANTED),
+            "done" => ("waiting", "An agent finished its turn."),
+            _ => unreachable!(),
+        };
+        let catalog = json!({
+            "hub_catalog_version": HUB_CATALOG_VERSION, "sessions": [], "unreachable": [],
+            "chat_sessions": [{
+                "agent_id": "agent-1", "provider_id": "codex", "display_title": "Fix the login",
+                "box_id": "this-laptop", "box_label": "Laptop",
+                "presentation": { "projectName": "dure", "displayState": catalog_state.unwrap_or(state) },
+            }],
+        });
+        let (send, asked) = std::sync::mpsc::channel();
+        let (relay, hub, served) = serve(catalog, 2, move |request| {
+            send.send(request).unwrap();
+            std::thread::sleep(delay);
+            ("timeline".into(), answer.clone())
+        });
+        let payload = serde_json::to_vec(&json!({
+            "aps": { "alert": { "title": "Dure", "body": generic }, "mutable-content": 1 },
+            "dure": { "session": "agent-1", "kind": kind, "hub": hub },
+        }))
+        .unwrap();
+        let root = tempfile::tempdir().unwrap();
+        paired_with(root.path(), &relay, &hub, false);
+        assert_eq!(read(&payload, root.path()), None);
+        paired_with(root.path(), &relay, &hub, true);
+        let before = snapshot(root.path());
+        let started = Instant::now();
+        let text = if delay.is_zero() {
+            read(&payload, root.path())
+        } else {
+            read_before(&payload, root.path(), started + Duration::from_millis(600))
+        }
+        .expect("a named Chat agent");
+        if !delay.is_zero() {
+            assert!(started.elapsed() < delay, "waited for a late answer");
+        }
+        assert_eq!(text.title, "Fix the login · dure");
+        assert_eq!((text.category, text.thread), (None, None));
+        assert_eq!(text.body, expected.unwrap_or(generic));
+        assert_eq!(text.subtitle.as_deref(), expected.map(|_| generic));
+        assert_eq!(snapshot(root.path()), before);
+        let HubRequest::AgentChatTimelineV1 {
+            box_id,
+            agent_id,
+            before: None,
+            limit: Some(1..=8),
+        } = asked.try_recv().expect("one bounded timeline read")
+        else {
+            panic!("expected the newest page of the Chat timeline");
+        };
+        assert_eq!(
+            (box_id.as_str(), agent_id.as_str()),
+            ("this-laptop", "agent-1")
+        );
+        assert_eq!(served.join().unwrap(), ["catalog", "timeline"]);
+    }
+
+    fn permission(mut fields: Value) -> Vec<u8> {
+        fields["kind"] = "permission".into();
+        fields["request_id"] = "ask-1".into();
+        timeline(json!({ "pending": [fields] }))
+    }
+
+    #[test]
+    fn chat_approval_uses_the_tool_then_its_display_name() {
+        for (tool, shown) in [("Bash", "Bash: npm test"), ("", "Run: npm test")] {
+            let request = permission(json!({
+                "tool_name": tool, "display_name": "Run", "summary": "npm test", "whole": true,
+            }));
+            chat_alert("approval", request, Some(shown));
+        }
+    }
+
+    #[test]
+    fn chat_command_without_a_tool_name_shows_the_command() {
+        chat_alert(
+            "approval",
+            permission(json!({
+                "summary": "cargo test", "whole": true,
+            })),
+            Some("cargo test"),
+        );
+    }
+
+    #[test]
+    fn chat_file_request_shows_the_whole_summary_only() {
+        let request = permission(json!({
+            "tool_name": "Edit", "summary": "src/login.ts", "whole": true,
+            "files": [{ "path": "src/login.ts", "change": "update" }],
+        }));
+        chat_alert("approval", request, Some("Edit: src/login.ts"));
+        let outside = permission(json!({
+            "summary": "[]", "whole_with_files": true,
+            "files": [{ "path": "/outside", "change": "add", "outside_workspace": true }],
+        }));
+        chat_alert("approval", outside, None);
+    }
+
+    #[test]
+    fn chat_incomplete_or_changed_request_keeps_the_sentence() {
+        for fields in [
+            json!({"tool_name": "Write", "summary": "file", "whole": false}),
+            json!({"tool_name": "Bash", "summary": "ls"}),
+            json!({"tool_name": "Bash", "whole": true}),
+            json!({"summary": "ls\nwhoami", "whole": true}),
+            json!({"summary": "ls\u{200b} -l", "whole": true}),
+            json!({"summary": "x".repeat(281), "whole": true}),
+        ] {
+            chat_alert("approval", permission(fields), None);
+        }
+    }
+
+    #[test]
+    fn chat_question_says_its_first_line_only_for_input() {
+        let page = timeline(json!({"pending": [{
+            "request_id": "ask-2", "kind": "question",
+            "questions": [{"id": "db", "question": "Which\u{200b} database?\nPick one."}],
+        }]}));
+        chat_alert("input", page.clone(), Some("Which database?"));
+        chat_alert("approval", page, None);
+    }
+
+    #[test]
+    fn chat_answered_request_keeps_the_sentence() {
+        let page = timeline(json!({"pending": [], "turn": {"turn_id": "turn-1"}}));
+        chat_alert("approval", page.clone(), None);
+        chat_alert("input", page, None);
+    }
+
+    #[test]
+    fn chat_does_not_guess_between_pending_approvals() {
+        let page = timeline(json!({"pending": [
+            {"request_id": "one", "kind": "permission", "summary": "ls", "whole": true},
+            {"request_id": "two", "kind": "permission", "summary": "pwd", "whole": true},
+        ]}));
+        chat_alert("approval", page, None);
+    }
+
+    #[test]
+    fn chat_does_not_show_a_request_the_card_cannot_recognize() {
+        let request = permission(json!({"summary": "pwd", "whole": true, "allow_scope": "week"}));
+        chat_alert("approval", request, None);
+    }
+
+    fn finished(text: &str) -> Value {
+        json!({"items": [
+            {"sequence": 1, "kind": "message", "role": "agent", "text": "An older answer"},
+            {"sequence": 3, "kind": "message", "role": "user", "text": "Fix the login"},
+            {"sequence": 6, "kind": "message", "role": "agent", "text": "Working on it"},
+            {"sequence": 8, "kind": "message", "role": "agent", "text": text},
+        ]})
+    }
+
+    #[test]
+    fn chat_finished_turn_says_the_last_answer() {
+        chat_alert("done", timeline(finished("Fixed.")), Some("Fixed."));
+    }
+
+    #[test]
+    fn chat_finished_answer_survives_a_summary_or_session_exit() {
+        let page = timeline(json!({"items": [
+            {"sequence": 5, "kind": "message", "role": "agent", "text": "Fixed."},
+            {"sequence": 6, "kind": "conversation_summary", "text": "History"},
+            {"sequence": 7, "kind": "status", "state": "session_exited"},
+        ]}));
+        chat_alert("done", page, Some("Fixed."));
+    }
+
+    #[test]
+    fn chat_answer_drops_markdown_controls_and_following_lines() {
+        let page = finished("\n## **Fi\u{202e}xed** \u{0007}the \t `login`\nDetails");
+        chat_alert("done", timeline(page), Some("Fixed the login"));
+    }
+
+    #[test]
+    fn chat_long_answer_is_clipped_at_the_alert_limit() {
+        let page = finished(&"é".repeat(300));
+        chat_alert(
+            "done",
+            timeline(page),
+            Some(&format!("{}…", "é".repeat(279))),
+        );
+    }
+
+    #[test]
+    fn chat_empty_answer_never_reaches_back_to_an_earlier_message() {
+        chat_alert("done", timeline(finished("\n \u{200b}")), None);
+    }
+
+    #[test]
+    fn chat_newer_work_never_shows_the_previous_answer() {
+        for (field, value) in [
+            ("turn", json!({"turn_id": "newer"})),
+            ("live_text", json!("Still typing")),
+            ("queued", json!([{"preview": "Next"}])),
+            (
+                "pending",
+                json!([{"request_id": "new", "kind": "permission"}]),
+            ),
+            ("latest_failure", json!({"sequence": 9})),
+        ] {
+            let mut page = finished("Old.");
+            page[field] = value;
+            chat_alert("done", timeline(page), None);
+        }
+        for mut item in [
+            json!({"kind": "message", "role": "user", "text": "Newer"}),
+            json!({"kind": "tool", "name": "Read", "state": "running"}),
+            json!({"kind": "status", "state": "turn_failed"}),
+            json!({"kind": "status", "state": "turn_canceled"}),
+            json!({"kind": "error", "message": "Do not show"}),
+        ] {
+            let mut page = finished("Old.");
+            item["sequence"] = 9.into();
+            page["items"].as_array_mut().unwrap().push(item);
+            chat_alert("done", timeline(page), None);
+        }
+    }
+
+    #[test]
+    fn chat_done_is_stale_if_the_catalog_already_saw_another_turn_running() {
+        // The new turn finished between the two reads. Its answer is not
+        // the one the alert was about.
+        check_chat(
+            "done",
+            timeline(finished("New answer")),
+            None,
+            Duration::ZERO,
+            Some("working"),
+        );
+    }
+
+    #[test]
+    fn chat_refusal_keeps_the_sentence_even_with_a_timeline() {
+        let mut refused =
+            HubAgentChatTimelineResult::refused(AgentChatRefusal::Rejected, "Private");
+        refused.timeline = agent_chat::read_timeline(&mut timeline(finished("Private")).as_slice())
+            .unwrap()
+            .timeline;
+        chat_alert("done", agent_chat::encode_timeline(&refused).unwrap(), None);
+    }
+
+    #[test]
+    fn chat_older_computer_closing_after_the_ack_keeps_the_sentence() {
+        chat_alert("done", Vec::new(), None);
+    }
+
+    #[test]
+    fn chat_silent_computer_does_not_get_a_second_budget() {
+        check_chat("done", Vec::new(), None, Duration::from_millis(1500), None);
+    }
+
+    #[test]
+    fn chat_details_off_leaves_the_connection_for_when_enabled() {
+        chat_alert("done", timeline(finished("Private.")), Some("Private."));
     }
 
     /// The alert of a message from a command on a server asks its computer
