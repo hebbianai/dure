@@ -37,6 +37,15 @@ export function withShown(state: OpenConversations, key: string): OpenConversati
 	};
 }
 
+/** `by` in the place of `key`, as an earlier conversation chosen in that
+ * column (#4172). A column closed meanwhile takes nothing with it, and one
+ * that is not selected stays so. */
+export function withReplaced(state: OpenConversations, key: string, by: string): OpenConversations {
+	if (!state.columns.includes(key)) return state;
+	const shown = withShown({ ...state, selected: key }, by);
+	return state.selected === key ? shown : { ...shown, selected: state.selected };
+}
+
 /** "Open beside": before the open one at `at`, at the right end without it.
  * One that is open already moves there; it is never open twice. */
 export function withOpenedBeside(state: OpenConversations, key: string, at?: number): OpenConversations {

@@ -450,6 +450,23 @@ describe("managed conversation history launch", () => {
 		expect(mocks.openAgentPanel).not.toHaveBeenCalled();
 	});
 
+	it("opens no pane without a desktop, and a background run is then the launched agent (#4172)", async () => {
+		const launched = structuredSource({ id: "agent-in-work" });
+		mocks.runCanonicalAddAgentPresenting.mockImplementationOnce(async () => {
+			useStore.setState((state) => ({ agents: [...state.agents, launched] }));
+			return { run: { agentId: launched.id }, disposition: "background" };
+		});
+		await expect(
+			launchManagedConversationTargetInSibling({
+				sourceAgentId: "agent-source",
+				desktopId: null,
+				target: { kind: "id", id: "conversation-history" },
+			}),
+		).resolves.toBe(launched);
+		expect(mocks.runCanonicalAddAgentPresenting).toHaveBeenCalledWith(expect.anything(), null);
+		expect(mocks.openAgentPanel).not.toHaveBeenCalled();
+	});
+
 	it("does not alias different exact conversations before either projects", async () => {
 		mocks.runCanonicalAddAgentPresenting.mockRejectedValue(
 			new Error("launch unavailable"),
@@ -891,7 +908,9 @@ describe("managed conversation history launch", () => {
 			),
 		);
 		expect(message).toContain("exact discovery was unprobed");
-		expect(message).toMatch(/그대로|unchanged/);
+		expect(message).toMatch(/그대로|Nothing changed/);
+		// Work, which has no panes, says it too, and in plain words.
+		expect(message).not.toMatch(/pane|generation/);
 	});
 
 	it("explains every provider preflight refusal in the app's language with the native diagnostic beneath", () => {

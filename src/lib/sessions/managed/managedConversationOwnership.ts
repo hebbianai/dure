@@ -293,6 +293,11 @@ async function inspectCandidate(
 	conversationId: string,
 	deps: OwnershipRuntime,
 ): Promise<"active" | "pending" | "absent"> {
+	// No Hmux session writes a Chat agent's conversation, so there is none to
+	// prove: the agent that keeps it is its owner.
+	if (candidate.agent.interactionProfile?.kind === "structured_protocol") {
+		return "active";
+	}
 	const binding = candidate.agent.runtimeBinding;
 	if (binding?.runtime !== "hmux_managed_v1" || binding.source !== "local") {
 		throw new ManagedConversationOwnershipUnavailableError(
