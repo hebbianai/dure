@@ -382,8 +382,10 @@ that file only once the CLI has checked them. A file that doesn't match stops th
 install and changes nothing there. A host that can't get it from that address, or
 lacks one of those programs, gets it over SSH from this computer, which then
 downloads it. A host that can't keep the file or work out its digests stops the
-install with the reason, and nothing is sent. When this computer is gone during the
-download, the host ends it and removes what it has. The payload is
+install with the reason, and nothing is sent. When the connection ends during the
+download, the host stops it and removes what it has; one that is lost without a
+word ends when the host's SSH server notices, and until then the host answers a
+new try that an install is running. The payload is
 installed in the host user's home without root, and its
 backend activated in the user's login shell, whose environment it keeps. If activation fails, or the backend then running is not that
 build, the host's previous Dure commands are put back. Once the profile is pinned
