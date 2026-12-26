@@ -148,6 +148,17 @@ export function hubSessionOrigin(source: Extract<UnifiedSource, { kind: "hub" }>
   };
 }
 
+/** Where a listed session is opened: over the phone's own SSH, or a Hub. */
+export type SessionSource =
+  | { kind: "ssh"; id: string; label: string }
+  | ReturnType<typeof hubSessionOrigin>;
+
+export function sessionOrigin(source: UnifiedSource): SessionSource {
+  return source.kind === "ssh"
+    ? { kind: "ssh", id: source.serverId, label: source.serverLabel }
+    : hubSessionOrigin(source);
+}
+
 /** 합친 목록의 한 줄. */
 export interface UnifiedRow {
   /** What the row is kept under ([`rowKey`]): two sources with one key are

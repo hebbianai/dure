@@ -23,9 +23,10 @@ import {
   allSessionRows,
   flattenRows,
   hubKnowing,
-  hubSessionOrigin,
   mergeLayouts,
   notificationsMutedFor,
+  type SessionSource,
+  sessionOrigin,
   sourceOpenable,
 } from "./allSessions";
 import { renderHomeScreen } from "./censusView";
@@ -396,10 +397,6 @@ type Screen =
   | { kind: "agent-chat"; source: Extract<SessionSource, { kind: "hub" }>; session: RemoteSession; returnTo: Screen }
   /** A conversation with an agent that said something to the person (#2824). */
   | { kind: "talk"; talk: PersonalTalk; returnTo: Screen };
-
-type SessionSource =
-  | { kind: "ssh"; id: string; label: string }
-  | ReturnType<typeof hubSessionOrigin>;
 
 /**
  * Where the person came from, so cancelling gives their input back.
@@ -2440,11 +2437,7 @@ export function startApp(root: HTMLElement): () => void {
 
   /** A terminal opened from a conversation returns there. List actions return to Work. */
   function actionsOpenSession(source: UnifiedSource, intent: "open" | "terminal" | "reconnect" = "open", returnTo: Screen = { kind: "sessions" }): void {
-    const origin: SessionSource =
-      source.kind === "ssh"
-        ? { kind: "ssh", id: source.serverId, label: source.serverLabel }
-        : hubSessionOrigin(source);
-    void openSession(origin, source.session, returnTo, intent);
+    void openSession(sessionOrigin(source), source.session, returnTo, intent);
   }
 
   /**
