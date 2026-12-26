@@ -56,7 +56,6 @@ import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
 import { reuseStableRows } from "@/lib/ui/stableRows";
 import type {
 	AgentChatDeliverySubmission,
-	AgentChatSubmission,
 	AgentChatSubmissionStore,
 } from "./agentChatSubmission";
 import { agentChatSubmissionStore } from "./agentChatSubmissionStore";
@@ -64,6 +63,7 @@ import { agentChatSubmissionStore } from "./agentChatSubmissionStore";
 const TIMELINE_TAIL_ROWS = 128;
 const NO_QUEUED_INPUTS: AgentChatSessionSnapshot["queuedMessages"] = [];
 type TimerHandle = ReturnType<typeof setTimeout> | number;
+type RefreshReason = "submissions" | "conversation";
 type AgentChatReconnectPlan = "backoff" | "reobserve" | "recover_runtime";
 
 interface ConversationEffectLease<Request> {
@@ -119,15 +119,12 @@ export class AgentChatSessionController {
 	private subscription?: AgentConversationSubscriptionV1;
 	private stopSubmissionSubscription?: () => void;
 	private routeAuthority?: DureBackendRouteAuthorityV1;
-	private refreshRequested = false;
+	private refreshRequested?: RefreshReason;
 	private refreshing?: Promise<void>;
 	private loadingOlder?: Promise<void>;
 	private retainExpandedHistory = false;
 	private readonly submissions: AgentChatSubmissionController;
 	private readonly port: AgentChatSessionPort;
-	private get pendingSubmissions(): AgentChatSubmission[] {
-		return this.submissions.pendingSubmissions;
-	}
 	private get retryableTurn(): AgentChatDeliverySubmission | undefined {
 		return this.submissions.retryableTurn;
 	}
@@ -228,11 +225,9 @@ export class AgentChatSessionController {
 	start(): void {
 		if (this.active) return;
 		this.active = true;
-		this.stopSubmissionSubscription = this.submissionStore.subscribe(() => {
-			this.refreshRequested = true;
-			if (this.snapshot.phase === "ready" && !this.snapshot.reconnecting)
-				void this.refresh();
-		});
+		this.stopSubmissionSubscription = this.submissionStore.subscribe(
+			() => void this.refresh("submissions"),
+		);
 		void this.connect();
 	}
 
@@ -601,7 +596,7 @@ export class AgentChatSessionController {
 			}
 			// Preserve the originating backend authority even if this profile is retargeted.
 			this.submissions.mergePendingInputs(inputs);
-			for (const input of this.pendingSubmissions) {
+			for (const input of this.submissions.pendingSubmissions) {
 				await this.submissions.confirmSubmission(input, opened.routeAuthority);
 			}
 			if (!this.active || attempt !== this.connectionAttempt) {
@@ -626,7 +621,7 @@ export class AgentChatSessionController {
 						? this.snapshot.actionError
 						: undefined,
 			});
-			if (this.refreshRequested) void this.refresh();
+			if (this.refreshRequested) void this.refresh(this.refreshRequested);
 		} catch (error) {
 			if (opened) void opened.close().catch(() => {});
 			if (!this.active || attempt !== this.connectionAttempt) return;
@@ -742,8 +737,13 @@ export class AgentChatSessionController {
 		this.update({ activeTurn: undefined });
 	}
 
-	private refresh(): Promise<void> {
-		this.refreshRequested = true;
+	private refresh(reason: RefreshReason = "conversation"): Promise<void> {
+		// A store notice must never downgrade a conversation event. Either can
+		// arrive before subscribe returns the first page and its cursor.
+		if (this.refreshRequested !== "conversation") this.refreshRequested = reason;
+		const { phase, reconnecting, page } = this.snapshot;
+		if (!page || (reason === "submissions" && (phase !== "ready" || reconnecting)))
+			return Promise.resolve();
 		if (this.refreshing) return this.refreshing;
 		this.refreshing = (async () => {
 			const attempt = this.connectionAttempt;
@@ -752,13 +752,14 @@ export class AgentChatSessionController {
 				// arriving after the read starts still schedules one follow-up read.
 				await Promise.resolve();
 				while (this.active && this.refreshRequested) {
-					this.refreshRequested = false;
+					const storeOnly = this.refreshRequested === "submissions";
+					this.refreshRequested = undefined;
 					const inputs = await this.submissionStore.list(
 						this.agentId,
 						this.interactionSessionId,
 					);
 					if (!this.active || attempt !== this.connectionAttempt) return;
-					this.submissions.mergePendingInputs(inputs);
+					if (!this.submissions.mergePendingInputs(inputs, storeOnly)) continue;
 					let page = this.snapshot.page;
 					if (!page || !this.routeAuthority) {
 						throw new Error("agent_chat_page_unavailable");
@@ -803,7 +804,7 @@ export class AgentChatSessionController {
 						}
 					} while (this.active && moreNewerRows);
 					if (!this.snapshot.sending) {
-						for (const input of this.pendingSubmissions) {
+						for (const input of this.submissions.pendingSubmissions) {
 							await this.submissions.confirmSubmission(
 								input,
 								this.routeAuthority,
@@ -827,7 +828,7 @@ export class AgentChatSessionController {
 				}
 			} finally {
 				this.refreshing = undefined;
-				if (this.active && this.refreshRequested) void this.refresh();
+				if (this.active && this.refreshRequested) void this.refresh(this.refreshRequested);
 			}
 		})();
 		return this.refreshing;

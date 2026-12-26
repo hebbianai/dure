@@ -101,6 +101,7 @@ function deliveryUnconfirmed(details?: Record<string, unknown>) {
  * it cannot confirm, offered as Retry or Edit, and holds new sends back
  * until that one is settled. */
 export class AgentChatSubmissionController {
+	private listedInputs: AgentChatSubmission[] = [];
 	private readonly pendingInputs = new Map<
 		string,
 		{ input: AgentChatSubmission; persisted: boolean }
@@ -627,19 +628,44 @@ export class AgentChatSubmissionController {
 		}
 	}
 
-	mergePendingInputs(inputs: AgentChatSubmission[]): void {
+	/** Skip a store-only refresh when this conversation's inputs are unchanged.
+	 * Compare the complete normalized inputs since an edit can keep its ID. */
+	mergePendingInputs(
+		inputs: AgentChatSubmission[],
+		onlyIfChanged = false,
+	): boolean {
+		const previous = this.listedInputs;
+		this.listedInputs = inputs;
 		const stored = new Set(inputs.map(agentChatSubmissionKey));
+		let removed = false;
 		// Replace persisted projections, retaining originals that never reached storage.
 		if (!this.snapshot.sending) {
-			for (const [key, entry] of this.pendingInputs)
-				if (entry.persisted && !stored.has(key)) this.pendingInputs.delete(key);
+			for (const [key, entry] of this.pendingInputs) {
+				if (entry.persisted && !stored.has(key)) {
+					// A peer can retire our send before we ever list it.
+					this.pendingInputs.delete(key);
+					removed = true;
+				}
+			}
 		}
+		if (
+			onlyIfChanged &&
+			!removed &&
+			inputs.length === previous.length &&
+			inputs.every(
+				(input, index) =>
+					input === previous[index] ||
+					JSON.stringify(input) === JSON.stringify(previous[index]),
+			)
+		)
+			return false;
 		for (const input of inputs)
 			this.pendingInputs.set(agentChatSubmissionKey(input), {
 				input,
 				persisted: true,
 			});
 		this.update({});
+		return true;
 	}
 
 	/** Whether the conversation took `input`, which is then no longer
