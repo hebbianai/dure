@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 
-import { act, fireEvent, render, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 import type { ComponentProps } from "react";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
 	AgentConversationHistoryControl,
 	type AgentConversationHistoryActionLease,
@@ -78,6 +78,8 @@ const agent: Agent = {
 	conversationId: "conversation-live",
 	started: true,
 };
+
+afterEach(cleanup);
 
 describe("AgentConversationHistoryControl", () => {
 	it("opens an exact history item in a sibling without replacing the live pane", async () => {
