@@ -324,7 +324,8 @@ before a switch, so let it finish before you apply. With `--confirm-restart`,
 `--when-idle` waits for you: the Agent's backend keeps the switch and makes it as
 soon as the session is idle, up to `--timeout SECONDS` (default a day), and the
 command waits for that. The app shows the switch as waiting. Stderr names what it
-waits on. Ctrl-C or the timeout takes the switch back, so nothing switches later.
+waits on. Ctrl-C, a closed terminal or the timeout takes the switch back, so nothing
+switches later; only a command killed outright leaves it waiting until its timeout.
 It waits only for work the session reports, and it is refused inside the Agent it
 would switch. A preview says what already waits for the Agent; naming the account
 it runs on takes a waiting switch back.

@@ -180,12 +180,15 @@ export async function collectRunAccountSwitch({
   if (keeping) return keepCurrentLogin({ base, pending, stay, cancels: replaces, account, accountLabel,
     credentialGeneration, target, confirmRestart, backend, requestBackend });
   // What a request built on a waiting change names for the rest of it: its
-  // model and effort over what the Agent launches with, and its move into Chat.
-  const carried = (choice, launchSelection) => ({
+  // model and effort over what the Agent launches with, and its move into
+  // Chat. Undefined where the backend doesn't say what the Agent launches
+  // with: a model or effort that waits could then only be dropped.
+  const carried = (choice, launchSelection) => (choice?.model || choice?.effort) && !launchSelection ? undefined : {
     target: choice?.interactionProfile === "structured_protocol" ? "chat" : target,
-    ...((choice?.model || choice?.effort) && launchSelection
-      ? { launchSelection: agentRuntimeLaunchSelectionWith(choice, launchSelection) } : {}),
-  });
+    ...(choice?.model || choice?.effort ? { launchSelection: agentRuntimeLaunchSelectionWith(choice, launchSelection) } : {}),
+  };
+  const uncarried = (so) => failure("account_switch_source_unavailable", "A model or effort change waits for this Agent, " +
+    "and its backend doesn't say what the Agent runs with, so " + so);
   const launch = agentRuntimeLaunchSource(observation)?.launchSelection;
   // The Agent already runs on this account while a switch to another waits
   // for its rest: asking for this one takes that switch back, by the one
@@ -199,13 +202,16 @@ export async function collectRunAccountSwitch({
         "--account", account, "--confirm-restart", "--backend", backend.profile.id] } };
     }
     const rest = carried({ ...waiting.choice, account: undefined }, launch);
+    if (!rest) return uncarried("the switch can't be taken back without dropping that change. Nothing was changed.");
     const report = await collectAgentRuntimeCommand({ args: ["switch", run.agentId, rest.target],
       expectedRevision: sourceRevision, launchSelection: rest.launchSelection, atRest: { replaces: waiting.changeId },
       resolveBackend: async () => backend, requestBackend });
     // Another request replaced the change this one was built on.
     if (report.error?.remoteCode === "agent_runtime_transition_conflict") return stale();
     if (!report.ok) return { ...base, ok: false, state: "refused", execution: "refused", error: report.error, continuation: { status } };
-    return { ...kept, state: "unchanged", execution: "completed", continuation: { status } };
+    // An Agent that rests by now takes what else waited at once, as any request.
+    const restMade = report.result?.receipt?.selectionRevision > sourceRevision;
+    return { ...kept, ...(restMade ? { restMade } : {}), state: "unchanged", execution: "completed", continuation: { status } };
   }
   // The backend keeps a running source already on this login as it is, so
   // the preview offers no Apply; an apply reports the backend's own answer.
@@ -277,13 +283,10 @@ export async function collectRunAccountSwitch({
     return failure("backend_transport_profile_capability_missing", `Backend ${backend.profile?.id} is too old to keep a ` +
       `switch until the session is idle. ${backendUpdateAdvice(backend.profile)}. Nothing was stopped or switched.`);
   }
-  if (waits && (waiting?.choice.model || waiting?.choice.effort) && !launch) {
-    return failure("account_switch_source_unavailable", "A model or effort change waits for this Agent, and its backend " +
-      "doesn't say what the Agent runs with, so the switch can't keep that change waiting. Nothing was stopped or switched.");
-  }
   // One request replaces the change that waits, so the switch names it and
   // carries on what else waits there.
   const asks = waits ? carried(waiting?.choice, launch) : { target };
+  if (!asks) return uncarried("the switch can't keep that change waiting. Nothing was stopped or switched.");
   // The conversation the switch keeps. A running source goes on while the
   // command waits: its Host may follow a successor conversation (Claude's
   // /clear), and something else may change its runtime. So each look reads
@@ -313,7 +316,7 @@ export async function collectRunAccountSwitch({
   const unsent = (error) => ({ ok: false, unsent: true, error });
   // --when-idle (#3902). The backend keeps the switch for a busy source and
   // makes it when the source rests. So the command asks, and from then on
-  // only reads the runtime, until its change is gone from it: made, ended
+  // only reads the runtime, until its switch is gone from it: made, ended
   // with a cause, or replaced. The backend's admission stays the only judge
   // of idle. Only an answer that means "look again" (still starting, not
   // reported yet, changed after it was seen idle) keeps nothing there, so
@@ -324,12 +327,17 @@ export async function collectRunAccountSwitch({
   // revision the Agent had when it rested.
   const change = { sourceRevision, ours: (transition) => on(transition.targetExecutionProfile),
     done: ({ receipt }) => on(receipt.executionProfile) && receipt.selectionRevision > sourceRevision };
+  // This command's switch, as the runtime shows it: the change that switches
+  // to this account. A request that replaces the change the command asked
+  // for and keeps its account, as a model picked in the app does, leaves the
+  // switch waiting in its own change, and the command goes on with that one.
+  const switches = (kept) => kept?.choice.account !== undefined && kept.choice.account.id === wanted;
   const read = () => collectAgentRuntimeCommand({ args: ["get", run.agentId],
     resolveBackend: async () => backend, requestBackend });
   const busy = (reasonCode, next) => withSourceBusyGuidance({ code: "backend_transport_remote_error",
     remoteCode: "agent_runtime_source_busy", ...(reasonCode ? { reasonCode } : {}) }, run.providerId, mode, next);
-  let mine;        // The change the backend keeps for this command.
-  let gone = false; // The runtime showed that change gone: nothing is left to take back.
+  let mine;        // The change that holds this command's switch at the backend.
+  let gone = false; // The runtime said how the switch ended: nothing is left to take back.
   let refused;     // The last answer that only meant "look again".
   let reason;      // The busy reason said last.
   let unanswered;  // What a backend answers while an update replaces it.
@@ -358,8 +366,7 @@ export async function collectRunAccountSwitch({
     if (!asked.ok && !asked.error.remoteCode) {
       const found = await read();
       const kept = found.ok ? parseAgentRuntimeAtRest(found.result.atRest) : undefined;
-      if (kept && kept.cause === undefined && kept.changeId !== held?.changeId &&
-          kept.choice.account && kept.choice.account.id === wanted) {
+      if (kept?.cause === undefined && kept?.changeId !== held?.changeId && switches(kept)) {
         mine = kept;
         say({ ...asked.error, message: "The backend's answer was lost. The switch waits there, and this command waits for it." });
         return undefined;
@@ -367,11 +374,11 @@ export async function collectRunAccountSwitch({
     }
     return asked;
   };
-  // What the runtime says of the switch once this command's change is gone.
+  // What the runtime says of the switch once no change holds it.
   const settled = (seen) => {
-    gone = true;
     const outcome = agentRuntimeChangeOutcome(seen, change);
     if (outcome === "under_way") return undefined;
+    gone = true;
     if (outcome === "completed") {
       conversation = seen.receipt.providerConversationRef;
       return { ok: true, result: { schemaVersion: 1, receipt: seen.receipt } };
@@ -417,15 +424,18 @@ export async function collectRunAccountSwitch({
     const latest = seen.state === "stable" ? seen.receipt : undefined;
     if (mine) {
       const kept = parseAgentRuntimeAtRest(seen.atRest);
-      if (kept?.changeId !== mine.changeId || !kept.choice.account) return settled(seen);
+      if (!switches(kept)) return settled(seen);
+      mine = kept;
       // The backend ended it: at its deadline, as a wait that ran out, or
-      // because its target can't be used. Until the Agent runs again as it
-      // did, the runtime says more at the next look.
+      // because its target can't be used. A try it began before that may
+      // still be under way, and the runtime says how that one ends.
       if (kept.cause !== undefined) {
-        return !latest ? undefined
-          : kept.cause === "deadline_passed" ? { ...unsent(busy(reason, "retry")), timedOut: true }
+        if (!latest && agentRuntimeChangeOutcome(seen, change) === "under_way") return undefined;
+        return kept.cause === "deadline_passed" ? { ...unsent(busy(reason, "retry")), timedOut: true }
           : { ...unsent({ code: "backend_transport_remote_error", remoteCode: kept.cause, message: "The backend could not " +
-            "make the switch when the session was idle, so the switch ended. The Agent runs on the account it had." }),
+            "make the switch when the session was idle, so the switch ended. " + (latest ? "The Agent runs on the account it had."
+              : "The Agent's runtime is changing now: " +
+                runCommandLine({ selector: run.agentId, backendId: backend.profile.id }, "show") + " says what it runs on.") }),
             ended: true };
       }
       if (typeof latest?.providerConversationRef === "string") conversation = latest.providerConversationRef;
@@ -442,62 +452,67 @@ export async function collectRunAccountSwitch({
     return whenIdle.signal?.aborted ? undefined : ask();
   };
   // Takes the switch out of what waits, by the one request that does: built
-  // on this command's change, for what else waits there without the account.
-  // A change that ended is replaced by nothing. Resolves to the runtime when
-  // nothing of this command's waits in it, or to why it could not tell.
+  // on the change that holds it, for what else waits there without the
+  // account. An ended change is asked for the same, so what another client
+  // had waiting goes on waiting on whichever side of the deadline the read
+  // falls. Resolves to the runtime when no request takes the switch out of
+  // it, or to why the backend did not.
   const takeBack = async (again = true) => {
+    const failed = (error) => error.remoteCode ? { refused: error } : { unanswered: error };
     const current = await read();
-    if (!current.ok) return { unanswered: current.error };
+    if (!current.ok) return failed(current.error);
     const seen = current.result;
     const kept = parseAgentRuntimeAtRest(seen.atRest);
-    if (seen.state !== "stable" || kept?.changeId !== mine.changeId || !kept.choice.account) return { seen };
-    const rest = kept.cause === undefined
-      ? carried({ ...kept.choice, account: undefined }, agentRuntimeLaunchSource(seen)?.launchSelection) : { target };
+    if (!switches(kept)) return { seen };
+    // Only a runtime that runs takes a request: another change is under way.
+    if (seen.state !== "stable") return { seen, stays: kept };
+    const rest = carried({ ...kept.choice, account: undefined }, agentRuntimeLaunchSource(seen)?.launchSelection);
+    if (!rest) return { refused: {} };
     const removal = await collectAgentRuntimeCommand({ args: ["switch", run.agentId, rest.target],
       expectedRevision: seen.receipt.selectionRevision, launchSelection: rest.launchSelection,
       atRest: { replaces: kept.changeId }, resolveBackend: async () => backend, requestBackend });
     if (removal.ok) return {};
     // Another request replaced it meanwhile: the runtime says which.
     return again && removal.error.remoteCode === "agent_runtime_transition_conflict" ? takeBack(false)
-      : { unanswered: removal.error };
+      : failed(removal.error);
   };
   const watched = waits ? await lookUntilIdle(look, { timeoutMs: whenIdle.timeoutMs, signal: whenIdle.signal, now,
-    pause: whenIdle.pause }) : { ended: await send() };
+    pause: whenIdle.pause })
+    // Asked once. An interruption that came before that sends nothing.
+    : whenIdle?.signal?.aborted ? { gaveUp: "interrupted" } : { ended: await send() };
   let report = watched.ended;
   let outcome = watched.gaveUp ?? (report?.timedOut ? "timed_out" : "answered");
-  // The switch may still wait at the backend, until this deadline.
+  // The change that still holds the switch at the backend as the command ends.
   let stillWaits;
   if (watched.gaveUp && !mine) {
     report = unanswered ? unsent(unanswered) : refused;
   } else if (mine && !gone) {
-    // A wait that gives up, or that ended on anything but its change being
-    // gone, takes the switch back, so nothing is switched afterwards.
+    // A wait that gives up, or that ended on anything but how its switch
+    // ended, takes the switch back, so nothing is switched afterwards.
     const left = await takeBack();
-    const after = left.seen && agentRuntimeChangeOutcome(left.seen, change);
+    // A change the backend ended is never made: taking it back only tidies.
+    const over = Boolean(report?.ended || report?.timedOut);
+    const after = !over && left.seen ? agentRuntimeChangeOutcome(left.seen, change) : undefined;
     if (after === "completed" || after === "repair_required") {
       report = settled(left.seen);
       outcome = "answered";
     } else if (after === "under_way") {
       report = { ok: false, underWay: true };
       outcome = "answered";
-    } else if (left.unanswered) {
-      if (watched.gaveUp) report = unsent(unanswered = left.unanswered);
-      // A change that ended, as at its deadline, is never made.
-      if (outcome !== "timed_out" && !report?.ended) stillWaits = mine.deadlineMs;
+    } else if (left.unanswered || left.refused) {
+      if (watched.gaveUp && left.unanswered) report = unsent(unanswered = left.unanswered);
+      // A wait that ran out is at its change's deadline, which ends it.
+      if (outcome !== "timed_out" && !over) stillWaits = mine;
+    } else if (!over && left.stays && left.stays.cause === undefined) {
+      stillWaits = left.stays;
     }
     report ??= unsent(busy(reason, "retry"));
   }
   report ??= unsent({ code: "account_switch_interrupted",
     message: "Interrupted before the switch was sent. Nothing was stopped or switched." });
-  if (stillWaits !== undefined) {
-    report = { ...report, error: { ...report.error, message: `${report.error.message ?? "Dure's backend did not answer."} ` +
-      "The switch still waits at the backend, which makes it once the session is idle, until " +
-      `${new Date(stillWaits).toISOString()}. To take it back: ` + dureCommandLine(["runs", "switch-account", run.agentId,
-        "--account", sourceProfile?.reference_id ?? "default", "--confirm-restart", "--backend", backend.profile.id]) } };
-  }
-  const waited = waits ? { outcome, waitedMs: Math.max(0, now() - startedAt), tries,
+  const waited = waits || watched.gaveUp ? { outcome, waitedMs: Math.max(0, now() - startedAt), tries,
     ...(reason ? { reasonCode: reason } : {}), ...(unanswered ? { backendUnanswered: true } : {}) } : undefined;
-  const applied = { ...prepared, ...undone, ...(waited ? { waited } : {}),
+  const applied = { ...prepared, ...undone, ...(waited ? { waited } : {}), ...(stillWaits ? { atRest: stillWaits } : {}),
     continuation: { ...prepared.continuation, ...request(requestId) } };
   // The backend is making the switch as the command gives up: it finishes it.
   if (report.underWay) {
@@ -507,11 +522,18 @@ export async function collectRunAccountSwitch({
   // A busy source or a kept one changed nothing, so the switch can be named
   // again (#2662).
   if (report.unsent || isSourceBusyRefusal(report.error) || isSourceRetained(report.error)) {
-    const error = withSwitchTargetGuidance(report.error, accountLabel ?? account) ??
+    const guided = withSwitchTargetGuidance(report.error, accountLabel ?? account) ??
       withSourceBusyGuidance(report.error, run.providerId, mode);
+    // Its preview says what waits then, and how to take it back.
+    const error = stillWaits ? { ...guided, message: sentence(guided.message ?? "Dure's backend did not answer") +
+      " The switch could not be taken back, so it still waits at the backend, which makes it once the session is idle. " +
+      "To see it and take it back: " + dureCommandLine(["runs", "switch-account", run.agentId,
+        "--account", sourceProfile?.reference_id ?? "default", "--backend", backend.profile.id]) } : guided;
     const holder = await writerNow({ run, sourceRevision, error: report.error, backend, requestBackend, native })
       .catch(() => undefined);
-    return { ...applied, ok: false, state: "refused", execution: "refused", ...(holder ? {
+    // A switch that is under way holds the Agent, and none waits beside it.
+    return { ...applied, ...(whenIdle && pending ? { asksOnce: true } : {}),
+      ok: false, state: "refused", execution: "refused", ...(holder ? {
       runningAgentId: holder, error: { ...error, message: `${error.message} Agent ${holder} runs this conversation ` +
         "now. Open that Agent, below, to continue the conversation there." } } : { error }) };
   }
@@ -728,15 +750,20 @@ const NEXT_STEPS = {
       ? keptSourceSteps(report.error, switchCommandLine(reference, account, ...sharingFlag(report)),
         report.accountLabel ?? account)
       : [`Retry once the session is idle: ${switchCommandLine(reference, account, ...sharingFlag(report))}`,
-        `Or wait and switch as soon as it is idle: ${switchCommandLine(reference, account, ...sharingFlag(report),
-          "--when-idle")}`],
+        report.asksOnce ? "--when-idle asked once: another switch is under way for this Agent, and none can wait beside it."
+          : `Or wait and switch as soon as it is idle: ${switchCommandLine(reference, account, ...sharingFlag(report),
+            "--when-idle")}`],
   waiting: (report) => [`Status: ${dureCommandLine(report.continuation.status)}`,
     "Running the switch again is not needed.",
     ...formatLastTurnFailure(report.lastTurnFailure, { ahead: true })],
   unconfirmed: (report, reference) => [
     `Status: ${runCommandLine(reference, "show")}`,
     `Retry: ${dureCommandLine(report.continuation.retry)}`,
-    "The switch may have happened. Only this exact retry is safe to repeat; do not switch by name again.",
+    // A switch the backend may keep is asked for again by name: that command
+    // reads what the Agent runs on and what waits, and asks only for the rest.
+    report.waited
+      ? "The switch may have happened, or may wait at the backend. This retry reads both, so it never switches twice."
+      : "The switch may have happened. Only this exact retry is safe to repeat; do not switch by name again.",
   ],
   // The switch committed, and Hmux still holds the restart that followed it.
   running: (report, reference) => [...runRecoverySteps(report.restart, reference),
@@ -807,6 +834,8 @@ export function formatRunAccountSwitch(report, reference) {
       ...(report.error ? [report.error.message] : []),
       ...(report.atRest ? [waitingLine(report.atRest)] : []),
       preview ? `This cancels the pending switch to ${report.cancels}. The Agent stays on ${account} and doesn't restart.`
+        : report.restMade ? `Canceled the pending switch to ${report.cancels}. The Agent stayed on ${account}, and what ` +
+          "else waited was made now, as its session was idle."
         : `Canceled the pending switch to ${report.cancels}. The Agent stayed on ${account} without restarting.`,
       ...(preview ? [`Apply: ${dureCommandLine(report.continuation.start)}`] : []),
     ], reference).join("\n");

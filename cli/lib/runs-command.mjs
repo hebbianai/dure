@@ -236,13 +236,16 @@ For Claude it also lists the background work still running in the session.
 soon as the session is idle, for up to --timeout SECONDS (default 86400), and the
 command waits for that. Nothing changes while it waits, and the app shows the
 switch as waiting. The backend decides when the session is idle, as for any switch,
-so it waits only for work the session reports. Stderr names what it waits on, and
-again when the reason changes (JSON lines with --json). The command stops waiting
-when another change replaced the switch. Ctrl-C stops waiting (exit 130) and running
-out of time exits 124; both take the switch back, so neither stops or switches
-anything, then or later. A command that is killed leaves the switch waiting until
-its --timeout. It is refused inside the Agent it would switch, which cannot become
-idle while the command waits, and by a backend too old to keep a switch.
+so it waits only for work the session reports. Stderr names what it waits on (JSON
+lines with --json). A change made meanwhile that keeps the switch, such as a model
+picked in the app, leaves the command waiting; one that takes the switch out ends
+it. Ctrl-C or a closed terminal stops waiting (exit 130) and running out of time
+exits 124; both take the switch back, so neither stops or switches anything, then
+or later. Where it can't be taken back the command says that it still waits. Only
+a command that is killed outright leaves the switch waiting unsaid, until its
+--timeout. It is refused inside the Agent it would switch, which cannot become idle
+while the command waits, and by a backend too old to keep a switch. An Agent that
+another switch already holds is asked once, without waiting.
 A preview says what already waits for the Agent. Naming the account the Agent runs
 on while a switch waits takes that switch back.
 After response loss, retry only with the exact runtime switch command it returns.
