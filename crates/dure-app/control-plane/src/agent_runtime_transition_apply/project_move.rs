@@ -4,6 +4,7 @@
 pub(crate) mod background;
 
 use super::*;
+use crate::backend_log::event::{MoveProbe, ProbeFailure};
 use crate::provider_executable::{MoveVersion, VERSION_UNSUPPORTED};
 use dure_app::{
     AgentRuntimeWorkspaceMoveV1, ProjectIdV1, ProjectRecordV1, WorkspaceIdV1, WorkspaceRecordV1,
@@ -485,7 +486,10 @@ pub(super) async fn preflight(
         credential.as_ref(),
     );
     if background.is_some() && folder.is_none() {
-        return Err(crate::provider_executable::VERSION_UNAVAILABLE.into());
+        return Err(MoveProbe::WorkerRecord
+            .failed(ProbeFailure::MissingFolder)
+            .record()
+            .into());
     }
     let mut accounts: Vec<_> = folder
         .map(|folder| background::Account {

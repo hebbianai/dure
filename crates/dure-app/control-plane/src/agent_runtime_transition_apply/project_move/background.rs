@@ -18,13 +18,14 @@ use std::time::Duration;
 
 use dure_provider_profile::usage_check::claude_reader::is_claude_program;
 use futures_util::future::try_join_all;
-use hebbian_bounded_process::{CommandSpec, OutputLimitAction, run_async};
+use hebbian_bounded_process::CommandSpec;
 use serde::Deserialize;
 use serde_json::value::RawValue;
 
 use crate::BackendDispatchError;
+use crate::backend_log::event::{MoveProbe, ProbeFailure};
 use crate::provider_executable::{
-    VERSION_UNAVAILABLE, VERSION_UNSUPPORTED, resolve_provider_executable,
+    ProbeError, VERSION_UNAVAILABLE, VERSION_UNSUPPORTED, resolve_provider_executable,
 };
 
 // Refusal harm (repeat): Claude's own worker kept running in the old folder after the terminal stopped, beside the session the move starts.
@@ -104,8 +105,13 @@ enum Refusal {
         stop_id: Option<String>,
         account: Option<usize>,
     },
-    Unchecked,
+    Unchecked(ProbeError),
 }
+
+const UNREADABLE_RECORD: Refusal =
+    Refusal::Unchecked(MoveProbe::WorkerRecord.failed(ProbeFailure::Unreadable));
+const MISSING_SESSION: Refusal =
+    Refusal::Unchecked(MoveProbe::WorkerRecord.failed(ProbeFailure::MissingSession));
 
 /// Whether a move that finds this just before its stop keeps the source: the
 /// preview passed, so a new one says what changed.
@@ -185,7 +191,7 @@ impl Proof {
             Ok::<_, Refusal>((running(&name)?, recorded))
         })
         .await
-        .map_err(|_| Refusal::Unchecked)??;
+        .map_err(|_| Refusal::Unchecked(MoveProbe::BackgroundCheck.failed(ProbeFailure::Join)))??;
         let listed = lists.iter().flatten().collect::<Vec<_>>();
         let answered = answer(&self.conversation, &listed, &running, own);
         let records = lists.iter().zip(&recorded).enumerate();
@@ -201,8 +207,9 @@ impl Proof {
     /// it by, and the folder of an account that isn't Claude's default, where
     /// alone Claude finds the session.
     fn words(&self, refusal: Refusal) -> BackendDispatchError {
-        let Refusal::Runs { stop_id, account } = refusal else {
-            return VERSION_UNAVAILABLE.into();
+        let (stop_id, account) = match refusal {
+            Refusal::Runs { stop_id, account } => (stop_id, account),
+            Refusal::Unchecked(error) => return error.record().into(),
         };
         let refused = BackendDispatchError::from(RUNS);
         let folder = self.accounts[account.unwrap_or(0)]
@@ -322,7 +329,7 @@ fn roster(account: &Path, conversation: &str, sessions: &[String]) -> Result<Rec
     match fs::symlink_metadata(&folder) {
         Ok(metadata) if metadata.is_dir() => {}
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(nothing()),
-        _ => return Err(Refusal::Unchecked),
+        _ => return Err(UNREADABLE_RECORD),
     }
     let mut file = match fs::File::options()
         .read(true)
@@ -331,14 +338,14 @@ fn roster(account: &Path, conversation: &str, sessions: &[String]) -> Result<Rec
     {
         Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(nothing()),
-        Err(_) => return Err(Refusal::Unchecked),
+        Err(_) => return Err(UNREADABLE_RECORD),
     };
-    let metadata = file.metadata().map_err(|_| Refusal::Unchecked)?;
+    let metadata = file.metadata().map_err(|_| UNREADABLE_RECORD)?;
     if !metadata.is_file()
         || metadata.uid() != unsafe { libc::geteuid() }
         || metadata.len() > MAX_ROSTER_BYTES as u64
     {
-        return Err(Refusal::Unchecked);
+        return Err(UNREADABLE_RECORD);
     }
     // At its full size from the start, so that no growth leaves a copy behind.
     let mut bytes = Bytes(vec![0; MAX_ROSTER_BYTES + 1]);
@@ -348,11 +355,11 @@ fn roster(account: &Path, conversation: &str, sessions: &[String]) -> Result<Rec
             Ok(0) => break,
             Ok(read) => length += read,
             Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-            Err(_) => return Err(Refusal::Unchecked),
+            Err(_) => return Err(UNREADABLE_RECORD),
         }
     }
     if length > MAX_ROSTER_BYTES {
-        return Err(Refusal::Unchecked);
+        return Err(UNREADABLE_RECORD);
     }
     let text = &bytes.0[..length];
     let missing = (0..sessions.len())
@@ -411,7 +418,7 @@ impl Recorded {
             None => !session.has_ended() && session.state.as_deref() != Some("done"),
         };
         if self.missing.iter().any(|at| runs(background[*at])) {
-            return Err(Refusal::Unchecked);
+            return Err(MISSING_SESSION);
         }
         Ok(())
     }
@@ -475,15 +482,15 @@ async fn list(
     executable: &str,
     environment: &hmux_client::ProviderStateEnvironment,
 ) -> Result<Vec<Listed>, Refusal> {
-    let program = resolve_provider_executable(executable).map_err(|_| Refusal::Unchecked)?;
+    let program = resolve_provider_executable(executable)
+        .map_err(|_| Refusal::Unchecked(MoveProbe::SessionList.failed(ProbeFailure::Lookup)))?;
     let mut command = CommandSpec::new(program);
     command
         .args(["agents", "--json", "--all"])
         .current_dir("/")
         .clear_env()
         .env("DISABLE_AUTOUPDATER", "1")
-        .env("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1")
-        .on_output_limit(OutputLimitAction::TerminateProcessTree);
+        .env("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1");
     for name in ["PATH", "HOME"] {
         if let Some(value) = std::env::var_os(name) {
             command.env(name, value);
@@ -492,18 +499,18 @@ async fn list(
     for (name, value) in environment.values() {
         command.env(name, value);
     }
-    let output = run_async(&command, LIST_TIMEOUT, MAX_LIST_BYTES, tokio::time::sleep)
+    MoveProbe::SessionList
+        .read(&mut command, LIST_TIMEOUT, MAX_LIST_BYTES, |bytes| {
+            serde_json::from_slice(bytes).ok()
+        })
         .await
-        .map_err(|_| Refusal::Unchecked)?;
-    if !output.status.success() {
-        return Err(Refusal::Unchecked);
-    }
-    serde_json::from_slice(&output.stdout).map_err(|_| Refusal::Unchecked)
+        .map_err(Refusal::Unchecked)
 }
 
 fn running(conversation: &str) -> Result<Vec<Running>, Refusal> {
+    let unreadable = |step: MoveProbe| Refusal::Unchecked(step.failed(ProbeFailure::Unreadable));
     let named = hebbian_process_sampler::processes_naming(&[conversation.to_owned()])
-        .map_err(|_| Refusal::Unchecked)?;
+        .map_err(|_| unreadable(MoveProbe::ProcessTable))?;
     let mut running = Vec::new();
     for pid in named.into_values().flatten() {
         let started = hebbian_process_sampler::process_start_time(pid);
@@ -513,14 +520,18 @@ fn running(conversation: &str) -> Result<Vec<Running>, Refusal> {
             if is_gone(pid, None) {
                 continue;
             }
-            return Err(Refusal::Unchecked);
+            return Err(unreadable(if started.is_none() {
+                MoveProbe::ProcessStart
+            } else {
+                MoveProbe::ProcessArguments
+            }));
         };
         // Something else can name it too: a tool Claude started, or an editor.
         if is_claude(&arguments) && arguments.iter().any(|one| is_or_opens(one, conversation)) {
             running.push(Running {
                 pid,
                 started_ms: hebbian_process_sampler::process_start_unix_ms(started)
-                    .ok_or(Refusal::Unchecked)?,
+                    .ok_or_else(|| unreadable(MoveProbe::ProcessStart))?,
             });
         }
     }
@@ -767,10 +778,10 @@ mod tests {
             stop_id: stop_id.map(str::to_owned),
             account,
         };
-        let records = [Refusal::Unchecked, runs(None, Some(1))];
+        let records = [MISSING_SESSION, runs(None, Some(1))];
         for (answered, records, expected) in [
             (Ok(()), &[][..], Ok(())),
-            (Ok(()), &records[..1], Err(Refusal::Unchecked)),
+            (Ok(()), &records[..1], Err(MISSING_SESSION)),
             (Ok(()), &records, Err(runs(None, Some(1)))),
             (Err(runs(None, None)), &records, Err(runs(None, Some(1)))),
             (Err(runs(None, None)), &records[..1], Err(runs(None, None))),
@@ -873,9 +884,9 @@ mod tests {
                 }),
             ),
             // Cut short, rebuilt or gone: it doesn't name the copy that runs.
-            (Some(String::new()), Err(Refusal::Unchecked)),
-            (Some("{}".into()), Err(Refusal::Unchecked)),
-            (None, Err(Refusal::Unchecked)),
+            (Some(String::new()), Err(MISSING_SESSION)),
+            (Some("{}".into()), Err(MISSING_SESSION)),
+            (None, Err(MISSING_SESSION)),
         ] {
             assert_eq!(record(text.as_deref(), copy()), expected, "{text:?}");
         }
@@ -894,7 +905,7 @@ mod tests {
         ] {
             assert_eq!(
                 record(None, serde_json::json!([running])),
-                Err(Refusal::Unchecked)
+                Err(MISSING_SESSION)
             );
         }
     }
@@ -1008,20 +1019,20 @@ mod tests {
         fs::write(&file, CONVERSATION).unwrap();
         assert_eq!(read().unwrap().conversation, Named::Elsewhere);
         fs::write(&file, vec![b' '; MAX_ROSTER_BYTES + 1]).unwrap();
-        assert_eq!(read(), Err(Refusal::Unchecked), "too large");
+        assert_eq!(read(), Err(UNREADABLE_RECORD), "too large");
         fs::remove_file(&file).unwrap();
         fs::create_dir(&file).unwrap();
-        assert_eq!(read(), Err(Refusal::Unchecked), "not a file");
+        assert_eq!(read(), Err(UNREADABLE_RECORD), "not a file");
         fs::remove_dir(&file).unwrap();
         let elsewhere = account.path().join("elsewhere.json");
         fs::write(&elsewhere, "{}").unwrap();
         std::os::unix::fs::symlink(&elsewhere, &file).unwrap();
-        assert_eq!(read(), Err(Refusal::Unchecked), "a link");
+        assert_eq!(read(), Err(UNREADABLE_RECORD), "a link");
         fs::remove_file(&file).unwrap();
         let moved = account.path().join("moved");
         fs::rename(&folder, &moved).unwrap();
         std::os::unix::fs::symlink(&moved, &folder).unwrap();
-        assert_eq!(read(), Err(Refusal::Unchecked), "a linked folder");
+        assert_eq!(read(), Err(UNREADABLE_RECORD), "a linked folder");
     }
 
     #[test]

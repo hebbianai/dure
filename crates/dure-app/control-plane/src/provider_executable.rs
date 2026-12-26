@@ -3,10 +3,17 @@ use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io;
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
+use hebbian_bounded_process::{CommandFailure, CommandSpec, OutputLimitAction, run_async_detailed};
 use serde_json::json;
 
+use crate::backend_log::{
+    self,
+    event::{MoveProbe, ProbeFailure, SystemCode, project_move_probe_failed},
+};
 use crate::{BackendDispatchError, BackendFailureDispositionV1};
 
 #[derive(Clone, Copy)]
@@ -185,6 +192,71 @@ const RECENT_VERSION: std::time::Duration = std::time::Duration::from_secs(60);
 pub(super) const VERSION_UNSUPPORTED: &str = "agent_project_move_provider_version_unsupported";
 pub(super) const VERSION_UNAVAILABLE: &str = "agent_project_move_provider_version_unavailable";
 
+/// Only the final refusal is logged, on the caller's thread even when the
+/// check itself runs on a blocking worker. No provider text crosses here.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct ProbeError {
+    step: MoveProbe,
+    reason: ProbeFailure,
+    code: Option<SystemCode>,
+}
+
+impl ProbeError {
+    pub(crate) fn record(self) -> &'static str {
+        backend_log::record(project_move_probe_failed(self.step, self.reason, self.code));
+        #[cfg(test)]
+        eprintln!("project_move_probe_failed: {self:?}");
+        VERSION_UNAVAILABLE
+    }
+}
+
+impl MoveProbe {
+    pub(crate) const fn failed(self, reason: ProbeFailure) -> ProbeError {
+        ProbeError {
+            step: self,
+            reason,
+            code: None,
+        }
+    }
+
+    pub(crate) async fn read<T>(
+        self,
+        command: &mut CommandSpec,
+        timeout: Duration,
+        limit: usize,
+        parse: impl FnOnce(&[u8]) -> Option<T>,
+    ) -> Result<T, ProbeError> {
+        command.on_output_limit(OutputLimitAction::TerminateProcessTree);
+        let output = run_async_detailed(command, timeout, limit, tokio::time::sleep)
+            .await
+            .map_err(|(failure, errno)| {
+                let reason = match failure {
+                    CommandFailure::Spawn | CommandFailure::ProgramNotFound => ProbeFailure::Spawn,
+                    CommandFailure::Timeout(_) => ProbeFailure::TimedOut,
+                    CommandFailure::OutputLimit => ProbeFailure::OutputLimit,
+                    _ => ProbeFailure::Unreadable,
+                };
+                ProbeError {
+                    step: self,
+                    reason,
+                    code: errno.map(SystemCode),
+                }
+            })?;
+        if !output.status.success() {
+            let (reason, code) = match output.status.code() {
+                Some(code) => (ProbeFailure::Exited, Some(code)),
+                None => (ProbeFailure::Signaled, output.status.signal()),
+            };
+            return Err(ProbeError {
+                step: self,
+                reason,
+                code: code.map(SystemCode),
+            });
+        }
+        parse(&output.stdout).ok_or(self.failed(ProbeFailure::Unreadable))
+    }
+}
+
 /// The versions of a provider's program a project move works with.
 pub(super) struct ProviderVersionRange {
     pub(super) executable: String,
@@ -233,29 +305,19 @@ impl ProviderVersionRange {
     /// starts a conversation and never receives an account's credential
     /// environment.
     pub(super) async fn require(&self) -> Result<MoveVersion, String> {
-        use hebbian_bounded_process::{CommandSpec, OutputLimitAction, run_async};
-        let executable =
-            resolve_provider_executable(&self.executable).map_err(|error| error.code)?;
+        let executable = resolve_provider_executable(&self.executable).map_err(|error| {
+            MoveProbe::Version.failed(ProbeFailure::Lookup).record();
+            error.code
+        })?;
         let mut command = CommandSpec::new(executable);
-        command
-            .arg("--version")
-            .clear_env()
-            .on_output_limit(OutputLimitAction::TerminateProcessTree);
+        command.arg("--version").clear_env();
         if let Some(path) = std::env::var_os("PATH") {
             command.env("PATH", path);
         }
-        let output = run_async(
-            &command,
-            std::time::Duration::from_secs(3),
-            4096,
-            tokio::time::sleep,
-        )
-        .await
-        .map_err(|_| VERSION_UNAVAILABLE)?;
-        if !output.status.success() {
-            return Err(VERSION_UNAVAILABLE.into());
-        }
-        let version = printed_version(&output.stdout).ok_or(VERSION_UNAVAILABLE)?;
+        let version = MoveProbe::Version
+            .read(&mut command, Duration::from_secs(3), 4096, printed_version)
+            .await
+            .map_err(ProbeError::record)?;
         self.move_version(version, BACKGROUND_PROVABLE)
             .ok_or_else(|| VERSION_UNSUPPORTED.into())
     }
