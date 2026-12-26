@@ -236,6 +236,72 @@ describe("closed managed source lineage", () => {
 			);
 		});
 
+		const refusal = (code: string) =>
+			new DureBackendRequestError(code, "Refused", {
+				kind: "operation",
+				disposition: "terminal",
+			} as never);
+		const STALE = "agent_runtime_provider_conversation_stale";
+		const recorded = { ...STABLE, providerConversationRef: "conversation-2" };
+		const ordinary = {
+			agentId: "agent-1",
+			expectedSourceRevision: 3,
+			routeAuthority,
+		};
+
+		it.each([
+			["another conversation than this app", "conversation-1"],
+			["one where this app knows none", null],
+		])(
+			"goes on with what its Host names: %s",
+			async (_name, conversationId) => {
+				const { deps, client } = dependencies({ snapshot });
+				client.inspect
+					.mockResolvedValueOnce(unrecorded)
+					.mockResolvedValueOnce(recorded);
+				client.hibernate.mockRejectedValueOnce(refusal(STALE));
+				await wakeClosedManagedLineage("agent-1", conversationId, FAILED, deps);
+				expect(client.hibernate).toHaveBeenCalledTimes(2);
+				expect(client.hibernate).toHaveBeenLastCalledWith(ordinary);
+				expect(client.wake).toHaveBeenCalledExactlyOnceWith(
+					expect.objectContaining({ state: "dormant" }),
+					"conversation-2",
+				);
+			},
+		);
+
+		it("goes on with the conversation the backend already recorded for it", async () => {
+			const { deps, client } = dependencies({ inspect: recorded, snapshot });
+			await wakeClosedManagedLineage("agent-1", "conversation-1", FAILED, deps);
+			expect(client.hibernate).toHaveBeenCalledExactlyOnceWith(ordinary);
+			expect(client.wake).toHaveBeenCalledExactlyOnceWith(
+				expect.objectContaining({ state: "dormant" }),
+				"conversation-2",
+			);
+		});
+
+		it.each([
+			["another refusal", "agent_runtime_source_not_ended", recorded],
+			["no conversation to go on with", STALE, unrecorded],
+			[
+				"a Session that isn't the ended one",
+				STALE,
+				{ ...recorded, sessionId: "session-2" },
+			],
+		])("starts nothing after %s", async (_name, code, then) => {
+			const { deps, client } = dependencies({ snapshot });
+			client.inspect
+				.mockResolvedValueOnce(unrecorded)
+				.mockResolvedValueOnce(then);
+			const cause = refusal(code);
+			client.hibernate.mockRejectedValueOnce(cause);
+			await expect(
+				wakeClosedManagedLineage("agent-1", "conversation-1", FAILED, deps),
+			).rejects.toBe(cause);
+			expect(client.hibernate).toHaveBeenCalledOnce();
+			expect(client.wake).not.toHaveBeenCalled();
+		});
+
 		it("says that an older backend needs an update, and asks it nothing else", async () => {
 			const {
 				deps,

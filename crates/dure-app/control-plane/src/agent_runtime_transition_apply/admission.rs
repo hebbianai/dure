@@ -991,8 +991,9 @@ async fn commit_in_place(
 /// The conversation an ended native source starts again on, recorded on its
 /// binding. What the Host or the binding names is the source's conversation,
 /// so a request that says otherwise is refused: starting over never drops a
-/// conversation the backend knows. One only the client knew must not be
-/// another Agent's.
+/// conversation the backend knows. The binding takes what only the Host named,
+/// so the client reads it back and can go on with it. One only the client knew
+/// must not be another Agent's.
 async fn admit_ended_conversation(
     state: &ServiceState,
     source: &AgentRuntimeSelectionV1,
@@ -1011,6 +1012,9 @@ async fn admit_ended_conversation(
     }
     let known = native_source_conversation(&authority, inspection);
     if known.is_some() && known != ended.id {
+        record_native_provider_conversation(state, authority, inspection)
+            .await
+            .map_err(store_error)?;
         return Err(crate::BackendDispatchError::terminal(
             "agent_runtime_provider_conversation_stale",
         ));

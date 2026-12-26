@@ -6,7 +6,10 @@ import {
 	type DureAgentRuntimeProjectionInspectResultV1,
 } from "@/lib/ipc/dureAgentRuntime";
 import type { DureAgentRuntimeObservationClient } from "@/lib/ipc/dureAgentRuntimeObservationClient";
-import { dureBackendCapabilityMissing } from "@/lib/ipc/dureBackend";
+import {
+	dureBackendCapabilityMissing,
+	dureBackendRefused,
+} from "@/lib/ipc/dureBackend";
 import { useStore } from "@/store";
 import {
 	ManagedRuntimeRecoveryIncompleteError,
@@ -16,6 +19,9 @@ import {
 /** What a backend must declare to be told how an ended Session goes on. */
 const ENDED_CONVERSATION =
 	"agent_runtime.hibernate.wake_after_stop.ended_conversation.v1";
+
+/** The refusal for a conversation that isn't the ended Session's. */
+const HOST_NAMES_ANOTHER = "agent_runtime_provider_conversation_stale";
 
 type StableRuntime = Extract<
 	DureAgentRuntimeProjectionInspectResultV1,
@@ -44,7 +50,9 @@ const defaultDependencies: ManagedClosedLineageWakeDependencies = {
 export function isClosedManagedSourceLineage(error: unknown): boolean {
 	const message = error instanceof Error ? error.message : String(error);
 	// Over SSH the Host's helper puts its own code first.
-	return /^(session_checkout_failed: )?session_checkout_closing\b/.test(message);
+	return /^(session_checkout_failed: )?session_checkout_closing\b/.test(
+		message,
+	);
 }
 
 /** Start the exact conversation on a new runtime root through the backend's
@@ -60,6 +68,10 @@ export function isClosedManagedSourceLineage(error: unknown): boolean {
  * app knows no conversation of it. One the backend knows is started all the
  * same, never dropped. Where the backend knows none either, it is told which
  * one the ended Session had, or that there is none (#4047).
+ *
+ * The backend refuses that where the Session's Host names another one, such as
+ * after a `/clear` this app missed, and records it. An ended SSH Session then
+ * starts again on that conversation, the one it ended in.
  * Returns undefined when this Agent has no backend runtime route. */
 export async function wakeClosedManagedLineage(
 	agentId: string,
@@ -75,10 +87,21 @@ export async function wakeClosedManagedLineage(
 	const route = agent && agentRuntimeTransitionRoute(agent, project);
 	if (!route) return undefined;
 	const client = dependencies.client(route.backendProfileId);
-	const source = await client.inspect(agentId);
+	// An Agent on this computer may still run here: hibernating it takes the
+	// conversation from its Host, as before.
+	const endedRemote = (
+		runtime: DureAgentRuntimeProjectionInspectResultV1,
+	): runtime is StableRuntime =>
+		agent.runtimeBinding?.source === "ssh" &&
+		runtime.state === "stable" &&
+		runtime.interactionProfile === "native_cli" &&
+		runtime.sessionId === failedSessionId;
+	let source = await client.inspect(agentId);
+	let conversation = conversationId;
 	if (source.state === "stable") {
 		const observed = source.providerConversationRef;
 		if (
+			!endedRemote(source) &&
 			observed !== null &&
 			conversationId !== null &&
 			observed !== conversationId
@@ -92,28 +115,33 @@ export async function wakeClosedManagedLineage(
 			dependencies.project(agentId, source);
 			return source;
 		}
-		// An Agent on this computer may still run here: hibernating it takes
-		// the conversation from its Host, as before.
-		if (observed === null && agent.runtimeBinding?.source === "ssh") {
-			const started = await client
-				.hibernate({
+		if (endedRemote(source) && observed === null) {
+			try {
+				const started = await client.hibernate({
 					agentId,
 					expectedSourceRevision: source.selectionRevision,
 					routeAuthority: source.routeAuthority,
 					wakeAfterStop: true,
 					endedConversation: { id: conversationId },
-				})
-				.catch((cause: unknown) => {
-					if (!dureBackendCapabilityMissing(cause, ENDED_CONVERSATION)) {
-						throw cause;
-					}
-					throw new Error(t("terminal.recovery.backendOlder"));
 				});
-			if (started.state !== "stable") {
-				throw new ManagedRuntimeRecoveryIncompleteError("wake", started);
+				if (started.state !== "stable") {
+					throw new ManagedRuntimeRecoveryIncompleteError("wake", started);
+				}
+				dependencies.project(agentId, started);
+				return started;
+			} catch (cause) {
+				if (dureBackendCapabilityMissing(cause, ENDED_CONVERSATION)) {
+					throw new Error(t("terminal.recovery.backendOlder"));
+				}
+				if (!dureBackendRefused(cause, HOST_NAMES_ANOTHER)) throw cause;
+				source = await client.inspect(agentId);
+				if (!endedRemote(source) || source.providerConversationRef === null) {
+					throw cause;
+				}
 			}
-			dependencies.project(agentId, started);
-			return started;
+		}
+		if (endedRemote(source)) {
+			conversation = source.providerConversationRef ?? null;
 		}
 	}
 	const woken =
@@ -126,7 +154,7 @@ export async function wakeClosedManagedLineage(
 						expectedSourceRevision: selected.selectionRevision,
 						routeAuthority: selected.routeAuthority,
 					}),
-				wake: (dormant) => client.wake(dormant, conversationId ?? undefined),
+				wake: (dormant) => client.wake(dormant, conversation ?? undefined),
 			},
 		);
 	dependencies.project(agentId, woken);

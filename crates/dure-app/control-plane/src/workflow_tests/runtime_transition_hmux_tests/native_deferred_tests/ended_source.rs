@@ -312,7 +312,8 @@ async fn runtime_ended_source_keeps_the_conversation_the_backend_knows() {
         .await
         .unwrap_err();
         assert_eq!(refused.code, "agent_runtime_provider_conversation_stale");
-        assert_untouched(&state, &unrecorded, None).await;
+        // The client reads there what to go on with.
+        assert_untouched(&state, &unrecorded, Some("host-conversation")).await;
     }
 
     // Nor does another Agent get it.
@@ -339,4 +340,30 @@ async fn runtime_ended_source_keeps_the_conversation_the_backend_knows() {
     .unwrap();
     assert_eq!(started["receipt"]["providerConversationRef"], CONVERSATION);
     close(&state, &agent_id).await;
+
+    // A conversation its Agent has left is free again.
+    let holder = state
+        .store
+        .agent_checkpoint_binding_authority(&unrecorded)
+        .await
+        .unwrap()
+        .unwrap();
+    crate::agent_runtime_transition_apply::record_native_provider_conversation_id(
+        &state, holder, "went-on",
+    )
+    .await
+    .unwrap();
+    let started = call(
+        &state,
+        "hibernate",
+        "left",
+        start_ended(&other, json!("host-conversation")),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        started["receipt"]["providerConversationRef"],
+        "host-conversation"
+    );
+    close(&state, &other).await;
 }
