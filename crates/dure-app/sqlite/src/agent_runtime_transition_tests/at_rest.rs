@@ -22,6 +22,7 @@ fn change(request: &str) -> AgentRuntimeAtRestChangeV1 {
             }),
             // The provider's own default, chosen: not the same as no choice.
             effort: Some(AgentRuntimeAtRestPickV1 { id: None }),
+            interaction_profile: None,
         },
         shares_conversations: true,
         asked_at_ms: 1_000,
@@ -200,6 +201,94 @@ async fn schema_ninety_six_gains_the_changes_kept_for_rest() {
         .await
         .unwrap();
     assert_eq!(held(&migrated).await, Some(change("first")));
+}
+
+/// A store from the step before gains the column, and the change it kept
+/// stays what it was: no move.
+#[tokio::test]
+async fn schema_ninety_seven_gains_the_move_into_chat() {
+    let root = TempDir::new().unwrap();
+    let store = store_keeping(&root, "first").await;
+    for statement in [
+        "ALTER TABLE agent_runtime_at_rest_changes DROP COLUMN interaction_profile",
+        "UPDATE store_metadata SET schema_version = 97, min_reader_version = 97, \
+         min_writer_version = 97",
+    ] {
+        sqlx::query(statement).execute(&store.pool).await.unwrap();
+    }
+    store.close().await;
+
+    let migrated = SqliteDomainStore::open(database_path(&root)).await.unwrap();
+    assert_eq!(
+        migrated.schema_info.schema_version,
+        dure_app::CURRENT_STORE_SCHEMA_VERSION
+    );
+    assert_eq!(held(&migrated).await, Some(change("first")));
+    let mut moves = put("second", Some(&change("first")));
+    moves.change.choice.interaction_profile = Some(AgentInteractionProfileV1::StructuredProtocol);
+    migrated
+        .put_agent_runtime_at_rest_change(&moves)
+        .await
+        .unwrap();
+    assert_eq!(held(&migrated).await, Some(moves.change));
+}
+
+/// The move into Chat is kept beside what else its person chose, or alone.
+/// A profile this build doesn't know makes the row one it can't read, never
+/// a change without the move, and no row keeps the way back.
+#[tokio::test]
+async fn a_change_keeps_the_move_into_chat_beside_what_else_was_chosen() {
+    use AgentInteractionProfileV1::{NativeCli, StructuredProtocol};
+    let root = TempDir::new().unwrap();
+    let store = store_keeping(&root, "first").await;
+    let mut both = put("second", Some(&change("first")));
+    both.change.choice.interaction_profile = Some(StructuredProtocol);
+    let answered = store.put_agent_runtime_at_rest_change(&both).await.unwrap();
+    assert_eq!(answered, both.change);
+    assert_eq!(held(&store).await, Some(both.change.clone()));
+
+    let mut alone = put("third", Some(&both.change));
+    alone.change.choice = AgentRuntimeAtRestChoiceV1 {
+        interaction_profile: Some(StructuredProtocol),
+        ..AgentRuntimeAtRestChoiceV1::default()
+    };
+    store
+        .put_agent_runtime_at_rest_change(&alone)
+        .await
+        .unwrap();
+    assert_eq!(held(&store).await, Some(alone.change.clone()));
+    let stored: (bool, bool, bool, Option<String>) = sqlx::query_as(
+        "SELECT changes_account, changes_model, changes_effort, interaction_profile \
+         FROM agent_runtime_at_rest_changes",
+    )
+    .fetch_one(&store.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        stored,
+        (false, false, false, Some("structured_protocol".into()))
+    );
+
+    let mut back = put("fourth", Some(&alone.change));
+    back.change.choice.interaction_profile = Some(NativeCli);
+    assert!(matches!(
+        store.put_agent_runtime_at_rest_change(&back).await,
+        Err(DomainStoreErrorV1::InvalidRecord { .. })
+    ));
+    assert_eq!(held(&store).await, Some(alone.change.clone()));
+
+    sqlx::query("UPDATE agent_runtime_at_rest_changes SET interaction_profile = 'somewhere_else'")
+        .execute(&store.pool)
+        .await
+        .unwrap();
+    let row = store
+        .agent_runtime_at_rest_row(&alone.change.agent_id)
+        .await
+        .unwrap();
+    assert!(
+        matches!(&row, Some(AgentRuntimeAtRestRowV1::Unread { change_id, .. }) if *change_id == alone.change.change_id),
+        "{row:?}"
+    );
 }
 
 #[tokio::test]
@@ -652,19 +741,28 @@ async fn keeping_the_login_a_try_was_moving_from_ends_its_change() {
     }
 }
 
+/// Each sample of the answer of a request that waits, as store-rows.sql
+/// holds it: one from before a change could hold the move into Chat, and one
+/// that holds it.
 #[test]
-fn the_sample_stored_answer_is_one_this_build_reads() {
-    let sample = include_str!("../../store-rows.sql")
+fn the_sample_stored_answers_are_ones_this_build_reads() {
+    let moves = include_str!("../../store-rows.sql")
         .lines()
-        .find_map(|line| {
+        .filter_map(|line| {
             line.split('\'')
                 .find(|part| part.starts_with(r#"{"kind":"at_rest""#))
         })
-        .expect("store-rows.sql holds the answer of a request that waits");
-    assert!(matches!(
-        serde_json::from_str(sample).unwrap(),
-        AgentRuntimeRequestOutcomeV1::AtRest { .. }
-    ));
+        .map(|sample| {
+            let AgentRuntimeRequestOutcomeV1::AtRest { change, .. } =
+                serde_json::from_str(sample).unwrap()
+            else {
+                panic!("not the answer of a request that waits: {sample}");
+            };
+            change.validate().unwrap();
+            change.choice.interaction_profile.is_some()
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(moves, [false, true]);
 }
 
 /// A row this build can't read, as a newer build writes one that changes

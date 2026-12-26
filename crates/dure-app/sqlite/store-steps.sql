@@ -2454,3 +2454,6 @@ CREATE TABLE IF NOT EXISTS agent_runtime_at_rest_changes (
     cause TEXT,
     tries INTEGER NOT NULL DEFAULT 0 CHECK (tries >= 0)
 );
+
+-- step 97 -> 98 (oldest reader 53, oldest writer 53)
+ALTER TABLE agent_runtime_at_rest_changes ADD COLUMN interaction_profile TEXT;

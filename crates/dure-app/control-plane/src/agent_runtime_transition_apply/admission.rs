@@ -49,7 +49,8 @@ impl TargetActivation {
     fn may_end_scheduled_prompts(self) -> bool {
         match self {
             // Prompts scheduled for later hold no change that waits for rest
-            // either: an Agent that loops would never get it.
+            // either, as long as its Agent stays in a terminal: one that
+            // loops would never get it.
             Self::Immediate | Self::Recovery | Self::AtRest => true,
             Self::Deferred | Self::OnNextStart | Self::WakeEnded => false,
             Self::WakeAfterStop {
@@ -442,7 +443,8 @@ pub(super) async fn load_or_admit_with_activation(
             source_already_stopped || activation.defers_target(),
         )?;
 
-        // Only into a terminal session its launch can tell.
+        // Only into a terminal session, whose launch can tell it that they
+        // ended. A Chat can't be told, so a move into Chat waits for them.
         let may_end_scheduled_prompts = body.source_stop_policy
             == AgentRuntimeSourceStopPolicyV1::Preserve
             && activation.may_end_scheduled_prompts()
@@ -879,6 +881,7 @@ pub(super) async fn load_or_admit_with_activation(
         return Ok(AdmissionOutcome::Kept(Box::new(at_rest::KeptSource {
             choice: dure_app::AgentRuntimeAtRestChoiceV1::between(
                 &source,
+                body.target_interaction_profile,
                 &target_execution_profile,
                 &effective_launch,
             ),

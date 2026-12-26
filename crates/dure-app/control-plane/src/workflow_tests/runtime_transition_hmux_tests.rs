@@ -3,6 +3,7 @@ use real_hmux::RealHmux;
 
 mod delegate_checkout_tests;
 pub(super) mod native_account_recovery_tests;
+mod native_at_rest_chat_tests;
 mod native_at_rest_tests;
 mod native_binding_conversation_tests;
 mod native_close_retirement_tests;
@@ -19,6 +20,56 @@ mod project_move_smoke;
 mod state_reporter;
 
 const CONVERSATION: &str = "019f0000-0000-7000-8000-000000000001";
+
+/// Runs `codex` Agents as Chats through the managed runtime, over the
+/// app-server protocol fixture and the control-plane driver the isolated
+/// runner builds.
+fn install_chat_runtime(
+    state: &mut ServiceState,
+    hmux: &RealHmux,
+) -> Arc<crate::managed_structured_runtime::ManagedStructuredRuntimeManager<SqliteDomainStore>> {
+    use crate::managed_structured_runtime::{
+        ManagedProviderExecutable, ManagedProviderKind, ManagedStructuredRuntimeConfiguration,
+        ManagedStructuredRuntimeManager,
+    };
+    let pinned = |name: &str| {
+        PathBuf::from(std::env::var_os(name).expect("the isolated runner must pin its executables"))
+            .canonicalize()
+            .unwrap()
+    };
+    // Production uses a short socket alias; this isolated root is already short.
+    let configuration = ManagedStructuredRuntimeConfiguration::new(
+        &state.descriptor.generation,
+        ManagedProviderExecutable::new(
+            ManagedProviderKind::Codex,
+            pinned("DURE_CODEX_APP_SERVER_FIXTURE_BIN"),
+        ),
+        pinned("DURE_QA_CONTROL_PLANE_BIN"),
+        &state.hmux_identity.runtime_executable_path,
+        &hmux.discovery,
+        &hmux.root,
+        &hmux.root,
+    )
+    .unwrap();
+    let manager = Arc::new(ManagedStructuredRuntimeManager::new(
+        configuration,
+        Arc::clone(&state.credential_profiles),
+        Arc::new(crate::agent_conversation::AgentConversationService::new(
+            Arc::clone(&state.store),
+        )),
+        Arc::clone(&state.agent_conversation_runtimes),
+        Arc::clone(&state.store),
+    ));
+    let mut runtimes =
+        crate::structured_provider_runtime::StructuredProviderRuntimeRegistry::default();
+    runtimes
+        .register(ProviderIdV1::new("codex").unwrap(), manager.clone())
+        .unwrap();
+    state.structured_runtimes = Arc::new(runtimes);
+    state.agent_providers =
+        Arc::new(provider_extension::test_codex_structured_agent_provider_registry());
+    manager
+}
 
 #[tokio::test]
 #[ignore = "requires isolated real Hmux binaries; run pnpm test:hmux-runtime-transition"]

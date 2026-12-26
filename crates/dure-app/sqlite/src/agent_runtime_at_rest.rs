@@ -18,7 +18,7 @@ use sqlx::{Row, SqliteConnection};
 use crate::SqliteDomainStore;
 use crate::agent_runtime_close::effective_close_for_agent_on;
 use crate::agent_runtime_removal::PRESENT_AGENT;
-use crate::agent_runtime_transition::request_replay;
+use crate::agent_runtime_transition::{profile_name, request_replay};
 use crate::error::{corrupt_identifier, corrupt_row, identity_conflict, map_sqlx, storage};
 
 pub(crate) const CREATE_AT_REST_CHANGES: &str = r#"
@@ -40,13 +40,19 @@ CREATE TABLE IF NOT EXISTS agent_runtime_at_rest_changes (
 )
 "#;
 
+/// The move into Chat a change may hold (#3902): the interaction profile its
+/// Agent takes, by its name. `NULL` is no change of it.
+pub(crate) const ADD_AT_REST_INTERACTION_PROFILE: &str =
+    "ALTER TABLE agent_runtime_at_rest_changes ADD COLUMN interaction_profile TEXT";
+
 /// One row as [`change_from_row`] reads it, followed by `$tail`.
 macro_rules! select_changes {
     ($tail:literal) => {
         concat!(
             "SELECT agent_id, change_id, asked_revision, changes_account, account_id, \
-             changes_model, model, changes_effort, effort, shares_conversations, asked_at_ms, \
-             deadline_ms, cause, tries FROM agent_runtime_at_rest_changes ",
+             changes_model, model, changes_effort, effort, interaction_profile, \
+             shares_conversations, asked_at_ms, deadline_ms, cause, tries \
+             FROM agent_runtime_at_rest_changes ",
             $tail
         )
     };
@@ -88,6 +94,14 @@ fn change_from_row(row: &SqliteRow) -> Result<AgentRuntimeAtRestChangeV1, Domain
             effort: pick(row, "changes_effort", "effort", |effort| {
                 AgentSpawnEffortSelectionV1::parse(&effort).map_err(unreadable)
             })?,
+            interaction_profile: row
+                .try_get::<Option<String>, _>("interaction_profile")
+                .map_err(corrupt)?
+                .map(|name| {
+                    serde_json::from_value(serde_json::Value::String(name))
+                        .map_err(|error| unreadable(error.to_string()))
+                })
+                .transpose()?,
         },
         shares_conversations: row.try_get("shares_conversations").map_err(corrupt)?,
         asked_at_ms: row.try_get("asked_at_ms").map_err(corrupt)?,
@@ -289,8 +303,8 @@ impl SqliteDomainStore {
             // joined to this change.
             "INSERT OR REPLACE INTO agent_runtime_at_rest_changes (agent_id, change_id, \
             asked_revision, changes_account, account_id, changes_model, model, changes_effort, \
-            effort, shares_conversations, asked_at_ms, deadline_ms, cause, tries) \
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+            effort, interaction_profile, shares_conversations, asked_at_ms, deadline_ms, cause, \
+            tries) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
         )
         .bind(change.agent_id.as_str())
         .bind(&change.change_id)
@@ -313,6 +327,7 @@ impl SqliteDomainStore {
                 .and_then(|pick| pick.id.as_ref())
                 .map(AgentSpawnEffortSelectionV1::as_str),
         )
+        .bind(choice.interaction_profile.map(profile_name))
         .bind(change.shares_conversations)
         .bind(change.asked_at_ms)
         .bind(change.deadline_ms)

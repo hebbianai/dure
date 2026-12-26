@@ -1,18 +1,19 @@
-//! A change to a running Agent's account, model or effort that waits until
-//! the Agent rests (#3902). The backend keeps at most one per Agent and
-//! applies it itself. A newer request replaces it, a stop or a removal
-//! deletes it, and it never ends work: it waits for a running turn,
-//! background work, an open question and unsent input.
+//! A change to a running Agent's account, model or effort, or a terminal
+//! Agent's move into Chat, that waits until the Agent rests (#3902). The
+//! backend keeps at most one per Agent and applies it itself. A newer request
+//! replaces it, a stop or a removal deletes it, and it never ends work: it
+//! waits for a running turn, background work, an open question and unsent
+//! input.
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::{
-    AgentExecutionProfileV1, AgentIdV1, AgentRuntimeLaunchSelectionV1, AgentRuntimeSelectionV1,
-    AgentRuntimeTransitionEffectAuthorizationV1, AgentRuntimeTransitionIntentV1,
-    AgentRuntimeTransitionRecordV1, AgentRuntimeTransitionSupersedeRequestV1,
-    AgentSpawnEffortSelectionV1, AgentSpawnModelSelectionV1, DomainStoreErrorV1, DomainStoreFuture,
-    OperationIdV1,
+    AgentExecutionProfileV1, AgentIdV1, AgentInteractionProfileV1, AgentRuntimeLaunchSelectionV1,
+    AgentRuntimeSelectionV1, AgentRuntimeTransitionEffectAuthorizationV1,
+    AgentRuntimeTransitionIntentV1, AgentRuntimeTransitionRecordV1,
+    AgentRuntimeTransitionSupersedeRequestV1, AgentSpawnEffortSelectionV1,
+    AgentSpawnModelSelectionV1, DomainStoreErrorV1, DomainStoreFuture, OperationIdV1,
 };
 
 /// The longest a change may wait, and how long it waits when its request
@@ -44,18 +45,25 @@ pub struct AgentRuntimeAtRestChoiceV1 {
     pub model: Option<AgentRuntimeAtRestPickV1<AgentSpawnModelSelectionV1>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<AgentRuntimeAtRestPickV1<AgentSpawnEffortSelectionV1>>,
+    /// What the Agent becomes: only a terminal Agent's move into Chat. Left
+    /// out, it stays what it is when the change applies.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interaction_profile: Option<AgentInteractionProfileV1>,
 }
 
 impl AgentRuntimeAtRestChoiceV1 {
-    /// What a request for `target`, launched with `launch`, changes of what
-    /// `source` runs on.
+    /// What a request for `target` as `interaction_profile`, launched with
+    /// `launch`, changes of what `source` runs on.
     #[must_use]
     pub fn between(
         source: &AgentRuntimeSelectionV1,
+        interaction_profile: AgentInteractionProfileV1,
         target: &AgentExecutionProfileV1,
         launch: &AgentRuntimeLaunchSelectionV1,
     ) -> Self {
         Self {
+            interaction_profile: (source.interaction_profile != interaction_profile)
+                .then_some(interaction_profile),
             account: (source.execution_profile != *target).then(|| AgentRuntimeAtRestPickV1 {
                 id: target.reference_id().map(str::to_owned),
             }),
@@ -70,7 +78,10 @@ impl AgentRuntimeAtRestChoiceV1 {
 
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.account.is_none() && self.model.is_none() && self.effort.is_none()
+        self.account.is_none()
+            && self.model.is_none()
+            && self.effort.is_none()
+            && self.interaction_profile.is_none()
     }
 
     /// The model and effort `source` runs with this choice over them.
@@ -144,6 +155,18 @@ impl AgentRuntimeAtRestChangeV1 {
             .is_some_and(|id| id.is_empty() || id.len() > 256)
         {
             return Err(invalid("choice.account", "must name an account"));
+        }
+        // The way back from Chat does not wait. The row could hold it: only
+        // this check would change.
+        if self
+            .choice
+            .interaction_profile
+            .is_some_and(|profile| profile != AgentInteractionProfileV1::StructuredProtocol)
+        {
+            return Err(invalid(
+                "choice.interactionProfile",
+                "must be the move into Chat",
+            ));
         }
         if self.asked_at_ms < 0 {
             return Err(invalid("askedAtMs", "must not be negative"));
@@ -468,6 +491,51 @@ mod tests {
             kind: Immediate,
         };
         assert!(not_a_change.validate().is_err());
+    }
+
+    #[test]
+    fn only_the_move_into_chat_changes_what_an_agent_is() {
+        use AgentInteractionProfileV1::{NativeCli, StructuredProtocol};
+        let source = AgentRuntimeSelectionV1 {
+            schema_version: 1,
+            agent_id: AgentIdV1::new("agent-1").unwrap(),
+            provider_id: crate::ProviderIdV1::new("codex").unwrap(),
+            interaction_profile: NativeCli,
+            execution_profile: AgentExecutionProfileV1::ProviderDefault,
+            permission_mode: crate::ProviderPermissionModeV1::Default,
+            model: None,
+            effort: None,
+            revision: 1,
+            selected_by_operation_id: None,
+            updated_at_ms: 10,
+        };
+        let launch = AgentRuntimeLaunchSelectionV1 {
+            model: None,
+            effort: None,
+            permission_mode: None,
+        };
+        let asked = |profile| {
+            AgentRuntimeAtRestChoiceV1::between(
+                &source,
+                profile,
+                &source.execution_profile,
+                &launch,
+            )
+        };
+        assert!(asked(NativeCli).is_empty());
+        let moves = asked(StructuredProtocol);
+        assert_eq!(
+            serde_json::to_value(&moves).unwrap(),
+            serde_json::json!({ "interactionProfile": "structured_protocol" })
+        );
+        // The move alone is a change, and it changes neither model nor effort.
+        let mut change = change();
+        change.choice = moves.clone();
+        change.validate().unwrap();
+        assert_eq!(moves.launch_over(&source), launch);
+        // A row keeps no way back.
+        change.choice.interaction_profile = Some(NativeCli);
+        assert!(change.validate().is_err());
     }
 
     #[test]

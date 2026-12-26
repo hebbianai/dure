@@ -113,18 +113,19 @@ pub(super) fn refuses_target(refusal: &crate::BackendDispatchError) -> bool {
     !["agent_runtime_transition_store_failed", CONFLICT].contains(&refusal.code.as_str())
 }
 
-/// Only an account, a model and an effort may wait, and only for an Agent
-/// that stays what it is: a Terminal Agent, whose rest the Host pass reads,
-/// or a Chat, whose rest its continuation step reads. A change of permission
-/// mode never waits: an Agent must not leave itself a wider one for its next
-/// rest.
+/// Only an account, a model and an effort may wait, for an Agent that stays
+/// what it is or a terminal Agent that moves into Chat: the Host pass reads
+/// a Terminal Agent's rest and its continuation step a Chat's. The way back
+/// from Chat never waits. Nor does a change of permission mode: an Agent
+/// must not leave itself a wider one for its next rest.
 fn may_wait(
     source: &AgentRuntimeSelectionV1,
     target_interaction_profile: AgentInteractionProfileV1,
     moves_provider: bool,
     permission_mode: &ProviderPermissionModeV1,
 ) -> bool {
-    source.interaction_profile == target_interaction_profile
+    (target_interaction_profile == source.interaction_profile
+        || target_interaction_profile == AgentInteractionProfileV1::StructuredProtocol)
         && !moves_provider
         && *permission_mode == source.permission_mode
 }
@@ -436,6 +437,7 @@ async fn kept_by_its_stop(
             Ok(KeptSource {
                 choice: AgentRuntimeAtRestChoiceV1::between(
                     &intent.source,
+                    intent.target_interaction_profile,
                     &intent.target_execution_profile,
                     &intent.effective_launch_selection(),
                 ),
@@ -685,7 +687,8 @@ async fn journal_of_try(
 
 /// The request the change makes of `source`, what its Agent runs on now:
 /// only what the person chose changes, so a pick made meanwhile is not
-/// undone. An account is taken with the login it has now.
+/// undone. An account is taken with the login it has now, and an Agent that
+/// became a Chat meanwhile stays one.
 async fn body_over(
     state: &ServiceState,
     source: &AgentRuntimeSelectionV1,
@@ -711,7 +714,10 @@ async fn body_over(
     Ok(AgentRuntimeTransitionApplyBodyV1 {
         schema_version: AGENT_RUNTIME_TRANSITION_SCHEMA_VERSION_V1,
         agent_id: source.agent_id.clone(),
-        target_interaction_profile: source.interaction_profile,
+        target_interaction_profile: change
+            .choice
+            .interaction_profile
+            .unwrap_or(source.interaction_profile),
         expected_source_revision: Some(source.revision),
         expected_operation_id: None,
         expected_journal_revision: None,
