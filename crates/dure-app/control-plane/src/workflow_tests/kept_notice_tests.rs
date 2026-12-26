@@ -83,7 +83,7 @@ pub(super) async fn personal(
     dispatch(state, &wire).await
 }
 
-async fn recent(state: &ServiceState) -> Value {
+pub(super) async fn recent(state: &ServiceState) -> Value {
     let body = json!({
         "schemaVersion": 1,
         "query": { "read": "recent", "kinds": ["dm"], "limit": 50 },
