@@ -164,13 +164,11 @@ function transcriptEntry(row, epoch) {
           ...(body.command === undefined ? {} : { command: body.command }),
         },
       };
-    case "goal_continuation": {
-      const revision = body.goalRevision ?? body.goal_revision;
-      if (typeof body.objective !== "string" || !Number.isSafeInteger(revision) || revision < 1) {
+    case "goal_continuation":
+      if (typeof body.objective !== "string" || ![body.goalRevision, body.goal_revision].some((value) => Number.isSafeInteger(value) && value >= 1)) {
         fail("agent_transcript_response_invalid", "A goal continuation row is invalid.");
       }
       return { ...base, kind: "goal_continuation", text: body.objective };
-    }
     case "pending_answer": {
       const request = body.request?.request;
       if (!record(request) || !["permission", "question"].includes(request.kind)) {
