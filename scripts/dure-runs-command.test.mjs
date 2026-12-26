@@ -10,6 +10,7 @@ import { agentRuntimeChangeOutcome, agentRuntimeRestartChange, sameAgentExecutio
 } from "../cli/lib/contracts/agent-runtime.mjs";
 import { MANAGED_REHOST_RUNNING_EXIT_CODE, formatManagedRehostNamed } from "../cli/lib/managed-rehost-named.mjs";
 import { CONVERSATION_RESOLVE_CAPABILITY } from "../cli/lib/conversation-holders.mjs";
+import { cloudResumeRefusal } from "../cli/lib/run-launch.mjs";
 import { collectRunsCommand, formatRunsCommand, parseRunsOptions, runsCommandExitCode } from "../cli/lib/runs-command.mjs";
 import { collectRunAccountSwitch, formatRunAccountSwitch } from "../cli/lib/run-account-switch.mjs";
 import { formatConversationAgentResume } from "../cli/lib/conversation-agent-resume.mjs";
@@ -3959,6 +3960,18 @@ describe("Closed Agents", () => {
       expect(f.requestBackend.mock.calls.at(-1)[1].body).toEqual({ schemaVersion: 1, agentId: f.entry.agentId,
         targetInteractionProfile: "structured_protocol", expectedSourceRevision: 4 });
     }
+  });
+
+  it("rules out a missing cloud thread only once the Agent stops", async () => {
+    const receipt = succeededStructuredReceipt(spawnRequest({ providerId: "codex", worktree: { kind: "cloud" } }));
+    const requestBackend = vi.fn(async () => ({ result: { schemaVersion: 1, receipt } }));
+    const asked = { run: { operationId: receipt.operationId, agentId: receipt.plan.agentId, providerId: "codex" },
+      backend: { profile: { id: "local" } }, requestBackend };
+    const running = { state: "stable", receipt: { authority: { interactionProfile: "structured_protocol",
+      binding: { providerConversationRef: null } } } };
+    expect(await cloudResumeRefusal(asked, running)).toBeUndefined();
+    expect(requestBackend).not.toHaveBeenCalled();
+    expect(await cloudResumeRefusal(asked, running, { stopping: true })).toMatchObject({ code: "cloud_not_resumable" });
   });
 
   it("explains a cloud refusal from the backend without suggesting a retry", async () => {

@@ -10,7 +10,7 @@ const SENTENCES: Readonly<Record<string, string>> = {
 	agent_runtime_provider_conversation_unavailable:
 		"agents.update.state.conversationUnknown",
 	cloud_runtime_unsupported: "agents.restart.cloud",
-	cloud_not_resumable: "agents.restart.cloud",
+	cloud_not_resumable: "agents.restart.cloudEnded",
 };
 
 /** What a refused restart says in its row and pane: the app's sentence for

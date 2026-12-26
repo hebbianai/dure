@@ -219,7 +219,7 @@ async function keepAgent({ backend, requestBackend, base, refuse, named, on, age
       return refuse({ code: "agent_stop_response_invalid", message: "The backend did not return a stop receipt. Inspect the " +
         "Agent before retrying." }, named);
     }
-    const refused = await cloudResumeRefusal({ run: agent, backend, requestBackend }, observation);
+    const refused = await cloudResumeRefusal({ run: agent, backend, requestBackend }, observation, { stopping: true });
     return { ...base, ok: true, kept: true, ...named, next: { ...(!refused && { resume: [...resume, "--confirm-restart"] }),
       remove: ["remove", id, ...on(backend.profile.id), "--yes"] } };
   } catch (failure) {

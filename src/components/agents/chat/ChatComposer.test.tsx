@@ -1040,7 +1040,7 @@ describe("ChatComposer after its provider exited", () => {
 		value.page!.place = { kind: "cloud" };
 		value.page!.binding.providerId = "antigravity";
 		render(<ChatComposer session={value} disabled={false} />);
-		expect(screen.getByText(t("agents.restart.cloud"))).toBeTruthy();
+		expect(screen.getByText(t("agents.restart.cloudEnded"))).toBeTruthy();
 		expect(screen.queryByRole("button", { name: t("agents.chat.resumeSession") })).toBeNull();
 	});
 

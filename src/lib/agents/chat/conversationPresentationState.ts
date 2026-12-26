@@ -80,11 +80,19 @@ export function publishConversationPlace(
 	notify();
 }
 
+/** A cloud Chat starts again only on its own thread, with a provider whose
+ * cloud can continue one. */
+export function resumableCloudThread(provider: string, hasThread: boolean): boolean {
+	return hasThread && canResumeCloud(provider);
+}
+
 /** Only an observed cloud conversation can rule out a Chat restart here. */
 export function cannotResumeCloudChat(agent: { id: string; provider: string }): boolean {
 	const observed = presentations.get(agent.id);
-	return observed?.place === "cloud" &&
-		(!canResumeCloud(agent.provider) || !!observed.missingCloudThread);
+	return (
+		observed?.place === "cloud" &&
+		!resumableCloudThread(agent.provider, !observed.missingCloudThread)
+	);
 }
 
 export function conversationPlace(

@@ -21,13 +21,14 @@ export function readRunReceipt({ run, backend, requestBackend }) {
 export const CLOUD_NOT_RESUMABLE = "This cloud agent can't be restarted. You can still read its conversation.";
 
 /** The Run list has no execution place. Only read the original plan where
- * knowing the place could change the advice, never infer it from a login. */
-export async function cloudResumeRefusal({ run, backend, requestBackend }, observation) {
+ * knowing the place could change the advice, never infer it from a login.
+ * A running Agent without a thread may still get one, unless this stops it. */
+export async function cloudResumeRefusal({ run, backend, requestBackend }, observation, { stopping = false } = {}) {
   if (!run?.operationId) return;
   const authority = observation?.receipt?.authority;
   const missingThread = observation?.state === "closed"
     ? observation.source?.interactionProfile === "structured_protocol" && !observation.providerConversationRef
-    : authority?.interactionProfile === "structured_protocol" && !authority.binding.providerConversationRef;
+    : stopping && authority?.interactionProfile === "structured_protocol" && !authority.binding.providerConversationRef;
   if (run.providerId !== "antigravity" && !(canResumeCloud(run.providerId) && missingThread)) return;
   const { receipt } = await readRunReceipt({ run, backend, requestBackend });
   if (receipt?.plan.agentId === run.agentId && receipt.plan.request.worktree.kind === "cloud") {

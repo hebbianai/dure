@@ -585,21 +585,30 @@ describe("a Chat's restart", () => {
 		});
 	});
 
-	it("restarts a kept Chat through the same transition as Resume", async () => {
-		const stopped = observed({
-			state: "closed",
-			stage: "stopped",
-			closedBy: "runtime_stop",
-			providerConversationRef: "thread-1",
-			source: { selectionRevision: 4, interactionProfile: "structured_protocol" },
+	const stopped = observed({
+		state: "closed",
+		stage: "stopped",
+		closedBy: "runtime_stop",
+		providerConversationRef: "thread-1",
+		source: { selectionRevision: 4, interactionProfile: "structured_protocol" },
+	});
+
+	it("leaves a Chat stopped that the person stopped while its restart waited", async () => {
+		mocks.inspect.mockResolvedValue(stopped);
+		await expect(update({ ...candidate, restart: true })).resolves.toEqual({
+			kind: "start_failed",
+			cause: "cannot_restart",
 		});
+		expect(mocks.transition).not.toHaveBeenCalled();
+		expect(mocks.hibernate).not.toHaveBeenCalled();
+	});
+
+	it("starts a kept Chat again through the same transition as Resume", async () => {
 		mocks.inspect.mockResolvedValue(stopped);
 		mocks.transition.mockImplementationOnce(async () => {
 			mocks.inspect.mockResolvedValue(stable(5, "structured_protocol"));
 		});
-		await expect(update({ ...candidate, restart: true })).resolves.toEqual({
-			kind: "updated",
-		});
+		await expect(startAgain(AGENT)).resolves.toEqual({ kind: "updated" });
 		expect(mocks.transition).toHaveBeenCalledExactlyOnceWith({
 			agentId: AGENT,
 			backendProfileId: "local",
@@ -607,21 +616,22 @@ describe("a Chat's restart", () => {
 			expectedSourceRevision: 4,
 			expectedRouteAuthority: routeAuthority,
 		});
-		expect(mocks.hibernate).not.toHaveBeenCalled();
 	});
 
-	it("explains why a stopped cloud Chat stayed stopped", async () => {
-		mocks.inspect.mockResolvedValue(observed({
-			state: "closed", stage: "stopped", closedBy: "runtime_stop",
-			source: { selectionRevision: 4, interactionProfile: "structured_protocol" },
-		}));
+	it.each([
+		["cloud_not_resumable", "agents.restart.cloudEnded"],
+		["cloud_runtime_unsupported", "agents.restart.cloud"],
+	] as const)("explains why a stopped cloud Chat stayed stopped (%s)", async (code, text) => {
+		mocks.inspect.mockResolvedValue(stopped);
 		mocks.transition.mockRejectedValueOnce(
-			new DureBackendRequestError("cloud_not_resumable", "cloud", {
-				kind: "operation", disposition: "terminal",
+			new DureBackendRequestError(code, "cloud", {
+				kind: "operation",
+				disposition: "terminal",
 			}),
 		);
-		await expect(update({ ...candidate, restart: true })).resolves.toEqual({
-			kind: "refused", message: t("agents.restart.cloud"),
+		await expect(startAgain(AGENT)).resolves.toEqual({
+			kind: "refused",
+			message: t(text),
 		});
 	});
 

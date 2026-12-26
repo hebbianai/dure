@@ -2,7 +2,7 @@ import { useEffect, useReducer } from "react";
 import { ActionErrorText } from "@/components/agents/chat/ActionErrorText";
 import { ChatAlert } from "@/components/agents/chat/ChatAlert";
 import { useChatRestingSince } from "@/components/agents/chat/useChatRestingSince";
-import { canResumeCloud } from "../../../../cli/lib/contracts/agent-spawn-worktree.mjs";
+import { resumableCloudThread } from "@/lib/agents/chat/conversationPresentationState";
 import { t } from "@/lib/i18n";
 import { Button } from "@/components/ui/button";
 import {
@@ -55,9 +55,15 @@ export function ChatProviderExitNotice({
 		return () => clearTimeout(timer);
 	}, [heldUntilMs]);
 	const page = session.page;
-	if (page?.place?.kind === "cloud" &&
-		(!canResumeCloud(page.binding.providerId) || !page.binding.providerConversationRef)) {
-		return <ChatAlert tone="warn" surface="strip" role="status">{t("agents.restart.cloud")}</ChatAlert>;
+	if (
+		page?.place?.kind === "cloud" &&
+		!resumableCloudThread(page.binding.providerId, !!page.binding.providerConversationRef)
+	) {
+		return (
+			<ChatAlert tone="warn" surface="strip" role="status">
+				{t("agents.restart.cloudEnded")}
+			</ChatAlert>
+		);
 	}
 	return (
 		<ChatAlert
